@@ -68,38 +68,84 @@ export const webRelayCertificateSchema = z.object({
 });
 export type WebRelayCertificate = z.infer<typeof webRelayCertificateSchema>;
 
-export const webRelayStateSchema = z.discriminatedUnion("status", [
-  z.object({
-    status: z.literal("off"),
-    reason: z.enum(["invite", "name-taken", "banned"]).optional(),
-  }),
-  z.object({
-    status: z.literal("connecting"),
-    reason: z.enum(["full", "unreachable"]).optional(),
-  }),
-  z.object({
-    status: z.literal("connected"),
-    url: z.string(),
-    certificate: webRelayCertificateSchema,
-  }),
-  z.object({
-    status: z.literal("missing-certificate"),
-    url: z.string(),
-    certificate: webRelayCertificateSchema,
-  }),
-  z.object({
-    status: z.literal("stopped"),
-    reason: z.enum(["replaced", "rejected", "unsupported-version"]),
-  }),
-]);
+export const webRelayProtocolSchema = z.enum(["v1", "v2"]);
+export type WebRelayProtocol = z.infer<typeof webRelayProtocolSchema>;
+
+export const webRelayStateSchema = z
+  .discriminatedUnion("status", [
+    z.object({
+      status: z.literal("off"),
+      protocol: webRelayProtocolSchema.optional(),
+      reason: z.enum(["invite", "name-taken", "banned", "unauthorized"]).optional(),
+    }),
+    z.object({
+      status: z.literal("connecting"),
+      protocol: webRelayProtocolSchema.optional(),
+      reason: z.enum(["full", "unreachable", "draining"]).optional(),
+    }),
+    z.object({
+      status: z.literal("connected"),
+      protocol: webRelayProtocolSchema.optional(),
+      url: z.string(),
+      hostId: z.string().optional(),
+      relayUrl: z.string().optional(),
+      certificate: webRelayCertificateSchema.optional(),
+    }),
+    z.object({
+      status: z.literal("missing-certificate"),
+      protocol: webRelayProtocolSchema.optional(),
+      url: z.string(),
+      certificate: webRelayCertificateSchema,
+    }),
+    z.object({
+      status: z.literal("stopped"),
+      protocol: webRelayProtocolSchema.optional(),
+      reason: z.enum(["replaced", "rejected", "unsupported-version"]),
+    }),
+  ])
+  .superRefine((value, ctx) => {
+    if (value.status === "connected" && value.protocol !== "v2" && !value.certificate) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["certificate"],
+        message: "Relay v1 connected state requires certificate details",
+      });
+    }
+  });
 export type WebRelayState = z.infer<typeof webRelayStateSchema>;
 
-/** A DNS hostname only: no scheme, port, path, whitespace, or IP literal. */
+/** A DNS hostname only: no scheme, port, path, whitespace, or IP literal (Relay v1). */
 export const webRelayHostSchema = z
   .string()
   .max(253)
   .regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/i)
   .transform((host) => host.toLowerCase());
+
+/** Relay v2 base URL: http(s):// or ws(s):// with arbitrary port, optional path, and optional IP literal. */
+export const webRelayUrlSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(1024)
+  .refine((raw) => {
+    try {
+      const parsed = new URL(raw);
+      return (
+        (parsed.protocol === "https:" ||
+          parsed.protocol === "http:" ||
+          parsed.protocol === "wss:" ||
+          parsed.protocol === "ws:") &&
+        parsed.hostname.length > 0 &&
+        !parsed.username &&
+        !parsed.password
+      );
+    } catch {
+      return false;
+    }
+  }, "Invalid Relay v2 URL");
+
+/** Optional SPKI SHA-256 certificate pin in base64url (43 chars) for self-signed IP relays. */
+export const webRelayPinSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 
 /** Optional single-label address name; the empty value requests a derived address. */
 export const webRelayNameSchema = z.string().regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)?$/);
@@ -124,10 +170,16 @@ export const webAccessStateSchema = z
         state: webRelayStateSchema,
         enabled: z.boolean(),
         kind: webRelayKindSchema,
+        protocol: webRelayProtocolSchema.optional(),
         officialHost: z.string(),
         customHost: z.string().optional(),
         officialHostname: z.string().optional(),
         customHostname: z.string().optional(),
+        v2OfficialUrl: z.string().optional(),
+        v2OfficialWebEntryUrl: z.string().optional(),
+        v2CustomUrl: z.string().optional(),
+        v2CustomPin: z.string().optional(),
+        v2AccessKeyConfigured: z.boolean().optional(),
         quotaUntil: z.string().optional(),
       })
       .strict()

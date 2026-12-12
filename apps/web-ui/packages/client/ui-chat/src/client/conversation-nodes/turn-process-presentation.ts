@@ -51,9 +51,17 @@ function derivePresentation(
       (node?.kind === "user" || node?.kind === "steering" || node?.kind === "turn-trigger") &&
       (spec.controlAnchorSeq === location.turn.start?.seq || node.anchorSeq < spec.controlAnchorSeq)
     ) {
-      openingHumanAnchor = Math.max(openingHumanAnchor ?? node.anchorSeq, node.anchorSeq);
+      openingHumanAnchor = Math.min(openingHumanAnchor ?? node.anchorSeq, node.anchorSeq);
     }
   }
+  const answerAnchors = keys.flatMap((key) => {
+    const node = nodes.get(key) as ChatNode | undefined;
+    return node?.kind === "assistant-step" && spec.answerSteps.includes(node.data.step)
+      ? [node.anchorSeq]
+      : [];
+  });
+  const firstAnswerAnchor = Math.min(...answerAnchors);
+  const lastAnswerAnchor = Math.max(...answerAnchors);
 
   let hasExternalProcess = false;
   let hasInterleavedInput = false;
@@ -65,17 +73,18 @@ function derivePresentation(
       (node.kind === "user" || node.kind === "steering" || node.kind === "turn-trigger") &&
       (openingHumanAnchor === undefined || node.anchorSeq > openingHumanAnchor)
     ) {
-      hasInterleavedInput = true;
+      if (
+        answerAnchors.length < 2 ||
+        node.anchorSeq <= firstAnswerAnchor ||
+        node.anchorSeq >= lastAnswerAnchor
+      )
+        hasInterleavedInput = true;
       if (spec.answerAnchorSeq === null || node.anchorSeq < spec.answerAnchorSeq)
         compactAnswer = false;
     }
     if (TURN_PROCESS_INDEPENDENT_KINDS.has(node.kind) || node.anchorSeq < spec.processStartSeq)
       continue;
-    if (
-      node.kind !== "assistant-step" ||
-      spec.answerStep === null ||
-      node.data.step !== spec.answerStep
-    ) {
+    if (node.kind !== "assistant-step" || !spec.answerSteps.includes(node.data.step)) {
       hasExternalProcess = true;
     }
   }

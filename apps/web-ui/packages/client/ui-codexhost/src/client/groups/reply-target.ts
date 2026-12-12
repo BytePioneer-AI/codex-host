@@ -3,10 +3,12 @@ import {
   formatGroupMemberMentionLink,
   maskGroupMentionCode,
   splitGroupMentionSegments,
-  type GroupMember,
-  type GroupRoom,
-  type GroupUnmentionedPolicy,
-  type GroupsUpdateParams,
+} from "@codexhost/shared-contracts/group-chat";
+import type {
+  GroupMember,
+  GroupRoom,
+  GroupUnmentionedPolicy,
+  GroupsUpdateParams,
 } from "@codexhost/shared-contracts";
 
 export interface ComposerMentionSpan {
@@ -341,6 +343,39 @@ export function createLatestLeaderQueue(options: {
       emit(roomId, entry);
     },
   };
+}
+
+export function reconcileMentionSpans(
+  prevText: string,
+  nextText: string,
+  spans: readonly ComposerMentionSpan[],
+): ComposerMentionSpan[] {
+  if (spans.length === 0) return [];
+  if (prevText === nextText) return [...spans];
+  let prefixLen = 0;
+  const minLen = Math.min(prevText.length, nextText.length);
+  while (prefixLen < minLen && prevText[prefixLen] === nextText[prefixLen]) prefixLen++;
+  let suffixLen = 0;
+  const maxSuffix = minLen - prefixLen;
+  while (
+    suffixLen < maxSuffix &&
+    prevText[prevText.length - 1 - suffixLen] === nextText[nextText.length - 1 - suffixLen]
+  ) {
+    suffixLen++;
+  }
+  const prevEditEnd = prevText.length - suffixLen;
+  const delta = nextText.length - prevText.length;
+  const nextSpans: ComposerMentionSpan[] = [];
+  for (const span of spans) {
+    if (span.end <= prefixLen) {
+      if (nextText.slice(span.start, span.end) === span.token) nextSpans.push(span);
+    } else if (span.start >= prevEditEnd) {
+      const start = span.start + delta;
+      const end = span.end + delta;
+      if (nextText.slice(start, end) === span.token) nextSpans.push({ ...span, start, end });
+    }
+  }
+  return nextSpans;
 }
 
 function escapeRegex(text: string): string {

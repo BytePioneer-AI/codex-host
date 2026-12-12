@@ -10,24 +10,54 @@ fn webkit_receives_only_the_dropped_files_after_the_source_disappears() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let work = tempfile::tempdir().unwrap();
     let fixture = work.path().join("file-drop-test");
+    let implementation = work.path().join("file-drop.o");
+    let warning_flags = ["-Wall", "-Wextra", "-Werror", "-fobjc-arc"];
+    assert!(
+        Command::new("xcrun")
+            .arg("clang")
+            .current_dir(&root)
+            .args(warning_flags)
+            .args([
+                "-Dfclonefileat=fixtureCloneFile",
+                "-Dpread=fixtureRead",
+                "-DCGImageDestinationFinalize=fixtureFinalizeImage",
+                "-c",
+                "src/macos_file_drop.m",
+                "-o",
+            ])
+            .arg(&implementation)
+            .status()
+            .unwrap()
+            .success()
+    );
     assert!(
         Command::new("xcrun")
             .arg("clang")
             .current_dir(root)
-            .args(["-fobjc-arc", "-framework", "AppKit", "-framework", "WebKit"])
-            .args(["tests/macos_file_drop.m", "src/macos_file_drop.m", "-o"])
+            .args(warning_flags)
+            .args([
+                "-framework",
+                "AppKit",
+                "-framework",
+                "WebKit",
+                "-framework",
+                "ImageIO",
+                "-framework",
+                "CoreGraphics",
+            ])
+            .arg("tests/macos_file_drop.m")
+            .arg(implementation)
+            .arg("-o")
             .arg(&fixture)
             .status()
             .unwrap()
             .success()
     );
-    // A real home-volume path avoids Foundation's /var and /tmp path aliases.
-    let caches = PathBuf::from(std::env::var_os("HOME").unwrap()).join("Library/Caches");
-    fs::create_dir_all(&caches).unwrap();
+    // Use a canonical temporary path for the fixture's isolated home volume.
     let home = tempfile::Builder::new()
         .prefix("codexhost-drop-test-")
         .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir_in(caches)
+        .tempdir_in(work.path().canonicalize().unwrap())
         .unwrap();
     assert!(
         Command::new(fixture)

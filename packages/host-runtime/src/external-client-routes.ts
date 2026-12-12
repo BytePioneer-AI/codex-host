@@ -15,7 +15,7 @@ import type {
   ExternalClientRouter,
   ExternalClientStreamHandler,
 } from "./external-client-server.js";
-import type { ExternalClientRegistry } from "./external-clients.js";
+import { LOCAL_CLI_CLIENT_NAME, type ExternalClientRegistry } from "./external-clients.js";
 import type { HostInventory } from "./host-inventory.js";
 import { GROUP_CLI_LIST, GROUP_CLI_MEMORY_READ, GROUP_CLI_READ } from "./group-cli.js";
 
@@ -50,12 +50,14 @@ const READ_ROUTES = new Set([
   "/v1/project/list",
   "/v1/harness/list",
   "/v1/harness/inspect",
+  "/v1/harness/accounts",
   "/v1/thread/read",
   GROUP_CLI_LIST,
   GROUP_CLI_READ,
   GROUP_CLI_MEMORY_READ,
   "/v1/thread/file",
   "/v1/thread/wait",
+  "/v1/thread/watch-set",
   "/v1/thread/watches",
   "/v1/thread/list",
   "/v1/events/poll",
@@ -131,6 +133,17 @@ function forClient(
   const { callerThreadId, ...withoutCaller } = rawBody;
   void callerThreadId;
   let body = withHttpDefaults(route, withoutCaller);
+  if (["/v1/thread/watch-set", "/v1/thread/watch-all", "/v1/thread/unwatch-all"].includes(route)) {
+    if (client === LOCAL_CLI_CLIENT_NAME)
+      return { ...body, notifyThreadId: ownOrigin(client, body.notifyThreadId, "notifyThreadId") };
+    const owner = clientOrigin(client);
+    if (body.notifyThreadId !== undefined && body.notifyThreadId !== owner)
+      throw new DelegationControlError(
+        "FORBIDDEN",
+        "Watch sets belong to the authenticated client",
+      );
+    return { ...body, notifyThreadId: owner };
+  }
   if (route === "/v1/delegate/start" || route === "/v1/thread/send") body = withWatch(body);
   if (route === "/v1/delegate/start")
     return { ...body, parentThreadId: ownOrigin(client, body.parentThreadId, "parentThreadId") };

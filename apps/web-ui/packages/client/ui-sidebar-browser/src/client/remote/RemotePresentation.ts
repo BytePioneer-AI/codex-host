@@ -20,8 +20,20 @@ const IS_MAC = /Mac|iPhone|iPad/u.test(navigator.platform);
 /** The viewer's shortcut modifier; the CodexHost machine maps it to its own. */
 const PRIMARY_KEY = IS_MAC ? "Meta" : "Control";
 
-/** Owns the canvas and focus target; the frame owns the connection. */
+export interface NativeIframeSpec {
+  readonly localUrl: string;
+  readonly title: string;
+  readonly reloadNonce: number;
+  readonly onLoad: () => void;
+  readonly onError: () => void;
+}
+
+/** Owns the canvas (stream mode) or native iframe (local port-forward mode); the frame owns the connection. */
 export class RemotePresentation implements BrowserPresentation {
+  private mountedHost: HTMLElement | undefined;
+  private streamCleanup: (() => void) | undefined;
+  private iframeElement: HTMLIFrameElement | undefined;
+  private nativeIframe: NativeIframeSpec | undefined;
   private canvas: HTMLCanvasElement | undefined;
   private picture: SidebarBrowserFrameHeader | undefined;
   private viewportMessage: Extract<ViewerMessage, { type: "viewport" }> | undefined;
@@ -49,6 +61,75 @@ export class RemotePresentation implements BrowserPresentation {
   mount(viewportId: string): () => void {
     const host = document.getElementById(viewportId);
     if (host === null) throw new Error("remote presentation: viewport is not mounted");
+    this.mountedHost = host;
+    if (this.nativeIframe !== undefined) {
+      this.mountIframe(host, this.nativeIframe);
+    } else {
+      this.streamCleanup = this.mountStream(host);
+    }
+    return () => {
+      if (this.mountedHost !== host) return;
+      this.mountedHost = undefined;
+      this.teardownIframe();
+      this.teardownStream();
+    };
+  }
+
+  /** Switch between native local-forwarded iframe rendering and canvas stream rendering. */
+  setNativeIframe(spec: NativeIframeSpec | undefined): void {
+    this.nativeIframe = spec;
+    const host = this.mountedHost;
+    if (host === undefined) return;
+    if (spec !== undefined) {
+      this.mountIframe(host, spec);
+      return;
+    }
+    this.teardownIframe();
+    if (this.streamCleanup === undefined) {
+      this.streamCleanup = this.mountStream(host);
+    }
+  }
+
+  private teardownStream(): void {
+    const cleanup = this.streamCleanup;
+    this.streamCleanup = undefined;
+    cleanup?.();
+  }
+
+  private teardownIframe(): void {
+    const iframe = this.iframeElement;
+    this.iframeElement = undefined;
+    iframe?.remove();
+  }
+
+  private mountIframe(host: HTMLElement, spec: NativeIframeSpec): void {
+    this.teardownStream();
+    this.teardownIframe();
+    const iframe = document.createElement("iframe");
+    iframe.className = css.iframe as string;
+    iframe.dataset.sidebarBrowserFrame = "forwarded";
+    iframe.title = spec.title;
+    iframe.allow = "clipboard-read; clipboard-write";
+    iframe.addEventListener(
+      "load",
+      () => {
+        if (this.iframeElement === iframe) spec.onLoad();
+      },
+      { once: true },
+    );
+    iframe.addEventListener(
+      "error",
+      () => {
+        if (this.iframeElement === iframe) spec.onError();
+      },
+      { once: true },
+    );
+    iframe.src = spec.localUrl;
+    this.iframeElement = iframe;
+    host.append(iframe);
+  }
+
+  private mountStream(host: HTMLElement): () => void {
     const lifetime = new AbortController();
     const { signal } = lifetime;
     const root = document.createElement("div");
@@ -155,8 +236,12 @@ export class RemotePresentation implements BrowserPresentation {
     if (editables === undefined) this.picture = undefined;
   }
 
-  /** Forget the canvas; the frame closes the connection. */
+  /** Forget the canvas and any native iframe; the frame closes the connection. */
   dispose(): void {
+    this.nativeIframe = undefined;
+    this.mountedHost = undefined;
+    this.teardownIframe();
+    this.teardownStream();
     this.canvas = undefined;
     this.setVisible(false);
   }

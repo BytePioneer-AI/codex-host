@@ -115,6 +115,24 @@ it("rejects an installed binding with the wrong package identity", async (t) => 
   await assert.rejects(packKoffiBinding(f.options), /package metadata mismatch/u);
 });
 
+it("excludes unused musl bindings on Linux glibc targets while keeping linux_<arch>", async (t) => {
+  for (const architecture of ["x64", "arm64"] as const) {
+    const f = fixture(t, "linux", architecture);
+    const muslBinary = `musl_${architecture}/koffi.node`;
+    mkdirSync(join(f.source, `musl_${architecture}`), { recursive: true });
+    writeFileSync(join(f.source, muslBinary), "unused musl native binding");
+    cpSync(f.source, join(f.root, "node_modules", f.name), { recursive: true });
+    await packKoffiBinding({
+      ...f.options,
+      fetch: async () => {
+        throw new Error("must not download an installed binding");
+      },
+    });
+    assert.equal(existsSync(join(f.dependencies, f.name, f.binary)), true);
+    assert.equal(existsSync(join(f.dependencies, f.name, muslBinary)), false);
+  }
+});
+
 it("rejects unsupported target names before reading the lockfile", async () => {
   await assert.rejects(
     packKoffiBinding({

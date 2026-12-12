@@ -1,6 +1,9 @@
 import type { Context } from "@deepseek-ai/cordis";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { splitAnnotatedMessage, type ResponseAnnotation } from "@codexhost/shared-contracts";
+import {
+  splitAnnotatedMessage,
+  type ResponseAnnotation,
+} from "@codexhost/shared-contracts/annotations";
 import type { PendingSubmissionAttachment } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { FileAttachmentRef, ImageAttachmentRef } from "@deepseek-ai/dsh-attachment";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";

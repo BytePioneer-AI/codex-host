@@ -21,7 +21,13 @@ import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   deriveLiveActivityFromEvents,
   formatLiveActivityPhrase,
+  formatLiveProgressOffset,
+  formatLiveProgressPreview,
   formatWorkDuration,
+  isNoReplyMarker,
+  isSameLiveActivity,
+  LiveActivityTracker,
+  shouldPromoteStreamingReply,
 } from "../src/client/groups/live-activity.ts";
 import { GroupLiveObserver, inspectSessionLatestTurn } from "../src/client/groups/live-observer.ts";
 import {
@@ -336,7 +342,7 @@ describe("deriveLiveActivityFromEvents", () => {
       turnClosed: false,
     });
 
-    // Once a tool call starts, transitional text must NOT stay rendered as a streaming reply.
+    // Once a tool call starts, phase switches to tool while archiving transitional prose into progressUpdates.
     const interrupted = deriveLiveActivityFromEvents(
       [
         ...base,
@@ -355,9 +361,10 @@ describe("deriveLiveActivityFromEvents", () => {
       phase: "tool",
       toolCategory: "read",
       toolTarget: "RELEASE.md",
+      progressUpdates: [{ text: "我先核对一下发版检查清单。" }],
     });
 
-    // After tool finishes, step 2 settled assistant/message with no tool calls streams cleanly.
+    // After tool finishes, step 2 settled assistant/message streams while retaining step 1 progress.
     const afterTool = deriveLiveActivityFromEvents(
       [
         ...base,
@@ -372,8 +379,333 @@ describe("deriveLiveActivityFromEvents", () => {
       phase: "streaming",
       startedAtMs: 50_000,
       streamingText: "发版清单全部核对通过。",
+      progressUpdates: [{ id: "p-1", text: "我先核对一下发版检查清单。", timestampMs: 10_500 }],
       turnClosed: false,
     });
+  });
+
+  it("retains multi-step mid-turn progress across tool calls and step/start transitions with capping", () => {
+    const tracker = new LiveActivityTracker();
+    tracker.applyEntry(durable("turn/start", { turn: 1 }, 100_000));
+    tracker.applyEntry(
+      liveChunk(
+        { type: "text-delta", index: 0, text: "先排查路由边界。" },
+        { time: 101_000, step: 1 },
+      ),
+    );
+    tracker.applyEntry(
+      liveChunk(
+        {
+          type: "tool-call-delta",
+          index: 1,
+          id: "c-step1" as ToolCallId,
+          name: "read",
+          argumentsDelta: '{"file_path":"/repo/route.ts"}',
+        },
+        { time: 102_000, step: 1 },
+      ),
+    );
+    expect(tracker.derive(undefined, 1_000)).toMatchObject({
+      phase: "tool",
+      progressUpdates: [{ text: "先排查路由边界。", timestampMs: 101_000 }],
+    });
+
+    tracker.applyEntry(toolResult("c-step1"));
+    // Step 2: assistant/message without tool calls, followed by step/start -> archives settledText.
+    tracker.applyEntry(durable("step/start", { turn: 1, step: 2 }, 105_000));
+    tracker.applyEntry(
+      durable(
+        "assistant/message",
+        {
+          turn: 1,
+          step: 2,
+          message: {
+            id: "msg-s2" as MessageId,
+            role: "assistant",
+            content: [{ type: "text", text: "已定位问题，准备执行构建验证。" }],
+            source: { kind: "model", provider: "test", model: "test" },
+          },
+          stream: [],
+        },
+        106_000,
+      ),
+    );
+    tracker.applyEntry(durable("step/start", { turn: 1, step: 3 }, 107_000));
+    const afterStep3Start = tracker.derive(undefined, 1_000);
+    expect(afterStep3Start?.phase).toBe("thinking");
+    expect(afterStep3Start?.progressUpdates).toEqual([
+      { id: "p-1", text: "先排查路由边界。", timestampMs: 101_000 },
+      { id: "p-2", text: "已定位问题，准备执行构建验证。", timestampMs: 106_000 },
+    ]);
+
+    // Verify 20-item sliding window cap and single-entry truncation cap.
+    const capTracker = new LiveActivityTracker();
+    capTracker.applyEntry(durable("turn/start", { turn: 1 }, 200_000));
+    for (let i = 1; i <= 25; i += 1) {
+      const text = i === 25 ? `step-25:${"x".repeat(4_500)}` : `step-${String(i)}`;
+      capTracker.applyEntry(
+        durable(
+          "assistant/message",
+          {
+            turn: 1,
+            step: i,
+            message: {
+              id: `msg-cap-${String(i)}` as MessageId,
+              role: "assistant",
+              content: [
+                { type: "text", text },
+                {
+                  type: "tool-call",
+                  id: `c-cap-${String(i)}` as ToolCallId,
+                  name: "read",
+                  arguments: "{}",
+                },
+              ],
+              source: { kind: "model", provider: "test", model: "test" },
+            },
+            stream: [],
+          },
+          200_000 + i * 1_000,
+        ),
+      );
+      capTracker.applyEntry(toolResult(`c-cap-${String(i)}`));
+    }
+    const capped = capTracker.derive(undefined, 1_000);
+    expect(capped?.progressUpdates).toHaveLength(20);
+    expect(capped?.progressUpdates?.[0]?.text).toBe("step-6");
+    expect(capped?.progressUpdates?.[19]?.text.length).toBeLessThanOrEqual(4_000);
+    expect(capped?.progressUpdates?.[19]?.text.endsWith("…")).toBe(true);
+  });
+
+  it("filters [[NO_REPLY]] markers from streamingText, progressUpdates, and closedTurnStreaming", () => {
+    const markers = [
+      "[[NO_REPLY]]",
+      "  [[NO_REPLY]]\n",
+      "`[[NO_REPLY]]`",
+      "```\n[[NO_REPLY]]\n```",
+      "```text\n[[NO_REPLY]].\n```",
+      "**[[NO_REPLY]]**!",
+    ];
+    for (const marker of markers) {
+      expect(isNoReplyMarker(marker)).toBe(true);
+    }
+    expect(isNoReplyMarker("正在检查，稍后同步")).toBe(false);
+    expect(isNoReplyMarker("已处理完毕。\n[[NO_REPLY]]")).toBe(false);
+
+    const tracker = new LiveActivityTracker();
+    tracker.applyEntry(durable("turn/start", { turn: 1 }, 300_000));
+    tracker.applyEntry(liveChunk({ type: "text-delta", index: 0, text: "  `[[NO_REPLY]]`  " }));
+    expect(tracker.derive(undefined, 1_000)).toMatchObject({
+      phase: "thinking",
+    });
+    expect(tracker.derive(undefined, 1_000)?.streamingText).toBeUndefined();
+
+    // Tool call following [[NO_REPLY]] must NOT archive it as a progress update.
+    tracker.applyEntry(
+      liveChunk({
+        type: "tool-call-delta",
+        index: 1,
+        id: "c-nr" as ToolCallId,
+        name: "read",
+        argumentsDelta: '{"file_path":"/repo/a.ts"}',
+      }),
+    );
+    expect(tracker.derive(undefined, 1_000)?.progressUpdates).toBeUndefined();
+
+    // Settled assistant/message with fenced [[NO_REPLY]] + tool-call is also ignored.
+    tracker.applyEntry(
+      assistantMsg([
+        { type: "text", text: "```\n[[NO_REPLY]]\n```" },
+        {
+          type: "tool-call",
+          id: "c-nr" as ToolCallId,
+          name: "read",
+          arguments: '{"file_path":"/repo/a.ts"}',
+        },
+      ]),
+    );
+    expect(tracker.derive(undefined, 1_000)?.progressUpdates).toBeUndefined();
+
+    // Closing a turn whose final output is only [[NO_REPLY]] must NOT create a closedTurnStreaming snapshot.
+    tracker.applyEntry(toolResult("c-nr"));
+    tracker.applyEntry(assistantMsg([{ type: "text", text: "[[NO_REPLY]]" }], 2));
+    expect(tracker.derive(undefined, 1_000)?.phase).toBe("thinking");
+    tracker.applyEntry(durable("turn/end", { turn: 1, reason: "completed" }, 305_000));
+    expect(tracker.getClosedTurnStreamingSnapshot()).toBeNull();
+  });
+
+  it("deduplicates and updates in-place when streaming draft before tool-call settles via assistant/message", () => {
+    const tracker = new LiveActivityTracker();
+    tracker.applyEntry(durable("turn/start", { turn: 1 }, 400_000));
+    tracker.applyEntry(
+      liveChunk(
+        { type: "text-delta", index: 0, text: "先看下 live-activity.ts" },
+        { attemptId: "att-1", step: 1, time: 401_000 },
+      ),
+    );
+    tracker.applyEntry(
+      liveChunk(
+        {
+          type: "tool-call-delta",
+          index: 1,
+          id: "c-dedup" as ToolCallId,
+          name: "read",
+          argumentsDelta: '{"file_path":"/repo/live-activity.ts"}',
+        },
+        { attemptId: "att-1", step: 1, time: 401_500 },
+      ),
+    );
+    const draftId = tracker.derive(undefined, 1_000)?.progressUpdates?.[0]?.id;
+    expect(draftId).toBeDefined();
+
+    // Settled assistant/message for the same step updates the draft in place without duplicating.
+    tracker.settleAssistant(
+      "att-1",
+      durable(
+        "assistant/message",
+        {
+          turn: 1,
+          step: 1,
+          message: {
+            id: "msg-dedup" as MessageId,
+            role: "assistant",
+            content: [
+              { type: "text", text: "先看下 live-activity.ts 的事件归档逻辑。" },
+              {
+                type: "tool-call",
+                id: "c-dedup" as ToolCallId,
+                name: "read",
+                arguments: '{"file_path":"/repo/live-activity.ts"}',
+              },
+            ],
+            source: { kind: "model", provider: "test", model: "test" },
+          },
+          stream: [],
+        },
+        402_000,
+      ),
+    );
+
+    const afterSettle = tracker.derive(undefined, 1_000);
+    expect(afterSettle?.progressUpdates).toEqual([
+      {
+        id: draftId,
+        text: "先看下 live-activity.ts 的事件归档逻辑。",
+        timestampMs: 401_000,
+      },
+    ]);
+  });
+
+  it("clears progressUpdates on a new turn while preserving closedTurnStreaming across turn/end", () => {
+    const tracker = new LiveActivityTracker();
+    tracker.applyEntry(durable("turn/start", { turn: 1 }, 500_000));
+    tracker.applyEntry(
+      assistantMsg([
+        { type: "text", text: "第一轮中间进展" },
+        {
+          type: "tool-call",
+          id: "c-t1" as ToolCallId,
+          name: "bash",
+          arguments: '{"command":"npm test"}',
+        },
+      ]),
+    );
+    tracker.applyEntry(toolResult("c-t1"));
+    tracker.applyEntry(assistantMsg([{ type: "text", text: "第一轮最终答复" }], 2));
+    expect(tracker.derive(undefined, 1_000)).toMatchObject({
+      phase: "streaming",
+      streamingText: "第一轮最终答复",
+      progressUpdates: [{ text: "第一轮中间进展" }],
+    });
+
+    tracker.applyEntry(durable("turn/end", { turn: 1, reason: "completed" }, 510_000));
+    expect(tracker.getClosedTurnStreamingSnapshot()).toMatchObject({
+      startedAtMs: 500_000,
+      streamingText: "第一轮最终答复",
+    });
+
+    tracker.applyEntry(durable("turn/start", { turn: 2 }, 520_000));
+    expect(tracker.getClosedTurnStreamingSnapshot()).toBeNull();
+    expect(tracker.derive(undefined, 1_000)).toEqual({
+      phase: "starting",
+      startedAtMs: 520_000,
+      turnClosed: false,
+    });
+  });
+
+  it("compares progressUpdates structurally in isSameLiveActivity and formats preview/offset cleanly", () => {
+    const base = {
+      phase: "tool" as const,
+      startedAtMs: 10_000,
+      toolCategory: "read" as const,
+      toolTarget: "a.ts",
+      progressUpdates: [{ id: "p-1", text: "步骤一", timestampMs: 12_000 }],
+      turnClosed: false,
+    };
+    expect(
+      isSameLiveActivity(base, {
+        ...base,
+        progressUpdates: [{ id: "p-1", text: "步骤一", timestampMs: 12_000 }],
+      }),
+    ).toBe(true);
+    expect(
+      isSameLiveActivity(base, {
+        ...base,
+        progressUpdates: [{ id: "p-1", text: "步骤一（更新）", timestampMs: 12_000 }],
+      }),
+    ).toBe(false);
+    expect(
+      isSameLiveActivity(base, {
+        ...base,
+        progressUpdates: [
+          { id: "p-1", text: "步骤一", timestampMs: 12_000 },
+          { id: "p-2", text: "步骤二", timestampMs: 15_000 },
+        ],
+      }),
+    ).toBe(false);
+    expect(isSameLiveActivity(base, { ...base, progressUpdates: undefined })).toBe(false);
+
+    expect(
+      formatLiveProgressPreview(
+        "### 阶段 1\n已完成 `live_activity.ts` 的**重构**，见 [文档](https://example.com) 并通知 [@Alice](group-member://m-alice)。\n```ts\nconst ok = true;\n```",
+      ),
+    ).toBe("阶段 1 已完成 live_activity.ts 的重构，见 文档 并通知 @Alice。 const ok = true;");
+    expect(formatLiveProgressOffset(10_500, 10_000)).toBe("+0s");
+    expect(formatLiveProgressOffset(144_000, 10_000)).toBe("+2m14s");
+    expect(formatLiveProgressOffset(undefined, 10_000)).toBeUndefined();
+  });
+
+  it("promotes long, multi-paragraph, or structured markdown replies while keeping short remarks compact", () => {
+    // Empty and [[NO_REPLY]] markers (including fenced) must never promote.
+    expect(shouldPromoteStreamingReply("")).toBe(false);
+    expect(shouldPromoteStreamingReply("   \n  ")).toBe(false);
+    expect(shouldPromoteStreamingReply("[[NO_REPLY]]")).toBe(false);
+    expect(shouldPromoteStreamingReply("```\n[[NO_REPLY]]\n```")).toBe(false);
+
+    // Short 1–2 sentence status remarks stay in the 2-line progress card.
+    expect(shouldPromoteStreamingReply("先查一下构建脚本和依赖版本，马上回来。")).toBe(false);
+    expect(shouldPromoteStreamingReply("第一步已完成。\n正在检查单测结果。")).toBe(false);
+    // Internal group-member:// link syntax must not inflate the 120-char threshold.
+    const shortWithMentions =
+      "已同步 [@Alice](group-member://member-uuid-1234567890-abcdef) 和 [@Bob](group-member://member-uuid-0987654321-fedcba)，正在跑验证。";
+    expect(shortWithMentions.length).toBeGreaterThanOrEqual(120);
+    expect(shouldPromoteStreamingReply(shortWithMentions)).toBe(false);
+
+    // Boundary around 120 chars after stripping mention links.
+    expect(shouldPromoteStreamingReply("a".repeat(119))).toBe(false);
+    expect(shouldPromoteStreamingReply("a".repeat(120))).toBe(true);
+
+    // Blank-line paragraph break or >= 3 non-empty lines promote.
+    expect(shouldPromoteStreamingReply("第一段结论。\n\n第二段展开说明。")).toBe(true);
+    expect(shouldPromoteStreamingReply("第一行\n第二行\n第三行")).toBe(true);
+
+    // Structured Markdown (headings, fenced code blocks, unordered/ordered lists) promotes.
+    expect(shouldPromoteStreamingReply("## 改动说明")).toBe(true);
+    expect(shouldPromoteStreamingReply("```ts\nconst ok = true;\n```")).toBe(true);
+    expect(shouldPromoteStreamingReply("~~~\nlog\n~~~")).toBe(true);
+    expect(shouldPromoteStreamingReply("- 第一项改动")).toBe(true);
+    expect(shouldPromoteStreamingReply("1. 第一步验证")).toBe(true);
+    expect(shouldPromoteStreamingReply("2) 第二步验证")).toBe(true);
   });
 
   it("prioritizes needs-you over tool calls and streaming text", () => {
@@ -548,7 +880,7 @@ describe("GroupLiveObserver", () => {
     }
   });
 
-  it("keeps parallel replies in streaming order above status pills through the grace handoff", () => {
+  it("keeps active members in stable roster order across streaming/tool switches while floating finished grace replies to the top", () => {
     vi.useFakeTimers();
     try {
       const fake = createFakeSessions();
@@ -569,9 +901,8 @@ describe("GroupLiveObserver", () => {
       const thirdSource = fake.sources.get("thread-m3")!;
       thirdSource.append(liveChunk({ type: "text-delta", index: 0, text: "Third replies first" }));
       vi.advanceTimersByTime(1);
-      fake.sources
-        .get("thread-m2")!
-        .append(liveChunk({ type: "text-delta", index: 0, text: "Second replies next" }));
+      const secondSource = fake.sources.get("thread-m2")!;
+      secondSource.append(liveChunk({ type: "text-delta", index: 0, text: "Second replies next" }));
       thirdSource.append(liveChunk({ type: "text-delta", index: 0, text: "." }));
       observer.sync(input);
 
@@ -584,18 +915,34 @@ describe("GroupLiveObserver", () => {
             inGracePeriod,
           ]);
       expect(liveOrder()).toEqual([
-        ["m3", "streaming", false],
-        ["m2", "streaming", false],
         ["m1", "thinking", false],
+        ["m2", "streaming", false],
+        ["m3", "streaming", false],
       ]);
 
+      // Toggling m2 between streaming and tool must NOT bounce row positions.
+      secondSource.append(toolCall("c-m2", "read", { file_path: "/repo/a.ts" }));
+      expect(liveOrder()).toEqual([
+        ["m1", "thinking", false],
+        ["m2", "tool", false],
+        ["m3", "streaming", false],
+      ]);
+      secondSource.append(toolResult("c-m2"));
+      secondSource.append(liveChunk({ type: "text-delta", index: 0, text: "Resumed" }));
+      expect(liveOrder()).toEqual([
+        ["m1", "thinking", false],
+        ["m2", "streaming", false],
+        ["m3", "streaming", false],
+      ]);
+
+      // Once m3 finishes and enters grace, it floats above active working cards next to persisted messages.
       thirdSource.append(durable("turn/end", { turn: 1, reason: "completed" }));
       const remainingTargets = targets.filter(({ member }) => member.memberId !== "m3");
       observer.sync({ ...input, targets: remainingTargets });
       expect(liveOrder()).toEqual([
         ["m3", "streaming", true],
-        ["m2", "streaming", false],
         ["m1", "thinking", false],
+        ["m2", "streaming", false],
       ]);
 
       observer.sync({
@@ -604,8 +951,8 @@ describe("GroupLiveObserver", () => {
         messages: [makeAgentMessage("m3", 2, "Third replies first.")],
       });
       expect(liveOrder()).toEqual([
-        ["m2", "streaming", false],
         ["m1", "thinking", false],
+        ["m2", "streaming", false],
       ]);
       observer.dispose();
     } finally {

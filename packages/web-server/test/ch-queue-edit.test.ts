@@ -13,6 +13,7 @@ import { EventHub, RpcRegistry, StreamRegistry } from "../src/transport.ts";
 import { WebFiles } from "../src/web-files.ts";
 import { WebImages, WEB_IMAGE_LIMITS } from "../src/web-images.ts";
 import { Workspaces } from "../src/workspaces.ts";
+import { nativeCodex } from "./support/native-codex.ts";
 import { FakeChChannel } from "./support/ch-channel.ts";
 import { nativeImageInput, PNG } from "./support/image.ts";
 
@@ -150,6 +151,39 @@ function createQueueFixture(t: TestContext) {
     },
   };
 }
+
+it("restores a queued message for editing after the native Thread is unloaded", async (t) => {
+  const f = createQueueFixture(t);
+  const host = nativeCodex(f.host);
+  const native = host.add("native-cold-queue", f.root);
+  native.modelProvider = "openai";
+  const input = [{ type: "text", text: "Edit this", text_elements: [] }];
+  f.queues.set(native.id, [{ id: "native-item", input, clientUserMessageId: "message" }]);
+  const request = host.request.bind(host);
+  let loaded = false;
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (params.threadId === native.id) {
+      if (method === "thread/resume") {
+        loaded = true;
+        return { thread: native } as T;
+      }
+      if (method === "thread/queue/list" && !loaded) throw new Error("Thread is not loaded");
+    }
+    return request<T>(method, params);
+  };
+
+  const ownership = await host.request("codexhost/thread/ownership/list", {
+    threadIds: [native.id],
+  });
+  assert.deepEqual(ownership, { threads: [{ threadId: native.id, owner: "codex" }] });
+  assert.equal(loaded, false);
+  const edited = await f.dispatch("codexhost/editQueueItem", {
+    sessionId: native.id,
+    itemId: "native-item",
+    revision: queueInputRevision(input),
+  });
+  assert.deepEqual(edited, { ok: true, value: { text: "Edit this", attachments: [] } });
+});
 
 for (const outcome of ["deleted", "missing", "failed", "refresh-failed"] as const)
   it(`acknowledges queue removal only from its mutation result: ${outcome}`, async (t) => {

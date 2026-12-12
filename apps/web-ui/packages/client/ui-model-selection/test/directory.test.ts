@@ -7,6 +7,7 @@ import { SessionId } from "@deepseek-ai/dsh-session/types";
 import { describe, expect, it } from "vitest";
 import type { ModelCatalogDirectory } from "../src/client/catalog.ts";
 import { ModelDirectory } from "../src/client/directory.ts";
+import { roleModelSelection } from "../src/client/roles.ts";
 
 const catalogValue: ModelCatalog = {
   default: { provider: "codex", model: "gpt-6.2-sol", reasoningEffort: "medium" },
@@ -120,6 +121,103 @@ describe("ModelDirectory non-blank projection handling", () => {
       status: "ready",
       current: catalogValue.default,
       boundHarnessId: null,
+    });
+
+    directory.dispose();
+  });
+
+  it("drops stale role thinkingOptionId when the target model in the catalog has no reasoning efforts", () => {
+    const group = {
+      id: "antigravity",
+      name: "Antigravity",
+      models: [
+        { id: "orchestrator-neon", name: "Orchestrator (Neon)" },
+        {
+          id: "gemini-3.1-pro",
+          name: "Gemini 3.1 Pro",
+          reasoning: { efforts: [{ id: "high", name: "High" }], defaultEffort: "high" },
+        },
+      ],
+    };
+    expect(
+      roleModelSelection(
+        { harnessId: "antigravity", model: "orchestrator-neon", thinkingOptionId: "high" },
+        group,
+      ),
+    ).toEqual({
+      provider: "antigravity",
+      model: "orchestrator-neon",
+    });
+    expect(
+      roleModelSelection({ harnessId: "antigravity", thinkingOptionId: "high" }, group),
+    ).toEqual({
+      provider: "antigravity",
+      model: "orchestrator-neon",
+    });
+  });
+
+  it("drops retainedEffort when the selected model is routable without reasoning metadata, and keeps it only when unroutable", () => {
+    const withUnreasoned: ModelCatalog = {
+      ...catalogValue,
+      groups: [
+        ...catalogValue.groups,
+        {
+          id: "hermes",
+          name: "Hermes",
+          models: [{ id: "google-ai-ultra:gemini-4-neon", name: "Gemini 4 Neon" }],
+        },
+      ],
+      routableProviders: [...catalogValue.routableProviders, "hermes"],
+    };
+    const catalogStore = createSnapshotStore({
+      value: withUnreasoned,
+      status: "ready" as const,
+      error: null,
+    });
+    const catalog = {
+      store: catalogStore,
+      load: async () => withUnreasoned,
+      reasoningFor: (selection: { provider: string; model: string }) =>
+        withUnreasoned.groups
+          .find((g) => g.id === selection.provider)
+          ?.models.find((m) => m.id === selection.model)?.reasoning,
+    } as unknown as ModelCatalogDirectory;
+
+    const routableSelection = {
+      provider: "hermes",
+      model: "google-ai-ultra:gemini-4-neon",
+      reasoningEffort: "high",
+    };
+    const projected = createSnapshotStore<ModelSelectionProjection | undefined>({
+      lastUsed: routableSelection,
+      next: routableSelection,
+    });
+    const directory = new ModelDirectory(
+      { selectModel: async () => ({ ok: true, value: { selected: routableSelection } }) },
+      SessionId("thread-hermes-1"),
+      () => true,
+      catalog,
+      projected,
+      () => false,
+    );
+
+    expect(directory.store.getSnapshot()).toMatchObject({
+      current: routableSelection,
+      routable: true,
+    });
+    expect(directory.store.getSnapshot().retainedEffort).toBeUndefined();
+
+    const unroutableSelection = {
+      provider: "hermes",
+      model: "google-ai-ultra:retired-model",
+      reasoningEffort: "high",
+    };
+    projected.set({ lastUsed: unroutableSelection, next: unroutableSelection });
+
+    expect(directory.store.getSnapshot()).toMatchObject({
+      current: unroutableSelection,
+      routable: false,
+      retainedEffort: "high",
     });
 
     directory.dispose();

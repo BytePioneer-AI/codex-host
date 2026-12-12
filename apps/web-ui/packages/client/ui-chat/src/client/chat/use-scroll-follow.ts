@@ -8,6 +8,27 @@ export interface ViewportMetrics {
   readonly height: number;
 }
 
+let cachedReducedMotion: boolean | undefined;
+let listeningReducedMotion = false;
+
+function prefersReducedMotion(): boolean {
+  if (typeof matchMedia !== "function") return false;
+  if (!listeningReducedMotion) {
+    listeningReducedMotion = true;
+    try {
+      const mql = matchMedia("(prefers-reduced-motion: reduce)");
+      cachedReducedMotion = mql.matches;
+      const update = (event: MediaQueryListEvent): void => {
+        cachedReducedMotion = event.matches;
+      };
+      mql.addEventListener?.("change", update);
+    } catch {
+      cachedReducedMotion = false;
+    }
+  }
+  return cachedReducedMotion ?? false;
+}
+
 /**
  * Read one scrollport without measuring its children.
  * @param element - scrolling element.
@@ -23,6 +44,9 @@ export class ScrollFollow {
   private static readonly owners = new WeakMap<HTMLElement, ScrollFollow>();
   private target: number | null = null;
   private sampledTop: number | undefined;
+  private syncFrame: number | null = null;
+  private followFrame: number | null = null;
+  private pendingFollowBehavior: "instant" | "smooth" | null = null;
 
   /**
    * @param following - initial follow intent.
@@ -32,6 +56,34 @@ export class ScrollFollow {
     private following: boolean,
     private readonly threshold: number,
   ) {}
+
+  private cancelFrames(): void {
+    if (this.syncFrame !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(this.syncFrame);
+    }
+    this.syncFrame = null;
+    if (this.followFrame !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(this.followFrame);
+    }
+    this.followFrame = null;
+    this.pendingFollowBehavior = null;
+  }
+
+  /**
+   * Reconcile `sampledTop` in the next animation frame's read phase after a write
+   * so subpixel scroll clamping stays accurate without forcing a synchronous reflow.
+   */
+  private scheduleSampleSync(element: HTMLElement): void {
+    if (typeof requestAnimationFrame !== "function") return;
+    if (this.syncFrame !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(this.syncFrame);
+    }
+    this.syncFrame = requestAnimationFrame(() => {
+      this.syncFrame = null;
+      if (!element.isConnected) return;
+      this.sampledTop = element.scrollTop;
+    });
+  }
 
   /**
    * Find the mounted controller for reading-position compensation.
@@ -50,6 +102,7 @@ export class ScrollFollow {
   bind(element: HTMLElement): () => void {
     ScrollFollow.owners.set(element, this);
     return () => {
+      this.cancelFrames();
       if (ScrollFollow.owners.get(element) === this) ScrollFollow.owners.delete(element);
     };
   }
@@ -85,7 +138,10 @@ export class ScrollFollow {
    */
   setFollowing(active: boolean): void {
     this.following = active;
-    if (!active) this.target = null;
+    if (!active) {
+      this.target = null;
+      this.cancelFrames();
+    }
   }
 
   /** Adopt the next visible layout as a fresh reader position. */
@@ -117,6 +173,7 @@ export class ScrollFollow {
   settle(metrics: ViewportMetrics): boolean {
     const target = this.target;
     this.target = null;
+    this.cancelFrames();
     return this.sample(
       metrics,
       target === null
@@ -126,22 +183,51 @@ export class ScrollFollow {
   }
 
   /**
-   * Position immediately and adopt the resulting follow intent.
+   * Position immediately without a read-after-write synchronous reflow, and adopt
+   * the resulting clamped follow intent.
    * @param element - scrolling element.
-   * @param metrics - geometry before positioning.
+   * @param metrics - geometry read prior to positioning.
    * @param top - requested offset, clamped to the measured range.
-   * @returns geometry after positioning.
+   * @returns clamped geometry after positioning.
    */
   jump(element: HTMLElement, metrics: ViewportMetrics, top: number): ViewportMetrics {
     const animated = this.animating;
     this.target = null;
+    this.cancelFrames();
     const target = Math.max(0, Math.min(metrics.floor, top));
+    const wrote = animated || target !== metrics.top;
     if (animated) element.scrollTo({ top: target, behavior: "instant" });
     else if (target !== metrics.top) element.scrollTop = target;
-    const landed = { ...metrics, top: element.scrollTop };
+    const landed: ViewportMetrics = { ...metrics, top: target };
     this.sampledTop = landed.top;
     this.following = this.nearBottom(landed);
+    if (wrote) this.scheduleSampleSync(element);
     return landed;
+  }
+
+  /**
+   * Batch one scroll-to-bottom pass inside `requestAnimationFrame` so geometry reads
+   * (`scrollHeight`, `scrollTop`, `clientHeight`) always complete strictly before
+   * writing `scrollTop`, coalescing multiple growth ticks within the same frame.
+   */
+  scheduleToBottom(element: HTMLElement, behavior: "instant" | "smooth"): void {
+    this.following = true;
+    if (typeof requestAnimationFrame !== "function") {
+      this.toBottom(element, scrollMetrics(element), behavior);
+      return;
+    }
+    if (this.pendingFollowBehavior !== "instant") {
+      this.pendingFollowBehavior = behavior;
+    }
+    if (this.followFrame !== null) return;
+    this.followFrame = requestAnimationFrame(() => {
+      const requested = this.pendingFollowBehavior ?? "instant";
+      this.followFrame = null;
+      this.pendingFollowBehavior = null;
+      if (!this.following || !element.isConnected) return;
+      const metrics = scrollMetrics(element);
+      this.toBottom(element, metrics, requested);
+    });
   }
 
   /**
@@ -165,10 +251,7 @@ export class ScrollFollow {
       (!this.animating && this.nearBottom(metrics))
     )
       return this.jump(element, metrics, metrics.floor);
-    if (
-      typeof matchMedia === "function" &&
-      matchMedia("(prefers-reduced-motion: reduce)").matches
-    ) {
+    if (prefersReducedMotion()) {
       return this.jump(element, metrics, metrics.floor);
     }
     if (this.target === null) {
@@ -184,6 +267,7 @@ export class ScrollFollow {
    * @param metrics - position at interruption.
    */
   interrupt(element: HTMLElement, metrics: ViewportMetrics): void {
+    this.cancelFrames();
     if (!this.animating) return;
     this.target = null;
     this.sampledTop = metrics.top;

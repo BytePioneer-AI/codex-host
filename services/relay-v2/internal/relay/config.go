@@ -1,0 +1,185 @@
+package relay
+
+import (
+	"crypto/tls"
+	"fmt"
+	"io/fs"
+	"net"
+	"net/url"
+	"strings"
+	"time"
+)
+
+// Config holds runtime configuration for the Relay v2 server.
+type Config struct {
+	Listen            string
+	DataDir           string
+	AccessKey         string
+	Open              bool
+	PublicURL         string
+	CDNBaseURL        string
+	WebDir            string
+	EmbeddedWebFS     fs.FS
+	TLSCert           string
+	TLSKey            string
+	TLSSelfSigned     bool
+	MaxConns          int
+	MaxClientsPerHost int
+	MaxStandbyPerHost int
+
+	// Timing parameters; zero values default to protocol specifications.
+	RegisterTimeout   time.Duration
+	HeartbeatInterval time.Duration
+	PairTimeout       time.Duration
+	FirstFrameTimeout time.Duration
+	DrainGracePeriod  time.Duration
+	WriteTimeout      time.Duration
+}
+
+// DefaultConfig returns a Config populated with Relay v2 protocol defaults.
+func DefaultConfig() Config {
+	return Config{
+		Listen:            ":8080",
+		DataDir:           "./data",
+		MaxConns:          DefaultMaxConns,
+		MaxClientsPerHost: DefaultMaxClientsHost,
+		MaxStandbyPerHost: DefaultMaxStandbyPerHost,
+		RegisterTimeout:   10 * time.Second,
+		HeartbeatInterval: 25 * time.Second,
+		PairTimeout:       10 * time.Second,
+		FirstFrameTimeout: 15 * time.Second,
+		DrainGracePeriod:  5 * time.Second,
+		WriteTimeout:      10 * time.Second,
+	}
+}
+
+func (c *Config) normalize() {
+	def := DefaultConfig()
+	if c.Listen == "" {
+		c.Listen = def.Listen
+	}
+	if c.MaxConns <= 0 {
+		c.MaxConns = def.MaxConns
+	}
+	if c.MaxClientsPerHost <= 0 {
+		c.MaxClientsPerHost = def.MaxClientsPerHost
+	}
+	if c.MaxStandbyPerHost <= 0 {
+		c.MaxStandbyPerHost = def.MaxStandbyPerHost
+	}
+	if c.RegisterTimeout <= 0 {
+		c.RegisterTimeout = def.RegisterTimeout
+	}
+	if c.HeartbeatInterval <= 0 {
+		c.HeartbeatInterval = def.HeartbeatInterval
+	}
+	if c.PairTimeout <= 0 {
+		c.PairTimeout = def.PairTimeout
+	}
+	if c.FirstFrameTimeout <= 0 {
+		c.FirstFrameTimeout = def.FirstFrameTimeout
+	}
+	if c.DrainGracePeriod <= 0 {
+		c.DrainGracePeriod = def.DrainGracePeriod
+	}
+	if c.WriteTimeout <= 0 {
+		c.WriteTimeout = def.WriteTimeout
+	}
+}
+
+// ResolveAccessKey returns the effective access key and whether access key enforcement is active.
+func ResolveAccessKey(cfg Config) (key string, required bool, err error) {
+	if cfg.Open {
+		return "", false, nil
+	}
+	if strings.TrimSpace(cfg.AccessKey) != "" {
+		return strings.TrimSpace(cfg.AccessKey), true, nil
+	}
+	key, err = LoadOrCreateAccessKey(cfg.DataDir)
+	if err != nil {
+		return "", false, err
+	}
+	return key, true, nil
+}
+
+// ResolveTLS loads explicit or self-signed TLS credentials when enabled.
+// Returns (nil, "", nil) when running in plain HTTP mode (e.g. behind a reverse proxy).
+func ResolveTLS(cfg Config) (*tls.Config, string, error) {
+	if cfg.TLSCert != "" || cfg.TLSKey != "" {
+		if cfg.TLSCert == "" || cfg.TLSKey == "" {
+			return nil, "", fmt.Errorf("both --tls-cert and --tls-key must be provided")
+		}
+		cert, err := tls.LoadX509KeyPair(cfg.TLSCert, cfg.TLSKey)
+		if err != nil {
+			return nil, "", fmt.Errorf("load TLS keypair: %w", err)
+		}
+		return &tls.Config{
+			MinVersion:   tls.VersionTLS12,
+			Certificates: []tls.Certificate{cert},
+		}, "", nil
+	}
+	if cfg.TLSSelfSigned {
+		cert, pin, err := LoadOrCreateSelfSignedTLS(cfg.DataDir, cfg.Listen, cfg.PublicURL)
+		if err != nil {
+			return nil, "", err
+		}
+		return &tls.Config{
+			MinVersion:   tls.VersionTLS12,
+			Certificates: []tls.Certificate{cert},
+		}, pin, nil
+	}
+	return nil, "", nil
+}
+
+// ResolveBaseURL computes the public base URL used for pairing links.
+func ResolveBaseURL(cfg Config) string {
+	if strings.TrimSpace(cfg.PublicURL) != "" {
+		return strings.TrimRight(strings.TrimSpace(cfg.PublicURL), "/")
+	}
+	scheme := "http"
+	if cfg.TLSSelfSigned || cfg.TLSCert != "" {
+		scheme = "https"
+	}
+	listen := cfg.Listen
+	if listen == "" {
+		listen = ":8080"
+	}
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return scheme + "://" + listen
+	}
+	if host == "" || host == "0.0.0.0" {
+		host = "127.0.0.1"
+	} else if host == "::" {
+		host = "::1"
+	}
+	hostPort := net.JoinHostPort(host, port)
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		if strings.Contains(host, ":") {
+			hostPort = "[" + host + "]"
+		} else {
+			hostPort = host
+		}
+	}
+	return scheme + "://" + hostPort
+}
+
+// FormatPairingLink builds the pairing URL with accessKey and optional pin placed strictly in the '#' fragment.
+func FormatPairingLink(baseURL, accessKey, pin string) string {
+	cleanBase := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if idx := strings.IndexByte(cleanBase, '#'); idx >= 0 {
+		cleanBase = cleanBase[:idx]
+	}
+
+	var parts []string
+	if accessKey != "" {
+		parts = append(parts, "accessKey="+url.QueryEscape(accessKey))
+	}
+	if pin != "" {
+		parts = append(parts, "pin="+url.QueryEscape(pin))
+	}
+	if len(parts) == 0 {
+		return cleanBase
+	}
+	return cleanBase + "#" + strings.Join(parts, "&")
+}

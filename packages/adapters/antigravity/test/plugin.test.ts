@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { describe, expect, it } from "vitest";
+import { startHarnessBrokerServer } from "@codexhost/harness-broker";
 
 import {
   ANTIGRAVITY_COMMAND_ENV,
@@ -64,6 +65,52 @@ if (process.argv.includes("--version")) {
 }
 
 describe("Antigravity plugin environment", () => {
+  it("reads the native catalog through Aqua when SSH started the shared Host", async () => {
+    const fixture = await recordingAgy();
+    const descriptorPath = path.join(fixture.cwd, "broker.json");
+    const socketPath =
+      process.platform === "win32"
+        ? `\\\\.\\pipe\\agy-catalog-${process.pid}`
+        : path.join(fixture.cwd, "broker.sock");
+    const native = createHarnessAdapter({
+      platform: "darwin",
+      managedRemoteHost: false,
+      environment: {
+        ...environmentWithoutSwitch(),
+        CODEXHOST_UPDATE_SERVICE: undefined,
+        [ANTIGRAVITY_COMMAND_ENV]: fixture.command,
+      },
+    });
+    const server = await startHarnessBrokerServer({ descriptorPath, socketPath, adapter: native });
+    const client = createHarnessAdapter({
+      platform: "darwin",
+      managedRemoteHost: false,
+      brokerDescriptorPath: descriptorPath,
+      environment: {
+        SSH_CONNECTION: "ssh",
+        CODEXHOST_UPDATE_SERVICE: "1",
+        HOME: fixture.cwd,
+        PATH: "",
+        [ANTIGRAVITY_COMMAND_ENV]: path.join(fixture.cwd, "missing-agy"),
+      },
+    });
+    try {
+      const result = await client.inspect({ cwd: fixture.cwd, refresh: true });
+      expect(result.status).toBe("ready");
+      expect(await fixture.recorded()).toBe("true");
+      const opened = await client.open({ kind: "create", cwd: fixture.cwd });
+      if (!opened.ok) throw new Error(opened.error.message);
+      await expect(opened.value.readBackgroundWork?.()).resolves.toBe(false);
+      await expect(opened.value.readAccountCredits?.()).resolves.toBeNull();
+      await opened.value.close();
+    } finally {
+      await client.close();
+      await server.close();
+      await native.close();
+      await fixture.cleanup();
+    }
+  });
+
   it("switches off the native self-updater for Host-started agy on Windows", () => {
     const environment = { PATH: "C:\\tools" };
     expect(antigravityProcessEnvironment(environment, "win32")).toEqual({

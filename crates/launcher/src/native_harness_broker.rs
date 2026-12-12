@@ -4,8 +4,8 @@ use std::path::PathBuf;
 #[cfg(target_os = "macos")]
 use codexhost_platform::{
     NativeHarnessBrokerInstallOutcome, NativeHarnessBrokerObservedState, NativeHarnessBrokerPaths,
-    inspect_native_harness_broker, install_native_harness_broker, stop_native_harness_broker,
-    uninstall_native_harness_broker,
+    inspect_native_harness_broker, install_native_harness_broker, prepare_native_harness_broker,
+    stop_native_harness_broker, uninstall_native_harness_broker,
 };
 
 #[cfg(target_os = "macos")]
@@ -15,6 +15,7 @@ use crate::system_proxy_environment::launcher_proxy_environment;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NativeHarnessBrokerCliCommand {
+    Prepare,
     Install,
     Status,
     Stop,
@@ -46,7 +47,7 @@ pub fn native_harness_broker_usage_requested(arguments: &[String]) -> bool {
     match arguments.first().map(String::as_str) {
         None | Some("--help" | "-h" | "help") => true,
         Some(first) if first.starts_with('-') => is_wrapper_injected_runtime_options(arguments),
-        Some("install" | "status" | "stop" | "uninstall") => arguments[1..]
+        Some("prepare" | "install" | "status" | "stop" | "uninstall") => arguments[1..]
             .iter()
             .any(|argument| argument == "--help" || argument == "-h"),
         Some(_) => false,
@@ -75,12 +76,13 @@ pub fn parse_native_harness_broker_cli(
         return Err(NATIVE_HARNESS_BROKER_USAGE.to_owned());
     };
     let command = match command.as_str() {
+        "prepare" => NativeHarnessBrokerCliCommand::Prepare,
         "install" => NativeHarnessBrokerCliCommand::Install,
         "status" => NativeHarnessBrokerCliCommand::Status,
         "stop" => NativeHarnessBrokerCliCommand::Stop,
         "uninstall" => NativeHarnessBrokerCliCommand::Uninstall,
         unknown => Err(format!(
-            "unknown native Harness broker command '{unknown}'; expected install, status, stop, or uninstall"
+            "unknown native Harness broker command '{unknown}'; expected prepare, install, status, stop, or uninstall"
         ))?,
     };
     let mut node = None;
@@ -167,6 +169,9 @@ fn run_parsed_native_harness_broker_cli(cli: NativeHarnessBrokerCli) -> Result<(
         })
         .collect::<Result<Vec<_>, _>>()?;
     match cli.command {
+        NativeHarnessBrokerCliCommand::Prepare => {
+            prepare_native_harness_broker(paths, &proxy_environment)?;
+        }
         NativeHarnessBrokerCliCommand::Install => {
             let outcome = install_native_harness_broker(paths, &proxy_environment)?;
             let state = match outcome {
@@ -378,6 +383,7 @@ mod tests {
     #[test]
     fn parses_the_broker_lifecycle_commands_without_accepting_extra_arguments() {
         for (argument, expected) in [
+            ("prepare", NativeHarnessBrokerCliCommand::Prepare),
             ("install", NativeHarnessBrokerCliCommand::Install),
             ("status", NativeHarnessBrokerCliCommand::Status),
             ("stop", NativeHarnessBrokerCliCommand::Stop),

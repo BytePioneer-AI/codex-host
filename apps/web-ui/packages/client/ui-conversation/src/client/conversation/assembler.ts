@@ -156,6 +156,109 @@ function mergeMatches(
   return merged;
 }
 
+type MergeableTextDeltaChunk =
+  | { readonly type: "text-delta"; readonly index: number; readonly text: string }
+  | { readonly type: "reasoning-delta"; readonly index: number; readonly text: string };
+
+interface ActiveCoalescedChunk {
+  readonly key: number;
+  readonly attemptId: LlmAttemptId;
+  lastOrder: number;
+  record: SessionTransientEventEntry;
+  chunk: MergeableTextDeltaChunk;
+  readonly contexts: readonly InternalContext[];
+}
+
+function asMergeableTextChunk(
+  entry: SessionEventLikeEntry,
+): { readonly entry: SessionTransientEventEntry; readonly chunk: MergeableTextDeltaChunk } | null {
+  if (entry.type !== "transient") return null;
+  const chunk = entry.event.data.chunk;
+  if (chunk.type !== "text-delta" && chunk.type !== "reasoning-delta") return null;
+  return { entry, chunk };
+}
+
+function canCoalesceLiveTextEntries(
+  prev: SessionTransientEventEntry,
+  prevChunk: MergeableTextDeltaChunk,
+  next: SessionTransientEventEntry,
+  nextChunk: MergeableTextDeltaChunk,
+): boolean {
+  if (
+    Math.floor(prev.event.seq) !== Math.floor(next.event.seq) ||
+    prev.event.data.attemptId !== next.event.data.attemptId ||
+    prev.event.data.turn !== next.event.data.turn ||
+    prev.event.data.step !== next.event.data.step ||
+    prevChunk.type !== nextChunk.type ||
+    prevChunk.index !== nextChunk.index
+  ) {
+    return false;
+  }
+  // Keep the first visible token's timestamp/seq distinct from a leading whitespace-only chunk
+  // so mid-stream replays preserve exact firstVisibleTime and turn-process visibility.
+  if (prevChunk.text.trim() === "" && nextChunk.text.trim() !== "") return false;
+  return true;
+}
+
+function coalesceSortedWindowEntries(entries: readonly SessionEventLikeEntry[]): {
+  readonly entries: SessionEventLikeEntry[];
+  readonly tailLastOrder: number | undefined;
+} {
+  const result: SessionEventLikeEntry[] = [];
+  let tailLastOrder: number | undefined;
+  let index = 0;
+  while (index < entries.length) {
+    const entry = entries[index]!;
+    const first = asMergeableTextChunk(entry);
+    if (first === null) {
+      result.push(entry);
+      tailLastOrder = undefined;
+      index += 1;
+      continue;
+    }
+    let lastOrder = first.entry.event.order;
+    let combinedText = first.chunk.text;
+    let parts: string[] | undefined;
+    let nextIndex = index + 1;
+    while (nextIndex < entries.length) {
+      const candidate = asMergeableTextChunk(entries[nextIndex]!);
+      if (candidate === null) break;
+      const currentChunk: MergeableTextDeltaChunk =
+        parts === undefined
+          ? first.chunk
+          : { type: first.chunk.type, index: first.chunk.index, text: combinedText };
+      if (!canCoalesceLiveTextEntries(first.entry, currentChunk, candidate.entry, candidate.chunk))
+        break;
+      if (parts === undefined) parts = [first.chunk.text];
+      parts.push(candidate.chunk.text);
+      combinedText = candidate.chunk.text.trim() !== "" ? "x" : combinedText;
+      lastOrder = candidate.entry.event.order;
+      nextIndex += 1;
+    }
+    if (parts === undefined) {
+      result.push(entry);
+    } else {
+      const mergedChunk: MergeableTextDeltaChunk =
+        first.chunk.type === "text-delta"
+          ? { type: "text-delta", index: first.chunk.index, text: parts.join("") }
+          : { type: "reasoning-delta", index: first.chunk.index, text: parts.join("") };
+      result.push({
+        type: "transient",
+        event: {
+          ...first.entry.event,
+          data: {
+            ...first.entry.event.data,
+            chunk: mergedChunk,
+          },
+        },
+      });
+    }
+    tailLastOrder = lastOrder;
+    index = nextIndex;
+  }
+  return { entries: result, tailLastOrder };
+}
+
 function conversationMatch(
   input: SessionEventLikeEntry,
   role: ConversationMatch["role"],
@@ -209,6 +312,7 @@ export class ConversationNodeAssembler implements ConversationViewSnapshotStore 
   private readonly groups = new Map<string, GroupState>();
   private readonly pendingGroupStores = new Set<ConversationGroupStore<unknown>>();
   private readonly activeTargets = new Set<string>();
+  private activeCoalesced: ActiveCoalescedChunk | undefined;
   private hasMore = false;
   private replacePending = true;
   private timelineDirty = true;
@@ -256,8 +360,10 @@ export class ConversationNodeAssembler implements ConversationViewSnapshotStore 
     this.dirtyByTarget.clear();
     this.revised.clear();
     this.dependents.clear();
+    this.activeCoalesced = undefined;
     this.hasMore = hasMore;
-    const sorted = [...entries].sort((left, right) => compareEvents(left.event, right.event));
+    const sortedRaw = [...entries].sort((left, right) => compareEvents(left.event, right.event));
+    const { entries: sorted, tailLastOrder } = coalesceSortedWindowEntries(sortedRaw);
     for (const entry of sorted) this.inputs.set(eventKey(entry.event), entry);
     this.locationIndex.rebuild(sorted);
     this.timelineDirty = true;
@@ -265,12 +371,18 @@ export class ConversationNodeAssembler implements ConversationViewSnapshotStore 
     this.replayDependencies();
     this.revised.clear();
     for (const context of this.contexts.values()) this.markDirty(context);
+    const tailEntry = sorted.at(-1);
+    if (tailEntry !== undefined) {
+      this.armActiveCoalesced(tailEntry, tailLastOrder);
+    }
     this.replacePending = true;
     return "immediate";
   }
 
   /**
    * Add one contiguous live tail event without scanning existing Contexts.
+   * Adjacent same-block streaming text/reasoning deltas coalesce in-place to keep
+   * input maps and Context match arrays O(1) across long streaming replies.
    * @param record - appended Session event entry.
    * @returns highest requested publication cadence.
    */
@@ -278,6 +390,24 @@ export class ConversationNodeAssembler implements ConversationViewSnapshotStore 
     const event = record.event;
     const key = eventKey(event);
     if (this.inputs.has(key)) return "none";
+    const active = this.activeCoalesced;
+    if (
+      active !== undefined &&
+      record.type === "transient" &&
+      record.event.data.attemptId === active.attemptId &&
+      record.event.order <= active.lastOrder
+    ) {
+      return "none";
+    }
+    const incoming = asMergeableTextChunk(record);
+    if (
+      incoming !== null &&
+      active !== undefined &&
+      canCoalesceLiveTextEntries(active.record, active.chunk, incoming.entry, incoming.chunk)
+    ) {
+      return this.coalesceAppend(active, incoming.entry, incoming.chunk);
+    }
+    this.activeCoalesced = undefined;
     if (this.revised.size > 0) this.revised.clear();
     this.inputs.set(key, record);
     let publication: ConversationPublication = "none";
@@ -296,6 +426,95 @@ export class ConversationNodeAssembler implements ConversationViewSnapshotStore 
     publication = maximumPublication(publication, this.matchInput(record));
     if (this.replayRevisedDependents()) publication = "immediate";
     if (this.revised.size > 0) this.revised.clear();
+    if (incoming !== null) {
+      this.armActiveCoalesced(incoming.entry, incoming.entry.event.order);
+    }
+    return publication;
+  }
+
+  private armActiveCoalesced(entry: SessionEventLikeEntry, lastOrder?: number): void {
+    const mergeable = asMergeableTextChunk(entry);
+    if (mergeable === null) return;
+    const key = eventKey(mergeable.entry.event);
+    const owners = this.contextsByEventKey.get(key);
+    if (owners === undefined || owners.length === 0) return;
+    for (const context of owners) {
+      const tail = context.matches.at(-1);
+      if (tail === undefined || tail.event !== mergeable.entry.event || tail.role !== "update") {
+        return;
+      }
+    }
+    this.activeCoalesced = {
+      key,
+      attemptId: mergeable.entry.event.data.attemptId,
+      lastOrder: lastOrder ?? mergeable.entry.event.order,
+      record: mergeable.entry,
+      chunk: mergeable.chunk,
+      contexts: [...owners],
+    };
+  }
+
+  private coalesceAppend(
+    active: ActiveCoalescedChunk,
+    incoming: SessionTransientEventEntry,
+    incomingChunk: MergeableTextDeltaChunk,
+  ): ConversationPublication {
+    if (this.revised.size > 0) this.revised.clear();
+    const mergedText = active.chunk.text + incomingChunk.text;
+    const mergedChunk: MergeableTextDeltaChunk =
+      active.chunk.type === "text-delta"
+        ? { type: "text-delta", index: active.chunk.index, text: mergedText }
+        : { type: "reasoning-delta", index: active.chunk.index, text: mergedText };
+    const mergedRecord: SessionTransientEventEntry = {
+      type: "transient",
+      event: {
+        ...active.record.event,
+        data: {
+          ...active.record.event.data,
+          chunk: mergedChunk,
+        },
+      },
+    };
+    active.record = mergedRecord;
+    active.chunk = mergedChunk;
+    active.lastOrder = incoming.event.order;
+    this.inputs.set(active.key, mergedRecord);
+
+    let publication: ConversationPublication = "none";
+    for (const context of active.contexts) {
+      const lastIndex = context.matches.length - 1;
+      const lastMatch = context.matches[lastIndex];
+      if (lastMatch === undefined) continue;
+      context.matches[lastIndex] = {
+        event: mergedRecord.event,
+        role: lastMatch.role,
+        location: lastMatch.location,
+      };
+      const deltaMatch: ConversationMatch = {
+        event: incoming.event,
+        role: lastMatch.role,
+        location: lastMatch.location,
+      };
+      if (context.state !== undefined) {
+        const typed = contextSnapshot(context) as ConversationNodeContext & {
+          readonly state: unknown;
+        };
+        context.state = requireState(
+          context.definition,
+          "update",
+          context.definition.update(typed, deltaMatch),
+        );
+        context.revision++;
+        this.revised.add(context);
+      }
+      this.markDirty(context);
+      publication = maximumPublication(
+        publication,
+        context.definition.publication?.(deltaMatch) ?? "immediate",
+      );
+    }
+    if (this.replayRevisedDependents()) publication = "immediate";
+    if (this.revised.size > 0) this.revised.clear();
     return publication;
   }
 
@@ -311,6 +530,7 @@ export class ConversationNodeAssembler implements ConversationViewSnapshotStore 
     attemptId: LlmAttemptId,
     entry?: SessionAssistantSettlementEntry,
   ): ConversationPublication {
+    this.activeCoalesced = undefined;
     this.revised.clear();
     const retired = [...this.inputs.values()].filter(
       (candidate): candidate is SessionTransientEventEntry =>
@@ -349,6 +569,7 @@ export class ConversationNodeAssembler implements ConversationViewSnapshotStore 
    * @returns highest requested publication cadence.
    */
   prepend(entries: readonly SessionEventLikeEntry[], hasMore: boolean): ConversationPublication {
+    this.activeCoalesced = undefined;
     this.revised.clear();
     let publication: ConversationPublication = "none";
     const previousHasMore = this.hasMore;

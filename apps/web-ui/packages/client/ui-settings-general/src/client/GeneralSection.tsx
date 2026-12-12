@@ -31,6 +31,8 @@ const GENERAL_GROUPS: readonly PreferenceGroupSpec[] = [
       "developer-tools",
       "shortcuts",
       "link-opening",
+      "browser-search-engine",
+      "browser-address-opening",
       "composer-enter",
       "codexhost.voice",
     ],
@@ -44,7 +46,7 @@ const APPEARANCE_GROUPS: readonly PreferenceGroupSpec[] = [
   },
   {
     title: "appearance.typographyAndZoom",
-    items: ["font-size", "codexhost.shell-zoom"],
+    items: ["font-size", "ui-font", "code-font", "codexhost.shell-zoom"],
   },
   {
     title: "appearance.sidebarAndSessions",

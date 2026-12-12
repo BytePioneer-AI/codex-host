@@ -14,6 +14,7 @@ import { FakeChHost, startFakeChDebugger } from "./support/ch-host.ts";
 import { PNG } from "./support/image.ts";
 import { startServer } from "./support/server.ts";
 import { fakeTailscale, RUNNING, serveStatus } from "./support/tailscale.ts";
+import { TAILSCALE_TRUST_REFRESH_MS } from "../src/tailscale-serve.ts";
 
 const LOCAL_TOKEN = "local-token-for-http-tests";
 
@@ -116,6 +117,11 @@ it("signs in with links, cookies, and bearer tokens, keeping the access token ou
   assert.equal(anonymous.status, 401);
   assert.match(anonymous.body, /Access token/u);
   assert.match(anonymous.body, /#token=/u);
+  assert.match(
+    anonymous.body,
+    /<link rel="apple-touch-icon" sizes="180x180" href="\/apple-touch-icon\.png">/u,
+  );
+  assert.match(anonymous.body, /<link rel="manifest" href="\/manifest\.webmanifest">/u);
   assert.equal(anonymous.headers["set-cookie"], undefined);
   assert.equal(anonymous.headers["x-content-type-options"], "nosniff");
   assert.equal(anonymous.headers["content-security-policy"], "frame-ancestors 'self'");
@@ -124,7 +130,33 @@ it("signs in with links, cookies, and bearer tokens, keeping the access token ou
     /访问令牌/u,
   );
   assert.equal((await send(base, "/api/auth/status")).status, 401);
-  assert.equal((await send(base, "/manifest.webmanifest")).status, 200);
+  const manifestRes = await send(base, "/manifest.webmanifest");
+  assert.equal(manifestRes.status, 200);
+  assert.match(String(manifestRes.headers["content-type"]), /^application\/manifest\+json/u);
+  for (const iconPath of [
+    "/apple-touch-icon.png",
+    "/apple-touch-icon-precomposed.png",
+    "/apple-touch-icon-180x180.png",
+    "/apple-touch-icon-180x180-precomposed.png",
+    "/icon-192.png",
+    "/icon-512.png",
+  ]) {
+    const iconRes = await fetch(new URL(iconPath, base));
+    assert.equal(iconRes.status, 200, `${iconPath} must be served unauthenticated`);
+    assert.equal(iconRes.headers.get("content-type"), "image/png");
+    const iconBytes = Buffer.from(await iconRes.arrayBuffer());
+    assert.deepEqual(
+      iconBytes.subarray(0, 8),
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      `${iconPath} must be a valid PNG`,
+    );
+  }
+  const faviconSvg = await send(base, "/favicon.svg");
+  assert.equal(faviconSvg.status, 200);
+  assert.equal(faviconSvg.headers["content-type"], "image/svg+xml");
+  const faviconIco = await fetch(new URL("/favicon.ico", base));
+  assert.equal(faviconIco.status, 200);
+  assert.equal(faviconIco.headers.get("content-type"), "image/x-icon");
 
   // Local link: the local token signs in through the query string, on this computer only.
   const local = await send(base, `/?token=${LOCAL_TOKEN}&session=s`);
@@ -473,11 +505,12 @@ it("trusts forwarding headers only from a configured proxy", async (t) => {
 
 it(
   "refreshes Serve trust on page reads and withdraws it within 30 seconds",
-  { timeout: 90_000 },
+  { timeout: 15_000 },
   async (t) => {
+    assert.equal(TAILSCALE_TRUST_REFRESH_MS, 30_000);
     const cli = fakeTailscale(t);
     cli.set(RUNNING);
-    const { base, access } = await start(t, [], cli.environment);
+    const { base, access } = await start(t, ["--tailscale-refresh-ms", "50"], cli.environment);
     const { secret } = await access();
     const forwarded = {
       "x-forwarded-for": "100.64.0.1",
@@ -527,7 +560,13 @@ it(
     assert.equal((await login(forwarded)).status, 429);
     assert.equal((await login({ ...forwarded, "x-forwarded-for": "100.64.0.2" })).status, 200);
     cli.set(RUNNING);
-    await new Promise((done) => setTimeout(done, 31_000));
+    const deadline = Date.now() + 5_000;
+    while (
+      (await login({ ...forwarded, origin: "https://phone.example" })).status !== 403 &&
+      Date.now() < deadline
+    ) {
+      await new Promise((done) => setTimeout(done, 25));
+    }
     const revoked = await login(forwarded);
     assert.equal(revoked.status, 200);
     assert.doesNotMatch(String(revoked.headers["set-cookie"]), /Secure/u);

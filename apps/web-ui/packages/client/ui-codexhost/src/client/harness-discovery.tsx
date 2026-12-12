@@ -9,12 +9,9 @@ import type {
   InputTriggerCandidate,
   InputTriggerPick,
 } from "@deepseek-ai/dsh-client-ui-input-trigger/client";
-import {
-  formatDelegationMentionLink,
-  REMOTE_PEER_HOST_ID_PREFIX,
-  type HarnessCommandDescriptor,
-  type HarnessCommandCatalog,
-} from "@codexhost/shared-contracts";
+import { formatDelegationMentionLink } from "@codexhost/shared-contracts/mentions";
+import { REMOTE_PEER_HOST_ID_PREFIX } from "@codexhost/shared-contracts/remote-peers";
+import type { HarnessCommandDescriptor, HarnessCommandCatalog } from "@codexhost/shared-contracts";
 import {
   harnessIconSources,
   RemotePluginIcon,

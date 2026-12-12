@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { hostRequestManager } from "../src/console/api.js";
+import { hostRequestManager, subscribeHarnessInspectionChanged } from "../src/console/api.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -28,6 +28,35 @@ it("connects Console sorting subscriptions to EventSource and closes them", () =
   });
   remove?.();
   expect(sources[0]?.close).toHaveBeenCalledOnce();
+});
+
+it("resyncs inspection events on the first open and after reconnect", () => {
+  const addEventListener = vi.fn();
+  const close = vi.fn();
+  const source = { onopen: () => {}, addEventListener, close };
+  vi.stubGlobal(
+    "EventSource",
+    vi.fn(function () {
+      return source;
+    }),
+  );
+  const listener = vi.fn();
+  const unsubscribe = subscribeHarnessInspectionChanged(listener);
+  source.onopen();
+  expect(listener.mock.calls).toEqual([[]]);
+  const [type, receive] = addEventListener.mock.calls[0]!;
+  expect(type).toBe("harness-inspection-changed");
+  receive({
+    data: JSON.stringify({
+      type,
+      cursor: { epoch: "63cbd3b0-4157-4c33-b92f-de0014d3415b", sequence: 1 },
+      harnessId: "pi",
+    }),
+  });
+  source.onopen();
+  expect(listener.mock.calls).toEqual([[], ["pi"], []]);
+  unsubscribe();
+  expect(close).toHaveBeenCalledOnce();
 });
 
 it("negotiates Console transport before requesting Host sorting capability", async () => {

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { CopilotClient, CopilotSession, SessionEvent } from "@github/copilot-sdk";
+import type { CopilotClient, CopilotSession, SessionEvent } from "@microsoft/copilot-sdk";
 import {
   HarnessOutputChannel,
   unsupportedSteer,
@@ -171,44 +171,50 @@ export class CopilotHarnessSession implements HarnessSession {
       const handlers = {
         workingDirectory: this.input.cwd,
         enableConfigDiscovery: true,
-        streaming: true,
-        onEvent: (event: SessionEvent) => this.receive(event),
-        onPermissionRequest: (request: Parameters<CopilotInteractions["permission"]>[1]) => {
-          if (!this.active || this.closed || this.active.cancelling)
-            return Promise.resolve({ kind: "user-not-available" as const });
-          const active = this.active;
-          return active.identity.promise.then(() => {
+        events: {
+          streaming: true,
+          onEvent: (event: SessionEvent) => this.receive(event),
+        },
+        permissions: {
+          onRequest: (request: Parameters<CopilotInteractions["permission"]>[1]) => {
+            if (!this.active || this.closed || this.active.cancelling)
+              return Promise.resolve({ kind: "user-not-available" as const });
+            const active = this.active;
+            return active.identity.promise.then(() => {
+              if (this.active !== active || this.closed || active.cancelling)
+                return { kind: "user-not-available" as const };
+              return this.interactions.permission(active.id, request);
+            });
+          },
+          ...(this.unattended ? { sandbox: { enabled: false } } : {}),
+        },
+        interaction: {
+          onUserInputRequest: (request: Parameters<CopilotInteractions["question"]>[1]) => {
+            if (!this.active || this.closed || this.active.cancelling)
+              return Promise.reject(new Error("Copilot has no active question context"));
+            const active = this.active;
+            return active.identity.promise.then(() => {
+              if (this.active !== active || this.closed || active.cancelling)
+                throw new Error("Copilot question context ended");
+              return this.interactions.question(active.id, request);
+            });
+          },
+          onElicitationRequest: async (
+            request: Parameters<CopilotInteractions["elicitation"]>[1],
+          ) => {
+            const active = this.active;
+            if (!active || this.closed || active.cancelling) return { action: "cancel" as const };
+            await active.identity.promise;
             if (this.active !== active || this.closed || active.cancelling)
-              return { kind: "user-not-available" as const };
-            return this.interactions.permission(active.id, request);
-          });
+              return { action: "cancel" as const };
+            try {
+              return await this.interactions.elicitation(active.id, request);
+            } catch (error) {
+              this.fault(error, "interaction");
+              return { action: "cancel" as const };
+            }
+          },
         },
-        onUserInputRequest: (request: Parameters<CopilotInteractions["question"]>[1]) => {
-          if (!this.active || this.closed || this.active.cancelling)
-            return Promise.reject(new Error("Copilot has no active question context"));
-          const active = this.active;
-          return active.identity.promise.then(() => {
-            if (this.active !== active || this.closed || active.cancelling)
-              throw new Error("Copilot question context ended");
-            return this.interactions.question(active.id, request);
-          });
-        },
-        onElicitationRequest: async (
-          request: Parameters<CopilotInteractions["elicitation"]>[1],
-        ) => {
-          const active = this.active;
-          if (!active || this.closed || active.cancelling) return { action: "cancel" as const };
-          await active.identity.promise;
-          if (this.active !== active || this.closed || active.cancelling)
-            return { action: "cancel" as const };
-          try {
-            return await this.interactions.elicitation(active.id, request);
-          } catch (error) {
-            this.fault(error, "interaction");
-            return { action: "cancel" as const };
-          }
-        },
-        ...(this.unattended ? { sandboxConfig: { enabled: false } } : {}),
       };
       if (this.closed) throw new Error("Copilot session closed during initialization");
       if (this.input.kind === "create") this.draftCleanupNeeded = true;

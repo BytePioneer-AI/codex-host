@@ -5,6 +5,7 @@ import {
   groupCliListParamsSchema,
   groupCliListResultSchema,
   groupCliRebindMemberParamsSchema,
+  groupCliResetMemberParamsSchema,
   groupMemberHandleSchema,
   groupMemberIdSchema,
   groupRoomIdSchema,
@@ -15,6 +16,9 @@ import {
   groupsReadMessagesParamsSchema,
   groupsReadMessagesResultSchema,
   groupsRebindMemberResultSchema,
+  groupsResetMemberResultSchema,
+  groupsResetMembersParamsSchema,
+  groupsResetMembersResultSchema,
   groupsUpdateMemoryParamsSchema,
   groupsUpdateMemoryResultSchema,
   groupUtf8ByteLength,
@@ -23,6 +27,8 @@ import {
   type GroupMessage,
   type GroupsReadMemoryResult,
   type GroupsRebindMemberResult,
+  type GroupsResetMemberResult,
+  type GroupsResetMembersResult,
   type GroupsUpdateMemoryResult,
   type HostThreadId,
 } from "@codexhost/shared-contracts";
@@ -34,7 +40,9 @@ import type { GroupRoomHost } from "./group-room-host.js";
 export const GROUP_CLI_LIST = "/v1/group/list";
 export const GROUP_CLI_READ = "/v1/group/read";
 export const GROUP_CLI_POST = "/v1/group/post";
+export const GROUP_CLI_RESET = "/v1/group/reset";
 export const GROUP_CLI_MEMBER_REBIND = "/v1/group/member/rebind";
+export const GROUP_CLI_MEMBER_RESET = "/v1/group/member/reset";
 export const GROUP_CLI_MEMORY_READ = "/v1/group/memory/read";
 export const GROUP_CLI_MEMORY_UPDATE = "/v1/group/memory/update";
 export type GroupCliApi = Pick<
@@ -45,6 +53,8 @@ export type GroupCliApi = Pick<
   | "updateMemoryFromCli"
   | "postFromCli"
   | "rebindMemberFromCli"
+  | "resetMember"
+  | "resetMembers"
 > & {
   activeNativeThreadIds(): readonly string[];
 };
@@ -98,6 +108,17 @@ function resolveAgentThreadId(
   return threadId;
 }
 
+function parseMemberTarget(raw: string): { memberId: string } | { memberHandle: string } {
+  if (raw.startsWith("@")) {
+    const handle = groupMemberHandleSchema.safeParse(raw.slice(1).toLowerCase());
+    if (!handle.success) throw invalid("--member requires @handle or member UUID");
+    return { memberHandle: handle.data };
+  }
+  const id = groupMemberIdSchema.safeParse(raw);
+  if (!id.success) throw invalid("--member requires @handle or member UUID");
+  return { memberId: id.data };
+}
+
 export function routeGroupCliRequest(
   api: GroupCliApi | undefined,
   route: string,
@@ -128,6 +149,24 @@ export function routeGroupCliRequest(
       throw invalid(parsed.error.issues[0]?.message ?? "Invalid group member rebind parameters");
     }
     return api.rebindMemberFromCli(parsed.data);
+  }
+  if (route === GROUP_CLI_MEMBER_RESET) {
+    if (auth?.kind === "agent") {
+      throw new DelegationControlError("FORBIDDEN", "Group members cannot reset room seats");
+    }
+    const parsed = groupCliResetMemberParamsSchema.safeParse(body);
+    if (!parsed.success) {
+      throw invalid(parsed.error.issues[0]?.message ?? "Invalid group member reset parameters");
+    }
+    return api.resetMember(parsed.data);
+  }
+  if (route === GROUP_CLI_RESET) {
+    if (auth?.kind === "agent") {
+      throw new DelegationControlError("FORBIDDEN", "Group members cannot reset room seats");
+    }
+    const parsed = groupsResetMembersParamsSchema.safeParse(body);
+    if (!parsed.success) throw invalid("Invalid group reset parameters");
+    return api.resetMembers(parsed.data);
   }
   if (route === GROUP_CLI_MEMORY_READ) {
     const { callerThreadId, ...params } = body;
@@ -197,6 +236,25 @@ function formatRebind(result: GroupsRebindMemberResult): string {
   return `Rebound @${member.handle} [${member.memberId}] in ${room.roomId}: ${previousThreadId} -> ${member.threadId} (${member.harnessId}, rosterVersion=${room.rosterVersion}, lastDeliveredSeq=${member.lastDeliveredSeq}, awakened=${awakened})`;
 }
 
+function formatResetMember(result: GroupsResetMemberResult): string {
+  const { member, previousThreadId, room } = result;
+  return `Reset @${member.handle} [${member.memberId}] in ${room.roomId}: ${previousThreadId} -> ${member.threadId} (${member.harnessId}, rosterVersion=${room.rosterVersion}, lastDeliveredSeq=${member.lastDeliveredSeq})`;
+}
+
+function formatResetMembers(result: GroupsResetMembersResult): string {
+  const lines = [
+    `Reset ${result.reset.length} member session(s) in ${result.room.roomId}`,
+    ...result.reset.map((entry) => `reset: @${entry.displayName} [${entry.memberId}]`),
+    ...result.skipped.map(
+      (entry) => `skipped: @${entry.displayName} [${entry.memberId}]: ${entry.reason}`,
+    ),
+    ...result.failed.map(
+      (entry) => `failed: @${entry.displayName} [${entry.memberId}]: ${entry.message}`,
+    ),
+  ];
+  return lines.join("\n");
+}
+
 function formatMemoryRead(result: GroupsReadMemoryResult): string {
   const header = `roomId: ${result.roomId}\nmemoryVersion: ${result.memoryVersion}\nupdatedAt: ${result.updatedAt}\n---`;
   return result.content.trim().length > 0 ? `${header}\n${result.content}` : `${header}\n(empty)`;
@@ -253,31 +311,45 @@ export async function runGroupCli(input: {
     return renderOutput(format, result, result.rooms.map(formatRoomEntry).join("\n"));
   }
 
+  if (input.command === "reset") {
+    const { positionals, options } = parseDelegationArguments(input.arguments);
+    const roomId = groupRoomIdSchema.safeParse(positionals[0]);
+    if (positionals.length !== 1 || !roomId.success) throw invalid("Provide one Group Room UUID");
+    const format = parseFormat(options);
+    assertAllowedOptions(options, new Set());
+    const result = groupsResetMembersResultSchema.parse(
+      await input.request(GROUP_CLI_RESET, { roomId: roomId.data }),
+    );
+    return renderOutput(format, result, formatResetMembers(result));
+  }
+
   if (input.command === "member") {
     const [subcommand, ...subArgs] = input.arguments;
-    if (subcommand !== "rebind") {
-      throw invalid("Use group member rebind; see group member --help");
+    if (subcommand !== "rebind" && subcommand !== "reset") {
+      throw invalid("Use group member rebind or group member reset; see group member --help");
     }
     const { positionals, options } = parseDelegationArguments(subArgs);
     const roomId = groupRoomIdSchema.safeParse(positionals[0]);
     if (positionals.length !== 1 || !roomId.success) throw invalid("Provide one Group Room UUID");
     const format = parseFormat(options);
-    assertAllowedOptions(options, new Set(["--member", "--thread", "--redeliver-from", "--note"]));
     const rawMember = options.get("--member");
+    if (subcommand === "reset") {
+      assertAllowedOptions(options, new Set(["--member"]));
+      if (!rawMember) throw invalid("group member reset requires --member");
+      const result = groupsResetMemberResultSchema.parse(
+        await input.request(GROUP_CLI_MEMBER_RESET, {
+          roomId: roomId.data,
+          ...parseMemberTarget(rawMember),
+        }),
+      );
+      return renderOutput(format, result, formatResetMember(result));
+    }
+    assertAllowedOptions(options, new Set(["--member", "--thread", "--redeliver-from", "--note"]));
     const rawThread = options.get("--thread");
     if (!rawMember || !rawThread) {
       throw invalid("group member rebind requires --member and --thread");
     }
-    let memberTarget: { memberId: string } | { memberHandle: string };
-    if (rawMember.startsWith("@")) {
-      const handle = groupMemberHandleSchema.safeParse(rawMember.slice(1).toLowerCase());
-      if (!handle.success) throw invalid("--member requires @handle or member UUID");
-      memberTarget = { memberHandle: handle.data };
-    } else {
-      const id = groupMemberIdSchema.safeParse(rawMember);
-      if (!id.success) throw invalid("--member requires @handle or member UUID");
-      memberTarget = { memberId: id.data };
-    }
+    const memberTarget = parseMemberTarget(rawMember);
     const threadId = normalizeGroupThreadId(rawThread);
     const rawRedeliver = options.get("--redeliver-from");
     let redeliverFrom: number | undefined;
@@ -375,7 +447,7 @@ export async function runGroupCli(input: {
   const post = input.command === "post";
   if (!post && input.command !== "read")
     throw invalid(
-      "Use group list, group read, group post, group member rebind or group memory; see group --help",
+      "Use group list, group read, group post, group reset, group member rebind, group member reset or group memory; see group --help",
     );
   const { positionals, options, repeated } = parseDelegationArguments(
     input.arguments,

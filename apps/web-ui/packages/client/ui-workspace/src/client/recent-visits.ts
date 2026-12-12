@@ -9,7 +9,7 @@ import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import { RecentVisitCache, type RecentVisit } from "./recent-visit-cache.ts";
-import { sessionActivity } from "./tree.ts";
+import { delegatedChildrenByParent, sessionActivity } from "./tree.ts";
 
 export type { RecentVisit } from "./recent-visit-cache.ts";
 
@@ -149,6 +149,8 @@ export class RecentVisits {
       return { changed: false, nextDelayMs: undefined };
     const listIds = new Set(list.ids);
     const confirmed = new Set(this.entries.getSnapshot().map((entry) => entry.sessionId));
+    const childrenByParent =
+      this.records.length === 0 ? undefined : delegatedChildrenByParent(list);
     const idleSince = (entry: RecentVisit): number | undefined => {
       const summary = list.byId[entry.sessionId];
       if (
@@ -173,7 +175,7 @@ export class RecentVisits {
           timing?.lastTurnCompleted !== undefined;
         if (!runningConfirmed) return undefined;
       }
-      const activity = sessionActivity(summary, list, statuses);
+      const activity = sessionActivity(summary, list, statuses, undefined, childrenByParent);
       if (activity.running || activity.runningSubagentCount > 0) return undefined;
       return Math.max(entry.lastVisitedAt, summary.updatedAt);
     };

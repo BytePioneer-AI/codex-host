@@ -190,6 +190,8 @@ function sessionMetadata(record: ServerSession): object {
     sessionGeneration: record.generation,
     capabilities: record.session.capabilities,
     readCapabilities: true,
+    readBackgroundWork: record.session.hasBackgroundWork !== undefined,
+    readAccountCredits: record.session.readAccountCredits !== undefined,
     initialState: {
       ...initialState,
       ...(record.nativeRef ? { nativeRef: record.nativeRef } : {}),
@@ -517,17 +519,22 @@ export async function startHarnessBrokerServer(input: {
       if (closed || state.closed) throw new Error("Harness broker connection is closed");
       if (request.method === "adapter.open") retireWhenIdle = false;
       if (request.method === "adapter.credits") {
-        harnessAccountListParamsSchema.parse(request.params);
-        const value = input.adapter.credits?.();
+        const { refresh } = harnessAccountListParamsSchema.parse(request.params);
+        const value =
+          refresh && input.adapter.refreshCredits
+            ? await input.adapter.refreshCredits()
+            : input.adapter.credits?.();
         const credits = parseHarnessAccountCredits(value);
         if (value != null && !credits) throw new Error("Invalid account credits snapshot");
         return credits;
       }
       if (request.method === "adapter.inspectAccount") {
-        harnessAccountListParamsSchema.parse(request.params);
-        return harnessAccountSnapshotSchema
-          .nullable()
-          .parse((await input.adapter.inspectAccount?.()) ?? null);
+        const { refresh } = harnessAccountListParamsSchema.parse(request.params);
+        const account =
+          refresh === undefined
+            ? await input.adapter.inspectAccount?.()
+            : await input.adapter.inspectAccount?.({ refresh });
+        return harnessAccountSnapshotSchema.nullable().parse(account ?? null);
       }
       if (request.method === "adapter.inspect") {
         const parsed = brokerInspectInputSchema.parse(request.params);
@@ -899,6 +906,14 @@ export async function startHarnessBrokerServer(input: {
       if (request.method === "session.readCapabilities") {
         const session = requireSession(request.params).session;
         return session.readCapabilities ? session.readCapabilities() : session.capabilities;
+      }
+      if (request.method === "session.readBackgroundWork") {
+        return requireSession(request.params).session.hasBackgroundWork?.() ?? false;
+      }
+      if (request.method === "session.readAccountCredits") {
+        return parseHarnessAccountCredits(
+          await requireSession(request.params).session.readAccountCredits?.(),
+        );
       }
       if (request.method === "session.readSnapshot") {
         return requireSession(request.params).session.readSnapshot();

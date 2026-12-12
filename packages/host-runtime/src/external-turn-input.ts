@@ -28,7 +28,7 @@ export function restoreExternalSkillInput(input: JsonObject[]): JsonObject[] {
 }
 
 /** Desktop's resume control after an interrupted Turn: no input, only this trigger. */
-const RESUME_INTERRUPTED_TASK_TRIGGER = "resume_interrupted_task";
+export const RESUME_INTERRUPTED_TASK_TRIGGER = "resume_interrupted_task";
 
 export const EXTERNAL_RESUME_INTERRUPTED_UNSUPPORTED =
   "External Harness does not support resuming an interrupted Turn; send a message to continue";

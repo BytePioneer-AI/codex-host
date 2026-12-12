@@ -1766,3 +1766,69 @@ mod windows_cli_selection_tests {
         fs::remove_dir_all(root).expect("remove selection fixture");
     }
 }
+
+#[cfg(test)]
+mod windows_direct_preference_tests {
+    use std::fs;
+    use std::path::Path;
+
+    use crate::{
+        DesktopIdentity, DesktopInstallation, WindowsAppxActivationIdentity, temporary_directory,
+    };
+
+    fn windows_installation(install_root: &Path, appx: bool) -> DesktopInstallation {
+        DesktopInstallation {
+            identity: DesktopIdentity::WindowsPackage {
+                package_name: "OpenAI.Codex".to_owned(),
+                package_family_name: "OpenAI.Codex_2p2n".to_owned(),
+                appx_activation: appx.then(|| WindowsAppxActivationIdentity {
+                    package_full_name: "OpenAI.Codex_26.1123.12889.0_x64__2p2n".to_owned(),
+                    app_user_model_id: "OpenAI.Codex_2p2n!App".to_owned(),
+                }),
+            },
+            version: "26.1123.12889.0".to_owned(),
+            build: "26.1123.12889.0".to_owned(),
+            asar_integrity: "sha256:test".to_owned(),
+            install_root: install_root.to_path_buf(),
+            desktop_launcher: install_root.join("app/ChatGPT.exe"),
+            desktop_executable: install_root.join("app/ChatGPT.exe"),
+            packaged_codex_cli: install_root.join("app/resources/codex.exe"),
+            executable_codex_cli: install_root.join("app/resources/codex.exe"),
+        }
+    }
+
+    #[test]
+    fn prefers_windows_direct_only_for_store_owl_installations() {
+        let root = temporary_directory("codexhost-owl-detection");
+        let app_dir = root.join("app");
+        let resources_dir = app_dir.join("resources");
+        fs::create_dir_all(&resources_dir).expect("create app resources");
+
+        let store_installation = windows_installation(&root, true);
+        assert!(!store_installation.prefers_windows_direct());
+
+        let owl_electron_app = resources_dir.join("owl-electron-app.json");
+        fs::write(&owl_electron_app, b"{}").expect("write owl-electron-app.json");
+        assert!(store_installation.prefers_windows_direct());
+
+        let portable_installation = windows_installation(&root, false);
+        assert!(!portable_installation.prefers_windows_direct());
+
+        let macos_installation = DesktopInstallation {
+            identity: DesktopIdentity::MacOsBundle {
+                bundle_identifier: "com.openai.codex".to_owned(),
+            },
+            ..windows_installation(&root, true)
+        };
+        assert!(!macos_installation.prefers_windows_direct());
+
+        fs::remove_file(&owl_electron_app).expect("remove owl-electron-app.json");
+        assert!(!store_installation.prefers_windows_direct());
+
+        let owl_shell_runtime = app_dir.join("owl-shell-runtime.json");
+        fs::write(&owl_shell_runtime, b"{}").expect("write owl-shell-runtime.json");
+        assert!(store_installation.prefers_windows_direct());
+
+        fs::remove_dir_all(root).expect("remove owl fixture");
+    }
+}

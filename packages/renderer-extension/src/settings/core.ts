@@ -17,6 +17,8 @@ export interface RendererSettingsPageMountContext {
     handlers: RendererSettingsAsyncHandlers<T>,
   ): Promise<void>;
   navigateToPage?(pageId: string): boolean;
+  /** Registers a predicate reporting whether the mounted page currently owns an open modal/menu. */
+  registerOverlayDetector?(detector: () => boolean): void;
 }
 
 export interface RendererSettingsPageDefinition {

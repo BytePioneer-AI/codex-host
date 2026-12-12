@@ -2,9 +2,9 @@
  * Projects `agy models` output into a Host Model Catalog.
  *
  * The Antigravity CLI bakes reasoning effort into the Model ID it lists
- * (`gemini-3.7-flash-high` for standard models, or `1-3/gemini-4-neon:high`
- * for remote/gateway catalogs), but it also accepts the base ID paired with a
- * separate `--effort` flag and rejects the two forms when they are combined:
+ * (`gemini-3.7-flash-high` for standard models, or `1-3/gemini-4-neon:high` /
+ * `gemini-4-hydrogen@high` for remote/proxy catalogs), but it also accepts the base ID paired
+ * with a separate `--effort` flag and rejects the two forms when they are combined:
  *
  *   --model gemini-3.1-pro                 -> requires --effort (available: low, high)
  *   --model gemini-3.1-pro --effort low    -> gemini-3.1-pro-low
@@ -38,7 +38,7 @@ const EFFORT_LABELS = new Map<string, string>([
   ["xhigh", "XHigh"],
 ]);
 
-const EFFORT_SUFFIX_PATTERN = /^(?<base>.+)[:-](?<effort>low|medium|high|xhigh)$/u;
+const EFFORT_SUFFIX_PATTERN = /^(?<base>.+)(?<separator>[:@-])(?<effort>low|medium|high|xhigh)$/u;
 
 /** Trailing effort in the CLI's display label, e.g. `Gemini 3.1 Pro (Low)`. */
 const EFFORT_LABEL_SUFFIX_PATTERN = /\s*\((?:low|medium|high|xhigh)\)$/iu;
@@ -412,6 +412,7 @@ export function parseAntigravityAcpModelCatalog(
     ...(thoughtOption && thinkingOptions.some(({ id }) => id === thoughtOption.currentValue)
       ? { defaultThinkingOptionId: thoughtOption.currentValue }
       : {}),
+    ...(modelOption || thoughtOption ? { thinkingOptionsScope: "activeModel" as const } : {}),
   });
 }
 
@@ -559,6 +560,16 @@ export function normalizeAntigravityStoredModelRef(
   }
 
   return undefined;
+}
+
+export function recoverAntigravityStoredThinkingOption(
+  stored: HarnessModelRef,
+  model: HarnessModel,
+): HarnessThinkingOptionId | undefined {
+  const split = safeSplitAntigravityModelAndEffort(stored.id);
+  // A label or route-group migration can match the entire stored ID, including a trailing "-high".
+  if (!split?.effort || split.modelRef.id !== model.ref.id) return undefined;
+  return model.supportedThinkingOptionIds?.includes(split.effort) ? split.effort : undefined;
 }
 
 export interface AntigravityAcpModelResolution {
@@ -796,12 +807,7 @@ function findBakedInVariants(
   return options.filter((choice) => {
     const choiceValue = choice.value.trim();
     if (baseIdsWithVariants.has(choiceValue)) return false;
-    const separator = choiceValue[baseId.length];
-    return (
-      choiceValue.startsWith(baseId) &&
-      (separator === "-" || separator === ":") &&
-      /^(?:low|medium|high|xhigh)$/u.test(choiceValue.slice(baseId.length + 1))
-    );
+    return EFFORT_SUFFIX_PATTERN.exec(choiceValue)?.groups?.base === baseId;
   });
 }
 
@@ -814,7 +820,8 @@ function findBakedInOption(
   return options.find((choice) => {
     const choiceValue = choice.value.trim();
     if (baseIdsWithVariants.has(choiceValue)) return false;
-    return choiceValue === `${baseId}-${effort}` || choiceValue === `${baseId}:${effort}`;
+    const suffix = EFFORT_SUFFIX_PATTERN.exec(choiceValue)?.groups;
+    return suffix?.base === baseId && suffix.effort === effort;
   });
 }
 
@@ -867,8 +874,9 @@ function resolveExactOptionSelection(
   );
   const isStandaloneCatalogVariant =
     splitGroupEntries.length === 1 && splitGroupEntries[0]?.modelId.trim() === requestedTrimmed;
+  const separator = EFFORT_SUFFIX_PATTERN.exec(requestedTrimmed)?.groups?.separator;
   const isBakedInExactOption =
-    (requestedModelId.includes(":") && !isStandaloneCatalogVariant) ||
+    ((separator === ":" || separator === "@") && !isStandaloneCatalogVariant) ||
     options.some((choice) => choice.value === split.modelRef.id) ||
     findBakedInVariants(options, split.modelRef.id, baseIdsWithVariants).length > 1 ||
     hasSiblingCatalogEntry;
@@ -1136,7 +1144,7 @@ function resolveGroupedCatalogSelection(
 }
 
 /**
- * Resolves a Host Model ID (base, effort-suffixed with `-` or `:`, or ACP-grouped)
+ * Resolves a Host Model ID (base, effort-suffixed with `-`, `:`, or `@`, or ACP-grouped)
  * against the session's ACP `configOptions[id="model"].options`.
  */
 export function resolveAntigravityAcpModelSelection(
@@ -1211,7 +1219,7 @@ export function resolveAntigravityAcpModelSelection(
   const overrideResult = resolveExplicitEffortOverride(context);
   if (overrideResult.handled) return overrideResult.resolution;
 
-  // Remote/gateway catalogs expose colon-delimited IDs in `agy models` and ACP
+  // Remote/gateway catalogs expose `:`- or `@`-delimited IDs in `agy models` and ACP
   // `models.availableModels` (e.g. `1-3/gemini-4-neon:high`), while ACP `configOptions`
   // groups multi-effort models under slugified display-name values (`gemini-4-neon-·-150agy`).
   const exactAvailableResult = resolveExactAvailableSelection(context);

@@ -53,7 +53,16 @@ describe("Desktop Controller release Bundle", () => {
       const source = await readFile(outputPath, "utf8");
       expect(source).toContain("codexhost Desktop Controller");
       expect(source).toContain("installRendererCdpControlSession");
-      expect(source).toContain("schemaVersion: 2");
+      expect(source).toMatch(/schemaVersion:\s*2/u);
+      // Cross-context `.toString()` injection relies on unrenamed helper identifiers.
+      for (const helper of [
+        "retainRendererHostResponses",
+        "isolateRendererPrewarmConsumption",
+        "committedReactAncestors",
+        "requestManagerFromHookState",
+      ]) {
+        expect(source).toContain(`function ${helper}(`);
+      }
       expect(source).not.toContain("detection-failed");
       expect(source).not.toContain("agent-routing-structure-unavailable");
       expect(source).not.toContain("unreviewed-title-service-identity");

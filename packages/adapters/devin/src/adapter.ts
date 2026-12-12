@@ -47,6 +47,7 @@ import {
   devinModes,
   devinNativeModel,
 } from "./models.js";
+import { DevinAccountQuota } from "./account-usage.js";
 import { DevinTransport, type DevinSessionInfo, type DevinTransportOptions } from "./transport.js";
 import { listDevinSessionCandidates, resolveDevinSessionCandidate } from "./import.js";
 import { DevinTurnOutput, devinPromptTurnKey, devinSnapshot } from "./projection.js";
@@ -103,7 +104,19 @@ export class DevinAdapter implements HarnessAdapter {
   readonly #inspectionTasks = new Set<Promise<HarnessInspection>>();
   #closed = false;
   #closePromise: Promise<void> | undefined;
-  constructor(readonly options: DevinAdapterOptions = {}) {}
+  readonly #accountQuota: DevinAccountQuota;
+  constructor(readonly options: DevinAdapterOptions = {}) {
+    this.#accountQuota = new DevinAccountQuota({ environment: options.environment ?? process.env });
+  }
+  inspectAccount() {
+    return this.#closed ? Promise.resolve(null) : this.#accountQuota.inspect();
+  }
+  credits() {
+    return this.#accountQuota.credits();
+  }
+  refreshCredits() {
+    return this.#accountQuota.refresh();
+  }
   transportOptions(cwd: string, environment?: NodeJS.ProcessEnv): DevinTransportOptions {
     return {
       cwd: path.resolve(cwd),
@@ -386,6 +399,7 @@ export class DevinAdapter implements HarnessAdapter {
   close(): Promise<void> {
     if (this.#closePromise) return this.#closePromise;
     this.#closed = true;
+    this.#accountQuota.close();
     this.#closePromise = (async () => {
       await Promise.allSettled([
         ...[...this.#sessions].map((session) => session.close()),

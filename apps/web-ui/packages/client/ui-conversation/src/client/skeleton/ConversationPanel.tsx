@@ -1,6 +1,7 @@
 /** Root-scoped main occupant hosting single or Kettu-style side-by-side split conversations. */
 import {
   Fragment,
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -8,6 +9,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type MutableRefObject,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import clsx from "clsx";
@@ -264,6 +266,30 @@ function SplitDivider({
   );
 }
 
+let lastObservedWorkspaceWidth: number | null = null;
+
+/**
+ * Isolates high-frequency session/workspace catalog subscriptions used only by
+ * split drag handlers so sidebar metadata ticks never re-render `ConversationPanel`.
+ */
+const SplitDragCatalogBridge = memo(function SplitDragCatalogBridge({
+  useSessions,
+  useWorkspaces,
+  catalogRef,
+  archivedRef,
+}: {
+  readonly useSessions: ConversationPanelProps["useSessions"];
+  readonly useWorkspaces: ConversationPanelProps["useWorkspaces"];
+  readonly catalogRef: MutableRefObject<ReturnType<ConversationPanelProps["useSessions"]>["byId"]>;
+  readonly archivedRef: MutableRefObject<
+    ReturnType<ConversationPanelProps["useWorkspaces"]>["archivedSessionIds"]
+  >;
+}) {
+  catalogRef.current = useSessions((list) => list.byId);
+  archivedRef.current = useWorkspaces((list) => list.archivedSessionIds);
+  return null;
+});
+
 /**
  * Render the Conversation workspace: identical to single-pane mode by default,
  * expanding into Kettu-style side-by-side split panes when sessions are dragged in.
@@ -278,16 +304,14 @@ export function ConversationPanel({
   t,
 }: ConversationPanelProps) {
   const workspace = useSplitWorkspace((snapshot) => snapshot);
-  const byId = useSessions((list) => list.byId);
-  const archivedSessionIds = useWorkspaces((list) => list.archivedSessionIds);
-  const catalogRef = useRef(byId);
-  catalogRef.current = byId;
-  const archivedRef = useRef(archivedSessionIds);
-  archivedRef.current = archivedSessionIds;
+  const catalogRef = useRef<ReturnType<ConversationPanelProps["useSessions"]>["byId"]>({});
+  const archivedRef = useRef<
+    ReturnType<ConversationPanelProps["useWorkspaces"]>["archivedSessionIds"]
+  >([]);
 
   const workspaceRef = useRef<HTMLDivElement | null>(null);
-  const [containerWidth, setContainerWidth] = useState<number>(() =>
-    typeof window === "undefined" ? 1280 : window.innerWidth,
+  const [containerWidth, setContainerWidth] = useState<number>(
+    () => lastObservedWorkspaceWidth ?? (typeof window === "undefined" ? 1280 : window.innerWidth),
   );
   const [resizing, setResizing] = useState(false);
   const [dropOverlay, setDropOverlay] = useState<ActiveDropOverlay | null>(null);
@@ -297,15 +321,23 @@ export function ConversationPanel({
   useLayoutEffect(() => {
     const el = workspaceRef.current;
     if (el === null) return;
-    const measure = () => {
-      const width = el.clientWidth;
-      if (width > 0) {
-        setContainerWidth(width);
-        splitActions.setMaxPanes(maxPanesForWidth(width));
-      }
+    const applyWidth = (width: number) => {
+      if (width <= 0) return;
+      lastObservedWorkspaceWidth = width;
+      setContainerWidth((prev) => (prev === width ? prev : width));
+      splitActions.setMaxPanes(maxPanesForWidth(width));
     };
-    measure();
-    const observer = new ResizeObserver(measure);
+    applyWidth(el.clientWidth);
+    const observer = new ResizeObserver((entries) => {
+      let width: number | undefined;
+      for (const entry of entries) {
+        const inlineSize = entry.contentBoxSize?.[0]?.inlineSize;
+        if (inlineSize !== undefined && inlineSize > 0) {
+          width = Math.round(inlineSize);
+        }
+      }
+      applyWidth(width ?? el.clientWidth);
+    });
     observer.observe(el);
     return () => {
       observer.disconnect();
@@ -724,12 +756,12 @@ export function ConversationPanel({
     return null;
   };
 
-  if (!isSplit) {
-    const solePane = visiblePanes[0];
-    const solePaneId = solePane?.id ?? "pane-1";
-    const soleSplitDropActive = dropOverlay !== null && dropOverlay.targetPaneId === solePaneId;
-    const soleEdgeHintActive = edgeHint !== null && edgeHint.targetPaneId === solePaneId;
-    const singleContext: SplitPaneContextValue = {
+  const solePane = visiblePanes[0];
+  const solePaneId = solePane?.id ?? "pane-1";
+  const soleSplitDropActive = dropOverlay !== null && dropOverlay.targetPaneId === solePaneId;
+  const soleEdgeHintActive = edgeHint !== null && edgeHint.targetPaneId === solePaneId;
+  const singleContext = useMemo<SplitPaneContextValue>(
+    () => ({
       isSplit: false,
       splitCapable,
       isFocused: true,
@@ -738,7 +770,19 @@ export function ConversationPanel({
       paneId: solePaneId,
       onClosePane: undefined,
       splitDropActive: soleSplitDropActive,
-    };
+    }),
+    [splitCapable, solePaneId, soleSplitDropActive],
+  );
+  const catalogBridge = (
+    <SplitDragCatalogBridge
+      useSessions={useSessions}
+      useWorkspaces={useWorkspaces}
+      catalogRef={catalogRef}
+      archivedRef={archivedRef}
+    />
+  );
+
+  if (!isSplit) {
     return (
       <div
         ref={workspaceRef}
@@ -746,6 +790,7 @@ export function ConversationPanel({
         data-split-workspace=""
         data-split-count="1"
       >
+        {catalogBridge}
         <div
           className={css.singlePane}
           style={
@@ -786,6 +831,7 @@ export function ConversationPanel({
       data-split-count={String(visiblePanes.length)}
       data-resizing={resizing ? "true" : undefined}
     >
+      {catalogBridge}
       {visiblePanes.map((pane, index) => {
         const isFirst = index === 0;
         const isLast = index === visiblePanes.length - 1;

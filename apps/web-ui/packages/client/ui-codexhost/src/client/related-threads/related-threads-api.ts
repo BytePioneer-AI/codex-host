@@ -1,0 +1,276 @@
+import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
+import {
+  RELATED_THREADS_FOLLOW_METHOD,
+  RELATED_THREADS_LIST_METHOD,
+  RELATED_THREADS_READ_METHOD,
+} from "@codexhost/shared-contracts/constants";
+import type {
+  RelatedThreadFollowFrame,
+  RelatedThreadFollowRequest,
+  RelatedThreadListRequest,
+  RelatedThreadListResponse,
+  RelatedThreadProbeResponse,
+  RelatedThreadReadRequest,
+  RelatedThreadReadResponse,
+} from "@codexhost/shared-contracts";
+
+export const RELATED_PARENT_UNAVAILABLE = "related-thread/parent-unavailable";
+
+// Retry only recognised transient failures. Unknown server errors and denied relations stay closed.
+const RETRYABLE_READ_ERRORS = new Set([
+  "host/resync",
+  "host/offline",
+  "host/disconnected",
+  "host/unavailable",
+  "host/timeout",
+  "gateway/http",
+  "gateway/internal",
+  "auth/rate-limited",
+  "related-thread/stale-epoch",
+  "related-thread/stream-unavailable",
+]);
+
+export function isRetryableRelatedThreadReadError(code: string): boolean {
+  return RETRYABLE_READ_ERRORS.has(code);
+}
+
+export class RelatedThreadsApiError extends Error {
+  constructor(
+    message: string,
+    readonly code: string,
+    readonly details?: unknown,
+  ) {
+    super(message);
+    this.name = "RelatedThreadsApiError";
+  }
+}
+
+async function callRelatedRpc<T>(
+  method: string,
+  args: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<T> {
+  const response = await fetch(`api/${method}`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      type: "client-request",
+      rpcId: randomUUID(),
+      method,
+      payload: { args },
+    }),
+    ...(signal === undefined ? {} : { signal }),
+  });
+  if (!response.ok) {
+    const status = response.status;
+    const code =
+      status === 401 || status === 403
+        ? "gateway/access-denied"
+        : status === 408 || status === 429 || status >= 500
+          ? "gateway/http"
+          : "gateway/http-error";
+    throw new RelatedThreadsApiError(`HTTP ${String(status)}`, code);
+  }
+  const envelope = (await response.json()) as {
+    result:
+      | { ok: true; value: T }
+      | { ok: false; error: { message: string; code: string; details?: unknown } };
+  };
+  if (!envelope.result.ok) {
+    const { message, code, details } = envelope.result.error;
+    throw new RelatedThreadsApiError(message, code, details);
+  }
+  return envelope.result.value;
+}
+
+export function listRelatedThreads(
+  request: RelatedThreadListRequest,
+  signal?: AbortSignal,
+): Promise<RelatedThreadListResponse> {
+  return callRelatedRpc<RelatedThreadListResponse>(
+    RELATED_THREADS_LIST_METHOD,
+    request as unknown as Record<string, unknown>,
+    signal,
+  );
+}
+
+export function readRelatedThread(
+  request: Extract<RelatedThreadReadRequest, { probe?: false | undefined }>,
+  signal?: AbortSignal,
+): Promise<RelatedThreadReadResponse> {
+  return callRelatedRpc<RelatedThreadReadResponse>(
+    RELATED_THREADS_READ_METHOD,
+    request as unknown as Record<string, unknown>,
+    signal,
+  );
+}
+
+export function probeHiddenRelatedThread(
+  childId: string,
+  signal?: AbortSignal,
+): Promise<RelatedThreadProbeResponse> {
+  return callRelatedRpc<RelatedThreadProbeResponse>(
+    RELATED_THREADS_READ_METHOD,
+    { hostId: "local", childId, probe: true },
+    signal,
+  );
+}
+
+function resolveMuxWebSocketUrl(): string {
+  const globals = globalThis as { __DSH_TRANSPORT__?: { streamBaseUrl?: string } };
+  const base =
+    globals.__DSH_TRANSPORT__?.streamBaseUrl ??
+    (typeof document !== "undefined" ? document.baseURI : window.location.href);
+  const url = new URL("api/remote.mux", base);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  return url.toString();
+}
+
+export interface FollowRelatedThreadCallbacks {
+  readonly onFrame: (frame: RelatedThreadFollowFrame) => void;
+  readonly onError: (code: string, message: string) => void;
+  readonly onClose?: (reason: "end" | "disconnect") => void;
+}
+
+/**
+ * Subscribe to the authenticated `/api/remote.mux` private stream for one verified related Thread.
+ * Returns a disposer that closes the stream cleanly without stopping the underlying Thread.
+ */
+export function followRelatedThread(
+  request: RelatedThreadFollowRequest,
+  callbacks: FollowRelatedThreadCallbacks,
+): () => void {
+  const pending = new AbortController();
+  const readSnapshot = () => {
+    void readRelatedThread(request, pending.signal).then(
+      (snapshot) => {
+        if (pending.signal.aborted) return;
+        callbacks.onFrame({
+          type: "snapshot",
+          epoch: snapshot.epoch,
+          summary: snapshot.summary,
+          turns: snapshot.turns,
+          nextCursor: snapshot.nextCursor,
+          hasOlder: snapshot.hasOlder,
+          liveSupported: false,
+          ...(snapshot.bodyUnavailableReason
+            ? { bodyUnavailableReason: snapshot.bodyUnavailableReason }
+            : {}),
+        });
+      },
+      (error: unknown) => {
+        if (pending.signal.aborted) return;
+        const code =
+          error instanceof RelatedThreadsApiError
+            ? error.code
+            : "related-thread/stream-unavailable";
+        callbacks.onError(code, error instanceof Error ? error.message : String(error));
+      },
+    );
+  };
+
+  if (typeof WebSocket === "undefined") {
+    readSnapshot();
+    return () => pending.abort();
+  }
+
+  const streamId = randomUUID();
+  let finished = false;
+  let receivedSnapshot = false;
+  let terminalUnavailable = false;
+  // Browsers normally dispatch error followed by close; a silent pre-frame close also needs the
+  // HTTP fallback. Signal the disconnect once so the store can back off independently of HTTP.
+  const onDisconnect = () => {
+    if (pending.signal.aborted || finished) return;
+    finished = true;
+    if (terminalUnavailable) {
+      callbacks.onClose?.("end");
+      return;
+    }
+    callbacks.onClose?.("disconnect");
+    if (!receivedSnapshot && !pending.signal.aborted) readSnapshot();
+  };
+
+  let socket: WebSocket;
+  try {
+    socket = new WebSocket(resolveMuxWebSocketUrl());
+  } catch {
+    onDisconnect();
+    return () => pending.abort();
+  }
+
+  socket.addEventListener("open", () => {
+    if (pending.signal.aborted || finished) {
+      socket.close();
+      return;
+    }
+    socket.send(
+      JSON.stringify({
+        type: "open",
+        streamId,
+        endpoint: RELATED_THREADS_FOLLOW_METHOD,
+        payload: { args: request },
+      }),
+    );
+  });
+
+  socket.addEventListener("message", (event) => {
+    if (pending.signal.aborted || finished) return;
+    let parsed: {
+      type?: string;
+      streamId?: string;
+      value?: unknown;
+      error?: { code?: string; message?: string };
+    };
+    try {
+      parsed = JSON.parse(String(event.data)) as typeof parsed;
+    } catch {
+      return;
+    }
+    if (parsed.streamId !== streamId) return;
+    if (parsed.type === "item" && parsed.value && typeof parsed.value === "object") {
+      const frame = parsed.value as RelatedThreadFollowFrame;
+      if (frame.type === "snapshot") receivedSnapshot = true;
+      // A verified archived parent may become visible again on this same subscription.
+      terminalUnavailable =
+        (frame.type === "unavailable" &&
+          frame.code !== RELATED_PARENT_UNAVAILABLE &&
+          !isRetryableRelatedThreadReadError(frame.code)) ||
+        (frame.type === "status" && frame.state === "unavailable");
+      callbacks.onFrame(frame);
+    } else if (parsed.type === "error") {
+      finished = true;
+      callbacks.onClose?.("end");
+      callbacks.onError(
+        parsed.error?.code ?? "related-thread/unavailable",
+        parsed.error?.message ?? "Related thread stream failed.",
+      );
+      socket.close();
+    } else if (parsed.type === "end") {
+      finished = true;
+      callbacks.onClose?.("end");
+      socket.close();
+    }
+  });
+
+  socket.addEventListener("close", onDisconnect);
+  socket.addEventListener("error", onDisconnect);
+
+  return () => {
+    if (pending.signal.aborted) return;
+    pending.abort();
+    if (socket.readyState === WebSocket.OPEN) {
+      try {
+        socket.send(JSON.stringify({ type: "cancel", streamId }));
+      } catch {
+        // Ignore cancel errors.
+      }
+    }
+    try {
+      socket.close();
+    } catch {
+      // Ignore close errors.
+    }
+  };
+}

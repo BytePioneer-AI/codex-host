@@ -96,6 +96,10 @@ if (args[0] === '--pair') {
     console.log(JSON.stringify({url:value('--public-url'), token:'fixture-public', proxy:value('--trusted-proxy') ?? null, lang:value('--lang') ?? null}));
     process.exit(0);
   }
+  if (args.length === 3 && args[1] === '--login-url-file') {
+    console.log('fixture-interactive-pair');
+    process.exit(0);
+  }
   if (!args.includes('--json') || value('--relay') !== 'relay.example.test') process.exit(3);
   console.log(JSON.stringify({url:'https://device.example.test/', token:'fixture-remote'}));
   process.exit(0);
@@ -655,7 +659,26 @@ fn web_pair_and_alias_reuse_background_services_and_keep_clean_json_output() {
             serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
             serde_json::json!({ "url": "https://device.example.test/", "token": "fixture-remote" })
         );
+
+        let wrapped = fixture
+            .public_command("web")
+            .args([action, "--json", "--relay", "relay.example.test"])
+            .output()
+            .unwrap();
+        assert!(wrapped.status.success(), "{wrapped:?}");
+        assert!(wrapped.stderr.is_empty(), "{wrapped:?}");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&wrapped.stdout).unwrap(),
+            serde_json::json!({ "url": "https://device.example.test/", "token": "fixture-remote" })
+        );
     }
+    let wrapped_bare = fixture.public_command("web").arg("pair").output().unwrap();
+    assert!(wrapped_bare.status.success(), "{wrapped_bare:?}");
+    assert!(wrapped_bare.stderr.is_empty(), "{wrapped_bare:?}");
+    assert_eq!(
+        String::from_utf8(wrapped_bare.stdout).unwrap().trim(),
+        "fixture-interactive-pair"
+    );
     let events = fs::read_to_string(fixture.root.join("events")).unwrap();
     assert_eq!(
         events.lines().collect::<Vec<_>>(),
@@ -1558,4 +1581,101 @@ fn update_recovery_and_stop_refuse_to_replace_another_installation() {
         );
         assert_eq!(fixture.starts(), 1);
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn interactive_graphical_launch_spawns_detached_tray_and_exclusions_skip_it() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    let tray_log = fixture.root.join("tray-calls.log");
+    let tray_pid = fixture.root.join("tray.pid");
+    let fake_shell = fixture.root.join("fake-codexhost-shell");
+    fs::write(
+        &fake_shell,
+        format!(
+            "#!/bin/sh\necho $$ > '{}'\nprintf '%s|%s\\n' \"$*\" \"$CODEXHOST_DATA_DIR\" >> '{}'\nsleep 5\n",
+            tray_pid.display(),
+            tray_log.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_shell, fs::Permissions::from_mode(0o700)).unwrap();
+
+    // Excluded: background web, status, and non-graphical launch must never spawn the tray.
+    for (action, extra_args, graphical) in [
+        ("web", &["--background"][..], true),
+        ("status", &[][..], true),
+        ("launch", &[][..], false),
+    ] {
+        let mut command = fixture.public_command(action);
+        command
+            .args(extra_args)
+            .env("CODEXHOST_WEB_SERVICE", "1")
+            .env("CODEXHOST_DESKTOP_SHELL_PATH", &fake_shell);
+        if graphical {
+            command.env_remove("SSH_CONNECTION").env_remove("SSH_TTY");
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{action} {extra_args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    assert!(
+        !tray_log.exists(),
+        "excluded commands must not start the persistent tray"
+    );
+
+    // Included: graphical `codexhost launch` (falling back to Web without browser under Print mode)
+    // spawns the detached `--tray` shell and returns immediately without waiting for `sleep 3`.
+    let started = Instant::now();
+    let mut command = fixture.public_command("launch");
+    command
+        .env("CODEXHOST_WEB_SERVICE", "1")
+        .env("CODEXHOST_DESKTOP_SHELL_PATH", &fake_shell)
+        .env_remove("SSH_CONNECTION")
+        .env_remove("SSH_TTY");
+    let output = command.output().unwrap();
+    let elapsed = started.elapsed();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "launcher must detach the persistent tray instead of blocking ({elapsed:?})"
+    );
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !tray_log.exists() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    let logged = fs::read_to_string(&tray_log).unwrap();
+    assert_eq!(logged.trim(), format!("--tray|{}", fixture.root.display()));
+    if let Ok(pid_text) = fs::read_to_string(&tray_pid)
+        && let Ok(pid) = pid_text.trim().parse::<u32>()
+    {
+        let _ = Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .status();
+    }
+
+    // Degraded: an unexecutable desktop shell must not fail the primary launch command.
+    let broken_shell = fixture.root.join("broken-shell");
+    fs::write(&broken_shell, "not executable").unwrap();
+    let mut command = fixture.public_command("launch");
+    command
+        .env("CODEXHOST_WEB_SERVICE", "1")
+        .env("CODEXHOST_DESKTOP_SHELL_PATH", &broken_shell)
+        .env_remove("SSH_CONNECTION")
+        .env_remove("SSH_TTY");
+    let degraded = command.output().unwrap();
+    assert!(
+        degraded.status.success(),
+        "{}",
+        String::from_utf8_lossy(&degraded.stderr)
+    );
 }

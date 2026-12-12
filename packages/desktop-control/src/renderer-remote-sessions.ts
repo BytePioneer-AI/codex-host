@@ -171,6 +171,9 @@ export async function rendererRemoteSession(
               : hostId.replace(/^remote-ssh-(?:discovered|codex-managed):/u, "")),
           state: status.state,
           online: status.state === "connected" && !!route,
+          ...(typeof connection?.autoConnect === "boolean"
+            ? { autoConnect: connection.autoConnect }
+            : {}),
           ...(status.state === "connected" && route
             ? { epoch: connectionGeneration(route).epoch }
             : {}),
@@ -226,6 +229,8 @@ export async function rendererRemoteSession(
         cwd: operation.cwd,
         historyMode: "paginated",
         model: operation.model,
+        ...(operation.roleSlug ? { roleSlug: operation.roleSlug } : {}),
+        ...(operation.thinkingOptionId === null ? { thinkingOptionId: null } : {}),
         ...(operation.serviceTier ? { serviceTier: operation.serviceTier } : {}),
         ...(operation.reasoningEffort
           ? { config: { model_reasoning_effort: operation.reasoningEffort } }

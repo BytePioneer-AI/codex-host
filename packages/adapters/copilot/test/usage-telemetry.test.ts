@@ -100,6 +100,8 @@ describe("Copilot native output rates and recent cache", () => {
     usage.begin("one");
     usage.associate("call-one", "one");
     expect(usage.receive(receipt({ parentToolCallId: "child" }))).toBe(false);
+    expect(usage.receive(receipt({ initiator: "sub-agent" }))).toBe(false);
+    expect(usage.receive(receipt({ interactionType: "conversation-subagent" }))).toBe(false);
     const missingIdentity = receipt();
     delete missingIdentity.apiCallId;
     expect(usage.receive(missingIdentity)).toBe(false);

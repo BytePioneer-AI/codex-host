@@ -38,6 +38,24 @@ export class ChThreadTree {
     return Object.hasOwn(this.parents, id) ? (this.parents[id] ?? null) : null;
   }
 
+  parentEntries(): ReadonlyArray<readonly [string, string]> {
+    return Object.entries(this.parents);
+  }
+
+  ancestorsOf(id: string): string[] {
+    const ancestors: string[] = [];
+    const visited = new Set([id]);
+    let current = id;
+    for (let depth = 0; depth < THREAD_TREE_ANCESTOR_LIMIT; depth++) {
+      const parent = this.parent(current);
+      if (!parent || visited.has(parent)) break;
+      visited.add(parent);
+      ancestors.push(parent);
+      current = parent;
+    }
+    return ancestors;
+  }
+
   withAncestors(ids: Iterable<string>): Set<string> {
     const result = new Set(ids);
     for (const seed of [...result]) {

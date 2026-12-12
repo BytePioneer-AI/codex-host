@@ -506,6 +506,18 @@ function sectionAnchorRecovery(input: {
   };
 }
 
+let sectionMutationEpoch = 0;
+
+/** Monotonic epoch incremented on any section write so pin caches invalidate immediately. */
+export function getSectionMutationEpoch(): number {
+  return sectionMutationEpoch;
+}
+
+/** Invalidate section/pin read caches after a section move or mutation completes. */
+export function bumpSectionMutationEpoch(): void {
+  sectionMutationEpoch += 1;
+}
+
 /**
  * Applies one `thread/section/move`. An official move that touches no External placement is
  * forwarded unchanged. An exact custom move may only need to save External anchors.
@@ -521,6 +533,7 @@ export async function moveThreadSection(input: {
   now: Date;
 }): Promise<SectionMoveOutcome> {
   const { move, requestOfficial, custom } = input;
+  bumpSectionMutationEpoch();
   const isExternal = (threadId: string) => input.externalThreadIds.has(threadId);
   if (
     !custom &&

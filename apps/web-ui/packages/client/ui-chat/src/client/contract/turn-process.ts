@@ -8,6 +8,7 @@ export interface TurnProcessSpec {
   readonly processStartSeq: number;
   readonly answerAnchorSeq: number | null;
   readonly answerStep: number | null;
+  readonly answerSteps: readonly number[];
   readonly inlineReasoning: boolean;
   /** Reply-bearing durable Assistant messages outside the final answer Step. */
   readonly messageCount: number;
@@ -46,6 +47,8 @@ export function sameTurnProcessSpec(left: TurnProcessSpec, right: TurnProcessSpe
     left.processStartSeq === right.processStartSeq &&
     left.answerAnchorSeq === right.answerAnchorSeq &&
     left.answerStep === right.answerStep &&
+    left.answerSteps.length === right.answerSteps.length &&
+    left.answerSteps.every((step, index) => step === right.answerSteps[index]) &&
     left.inlineReasoning === right.inlineReasoning &&
     left.messageCount === right.messageCount &&
     left.toolCallCount === right.toolCallCount &&

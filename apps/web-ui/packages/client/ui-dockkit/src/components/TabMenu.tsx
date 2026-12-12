@@ -14,14 +14,14 @@
  * portal's synthetic events through the strip, which is why the press guards
  * below remain necessary.
  */
-import { MenuSurface } from "@deepseek-ai/dsh-client-ui-primitives";
-import { Children, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { MenuSurface, useBackDismiss } from "@deepseek-ai/dsh-client-ui-primitives";
+import { Children, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { createPortal, flushSync } from "react-dom";
 import {
   focusWithoutRing,
-  modalSelector,
   observeComposition,
+  topModal,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { DockLabels } from "../contract/adapter.ts";
 import css from "./dockkit.module.css";
@@ -100,6 +100,13 @@ export function TabMenu({
     );
   }, [anchor, hasItems, onDismiss]);
 
+  const dismissMenu = useCallback(() => {
+    const restoreFocus = self.current?.contains(document.activeElement) === true;
+    onDismiss();
+    if (restoreFocus) focusWithoutRing(anchor);
+  }, [anchor, onDismiss]);
+  useBackDismiss(self, hasItems && position !== undefined, dismissMenu);
+
   useEffect(() => {
     if (position === undefined) return;
     self.current?.querySelector<HTMLElement>(ENABLED_MENU_ITEM)?.focus();
@@ -120,7 +127,7 @@ export function TabMenu({
         (event.shiftKey && event.key !== "Tab")
       )
         return;
-      const top = [...document.querySelectorAll(modalSelector)].at(-1);
+      const top = topModal(document);
       if (top !== menu) return;
       if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
         const items = [...menu.querySelectorAll<HTMLElement>(ENABLED_MENU_ITEM)];
@@ -145,9 +152,7 @@ export function TabMenu({
       if (event.key !== "Escape") return;
       event.preventDefault();
       if (event.repeat) return;
-      const restoreFocus = menu.contains(document.activeElement);
-      onDismiss();
-      if (restoreFocus) focusWithoutRing(anchor);
+      dismissMenu();
     };
     document.addEventListener("keydown", onKeyDown, true);
     // A press anywhere but inside the menu dismisses it; one with no element
@@ -164,7 +169,7 @@ export function TabMenu({
       document.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("pointerdown", onPointerDown, true);
     };
-  }, [anchor, onDismiss, hasItems]);
+  }, [anchor, dismissMenu, onDismiss, hasItems]);
 
   if (!hasItems) return null;
   return createPortal(

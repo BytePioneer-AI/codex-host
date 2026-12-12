@@ -217,6 +217,8 @@ function presentation(
   };
 }
 
+const MAX_SESSION_VERSIONS = 512;
+
 export class ChInteractions {
   private pending = new Map<string, { sessionId: string; threadId: string; cancel: () => void }>();
   private sessionVersions = new Map<string, number>();
@@ -234,6 +236,7 @@ export class ChInteractions {
     if (previousEpoch !== undefined && previousEpoch !== epoch) {
       this.bumpSessionVersion(sessionId);
     }
+    this.sessionEpochs.delete(sessionId);
     this.sessionEpochs.set(sessionId, epoch);
     const message = snapshot.thread.nativeInteractionError ?? snapshot.thread.nativeSendError;
     if (typeof message === "string") this.error(sessionId, message);
@@ -288,6 +291,7 @@ export class ChInteractions {
         () => {},
       );
     }
+    this.pruneSessionTracking();
   }
   hasPending(sessionId: string): boolean {
     for (const value of this.pending.values()) {
@@ -296,13 +300,18 @@ export class ChInteractions {
     return false;
   }
   clearSession(sessionId: string): void {
-    this.bumpSessionVersion(sessionId);
-    this.sessionEpochs.delete(sessionId);
+    const hadEpoch = this.sessionEpochs.delete(sessionId);
+    let hadPending = false;
     for (const [key, value] of this.pending) {
       if (value.sessionId === sessionId) {
+        hadPending = true;
         this.pending.delete(key);
         value.cancel();
       }
+    }
+    if (hadPending || hadEpoch || this.sessionVersions.has(sessionId)) {
+      this.bumpSessionVersion(sessionId);
+      this.pruneSessionTracking();
     }
   }
   clear(): void {
@@ -314,6 +323,25 @@ export class ChInteractions {
     for (const value of pending) value.cancel();
   }
   private bumpSessionVersion(sessionId: string): void {
-    this.sessionVersions.set(sessionId, (this.sessionVersions.get(sessionId) ?? 0) + 1);
+    const next = (this.sessionVersions.get(sessionId) ?? 0) + 1;
+    this.sessionVersions.delete(sessionId);
+    this.sessionVersions.set(sessionId, next);
+  }
+  private pruneSessionTracking(): void {
+    if (
+      this.sessionVersions.size <= MAX_SESSION_VERSIONS &&
+      this.sessionEpochs.size <= MAX_SESSION_VERSIONS
+    )
+      return;
+    const activeSessions = new Set<string>();
+    for (const value of this.pending.values()) activeSessions.add(value.sessionId);
+    for (const key of this.sessionVersions.keys()) {
+      if (this.sessionVersions.size <= MAX_SESSION_VERSIONS) break;
+      if (!activeSessions.has(key)) this.sessionVersions.delete(key);
+    }
+    for (const key of this.sessionEpochs.keys()) {
+      if (this.sessionEpochs.size <= MAX_SESSION_VERSIONS) break;
+      if (!activeSessions.has(key)) this.sessionEpochs.delete(key);
+    }
   }
 }

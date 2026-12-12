@@ -136,6 +136,7 @@ let cacheWrittenGeneration = 0;
 interface LiveDownloadStats {
   readonly downloads: ReadonlyMap<string, number>;
   readonly downloads7d?: ReadonlyMap<string, number> | undefined;
+  readonly likes?: ReadonlyMap<string, number> | undefined;
 }
 let lastKnownDownloadStats: { url: string; stats: LiveDownloadStats; expires: number } | undefined;
 
@@ -553,6 +554,22 @@ function parseDownloadCountMap(raw: unknown): ReadonlyMap<string, number> | unde
   return counts;
 }
 
+function parseExtensionLikesMap(raw: unknown): ReadonlyMap<string, number> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const counts = new Map<string, number>();
+  for (const [id, count] of Object.entries(raw)) {
+    if (
+      hostExtensionIdSchema.safeParse(id).success &&
+      typeof count === "number" &&
+      Number.isSafeInteger(count) &&
+      count >= 0
+    ) {
+      counts.set(id, count);
+    }
+  }
+  return counts;
+}
+
 async function fetchLiveDownloadStats(
   statsUrl: string | undefined,
   forceRefresh: boolean,
@@ -582,7 +599,12 @@ async function fetchLiveDownloadStats(
     if (!downloads) return undefined;
     const downloads7d =
       "downloads7d" in payload ? parseDownloadCountMap(payload.downloads7d) : undefined;
-    return downloads7d ? { downloads, downloads7d } : { downloads };
+    const likes = "likes" in payload ? parseExtensionLikesMap(payload.likes) : undefined;
+    return {
+      downloads,
+      ...(downloads7d ? { downloads7d } : {}),
+      ...(likes ? { likes } : {}),
+    };
   } catch {
     return undefined;
   }
@@ -593,19 +615,26 @@ function mergeLiveDownloadStats(
   liveStats: LiveDownloadStats | undefined,
 ): HostExtensionsCatalogResult {
   const hasLiveDownloads7d = (liveStats?.downloads7d?.size ?? 0) > 0;
-  if (!liveStats || (liveStats.downloads.size === 0 && !hasLiveDownloads7d)) return catalog;
+  const hasLiveLikes = liveStats?.likes !== undefined;
+  if (!liveStats || (liveStats.downloads.size === 0 && !hasLiveDownloads7d && !hasLiveLikes))
+    return catalog;
+  const likesRecord = hasLiveLikes ? Object.fromEntries(liveStats.likes!) : undefined;
   return {
     ...catalog,
+    ...(likesRecord !== undefined ? { likes: likesRecord } : {}),
     extensions: catalog.extensions.map((entry) => {
       const liveDownloads = liveStats.downloads.get(entry.id);
       const liveDownloads7d = hasLiveDownloads7d
         ? (liveStats.downloads7d!.get(entry.id) ?? 0)
         : undefined;
-      if (liveDownloads === undefined && liveDownloads7d === undefined) return entry;
+      const liveLikes = liveStats.likes?.get(entry.id);
+      if (liveDownloads === undefined && liveDownloads7d === undefined && liveLikes === undefined)
+        return entry;
       return {
         ...entry,
         ...(liveDownloads !== undefined ? { downloads: liveDownloads } : {}),
         ...(liveDownloads7d !== undefined ? { downloads7d: liveDownloads7d } : {}),
+        ...(liveLikes !== undefined ? { likes: liveLikes } : {}),
       };
     }),
   };

@@ -3,6 +3,7 @@
  * workspace scope filter. Keeps storage parsing defensive and preserves saved
  * per-host workspace subsets when a remote host disconnects or disappears.
  */
+import { scopeRelayV2StorageKey } from "@deepseek-ai/dsh-client-store";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { WorkspaceView } from "@deepseek-ai/dsh-api-workspace-controller/client";
 
@@ -297,6 +298,41 @@ export function hostScopeIncludesLocalSessions(
 }
 
 /**
+ * Whether catalog pagination (`list.hasMore` / `list.loading`) can still yield
+ * sessions within the active host & workspace scope, covering both local paging
+ * and unloaded sessions on scoped remote hosts.
+ */
+export function hostScopeHasMoreSessions(
+  state: HostScopeFilterState,
+  workspaces: readonly WorkspaceView[],
+  visibleWorkspaces: readonly WorkspaceView[],
+  list: {
+    readonly hasMore?: boolean | undefined;
+    readonly byId: Readonly<Record<string, unknown>>;
+  },
+  options?: {
+    readonly archivedSessionIds?: ReadonlySet<string> | undefined;
+    readonly archivedFilter?: "default" | "show" | "only" | undefined;
+  },
+): boolean {
+  if (list.hasMore !== true) return false;
+  if (hostScopeIncludesLocalSessions(state, workspaces, visibleWorkspaces)) return true;
+  const archived = options?.archivedSessionIds;
+  const filter = options?.archivedFilter ?? "default";
+  return visibleWorkspaces.some(
+    (workspace) =>
+      workspace.remote !== undefined &&
+      workspace.sessionIds.some((id) => {
+        if (list.byId[id] !== undefined) return false;
+        const isArchived = archived?.has(id) === true;
+        if (filter === "show") return true;
+        if (filter === "only") return isArchived;
+        return !isArchived;
+      }),
+  );
+}
+
+/**
  * Filter flat-list sessions by the active host & workspace scope:
  * - Unfiltered: returns all sessions unchanged.
  * - Filtered: keeps sessions belonging to the visible workspaces, plus
@@ -341,15 +377,14 @@ export function filterSessionsByHostScope<T extends SessionFilterInput>(
 }
 
 /**
- * Hide custom Thread sections that have no visible rows under the active host
- * & workspace scope. Sections normally stay rendered while empty so they keep
- * accepting drag-in drops, but that exemption must not apply once the scope is
- * actually narrowed: pointing at a remote host, or trimming a host's workspace
- * subset (`mode: "selected"`). Un-narrowed scopes — `all` without any per-host
- * subset, and `local` without a local subset — keep every section rendered so
- * freshly created sections stay manageable. Sections that contain visible
- * Workspaces (via `workspaceIds`) stay rendered too, matching how the sidebar
- * keeps their Workspace rows under the section.
+ * Hide custom Thread sections that have no visible rows under a narrowed host
+ * & workspace scope. Truly empty sections (no assigned Threads or Workspaces)
+ * stay visible whenever the local host is in scope (`"all"` or `"local"`),
+ * even when a per-host workspace subset is active, so freshly created sections
+ * stay manageable; pure remote-host tabs keep empty sections hidden. Non-empty
+ * sections whose members are all outside the narrowed scope stay hidden.
+ * Sections that contain visible Workspaces (via `workspaceIds`) stay rendered
+ * too, matching how the sidebar keeps their Workspace rows under the section.
  */
 export function filterThreadSectionsByHostScope<
   T extends {
@@ -372,25 +407,28 @@ export function filterThreadSectionsByHostScope<
   },
 ): T[] {
   const effective = reconcileHostScopeFilter(state, workspaces);
+  const includesLocalHost = effective.selectedHost === "all" || effective.selectedHost === "local";
   const owned =
     effective.selectedHost === "all"
       ? sections
       : sections.filter((section) => (section.hostId ?? "local") === effective.selectedHost);
   if (visibleSessionIds === null) return [...owned];
-  const narrowed =
-    effective.selectedHost !== "all" && effective.selectedHost !== "local"
-      ? true
-      : effective.selectedHost === "local"
-        ? effective.perHost["local"]?.mode === "selected"
-        : deriveAvailableHosts(workspaces).some(
-            (host) => effective.perHost[host.key]?.mode === "selected",
-          );
+  const narrowed = !includesLocalHost
+    ? true
+    : effective.selectedHost === "local"
+      ? effective.perHost["local"]?.mode === "selected"
+      : deriveAvailableHosts(workspaces).some(
+          (host) => effective.perHost[host.key]?.mode === "selected",
+        );
   if (!narrowed) return [...owned];
   const pinned = options?.pinnedSessionIds;
   const archived = options?.archivedSessionIds;
   const archivedFilter = options?.archivedFilter;
   const visibleWorkspaces = options?.visibleWorkspaceIds;
   return owned.filter((section) => {
+    const isEmptySection =
+      section.threadIds.length === 0 && (section.workspaceIds?.length ?? 0) === 0;
+    if (isEmptySection) return includesLocalHost;
     if (
       visibleWorkspaces !== undefined &&
       (section.workspaceIds ?? []).some((id) => visibleWorkspaces.has(id))
@@ -408,6 +446,33 @@ export function filterThreadSectionsByHostScope<
       return true;
     });
   });
+}
+
+/**
+ * Reason a freshly created empty section is hidden from the sidebar, or `null`
+ * when it is immediately visible in the current view.
+ */
+export type EmptySectionHiddenReason = "remoteHost" | "archivedOnly" | "remoteHostAndArchivedOnly";
+
+/**
+ * Determine whether a newly created empty custom section is hidden by the
+ * current host scope and archived filter.
+ */
+export function emptySectionHiddenReason(
+  state: HostScopeFilterState,
+  workspaces: readonly WorkspaceView[],
+  archivedFilter: "default" | "show" | "only",
+): EmptySectionHiddenReason | null {
+  const effective = reconcileHostScopeFilter(state, workspaces);
+  const remoteHostHidden =
+    hasRemoteWorkspaces(workspaces) &&
+    effective.selectedHost !== "all" &&
+    effective.selectedHost !== "local";
+  const archivedOnlyHidden = archivedFilter === "only";
+  if (remoteHostHidden && archivedOnlyHidden) return "remoteHostAndArchivedOnly";
+  if (remoteHostHidden) return "remoteHost";
+  if (archivedOnlyHidden) return "archivedOnly";
+  return null;
 }
 
 /** Count how many of a host's current workspaces are selected under a subset scope. */
@@ -596,7 +661,9 @@ export function loadHostScopeFilter(
     const target =
       storage !== undefined ? storage : typeof window !== "undefined" ? window.localStorage : null;
     if (target === null) return resetHostScopeFilter();
-    return parseHostScopeFilter(target.getItem(HOST_SCOPE_FILTER_STORAGE_KEY));
+    return parseHostScopeFilter(
+      target.getItem(scopeRelayV2StorageKey(HOST_SCOPE_FILTER_STORAGE_KEY)),
+    );
   } catch {
     return resetHostScopeFilter();
   }
@@ -611,7 +678,7 @@ export function saveHostScopeFilter(
     const target =
       storage !== undefined ? storage : typeof window !== "undefined" ? window.localStorage : null;
     if (target === null) return;
-    target.setItem(HOST_SCOPE_FILTER_STORAGE_KEY, JSON.stringify(state));
+    target.setItem(scopeRelayV2StorageKey(HOST_SCOPE_FILTER_STORAGE_KEY), JSON.stringify(state));
   } catch {
     // Ignore storage quota or privacy-mode failures.
   }

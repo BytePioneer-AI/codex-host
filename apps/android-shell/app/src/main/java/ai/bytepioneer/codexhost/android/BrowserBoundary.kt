@@ -129,11 +129,11 @@ internal object BrowserBoundary {
         socket.localPort
     }
 
-    private fun rules(origin: Origin? = null): ProxyConfig = ProxyConfig.Builder()
+    private fun rules(origins: Collection<Origin> = emptyList()): ProxyConfig = ProxyConfig.Builder()
         .addProxyRule("http://127.0.0.1:$rejectPort")
         .removeImplicitRules()
         .apply {
-            if (origin != null) {
+            for (origin in origins.distinct()) {
                 val authority = "${origin.socketHost}:${origin.url.port}"
                 addBypassRule("${origin.url.scheme}://$authority")
                 addBypassRule("${if (origin.secure) "wss" else "ws"}://$authority")
@@ -150,9 +150,9 @@ internal object BrowserBoundary {
         initialized = true
     }
 
-    suspend fun allow(session: Any, origin: Origin, executor: Executor) {
+    suspend fun allow(session: Any, origins: Collection<Origin>, executor: Executor) {
         owner = session
-        applyRules(rules(origin), executor)
+        applyRules(rules(origins), executor)
     }
 
     private suspend fun applyRules(config: ProxyConfig, executor: Executor): Unit = suspendCancellableCoroutine { continuation ->

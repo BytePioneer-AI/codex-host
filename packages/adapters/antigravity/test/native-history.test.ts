@@ -158,10 +158,13 @@ describe("native session history", () => {
           outcome: { status: "succeeded" },
         },
         {
-          item: {
-            type: "agentMessage",
-            text: "First paragraph.\n\nSecond paragraph.\n\n⚠ Retry suggested",
-          },
+          item: { type: "agentMessage", text: "First paragraph.", phase: "final_answer" },
+        },
+        {
+          item: { type: "agentMessage", text: "Second paragraph.", phase: "final_answer" },
+        },
+        {
+          item: { type: "agentMessage", text: "⚠ Retry suggested" },
         },
       ]);
       expect(snapshot.value.turns[1]?.items).toMatchObject([

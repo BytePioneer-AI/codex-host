@@ -63,6 +63,108 @@ async function wait(check: () => boolean) {
   }
 }
 
+it("registers shared Host observation before reading a followed Thread and releases it on last close", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-native-follow-"));
+  const host = nativeCodex(new FakeChChannel());
+  const row = host.add("native-follow", root);
+  row.modelProvider = "openai";
+  const signals: AbortSignal[] = [];
+  const disconnected: Array<() => void> = [];
+  const initial = Promise.withResolvers<void>();
+  let registrationConfirmed = false;
+  Object.assign(host.realtime, {
+    followThread: (id: string, signal: AbortSignal, onDisconnect: () => void) => {
+      assert.equal(id, row.id);
+      signals.push(signal);
+      disconnected.push(onDisconnect ?? (() => {}));
+      if (signals.length === 1) return initial.promise;
+      return Promise.resolve();
+    },
+  });
+  host.delaySnapshot = async () => {
+    assert.ok(registrationConfirmed, "snapshot must wait for follow confirmation");
+    assert.ok(signals.some((signal) => !signal.aborted));
+  };
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+  );
+  const streams = new Streams();
+  const first = sink(),
+    second = sink();
+  t.after(async () => {
+    if (!first.sink.closed) first.sink.end();
+    if (!second.sink.closed) second.sink.end();
+    await sessions.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  sessions.register(new RpcRegistry(), streams);
+  const follow = defined(streams.endpoints.get("session/follow"));
+  const args = { request: { address: { sessionId: row.id } } };
+  const opened = follow(args, first.sink);
+  await wait(() => signals.length === 1);
+  assert.equal(host.snapshots, 0);
+  registrationConfirmed = true;
+  initial.resolve();
+  await opened;
+  await follow(args, second.sink);
+  assert.equal(signals.length, 1);
+  first.sink.end();
+  assert.equal(signals[0]?.aborted, false);
+
+  const reads = host.snapshots;
+  // The lost stream re-registers on its own, without waiting for an unrelated change.
+  defined(disconnected[0])();
+  await wait(() => signals.length === 2 && host.snapshots > reads);
+
+  host.connection(false);
+  host.connection(true);
+  await wait(() => signals.length === 3);
+  defined(disconnected[0])();
+  host.changed(row.id);
+  const resumedReads = host.snapshots;
+  await wait(() => host.snapshots > resumedReads);
+  assert.equal(signals.length, 3, "an obsolete disconnect must not replace the current follow");
+  second.sink.end();
+  assert.equal(signals[2]?.aborted, true);
+});
+
+it("retries a failed follow registration on the next reconciliation", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-retry-follow-"));
+  const host = nativeCodex(new FakeChChannel());
+  const row = host.add("native-retry-follow", root);
+  row.modelProvider = "openai";
+  let attempts = 0;
+  Object.assign(host.realtime, {
+    followThread: async () => {
+      if (++attempts === 1) throw new Error("Follow unavailable");
+    },
+  });
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+  );
+  const streams = new Streams();
+  const failed = sink();
+  const retry = sink();
+  t.after(async () => {
+    failed.sink.end();
+    retry.sink.end();
+    await sessions.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  sessions.register(new RpcRegistry(), streams);
+  const follow = defined(streams.endpoints.get("session/follow"));
+  const args = { request: { address: { sessionId: row.id } } };
+  await assert.rejects(follow(args, failed.sink), /Follow unavailable/u);
+  // The rejected registration must not be shared with the next snapshot.
+  await follow(args, retry.sink);
+  assert.equal(attempts, 2);
+  assert.ok(retry.frames.some((frame) => (frame as { type: string }).type === "snapshot"));
+});
+
 it("projects native goals on open, mutation, notification and reconnect without stale-read rollback", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "ch-goal-projection-"));
   const host = nativeCodex(new FakeChChannel());
@@ -313,6 +415,39 @@ it("coalesces changes, reconciles a change during snapshot read, and stops readi
   host.changed("thread");
   await delay(150);
   assert.equal(host.snapshots, count);
+});
+
+it("ignores thread/closed without re-snapshotting a followed Thread or refreshing the catalog", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-realtime-closed-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = new FakeChChannel();
+  host.add("thread", root);
+  const events = new EventHub(root),
+    sessions = new ChSessions(host, new Workspaces(new DataDir(root), root), events),
+    rpc = new RpcRegistry(),
+    streams = new Streams();
+  t.after(() => sessions.close());
+  sessions.register(rpc, streams);
+  await rpc.dispatch("session/list", { args: {} });
+  const follow = sink();
+  t.after(() => follow.sink.end());
+  await streams.endpoints.get("session/follow")?.(
+    { request: { address: { sessionId: "thread" } } },
+    follow.sink,
+  );
+  // Let the initial hello catalog debounce settle before asserting on thread/closed.
+  await delay(150);
+  const snapshotsBefore = host.snapshots;
+  const catalogBefore = host.requests.filter(
+    (request) => request.method === "codexhost/thread/catalog/read",
+  ).length;
+  host.changed("thread", "thread/closed");
+  await delay(200);
+  assert.equal(host.snapshots, snapshotsBefore);
+  assert.equal(
+    host.requests.filter((request) => request.method === "codexhost/thread/catalog/read").length,
+    catalogBefore,
+  );
 });
 
 it("refreshes followed usage after a read fails with a newer invalidation pending", async (t) => {
@@ -656,4 +791,136 @@ it("projects running tool output and individual completion without rebroadcastin
   assert.equal(view.log.events.filter((event) => event.type === "tool/result").length, 1);
   view.update(structuredClone(row));
   assert.equal(view.log.events.filter((event) => event.type === "tool/result").length, 1);
+});
+
+it("retries an invalidated initial refresh instead of delivering an empty session/follow snapshot", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-unloaded-follow-"));
+  const host = new FakeChChannel();
+  const row = host.add("unloaded-follow", root);
+  row.turns = [
+    {
+      id: "turn-1",
+      status: "completed",
+      startedAt: 1_700_000_000,
+      completedAt: 1_700_000_010,
+      items: [
+        { id: "u1", type: "userMessage", content: [{ type: "text", text: "Hello" }] },
+        { id: "a1", type: "agentMessage", text: "World" },
+      ],
+    },
+  ];
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+  );
+  const rpc = new RpcRegistry();
+  const streams = new Streams();
+  const follower = sink();
+  t.after(async () => {
+    if (!follower.sink.closed) follower.sink.end();
+    await sessions.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  sessions.register(rpc, streams);
+  await rpc.dispatch("session/list", { args: {} });
+
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let snapshotCalls = 0;
+  host.delaySnapshot = async () => {
+    snapshotCalls += 1;
+    if (snapshotCalls === 1) {
+      started.resolve();
+      await release.promise;
+    }
+  };
+
+  const follow = defined(streams.endpoints.get("session/follow"));
+  const opening = follow(
+    { request: { address: { sessionId: row.id }, assistantStream: true } },
+    follower.sink,
+  );
+  await started.promise;
+  // Same-epoch reset invalidates the in-flight initial refresh before turns are applied.
+  host.connection(false);
+  host.connection(true);
+  release.resolve();
+  await opening;
+
+  const firstSnapshot = defined(
+    follower.frames.find(
+      (frame): frame is { type: "snapshot"; cursor: number; records: unknown[] } =>
+        typeof frame === "object" &&
+        frame !== null &&
+        (frame as { type?: unknown }).type === "snapshot",
+    ),
+  );
+  assert.ok(
+    firstSnapshot.records.length > 0,
+    `opening snapshot must include loaded records, got ${firstSnapshot.records.length}`,
+  );
+  assert.notEqual(firstSnapshot.cursor, -1);
+});
+
+it("flushes dirty watched threads queued while offline once connection(true) arrives", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-realtime-dirty-online-"));
+  const host = new FakeChChannel();
+  const row = host.add("dirty-online", root);
+  row.turns = [
+    {
+      id: "turn-1",
+      status: "completed",
+      items: [
+        { id: "u1", type: "userMessage", content: [{ type: "text", text: "Q1" }] },
+        { id: "a1", type: "agentMessage", text: "A1" },
+      ],
+    },
+  ];
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+  );
+  const rpc = new RpcRegistry();
+  const streams = new Streams();
+  const follower = sink();
+  t.after(async () => {
+    if (!follower.sink.closed) follower.sink.end();
+    await sessions.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  sessions.register(rpc, streams);
+  await rpc.dispatch("session/list", { args: {} });
+  const follow = defined(streams.endpoints.get("session/follow"));
+  await follow(
+    { request: { address: { sessionId: row.id }, assistantStream: true } },
+    follower.sink,
+  );
+  const readsBefore = host.snapshots;
+
+  row.turns.push({
+    id: "turn-2",
+    status: "completed",
+    items: [
+      { id: "u2", type: "userMessage", content: [{ type: "text", text: "Q2" }] },
+      { id: "a2", type: "agentMessage", text: "A2" },
+    ],
+  });
+  // Queue a dirty invalidation while offline, then emit connection(true) without a trailing hello.
+  host.online = false;
+  for (const listener of host.listeners) listener({ type: "connection", online: false });
+  for (const listener of host.listeners) {
+    listener({
+      type: "changed",
+      cursor: { epoch: host.epoch, sequence: ++host.sequence },
+      threadId: row.id,
+      method: "turn/completed",
+    });
+  }
+  host.online = true;
+  for (const listener of host.listeners) listener({ type: "connection", online: true });
+
+  await wait(() => host.snapshots > readsBefore);
+  assert.match(JSON.stringify(follower.frames), /A2/);
 });

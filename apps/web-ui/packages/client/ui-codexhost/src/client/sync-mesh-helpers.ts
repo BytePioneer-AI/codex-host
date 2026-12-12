@@ -1,11 +1,11 @@
 /** Pure helpers for explicit Sync Mesh link batching and Relay-enable channel preservation. */
-import {
-  REMOTE_PEER_SYNC_LINKS_MAX_BATCH,
-  type RemotePeerPairingReport,
-  type RemotePeerPairingStep,
-  type RemotePeerSyncLink,
-  type RemotePeerSyncLinkMode,
-  type RemotePeerSyncLinksParams,
+import { REMOTE_PEER_SYNC_LINKS_MAX_BATCH } from "@codexhost/shared-contracts/remote-peers";
+import type {
+  RemotePeerPairingReport,
+  RemotePeerPairingStep,
+  RemotePeerSyncLink,
+  RemotePeerSyncLinkMode,
+  RemotePeerSyncLinksParams,
 } from "@codexhost/shared-contracts";
 import type { TopologyNodeId } from "./topology-geometry.ts";
 

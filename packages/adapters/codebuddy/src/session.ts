@@ -134,6 +134,7 @@ export class CodeBuddySession implements HarnessSession {
   #fault: ReturnType<typeof nativeError> | undefined;
   #hasTurn = false;
   #usage: HostUsage | null = null;
+  #publishedTitle: string | undefined;
   #refreshingUsage = false;
   #context: Pick<HostUsage, "contextWindowTokens" | "contextUsedTokens" | "contextUsagePercent"> =
     {};
@@ -434,6 +435,17 @@ export class CodeBuddySession implements HarnessSession {
       this.subagents.update(update)
     )
       return;
+    // CodeBuddy publishes its generated title as an ACP session_info_update; the Host
+    // only accepts native titles while the Thread still carries its prompt fallback.
+    if (
+      update.sessionUpdate === "session_info_update" &&
+      typeof update.title === "string" &&
+      update.title.trim() &&
+      update.title !== this.#publishedTitle
+    ) {
+      this.#publishedTitle = update.title;
+      this.#emit({ type: "session.title.changed", title: update.title });
+    }
     if (update.sessionUpdate === "config_option_update" && this.#config) {
       this.#apply(configuration(update.configOptions, this.profile, this.#config.nativeModels));
     }

@@ -2,11 +2,13 @@
 import { useCallback, useLayoutEffect, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { GroupRoom } from "@codexhost/shared-contracts";
+import { isRelayV2NoSw } from "@deepseek-ai/dsh-client-store";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   classifyLinkPath,
   focusWithoutRing,
   IconCloseOutlineRegular,
+  IconDownloadOutlineMedium,
   IconFolderOpenOutlineMedium,
   IconLinkOutlineMedium,
   IconRightUpOutlineMedium,
@@ -16,6 +18,7 @@ import {
   useModalLayer,
   usePortalContainer,
 } from "@deepseek-ai/dsh-client-ui-primitives";
+import { downloadViaBlobFetch } from "../relay-v2-download.ts";
 import {
   fileNameOfPath,
   isInlinePreviewableImagePath,
@@ -142,7 +145,8 @@ export function GroupLinkMenu({
   const fileTargetSafe =
     linkMenu?.target.kind === "file" && isSafeGroupFilePath(linkMenu.target.path);
   const menuImagePreviewUrl =
-    linkMenu?.target.kind === "file" && isInlinePreviewableImagePath(linkMenu.target.path)
+    linkMenu?.previewImageUrl ??
+    (linkMenu?.target.kind === "file" && isInlinePreviewableImagePath(linkMenu.target.path)
       ? resolveGroupFileImageUrl({
           baseUri: typeof document === "undefined" ? undefined : document.baseURI,
           room,
@@ -151,9 +155,28 @@ export function GroupLinkMenu({
           cwd: linkMenu.cwd,
           rawPath: linkMenu.target.path,
         })
-      : undefined;
-  const allowOpenFileInApp = canOpenFiles && onOpenFile !== undefined && fileTargetSafe;
+      : undefined);
+  const allowOpenFileInApp =
+    canOpenFiles &&
+    onOpenFile !== undefined &&
+    fileTargetSafe &&
+    (room.remote === undefined || (linkMenu.threadId ?? remoteProxySessionId) !== undefined);
   const allowLocalFileActions = !hideLocalFileActions && allowOpenFileInApp;
+
+  const triggerDownload = (url: string, fileName?: string): void => {
+    if (typeof document === "undefined") return;
+    if (isRelayV2NoSw()) {
+      void downloadViaBlobFetch(url, fileName).catch(() => undefined);
+      return;
+    }
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    if (fileName) anchor.download = fileName;
+    anchor.rel = "noopener";
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+  };
 
   return (
     <Menu
@@ -202,6 +225,20 @@ export function GroupLinkMenu({
               }}
             >
               {t("markdown.linkMenu.openInCodexhost")}
+            </MenuItemButton>
+          )}
+          {linkMenu.downloadUrl !== undefined && (
+            <MenuItemButton
+              icon={<IconDownloadOutlineMedium />}
+              onSelect={() => {
+                const { downloadUrl, downloadName } = linkMenu;
+                onClose();
+                if (downloadUrl !== undefined) {
+                  triggerDownload(downloadUrl, downloadName);
+                }
+              }}
+            >
+              {t("markdown.linkMenu.download")}
             </MenuItemButton>
           )}
           <MenuItemButton

@@ -941,8 +941,8 @@ fn emit_download_event(app: &AppHandle, event: &NativeDownloadEvent) {
     let script = format!("window.__codexhostDispatchDownloadEvent?.({json});");
     let app_handle = app.clone();
     let _ = app.run_on_main_thread(move || {
-        if let Some(window) = app_handle.get_webview_window(MAIN) {
-            let _ = window.eval(&script);
+        if let Some(webview) = app_handle.get_webview(MAIN) {
+            let _ = webview.eval(&script);
         }
     });
 }

@@ -54,6 +54,7 @@ function mapFsError(error: unknown, fallback: string): PeerEndpointError {
 
 export interface PeerEndpointOptions {
   attachments?: boolean;
+  groupAttachments?: boolean;
   workspaceFiles?: boolean;
   officePreview?: boolean;
   delegation?: boolean;
@@ -63,6 +64,9 @@ export interface PeerEndpointOptions {
   groupSharedMemory?: boolean;
   groupLeaderMode?: boolean;
   groupSharedMemoryMaxBytes?: boolean;
+  selfUpdate?: boolean;
+  portForward?: boolean;
+  relayV2?: boolean;
   nodeId?: string | undefined;
   peerNodes?: Record<string, string> | undefined;
   getShareOrigins?: () => Promise<readonly c.RemotePeerShareOrigin[]>;
@@ -80,8 +84,13 @@ export async function peerEndpoint(
 ) {
   const manifest = (shareOrigins?: readonly c.RemotePeerShareOrigin[]) => {
     if (!epoch) throw new PeerEndpointError(503, "Host realtime channel is not ready");
+    const advertiseRelayV2 =
+      options?.relayV2 === true ||
+      (options?.relayV2 !== false &&
+        (options?.getShareOrigins !== undefined || options?.peerPairing === true));
     const capabilities: c.RemotePeerCapabilities = {
       ...(options?.attachments ? { attachments: 1 } : {}),
+      ...(options?.groupAttachments ? { groupAttachments: 1 } : {}),
       ...(options?.workspaceFiles ? { workspaceFiles: 1 } : {}),
       ...(options?.officePreview ? { officePreview: 1 } : {}),
       ...(options?.delegation ? { delegation: 1 } : {}),
@@ -91,6 +100,9 @@ export async function peerEndpoint(
       ...(options?.groupSharedMemory ? { groupSharedMemory: 1 } : {}),
       ...(options?.groupLeaderMode ? { groupLeaderMode: 1 } : {}),
       ...(options?.groupSharedMemoryMaxBytes ? { groupSharedMemoryMaxBytes: 1 } : {}),
+      ...(options?.selfUpdate ? { selfUpdate: 1 } : {}),
+      ...(options?.portForward ? { portForward: 1 } : {}),
+      ...(advertiseRelayV2 ? { relayV2: 1 } : {}),
     };
     return c.remotePeerManifestSchema.parse({
       version,

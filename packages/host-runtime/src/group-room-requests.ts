@@ -1,32 +1,44 @@
 import type { JsonRpcRequest } from "@codexhost/protocol-core";
 import {
   GROUPS_ADD_MEMBER_METHOD,
+  GROUPS_CANCEL_WAKE_METHOD,
   GROUPS_CREATE_METHOD,
   GROUPS_DELETE_METHOD,
   GROUPS_GET_METHOD,
   GROUPS_INSPECT_CWD_METHOD,
+  GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
+  GROUPS_CREATE_MEMBER_THREAD_METHOD,
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MEMORY_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
   GROUPS_REBIND_MEMBER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_RESET_MEMBER_METHOD,
+  GROUPS_RESET_MEMBERS_METHOD,
   GROUPS_STOP_METHOD,
+  GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
   groupsAddMemberParamsSchema,
+  groupsCancelWakeParamsSchema,
   groupsCreateParamsSchema,
   groupsDeleteParamsSchema,
   groupsGetParamsSchema,
   groupsInspectCwdParamsSchema,
+  groupsInspectMemberConfigParamsSchema,
+  groupsCreateMemberThreadParamsSchema,
   groupsListParamsSchema,
   groupsPostMessageParamsSchema,
   groupsReadMemoryParamsSchema,
   groupsReadMessagesParamsSchema,
   groupsRebindMemberParamsSchema,
   groupsRemoveMemberParamsSchema,
+  groupsResetMemberParamsSchema,
+  groupsResetMembersParamsSchema,
   groupsStopParamsSchema,
+  groupsUpdateMemberConfigParamsSchema,
   groupsUpdateMemberParamsSchema,
   groupsUpdateMemoryParamsSchema,
   groupsUpdateParamsSchema,
@@ -43,16 +55,22 @@ export type GroupRoomRpc = Pick<
   | "create"
   | "update"
   | "stop"
+  | "cancelWake"
   | "delete"
   | "addMember"
   | "removeMember"
   | "updateMember"
   | "rebindMember"
+  | "resetMember"
+  | "resetMembers"
   | "post"
   | "read"
   | "readMemory"
   | "updateMemory"
   | "inspectCwd"
+  | "createMemberThread"
+  | "inspectMemberConfig"
+  | "updateMemberConfig"
 >;
 
 function endpoint<T>(
@@ -77,6 +95,9 @@ const handlers = {
     groups.update(params),
   ),
   [GROUPS_STOP_METHOD]: endpoint(groupsStopParamsSchema, (groups, params) => groups.stop(params)),
+  [GROUPS_CANCEL_WAKE_METHOD]: endpoint(groupsCancelWakeParamsSchema, (groups, params) =>
+    groups.cancelWake(params),
+  ),
   [GROUPS_DELETE_METHOD]: endpoint(groupsDeleteParamsSchema, (groups, params) =>
     groups.delete(params),
   ),
@@ -92,6 +113,12 @@ const handlers = {
   [GROUPS_REBIND_MEMBER_METHOD]: endpoint(groupsRebindMemberParamsSchema, (groups, params) =>
     groups.rebindMember(params),
   ),
+  [GROUPS_RESET_MEMBER_METHOD]: endpoint(groupsResetMemberParamsSchema, (groups, params) =>
+    groups.resetMember(params),
+  ),
+  [GROUPS_RESET_MEMBERS_METHOD]: endpoint(groupsResetMembersParamsSchema, (groups, params) =>
+    groups.resetMembers(params),
+  ),
   [GROUPS_POST_MESSAGE_METHOD]: endpoint(groupsPostMessageParamsSchema, (groups, params) =>
     groups.post(params),
   ),
@@ -106,6 +133,18 @@ const handlers = {
   ),
   [GROUPS_INSPECT_CWD_METHOD]: endpoint(groupsInspectCwdParamsSchema, (groups, params) =>
     groups.inspectCwd(params),
+  ),
+  [GROUPS_CREATE_MEMBER_THREAD_METHOD]: endpoint(
+    groupsCreateMemberThreadParamsSchema,
+    (groups, params) => groups.createMemberThread(params),
+  ),
+  [GROUPS_INSPECT_MEMBER_CONFIG_METHOD]: endpoint(
+    groupsInspectMemberConfigParamsSchema,
+    (groups, params) => groups.inspectMemberConfig(params),
+  ),
+  [GROUPS_UPDATE_MEMBER_CONFIG_METHOD]: endpoint(
+    groupsUpdateMemberConfigParamsSchema,
+    (groups, params) => groups.updateMemberConfig(params),
   ),
 };
 

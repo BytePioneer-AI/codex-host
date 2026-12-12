@@ -39,7 +39,7 @@ function exercisesPlatform(file, seen, helper = false) {
     if (/(?:\/test\/|\/tests\/)/.test(dependency.replaceAll("\\", "/"))) {
       // TS test helpers use .js specifiers for their .ts sources.
       const sourceFile = existsSync(dependency) ? dependency : dependency.replace(/\.js$/, ".ts");
-      if (exercisesPlatform(sourceFile, seen, true)) return true;
+      if (existsSync(sourceFile) && exercisesPlatform(sourceFile, seen, true)) return true;
     }
   }
   return false;

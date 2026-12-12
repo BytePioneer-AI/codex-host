@@ -3,6 +3,7 @@
  * Keeps member running status and `Needs You` items zero-duplication with Session Controller.
  */
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
+import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { SidebarGroupRoomItem } from "@deepseek-ai/dsh-client-ui-workspace/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
@@ -11,10 +12,37 @@ import {
   GROUP_MEMORY_MAX_KB,
   GROUP_MEMORY_MIN_KB,
   MAX_GROUP_AGENT_HOPS,
-  type GroupMember,
-  type GroupRoom,
-} from "@codexhost/shared-contracts";
+} from "@codexhost/shared-contracts/group-chat";
+import { REMOTE_PEER_HOST_ID_PREFIX } from "@codexhost/shared-contracts/remote-peers";
+import type { GroupMember, GroupRoom } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
+import {
+  collectHiddenGroupThreadIds,
+  collectHiddenGroupThreadIdsByRoom,
+  deriveRoomDelegatedThreads,
+  findRoomForThreadOrDescendant,
+  resolveThreadGroupOrigin,
+  type GroupDelegatedThreadItem,
+  type GroupDelegatedThreadStatus,
+  type GroupMemberSubsessionActivity,
+  type GroupRoomDelegatedThreadsSummary,
+  type GroupSubsessionPendingKind,
+  type GroupThreadOrigin,
+} from "./subsessions.ts";
+
+export {
+  collectHiddenGroupThreadIds,
+  collectHiddenGroupThreadIdsByRoom,
+  deriveRoomDelegatedThreads,
+  findRoomForThreadOrDescendant,
+  resolveThreadGroupOrigin,
+  type GroupDelegatedThreadItem,
+  type GroupDelegatedThreadStatus,
+  type GroupMemberSubsessionActivity,
+  type GroupRoomDelegatedThreadsSummary,
+  type GroupSubsessionPendingKind,
+  type GroupThreadOrigin,
+};
 
 export type GroupMemberRuntimeStatus = "running" | "idle" | "needs-you" | "muted";
 export type GroupPendingInteractionKind = "approval" | "plan-review" | "question";
@@ -32,8 +60,20 @@ export interface GroupNeedsYouItem {
 
 export interface GroupRoomActivitySummary {
   readonly activeCount: number;
+  /** Combined running count across members and delegated subsessions. */
   readonly runningCount: number;
+  /** Combined needs-you count across members and delegated subsessions. */
   readonly needsYouCount: number;
+  /** Direct non-removed members currently running. */
+  readonly memberRunningCount: number;
+  /** Direct non-removed members currently waiting for user input. */
+  readonly memberNeedsYouCount: number;
+  /** Delegated descendant subsessions currently running. */
+  readonly subsessionRunningCount: number;
+  /** Delegated descendant subsessions currently waiting for user input. */
+  readonly subsessionNeedsYouCount: number;
+  /** Total delegated descendant subsessions across non-removed members. */
+  readonly subsessionTotalCount: number;
   readonly runningMembers: readonly GroupMember[];
 }
 
@@ -90,28 +130,39 @@ export function deriveRoomNeedsYou(
   return items;
 }
 
-/** Summarize room counts and running members for sidebar badges and live timeline footer. */
+/** Summarize room counts and running members (including delegated subsessions) for sidebar badges and live timeline footer. */
 export function deriveRoomActivity(
   room: GroupRoom,
   sessionList: SessionListState,
   sessionStatuses: SessionStatusSnapshot,
 ): GroupRoomActivitySummary {
   let activeCount = 0;
-  let runningCount = 0;
-  let needsYouCount = 0;
+  let memberRunningCount = 0;
+  let memberNeedsYouCount = 0;
   const runningMembers: GroupMember[] = [];
   for (const member of room.members) {
     if (member.status === "removed") continue;
     activeCount++;
     const runtime = deriveMemberRuntimeStatus(member, sessionList, sessionStatuses);
     if (runtime.status === "needs-you") {
-      needsYouCount++;
+      memberNeedsYouCount++;
     } else if (runtime.status === "running") {
-      runningCount++;
+      memberRunningCount++;
       runningMembers.push(member);
     }
   }
-  return { activeCount, runningCount, needsYouCount, runningMembers };
+  const delegated = deriveRoomDelegatedThreads(room, sessionList, sessionStatuses);
+  return {
+    activeCount,
+    runningCount: memberRunningCount + delegated.runningCount,
+    needsYouCount: memberNeedsYouCount + delegated.needsYouCount,
+    memberRunningCount,
+    memberNeedsYouCount,
+    subsessionRunningCount: delegated.runningCount,
+    subsessionNeedsYouCount: delegated.needsYouCount,
+    subsessionTotalCount: delegated.totalCount,
+    runningMembers,
+  };
 }
 
 /** Parse ISO room timestamp into epoch ms with safe fallback. */
@@ -151,19 +202,277 @@ export function canConfigureGroupSharedMemoryMaxBytes(room: Pick<GroupRoom, "rem
   return room.remote === undefined || room.remote.sharedMemoryMaxBytes === true;
 }
 
+/** Lightweight remote peer summary accepted by cross-host member derivations. */
+export interface RemotePeerSummaryLike {
+  readonly hostId: string;
+  readonly peerId?: string | undefined;
+  readonly displayName: string;
+  readonly state: string;
+  readonly online: boolean;
+  readonly color?: string | undefined;
+  readonly lastError?: string | undefined;
+}
+
+/** Resolved host identity and connectivity for one Group Chat member. */
+export interface ResolvedMemberHost {
+  readonly isRemote: boolean;
+  readonly hostId?: string | undefined;
+  readonly peerId?: string | undefined;
+  readonly displayName: string;
+  readonly color?: string | undefined;
+  readonly state?: string | undefined;
+  readonly online: boolean;
+  readonly filePreview?: boolean | undefined;
+  readonly lastError?: string | undefined;
+}
+
+/** Extract the raw `peerId` from a `remote-peer:<peerId>` host ID. */
+export function remotePeerIdFromHostId(hostId: string | undefined): string | undefined {
+  if (hostId === undefined || !hostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX)) return undefined;
+  const peerId = hostId.slice(REMOTE_PEER_HOST_ID_PREFIX.length).trim();
+  return peerId.length > 0 ? peerId : undefined;
+}
+
+/** Return the remote `hostId` of a member belonging to a remote Peer in a local mixed room. */
+export function memberRemoteHostIdOf(
+  member: Pick<GroupMember, "hostId" | "remote" | "threadId">,
+  room?: Pick<GroupRoom, "remote"> | undefined,
+): string | undefined {
+  if (room?.remote !== undefined) return room.remote.hostId;
+  return member.hostId ?? member.remote?.hostId ?? remoteSessionHostIdOf(member.threadId);
+}
+
+/** True when a local Group Chat contains at least one non-removed member hosted on a remote Peer. */
+export function isMixedHostRoom(room: Pick<GroupRoom, "remote" | "members">): boolean {
+  if (room.remote !== undefined) return false;
+  return room.members.some(
+    (member) =>
+      member.status !== "removed" &&
+      (member.hostId !== undefined ||
+        member.remote !== undefined ||
+        remoteSessionHostIdOf(member.threadId) !== undefined),
+  );
+}
+
+/** Resolve a member's owning host metadata and live connectivity across room, peer list, and workspaces. */
+export function resolveMemberHost(
+  member: Pick<GroupMember, "hostId" | "remote" | "threadId">,
+  room?: Pick<GroupRoom, "remote"> | undefined,
+  workspaces?: Pick<WorkspaceSnapshot, "items"> | undefined,
+  peersByHostId?: ReadonlyMap<string, RemotePeerSummaryLike> | undefined,
+): ResolvedMemberHost {
+  const hostId = memberRemoteHostIdOf(member, room);
+  if (hostId === undefined) {
+    return {
+      isRemote: false,
+      displayName: "",
+      online: true,
+    };
+  }
+  const peerInfo = peersByHostId?.get(hostId);
+  const memberRemote = member.remote;
+  const roomRemote = room?.remote?.hostId === hostId ? room.remote : undefined;
+  const peerWorkspaces =
+    workspaces === undefined
+      ? []
+      : workspaces.items.filter((item) => item.remote?.hostId === hostId);
+  const wsRemote = peerWorkspaces[0]?.remote;
+
+  const state =
+    peerInfo?.state ??
+    memberRemote?.state ??
+    roomRemote?.state ??
+    wsRemote?.state ??
+    (memberRemote?.online === false ? "offline" : "connected");
+
+  const workspaceSaysOffline =
+    peerWorkspaces.length > 0 && peerWorkspaces.every((item) => item.remote?.state !== "connected");
+
+  let online: boolean;
+  if (peerInfo !== undefined) {
+    online = peerInfo.online && !workspaceSaysOffline;
+  } else if (memberRemote?.online !== undefined) {
+    online = memberRemote.online && !workspaceSaysOffline;
+  } else if (state !== undefined) {
+    online = state === "connected" && !workspaceSaysOffline;
+  } else {
+    online = !workspaceSaysOffline;
+  }
+
+  const peerId = peerInfo?.peerId ?? remotePeerIdFromHostId(hostId);
+  const displayName =
+    peerInfo?.displayName ||
+    memberRemote?.displayName ||
+    roomRemote?.displayName ||
+    wsRemote?.displayName ||
+    peerId ||
+    hostId;
+  const color = peerInfo?.color ?? memberRemote?.color ?? roomRemote?.color ?? wsRemote?.color;
+  const lastError = peerInfo?.lastError ?? memberRemote?.lastError;
+  const filePreview = memberRemote?.filePreview ?? roomRemote?.filePreview;
+
+  return {
+    isRemote: true,
+    hostId,
+    ...(peerId !== undefined ? { peerId } : {}),
+    displayName,
+    ...(color !== undefined ? { color } : {}),
+    state,
+    online,
+    ...(filePreview !== undefined ? { filePreview } : {}),
+    ...(lastError !== undefined ? { lastError } : {}),
+  };
+}
+
+/** True when this specific member's owning remote Peer is offline/unavailable. */
+export function isMemberHostOffline(
+  member: Pick<GroupMember, "hostId" | "remote" | "threadId">,
+  room?: Pick<GroupRoom, "remote"> | undefined,
+  workspaces?: Pick<WorkspaceSnapshot, "items"> | undefined,
+  peersByHostId?: ReadonlyMap<string, RemotePeerSummaryLike> | undefined,
+): boolean {
+  if (room?.remote !== undefined) {
+    const peerInfo = peersByHostId?.get(room.remote.hostId);
+    if (peerInfo !== undefined && !peerInfo.online) return true;
+    return isRemoteGroupPeerOffline(room, workspaces);
+  }
+  const resolved = resolveMemberHost(member, room, workspaces, peersByHostId);
+  return resolved.isRemote && !resolved.online;
+}
+
+/** Unique remote hosts represented by active/muted members of a local mixed Group Chat. */
+export function roomRemoteHostSummaries(
+  room: Pick<GroupRoom, "remote" | "members">,
+  workspaces?: Pick<WorkspaceSnapshot, "items"> | undefined,
+  peersByHostId?: ReadonlyMap<string, RemotePeerSummaryLike> | undefined,
+): readonly ResolvedMemberHost[] {
+  if (room.remote !== undefined) return [];
+  const seen = new Map<string, ResolvedMemberHost>();
+  for (const member of room.members) {
+    if (member.status === "removed") continue;
+    const host = resolveMemberHost(member, room, workspaces, peersByHostId);
+    if (host.isRemote && host.hostId !== undefined && !seen.has(host.hostId)) {
+      seen.set(host.hostId, host);
+    }
+  }
+  return Array.from(seen.values());
+}
+
+/** True when a remote Group Chat's owning Peer is known to be offline or disconnected. */
+export function isRemoteGroupPeerOffline(
+  room: Pick<GroupRoom, "remote">,
+  workspaces?: Pick<WorkspaceSnapshot, "items"> | undefined,
+): boolean {
+  const remote = room.remote;
+  if (remote === undefined) return false;
+  if (remote.state !== undefined && remote.state !== "connected") return true;
+  if (workspaces !== undefined) {
+    const peerWorkspaces = workspaces.items.filter((item) => item.remote?.hostId === remote.hostId);
+    if (
+      peerWorkspaces.length > 0 &&
+      peerWorkspaces.every((item) => item.remote?.state !== "connected")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Decode the owning `hostId` from a projected `web-remote:` session ID (excluding remote drafts). */
+export function remoteSessionHostIdOf(sessionId: string): string | undefined {
+  if (!sessionId.startsWith("web-remote:") || sessionId.startsWith("web-remote:draft-")) {
+    return undefined;
+  }
+  const encoded = sessionId.slice("web-remote:".length);
+  try {
+    const base64 = encoded.replace(/-/gu, "+").replace(/_/gu, "/");
+    const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
+    const binary = atob(padded);
+    const bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
+    const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
+    if (
+      Array.isArray(parsed) &&
+      parsed.length === 2 &&
+      typeof parsed[0] === "string" &&
+      parsed[0].length > 0 &&
+      parsed[0] !== "local" &&
+      parsed[0] !== "durable" &&
+      typeof parsed[1] === "string" &&
+      parsed[1].length > 0
+    ) {
+      return parsed[0];
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+interface FormerGroupSeat {
+  readonly roomId: string;
+  readonly memberId: string;
+}
+
+export type SessionGroupPrefixInfo =
+  | { readonly roomId: string; readonly title: string }
+  | { readonly formerSeats: readonly FormerGroupSeat[] };
+
+export function deriveSessionGroupPrefixes(
+  rooms: readonly GroupRoom[],
+  showInSidebar: boolean,
+): Map<string, SessionGroupPrefixInfo> {
+  const current = new Map<string, GroupRoom>();
+  const former = new Map<string, FormerGroupSeat[]>();
+  for (const room of rooms) {
+    for (const member of room.members) {
+      if (member.status !== "removed" && !current.has(member.threadId)) {
+        current.set(member.threadId, room);
+      }
+      const history = member.formerThreadIds ?? [];
+      const ids = member.status === "removed" ? [...history, member.threadId] : history;
+      for (const threadId of ids) {
+        const seat = { roomId: room.roomId, memberId: member.memberId };
+        const seats = former.get(threadId);
+        if (seats === undefined) former.set(threadId, [seat]);
+        else if (!seats.some((s) => s.roomId === seat.roomId && s.memberId === seat.memberId)) {
+          seats.push(seat);
+        }
+      }
+    }
+  }
+  const prefixes = new Map<string, SessionGroupPrefixInfo>();
+  if (showInSidebar) {
+    for (const [threadId, room] of current) {
+      prefixes.set(threadId, { roomId: room.roomId, title: room.title });
+    }
+  }
+  for (const [threadId, formerSeats] of former) {
+    if (!current.has(threadId)) prefixes.set(threadId, { formerSeats });
+  }
+  return prefixes;
+}
+
 /** Project GroupRoom list into lightweight sidebar ordering metadata. */
-export function deriveSidebarGroupRooms(rooms: readonly GroupRoom[]): SidebarGroupRoomItem[] {
+export function deriveSidebarGroupRooms(
+  rooms: readonly GroupRoom[],
+  sessionList?: SessionListState,
+): SidebarGroupRoomItem[] {
+  const hiddenByRoom =
+    sessionList !== undefined ? collectHiddenGroupThreadIdsByRoom(rooms, sessionList) : undefined;
   return rooms.map((room) => {
     const activeMembers = room.members.filter((member) => member.status !== "removed");
+    const directHidden = activeMembers
+      .filter((member) => !isGroupMemberVisibleInSidebar(member))
+      .map((member) => member.threadId as SessionId);
+    const hiddenMemberThreadIds =
+      hiddenByRoom !== undefined ? (hiddenByRoom.get(room.roomId) ?? directHidden) : directHidden;
     return {
       roomId: room.roomId,
       title: room.title,
       pinned: room.pinned,
       updatedAt: roomTimestampMs(room.updatedAt),
       memberThreadIds: activeMembers.map((member) => member.threadId as SessionId),
-      hiddenMemberThreadIds: activeMembers
-        .filter((member) => !isGroupMemberVisibleInSidebar(member))
-        .map((member) => member.threadId as SessionId),
+      hiddenMemberThreadIds,
       ...(room.remote !== undefined ? { remote: room.remote } : {}),
     };
   });
@@ -197,13 +506,12 @@ export function suggestGroupHandle(seed: string, taken: ReadonlySet<string>): st
   return `${base.slice(0, 38)}-${String(Date.now()).slice(-6)}`;
 }
 
-/** Compact relative time for sidebar rows and message timestamps. */
-export function formatGroupRelativeTime(
-  iso: string,
+/** Compact relative time for epoch ms timestamps. */
+export function formatGroupRelativeTimeMs(
+  ms: number,
   now: number,
   t: TranslateNS<"codexhostGroups">,
 ): string {
-  const ms = roomTimestampMs(iso);
   const diffSec = Math.max(0, Math.floor((now - ms) / 1000));
   if (diffSec < 60) return t("time.now");
   const mins = Math.floor(diffSec / 60);
@@ -213,6 +521,15 @@ export function formatGroupRelativeTime(
   const days = Math.floor(hours / 24);
   if (days < 7) return t("time.d", { n: String(days) });
   return t("time.w", { n: String(Math.floor(days / 7)) });
+}
+
+/** Compact relative time for sidebar rows and message timestamps. */
+export function formatGroupRelativeTime(
+  iso: string,
+  now: number,
+  t: TranslateNS<"codexhostGroups">,
+): string {
+  return formatGroupRelativeTimeMs(roomTimestampMs(iso), now, t);
 }
 
 /**

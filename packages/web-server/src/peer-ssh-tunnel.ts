@@ -16,16 +16,23 @@ import { parsePeerUrl } from "./peer-host-store.ts";
 import {
   buildRemoteHandshakeCommand,
   buildRemoteInstallCommand,
+  buildRemoteUpgradeCommand,
   parseMarkerValue,
   posixShellQuote,
   SSH_INSTALL_VERSION_MARKER,
   SSH_MISSING_MARKER,
   SSH_NODE_UNSUPPORTED_MARKER,
   SSH_NPM_MISSING_MARKER,
+  SSH_UPGRADE_RESTARTED_MARKER,
 } from "./peer-ssh-remote-commands.ts";
 import { RpcError } from "./transport.ts";
 
-export { buildRemoteHandshakeCommand, buildRemoteInstallCommand, posixShellQuote };
+export {
+  buildRemoteHandshakeCommand,
+  buildRemoteInstallCommand,
+  buildRemoteUpgradeCommand,
+  posixShellQuote,
+};
 export const SSH_HANDSHAKE_MARKER = "__CODEXHOST_SSH_HANDSHAKE__=";
 
 const HANDSHAKE_TIMEOUT_MS = 30_000;
@@ -38,6 +45,7 @@ const TUNNEL_PORT_RETRY_LIMIT = 3;
 const KILL_GRACE_MS = 2_000;
 const MAX_CAPTURED_OUTPUT_BYTES = 256 * 1024;
 const NPM_VERSION_PATTERN = /^[a-zA-Z0-9._+-]{1,64}$/u;
+const STRICT_UPGRADE_VERSION_PATTERN = /^\d+\.\d+\.\d+$/u;
 
 export const sshHandshakePayloadSchema = z.object({
   port: z.number().int().min(1).max(65535),
@@ -859,6 +867,111 @@ export async function installRemoteCodexhost(
     };
   } finally {
     askpassSession.close();
+  }
+}
+
+export interface SshUpgradeResult {
+  ok: boolean;
+  version?: string;
+  restarted?: boolean;
+  errorCode?: string;
+  message: string;
+}
+
+/**
+ * Upgrade `@codexhost/cli` globally on an existing SSH-managed remote host and restart
+ * its background Web + Host services cleanly via `codexhost web --background`.
+ */
+export async function upgradeRemoteCodexhost(
+  config: c.RemotePeerSshConfig,
+  options: SshRuntimeOverrides & {
+    askpass?: SshAskpassBroker | undefined;
+    peerId?: string | undefined;
+    password?: string | undefined;
+    sessionId?: string | undefined;
+    version?: string | undefined;
+    signal?: AbortSignal | undefined;
+  } = {},
+): Promise<SshUpgradeResult> {
+  const safe = validateSshConfig(config);
+  const rawVersion = options.version?.trim();
+  const version =
+    rawVersion === undefined || rawVersion === "" || rawVersion === "latest"
+      ? "latest"
+      : rawVersion;
+  if (version !== "latest" && !STRICT_UPGRADE_VERSION_PATTERN.test(version)) {
+    throw new RpcError("remote/ssh-invalid-config", "Invalid upgrade version specifier");
+  }
+
+  const interactive = !options.directIdentity && options.askpass !== undefined;
+  let askpassSession: SshAskpassSession | undefined;
+  if (interactive && options.askpass) {
+    askpassSession = await options.askpass.openSession({
+      host: safe.host,
+      sessionId: options.sessionId,
+      peerId: options.peerId,
+      initialPassword: options.password,
+      signal: options.signal,
+    });
+  }
+
+  try {
+    const args = [
+      ...buildSshBaseArgs(safe, {
+        interactive,
+        homeDir: options.homeDir,
+        directIdentity: options.directIdentity,
+        extraArgs: ["-T", ...(await directHostArgs(safe, options))],
+      }),
+      "--",
+      sshDestination(safe),
+      buildRemoteUpgradeCommand(version, safe.remoteDataDir),
+    ];
+
+    const result = await execChild(options.sshBinary ?? "ssh", args, {
+      env: { ...process.env, ...(askpassSession ? askpassSession.env() : {}) },
+      timeoutMs: INSTALL_TIMEOUT_MS,
+      signal: options.signal,
+      spawnImpl: options.spawnImpl,
+    });
+
+    if (result.stdout.includes(SSH_NPM_MISSING_MARKER)) {
+      return {
+        ok: false,
+        errorCode: "remote/ssh-npm-missing",
+        message: "Node.js and npm are required on the remote host to upgrade @codexhost/cli",
+      };
+    }
+    if (result.spawnError || result.code !== 0) {
+      const combined = `${result.stdout}\n${result.stderr}`;
+      if (/EACCES|EPERM|permission denied.*npm/iu.test(combined)) {
+        return {
+          ok: false,
+          errorCode: "remote/ssh-permission-denied",
+          message:
+            "Permission denied upgrading @codexhost/cli globally on the remote host; run `codexhost update` or `npm install -g @codexhost/cli@latest` manually on that machine.",
+        };
+      }
+      const failure = classifySshExecFailure(result, {
+        wasCanceled: askpassSession?.wasCanceled() ?? false,
+        interactive,
+      });
+      return { ok: false, errorCode: failure.errorCode, message: failure.error };
+    }
+
+    const installedVersion = parseMarkerValue(result.stdout, SSH_INSTALL_VERSION_MARKER);
+    const restarted = result.stdout.includes(SSH_UPGRADE_RESTARTED_MARKER);
+
+    return {
+      ok: true,
+      ...(installedVersion !== undefined ? { version: installedVersion } : {}),
+      restarted,
+      message: installedVersion
+        ? `Upgraded @codexhost/cli (${installedVersion})`
+        : "Upgraded @codexhost/cli",
+    };
+  } finally {
+    askpassSession?.close();
   }
 }
 

@@ -335,4 +335,26 @@ describe("registerComposerKeymap history recall and Apple Home/End", () => {
       unregister();
     }
   });
+
+  it("clears data-composer-composing on compositionend without scheduling an extra editor update", async () => {
+    const { dom, root, editor } = setupDomEditor("hello", 5);
+    const { handlers } = createHandlers("pass");
+    const unregister = registerComposerKeymap(editor, handlers);
+    const updateSpy = vi.spyOn(editor, "update");
+
+    try {
+      root.dispatchEvent(new dom.window.Event("compositionstart"));
+      expect(root.hasAttribute("data-composer-composing")).toBe(true);
+
+      updateSpy.mockClear();
+      root.dispatchEvent(new dom.window.Event("compositionend"));
+      await Promise.resolve();
+
+      expect(root.hasAttribute("data-composer-composing")).toBe(false);
+      expect(updateSpy).not.toHaveBeenCalled();
+    } finally {
+      updateSpy.mockRestore();
+      unregister();
+    }
+  });
 });

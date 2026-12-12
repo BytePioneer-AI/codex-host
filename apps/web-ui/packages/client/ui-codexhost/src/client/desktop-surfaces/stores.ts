@@ -13,7 +13,8 @@ import {
   ROLES_LIKE_METHOD,
   ROLES_LIST_METHOD,
   ROLES_SAVE_METHOD,
-} from "@codexhost/shared-contracts";
+} from "@codexhost/shared-contracts/roles";
+import { isKnownHarnessDefaultModel } from "@codexhost/shared-contracts";
 import type { ModelCatalog, ModelProviderGroup } from "@deepseek-ai/dsh-api-remotes/client";
 import type {
   SessionId,
@@ -59,8 +60,8 @@ export interface DesktopStores {
   saveRole(input: SaveAgentRoleInput): Promise<AgentRole>;
   deleteRole(slug: string): Promise<void>;
   refreshThreadsAndWorkspaces(): Promise<void>;
-  refreshHostSnapshots(): Promise<void>;
   enterInteractiveSurface(): () => void;
+  retainHarnessCatalog(): () => void;
   dispose(): void;
 }
 
@@ -72,7 +73,17 @@ function buildSessionSnapshots(threads: readonly DesktopThreadSummary[]): {
   const byId: Record<string, SessionSummary> = {};
   const statusMap = new Map<
     SessionId,
-    { running: boolean; completed: boolean; pendingInteraction?: undefined }
+    {
+      running: boolean;
+      completed: boolean;
+      pendingInteraction?:
+        | {
+            readonly key: string;
+            readonly kind: "approval" | "plan-review" | "question";
+            readonly sessionId: SessionId;
+          }
+        | undefined;
+    }
   >();
   for (const thread of threads) {
     const id = thread.id as SessionId;
@@ -85,10 +96,25 @@ function buildSessionSnapshots(threads: readonly DesktopThreadSummary[]): {
       running: thread.running,
       blank: false,
       retainedBy: {},
-      projectionValues: {},
+      projectionValues: {
+        threadTreeParent: thread.parentThreadId ?? null,
+        ...(thread.failed ? { threadFailed: true } : {}),
+      },
     } as unknown as SessionSummary;
-    if (thread.running) {
-      statusMap.set(id, { running: true, completed: false });
+    if (thread.running || thread.pendingInteractionKind !== undefined) {
+      statusMap.set(id, {
+        running: thread.running,
+        completed: false,
+        ...(thread.pendingInteractionKind !== undefined
+          ? {
+              pendingInteraction: {
+                key: `desktop:${id}:${thread.pendingInteractionKind}`,
+                kind: thread.pendingInteractionKind,
+                sessionId: id,
+              },
+            }
+          : {}),
+      });
     }
   }
   const list = {
@@ -144,9 +170,15 @@ function buildModelCatalog(harnesses: readonly DesktopHarnessOption[]): ModelCat
       notInstalled.push({ id: item.id, name: item.name });
       continue;
     }
+    const defaultModel = item.models?.find((model) => model.isDefault);
+    const hasKnownDefault =
+      defaultModel !== undefined && isKnownHarnessDefaultModel(item.id, defaultModel.id);
     groups.push({
       id: item.id,
       name: item.name,
+      ...(hasKnownDefault
+        ? { defaultModelId: defaultModel.id, defaultModelLabel: defaultModel.label }
+        : {}),
       models: (item.models ?? []).map((model) => {
         const efforts = (model.thinkingOptions ?? []).map((option) => ({
           id: option.id,
@@ -157,6 +189,8 @@ function buildModelCatalog(harnesses: readonly DesktopHarnessOption[]): ModelCat
           id: model.id,
           name: model.label,
           ...(model.description !== undefined ? { description: model.description } : {}),
+          ...(model.fastModel !== undefined ? { fastModel: model.fastModel } : {}),
+          ...(model.ultrafastModel !== undefined ? { ultrafastModel: model.ultrafastModel } : {}),
           ...(efforts.length > 0
             ? {
                 reasoning: {
@@ -177,15 +211,24 @@ function buildModelCatalog(harnesses: readonly DesktopHarnessOption[]): ModelCat
 }
 
 export function resolveBuiltinRoleAvatarUrl(avatar: string): string {
+  if (avatar.startsWith("custom:")) {
+    const customMap = (
+      globalThis as { __codexhostCustomRoleAvatarsV1?: Readonly<Record<string, string>> }
+    ).__codexhostCustomRoleAvatarsV1;
+    return customMap?.[avatar] ?? "";
+  }
+  if (!avatar.startsWith("builtin:")) return "";
+  const id = avatar.slice("builtin:".length);
+  const sharedAvatars = (
+    globalThis as { __codexhostBuiltinRoleAvatarsV1?: Readonly<Record<string, string>> }
+  ).__codexhostBuiltinRoleAvatarsV1;
+  if (sharedAvatars?.[id]) return sharedAvatars[id];
   const rawBuiltinAvatars: unknown = __DESKTOP_BUILTIN_ROLE_AVATARS__;
   const builtinAvatars: Readonly<Record<string, string>> =
     typeof rawBuiltinAvatars === "object" && rawBuiltinAvatars !== null
       ? (rawBuiltinAvatars as Readonly<Record<string, string>>)
       : {};
-  if (avatar.startsWith("builtin:")) {
-    return builtinAvatars[avatar.slice("builtin:".length)] ?? "";
-  }
-  return "";
+  return builtinAvatars[id] ?? "";
 }
 
 export function createDesktopStores(
@@ -222,8 +265,14 @@ export function createDesktopStores(
     status: "idle",
     error: null,
   });
+  const CODEX_FALLBACK_OPTION: DesktopHarnessOption = {
+    id: "codex",
+    name: "Codex",
+    installed: true,
+    models: [],
+  };
   const harnessCatalog = createSnapshotStore<RolesPageCatalogState>({
-    value: buildModelCatalog([{ id: "codex", name: "Codex", installed: true, models: [] }]),
+    value: buildModelCatalog([CODEX_FALLBACK_OPTION]),
     status: "loading",
     error: null,
   });
@@ -259,16 +308,8 @@ export function createDesktopStores(
       groupStore.setShowInSidebar(visible, { fromSync: true });
     }) ?? (() => {});
 
-  let prevModalOpen = false;
-  const unsubModalWatch = groupStore.store.subscribe(() => {
-    const snap = groupStore.store.getSnapshot();
-    const modalOpen =
-      snap.createModalOpen || snap.renameRoomId !== null || snap.deleteRoomId !== null;
-    if (modalOpen && !prevModalOpen) {
-      adapter.onOpenGroupModal?.();
-    }
-    prevModalOpen = modalOpen;
-  });
+  let disposed = false;
+  let rolesRefreshSeq = 0;
 
   const applyRoles = (roles: readonly AgentRole[]): readonly AgentRole[] => {
     publishRoleAvatars(roles);
@@ -277,13 +318,27 @@ export function createDesktopStores(
   };
 
   const refreshRoles = async (): Promise<readonly AgentRole[]> => {
-    rolesStore.set({ ...rolesStore.getSnapshot(), status: "loading", error: null });
+    const requestSeq = ++rolesRefreshSeq;
+    const current = rolesStore.getSnapshot();
+    if (current.status !== "ready" || current.error !== null) {
+      rolesStore.set({
+        ...current,
+        status: current.status === "ready" ? "ready" : "loading",
+        error: null,
+      });
+    }
     try {
       const result = await adapter.rpc<RolesListResult>(ROLES_LIST_METHOD, {
         locale: adapter.locale,
       });
+      if (disposed || requestSeq !== rolesRefreshSeq) {
+        return rolesStore.getSnapshot().roles;
+      }
       return applyRoles(result.roles);
     } catch (error: unknown) {
+      if (disposed || requestSeq !== rolesRefreshSeq) {
+        throw error;
+      }
       rolesStore.set({
         roles: rolesStore.getSnapshot().roles,
         status: "error",
@@ -324,7 +379,6 @@ export function createDesktopStores(
   const ACTIVE_POLL_INTERVAL_MS = 5_000;
   const SIDEBAR_IDLE_POLL_INTERVAL_MS = 15_000;
 
-  let disposed = false;
   let interactiveSurfaceCount = 0;
   let inFlightThreadRefresh: Promise<void> | null = null;
   let pollTimer: number | null = null;
@@ -339,6 +393,7 @@ export function createDesktopStores(
         const { list, status } = buildSessionSnapshots(threads);
         sessionsList.set(list);
         sessionStatus.set(status);
+        groupStore.reconcileSessionList(list);
         workspacesList.set(buildWorkspaceSnapshot(adapter.getWorkspaceRoots(), threads));
       } catch {
         // Keep prior snapshot when thread/list is momentarily busy.
@@ -350,23 +405,31 @@ export function createDesktopStores(
     return work;
   };
 
-  const refreshHarnesses = async (): Promise<void> => {
+  let harnessCatalogSurfaceCount = 0;
+  let unsubscribeHarnessCatalog: (() => void) | null = null;
+  let harnessCatalogRequest: Promise<readonly DesktopHarnessOption[]> | undefined;
+  const publishHarnessCatalog = (
+    harnesses: readonly DesktopHarnessOption[],
+    status: "loading" | "ready",
+  ): void => {
+    iconByHarness.clear();
+    if (codexDefaultIcon) iconByHarness.set("codex", codexDefaultIcon);
+    for (const item of harnesses) {
+      if (item.iconDataUrl) iconByHarness.set(item.id, item.iconDataUrl);
+    }
+    harnessCatalog.set({ value: buildModelCatalog(harnesses), status, error: null });
+  };
+  const refreshHarnesses = async (
+    request: Promise<readonly DesktopHarnessOption[]>,
+  ): Promise<void> => {
+    harnessCatalogRequest = request;
     harnessCatalog.set({ ...harnessCatalog.getSnapshot(), status: "loading", error: null });
     try {
-      const harnesses = await adapter.listHarnesses();
-      if (disposed) return;
-      iconByHarness.clear();
-      if (codexDefaultIcon) iconByHarness.set("codex", codexDefaultIcon);
-      for (const item of harnesses) {
-        if (item.iconDataUrl) iconByHarness.set(item.id, item.iconDataUrl);
-      }
-      harnessCatalog.set({
-        value: buildModelCatalog(harnesses),
-        status: "ready",
-        error: null,
-      });
+      const harnesses = await request;
+      if (disposed || harnessCatalogRequest !== request) return;
+      publishHarnessCatalog(harnesses, "ready");
     } catch (error: unknown) {
-      if (disposed) return;
+      if (disposed || harnessCatalogRequest !== request) return;
       harnessCatalog.set({
         value: harnessCatalog.getSnapshot().value,
         status: "error",
@@ -374,14 +437,62 @@ export function createDesktopStores(
       });
     }
   };
-
-  const refreshHostSnapshots = async (): Promise<void> => {
-    await Promise.all([
-      refreshThreadsAndWorkspaces(),
-      refreshHarnesses(),
-      loadRoles().catch(() => undefined),
-    ]);
+  const harnessCatalogListener = {
+    onRequest(request: Promise<readonly DesktopHarnessOption[]>) {
+      void refreshHarnesses(request);
+    },
+    onProgress(
+      request: Promise<readonly DesktopHarnessOption[]>,
+      harnesses: readonly DesktopHarnessOption[],
+    ) {
+      if (disposed || harnessCatalogRequest !== request) return;
+      publishHarnessCatalog(harnesses, "loading");
+    },
+    onReset() {
+      if (disposed) return;
+      harnessCatalogRequest = undefined;
+      publishHarnessCatalog([CODEX_FALLBACK_OPTION], "loading");
+    },
   };
+  const refreshHarnessCatalogSubscription = (): void => {
+    if (disposed) return;
+    unsubscribeHarnessCatalog?.();
+    unsubscribeHarnessCatalog = adapter.subscribeHarnessCatalog(harnessCatalogListener);
+  };
+  const retainHarnessCatalog = (): (() => void) => {
+    if (disposed) return () => {};
+    harnessCatalogSurfaceCount += 1;
+    if (harnessCatalogSurfaceCount === 1) {
+      refreshHarnessCatalogSubscription();
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      harnessCatalogSurfaceCount = Math.max(0, harnessCatalogSurfaceCount - 1);
+      if (harnessCatalogSurfaceCount === 0) {
+        unsubscribeHarnessCatalog?.();
+        unsubscribeHarnessCatalog = null;
+      }
+    };
+  };
+
+  let prevModalOpen = false;
+  let prevCreateModalOpen = false;
+  const unsubModalWatch = groupStore.store.subscribe(() => {
+    const snap = groupStore.store.getSnapshot();
+    const modalOpen =
+      snap.createModalOpen || snap.renameRoomId !== null || snap.deleteRoomId !== null;
+    const wasRetained = harnessCatalogSurfaceCount > 0;
+    if (modalOpen && !prevModalOpen) {
+      adapter.onOpenGroupModal?.();
+    }
+    if (snap.createModalOpen && !prevCreateModalOpen && wasRetained) {
+      refreshHarnessCatalogSubscription();
+    }
+    prevModalOpen = modalOpen;
+    prevCreateModalOpen = snap.createModalOpen;
+  });
 
   const desiredPollIntervalMs = (): number | null => {
     if (!options.enablePolling || disposed) return null;
@@ -455,6 +566,10 @@ export function createDesktopStores(
       void refreshThreadsAndWorkspaces();
     }
   });
+  const unsubscribeRoles =
+    adapter.subscribeRolesChanged?.(() => {
+      if (!disposed) void refreshRoles().catch(() => undefined);
+    }) ?? (() => {});
   const unsubscribeLocale = adapter.subscribeLocale(() => {
     if (!disposed) void refreshRoles().catch(() => undefined);
   });
@@ -472,7 +587,7 @@ export function createDesktopStores(
     };
   };
 
-  void Promise.all([refreshHarnesses(), loadRoles().catch(() => undefined)]);
+  void loadRoles().catch(() => undefined);
   reschedulePoll();
 
   return {
@@ -489,8 +604,8 @@ export function createDesktopStores(
     saveRole,
     deleteRole,
     refreshThreadsAndWorkspaces,
-    refreshHostSnapshots,
     enterInteractiveSurface,
+    retainHarnessCatalog,
     dispose(): void {
       disposed = true;
       clearPollTimer();
@@ -502,7 +617,11 @@ export function createDesktopStores(
       unsubShowGroups();
       unsubModalWatch();
       unsubscribeGroups();
+      unsubscribeRoles();
       unsubscribeLocale();
+      unsubscribeHarnessCatalog?.();
+      unsubscribeHarnessCatalog = null;
+      harnessCatalogSurfaceCount = 0;
       groupStore.dispose();
       setGroupRpcTransport(undefined);
       setGroupAttachmentsEnabled(true);

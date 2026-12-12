@@ -37,6 +37,12 @@
   padding: 4px 0 14px;
 }
 
+@supports (font: -apple-system-body) {
+  .root > .list {
+    will-change: opacity;
+  }
+}
+
 /* ── Compact Single-Line Commit Row (29px) ───────────────────────────────── */
 
 .commitGroup {

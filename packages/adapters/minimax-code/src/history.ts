@@ -203,6 +203,85 @@ function questionnaireTurnKeys(
   return keys;
 }
 
+export function declaredTurnChain(metadata: unknown): readonly string[] | undefined {
+  if (metadata == null) return;
+  const meta = record(metadata);
+  if (meta && !("minimax-code/turn" in meta)) return;
+  const turn = record(meta?.["minimax-code/turn"]);
+  if (!turn || !nativeId(turn.turnId)) throw historyError("Invalid MiniMax Code Turn metadata");
+  const { continuationTurnIds = [] } = turn;
+  if (!Array.isArray(continuationTurnIds) || !continuationTurnIds.every(nativeId))
+    throw historyError("Invalid MiniMax Code continuation Turn IDs");
+  const chain = [turn.turnId, ...continuationTurnIds];
+  if (new Set(chain).size !== chain.length) throw historyError("Duplicate MiniMax Code Turn ID");
+  return chain;
+}
+
+export function readTurnIds(root: string, cwd: string, id: string): Set<string> {
+  return withHistory(
+    root,
+    cwd,
+    id,
+    (db) =>
+      new Set(
+        db
+          .prepare("SELECT turn_id FROM local_runtime_turn_ingress WHERE session_id = ?")
+          .all(id)
+          .map((row) => String(row.turn_id)),
+      ),
+  );
+}
+
+/** An output-free failure can still carry a durable claim owned by this ACP process. */
+export function correlatedFailedTurn(
+  root: string,
+  cwd: string,
+  id: string,
+  before: ReadonlySet<string>,
+  pid: number,
+): NativeTurnRef | undefined {
+  return withHistory(root, cwd, id, (db) => {
+    // Older native schemas do not expose process ownership.
+    if (
+      !db
+        .prepare("PRAGMA table_info(local_runtime_turn_ingress)")
+        .all()
+        .some((column) => column.name === "input_metadata_json" && column.type === "TEXT")
+    )
+      return;
+    const owned = db
+      .prepare(
+        "SELECT turn_id, status, input_metadata_json FROM local_runtime_turn_ingress WHERE session_id = ?",
+      )
+      .all(id)
+      .filter((row) => {
+        if (
+          !nativeId(row.turn_id) ||
+          before.has(row.turn_id) ||
+          typeof row.input_metadata_json !== "string"
+        )
+          return false;
+        const metadata = readJson(row.input_metadata_json);
+        const ownership = record(record(metadata.pluginHookSession)?.ownership);
+        return (
+          ownership?.turnId === row.turn_id &&
+          ownership.phase === "activated" &&
+          typeof ownership.claimId === "string" &&
+          ownership.claimId.startsWith(`turn-lease:${pid}:`)
+        );
+      });
+    const [turn] = owned;
+    if (owned.length !== 1 || turn?.status !== "failed" || !nativeId(turn.turn_id)) return;
+    const users = db
+      .prepare(
+        "SELECT msg_id, turn_id, data_json FROM local_runtime_message_rows WHERE session_id = ? AND turn_id = ? AND role = 'user'",
+      )
+      .all(id, turn.turn_id);
+    if (!users.some((row) => typeof journalData(row).msg_content === "string")) return;
+    return turnRef(id, turn.turn_id);
+  });
+}
+
 /** Only IDs observed on this ACP connection can establish a live Turn's identity. */
 export function correlatedTurn(
   root: string,
@@ -211,13 +290,20 @@ export function correlatedTurn(
   ids: ReadonlySet<string>,
   questionnaireCalls: ReadonlyMap<string, string>,
   terminal: string,
+  declared?: readonly string[],
 ): NativeTurnRef | undefined {
   if (!ids.size && !questionnaireCalls.size) return;
   return withHistory(root, cwd, id, (db, ledger) => {
     const query = db.prepare(
       "SELECT msg_id, role, turn_id, data_json FROM local_runtime_message_rows WHERE session_id = ? AND msg_id = ?",
     );
-    let key: string | undefined;
+    const allowed = declared && new Set(declared);
+    let observed: string | undefined;
+    function observe(key: string) {
+      if (allowed ? !allowed.has(key) : observed !== undefined && observed !== key)
+        throw historyError("MiniMax Code ACP messages refer to multiple native Turns");
+      observed = key;
+    }
     let pending = false;
     for (const messageId of ids) {
       const rows = query.all(id, messageId);
@@ -229,27 +315,30 @@ export function correlatedTurn(
       if (rows.length !== 1 || row?.role !== "assistant" || !nativeId(row.turn_id))
         throw historyError("Invalid MiniMax Code ACP message identity");
       journalData(row);
-      if (key && key !== row.turn_id)
-        throw historyError("MiniMax Code ACP messages refer to multiple native Turns");
-      key = row.turn_id;
+      observe(row.turn_id);
     }
     if (questionnaireCalls.size) {
       validateColumns(db, "questionnaire_requests", { session_id: "TEXT", request_id: "TEXT" });
       for (const [requestId, toolCallId] of questionnaireCalls) {
         const keys = questionnaireTurnKeys(db, id, requestId, toolCallId);
         const [matched] = keys;
-        if (keys.size > 1 || (key && matched && key !== matched))
+        if (keys.size > 1)
           throw historyError("MiniMax Code ACP updates refer to multiple native Turns");
         if (!matched) pending = true;
-        else key = matched;
+        else observe(matched);
       }
     }
-    if (!key || pending) return;
-    const ingress = db
-      .prepare("SELECT status FROM local_runtime_turn_ingress WHERE session_id = ? AND turn_id = ?")
-      .all(id, key);
-    if (ingress.length > 1) throw historyError();
-    if (ingress[0]?.status !== terminal) return;
+    if (!observed || pending) return;
+    const chain = declared ?? [observed];
+    const key = chain[0]!;
+    const ingress = db.prepare(
+      "SELECT status FROM local_runtime_turn_ingress WHERE session_id = ? AND turn_id = ?",
+    );
+    for (const [index, turnId] of chain.entries()) {
+      const rows = ingress.all(id, turnId);
+      if (rows.length > 1) throw historyError();
+      if (rows[0]?.status !== (index === chain.length - 1 ? terminal : "completed")) return;
+    }
     // The compacted ledger may lack this Turn. Its journal still needs the original user row.
     const user = db
       .prepare(

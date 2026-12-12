@@ -67,6 +67,24 @@ describe("release targets", () => {
     expect(parseReleaseArguments(["--target", "linux-arm64"], "linux")).toMatchObject({
       help: false,
       target: { id: "linux-arm64" },
+      prepareOnly: false,
+      packageOnly: false,
+    });
+    expect(
+      parseReleaseArguments(["--target", "windows-x64", "--prepare-only"], "win32"),
+    ).toMatchObject({
+      help: false,
+      target: { id: "windows-x64" },
+      prepareOnly: true,
+      packageOnly: false,
+    });
+    expect(
+      parseReleaseArguments(["--target", "windows-x64", "--package-only"], "win32"),
+    ).toMatchObject({
+      help: false,
+      target: { id: "windows-x64" },
+      prepareOnly: false,
+      packageOnly: true,
     });
     expect(parseReleaseArguments(["--help"], "darwin")).toEqual({ help: true });
     expect(releaseUsage()).toContain("release:package");
@@ -77,6 +95,12 @@ describe("release targets", () => {
     expect(() =>
       parseReleaseArguments(["--target", "macos-arm64", "--target", "macos-x64"], "darwin"),
     ).toThrow("may only be provided once");
+    expect(() =>
+      parseReleaseArguments(
+        ["--target", "windows-x64", "--prepare-only", "--package-only"],
+        "win32",
+      ),
+    ).toThrow("cannot be used together");
     expect(() => parseReleaseArguments(["--output", "build"], "darwin")).toThrow(
       "unknown release option",
     );

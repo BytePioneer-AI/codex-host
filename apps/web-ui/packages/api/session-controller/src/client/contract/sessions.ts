@@ -77,6 +77,11 @@ export interface ISessions {
    */
   retainInfo(id: SessionId): ObservableSnapshot<SessionRetainInfo>;
   /**
+   * Read current local reference counts once without allocating a persistent `retainInfo` observer.
+   * @param id - explicit Session identity; Host existence is not implied.
+   */
+  retainSnapshot?(id: SessionId): SessionRetainInfo;
+  /**
    * The `session.search` result bound the wire schema fixes, exposed to
    * presentation as injected data. Not per-connection state: every transport
    * (fixture included) reports the same number.
@@ -123,6 +128,12 @@ export interface ISessions {
    * @param workspaceId - read on until the page reaches a Session of this Workspace.
    */
   loadMore(workspaceId?: WorkspaceId): Promise<void>;
+  /**
+   * Load one bounded batch of unloaded descendants for an expanded parent Session.
+   * @param parentSessionId - parent Session whose descendants to paginate.
+   * @param limit - optional batch size cap (defaults to 25).
+   */
+  loadMoreChildren?(parentSessionId: SessionId, limit?: number): Promise<void>;
   /** Read one direct-link identity without walking the catalog and publish it into `list` before resolving. */
   loadSummary(sessionId: SessionId): Promise<void>;
   /**

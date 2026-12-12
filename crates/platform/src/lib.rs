@@ -17,8 +17,13 @@ pub use autostart::{
 };
 mod desktop_launch;
 mod desktop_screenshot;
+mod file_applications;
+mod png;
 #[cfg(any(target_os = "windows", test))]
 mod windows_command_line;
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+mod windows_file_applications;
 pub use desktop_screenshot::{
     DesktopDisplay, DesktopScreenshotCommand, DesktopScreenshotError, LimitedDesktopImage,
     MAX_DESKTOP_SCREENSHOT_BYTES, capture_desktop, capture_primary_desktop,
@@ -61,6 +66,8 @@ pub use independent_service::{
     IndependentServiceRegistration, ProcessInstance, UnregisterOutcome,
     register_independent_service,
 };
+#[cfg(target_os = "windows")]
+pub use process_identity::observe_expected_process_snapshot;
 pub use process_identity::{
     ProcessIdentity, ProcessIdentityExpectation, observe_expected_process_identity,
     observe_process_identity, process_identity, process_instance,
@@ -98,6 +105,7 @@ pub use desktop_launch::{
 pub use desktop_launch::{
     DesktopSession, launch_desktop_session, launch_desktop_session_with_removed_environment,
 };
+pub use file_applications::{FileApplication, file_applications, open_file_with_application};
 #[cfg(not(target_os = "linux"))]
 pub use installation::discover_codex_desktop;
 #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -126,7 +134,8 @@ pub use macos_native_harness_broker::{
 #[cfg(target_os = "macos")]
 pub use macos_native_harness_broker::{
     NativeHarnessBrokerInstallOutcome, NativeHarnessBrokerStatus, inspect_native_harness_broker,
-    install_native_harness_broker, stop_native_harness_broker, uninstall_native_harness_broker,
+    install_native_harness_broker, prepare_native_harness_broker, stop_native_harness_broker,
+    uninstall_native_harness_broker,
 };
 pub use macos_shell_path::user_shell_path;
 #[cfg(target_os = "macos")]
@@ -241,6 +250,28 @@ pub struct DesktopInstallation {
     pub desktop_executable: PathBuf,
     pub packaged_codex_cli: PathBuf,
     pub executable_codex_cli: PathBuf,
+}
+
+impl DesktopInstallation {
+    /// Returns whether this Windows Store installation ships the Chromium `owl`
+    /// runtime shell and should bypass AppX `IPackageDebugSettings` activation.
+    #[must_use]
+    pub fn prefers_windows_direct(&self) -> bool {
+        matches!(
+            self.identity,
+            DesktopIdentity::WindowsPackage {
+                appx_activation: Some(_),
+                ..
+            }
+        ) && (self
+            .install_root
+            .join("app/resources/owl-electron-app.json")
+            .is_file()
+            || self
+                .install_root
+                .join("app/owl-shell-runtime.json")
+                .is_file())
+    }
 }
 
 #[derive(Debug)]

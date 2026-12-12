@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { DesktopThreadUnreadSnapshot } from "@codexhost/shared-contracts";
 import {
   createDesktopThreadUnreadWatcher,
@@ -190,4 +190,111 @@ it("does not attach native listeners after unloading during discovery or guess w
   await new Promise((resolve) => setTimeout(resolve));
   expect(f.stateListeners.size).toBe(0);
   expect(f.scopeListeners.size).toBe(0);
+});
+
+it("retries transient cold-startup catalog races and late app-scope mounts with bounded backoff", async () => {
+  vi.useFakeTimers();
+  try {
+    const f = fixture();
+    f.stop();
+    await vi.runAllTimersAsync();
+
+    // 1) Module catalog changes mid-discovery on first attempt, then stabilizes.
+    let imports = 0;
+    const owner = {
+      document,
+      location: { href: "app://-/index.html" },
+      __codexhostLoadedModulesV1: {
+        documentUrl: "app://-/index.html",
+        complete: true,
+        urls: ["app://-/assets/chunk-1.js"],
+      },
+    } as unknown as Window;
+    const watchRace = createDesktopThreadUnreadWatcher(owner, async () => {
+      imports += 1;
+      if (imports <= 2) {
+        (owner as unknown as Record<string, unknown>).__codexhostLoadedModulesV1 = {
+          documentUrl: "app://-/index.html",
+          complete: true,
+          urls: ["app://-/assets/chunk-1.js", "app://-/assets/chunk-2.js"],
+        };
+      }
+      return { state: f.state, arbitraryUnreadAlias: f.nativeUnread };
+    });
+    const raceReceived: DesktopThreadUnreadSnapshot[] = [];
+    const stopRace = watchRace(["absent-child", "read"], (value) => raceReceived.push(value));
+    cleanups.push(stopRace);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(raceReceived).toEqual([{ "absent-child": null, read: null }]);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(raceReceived.at(-1)).toEqual({ "absent-child": true, read: false });
+    stopRace();
+
+    // 2) Native services load before <main> mounts its app scope, then <main> mounts later.
+    const main = document.querySelector("main")!;
+    main.remove();
+    const watchLateScope = createDesktopThreadUnreadWatcher(f.owner, f.imported);
+    const scopeReceived: DesktopThreadUnreadSnapshot[] = [];
+    const stopLateScope = watchLateScope(["absent-child", "read"], (value) =>
+      scopeReceived.push(value),
+    );
+    cleanups.push(stopLateScope);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(scopeReceived).toEqual([{ "absent-child": null, read: null }]);
+    document.body.append(main);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(scopeReceived.at(-1)).toEqual({ "absent-child": true, read: false });
+    stopLateScope();
+
+    // 3) Stopping a watch while a discovery or scope retry is pending cancels retries cleanly.
+    let discoveryReady = false;
+    const watchCancelDiscovery = createDesktopThreadUnreadWatcher(f.owner, async () =>
+      discoveryReady ? { state: f.state, arbitraryUnreadAlias: f.nativeUnread } : {},
+    );
+    const cancelledDiscovery: DesktopThreadUnreadSnapshot[] = [];
+    const stopCancelDiscovery = watchCancelDiscovery(["read"], (value) =>
+      cancelledDiscovery.push(value),
+    );
+    cleanups.push(stopCancelDiscovery);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(1);
+    stopCancelDiscovery();
+    discoveryReady = true;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(cancelledDiscovery).toEqual([{ read: null }]);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(f.stateListeners.size).toBe(0);
+    expect(f.scopeListeners.size).toBe(0);
+
+    main.remove();
+    const watchCancelScope = createDesktopThreadUnreadWatcher(f.owner, f.imported);
+    const cancelledScope: DesktopThreadUnreadSnapshot[] = [];
+    const stopCancelScope = watchCancelScope(["read"], (value) => cancelledScope.push(value));
+    cleanups.push(stopCancelScope);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(1);
+    stopCancelScope();
+    document.body.append(main);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(cancelledScope).toEqual([{ read: null }]);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(f.stateListeners.size).toBe(0);
+    expect(f.scopeListeners.size).toBe(0);
+
+    // 4) Permanently missing services stop retrying after bounded backoff and clean up on stop().
+    const watchStuck = createDesktopThreadUnreadWatcher(f.owner, async () => ({
+      state: f.state,
+    }));
+    const stuckReceived: DesktopThreadUnreadSnapshot[] = [];
+    const stopStuck = watchStuck(["read"], (value) => stuckReceived.push(value));
+    cleanups.push(stopStuck);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(stuckReceived).toEqual([{ read: null }]);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(f.stateListeners.size).toBe(0);
+    expect(f.scopeListeners.size).toBe(0);
+    stopStuck();
+  } finally {
+    vi.useRealTimers();
+  }
 });

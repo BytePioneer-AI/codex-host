@@ -82,6 +82,7 @@ fn resolve_options(
         runtime: web.unwrap_or(installed.web_runtime),
         data: data_directory().ok_or("User data directory is unavailable")?,
         ready: None,
+        dev_web_ui: web_service::dev_web_ui_from_env(),
     })
 }
 
@@ -96,9 +97,9 @@ fn replace_outdated(
     let host_mismatched = host.as_ref().is_some_and(|(runtime, version)| {
         runtime != &options.host_runtime || version.as_deref() != Some(env!("CARGO_PKG_VERSION"))
     });
-    let web_mismatched = web
-        .as_ref()
-        .is_some_and(|owner| !owner.matches_installation(&options.runtime));
+    let web_mismatched = web.as_ref().is_some_and(|owner| {
+        !owner.matches_installation(&options.runtime, options.dev_web_ui.as_deref())
+    });
     if changed || host_mismatched || web_mismatched {
         web_service::stop(options, expected_runtime)?;
     }
@@ -189,6 +190,9 @@ fn open_web_with(
     }
     println!("Web is running in the background; use `codexhost stop` to stop it");
     if graphical_session() {
+        if !update_recovery {
+            ensure_persistent_tray(&options.data);
+        }
         codexhost_platform::open_external_url(&web_browser_url(
             &ready.access.login_url,
             connect_devices,
@@ -214,6 +218,47 @@ pub fn graphical_session() -> bool {
         && (!cfg!(target_os = "linux")
             || env::var_os("DISPLAY").is_some_and(|value| !value.is_empty())
             || env::var_os("WAYLAND_DISPLAY").is_some_and(|value| !value.is_empty()))
+}
+
+fn should_ensure_persistent_tray(
+    supported_platform: bool,
+    graphical: bool,
+    shell_available: bool,
+    update_recovery: bool,
+) -> bool {
+    supported_platform && graphical && shell_available && !update_recovery
+}
+
+/// Best-effort background launch of the silent resident tray on macOS/Windows
+/// graphical sessions. Failures degrade silently without interrupting the
+/// primary launch command.
+pub fn ensure_persistent_tray(data: &Path) {
+    if !should_ensure_persistent_tray(
+        cfg!(any(target_os = "macos", target_os = "windows")),
+        graphical_session(),
+        true,
+        false,
+    ) {
+        return;
+    }
+    let Ok(installed) = InstalledResources::from_current_executable() else {
+        return;
+    };
+    let Some(shell) = installed.desktop_shell.as_deref() else {
+        return;
+    };
+    if crate::service_update::ensure_start_allowed(data).is_err() {
+        return;
+    }
+    if let Err(error) = desktop_shell::ensure_tray(shell, data) {
+        eprintln!("codexhost: could not start persistent tray: {error}");
+    }
+}
+
+pub fn ensure_persistent_tray_default() {
+    if let Some(data) = data_directory() {
+        ensure_persistent_tray(&data);
+    }
 }
 
 pub fn open_for_launch(options: &LaunchOptions, open_browser: bool) -> Result<(), Box<dyn Error>> {
@@ -519,23 +564,22 @@ pub fn run(action: &str, arguments: &[String]) -> Result<(), Box<dyn Error>> {
         println!("Autostart: {}", crate::autostart::status_line());
         return Ok(());
     }
-    let pairing = action == "web"
-        && arguments
-            .first()
-            .is_some_and(|option| matches!(option.as_str(), "pair" | "--pair"));
-    let ssh_handshake_args = if action == "web" {
-        extract_web_ssh_handshake_args(arguments)
+    let pairing_args = if action == "web" {
+        extract_web_subcommand_args(arguments, &["pair", "--pair"])
+    } else {
+        None
+    };
+    let pairing = pairing_args.is_some();
+    let ssh_handshake_args = if action == "web" && !pairing {
+        extract_web_subcommand_args(arguments, &["ssh-handshake"])
     } else {
         None
     };
     let ssh_handshake = ssh_handshake_args.is_some();
-    let arguments = if pairing {
-        &arguments[1..]
-    } else if let Some(ref stripped) = ssh_handshake_args {
-        stripped.as_slice()
-    } else {
-        arguments
-    };
+    let arguments = pairing_args
+        .as_deref()
+        .or(ssh_handshake_args.as_deref())
+        .unwrap_or(arguments);
     let mut node = None;
     let mut host = None;
     let mut web = None;
@@ -710,16 +754,17 @@ pub fn run(action: &str, arguments: &[String]) -> Result<(), Box<dyn Error>> {
     }
 }
 
-fn extract_web_ssh_handshake_args(arguments: &[String]) -> Option<Vec<String>> {
+fn extract_web_subcommand_args(arguments: &[String], names: &[&str]) -> Option<Vec<String>> {
     let mut index = 0;
     while index < arguments.len() {
-        match arguments[index].as_str() {
-            "ssh-handshake" => {
-                let mut rest = Vec::with_capacity(arguments.len() - 1);
-                rest.extend_from_slice(&arguments[..index]);
-                rest.extend_from_slice(&arguments[index + 1..]);
-                return Some(rest);
-            }
+        let argument = arguments[index].as_str();
+        if names.contains(&argument) {
+            let mut rest = Vec::with_capacity(arguments.len() - 1);
+            rest.extend_from_slice(&arguments[..index]);
+            rest.extend_from_slice(&arguments[index + 1..]);
+            return Some(rest);
+        }
+        match argument {
             "--node" | "--host-runtime" | "--web-runtime" => {
                 index += 2;
             }
@@ -985,7 +1030,8 @@ fn pair_web(options: &Options, arguments: &[String]) -> Result<(), Box<dyn Error
         web_service::ensure(options, None)?;
         let owner = web_service::owner(&options.data)?
             .ok_or("Web exited before its address could be read")?;
-        let web_mismatched = !owner.matches_installation(&options.runtime);
+        let web_mismatched =
+            !owner.matches_installation(&options.runtime, options.dev_web_ui.as_deref());
         let host_mismatched = is_host_mismatched(options);
         (
             owner.access.login_url,
@@ -1103,6 +1149,7 @@ mod tests {
             host_runtime: root.clone(),
             data: root.clone(),
             ready: None,
+            dev_web_ui: None,
         };
         let captured = Mutex::new(None);
         let ensure = |_: &Options, settings: &[String], update_recovery: bool| {
@@ -1140,6 +1187,15 @@ mod tests {
             Err("Desktop shell onboarding requires a graphical session")
         );
         assert_eq!(select_app_shell(shell, false, true), Ok(shell));
+    }
+
+    #[test]
+    fn persistent_tray_requires_supported_platform_graphical_session_shell_and_non_recovery() {
+        assert!(should_ensure_persistent_tray(true, true, true, false));
+        assert!(!should_ensure_persistent_tray(false, true, true, false));
+        assert!(!should_ensure_persistent_tray(true, false, true, false));
+        assert!(!should_ensure_persistent_tray(true, true, false, false));
+        assert!(!should_ensure_persistent_tray(true, true, true, true));
     }
 
     #[test]
@@ -1347,10 +1403,10 @@ mod tests {
     }
 
     #[test]
-    fn extract_web_ssh_handshake_args_handles_direct_and_npm_injected_options() {
+    fn extract_web_subcommand_args_handles_direct_and_npm_injected_options() {
         let direct = ["ssh-handshake", "--data", "/srv/data", "--json"].map(String::from);
         assert_eq!(
-            extract_web_ssh_handshake_args(&direct),
+            extract_web_subcommand_args(&direct, &["ssh-handshake"]),
             Some(["--data", "/srv/data", "--json"].map(String::from).to_vec())
         );
 
@@ -1366,7 +1422,7 @@ mod tests {
         ]
         .map(String::from);
         assert_eq!(
-            extract_web_ssh_handshake_args(&wrapped),
+            extract_web_subcommand_args(&wrapped, &["ssh-handshake"]),
             Some(
                 [
                     "--node",
@@ -1382,8 +1438,45 @@ mod tests {
             )
         );
 
+        for action in ["pair", "--pair"] {
+            let wrapped_pair = [
+                "--node",
+                "/usr/bin/node",
+                "--host-runtime",
+                "/opt/host.mjs",
+                "--web-runtime",
+                "/opt/web.mjs",
+                action,
+            ]
+            .map(String::from);
+            assert_eq!(
+                extract_web_subcommand_args(&wrapped_pair, &["pair", "--pair"]),
+                Some(
+                    [
+                        "--node",
+                        "/usr/bin/node",
+                        "--host-runtime",
+                        "/opt/host.mjs",
+                        "--web-runtime",
+                        "/opt/web.mjs",
+                    ]
+                    .map(String::from)
+                    .to_vec()
+                )
+            );
+        }
+
         let value_collision = ["--node", "ssh-handshake"].map(String::from);
-        assert_eq!(extract_web_ssh_handshake_args(&value_collision), None);
+        assert_eq!(
+            extract_web_subcommand_args(&value_collision, &["ssh-handshake"]),
+            None
+        );
+
+        let pair_value_collision = ["--node", "pair"].map(String::from);
+        assert_eq!(
+            extract_web_subcommand_args(&pair_value_collision, &["pair", "--pair"]),
+            None
+        );
     }
 
     #[test]

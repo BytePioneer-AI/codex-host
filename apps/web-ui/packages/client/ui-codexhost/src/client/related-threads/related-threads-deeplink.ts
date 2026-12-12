@@ -1,0 +1,167 @@
+import type { RelatedThreadTarget } from "@codexhost/shared-contracts";
+import {
+  probeHiddenRelatedThread,
+  readRelatedThread,
+  RelatedThreadsApiError,
+} from "./related-threads-api.ts";
+
+export type ParsedDeepLink =
+  | { readonly kind: "none" }
+  | { readonly kind: "room"; readonly roomId: string }
+  | { readonly kind: "explicit-related"; readonly target: RelatedThreadTarget }
+  | { readonly kind: "invalid-related" }
+  | { readonly kind: "session"; readonly sessionId: string };
+
+/**
+ * Parse URL query parameters for Group rooms, explicit related-thread links, and ordinary/legacy session links.
+ * Any presence of `relatedKind` or `relatedChild` enforces full explicit validation so partial or
+ * malformed related links never silently open the parent conversation.
+ */
+export function parseRelatedDeepLink(url: URL): ParsedDeepLink {
+  const roomId = url.searchParams.get("room");
+  const sessionId = url.searchParams.get("session");
+  const relatedKind = url.searchParams.get("relatedKind");
+  const relatedChild = url.searchParams.get("relatedChild");
+
+  if (roomId !== null && roomId.length > 0) {
+    return { kind: "room", roomId };
+  }
+
+  if (relatedKind !== null || relatedChild !== null) {
+    if (
+      sessionId !== null &&
+      sessionId.length > 0 &&
+      !sessionId.startsWith("web-remote:") &&
+      !sessionId.startsWith("draft-") &&
+      (relatedKind === "subagent" || relatedKind === "sidechat") &&
+      relatedChild !== null &&
+      relatedChild.length > 0 &&
+      !relatedChild.startsWith("web-remote:") &&
+      !relatedChild.startsWith("draft-") &&
+      relatedChild !== sessionId
+    ) {
+      return {
+        kind: "explicit-related",
+        target: {
+          hostId: "local",
+          parentId: sessionId,
+          childId: relatedChild,
+          kind: relatedKind,
+        },
+      };
+    }
+    return { kind: "invalid-related" };
+  }
+
+  if (sessionId !== null && sessionId.length > 0) {
+    return { kind: "session", sessionId };
+  }
+  return { kind: "none" };
+}
+
+export type RelatedProbeFailureKind = "unsupported" | "offline" | "unavailable";
+
+/** Classify a probe or verification error so invalid/offline links never fall back to polluting main view. */
+export function classifyRelatedProbeError(error: unknown): RelatedProbeFailureKind {
+  if (error instanceof RelatedThreadsApiError) {
+    if (
+      error.code === "gateway/not-found" ||
+      error.code === "gateway/unknown-method" ||
+      error.code === "method-not-found"
+    ) {
+      return "unsupported";
+    }
+    if (
+      error.code === "host/offline" ||
+      error.code === "gateway/http" ||
+      error.code === "related-thread/stale-epoch" ||
+      error.code === "related-thread/stream-unavailable"
+    ) {
+      return "offline";
+    }
+    return "unavailable";
+  }
+  if (error instanceof TypeError) {
+    // Browser fetch network failure while offline/reconnecting.
+    return "offline";
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  if (/unknown method|method not found|-32601/iu.test(message)) {
+    return "unsupported";
+  }
+  if (/offline|network|failed to fetch/iu.test(message)) {
+    return "offline";
+  }
+  return "unavailable";
+}
+
+/** A legacy session link may fall back when the Web lacks the probe; an explicit target must verify. */
+export async function navigateRelatedLink(
+  input: string | RelatedThreadTarget,
+  navigation: AbortSignal,
+  actions: {
+    openSession: (id: string) => void;
+    openRelated: (target: RelatedThreadTarget, navigation: AbortSignal) => void;
+    showUnavailable: (offline: boolean) => void;
+  },
+): Promise<void> {
+  if (navigation.aborted) return;
+  let target: string | RelatedThreadTarget | null = input;
+  let offline = false;
+  try {
+    if (typeof input === "string") {
+      if (!input.startsWith("web-remote:") && !input.startsWith("draft-")) {
+        const probe = await probeHiddenRelatedThread(input, navigation);
+        if (probe.hidden) target = probe.viewable ? probe.target : null;
+      }
+    } else {
+      await readRelatedThread({ ...input, limit: 1 }, navigation);
+    }
+  } catch (error) {
+    const failure = classifyRelatedProbeError(error);
+    if (typeof input !== "string" || failure !== "unsupported") target = null;
+    offline = failure === "offline";
+  }
+  if (navigation.aborted) return;
+  if (target === null) actions.showUnavailable(offline);
+  else if (typeof target === "string") actions.openSession(target);
+  else actions.openRelated(target, navigation);
+}
+
+/** Open only once the requesting parent owns the sidebar, unless a newer navigation wins. */
+export function waitForRelatedParent(
+  parentId: string,
+  ready:
+    { getSnapshot(): string | undefined; subscribe(listener: () => void): () => void } | undefined,
+  navigation: AbortSignal,
+  open: () => void,
+  unavailable: () => void,
+): void {
+  if (navigation.aborted) return;
+  if (ready?.getSnapshot() === parentId) {
+    open();
+    return;
+  }
+  const done = new AbortController();
+  const waiting = AbortSignal.any([navigation, done.signal]);
+  const finish = (callback: () => void): void => {
+    if (waiting.aborted) return;
+    done.abort();
+    callback();
+  };
+  // Older sidebar implementations have no readiness source.
+  const timer = setTimeout(
+    () => finish(ready === undefined ? open : unavailable),
+    ready === undefined ? 100 : 10_000,
+  );
+  waiting.addEventListener("abort", () => clearTimeout(timer), { once: true });
+  if (ready !== undefined) {
+    const check = (): void => {
+      if (ready.getSnapshot() === parentId) finish(open);
+    };
+    const unsubscribe = ready.subscribe(check);
+    if (waiting.aborted) unsubscribe();
+    else waiting.addEventListener("abort", unsubscribe, { once: true });
+    check();
+  }
+}

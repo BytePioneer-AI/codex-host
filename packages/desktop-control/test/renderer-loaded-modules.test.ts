@@ -266,4 +266,24 @@ describe("Controller loaded Renderer module catalog", () => {
     expect(String(errors.mock.calls[0]?.[1])).toContain("publication failed");
     dispose();
   });
+
+  it("keeps the catalog complete as lazy modules load after startup", async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    const dispose = await installRendererLoadedModules(f.client);
+    f.parsed("app://-/assets/lazy-native-service.js");
+    f.context(9, "reloaded-frame");
+    f.parsed("app://-/assets/reloaded-chunk.js", { executionContextId: 9 });
+    await vi.advanceTimersByTimeAsync(10);
+
+    expect(f.page("main").__codexhostLoadedModulesV1).toMatchObject({
+      complete: true,
+      urls: ["app://-/assets/deep.js", "app://-/assets/lazy-native-service.js"],
+    });
+    expect(f.page("reloaded-frame").__codexhostLoadedModulesV1).toMatchObject({
+      complete: true,
+      urls: ["app://-/assets/reloaded-chunk.js"],
+    });
+    dispose();
+  });
 });

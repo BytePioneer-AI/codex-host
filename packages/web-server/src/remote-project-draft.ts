@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import type { NativePermissionView } from "@codexhost/session-runtime/session-presentation";
 import {
   encodeHarnessPluginRoute,
   harnessIdSchema,
@@ -7,6 +8,7 @@ import {
   harnessModelRefFromKey,
   harnessModelRefKey,
   harnessPluginRouteSchema,
+  roleSlugSchema,
   type RemoteSessionOperation,
 } from "@codexhost/shared-contracts";
 import { groupOf } from "./harnesses.ts";
@@ -30,6 +32,9 @@ export interface RemoteDraftCatalog {
     credentialAccessRequired?: true;
   }>;
 }
+
+type DraftPermissions = { view: NativePermissionView; modeId?: string };
+export type RemoteDraftPermissionLoader = (harnessId: string) => Promise<DraftPermissions | null>;
 
 export type RemoteDraftCatalogLoader = (() => Promise<RemoteDraftCatalog>) | Call;
 
@@ -71,6 +76,13 @@ export async function loadCatalog(target: Target, call: Call): Promise<RemoteDra
   };
 }
 
+function requestedRoleSlug(value: unknown): string | null | undefined {
+  if (value === undefined || value === null) return value;
+  const parsed = roleSlugSchema.safeParse(value);
+  if (!parsed.success) throw new RpcError("session/role-invalid", "Invalid Agent Role.");
+  return parsed.data;
+}
+
 /** An unsubmitted composer. Only the confirmed native ID is persisted by the workspace store. */
 export class RemoteProjectDraft {
   readonly id = "web-remote:draft-" + randomUUID();
@@ -78,7 +90,10 @@ export class RemoteProjectDraft {
   lastUsed = this.createdAt;
   sending = false;
   selection?: ModelSelection;
-  private selectedHarnessName?: string;
+  roleSlug?: string;
+  private selectedHarnessName: string | undefined;
+  private permissions: DraftPermissions | null = null;
+
   private catalogRequest?: Promise<RemoteDraftCatalog>;
   submission?: { key: string; result: Promise<unknown> };
   canonicalId?: string;
@@ -108,9 +123,24 @@ export class RemoteProjectDraft {
     });
     return this.catalogRequest;
   }
-  async select(request: Record<string, unknown>, load: RemoteDraftCatalogLoader) {
+  async initialize(load: RemoteDraftCatalogLoader, permissions: RemoteDraftPermissionLoader) {
     const catalog = await this.catalog(load);
-    if (this.submission)
+    if (!catalog.default) return;
+    const selection = catalog.default;
+    const controls = await permissions(selection.provider);
+    this.selection = selection;
+    this.selectedHarnessName = catalog.groups.find((g) => g.id === selection.provider)?.name;
+    this.permissions = controls;
+  }
+  async select(
+    request: Record<string, unknown>,
+    load: RemoteDraftCatalogLoader,
+    permissions?: RemoteDraftPermissionLoader,
+  ) {
+    const previous = this.selection;
+    const roleSlug = requestedRoleSlug(request.roleSlug);
+    const catalog = await this.catalog(load);
+    if (this.submission || this.selection !== previous)
       throw new RpcError("session/busy", "The first message is already being sent.");
     const group = catalog.groups.find((g) => g.id === request.provider);
     const model =
@@ -118,14 +148,28 @@ export class RemoteProjectDraft {
       group?.models.find(
         (m) => m.fastModel === request.model || m.ultrafastModel === request.model,
       );
+    const bindingRole = typeof roleSlug === "string";
+    const allowCustomRoleModel =
+      bindingRole &&
+      group !== undefined &&
+      group.models.length > 0 &&
+      typeof request.model === "string" &&
+      request.model.trim().length > 0;
     if (
       !group ||
-      !model ||
       typeof request.model !== "string" ||
-      (request.reasoningEffort != null &&
+      (!model && !allowCustomRoleModel) ||
+      (model !== undefined &&
+        request.reasoningEffort != null &&
         !model.reasoning?.efforts.some((e) => e.id === request.reasoningEffort))
     )
       throw new RpcError("session/model-unavailable", "Choose a model from the remote project.");
+    if (group.id !== previous?.provider) {
+      const controls = permissions ? await permissions(group.id) : null;
+      if (this.submission || this.selection !== previous)
+        throw new RpcError("session/busy", "Draft selection changed.");
+      this.permissions = controls;
+    }
     this.selection = {
       provider: group.id,
       model: request.model,
@@ -134,7 +178,23 @@ export class RemoteProjectDraft {
         : {}),
     };
     this.selectedHarnessName = group.name;
+    if (typeof roleSlug === "string") this.roleSlug = roleSlug;
+    else if (roleSlug === null || group.id !== previous?.provider) delete this.roleSlug;
   }
+  get permissionModes() {
+    return this.permissions?.view.catalog?.modes;
+  }
+
+  selectPermission(modeId: string) {
+    if (this.submission)
+      throw new RpcError("session/busy", "The first message is already being sent.");
+    const mode = this.permissionModes?.find((item) => item.id === modeId);
+    if (!mode || !this.permissions)
+      throw new RpcError("session/permission-unavailable", "Mode not advertised by this Harness.");
+    this.permissions.modeId = modeId;
+    return mode;
+  }
+
   async startOperation(load: RemoteDraftCatalogLoader): Promise<RemoteSessionOperation> {
     const selection: ModelSelection | undefined =
       this.selection ?? (await this.catalog(load)).default;
@@ -143,22 +203,34 @@ export class RemoteProjectDraft {
     }
     const { provider, model, reasoningEffort } = selection;
     const ref = harnessModelRefFromKey(model);
+    const permissionModeId = this.permissions?.modeId;
+    const roleFields =
+      this.roleSlug === undefined
+        ? {}
+        : {
+            roleSlug: this.roleSlug,
+            ...(!reasoningEffort ? { thinkingOptionId: null as null } : {}),
+          };
     const base = { kind: "startSelected" as const, ...this.target, harnessId: provider };
     if (provider !== "codex")
       return {
         ...base,
+        ...roleFields,
         model: encodeHarnessPluginRoute(
           harnessPluginRouteSchema.parse({
             harnessId: provider,
             model: ref,
             thinkingOptionId: reasoningEffort,
+            ...(permissionModeId ? { permissionModeId } : {}),
           }),
         ),
       };
     return {
       ...base,
+      ...roleFields,
       model: ref.id,
       ...(ref.serviceTier ? { serviceTier: ref.serviceTier } : {}),
+      ...(permissionModeId ? { permissionModeId } : {}),
       ...(reasoningEffort ? { reasoningEffort } : {}),
     };
   }
@@ -176,6 +248,11 @@ export class RemoteProjectDraft {
         values: {
           ...defaultProjections(),
           modelSelection: { lastUsed: null, next: this.selection ?? null },
+          draftRoleSlug: this.roleSlug ?? null,
+          nativePermissions: this.permissions
+            ? { ...this.permissions.view, locked: !online }
+            : null,
+          permissions: { currentValue: this.permissions?.modeId ?? "" },
           ...(this.selection
             ? {
                 harnessIdentity: {

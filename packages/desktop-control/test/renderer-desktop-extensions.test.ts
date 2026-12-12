@@ -1,8 +1,32 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { EventEmitter } from "node:events";
+import { existsSync, watch, type FSWatcher } from "node:fs";
+import { mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+vi.mock("node:fs", async (original) => {
+  const actual = await original<typeof import("node:fs")>();
+  return { ...actual, watch: vi.fn(actual.watch) };
+});
+
+const pluginFileMocks = vi.hoisted(() => ({
+  discoverHostExtensions: undefined as unknown as ReturnType<typeof vi.fn>,
+  readHostExtensionAsset: undefined as unknown as ReturnType<typeof vi.fn>,
+}));
+vi.mock("@codexhost/harness-plugin-files", async (original) => {
+  const actual = await original<typeof import("@codexhost/harness-plugin-files")>();
+  pluginFileMocks.discoverHostExtensions = vi.fn(actual.discoverHostExtensions);
+  pluginFileMocks.readHostExtensionAsset = vi.fn(actual.readHostExtensionAsset);
+  return {
+    ...actual,
+    discoverHostExtensions: pluginFileMocks.discoverHostExtensions,
+    readHostExtensionAsset: pluginFileMocks.readHostExtensionAsset,
+  };
+});
+
 import {
   desktopExtensionsStatusPath,
   installHostExtension,
@@ -24,6 +48,8 @@ const controllers: RendererDesktopExtensions[] = [];
 beforeEach(async () => {
   directory = await mkdtemp(path.join(tmpdir(), "extension-controller-"));
   root = path.join(directory, "host-extensions");
+  pluginFileMocks.discoverHostExtensions.mockClear();
+  pluginFileMocks.readHostExtensionAsset.mockClear();
 });
 afterEach(async () => {
   await Promise.all(controllers.splice(0).map(closeController));
@@ -473,4 +499,81 @@ it("reads before injecting on restart and clears the registered and live snapsho
   third.attach("target", recovered);
   await third.refresh();
   expect(recovered.reloads).toBe(0);
+});
+
+it("caches desktop extension scripts across unchanged reconciles, skips duplicate status writes, and backs off ensureInstalled", async () => {
+  await install("cached", "/* cached-v1 */ define({activate(){}})");
+  await enable("cached");
+  const c = controller();
+  const renderer = fakeRenderer();
+  c.attach("target", renderer);
+  await c.refresh();
+  expect(pluginFileMocks.discoverHostExtensions).toHaveBeenCalledWith(directory, {
+    includeScreenshots: false,
+    includeIcon: false,
+  });
+  expect(pluginFileMocks.readHostExtensionAsset).toHaveBeenCalledTimes(1);
+
+  const statusPath = desktopExtensionsStatusPath(directory);
+  const past = new Date(1_700_000_000_000);
+  await utimes(statusPath, past, past);
+  await c.refresh();
+  expect(pluginFileMocks.readHostExtensionAsset).toHaveBeenCalledTimes(1);
+  expect((await stat(statusPath)).mtimeMs).toBe(past.getTime());
+
+  await install("cached", "/* cached-v2 */ define({activate(){}})");
+  await c.refresh();
+  expect(pluginFileMocks.readHostExtensionAsset).toHaveBeenCalledTimes(2);
+  expect((await stat(statusPath)).mtimeMs).toBeGreaterThan(past.getTime());
+});
+
+it("backs off ensureInstalled to 60s when watching root with no pending cleanup", async () => {
+  const realWatch = vi.mocked(watch).getMockImplementation()!;
+  vi.mocked(watch).mockImplementation((directory) => {
+    if (!existsSync(directory)) throw new Error("Watch directory does not exist");
+    return Object.assign(new EventEmitter(), { close() {} }) as FSWatcher;
+  });
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  try {
+    const c = controller();
+    const renderer = fakeRenderer();
+    c.attach("target", renderer);
+    await c.refresh();
+    renderer.events.length = 0;
+
+    // Before host-extensions directory exists, watchingRoot is false so 5s poll applies.
+    pluginFileMocks.discoverHostExtensions.mockClear();
+    c.ensureInstalled();
+    await vi.advanceTimersByTimeAsync(200);
+    await vi.waitFor(() => {
+      expect(pluginFileMocks.discoverHostExtensions).toHaveBeenCalledTimes(1);
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    c.ensureInstalled();
+    await vi.advanceTimersByTimeAsync(200);
+    await vi.waitFor(() => {
+      expect(pluginFileMocks.discoverHostExtensions).toHaveBeenCalledTimes(2);
+    });
+
+    // Once host-extensions exists and reconciles, watchingRoot is true and 60s backoff applies.
+    await install("watched", "define({activate(){}})");
+    await c.refresh();
+    pluginFileMocks.discoverHostExtensions.mockClear();
+
+    await vi.advanceTimersByTimeAsync(59_000);
+    c.ensureInstalled();
+    await vi.advanceTimersByTimeAsync(200);
+    await setImmediate();
+    expect(pluginFileMocks.discoverHostExtensions).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    c.ensureInstalled();
+    await vi.advanceTimersByTimeAsync(200);
+    await vi.waitFor(() => {
+      expect(pluginFileMocks.discoverHostExtensions).toHaveBeenCalledTimes(1);
+    });
+  } finally {
+    vi.mocked(watch).mockImplementation(realWatch);
+    vi.useRealTimers();
+  }
 });

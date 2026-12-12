@@ -270,6 +270,18 @@ function createFixture(options: {
     localCalls.push("codexhost/executeThreadCommand");
     return { accepted: true };
   });
+  rpc.register("session/modelCatalog", () => {
+    localCalls.push("session/modelCatalog");
+    return {
+      groups: [{ id: "local-only", name: "Local Only", models: [] }],
+      routableProviders: ["local-only"],
+      failures: [],
+    };
+  });
+  rpc.register("codexhost/harness/inspect", () => {
+    localCalls.push("codexhost/harness/inspect");
+    return makeHarnessInspection("local-model", true);
+  });
   rpc.register("commands/execute", () => {
     localCalls.push("commands/execute");
     return undefined;
@@ -972,4 +984,108 @@ it("keeps the local Plan Mode control off Peer Codex even when its snapshot repo
       );
     });
   }
+});
+
+it("routes session/modelCatalog and codexhost/harness/inspect by hostId to the target remote peer", async (t) => {
+  const fx = createFixture({
+    onPeerRpc(method, params) {
+      if (method === "codexhost/harness/plugins/list") {
+        return {
+          plugins: [{ id: "claude-code", name: "Claude Code", version: "1.0.0" }],
+        };
+      }
+      if (method === "codexhost/harness/inspect") {
+        if (params.harnessId === "claude-code") {
+          return {
+            status: "ready",
+            catalog: {
+              defaultModel: { id: "claude-sonnet-4-6" },
+              models: [
+                {
+                  ref: { id: "claude-sonnet-4-6" },
+                  label: "Claude Sonnet 4.6",
+                  supportedThinkingOptionIds: ["high"],
+                },
+              ],
+              thinkingOptions: [{ id: "high", label: "High" }],
+            },
+            permissionModes: {
+              modes: [
+                { id: "default", label: "Default" },
+                { id: "acceptEdits", label: "Accept edits" },
+              ],
+              defaultModeId: "default",
+            },
+            capabilities: {
+              configuration: {
+                selectModel: true,
+                selectThinkingOption: true,
+                selectPermissionMode: true,
+                permissionModeScope: "live",
+              },
+              history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+            },
+          };
+        }
+        return makeHarnessInspection("gpt-5.4", false);
+      }
+      return undefined;
+    },
+  });
+  t.after(() => fx.close());
+  await fx.remote.refresh();
+
+  const catalogRes = await fx.rpc.dispatch("session/modelCatalog", {
+    args: { hostId: fx.peerHostId },
+  });
+  assert.equal(catalogRes.ok, true, catalogRes.ok ? undefined : catalogRes.error.message);
+  if (catalogRes.ok) {
+    const catalog = catalogRes.value as {
+      groups: Array<{ id: string; models: Array<{ id: string }> }>;
+    };
+    assert.deepEqual(
+      catalog.groups.map((g) => g.id),
+      ["codex", "claude-code"],
+    );
+    assert.equal(
+      catalog.groups.find((g) => g.id === "claude-code")?.models[0]?.id,
+      "claude-sonnet-4-6",
+    );
+  }
+  assert.deepEqual(fx.localCalls, []);
+
+  const inspectRes = await fx.rpc.dispatch("codexhost/harness/inspect", {
+    args: { hostId: fx.peerHostId, harnessId: "claude-code", cwd: "/remote/project" },
+  });
+  assert.equal(inspectRes.ok, true, inspectRes.ok ? undefined : inspectRes.error.message);
+  if (inspectRes.ok) {
+    const inspection = inspectRes.value as {
+      status: string;
+      permissionModes?: { modes: Array<{ id: string }> };
+    };
+    assert.equal(inspection.status, "ready");
+    assert.deepEqual(
+      inspection.permissionModes?.modes.map((m) => m.id),
+      ["default", "acceptEdits"],
+    );
+  }
+  const inspectCall = fx.peerCalls.find(
+    (call) => call.method === "codexhost/harness/inspect" && call.params.cwd === "/remote/project",
+  );
+  assert.deepEqual(inspectCall?.params, { harnessId: "claude-code", cwd: "/remote/project" });
+  assert.deepEqual(fx.localCalls, []);
+
+  // Offline / unknown peer rejects with remote/offline without falling back to local.
+  const offlineCatalog = await fx.rpc.dispatch("session/modelCatalog", {
+    args: { hostId: "remote-peer:missing" },
+  });
+  assert.equal(offlineCatalog.ok, false);
+  if (!offlineCatalog.ok) assert.equal(offlineCatalog.error.code, "remote/offline");
+
+  const offlineInspect = await fx.rpc.dispatch("codexhost/harness/inspect", {
+    args: { hostId: "remote-peer:missing", harnessId: "claude-code" },
+  });
+  assert.equal(offlineInspect.ok, false);
+  if (!offlineInspect.ok) assert.equal(offlineInspect.error.code, "remote/offline");
+  assert.deepEqual(fx.localCalls, []);
 });

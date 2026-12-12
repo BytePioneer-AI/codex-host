@@ -63,6 +63,7 @@ fn stop_waits_for_the_recorded_instance_without_its_original_image() {
             web_started_at_micros: 0,
             version: "0.18.0-beta.4".into(),
             runtime: root.join("web-server.mjs"),
+            dev_web_ui: None,
             access: WebAccess {
                 address: "http://127.0.0.1:4400/".into(),
                 login_url: String::new(),
@@ -84,6 +85,7 @@ fn stop_waits_for_the_recorded_instance_without_its_original_image() {
             host_runtime: executable.clone(),
             data: root.clone(),
             ready: None,
+            dev_web_ui: None,
         };
         assert!(super::stop(&options, None).unwrap());
         assert_eq!(
@@ -179,6 +181,7 @@ fn stop_recovers_an_orphaned_web_child_of_a_dead_supervisor() {
         web_started_at_micros: live.started_at_micros,
         version: "0.18.0-beta.4".into(),
         runtime: root.join("web-server.mjs"),
+        dev_web_ui: None,
         access: WebAccess {
             address: "http://127.0.0.1:4400/".into(),
             login_url: String::new(),
@@ -272,6 +275,7 @@ fn orphan_cleanup_scopes_runtime_ownership_and_frees_the_port() {
         web_started_at_micros: started_at_micros,
         version: "0.23.0".into(),
         runtime,
+        dev_web_ui: None,
         access: WebAccess {
             address: "http://127.0.0.1:4400/".into(),
             login_url: String::new(),
@@ -433,6 +437,7 @@ fn update_recovery_reclaim_spares_foreign_orphans_and_same_group_neighbors() {
         web_started_at_micros: orphan_started,
         version: "0.23.0".into(),
         runtime,
+        dev_web_ui: None,
         access: WebAccess {
             address: "http://127.0.0.1:4400/".into(),
             login_url: String::new(),
@@ -490,6 +495,7 @@ fn serve_command_injects_macos_login_shell_path_under_minimal_path() {
             host_runtime: root.join("app/host-runtime.mjs"),
             data: root.clone(),
             ready: None,
+            dev_web_ui: None,
         };
         let command = super::serve_command(&options, &root.join("node.ready")).unwrap();
         let path = command
@@ -554,6 +560,7 @@ fn orphan_cleanup_passes_expected_identities_and_keeps_unconfirmed_records() {
         web_started_at_micros: 1_000_500,
         version: "0.26.0".into(),
         runtime: root.join("web-server.mjs"),
+        dev_web_ui: None,
         access: WebAccess {
             address: "http://127.0.0.1:4400/".into(),
             login_url: String::new(),
@@ -622,4 +629,92 @@ fn orphan_cleanup_passes_expected_identities_and_keeps_unconfirmed_records() {
     );
     assert!(file.exists(), "unconfirmed record must be kept for retry");
     fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn dev_web_ui_is_forwarded_only_for_source_checkout_and_tracked_for_reuse() {
+    use std::ffi::OsString;
+    use std::path::{Path, PathBuf};
+
+    let dev_path = env::temp_dir()
+        .join("worktree-a")
+        .join("apps")
+        .join("web-ui");
+    let other_dev_path = env::temp_dir()
+        .join("worktree-b")
+        .join("apps")
+        .join("web-ui");
+    assert_eq!(
+        super::dev_web_ui_from_value(true, Some(dev_path.as_os_str().to_owned())),
+        Some(dev_path.clone())
+    );
+    assert_eq!(
+        super::dev_web_ui_from_value(false, Some(dev_path.as_os_str().to_owned())),
+        None
+    );
+    assert_eq!(
+        super::dev_web_ui_from_value(true, Some(OsString::from("relative/apps/web-ui"))),
+        None
+    );
+    assert_eq!(
+        super::dev_web_ui_from_value(true, Some(OsString::new())),
+        None
+    );
+
+    let root = env::temp_dir().join(format!("codexhost-dev-web-ui-{}", std::process::id()));
+    let runtime = root.join("app/server.mjs");
+    let base_record = ReadyOwner {
+        pid: 1,
+        started_at_micros: 1,
+        executable: root.join("codexhost"),
+        web_pid: 2,
+        web_started_at_micros: 2,
+        version: env!("CARGO_PKG_VERSION").into(),
+        runtime: runtime.clone(),
+        dev_web_ui: None,
+        access: WebAccess {
+            address: "http://127.0.0.1:4400/".into(),
+            login_url: String::new(),
+        },
+    };
+    let serialized = serde_json::to_string(&base_record).unwrap();
+    assert!(
+        !serialized.contains("dev_web_ui"),
+        "production ready record must omit dev_web_ui"
+    );
+    assert!(base_record.matches_installation(&runtime, None));
+    assert!(!base_record.matches_installation(&runtime, Some(&dev_path)));
+
+    let dev_record = ReadyOwner {
+        dev_web_ui: Some(dev_path.clone()),
+        ..base_record
+    };
+    assert!(dev_record.matches_installation(&runtime, Some(&dev_path)));
+    assert!(!dev_record.matches_installation(&runtime, None));
+    assert!(!dev_record.matches_installation(&runtime, Some(&other_dev_path)));
+
+    let mut options = Options {
+        node: root.join("node"),
+        host_node: root.join("node"),
+        runtime: runtime.clone(),
+        host_runtime: root.join("app/host-runtime.mjs"),
+        data: root.clone(),
+        ready: None,
+        dev_web_ui: Some(dev_path.clone()),
+    };
+    let with_dev = super::serve_command(&options, &root.join("node.ready")).unwrap();
+    let forwarded = with_dev
+        .get_envs()
+        .find_map(|(key, value)| (key == super::DEV_WEB_UI_ENV).then_some(value))
+        .flatten()
+        .map(PathBuf::from);
+    assert_eq!(forwarded.as_deref(), Some(Path::new(&dev_path)));
+
+    options.dev_web_ui = None;
+    let without_dev = super::serve_command(&options, &root.join("node.ready")).unwrap();
+    let forwarded = without_dev
+        .get_envs()
+        .find_map(|(key, value)| (key == super::DEV_WEB_UI_ENV).then_some(value))
+        .flatten();
+    assert_eq!(forwarded, None);
 }

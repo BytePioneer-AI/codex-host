@@ -138,17 +138,25 @@ describe("Codex thread/fork protocol boundary", () => {
     ).toEqual({ code: -32080, message: "External Fork Checkpoint is unavailable" });
   });
 
-  it("maps missing Harness configuration without exposing native diagnostics", () => {
-    expect(
-      mapExternalThreadHarnessError(
-        {
-          code: "configurationRequired",
-          message: "private model configuration",
-          retryable: false,
-        },
-        "create",
-      ),
-    ).toEqual({ code: -32077, message: "External Harness is unavailable" });
+  it("distinguishes Harness setup failures without exposing native diagnostics", () => {
+    for (const [code, message] of [
+      ["notInstalled", "External Harness CLI is not installed. Install it and retry."],
+      [
+        "authenticationRequired",
+        "External Harness requires authentication. Sign in to its CLI and retry.",
+      ],
+      [
+        "configurationRequired",
+        "External Harness requires configuration. Check its CLI settings and retry.",
+      ],
+    ] as const) {
+      expect(
+        mapExternalThreadHarnessError(
+          { code, message: "private credentials and native configuration", retryable: false },
+          "create",
+        ),
+      ).toEqual({ code: -32077, message });
+    }
     expect(
       mapExternalThreadHarnessError(
         { code: "rateLimited", message: "private rate-limit detail", retryable: true },

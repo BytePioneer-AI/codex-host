@@ -47,8 +47,8 @@ import {
   REMOTE_PEER_FILE_PROXY_PATH,
   REMOTE_PEER_HOST_ID_PREFIX,
   WEB_HANDOFF_PROJECTION,
-  type ThreadHandoffMetadata,
-} from "@codexhost/shared-contracts";
+} from "@codexhost/shared-contracts/constants";
+import type { ThreadHandoffMetadata } from "@codexhost/shared-contracts";
 import { fileMediaUrl, resolveWorkspacePath } from "@deepseek-ai/dsh-util-workspace-path";
 import { useSentMessageEditing } from "./SentMessageEditor.tsx";
 import { SelectionActions } from "./SelectionActions.tsx";
@@ -134,14 +134,17 @@ function observedInputs(
 
 type PendingInput = PendingSubmission | InboxState["next-step"][number];
 
-type ChatNodeListProps = Omit<ComponentProps<typeof ChatNodeSeat>, "nodeKey" | "groupPart"> & {
+export type ChatNodeListProps = Omit<
+  ComponentProps<typeof ChatNodeSeat>,
+  "nodeKey" | "groupPart"
+> & {
   readonly entries: readonly RenderEntry[];
   readonly useChatGroup: ChatViewSlotProps["useChatGroup"];
   readonly pendingInputs: readonly PendingInput[];
   readonly lastInputTurn: number | undefined;
 };
 
-const ChatNodeList = memo(function ChatNodeList({
+export const ChatNodeList = memo(function ChatNodeList({
   entries,
   useChatGroup,
   pendingInputs,
@@ -232,6 +235,7 @@ export function ChatView({
   openLinkInSidebar,
   useBrowserAvailable,
   resolveLink,
+  retryOpen,
   loadOlder,
   loadThrough,
   loadImage,
@@ -499,18 +503,32 @@ export function ChatView({
   const firstKey = order[0];
   const firstSeq = firstKey === undefined ? null : (nodeStore.get(firstKey)?.anchorSeq ?? null);
   const lastKey = order.at(-1) ?? null;
+  const lastIsUser = lastKey !== null && nodeStore.get(lastKey)?.kind === "user";
+  const latestTranscriptSubmission = visibleSubmissions.findLast(
+    (submission) => submission.placement === "transcript",
+  );
+  const latestLocalSteering = visibleSubmissions.findLast(
+    (submission) => submission.placement === "steering",
+  );
   const latestSteering = pendingInputs.findLast((item) => "source" in item);
   const steeringId =
     latestSteering?.source.kind === "user" && "rpcId" in latestSteering.source
       ? latestSteering.source.rpcId
-      : (latestSteering?.id ?? null);
-  const { visibleEntries, tailStartIndex, tailHydrating, flushTailHydration } =
+      : (latestSteering?.id ?? latestLocalSteering?.requestId ?? null);
+  const beforeTailPrependRef = useRef<(() => void) | undefined>(undefined);
+  const hydrationPriorityRef = useRef<"end" | "all" | null>(null);
+  const handleBeforeTailPrepend = useCallback(() => {
+    beforeTailPrependRef.current?.();
+  }, []);
+  const { visibleEntries, tailStartIndex, tailEndIndex, tailHydrating, flushTailHydration } =
     useTailFirstHydration({
       sessionId,
       entries,
       nodeStore,
       chatScroll,
       viewRequest,
+      onBeforePrepend: handleBeforeTailPrepend,
+      hydrationPriorityRef,
     });
   const scroll = useChatScroll({
     displayReady: openState === "open" || order.length > 0,
@@ -518,8 +536,11 @@ export function ChatView({
     order,
     renderedCount: visibleEntries.length,
     tailStartIndex,
+    tailEndIndex,
     tailHydrating,
     onFlushTailHydration: flushTailHydration,
+    beforeTailPrependRef,
+    hydrationPriorityRef,
     firstSeq,
     lastKey,
     running,
@@ -529,9 +550,9 @@ export function ChatView({
     chatScroll,
     loadOlder,
     loadThrough,
-    lastIsUser: lastKey !== null && nodeStore.get(lastKey)?.kind === "user",
+    lastIsUser,
     steeringId,
-    submissionId: visibleSubmissions.at(-1)?.requestId ?? null,
+    submissionId: latestTranscriptSubmission?.requestId ?? null,
     loadedTurns: turnNavigationItems,
   });
   const annotationToReveal = useInput((state) =>
@@ -595,8 +616,20 @@ export function ChatView({
               <div className={css.hint}>{t("chat.loadingHistory")}</div>
             )}
             {openState === "error" && openError !== null && (
-              <div className={css.openError}>
-                {t("chat.loadError", { message: openError.message, code: openError.code })}
+              <div className={css.openError} role="alert">
+                <span className={css.openErrorText}>
+                  {t("chat.loadError", { message: openError.message, code: openError.code })}
+                </span>
+                {retryOpen !== undefined && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className={css.openErrorAction}
+                    onClick={retryOpen}
+                  >
+                    {t("retry")}
+                  </Button>
+                )}
               </div>
             )}
             {hasMore && (

@@ -47,7 +47,7 @@ export class AntigravityTransportError extends Error {
       case "unsupported":
         return "unsupported";
       case "unavailable":
-        return "nativeFailure";
+        return "unavailable";
     }
   }
 }
@@ -178,6 +178,7 @@ export interface AntigravityAcpTransportOptions {
   command?: string;
   environment?: NodeJS.ProcessEnv;
   skipPermissions?: boolean;
+  initializeTimeoutMs?: number;
   commandTimeoutMs?: number;
   closeTimeoutMs?: number;
   onFault?: (error: AntigravityTransportError) => void;

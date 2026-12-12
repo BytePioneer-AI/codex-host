@@ -16,12 +16,18 @@ import {
   BrowserSidebarAgentIconRow,
   installRendererSidebarAgentIcons,
   SIDEBAR_AGENT_ICON_ATTRIBUTE,
+  SIDEBAR_ROLE_BADGE_ATTRIBUTE,
   draftIdFromSidebarRowElement,
   rendererAgentForThreadOwnership,
   threadIdFromSidebarRowElement,
   type SidebarAgentIconDom,
   type SidebarAgentIconRow,
+  type SidebarThreadRole,
 } from "../src/renderer-sidebar-agent-icons.js";
+import {
+  ROLE_ACCENT_SWATCHES,
+  SIDEBAR_ROLE_AVATAR_ATTRIBUTE,
+} from "../src/renderer-sidebar-role-badge.js";
 
 const PI_HARNESS_ID = harnessIdSchema.parse("pi");
 const CLAUDE_CODE_HARNESS_ID = harnessIdSchema.parse("claude-code");
@@ -65,14 +71,18 @@ class FakeRow implements SidebarAgentIconRow {
     return this.draft;
   }
 
-  render(agent: RendererAgent, plugin?: HarnessPluginDescriptor): void {
+  render(agent: RendererAgent, plugin?: HarnessPluginDescriptor, role?: SidebarThreadRole): void {
     this.agent = agent;
     this.plugin = plugin;
+    this.role = role;
     this.renders += 1;
   }
 
+  role: SidebarThreadRole | undefined;
+
   clear(): void {
     this.agent = null;
+    this.role = undefined;
     this.clears += 1;
   }
 }
@@ -457,6 +467,7 @@ describe("Renderer sidebar Agent ownership", () => {
     expect(client.listThreadOwnership).toHaveBeenCalledTimes(1);
     expect(client.listThreadOwnership).toHaveBeenCalledWith({
       threadIds: ["codex-thread", "pi-thread", "claude-thread", "unknown-thread"],
+      includeRoleSnapshots: true,
     });
     expect(rows.map((row) => row.agent)).toEqual(["codex", "pi", "claude-code", "future-agent"]);
     control.dispose();
@@ -577,6 +588,7 @@ describe("Renderer sidebar Agent ownership", () => {
       expect(added.agent).toBe("pi");
       expect(client.listThreadOwnership).toHaveBeenCalledExactlyOnceWith({
         threadIds: ["new-thread"],
+        includeRoleSnapshots: true,
       });
       expect(rows.slice(0, 1000).map((row) => row.renders)).toEqual(renders);
       expect(getLocalAgent).toHaveBeenCalledTimes(2); // discovery and its asynchronous reply
@@ -670,8 +682,14 @@ describe("Renderer sidebar Agent ownership", () => {
     await settle();
     expect(localRow.agent).toBe("pi");
     expect(remoteRow.agent).toBeNull();
-    expect(localClient.listThreadOwnership).toHaveBeenCalledWith({ threadIds: [threadId] });
-    expect(remoteClient.listThreadOwnership).toHaveBeenCalledWith({ threadIds: [threadId] });
+    expect(localClient.listThreadOwnership).toHaveBeenCalledWith({
+      threadIds: [threadId],
+      includeRoleSnapshots: true,
+    });
+    expect(remoteClient.listThreadOwnership).toHaveBeenCalledWith({
+      threadIds: [threadId],
+      includeRoleSnapshots: true,
+    });
 
     resolveRemote?.({
       threads: [
@@ -1125,6 +1143,184 @@ describe("Renderer sidebar Agent ownership", () => {
       beforeSpy.mockRestore();
       rowA.rowEl.remove();
       rowB.rowEl.remove();
+    }
+  });
+
+  it("renders circular Role avatar and capsule badge, falls back on broken/missing portrait, and avoids duplicate DOM nodes", async () => {
+    const buildRow = (id: string) => {
+      const rowEl = document.createElement("div");
+      rowEl.setAttribute("data-app-action-sidebar-thread-row", "");
+      rowEl.setAttribute("data-app-action-sidebar-thread-id", `local:${id}`);
+      rowEl.setAttribute("data-app-action-sidebar-thread-host-id", "local");
+      rowEl.innerHTML = `
+      <div style="display: flex">
+        <div style="display: flex; align-items: center; gap: 0.5rem">
+          <div data-thread-title-trigger style="display: flex; gap: 0.5rem">
+            <button data-interactive-row-button style="display: flex">
+              <span data-thread-title>Codexhost 委派任务管理</span>
+            </button>
+          </div>
+        </div>
+        <span role="status"></span>
+      </div>`;
+      document.body.append(rowEl);
+      return rowEl;
+    };
+
+    const rowEl = buildRow("client-new-thread:role-demo");
+    const titleTrigger = rowEl.querySelector<HTMLElement>("[data-thread-title-trigger]");
+    const titleEl = rowEl.querySelector<HTMLElement>("[data-thread-title]");
+    if (!titleEl) throw new Error("Missing title element");
+    titleEl.style.paddingInlineStart = "2px";
+    const browserRow = new BrowserSidebarAgentIconRow(rowEl);
+    const plugin: HarnessPluginDescriptor = {
+      id: ANTIGRAVITY_HARNESS_ID,
+      name: "Antigravity",
+      version: "1.0.0",
+      icon: "data:image/png;base64,iVBORw0KGgo=",
+    };
+    const roleWithPortrait: SidebarThreadRole = {
+      slug: "chief-engineer",
+      name: "总控工程师超长名称测试",
+      avatar: "builtin:architect-otter",
+      accentColor: "mist",
+      avatarUrl: "data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=",
+    };
+
+    try {
+      // 1) Role with portrait + long name capsule.
+      browserRow.render("antigravity", plugin, roleWithPortrait);
+      const icons = rowEl.querySelectorAll<HTMLElement>(`[${SIDEBAR_AGENT_ICON_ATTRIBUTE}]`);
+      const badges = rowEl.querySelectorAll<HTMLElement>(`[${SIDEBAR_ROLE_BADGE_ATTRIBUTE}]`);
+      expect(icons).toHaveLength(1);
+      expect(badges).toHaveLength(1);
+      expect(icons[0]?.nextElementSibling).toBe(badges[0]);
+      expect(badges[0]?.nextElementSibling).toBe(titleTrigger);
+      // Icon slot preserves standard 16px box with zero negative marginInline so sidebar tree iconLeft never shifts.
+      expect(icons[0]?.style.width).toBe("var(--icon-leading-size, 16px)");
+      expect(icons[0]?.style.height).toBe("var(--icon-leading-size, 16px)");
+      expect(icons[0]?.style.marginInline).toBe("");
+      expect(icons[0]?.style.overflow).toBe("visible");
+      // React-owned [data-thread-title] gets no child elements; space is reserved via paddingInlineStart.
+      expect(titleEl.childElementCount).toBe(0);
+      expect(titleEl.textContent).toBe("Codexhost 委派任务管理");
+      expect(Number.parseFloat(titleEl.style.paddingInlineStart)).toBeGreaterThan(20);
+      expect(icons[0]?.title).toBe("总控工程师超长名称测试 · Antigravity");
+      expect(badges[0]?.textContent).toBe("总控工程师超长名称测试");
+      expect(badges[0]?.title).toBe("总控工程师超长名称测试");
+      expect(badges[0]?.style.getPropertyValue("--codexhost-role-accent")).toBe(
+        ROLE_ACCENT_SWATCHES.mist,
+      );
+      const avatar = icons[0]?.querySelector<HTMLElement>(`[${SIDEBAR_ROLE_AVATAR_ATTRIBUTE}]`);
+      const portraitImg = avatar?.querySelector("img");
+      expect(portraitImg?.src).toBe(roleWithPortrait.avatarUrl);
+      const styleText = document.getElementById("codexhost-sidebar-role-styles")?.textContent ?? "";
+      expect(styleText).toContain("text-overflow: ellipsis");
+      expect(styleText).toContain("position: absolute");
+
+      // Image error falls back to Harness icon while keeping the capsule badge intact.
+      portraitImg?.dispatchEvent(new Event("error"));
+      expect(avatar?.querySelector("img")?.src).toBe(plugin.icon);
+      expect(rowEl.querySelectorAll(`[${SIDEBAR_ROLE_BADGE_ATTRIBUTE}]`)).toHaveLength(1);
+
+      // Re-rendering with unchanged role does not duplicate nodes.
+      browserRow.render("antigravity", plugin, roleWithPortrait);
+      expect(rowEl.querySelectorAll(`[${SIDEBAR_AGENT_ICON_ATTRIBUTE}]`)).toHaveLength(1);
+      expect(rowEl.querySelectorAll(`[${SIDEBAR_ROLE_BADGE_ATTRIBUTE}]`)).toHaveLength(1);
+
+      // 2) Role with name only (no resolved portrait URL) falls back to Harness icon + keeps capsule.
+      const roleNoPortrait: SidebarThreadRole = {
+        slug: "loop",
+        name: "Loop",
+        avatar: "custom:missing.png",
+        accentColor: "stone",
+      };
+      browserRow.render("antigravity", plugin, roleNoPortrait);
+      expect(rowEl.querySelectorAll(`[${SIDEBAR_AGENT_ICON_ATTRIBUTE}]`)).toHaveLength(1);
+      expect(rowEl.querySelectorAll(`[${SIDEBAR_ROLE_BADGE_ATTRIBUTE}]`)).toHaveLength(1);
+      expect(
+        rowEl.querySelector(`[${SIDEBAR_ROLE_AVATAR_ATTRIBUTE}] img`)?.getAttribute("src"),
+      ).toBe(plugin.icon);
+      expect(rowEl.querySelector(`[${SIDEBAR_ROLE_BADGE_ATTRIBUTE}]`)?.textContent).toBe("Loop");
+      expect(titleEl.childElementCount).toBe(0);
+
+      // 3) Transition to non-role thread removes the capsule cleanly and restores original title style.
+      browserRow.render("antigravity", plugin);
+      expect(rowEl.querySelectorAll(`[${SIDEBAR_AGENT_ICON_ATTRIBUTE}]`)).toHaveLength(1);
+      expect(rowEl.querySelectorAll(`[${SIDEBAR_ROLE_BADGE_ATTRIBUTE}]`)).toHaveLength(0);
+      expect(rowEl.querySelector(`[${SIDEBAR_AGENT_ICON_ATTRIBUTE}]`)?.nextElementSibling).toBe(
+        titleTrigger,
+      );
+      expect(rowEl.querySelector(`[${SIDEBAR_ROLE_AVATAR_ATTRIBUTE}]`)).toBeNull();
+      expect(titleEl.style.paddingInlineStart).toBe("2px");
+    } finally {
+      browserRow.clear();
+      rowEl.remove();
+    }
+  });
+
+  it("propagates ownership roleSnapshots, preserves them for mounted threads, and updates live role edits via refreshRoles", async () => {
+    const roleRow = new FakeRow("role-thread");
+    const plainRow = new FakeRow("plain-thread");
+    const dom = new FakeDom([roleRow, plainRow]);
+    const snapshot = {
+      slug: "loop",
+      name: "Loop",
+      avatar: "builtin:ops-otter" as const,
+      accentColor: "stone" as const,
+    };
+    const client = clientWith(async ({ threadIds, includeRoleSnapshots }) => {
+      expect(includeRoleSnapshots).toBe(true);
+      return {
+        threads: threadIds.map((threadId) =>
+          threadId === "role-thread"
+            ? {
+                threadId,
+                owner: "external" as const,
+                harnessId: ANTIGRAVITY_HARNESS_ID,
+                roleSnapshot: snapshot,
+              }
+            : { threadId, owner: "codex" as const },
+        ),
+      };
+    });
+    let liveRoleName = "Loop";
+    let localAgent: RendererAgent | null = null;
+    const control = installRendererSidebarAgentIcons({
+      dom,
+      getClient: () => client,
+      getLocalAgent: ({ threadId }) => (threadId === "role-thread" ? localAgent : null),
+      resolveRole: (_hostId, roleSnapshot) =>
+        roleSnapshot
+          ? {
+              ...roleSnapshot,
+              name: liveRoleName,
+              avatarUrl: "data:image/webp;base64,AAAA",
+            }
+          : undefined,
+    });
+    try {
+      await settle();
+      expect(roleRow.agent).toBe("antigravity");
+      expect(roleRow.role).toMatchObject({ slug: "loop", name: "Loop" });
+      expect(plainRow.agent).toBe("codex");
+      expect(plainRow.role).toBeUndefined();
+
+      // Opening the thread in the Composer (localAgent ready) must not erase the cached roleSnapshot.
+      localAgent = "antigravity";
+      dom.change([roleRow]);
+      await settle();
+      expect(roleRow.role).toMatchObject({ slug: "loop", name: "Loop" });
+
+      // Live Role edits update via refreshRoles() without re-querying ownership/list.
+      const ownershipCalls = vi.mocked(client.listThreadOwnership).mock.calls.length;
+      liveRoleName = "Loop v2";
+      control.refreshRoles();
+      await settle();
+      expect(roleRow.role).toMatchObject({ slug: "loop", name: "Loop v2" });
+      expect(client.listThreadOwnership).toHaveBeenCalledTimes(ownershipCalls);
+    } finally {
+      control.dispose();
     }
   });
 });

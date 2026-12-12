@@ -1,5 +1,6 @@
 /** Origin-local open-tab identities, never a title/history cache or proof of Host ownership. */
 import type { SessionTarget } from "@deepseek-ai/dsh-api-session-controller/client";
+import { getRelayV2HostId, scopeRelayV2StorageKey } from "@deepseek-ai/dsh-client-store";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
 
 export interface RecentVisit {
@@ -140,17 +141,21 @@ export class RecentVisitCache {
         this.failed();
         return;
       }
-      if (localStorage.getItem(CACHE_KEY) !== next) localStorage.setItem(CACHE_KEY, next);
-      localStorage.removeItem(PREVIOUS_CACHE_KEY);
-      localStorage.removeItem(LEGACY_CACHE_KEY);
+      const cacheKey = scopeRelayV2StorageKey(CACHE_KEY);
+      if (localStorage.getItem(cacheKey) !== next) localStorage.setItem(cacheKey, next);
+      if (getRelayV2HostId() === "") {
+        localStorage.removeItem(PREVIOUS_CACHE_KEY);
+        localStorage.removeItem(LEGACY_CACHE_KEY);
+      }
     } catch {
       this.failed();
     }
   }
 
   private latest(): readonly RecentVisit[] {
-    const raw = localStorage.getItem(CACHE_KEY);
+    const raw = localStorage.getItem(scopeRelayV2StorageKey(CACHE_KEY));
     if (raw !== null) return decode(raw, 2);
+    if (getRelayV2HostId() !== "") return [];
     const previous = localStorage.getItem(PREVIOUS_CACHE_KEY);
     return decode(previous ?? localStorage.getItem(LEGACY_CACHE_KEY), 1);
   }

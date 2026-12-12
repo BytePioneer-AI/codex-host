@@ -37,6 +37,7 @@ windows = { version = "0.62.2", features = [
   "ApplicationModel",
   "ApplicationModel_Core",
   "Foundation_Collections",
+  "Win32_Graphics_Gdi",
   "Management_Deployment",
   "Storage_Search",
   "Win32_Foundation",

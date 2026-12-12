@@ -89,7 +89,24 @@ button, input, textarea, select {
 }
 `;
 
-export async function buildDesktopSurfaces(packageRoot) {
+export async function loadBuiltinRoleAvatars(packageRoot) {
+  const repoRoot = path.resolve(packageRoot, "../..");
+  const builtinAvatarsDir = path.resolve(
+    repoRoot,
+    "apps/web-ui/apps/web/public/role-avatars/builtin",
+  );
+  const avatarFiles = (await readdir(builtinAvatarsDir)).filter((f) => f.endsWith(".webp")).sort();
+  const builtinAvatarsMap = {};
+  for (const file of avatarFiles) {
+    const id = file.slice(0, -".webp".length);
+    const bytes = await readFile(path.resolve(builtinAvatarsDir, file));
+    builtinAvatarsMap[id] = `data:image/webp;base64,${bytes.toString("base64")}`;
+  }
+  return builtinAvatarsMap;
+}
+
+export async function buildDesktopSurfaces(packageRoot, options = {}) {
+  const { inlineBuiltinAvatars = true } = options;
   const repoRoot = path.resolve(packageRoot, "../..");
   const webUiRoot = path.resolve(repoRoot, "apps/web-ui");
   const entryPath = path.resolve(
@@ -168,14 +185,7 @@ export async function buildDesktopSurfaces(packageRoot) {
     transformCssForShadowDom(componentCss),
   ].join("\n");
 
-  const builtinAvatarsDir = path.resolve(webUiRoot, "apps/web/public/role-avatars/builtin");
-  const avatarFiles = (await readdir(builtinAvatarsDir)).filter((f) => f.endsWith(".webp")).sort();
-  const builtinAvatarsMap = {};
-  for (const file of avatarFiles) {
-    const id = file.slice(0, -".webp".length);
-    const bytes = await readFile(path.resolve(builtinAvatarsDir, file));
-    builtinAvatarsMap[id] = `data:image/webp;base64,${bytes.toString("base64")}`;
-  }
+  const builtinAvatarsMap = inlineBuiltinAvatars ? await loadBuiltinRoleAvatars(packageRoot) : {};
   const codexPngBytes = await readFile(path.resolve(webUiRoot, "apps/web/public/codex.png"));
   const codexIconDataUrl = `data:image/png;base64,${codexPngBytes.toString("base64")}`;
 

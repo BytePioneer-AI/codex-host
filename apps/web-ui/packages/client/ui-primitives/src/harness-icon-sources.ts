@@ -2,7 +2,7 @@ import {
   peerIdFromRemoteHostId,
   remotePeerHarnessIconPath,
   remotePeerHarnessPresentationPath,
-} from "@codexhost/shared-contracts";
+} from "@codexhost/shared-contracts/remote-peers";
 
 export interface HarnessIconSources {
   readonly src: string;

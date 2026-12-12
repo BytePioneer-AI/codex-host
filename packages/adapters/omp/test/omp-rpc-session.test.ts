@@ -407,6 +407,43 @@ function hookProcess(child: FakeOmpProcess, version = "19.4.1") {
 }
 
 describe("OMP RPC session", () => {
+  it("includes Off alongside model efforts in the catalog and effective session", async () => {
+    const child = new FakeOmpProcess();
+    child.stateOverrides = { thinkingLevel: "off" };
+    child.handleCommand = (command) => {
+      if (command.type !== "get_available_models") return false;
+      child.sendFrame({
+        type: "response",
+        id: command.id,
+        command: command.type,
+        success: true,
+        data: {
+          models: [
+            { id: "reasoning", thinking: { efforts: ["low", "high"] } },
+            { id: "duplicate", thinking: { efforts: ["off", "low", "low"] } },
+            { id: "empty", thinking: { efforts: [] } },
+            { id: "unreported" },
+          ].map((model) => ({ provider: "synthetic", reasoning: true, ...model })),
+        },
+      });
+      return true;
+    };
+    const session = new OmpRpcSession({ cwd: "/synthetic" }, { spawn: () => child as never });
+    try {
+      await session.start();
+      const models = await session.getAvailableModels();
+      expect(models.map((model) => model.supportedThinkingOptionIds)).toEqual([
+        ["off", "low", "high"],
+        ["off", "low"],
+        ["off"],
+        undefined,
+      ]);
+      await expect(session.getAvailableThinkingLevels()).resolves.toEqual(["off", "low", "high"]);
+    } finally {
+      await session.close();
+    }
+  });
+
   async function duringStreamingTurn(
     child: FakeOmpProcess,
     session: OmpRpcSession,

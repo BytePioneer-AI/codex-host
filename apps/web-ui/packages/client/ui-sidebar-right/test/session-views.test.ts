@@ -74,6 +74,60 @@ describe("SidebarSessionViews stale-reference safety", () => {
     expect(views.source.getSnapshot()).toMatchObject([{ sessionId: S2, selected: true }]);
     views.dispose();
   });
+
+  it("bounds inactive retained views by LRU count and TTL while preserving revisited views", () => {
+    vi.useFakeTimers();
+    try {
+      const released: SessionId[] = [];
+      const sessions = {
+        retain: vi.fn((sessionId: SessionId) => ({
+          sessionId,
+          ready: Promise.resolve(),
+          release: vi.fn(() => {
+            released.push(sessionId);
+          }),
+        })),
+      } as unknown as ISessions;
+
+      const S3 = "session-3" as SessionId;
+      const S4 = "session-4" as SessionId;
+      const views = new SidebarSessionViews(sessions, {
+        maxInactiveRetained: 2,
+        inactiveTtlMs: 60_000,
+      });
+      const holdTab = (sessionId: SessionId) => {
+        const snap = views.source.getSnapshot().find((item) => item.sessionId === sessionId)!;
+        const controller = new AbortController();
+        snap.retainTab("browser-tab" as never, controller.signal);
+        return controller;
+      };
+
+      views.select(S1);
+      holdTab(S1);
+      views.select(S2);
+      holdTab(S2);
+      views.select(S3);
+      holdTab(S3);
+      // S1 and S2 are inactive retained (2 <= 2), S3 is selected.
+      expect(views.source.getSnapshot().map((v) => v.sessionId)).toEqual([S1, S2, S3]);
+
+      // Revisit S1 so S2 becomes oldest inactive; then switch to S4 -> S2 is evicted by LRU.
+      views.select(S1);
+      views.select(S4);
+      expect(released).toEqual([S2]);
+      expect(views.source.getSnapshot().map((v) => v.sessionId)).toEqual([S1, S3, S4]);
+
+      // After 60s TTL, inactive retained views S1 and S3 expire while active S4 stays alive.
+      vi.advanceTimersByTime(60_000);
+      expect(released).toEqual([S2, S3, S1]);
+      expect(views.source.getSnapshot().map((v) => v.sessionId)).toEqual([S4]);
+
+      views.dispose();
+      expect(released).toEqual([S2, S3, S1, S4]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("SidebarRightController ready, expanded, and panel session binding", () => {

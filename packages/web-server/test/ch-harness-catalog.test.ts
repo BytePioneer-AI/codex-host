@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import { harnessInspectionSchema, type HarnessInspection } from "@codexhost/shared-contracts";
 import { ChHarnessCatalog } from "../src/ch-harness-catalog.ts";
+import { groupOf, type Inspection } from "../src/harnesses.ts";
 import { EventHub, RpcError } from "../src/transport.ts";
 import { FakeChChannel } from "./support/ch-channel.ts";
 import { nativeCodex } from "./support/native-codex.ts";
@@ -19,11 +20,12 @@ function fixture() {
   };
   const catalog = new ChHarnessCatalog(host, events);
   emitted.length = 0; // Initial hello.
-  const invalidate = (harnessId = "fake") => {
+  const invalidate = (harnessId = "fake", directoryChanged?: boolean) => {
     for (const listener of host.listeners)
       listener({
         type: "harness-inspection-changed",
         harnessId,
+        ...(directoryChanged === undefined ? {} : { directoryChanged }),
         cursor: { epoch: host.epoch, sequence: ++host.sequence },
       });
   };
@@ -492,4 +494,179 @@ it("does not fail healthy Harnesses when one plugin inspection throws", async (t
   assert.deepEqual(models.failures, [
     { id: "fake", name: "CH Harness", message: "Simulated inspect failure" },
   ]);
+});
+
+it("propagates concrete defaultModel metadata in groupOf while excluding black-box defaults", () => {
+  const ready = (
+    models: Array<{ id: string; label: string }>,
+    defaultModelId?: string,
+  ): Extract<Inspection, { status: "ready" }> =>
+    harnessInspectionSchema.parse({
+      status: "ready",
+      catalog: {
+        models: models.map(({ id, label }) => ({ ref: { id }, label })),
+        ...(defaultModelId ? { defaultModel: { id: defaultModelId } } : {}),
+        thinkingOptions: [],
+      },
+      capabilities: {
+        configuration: {
+          selectModel: true,
+          selectThinkingOption: false,
+          selectPermissionMode: false,
+          permissionModeScope: "live",
+        },
+        history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+      },
+    }) as Extract<Inspection, { status: "ready" }>;
+
+  const codex = groupOf(
+    "codex",
+    "Codex",
+    ready(
+      [
+        { id: "gpt-5.4", label: "GPT-5.4" },
+        { id: "o3", label: "o3" },
+      ],
+      "o3",
+    ),
+  );
+  assert.equal(codex.defaultModelId, "o3");
+  assert.equal(codex.defaultModelLabel, "o3");
+
+  const pi = groupOf(
+    "pi",
+    "Pi",
+    ready(
+      [{ id: "anthropic/claude-sonnet-4-5", label: "Claude Sonnet 4.5" }],
+      "anthropic/claude-sonnet-4-5",
+    ),
+  );
+  assert.equal(pi.defaultModelId, "anthropic/claude-sonnet-4-5");
+  assert.equal(pi.defaultModelLabel, "Claude Sonnet 4.5");
+
+  const deepseek = groupOf(
+    "deepseek-harness",
+    "DeepSeek Harness",
+    ready([{ id: "deepseek-chat", label: "DeepSeek Chat" }], "deepseek-chat"),
+  );
+  assert.equal(deepseek.defaultModelId, "deepseek-chat");
+  assert.equal(deepseek.defaultModelLabel, "DeepSeek Chat");
+
+  const claude = groupOf(
+    "claude-code",
+    "Claude Code",
+    ready(
+      [
+        { id: "default", label: "Default (recommended)" },
+        { id: "claude-opus-4-6", label: "Claude Opus 4.6" },
+      ],
+      "default",
+    ),
+  );
+  assert.equal(claude.defaultModelId, undefined);
+  assert.equal(claude.defaultModelLabel, undefined);
+
+  const antigravity = groupOf(
+    "antigravity",
+    "Antigravity CLI",
+    ready([{ id: "gemini-3.1-pro", label: "Gemini 3.1 Pro" }], "gemini-3.1-pro"),
+  );
+  assert.equal(antigravity.defaultModelId, undefined);
+  assert.equal(antigravity.defaultModelLabel, undefined);
+});
+
+for (const phase of ["directory listing", "Codex inspection"] as const) {
+  it(`keeps a targeted credential retry across an invalidation during ${phase}`, async (t) => {
+    const { host, catalog, invalidate } = fixture();
+    t.after(() => catalog.close());
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let directoryChanged = false;
+    let recovered = false;
+    const request = host.request.bind(host);
+    host.request = async <T>(method: string, params: Record<string, unknown>) => {
+      if (method === "codexhost/harness/plugins/list") {
+        if (phase === "directory listing" && !directoryChanged) {
+          started.resolve();
+          await release.promise;
+          throw new Error("Directory changed before inspection");
+        }
+        return { plugins: [{ id: "pi", name: "Pi", version: "1" }] } as T;
+      }
+      if (method === "codexhost/harness/inspect") {
+        if (params.harnessId === "codex") {
+          if (phase === "Codex inspection" && !directoryChanged) {
+            started.resolve();
+            await release.promise;
+          }
+          return failed as T;
+        }
+        if (params.harnessId === "pi") {
+          if (params.credentialAccess === "retry") {
+            assert.equal(recovered, false, "one credential retry per request");
+            recovered = true;
+          }
+          return (recovered ? host.inspection : failed) as T;
+        }
+      }
+      return request<T>(method, params);
+    };
+
+    const reading = catalog.models(true, "pi");
+    await started.promise;
+    directoryChanged = true;
+    invalidate("grok", true);
+    release.resolve();
+    assert.equal((await reading).default?.provider, "pi");
+  });
+}
+
+it("bounds model directory retries while the Host keeps invalidating the directory", async (t) => {
+  const { host, catalog, invalidate } = fixture();
+  t.after(() => catalog.close());
+  const request = host.request.bind(host);
+  let changesRemaining = 5;
+  host.request = async <T>(method: string, params: Record<string, unknown>) => {
+    if (method === "codexhost/harness/plugins/list" && changesRemaining > 0) {
+      changesRemaining -= 1;
+      await Promise.resolve();
+      invalidate("grok", true);
+    }
+    return request<T>(method, params);
+  };
+  await assert.rejects(catalog.models(true, "fake"), /Harness directory kept changing/);
+  changesRemaining = 0;
+  assert.equal((await catalog.models(true, "fake")).default?.provider, "fake");
+});
+
+it("retries model assembly when the directory changes while Codex inspection is pending", async (t) => {
+  const { host, catalog, invalidate } = fixture();
+  t.after(() => catalog.close());
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let enabled = false;
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>) => {
+    if (method === "codexhost/harness/plugins/list")
+      return { plugins: enabled ? [{ id: "fake", name: "Fake", version: "1.0.0" }] : [] } as T;
+    if (method === "codexhost/harness/inspect" && params.harnessId === "codex") {
+      started.resolve();
+      await release.promise;
+      return failed as T;
+    }
+    return request<T>(method, params);
+  };
+
+  const reading = catalog.models();
+  await started.promise;
+  enabled = true;
+  invalidate("fake", true);
+  release.resolve();
+  assert.equal((await reading).default?.provider, "fake");
+
+  enabled = false;
+  invalidate("fake", true);
+  assert.equal(catalog.cachedList(), undefined);
+  await assert.rejects(catalog.models(), { code: "host/no-harness" });
+  assert.deepEqual(await catalog.list(), []);
 });

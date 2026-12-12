@@ -24,7 +24,7 @@ import {
 import { formatByteSize, parseHostGitHubSource } from "./web-extensions-helpers.ts";
 import css from "./InstallWebExtensionDialog.module.css";
 
-type InstallMode = "zip" | "github" | "localDir";
+export type InstallMode = "zip" | "github" | "localDir";
 
 export type InstallWebExtensionRequest =
   | { readonly kind: "zip"; readonly file: File }
@@ -38,6 +38,7 @@ type Props = PropsLocale<"codexhostImport"> & {
   open: boolean;
   busy: boolean;
   error: string | null;
+  defaultMode?: InstallMode | undefined;
   onClose: () => void;
   onInstall: (request: InstallWebExtensionRequest) => Promise<boolean>;
 };
@@ -47,10 +48,11 @@ export function InstallWebExtensionDialog({
   open,
   busy,
   error,
+  defaultMode = "zip",
   onClose,
   onInstall,
 }: Props): ReactNode {
-  const [mode, setMode] = useState<InstallMode>("zip");
+  const [mode, setMode] = useState<InstallMode>(defaultMode);
 
   // Local ZIP state
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -76,6 +78,7 @@ export function InstallWebExtensionDialog({
 
   useEffect(() => {
     if (!open) return;
+    setMode(defaultMode);
     setLocalError(null);
     setDragging(false);
     const guard = observeComposition(document);
@@ -84,7 +87,7 @@ export function InstallWebExtensionDialog({
       guard.dispose();
       composition.current = null;
     };
-  }, [open]);
+  }, [open, defaultMode]);
 
   const validateAndSelectFile = (file: File | null): void => {
     setLocalError(null);

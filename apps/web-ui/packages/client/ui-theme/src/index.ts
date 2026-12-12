@@ -9,22 +9,42 @@ import type { Context } from "@deepseek-ai/cordis";
 import type {} from "@deepseek-ai/dsh-host-webserver";
 import { bootThemeInjections } from "./boot-theme.ts";
 import {
+  DEFAULT_CODE_FONT,
   DEFAULT_FONT_SIZE,
   DEFAULT_PREFERENCE,
+  DEFAULT_UI_FONT,
+  FONT_NAME_MAX_LENGTH,
+  FONT_NAME_PATTERN,
   FONT_SIZE_MIN,
   FONT_SIZE_MAX,
   THEME_PREFERENCES,
 } from "./theme-settings.ts";
 
 export {
+  buildCodeFontFamilyStack,
+  buildUiFontFamilyStack,
+  CODE_FONT_FIELD,
+  CODE_FONT_VARIABLE,
+  DEFAULT_CODE_FONT,
+  DEFAULT_CODE_FONT_STACK,
   DEFAULT_FONT_SIZE,
   DEFAULT_PREFERENCE,
+  DEFAULT_UI_FONT,
+  DEFAULT_UI_FONT_STACK,
+  FONT_NAME_MAX_LENGTH,
+  FONT_NAME_PATTERN,
   FONT_SIZE_FIELD,
   FONT_SIZE_MAX,
   FONT_SIZE_MIN,
+  normalizeFontName,
+  parseFontNameInput,
+  serializeCssFontName,
   THEME_PREFERENCE_FIELD,
   THEME_PREFERENCES,
   THEME_SETTINGS_NAMESPACE,
+  UI_FONT_FIELD,
+  UI_FONT_OVERRIDE_VARIABLE,
+  UI_FONT_VARIABLE,
   type ThemePreference,
   type ThemeSettings,
 } from "./theme-settings.ts";
@@ -35,6 +55,10 @@ export interface Config {
   preference: Volatile<ThemePreference>;
   /** Browser font size in pixels. */
   fontSize: Volatile<number>;
+  /** Optional local interface font family name. */
+  uiFont: Volatile<string>;
+  /** Optional local code font family name. */
+  codeFont: Volatile<string>;
 }
 
 /** Live theme and typography preferences. */
@@ -50,6 +74,18 @@ export const Config = z.object({
     .max(FONT_SIZE_MAX)
     .default(DEFAULT_FONT_SIZE)
     .volatile(),
+  uiFont: z
+    .string()
+    .max(FONT_NAME_MAX_LENGTH)
+    .pattern(FONT_NAME_PATTERN)
+    .default(DEFAULT_UI_FONT)
+    .volatile(),
+  codeFont: z
+    .string()
+    .max(FONT_NAME_MAX_LENGTH)
+    .pattern(FONT_NAME_PATTERN)
+    .default(DEFAULT_CODE_FONT)
+    .volatile(),
 });
 
 /** Supply the current palette before browser plugins start.
@@ -63,7 +99,14 @@ export function apply(ctx: Context, config: Config): void {
   ctx.on(
     "webserver/index-inject",
     (table) => {
-      table.push(...bootThemeInjections(config.preference.get(), config.fontSize.get()));
+      table.push(
+        ...bootThemeInjections(
+          config.preference.get(),
+          config.fontSize.get(),
+          config.uiFont.get(),
+          config.codeFont.get(),
+        ),
+      );
     },
     { prepend: true },
   );

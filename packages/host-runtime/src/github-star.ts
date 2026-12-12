@@ -1,8 +1,7 @@
 import { execFile } from "node:child_process";
 import type { GitHubStarState } from "@codexhost/shared-contracts";
 
-const CODEXHOST_GITHUB_REPO = "BytePioneer-AI/codex-host";
-const STAR_ENDPOINT = `user/starred/${CODEXHOST_GITHUB_REPO}`;
+export const CODEXHOST_GITHUB_REPO = "BytePioneer-AI/codex-host";
 const AVAILABLE_TTL_MS = 300_000;
 const UNAVAILABLE_TTL_MS = 60_000;
 const UNAVAILABLE = Object.freeze({ ghAvailable: false, starred: false });
@@ -51,31 +50,54 @@ export class GitHubStar {
   }
 
   #run(add: boolean): Promise<GitHubStarState> {
-    const env: NodeJS.ProcessEnv = {
-      ...this.baseEnv,
-      GH_HOST: "github.com",
-      GH_PROMPT_DISABLED: "1",
-      GH_NO_UPDATE_NOTIFIER: "1",
-      LC_ALL: "C",
-    };
-    if (process.platform === "darwin") {
-      const path = this.baseEnv.PATH || "/usr/bin:/bin";
-      env.PATH = `${path}:/opt/homebrew/bin:/usr/local/bin`;
-    }
-    return new Promise<GitHubStarState>((resolve) => {
-      execFile(
-        "gh",
-        add ? ["api", "--method", "PUT", STAR_ENDPOINT] : ["api", STAR_ENDPOINT],
-        { env, timeout: 10_000, windowsHide: true, encoding: "utf8" },
-        (error, _stdout, stderr) => {
-          if (!error) resolve({ ghAvailable: true, starred: true });
-          else if (!add && error.code === 1 && !error.killed && /\(HTTP 404\)/u.test(stderr)) {
-            resolve({ ghAvailable: true, starred: false });
-          } else resolve(UNAVAILABLE);
-        },
-      );
-    }).catch(() => UNAVAILABLE);
+    return ghStarRequest(this.baseEnv, CODEXHOST_GITHUB_REPO, add ? "PUT" : "GET").then((result) =>
+      result === "unavailable" ? UNAVAILABLE : { ghAvailable: true, starred: result === "starred" },
+    );
   }
+}
+
+export type GhStarResult = "starred" | "unstarred" | "unavailable";
+
+/**
+ * Calls the GitHub star endpoint for `owner/repo` through the user's `gh` login.
+ * GET reports the current state and PUT stars the repository; any failure other than a
+ * GET 404 (not starred) means `gh` cannot act for the user right now.
+ */
+export function ghStarRequest(
+  baseEnv: NodeJS.ProcessEnv,
+  repository: string,
+  method: "GET" | "PUT",
+): Promise<GhStarResult> {
+  const env: NodeJS.ProcessEnv = {
+    ...baseEnv,
+    GH_HOST: "github.com",
+    GH_PROMPT_DISABLED: "1",
+    GH_NO_UPDATE_NOTIFIER: "1",
+    LC_ALL: "C",
+  };
+  if (process.platform === "darwin") {
+    const path = baseEnv.PATH || "/usr/bin:/bin";
+    env.PATH = `${path}:/opt/homebrew/bin:/usr/local/bin`;
+  }
+  const endpoint = `user/starred/${repository}`;
+  return new Promise<GhStarResult>((resolve) => {
+    execFile(
+      "gh",
+      method === "GET" ? ["api", endpoint] : ["api", "--method", method, endpoint],
+      { env, timeout: 10_000, windowsHide: true, encoding: "utf8" },
+      (error, _stdout, stderr) => {
+        if (!error) resolve("starred");
+        else if (
+          method === "GET" &&
+          error.code === 1 &&
+          !error.killed &&
+          /\(HTTP 404\)/u.test(stderr)
+        )
+          resolve("unstarred");
+        else resolve("unavailable");
+      },
+    );
+  }).catch(() => "unavailable" as const);
 }
 
 export const githubStar = new GitHubStar();

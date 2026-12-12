@@ -5,12 +5,23 @@
  * ZIP installs/updates stream binary ZIP payloads to `POST api/extensions/upload`.
  */
 import {
+  EXTENSION_AUTO_STAR_GET_METHOD,
+  EXTENSION_AUTO_STAR_SET_METHOD,
+  EXTENSION_STAR_BACKFILL_GET_METHOD,
+  EXTENSION_STAR_BACKFILL_SET_METHOD,
   HOST_EXTENSIONS_RPC,
   HOST_EXTENSION_UPLOAD_PATH,
-  hostExtensionsRpcSchemas,
-  type HostExtensionManagementMethod,
-  type HostExtensionsRpcParams,
-  type HostExtensionsRpcResult,
+} from "@codexhost/shared-contracts/constants";
+import type {
+  ExtensionAutoStarGetParams,
+  ExtensionAutoStarSetParams,
+  ExtensionAutoStarState,
+  ExtensionStarBackfillResult,
+  ExtensionStarBackfillSetParams,
+  ExtensionStarBackfillState,
+  HostExtensionManagementMethod,
+  HostExtensionsRpcParams,
+  HostExtensionsRpcResult,
 } from "@codexhost/shared-contracts";
 
 /** Structured error from the Host client channel RPC or upload endpoint. */
@@ -25,19 +36,13 @@ export class HostExtensionRpcError extends Error {
   }
 }
 
-async function callHostExtensionsRpc<M extends HostExtensionManagementMethod>(
-  method: M,
-  params: HostExtensionsRpcParams<M>,
-  signal?: AbortSignal,
-): Promise<HostExtensionsRpcResult<M>> {
-  const schema = hostExtensionsRpcSchemas[method];
-  const validatedParams = schema.params.parse(params);
+async function callChRpc(method: string, params: unknown, signal?: AbortSignal): Promise<unknown> {
   const response = await fetch("api/ch/v1/rpc", {
     method: "POST",
     credentials: "same-origin",
     cache: "no-store",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ method, params: validatedParams }),
+    body: JSON.stringify({ method, params }),
     ...(signal === undefined ? {} : { signal }),
   });
 
@@ -58,7 +63,15 @@ async function callHostExtensionsRpc<M extends HostExtensionManagementMethod>(
       response.status,
     );
   }
-  return schema.result.parse(payload?.result) as HostExtensionsRpcResult<M>;
+  return payload?.result;
+}
+
+async function callHostExtensionsRpc<M extends HostExtensionManagementMethod>(
+  method: M,
+  params: HostExtensionsRpcParams<M>,
+  signal?: AbortSignal,
+): Promise<HostExtensionsRpcResult<M>> {
+  return (await callChRpc(method, params, signal)) as HostExtensionsRpcResult<M>;
 }
 
 const UPLOAD_BASE_URL = HOST_EXTENSION_UPLOAD_PATH.replace(/^\/+/u, "");
@@ -118,7 +131,7 @@ async function uploadHostExtensionZip(
     throw new HostExtensionRpcError(message, payload?.code ?? response.status, response.status);
   }
 
-  return hostExtensionsRpcSchemas[HOST_EXTENSIONS_RPC.install].result.parse(payload?.result);
+  return payload?.result as HostExtensionsRpcResult<typeof HOST_EXTENSIONS_RPC.install>;
 }
 
 export function isHostExtensionAuthDisabledError(error: unknown): boolean {
@@ -161,8 +174,24 @@ export const hostExtensionsApi = {
     signal?: AbortSignal,
   ) => callHostExtensionsRpc(HOST_EXTENSIONS_RPC.catalog, params, signal),
 
-  install: (params: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.install>) =>
-    callHostExtensionsRpc(HOST_EXTENSIONS_RPC.install, params),
+  like: (params: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.like>) =>
+    callHostExtensionsRpc(HOST_EXTENSIONS_RPC.like, params),
+
+  install: async (params: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.install>) => {
+    try {
+      return await callHostExtensionsRpc(HOST_EXTENSIONS_RPC.install, params);
+    } catch (error) {
+      if (
+        params.starRepository !== undefined &&
+        error instanceof HostExtensionRpcError &&
+        error.code === -32602
+      ) {
+        const { starRepository: _omitted, ...legacyParams } = params;
+        return callHostExtensionsRpc(HOST_EXTENSIONS_RPC.install, legacyParams);
+      }
+      throw error;
+    }
+  },
 
   update: async (params: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.update>) => {
     try {
@@ -206,4 +235,21 @@ export const hostExtensionsApi = {
   ) => callHostExtensionsRpc(HOST_EXTENSIONS_RPC.backendInvoke, params, signal),
 
   uploadZip: (file: Blob, options?: UploadZipOptions) => uploadHostExtensionZip(file, options),
+
+  getAutoStar: async (
+    params: ExtensionAutoStarGetParams = {},
+    signal?: AbortSignal,
+  ): Promise<ExtensionAutoStarState> =>
+    (await callChRpc(EXTENSION_AUTO_STAR_GET_METHOD, params, signal)) as ExtensionAutoStarState,
+
+  setAutoStar: async (params: ExtensionAutoStarSetParams): Promise<ExtensionAutoStarState> =>
+    (await callChRpc(EXTENSION_AUTO_STAR_SET_METHOD, params)) as ExtensionAutoStarState,
+
+  getStarBackfill: async (signal?: AbortSignal): Promise<ExtensionStarBackfillState> =>
+    (await callChRpc(EXTENSION_STAR_BACKFILL_GET_METHOD, {}, signal)) as ExtensionStarBackfillState,
+
+  setStarBackfill: async (
+    params: ExtensionStarBackfillSetParams,
+  ): Promise<ExtensionStarBackfillResult> =>
+    (await callChRpc(EXTENSION_STAR_BACKFILL_SET_METHOD, params)) as ExtensionStarBackfillResult,
 };

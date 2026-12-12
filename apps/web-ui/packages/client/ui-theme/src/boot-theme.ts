@@ -6,7 +6,19 @@
  */
 
 import type { IndexInjection } from "@deepseek-ai/dsh-host-webserver";
-import { DEFAULT_FONT_SIZE, DEFAULT_PREFERENCE, type ThemePreference } from "./theme-settings.ts";
+import {
+  buildCodeFontFamilyStack,
+  buildUiFontFamilyStack,
+  CODE_FONT_VARIABLE,
+  DEFAULT_CODE_FONT,
+  DEFAULT_FONT_SIZE,
+  DEFAULT_PREFERENCE,
+  DEFAULT_UI_FONT,
+  normalizeFontName,
+  UI_FONT_OVERRIDE_VARIABLE,
+  UI_FONT_VARIABLE,
+  type ThemePreference,
+} from "./theme-settings.ts";
 
 const LIGHT_BACKGROUND = "#fff";
 const DARK_BACKGROUND = "#151517";
@@ -20,34 +32,70 @@ function bootThemeStyle(preference: ThemePreference): string {
   return `${light}@media(prefers-color-scheme:dark){${dark}}`;
 }
 
-/** Build the body script that installs the palette selector and content size. */
-function bootThemeBodyScript(preference: ThemePreference, fontSize: number): string {
+function safeScriptJson(value: unknown): string {
+  return JSON.stringify(value).replaceAll("<", "\\u003c");
+}
+
+/** Build the body script that installs the palette selector, content size, and custom fonts. */
+function bootThemeBodyScript(
+  preference: ThemePreference,
+  fontSize: number,
+  uiFont: string,
+  codeFont: string,
+): string {
+  const normalizedUiFont = normalizeFontName(uiFont);
+  const normalizedCodeFont = normalizeFontName(codeFont);
+  const uiStack = buildUiFontFamilyStack(normalizedUiFont);
+  const codeStack = buildCodeFontFamilyStack(normalizedCodeFont);
+  const fontLines: string[] = [];
+  if (uiStack !== undefined) {
+    fontLines.push(
+      `  document.documentElement.dataset.dshUiFont = ${safeScriptJson(normalizedUiFont)}`,
+      `  document.documentElement.style.setProperty(${safeScriptJson(UI_FONT_VARIABLE)}, ${safeScriptJson(uiStack)})`,
+      `  document.documentElement.style.setProperty(${safeScriptJson(UI_FONT_OVERRIDE_VARIABLE)}, ${safeScriptJson(uiStack)})`,
+    );
+  }
+  if (codeStack !== undefined) {
+    fontLines.push(
+      `  document.documentElement.dataset.dshCodeFont = ${safeScriptJson(normalizedCodeFont)}`,
+      `  document.documentElement.style.setProperty(${safeScriptJson(CODE_FONT_VARIABLE)}, ${safeScriptJson(codeStack)})`,
+    );
+  }
   return `(() => {
-  const preference = ${JSON.stringify(preference)}
+  const preference = ${safeScriptJson(preference)}
   const systemDark = preference === 'system'
     && typeof matchMedia !== 'undefined'
     && matchMedia('(prefers-color-scheme: dark)').matches
   const dark = preference === 'dark' || systemDark
   document.documentElement.dataset.dsThemeSource = preference
   document.body.toggleAttribute('data-ds-dark-theme', dark)
-  document.body.style.setProperty('--dsh-content-font-size', ${JSON.stringify(`${fontSize}px`)})
+  document.body.style.setProperty('--dsh-content-font-size', ${safeScriptJson(`${fontSize}px`)})
+${fontLines.join("\n")}
 })()`;
 }
 
 /**
  * Theme bootstrap rows: head CSS colors the document canvas before
- * first paint, then the body script installs the palette selector and font
- * size before the shell mount and module script.
+ * first paint, then the body script installs the palette selector, font
+ * size, and custom fonts before the shell mount and module script.
  * @param preference - Current Host-backed built-in preference.
  * @param fontSize - Current Host-backed content font size in px.
+ * @param uiFont - Current Host-backed local interface font name.
+ * @param codeFont - Current Host-backed local code font name.
  * @returns head and body script rows in execution order.
  */
 export function bootThemeInjections(
   preference: ThemePreference = DEFAULT_PREFERENCE,
   fontSize: number = DEFAULT_FONT_SIZE,
+  uiFont: string = DEFAULT_UI_FONT,
+  codeFont: string = DEFAULT_CODE_FONT,
 ): IndexInjection[] {
   return [
     { kind: "style", text: bootThemeStyle(preference) },
-    { kind: "script", placement: "body", text: bootThemeBodyScript(preference, fontSize) },
+    {
+      kind: "script",
+      placement: "body",
+      text: bootThemeBodyScript(preference, fontSize, uiFont, codeFont),
+    },
   ];
 }

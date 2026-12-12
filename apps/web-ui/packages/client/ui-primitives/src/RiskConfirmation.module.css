@@ -53,6 +53,21 @@
   margin: 3px 0 0;
   accent-color: var(--dsw-alias-button-primary-fill);
   cursor: pointer;
+  transition: transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+.acknowledgement:active:not(:has(input:disabled)) input {
+  transform: scale(0.92);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .acknowledgement input {
+    transition: none;
+  }
+
+  .acknowledgement:active:not(:has(input:disabled)) input {
+    transform: none;
+  }
 }
 
 .acknowledgement input:focus-visible {

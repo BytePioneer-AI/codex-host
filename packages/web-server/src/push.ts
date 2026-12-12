@@ -29,6 +29,7 @@ export interface PushMessage {
   /** Document-relative URL opened on click. */
   url?: string;
   sessionId?: string;
+  roomId?: string;
   kind: "turn" | "approval" | "question" | "error" | "test";
 }
 

@@ -38,6 +38,8 @@ import type {
   WorkspaceMoveSessionToSectionRequest,
   WorkspaceMoveSessionToSectionValue,
   WorkspaceMoveWorkspaceToSectionRequest,
+  WorkspaceSetDraftSectionRequest,
+  WorkspaceSetDraftSectionValue,
   WorkspaceMoveToSectionValue,
 } from "../types.ts";
 
@@ -248,7 +250,9 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
           });
           if (result.ok && this.pendingArchives.get(sessionId) === request && !request.observed) {
             // Apply this write only: complete unary sets can predate other writes or frames.
-            this.installArchived([...new Set([...this.archivedSessionIds, sessionId])]);
+            if (result.value.archivedSessionIds.includes(sessionId)) {
+              this.installArchived([...new Set([...this.archivedSessionIds, sessionId])]);
+            }
             this.installPinned(this.pinnedSessionIds.filter((id) => id !== sessionId));
           }
           return result;
@@ -382,6 +386,12 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
     request: WorkspaceMoveWorkspaceToSectionRequest,
   ): Promise<RemoteResult<WorkspaceMoveToSectionValue>> {
     return this.remote.moveWorkspaceToSection(request);
+  }
+
+  setDraftSection(
+    request: WorkspaceSetDraftSectionRequest,
+  ): Promise<RemoteResult<WorkspaceSetDraftSectionValue>> {
+    return this.remote.setDraftSection(request);
   }
 
   createThreadSection(

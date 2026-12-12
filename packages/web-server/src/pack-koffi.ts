@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, readFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { promisify } from "node:util";
 
 const extract = promisify(execFile);
@@ -40,7 +40,15 @@ export async function packKoffiBinding(options: {
     cpSync(source, join(dependencies, name), {
       recursive: true,
       dereference: true,
-      filter: (path) => !/\.(?:map|pdb)$/u.test(path),
+      filter: (filePath) => {
+        if (/\.(?:map|pdb)$/u.test(filePath)) return false;
+        // Linux releases target glibc >= 2.28; drop unused musl bindings while keeping linux_<arch>.
+        if (platform === "linux") {
+          const entry = relative(source, filePath).replaceAll("\\", "/");
+          if (/^musl_[^/]+(?:\/|$)/u.test(entry)) return false;
+        }
+        return true;
+      },
     });
   }
 

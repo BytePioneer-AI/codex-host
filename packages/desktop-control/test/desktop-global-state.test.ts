@@ -65,4 +65,56 @@ describe("Desktop global state read limits", () => {
 
     await expect(readDesktopGlobalState(home)).rejects.toThrow(/global state/);
   });
+
+  it("caches unchanged SQLite snapshots across calls and invalidates on WAL updates", async () => {
+    writeDesktopGlobalStateDatabase(home, [["global", "project-order", ["first"]]]);
+    const file = join(home, ".codex-global-state.sqlite");
+    const db = new DatabaseSync(file);
+    try {
+      db.exec("PRAGMA journal_mode = WAL;");
+    } finally {
+      db.close();
+    }
+
+    const firstRead = await readDesktopGlobalState(home);
+    const secondRead = await readDesktopGlobalState(home);
+    expect(firstRead).toEqual({ "project-order": ["first"] });
+    // Cache hit returns the exact frozen snapshot object without reopening SQLite.
+    expect(secondRead).toBe(firstRead);
+
+    // Keep an uncheckpointed WAL write open so the main file is unchanged while `-wal` changes.
+    const writer = new DatabaseSync(file);
+    try {
+      writer.exec(`
+        PRAGMA wal_autocheckpoint = 0;
+        UPDATE settings SET value = '["updated"]' WHERE scope = 'global' AND key = 'project-order';
+      `);
+      const thirdRead = await readDesktopGlobalState(home);
+      expect(thirdRead).toEqual({ "project-order": ["updated"] });
+      expect(thirdRead).not.toBe(firstRead);
+    } finally {
+      writer.close();
+    }
+  });
+
+  it("returns stale cached snapshot instead of throwing when SQLite is exclusively locked", async () => {
+    writeDesktopGlobalStateDatabase(home, [["global", "project-order", ["cached"]]]);
+    const file = join(home, ".codex-global-state.sqlite");
+    const initial = await readDesktopGlobalState(home);
+    expect(initial).toEqual({ "project-order": ["cached"] });
+
+    // Hold an exclusive transaction in rollback journal mode and mutate the file mtime to force a cache miss.
+    const blocker = new DatabaseSync(file);
+    try {
+      blocker.exec("BEGIN EXCLUSIVE;");
+      blocker.exec(
+        `UPDATE settings SET value = '["uncommitted"]' WHERE scope = 'global' AND key = 'project-order';`,
+      );
+      const result = await readDesktopGlobalState(home);
+      expect(result).toEqual({ "project-order": ["cached"] });
+    } finally {
+      blocker.exec("ROLLBACK;");
+      blocker.close();
+    }
+  });
 });

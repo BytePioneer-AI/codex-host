@@ -1167,6 +1167,239 @@ describe("ClaudeSdkTransport live autonomous continuation", () => {
       await value.transport.close();
     }
   });
+
+  it("routes AskUserQuestion on a live autonomous Turn and supersedes it on native Result", async () => {
+    const value = fixture();
+    const turns = recordAutonomousTurns(value.transport);
+    value.transport.setThreadEventHandler(() => undefined);
+    await value.transport.start();
+    try {
+      const canUseTool = options(value).canUseTool;
+      if (!canUseTool) throw new Error("SDK canUseTool callback was not configured");
+
+      // Without an autonomous Segment, out-of-Turn callbacks are still denied even with a handler.
+      await expect(
+        canUseTool("AskUserQuestion", questionInput(), {
+          signal: new AbortController().signal,
+          toolUseID: "idle-question-tool",
+          requestId: "idle-question-control",
+        }),
+      ).resolves.toMatchObject({ behavior: "deny", toolUseID: "idle-question-tool" });
+      expect(turns).toEqual([]);
+
+      pushTaskNotification(value.fakeQuery, "00000000-0000-4000-8000-0000000000a1", "bash-1");
+      pushAssistantText(
+        value.fakeQuery,
+        "Checking options",
+        "00000000-0000-4000-8000-0000000000a2",
+      );
+      await vi.waitFor(() => expect(turns).toHaveLength(1));
+
+      const answered = canUseTool("AskUserQuestion", questionInput(), {
+        signal: new AbortController().signal,
+        toolUseID: "auto-question-1",
+        requestId: "auto-question-control-1",
+      });
+      const firstRequest = turns[0]?.events.find(
+        (event) => event.type === "interaction.requested" && event.request.type === "question",
+      );
+      if (firstRequest?.type !== "interaction.requested") {
+        throw new Error("Autonomous Question was not emitted");
+      }
+      await value.transport.respondToInteraction({
+        type: "question",
+        requestId: firstRequest.request.requestId,
+        answers: { "Which path?": "Alpha" },
+      });
+      await expect(answered).resolves.toEqual({
+        behavior: "allow",
+        updatedInput: { ...questionInput(), answers: { "Which path?": "Alpha" } },
+        toolUseID: "auto-question-1",
+        decisionClassification: "user_temporary",
+      });
+      expect(turns[0]?.events.at(-1)).toEqual({
+        type: "interaction.closed",
+        requestId: firstRequest.request.requestId,
+        reason: "responded",
+      });
+
+      const superseded = canUseTool("AskUserQuestion", questionInput(), {
+        signal: new AbortController().signal,
+        toolUseID: "auto-question-2",
+        requestId: "auto-question-control-2",
+      });
+      const secondRequest = turns[0]?.events.findLast(
+        (event) => event.type === "interaction.requested" && event.request.type === "question",
+      );
+      if (secondRequest?.type !== "interaction.requested") {
+        throw new Error("Second autonomous Question was not emitted");
+      }
+      completeTurn(value.fakeQuery);
+      await expect(superseded).resolves.toMatchObject({
+        behavior: "deny",
+        toolUseID: "auto-question-2",
+      });
+      await vi.waitFor(() => expect(ended(turns)).toHaveLength(1));
+      expect(turns[0]?.events.at(-1)).toEqual({
+        type: "interaction.closed",
+        requestId: secondRequest.request.requestId,
+        reason: "superseded",
+      });
+      expect(value.onFault).not.toHaveBeenCalled();
+    } finally {
+      await value.transport.close();
+    }
+  });
+
+  it("starts a pending autonomous Segment on a Root callback while denying agent-scoped or malformed ones", async () => {
+    const value = fixture();
+    const turns = recordAutonomousTurns(value.transport);
+    const threadEvents: ClaudeTurnEvent[] = [];
+    value.transport.setThreadEventHandler((event) => threadEvents.push(event));
+    await value.transport.start();
+    try {
+      const canUseTool = options(value).canUseTool;
+      if (!canUseTool) throw new Error("SDK canUseTool callback was not configured");
+
+      pushTaskNotification(value.fakeQuery, "00000000-0000-4000-8000-0000000000a1", "bash-1");
+      await vi.waitFor(() => expect(threadEvents).toHaveLength(1));
+      expect(turns).toEqual([]);
+
+      await expect(
+        canUseTool(
+          "Bash",
+          { command: "ls" },
+          {
+            signal: new AbortController().signal,
+            toolUseID: "pending-agent-tool",
+            requestId: "pending-agent-control",
+            agentID: "agent-1",
+          },
+        ),
+      ).resolves.toMatchObject({ behavior: "deny", toolUseID: "pending-agent-tool" });
+      await expect(
+        canUseTool(
+          "AskUserQuestion",
+          { questions: [] },
+          {
+            signal: new AbortController().signal,
+            toolUseID: "pending-bad-question",
+            requestId: "pending-bad-control",
+          },
+        ),
+      ).resolves.toMatchObject({ behavior: "deny", toolUseID: "pending-bad-question" });
+      expect(turns).toEqual([]);
+
+      const permission = canUseTool("AskUserQuestion", questionInput(), {
+        signal: new AbortController().signal,
+        toolUseID: "pending-root-question",
+        requestId: "pending-root-control",
+      });
+      expect(turns).toHaveLength(1);
+      expect(turns[0]).toMatchObject({
+        nativeTurnKey: "00000000-0000-4000-8000-0000000000a1",
+        events: [{ type: "interaction.requested", request: { type: "question" } }],
+      });
+      await expect(
+        value.transport.runTurn("follow-up", "00000000-0000-4000-8000-0000000000b1", () => {
+          throw new Error("Busy autonomous Turn must not be taken over");
+        }),
+      ).rejects.toThrow("Claude SDK transport is busy");
+
+      const requested = turns[0]?.events[0];
+      if (requested?.type !== "interaction.requested") {
+        throw new Error("Pending autonomous Question was not emitted");
+      }
+      await value.transport.respondToInteraction({
+        type: "question",
+        requestId: requested.request.requestId,
+        answers: { "Which path?": "Beta" },
+      });
+      await expect(permission).resolves.toMatchObject({
+        behavior: "allow",
+        updatedInput: { ...questionInput(), answers: { "Which path?": "Beta" } },
+        toolUseID: "pending-root-question",
+      });
+      pushAssistantText(value.fakeQuery, "Done", "00000000-0000-4000-8000-0000000000a2");
+      completeTurn(value.fakeQuery);
+      await vi.waitFor(() => expect(ended(turns)).toHaveLength(1));
+      expect(texts(turns[0]?.events ?? [])).toEqual(["Done"]);
+      expect(value.onFault).not.toHaveBeenCalled();
+    } finally {
+      await value.transport.close();
+    }
+  });
+
+  it("keeps an agent-scoped approval open across an autonomous Root terminal when held idle-live", async () => {
+    const value = fixture();
+    const autonomousEvents: ClaudeTurnEvent[] = [];
+    const idleEvents: ClaudeTurnEvent[] = [];
+    let autonomousTerminal = false;
+    value.transport.setThreadEventHandler(() => undefined);
+    value.transport.setIdleTurnHandler({
+      onEvent: (event) => idleEvents.push(event),
+      onTerminal: () => undefined,
+    });
+    value.transport.setAutonomousTurnHandler({
+      start: () => undefined,
+      onEvent: (event) => autonomousEvents.push(event),
+      onTerminal: () => {
+        autonomousTerminal = true;
+        value.transport.setIdleLive(true);
+      },
+    });
+    await value.transport.start();
+    try {
+      const canUseTool = options(value).canUseTool;
+      if (!canUseTool) throw new Error("SDK canUseTool callback was not configured");
+
+      pushTaskNotification(value.fakeQuery, "00000000-0000-4000-8000-0000000000a1", "bash-1");
+      pushAssistantText(value.fakeQuery, "Delegated", "00000000-0000-4000-8000-0000000000a2");
+      await vi.waitFor(() => expect(texts(autonomousEvents)).toEqual(["Delegated"]));
+
+      const approval = canUseTool(
+        "Bash",
+        { command: "ls" },
+        {
+          signal: new AbortController().signal,
+          toolUseID: "auto-agent-tool",
+          requestId: "auto-agent-control",
+          displayName: "Bash",
+          agentID: "agent-1",
+        },
+      );
+      const requested = autonomousEvents.find(
+        (event) => event.type === "interaction.requested" && event.agentScoped === true,
+      );
+      if (requested?.type !== "interaction.requested") {
+        throw new Error("Agent-scoped approval was not emitted");
+      }
+
+      completeTurn(value.fakeQuery);
+      await vi.waitFor(() => expect(autonomousTerminal).toBe(true));
+      expect(autonomousEvents.some((event) => event.type === "interaction.closed")).toBe(false);
+
+      await value.transport.respondToInteraction({
+        type: "approval",
+        requestId: requested.request.requestId,
+        decision: "allowOnce",
+      });
+      await expect(approval).resolves.toMatchObject({
+        behavior: "allow",
+        toolUseID: "auto-agent-tool",
+      });
+      expect(idleEvents).toEqual([
+        {
+          type: "interaction.closed",
+          requestId: requested.request.requestId,
+          reason: "responded",
+        },
+      ]);
+      expect(value.onFault).not.toHaveBeenCalled();
+    } finally {
+      await value.transport.close();
+    }
+  });
 });
 
 describe("ClaudeSdkTransport process environment", () => {

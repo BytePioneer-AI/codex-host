@@ -88,6 +88,14 @@ pub fn process_snapshot(process_id: u32) -> Result<ProcessSnapshot, PlatformErro
         .find(|process| process.id == process_id)
         .ok_or_else(|| PlatformError::NotFound(format!("cannot inspect PID {process_id}")))?
         .parent_id;
+    windows_process_snapshot(process_id, parent_id)
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn windows_process_snapshot(
+    process_id: u32,
+    parent_id: u32,
+) -> Result<ProcessSnapshot, PlatformError> {
     let executable = windows_process::process_image_path(process_id).map_err(|source| {
         PlatformError::ProcessInspection {
             process_id,
@@ -95,14 +103,7 @@ pub fn process_snapshot(process_id: u32) -> Result<ProcessSnapshot, PlatformErro
             source,
         }
     })?;
-    let started_at_micros =
-        windows_process::process_started_at_micros(process_id).map_err(|source| {
-            PlatformError::ProcessInspection {
-                process_id,
-                operation: "read start time",
-                source,
-            }
-        })?;
+    let started_at_micros = process_started_at_micros(process_id)?;
     Ok(ProcessSnapshot {
         id: process_id,
         parent_id,
@@ -533,6 +534,7 @@ impl ObservedProcessTree {
     #[cfg(target_os = "linux")]
     pub(super) fn take_service_observations_from(&mut self, previous: &mut Self) {
         self.transferred = std::mem::take(&mut previous.transferred);
+        self.last_pending = std::mem::take(&mut previous.last_pending);
         self.observed_v1_services = std::mem::take(&mut previous.observed_v1_services);
         self.v1_ambiguity_until = previous.v1_ambiguity_until.take();
     }
@@ -612,11 +614,17 @@ impl ObservedProcessTree {
     }
 
     #[cfg(target_os = "linux")]
+    pub(super) fn observe_descendants(&mut self) -> Result<Vec<ProcessSnapshot>, PlatformError> {
+        let scan = self.collect_linux_scan(false)?;
+        self.observe_linux_scan_with_clock(scan, std::time::Instant::now, false)
+    }
+
+    #[cfg(target_os = "linux")]
     pub(super) fn observe_linux_scan(
         &mut self,
         scan: super::linux_process_observation::ProcessScan,
     ) -> Result<Vec<ProcessSnapshot>, PlatformError> {
-        self.observe_linux_scan_with_clock(scan, std::time::Instant::now)
+        self.observe_linux_scan_with_clock(scan, std::time::Instant::now, true)
     }
 
     #[cfg(test)]
@@ -626,7 +634,7 @@ impl ObservedProcessTree {
         scan: super::linux_process_observation::ProcessScan,
         now: std::time::Instant,
     ) -> Result<Vec<ProcessSnapshot>, PlatformError> {
-        self.observe_linux_scan_with_clock(scan, || now)
+        self.observe_linux_scan_with_clock(scan, || now, true)
     }
 
     #[cfg(target_os = "linux")]
@@ -634,6 +642,7 @@ impl ObservedProcessTree {
         &mut self,
         mut scan: super::linux_process_observation::ProcessScan,
         clock: impl FnOnce() -> std::time::Instant,
+        include_group_members: bool,
     ) -> Result<Vec<ProcessSnapshot>, PlatformError> {
         let desktop_only = self.desktop_instance_id.is_some();
         if desktop_only {
@@ -649,17 +658,7 @@ impl ObservedProcessTree {
                 }
             }
         }
-        if !scan.locked_registry {
-            super::independent_service::merge_late_lockless_legacy(&mut scan.evidence);
-        }
-        // Keep confirmed transfers before registry cleanup and even if
-        // Desktop root or group validation rejects this frame.
-        let conflicts = scan.exclude_transfers_with_marker(
-            &self.root,
-            &self.known,
-            &mut self.transferred,
-            self.desktop_instance_id.as_deref(),
-        );
+        let conflicts = self.exclude_service_transfers(&mut scan);
         let confirmed_exited = scan
             .exited_instances()
             .filter(|p| {
@@ -692,7 +691,7 @@ impl ObservedProcessTree {
         self.known.retain(|p| !scan.replaced.contains(&p.id));
         self.known_instances
             .retain(|id, _| !scan.replaced.contains(id));
-        let owned = self.observe_frame(&scan.snapshots, |roots| {
+        let owned = self.observe_frame(&scan.snapshots, include_group_members, |roots| {
             if !desktop_only {
                 return scan.descendants(roots, &scan.snapshots);
             }
@@ -714,6 +713,148 @@ impl ObservedProcessTree {
             }
         }
         Ok(owned)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn exclude_service_transfers(
+        &mut self,
+        scan: &mut super::linux_process_observation::ProcessScan,
+    ) -> std::collections::HashSet<u32> {
+        if !scan.locked_registry {
+            super::independent_service::merge_late_lockless_legacy(&mut scan.evidence);
+        }
+        // Keep confirmed transfers before registry cleanup and even if
+        // Desktop root or group validation rejects this frame.
+        scan.exclude_transfers_with_marker(
+            &self.root,
+            &self.known,
+            &mut self.transferred,
+            self.desktop_instance_id.as_deref(),
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    fn rollback_candidates(
+        &mut self,
+        scan: &mut super::linux_process_observation::ProcessScan,
+    ) -> Vec<ProcessSnapshot> {
+        use std::collections::HashSet;
+        // A rejected frame can still establish a transfer or pending ownership.
+        let mut blocked: HashSet<_> = self
+            .last_pending
+            .iter()
+            .map(|p| p.pid)
+            .chain(self.transferred.ids())
+            .collect();
+        blocked.extend(self.exclude_service_transfers(scan));
+        let v1 = self.update_v1_ambiguity_window(scan, std::time::Instant::now());
+        let Some(desktop_id) = self.desktop_instance_id.as_deref() else {
+            return Vec::new();
+        };
+
+        // Require unchanged snapshots (including executable, PPID and PGID)
+        // and a continuous chain back to the current launcher. A birth marker
+        // alone cannot authorize an adopted helper or its descendants.
+        let snapshots = std::mem::take(&mut scan.snapshots);
+        for current in snapshots {
+            let pid = current.id;
+            if blocked.contains(&pid)
+                || scan.replaced.contains(&pid)
+                || scan.uncertain_child_identity(pid)
+                || !self.known.contains(&current)
+                || !self.known_instances.get(&pid).is_some_and(|instance| {
+                    scan.sample_identity(pid).is_some_and(|(start, inode, _)| {
+                        start == instance.start && inode == instance.inode
+                    })
+                })
+            {
+                continue;
+            }
+            if pid != self.root.id {
+                let markers = scan.ownership_markers(pid);
+                let owned = if current.process_group_id == self.process_group_id() {
+                    markers.is_some_and(|m| {
+                        m.service.is_none()
+                            && m.desktop.as_deref().is_none_or(|id| id == desktop_id)
+                    })
+                } else {
+                    classify_residual(
+                        markers,
+                        desktop_id,
+                        v1,
+                        !scan.unknown_schemas().is_empty(),
+                        |_| false,
+                    ) == OwnershipDecision::DesktopManaged
+                };
+                if !owned {
+                    continue;
+                }
+            }
+            scan.snapshots.push(current);
+        }
+        if !scan.snapshots.contains(&self.root) {
+            return Vec::new();
+        }
+        scan.desktop_descendants(&[self.root.id], &[], &HashSet::new())
+    }
+
+    /// Never rediscover helpers or signal a group after an incomplete scan.
+    #[cfg(target_os = "linux")]
+    pub(super) fn rollback_launch_helpers(&mut self) -> Result<(), PlatformError> {
+        use super::linux_process_observation::{known_snapshots, read_process_ownership_env};
+        use super::process_termination::signal_process_identity_if;
+        use nix::sys::signal::Signal;
+        use std::os::unix::fs::MetadataExt;
+
+        if self.known.len() <= 1 {
+            return Ok(());
+        }
+        let ids = self
+            .known
+            .iter()
+            .map(|p| p.id)
+            .chain(self.transferred.ids())
+            .collect();
+        let mut scan = known_snapshots(&self.root, &ids)?;
+        let helpers = self.rollback_candidates(&mut scan);
+        let mut issues = Vec::new();
+        for known in &self.known {
+            if known.id == self.root.id
+                || helpers.contains(known)
+                || self.transferred.ids().any(|id| id == known.id)
+            {
+                continue;
+            }
+            match super::observe_process_identity(known.id) {
+                Ok(None) => {}
+                Ok(Some(_)) => issues.push(format!("skipped uncertain helper PID {}", known.id)),
+                Err(error) => issues.push(format!("helper PID {}: {error}", known.id)),
+            }
+        }
+        // Trace visits parents first; signal children before reparenting them.
+        for helper in helpers.iter().rev() {
+            let pid = helper.id;
+            let inode = self.known_instances[&pid].inode;
+            if let Err(error) = signal_process_identity_if(&helper.into(), Signal::SIGKILL, || {
+                let env = std::fs::File::open(format!("/proc/{pid}/environ"))?;
+                if read_process_ownership_env(env) != scan.ownership_markers(pid)
+                    || process_snapshot(pid)? != *helper
+                    || std::fs::metadata(format!("/proc/{pid}/stat"))?.ino() != inode
+                {
+                    return Err(PlatformError::Invalid(
+                        "identity or ownership changed".into(),
+                    ));
+                }
+                Ok(())
+            }) {
+                issues.push(format!("helper PID {pid}: {error}"));
+            }
+        }
+        if issues.is_empty() {
+            Ok(())
+        } else {
+            Err(PlatformError::Invalid(issues.join("; ")))
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -1041,12 +1182,18 @@ impl ObservedProcessTree {
         &mut self,
         snapshots: &[ProcessSnapshot],
     ) -> Result<Vec<ProcessSnapshot>, PlatformError> {
-        self.observe_frame(snapshots, |roots| descendant_snapshots(roots, snapshots))
+        self.observe_frame(
+            snapshots,
+            #[cfg(target_os = "linux")]
+            true,
+            |roots| descendant_snapshots(roots, snapshots),
+        )
     }
 
     fn observe_frame(
         &mut self,
         snapshots: &[ProcessSnapshot],
+        #[cfg(target_os = "linux")] include_group_members: bool,
         descendants_of: impl FnOnce(&[u32]) -> Vec<ProcessSnapshot>,
     ) -> Result<Vec<ProcessSnapshot>, PlatformError> {
         let current_root = snapshots.iter().find(|process| process.id == self.root.id);
@@ -1077,21 +1224,19 @@ impl ObservedProcessTree {
         // re-adopt a new process only when it is still attributable to the live owned tree.
         // The root remains strict because it anchors the entire ownership boundary.
         let mut refreshed = Vec::with_capacity(self.known.len());
-        for expected in std::mem::take(&mut self.known) {
+        for expected in &self.known {
             if expected.id == self.root.id {
-                refreshed.push(current_root.cloned().unwrap_or(expected));
+                refreshed.push(current_root.unwrap_or(expected).clone());
                 continue;
             }
             if let Some(current) = snapshots
                 .iter()
-                .find(|process| same_process_instance(&expected, process))
+                .find(|process| same_process_instance(expected, process))
             {
                 refreshed.push(current.clone());
             }
         }
-        self.known = refreshed;
-        let known_ids = self
-            .known
+        let known_ids = refreshed
             .iter()
             .map(|process| process.id)
             .collect::<Vec<_>>();
@@ -1099,6 +1244,11 @@ impl ObservedProcessTree {
         let mut observed = self
             .process_group_id
             .map_or_else(Vec::new, |process_group_id| {
+                // Retention only needs proven descendants; cleanup must also check the group.
+                #[cfg(target_os = "linux")]
+                if !include_group_members {
+                    return Vec::new();
+                }
                 snapshots
                     .iter()
                     .filter(|process| {
@@ -1115,19 +1265,23 @@ impl ObservedProcessTree {
         // lifecycle signal can reach it.
         #[cfg(target_os = "linux")]
         if let Some(foreign) = observed.iter().find(|process| {
-            !self
-                .known
+            !refreshed
                 .iter()
                 .any(|known| same_process_instance(known, process))
                 && !descendants
                     .iter()
                     .any(|descendant| same_process_instance(descendant, process))
         }) {
+            // Retire lost identities as usual but do not let a rejected frame
+            // replace the last confirmed executable or lineage for rollback.
+            self.known
+                .retain(|previous| refreshed.iter().any(|p| same_process_instance(previous, p)));
             return Err(PlatformError::Invalid(format!(
                 "unattributed PID {} joined the managed Desktop process group",
                 foreign.id
             )));
         }
+        self.known = refreshed;
         observed.extend(descendants);
         for process in observed {
             if !self.known.iter().any(|known| known.id == process.id) {

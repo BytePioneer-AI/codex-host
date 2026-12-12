@@ -64,6 +64,15 @@
   flex-direction: column;
 }
 
+/* When ChatView owns its own overflow scroller (outside [data-conversation-scroll]),
+   promote `.column` on Apple WebKit so scrolled-contents stays non-drawing and
+   does not leak WKCompositingLayer/CAIOSurface backing stores across switches. */
+@supports (font: -apple-system-body) {
+  .root:not(:global([data-conversation-scroll]) *) .scroll > .column {
+    will-change: opacity;
+  }
+}
+
 /* `hidden="until-found"` retains a zero-height box so browser find can reveal
    its subtree. Direct Chat Node Seats and auxiliary rows share one flow;
    hidden and genuinely empty Seats do not contribute spacing.
@@ -154,6 +163,7 @@
   line-height: calc(22px + var(--dsh-content-font-delta, 0px));
   -webkit-user-select: none;
   user-select: none;
+  animation: runningReveal 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* The last visible row before the status must contain output, not an input.
@@ -205,30 +215,86 @@
   display: inline-flex;
   width: 100%;
   height: 100%;
-  transform-origin: 50% 60%;
+  transform-origin: 50% 56%;
+}
+
+@keyframes runningReveal {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 @keyframes runningIconSway {
   0%,
   100% {
-    transform: translateY(0.5px) rotate(-20deg);
+    transform: translateY(0.4px) rotate(-14deg);
   }
 
   50% {
-    transform: translateY(-0.6px) rotate(20deg);
+    transform: translateY(-0.5px) rotate(14deg);
+  }
+}
+
+@keyframes runningIconCoreBreathe {
+  0%,
+  100% {
+    opacity: 0.68;
+  }
+
+  50% {
+    opacity: 1;
   }
 }
 
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
   .runningIconMotion {
-    animation: runningIconSway 1.6s ease-in-out infinite;
+    animation: runningIconSway 2.1s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+  }
+
+  .runningIconCore {
+    animation: runningIconCoreBreathe 2.1s ease-in-out infinite;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .running {
+    animation: none;
   }
 }
 
 .openError {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  border: 1px solid
+    color-mix(in srgb, var(--dsw-alias-state-error-primary) 24%, var(--dsw-alias-border-l2));
+  border-radius: var(--dsw-radius-md);
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-error-primary) 6%,
+    var(--dsw-alias-bg-layer-1)
+  );
   color: var(--dsw-alias-state-error-primary);
   font-size: var(--dsh-content-font-size-secondary, 13px);
   line-height: calc(18px + var(--dsh-content-font-delta-secondary, 0px));
+}
+
+.openErrorText {
+  min-width: 0;
+  flex: 1 1 200px;
+  overflow-wrap: anywhere;
+}
+
+.openErrorAction {
+  flex: none;
 }
 
 .older {
@@ -253,6 +319,13 @@
   color: var(--dsw-alias-label-secondary);
   background: var(--dsw-alias-interactive-bg-hover-solid);
   cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    transform 100ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.older button:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .older button:disabled {
@@ -310,10 +383,41 @@
   box-shadow: var(--dsw-elevation-panel);
   cursor: pointer;
   pointer-events: auto;
+  animation: toBottomEnter 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition:
+    background-color 140ms ease,
+    transform 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 140ms ease;
 }
 
-.toBottom:hover {
-  background: var(--dsw-alias-button-floating-hover);
+@media (hover: hover) {
+  .toBottom:hover {
+    background: var(--dsw-alias-button-floating-hover);
+    transform: translateY(-1px);
+  }
+}
+
+.toBottom:active {
+  transform: scale(0.94);
+}
+
+@keyframes toBottomEnter {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .older button,
+  .toBottom {
+    transition: none;
+    animation: none;
+  }
 }
 
 /* Host open-path refusal: same dialog family as the workspace folder error. */

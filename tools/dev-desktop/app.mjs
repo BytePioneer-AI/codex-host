@@ -8,19 +8,22 @@ import { isDesktopRunning } from "./interface-processes.mjs";
 import { identifyStopTarget, listUserProcesses, stopProcess } from "./stop-processes.mjs";
 
 export function appUsage() {
-  return `usage: npm start app [-- --no-build | --shell-only] [--no-onboarding] [--restart-host | --keep-host]
-       npm run start:app [-- --no-build | --shell-only] [--no-onboarding]
+  return `usage: npm start app [-- --no-build | --shell-only] [--no-onboarding] [--watch | --no-watch] [--restart-host | --keep-host]
+       npm run start:app [-- --no-build | --shell-only] [--no-onboarding] [--no-watch]
 
 Build the current worktree and open the native CodexHost desktop shell on the
 launch-mode onboarding page (CodexHost Desktop, Codex Desktop, and Web Browser).
 Existing desktop shell and Web instances are stopped first so the shell launches
 this worktree's artifacts without hitting the single-instance lock or port conflicts.
+Web UI rebuild watching and hot reload are enabled by default.
 
 options:
   --no-build          reuse existing Web and desktop shell build artifacts
   --shell-only        rebuild only the desktop shell (skip build:web)
   --onboarding        open on the launch-mode selection page (default)
   --no-onboarding     open directly into the CodexHost desktop window
+  --watch             enable Web UI rebuild watching and hot reload (default)
+  --no-watch          disable Web UI rebuild watching and hot reload
   --restart-host      force restart of a running Host (mutually exclusive with --keep-host)
   --keep-host         keep the running Host without asking
   --help              show this help`;
@@ -31,10 +34,12 @@ export function parseAppArguments(arguments_) {
     buildWeb: true,
     buildShell: true,
     onboarding: true,
+    watch: true,
     help: false,
   };
   let buildMode = null;
   let onboardingProvided = false;
+  let watchMode = null;
 
   for (const argument of arguments_) {
     if (argument === "--help" || argument === "-h") {
@@ -72,6 +77,24 @@ export function parseAppArguments(arguments_) {
       }
       onboardingProvided = true;
       options.onboarding = argument === "--onboarding";
+      continue;
+    }
+    if (argument === "--watch") {
+      if (watchMode === "watch") throw new Error("--watch may only be provided once");
+      if (watchMode === "no-watch") {
+        throw new Error("--watch and --no-watch are mutually exclusive");
+      }
+      watchMode = "watch";
+      options.watch = true;
+      continue;
+    }
+    if (argument === "--no-watch") {
+      if (watchMode === "no-watch") throw new Error("--no-watch may only be provided once");
+      if (watchMode === "watch") {
+        throw new Error("--watch and --no-watch are mutually exclusive");
+      }
+      watchMode = "no-watch";
+      options.watch = false;
       continue;
     }
     throw new Error(`unknown option: ${argument}`);
@@ -124,7 +147,7 @@ export function developmentAppArtifacts(
   };
 }
 
-export function appLauncherEnvironment(environment, artifacts) {
+export function appLauncherEnvironment(environment, artifacts, { devWebUi = null } = {}) {
   const launchEnvironment = {
     ...environment,
     NODE_OPTIONS: [environment.NODE_OPTIONS, "--disable-warning=UNDICI-EHPA"]
@@ -142,9 +165,13 @@ export function appLauncherEnvironment(environment, artifacts) {
     "CODEXHOST_NPM_LAUNCHER_PATH",
     "CODEXHOST_NPM_PACKAGE_ROOT",
     "CODEXHOST_DEV_VERSION",
+    "CODEXHOST_DEV_WEB_UI",
     "CODEXHOST_WEB_SERVICE",
   ]) {
     delete launchEnvironment[name];
+  }
+  if (devWebUi) {
+    launchEnvironment.CODEXHOST_DEV_WEB_UI = devWebUi;
   }
   return launchEnvironment;
 }
@@ -154,6 +181,49 @@ export function appLauncherInvocation(artifacts, onboarding = true) {
     command: artifacts.launcher,
     arguments: onboarding ? ["app", "--onboarding"] : ["app"],
   };
+}
+
+export function webUiWatcherInvocation(root, nodePath = process.execPath) {
+  return {
+    command: nodePath,
+    arguments: ["--import", "tsx", path.join(root, "apps/web-ui/scripts/build.ts"), "--watch"],
+  };
+}
+
+function runWebUiWatcher(invocation, root, spawnImplementation, environment) {
+  return new Promise((resolve, reject) => {
+    const child = spawnImplementation(invocation.command, invocation.arguments, {
+      cwd: root,
+      stdio: "inherit",
+      env: environment,
+      windowsHide: false,
+    });
+    let interrupted = false;
+    const forward = (signal) => {
+      interrupted = true;
+      child.kill?.(signal);
+    };
+    const onSigint = () => forward("SIGINT");
+    const onSigterm = () => forward("SIGTERM");
+    process.on("SIGINT", onSigint);
+    process.on("SIGTERM", onSigterm);
+    const cleanup = () => {
+      process.off("SIGINT", onSigint);
+      process.off("SIGTERM", onSigterm);
+    };
+    child.once("error", (error) => {
+      cleanup();
+      reject(error);
+    });
+    child.once("exit", (code, signal) => {
+      cleanup();
+      if (interrupted || signal === "SIGINT" || signal === "SIGTERM") {
+        resolve(0);
+        return;
+      }
+      resolve(code ?? 1);
+    });
+  });
 }
 
 export async function stopRunningShellAndWeb({
@@ -238,7 +308,9 @@ export async function runDevelopmentApp({
   const artifacts = developmentAppArtifacts(root, platform, nodePath);
   validateArtifacts(artifacts);
 
-  const launchEnvironment = appLauncherEnvironment(environment, artifacts);
+  const launchEnvironment = appLauncherEnvironment(environment, artifacts, {
+    devWebUi: options.watch ? path.join(root, "apps", "web-ui") : null,
+  });
 
   await restartHost({
     root,
@@ -258,13 +330,25 @@ export async function runDevelopmentApp({
     spawnImplementation,
     launchEnvironment,
   );
-  if (launchResult.code === 0) {
-    console.log(
-      options.onboarding
-        ? "codexhost app: desktop shell launched (onboarding page)"
-        : "codexhost app: desktop shell launched",
-    );
-    console.log("codexhost app: use `npm stop` or the tray menu to stop local services");
+  if (launchResult.code !== 0) {
+    return launchResult.code ?? 1;
   }
-  return launchResult.code ?? 1;
+  console.log(
+    options.onboarding
+      ? "codexhost app: desktop shell launched (onboarding page)"
+      : "codexhost app: desktop shell launched",
+  );
+  if (!options.watch) {
+    console.log("codexhost app: use `npm stop` or the tray menu to stop local services");
+    return 0;
+  }
+  console.log(
+    "codexhost app: watching Web UI for hot reload (press Ctrl-C to stop watching; use `npm stop` or the tray menu to stop local services)",
+  );
+  return runWebUiWatcher(
+    webUiWatcherInvocation(root, nodePath),
+    root,
+    spawnImplementation,
+    buildEnvironment,
+  );
 }

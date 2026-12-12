@@ -25,6 +25,8 @@ export const harnessBrokerMethodSchema = z.enum([
   "adapter.subagent.readSnapshot",
   "session.readSnapshot",
   "session.readCapabilities",
+  "session.readBackgroundWork",
+  "session.readAccountCredits",
   "session.refreshUsage",
   "session.execute",
   "session.commands.list",

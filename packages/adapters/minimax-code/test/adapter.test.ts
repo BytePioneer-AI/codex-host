@@ -11,13 +11,16 @@ import {
 } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { RequestError } from "@agentclientprotocol/sdk";
 import { hostTurnIdSchema } from "@codexhost/shared-contracts";
 import type { HarnessOutput, HarnessResult, HostSubagentState } from "@codexhost/harness-adapter";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { projectMiniMaxSessionObservation } from "../src/acp-transport.js";
+import { Configuration } from "../src/configuration.js";
+import { nativeError, supportsCliVersion } from "../src/native.js";
 import { createHarnessAdapter } from "../src/plugin.js";
 
 const nativeSessionId = `mvs_${"1".repeat(32)}`;
@@ -59,13 +62,13 @@ beforeEach(async () => {
       writeFile(join(install, "current"), "0.7.1"),
       writeFile(
         join(install, "install.json"),
-        JSON.stringify({
+        `\uFEFF${JSON.stringify({
           schemaVersion: 2,
           product: "minimax-code",
           packageName: "@minimax-ai/code",
           layoutVersion: 2,
-          nodeExecutable: process.execPath,
-        }),
+          npmExecutable: join(dirname(process.execPath), "npm.cmd"),
+        })}`,
       ),
       writeFile(
         join(pkg, "package.json"),
@@ -95,7 +98,7 @@ beforeEach(async () => {
     CREATE TABLE local_runtime_sessions (session_id TEXT PRIMARY KEY, workspace_dir TEXT, history_relative_dir TEXT, parent_session_id TEXT, session_kind TEXT, title TEXT);
     CREATE TABLE local_runtime_background_tasks (task_id TEXT PRIMARY KEY, owner_session_id TEXT, kind TEXT, status TEXT, created_at_ms INTEGER, record_json TEXT);
     CREATE TABLE local_runtime_message_rows (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, msg_id TEXT NOT NULL, role TEXT, turn_id TEXT, data_json TEXT NOT NULL, UNIQUE(session_id,msg_id));
-    CREATE TABLE local_runtime_turn_ingress (session_id TEXT, turn_id TEXT PRIMARY KEY, status TEXT, accepted_at_ms INTEGER, completed_at_ms INTEGER, accepted_sequence INTEGER);
+    CREATE TABLE local_runtime_turn_ingress (session_id TEXT, turn_id TEXT PRIMARY KEY, status TEXT, accepted_at_ms INTEGER, completed_at_ms INTEGER, accepted_sequence INTEGER, input_metadata_json TEXT);
     CREATE TABLE questionnaire_requests (request_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, msg_id TEXT, status TEXT NOT NULL);`);
   db.prepare(
     "INSERT INTO local_runtime_sessions (session_id, workspace_dir, history_relative_dir, session_kind) VALUES (?, ?, ?, 'conversation')",
@@ -248,7 +251,8 @@ test("groups native Subagents by spawning Turn and refreshes authenticated read-
   const before = value(await readChild());
   expect(before.turns).toMatchObject([
     {
-      nativeTurnRef: { nativeSessionId: child, nativeTurnKey: "child-turn-0" },
+      // Child Turns carry the parent Native Session the Host stores for this Subagent Thread.
+      nativeTurnRef: { nativeSessionId: parent.nativeSessionId, nativeTurnKey: "child-turn-0" },
       input: [{ type: "text", text: "child prompt" }],
       items: [],
       outcome: { status: "unknown" },
@@ -374,6 +378,7 @@ test("inspects 0.7.10 through ACP and projects advertised configuration", async 
       modes: [
         { id: "default", label: "Ask" },
         { id: "auto", label: "Auto" },
+        { id: "bypassPermissions", label: "Full access" },
       ],
     },
     capabilities: {
@@ -384,6 +389,41 @@ test("inspects 0.7.10 through ACP and projects advertised configuration", async 
   expect(await adapter.inspect({ cwd })).toMatchObject({
     status: "unavailable",
     error: { code: "unavailable", message: expect.stringContaining("no ready Model") },
+  });
+});
+
+test("opens unattended Sessions in native full-access mode", async () => {
+  const session = value(
+    await adapter.open({ kind: "create", cwd, executionPolicy: "unattended-full-access" }),
+  );
+  expect(session.initialState.effectivePermissionModeId).toBe("bypassPermissions");
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("usage snapshot")));
+  expect((await completed(outputs)).outcome.status).toBe("succeeded");
+  await session.close();
+});
+
+test("rejects an explicit non-full-access mode for unattended Sessions", async () => {
+  expect(
+    await adapter.open({
+      kind: "create",
+      cwd,
+      executionPolicy: "unattended-full-access",
+      permissionModeId: "auto",
+    }),
+  ).toMatchObject({
+    ok: false,
+    error: { code: "invalidRequest", message: expect.stringContaining("bypassPermissions") },
+  });
+});
+
+test("refuses unattended Sessions when the native CLI does not advertise full access", async () => {
+  await writeFile(join(cwd, "no-bypass"), "");
+  expect(
+    await adapter.open({ kind: "create", cwd, executionPolicy: "unattended-full-access" }),
+  ).toMatchObject({
+    ok: false,
+    error: { code: "unsupported", message: expect.stringContaining("does not advertise") },
   });
 });
 
@@ -782,7 +822,13 @@ test("rejects cancellation once the native reply is settled while the journal is
   } finally {
     db.close();
   }
-  expect(await completed(outputs)).toMatchObject({ outcome: { status: "succeeded" } });
+  const sealed = await completed(outputs);
+  expect(sealed).toMatchObject({ outcome: { status: "succeeded" } });
+  expect(
+    sealed.items.filter(
+      (output) => output.kind === "event" && output.event.type === "item.completed",
+    ),
+  ).toHaveLength(1);
 });
 
 test.each([
@@ -791,6 +837,8 @@ test.each([
   ["ambiguous", "failed", "protocolError"],
   ["fail", "failed", "nativeFailure"],
   ["cancel", "cancelled", undefined],
+  ["ambiguous cancel", "cancelled", undefined],
+  ["refusal with invalid metadata", "failed", "nativeFailure"],
 ])("preserves %s outcome without claiming a native ref", async (input, status, code) => {
   const session = value(await adapter.open({ kind: "create", cwd, prewarm: true }));
   const outputs = session.outputs[Symbol.asyncIterator]();
@@ -800,4 +848,234 @@ test.each([
   expect(result.outcome.status).toBe(status);
   if (result.outcome.status === "failed") expect(result.outcome.error.code).toBe(code);
   expect(result.nativeTurnRef).toBeUndefined();
+});
+
+test.each(["owned", "foreign", "ambiguous", "unclaimed"])(
+  "retains an output-free failure's identity only with unique current-process ownership (%s)",
+  async (ownership) => {
+    const session = value(await adapter.open({ kind: "create", cwd }));
+    const outputs = session.outputs[Symbol.asyncIterator]();
+    for (let i = 0; i < 2; i++) {
+      value(await session.execute(start(`quota ${ownership}`)));
+      const result = await completed(outputs);
+      expect(result.outcome).toMatchObject({
+        status: "failed",
+        error: { code: "nativeFailure", message: expect.stringContaining("usage limit") },
+      });
+      if (ownership === "owned") {
+        expect(result.nativeTurnRef?.nativeTurnKey).toBe(`quota-${i}`);
+        const snapshot = value(await session.readSnapshot());
+        expect(snapshot.turns[i]?.nativeTurnRef).toEqual(result.nativeTurnRef);
+        expect(snapshot.turns[i]?.items).toEqual([]);
+      } else {
+        expect(result.nativeTurnRef).toBeUndefined();
+      }
+    }
+  },
+);
+
+test("preserves native request failure reasons without copying credentials or RPC data", () => {
+  const error = nativeError(
+    new RequestError(
+      -32603,
+      "MiniMax Code Runtime failed: 429 usage limit; api_key=private-key Bearer private-bearer",
+      {
+        headers: { Authorization: "private-payload" },
+      },
+    ),
+  );
+  expect(error.message).toContain("429 usage limit");
+  expect(JSON.stringify(error)).not.toMatch(/private-(?:key|bearer|payload)/u);
+  expect(nativeError(new Error("private transport details")).message).toBe(
+    "MiniMax Code reported a native failure",
+  );
+});
+
+test.each([
+  ["0.7.1", true],
+  ["0.7.10", true],
+  ["0.8.0", true],
+  ["0.8.3", true],
+  ["0.8.4", true],
+  ["0.8.3+build.1", true],
+  ["0.8.0-beta.1", true],
+  ["0.9.0", true],
+  ["1.0.0", true],
+  ["0.7.0", false],
+  ["0.8.01", false],
+])("checks minimum CLI version %s", (version, supported) => {
+  expect(supportsCliVersion(version)).toBe(supported);
+});
+
+test("selects advertised slash model variants and retries only a rejected empty variant", async () => {
+  await writeFile(join(cwd, "slash-models"), "");
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  expect(session.initialState.effectiveModel?.id).toBe("custom_provider:probe/org/nested-model");
+  const select = async (id: string) =>
+    value(await session.execute({ type: "model.select", model: { id } }));
+  await select("minimax/M3");
+  expect(session.initialState.resolvedModelLabel).toBe("M3");
+  await select("minimax/M4");
+  expect(session.initialState.resolvedModelLabel).toBe("M4");
+  await writeFile(join(cwd, "reject-empty"), "");
+  await select("minimax/M3");
+  expect(session.initialState.resolvedModelLabel).toBe("M3 thinking");
+});
+
+test.each(
+  [
+    null,
+    [],
+    { providerId: "other", modelId: "M3" },
+    { providerId: "minimax", modelId: "M4" },
+    { providerId: "minimax", modelId: "M3", variant: 1 },
+    { providerId: "minimax", modelId: "M3", variant: "" },
+  ].map((meta) => [meta] as const),
+)("rejects invalid advertised model metadata %j", (meta) => {
+  const value = "minimax/M3#thinking";
+  expect(
+    () =>
+      new Configuration([
+        {
+          id: "model",
+          name: "Model",
+          type: "select",
+          currentValue: value,
+          options: [{ value, name: "M3", _meta: { "minimax-code/model": meta } }],
+        },
+      ]),
+  ).toThrowError(expect.objectContaining({ code: "protocolError" }));
+});
+
+test("accepts null top-level model metadata", () => {
+  const value = "minimax/M3#thinking";
+  const configuration = new Configuration([
+    {
+      id: "model",
+      name: "Model",
+      type: "select",
+      currentValue: value,
+      options: [{ value, name: "M3", _meta: null }],
+    },
+  ]);
+  expect(configuration.state.effectiveModel).toEqual({ id: "minimax/M3" });
+});
+
+test("accepts null top-level prompt metadata and correlates the journal Turn", async () => {
+  await writeFile(join(cwd, "turn-meta"), "null");
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("declared turns")));
+  expect(await completed(outputs)).toMatchObject({
+    outcome: { status: "succeeded" },
+    nativeTurnRef: { nativeTurnKey: "initial" },
+  });
+});
+
+test("correlates consecutive questions within one prompt and keeps each native Turn in history", async () => {
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("question chain")));
+  for (const choice of ["a", "b"]) {
+    const next = await nextMatching(outputs, (output) => output.kind === "interaction");
+    if (next.kind !== "interaction") throw new Error("Expected question");
+    value(
+      await session.execute({
+        type: "interaction.respond",
+        interactionId: next.interaction.interactionId,
+        response: { type: "question", answers: { choice: [choice] } },
+      }),
+    );
+  }
+  const result = await completed(outputs);
+  expect(result).toMatchObject({
+    outcome: { status: "succeeded" },
+    nativeTurnRef: { nativeTurnKey: "answered-question chain" },
+  });
+  expect(
+    value(await session.readSnapshot()).turns.map((turn) => turn.nativeTurnRef.nativeTurnKey),
+  ).toEqual(["answered-question chain", "answered-question next", "continued"]);
+});
+
+test.each(
+  [
+    null,
+    [],
+    { turnId: "" },
+    { turnId: "initial", continuationTurnIds: null },
+    { turnId: "initial", continuationTurnIds: ["initial"] },
+    { turnId: "initial", continuationTurnIds: [1] },
+    { turnId: "initial", continuationTurnIds: ["second", "second"] },
+    { turnId: "other", continuationTurnIds: ["second"] },
+  ].map((meta) => [meta] as const),
+)("rejects an invalid or conflicting native Turn declaration %j", async (meta) => {
+  await writeFile(join(cwd, "turn-meta"), JSON.stringify({ "minimax-code/turn": meta }));
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("declared turns")));
+  const result = await completed(outputs);
+  expect(result.outcome).toMatchObject({ status: "failed", error: { code: "protocolError" } });
+  expect(result.nativeTurnRef).toBeUndefined();
+});
+
+test("rejects a foreign update even when every declared Turn has completed", async () => {
+  await writeFile(
+    join(cwd, "turn-meta"),
+    JSON.stringify({
+      "minimax-code/turn": { turnId: "initial", continuationTurnIds: ["continued"] },
+    }),
+  );
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("foreign update")));
+  const result = await completed(outputs);
+  expect(result.outcome).toMatchObject({ status: "failed", error: { code: "protocolError" } });
+  expect(result.nativeTurnRef).toBeUndefined();
+});
+
+test("displays the native replacement notice without claiming it as a journal message", async () => {
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("replacement")));
+  const result = await completed(outputs);
+  expect(result).toMatchObject({
+    outcome: { status: "succeeded" },
+    nativeTurnRef: { nativeTurnKey: "initial" },
+  });
+  expect(result.items).toContainEqual(
+    expect.objectContaining({
+      event: expect.objectContaining({
+        type: "item.completed",
+        snapshot: expect.objectContaining({
+          item: expect.objectContaining({
+            type: "agentMessage",
+            text: "Model replacement: requested A, served by B.",
+          }),
+        }),
+      }),
+    }),
+  );
+  // Deliver another notice during an idle Session RPC, after the first Turn completed.
+  await writeFile(join(cwd, "late-replacement"), "");
+  value(await session.execute({ type: "permissionMode.select", permissionModeId: "auto" }));
+  const nextTurnId = hostTurnIdSchema.parse("10000000-1111-4222-8333-444444444444");
+  value(await session.execute(start("usage snapshot", nextTurnId)));
+  expect(await completed(outputs)).toMatchObject({
+    turnId: nextTurnId,
+    outcome: { status: "succeeded" },
+    nativeTurnRef: { nativeTurnKey: "ordinary-usage snapshot" },
+  });
+});
+
+test.each([
+  ["busy decision", false],
+  ["busy prompt", true],
+])("preserves native retryability for %s", async (input, retryable) => {
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start(input)));
+  expect((await completed(outputs)).outcome).toMatchObject({
+    status: "failed",
+    error: { code: "sessionBusy", retryable },
+  });
 });

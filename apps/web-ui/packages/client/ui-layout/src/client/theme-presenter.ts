@@ -28,6 +28,15 @@ export const THEME_SOURCE_ATTRIBUTE = "data-ds-theme-source";
 /** Body variable carrying the user's content font size in px. */
 export const CONTENT_FONT_SIZE_VARIABLE = "--dsh-content-font-size";
 
+/** Root variable carrying the interface font stack override. */
+export const UI_FONT_FAMILY_VARIABLE = "--dsw-font-family";
+
+/** Root variable present only while a custom interface font is active. */
+export const UI_FONT_OVERRIDE_VARIABLE = "--dsh-ui-font-family";
+
+/** Root variable carrying the code font stack override. */
+export const CODE_FONT_FAMILY_VARIABLE = "--ds-font-family-code";
+
 /** Applies theme snapshots to the document; one instance per plugin fiber. */
 export class ThemePresenter {
   /** Token names this presenter wrote in the last apply (its retraction set). */
@@ -44,19 +53,34 @@ export class ThemePresenter {
   /**
    * Project a snapshot onto the document: set root `color-scheme` and the body
    * palette attribute from `active.colorScheme` (never the id — `system` is
-   * resolved upstream), publish the content font-size axis, then replace the
-   * previously applied token variables with `active.tokens`. Browser
-   * theme-color metadata follows the computed body background after those
-   * writes, so the rendered palette remains the color authority.
+   * resolved upstream), publish the content font-size axis and custom font
+   * stacks, then replace the previously applied token variables with
+   * `active.tokens`. Browser theme-color metadata follows the computed body
+   * background after those writes, so the rendered palette remains the color
+   * authority.
    * @param snapshot - resolved theme snapshot from ctx.theme.
    */
   apply(snapshot: ThemeSnapshot): void {
     const scheme = snapshot.active.colorScheme;
-    document.documentElement.style.colorScheme = scheme;
-    document.documentElement.setAttribute(
-      THEME_SOURCE_ATTRIBUTE,
-      snapshot.preference === "system" ? "system" : scheme,
-    );
+    const root = document.documentElement;
+    root.style.colorScheme = scheme;
+    root.setAttribute(THEME_SOURCE_ATTRIBUTE, snapshot.preference === "system" ? "system" : scheme);
+    if (snapshot.uiFontFamily !== undefined) {
+      root.style.setProperty(UI_FONT_FAMILY_VARIABLE, snapshot.uiFontFamily);
+      root.style.setProperty(UI_FONT_OVERRIDE_VARIABLE, snapshot.uiFontFamily);
+      root.dataset.dshUiFont = snapshot.uiFont;
+    } else {
+      root.style.removeProperty(UI_FONT_FAMILY_VARIABLE);
+      root.style.removeProperty(UI_FONT_OVERRIDE_VARIABLE);
+      delete root.dataset.dshUiFont;
+    }
+    if (snapshot.codeFontFamily !== undefined) {
+      root.style.setProperty(CODE_FONT_FAMILY_VARIABLE, snapshot.codeFontFamily);
+      root.dataset.dshCodeFont = snapshot.codeFont;
+    } else {
+      root.style.removeProperty(CODE_FONT_FAMILY_VARIABLE);
+      delete root.dataset.dshCodeFont;
+    }
     const body = document.body;
     if (scheme === "dark") body.setAttribute(DARK_ATTRIBUTE, "");
     else body.removeAttribute(DARK_ATTRIBUTE);
@@ -79,12 +103,19 @@ export class ThemePresenter {
   }
 
   /**
-   * Retract root color-scheme, the theme-source attribute, the palette
-   * attribute, token variables, the font-size axis, and the owned metadata node.
+   * Retract root color-scheme, the theme-source attribute, custom font
+   * overrides, the palette attribute, token variables, the font-size axis, and
+   * the owned metadata node.
    */
   dispose(): void {
-    document.documentElement.style.removeProperty("color-scheme");
-    document.documentElement.removeAttribute(THEME_SOURCE_ATTRIBUTE);
+    const root = document.documentElement;
+    root.style.removeProperty("color-scheme");
+    root.removeAttribute(THEME_SOURCE_ATTRIBUTE);
+    root.style.removeProperty(UI_FONT_FAMILY_VARIABLE);
+    root.style.removeProperty(UI_FONT_OVERRIDE_VARIABLE);
+    root.style.removeProperty(CODE_FONT_FAMILY_VARIABLE);
+    delete root.dataset.dshUiFont;
+    delete root.dataset.dshCodeFont;
     const body = document.body;
     body.removeAttribute(DARK_ATTRIBUTE);
     body.style.removeProperty(CONTENT_FONT_SIZE_VARIABLE);

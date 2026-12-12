@@ -1,8 +1,12 @@
 export {
+  HARNESS_PLUGIN_SHARED_DIRECTORY,
   discoverHarnessPlugins,
+  inspectSharedChunkDirectory,
+  type DiscoverHarnessPluginsOptions,
   type HarnessPluginDiscovery,
   type HarnessPluginDiscoveryDiagnosticCode,
   type InstalledHarnessPlugin,
+  type SharedChunkDirectoryStatus,
 } from "./discovery.js";
 export { HarnessLaunchSettingsStore } from "./launch-settings.js";
 export {
@@ -38,6 +42,7 @@ export {
   updateHostExtensionConfiguration,
   rollbackHostExtension,
   uninstallHostExtension,
+  HostExtensionDiscoveryCache,
   HostExtensionInstallConflict,
   HostExtensionRevisionConflict,
   type HostExtensionActivePointer,
@@ -70,3 +75,5 @@ export {
   readPluginFile,
   readPluginIcon,
 } from "./plugin-files.js";
+
+export { HarnessEnablementStore } from "./harness-enablement.js";

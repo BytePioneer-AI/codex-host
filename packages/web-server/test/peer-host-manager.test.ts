@@ -381,21 +381,12 @@ it("pairs authenticated mobile callers with independent peers and recovers event
   });
   assert.equal(unauthenticated.ok, false);
   assert.equal(unauthenticated.error.code, "auth/required");
-  // Non-local authenticated callers cannot mutate peer topology or trigger outbound probes.
-  for (const [action, input] of [
-    ["test", { connectionUrl: `${a.origin}/#token=${token}` }],
-    ["add", { connectionUrl: `${a.origin}/#token=${token}` }],
-    ["update", { peerId: "bad", name: "Hijacked" }],
-    ["remove", { peerId: "bad" }],
-  ] as const) {
-    const denied = await rpc.dispatch(
-      methods[action],
-      { args: input },
-      { local: false, credential: "mobile", release() {} },
-    );
-    assert.equal(denied.ok, false, `non-local ${action} should be rejected`);
-    assert.equal(denied.error.code, "auth/local-required");
-  }
+  // Authenticated remote/mobile sessions can test and manage remote peers too.
+  assert.equal(
+    (await invoke<{ ok: boolean }>("test", { connectionUrl: `${a.origin}/#token=${token}` }, false))
+      .ok,
+    true,
+  );
   assert.equal(
     (await invoke<{ ok: boolean }>("test", { connectionUrl: `${a.origin}/#token=${token}` }, true))
       .ok,
@@ -435,6 +426,25 @@ it("pairs authenticated mobile callers with independent peers and recovers event
     ).entries.some((e) => e.path === path),
   );
   await assert.rejects(invoke("createDir", { peerId, parentPath: root, name: ".." }, false));
+  // The usage page reaches the Peer's own Host for its statistics, and for nothing else.
+  assert.deepEqual(
+    await invoke(
+      "usage",
+      { peerId, method: "codexhost/usage/statistics/get", params: { range: "7d" } },
+      false,
+    ),
+    { resolved: true },
+  );
+  assert.ok(
+    a.calls.some((item) => {
+      const p = item as { method?: string; params?: { range?: string } };
+      return p.method === "codexhost/usage/statistics/get" && p.params?.range === "7d";
+    }),
+  );
+  await assert.rejects(invoke("usage", { peerId, method: "codexhost/update/start" }, false));
+  assert.ok(
+    !a.calls.some((item) => (item as { method?: string }).method === "codexhost/update/start"),
+  );
   const { workspaceId, manifest } = await invoke<{
     workspaceId: string;
     manifest: { projects: unknown[] };
@@ -906,9 +916,11 @@ it("starts new Codex & external threads without bogus thread/resume and retains 
     cwd: root,
     harnessId: "codex",
     model: "gpt-5.4",
+    permissionModeId: ":workspace",
   });
   const startCall = rpcCalls.find((c) => c.method === "thread/start");
   assert.ok(startCall);
+  assert.equal(startCall.params.permissions, ":workspace");
   assert.equal("config" in startCall.params, false);
   assert.equal("serviceTier" in startCall.params, false);
 
@@ -933,7 +945,7 @@ it("starts new Codex & external threads without bogus thread/resume and retains 
   assert.equal(postList.rows[0]?.id, "codex-thread-1");
   assert.equal(postList.harnessIds.get("codex-thread-1"), "codex");
 
-  // 2. External Harness startSelected + prompt also succeeds cleanly.
+  // 2. External Harness startSelected + prompt also succeeds cleanly (and forwards roleSlug/thinkingOptionId).
   await call({
     kind: "startSelected",
     hostId,
@@ -941,7 +953,14 @@ it("starts new Codex & external threads without bogus thread/resume and retains 
     cwd: root,
     harnessId: "claude-code",
     model: "codexhost-harness:claude-code:haiku",
-  });
+    roleSlug: "remote-reviewer",
+    thinkingOptionId: null,
+  } as Parameters<typeof call>[0]);
+  const extStartCall = rpcCalls.find(
+    (c) => c.method === "thread/start" && c.params.model === "codexhost-harness:claude-code:haiku",
+  );
+  assert.equal(extStartCall?.params.roleSlug, "remote-reviewer");
+  assert.equal(extStartCall?.params.thinkingOptionId, null);
   await call({
     kind: "prompt",
     hostId,
@@ -2472,17 +2491,19 @@ it("enables official Relay over the existing SSH tunnel and uses the refreshed a
   assert.ok(added.ok, JSON.stringify(added));
   const peer = remotePeerSummarySchema.parse((added.value as { peer: unknown }).peer);
   await a.add(b.connection);
-  const denied = await a.rpc.dispatch(
-    methods.enableRelay,
-    { args: { peerId: peer.peerId } },
-    { ...pairingAuth, local: false },
+  const unauthenticatedRelay = await a.rpc.dispatch(methods.enableRelay, {
+    args: { peerId: peer.peerId },
+  });
+  assert.equal(
+    unauthenticatedRelay.ok ? "allowed" : unauthenticatedRelay.error.code,
+    "auth/required",
   );
-  assert.equal(denied.ok ? "allowed" : denied.error.code, "auth/local-required");
   assert.deepEqual(peer.shareOrigins, []);
+  // Remote authenticated sessions (e.g. mobile Web UI) can also enable Relay.
   const enabled = await a.rpc.dispatch(
     methods.enableRelay,
     { args: { peerId: peer.peerId } },
-    pairingAuth,
+    { ...pairingAuth, local: false },
   );
   assert.ok(enabled.ok, JSON.stringify(enabled));
   const result = remotePeerEnableRelayResultSchema.parse(enabled.value);
@@ -2608,13 +2629,11 @@ it("pairs only explicitly requested links with per-link origins and validates li
   const ac = await a.add(c.connection);
 
   // Explicit links use dedicated syncLinks RPC so legacy v0.36.0 Hubs reject instead of running full-mesh sync.
-  const nonLocalDenied = await a.rpc.dispatch(
-    methods.syncLinks,
-    { args: { links: [{ targetPeerId: ab.peer.peerId, introducedHost: "local" }] } },
-    { ...pairingAuth, local: false },
-  );
-  assert.equal(nonLocalDenied.ok, false);
-  assert.equal(nonLocalDenied.error.code, "auth/local-required");
+  const unauthenticatedSyncLinks = await a.rpc.dispatch(methods.syncLinks, {
+    args: { links: [{ targetPeerId: ab.peer.peerId, introducedHost: "local" }] },
+  });
+  assert.equal(unauthenticatedSyncLinks.ok, false);
+  assert.equal(unauthenticatedSyncLinks.error.code, "auth/required");
 
   // Simulate a legacy v0.36.0 Hub registry that only has syncMesh and not syncLinks:
   // explicit syncLinks requests fail cleanly with gateway/not-found without pairing anything.
@@ -2812,13 +2831,15 @@ it("pairs two Hosts on add, forms a three-Host mesh, and immediately translates 
     );
   }
 
-  const denied = await a.rpc.dispatch(
+  const unauthenticatedSync = await a.rpc.dispatch(methods.syncMesh, { args: {} });
+  assert.ok(!unauthenticatedSync.ok);
+  assert.equal(unauthenticatedSync.error.code, "auth/required");
+  const remoteSync = await a.rpc.dispatch(
     methods.syncMesh,
     { args: {} },
     { ...pairingAuth, local: false },
   );
-  assert.ok(!denied.ok);
-  assert.equal(denied.error.code, "auth/local-required");
+  assert.ok(remoteSync.ok);
   const cb = c.store.load().find(({ origin }) => origin === b.connection.origin);
   assert.ok(cb);
   const removed = await c.rpc.dispatch(

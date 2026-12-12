@@ -147,9 +147,12 @@ describe("delegation Turn-range messages", () => {
       expect(output).not.toContain("intermediate");
   });
 
-  it.each([undefined, "commentary"])(
-    "uses the terminal Turn's last nonempty Agent message without a final marker (%s)",
-    (phase) => {
+  it.each([
+    { phase: undefined, replies: ["Last reply"] },
+    { phase: "commentary", replies: [] },
+  ])(
+    "uses the terminal Turn's last nonempty unmarked Agent message without a final marker ($phase)",
+    ({ phase, replies }) => {
       const snapshot = read([
         {
           id: "t",
@@ -164,12 +167,12 @@ describe("delegation Turn-range messages", () => {
       ]);
       expect(snapshot.turns?.[0]?.messages).toEqual([
         { id: "u", role: "user", text: "Task" },
-        { id: "a", role: "agent", phase: "final", text: "Last reply" },
+        ...replies.map((text) => ({ id: "a", role: "agent", phase: "final", text })),
       ]);
     },
   );
 
-  it("selects only the last nonempty final; an empty final does not fall back to commentary", () => {
+  it("keeps every nonempty final in order; an empty final does not fall back to commentary", () => {
     const snapshot = read([
       {
         id: "t1",
@@ -188,9 +191,75 @@ describe("delegation Turn-range messages", () => {
     ]);
     expect(snapshot.turns?.[0]?.messages).toEqual([]);
     expect(snapshot.turns?.[1]?.messages).toEqual([
+      { id: "a", role: "agent", text: "First final", phase: "final" },
       { id: "b", role: "agent", text: "Last final", phase: "final" },
     ]);
   });
+
+  it("keeps every final and user input in order while excluding explicit commentary", () => {
+    const turns: JsonObject[] = [
+      {
+        id: "t",
+        status: "completed",
+        items: [
+          user("u1", "Question"),
+          agent("a1", "First answer", "final"),
+          agent("p1", "Hidden commentary", "commentary"),
+          user("u2", "Follow up"),
+          agent("a2", "Second answer", "final_answer"),
+          agent("p2", "Hidden trailing commentary", "commentary"),
+          agent("a3", "Third answer", "final"),
+        ],
+      },
+    ];
+    const snapshot = read(turns);
+    expect(snapshot.turns?.[0]?.messages).toEqual([
+      { id: "u1", role: "user", text: "Question" },
+      { id: "a1", role: "agent", phase: "final", text: "First answer" },
+      { id: "u2", role: "user", text: "Follow up" },
+      { id: "a2", role: "agent", phase: "final", text: "Second answer" },
+      { id: "a3", role: "agent", phase: "final", text: "Third answer" },
+    ]);
+    expect(JSON.stringify(snapshot)).not.toContain("Hidden");
+    expect(read(turns, { view: "result" }).result).toEqual({
+      availability: "available",
+      text: "Third answer",
+    });
+    const running = read(turns, { running: true });
+    expect(running.turns?.[0]?.messages).toEqual([
+      { id: "u1", role: "user", text: "Question" },
+      { id: "u2", role: "user", text: "Follow up" },
+    ]);
+    expect(running.result).toEqual({ availability: "pending" });
+  });
+
+  it.each([undefined, "final"] as const)(
+    "keeps the trailing unmarked reply after a steer even when an earlier reply is marked (%s)",
+    (firstPhase) => {
+      const turns: JsonObject[] = [
+        {
+          id: "t",
+          status: "completed",
+          items: [
+            user("u1", "Question"),
+            agent("a1", "First reply", firstPhase),
+            user("u2", "Follow up"),
+            agent("a2", "Second reply"),
+          ],
+        },
+      ];
+      expect(read(turns).turns?.[0]?.messages).toEqual([
+        { id: "u1", role: "user", text: "Question" },
+        { id: "a1", role: "agent", phase: "final", text: "First reply" },
+        { id: "u2", role: "user", text: "Follow up" },
+        { id: "a2", role: "agent", phase: "final", text: "Second reply" },
+      ]);
+      expect(read(turns, { view: "result" }).result).toEqual({
+        availability: "available",
+        text: "Second reply",
+      });
+    },
+  );
 
   it.each(["failed", "interrupted", "cancelled"])(
     "preserves historical %s status with or without a reply",

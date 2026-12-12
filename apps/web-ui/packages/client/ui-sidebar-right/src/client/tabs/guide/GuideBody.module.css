@@ -6,6 +6,7 @@
    short guide while allowing a tall guide to grow into the pane's scroller. */
 .guide {
   --dsl-guide-entry-radius: var(--dsw-radius-xl);
+  --dsl-guide-ease: cubic-bezier(0.22, 1, 0.36, 1);
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -60,10 +61,18 @@
   border: 0.5px solid var(--dsw-alias-border-l3);
   border-radius: var(--dsl-guide-entry-radius);
   cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    transform 120ms var(--dsl-guide-ease);
 }
 
 .entry:hover {
   background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.entry:active {
+  transform: scale(0.992);
 }
 
 /* A fixed 26px box — the described glyph's size — so an entry's glyph sits
@@ -77,6 +86,11 @@
   width: 26px;
   height: 26px;
   color: var(--dsw-alias-label-secondary);
+  transition: color 140ms ease;
+}
+
+.entry:hover .entryIcon {
+  color: var(--dsw-alias-label-primary);
 }
 
 /* The capsule's placeholder cube on ink one step quieter than a registered
@@ -123,4 +137,15 @@
 .entryCell {
   width: 380px;
   max-width: 100%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .entry,
+  .entryIcon {
+    transition: none;
+  }
+
+  .entry:active {
+    transform: none;
+  }
 }

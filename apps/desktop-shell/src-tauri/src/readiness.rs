@@ -13,8 +13,17 @@ use crate::launcher::Launcher;
 
 const SHELL_READY: &str = "desktop-shell-ready.json";
 const WEB_READY: &str = "web-service-ready.json";
-const POLL_INTERVAL: Duration = Duration::from_millis(600);
+const CONNECTING_POLL_INTERVAL: Duration = Duration::from_millis(600);
+const STEADY_POLL_INTERVAL: Duration = Duration::from_secs(8);
 const READY_TIMEOUT: Duration = Duration::from_secs(45);
+
+pub(crate) const fn watch_poll_interval(connected: bool) -> Duration {
+    if connected {
+        STEADY_POLL_INTERVAL
+    } else {
+        CONNECTING_POLL_INTERVAL
+    }
+}
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 struct ShellRecord {
@@ -194,7 +203,7 @@ pub(crate) fn ensure_web_ready(launcher: &Launcher) -> Result<WebReady, String> 
                 if Instant::now() >= deadline {
                     return Err(format!("Web service readiness timed out. {reason}"));
                 }
-                std::thread::sleep(POLL_INTERVAL);
+                std::thread::sleep(CONNECTING_POLL_INTERVAL);
             }
         }
     }
@@ -241,7 +250,8 @@ pub(crate) fn watch(launcher: &Launcher, requests: Receiver<()>, report: impl Fn
             }
             (None, Err(_)) => (),
         }
-        ensure = match requests.recv_timeout(POLL_INTERVAL) {
+        let interval = watch_poll_interval(connected.is_some());
+        ensure = match requests.recv_timeout(interval) {
             Ok(()) => true,
             Err(RecvTimeoutError::Timeout) => false,
             Err(RecvTimeoutError::Disconnected) => return,
@@ -286,6 +296,12 @@ mod tests {
         ] {
             assert!(login_url(invalid).is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn backs_off_poll_interval_once_connected() {
+        assert_eq!(watch_poll_interval(false), Duration::from_millis(600));
+        assert_eq!(watch_poll_interval(true), Duration::from_secs(8));
     }
 
     #[test]

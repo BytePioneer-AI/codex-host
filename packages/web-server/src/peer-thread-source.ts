@@ -13,12 +13,14 @@ import {
   type HarnessCommandCatalog,
   type SkillsListParams,
   type SkillsListResult,
+  type WebThreadMarkdownResult,
 } from "@codexhost/shared-contracts";
 import { ChHarnessCatalog } from "./ch-harness-catalog.ts";
 import { requireDirectCommand } from "./ch-harness-commands.ts";
 import { ChRealtime } from "./ch-realtime.ts";
 import { nextCatalogCursor, readSessionPage } from "./ch-session-page.ts";
 import { ChThreadHistory } from "./ch-thread-history.ts";
+import { readThreadMarkdown } from "./ch-thread-markdown.ts";
 import type { ChThread } from "./ch-thread-view.ts";
 import { ChThreadTree } from "./ch-thread-tree.ts";
 import { harnessIconStyles } from "./harness-icon-styles.ts";
@@ -26,7 +28,8 @@ import type { PeerChHostClient } from "./peer-ch-host-client.ts";
 import { remoteThreadRowSchema } from "./remote-session-history.ts";
 import type { ProjectionListener } from "./session-log.ts";
 import { SessionListTiming } from "./session-list-timing.ts";
-import { EventHub, RpcError } from "./transport.ts";
+import { EventHub, RpcError, isMethodUnavailableError } from "./transport.ts";
+import { WebHarnessPreferences } from "./harness-preferences.ts";
 
 const MAX_CATALOG_PAGES = 100;
 const REMOTE_THREAD_DEBOUNCE_MS = 450;
@@ -34,20 +37,6 @@ const legacyListPageSchema = z.object({
   data: z.array(remoteThreadRowSchema),
   nextCursor: z.string().nullable(),
 });
-
-export function isMethodUnavailableError(error: unknown): boolean {
-  if (error instanceof RpcError) {
-    if (error.code === "host/method-unavailable") return true;
-    const hostCode = (error.details as { hostCode?: unknown }).hostCode;
-    if (hostCode === -32601) return true;
-  }
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    (error.code === -32601 || error.code === "host/method-unavailable")
-  );
-}
 
 export interface PeerThreadProjector {
   projectInput(content: unknown[]): unknown[];
@@ -61,6 +50,7 @@ export interface PeerThreadSourceOptions {
   onCatalogChanged(): unknown;
   onThreadChanged(threadId: string): unknown;
   onThreadInteraction?: (threadId: string) => unknown;
+  onThreadStatusChanged?: (threadId: string) => unknown;
   onThreadConfigurationChanged?: (threadId: string) => void;
   onUsageChanged?: (threadId: string) => void;
   onCatalogInspectionChanged?: () => void;
@@ -101,6 +91,8 @@ export class PeerThreadSource {
   readonly hostId: string;
   readonly host: PeerChHostClient;
   readonly catalog: ChHarnessCatalog;
+  /** New-thread Harness/Model defaults saved on the Peer itself, never the local Host's. */
+  readonly preferences: WebHarnessPreferences;
   readonly tree: ChThreadTree;
   readonly realtime: ChRealtime;
 
@@ -208,11 +200,13 @@ export class PeerThreadSource {
     this.hostId = options.hostId;
     this.host = options.host;
     // Isolated EventHub with no subscribers: never broadcasts local global harness-inspection-changed.
+    const events = new EventHub("");
+    this.preferences = new WebHarnessPreferences(options.host, events);
     this.catalog = new ChHarnessCatalog(
       options.host,
-      new EventHub(""),
+      events,
       undefined,
-      undefined,
+      this.preferences,
       undefined,
       () => options.host.manifestEpoch(),
     );
@@ -252,6 +246,9 @@ export class PeerThreadSource {
         },
         interaction: async (threadId) => {
           await options.onThreadInteraction?.(threadId);
+        },
+        status: async (threadId) => {
+          await options.onThreadStatusChanged?.(threadId);
         },
         usage: (threadId) => {
           options.onUsageChanged?.(threadId);
@@ -842,6 +839,10 @@ export class PeerThreadSource {
     }
   }
 
+  readThreadMarkdown(threadId: string): Promise<WebThreadMarkdownResult> {
+    return readThreadMarkdown(this.host, threadId);
+  }
+
   discard(threadId: string): void {
     const existing = this.histories.get(threadId);
     if (!existing) return;
@@ -854,6 +855,7 @@ export class PeerThreadSource {
     this.stopCatalogInvalidation();
     this.realtime.close();
     this.catalog.close();
+    this.preferences.close();
     for (const view of this.histories.values()) {
       view.retire();
       view.log.reconnectFollowers();

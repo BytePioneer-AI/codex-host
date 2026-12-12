@@ -3,12 +3,14 @@ import { PassThrough, Readable } from "node:stream";
 import {
   GROUPS_CREATE_METHOD,
   GROUPS_GET_METHOD,
+  GROUPS_READ_MESSAGES_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
   GROUPS_UPDATE_METHOD,
   GROUP_MEMORY_HARD_MAX_BYTES,
   ROLES_SAVE_METHOD,
   groupsCreateResultSchema,
   groupsGetResultSchema,
+  groupsReadMessagesResultSchema,
 } from "@codexhost/shared-contracts";
 import { expect, it, vi } from "vitest";
 import { boundDelegationToken } from "../src/bearer-token.js";
@@ -174,6 +176,46 @@ it("posts through both credential paths, supports repeated --to and stdin, and r
       code: 0,
       output: "[2] @alice (agent): Update\n@all (ignored for agents)\n",
     });
+    // Complete @alice's initial turn so @alice has no activeTurn, then post via CLI while idle
+    // and confirm cached reads through handleGroupRoomRequest pass jsonValueSchema.parse.
+    fixture.adapter.sessions[0]!.appendText("alice done");
+    fixture.adapter.sessions[0]!.succeedTurn();
+    await vi.waitFor(async () => {
+      const current = await fixture.host.handleClientRequest(GROUPS_GET_METHOD, { roomId });
+      if ("error" in current) throw new Error(current.error.message);
+      expect(
+        groupsGetResultSchema
+          .parse(current.result)
+          .messages.some((message) => message.content === "alice done"),
+      ).toBe(true);
+    });
+    const idleMemberPost = await cli(managed, [
+      "group",
+      "post",
+      roomId,
+      "--message",
+      "Idle member status update",
+    ]);
+    expect(idleMemberPost.code, idleMemberPost.error).toBe(0);
+    const currentAfterIdlePost = await fixture.host.handleClientRequest(GROUPS_GET_METHOD, {
+      roomId,
+    });
+    if ("error" in currentAfterIdlePost) throw new Error(currentAfterIdlePost.error.message);
+    const idleGetMessage = groupsGetResultSchema
+      .parse(currentAfterIdlePost.result)
+      .messages.find((message) => message.content === "Idle member status update");
+    expect(idleGetMessage).toBeDefined();
+    expect(Object.hasOwn(idleGetMessage!, "sourceTurnId")).toBe(false);
+
+    const readAfterIdlePost = await fixture.host.handleClientRequest(GROUPS_READ_MESSAGES_METHOD, {
+      roomId,
+    });
+    if ("error" in readAfterIdlePost) throw new Error(readAfterIdlePost.error.message);
+    const idleReadMessage = groupsReadMessagesResultSchema
+      .parse(readAfterIdlePost.result)
+      .messages.find((message) => message.content === "Idle member status update");
+    expect(idleReadMessage).toBeDefined();
+    expect(Object.hasOwn(idleReadMessage!, "sourceTurnId")).toBe(false);
     const noIdentity = await cli(
       { ...managed, CODEXHOST_RUNTIME_TOKEN: token, CODEXHOST_THREAD_ID: "" },
       ["group", "post", roomId, "--message", "Cannot reset epoch"],
@@ -282,7 +324,7 @@ it("explains commands without a Host and rejects conflicting post input before c
   expect(oversizedNotice.error).toContain("2000");
 });
 
-it("supports group list, member rebind, and system notices with read/dispatch/agent scoping", async () => {
+it("supports group list, member rebind, session reset, and system notices with read/dispatch/agent scoping", async () => {
   const registry = new DelegationControlRegistry();
   const fixture = createFixture({
     onDelegationApi: (api) => registry.register(api, { harnessCatalog: true }),
@@ -557,9 +599,133 @@ it("supports group list, member rebind, and system notices with read/dispatch/ag
         memberId: alice!.memberId,
         handle: "alice",
         threadId: backupThread2,
+        formerThreadIds: [alice!.threadId, backupThread],
         lastRosterVersion: 0,
       },
     });
+    const formerCallerList = await cli(aliceAgentEnv, ["group", "list", "--thread", backupThread2]);
+    expect(formerCallerList.code, formerCallerList.error).toBe(0);
+    expect(JSON.parse(formerCallerList.output)).toEqual({ rooms: [] });
+    const formerTargetList = await cli(readEnv, ["group", "list", "--thread", alice!.threadId]);
+    expect(formerTargetList.code, formerTargetList.error).toBe(0);
+    expect(JSON.parse(formerTargetList.output)).toEqual({ rooms: [] });
+    const formerPost = await cli(aliceAgentEnv, [
+      "group",
+      "post",
+      room1.roomId,
+      "--message",
+      "old",
+    ]);
+    expect(formerPost.code).not.toBe(0);
+    expect(formerPost.error).toContain("FORBIDDEN");
+
+    // Session reset permissions: read client and agent get FORBIDDEN for both the single-seat and
+    // the room-wide command; dispatch client succeeds by @handle and by memberId.
+    const readReset = await cli(readEnv, [
+      "group",
+      "member",
+      "reset",
+      room1.roomId,
+      "--member",
+      "@alice",
+    ]);
+    expect(readReset.code).not.toBe(0);
+    expect(readReset.error).toContain("FORBIDDEN");
+    const readResetAll = await cli(readEnv, ["group", "reset", room1.roomId]);
+    expect(readResetAll.code).not.toBe(0);
+    expect(readResetAll.error).toContain("FORBIDDEN");
+    const agentReset = await cli(aliceAgentEnv, [
+      "group",
+      "member",
+      "reset",
+      room1.roomId,
+      "--member",
+      alice!.memberId,
+    ]);
+    expect(agentReset.code).not.toBe(0);
+    expect(agentReset.error).toContain("FORBIDDEN");
+    const agentResetAll = await cli(aliceAgentEnv, ["group", "reset", room1.roomId]);
+    expect(agentResetAll.code).not.toBe(0);
+    expect(agentResetAll.error).toContain("FORBIDDEN");
+
+    // Malformed reset arguments are rejected before the CLI contacts the Host.
+    for (const [args, message] of [
+      [["group", "member", "reset", room1.roomId], "requires --member"],
+      [
+        ["group", "member", "reset", room1.roomId, "--member", "@alice", "--thread", backupThread],
+        "Unknown option '--thread'",
+      ],
+      [
+        ["group", "member", "reset", room1.roomId, "--member", "not a handle"],
+        "--member requires @handle or member UUID",
+      ],
+      [["group", "reset", room1.roomId, "extra"], "Provide one Group Room UUID"],
+      [["group", "reset", "not-a-uuid"], "Provide one Group Room UUID"],
+    ] as const) {
+      const rejected = await cli({}, [...args]);
+      expect(rejected.code, rejected.output).not.toBe(0);
+      expect(rejected.error).toContain(message);
+    }
+
+    const roomNow = async (roomId: string) => {
+      const got = await fixture.host.handleClientRequest(GROUPS_GET_METHOD, { roomId });
+      if ("error" in got) throw new Error(got.error.message);
+      return groupsGetResultSchema.parse(got.result).room!;
+    };
+    const beforeReset = await roomNow(room1.roomId);
+    const aliceBefore = beforeReset.members.find((m) => m.memberId === alice!.memberId)!;
+    const resetByHandle = await cli(dispatchEnv, [
+      "group",
+      "member",
+      "reset",
+      room1.roomId,
+      "--member",
+      "@Alice",
+      "--format",
+      "text",
+    ]);
+    expect(resetByHandle.code, resetByHandle.error).toBe(0);
+    const afterHandleReset = await roomNow(room1.roomId);
+    const aliceAfter = afterHandleReset.members.find((m) => m.memberId === alice!.memberId)!;
+    expect(aliceAfter.threadId).not.toBe(aliceBefore.threadId);
+    expect(aliceAfter.lastDeliveredSeq).toBe(aliceBefore.lastDeliveredSeq);
+    expect(resetByHandle.output).toBe(
+      `Reset @alice [${alice!.memberId}] in ${room1.roomId}: ${aliceBefore.threadId} -> ${aliceAfter.threadId} (pi, rosterVersion=${afterHandleReset.rosterVersion}, lastDeliveredSeq=${aliceAfter.lastDeliveredSeq})\n`,
+    );
+
+    // @bob's Thread sits in both rooms: resetting its room2 seat leaves the room1 seat untouched.
+    const [bobSeat2, carolSeat2] = room2.members;
+    const resetById = await cli(dispatchEnv, [
+      "group",
+      "member",
+      "reset",
+      room2.roomId,
+      "--member",
+      bobSeat2!.memberId,
+      "--format",
+      "compact",
+    ]);
+    expect(resetById.code, resetById.error).toBe(0);
+    const bobReset = JSON.parse(resetById.output);
+    expect(bobReset).toMatchObject({
+      previousThreadId: bob!.threadId,
+      member: { memberId: bobSeat2!.memberId, handle: "bob", lastRosterVersion: 0 },
+    });
+    expect(bobReset.member.threadId).not.toBe(bob!.threadId);
+    expect(
+      (await roomNow(room1.roomId)).members.find((m) => m.memberId === bob!.memberId)?.threadId,
+    ).toBe(bob!.threadId);
+
+    const afterSeatReset = await roomNow(room2.roomId);
+    const resetAll = await cli(dispatchEnv, ["group", "reset", room2.roomId, "--format", "text"]);
+    expect(resetAll.code, resetAll.error).toBe(0);
+    expect(resetAll.output.split("\n")[0]).toBe(`Reset 2 member session(s) in ${room2.roomId}`);
+    for (const seat of [bobSeat2!, carolSeat2!]) {
+      expect(resetAll.output).toContain(`reset: @${seat.displayName} [${seat.memberId}]`);
+    }
+    const afterResetAll = await roomNow(room2.roomId);
+    expect(afterResetAll.rosterVersion).toBe(afterSeatReset.rosterVersion + 2);
+    expect(afterResetAll.members.map((m) => m.threadId)).not.toContain(bobReset.member.threadId);
 
     // Shared room memory CLI: read/dispatch/agent scoping, optimistic locking, stdin, and --clear.
     const initialMem = await cli(readEnv, ["group", "memory", "read", room1.roomId]);
@@ -581,26 +747,28 @@ it("supports group list, member rebind, and system notices with read/dispatch/ag
     expect(readClientWrite.code).not.toBe(0);
     expect(readClientWrite.error).toContain("FORBIDDEN");
 
-    // Non-member agent (@carol in room2) cannot read or update room1 memory.
+    // The credential is valid, but its thread never held a seat in room1 and has left room2.
     const carolAgentEnv = {
       ...environment,
       CODEXHOST_RUNTIME_ENDPOINT: internal.endpoint,
       CODEXHOST_RUNTIME_TOKEN: boundDelegationToken(token, carol.threadId),
     };
-    const outsiderRead = await cli(carolAgentEnv, ["group", "memory", "read", room1.roomId]);
-    expect(outsiderRead.code).not.toBe(0);
-    expect(outsiderRead.error).toContain("FORBIDDEN");
+    for (const { roomId } of [room1, room2]) {
+      const outsiderRead = await cli(carolAgentEnv, ["group", "memory", "read", roomId]);
+      expect(outsiderRead.code).not.toBe(0);
+      expect(outsiderRead.error).toContain("FORBIDDEN");
 
-    const outsiderUpdate = await cli(carolAgentEnv, [
-      "group",
-      "memory",
-      "update",
-      room1.roomId,
-      "--content",
-      "outsider write",
-    ]);
-    expect(outsiderUpdate.code).not.toBe(0);
-    expect(outsiderUpdate.error).toContain("FORBIDDEN");
+      const outsiderUpdate = await cli(carolAgentEnv, [
+        "group",
+        "memory",
+        "update",
+        roomId,
+        "--content",
+        "outsider write",
+      ]);
+      expect(outsiderUpdate.code).not.toBe(0);
+      expect(outsiderUpdate.error).toContain("FORBIDDEN");
+    }
 
     // Room member agent (@bob) can update via stdin and read back in text format.
     const bobAgentEnv = {
@@ -750,6 +918,8 @@ it("rejects unbound shared runtime token posting when multiple native Codex Thre
     updateMemoryFromCli: vi.fn(),
     postFromCli: vi.fn(),
     rebindMemberFromCli: vi.fn(),
+    resetMember: vi.fn(),
+    resetMembers: vi.fn(),
     activeNativeThreadIds: () => ["native-1", "native-2"],
   };
   expect(() =>

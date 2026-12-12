@@ -6,6 +6,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  inspectRendererForkContract,
   installRendererForkControl,
   openRendererThread,
   rendererForkTargetFromButton,
@@ -385,5 +386,295 @@ describe("Renderer external Thread Fork control", () => {
     expect(dom.emit(target())).toBe(false);
     control.dispose();
     expect(dom.listener).toBeNull();
+  });
+
+  it("intercepts a Radix Portal Fork menuitem for projectless external Threads and replays official Threads", async () => {
+    class FakeNode {}
+    class FakeElement extends FakeNode {
+      attributes = new Map<string, string>();
+      isConnected = true;
+      getAttribute(name: string): string | null {
+        return this.attributes.get(name) ?? null;
+      }
+      closest(selector: string): FakeElement | null {
+        if (
+          selector
+            .split(",")
+            .map((part) => part.trim())
+            .some(
+              (part) =>
+                (part === '[role="menuitem"]' && this.getAttribute("role") === "menuitem") ||
+                (part === "button" && this.getAttribute("data-tag") === "button"),
+            )
+        ) {
+          return this;
+        }
+        return null;
+      }
+    }
+    class FakeHTMLElement extends FakeElement {
+      onClick?: () => void;
+      click(): void {
+        this.onClick?.();
+      }
+    }
+
+    const listeners: Array<(event: MouseEvent) => void> = [];
+    const derivedRow = sidebarRow("derived-thread", "local");
+    vi.stubGlobal("Node", FakeNode);
+    vi.stubGlobal("Element", FakeElement);
+    vi.stubGlobal("HTMLElement", FakeHTMLElement);
+    vi.stubGlobal("document", {
+      addEventListener: (
+        type: string,
+        listener: (event: MouseEvent) => void,
+        capture?: boolean,
+      ) => {
+        if (type === "click" && capture) listeners.push(listener);
+      },
+      removeEventListener: (
+        type: string,
+        listener: (event: MouseEvent) => void,
+        capture?: boolean,
+      ) => {
+        if (type === "click" && capture) {
+          const index = listeners.indexOf(listener);
+          if (index >= 0) listeners.splice(index, 1);
+        }
+      },
+      querySelectorAll: () => [derivedRow],
+      documentElement: {},
+    });
+
+    const dispatchClick = (targetElement: FakeHTMLElement) => {
+      let defaultPrevented = false;
+      let stopped = false;
+      const event = {
+        target: targetElement,
+        preventDefault: () => {
+          defaultPrevented = true;
+        },
+        stopImmediatePropagation: () => {
+          stopped = true;
+        },
+      } as unknown as MouseEvent;
+      for (const listener of [...listeners]) {
+        listener(event);
+        if (stopped) break;
+      }
+      return { defaultPrevented, stopped };
+    };
+
+    const portalMenuItem = (
+      input: {
+        useOwnerFork?: boolean;
+        conversationId?: string | null;
+        extraConversationId?: string;
+        turnId?: string | null;
+        hostId?: string;
+        isProjectlessConversation?: boolean | null;
+        extraOnFork?: boolean;
+      } = {},
+    ) => {
+      const item = new FakeHTMLElement();
+      item.attributes.set("role", "menuitem");
+      const onFork = vi.fn();
+      const onSelect = input.useOwnerFork === false ? vi.fn() : onFork;
+      const replyOwner = {
+        type: () => null,
+        memoizedProps: {
+          ...(input.conversationId === null
+            ? {}
+            : { conversationId: input.conversationId ?? "source-thread" }),
+          ...(input.turnId === null ? {} : { turnId: input.turnId ?? "source-turn" }),
+          hostId: input.hostId ?? "local",
+          ...(input.isProjectlessConversation === null
+            ? {}
+            : { isProjectlessConversation: input.isProjectlessConversation ?? true }),
+        },
+        return: input.extraConversationId
+          ? {
+              type: () => null,
+              memoizedProps: { conversationId: input.extraConversationId },
+              return: null,
+            }
+          : null,
+      };
+      const actionMenuOwner = {
+        type: () => null,
+        memoizedProps: { onFork },
+        return: input.extraOnFork
+          ? { type: () => null, memoizedProps: { onFork: vi.fn() }, return: replyOwner }
+          : replyOwner,
+      };
+      const radixItemWrapper = {
+        type: () => null,
+        memoizedProps: { onSelect, "aria-busy": undefined },
+        return: {
+          type: () => null,
+          memoizedProps: { onOpenChange: vi.fn() },
+          return: actionMenuOwner,
+        },
+      };
+      Object.defineProperty(item, "__reactFiber$test", {
+        value: {
+          type: "div",
+          memoizedProps: { role: "menuitem", onClick: vi.fn() },
+          return: radixItemWrapper,
+        },
+      });
+      return item;
+    };
+
+    // 1. Projectless external Thread Fork menuitem is intercepted and opens the derived Thread.
+    const externalClient = clientWith({
+      owner: "external",
+      harnessId: "pi",
+      transportModelId: "codexhost/pi-native",
+      history: { fork: true, forkAcrossCwd: true, rollbackLastTurn: false },
+      locked: true,
+    });
+    const externalControl = installRendererForkControl({ getClient: () => externalClient });
+    const forkItem = portalMenuItem();
+    expect(dispatchClick(forkItem)).toEqual({ defaultPrevented: true, stopped: true });
+    await settle();
+    expect(externalClient.forkThread).toHaveBeenCalledWith({
+      threadId: "source-thread",
+      lastTurnId: "source-turn",
+    });
+    expect(derivedRow.click).toHaveBeenCalledOnce();
+
+    // 2. Sibling menuitems (e.g. Auto-review / Skills / Memory) and invalid/ambiguous Fibers are ignored.
+    const negativeItems = [
+      portalMenuItem({ useOwnerFork: false }),
+      portalMenuItem({ conversationId: null }),
+      portalMenuItem({ extraConversationId: "other-thread" }),
+      portalMenuItem({ turnId: null }),
+      portalMenuItem({ hostId: "remote-1" }),
+      portalMenuItem({ isProjectlessConversation: null }),
+      portalMenuItem({ extraOnFork: true }),
+    ];
+    for (const item of negativeItems) {
+      expect(dispatchClick(item)).toEqual({ defaultPrevented: false, stopped: false });
+    }
+    await settle();
+    expect(externalClient.forkThread).toHaveBeenCalledTimes(1);
+    externalControl.dispose();
+
+    // 3. Official Codex Thread replays the click on the menuitem without looping.
+    const officialClient = clientWith({ owner: "codex", locked: true });
+    const officialControl = installRendererForkControl({ getClient: () => officialClient });
+    const officialItem = portalMenuItem();
+    const replayOutcomes: Array<{ defaultPrevented: boolean; stopped: boolean }> = [];
+    officialItem.onClick = () => {
+      replayOutcomes.push(dispatchClick(officialItem));
+    };
+    expect(dispatchClick(officialItem)).toEqual({ defaultPrevented: true, stopped: true });
+    await settle();
+    expect(replayOutcomes).toEqual([{ defaultPrevented: false, stopped: false }]);
+    expect(officialClient.forkThread).not.toHaveBeenCalled();
+    officialControl.dispose();
+  });
+
+  it("counts the collapsed More actions menu trigger as verified in contract inspection without intercepting it", () => {
+    const onFork = vi.fn();
+    const replyOwner = {
+      type: () => null,
+      memoizedProps: {
+        conversationId: "source-thread",
+        turnId: "source-turn",
+        hostId: "local",
+        isProjectlessConversation: false,
+      },
+      return: null,
+    };
+    const actionRowOwner = {
+      type: () => null,
+      memoizedProps: {
+        onFork,
+        copyText: "reply",
+        reportEntityType: "thread",
+      },
+      return: replyOwner,
+    };
+    const menuOwner = {
+      type: () => null,
+      memoizedProps: {
+        onFork,
+        forkDisabled: false,
+        forkLabel: "Branch in new chat",
+        isForking: false,
+      },
+      return: actionRowOwner,
+    };
+    const annotation = {
+      getAttribute: (name: string) =>
+        name === "data-response-annotation-conversation" ? "source-thread" : null,
+    };
+    const turn = {
+      getAttribute: (name: string) =>
+        name === "data-content-search-turn-key" ? "source-turn" : null,
+    };
+    const makeButton = (
+      attrs: Record<string, string>,
+      fiber: Record<string, unknown>,
+    ): HTMLButtonElement => {
+      const button = {
+        getAttribute: (name: string) => attrs[name] ?? null,
+        closest(selector: string) {
+          if (selector === "[data-response-annotation-conversation]") return annotation;
+          if (selector === "[data-content-search-turn-key]") return turn;
+          return null;
+        },
+      } as unknown as HTMLButtonElement;
+      Object.defineProperty(button, "__reactFiber$test", { value: fiber });
+      return button;
+    };
+
+    const copyButton = makeButton(
+      {},
+      {
+        type: "button",
+        memoizedProps: { "aria-busy": undefined },
+        return: { type: () => null, memoizedProps: { onCopy: vi.fn() }, return: menuOwner },
+      },
+    );
+    const otherMenuTrigger = makeButton(
+      { "aria-haspopup": "menu" },
+      {
+        type: "button",
+        memoizedProps: { "aria-haspopup": "menu" },
+        return: actionRowOwner,
+      },
+    );
+    const moreActionsTrigger = makeButton(
+      { "aria-haspopup": "menu" },
+      {
+        type: "button",
+        memoizedProps: { "aria-haspopup": "menu" },
+        return: {
+          type: () => null,
+          memoizedProps: { onOpenChange: vi.fn() },
+          return: menuOwner,
+        },
+      },
+    );
+
+    const responseNode = {
+      querySelectorAll: (selector: string) =>
+        selector === "button" ? [copyButton, otherMenuTrigger, moreActionsTrigger] : [],
+    };
+    const root = {
+      querySelectorAll: (selector: string) =>
+        selector === "[data-response-annotation-conversation]" ? [responseNode] : [],
+    } as unknown as ParentNode;
+
+    // More actions trigger is not a direct Fork button, so clicking it is never intercepted as Fork.
+    expect(rendererForkTargetFromButton(moreActionsTrigger)).toBeNull();
+    expect(inspectRendererForkContract(root)).toEqual({
+      annotatedResponseCount: 1,
+      candidateButtonCount: 3,
+      verifiedButtonCount: 1,
+    });
   });
 });

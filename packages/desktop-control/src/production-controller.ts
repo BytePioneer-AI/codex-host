@@ -68,8 +68,26 @@ const TRANSIENT_INSTALL_RETRY_MS = 250;
 const RECOVERY_RETRY_INITIAL_MS = 30_000;
 const RECOVERY_RETRY_MAX_MS = 300_000;
 const REMOTE_CONNECTION_RECOVERY_INTERVAL_MS = 5_000;
+const REMOTE_CONNECTION_STEADY_INTERVAL_MS = 60_000;
 // Below `npm stop`'s 10s exit bound, so a stuck Renderer evaluation cannot hold the controller.
 const SHUTDOWN_OPERATION_WAIT_MS = 3_000;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isRemoteConnectionsSteady(reply: unknown): boolean {
+  if (!isRecord(reply) || !Array.isArray(reply.result)) return false;
+  return reply.result.every((item) => {
+    if (!isRecord(item)) return false;
+    if (item.state === "connected") return true;
+    if (item.state !== "disconnected") return false;
+    if (item.autoConnect === false) return true;
+    const discovered =
+      typeof item.hostId === "string" && item.hostId.startsWith("remote-ssh-discovered:");
+    return discovered && item.autoConnect !== true;
+  });
+}
 
 async function settleWithin(promise: Promise<unknown>, milliseconds: number): Promise<void> {
   let timer: NodeJS.Timeout | undefined;
@@ -256,6 +274,9 @@ export async function runDesktopController(
         )
       : undefined;
   let session: RendererCdpControlSession | undefined;
+  let sessionInvalidated = false;
+  let wakeMonitor: (() => void) | undefined;
+  let unsubscribeSessionInvalidate: (() => void) | undefined;
   let nextRecoveryAt = 0;
   let recoveryDelayMs = RECOVERY_RETRY_INITIAL_MS;
   const status = createRendererStatusReporter(
@@ -317,19 +338,57 @@ export async function runDesktopController(
           );
         return undefined;
       })
+      .then((reply) => {
+        if (!signal.aborted && session === current && isRemoteConnectionsSteady(reply)) {
+          nextRemoteRecoveryAt = now() + REMOTE_CONNECTION_STEADY_INTERVAL_MS;
+        }
+      })
       .catch(() => undefined)
       .finally(() => {
         remoteRecovery = undefined;
       });
   };
+  const setSession = (next: RendererCdpControlSession | undefined): void => {
+    unsubscribeSessionInvalidate?.();
+    unsubscribeSessionInvalidate = undefined;
+    session = next;
+    nextRemoteRecoveryAt = 0;
+    if (next?.onInvalidate) {
+      unsubscribeSessionInvalidate = next.onInvalidate(() => {
+        sessionInvalidated = true;
+        wakeMonitor?.();
+      });
+    }
+  };
   const resetSession = (): void => {
+    unsubscribeSessionInvalidate?.();
+    unsubscribeSessionInvalidate = undefined;
+    sessionInvalidated = false;
     session?.close();
     session = undefined;
   };
   const ensureSession = async (): Promise<RendererCdpControlSession> => {
-    if (!session) session = await createSession();
-    else await session.ensureInstalled();
+    if (!session) {
+      const created = await createSession();
+      setSession(created);
+      return created;
+    }
+    await session.ensureInstalled();
     return session;
+  };
+  /** Waits one monitor interval, or less when the Renderer Session is invalidated. */
+  const waitForMonitorCycle = async (): Promise<void> => {
+    if (!sessionInvalidated) {
+      const woken = new Promise<void>((resolve) => {
+        wakeMonitor = resolve;
+      });
+      try {
+        await Promise.race([dependencies.sleep(dependencies.monitorIntervalMs), woken]);
+      } finally {
+        wakeMonitor = undefined;
+      }
+    }
+    sessionInvalidated = false;
   };
   const recoverSession = async (): Promise<RendererCdpControlSession> => {
     try {
@@ -386,17 +445,18 @@ export async function runDesktopController(
     await useSession(async () => {
       if (session) return;
       try {
-        session = await createSession();
+        const created = await createSession();
+        setSession(created);
         recordRecoverySuccess();
-        restoreRemoteConnections(session);
+        restoreRemoteConnections(created);
       } catch (error) {
         startupTrace("initial Renderer Session unavailable", error);
-        session = undefined;
+        setSession(undefined);
         recordRecoveryFailure(error);
       }
     });
     while (!signal.aborted) {
-      await dependencies.sleep(dependencies.monitorIntervalMs);
+      await waitForMonitorCycle();
       if (signal.aborted) continue;
       await useSession(async () => {
         if (!session && now() < nextRecoveryAt) return;

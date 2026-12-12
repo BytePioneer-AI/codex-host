@@ -162,6 +162,21 @@ describe("Injected text held for the next Turn", () => {
     expect((await reopened.listOfficialRoleSnapshots()).size).toBe(0);
     expect(warnings.some((entry) => entry.includes("native-corrupt.json"))).toBe(true);
     expect(warnings.some((entry) => entry.includes("native-future.json"))).toBe(true);
+
+    // Repeated listOfficialRoleSnapshots reuses cached directory state without re-emitting parse diagnostics,
+    // and invalidates immediately on saveOfficialRoleSnapshot / removeOfficialRoleSnapshot.
+    const warnCountBefore = warnings.length;
+    expect((await reopened.listOfficialRoleSnapshots()).size).toBe(0);
+    expect(warnings.length).toBe(warnCountBefore);
+    await reopened.saveOfficialRoleSnapshot("native-valid", {
+      slug: "reviewer",
+      name: "Reviewer",
+      avatar: "builtin:reviewer-otter",
+      accentColor: "sage",
+    });
+    expect((await reopened.listOfficialRoleSnapshots()).get("native-valid")?.slug).toBe("reviewer");
+    await reopened.removeOfficialRoleSnapshot("native-valid");
+    expect((await reopened.listOfficialRoleSnapshots()).has("native-valid")).toBe(false);
   });
 
   it("keeps the prefix of every Turn that delivered injected text", async () => {

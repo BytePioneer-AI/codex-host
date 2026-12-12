@@ -3,7 +3,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Switch } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type { WebAccessState, WebBackgroundState } from "@codexhost/shared-contracts";
-import { accessTokenApi } from "./api.ts";
+import { useConnectDevicesAdapter } from "./connect-devices-host-adapter.ts";
 import css from "./ConnectDevicesSection.module.css";
 
 type Translate = PropsLocale<"codexhostImport">["t"];
@@ -21,6 +21,7 @@ export function useDirectRestart(
   restored: (data: WebAccessState) => void,
   timeoutMessage: string,
 ): DirectRestart {
+  const adapter = useConnectDevicesAdapter();
   const [target, setTarget] = useState<boolean | null>(null);
   const [error, setError] = useState<string>();
   useEffect(() => {
@@ -30,7 +31,7 @@ export function useDirectRestart(
     let timer: ReturnType<typeof setTimeout>;
     const check = async () => {
       try {
-        const data = await accessTokenApi.get();
+        const data = await adapter.accessToken.get();
         if (cancelled) return;
         if (data.background?.lan === target) {
           restored(data);
@@ -40,7 +41,7 @@ export function useDirectRestart(
       } catch (cause) {
         if (cancelled) return;
         // Connection failures are expected while the supervisor restarts Web.
-        if (!(cause instanceof TypeError)) {
+        if (!adapter.isTransientRestartError(cause)) {
           setError(cause instanceof Error ? cause.message : String(cause));
           setTarget(null);
           return;
@@ -63,7 +64,7 @@ export function useDirectRestart(
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [target, restored, timeoutMessage]);
+  }, [adapter, target, restored, timeoutMessage]);
   return { target, error, start: setTarget, fail: setError };
 }
 
@@ -78,6 +79,7 @@ export function AutostartControl({
   restored: (data: WebAccessState) => void;
   t: Translate;
 }): ReactNode {
+  const adapter = useConnectDevicesAdapter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   return (
@@ -100,10 +102,10 @@ export function AutostartControl({
         onChange={(enabled) => {
           setBusy(true);
           setError(undefined);
-          void accessTokenApi
+          void adapter.accessToken
             .autostart(enabled)
             .then(async () => {
-              restored(await accessTokenApi.get());
+              restored(await adapter.accessToken.get());
             })
             .catch((cause: unknown) => {
               setError(cause instanceof Error ? cause.message : String(cause));

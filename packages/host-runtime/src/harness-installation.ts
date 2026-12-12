@@ -162,7 +162,8 @@ export async function handleHarnessInstallation(
           ? installation("check")
           : installation("check", confirmedVersion));
         const validated = harnessInstallationStateSchema.parse(raw);
-        writeCachedCheck(harnessId, adapter, globalGeneration, generation, validated);
+        if (adapters.get(harnessId) === adapter)
+          writeCachedCheck(harnessId, adapter, globalGeneration, generation, validated);
         return validated;
       })();
       checkState.inFlight = { globalGeneration, generation, promise: checkPromise };
@@ -181,7 +182,8 @@ export async function handleHarnessInstallation(
         const inspection = await adapter.inspect({ refresh: true });
         if (inspection.status !== "notInstalled")
           throw new Error("Harness is already installed or its state is uncertain");
-        if (!install) throw new Error("Installation capability unavailable");
+        if (!install || adapters.get(harnessId) !== adapter)
+          throw new Error("Installation capability unavailable");
         await install();
         return harnessInstallationStateSchema.parse(await installation("check"));
       })();

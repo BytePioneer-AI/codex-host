@@ -229,7 +229,7 @@ it("starts once before any clients connect and shares the process and settings a
   await updateHostExtensionConfiguration(dataDir, { id: "desktop-first", action: "enable" });
   await updateHostExtensionConfiguration(dataDir, { id: "sample", action: "enable" });
   const { host, close } = startHost();
-  await expect.poll(journal).toMatch(/^start 1 \d+\n$/u);
+  await expect.poll(journal, { timeout: 5_000 }).toMatch(/^start 1 \d+\n$/u);
   const pid = Number((await journal()).trim().split(" ").at(-1));
   assert(host.hostExtensions, "Expected the local Host extension manager");
   const viewer = startHost({ manager: host.hostExtensions });
@@ -1739,5 +1739,211 @@ it("gates operation field for legacy list RPC, validates concurrent update param
     state: "failed",
     targetVersion: "2.0.0",
     interruptedByShutdown: true,
+  });
+});
+
+it("caches discovery across repeated list and snapshot calls while detecting disk tampering", async () => {
+  const png = Buffer.from("89504e470d0a1a0a", "hex");
+  const installed = await installHostExtension({
+    dataDir,
+    source: await source(
+      "sample",
+      {
+        version: "1.0.0",
+        backend: { apiVersion: 1, entry: "worker.mjs" },
+        page: { apiVersion: 1, entry: "page.mjs" },
+        icon: "icon.png",
+        screenshots: ["shot.png"],
+      },
+      {
+        "worker.mjs": backend("1.0.0"),
+        "page.mjs": "export function mount() {}",
+        "icon.png": png,
+        "shot.png": png,
+      },
+    ),
+  });
+  await updateHostExtensionConfiguration(dataDir, { action: "enable", id: "sample" });
+
+  const manager = new HostExtensionManager(dataDir, () => undefined);
+  cleanup.push(() => manager.close());
+  await manager.start();
+
+  // Repeated snapshot() and list() calls return accurate metadata/icons.
+  const snap1 = await manager.snapshot();
+  const snap2 = await manager.snapshot();
+  expect(snap1).toEqual(snap2);
+  expect(snap1.extensions).toMatchObject([
+    {
+      id: "sample",
+      activationId: installed.activationId,
+      digest: installed.digest,
+      settingsRevision: 0,
+    },
+  ]);
+
+  const list1 = await manager.list();
+  const list2 = await manager.list();
+  expect(list1).toEqual(list2);
+  expect(list1.extensions).toMatchObject([
+    {
+      id: "sample",
+      state: "valid",
+      enabled: true,
+      backendState: "running",
+      iconDataUrl: `data:image/png;base64,${png.toString("base64")}`,
+    },
+  ]);
+  const listedEntry = list1.extensions[0];
+  expect(
+    listedEntry?.state === "valid" ? listedEntry.screenshotDataUrls : undefined,
+  ).toBeUndefined();
+
+  // Settings updates are still reflected immediately on cached snapshot().
+  await manager.settingsSet({
+    id: "sample",
+    activationId: installed.activationId,
+    expectedSettingsRevision: 0,
+    values: { theme: "dark" },
+  });
+  expect((await manager.snapshot()).extensions[0]).toMatchObject({ settingsRevision: 1 });
+
+  // Disk tampering inside the generation directory invalidates the stat cache immediately.
+  await writeFile(path.join(installed.directory, "page.mjs"), "tampered content");
+  const afterTamperList = await manager.list();
+  expect(afterTamperList.extensions).toMatchObject([
+    {
+      id: "sample",
+      state: "invalid",
+      error: expect.stringContaining("digest mismatch"),
+    },
+  ]);
+  expect((await manager.snapshot()).extensions).toEqual([]);
+});
+
+it("runs backend invoke concurrently without blocking on slow downloads and serializes behind lifecycle mutations", async () => {
+  const slowWorker = `
+export async function activate(ctx) {
+  const pid = process.pid;
+  ctx.handle('probe', async () => ({ pid }));
+  return () => new Promise((resolve) => setTimeout(resolve, 60));
+}`;
+  const installed = await installHostExtension({
+    dataDir,
+    source: await source(
+      "sample",
+      {
+        version: "1.0.0",
+        backend: { apiVersion: 1, entry: "worker.mjs" },
+      },
+      { "worker.mjs": slowWorker },
+    ),
+  });
+  await updateHostExtensionConfiguration(dataDir, { action: "enable", id: "sample" });
+
+  const slowZip = makeZip([
+    {
+      name: "pkg/manifest.json",
+      data: JSON.stringify({
+        manifestVersion: 2,
+        id: "slow-ext",
+        version: "1.0.0",
+        name: { en: "Slow", "zh-CN": "慢" },
+        description: { en: "Slow", "zh-CN": "慢" },
+        page: { apiVersion: 1, entry: "page.mjs" },
+      }),
+    },
+    { name: "pkg/page.mjs", data: "export function mount() {}" },
+  ]);
+  const slowUrl = "https://github.com/BytePioneer-AI/slow-ext/releases/download/v1.0.0/slow.zip";
+  const slowStarted = Promise.withResolvers<undefined>();
+  const releaseSlow = Promise.withResolvers<undefined>();
+
+  vi.stubEnv("CODEXHOST_DESKTOP_EXTENSIONS_STATS_URL", "off");
+  vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+    const href = String(input);
+    if (href === HOST_EXTENSION_CATALOG_URL || href === HOST_EXTENSION_CATALOG_MIRROR_URL) {
+      return Response.json({
+        schemaVersion: 2,
+        generatedAt: "2026-12-01T00:00:00.000Z",
+        extensions: [
+          {
+            id: "slow-ext",
+            version: "1.0.0",
+            format: "codexhost",
+            targets: ["desktop", "web"],
+            apis: { page: 1 },
+            name: { en: "Slow", "zh-CN": "慢" },
+            description: { en: "Slow", "zh-CN": "慢" },
+            author: "BytePioneer-AI",
+            repository: "https://github.com/BytePioneer-AI/slow-ext",
+            downloadUrl: slowUrl,
+            sha256: createHash("sha256").update(slowZip).digest("hex"),
+          },
+        ],
+      });
+    }
+    if (href === slowUrl) {
+      slowStarted.resolve(undefined);
+      await new Promise<void>((resolve, reject) => {
+        init?.signal?.addEventListener(
+          "abort",
+          () => reject(init.signal?.reason ?? new Error("aborted")),
+          { once: true },
+        );
+        void releaseSlow.promise.then(() => resolve());
+      });
+      return new Response(Uint8Array.from(slowZip));
+    }
+    throw new Error(`Unexpected fetch: ${href}`);
+  });
+
+  const manager = new HostExtensionManager(dataDir, () => undefined);
+  cleanup.push(() => manager.close());
+  await manager.start();
+
+  const slowInstall = manager.install({ source: { type: "catalog", id: "slow-ext" } });
+  await slowStarted.promise;
+
+  // Concurrent invoke(), snapshot(), and list() calls all complete while slow-ext download is held.
+  const [snap, list, ...invokes] = await Promise.all([
+    manager.snapshot(),
+    manager.list(),
+    ...Array.from({ length: 10 }, (_, idx) =>
+      manager.invoke({
+        id: "sample",
+        ...(idx % 2 === 0 ? { activationId: installed.activationId } : {}),
+        method: "probe",
+      }),
+    ),
+  ]);
+  expect(snap.extensions).toHaveLength(1);
+  expect(list.extensions).toHaveLength(1);
+  const pids = new Set(invokes.map((entry) => (entry as { pid: number }).pid));
+  expect(pids.size).toBe(1);
+
+  releaseSlow.resolve(undefined);
+  await slowInstall;
+
+  // Lifecycle mutation (disable) blocks fast-path invoke so concurrent invoke sees inactive state.
+  const currentRevision = (await manager.list()).configuration.revision;
+  const disabling = manager.select({
+    action: "disable",
+    id: "sample",
+    expectedRevision: currentRevision,
+  });
+  const invokeDuringDisable = manager.invoke({
+    id: "sample",
+    activationId: installed.activationId,
+    method: "probe",
+  });
+  const [disableResult, invokeResult] = await Promise.allSettled([disabling, invokeDuringDisable]);
+  expect(disableResult).toMatchObject({
+    status: "fulfilled",
+    value: { state: "saved", configuration: { enabled: ["slow-ext"] } },
+  });
+  expect(invokeResult).toMatchObject({
+    status: "rejected",
+    reason: expect.objectContaining({ message: "Extension backend is not active" }),
   });
 });

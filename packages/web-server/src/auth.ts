@@ -21,7 +21,7 @@ const FAILURE_LIMIT = 10;
 const FAILURE_WINDOW_MS = 60_000;
 /** Static shell assets carry no data, so they load without a token and never count as failures. */
 const PUBLIC_ASSET =
-  /^\/(assets\/.*|favicon[^/]*\.svg|manifest\.webmanifest|apple-touch-icon\.png|icon-\d+\.png|sw\.js)$/u;
+  /^\/(assets\/.*|favicon[^/]*\.(?:svg|ico|png)|manifest\.webmanifest|apple-touch-icon(?:-\d+x\d+)?(?:-precomposed)?\.png|icon-\d+\.png|sw\.js)$/u;
 
 /** Credential id of the local token; the access token uses its own id. */
 export const LOCAL_CREDENTIAL = "local";
@@ -205,16 +205,21 @@ export class AccessAuth {
    * @returns the credential; otherwise the socket has been answered and closed.
    * A signaling upgrade tracks its session instead, so revocation stops direct writes first.
    */
-  admitUpgrade(request: IncomingMessage, socket: Duplex, trackSocket = true): string | undefined {
+  admitUpgrade(
+    request: IncomingMessage,
+    socket: Duplex,
+    trackSocket = true,
+    bearerOnly = false,
+  ): string | undefined {
     const presented = presentedToken(request, this.trust.secure(request));
-    const credential =
-      presented === undefined ? undefined : this.credentialFor(presented.token, request);
+    const allowedSource = presented !== undefined && (!bearerOnly || presented.source === "bearer");
+    const credential = allowedSource ? this.credentialFor(presented.token, request) : undefined;
     if (credential !== undefined) {
       if (trackSocket) this.connections.track(credential, socket);
       this.trust.authenticated(request);
       return credential;
     }
-    const status = presented === undefined ? 401 : this.countFailure(request);
+    const status = !allowedSource ? 401 : this.countFailure(request);
     socket.write(
       `HTTP/1.1 ${status === 429 ? "429 Too Many Requests" : "401 Unauthorized"}\r\nConnection: close\r\n\r\n`,
     );

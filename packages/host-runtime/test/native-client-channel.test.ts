@@ -949,6 +949,68 @@ it("resumes again after archive/unarchive and after thread/closed", async () => 
   expect(request.mock.calls.filter(([method]) => method === "thread/resume")).toHaveLength(3);
 });
 
+it("invalidates the parent catalog when a listed child unloads before first opening", async () => {
+  const events = new ClientChannelEvents();
+  const observed: unknown[] = [];
+  events.subscribe((event) => observed.push(event));
+  const channel = new NativeClientChannel({
+    events,
+    request: async () => ({
+      result: { data: [{ ...thread, attachedToThreadId: "parent" }], nextCursor: null },
+    }),
+    respond: async () => {},
+  });
+  await channel.request("thread/list", {});
+  observed.length = 0;
+  channel.observeMessage({
+    method: "thread/status/changed",
+    params: { threadId: thread.id, status: { type: "notLoaded" } },
+  });
+  expect(observed).toEqual([
+    expect.objectContaining({
+      type: "related-threads-changed",
+      parentId: "parent",
+      childId: thread.id,
+      kind: "sidechat",
+    }),
+  ]);
+});
+
+it("clears subscriptions on notLoaded status without emitting a Web change event or resuming for queue/list", async () => {
+  const { channel, events, request } = snapshotChannel();
+  const emitted: Array<{ threadId: string; method: string }> = [];
+  events.subscribe((event) => emitted.push({ threadId: event.threadId, method: event.method }));
+  await channel.snapshot("native-thread", {});
+  emitted.length = 0;
+
+  channel.observeMessage({
+    method: "thread/status/changed",
+    params: { threadId: "native-thread", status: { type: "notLoaded" } },
+  });
+  expect(emitted).toEqual([]);
+
+  request.mockClear();
+  request.mockResolvedValueOnce({ result: { data: [] } });
+  await channel.request("thread/queue/list", { threadId: "native-thread" });
+  expect(request.mock.calls.map(([method]) => method)).toEqual(["thread/queue/list"]);
+
+  channel.observeMessage({
+    method: "thread/status/changed",
+    params: { threadId: "native-thread", status: { type: "active" } },
+  });
+  expect(emitted).toEqual([{ threadId: "native-thread", method: "thread/status/changed" }]);
+
+  // Next snapshot must re-resume because notLoaded cleared #resumedThreads.
+  request.mockClear();
+  request.mockImplementation(async (method) => {
+    if (method === "thread/resume" || method === "thread/read") return { result: { thread } };
+    if (method === "thread/turns/list") return { result: { data: [], nextCursor: null } };
+    return { result: {} };
+  });
+  await channel.snapshot("native-thread", {});
+  expect(request.mock.calls.map(([method]) => method)).toContain("thread/resume");
+});
+
 it("rejects repeated responses after delivery failed instead of reporting resolved or resending", async () => {
   const respond = vi.fn(async () => {
     throw new Error("Synthetic transport failure");

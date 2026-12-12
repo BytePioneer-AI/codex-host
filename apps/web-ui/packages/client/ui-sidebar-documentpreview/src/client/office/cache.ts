@@ -201,10 +201,14 @@ export class OfficePreviewCache {
     signal.throwIfAborted();
     const scope = this.resolveScope(file);
     let localGeneration: OfficeToPdfGeneration | undefined;
+    const query = scope.useHostGeneration ? ++this.generationQuery : undefined;
+    const [generation, metadata] = await Promise.all([
+      query === undefined ? undefined : this.currentGeneration(signal),
+      this.stat(file, signal),
+    ]);
+    signal.throwIfAborted();
     if (scope.useHostGeneration) {
-      const query = ++this.generationQuery;
-      const generation = await this.currentGeneration(signal);
-      signal.throwIfAborted();
+      if (generation === undefined || query === undefined) throw this.superseded;
       if (!generation.ok) return generation;
       if (query < this.acceptedQuery && generation.value !== this.generation) throw this.superseded;
       this.acceptedQuery = Math.max(query, this.acceptedQuery);
@@ -214,8 +218,6 @@ export class OfficePreviewCache {
       }
       localGeneration = generation.value;
     }
-    const metadata = await this.stat(file, signal);
-    signal.throwIfAborted();
     if (!metadata.ok) return metadata;
     if (scope.useHostGeneration && localGeneration !== this.generation) throw this.superseded;
     const key = JSON.stringify([

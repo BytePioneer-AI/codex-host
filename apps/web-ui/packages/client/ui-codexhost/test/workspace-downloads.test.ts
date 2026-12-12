@@ -522,4 +522,128 @@ describe("WorkspaceDownloadManager", () => {
     expect(mgr.getSnapshot().items.find((i) => i.id === errId)?.phase).toBe("cancelled");
     mgr.dispose();
   });
+
+  test("Relay v2 No-SW streams oversized files via showSaveFilePicker instead of native handoff", async () => {
+    const written: Uint8Array[] = [];
+    let closed = false;
+    const triggerNative = vi.fn();
+    const picker = vi.fn(async () => ({
+      createWritable: async () => ({
+        write: async (chunk: Uint8Array<ArrayBuffer> | Blob) => {
+          written.push(chunk instanceof Blob ? new Uint8Array(await chunk.arrayBuffer()) : chunk);
+        },
+        close: async () => {
+          closed = true;
+        },
+      }),
+    }));
+    const fetchSpy = vi.fn(async () =>
+      makeStreamResponse([new Uint8Array([1, 2, 3]), new Uint8Array([4, 5])], {
+        "content-length": "5",
+      }),
+    );
+
+    const mgr = new WorkspaceDownloadManager({
+      desktopBridge: null,
+      fetchImpl: fetchSpy as unknown as typeof fetch,
+      isIosPwa: () => false,
+      isMobileBrowser: () => false,
+      isRelayV2NoSw: () => true,
+      memoryLimitBytes: 2,
+      showSaveFilePicker: picker,
+      triggerNativeDownload: triggerNative,
+      saveBlob: vi.fn(),
+    });
+
+    mgr.start({ sessionId: "s1", filePath: "big.bin", sizeBytes: 5 });
+    await vi.waitFor(() => {
+      expect(mgr.getSnapshot().items[0]?.phase).toBe("completed");
+    });
+    expect(triggerNative).not.toHaveBeenCalled();
+    expect(picker).toHaveBeenCalledWith({ suggestedName: "big.bin" });
+    expect(closed).toBe(true);
+    expect(written.reduce((sum, part) => sum + part.byteLength, 0)).toBe(5);
+    mgr.dispose();
+  });
+
+  test("Relay v2 No-SW without showSaveFilePicker fails with too_large instead of escaping tunnel", async () => {
+    const triggerNative = vi.fn();
+    const fetchSpy = vi.fn(async () =>
+      makeStreamResponse([new Uint8Array(1024), new Uint8Array(1024)], {}),
+    );
+
+    const mgr = new WorkspaceDownloadManager({
+      desktopBridge: null,
+      fetchImpl: fetchSpy as unknown as typeof fetch,
+      isIosPwa: () => false,
+      isMobileBrowser: () => false,
+      isRelayV2NoSw: () => true,
+      memoryLimitBytes: 512,
+      showSaveFilePicker: null,
+      triggerNativeDownload: triggerNative,
+      saveBlob: vi.fn(),
+    });
+
+    // Known oversized file fails immediately without native download or network transfer.
+    const id1 = mgr.start({ sessionId: "s1", filePath: "known-huge.bin", sizeBytes: 2048 });
+    expect(mgr.getSnapshot().items.find((i) => i.id === id1)?.phase).toBe("failed");
+    expect(mgr.getSnapshot().items.find((i) => i.id === id1)?.errorCode).toBe("too_large");
+    expect(triggerNative).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Unknown size exceeding limit while streaming also fails with too_large, never handing off.
+    const id2 = mgr.start({ sessionId: "s1", filePath: "stream-huge.bin" });
+    await vi.waitFor(() => {
+      expect(mgr.getSnapshot().items.find((i) => i.id === id2)?.phase).toBe("failed");
+    });
+    expect(mgr.getSnapshot().items.find((i) => i.id === id2)?.errorCode).toBe("too_large");
+    expect(triggerNative).not.toHaveBeenCalled();
+    mgr.dispose();
+  });
+
+  test("Relay v2 iOS standalone PWA uses fetch + Blob/share and never opens ticket tabs", async () => {
+    const openWindow = vi.fn(() => null);
+    const saved: Array<{ size: number; name: string }> = [];
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("download-ticket")) {
+        throw new Error("download-ticket must not be called in Relay v2 iOS PWA");
+      }
+      return new Response(new Uint8Array([10, 20, 30, 40]), {
+        status: 200,
+        headers: { "content-length": "4" },
+      });
+    });
+
+    const mgr = new WorkspaceDownloadManager({
+      desktopBridge: null,
+      fetchImpl: fetchSpy as unknown as typeof fetch,
+      isIosPwa: () => true,
+      isRelayV2Active: () => true,
+      canShareFile: () => false,
+      shareFile: vi.fn(async () => undefined),
+      openWindow,
+      saveBlob: (blob, name) => saved.push({ size: blob.size, name }),
+    });
+
+    const id1 = mgr.start({ sessionId: "s1", filePath: "notes.txt" });
+    await vi.waitFor(() => {
+      expect(mgr.getSnapshot().items.find((i) => i.id === id1)?.phase).toBe("completed");
+    });
+    expect(openWindow).not.toHaveBeenCalled();
+    expect(saved).toEqual([{ size: 4, name: "notes.txt" }]);
+
+    // Oversized file in Relay v2 iOS PWA fails with too_large instead of ticket tab navigation.
+    const id2 = mgr.start({
+      sessionId: "s1",
+      filePath: "movie.mp4",
+      sizeBytes: MOBILE_BROWSER_MEMORY_LIMIT_BYTES + 1,
+    });
+    await vi.waitFor(() => {
+      expect(mgr.getSnapshot().items.find((i) => i.id === id2)?.phase).toBe("failed");
+    });
+    expect(mgr.getSnapshot().items.find((i) => i.id === id2)?.errorCode).toBe("too_large");
+    expect(openWindow).not.toHaveBeenCalled();
+    mgr.dispose();
+  });
 });

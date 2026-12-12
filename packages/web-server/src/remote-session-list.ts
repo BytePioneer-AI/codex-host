@@ -4,6 +4,8 @@ export const REMOTE_LIST_PAGE_SIZE = 50;
 export const REMOTE_WORKSPACE_HEAD_LIMIT = 6;
 export const REMOTE_LIST_MAX_HEAD_NON_PRIORITY = 150;
 export const REMOTE_WORKSPACE_PAGE_SIZE = 50;
+export const REMOTE_CHILDREN_PAGE_SIZE = 25;
+export const REMOTE_CHILDREN_MAX_PAGE_SIZE = 100;
 
 export interface RemoteGlobalListCursor {
   readonly kind: "global";
@@ -19,7 +21,16 @@ export interface RemoteWorkspaceListCursor {
   readonly offset: number;
 }
 
-export type RemoteListCursor = RemoteGlobalListCursor | RemoteWorkspaceListCursor;
+export interface RemoteChildrenListCursor {
+  readonly kind: "children";
+  readonly parentSessionId: string;
+  readonly includeArchived: boolean;
+  readonly offset: number;
+  readonly afterId?: string;
+}
+
+export type RemoteListCursor =
+  RemoteGlobalListCursor | RemoteWorkspaceListCursor | RemoteChildrenListCursor;
 
 export function encodeRemoteGlobalCursor(input: {
   includeArchived: boolean;
@@ -44,6 +55,21 @@ export function encodeRemoteWorkspaceCursor(input: {
     workspaceId: input.workspaceId,
     includeArchived: input.includeArchived,
     offset: input.offset,
+  });
+}
+
+export function encodeRemoteChildrenCursor(input: {
+  parentSessionId: string;
+  includeArchived: boolean;
+  offset: number;
+  afterId?: string;
+}): string {
+  return JSON.stringify({
+    codexhostRemoteChildrenCursor: 1,
+    parentSessionId: input.parentSessionId,
+    includeArchived: input.includeArchived,
+    offset: input.offset,
+    ...(input.afterId !== undefined ? { afterId: input.afterId } : {}),
   });
 }
 
@@ -89,6 +115,27 @@ export function parseRemoteListCursor(cursor: string): RemoteListCursor | undefi
       workspaceId: record.workspaceId,
       includeArchived: record.includeArchived,
       offset: record.offset,
+    };
+  }
+  if (record.codexhostRemoteChildrenCursor === 1) {
+    if (
+      typeof record.parentSessionId !== "string" ||
+      record.parentSessionId.length === 0 ||
+      typeof record.includeArchived !== "boolean" ||
+      typeof record.offset !== "number" ||
+      !Number.isSafeInteger(record.offset) ||
+      record.offset < 0 ||
+      (record.afterId !== undefined &&
+        (typeof record.afterId !== "string" || record.afterId.length === 0))
+    ) {
+      return undefined;
+    }
+    return {
+      kind: "children",
+      parentSessionId: record.parentSessionId,
+      includeArchived: record.includeArchived,
+      offset: record.offset,
+      ...(typeof record.afterId === "string" ? { afterId: record.afterId } : {}),
     };
   }
   return undefined;

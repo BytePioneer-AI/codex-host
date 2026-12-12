@@ -55,8 +55,13 @@ export function roleThreadParams(
     params.config && typeof params.config === "object" && !Array.isArray(params.config)
       ? params.config
       : {};
-  const explicitThinking = params.thinkingOptionId ?? config.model_reasoning_effort;
-  const thinking = explicitThinking ?? (sameHarness ? role.thinkingOptionId : undefined);
+  const thinkingCleared = params.thinkingOptionId === null;
+  const explicitThinking = thinkingCleared
+    ? undefined
+    : (params.thinkingOptionId ?? config.model_reasoning_effort);
+  const thinking = thinkingCleared
+    ? undefined
+    : (explicitThinking ?? (sameHarness ? role.thinkingOptionId : undefined));
   const { harnessId: _harness, thinkingOptionId: _thinking, ...nativeParams } = params;
   if (harnessId === "codex") {
     let codexModelFields: JsonObject = {};
@@ -84,9 +89,10 @@ export function roleThreadParams(
       : typeof model === "string"
         ? parseRoleModelRef(model)
         : harnessModelRefSchema.parse(model));
-  const selectedThinking =
-    externalRoute?.thinkingOptionId ??
-    (thinking === undefined ? undefined : harnessThinkingOptionIdSchema.parse(thinking));
+  const selectedThinking = thinkingCleared
+    ? undefined
+    : (externalRoute?.thinkingOptionId ??
+      (thinking === undefined ? undefined : harnessThinkingOptionIdSchema.parse(thinking)));
   return {
     ...nativeParams,
     model: encodeExternalTransportSelection(harnessId, {

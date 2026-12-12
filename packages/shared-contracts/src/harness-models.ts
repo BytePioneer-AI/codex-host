@@ -52,6 +52,23 @@ export function sameHarnessModelRef(
   return left?.id === right?.id && left?.serviceTier === right?.serviceTier;
 }
 
+const BLACKBOX_DEFAULT_MODEL_HARNESS_IDS = new Set<string>(["antigravity"]);
+
+/**
+ * Whether a Harness's pre-session default model is concrete and reliably matches
+ * what a new Thread created without an explicit model will use.
+ */
+export function isKnownHarnessDefaultModel(
+  harnessId: string,
+  modelId: string | undefined,
+): boolean {
+  if (BLACKBOX_DEFAULT_MODEL_HARNESS_IDS.has(harnessId)) return false;
+  const trimmed = modelId?.trim();
+  if (!trimmed) return false;
+  const baseId = trimmed.split("\u001f", 1)[0]?.trim() ?? "";
+  return baseId.length > 0 && baseId.toLowerCase() !== "default";
+}
+
 /** String key for UI controls that cannot carry a Ref object. */
 export function harnessModelRefKey(ref: HarnessModelRef): string {
   return ref.serviceTier === undefined ? ref.id : `${ref.id}\u001f${ref.serviceTier}`;
@@ -121,6 +138,7 @@ export const harnessModelSchema = z
     resolvedModelLabel: harnessResolvedModelLabelSchema.optional(),
     /** Optional opaque selection for this same Model with priority processing enabled. */
     fastModel: harnessModelRefSchema.optional(),
+    /** Ordered by preference for fallback selection when no catalog default is applicable. */
     supportedThinkingOptionIds: z.array(harnessThinkingOptionIdSchema).optional(),
   })
   .strict()
@@ -384,6 +402,15 @@ export const harnessInspectParamsSchema = z
 
 export type HarnessInspectParams = z.infer<typeof harnessInspectParamsSchema>;
 
+/** Host notification: an availability probe changed or dropped a Harness's cached answer. */
+export const HARNESS_INSPECTION_CHANGED_METHOD = "codexhost/harness/inspection/changed";
+export const harnessInspectionChangedParamsSchema = z
+  .object({
+    harnessId: harnessIdSchema,
+    directoryChanged: z.boolean().optional(),
+  })
+  .strict();
+
 export const harnessWebUiOpenParamsSchema = z
   .object({
     harnessId: harnessIdSchema,
@@ -418,6 +445,8 @@ export const threadInspectionParamsSchema = z
   .object({
     threadId: hostThreadIdSchema,
     includeReferenceCapability: z.boolean().optional(),
+    /** An explicit history action waits for the Harness's authoritative capabilities. */
+    awaitHistoryCapabilities: z.boolean().optional(),
   })
   .strict();
 
@@ -466,6 +495,7 @@ export type ThreadInspection = z.infer<typeof threadInspectionSchema>;
 export const threadOwnershipListParamsSchema = z
   .object({
     threadIds: z.array(hostThreadIdSchema).min(1).max(THREAD_OWNERSHIP_LIST_MAX_LENGTH),
+    includeRoleSnapshots: z.boolean().optional(),
   })
   .strict()
   .superRefine(({ threadIds }, context) => {
@@ -488,6 +518,7 @@ const codexThreadOwnershipSchema = z
   .object({
     threadId: hostThreadIdSchema,
     owner: z.literal("codex"),
+    roleSnapshot: threadRoleSnapshotSchema.optional(),
   })
   .strict();
 
@@ -496,6 +527,7 @@ const externalThreadOwnershipSchema = z
     threadId: hostThreadIdSchema,
     owner: z.literal("external"),
     harnessId: z.string().max(256).pipe(harnessIdSchema),
+    roleSnapshot: threadRoleSnapshotSchema.optional(),
   })
   .strict();
 

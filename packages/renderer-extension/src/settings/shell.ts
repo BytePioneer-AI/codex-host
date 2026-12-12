@@ -29,6 +29,19 @@ import { RELEASE_ANNOUNCEMENT_DIALOG_ATTRIBUTE } from "./release-announcement-di
 
 export const SETTINGS_SHELL_ATTRIBUTE = "data-codexhost-settings-shell";
 export const RENDERER_SETTINGS_COLOR_SCHEME = "inherit";
+const NESTED_OVERLAY_SELECTOR =
+  'dialog[open], [role="dialog"][aria-modal="true"], [role="menu"], [data-menu-popup]';
+
+function hasNestedShadowOverlay(container: ParentNode): boolean {
+  for (const element of container.querySelectorAll("*")) {
+    const nested = element.shadowRoot;
+    if (!nested) continue;
+    if (nested.querySelector(NESTED_OVERLAY_SELECTOR) || hasNestedShadowOverlay(nested)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export interface RendererSettingsShell {
   readonly root: HTMLElement;
@@ -154,6 +167,7 @@ export function mountRendererSettingsShell(
   let activePageRevision: string | undefined;
   let activeScope: RendererSettingsPageScope | null = null;
   let activeCleanup: (() => void) | null = null;
+  let activeOverlayDetector: (() => boolean) | null = null;
   let opener: HTMLElement | null = null;
   let railPage: RendererSettingsRailPage | null = null;
   let lifecycleGeneration = 0;
@@ -167,6 +181,7 @@ export function mountRendererSettingsShell(
     activeScope = null;
     activePageDefinition = null;
     activePageRevision = undefined;
+    activeOverlayDetector = null;
     const cleanup = activeCleanup;
     activeCleanup = null;
     try {
@@ -212,10 +227,14 @@ export function mountRendererSettingsShell(
           signal: scope.signal,
           runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
           navigateToPage,
+          registerOverlayDetector: (detector) => {
+            if (activeScope === scope) activeOverlayDetector = detector;
+          },
         }) ?? null;
     } catch {
       scope.dispose();
       activeScope = null;
+      activeOverlayDetector = null;
       renderMountFailure();
     }
   };
@@ -388,10 +407,18 @@ export function mountRendererSettingsShell(
   };
   const onKeyDown = (event: KeyboardEvent): void => {
     if (event.key !== "Escape" || event.defaultPrevented) return;
-    // A page-owned modal (for example a credential import or release announcement) closes first.
+    // A page-owned modal/menu (including React overlays inside nested ShadowRoots) closes first.
+    let pageOverlayOpen = false;
+    try {
+      pageOverlayOpen = Boolean(activeOverlayDetector?.());
+    } catch {
+      pageOverlayOpen = false;
+    }
     if (
+      pageOverlayOpen ||
       shadow.querySelector("dialog[open]") ||
-      ownerDocument.querySelector(`[${RELEASE_ANNOUNCEMENT_DIALOG_ATTRIBUTE}]`)
+      ownerDocument.querySelector(`[${RELEASE_ANNOUNCEMENT_DIALOG_ATTRIBUTE}]`) ||
+      hasNestedShadowOverlay(pageContent)
     ) {
       return;
     }

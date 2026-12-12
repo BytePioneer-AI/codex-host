@@ -25,7 +25,7 @@ Check every item below before opening a UI PR:
 4. **Readable code & numeric alignment**: Keep code/diff/terminal ligatures off (`font-variant-ligatures: none`, global on `code/pre/kbd/samp` in `base.css`) so operators like `===` and `>=` stay literal. Apply `font-variant-numeric: tabular-nums` to counts, latency, prices, and timestamps.
 5. **Desktop & 390px mobile parity**: Zero horizontal overflow at `390px` width; touch targets `>= 44px` on `(pointer: coarse)`; text inputs `>= 16px` on mobile to prevent iOS Safari zoom.
 6. **Complete states, overflow & CJK IME**: Handle loading, empty, error, and disabled states; apply `min-width: 0` + ellipsis on dynamic paths/titles; guard `Enter`-to-submit with `observeComposition` / `isComposing` for CJK IME.
-7. **Direct copy & visual proof**: Put all user-facing strings in existing i18n locale files using concise, direct wording (no marketing filler or raw error dumps). Attach sanitized screenshots covering key states (desktop/mobile, Light/Dark) per [codexhost-isolated-testing](.agents/skills/codexhost-isolated-testing/SKILL.md).
+7. **Direct copy & visual proof**: Put all user-facing strings in existing i18n locale files using concise, direct wording (no marketing filler, tutorial microcopy on obvious controls like "click to connect" / "editable to tell apart", parenthetical tech-spec recitals in settings forms, or raw error dumps; prefer 2–6 word labels). Attach sanitized screenshots covering key states (desktop/mobile, Light/Dark) per [codexhost-isolated-testing](.agents/skills/codexhost-isolated-testing/SKILL.md).
 
 ## 4. Live Catalog & Reference Files
 

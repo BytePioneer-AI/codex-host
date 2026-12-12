@@ -18,9 +18,63 @@ import { hermesModelRef } from "./hermes-models.js";
 const POSIX_VENV_PYTHON_SHIM_PATTERN = /exec\s+"([^"]+?venv\/bin\/python)"/;
 const WINDOWS_VENV_HERMES_SHIM_PATTERN = /"([^"]+?[\\/]venv[\\/]Scripts[\\/]hermes\.exe)"/i;
 
-const INVENTORY_PROBE_SCRIPT = `
+export const INVENTORY_PROBE_SCRIPT = `
 import json
 from hermes_cli.inventory import build_models_payload, load_picker_context
+
+# Use the declarations behind Hermes' native reasoning menu without enabling
+# inventory capabilities, which can warm remote caches.
+try:
+    from agent import reasoning_effort as native_reasoning_effort
+    from hermes_cli.config import load_config_readonly
+    explicit_route_efforts = getattr(native_reasoning_effort, "explicit_route_efforts", None)
+    route_supported_efforts = getattr(native_reasoning_effort, "route_supported_efforts", None)
+    generic_wire_efforts = getattr(native_reasoning_effort, "OPENAI_COMPAT_WIRE_EFFORTS", None)
+    effort_config = load_config_readonly()
+except Exception:
+    explicit_route_efforts = None
+    route_supported_efforts = None
+    generic_wire_efforts = None
+    effort_config = None
+
+try:
+    from providers import get_provider_profile
+except Exception:
+    get_provider_profile = None
+
+def declared_efforts(slug, native_slug, model, base_url):
+    is_direct_custom = slug.lower() == "custom" and not base_url
+    try:
+        if callable(explicit_route_efforts) and not is_direct_custom:
+            explicit = explicit_route_efforts(slug, model, base_url, effort_config)
+            if explicit:
+                return tuple(explicit)
+        if callable(get_provider_profile) and not is_direct_custom:
+            profile = get_provider_profile(slug)
+            if profile is None and native_slug and native_slug != slug:
+                profile = get_provider_profile(native_slug)
+            if profile is not None:
+                supported_fn = getattr(profile, "supported_reasoning_efforts", None)
+                if callable(supported_fn):
+                    supported = supported_fn(model)
+                    if isinstance(supported, (list, tuple)):
+                        return tuple(supported)
+                setup_fn = getattr(profile, "setup_reasoning_efforts", None)
+                if callable(setup_fn):
+                    setup = setup_fn(model)
+                    if isinstance(setup, (list, tuple)):
+                        return tuple(setup)
+        if is_direct_custom:
+            return tuple(generic_wire_efforts) if isinstance(generic_wire_efforts, (list, tuple)) else None
+        if callable(route_supported_efforts):
+            route = route_supported_efforts(slug, model, None, base_url)
+            if isinstance(route, (list, tuple)) and route:
+                return tuple(route)
+    except Exception:
+        # Optional metadata must not break native model discovery.
+        return None
+    return None
+
 context = load_picker_context()
 payload = build_models_payload(
     context,
@@ -116,6 +170,7 @@ for row in payload.get("providers") or []:
             # the same configuration snapshot, never choose a historical alias.
             native_slug = provider_identity(slug)
             native_model_id = native_slug + ":" + model_id
+            reasoning_efforts = declared_efforts(slug, native_slug, model_id, row.get("api_url")) if available else None
             rows.append({
                 "modelId": native_model_id,
                 "modelIdAliases": [
@@ -126,6 +181,7 @@ for row in payload.get("providers") or []:
                 "label": model_id,
                 "provider": provider,
                 "available": available,
+                **({"reasoningEfforts": list(reasoning_efforts)} if reasoning_efforts is not None else {}),
                 # Gateway create/mutate take an explicit provider for named endpoints.
                 # The catalog ID stays qualified; the model sent to Hermes stays literal.
                 **({"gatewaySelection": {"provider": native_slug, "model": model_id}}
@@ -164,6 +220,8 @@ export interface HermesInventoryModel {
   provider: string;
   /** False when Hermes reports unavailable credentials/routes or virtual dependencies. */
   available?: boolean;
+  /** Native effort vocabulary resolved for this route (`[]` = explicitly unsupported). */
+  reasoningEfforts?: string[];
   /** Explicit native Gateway route for a named endpoint, not part of the public Model Ref. */
   gatewaySelection?: Required<HermesGatewayModelSelection>;
 }
@@ -345,6 +403,7 @@ export interface HermesCatalogModel {
   ref: HarnessModelRef;
   label: string;
   description?: string;
+  reasoningEfforts?: string[];
 }
 
 export function catalogModelsFromInventory(inventory: HermesInventory): {
@@ -376,6 +435,7 @@ export function catalogModelsFromInventory(inventory: HermesInventory): {
       ref,
       label: `${model.provider} / ${model.label}`,
       description: `Provider: ${model.provider}`,
+      ...(model.reasoningEfforts !== undefined ? { reasoningEfforts: model.reasoningEfforts } : {}),
     });
   }
   if (inventory.currentModelId && models.length > 0 && !defaultModel) {

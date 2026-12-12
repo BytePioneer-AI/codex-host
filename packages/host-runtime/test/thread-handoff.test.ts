@@ -233,6 +233,66 @@ describe("thread-handoff packer", () => {
     expect(metadata.includedTurnNumbers.length + metadata.omittedTurns).toBe(36);
   });
 
+  it("budgets the watch snapshot in UTF-8 while retaining the boundary conclusion and preview", () => {
+    const localItems = Array.from({ length: 400 }, (_, i) => ({
+      threadId: `子任务🚀-${i}`,
+      previousState: i < 395 ? "watching" : "pendingDelivery",
+      kind: "watch",
+      message: "private mailbox contents",
+    }));
+    const peerItems = [
+      {
+        threadId: "shared-child",
+        kind: "watch",
+        previousState: "watching",
+        hostId: "remote-peer:a",
+      },
+      {
+        threadId: "shared-child",
+        kind: "watch",
+        previousState: "pendingDelivery",
+        hostId: "remote-peer:b",
+        outcome: "needsInput",
+      },
+    ];
+    const set = { kind: "watchSet", id: "集合🚀", memberCount: 2, previousState: "watching" };
+    const items = [set, ...peerItems, ...localItems];
+    const built = buildThreadHandoffPackage({
+      sourceThreadId: "source",
+      sourceHarnessId: harnessIdSchema.parse("pi"),
+      targetHarnessId: harnessIdSchema.parse("codex"),
+      cwd: `/work/${"目录🚀/".repeat(4_000)}`,
+      turns: [
+        makeTurn(1, "initial request".repeat(600), "first reply"),
+        makeTurn(2, "继续".repeat(4_000), `${"结果".repeat(4_000)}-CONCLUSION`),
+      ],
+      watchSnapshot: items,
+    });
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    const { contextText, metadata } = built.value;
+    const snapshot =
+      contextText.split("\n\n").find((section) => section.startsWith("## Watch snapshot")) ?? "";
+    expect(snapshot).toContain("proposed takeover at handoff");
+    expect(snapshot).toContain("子任务🚀-0");
+    expect(snapshot).not.toContain("子任务🚀-395");
+    expect(snapshot).not.toContain("private mailbox contents");
+    const shown = snapshot
+      .split("\n")
+      .filter((line) => line.startsWith("{"))
+      .map((line) => JSON.parse(line));
+    expect(shown.slice(0, 3)).toEqual([set, ...peerItems]);
+    expect(snapshot).toContain(`${items.length - shown.length} omitted`);
+    expect(Buffer.byteLength(snapshot)).toBeLessThanOrEqual(2_000);
+    expect(Buffer.byteLength(contextText)).toBeLessThanOrEqual(MAX_HANDOFF_BYTES);
+    expect(contextText).toContain("initial request");
+    expect(contextText).toContain("继续");
+    expect(contextText).toContain("-CONCLUSION");
+    expect(contextText.endsWith("\n</handoff_context>")).toBe(true);
+    expect(metadata.preview).toBe(contextText);
+    expect(metadata.includedTurnNumbers).toEqual([1, 2]);
+  });
+
   it("cuts cleanly at lastTurnId and rejects missing or in-progress boundaries", () => {
     const turns = [
       makeTurn(1, "Step one", "Done one"),
@@ -377,20 +437,20 @@ describe("thread-handoff packer", () => {
       expect(builtHeavy.value.contextText).toContain("MUST-KEEP-CONCLUSION");
     }
 
-    // Oversized header (e.g., extreme cwd length) leaves no room for turn content:
-    // includedTurnNumbers must not falsely claim dropped turns were included.
-    const builtHugeHeader = buildThreadHandoffPackage({
+    const hugeHeaderInput = {
       sourceThreadId: "huge-header",
       sourceHarnessId: harnessIdSchema.parse("pi"),
       targetHarnessId: harnessIdSchema.parse("codex"),
       cwd: `/${"p".repeat(16_000)}`,
       turns: [makeTurn(1, "First request", "First reply"), makeTurn(2, "Second", "Second reply")],
       createdAtMs: 20,
-    });
+    };
+    const builtHugeHeader = buildThreadHandoffPackage(hugeHeaderInput);
     expect(builtHugeHeader.ok).toBe(true);
     if (builtHugeHeader.ok) {
       const { contextText, metadata } = builtHugeHeader.value;
       expect(utf8ByteLength(contextText)).toBeLessThanOrEqual(MAX_HANDOFF_BYTES);
+      expect(contextText).not.toContain("Turns: 2 completed");
       expect(metadata.includedTurnNumbers).toEqual([]);
       expect(metadata.omittedTurns).toBe(2);
     }

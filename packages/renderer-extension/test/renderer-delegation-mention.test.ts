@@ -1,13 +1,19 @@
 // @vitest-environment jsdom
+import { stripDelegationMentions } from "@codexhost/shared-contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  DELEGATION_MENTION_MENU_SELECTOR,
+  DELEGATION_MENTION_STYLE_SELECTOR,
   filterDelegationCommands,
+  filterDelegationRoles,
   filterDelegationTargets,
   findDelegationTrigger,
   harnessCommandDisplayName,
   installRendererDelegationMention,
+  type RendererDelegationRoleTarget,
 } from "../src/renderer-delegation-mention.js";
+import { isSafeRoleAvatarDataUrl } from "../src/renderer-delegation-role-mention.js";
 import { mutationMayAffectComposer } from "../src/renderer-binding-probe.js";
 
 describe("delegation mention trigger", () => {
@@ -326,5 +332,397 @@ describe("mutationMayAffectComposer delegation mention filtering", () => {
       replaceSpy.mockRestore();
       control.dispose();
     }
+  });
+});
+
+describe("delegation role filtering", () => {
+  const roles: readonly RendererDelegationRoleTarget[] = [
+    {
+      slug: "reviewer",
+      name: "代码审查员",
+      description: "高信噪比静态代码审查，严控误报。",
+      harnessId: "pi",
+      harnessLabel: "Pi",
+      avatar: "builtin:reviewer-otter",
+    },
+    {
+      slug: "frontend-designer",
+      name: "前端设计师",
+      description: "专注独特视觉与交互设计，也做 UI review。",
+      harnessId: "antigravity-cli",
+      harnessLabel: "Antigravity CLI",
+      avatar: "builtin:frontend-otter",
+    },
+    {
+      slug: "custom-otter",
+      name: "Custom Otter",
+      description: "Uses a curated custom portrait.",
+      harnessId: "codex",
+      harnessLabel: "Codex",
+      avatar: "custom:otter.png",
+    },
+  ];
+
+  it("matches roles by name, slug, description, and Harness label with prefix priority", () => {
+    expect(filterDelegationRoles(roles, "").map(({ slug }) => slug)).toEqual([
+      "reviewer",
+      "frontend-designer",
+      "custom-otter",
+    ]);
+    // Prefix on slug (`reviewer`) ranks ahead of description substring (`review`).
+    expect(filterDelegationRoles(roles, "rev").map(({ slug }) => slug)).toEqual([
+      "reviewer",
+      "frontend-designer",
+    ]);
+    expect(filterDelegationRoles(roles, "前端").map(({ slug }) => slug)).toEqual([
+      "frontend-designer",
+    ]);
+    expect(filterDelegationRoles(roles, "误报").map(({ slug }) => slug)).toEqual(["reviewer"]);
+    expect(filterDelegationRoles(roles, "antigravity").map(({ slug }) => slug)).toEqual([
+      "frontend-designer",
+    ]);
+    expect(filterDelegationRoles(roles, "not-found")).toEqual([]);
+  });
+});
+
+describe("delegation mention roles section and selection", () => {
+  const disposers: (() => void)[] = [];
+
+  afterEach(() => {
+    for (const dispose of disposers.splice(0)) dispose();
+    delete (window as unknown as { __codexhostDesktopRoleAvatarUrlV1?: unknown })
+      .__codexhostDesktopRoleAvatarUrlV1;
+    delete (window as unknown as { __codexhostBuiltinRoleAvatarsV1?: unknown })
+      .__codexhostBuiltinRoleAvatarsV1;
+    document.body.replaceChildren();
+    document.head.replaceChildren();
+    vi.restoreAllMocks();
+  });
+
+  function setupEditor(text: string) {
+    const element = document.createElement("div");
+    element.setAttribute("contenteditable", "true");
+    element.textContent = text;
+    document.body.append(element);
+    const node = element.firstChild as Text;
+    const selection = document.getSelection();
+    if (!selection) throw new Error("Missing selection");
+    selection.setBaseAndExtent(node, text.length, node, text.length);
+    return { element, node };
+  }
+
+  function attachNativeController(editor: HTMLElement, text: string) {
+    const nodeType = { name: "agentMention" };
+    const insertMentionNodeInRange = vi.fn();
+    const controller = {
+      view: {
+        dom: editor,
+        state: {
+          doc: {
+            textBetween: (from: number, to: number) => text.slice(from, to),
+          },
+          schema: { nodes: { agentMention: nodeType } },
+          selection: { from: text.length, to: text.length },
+          tr: {
+            delete: vi.fn(),
+            insertText: vi.fn(),
+          },
+        },
+        posAtDOM: (_node: Node, offset: number) => offset,
+        dispatch: vi.fn(),
+      },
+      insertMentionNodeInRange,
+    };
+    (editor as unknown as Record<string, unknown>).__reactFiber$test = {
+      memoizedProps: { composerController: controller },
+      return: null,
+    };
+    return { nodeType, insertMentionNodeInRange };
+  }
+
+  const sampleRoles: readonly RendererDelegationRoleTarget[] = [
+    {
+      slug: "reviewer",
+      name: "代码审查员",
+      description: "高信噪比静态代码审查",
+      harnessId: "pi",
+      harnessLabel: "Pi",
+      avatar: "builtin:reviewer-otter",
+    },
+    {
+      slug: "custom-otter",
+      name: "Custom [Otter]",
+      description: "Uses a curated custom portrait.",
+      harnessId: "codex",
+      harnessLabel: "Codex",
+      avatar: "custom:otter.png",
+    },
+  ];
+
+  it("renders Roles above Agents with avatar portraits, SVG fallback, descriptions, and Harness labels", () => {
+    const portraitUrl = "data:image/webp;base64,UklGRh4AAABXRUJQ";
+    (
+      window as unknown as {
+        __codexhostDesktopRoleAvatarUrlV1?: (avatar: string) => string;
+      }
+    ).__codexhostDesktopRoleAvatarUrlV1 = (avatar: string) =>
+      avatar === "builtin:reviewer-otter" ? portraitUrl : "";
+
+    const { element } = setupEditor("#");
+    const menu = installRendererDelegationMention(document, {
+      readRoles: () => sampleRoles,
+      readTargets: () => [
+        { agent: "codex", label: "Codex" },
+        { agent: "pi", label: "Pi" },
+      ],
+      isComposerEditor: () => true,
+      readLocale: () => "zh-CN",
+      anchorForEditor: () => element,
+      readCommands: () => null,
+    });
+    disposers.push(() => menu.dispose());
+
+    element.dispatchEvent(new Event("input", { bubbles: true }));
+
+    const listbox = document.querySelector<HTMLElement>(
+      `${DELEGATION_MENTION_MENU_SELECTOR} [role="listbox"]`,
+    );
+    expect(listbox).not.toBeNull();
+    const headers = [...(listbox?.querySelectorAll("[data-codexhost-source]") ?? [])].map(
+      (source) => source.parentElement?.firstElementChild?.textContent,
+    );
+    expect(headers).toEqual(["角色", "委派给 Agent"]);
+
+    const options = [...(listbox?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])];
+    expect(options).toHaveLength(4);
+
+    // Built-in avatar uses circular <img>, description, and Harness label.
+    const firstRole = options[0];
+    expect(firstRole?.querySelector("[data-role-slug]")?.getAttribute("data-role-slug")).toBe(
+      "reviewer",
+    );
+    expect(firstRole?.querySelector<HTMLImageElement>("img")?.src).toBe(portraitUrl);
+    expect(firstRole?.querySelector("[data-role-description]")?.textContent).toBe(
+      "高信噪比静态代码审查",
+    );
+    expect(firstRole?.querySelector("[data-role-harness]")?.textContent).toBe("Pi");
+
+    // Unresolved custom avatar falls back to a crisp inline SVG badge (never text initials).
+    const secondRole = options[1];
+    expect(secondRole?.querySelector("img")).toBeNull();
+    expect(secondRole?.querySelector("svg")).not.toBeNull();
+    expect(secondRole?.querySelector("[data-role-harness]")?.textContent).toBe("Codex");
+
+    // Chip stylesheet styles role carriers with default badge icon and equal-specificity
+    // per-role portrait override placed AFTER the default rule so the portrait always wins.
+    const styleText =
+      document.querySelector<HTMLStyleElement>(DELEGATION_MENTION_STYLE_SELECTOR)?.textContent ??
+      "";
+    const defaultRule =
+      '[agent-mention-path^="subagent://codexhost-role/"][agent-mention-display-name]::before';
+    const overrideRule =
+      '[agent-mention-path="subagent://codexhost-role/reviewer"][agent-mention-display-name]::before';
+    expect(styleText).toContain(defaultRule);
+    expect(styleText).toContain(overrideRule);
+    expect(styleText.indexOf(overrideRule)).toBeGreaterThan(styleText.indexOf(defaultRule));
+    expect(styleText).toContain(portraitUrl);
+  });
+
+  it("syncs builtin and custom role chip styles eagerly while menu is closed without requiring desktop-surfaces", () => {
+    const builtinUrl = "data:image/webp;base64,UklGRh4AAABXRUJQ";
+    const customUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==";
+    (
+      window as unknown as {
+        __codexhostBuiltinRoleAvatarsV1?: Readonly<Record<string, string>>;
+      }
+    ).__codexhostBuiltinRoleAvatarsV1 = { "reviewer-otter": builtinUrl };
+
+    let loadedRoles: readonly RendererDelegationRoleTarget[] = [];
+    const menu = installRendererDelegationMention(document, {
+      readRoles: () => loadedRoles,
+      readTargets: () => [],
+      isComposerEditor: () => true,
+      readLocale: () => "zh-CN",
+      anchorForEditor: () => document.body,
+      readCommands: () => null,
+    });
+    disposers.push(() => menu.dispose());
+
+    // Before roles arrive, no style element is mounted.
+    menu.syncStyles();
+    expect(document.querySelector(DELEGATION_MENTION_STYLE_SELECTOR)).toBeNull();
+
+    // Once roles + custom avatar arrive asynchronously, syncStyles updates chip rules immediately
+    // even though the `#` menu has never been opened and __codexhostDesktopRoleAvatarUrlV1 is absent.
+    loadedRoles = [
+      {
+        slug: "reviewer",
+        name: "代码审查员",
+        description: "静态代码审查",
+        harnessId: "pi",
+        harnessLabel: "Pi",
+        avatar: "builtin:reviewer-otter",
+      },
+      {
+        slug: "custom-otter",
+        name: "Custom Otter",
+        description: "Custom portrait",
+        harnessId: "codex",
+        harnessLabel: "Codex",
+        avatar: "custom:otter.png",
+        avatarUrl: customUrl,
+      },
+    ];
+    menu.syncStyles();
+
+    const styleText =
+      document.querySelector<HTMLStyleElement>(DELEGATION_MENTION_STYLE_SELECTOR)?.textContent ??
+      "";
+    expect(styleText).toContain(
+      `[agent-mention-path="subagent://codexhost-role/reviewer"][agent-mention-display-name]::before{background:url("${builtinUrl}")`,
+    );
+    expect(styleText).toContain(
+      `[agent-mention-path="subagent://codexhost-role/custom-otter"][agent-mention-display-name]::before{background:url("${customUrl}")`,
+    );
+
+    expect(isSafeRoleAvatarDataUrl(builtinUrl)).toBe(true);
+    expect(isSafeRoleAvatarDataUrl(customUrl)).toBe(true);
+    expect(isSafeRoleAvatarDataUrl("data:image/svg+xml;base64,PHN2Zz4=")).toBe(false);
+    expect(isSafeRoleAvatarDataUrl("javascript:alert(1)")).toBe(false);
+  });
+
+  it("omits the Roles section when no roles are configured", () => {
+    const { element } = setupEditor("#");
+    const menu = installRendererDelegationMention(document, {
+      readRoles: () => [],
+      readTargets: () => [{ agent: "codex", label: "Codex" }],
+      isComposerEditor: () => true,
+      readLocale: () => "en",
+      anchorForEditor: () => element,
+      readCommands: () => null,
+    });
+    disposers.push(() => menu.dispose());
+
+    element.dispatchEvent(new Event("input", { bubbles: true }));
+
+    const listbox = document.querySelector<HTMLElement>(
+      `${DELEGATION_MENTION_MENU_SELECTOR} [role="listbox"]`,
+    );
+    const headers = [...(listbox?.querySelectorAll("[data-codexhost-source]") ?? [])].map(
+      (source) => source.parentElement?.firstElementChild?.textContent,
+    );
+    expect(headers).toEqual(["Delegate to agent"]);
+    expect(listbox?.querySelectorAll('[role="option"]')).toHaveLength(1);
+  });
+
+  it("keeps the menu open for role-only queries and inserts a native role agentMention chip on keyboard Enter", () => {
+    const text = "帮我找 #审查";
+    const { element } = setupEditor(text);
+    const { nodeType, insertMentionNodeInRange } = attachNativeController(element, text);
+
+    const menu = installRendererDelegationMention(document, {
+      readRoles: () => sampleRoles,
+      readTargets: () => [{ agent: "codex", label: "Codex" }],
+      isComposerEditor: () => true,
+      readLocale: () => "zh-CN",
+      anchorForEditor: () => element,
+      readCommands: () => null,
+    });
+    disposers.push(() => menu.dispose());
+
+    element.dispatchEvent(new Event("input", { bubbles: true }));
+
+    const options = document.querySelectorAll(
+      `${DELEGATION_MENTION_MENU_SELECTOR} [role="option"]`,
+    );
+    expect(options).toHaveLength(1);
+
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", cancelable: true }));
+
+    expect(insertMentionNodeInRange).toHaveBeenCalledWith(
+      nodeType,
+      {
+        conversationId: null,
+        name: "代码审查员",
+        displayName: "代码审查员",
+        path: "subagent://codexhost-role/reviewer",
+      },
+      4,
+      text.length,
+      true,
+    );
+  });
+
+  it("sanitizes link-breaking role labels on click selection and falls back to the canonical carrier link when no native controller exists", async () => {
+    // 1) Native controller path: brackets in role name are sanitized for valid Markdown serialization.
+    const nativeText = "#custom";
+    const nativeSetup = setupEditor(nativeText);
+    const { nodeType, insertMentionNodeInRange } = attachNativeController(
+      nativeSetup.element,
+      nativeText,
+    );
+
+    const nativeMenu = installRendererDelegationMention(document, {
+      readRoles: () => sampleRoles,
+      readTargets: () => [],
+      isComposerEditor: () => true,
+      readLocale: () => "en",
+      anchorForEditor: () => nativeSetup.element,
+      readCommands: () => null,
+    });
+    disposers.push(() => nativeMenu.dispose());
+
+    nativeSetup.element.dispatchEvent(new Event("input", { bubbles: true }));
+    const roleOption = document.querySelector<HTMLElement>(
+      `${DELEGATION_MENTION_MENU_SELECTOR} [role="option"]`,
+    );
+    expect(roleOption).not.toBeNull();
+    roleOption?.click();
+
+    expect(insertMentionNodeInRange).toHaveBeenCalledWith(
+      nodeType,
+      {
+        conversationId: null,
+        name: "Custom Otter",
+        displayName: "Custom Otter",
+        path: "subagent://codexhost-role/custom-otter",
+      },
+      0,
+      nativeText.length,
+      true,
+    );
+    nativeMenu.dispose();
+
+    // 2) Fallback path without native controller: inserts canonical carrier link parsed by Host rewrite.
+    const fallbackText = "#rev";
+    const fallbackSetup = setupEditor(fallbackText);
+    let insertedText = "";
+    Object.defineProperty(document, "execCommand", {
+      configurable: true,
+      value: vi.fn((command: string, _showUi?: boolean, value?: string) => {
+        if (command === "insertText" && typeof value === "string") insertedText = value;
+        return true;
+      }),
+    });
+
+    const fallbackMenu = installRendererDelegationMention(document, {
+      readRoles: () => sampleRoles,
+      readTargets: () => [],
+      isComposerEditor: () => true,
+      readLocale: () => "zh-CN",
+      anchorForEditor: () => fallbackSetup.element,
+      readCommands: () => null,
+    });
+    disposers.push(() => fallbackMenu.dispose());
+
+    fallbackSetup.element.dispatchEvent(new Event("input", { bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", cancelable: true }));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(insertedText).toBe("[@代码审查员](subagent://codexhost-role/reviewer) ");
+    expect(stripDelegationMentions(insertedText)).toEqual({
+      text: "@代码审查员 ",
+      mentions: [{ roleSlug: "reviewer", label: "代码审查员" }],
+    });
   });
 });

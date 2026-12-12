@@ -60,6 +60,7 @@ export interface GroupLiveSnapshot {
 export interface GroupLiveMetaSnapshot {
   readonly roomId: string | null;
   readonly hasEntries: boolean;
+  readonly entryMemberIds: readonly string[];
   readonly needsYouMemberIds: readonly string[];
 }
 
@@ -176,20 +177,17 @@ function hasStreamingReply(activity: GroupMemberLiveActivity): boolean {
 }
 
 function compareLiveSlots(a: TrackedMemberSlot, b: TrackedMemberSlot): number {
-  // Finished replies sit next to persisted messages, then active replies, then status pills.
+  // Finished replies in grace sit next to persisted messages; active members keep stable roster order
+  // so toggling between mid-turn prose and tool calls does not bounce rows around.
   if (a.inGracePeriod !== b.inGracePeriod) return a.inGracePeriod ? -1 : 1;
-  if (a.graceEnteredAtMs !== null && b.graceEnteredAtMs !== null) {
-    const graceOrder = a.graceEnteredAtMs - b.graceEnteredAtMs;
-    if (graceOrder !== 0) return graceOrder;
-  } else if (!a.inGracePeriod) {
-    const aStreaming = hasStreamingReply(a.activity);
-    const bStreaming = hasStreamingReply(b.activity);
-    if (aStreaming !== bStreaming) return aStreaming ? -1 : 1;
-    if (!aStreaming) return a.rosterIndex - b.rosterIndex;
-  }
-
-  if (a.firstStreamedAtMs !== b.firstStreamedAtMs) {
-    return (a.firstStreamedAtMs ?? Infinity) - (b.firstStreamedAtMs ?? Infinity);
+  if (a.inGracePeriod) {
+    if (a.graceEnteredAtMs !== null && b.graceEnteredAtMs !== null) {
+      const graceOrder = a.graceEnteredAtMs - b.graceEnteredAtMs;
+      if (graceOrder !== 0) return graceOrder;
+    }
+    if (a.firstStreamedAtMs !== b.firstStreamedAtMs) {
+      return (a.firstStreamedAtMs ?? Infinity) - (b.firstStreamedAtMs ?? Infinity);
+    }
   }
   return a.rosterIndex - b.rosterIndex;
 }
@@ -281,6 +279,7 @@ export class GroupLiveObserver {
   private metaSnapshot: GroupLiveMetaSnapshot = {
     roomId: null,
     hasEntries: false,
+    entryMemberIds: [],
     needsYouMemberIds: [],
   };
   private disposed = false;
@@ -532,11 +531,29 @@ export class GroupLiveObserver {
       changed = true;
     }
 
-    // 3. Allocate freed retain slots to active members without a ref, then recompute.
-    for (const [memberId, slot] of this.slots) {
-      if (!slot.activeTarget) continue;
+    // 3. Allocate freed retain slots to active members without a ref, prioritizing `needs-you`
+    // members so remote/local approval & question interactions stay hydrated even in large groups.
+    const activeEntries = Array.from(this.slots.entries()).filter(([, slot]) => slot.activeTarget);
+    activeEntries.sort(([, a], [, b]) => {
+      const aNeeds = a.pendingKind !== undefined ? 0 : 1;
+      const bNeeds = b.pendingKind !== undefined ? 0 : 1;
+      if (aNeeds !== bNeeds) return aNeeds - bNeeds;
+      return a.rosterIndex - b.rosterIndex;
+    });
+    for (const [memberId, slot] of activeEntries) {
       const hadRef = slot.ref !== null;
       if (!hadRef && this.sessions !== undefined) {
+        if (slot.pendingKind !== undefined && this.activeRetainCount() >= this.maxRetains()) {
+          const evictable = Array.from(this.slots.values()).find(
+            (candidate) =>
+              candidate.memberId !== memberId &&
+              candidate.ref !== null &&
+              candidate.pendingKind === undefined,
+          );
+          if (evictable !== undefined) {
+            this.releaseSlotRef(evictable);
+          }
+        }
         this.tryAttachRetain(slot);
       }
       const refAttached = !hadRef && slot.ref !== null;
@@ -795,6 +812,7 @@ export class GroupLiveObserver {
       slot.activity.phase === "streaming" &&
       prev.turnClosed === slot.activity.turnClosed &&
       prev.startedAtMs === slot.activity.startedAtMs &&
+      (prev.progressUpdates?.length ?? 0) === (slot.activity.progressUpdates?.length ?? 0) &&
       !slot.inGracePeriod;
 
     if (textOnlyStreamingDelta && this.throttleMs() > 0) {
@@ -1116,17 +1134,20 @@ export class GroupLiveObserver {
       entries,
     };
     const nextHasEntries = entries.length > 0;
+    const nextEntryMemberIds = entries.map((entry) => entry.member.memberId);
     const nextNeedsYouIds = entries
       .filter((entry) => entry.activity.phase === "needs-you")
       .map((entry) => entry.member.memberId);
     const metaChanged =
       this.metaSnapshot.roomId !== this.roomId ||
       this.metaSnapshot.hasEntries !== nextHasEntries ||
+      !sameStringArray(this.metaSnapshot.entryMemberIds, nextEntryMemberIds) ||
       !sameStringArray(this.metaSnapshot.needsYouMemberIds, nextNeedsYouIds);
     if (metaChanged) {
       this.metaSnapshot = {
         roomId: this.roomId,
         hasEntries: nextHasEntries,
+        entryMemberIds: nextEntryMemberIds,
         needsYouMemberIds: nextNeedsYouIds,
       };
     }

@@ -8,7 +8,7 @@
  * roles. The Host must rewrite every carrier before the prompt reaches a
  * Harness, so the raw link never leaks into a model turn.
  */
-import { roleSlugSchema } from "./agent-role.js";
+import { ROLE_SLUG_PATTERN } from "./roles-pure.js";
 
 export const ROLE_DELEGATION_MENTION_PATH_PREFIX = "subagent://codexhost-role/";
 export const DELEGATION_MENTION_PATH_PREFIX = "subagent://codexhost.";
@@ -29,7 +29,10 @@ export interface DelegationMention {
 }
 
 export function roleDelegationMentionPath(roleSlug: string): string {
-  return `${ROLE_DELEGATION_MENTION_PATH_PREFIX}${roleSlugSchema.parse(roleSlug)}`;
+  if (!ROLE_SLUG_PATTERN.test(roleSlug)) {
+    throw new Error(`Invalid delegation mention Role slug: ${roleSlug}`);
+  }
+  return `${ROLE_DELEGATION_MENTION_PATH_PREFIX}${roleSlug}`;
 }
 
 export function delegationMentionPath(harnessId: string): string {

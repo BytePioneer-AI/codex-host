@@ -23,6 +23,26 @@ const READY: &str = "web-service-ready.json";
 const READY_LOCK: &str = "web-service-ready.lock";
 const STOP: &str = "web-service.stop";
 pub(super) const FAILURE: &str = "web-service-failure.txt";
+pub(super) const DEV_WEB_UI_ENV: &str = "CODEXHOST_DEV_WEB_UI";
+
+pub(super) fn dev_web_ui_from_env() -> Option<PathBuf> {
+    dev_web_ui_from_value(
+        crate::installation_layout::current_executable_is_source_checkout_build(),
+        env::var_os(DEV_WEB_UI_ENV),
+    )
+}
+
+fn dev_web_ui_from_value(
+    source_checkout: bool,
+    value: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    if !source_checkout {
+        return None;
+    }
+    value
+        .map(PathBuf::from)
+        .filter(|path| !path.as_os_str().is_empty() && path.is_absolute())
+}
 
 #[derive(Deserialize, Serialize)]
 pub(super) struct WebAccess {
@@ -44,13 +64,17 @@ pub(super) struct ReadyOwner {
     web_started_at_micros: u64,
     pub version: String,
     pub runtime: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dev_web_ui: Option<PathBuf>,
     #[serde(flatten)]
     pub access: WebAccess,
 }
 
 impl ReadyOwner {
-    pub fn matches_installation(&self, runtime: &Path) -> bool {
-        self.runtime == runtime && self.version == env!("CARGO_PKG_VERSION")
+    pub fn matches_installation(&self, runtime: &Path, dev_web_ui: Option<&Path>) -> bool {
+        self.runtime == runtime
+            && self.version == env!("CARGO_PKG_VERSION")
+            && self.dev_web_ui.as_deref() == dev_web_ui
     }
 
     /// `Ok(true)` only when a live process with the recorded start time still
@@ -143,6 +167,7 @@ pub(super) struct Options {
     pub host_runtime: PathBuf,
     pub data: PathBuf,
     pub ready: Option<PathBuf>,
+    pub dev_web_ui: Option<PathBuf>,
 }
 
 impl Options {
@@ -200,6 +225,9 @@ pub(super) fn ensure(
         .arg(&options.runtime)
         .arg("--ready-file")
         .arg(&ready);
+    if let Some(dev_web_ui) = &options.dev_web_ui {
+        command.arg("--dev-web-ui").arg(dev_web_ui);
+    }
     configure_detached_service_command(&mut command)?;
     let mut supervisor = command.spawn()?;
     let started = Instant::now();
@@ -253,6 +281,9 @@ fn serve_command(options: &Options, node_ready: &Path) -> Result<Command, Box<dy
         .env("CODEXHOST_DATA_DIR", &options.data)
         .envs(codexhost_platform::proxy_environment())
         .stderr(Stdio::piped());
+    if let Some(dev_web_ui) = &options.dev_web_ui {
+        command.env(DEV_WEB_UI_ENV, dev_web_ui);
+    }
     if let Some(path) = codexhost_platform::user_shell_path() {
         command.env("PATH", path);
     }
@@ -316,6 +347,7 @@ fn serve(options: &Options) -> Result<(), Box<dyn Error>> {
                                 .unwrap_or(0),
                             version: env!("CARGO_PKG_VERSION").into(),
                             runtime: options.runtime.clone(),
+                            dev_web_ui: options.dev_web_ui.clone(),
                             access,
                         },
                     )?;
@@ -613,6 +645,7 @@ pub fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
     let mut host_runtime = None;
     let mut data = None;
     let mut ready = None;
+    let mut dev_web_ui = None;
     for pair in arguments.chunks(2) {
         if pair.len() != 2 {
             return Err("Web service option requires a value".into());
@@ -628,6 +661,7 @@ pub fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
             "--host-runtime" => host_runtime = Some(value),
             "--data" => data = Some(value),
             "--ready-file" => ready = Some(value),
+            "--dev-web-ui" => dev_web_ui = Some(value),
             _ => return Err("Unknown Web service option".into()),
         }
     }
@@ -638,6 +672,7 @@ pub fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
         host_runtime: host_runtime.ok_or("--host-runtime is required")?,
         data: data.ok_or("--data is required")?,
         ready,
+        dev_web_ui,
     };
     let _guard = match action {
         "ensure" | "stop" => Some(lifecycle_lock(&options.data, "web-service-lifecycle.lock")?),

@@ -1,5 +1,5 @@
 /** Desktop gestures use live focus, modal state, and verified embedding ownership. */
-import { modalSelector } from "@deepseek-ai/dsh-client-ui-primitives";
+import { topModal } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { DesktopKeyboardApi, ShortcutConfigSnapshot } from "../protocol.ts";
 import type { ShortcutRegistry } from "./registry.ts";
 
@@ -29,7 +29,7 @@ export function installNativeKeyboard(
     ) {
       target = target.shadowRoot.activeElement;
     }
-    const top = [...window.document.querySelectorAll<HTMLElement>(modalSelector)].at(-1);
+    const top = topModal(window.document);
     const region = target?.closest(".xterm")
       ? ("terminal" as const)
       : target?.matches('input, textarea, select, [contenteditable="true"], [contenteditable=""]')

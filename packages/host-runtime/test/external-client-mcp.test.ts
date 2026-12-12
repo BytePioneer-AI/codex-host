@@ -150,11 +150,17 @@ describe("external client MCP endpoint", () => {
       "thread_send",
       "thread_answer",
       "thread_cancel",
+      "thread_watch_all",
+      "thread_unwatch_all",
+      "thread_watch_set",
       "thread_watch",
       "thread_unwatch",
       "thread_watches",
       "events_poll",
     ]);
+    expect(tools.find((tool) => tool.name === "thread_watch_all")).toMatchObject({
+      inputSchema: { properties: { timeoutMs: { type: "integer", minimum: 1 } } },
+    });
     expect(tools.find((tool) => tool.name === "thread_send")).toMatchObject({
       description: expect.stringContaining("steer=true"),
       inputSchema: {

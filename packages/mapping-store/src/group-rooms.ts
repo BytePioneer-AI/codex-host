@@ -4,12 +4,14 @@ import { mkdir, open, readFile, readdir, rename, rm, stat, unlink } from "node:f
 import path from "node:path";
 
 import {
+  MAX_FORMER_THREAD_IDS_PER_SEAT,
   groupMessageSchema,
   groupRoomIdSchema,
   groupRoomSchema,
   normalizeGroupRoomMaxAgentHops,
   type GroupMessage,
   type GroupRoom,
+  type HostThreadId,
 } from "@codexhost/shared-contracts";
 
 export interface ReadGroupMessagesOptions {
@@ -186,12 +188,16 @@ export class GroupRooms {
     );
   }
 
-  async list(): Promise<GroupRoom[]> {
+  async listIds(): Promise<string[]> {
     const names = await readdir(this.directory);
-    const ids = names
+    return names
       .filter((name) => name.endsWith(".json"))
       .map((name) => name.slice(0, -".json".length))
       .filter((id) => groupRoomIdSchema.safeParse(id).success);
+  }
+
+  async list(): Promise<GroupRoom[]> {
+    const ids = await this.listIds();
     const rooms = (await Promise.all(ids.map((id) => this.get(id)))).filter(
       (room) => room !== null,
     );
@@ -208,8 +214,10 @@ export class GroupRooms {
 
   async save(room: GroupRoom): Promise<GroupRoom> {
     const parsed = normalizeGroupRoomMaxAgentHops(groupRoomSchema.parse(room));
-    const file = this.roomFile(parsed.roomId);
-    const written = await atomicWrite(file, `${JSON.stringify(parsed, null, 2)}\n`);
+    const serialized = `${JSON.stringify(parsed, null, 2)}\n`;
+    const canonical = JSON.parse(serialized) as GroupRoom;
+    const file = this.roomFile(canonical.roomId);
+    const written = await atomicWrite(file, serialized);
     const sig = await statSignature(file);
     if (
       sig !== null &&
@@ -218,11 +226,11 @@ export class GroupRooms {
       sig.size === written.size &&
       sig.mtimeNs === written.mtimeNs
     ) {
-      this.storeRoomCache(parsed.roomId, sig, structuredClone(parsed));
+      this.storeRoomCache(canonical.roomId, sig, structuredClone(canonical));
     } else {
-      this.#roomCache.delete(parsed.roomId);
+      this.#roomCache.delete(canonical.roomId);
     }
-    return parsed;
+    return canonical;
   }
 
   async delete(roomId: string): Promise<boolean> {
@@ -260,7 +268,9 @@ export class GroupRooms {
 
   async appendMessage(message: GroupMessage): Promise<GroupMessage> {
     const parsed = groupMessageSchema.parse(message);
-    const { roomId, seq } = parsed;
+    const serialized = JSON.stringify(parsed);
+    const canonical = JSON.parse(serialized) as GroupMessage;
+    const { roomId, seq } = canonical;
     if ((await this.getCachedRoom(roomId)) === null) {
       throw new Error(`Group Room not found: ${roomId}`);
     }
@@ -271,7 +281,7 @@ export class GroupRooms {
       throw new Error(`Group message seq must be greater than ${last.seq}`);
 
     const separator = log.hasFile && !log.endsWithNewline ? "\n" : "";
-    const line = `${separator}${JSON.stringify(parsed)}\n`;
+    const line = `${separator}${serialized}\n`;
     const lineBytes = BigInt(Buffer.byteLength(line, "utf8"));
     const handle = await open(file, "a", 0o600);
     let preWriteSig: FileSignature;
@@ -305,7 +315,7 @@ export class GroupRooms {
       if (currentCached.messages.length + 1 > this.#maxCachedTotalMessages) {
         this.evictMessageCache(roomId);
       } else {
-        currentCached.messages.push(structuredClone(parsed));
+        currentCached.messages.push(structuredClone(canonical));
         currentCached.sig = nextSig;
         currentCached.endsWithNewline = true;
         this.#cachedMessageCount += 1;
@@ -316,7 +326,7 @@ export class GroupRooms {
       currentCached === undefined &&
       log.messages.length + 1 <= this.#maxCachedTotalMessages
     ) {
-      const nextMessages = [...log.messages, structuredClone(parsed)];
+      const nextMessages = [...log.messages, structuredClone(canonical)];
       this.storeMessageCache(roomId, {
         sig: nextSig,
         messages: nextMessages,
@@ -325,7 +335,7 @@ export class GroupRooms {
     } else {
       this.evictMessageCache(roomId);
     }
-    return parsed;
+    return canonical;
   }
 
   async readMessages(
@@ -350,6 +360,70 @@ export class GroupRooms {
       messages: messages.slice(start, end).map((msg) => structuredClone(msg)),
       hasMore: false,
     };
+  }
+
+  async readFormerSeatThreads(
+    room: GroupRoom,
+    signal: AbortSignal,
+  ): Promise<ReadonlyMap<string, readonly HostThreadId[]>> {
+    signal.throwIfAborted();
+    const file = this.messageFile(room.roomId);
+    const parse = this.messageLineParser(room.roomId, file);
+    const hostBySeat = new Map(room.members.map((m) => [m.memberId, m.hostId]));
+    const excludedBySeat = new Map(
+      room.members.map((m) => [m.memberId, new Set([m.threadId, ...(m.formerThreadIds ?? [])])]),
+    );
+    const candidates = new Map<string, HostThreadId[]>();
+    const collect = (line: string) => {
+      const message = parse(line);
+      if (message?.senderType !== "agent" || !message.senderMemberId || !message.senderThreadId)
+        return;
+      const { senderMemberId, senderThreadId } = message;
+      const excluded = excludedBySeat.get(senderMemberId);
+      if (!excluded || excluded.has(senderThreadId)) return;
+      if (message.senderHostId !== hostBySeat.get(senderMemberId)) return;
+      const ids = candidates.get(senderMemberId) ?? [];
+      const previous = ids.indexOf(senderThreadId);
+      if (previous !== -1) ids.splice(previous, 1);
+      ids.push(senderThreadId);
+      if (ids.length > MAX_FORMER_THREAD_IDS_PER_SEAT) ids.shift();
+      candidates.set(senderMemberId, ids);
+    };
+
+    let handle;
+    try {
+      handle = await open(file, "r");
+    } catch (error) {
+      signal.throwIfAborted();
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return candidates;
+      throw error;
+    }
+    try {
+      let pending = "";
+      // Bound this pass to the retained log even while new messages are being appended.
+      const stats = await handle.stat();
+      if (!stats.isFile()) throw new Error("Expected a regular group message log");
+      if (stats.size === 0) {
+        signal.throwIfAborted();
+        return candidates;
+      }
+      const stream = handle.createReadStream({
+        encoding: "utf8",
+        signal,
+        end: stats.size - 1,
+      });
+      for await (const chunk of stream) {
+        const lines = String(chunk).split("\n");
+        lines[0] = pending + lines[0]!;
+        pending = lines.pop()!;
+        for (const line of lines) collect(line);
+      }
+      if (pending) collect(pending);
+    } finally {
+      await handle.close();
+    }
+    signal.throwIfAborted();
+    return candidates;
   }
 
   private async getCachedRoom(roomId: string): Promise<GroupRoom | null> {
@@ -496,18 +570,33 @@ export class GroupRooms {
     const messages: GroupMessage[] = [];
     const lines = text.split("\n");
     if (lines.at(-1) === "") lines.pop();
-    for (const [index, line] of lines.entries()) {
+    const parse = this.messageLineParser(roomId, file);
+    for (const line of lines) {
+      const message = parse(line);
+      if (message) messages.push(message);
+    }
+    return messages;
+  }
+
+  private messageLineParser(
+    roomId: string,
+    file: string,
+  ): (line: string) => GroupMessage | undefined {
+    let lineNumber = 0;
+    let lastSeq = 0;
+    return (line) => {
+      lineNumber++;
       try {
         const message = groupMessageSchema.parse(JSON.parse(line));
         if (message.roomId !== roomId) throw new Error("Message room ID does not match filename");
-        const last = messages.at(-1);
-        if (last && message.seq <= last.seq) throw new Error("Message seq is not increasing");
-        messages.push(message);
+        if (message.seq <= lastSeq) throw new Error("Message seq is not increasing");
+        lastSeq = message.seq;
+        return message;
       } catch (error) {
-        this.diagnose?.(`${file}:${index + 1}: ${String(error)}`);
+        this.diagnose?.(`${file}:${lineNumber}: ${String(error)}`);
+        return undefined;
       }
-    }
-    return messages;
+    };
   }
 
   private roomFile(roomId: string): string {

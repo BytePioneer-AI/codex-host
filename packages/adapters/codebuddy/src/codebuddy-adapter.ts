@@ -10,6 +10,7 @@ import type {
 } from "@codexhost/harness-adapter";
 import { harnessInspectionSchema, type HarnessCommandCatalog } from "@codexhost/shared-contracts";
 import {
+  CODEBUDDY_AVAILABILITY_TIMEOUT_MS,
   CodeBuddyAcpClient,
   type CodeBuddyClient,
   type CodeBuddyClientFactory,
@@ -49,11 +50,17 @@ export interface CodeBuddyAdapterOptions {
 export class CodeBuddyAdapter implements HarnessAdapter {
   readonly normalizeStoredModelRef = normalizeStoredCodeBuddyModelRef;
   readonly harnessId;
+  /**
+   * A probe starts the native CLI, so the Host must not cut it off before the ACP client gives
+   * up on the same cold start.
+   */
+  readonly availabilityTimeoutMs = CODEBUDDY_AVAILABILITY_TIMEOUT_MS;
   readonly commandCatalog?: HarnessCommandCatalog;
   readonly liveCommandCatalog = true;
   readonly sessionImport: CodeBuddySessionImport;
   readonly usageStatistics: ReturnType<typeof createCodeBuddyUsageStatistics>;
   readonly subagents: HarnessSubagentCapability = {
+    supportsAvailableOnly: true,
     readSnapshot: async ({ parent, nativeSubagentId, cwd }) => {
       try {
         if (this.#closed) return failure("invalidState", "Adapter is closed", this.#profile);
@@ -80,7 +87,10 @@ export class CodeBuddyAdapter implements HarnessAdapter {
   readonly #invocation: CodeBuddyInvocationFactory;
   readonly #sessions = new Set<CodeBuddySession>();
   readonly #inspections = new Set<CodeBuddyClient>();
-  readonly #cache = new Map<string, Promise<HarnessInspection>>();
+  readonly #cache = new Map<
+    string,
+    { availability: Promise<HarnessInspection>; full?: Promise<HarnessInspection> }
+  >();
   #closed = false;
   readonly #abort = new AbortController();
   readonly #derivations = new Set<Promise<unknown>>();
@@ -107,15 +117,26 @@ export class CodeBuddyAdapter implements HarnessAdapter {
   inspect(input: InspectHarnessInput = {}): Promise<HarnessInspection> {
     const cwd = input.cwd ?? process.cwd();
     if (input.refresh) this.#cache.clear();
-    let inspection = this.#cache.get(cwd);
-    if (!inspection) {
-      inspection = this.#inspect(cwd);
-      this.#cache.set(cwd, inspection);
+    const cached = this.#cache.get(cwd);
+    if (input.purpose === "availability") {
+      if (cached) return cached.availability;
+      const availability = this.#inspect(cwd);
+      this.#cache.set(cwd, { availability });
+      return availability;
     }
-    return inspection;
+    if (cached?.full) return cached.full;
+    // Share the handshake with availability callers while the full inspection loads Models.
+    const availability = Promise.withResolvers<HarnessInspection>();
+    const full = this.#inspect(cwd, availability.resolve);
+    this.#cache.set(cwd, { availability: availability.promise, full });
+    return full;
   }
 
-  async #inspect(cwd: string): Promise<HarnessInspection> {
+  async #inspect(
+    cwd: string,
+    reportAvailability?: (result: HarnessInspection) => void,
+  ): Promise<HarnessInspection> {
+    let availability: HarnessInspection | undefined;
     let client: CodeBuddyClient | undefined;
     try {
       if (this.#closed) throw new CodeBuddyError("invalidState", "Adapter is closed");
@@ -135,6 +156,21 @@ export class CodeBuddyAdapter implements HarnessAdapter {
       });
       this.#inspections.add(client);
       await client.initialize();
+      availability = harnessInspectionSchema.parse({
+        status: "ready",
+        catalog: { models: [], thinkingOptions: [] },
+        capabilities: {
+          configuration: {
+            selectModel: false,
+            selectThinkingOption: false,
+            selectPermissionMode: false,
+            permissionModeScope: "live",
+          },
+          history: capabilitiesForProfile(this.#profile).history,
+        },
+      });
+      if (!reportAvailability) return availability;
+      reportAvailability(availability);
       const opened = await client.open(cwd);
       const config = configuration(
         opened.configOptions,
@@ -149,10 +185,12 @@ export class CodeBuddyAdapter implements HarnessAdapter {
       });
     } catch (error) {
       const issue = nativeError(error, this.#profile);
-      return {
+      const failed: HarnessInspection = {
         status: issue.code === "notInstalled" ? "notInstalled" : "unavailable",
         error: issue,
       };
+      if (!availability) reportAvailability?.(failed);
+      return failed;
     } finally {
       if (client) {
         await client.close().catch(() => {});

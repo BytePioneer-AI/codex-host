@@ -1,9 +1,21 @@
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
 
-import { tailscaleServeState, tailscaleState } from "../src/tailscale-serve.ts";
+import { registerAccessTokenRpc } from "../src/access-token-rpc.ts";
+import { AccessTokenStore } from "../src/access-tokens.ts";
+import { DataDir } from "../src/store.ts";
+import {
+  hasTailscaleCli,
+  startTailscaleTrustRefresh,
+  tailscaleAddresses,
+  tailscaleServeState,
+  tailscaleState,
+  tailscaleStatus,
+} from "../src/tailscale-serve.ts";
+import { RpcRegistry } from "../src/transport.ts";
 import { nodeCommand } from "./support/node-command.ts";
 import { fakeTailscale, RUNNING, serveStatus, SERVE_HOST } from "./support/tailscale.ts";
 
@@ -31,9 +43,17 @@ it("reports installation, backend, HTTPS and root forwarding states using only r
     cli.set(RUNNING, serveStatus(4400, funnel));
     assert.deepEqual(await read(), { status: "serving", url: `https://${SERVE_HOST}/`, funnel });
   }
+  const ips = ["100.101.102.103", "fd7a:115c:a1e0::1"];
+  cli.set({ ...RUNNING, Self: { ...RUNNING.Self, TailscaleIPs: ips } });
+  assert.deepEqual((await tailscaleStatus(4400, ["tailscale"])).addresses, ips);
+  assert.deepEqual(await tailscaleAddresses(["tailscale"]), ips);
+  // Addresses reported while Tailscale is not running are not this computer's to use.
+  cli.set({ BackendState: "Stopped", Self: { TailscaleIPs: ips } });
+  assert.deepEqual(await tailscaleAddresses(["tailscale"]), []);
   cli.set(RUNNING, {}, { raw: "not-json" });
   const invalid = await read();
   assert.equal(invalid.status, "error");
+  assert.deepEqual(await tailscaleAddresses(["tailscale"]), []);
 });
 
 it("tries another CLI only after ENOENT", async (t) => {
@@ -118,4 +138,99 @@ it("reports a command timeout without blocking other access methods", async (t) 
   assert.equal(state.status, "error");
   if (state.status === "error") assert.ok(state.message.length > 0);
   assert.ok(Date.now() - start < 4_000);
+});
+
+it("immediately syncs loopback trust on codexhost/tailscaleServeSet success", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "codexhost-ts-rpc-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const rpc = new RpcRegistry();
+  const tokens = new AccessTokenStore(new DataDir(dir), "local-test-token");
+  let trustLoopback = false;
+  registerAccessTokenRpc(rpc, tokens, {
+    port: () => 4400,
+    access: async () => ({
+      networkUrls: [],
+      tailscale: { status: "not-serving", command: "tailscale serve --bg http://127.0.0.1:4400" },
+      relay: { kind: "disabled" },
+    }),
+    onTailscaleState: (state) => {
+      trustLoopback = state.status === "serving";
+    },
+    setTailscaleServe: async (_port, enabled) =>
+      enabled
+        ? { state: { status: "serving", url: `https://${SERVE_HOST}/`, funnel: false } }
+        : {
+            state: {
+              status: "not-serving",
+              command: "tailscale serve --bg http://127.0.0.1:4400",
+            },
+          },
+  });
+
+  const enabledReply = await rpc.dispatch("codexhost/tailscaleServeSet", {
+    args: { enabled: true },
+  });
+  assert.equal(enabledReply.ok, true);
+  assert.equal(trustLoopback, true);
+
+  const disabledReply = await rpc.dispatch("codexhost/tailscaleServeSet", {
+    args: { enabled: false },
+  });
+  assert.equal(disabledReply.ok, true);
+  assert.equal(trustLoopback, false);
+});
+
+it("skips spawning when Tailscale CLI is absent and refreshes trust on the configured interval when present", async (t) => {
+  const cli = fakeTailscale(t);
+  const missingDir = mkdtempSync(join(tmpdir(), "codexhost-ts-missing-"));
+  t.after(() => rmSync(missingDir, { recursive: true, force: true }));
+
+  assert.equal(await hasTailscaleCli(["tailscale"], missingDir), false);
+  assert.equal(await hasTailscaleCli([join(missingDir, "missing-ts")], ""), false);
+  assert.equal(await hasTailscaleCli(["tailscale"], cli.environment.PATH), true);
+  assert.equal(await hasTailscaleCli([cli.command], ""), true);
+
+  // Uninstalled host: zero serve state probes spawned, trust stays false.
+  let probeCalls = 0;
+  const uninstalledTrust: boolean[] = [];
+  const stopUninstalled = startTailscaleTrustRefresh({
+    port: 4400,
+    intervalMs: 25,
+    candidates: [join(missingDir, "missing-ts")],
+    readServeState: async () => {
+      probeCalls += 1;
+      return { status: "serving", url: `https://${SERVE_HOST}/`, funnel: false };
+    },
+    onTrustLoopback: (trusted) => uninstalledTrust.push(trusted),
+  });
+  await new Promise((resolve) => setTimeout(resolve, 90));
+  stopUninstalled();
+  assert.equal(probeCalls, 0);
+  assert.ok(uninstalledTrust.length >= 2);
+  assert.ok(uninstalledTrust.every((v) => v === false));
+
+  // Installed host: polls on interval and reflects both enabling and revoking Serve.
+  let currentServing = true;
+  let installedProbes = 0;
+  const installedTrust: boolean[] = [];
+  const stopInstalled = startTailscaleTrustRefresh({
+    port: 4400,
+    intervalMs: 25,
+    candidates: [cli.command],
+    readServeState: async () => {
+      installedProbes += 1;
+      return currentServing
+        ? { status: "serving", url: `https://${SERVE_HOST}/`, funnel: false }
+        : { status: "not-serving", command: "tailscale serve --bg http://127.0.0.1:4400" };
+    },
+    onTrustLoopback: (trusted) => {
+      installedTrust.push(trusted);
+      if (trusted) currentServing = false;
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 110));
+  stopInstalled();
+  assert.ok(installedProbes >= 2);
+  assert.equal(installedTrust[0], true);
+  assert.equal(installedTrust.at(-1), false);
 });

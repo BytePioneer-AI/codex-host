@@ -187,6 +187,10 @@ export class AcpTransport {
     return this.#failure;
   }
 
+  get pid(): number | undefined {
+    return this.#child.pid;
+  }
+
   fault(error: MiniMaxError): void {
     this.#reportFault(error);
   }

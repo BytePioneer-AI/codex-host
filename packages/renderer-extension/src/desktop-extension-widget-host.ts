@@ -21,6 +21,12 @@ export interface DesktopExtensionWidgetHost {
 
 const POLL_MS = 5_000;
 
+function snapshotExtensionsKey(extensions: readonly HostExtensionRuntimeEntry[]): string {
+  return extensions
+    .map((item) => `${item.id}:${item.activationId}:${item.digest}:${item.settingsRevision}`)
+    .join("|");
+}
+
 export function createDesktopExtensionWidgetHost({
   document,
   getClient,
@@ -38,9 +44,12 @@ export function createDesktopExtensionWidgetHost({
     { module: Module; surface?: ReturnType<typeof createDesktopExtensionSurface> }
   >();
   let observed: readonly HostExtensionRuntimeEntry[] = [];
+  let lastRevision: number | undefined;
+  let lastExtensionsKey: string | undefined;
   let disposed = false;
   let subscribedClient: WidgetClient | null = null;
   let unsubscribe: (() => void) | undefined;
+  let timer: ReturnType<NonNullable<typeof win>["setTimeout"]> | undefined;
   let pending = false;
   let queued = false;
 
@@ -59,7 +68,11 @@ export function createDesktopExtensionWidgetHost({
     for (const [id, { item, module }] of desired) {
       const existing = instances.get(id);
       if (existing) {
-        void existing.surface?.refreshSettings(item.settingsRevision).catch(() => undefined);
+        void existing.surface?.refreshSettings(item.settingsRevision).catch(() => {
+          if (instances.get(id) !== existing) return;
+          lastRevision = undefined;
+          lastExtensionsKey = undefined;
+        });
         continue;
       }
       const spec = item.manifest.widget;
@@ -96,6 +109,42 @@ export function createDesktopExtensionWidgetHost({
     }
   };
 
+  const clearPollTimer = (): void => {
+    if (timer === undefined) return;
+    win?.clearTimeout(timer);
+    timer = undefined;
+  };
+
+  const scheduleNextPoll = (): void => {
+    clearPollTimer();
+    if (disposed || !win) return;
+    timer = win.setTimeout(() => {
+      timer = undefined;
+      refreshVisible();
+      scheduleNextPoll();
+    }, POLL_MS);
+  };
+
+  const isReconcileUnchanged = (
+    extensions: readonly HostExtensionRuntimeEntry[],
+    revision: number,
+    extensionsKey: string,
+  ): boolean => {
+    if (revision !== lastRevision || extensionsKey !== lastExtensionsKey) return false;
+    let expectedCount = 0;
+    for (const item of extensions) {
+      const spec = item.manifest.widget;
+      const module = spec && modules?.get({ ...item, kind: "widget", path: spec.entry });
+      if (!module) continue;
+      expectedCount += 1;
+      const existing = instances.get(item.id);
+      if (!existing || existing.module !== module || existing.surface === undefined) {
+        return false;
+      }
+    }
+    return instances.size === expectedCount;
+  };
+
   const refresh = (): void => {
     if (disposed) return;
     const client = getClient();
@@ -103,7 +152,10 @@ export function createDesktopExtensionWidgetHost({
       unsubscribe?.();
       subscribedClient = client;
       unsubscribe = client?.subscribeHostExtensionsChanged?.(refresh);
+      lastRevision = undefined;
+      lastExtensionsKey = undefined;
     }
+    scheduleNextPoll();
     if (!client?.snapshotHostExtensions) return;
     if (pending) {
       queued = true;
@@ -115,7 +167,12 @@ export function createDesktopExtensionWidgetHost({
         const snapshot = await client.snapshotHostExtensions?.();
         if (!disposed && snapshot && client === getClient()) {
           observed = snapshot.extensions;
-          reconcile(observed);
+          const extensionsKey = snapshotExtensionsKey(observed);
+          if (!isReconcileUnchanged(observed, snapshot.revision, extensionsKey)) {
+            lastRevision = snapshot.revision;
+            lastExtensionsKey = extensionsKey;
+            reconcile(observed);
+          }
         }
       } catch {
         // Keep existing widgets on transient RPC errors and try again on the next refresh.
@@ -133,9 +190,9 @@ export function createDesktopExtensionWidgetHost({
     if (!document.hidden) refresh();
   };
   const stopModules = modules?.subscribe(() => reconcile(observed));
-  const timer = win?.setInterval(refreshVisible, POLL_MS);
   document.addEventListener?.("visibilitychange", refreshVisible);
   refreshVisible();
+  scheduleNextPoll();
 
   return {
     refresh,
@@ -148,7 +205,7 @@ export function createDesktopExtensionWidgetHost({
       unsubscribe?.();
       stopModules?.();
       document.removeEventListener?.("visibilitychange", refreshVisible);
-      if (timer !== undefined) win?.clearInterval(timer);
+      clearPollTimer();
       for (const { surface } of instances.values()) surface?.dispose();
       instances.clear();
     },

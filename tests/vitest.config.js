@@ -12,6 +12,7 @@ const include = [
   "tests/integration/**/*.test.ts",
   "apps/web-ui/packages/api/session-controller/test/archived-query.test.ts",
   "apps/web-ui/packages/api/session-controller/test/prompt-delivery.test.ts",
+  "apps/web-ui/packages/api/session-controller/test/session-open-error.test.ts",
   "apps/web-ui/packages/api/workspace-controller/test/thread-sections.test.ts",
   "apps/web-ui/packages/client/connection/test/*.test.ts",
   "apps/web-ui/packages/client/ui-attachment/test/*.test.ts",
@@ -22,14 +23,17 @@ const include = [
   "apps/web-ui/packages/client/ui-layout/test/*.test.ts",
   "apps/web-ui/packages/client/ui-model-selection/test/*.test.ts",
   "apps/web-ui/packages/client/ui-primitives/test/*.test.ts",
+  "apps/web-ui/packages/client/ui-renderer/test/*.test.ts",
   "apps/web-ui/packages/client/ui-session/test/*.test.ts",
   "apps/web-ui/packages/client/ui-sidebar-browser/test/*.test.ts",
   "apps/web-ui/packages/client/ui-sidebar-documentpreview/test/*.test.ts",
   "apps/web-ui/packages/client/ui-sidebar-files/test/*.test.ts",
   "apps/web-ui/packages/client/ui-sidebar-right/test/*.test.ts",
+  "apps/web-ui/packages/client/ui-theme/test/*.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/activity-view.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/project-move.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/recent-visits.test.ts",
+  "apps/web-ui/packages/client/ui-workspace/test/relative-time-clock.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/workspace-picker-search.test.ts",
   "apps/web-ui/packages/client/web/test/*.test.ts",
   "apps/web-ui/packages/client/hmr/tests/*.spec.ts",
@@ -65,12 +69,12 @@ export default defineConfig({
       "packages/host-runtime/test/native/**",
       ...(platformOnly ? platformIndependentFiles() : []),
     ],
-    maxWorkers: 4,
+    // Hosted Windows runners (4 vCPUs + real-time scanning) contend heavily on
+    // disk fsync and child process spawns at 4 workers, pushing unrelated
+    // suites past 20s. Cap Windows at 2 workers with higher timeouts while
+    // keeping Linux/macOS defaults tight so real hangs still fail fast.
+    maxWorkers: process.platform === "win32" ? 2 : 4,
     passWithNoTests: false,
-    // Hosted Windows runners have highly variable disk latency (fsync + rename
-    // under real-time scanning): the same Mapping Store suite ranges from
-    // ~0.4s to ~10s between runs. Keep the default elsewhere so real hangs
-    // still fail fast.
-    ...(process.platform === "win32" ? { testTimeout: 20_000, hookTimeout: 30_000 } : {}),
+    ...(process.platform === "win32" ? { testTimeout: 45_000, hookTimeout: 45_000 } : {}),
   },
 });

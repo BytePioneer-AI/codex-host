@@ -1,4 +1,5 @@
 import { consumesNextArgument } from "./delegation-cli-options.js";
+import { roleFormatReferenceHelp } from "./role-cli.js";
 
 const MESSAGE_VIEW_HELP = `The messages view returns Turns newest first, with user messages before each Turn's final Agent reply. Intermediate commentary is omitted; terminal Turns without a final marker use their last nonempty Agent message. Running Turns contain only user input. Each Turn includes turnNumber and status, even without messages.
 --from and --to are inclusive absolute Turn numbers, starting at 1, and require --view messages. Neither: latest 10 Turns. Only --from n: n through latest. Only --to m: the latest 10 Turns ending at m. Bounds are intersected with existing Turns (to is clamped before choosing the default from); an empty range returns from=null and to=null. from>to, non-integers and values below 1 are invalid. At most 50 Turns may be returned; larger effective ranges are rejected. Text per Turn is not truncated.
@@ -14,10 +15,18 @@ Read public messages in ascending sequence order. Ranges are inclusive. With no 
 Post a public message as the calling member Thread, or as a human from the local CLI. With --notice (non-agent callers only; cannot be combined with --to; max 2000 chars), append a system notice without waking members or changing humanEpoch/relayPaused. Use --message-file - for stdin.`,
   "group member rebind": `usage: codexhost group member rebind <roomId> --member <@handle|memberId> --thread <threadId> [--redeliver-from <seq>] [--note <text>] [--format text|json|compact]
 Bind an existing non-removed member seat to another native Thread while preserving memberId, handle, displayName, Role, and joinedAtSeq. Requires dispatch scope (forbidden for managed member sessions). With --redeliver-from <seq>, replay public messages from <seq> and enqueue one wake for the new Thread; the previous Thread is not deleted or archived.`,
+  "group member reset": `usage: codexhost group member reset <roomId> --member <@handle|memberId> [--format text|json|compact]
+Replace a member's session with a new empty Thread that keeps the seat (memberId, handle, displayName, Role), the Harness, cwd, Model, reasoning effort and Permission Mode of the previous session, the unread cursor and the shared room memory. No handoff summary is written; group rules and shared memory are injected again on the next wake. Returns THREAD_BUSY while the member is running a Turn. Requires dispatch scope (forbidden for managed member sessions). The previous Thread is not deleted or archived.`,
+  "group reset": `usage: codexhost group reset <roomId> [--format text|json|compact]
+Reset the session of every non-removed member in the room, one at a time, as group member reset does. Members running a Turn are skipped; other failures are reported per member. Requires dispatch scope (forbidden for managed member sessions).`,
   "group memory read": `usage: codexhost group memory read <roomId> [--format text|json|compact]
 Read the shared room memory document (Markdown/plain text, per-room UTF-8 byte limit: default 4096 bytes / 4 KiB, configurable 1024–262144 bytes / 1–256 KiB) and its current memoryVersion. Readable by room members, local CLI, and read-scope external clients.`,
   "group memory update": `usage: codexhost group memory update <roomId> (--content <text> | --content-file <path|-> | --clear) [--expected-version <n>] [--format text|json|compact]
 Replace or clear the shared room memory document (per-room UTF-8 byte limit: default 4096 bytes / 4 KiB, configurable 1024–262144 bytes / 1–256 KiB). Pass --expected-version <n> for optimistic concurrency control (returns CONFLICT on version mismatch). Updated memory is automatically injected into every member harness on its next wake or after context compaction; if it exceeds the 16 KiB group context budget, a truncated snippet with a "group memory read" hint is injected so harnesses can read the full document. Use --content-file - for stdin.`,
+  "role list": `usage: codexhost role list [--format text|json|compact]
+List local Agent Role files directly from <codexhost-data-dir>/roles/ (honoring CODEXHOST_DATA_DIR, no running Host required). Reports the roles directory path, valid Roles (slug, name, harnessId, model, filePath), and any malformed or invalid-slug .md files with error details.`,
+  "role check": `usage: codexhost role check [<slug-or-file>] [--format text|json|compact]
+Validate all Role .md files in <codexhost-data-dir>/roles/, or one specific Role by <slug> or .md file path. Exits 0 when every checked Role is valid, or 1 if the target is missing or any validation fails.`,
 
   "host list": `codexhost host list [--format json|compact|text]
 List paired remote Peer Hosts (remote-peer:<id>) with online status, delegation support, and known workspace paths. Peer tokens and raw URLs are never exposed.`,
@@ -31,7 +40,7 @@ Read a file explicitly linked in the latest final report, inside the Thread work
 Register a named external client for HTTP/MCP or a separate CLI identity. Normal same-user CLI calls authenticate automatically and do not need registration. Prints the client token once; it is not stored in a readable form and cannot be shown again.
 The client sets CODEXHOST_CLIENT_TOKEN (or CODEXHOST_CLIENT_TOKEN_FILE) and then uses the same delegate, thread and harness commands, or the MCP endpoint, against the external client listener (127.0.0.1:4398 unless CODEXHOST_EXTERNAL_CLIENT_PORT says otherwise).
 Names use lowercase letters, digits and hyphens; local-cli is reserved.
---scope read allows host info, project list, harness list and inspect, thread read, file, wait, list and watches, group list, read and memory read, and events only. dispatch (default) also allows delegate start, thread send, answer, export, cancel and watch, and group post, member rebind and memory update; a read client gets FORBIDDEN for those.`,
+--scope read allows host info, project list, harness list, inspect and account list, thread read, file, wait, list and watches, group list, read and memory read, and events only. dispatch (default) also allows delegate start, thread send, answer, export, cancel and watch, harness recycle, and group post, reset, member rebind, member reset and memory update; a read client gets FORBIDDEN for those.`,
   "client set": `codexhost client set <name> --scope read|dispatch
 Change a client's scope. Takes effect on its next request; the token stays the same.`,
   events: `codexhost events [--after <id>] [--limit <n>] [--follow true|false]
@@ -49,9 +58,18 @@ List Harnesses available in the active Runtime, or on a paired remote-peer:<id> 
 Read available Models, native defaults, Thinking options, and configuration capabilities.
 Use the returned Model and Thinking IDs for explicit selections.
 Copy the displayed ID into --model. Advertised tiers use ~fast for Fast or ~ultrafast for Ultrafast. In JSON, a Fast variant is listed under fastModel.id.`,
+  "harness recycle": `codexhost harness recycle [<harness>] [--refresh-account] [--format json|compact|text]
+Close the idle Sessions of one external Harness, or of all of them, now. Requires dispatch scope. Running, background, approval-pending, closing and subagent Sessions are kept and reported as skipped with the reason. Unclaimed prewarm drafts are discarded first, before idle Sessions. The idle-release switch and timeout are ignored; every safety guard still applies. An unknown Harness is rejected.
+The official codex Harness is never recycled here: it is reported as skipped (unsupported). Use the existing official Account entry for it.
+Each targeted Harness reports recycled once its scan ran, also when nothing was idle; the counts tell what happened. A Harness whose scan failed reports failed with the reason. JSON and compact keep the full Session lists; compact only reduces each refreshed Account entry to its Harness and a one-line account summary. Text instead gives the counts per Harness; a kept prewarm Session is reported under prewarms left, not counted again as skipped.
+--refresh-account (or --refresh-account true) also probes the Account and quota of each targeted Harness after the recycle, stores the snapshot in the Host cache and tells Desktop and Web to re-read it. Only Harnesses whose Adapter supports a forced Account probe re-probe; the others answer from their native state. Text lists each refreshed Account as unavailable or with its email or label and plan.`,
+  "harness account list": `codexhost harness account list [<harness>] [--refresh [true|false]] [--format json|compact|text]
+Read the Account and quota snapshot of every external Harness that has native account telemetry, or of one Harness. Read-only: no Account is changed, switched or logged in. An unknown Harness is rejected. The official codex Account is not listed here; use the existing official Account entry.
+By default a fresh Host cache answer is reused; a missing or stale one reads the native Account state again but never notifies anyone. --refresh (or --refresh true) bypasses the cache instead, stores the new snapshot and tells Desktop and Web to re-read it; --refresh false reads the cache. Only Harnesses whose Adapter supports a forced Account probe bypass their own cooldown; the others answer from their native state.
+Compact keeps one reduced JSON object per Harness: harnessId, harnessName and a one-line account summary (unavailable, or the email or label and the plan). Text prints that summary as one line per Harness.`,
   "delegate start": `codexhost delegate start (--harness <id> | --role <slug> | --role <slug> --harness <id>) (--task <text> | --task-file <path|->) [--host <hostId>] [--task-name <name>] [--cwd <path>] [--worktree <branch>] [--base <ref>] [--model <id>] [--thinking <option-id>] [--parent-thread <thread>] [--request-id <id>] [--ref <uri>]... [--watch true|false] [--watch-timeout-ms <n>] [--format json|compact|text]
 Create an independent child Thread, submit the task, and return immediately.
---host targets a paired remote-peer:<id> Host (requires explicit --cwd on the remote Host; --worktree/--base run on the remote Host; --watch true registers a watch on this Host notifying the local parent or external client).
+--host targets a paired remote-peer:<id> Host (requires explicit --cwd on the remote Host; --worktree/--base run on the remote Host; watching registers a watch on this Host notifying the local parent or external client).
 --task and --task-file are mutually exclusive. --task-file reads UTF-8 from a file, or stdin for -; maximum 262144 bytes (256 KiB) before removing one final LF or CRLF. Other whitespace and special characters are preserved; empty/whitespace-only input is rejected. Terminal stdin is rejected: use a quoted heredoc (<<'EOF') or a pipe. --task is unchanged.
 --task-name supplies a short subtask name (1-120 characters); otherwise the first task line is used.
 The child title is the subtask name only, fixed at creation; parent titles are not appended. Existing Threads are not renamed.
@@ -63,7 +81,7 @@ Configuration precedence is explicit CLI flags > Role config (when using the Rol
 No automatic merge or cleanup is performed; --request-id does not reuse an existing worktree or branch. If creation or the Runtime request fails after creating artifacts, the error reports any retained worktree/branch in details.worktree (worktreeRetained=true); a failed response can still mean the child started.
 --parent-thread overrides caller inference. PARENT_THREAD_AMBIGUOUS requires an explicit parent.
 Reuse --request-id for an idempotent retry. Identical recent parent/target/task/configuration requests are also deduplicated briefly.
---watch true also registers thread watch on the child with the resolved parent as the notified Thread; the response's watch field reports whether it was registered.
+In a managed session (Host Runtime credentials with a calling Thread), --watch defaults to true and automatically registers thread watch on the child notifying the resolved parent; pass --watch false to opt out (for example, before combining multiple children with thread watch-all). Outside a managed session (external CLI/scripts without a calling Thread), --watch defaults to false; pass --watch true to opt in. The response's watch field reports whether it was registered, and --watch-timeout-ms sets the timeout (default 1740000 ms / 29 min; requires watching to be enabled).
 --ref records where the work came from, such as an issue URL; repeat it for several. Absolute URIs only, at most 16 per Thread; credentials in a URI are removed. A child inherits its parent Thread's references.
 An external client that omits --parent-thread starts the work as itself (parent client:<name>) and must pass --cwd.
 The response confirms cwd and parent. Use its Thread reference with thread read, wait, send, cancel, or watch.`,
@@ -99,6 +117,10 @@ Answer one pending Question request reported by thread read in pendingQuestions,
 Read pendingQuestions[].request for the original prompts and option labels. Reply interpretation, cancellation, and invalid-input behavior belong to the existing handler, just as for Desktop. Do not assume a rejected reply can be retried; read the Thread again.
 QUESTION_NOT_PENDING means the interaction ID is unknown, already answered by the user or another caller, cancelled, expired, or from a finished Turn or retired Runtime.
 The reply is submitted to the existing request handler, and the same Question closes in Desktop. The receipt means the answer was accepted, not that the delegated work succeeded: read or wait for the outcome.`,
+  "thread watch-all": `codexhost thread watch-all <thread>... [--notify <lead>] [--host <hostId>] [--turn <thread>=<turnId>] [--request-id <id>] [--timeout-ms <n>] [--format json|compact|text]
+Watch 1 to 64 fixed members for one aggregated notification. When fanning out parallel children from a managed session, start each child with delegate start --watch false and then register one thread watch-all <T1> <T2>... call. A settled registration returns the summary immediately. Otherwise the receiver gets one summary when all members complete, or immediately on the first exceptional outcome (failed, interrupted, needsInput, cancelled, notFound, or unreadable) or timeout. Repeat --turn to pin individual members. Reuse --request-id with the same receiver and members to retry.`,
+  "thread unwatch-all": `codexhost thread unwatch-all <watchSetId> [--notify <lead>] [--format json|compact|text]
+Revoke the authenticated receiver's watch set. inFlight means a summary is already being sent.`,
   "thread watch": `codexhost thread watch <thread> [--host <hostId>] [--notify <thread>] [--timeout-ms <n>] [--format json|compact|text]
 Ask the Host to notify one local Thread or local external client, once, when the watched Thread stops or waits for an answer. Returns immediately; no waiting or polling by the caller is needed, and the caller may end its Turn. Accepts thread://<id>?hostId=<encoded-host-id> or --host <remote-peer:id> for paired Peers (Desktop SSH hosts are not supported).
 --notify defaults to the calling Thread when it is identified (CODEXHOST_THREAD_ID, or CODEX_THREAD_ID in native Codex); for an external client it defaults to the client, and the notification becomes an event in its log (see codexhost events). Otherwise it is required. --notify must target a local Thread or local client. delegate start reports the caller as its parent.
@@ -147,6 +169,8 @@ export const DELEGATION_HELP = `usage:
   codexhost thread file <thread> --path <file>
   codexhost harness list
   codexhost harness inspect <harness>
+  codexhost harness recycle [<harness>]
+  codexhost harness account list [<harness>]
   codexhost delegate start (--harness <id> | --role <slug>) (--task <text> | --task-file <path|->)
   codexhost thread send <thread> (--message <text> | --message-file <path|->) [--interrupt] [--steer true|false] [--mailbox true] [--watch true]
   codexhost thread cancel <thread>
@@ -156,14 +180,20 @@ export const DELEGATION_HELP = `usage:
   codexhost thread answer <thread> --interaction <id> --answers-file <file>
   codexhost thread watch <thread>
   codexhost thread unwatch --notify <thread> [<thread>]
+  codexhost thread watch-all <thread>... [--notify <lead>]
+  codexhost thread unwatch-all <watchSetId> [--notify <lead>]
   codexhost thread watches
   codexhost thread list
   codexhost group list [--thread <threadId>]
   codexhost group read <roomId>
   codexhost group post <roomId> [--notice] (--message <text> | --message-file <path|->)
   codexhost group member rebind <roomId> --member <@handle|memberId> --thread <threadId>
+  codexhost group member reset <roomId> --member <@handle|memberId>
+  codexhost group reset <roomId>
   codexhost group memory read <roomId>
   codexhost group memory update <roomId> (--content <text> | --content-file <path|-> | --clear) [--expected-version <n>]
+  codexhost role list [--format text|json|compact]
+  codexhost role check [<slug-or-file>] [--format text|json|compact]
   codexhost client add|list|set|remove
   codexhost events
 
@@ -189,6 +219,9 @@ export function delegationCliHelp(arguments_: readonly string[]): string | undef
     return `${COMMAND_HELP.events}\n\n${COMMAND_TAIL}\n`;
   if (!command || command === "--help" || command === "-h" || command === "help") {
     if (group === "delegate") return DELEGATION_HELP;
+    if (group === "role") {
+      return `${COMMAND_HELP["role list"]}\n\n${COMMAND_HELP["role check"]}\n\n${roleFormatReferenceHelp()}\n`;
+    }
     if (
       group === "host" ||
       group === "project" ||
@@ -213,6 +246,16 @@ export function delegationCliHelp(arguments_: readonly string[]): string | undef
       .map(([, help]) => help.split("\n")[0]);
     return `${usages.join("\n")}\n\n${COMMAND_TAIL}\n`;
   }
+  if (
+    group === "harness" &&
+    command === "account" &&
+    (!subcommand || subcommand === "--help" || subcommand === "-h" || subcommand === "help")
+  ) {
+    const usages = Object.entries(COMMAND_HELP)
+      .filter(([name]) => name.startsWith("harness account "))
+      .map(([, help]) => help.split("\n")[0]);
+    return `${usages.join("\n")}\n\n${COMMAND_TAIL}\n`;
+  }
   if (subcommand && hasHelpOption(afterSubcommand)) {
     const nestedName = `${group} ${command} ${subcommand}`;
     if (Object.hasOwn(COMMAND_HELP, nestedName)) {
@@ -222,6 +265,9 @@ export function delegationCliHelp(arguments_: readonly string[]): string | undef
   if (hasHelpOption(rest)) {
     const name = `${group} ${command}`;
     if (Object.hasOwn(COMMAND_HELP, name)) {
+      if (group === "role") {
+        return `${COMMAND_HELP[name as DelegationCliCommand]}\n\n${roleFormatReferenceHelp()}\n`;
+      }
       return `${COMMAND_HELP[name as DelegationCliCommand]}\n\n${COMMAND_TAIL}\n`;
     }
   }

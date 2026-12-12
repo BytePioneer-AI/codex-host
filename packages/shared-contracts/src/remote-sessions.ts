@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { roleSlugSchema } from "./agent-role.js";
 import { harnessModelServiceTierSchema } from "./harness-models.js";
 
 export const REMOTE_CONTROLLER_REQUEST_MAX_BYTES = 16 * 1024;
@@ -83,6 +84,9 @@ export const remoteSessionOperationSchema = z.discriminatedUnion("kind", [
     model: z.string().min(1).max(4096),
     serviceTier: z.enum(["priority", "ultrafast"]).optional(),
     reasoningEffort: identity.optional(),
+    permissionModeId: identity.optional(),
+    roleSlug: roleSlugSchema.optional(),
+    thinkingOptionId: z.null().optional(),
   }),
   z.strictObject({ kind: z.literal("status"), ...thread }),
   z.strictObject({

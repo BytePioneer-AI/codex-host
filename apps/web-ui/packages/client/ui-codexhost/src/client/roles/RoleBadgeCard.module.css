@@ -59,6 +59,7 @@
   height: 100%;
   min-height: inherit;
   border-radius: var(--card-radius);
+  corner-shape: round;
   backface-visibility: hidden;
   -webkit-backface-visibility: hidden;
   transform-style: preserve-3d;
@@ -140,6 +141,7 @@
   position: absolute;
   inset: 0;
   border-radius: calc(var(--card-radius) - 1px);
+  corner-shape: round;
   clip-path: inset(0 round calc(var(--card-radius) - 1px));
   overflow: hidden;
   isolation: isolate;
@@ -591,6 +593,7 @@
   margin: 0;
   padding: 11px 16px;
   border-radius: 0 0 calc(var(--card-radius) - 1px) calc(var(--card-radius) - 1px);
+  corner-shape: round;
   border-top: 0.5px solid rgb(15 23 42 / 5.5%);
   background: rgb(255 255 255 / 64%);
   transform: translateZ(2px);

@@ -211,8 +211,10 @@ textarea {
 }
 
 /* Pause CSS animations and drop backdrop blur layers while the desktop window
-   is hidden/minimized or the browser tab is backgrounded to avoid idle CPU and
-   GPU IOSurface compositor retention.
+   is hidden/minimized/occluded or the browser tab is backgrounded to avoid
+   idle CPU and GPU IOSurface compositor retention. Visible unfocused windows
+   stay unpaused so entrance animations (`opacity: 0 -> 1`) and side-by-side /
+   iframe interactions are never frozen.
    Note: because animations pause globally while hidden, animated components
    must not rely on `animationend` for cleanup. */
 html[data-codexhost-window-hidden],

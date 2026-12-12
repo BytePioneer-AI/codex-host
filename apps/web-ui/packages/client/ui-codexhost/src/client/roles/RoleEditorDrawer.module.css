@@ -169,6 +169,62 @@
   outline-offset: 1px;
 }
 
+.externalBanner {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 20px;
+  border-bottom: 0.5px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 24%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 8%, transparent);
+  color: var(--dsw-alias-label-primary);
+  font-size: 12.5px;
+  line-height: 18px;
+}
+
+.externalBannerWarning {
+  border-bottom-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 28%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 9%, transparent);
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.externalBannerIcon {
+  flex: none;
+}
+
+.externalBannerText {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.externalReloadButton {
+  flex: none;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 0.5px solid rgb(15 23 42 / 16%);
+  background: rgb(255 255 255 / 84%);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 560;
+  cursor: pointer;
+}
+
+:global(body[data-ds-dark-theme]) .externalReloadButton {
+  border-color: rgb(255 255 255 / 18%);
+  background: rgb(255 255 255 / 10%);
+  color: #ffffff;
+}
+
+.externalReloadButton:hover {
+  background: rgb(255 255 255 / 100%);
+}
+
+:global(body[data-ds-dark-theme]) .externalReloadButton:hover {
+  background: rgb(255 255 255 / 18%);
+}
+
 .panes {
   flex: 1 1 auto;
   min-height: 0;
@@ -989,6 +1045,11 @@
   background: rgb(255 255 255 / 10%);
 }
 
+.submitShortcutButton:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 2px;
+}
+
 .submitPolishHint {
   font-size: 11.5px;
   line-height: 1.4;
@@ -1059,6 +1120,26 @@
 
   .footerActions {
     margin-left: auto;
+  }
+}
+
+@media (pointer: coarse) {
+  .closeButton {
+    width: 44px;
+    height: 44px;
+  }
+
+  .externalReloadButton {
+    height: auto;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0 14px;
+  }
+
+  .submitShortcutButton {
+    height: auto;
+    min-height: 44px;
+    padding: 0 14px;
   }
 }
 

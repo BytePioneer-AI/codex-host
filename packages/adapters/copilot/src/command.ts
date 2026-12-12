@@ -29,18 +29,27 @@ export class CopilotLaunchError extends Error {
   }
 }
 
+export function isVsCodeCopilotShimPath(candidate: string): boolean {
+  return /[\\/]copilot-shim[\\/]copilot(?:\.(?:exe|cmd|bat))?$/iu.test(candidate);
+}
+
 export function resolveCopilotExecutable(
   input: HarnessDiscoveryInput,
   dependencies: HarnessDiscoveryDependencies & { readTextFile?: (file: string) => string } = {},
 ): string {
-  const resolution = resolveHarnessExecutable(copilotDiscoverySpec, input, dependencies);
+  const platform = input.platform ?? process.platform;
+  const baseIsExecutable =
+    dependencies.isExecutable ?? ((file: string) => isExecutableFile(file, platform));
+  const resolution = resolveHarnessExecutable(copilotDiscoverySpec, input, {
+    ...dependencies,
+    isExecutable: (candidate) => !isVsCodeCopilotShimPath(candidate) && baseIsExecutable(candidate),
+  });
   if (!resolution) {
     throw new CopilotLaunchError(
       "notInstalled",
       "Copilot CLI was not found. Install the official CLI or set CODEXHOST_COPILOT_COMMAND.",
     );
   }
-  const platform = input.platform ?? process.platform;
   const executable = resolution.executable;
   // Resolve only this npm launcher's package bin. Never execute or interpret a shell shim.
   if (platform === "win32" && /\.(cmd|bat)$/iu.test(executable)) {
@@ -65,9 +74,7 @@ export function resolveCopilotExecutable(
           `node_modules/@github/copilot/${bin.replaceAll("\\", "/").replace(/^\.\//u, "")}`.toLowerCase();
         const shim = read(executable).replaceAll("\\", "/").toLowerCase();
         if (shim.includes(`"%dp0%/${relative}" %*`) || shim.includes(`"%~dp0/${relative}" %*`)) {
-          const exists =
-            dependencies.isExecutable ?? ((file: string) => isExecutableFile(file, platform));
-          if (exists(target)) return target;
+          if (baseIsExecutable(target)) return target;
         }
       }
     } catch {

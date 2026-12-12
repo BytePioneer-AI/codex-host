@@ -1,17 +1,20 @@
 /** Shared presentation, capability badge, filtering, version, and safety helpers for Host extensions UI. */
 import {
-  HOST_EXTENSION_CATALOG_SCREENSHOT_PATH,
   HOST_EXTENSION_FEATURED_LIMIT,
   HOST_EXTENSION_MARKETPLACE_SORT_MODES,
+  isHostExtensionCompatibleWithHost,
+  rankHostExtensionCatalogEntries,
+  selectFeaturedHostExtensions,
+  type HostExtensionMarketplaceSortMode,
+} from "@codexhost/shared-contracts/constants";
+import {
+  HOST_EXTENSION_CATALOG_SCREENSHOT_PATH,
   compareExtensionVersions,
   hostExtensionCapabilities,
   hostExtensionGitHubSourceSchema,
   hostExtensionTargets,
-  isHostExtensionCompatibleWithHost,
-  rankHostExtensionCatalogEntries,
   resolveDesktopExtensionSlots,
   resolveLocalizedExtensionText,
-  selectFeaturedHostExtensions,
   type DesktopExtensionCategory,
   type DesktopExtensionSettingField,
   type HostExtensionCapabilities,
@@ -20,7 +23,6 @@ import {
   type HostExtensionInstallation,
   type HostExtensionListItem,
   type HostExtensionManifestV2,
-  type HostExtensionMarketplaceSortMode,
   type HostExtensionOperationStatus,
   type HostExtensionTarget,
   type HostExtensionsListResult,
@@ -188,6 +190,8 @@ export function sortModeLabel(mode: HostExtensionMarketplaceSortMode, t: Transla
       return t("extensions.sort.recommended");
     case "downloads":
       return t("extensions.sort.downloads");
+    case "likes":
+      return t("extensions.sort.likes");
     case "newest":
       return t("extensions.sort.newest");
     case "updated":
@@ -367,17 +371,13 @@ export function resolveScreenshotUrls(
 export function selectFeaturedCatalogEntries(
   entries: readonly HostExtensionCatalogEntry[],
   limit = HOST_EXTENSION_FEATURED_LIMIT,
+  host: "web" | "desktop" = "web",
 ): readonly HostExtensionCatalogEntry[] {
-  return selectFeaturedHostExtensions(entries, { host: "web", limit });
+  return selectFeaturedHostExtensions(entries, { host, limit });
 }
 
-export function hasHostCatalogUpdate(
-  installed: HostExtensionListItem | undefined,
-  catalogEntry: HostExtensionCatalogEntry | undefined,
-): boolean {
-  if (!installed || installed.state !== "valid" || !catalogEntry) return false;
-  return compareExtensionVersions(catalogEntry.version, installed.manifest.version) > 0;
-}
+import { hasHostCatalogUpdate } from "./host-extension-update-check.ts";
+export { hasHostCatalogUpdate };
 
 export function needsAttention(item: HostExtensionListItem): boolean {
   return (
@@ -653,14 +653,24 @@ export function parseHostGitHubSource(input: {
   return checked.success ? checked.data : null;
 }
 
-export function formatManagementError(error: unknown, t: Translate): string {
-  if (isHostExtensionAuthDisabledError(error)) {
+export function formatManagementError(
+  error: unknown,
+  t: Translate,
+  classifyError?: (
+    cause: unknown,
+  ) => "auth-disabled" | "unavailable" | "revision-conflict" | "other",
+): string {
+  const kind = classifyError?.(error);
+  if (kind === "auth-disabled" || (!classifyError && isHostExtensionAuthDisabledError(error))) {
     return t("extensions.authDisabled");
   }
-  if (isHostExtensionUnavailableError(error)) {
+  if (kind === "unavailable" || (!classifyError && isHostExtensionUnavailableError(error))) {
     return t("extensions.unavailable");
   }
-  if (isHostExtensionRevisionConflictError(error)) {
+  if (
+    kind === "revision-conflict" ||
+    (!classifyError && isHostExtensionRevisionConflictError(error))
+  ) {
     return t("extensions.error.stale");
   }
   if (error instanceof HostExtensionRpcError) {
@@ -670,6 +680,38 @@ export function formatManagementError(error: unknown, t: Translate): string {
     error instanceof Error ? error.message : String(error),
     t,
   );
+}
+
+/**
+ * Copy text via the async Clipboard API, falling back to `execCommand` on plain HTTP origins
+ * where `navigator.clipboard` is unavailable.
+ */
+export async function copyTextToClipboard(text: string): Promise<void> {
+  if (typeof navigator !== "undefined" && navigator.clipboard !== undefined) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch (error) {
+      if (typeof window !== "undefined" && window.isSecureContext) throw error;
+    }
+  }
+  if (typeof document === "undefined" || document.body === null) {
+    throw new Error("Clipboard unavailable");
+  }
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  textarea.style.pointerEvents = "none";
+  document.body.appendChild(textarea);
+  try {
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    if (!document.execCommand("copy")) throw new Error("Clipboard copy rejected");
+  } finally {
+    textarea.remove();
+  }
 }
 
 export function fieldDefaultValue(field: DesktopExtensionSettingField): JsonValue {
@@ -734,4 +776,27 @@ export function buildDefaultSettings(
     next[field.key] = fieldDefaultValue(field);
   }
   return next;
+}
+
+const CODEXHOST_GITHUB_REPO_LOWER = "bytepioneer-ai/codex-host";
+const GITHUB_REPO_SLUG = /^[a-z0-9-]+\/[a-z0-9_.-]+$/iu;
+const GITHUB_REPO_URL =
+  /^https:\/\/github\.com\/([a-z0-9-]+)\/([a-z0-9_.-]+?)(?:\.git)?(?:[/?#]|$)/iu;
+
+/**
+ * Resolves a plugin's GitHub `owner/repo` from a catalog URL or `owner/repo` string when eligible
+ * for install-time starring (excludes non-GitHub URLs, malformed values, and CodexHost itself).
+ */
+export function resolveEligibleGitHubRepository(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  let repository: string | undefined;
+  if (GITHUB_REPO_SLUG.test(trimmed)) {
+    repository = trimmed;
+  } else {
+    const match = GITHUB_REPO_URL.exec(trimmed);
+    if (match) repository = `${match[1]}/${match[2]}`;
+  }
+  if (!repository || !GITHUB_REPO_SLUG.test(repository)) return undefined;
+  return repository.toLowerCase() === CODEXHOST_GITHUB_REPO_LOWER ? undefined : repository;
 }

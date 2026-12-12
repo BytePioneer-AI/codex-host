@@ -5,6 +5,7 @@ import type { WorkspaceThreadSection } from "@deepseek-ai/dsh-api-workspace-cont
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { SessionNode } from "../tree.ts";
 import { type RowDragProps, SessionNodeItem } from "./Rows.tsx";
+import { HostBadge } from "./HostBadge.tsx";
 import { SectionHeading } from "./SectionHeading.tsx";
 import { isManageableCustomSection, type SectionDropTarget } from "./section-dnd.ts";
 import { PINNED_SECTION_KEY } from "../stores.ts";
@@ -48,6 +49,7 @@ export function PinnedSection({
   headingActions,
   sectionDrag,
   currentId,
+  now: suppliedNow,
   onOpen,
   onRenameRequest,
   renderSlot,
@@ -70,6 +72,7 @@ export function PinnedSection({
   customSection?: {
     key: string;
     section: WorkspaceThreadSection;
+    remoteHost?: SessionNode["remote"];
     projectDrop?: ComponentProps<typeof SectionHeading>["projectDrop"];
   };
   headingActions?: ReactNode;
@@ -77,6 +80,8 @@ export function PinnedSection({
   revealSessionId?: RowProps["currentId"];
   onSessionRevealed: (id: SessionNode["id"]) => void;
   showHost?: boolean;
+  /** Optional shared relative-time clock; falls back to a local 30s clock when omitted. */
+  now?: number | undefined;
   /** Whether the section's rows show. */
   expanded: boolean;
   /** Fold or unfold the section. */
@@ -90,9 +95,17 @@ export function PinnedSection({
   /** Extra non-session items (e.g. pinned Group Chats) can keep the section visible. */
   hasExtraItems?: boolean;
 }) {
+  const now = suppliedNow;
   if (rows.length === 0 && !hasWorkspaces && !hasExtraItems && !customSection) return null;
   const section = customSection?.section;
   const label = section?.name ?? t("section.pinned");
+  const owner =
+    showHost && section?.hostId !== undefined
+      ? (customSection?.remoteHost ?? { hostId: section.hostId })
+      : undefined;
+  const ariaLabel = owner
+    ? `${label} · ${customSection?.remoteHost?.displayName ?? owner.hostId}`
+    : label;
   const isCustomManageable = section !== undefined && isManageableCustomSection(section);
   const hasChildren = Array.isArray(children) ? children.length > 0 : Boolean(children);
   const acceptsSectionDrop =
@@ -122,7 +135,7 @@ export function PinnedSection({
   return (
     <div
       role="group"
-      aria-label={label}
+      aria-label={ariaLabel}
       className={css.section}
       data-sidebar-pinned={customSection ? undefined : true}
       data-sidebar-custom-section={section?.id}
@@ -136,8 +149,9 @@ export function PinnedSection({
     >
       <SectionHeading
         label={label}
+        ariaLabel={ariaLabel}
         icon={customSection ? undefined : <IconPinOutlineRegular size={14} />}
-        trailing={headingActions}
+        trailing={owner ? <HostBadge host={owner} t={t} /> : headingActions}
         expanded={expanded}
         onToggle={onToggle}
         rowKey={`section:${customSection?.key ?? PINNED_SECTION_KEY}`}
@@ -185,7 +199,7 @@ export function PinnedSection({
                 node={node}
                 showHost={showHost}
                 currentId={currentId}
-                now={Date.now()}
+                now={now}
                 onOpen={onOpen}
                 onRenameRequest={onRenameRequest}
                 renderSlot={renderSlot}

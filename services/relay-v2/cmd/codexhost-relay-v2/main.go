@@ -1,0 +1,158 @@
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	relayv2 "github.com/BytePioneer-AI/codex-host/services/relay-v2"
+	"github.com/BytePioneer-AI/codex-host/services/relay-v2/internal/relay"
+)
+
+func main() {
+	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string, stdout, stderr io.Writer) error {
+	if len(args) > 0 && args[0] == "link" {
+		return runLink(args[1:], stdout, stderr)
+	}
+	return runServe(args, stdout, stderr)
+}
+
+func bindCommonFlags(fs *flag.FlagSet, cfg *relay.Config) {
+	fs.StringVar(&cfg.Listen, "listen", cfg.Listen, "address to listen on (e.g. :8080 or 127.0.0.1:8080)")
+	fs.StringVar(&cfg.DataDir, "data-dir", cfg.DataDir, "directory for persisted access key and self-signed TLS files")
+	fs.StringVar(&cfg.AccessKey, "access-key", "", "explicit access key (overrides persisted key)")
+	fs.BoolVar(&cfg.Open, "open", false, "disable access key requirement on /v2/host")
+	fs.StringVar(&cfg.PublicURL, "public-url", "", "public relay URL for pairing links (e.g. https://relay.example.com)")
+	fs.StringVar(&cfg.TLSCert, "tls-cert", "", "path to TLS certificate PEM file")
+	fs.StringVar(&cfg.TLSKey, "tls-key", "", "path to TLS private key PEM file")
+	fs.BoolVar(&cfg.TLSSelfSigned, "tls-self-signed", false, "generate and persist a self-signed ECDSA P-256 certificate")
+}
+
+func runLink(args []string, stdout, stderr io.Writer) error {
+	cfg := relay.DefaultConfig()
+	fs := flag.NewFlagSet("codexhost-relay-v2 link", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	bindCommonFlags(fs, &cfg)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	accessKey, _, err := relay.ResolveAccessKey(cfg)
+	if err != nil {
+		return err
+	}
+
+	var pin string
+	if cfg.TLSSelfSigned {
+		_, pin, err = relay.LoadOrCreateSelfSignedTLS(cfg.DataDir, cfg.Listen, cfg.PublicURL)
+		if err != nil {
+			return err
+		}
+	}
+
+	baseURL := relay.ResolveBaseURL(cfg)
+	link := relay.FormatPairingLink(baseURL, accessKey, pin)
+	_, err = fmt.Fprintln(stdout, link)
+	return err
+}
+
+func runServe(args []string, stdout, stderr io.Writer) error {
+	cfg := relay.DefaultConfig()
+	cfg.EmbeddedWebFS = relayv2.WebShellFS()
+	var showVersion bool
+
+	fs := flag.NewFlagSet("codexhost-relay-v2", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	bindCommonFlags(fs, &cfg)
+	fs.StringVar(&cfg.CDNBaseURL, "cdn-base-url", "", "optional versioned web-ui CDN base URL advertised in /v2/info")
+	fs.StringVar(&cfg.WebDir, "web-dir", "", "optional directory containing static web-shell assets")
+	fs.IntVar(&cfg.MaxConns, "max-conns", cfg.MaxConns, "maximum concurrent WebSocket connections")
+	fs.IntVar(&cfg.MaxClientsPerHost, "max-clients-per-host", cfg.MaxClientsPerHost, "maximum concurrent paired/pending clients per host")
+	fs.BoolVar(&showVersion, "version", false, "print version and exit")
+
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if showVersion {
+		_, err := fmt.Fprintln(stdout, relay.Version)
+		return err
+	}
+
+	srv, err := relay.NewServer(cfg)
+	if err != nil {
+		return err
+	}
+
+	tlsCfg, pin, err := relay.ResolveTLS(cfg)
+	if err != nil {
+		return err
+	}
+
+	ln, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
+		return fmt.Errorf("listen %s: %w", cfg.Listen, err)
+	}
+	if tlsCfg != nil {
+		ln = tls.NewListener(ln, tlsCfg)
+	}
+
+	httpServer := &http.Server{
+		Handler:           srv,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+
+	mode := "protected"
+	if !srv.AccessKeyRequired() {
+		mode = "open"
+	}
+	proto := "http"
+	if tlsCfg != nil {
+		proto = "https"
+	}
+	fmt.Fprintf(stderr, "codexhost-relay-v2 %s listening on %s (%s, auth=%s)\n", relay.Version, ln.Addr().String(), proto, mode)
+	if pin != "" {
+		fmt.Fprintf(stderr, "self-signed TLS SPKI pin: %s\n", pin)
+	}
+
+	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+
+	serveErrCh := make(chan error, 1)
+	go func() {
+		if err := httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			serveErrCh <- err
+		}
+		close(serveErrCh)
+	}()
+
+	select {
+	case err := <-serveErrCh:
+		return err
+	case <-sigCtx.Done():
+		fmt.Fprintln(stderr, "received shutdown signal, draining active connections...")
+		drainCtx, cancelDrain := context.WithTimeout(context.Background(), cfg.DrainGracePeriod+time.Second)
+		defer cancelDrain()
+		srv.Drain(drainCtx)
+
+		shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancelShutdown()
+		_ = httpServer.Shutdown(shutdownCtx)
+		return nil
+	}
+}

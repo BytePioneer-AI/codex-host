@@ -111,7 +111,7 @@ export interface ChatTurnProcessPresentation {
   readonly turnStarted: boolean;
   readonly turnClosed: boolean;
   readonly hasExternalProcess: boolean;
-  /** A visible input after process output prevents one disclosure from hiding its surrounding groups. */
+  /** An input not covered by confirmed replies keeps its surrounding process groups open. */
   readonly hasInterleavedInput: boolean;
   readonly compactAnswer: boolean;
 }

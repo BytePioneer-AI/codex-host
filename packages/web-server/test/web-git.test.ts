@@ -44,6 +44,7 @@ async function initTempRepo(prefix = "ch-web-git-"): Promise<string> {
   await runGit(dir, ["init", "-b", "main"]);
   await runGit(dir, ["config", "user.name", "Test Author"]);
   await runGit(dir, ["config", "user.email", "test@example.com"]);
+  await runGit(dir, ["config", "core.autocrlf", "false"]);
   return dir;
 }
 

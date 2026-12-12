@@ -115,7 +115,7 @@ export function hostReleaseTarget(platform = process.platform, arch = process.ar
 
 export function releaseUsage() {
   return [
-    "usage: npm run release:package -- --target <target>",
+    "usage: npm run release:package -- --target <target> [--prepare-only | --package-only]",
     `targets: ${supportedReleaseTargets().join(", ")}`,
   ].join("\n");
 }
@@ -129,9 +129,19 @@ export function npmReleaseUsage() {
 
 export function parseReleaseArguments(arguments_, hostPlatform = process.platform) {
   let targetName;
+  let prepareOnly = false;
+  let packageOnly = false;
   for (let index = 0; index < arguments_.length; index += 1) {
     const argument = arguments_[index];
     if (argument === "--help" || argument === "-h") return { help: true };
+    if (argument === "--prepare-only") {
+      prepareOnly = true;
+      continue;
+    }
+    if (argument === "--package-only") {
+      packageOnly = true;
+      continue;
+    }
     if (argument === "--target") {
       if (targetName !== undefined) throw new Error("--target may only be provided once");
       targetName = arguments_[index + 1];
@@ -147,6 +157,14 @@ export function parseReleaseArguments(arguments_, hostPlatform = process.platfor
     }
     throw new Error(`unknown release option: ${argument}`);
   }
+  if (prepareOnly && packageOnly) {
+    throw new Error("--prepare-only and --package-only cannot be used together");
+  }
   if (targetName === undefined) throw new Error("--target is required");
-  return { help: false, target: releaseTargetForHost(targetName, hostPlatform) };
+  return {
+    help: false,
+    target: releaseTargetForHost(targetName, hostPlatform),
+    prepareOnly,
+    packageOnly,
+  };
 }

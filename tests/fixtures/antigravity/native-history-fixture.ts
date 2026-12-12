@@ -8,6 +8,7 @@ export async function createNativeHistoryDatabase(home: string, sessionId: strin
   await mkdir(path.dirname(file), { recursive: true });
   const db = new DatabaseSync(file);
   db.exec(`
+    PRAGMA synchronous = OFF;
     PRAGMA user_version = 1;
     CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB);
   `);

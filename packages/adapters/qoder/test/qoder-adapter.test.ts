@@ -1237,13 +1237,22 @@ describe("QoderAdapter", () => {
   });
 
   describe("Model catalog", () => {
-    it("parses model catalog from dynamic model list", () => {
+    it("shows native credit rates without changing model selection", () => {
       const catalog = parseQoderModelCatalog([
-        { value: "qoder-1", displayName: "Qoder Model 1" },
-        { value: "qoder-2", displayName: "Qoder Model 2" },
+        { value: "auto", displayName: "Auto", priceFactor: 0.3 },
+        { value: "jmodel", displayName: "Step-5", priceFactor: 0.18, originalPriceFactor: 0.3 },
+        { value: "mmodel_latest", displayName: "MiniMax-M4", isFree: true, priceFactor: 0 },
+        { value: "zero", displayName: "Zero rate", priceFactor: 0 },
+        { value: "unpriced", displayName: "Unpriced", originalPriceFactor: 1 },
       ]);
-      expect(catalog.models.length).toBe(2);
-      expect(catalog.defaultModel?.id).toBe(encodeQoderModelRef("qoder-1").id);
+      expect(catalog.models.map(({ ref, label }) => [ref.id, label])).toEqual([
+        ["auto", "Auto · 0.3x"],
+        ["jmodel", "Step-5 · 0.18x"],
+        ["mmodel_latest", "MiniMax-M4 · Free"],
+        ["zero", "Zero rate · 0x"],
+        ["unpriced", "Unpriced"],
+      ]);
+      expect(catalog.defaultModel?.id).toBe(encodeQoderModelRef("auto").id);
       expect(catalog.thinkingOptions).toEqual([]);
     });
 
@@ -1339,13 +1348,13 @@ describe("QoderAdapter", () => {
         { id: "high", label: "High" },
         { id: "max", label: "Max" },
       ]);
-      expect(catalog.defaultThinkingOptionId).toBe("high");
+      expect(catalog.defaultThinkingOptionId).toBeUndefined();
 
       const claude = catalog.models.find((m) => m.ref.id === "claude-3-7-sonnet");
-      expect(claude?.supportedThinkingOptionIds).toEqual(["off", "low", "medium", "high", "max"]);
+      expect(claude?.supportedThinkingOptionIds).toEqual(["high", "off", "low", "medium", "max"]);
 
       const r1 = catalog.models.find((m) => m.ref.id === "deepseek-r1");
-      expect(r1?.supportedThinkingOptionIds).toEqual(["off", "low", "medium"]);
+      expect(r1?.supportedThinkingOptionIds).toEqual(["medium", "off", "low"]);
 
       const gpt4o = catalog.models.find((m) => m.ref.id === "gpt-4o");
       expect(gpt4o?.supportedThinkingOptionIds).toBeUndefined();
@@ -1477,8 +1486,9 @@ describe("QoderAdapter", () => {
       await adapter.close();
     });
 
-    it("re-evaluates thinking options on model.select", async () => {
+    it("uses the selected Model's native Thinking default on open and Model changes", async () => {
       const fakeQuery = new FakeQoderQuery();
+      let capturedOptions: QoderOptions | undefined;
       fakeQuery.getAvailableModels.mockResolvedValueOnce([
         {
           value: "reasoning-model",
@@ -1486,6 +1496,14 @@ describe("QoderAdapter", () => {
           description: "Reasoning model",
           isReasoning: true,
           efforts: ["medium", "high"],
+          defaultEffort: "high",
+        },
+        {
+          value: "another-reasoning-model",
+          displayName: "Another Reasoning Model",
+          description: "",
+          efforts: ["medium", "high", "max"],
+          defaultEffort: "max",
         },
         {
           value: "standard-model",
@@ -1495,7 +1513,10 @@ describe("QoderAdapter", () => {
       ]);
       const adapter = new QoderAdapter({
         resolveExecutable: () => "D:/tools/qodercli.exe",
-        queryFactory: () => fakeQuery,
+        queryFactory: ({ options }) => {
+          capturedOptions = options;
+          return fakeQuery;
+        },
         getAvailableModels: fakeQuery.getAvailableModels,
       });
 
@@ -1504,12 +1525,13 @@ describe("QoderAdapter", () => {
       const opened = await adapter.open({
         kind: "create",
         cwd: "D:/project",
-        model: encodeQoderModelRef("reasoning-model"),
+        model: encodeQoderModelRef("another-reasoning-model"),
       });
       expect(opened.ok).toBe(true);
       if (!opened.ok) return;
 
-      expect(opened.value.initialState.effectiveThinkingOptionId).toBe("medium");
+      expect(opened.value.initialState.effectiveThinkingOptionId).toBe("max");
+      expect(capturedOptions?.extraArgs).toEqual({ "reasoning-effort": "max" });
 
       const selectStandard = await opened.value.execute({
         type: "model.select",
@@ -1526,6 +1548,33 @@ describe("QoderAdapter", () => {
         model: encodeQoderModelRef("reasoning-model"),
       });
       expect(selectReasoning.ok).toBe(true);
+      expect(fakeQuery.request).toHaveBeenCalledWith({
+        type: "set_model",
+        model: "reasoning-model",
+        reasoningEffort: "high",
+      });
+
+      const switchBack = await opened.value.execute({
+        type: "model.select",
+        model: encodeQoderModelRef("another-reasoning-model"),
+      });
+      expect(switchBack.ok).toBe(true);
+      expect(fakeQuery.request).toHaveBeenCalledWith({
+        type: "set_model",
+        model: "another-reasoning-model",
+        reasoningEffort: "max",
+      });
+
+      const chooseEffort = await opened.value.execute({
+        type: "thinking.select",
+        thinkingOptionId: harnessThinkingOptionIdSchema.parse("medium"),
+      });
+      expect(chooseEffort.ok).toBe(true);
+      const switchKeepingEffort = await opened.value.execute({
+        type: "model.select",
+        model: encodeQoderModelRef("reasoning-model"),
+      });
+      expect(switchKeepingEffort.ok).toBe(true);
       expect(fakeQuery.request).toHaveBeenCalledWith({
         type: "set_model",
         model: "reasoning-model",

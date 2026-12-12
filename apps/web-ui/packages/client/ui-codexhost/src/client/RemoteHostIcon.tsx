@@ -275,3 +275,29 @@ export function CloseIcon({
     </svg>
   );
 }
+
+export function UpgradeArrowIcon({
+  size = 13,
+  className,
+}: {
+  size?: number;
+  className?: string;
+}): ReactNode {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+    >
+      <circle cx="8" cy="8" r="6" />
+      <path d="M8 10.75V5.25M5.65 7.4 8 5.05 10.35 7.4" />
+    </svg>
+  );
+}

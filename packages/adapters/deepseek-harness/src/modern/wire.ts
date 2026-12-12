@@ -140,9 +140,9 @@ function parseCookiePayload(
   } catch {
     throw new TypeError("Modern DSH Web returned an invalid session cookie");
   }
+  // DSH 0.3.0 signs device and login metadata beside these facts; only its Host reads them.
   if (
     !isRecord(payload) ||
-    !hasExactKeys(payload, ["version", "authority", "issuedAt", "expiresAt"]) ||
     payload.version !== COOKIE_PAYLOAD_VERSION ||
     payload.authority !== authority ||
     !Number.isSafeInteger(payload.issuedAt) ||

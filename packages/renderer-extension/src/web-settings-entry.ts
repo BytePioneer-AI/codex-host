@@ -32,9 +32,11 @@ import {
   requestConnectionsPageFocus,
   type RendererConnectionDiagnostics,
 } from "./settings/connections-page.js";
+import type { CliInstallationCache } from "./settings/cli-installation-cache.js";
 import settingsCss from "./settings/shell.css";
 import tailwindCss from "./settings/tailwind.css";
 import { webRequestManager } from "./web-request-manager.js";
+import { createWebUsageStatisticsSource, webServerCall } from "./web-usage-statistics-source.js";
 
 /** The Web settings modal supplies padding and width; compact layout follows the page width. */
 const WEB_LAYOUT_CSS = `.settings-page { background: transparent; overflow: visible; container: codexhost-settings-page / inline-size; }
@@ -43,12 +45,24 @@ const WEB_LAYOUT_CSS = `.settings-page { background: transparent; overflow: visi
 interface WebSettingsMountOptions {
   locale: string;
   colorScheme: "light" | "dark";
+  subscribeInspectionChanged?: (
+    listener: (harnessId?: string, directoryChanged?: boolean) => void,
+  ) => () => void;
+  installationCache?: CliInstallationCache;
 }
 
 let sharedConnectionDiagnostics: RendererConnectionDiagnostics | null = null;
+let sharedInstallationCache: CliInstallationCache | undefined;
 
-function getWebConnectionDiagnostics(client: RendererModelClient): RendererConnectionDiagnostics {
-  sharedConnectionDiagnostics ??= createConsoleConnectionDiagnostics(client);
+function getWebConnectionDiagnostics(
+  client: RendererModelClient,
+  subscribeInspectionChanged: WebSettingsMountOptions["subscribeInspectionChanged"],
+): RendererConnectionDiagnostics {
+  sharedConnectionDiagnostics ??= createConsoleConnectionDiagnostics(
+    client,
+    subscribeInspectionChanged,
+    () => sharedInstallationCache,
+  );
   return sharedConnectionDiagnostics;
 }
 
@@ -105,6 +119,9 @@ function getWebSettingsStyleSheet(): CSSStyleSheet {
 }
 
 function mount(pageId: string, host: HTMLElement, options: WebSettingsMountOptions): () => void {
+  if (options.installationCache) {
+    sharedInstallationCache = options.installationCache;
+  }
   if (pageId === "connections") {
     const win = window as unknown as { __codexhostPendingConnectionsFocus?: string };
     if (typeof win.__codexhostPendingConnectionsFocus === "string") {
@@ -147,18 +164,22 @@ function mount(pageId: string, host: HTMLElement, options: WebSettingsMountOptio
     getReleaseAnnouncement: (params?: { manual?: boolean }) =>
       modelClient.getReleaseAnnouncement?.(params) ?? Promise.resolve(null),
   };
+  const usageStatistics = createWebUsageStatisticsSource({
+    local: (method, params) => manager.sendRequest(method, params),
+    call: webServerCall,
+  });
   const page = [
     ...createDefaultRendererSettingsPages(
       messages,
       () => updateClient,
-      () => getWebConnectionDiagnostics(modelClient),
+      () => getWebConnectionDiagnostics(modelClient, options.subscribeInspectionChanged),
       () => modelClient,
       () => null,
       null,
       () => null,
       () => null,
-      (method, params) => manager.sendRequest(method, params),
-      undefined,
+      usageStatistics.request,
+      usageStatistics.hosts,
       undefined,
       () => modelClient,
       undefined,

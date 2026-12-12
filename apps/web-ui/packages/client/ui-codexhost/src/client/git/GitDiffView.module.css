@@ -363,6 +363,12 @@
     "calt" 0;
 }
 
+@supports (font: -apple-system-body) {
+  .scroller > .diffTable {
+    will-change: opacity;
+  }
+}
+
 .diffTableSplit {
   min-width: 0;
 }

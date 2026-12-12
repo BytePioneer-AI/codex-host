@@ -148,6 +148,7 @@ export function Tooltip({
     focus: boolean;
   } | null>(null);
   const bubble = useRef<HTMLSpanElement | null>(null);
+  const notifyBackLayerOpen = useRef<() => void>(() => {});
   const resolvedLabel = pos === null ? null : typeof label === "function" ? label() : label;
   const y =
     pos === null
@@ -206,7 +207,10 @@ export function Tooltip({
             : pos.bottom + gap
       }px`;
       el.dataset.side = placement;
+      const wasVisible = el.style.visibility === "visible";
       el.style.visibility = "visible";
+      // Back dismissal registers while this bubble is hidden for viewport fitting.
+      if (!wasVisible) notifyBackLayerOpen.current();
     };
     const observer = new ResizeObserver((entries) => {
       size = entries[0]?.borderBoxSize[0];
@@ -282,7 +286,12 @@ export function Tooltip({
     triggers.current = { hover: false, focus: false };
     withdraw();
   }, [cancelShow, withdraw]);
-  useDismissOnOutsidePointer(anchor, openOnClick && visible, dismiss, bubble);
+  notifyBackLayerOpen.current = useDismissOnOutsidePointer(
+    anchor,
+    openOnClick && visible,
+    dismiss,
+    bubble,
+  );
   useEffect(() => {
     if (!openOnClick || !visible) return;
     const onKeyDown = (event: KeyboardEvent) => {

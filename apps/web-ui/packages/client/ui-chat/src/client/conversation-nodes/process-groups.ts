@@ -74,6 +74,77 @@ function sameMembers(left: readonly NodeReference[], right: readonly NodeReferen
   );
 }
 
+function isSubagentCollabNode(node: ChatNode): boolean {
+  return node.kind === "tool-call" && node.data.root.name === "subagent_collab";
+}
+
+function parseSubagentCollabRecord(node: ChatNode): Record<string, unknown> | null {
+  if (!isSubagentCollabNode(node)) return null;
+  const root = node.data.root;
+  if ("kind" in root && root.kind === "tool-result") {
+    for (const part of root.content) {
+      if (part.type === "text" && part.text.startsWith("{")) {
+        try {
+          const parsed = JSON.parse(part.text) as unknown;
+          if (
+            typeof parsed === "object" &&
+            parsed !== null &&
+            (parsed as { type?: unknown }).type === "collabAgentToolCall"
+          ) {
+            return parsed as Record<string, unknown>;
+          }
+        } catch {
+          // Ignore malformed payloads.
+        }
+      }
+    }
+  }
+  const fromArgs = root.args.value("codexhostCollab");
+  if (
+    typeof fromArgs === "object" &&
+    fromArgs !== null &&
+    (fromArgs as { type?: unknown }).type === "collabAgentToolCall"
+  ) {
+    return fromArgs as Record<string, unknown>;
+  }
+  const rawArgs =
+    "kind" in root && root.kind === "tool-result"
+      ? root.call?.argsRaw
+      : root.phase === "start"
+        ? root.argsRaw
+        : undefined;
+  if (typeof rawArgs === "string" && rawArgs.includes("codexhostCollab")) {
+    try {
+      const parsed = JSON.parse(rawArgs) as { codexhostCollab?: unknown };
+      if (
+        typeof parsed.codexhostCollab === "object" &&
+        parsed.codexhostCollab !== null &&
+        (parsed.codexhostCollab as { type?: unknown }).type === "collabAgentToolCall"
+      ) {
+        return parsed.codexhostCollab as Record<string, unknown>;
+      }
+    } catch {
+      // Ignore partial JSON while streaming.
+    }
+  }
+  return null;
+}
+
+/**
+ * Filter empty-target `wait` collab tool calls (`action === "wait"` with no receivers and no
+ * `agentsStates`) without ever touching ordinary shell `wait` commands.
+ */
+function isEmptySubagentWaitNode(node: ChatNode): boolean {
+  const collab = parseSubagentCollabRecord(node);
+  if (collab === null || collab.tool !== "wait") return false;
+  const receivers = Array.isArray(collab.receiverThreadIds) ? collab.receiverThreadIds : [];
+  const states =
+    typeof collab.agentsStates === "object" && collab.agentsStates !== null
+      ? Object.keys(collab.agentsStates)
+      : [];
+  return receivers.length === 0 && states.length === 0;
+}
+
 function structureChanged(previous: ChatNode | undefined, current: ChatNode): boolean {
   if (!isVisibleChatNode(current) && (previous === undefined || !isVisibleChatNode(previous)))
     return false;
@@ -83,7 +154,10 @@ function structureChanged(previous: ChatNode | undefined, current: ChatNode): bo
     turnOf(previous) !== turnOf(current) ||
     isVisibleChatNode(previous) !== isVisibleChatNode(current) ||
     reasoning(previous) !== reasoning(current) ||
-    reply(previous) !== reply(current)
+    reply(previous) !== reply(current) ||
+    isSubagentCollabNode(previous) !== isSubagentCollabNode(current) ||
+    (isSubagentCollabNode(current) &&
+      isEmptySubagentWaitNode(previous) !== isEmptySubagentWaitNode(current))
   );
 }
 
@@ -107,17 +181,24 @@ class ProcessGroup {
   private nodes: readonly ChatNode[] = [];
   private forceClosed = false;
   private sameTurnFollowed = false;
+  private revision = 0;
   snapshot: GroupSnapshot<ProcessGroupData>;
 
   constructor(
     readonly key: GroupKey,
     readonly turn: number,
     readonly members: readonly NodeReference[],
+    readonly groupKind: "process" | "subagent" = "process",
   ) {
     this.snapshot = {
       key,
       members,
-      data: { turn, closed: false, summary: { counts: [], running: undefined, runningDetail: "" } },
+      data: {
+        turn,
+        closed: false,
+        summary: { counts: [], running: undefined, runningDetail: "" },
+        ...(groupKind === "subagent" ? { groupKind, revision: 0 } : {}),
+      },
     };
   }
 
@@ -151,11 +232,20 @@ class ProcessGroup {
       ? { counts: activity.counts, running: undefined, runningDetail: "" }
       : activity;
     this.nodes = nodes;
-    if (previous.closed !== closed || !sameSummary(previous.summary, summary)) {
+    const subagentChanged = this.groupKind === "subagent" && !unchanged;
+    if (previous.closed !== closed || !sameSummary(previous.summary, summary) || subagentChanged) {
+      if (subagentChanged) this.revision += 1;
       this.snapshot = {
         key: this.key,
         members: this.members,
-        data: { turn: this.turn, closed, summary },
+        data: {
+          turn: this.turn,
+          closed,
+          summary,
+          ...(this.groupKind === "subagent"
+            ? { groupKind: this.groupKind, revision: this.revision }
+            : {}),
+        },
       };
     }
   }
@@ -237,6 +327,16 @@ class TurnGroups {
     let followed = false;
     const keys = input.readTurn(this.turn);
     const replies = questionReplyIds(input, keys);
+    // Collect all non-empty `subagent_collab` calls in this Turn into one standalone group
+    // anchored at the first valid call's position, isolated from ordinary command/read groups.
+    const subagentMembers: NodeReference[] = [];
+    for (const key of keys) {
+      const candidate = readNode(input, key);
+      if (isSubagentCollabNode(candidate) && !isEmptySubagentWaitNode(candidate)) {
+        subagentMembers.push({ kind: "node", key });
+      }
+    }
+    let subagentGroupEmitted = false;
     for (const key of keys) {
       const position = readPosition(input, key);
       if (previous !== undefined && position.previous !== previous) flush(true, false);
@@ -245,6 +345,28 @@ class TurnGroups {
       const node = readNode(input, key);
       // Both Definitions retain the same message id; only its question presentation renders.
       if (node.kind === "turn-trigger" && replies.has(node.id)) continue;
+      if (isSubagentCollabNode(node)) {
+        if (isEmptySubagentWaitNode(node)) continue;
+        if (!subagentGroupEmitted && subagentMembers.length > 0) {
+          flush(false, true);
+          const groupKey = brandString<GroupKey>(JSON.stringify(["subagent-group", this.turn]));
+          const prevGroup = this.groups.get(groupKey);
+          const before = prevGroup?.snapshot;
+          const group =
+            prevGroup !== undefined &&
+            prevGroup.groupKind === "subagent" &&
+            sameMembers(prevGroup.members, subagentMembers)
+              ? prevGroup
+              : new ProcessGroup(groupKey, this.turn, subagentMembers, "subagent");
+          group.refresh(input, followed, false, turnStatus);
+          groups.set(group.key, group);
+          emit(key, { kind: "group", key: group.key });
+          for (const member of subagentMembers) membership.set(member.key, group.key);
+          if (group.snapshot !== before) upserts.push(group.snapshot);
+          subagentGroupEmitted = true;
+        }
+        continue;
+      }
       if (independent(node)) {
         flush(false, true);
         emit(key, { kind: "node", key });

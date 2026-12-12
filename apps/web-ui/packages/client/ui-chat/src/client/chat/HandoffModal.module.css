@@ -45,13 +45,18 @@
   text-align: left;
   cursor: pointer;
   transition:
-    background-color 120ms ease,
-    border-color 120ms ease;
+    background-color 140ms ease,
+    border-color 140ms ease,
+    transform 100ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .harnessOption:hover:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover);
   border-color: var(--dsw-alias-border-l3);
+}
+
+.harnessOption:active:not(:disabled) {
+  transform: scale(0.98);
 }
 
 .harnessOption[data-selected] {
@@ -76,6 +81,7 @@
 .checkIcon {
   flex-shrink: 0;
   color: var(--dsw-alias-link);
+  animation: dsh-handoff-check-pop 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .searchInput {
@@ -111,11 +117,18 @@
   line-height: 18px;
   text-align: left;
   cursor: pointer;
-  transition: background-color 100ms ease;
+  transition:
+    background-color 140ms ease,
+    box-shadow 140ms ease,
+    transform 100ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .modelOption:hover:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.modelOption:active:not(:disabled) {
+  transform: scale(0.99);
 }
 
 .modelOption[data-selected] {
@@ -249,5 +262,25 @@
 @media (max-width: 640px) {
   .harnessGrid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@keyframes dsh-handoff-check-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.7);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .harnessOption,
+  .modelOption,
+  .checkIcon {
+    transition: none;
+    animation: none;
   }
 }

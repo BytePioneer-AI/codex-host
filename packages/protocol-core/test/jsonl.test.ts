@@ -1,4 +1,5 @@
-import { PassThrough, Readable } from "node:stream";
+import { PassThrough, Readable, Writable } from "node:stream";
+import { setImmediate } from "node:timers/promises";
 
 import { describe, expect, it, vi } from "vitest";
 
@@ -108,5 +109,72 @@ describe("Protocol Core strict JSONL", () => {
       }),
     ]);
     expect(outcome).toBeInstanceOf(Error);
+  });
+
+  it("serializes concurrent backpressured writes without accumulating stream listeners", async () => {
+    const output = new PassThrough({ highWaterMark: 1 });
+    const writes = Array.from({ length: 16 }, (_, index) =>
+      writeFrame(output, Buffer.from(JSON.stringify({ index }))),
+    );
+
+    expect(output.listenerCount("drain")).toBeLessThanOrEqual(1);
+    expect(output.listenerCount("error")).toBeLessThanOrEqual(1);
+    expect(output.listenerCount("close")).toBeLessThanOrEqual(1);
+
+    const received: Buffer[] = [];
+    output.on("data", (chunk: Buffer) => received.push(chunk));
+    await Promise.all(writes);
+
+    const lines = Buffer.concat(received).toString("utf8").trim().split("\n");
+    expect(lines).toHaveLength(16);
+    expect(lines.map((line) => (JSON.parse(line) as { index: number }).index)).toEqual(
+      Array.from({ length: 16 }, (_, index) => index),
+    );
+  });
+
+  it("preserves destroy errors and settles writes on already-closed or ended streams", async () => {
+    const destroyedSameTick = new PassThrough({ highWaterMark: 1 });
+    destroyedSameTick.destroy(new Error("synthetic destroy failure"));
+    await expect(writeFrame(destroyedSameTick, Buffer.from("{}"))).rejects.toThrow(
+      "synthetic destroy failure",
+    );
+
+    const destroyedBeforeWrite = new PassThrough({ highWaterMark: 1 });
+    destroyedBeforeWrite.on("error", () => undefined);
+    destroyedBeforeWrite.destroy(new Error("prior destroy failure"));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await expect(writeFrame(destroyedBeforeWrite, Buffer.from("{}"))).rejects.toThrow(
+      "prior destroy failure",
+    );
+
+    const ended = new PassThrough({ highWaterMark: 1 });
+    ended.end();
+    await expect(writeFrame(ended, Buffer.from("{}"))).rejects.toThrow(
+      "Protocol stream closed before pending write drained",
+    );
+  });
+
+  it("handles a destroy error emitted after the closed write callback", async () => {
+    const destroy = Promise.withResolvers<(error: Error) => void>();
+    const output = new Writable({
+      destroy(_error, callback) {
+        destroy.resolve(callback);
+      },
+    });
+    output.destroy();
+
+    const writes = Array.from({ length: 16 }, () => writeFrame(output, Buffer.from("{}")));
+    const results = await Promise.allSettled(writes);
+    expect(results.every(({ status }) => status === "rejected")).toBe(true);
+    const completeDestroy = await destroy.promise;
+    try {
+      expect(output.listenerCount("error")).toBe(1);
+    } finally {
+      output.on("error", () => undefined);
+      completeDestroy(new Error("asynchronous destroy error"));
+      await setImmediate();
+    }
+    expect(output.listenerCount("error")).toBe(1);
+    expect(output.listenerCount("close")).toBe(0);
   });
 });

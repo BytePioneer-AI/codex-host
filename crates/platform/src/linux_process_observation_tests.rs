@@ -802,7 +802,7 @@ fn in_tree_subreaper_adopts_service_worker_without_granting_desktop_ownership() 
             let registration = register_independent_service().unwrap();
             let mut command = Command::new("/bin/sh");
             command
-                .args(["-c", "printf 'ready\\n'; exec /bin/cat"])
+                .args(["-c", "printf 'ready\\n'; IFS= read -r _ || :"])
                 .stdin(Stdio::inherit())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())

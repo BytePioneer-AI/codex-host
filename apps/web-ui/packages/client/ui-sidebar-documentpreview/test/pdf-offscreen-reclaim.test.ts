@@ -160,6 +160,25 @@ async function flushAsyncWork(): Promise<void> {
 }
 
 describe("renderPdfPage raster pixel cap", () => {
+  it("presents the bitmap before a slow text layer finishes", async () => {
+    const { page } = makeFakePage({ width: 816, height: 1056 });
+    const doc: PdfDocument = { numPages: 1, getPage: async () => page };
+    const text = Promise.withResolvers<void>();
+    const ready = vi.fn();
+    const rendering = renderPdfPage(
+      doc,
+      1,
+      document.createElement("canvas"),
+      new AbortController().signal,
+      1,
+      () => ({ promise: text.promise, cancel: vi.fn() }),
+      ready,
+    );
+    await vi.waitFor(() => expect(ready).toHaveBeenCalledWith({ width: 816, height: 1056 }));
+    text.resolve();
+    await rendering;
+  });
+
   it("caps raster allocation at 8_388_608 pixels while keeping CSS display dimensions unchanged", async () => {
     const { page, render, cleanup } = makeFakePage({ width: 1600, height: 2000 });
     const doc: PdfDocument = {

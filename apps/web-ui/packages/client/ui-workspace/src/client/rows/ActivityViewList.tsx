@@ -83,11 +83,8 @@ export function ActivityViewList({
 }: ActivityViewListProps) {
   const threadView = useThreadTreeView();
   const { rows, unreadSessionIds, unreadCount } = projection;
-  const now = Date.now();
   const rowKeys =
-    rows.length === 0
-      ? ["empty:activity"]
-      : threadView.rows(rows).map((row) => `session:${row.id}`);
+    rows.length === 0 ? ["empty:activity"] : threadView.rowKeys(rows, (id) => `session:${id}`);
 
   return (
     <div className={clsx(browserCss.treeBody, browserCss.wide)}>
@@ -141,7 +138,6 @@ export function ActivityViewList({
                 node={node}
                 showHost={!singleRemoteHostScoped}
                 currentId={currentId}
-                now={now}
                 onOpen={onOpen}
                 onRenameRequest={onSessionRenameRequest}
                 renderSlot={renderSlot}

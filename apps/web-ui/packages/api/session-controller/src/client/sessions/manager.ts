@@ -1,7 +1,11 @@
 /** Host catalog, durable projection caches, and explicitly retained Client instances. */
 
 import type { SubagentAddress } from "@deepseek-ai/dsh-subagent/client";
-import { WEB_FOLLOW_PROJECTION_KEYS } from "@codexhost/shared-contracts";
+import {
+  WEB_FOLLOW_PROJECTION_KEYS,
+  type StateVector,
+  type StateVectorKey,
+} from "@codexhost/shared-contracts/constants";
 import { SessionSeq, type SessionId, type SessionSeqCursor } from "@deepseek-ai/dsh-session/types";
 import type { SessionProjectionMap } from "@deepseek-ai/dsh-session-projection/types";
 import type { WorkspaceId } from "@deepseek-ai/dsh-workspace/types";
@@ -49,9 +53,20 @@ export type SessionListPhase = "pending" | "ready";
 
 export type WorkspaceHistoryState = "search" | "continue" | "loading" | "retry" | "done";
 
+export type ParentChildrenState = "idle" | "loading" | "retry" | "done";
+
+const DEFAULT_CHILDREN_PAGE_LIMIT = 25;
+const MAX_CHILDREN_SKIP_PAGES = 12;
+
 interface WorkspaceHistoryPage {
   cursor: string | null;
   state: WorkspaceHistoryState;
+  pending?: Promise<void>;
+}
+
+interface ParentChildrenPage {
+  cursor: string | null | undefined;
+  state: ParentChildrenState;
   pending?: Promise<void>;
 }
 
@@ -73,6 +88,7 @@ export interface SessionListSnapshot {
   hasMore: boolean;
   canSearchWorkspaceHistory: boolean;
   workspaceHistory: Readonly<Partial<Record<WorkspaceId, WorkspaceHistoryState>>>;
+  parentChildrenHistory: Readonly<Partial<Record<SessionId, ParentChildrenState>>>;
   workspaceOnlyIds: readonly SessionId[];
   /** Accepted successful head refreshes only; not a catalog-membership completeness claim. */
   headRefreshRevision?: number;
@@ -105,14 +121,23 @@ type SessionListMutation =
 
 /**
  * Read-only display projections that keep their last value while a reconnect
- * re-syncs, so the title and usage dock do not blank out. Behavioral keys
- * (permissions, queue, inbox, questions) are always cleared.
+ * re-syncs, so sidebar identities, avatars, tree metadata, titles, and the
+ * usage dock do not blank out. Behavioral keys (permissions, queue, inbox,
+ * questions) are always cleared.
  */
 const RECONNECT_DISPLAY_KEYS: ReadonlySet<string> = new Set([
   "title",
   "codexhostUsage",
   "contextPressure",
   "contextBreakdown",
+  "harnessIdentity",
+  "roleSnapshot",
+  "draftRoleSlug",
+  "remoteHost",
+  "threadTreeParent",
+  "threadTreeDescendantCount",
+  "threadReference",
+  "sessionListMetadata",
 ]);
 
 /**
@@ -142,6 +167,26 @@ const LIST_IGNORED_PROJECTION_KEYS: ReadonlySet<string> = new Set([
   "imageLimits",
   "sentMessageEdit",
 ]);
+
+const SYNC_BRIDGE_KEY = Symbol.for("codexhost.connection.sync-bridge.v1");
+
+interface LatestConnectionGeneration {
+  readonly id: number;
+  readonly stateVector: StateVector | undefined;
+  readonly changedSubsystems: ReadonlySet<StateVectorKey> | undefined;
+}
+
+function readLatestConnectionGeneration(): LatestConnectionGeneration | undefined {
+  const bridge = (globalThis as Record<PropertyKey, unknown>)[SYNC_BRIDGE_KEY] as
+    { readonly latestGeneration?: LatestConnectionGeneration } | undefined;
+  return bridge?.latestGeneration;
+}
+
+/** Optional reconnect revision metadata passed directly in tests or callers. */
+export interface SessionManagerConnectedOptions {
+  readonly stateVector?: StateVector;
+  readonly changedSubsystems?: ReadonlySet<StateVectorKey>;
+}
 
 /** Instance cluster + frame entry + the session list. */
 export class SessionManager {
@@ -173,11 +218,14 @@ export class SessionManager {
   private listRequestIsMore = false;
   private headRefreshRevision = 0;
   private listInflight: Promise<void> | null = null;
+  /** Last catalog revision observed across a ready connection generation. */
+  private lastCatalogRev: number | undefined;
   /** Browser-local query scope, retained across reconnects and automatic refreshes. */
   private includeArchived = false;
   private nextCursor: string | null | undefined;
   private workspaceStartCursor: string | null | undefined;
   private workspaceHistory = new Map<WorkspaceId, WorkspaceHistoryPage>();
+  private parentChildrenHistory = new Map<SessionId, ParentChildrenPage>();
   private activeWorkspacePage: WorkspaceId | undefined;
   private activeListCursor: string | undefined;
   /** Active list request's mutation log; its identity also fences completion after reconnect. */
@@ -501,6 +549,7 @@ export class SessionManager {
     this.nextCursor = undefined;
     this.workspaceStartCursor = undefined;
     this.workspaceHistory = new Map();
+    this.parentChildrenHistory = new Map();
     this.activeWorkspacePage = undefined;
     this.activeListCursor = undefined;
     this.listMutations = null;
@@ -523,6 +572,69 @@ export class SessionManager {
         this.summaryOnlyIds.add(summary.sessionId);
       this.handleSessionAdded(summary, false);
     }
+  }
+
+  /** Load one bounded batch of unloaded descendants for an expanded parent Session. */
+  loadMoreChildren(parentSessionId: SessionId, limit = DEFAULT_CHILDREN_PAGE_LIMIT): Promise<void> {
+    const history = this.parentChildrenHistory;
+    const existing = history.get(parentSessionId);
+    if (existing?.pending) return existing.pending;
+    if (existing?.state === "done" || existing?.cursor === null || this.disposed) {
+      return Promise.resolve();
+    }
+    const page: ParentChildrenPage = {
+      cursor: existing?.cursor,
+      state: "loading",
+    };
+    history.set(parentSessionId, page);
+    this.notifier.markDirty();
+    const batchLimit = Math.max(1, Math.floor(limit));
+    page.pending = (async () => {
+      try {
+        for (let attempt = 0; attempt < MAX_CHILDREN_SKIP_PAGES; attempt++) {
+          if (this.disposed || history !== this.parentChildrenHistory) return;
+          const result = await this.remote.session.list({
+            parentSessionId,
+            includeArchived: this.includeArchived,
+            limit: batchLimit,
+            ...(page.cursor !== undefined && page.cursor !== null ? { cursor: page.cursor } : {}),
+          });
+          if (this.disposed || history !== this.parentChildrenHistory) return;
+          if (!result.ok) {
+            page.state = "retry";
+            return;
+          }
+          const knownIds = new Set(this.summaries.map((summary) => summary.sessionId));
+          let addedCount = 0;
+          for (const summary of result.value.items) {
+            if (!knownIds.has(summary.sessionId)) addedCount += 1;
+            this.handleSessionAdded(summary, true);
+          }
+          const nextCursor = result.value.nextCursor ?? null;
+          page.cursor = nextCursor;
+          if (nextCursor === null) {
+            page.state = "done";
+            return;
+          }
+          if (addedCount > 0) {
+            page.state = "idle";
+            return;
+          }
+        }
+        page.state = "idle";
+      } catch (error: unknown) {
+        if (this.disposed || history !== this.parentChildrenHistory) return;
+        if (isRemoteFailure(error)) {
+          page.state = "retry";
+          return;
+        }
+        page.state = "retry";
+      }
+    })().finally(() => {
+      delete page.pending;
+      if (history === this.parentChildrenHistory) this.notifier.markDirty();
+    });
+    return page.pending;
   }
 
   /** Search a Workspace independently of the recent Sessions and other Workspaces. */
@@ -659,8 +771,11 @@ export class SessionManager {
           for (const s of result.value.items) {
             if (s.projections !== undefined) this.applyListBlock(s.sessionId, s.projections);
           }
-          if (cursor === undefined && this.listMutations === mutations)
+          if (cursor === undefined && this.listMutations === mutations) {
             this.headRefreshRevision += 1;
+            // Replies from pages started before this refresh cannot complete the new catalog.
+            this.parentChildrenHistory = new Map();
+          }
         } else reportError(result.error);
       } catch (error) {
         if (this.listMutations !== mutations) return;
@@ -1054,13 +1169,30 @@ export class SessionManager {
 
   /**
    * Repair one re-established Host-event generation with queryable baselines.
-   * Discard old projection cuts before new queries, including cold Sessions
-   * absent from the process-local control baseline.
+   * When the server advertises a monotonic `StateVector` whose `catalogRev` is unchanged
+   * and this browser already has a ready catalog, skip redundant `session/list` and
+   * `session/projections` HTTP reloads and preserve display projections without flicker.
    * Opened Session follow streams resume independently through API Gateway.
    */
-  handleConnected(): void {
+  handleConnected(options?: SessionManagerConnectedOptions): void {
     for (const session of this.sessions.values()) {
       if (session.getSnapshot().openState === "error") void session.resync();
+    }
+    const bridgeGeneration = readLatestConnectionGeneration();
+    const stateVector = options?.stateVector ?? bridgeGeneration?.stateVector;
+    const changedSubsystems =
+      options?.changedSubsystems ??
+      (options?.stateVector === undefined ? bridgeGeneration?.changedSubsystems : undefined);
+    if (stateVector !== undefined) {
+      const catalogUnchanged =
+        (changedSubsystems !== undefined && !changedSubsystems.has("catalogRev")) ||
+        (this.lastCatalogRev !== undefined && this.lastCatalogRev === stateVector.catalogRev);
+      this.lastCatalogRev = stateVector.catalogRev;
+      if (catalogUnchanged && this.listPhase === "ready" && this.listState !== "error") {
+        return;
+      }
+    } else {
+      this.lastCatalogRev = undefined;
     }
     for (const store of this.projectionStores.values()) store.clear(RECONNECT_DISPLAY_KEYS);
     this.resetListQueries();
@@ -1150,6 +1282,12 @@ export class SessionManager {
       canSearchWorkspaceHistory: !!this.workspaceStartCursor,
       workspaceHistory: Object.fromEntries(
         [...this.workspaceHistory].map(([id, page]) => [id, page.pending ? "loading" : page.state]),
+      ),
+      parentChildrenHistory: Object.fromEntries(
+        [...this.parentChildrenHistory].map(([id, page]) => [
+          id,
+          page.pending ? "loading" : page.state,
+        ]),
       ),
       workspaceOnlyIds: [...this.workspaceOnlyIds],
       headRefreshRevision: this.headRefreshRevision,

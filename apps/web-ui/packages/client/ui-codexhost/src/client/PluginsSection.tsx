@@ -1,6 +1,7 @@
 import {
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -13,7 +14,15 @@ import {
   type ContentLocalePreference,
   type WebExtensionsFace,
 } from "./WebExtensionsSection.tsx";
+import { HostExtensionPageView } from "./HostExtensionPageView.tsx";
 import { ExtensionIcon } from "./WebExtensionCard.tsx";
+import {
+  DESKTOP_CONTENT_LOCALE_STORAGE_KEY,
+  WEB_CONTENT_LOCALE_STORAGE_KEY,
+  createWebExtensionsHostAdapter,
+  readStoredContentLocalePreference,
+  writeStoredContentLocalePreference,
+} from "./extensions-host-adapter.ts";
 import type { PluginsNavigation } from "./plugins-navigation.ts";
 import {
   extensionPageIconUrl,
@@ -26,16 +35,10 @@ export interface PluginsSectionFace extends Pick<WebExtensionsFace, "locale" | "
   navigation: PluginsNavigation;
 }
 
-const CONTENT_LOCALE_STORAGE_KEY = "codexhost.webExtensions.contentLocale";
-
 function readContentLocalePreference(): ContentLocalePreference {
-  try {
-    const stored = localStorage.getItem(CONTENT_LOCALE_STORAGE_KEY);
-    if (stored === "zh-CN" || stored === "en") return stored;
-  } catch {
-    // Ignore restricted storage environments.
-  }
-  return "system";
+  return readStoredContentLocalePreference(WEB_CONTENT_LOCALE_STORAGE_KEY, [
+    DESKTOP_CONTENT_LOCALE_STORAGE_KEY,
+  ]);
 }
 
 /** The plugin center and standalone pages occupy the same main panel. */
@@ -54,12 +57,16 @@ export function PluginsSection({
   const contentLocale = contentLocalePref === "system" ? systemLocale : contentLocalePref;
   const selectContentLocale = (next: ContentLocalePreference) => {
     setContentLocalePref(next);
-    try {
-      localStorage.setItem(CONTENT_LOCALE_STORAGE_KEY, next);
-    } catch {
-      // The preference still applies in this workspace when storage is restricted.
-    }
+    writeStoredContentLocalePreference(WEB_CONTENT_LOCALE_STORAGE_KEY, next);
   };
+  const webAdapter = useMemo(
+    () =>
+      createWebExtensionsHostAdapter({
+        t,
+        openPage: (page) => navigation.selectPage(page),
+      }),
+    [t, navigation],
+  );
 
   const id = useId();
   const panelId = `${id}-panel`;
@@ -155,6 +162,7 @@ export function PluginsSection({
       >
         <WebExtensionsSection
           t={t}
+          adapter={webAdapter}
           locale={locale}
           colorScheme={colorScheme}
           contentLocale={contentLocale}
@@ -162,6 +170,17 @@ export function PluginsSection({
           selectContentLocale={selectContentLocale}
           selectedPage={selectedPage}
           selectPage={navigation.selectPage}
+          renderStandalonePage={(page, catalogIcon) => (
+            <HostExtensionPageView
+              key={`${page.id}:${page.activationId}:${page.digest}`}
+              item={page}
+              catalogIcon={catalogIcon}
+              locale={locale}
+              colorScheme={colorScheme}
+              contentLocale={contentLocale}
+              t={t}
+            />
+          )}
           hasPageTabs={hasTabs}
           onUpdatesChange={navigation.setHasUpdates}
         />

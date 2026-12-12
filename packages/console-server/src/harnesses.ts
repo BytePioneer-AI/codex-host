@@ -66,10 +66,16 @@ export interface ConsoleHarnesses {
 export function createConsoleHarnesses(
   roots: readonly string[],
   environment: NodeJS.ProcessEnv = process.env,
+  sharedChunkRoots?: readonly string[],
 ): ConsoleHarnesses {
   const store = new HarnessLaunchSettingsStore(environment);
   const list = async (): Promise<ConsoleHarness[]> => {
-    const { plugins } = await discoverHarnessPlugins(roots);
+    const { plugins } = await discoverHarnessPlugins(
+      roots,
+      undefined,
+      undefined,
+      sharedChunkRoots !== undefined ? { sharedChunkRoots } : undefined,
+    );
     const seen = new Set<string>();
     const harnesses: ConsoleHarness[] = [];
     for (const plugin of plugins) {

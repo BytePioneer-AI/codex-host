@@ -41,8 +41,91 @@ export function parseGfm(text: string): Root {
 
 /** Bounded LRU cache for settled Markdown ASTs reused across session switches. */
 export const SETTLED_MARKDOWN_AST_CACHE_MAX_ENTRIES = 250;
+/** Approximate byte budget for cached settled Markdown ASTs (16 MiB). */
+export const SETTLED_MARKDOWN_AST_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 const SETTLED_MARKDOWN_AST_CACHE_MAX_CHARS = 128_000;
-const settledAstCache = new Map<string, Root>();
+
+interface MdastLikeNode {
+  readonly value?: unknown;
+  readonly url?: unknown;
+  readonly alt?: unknown;
+  readonly title?: unknown;
+  readonly children?: readonly unknown[];
+}
+
+/** Deterministic iterative byte estimate for a cached mdast Root plus its source key. */
+export function estimateMarkdownAstBytes(text: string, root: Root): number {
+  let bytes = text.length * 2 + 64;
+  const stack: unknown[] = [root];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (typeof current !== "object" || current === null) continue;
+    const node = current as MdastLikeNode;
+    bytes += 160;
+    if (typeof node.value === "string") bytes += node.value.length * 2;
+    if (typeof node.url === "string") bytes += node.url.length * 2;
+    if (typeof node.alt === "string") bytes += node.alt.length * 2;
+    if (typeof node.title === "string") bytes += node.title.length * 2;
+    if (Array.isArray(node.children)) {
+      bytes += node.children.length * 8;
+      for (const child of node.children) stack.push(child);
+    }
+  }
+  return bytes;
+}
+
+/** Bounded LRU cache for parsed mdast trees, constrained by entry count and estimated bytes. */
+export class SettledMarkdownAstCache {
+  private readonly entries = new Map<string, { readonly root: Root; readonly bytes: number }>();
+  private totalBytes = 0;
+
+  constructor(
+    private readonly maxEntries = SETTLED_MARKDOWN_AST_CACHE_MAX_ENTRIES,
+    private readonly maxBytes = SETTLED_MARKDOWN_AST_CACHE_MAX_BYTES,
+  ) {}
+
+  get size(): number {
+    return this.entries.size;
+  }
+
+  get bytes(): number {
+    return this.totalBytes;
+  }
+
+  get(key: string): Root | undefined {
+    const entry = this.entries.get(key);
+    if (entry === undefined) return undefined;
+    this.entries.delete(key);
+    this.entries.set(key, entry);
+    return entry.root;
+  }
+
+  set(key: string, root: Root): void {
+    const bytes = estimateMarkdownAstBytes(key, root);
+    if (bytes > this.maxBytes || this.maxEntries <= 0) return;
+    const existing = this.entries.get(key);
+    if (existing !== undefined) {
+      this.totalBytes -= existing.bytes;
+      this.entries.delete(key);
+    }
+    this.entries.set(key, { root, bytes });
+    this.totalBytes += bytes;
+    while (this.entries.size > this.maxEntries || this.totalBytes > this.maxBytes) {
+      const oldest = this.entries.entries().next();
+      if (oldest.done) break;
+      const [oldestKey, oldestEntry] = oldest.value;
+      this.entries.delete(oldestKey);
+      this.totalBytes -= oldestEntry.bytes;
+    }
+  }
+
+  clear(): void {
+    this.entries.clear();
+    this.totalBytes = 0;
+  }
+}
+
+const settledAstCache = new SettledMarkdownAstCache();
 
 /** Clear the settled Markdown AST LRU cache (intended for tests). */
 export function clearSettledMarkdownAstCache(): void {
@@ -52,6 +135,11 @@ export function clearSettledMarkdownAstCache(): void {
 /** Current entry count in the settled Markdown AST cache (intended for tests). */
 export function settledMarkdownAstCacheSize(): number {
   return settledAstCache.size;
+}
+
+/** Current estimated byte size of the settled Markdown AST cache (intended for tests). */
+export function settledMarkdownAstCacheBytes(): number {
+  return settledAstCache.bytes;
 }
 
 /**
@@ -64,11 +152,7 @@ export function settledMarkdownAstCacheSize(): number {
 export function parseGfmWithMath(text: string): Root {
   if (text.length <= SETTLED_MARKDOWN_AST_CACHE_MAX_CHARS) {
     const cached = settledAstCache.get(text);
-    if (cached !== undefined) {
-      settledAstCache.delete(text);
-      settledAstCache.set(text, cached);
-      return cached;
-    }
+    if (cached !== undefined) return cached;
   }
   const root = recoverLocalImages(
     fromMarkdown(text, {
@@ -92,10 +176,6 @@ export function parseGfmWithMath(text: string): Root {
   );
   if (text.length <= SETTLED_MARKDOWN_AST_CACHE_MAX_CHARS) {
     settledAstCache.set(text, root);
-    if (settledAstCache.size > SETTLED_MARKDOWN_AST_CACHE_MAX_ENTRIES) {
-      const oldest = settledAstCache.keys().next().value;
-      if (oldest !== undefined) settledAstCache.delete(oldest);
-    }
   }
   return root;
 }

@@ -6,7 +6,7 @@
  */
 
 import { Context, Service } from "@deepseek-ai/cordis";
-import { z } from "zod";
+import type { z } from "zod";
 import type {
   InvocationDescriptor,
   TypertClientContextAdapter,
@@ -39,6 +39,18 @@ import type {
   TypertSchemaFilter,
   TypertSchemaRecord,
 } from "./types.ts";
+
+type JsonSchemaProjector = (
+  schema: z.ZodType,
+  params?: z.core.ToJSONSchemaParams,
+) => z.core.JSONSchema.BaseSchema;
+
+let jsonSchemaProjector: JsonSchemaProjector | undefined;
+
+/** Register the Host-side Zod-to-JSON-Schema projector without pulling Zod into browser builds. */
+export function registerTypertJsonSchemaProjector(projector: JsonSchemaProjector): void {
+  jsonSchemaProjector = projector;
+}
 
 /**
  * Compose the global key of one generated schema.
@@ -633,7 +645,10 @@ export class TypertRegistry extends Service implements TypertRegistryContract {
    * @returns a fresh JSON Schema document.
    */
   toJSONSchema(key: string, params?: z.core.ToJSONSchemaParams): z.core.JSONSchema.BaseSchema {
-    return z.toJSONSchema(this.resolve(key).schema, params);
+    if (jsonSchemaProjector === undefined) {
+      throw new Error("typert: toJSONSchema is only available in the Host runtime");
+    }
+    return jsonSchemaProjector(this.resolve(key).schema, params);
   }
 
   private validatePackage(contribution: TypertContribution): TypertPackageRecord {

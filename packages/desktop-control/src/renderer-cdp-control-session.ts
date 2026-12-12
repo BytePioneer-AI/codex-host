@@ -38,6 +38,7 @@ export interface RendererCdpControlSnapshot {
 
 interface RendererCdpClient extends RendererModuleCdpClient {
   evaluate<T>(expression: string, timeoutMs?: number): Promise<T>;
+  onClose?(listener: () => void): () => void;
   close(): void;
 }
 
@@ -52,6 +53,7 @@ export interface RendererCdpControlSession {
   ensureInstalled(): Promise<RendererCdpControlSnapshot>;
   activateDesktop(): Promise<number>;
   executeRenderer<T>(expression: string, timeoutMs?: number): Promise<T>;
+  onInvalidate?(listener: () => void): () => void;
   close(): void;
 }
 
@@ -339,13 +341,13 @@ async function installTarget(
   disposeModules(retireSurfaces?: boolean): Promise<void> | undefined;
 }> {
   const renderer = await operations.connect(target.webSocketDebuggerUrl);
-  let disposeModules: (() => void) | undefined;
+  let modules: (() => void) | undefined;
   let detach: ((retireSurfaces?: boolean) => Promise<void>) | undefined;
   const attachExtensions = () => {
     detach ??= extensions?.attach(target.id, renderer);
   };
   try {
-    disposeModules = await installRendererLoadedModules(
+    modules = await installRendererLoadedModules(
       renderer,
       extensions ? () => extensions.hint() : undefined,
     );
@@ -364,12 +366,12 @@ async function installTarget(
       snapshot: { target, draftPrewarmPolicy, binding },
       attachExtensions,
       disposeModules: (retireSurfaces) => {
-        disposeModules?.();
+        modules?.();
         return detach?.(retireSurfaces);
       },
     };
   } catch (error) {
-    disposeModules?.();
+    modules?.();
     try {
       await detach?.();
     } finally {
@@ -381,6 +383,9 @@ async function installTarget(
 
 class InstalledRendererCdpControlSession implements RendererCdpControlSession {
   #closed = false;
+  #needsReconcile = false;
+  #invalidateListeners = new Set<() => void>();
+  #unsubscribeRenderer: (() => void) | undefined;
 
   constructor(
     private renderer: RendererCdpClient,
@@ -393,10 +398,57 @@ class InstalledRendererCdpControlSession implements RendererCdpControlSession {
     private currentSnapshot: RendererCdpControlSnapshot,
     private disposeModules: (retireSurfaces?: boolean) => Promise<void> | undefined,
     private readonly extensions?: RendererDesktopExtensions,
-  ) {}
+  ) {
+    this.#subscribeRenderer(this.renderer);
+  }
 
   get snapshot(): RendererCdpControlSnapshot {
     return this.currentSnapshot;
+  }
+
+  onInvalidate(listener: () => void): () => void {
+    if (this.#closed) return () => {};
+    this.#invalidateListeners.add(listener);
+    if (this.#needsReconcile) listener();
+    return () => {
+      this.#invalidateListeners.delete(listener);
+    };
+  }
+
+  #invalidate(): void {
+    if (this.#closed) return;
+    this.#needsReconcile = true;
+    for (const listener of [...this.#invalidateListeners]) {
+      try {
+        listener();
+      } catch {
+        // Invalidation listeners must not disrupt CDP event handling.
+      }
+    }
+  }
+
+  #subscribeRenderer(renderer: RendererCdpClient): void {
+    this.#unsubscribeRenderer?.();
+    const unsubscribes = [
+      renderer.on("Runtime.executionContextsCleared", () => {
+        this.#invalidate();
+      }),
+      renderer.on("Page.frameNavigated", (params) => {
+        if (isRecord(params) && isRecord(params.frame) && !params.frame.parentId) {
+          this.#invalidate();
+        }
+      }),
+    ];
+    if (renderer.onClose) {
+      unsubscribes.push(
+        renderer.onClose(() => {
+          this.#invalidate();
+        }),
+      );
+    }
+    this.#unsubscribeRenderer = () => {
+      for (const unsubscribe of unsubscribes) unsubscribe();
+    };
   }
 
   async ensureInstalled(): Promise<RendererCdpControlSnapshot> {
@@ -411,7 +463,7 @@ class InstalledRendererCdpControlSession implements RendererCdpControlSession {
     if (target.id === this.currentSnapshot.target.id) {
       try {
         const health = await readRendererHealth(this.renderer);
-        if (health.healthy && health.binding !== null) {
+        if (!this.#needsReconcile && health.healthy && health.binding !== null) {
           let validated: ProductionRendererStatus | null = null;
           try {
             const status = validateBindingStatus(health.binding, this.enabledAgents);
@@ -429,6 +481,7 @@ class InstalledRendererCdpControlSession implements RendererCdpControlSession {
             return this.currentSnapshot;
           }
         }
+        this.#needsReconcile = false;
         if (health.binding === null) await evaluateSource(this.renderer, this.rendererSource);
         // A Host switch can temporarily leave the Adapter installing. Reconcile
         // native owners before validating readiness; that is not a lost CDP page.
@@ -460,6 +513,8 @@ class InstalledRendererCdpControlSession implements RendererCdpControlSession {
     try {
       if (!this.#closed) {
         await this.disposeModules(target.id !== this.currentSnapshot.target.id);
+        this.#unsubscribeRenderer?.();
+        this.#unsubscribeRenderer = undefined;
         this.renderer.close();
       }
       if (this.#closed) throw new Error("Renderer CDP Control Session is closed");
@@ -473,6 +528,8 @@ class InstalledRendererCdpControlSession implements RendererCdpControlSession {
     this.renderer = replacement.renderer;
     this.disposeModules = replacement.disposeModules;
     this.currentSnapshot = replacement.snapshot;
+    this.#needsReconcile = false;
+    this.#subscribeRenderer(this.renderer);
     return this.currentSnapshot;
   }
 
@@ -490,6 +547,9 @@ class InstalledRendererCdpControlSession implements RendererCdpControlSession {
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
+    this.#unsubscribeRenderer?.();
+    this.#unsubscribeRenderer = undefined;
+    this.#invalidateListeners.clear();
     const renderer = this.renderer;
     const detached = this.disposeModules();
     if (detached)

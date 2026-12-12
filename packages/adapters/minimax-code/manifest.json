@@ -14,8 +14,8 @@
   "installation": {
     "commands": [],
     "before": {
-      "en": "Install a stable MiniMax Code 0.7.x release (0.7.1 or later) using the official instructions.",
-      "zh-CN": "按官方说明安装 MiniMax Code 0.7.x 正式版（不低于 0.7.1）。"
+      "en": "Install MiniMax Code CLI (0.7.1 or later) using the official instructions.",
+      "zh-CN": "按官方说明安装 MiniMax Code CLI（不低于 0.7.1）。"
     },
     "after": {
       "en": "Configure your Provider in MiniMax Code. Run mcode login when your Provider requires it, then check the connection again.",

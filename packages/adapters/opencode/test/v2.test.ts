@@ -18,7 +18,7 @@ import {
 } from "@codexhost/harness-adapter";
 import { CodexTurnProjector } from "@codexhost/protocol-core";
 import { hostTurnIdSchema, nativeCheckpointRefSchema } from "@codexhost/shared-contracts";
-import { encodeOpenCodeVariant } from "../src/model-catalog.js";
+import { encodeOpenCodeModelRef, encodeOpenCodeVariant } from "../src/model-catalog.js";
 import { openCodeMajor, openCodeVersion } from "../src/version.js";
 import { assistantItems, projectHistory, readHistory, readMessages } from "../src/v2/history.js";
 import { v2Catalog, v2Locator, v2Permissions, v2Ref, v2State } from "../src/v2/state.js";
@@ -1204,6 +1204,84 @@ describe("OpenCode v2 Adapter open", () => {
         error: { message: expect.stringContaining("incomplete execution") },
       });
       expect(client.session.fork).not.toHaveBeenCalled();
+    } finally {
+      await adapter.close();
+    }
+  });
+
+  it("refreshes the v2 model catalog once when selecting a model added after open", async () => {
+    const cwd = fs.realpathSync(os.tmpdir());
+    const initialModel = {
+      id: "model-1",
+      providerID: "provider-1",
+      name: "Model 1",
+      enabled: true,
+      variants: [],
+    };
+    const addedModel = {
+      id: "model-added",
+      providerID: "provider-1",
+      name: "Added Model",
+      enabled: true,
+      variants: [{ id: "high" }],
+    };
+    const currentModels = [initialModel];
+    const sessionInfo: SessionInfo = {
+      ...info,
+      location: { directory: cwd },
+      model: { providerID: "provider-1", id: "model-1" },
+    };
+    const client = adapterClient(sessionInfo, []);
+    client.model.list = vi.fn(async () => ({ data: structuredClone(currentModels) }));
+    client.session.switchModel = vi.fn(
+      async ({ model }: { sessionID: string; model: { providerID: string; id: string } }) => {
+        sessionInfo.model = model;
+        return structuredClone(sessionInfo);
+      },
+    );
+    const adapter = new V2Adapter({});
+    try {
+      const resumed = await adapter.open({
+        kind: "resume",
+        cwd,
+        nativeRef: v2Ref(sessionInfo, "default"),
+      });
+      expect(resumed.ok).toBe(true);
+      if (!resumed.ok) throw new Error("Expected resume to succeed");
+
+      // Add a new model after the v2 session is already open.
+      currentModels.push(addedModel);
+      const addedRef = encodeOpenCodeModelRef({
+        providerID: "provider-1",
+        modelID: "model-added",
+      });
+      await expect(
+        resumed.value.execute({ type: "model.select", model: addedRef }),
+      ).resolves.toEqual({ ok: true, value: { completed: true } });
+      expect(client.model.list).toHaveBeenCalledTimes(2);
+      expect(client.session.switchModel).toHaveBeenCalledWith({
+        sessionID: sessionInfo.id,
+        model: { providerID: "provider-1", id: "model-added" },
+      });
+      // Selecting Thinking on the newly added variant-capable model works even though open saw no variants.
+      expect(resumed.value.capabilities.configuration.selectThinkingOption).toBe(true);
+      await expect(
+        resumed.value.execute({
+          type: "thinking.select",
+          thinkingOptionId: encodeOpenCodeVariant("high"),
+        }),
+      ).resolves.toEqual({ ok: true, value: { completed: true } });
+
+      // Unknown model refreshes at most once and returns invalidRequest.
+      const missingRef = encodeOpenCodeModelRef({
+        providerID: "provider-1",
+        modelID: "missing-model",
+      });
+      await expect(
+        resumed.value.execute({ type: "model.select", model: missingRef }),
+      ).resolves.toMatchObject({ ok: false });
+      expect(client.model.list).toHaveBeenCalledTimes(3);
+      await resumed.value.close();
     } finally {
       await adapter.close();
     }

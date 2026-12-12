@@ -168,6 +168,8 @@ export async function locateKimiSession(
 
 export interface KimiNativeTurnBuilder {
   turnId: number;
+  autonomous?: boolean;
+  terminal?: boolean;
   promptId?: string;
   input: HostTextInput[];
   startedAtMs?: number;
@@ -195,6 +197,7 @@ export async function parseKimiWireLog(
   wireContent: string,
   sessionId: string,
   mainHomeDir?: string,
+  options: { autonomousOnly?: boolean; includePendingNotifications?: boolean } = {},
 ): Promise<HostTurnSnapshot[]> {
   const turns = new Map<number, KimiNativeTurnBuilder>();
   let eventOrder = 0;
@@ -237,6 +240,7 @@ export async function parseKimiWireLog(
     } else if (type === "turn.prompt") {
       const turnId = typeof record.turnId === "number" ? record.turnId : 0;
       const turn = getOrCreateTurn(turnId);
+      turn.autonomous = record.trigger === "notify";
       if (typeof record.promptId === "string") turn.promptId = record.promptId;
       if (typeof record.time === "number") turn.startedAtMs = record.time;
 
@@ -259,6 +263,7 @@ export async function parseKimiWireLog(
     } else if (type === "turn.ended") {
       const turnId = typeof record.turnId === "number" ? record.turnId : 0;
       const turn = getOrCreateTurn(turnId);
+      turn.terminal = true;
       if (typeof record.reason === "string") turn.reason = record.reason;
       if (typeof record.time === "number") turn.completedAtMs = record.time;
       if (
@@ -271,6 +276,7 @@ export async function parseKimiWireLog(
     } else if (type === "agent.turn.ended") {
       const turnId = typeof record.turnId === "number" ? record.turnId : 0;
       const turn = getOrCreateTurn(turnId);
+      turn.terminal = true;
       if (turn.completedAtMs === undefined && typeof record.time === "number") {
         turn.completedAtMs = record.time;
       }
@@ -286,9 +292,18 @@ export async function parseKimiWireLog(
         turn.reason = "completed";
       }
     } else if (type === "prompt.completed") {
+      const promptTurn =
+        typeof record.promptId === "string"
+          ? Array.from(turns.values()).find((turn) => turn.promptId === record.promptId)
+          : undefined;
       const turnId =
-        typeof record.turnId === "number" ? record.turnId : (Array.from(turns.keys()).pop() ?? 0);
+        typeof record.turnId === "number"
+          ? record.turnId
+          : (promptTurn?.turnId ??
+            (typeof record.promptId === "string" ? undefined : Array.from(turns.keys()).pop()));
+      if (turnId === undefined) continue;
       const turn = getOrCreateTurn(turnId);
+      turn.terminal = true;
       if (turn.completedAtMs === undefined && typeof record.time === "number") {
         turn.completedAtMs = record.time;
       }
@@ -424,6 +439,10 @@ export async function parseKimiWireLog(
   const snapshots: HostTurnSnapshot[] = [];
 
   for (const [turnId, turn] of turns.entries()) {
+    // Notification Turns can run after session/prompt returns. Historical unknown
+    // outcomes are displayed as ended, so publish these only with native terminal evidence.
+    if (turn.autonomous && !turn.terminal && !options.includePendingNotifications) continue;
+    if (options.autonomousOnly && !turn.autonomous) continue;
     const items: HostItemSnapshot[] = [];
     const sourceToolItemIds: ReturnType<typeof hostItemIdSchema.parse>[] = [];
 
@@ -603,7 +622,9 @@ export async function parseKimiWireLog(
 
     // 5. Determine turn outcome
     let outcome: HistoricalTurnOutcome;
-    if (turn.reason === "completed" || turn.reason === "done" || turn.reason === "success") {
+    if (turn.autonomous && !turn.terminal) {
+      outcome = { status: "unknown", reason: "Kimi notification turn is still running" };
+    } else if (turn.reason === "completed" || turn.reason === "done" || turn.reason === "success") {
       outcome = { status: "succeeded" };
     } else if (
       turn.reason === "cancelled" ||
@@ -654,7 +675,11 @@ export async function parseKimiWireLog(
 
 export async function readKimiSessionSnapshot(
   sessionId: string,
-  options: { homeDirectory?: string; kimiCodeHome?: string } = {},
+  options: {
+    homeDirectory?: string;
+    kimiCodeHome?: string;
+    includePendingNotifications?: boolean;
+  } = {},
 ): Promise<HostThreadSnapshot> {
   const located = await locateKimiSession(sessionId, options);
   if (!located) {
@@ -672,7 +697,7 @@ export async function readKimiSessionSnapshot(
     );
   }
 
-  const turns = await parseKimiWireLog(wireContent, sessionId, located.mainHomeDir);
+  const turns = await parseKimiWireLog(wireContent, sessionId, located.mainHomeDir, options);
   return { turns };
 }
 

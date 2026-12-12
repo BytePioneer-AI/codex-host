@@ -9,6 +9,7 @@ import type {
   HarnessResult,
   HarnessSession,
   HarnessSessionState,
+  InspectHarnessAccountInput,
   InspectHarnessInput,
   OpenSessionInput,
 } from "@codexhost/harness-adapter";
@@ -185,9 +186,12 @@ export class KimiAdapter implements HarnessAdapter {
     });
   }
 
-  async inspectAccount() {
+  async inspectAccount(input?: InspectHarnessAccountInput) {
     if (this.#closed) return null;
-    return fetchKimiAccount({ environment: { ...process.env, ...this.#options.environment } });
+    return fetchKimiAccount({
+      environment: { ...process.env, ...this.#options.environment },
+      allowCredentialRefresh: input?.allowCredentialRefresh !== false,
+    });
   }
 
   #createTransport(options: KimiAcpTransportOptions): KimiAcpTransportLike {
@@ -469,6 +473,7 @@ export class KimiAdapter implements HarnessAdapter {
       try {
         sourceSnapshot = await readKimiSessionSnapshot(sourceSessionId, {
           kimiCodeHome,
+          includePendingNotifications: true,
           ...(this.#options.homeDirectory ? { homeDirectory: this.#options.homeDirectory } : {}),
         });
       } catch (error) {
@@ -632,7 +637,10 @@ export class KimiAdapter implements HarnessAdapter {
         const snapshot = await source.readSnapshot();
         if (!snapshot.ok) return snapshot;
       }
-      const snapshot = await readKimiSessionSnapshot(sourceId, historyOptions);
+      const snapshot = await readKimiSessionSnapshot(sourceId, {
+        ...historyOptions,
+        includePendingNotifications: true,
+      });
       const commands = await readKimiCommandHistory(sourceId, historyOptions);
       const latest = [...snapshot.turns, ...commands]
         .sort((a, b) => (a.startedAtMs ?? 0) - (b.startedAtMs ?? 0))

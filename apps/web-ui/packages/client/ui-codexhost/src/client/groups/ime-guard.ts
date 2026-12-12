@@ -23,6 +23,8 @@ export interface ImeGuard {
   onCompositionEnd(): void;
   onBlur(): void;
   reset(): void;
+  /** True strictly while an IME composition session is open (between compositionstart and compositionend/blur). */
+  isActiveComposition(): boolean;
   isComposing(event: ImeKeyboardEventLike): boolean;
 }
 
@@ -53,6 +55,9 @@ export function createImeGuard(options?: CreateImeGuardOptions): ImeGuard {
     },
     onBlur: reset,
     reset,
+    isActiveComposition(): boolean {
+      return composing;
+    },
     isComposing(event: ImeKeyboardEventLike): boolean {
       const native = event.nativeEvent ?? event;
       if (native.isComposing === true || native.keyCode === 229) {

@@ -2,12 +2,18 @@
  * Codex Desktop lifecycle for single-source React Group Chats & Roles surfaces.
  * - Embeds the collapsible `群聊` section directly inside Codex Desktop's Thread sidebar
  *   (`[data-app-action-sidebar-scroll]`), matching Web parity.
- * - Mounts a native-matched `角色` icon button on Codex Desktop's left navigation rail.
+ * - Mounts a native-matched `角色` entry on Codex Desktop's left navigation rail or single-column
+ *   sidebar navigation list.
  * - Renders Roles, Group Chat, and Group Modals strictly inside the Main conversation pane
  *   (`main[data-app-shell-main-surface]`), leaving Codex's left rail and Thread sidebar visible
  *   and interactive.
  */
-import { harnessModelRefKey, type HostThreadId } from "@codexhost/shared-contracts";
+import {
+  harnessModelRefKey,
+  sameHarnessModelRef,
+  type AgentRole,
+  type HostThreadId,
+} from "@codexhost/shared-contracts";
 import {
   HARNESS_PREFERENCES_UPDATED_EVENT,
   rendererHarnessPreferenceStatus,
@@ -15,8 +21,15 @@ import {
   writeRendererHarnessPreferences,
 } from "./renderer-harness-preferences.js";
 import type { RendererModelClient } from "./renderer-model-client.js";
-import { isSidebarProjectPaginationRestore } from "./renderer-sidebar-project-pagination.js";
+import {
+  mountRendererRailTooltip,
+  type RendererRailTooltipPlacement,
+} from "./renderer-rail-tooltip.js";
 import type { RendererSettingsLocale } from "./settings/localization.js";
+import {
+  findSidebarNavListInsertionPoint,
+  type SidebarActionMountMode,
+} from "./settings/sidebar-slot.js";
 
 export const ROLES_TRIGGER_ATTRIBUTE = "data-codexhost-roles-trigger";
 export const SIDEBAR_GROUPS_HOST_ATTRIBUTE = "data-codexhost-sidebar-groups-host";
@@ -25,13 +38,27 @@ export const RETURN_TO_GROUP_BANNER_ATTRIBUTE = "data-codexhost-return-group-ban
 
 const NAVIGATION_RAIL_SELECTOR = "nav[data-app-navigation-rail]";
 const LEFT_PANEL_SELECTOR = "aside[data-app-shell-left-panel-appearance]";
+const DOCKED_LEFT_PANEL_SELECTOR =
+  "aside[data-app-shell-left-panel-appearance]:not([data-app-shell-floating-left-panel])";
 const SIDEBAR_SCROLL_SELECTOR = "[data-app-action-sidebar-scroll]";
 const MAIN_SURFACE_SELECTOR = "main[data-app-shell-main-surface]";
+const SURFACE_BACKING_SELECTOR = "[data-app-shell-surface-backing]";
+const TITLEBAR_SELECTOR = "header[data-app-shell-titlebar]";
+const ACTIVE_PAGE_SELECTOR = '[data-app-shell-active-page="true"]';
+const INACTIVE_PAGE_SELECTOR =
+  '[data-app-shell-active-page="false"], [hidden], [inert], [aria-hidden="true"]';
+const INACTIVE_PAGE_ALLOW_ARIA_HIDDEN_SELECTOR =
+  '[data-app-shell-active-page="false"], [hidden], [inert]';
 const RAIL_DESTINATION_SELECTOR = "[data-sidebar-destination]";
-const RAIL_ICON_COLOR = "var(--color-text-secondary-ghost, rgba(26, 28, 31, 0.5))";
-const RAIL_ICON_HOVER_COLOR = "var(--color-text-secondary-ghost-hover, #1a1c1f)";
+const RAIL_ICON_COLOR =
+  "var(--color-text-secondary-ghost, light-dark(rgba(26, 28, 31, 0.56), rgba(255, 255, 255, 0.62)))";
+const NAV_LIST_ITEM_COLOR =
+  "var(--color-text-primary, light-dark(rgba(15, 17, 21, 0.8), rgba(255, 255, 255, 0.82)))";
+const RAIL_ICON_HOVER_COLOR =
+  "var(--color-text-secondary-ghost-hover, light-dark(#1a1c1f, #f5f5f5))";
 const RAIL_ICON_HOVER_BACKGROUND =
-  "var(--color-background-secondary-ghost-hover, rgba(26, 28, 31, 0.05))";
+  "var(--color-background-secondary-ghost-hover, light-dark(rgba(26, 28, 31, 0.06), rgba(255, 255, 255, 0.09)))";
+const RAIL_ICON_FOCUS_RING = "2px solid var(--color-border-focus, light-dark(#0b75d1, #66aaf9))";
 
 type DesktopSurfaceKind = "groups" | "roles" | "group-modal";
 
@@ -54,6 +81,9 @@ interface DesktopHarnessModelItem {
   isDefault?: boolean | undefined;
   supportsThinking?: boolean | undefined;
   thinkingOptions?: { id: string; label: string; isDefault?: boolean | undefined }[] | undefined;
+  /** Selection keys of the speed variants this Model advertises. */
+  fastModel?: string | undefined;
+  ultrafastModel?: string | undefined;
 }
 
 interface DesktopHarnessItem {
@@ -62,6 +92,15 @@ interface DesktopHarnessItem {
   installed?: boolean | undefined;
   iconDataUrl?: string | undefined;
   models?: DesktopHarnessModelItem[] | undefined;
+}
+
+interface DesktopHarnessCatalogListener {
+  onRequest(request: Promise<readonly DesktopHarnessItem[]>): void;
+  onProgress(
+    request: Promise<readonly DesktopHarnessItem[]>,
+    items: readonly DesktopHarnessItem[],
+  ): void;
+  onReset(): void;
 }
 
 interface DesktopSurfacesAdapter {
@@ -74,6 +113,7 @@ interface DesktopSurfacesAdapter {
   setShowGroupsInSidebar?(visible: boolean): Promise<void>;
   rpc<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>;
   subscribeGroupsChanged(listener: (event: { roomId?: string }) => void): () => void;
+  subscribeRolesChanged?(listener: () => void): () => void;
   listThreads(): Promise<
     readonly {
       readonly id: string;
@@ -81,16 +121,24 @@ interface DesktopSurfacesAdapter {
       readonly cwd: string;
       readonly updatedAt: number;
       readonly running: boolean;
+      readonly parentThreadId?: string | undefined;
+      readonly pendingInteractionKind?: "approval" | "plan-review" | "question" | undefined;
+      readonly failed?: boolean | undefined;
     }[]
   >;
-  listHarnesses(): Promise<readonly DesktopHarnessItem[]>;
+  subscribeHarnessCatalog(listener: DesktopHarnessCatalogListener): () => void;
   getWorkspaceRoots(): readonly string[];
   openNativeThread(threadId: string, returnTarget?: DesktopGroupReturnTarget): Promise<void>;
-  startRoleThread(roleSlug: string): Promise<void>;
+  openRoleDraft(role: AgentRole): Promise<void>;
   onOpenGroup?(roomId: string): void;
   onOpenGroupModal?(): void;
   onRolesUpdated?(): void;
   onClose?(): void;
+}
+
+interface DesktopSettingsSurfaceHandle {
+  hasOpenOverlay(): boolean;
+  unmount(): void;
 }
 
 interface DesktopSurfacesRuntime {
@@ -105,6 +153,11 @@ interface DesktopSurfacesRuntime {
     adapter: DesktopSurfacesAdapter,
     options?: { readonly isGroupMainActive?: () => boolean },
   ): DesktopSurfaceHandle;
+  mountSettingsSurface?(
+    kind: "extensions" | "mobile-web" | "session-import",
+    shadowRoot: ShadowRoot,
+    adapter: unknown,
+  ): DesktopSettingsSurfaceHandle;
   resolveRoleAvatarUrl?(avatar: string): string;
 }
 
@@ -120,6 +173,7 @@ export interface DesktopSurfacesLifecycleOptions {
   getLocale(): RendererSettingsLocale;
   getWorkspaceRoots(): readonly string[];
   openThread(threadId: HostThreadId, signal: AbortSignal): Promise<void>;
+  openRoleDraft(role: AgentRole, signal: AbortSignal): Promise<void>;
   onBeforeOpen?(): void;
   onRolesUpdated?(): void;
 }
@@ -127,10 +181,11 @@ export interface DesktopSurfacesLifecycleOptions {
 export interface DesktopSurfacesLifecycleControl {
   readonly activeKind: DesktopSurfaceKind | null;
   open(kind: DesktopSurfaceKind, roomId?: string): boolean;
-  startRoleThread(roleSlug: string): Promise<void>;
+  openRoleDraft(role: AgentRole): Promise<void>;
   close(): void;
   setLocale(locale: RendererSettingsLocale): void;
   refresh(): boolean;
+  syncLocalHostClient(): void;
   dispose(): void;
 }
 
@@ -139,30 +194,72 @@ function isVisible(element: Element): boolean {
   return bounds.width > 0 && bounds.height > 0;
 }
 
-function hasDestination(element: Element): boolean {
-  return (
-    element.matches(RAIL_DESTINATION_SELECTOR) ||
-    element.querySelector(RAIL_DESTINATION_SELECTOR) !== null
-  );
+function tooltipPlacementForMode(mode: SidebarActionMountMode): RendererRailTooltipPlacement {
+  if (mode === "sidebar-footer") return "top";
+  if (mode === "sidebar-header") return "bottom";
+  return "right";
 }
 
-function findRailColumn(doc: Document): HTMLElement | null {
-  const rail = doc.querySelector<HTMLElement>(NAVIGATION_RAIL_SELECTOR);
-  if (!rail || !isVisible(rail)) return null;
-  return ([...rail.children].find(hasDestination) as HTMLElement | undefined) ?? null;
+function pickVisibleElement(
+  doc: Document,
+  selector: string,
+  {
+    preferActivePage = false,
+    allowAriaHidden = false,
+  }: { readonly preferActivePage?: boolean; readonly allowAriaHidden?: boolean } = {},
+): HTMLElement | null {
+  const hiddenSelector = allowAriaHidden
+    ? INACTIVE_PAGE_ALLOW_ARIA_HIDDEN_SELECTOR
+    : INACTIVE_PAGE_SELECTOR;
+  let fallback: HTMLElement | null = null;
+  for (const element of doc.querySelectorAll<HTMLElement>(selector)) {
+    if (!isVisible(element)) continue;
+    if (element.closest(hiddenSelector)) continue;
+    if (!preferActivePage || element.closest(ACTIVE_PAGE_SELECTOR)) return element;
+    fallback ??= element;
+  }
+  return fallback;
 }
 
 function findMainSurface(doc: Document): HTMLElement | null {
-  const main =
-    doc.querySelector<HTMLElement>(MAIN_SURFACE_SELECTOR) ?? doc.querySelector<HTMLElement>("main");
-  if (main && isVisible(main)) return main;
-  return null;
+  return (
+    pickVisibleElement(doc, MAIN_SURFACE_SELECTOR, { preferActivePage: true }) ??
+    pickVisibleElement(doc, "main", { preferActivePage: true })
+  );
+}
+
+function findDockedLeftPanel(doc: Document): HTMLElement | null {
+  return pickVisibleElement(doc, DOCKED_LEFT_PANEL_SELECTOR);
+}
+
+function findSurfaceBacking(doc: Document): HTMLElement | null {
+  return pickVisibleElement(doc, SURFACE_BACKING_SELECTOR, { allowAriaHidden: true });
 }
 
 function findSidebarScroll(doc: Document): HTMLElement | null {
-  const scroll = doc.querySelector<HTMLElement>(SIDEBAR_SCROLL_SELECTOR);
-  if (scroll && isVisible(scroll)) return scroll;
-  return null;
+  return pickVisibleElement(doc, SIDEBAR_SCROLL_SELECTOR, { preferActivePage: true });
+}
+
+function resolveTitlebarBottom(
+  doc: Document,
+  rail: HTMLElement | null,
+  dockedLeftPanel: HTMLElement | null,
+): number {
+  let top = 0;
+  const titlebar = pickVisibleElement(doc, TITLEBAR_SELECTOR);
+  if (titlebar) {
+    const tbRect = titlebar.getBoundingClientRect();
+    if (tbRect.top <= 4 && tbRect.height > 0 && tbRect.height <= 120) {
+      top = Math.max(top, tbRect.bottom);
+    }
+  }
+  if (rail && isVisible(rail)) {
+    top = Math.max(top, rail.getBoundingClientRect().top);
+  }
+  if (dockedLeftPanel) {
+    top = Math.max(top, dockedLeftPanel.getBoundingClientRect().top);
+  }
+  return top;
 }
 
 function readColorScheme(doc: Document | undefined): "light" | "dark" {
@@ -189,6 +286,8 @@ function createRolesSvgIcon(doc: Document): SVGSVGElement {
   svg.setAttribute("stroke-linecap", "round");
   svg.setAttribute("stroke-linejoin", "round");
   svg.setAttribute("aria-hidden", "true");
+  svg.style.display = "block";
+  svg.style.flexShrink = "0";
   const c = doc.createElementNS(ns, "circle");
   c.setAttribute("cx", "9");
   c.setAttribute("cy", "7");
@@ -229,6 +328,7 @@ interface RailTriggerHandle {
   readonly root: HTMLElement;
   setSelected(selected: boolean): void;
   setLabel(label: string): void;
+  setMountMode(mode: SidebarActionMountMode): void;
   dispose(): void;
 }
 
@@ -236,6 +336,7 @@ function createRolesRailTrigger(
   doc: Document,
   label: string,
   onClick: () => void,
+  initialMode: SidebarActionMountMode = "rail",
 ): RailTriggerHandle {
   const root = doc.createElement("div");
   root.setAttribute(ROLES_TRIGGER_ATTRIBUTE, "roles");
@@ -243,36 +344,101 @@ function createRolesRailTrigger(
   root.style.alignItems = "center";
   root.style.justifyContent = "center";
   root.style.flex = "0 0 auto";
+  root.style.flexShrink = "0";
 
   const button = doc.createElement("button");
   button.type = "button";
   button.setAttribute("aria-label", label);
-  button.title = label;
   button.style.position = "relative";
   button.style.display = "inline-flex";
   button.style.alignItems = "center";
   button.style.justifyContent = "center";
-  button.style.width = "36px";
-  button.style.height = "36px";
-  button.style.padding = "0";
+  button.style.flex = "0 0 auto";
+  button.style.flexShrink = "0";
+  button.style.boxSizing = "border-box";
+  button.style.minWidth = "0";
   button.style.border = "0";
-  button.style.borderRadius = "12.5px";
-  button.style.setProperty("corner-shape", "superellipse(1.5)");
   button.style.background = "transparent";
   button.style.color = RAIL_ICON_COLOR;
   button.style.cursor = "pointer";
   button.style.outlineOffset = "2px";
-  button.append(createRolesSvgIcon(doc));
+
+  const icon = createRolesSvgIcon(doc);
+  const labelEl = doc.createElement("span");
+  labelEl.textContent = label;
+  labelEl.style.overflow = "hidden";
+  labelEl.style.textOverflow = "ellipsis";
+  labelEl.style.whiteSpace = "nowrap";
+  labelEl.style.minWidth = "0";
+  labelEl.style.lineHeight = "20px";
+
+  button.append(icon);
   root.append(button);
 
+  let currentLabel = label;
+  let currentMode: SidebarActionMountMode | null = null;
+  let tooltip: ReturnType<typeof mountRendererRailTooltip> | null = null;
   let selected = false;
   let hovered = false;
+
   const renderEmphasis = (): void => {
     const emphasized = selected || hovered;
+    const idleColor = currentMode === "sidebar-nav-list" ? NAV_LIST_ITEM_COLOR : RAIL_ICON_COLOR;
     button.style.background = emphasized ? RAIL_ICON_HOVER_BACKGROUND : "transparent";
-    button.style.color = emphasized ? RAIL_ICON_HOVER_COLOR : RAIL_ICON_COLOR;
+    button.style.color = emphasized ? RAIL_ICON_HOVER_COLOR : idleColor;
     button.setAttribute("aria-pressed", String(selected));
   };
+
+  const applyMountMode = (mode: SidebarActionMountMode): void => {
+    if (mode === currentMode) return;
+    currentMode = mode;
+    const isNavList = mode === "sidebar-nav-list";
+    root.setAttribute("data-codexhost-mount-surface", mode);
+    root.style.width = isNavList ? "100%" : "";
+    root.style.justifyContent = isNavList ? "flex-start" : "center";
+
+    button.style.display = isNavList ? "flex" : "inline-flex";
+    button.style.justifyContent = isNavList ? "flex-start" : "center";
+    button.style.flex = isNavList ? "1 1 auto" : "0 0 auto";
+    button.style.width = isNavList ? "100%" : "36px";
+    button.style.height = isNavList ? "30px" : "36px";
+    button.style.padding = isNavList ? "5px 8px" : "0";
+    button.style.gap = isNavList ? "8px" : "0";
+    button.style.borderRadius = isNavList ? "10px" : "12.5px";
+    button.style.fontSize = isNavList ? "13px" : "";
+    button.style.fontWeight = isNavList ? "430" : "";
+    button.style.fontFamily = isNavList ? "inherit" : "";
+    button.style.lineHeight = isNavList ? "20px" : "";
+    button.style.textAlign = isNavList ? "left" : "";
+    if (isNavList) {
+      button.style.removeProperty("corner-shape");
+    } else {
+      button.style.setProperty("corner-shape", "superellipse(1.5)");
+    }
+
+    const iconSize = isNavList ? "16" : "19";
+    icon.setAttribute("width", iconSize);
+    icon.setAttribute("height", iconSize);
+    icon.style.width = `${iconSize}px`;
+    icon.style.height = `${iconSize}px`;
+
+    if (isNavList) {
+      if (labelEl.parentElement !== button) button.append(labelEl);
+      tooltip?.dispose();
+      tooltip = null;
+    } else {
+      labelEl.remove();
+      if (!tooltip) {
+        tooltip = mountRendererRailTooltip(button, currentLabel, tooltipPlacementForMode(mode));
+      } else {
+        tooltip.setPlacement(tooltipPlacementForMode(mode));
+      }
+    }
+    renderEmphasis();
+  };
+
+  applyMountMode(initialMode);
+
   const onEnter = (): void => {
     hovered = true;
     renderEmphasis();
@@ -281,8 +447,18 @@ function createRolesRailTrigger(
     hovered = false;
     renderEmphasis();
   };
+  const onFocus = (): void => {
+    if (button.matches(":focus-visible")) {
+      button.style.outline = RAIL_ICON_FOCUS_RING;
+    }
+  };
+  const onBlur = (): void => {
+    button.style.outline = "";
+  };
   button.addEventListener("pointerenter", onEnter);
   button.addEventListener("pointerleave", onLeave);
+  button.addEventListener("focus", onFocus);
+  button.addEventListener("blur", onBlur);
   button.addEventListener("click", onClick);
 
   return {
@@ -292,12 +468,21 @@ function createRolesRailTrigger(
       renderEmphasis();
     },
     setLabel(nextLabel: string): void {
+      currentLabel = nextLabel;
       button.setAttribute("aria-label", nextLabel);
-      button.title = nextLabel;
+      labelEl.textContent = nextLabel;
+      tooltip?.setLabel(nextLabel);
+    },
+    setMountMode(mode: SidebarActionMountMode): void {
+      applyMountMode(mode);
     },
     dispose(): void {
+      tooltip?.dispose();
+      tooltip = null;
       button.removeEventListener("pointerenter", onEnter);
       button.removeEventListener("pointerleave", onLeave);
+      button.removeEventListener("focus", onFocus);
+      button.removeEventListener("blur", onBlur);
       button.removeEventListener("click", onClick);
       root.remove();
     },
@@ -326,10 +511,11 @@ export function installDesktopSurfacesLifecycle(
         return null;
       },
       open: () => false,
-      startRoleThread: async () => undefined,
+      openRoleDraft: async () => undefined,
       close: () => {},
       setLocale: () => {},
       refresh: () => false,
+      syncLocalHostClient: () => {},
       dispose: () => {},
     };
   }
@@ -344,7 +530,8 @@ export function installDesktopSurfacesLifecycle(
   let returnBannerEl: HTMLElement | null = null;
   let returnTarget: DesktopGroupReturnTarget | null = null;
   let openThreadController: AbortController | null = null;
-  let observedMain: HTMLElement | null = null;
+  let roleOpeningSettled: Promise<void> | undefined;
+  let observedResizeTargets: HTMLElement[] = [];
   let mainResizeObserver: ResizeObserver | null = null;
   let disposed = false;
 
@@ -381,39 +568,66 @@ export function installDesktopSurfacesLifecycle(
     });
   }
 
+  const syncResizeObservers = (targets: readonly HTMLElement[]): void => {
+    const unchanged =
+      targets.length === observedResizeTargets.length &&
+      targets.every((target, index) => target === observedResizeTargets[index]);
+    if (unchanged) return;
+    mainResizeObserver?.disconnect();
+    mainResizeObserver = null;
+    observedResizeTargets = [...targets];
+    if (targets.length === 0) return;
+    const ResizeObsCtor = (ownerWindow as Window & typeof globalThis).ResizeObserver;
+    if (!ResizeObsCtor) return;
+    mainResizeObserver = new ResizeObsCtor(() => syncHostBounds());
+    for (const target of targets) {
+      mainResizeObserver.observe(target);
+    }
+  };
+
   const syncHostBounds = (): void => {
     if (!hostContainer) return;
     const main = findMainSurface(doc);
+    const dockedLeftPanel = findDockedLeftPanel(doc);
+    const surfaceBacking = findSurfaceBacking(doc);
+    const rail = doc.querySelector<HTMLElement>(NAVIGATION_RAIL_SELECTOR);
+    const titlebarBottom = resolveTitlebarBottom(doc, rail, dockedLeftPanel);
+    const observeTargets = [main, dockedLeftPanel, surfaceBacking].filter(
+      (element): element is HTMLElement => element !== null,
+    );
+    syncResizeObservers(observeTargets);
+
     if (main) {
       const rect = main.getBoundingClientRect();
-      hostContainer.style.left = `${Math.round(rect.left)}px`;
-      hostContainer.style.top = `${Math.round(rect.top)}px`;
-      hostContainer.style.width = `${Math.round(rect.width)}px`;
-      hostContainer.style.height = `${Math.round(rect.height)}px`;
+      const left = Math.round(rect.left);
+      const top = Math.round(Math.max(rect.top, titlebarBottom));
+      const width = Math.max(0, Math.round(rect.right) - left);
+      const height = Math.max(0, Math.round(rect.bottom) - top);
+      const cornerSource = surfaceBacking ?? main;
+      const computedCorner = cornerSource
+        ? ownerWindow.getComputedStyle?.(cornerSource)
+        : undefined;
+      hostContainer.style.left = `${left}px`;
+      hostContainer.style.top = `${top}px`;
+      hostContainer.style.width = `${width}px`;
+      hostContainer.style.height = `${height}px`;
       hostContainer.style.right = "auto";
       hostContainer.style.bottom = "auto";
-      hostContainer.style.setProperty(
-        "--codexhost-surface-inset-left",
-        `${Math.round(rect.left)}px`,
-      );
-      hostContainer.style.setProperty("--codexhost-surface-inset-top", `${Math.round(rect.top)}px`);
-      if (observedMain !== main) {
-        mainResizeObserver?.disconnect();
-        const ResizeObsCtor = (ownerWindow as Window & typeof globalThis).ResizeObserver;
-        if (ResizeObsCtor) {
-          mainResizeObserver = new ResizeObsCtor(() => syncHostBounds());
-          mainResizeObserver.observe(main);
-          const aside = doc.querySelector<HTMLElement>(LEFT_PANEL_SELECTOR);
-          if (aside) mainResizeObserver.observe(aside);
-        }
-        observedMain = main;
-      }
+      hostContainer.style.borderTopLeftRadius =
+        top <= Math.round(rect.top) ? (computedCorner?.borderTopLeftRadius ?? "") : "0px";
+      hostContainer.style.borderBottomLeftRadius = computedCorner?.borderBottomLeftRadius ?? "";
+      hostContainer.style.setProperty("--codexhost-surface-inset-left", `${left}px`);
+      hostContainer.style.setProperty("--codexhost-surface-inset-top", `${top}px`);
       return;
     }
-    const rail = doc.querySelector<HTMLElement>(NAVIGATION_RAIL_SELECTOR);
-    const railRect = rail?.getBoundingClientRect();
-    const fallbackLeft = railRect ? Math.round(railRect.right) : 0;
-    const fallbackTop = railRect ? Math.round(railRect.top) : 0;
+
+    const railRect = rail && isVisible(rail) ? rail.getBoundingClientRect() : null;
+    const asideRect = dockedLeftPanel?.getBoundingClientRect() ?? null;
+    const backingRect = surfaceBacking?.getBoundingClientRect() ?? null;
+    const fallbackLeft = Math.round(
+      Math.max(railRect?.right ?? 0, asideRect?.right ?? 0, backingRect?.left ?? 0),
+    );
+    const fallbackTop = Math.round(titlebarBottom);
     hostContainer.style.left = `${fallbackLeft}px`;
     hostContainer.style.top = `${fallbackTop}px`;
     hostContainer.style.right = "0";
@@ -431,7 +645,7 @@ export function installDesktopSurfacesLifecycle(
   const onDocumentClickCapture = (event: MouseEvent): void => {
     if (activeKind === null) return;
     const target = event.target instanceof Element ? event.target : null;
-    if (!target || isSidebarProjectPaginationRestore(target)) return;
+    if (!target) return;
     if (hostContainer?.contains(target)) return;
     if (target.closest(`[${ROLES_TRIGGER_ATTRIBUTE}]`)) return;
     if (target.closest(`[${SIDEBAR_GROUPS_HOST_ATTRIBUTE}]`)) return;
@@ -529,7 +743,7 @@ export function installDesktopSurfacesLifecycle(
     mountedHandle = null;
     mainResizeObserver?.disconnect();
     mainResizeObserver = null;
-    observedMain = null;
+    observedResizeTargets = [];
     hostContainer?.remove();
     hostContainer = null;
     updateSelectionState();
@@ -545,6 +759,9 @@ export function installDesktopSurfacesLifecycle(
         cwd: string;
         updatedAt: number;
         running: boolean;
+        parentThreadId?: string | undefined;
+        pendingInteractionKind?: "approval" | "plan-review" | "question" | undefined;
+        failed?: boolean | undefined;
       }[]
     >;
   } | null = null;
@@ -556,21 +773,34 @@ export function installDesktopSurfacesLifecycle(
       return inFlightThreads.promise;
     }
     const work = (async () => {
+      const treeParentsPromise = sendRequest<{ parents?: Record<string, string> }>(
+        "codexhost/thread/tree/read",
+        {},
+      )
+        .then((res) =>
+          res && typeof res.parents === "object" && res.parents !== null ? res.parents : {},
+        )
+        .catch(() => ({}) as Record<string, string>);
       const result: {
         id: string;
         title: string;
         cwd: string;
         updatedAt: number;
         running: boolean;
+        parentThreadId?: string | undefined;
+        pendingInteractionKind?: "approval" | "plan-review" | "question" | undefined;
+        failed?: boolean | undefined;
       }[] = [];
       const seenIds = new Set<string>();
       const seenCursors = new Set<string>();
       let cursor: string | undefined;
+      let treeParents: Record<string, string> | undefined;
       for (let page = 0; page < MAX_THREAD_LIST_PAGES; page += 1) {
         const raw = await sendRequest<{
           data?: readonly Record<string, unknown>[];
           nextCursor?: string | null;
         }>("thread/list", cursor !== undefined ? { limit: 100, cursor } : { limit: 100 });
+        treeParents ??= await treeParentsPromise;
         const rows = Array.isArray(raw?.data) ? raw.data : [];
         for (const row of rows) {
           if (!row || typeof row !== "object") continue;
@@ -583,13 +813,27 @@ export function installDesktopSurfacesLifecycle(
             (typeof row.preview === "string" && row.preview.trim().slice(0, 80)) ||
             id.slice(0, 8);
           const cwd = typeof row.cwd === "string" ? row.cwd : "";
-          const status = row.status as { type?: unknown } | undefined;
+          const status = row.status as { type?: unknown; activeFlags?: unknown } | undefined;
+          const activeFlags = Array.isArray(status?.activeFlags) ? status.activeFlags : [];
+          const pendingInteractionKind = activeFlags.includes("waitingOnApproval")
+            ? ("approval" as const)
+            : activeFlags.includes("waitingOnUserInput")
+              ? ("question" as const)
+              : undefined;
+          const failed = status?.type === "systemError";
+          const parentThreadId =
+            Object.hasOwn(treeParents, id) && typeof treeParents[id] === "string" && treeParents[id]
+              ? treeParents[id]
+              : undefined;
           result.push({
             id,
             title,
             cwd,
             updatedAt: normalizeTimestampMs(row.updatedAt ?? row.createdAt),
             running: status?.type === "active",
+            ...(parentThreadId !== undefined ? { parentThreadId } : {}),
+            ...(pendingInteractionKind !== undefined ? { pendingInteractionKind } : {}),
+            ...(failed ? { failed: true } : {}),
           });
         }
         const nextCursor =
@@ -608,6 +852,9 @@ export function installDesktopSurfacesLifecycle(
     return work;
   };
 
+  const HARNESS_CATALOG_CACHE_TTL_MS = 60_000;
+  const HARNESS_CATALOG_DISCOVERY_TIMEOUT_MS = 10_000;
+
   let cachedHarnesses: {
     readonly client: RendererModelClient;
     readonly items: DesktopHarnessItem[];
@@ -616,6 +863,7 @@ export function installDesktopSurfacesLifecycle(
   let inFlightHarnesses: {
     readonly client: RendererModelClient;
     readonly promise: Promise<DesktopHarnessItem[]>;
+    progress?: readonly DesktopHarnessItem[];
   } | null = null;
 
   const withTimeout = <T>(promise: Promise<T>, ms: number): Promise<T> =>
@@ -633,28 +881,38 @@ export function installDesktopSurfacesLifecycle(
       );
     });
 
-  const listHarnesses = async (): Promise<DesktopHarnessItem[]> => {
-    const client = options.getClient();
-    const codexFallback: DesktopHarnessItem = {
-      id: "codex",
-      name: "Codex",
-      installed: true,
-    };
-    if (!client) return [codexFallback];
+  const listHarnesses = (client: RendererModelClient): Promise<DesktopHarnessItem[]> => {
     if (
       cachedHarnesses &&
       cachedHarnesses.client === client &&
       Date.now() < cachedHarnesses.expiresAt
     ) {
-      return cachedHarnesses.items;
+      return Promise.resolve(cachedHarnesses.items);
     }
     if (inFlightHarnesses && inFlightHarnesses.client === client) {
       return inFlightHarnesses.promise;
     }
 
-    const work = (async (): Promise<DesktopHarnessItem[]> => {
-      const codexEntry: DesktopHarnessItem = { ...codexFallback };
+    const codexEntry: DesktopHarnessItem = { id: "codex", name: "Codex", installed: true };
+    const sameClientCache = cachedHarnesses?.client === client ? cachedHarnesses.items : null;
+    let hasFailure = false;
+    let pluginListFailed = false;
+
+    const work: Promise<DesktopHarnessItem[]> = (async () => {
       const out: DesktopHarnessItem[] = [codexEntry];
+      const reported = new Map(sameClientCache?.map((item) => [item.id, item]) ?? []);
+      let pluginIds = [...reported.keys()].filter((id) => id !== "codex");
+      const publishProgress = (entry: DesktopHarnessItem): void => {
+        const active = inFlightHarnesses;
+        if (active?.promise !== work || harnessCatalogClient !== client) return;
+        reported.set(entry.id, entry);
+        const items = [
+          reported.get("codex") ?? codexEntry,
+          ...pluginIds.map((id) => reported.get(id)).filter((item) => item !== undefined),
+        ];
+        active.progress = items;
+        for (const listener of [...harnessCatalogListeners]) listener.onProgress(work, items);
+      };
 
       const loadCodexModels = async (): Promise<void> => {
         if (!client.sendDesktopSurfaceRequest) return;
@@ -663,7 +921,7 @@ export function installDesktopSurfacesLifecycle(
             client.sendDesktopSurfaceRequest<{
               data?: readonly Record<string, unknown>[];
             }>("model/list", {}),
-            3_000,
+            HARNESS_CATALOG_DISCOVERY_TIMEOUT_MS,
           );
           const rows = Array.isArray(raw?.data) ? raw.data : [];
           const models: DesktopHarnessModelItem[] = [];
@@ -705,6 +963,9 @@ export function installDesktopSurfacesLifecycle(
                   item: { id: string; label: string; isDefault?: boolean } | null,
                 ): item is { id: string; label: string; isDefault?: boolean } => item !== null,
               );
+            const serviceTiers: unknown[] = Array.isArray(row.serviceTiers)
+              ? row.serviceTiers.map((tier: unknown) => (tier as { id?: unknown } | null)?.id)
+              : [];
             models.push({
               id,
               label,
@@ -713,21 +974,62 @@ export function installDesktopSurfacesLifecycle(
                 : {}),
               ...(row.isDefault === true ? { isDefault: true } : {}),
               ...(thinkingOptions.length > 0 ? { supportsThinking: true, thinkingOptions } : {}),
+              ...(serviceTiers.includes("priority")
+                ? { fastModel: harnessModelRefKey({ id, serviceTier: "priority" }) }
+                : {}),
+              ...(serviceTiers.includes("ultrafast")
+                ? { ultrafastModel: harnessModelRefKey({ id, serviceTier: "ultrafast" }) }
+                : {}),
             });
           }
-          if (models.length > 0) codexEntry.models = models;
+          const configRaw = await withTimeout(
+            client.sendDesktopSurfaceRequest<{
+              config?: { model?: unknown } | null;
+            }>("config/read", { includeLayers: false }),
+            HARNESS_CATALOG_DISCOVERY_TIMEOUT_MS,
+          ).catch(() => undefined);
+          const configuredModel =
+            typeof configRaw?.config?.model === "string" && configRaw.config.model.trim().length > 0
+              ? configRaw.config.model.trim()
+              : undefined;
+          if (configuredModel !== undefined) {
+            let matched = false;
+            for (const model of models) {
+              if (model.id === configuredModel) {
+                model.isDefault = true;
+                matched = true;
+              } else if (model.isDefault) {
+                delete model.isDefault;
+              }
+            }
+            if (!matched) {
+              models.unshift({
+                id: configuredModel,
+                label: configuredModel,
+                isDefault: true,
+              });
+            }
+          }
+          if (models.length > 0) {
+            codexEntry.models = models;
+            publishProgress(codexEntry);
+          }
         } catch {
-          // Keep Codex entry even when model/list is unavailable.
+          hasFailure = true;
         }
       };
 
       const loadPluginHarnesses = async (): Promise<void> => {
         if (!client.listHarnessPlugins) return;
         try {
-          const plugins = await withTimeout(client.listHarnessPlugins(), 3_000);
+          const plugins = await withTimeout(
+            client.listHarnessPlugins(),
+            HARNESS_CATALOG_DISCOVERY_TIMEOUT_MS,
+          );
           const descriptors = plugins.plugins.filter(
             (plugin) => plugin.kind !== "usage" && plugin.id !== "codex",
           );
+          pluginIds = descriptors.map(({ id }) => id);
           const inspected = await Promise.all(
             descriptors.map(async (plugin): Promise<DesktopHarnessItem> => {
               const iconDataUrl =
@@ -741,9 +1043,11 @@ export function installDesktopSurfacesLifecycle(
                 ...(iconDataUrl !== undefined ? { iconDataUrl } : {}),
               };
               try {
-                const inspection = await withTimeout(
-                  client.inspectHarness({ harnessId: plugin.id }),
-                  3_000,
+                // Bulk catalog inspection uses background priority so it does not compete with
+                // native Thread/Composer interactive RPC slots.
+                const inspection = await client.inspectHarness(
+                  { harnessId: plugin.id },
+                  { priority: "background" },
                 );
                 if (inspection.status === "ready") {
                   entry.installed = true;
@@ -754,6 +1058,7 @@ export function installDesktopSurfacesLifecycle(
                   const defaultKey = catalog.defaultModel
                     ? harnessModelRefKey(catalog.defaultModel)
                     : undefined;
+                  const refs = catalog.models.map(({ ref }) => ref);
                   entry.models = catalog.models.map((model) => {
                     const key = harnessModelRefKey(model.ref);
                     const supportedIds =
@@ -769,65 +1074,133 @@ export function installDesktopSurfacesLifecycle(
                         label: o.label,
                         ...(o.id === catalog.defaultThinkingOptionId ? { isDefault: true } : {}),
                       }));
+                    const ultrafastRef =
+                      model.ref.serviceTier === undefined
+                        ? refs.find((ref) =>
+                            sameHarnessModelRef(ref, { ...model.ref, serviceTier: "ultrafast" }),
+                          )
+                        : undefined;
                     return {
                       id: key,
                       label: model.label,
                       ...(key === defaultKey ? { isDefault: true } : {}),
+                      ...(model.fastModel
+                        ? { fastModel: harnessModelRefKey(model.fastModel) }
+                        : {}),
+                      ...(ultrafastRef ? { ultrafastModel: harnessModelRefKey(ultrafastRef) } : {}),
                       ...(thinkingOptions.length > 0
                         ? { supportsThinking: true, thinkingOptions }
                         : {}),
                     };
                   });
+                } else if (inspection.status === "error" && inspection.error.retryable !== false) {
+                  hasFailure = true;
                 }
-              } catch {
-                // Treat timed-out or failed plugin inspections as unavailable so slow CLIs don't block the UI.
+              } catch (error) {
+                hasFailure = true;
+                console.warn("codexhost Desktop Harness inspection failed", {
+                  harnessId: plugin.id,
+                  error: error instanceof Error ? error.name : "UnknownError",
+                });
               }
+              if (entry.installed) publishProgress(entry);
               return entry;
             }),
           );
           out.push(...inspected);
         } catch {
-          // Keep Codex fallback when plugin listing is temporarily unavailable.
+          hasFailure = true;
+          pluginListFailed = true;
         }
       };
 
       await Promise.all([loadCodexModels(), loadPluginHarnesses()]);
-      cachedHarnesses = { client, items: out, expiresAt: Date.now() + 60_000 };
       return out;
-    })().finally(() => {
-      if (inFlightHarnesses?.client === client) inFlightHarnesses = null;
-    });
+    })()
+      .then((items) => {
+        if (inFlightHarnesses?.promise === work && harnessCatalogClient === client) {
+          if (!hasFailure) {
+            cachedHarnesses = {
+              client,
+              items,
+              expiresAt: Date.now() + HARNESS_CATALOG_CACHE_TTL_MS,
+            };
+          } else if (cachedHarnesses?.client === client) {
+            cachedHarnesses = {
+              client,
+              items: pluginListFailed ? cachedHarnesses.items : items,
+              expiresAt: 0,
+            };
+          } else if (!pluginListFailed) {
+            cachedHarnesses = { client, items, expiresAt: 0 };
+          }
+        }
+        return items;
+      })
+      .finally(() => {
+        if (inFlightHarnesses?.promise === work) inFlightHarnesses = null;
+      });
 
-    inFlightHarnesses = { client, promise: work };
+    inFlightHarnesses = {
+      client,
+      promise: work,
+      progress: sameClientCache ?? [codexEntry],
+    };
     return work;
   };
 
-  const resolveDefaultCwd = async (): Promise<string | undefined> => {
-    const roots = options.getWorkspaceRoots();
-    const firstRoot = roots.find((r) => typeof r === "string" && r.trim().length > 0)?.trim();
-    if (firstRoot) return firstRoot;
-    try {
-      const threads = await listThreads();
-      const firstCwd = threads.find((t) => t.cwd.trim().length > 0)?.cwd.trim();
-      if (firstCwd) return firstCwd;
-    } catch {
-      // Fall back to Host default cwd.
+  const harnessCatalogListeners = new Set<DesktopHarnessCatalogListener>();
+  let harnessCatalogClient: RendererModelClient | null = null;
+  const notifyHarnessCatalogListener = (
+    listener: DesktopHarnessCatalogListener,
+    request: Promise<readonly DesktopHarnessItem[]>,
+  ): void => {
+    listener.onRequest(request);
+    const active = inFlightHarnesses;
+    if (active?.promise === request && active.progress) {
+      listener.onProgress(request, active.progress);
     }
-    return undefined;
+  };
+  const syncHarnessCatalogClient = (client = options.getClient()): void => {
+    if (client === harnessCatalogClient) return;
+    harnessCatalogClient = client;
+    if (cachedHarnesses && cachedHarnesses.client !== client) cachedHarnesses = null;
+    if (inFlightHarnesses && inFlightHarnesses.client !== client) inFlightHarnesses = null;
+    if (harnessCatalogListeners.size === 0) return;
+    if (!client) {
+      for (const listener of [...harnessCatalogListeners]) listener.onReset();
+      return;
+    }
+    const request = listHarnesses(client);
+    for (const listener of [...harnessCatalogListeners]) {
+      notifyHarnessCatalogListener(listener, request);
+    }
   };
 
-  const startRoleThread = async (roleSlug: string): Promise<void> => {
-    const client = options.getClient();
-    if (!client?.startRoleThread) {
-      throw new Error("Role Thread creation is unavailable on the local Host");
-    }
-    const cwd = await resolveDefaultCwd();
-    const { threadId } = await client.startRoleThread({ roleSlug, cwd });
-    close();
-    removeReturnBanner();
+  const openRoleDraft = async (role: AgentRole): Promise<void> => {
     openThreadController?.abort();
     openThreadController = new AbortController();
-    await options.openThread(threadId, openThreadController.signal);
+    const { signal } = openThreadController;
+    const previous = roleOpeningSettled;
+    const opening = (async () => {
+      // A superseding selection waits for the canceled draft switch to release its state.
+      if (previous) await previous;
+      signal.throwIfAborted();
+      await options.openRoleDraft(role, signal);
+      signal.throwIfAborted();
+      close();
+      removeReturnBanner();
+    })();
+    const settled = opening.then(
+      () => undefined,
+      () => undefined,
+    );
+    roleOpeningSettled = settled;
+    try {
+      await opening;
+    } finally {
+      if (roleOpeningSettled === settled) roleOpeningSettled = undefined;
+    }
   };
 
   // Single stable adapter object shared by the embedded sidebar `群聊` list and Main pane surfaces
@@ -835,26 +1208,55 @@ export function installDesktopSurfacesLifecycle(
   const groupChangeListeners = new Set<(event: { roomId?: string }) => void>();
   let subscribedGroupsClient: RendererModelClient | null = null;
   let unsubscribeGroupsClient: (() => void) | null = null;
+  const roleChangeListeners = new Set<() => void>();
+  let subscribedRolesClient: RendererModelClient | null = null;
+  let unsubscribeRolesClient: (() => void) | null = null;
 
-  const syncGroupsClientSubscription = (): void => {
+  const syncRolesClientSubscription = (client = options.getClient()): void => {
     if (disposed) return;
-    const client = options.getClient();
-    if (groupChangeListeners.size === 0 || !client?.subscribeGroupsChanged) {
+    if (
+      (roleChangeListeners.size === 0 && !options.onRolesUpdated) ||
+      !client?.sendDesktopSurfaceRequest
+    ) {
+      unsubscribeRolesClient?.();
+      unsubscribeRolesClient = null;
+      subscribedRolesClient = null;
+      return;
+    }
+    if (client === subscribedRolesClient) return;
+    unsubscribeRolesClient?.();
+    subscribedRolesClient = client;
+    unsubscribeRolesClient =
+      client.subscribeRolesChanged?.(() => {
+        for (const listener of [...roleChangeListeners]) listener();
+        options.onRolesUpdated?.();
+      }) ?? null;
+  };
+
+  const syncGroupsClientSubscription = (client = options.getClient()): void => {
+    if (disposed) return;
+    if (groupChangeListeners.size === 0 || !client?.sendDesktopSurfaceRequest) {
       unsubscribeGroupsClient?.();
       unsubscribeGroupsClient = null;
       subscribedGroupsClient = null;
       return;
     }
-    if (client === subscribedGroupsClient && unsubscribeGroupsClient) return;
-    const reconnected = subscribedGroupsClient !== null;
+    if (client === subscribedGroupsClient) return;
     unsubscribeGroupsClient?.();
     subscribedGroupsClient = client;
-    unsubscribeGroupsClient = client.subscribeGroupsChanged((event) => {
-      for (const listener of [...groupChangeListeners]) listener(event);
-    });
-    if (reconnected) {
-      for (const listener of [...groupChangeListeners]) listener({});
-    }
+    unsubscribeGroupsClient =
+      client.subscribeGroupsChanged?.((event) => {
+        for (const listener of [...groupChangeListeners]) listener(event);
+      }) ?? null;
+    // A usable client is required before the sidebar can load its first room list.
+    for (const listener of [...groupChangeListeners]) listener({});
+  };
+
+  const syncLocalHostClient = (): void => {
+    const client = options.getClient();
+    syncGroupsClientSubscription(client);
+    syncRolesClientSubscription(client);
+    syncHarnessCatalogClient(client);
   };
 
   const sharedAdapter: DesktopSurfacesAdapter = {
@@ -886,8 +1288,9 @@ export function installDesktopSurfacesLifecycle(
       ]);
     },
     async rpc<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
-      syncGroupsClientSubscription();
       const client = options.getClient();
+      syncGroupsClientSubscription(client);
+      syncRolesClientSubscription(client);
       if (!client?.sendDesktopSurfaceRequest) {
         throw new Error("Local Host client is unavailable");
       }
@@ -901,8 +1304,29 @@ export function installDesktopSurfacesLifecycle(
         syncGroupsClientSubscription();
       };
     },
+    subscribeRolesChanged(listener) {
+      roleChangeListeners.add(listener);
+      syncRolesClientSubscription();
+      return () => {
+        roleChangeListeners.delete(listener);
+        syncRolesClientSubscription();
+      };
+    },
     listThreads,
-    listHarnesses,
+    subscribeHarnessCatalog(listener) {
+      const client = options.getClient();
+      syncHarnessCatalogClient(client);
+      harnessCatalogListeners.add(listener);
+      if (!client) {
+        listener.onReset();
+      } else {
+        const request = listHarnesses(client);
+        notifyHarnessCatalogListener(listener, request);
+      }
+      return () => {
+        harnessCatalogListeners.delete(listener);
+      };
+    },
     getWorkspaceRoots: () => options.getWorkspaceRoots(),
     async openNativeThread(threadId, target) {
       close();
@@ -911,7 +1335,7 @@ export function installDesktopSurfacesLifecycle(
       openThreadController = new AbortController();
       await options.openThread(threadId as HostThreadId, openThreadController.signal);
     },
-    startRoleThread,
+    openRoleDraft,
     onOpenGroup(roomId) {
       open("groups", roomId);
     },
@@ -950,7 +1374,8 @@ export function installDesktopSurfacesLifecycle(
     const container = doc.createElement("div");
     container.setAttribute(DESKTOP_SURFACE_HOST_ATTRIBUTE, kind);
     container.style.position = "fixed";
-    container.style.zIndex = "2147482900";
+    // Rail pages share the Settings layer so native rail tooltips can overlap them.
+    container.style.zIndex = kind === "group-modal" ? "2147482900" : "40";
     container.style.display = "block";
     container.style.overflow = "hidden";
     container.style.background =
@@ -1000,25 +1425,41 @@ export function installDesktopSurfacesLifecycle(
 
   const refresh = (): boolean => {
     if (disposed) return false;
-    const column = findRailColumn(doc);
+    const insertionPoint = findSidebarNavListInsertionPoint(doc);
     let mountedAny = false;
-    if (column) {
+    if (insertionPoint) {
       const labels = desktopLabels(locale);
       if (!rolesTrigger) {
-        rolesTrigger = createRolesRailTrigger(doc, labels.roles, () => open("roles"));
+        rolesTrigger = createRolesRailTrigger(
+          doc,
+          labels.roles,
+          () => open("roles"),
+          insertionPoint.mode,
+        );
       }
-      const settingsAnchor = column.querySelector("[data-codexhost-settings-trigger]");
-      if (rolesTrigger.root.parentElement !== column) {
-        if (settingsAnchor && settingsAnchor.parentElement === column) {
-          column.insertBefore(rolesTrigger.root, settingsAnchor);
-        } else {
-          column.append(rolesTrigger.root);
-        }
+      rolesTrigger.setMountMode(insertionPoint.mode);
+      const settingsAnchor =
+        insertionPoint.mode === "sidebar-nav-list"
+          ? null
+          : insertionPoint.parent.querySelector("[data-codexhost-settings-trigger]");
+      const desiredBefore =
+        settingsAnchor && settingsAnchor.parentElement === insertionPoint.parent
+          ? settingsAnchor
+          : insertionPoint.before;
+      const needsMove =
+        rolesTrigger.root.parentElement !== insertionPoint.parent ||
+        (desiredBefore !== null
+          ? desiredBefore !== rolesTrigger.root && rolesTrigger.root.nextSibling !== desiredBefore
+          : insertionPoint.mode === "sidebar-nav-list" && rolesTrigger.root.nextSibling !== null);
+      if (needsMove) {
+        insertionPoint.parent.insertBefore(rolesTrigger.root, desiredBefore);
       }
       mountedAny = true;
+    } else {
+      rolesTrigger?.root.remove();
     }
     ensureSidebarGroupsMounted();
-    syncGroupsClientSubscription();
+    syncLocalHostClient();
     if (hostContainer) syncHostBounds();
     updateSelectionState();
     return mountedAny || Boolean(sidebarHost?.isConnected);
@@ -1031,7 +1472,7 @@ export function installDesktopSurfacesLifecycle(
       return activeKind;
     },
     open,
-    startRoleThread,
+    openRoleDraft,
     close,
     setLocale(nextLocale: RendererSettingsLocale): void {
       if (nextLocale === locale) return;
@@ -1042,6 +1483,7 @@ export function installDesktopSurfacesLifecycle(
       for (const listener of [...localeListeners]) listener(locale);
     },
     refresh,
+    syncLocalHostClient,
     dispose(): void {
       if (disposed) return;
       disposed = true;
@@ -1064,9 +1506,17 @@ export function installDesktopSurfacesLifecycle(
       schemeListeners.clear();
       showGroupsListeners.clear();
       groupChangeListeners.clear();
+      roleChangeListeners.clear();
+      harnessCatalogListeners.clear();
+      harnessCatalogClient = null;
+      cachedHarnesses = null;
+      inFlightHarnesses = null;
       unsubscribeGroupsClient?.();
       unsubscribeGroupsClient = null;
       subscribedGroupsClient = null;
+      unsubscribeRolesClient?.();
+      unsubscribeRolesClient = null;
+      subscribedRolesClient = null;
     },
   };
 }

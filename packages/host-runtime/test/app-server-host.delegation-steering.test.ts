@@ -402,12 +402,19 @@ describe("Delegation steering through CLI and Host", () => {
       const childSession = fixture.adapter.sessions[1];
       if (!childSession) throw new Error("Missing child Pi Session");
 
+      const capabilityReadStarted = Promise.withResolvers<void>();
       const readCapabilities = Promise.withResolvers<typeof childSession.capabilities>();
       resolveCapabilities = () =>
         readCapabilities.resolve({ ...childSession.capabilities, steer: true });
-      (childSession as HarnessSession).readCapabilities = () => readCapabilities.promise;
+      (childSession as HarnessSession).readCapabilities = () => {
+        capabilityReadStarted.resolve();
+        return readCapabilities.promise;
+      };
 
-      const steering = api.send({ threadId: started.threadId, message: "redirect", steer: true });
+      const steering = expect(
+        api.send({ threadId: started.threadId, message: "redirect", steer: true }),
+      ).rejects.toThrow("no longer active");
+      await capabilityReadStarted.promise;
       childSession.appendText("finished first");
       childSession.succeedTurn();
       await fixture.collector.waitFor((msg) => turnEvent(msg, "turn/completed", started.turnId));
@@ -425,7 +432,7 @@ describe("Delegation steering through CLI and Host", () => {
       });
 
       resolveCapabilities();
-      await expect(steering).rejects.toThrow("no longer active");
+      await steering;
     } finally {
       resolveCapabilities?.();
       await stopFixture(fixture);

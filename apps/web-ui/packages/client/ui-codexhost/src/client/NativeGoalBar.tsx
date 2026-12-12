@@ -1,9 +1,6 @@
 import { useId, useRef, useState, useSyncExternalStore } from "react";
-import {
-  NATIVE_CODEX_GOAL_MAX_OBJECTIVE_CHARS,
-  type NativeCodexGoal,
-  type NativeCodexGoalView,
-} from "@codexhost/shared-contracts";
+import { NATIVE_CODEX_GOAL_MAX_OBJECTIVE_CHARS } from "@codexhost/shared-contracts/constants";
+import type { NativeCodexGoal, NativeCodexGoalView } from "@codexhost/shared-contracts";
 import type { ConnectionHandle } from "@deepseek-ai/dsh-client-connection/client";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import { Button, Modal } from "@deepseek-ai/dsh-client-ui-primitives";

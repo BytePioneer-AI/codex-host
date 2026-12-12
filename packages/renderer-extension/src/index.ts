@@ -168,6 +168,7 @@ export type {
 export {
   inspectRendererSidebarContract,
   SIDEBAR_AGENT_ICON_ATTRIBUTE,
+  SIDEBAR_ROLE_BADGE_ATTRIBUTE,
   SIDEBAR_THREAD_ROW_ATTRIBUTE,
   SIDEBAR_THREAD_ROW_SELECTOR,
 } from "./renderer-sidebar-agent-icons.js";

@@ -15,6 +15,7 @@ import {
   type HarnessId,
   type NativeSessionRef,
 } from "@codexhost/shared-contracts";
+import { holdNativeDbFingerprintExclusion } from "./native-db-fingerprint.js";
 import { readProtoFields } from "./native-protobuf.js";
 import { generatorStepIndices, nativeStepCreatedAtMs } from "./native-request-timing.js";
 import {
@@ -92,8 +93,10 @@ export async function cloneNativeConversationDb(
   let cutoff: number | undefined;
   const activeTurnIndex = fork?.activeTurnIndex;
   try {
-    const source = new DatabaseSync(sourcePath, { readOnly: true });
+    const releaseFingerprintExclusion = holdNativeDbFingerprintExclusion(sourcePath);
+    let source: DatabaseSync | undefined;
     try {
+      source = new DatabaseSync(sourcePath, { readOnly: true });
       source.exec("BEGIN");
       // WAL readers do not hold up commits by the active agy process.
       if (
@@ -168,7 +171,11 @@ export async function cloneNativeConversationDb(
       await reservation.close();
       await backup(source, targetPath);
     } finally {
-      source.close();
+      try {
+        source?.close();
+      } finally {
+        releaseFingerprintExclusion();
+      }
     }
     const target = new DatabaseSync(targetPath);
     try {

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   disableNotifications,
   enableNotifications,
@@ -8,6 +8,7 @@ import {
   resubmitNotifications,
   sendTestNotification,
   shouldDeliverShellNotification,
+  vapidKeysMatch,
 } from "../src/client/notifications.ts";
 import {
   getShellNotificationBridge,
@@ -223,6 +224,79 @@ describe("native shell notification driver", () => {
       }),
     ).toBe(false);
   });
+
+  it("suppresses group notifications only when focused in foreground viewing that exact group room", () => {
+    const viewingSession = (id: string) => id === "thread-1";
+    const viewingRoom = (roomId: string) => roomId === "room-1";
+
+    // Viewing the exact group room in foreground -> suppress.
+    expect(
+      shouldDeliverShellNotification({
+        enabled: true,
+        permission: "granted",
+        visibilityState: "visible",
+        hasFocus: true,
+        sessionId: "thread-1",
+        roomId: "room-1",
+        isSessionInMainView: viewingSession,
+        isRoomInMainView: viewingRoom,
+      }),
+    ).toBe(false);
+
+    // Viewing a different group room -> deliver.
+    expect(
+      shouldDeliverShellNotification({
+        enabled: true,
+        permission: "granted",
+        visibilityState: "visible",
+        hasFocus: true,
+        sessionId: "thread-1",
+        roomId: "room-2",
+        isSessionInMainView: viewingSession,
+        isRoomInMainView: viewingRoom,
+      }),
+    ).toBe(true);
+
+    // Viewing the member's 1:1 thread instead of the group room -> still deliver the group notification!
+    expect(
+      shouldDeliverShellNotification({
+        enabled: true,
+        permission: "granted",
+        visibilityState: "visible",
+        hasFocus: true,
+        sessionId: "thread-1",
+        roomId: "room-1",
+        isSessionInMainView: viewingSession,
+        isRoomInMainView: () => false,
+      }),
+    ).toBe(true);
+
+    // Unfocused or hidden window -> deliver even when active room matches.
+    expect(
+      shouldDeliverShellNotification({
+        enabled: true,
+        permission: "granted",
+        visibilityState: "visible",
+        hasFocus: false,
+        sessionId: "thread-1",
+        roomId: "room-1",
+        isSessionInMainView: viewingSession,
+        isRoomInMainView: viewingRoom,
+      }),
+    ).toBe(true);
+    expect(
+      shouldDeliverShellNotification({
+        enabled: true,
+        permission: "granted",
+        visibilityState: "hidden",
+        hasFocus: true,
+        sessionId: "thread-1",
+        roomId: "room-1",
+        isSessionInMainView: viewingSession,
+        isRoomInMainView: viewingRoom,
+      }),
+    ).toBe(true);
+  });
 });
 
 describe("browser Web Push blind spot fixes", () => {
@@ -271,5 +345,116 @@ describe("browser Web Push blind spot fixes", () => {
     });
     expect(isIosBrowserTab(macDesktop)).toBe(false);
     expect(await notificationState(macDesktop)).toBe("unsupported");
+  });
+});
+
+function bytesToUrlBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/gu, "-").replace(/\//gu, "_").replace(/=+$/u, "");
+}
+
+describe("cross-host VAPID mismatch reconciliation", () => {
+  afterEach(() => {
+    delete (globalThis as { __CODEXHOST_RELAY_V2__?: unknown }).__CODEXHOST_RELAY_V2__;
+    vi.restoreAllMocks();
+  });
+
+  it("compares ArrayBuffer and Uint8Array VAPID keys byte-for-byte", () => {
+    const keyA = new Uint8Array([1, 2, 3, 4, 5]);
+    const keyB = new Uint8Array([1, 2, 3, 4, 6]);
+    const shorter = new Uint8Array([1, 2, 3, 4]);
+    expect(vapidKeysMatch(keyA.buffer, keyA)).toBe(true);
+    expect(vapidKeysMatch(keyA.subarray(0), keyA)).toBe(true);
+    expect(vapidKeysMatch(keyB.buffer, keyA)).toBe(false);
+    expect(vapidKeysMatch(shorter.buffer, keyA)).toBe(false);
+    expect(vapidKeysMatch(null, keyA)).toBe(false);
+    expect(vapidKeysMatch(undefined, keyA)).toBe(false);
+  });
+
+  it("unsubscribes and re-subscribes when existing PushSubscription VAPID key mismatches active host", async () => {
+    const hostAKey = new Uint8Array(65).fill(0xaa);
+    const hostBKey = new Uint8Array(65).fill(0xbb);
+    const hostBKeyB64 = bytesToUrlBase64(hostBKey);
+
+    const oldUnsubscribe = vi.fn(async () => true);
+    const oldSub = {
+      endpoint: "https://push.example/old-host-a",
+      options: { applicationServerKey: hostAKey.buffer },
+      unsubscribe: oldUnsubscribe,
+      toJSON: () => ({ endpoint: "https://push.example/old-host-a" }),
+    };
+    const newSub = {
+      endpoint: "https://push.example/new-host-b",
+      options: { applicationServerKey: hostBKey.buffer },
+      unsubscribe: vi.fn(async () => true),
+      toJSON: () => ({ endpoint: "https://push.example/new-host-b" }),
+    };
+    const subscribe = vi.fn(async () => newSub);
+    const getSubscription = vi.fn(async () => oldSub);
+    const reg = { pushManager: { getSubscription, subscribe } };
+
+    const reported: Array<{ method: string; body: unknown }> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes("codexhost/pushConfig")) {
+        reported.push({ method: "pushConfig", body: null });
+        return new Response(
+          JSON.stringify({
+            result: { ok: true, value: { publicKey: hostBKeyB64, subscriptions: 0 } },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("codexhost/pushSubscribe")) {
+        reported.push({ method: "pushSubscribe", body: JSON.parse(String(init?.body ?? "{}")) });
+        return new Response(JSON.stringify({ result: { ok: true, value: { subscribed: true } } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      throw new Error(`Unexpected fetch ${url}`);
+    });
+
+    (globalThis as { __CODEXHOST_RELAY_V2__?: unknown }).__CODEXHOST_RELAY_V2__ = {
+      hostId: "host-b",
+    };
+
+    const win = fakeBrowserWindow({
+      PushManager: {},
+      Notification: {
+        permission: "granted",
+        requestPermission: vi.fn(async () => "granted"),
+      },
+      navigator: {
+        userAgent: "Mozilla/5.0",
+        maxTouchPoints: 0,
+        serviceWorker: {
+          getRegistration: vi.fn(async () => reg),
+          register: vi.fn(async () => reg),
+          ready: Promise.resolve(reg),
+        },
+      },
+    });
+
+    // Existing subscription belongs to Host A -> notificationState under Relay v2 Host B reports "off".
+    expect(await notificationState(win)).toBe("off");
+
+    // Enabling reconciles by unsubscribing Host A's subscription and subscribing with Host B's VAPID key.
+    expect(await enableNotifications(win)).toBe("on");
+    expect(oldUnsubscribe).toHaveBeenCalledTimes(1);
+    expect(subscribe).toHaveBeenCalledTimes(1);
+    const subArgs = (
+      subscribe.mock.calls[0] as unknown as [{ applicationServerKey: Uint8Array }]
+    )[0];
+    expect(vapidKeysMatch(subArgs.applicationServerKey, hostBKey)).toBe(true);
+    expect(reported.some((entry) => entry.method === "pushSubscribe")).toBe(true);
+
+    // Matching subscription is reused without unsubscribing or re-subscribing.
+    getSubscription.mockResolvedValue(newSub);
+    expect(await notificationState(win)).toBe("on");
+    expect(await enableNotifications(win)).toBe("on");
+    expect(oldUnsubscribe).toHaveBeenCalledTimes(1);
+    expect(subscribe).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,6 +1,6 @@
 ---
 name: codexhost-repo-loop
-description: 运行单轮 codexhost 仓库自治巡检 Loop：主对话先跑 0-token 预检（过滤冷静期与无变更项、唤醒 7 天沉睡项并统计发版累计改动），再按 L1/L2/L3 分层派发独立子 Agent（文档/极小 PR 与 Issue 打包进 1 个轻量分诊子 Agent，代码/UI/大 PR 严格 1 PR = 1 个独立子 Agent 并行审查、每轮上限 3 个，高风险加 codex 交叉复核），所有不碰红线且实测确认解决的 Bug/性能修复（不限作者）绿灯锁 SHA 自动合入，新功能与改设计的 UI 改动黄灯直接贴图报备用户。用于定时巡检或“跑一轮 repo loop”。批量清仓积压 PR 用 codexhost-pr-overview。
+description: 运行单轮 codexhost 仓库自治巡检 Loop：主对话先跑 0-token 预检（过滤冷静期与无变更项、唤醒 7 天沉睡项并统计发版累计改动），再按 L1/L2/L3 分层派发独立子 Agent（文档/极小 PR 与 Issue 打包进 1 个轻量分诊子 Agent，代码/UI/大 PR 严格 1 PR = 1 个独立子 Agent 并行审查，高风险加 codex 交叉复核），所有不碰红线且实测确认解决的 Bug/性能修复（不限作者）绿灯锁 SHA 自动合入，新功能与改设计的 UI 改动黄灯直接贴图报备用户。用于定时巡检或“跑一轮 repo loop”。批量清仓积压 PR 用 codexhost-pr-overview。
 ---
 
 # codexhost 仓库自治巡检 Loop
@@ -11,7 +11,7 @@ description: 运行单轮 codexhost 仓库自治巡检 Loop：主对话先跑 0-
 - 忽略非业务 CI 噪音（格式、lint、测试样板报错），除非它暴露了真实业务缺陷。
 - 绝不触碰主工作区的未提交改动；任何检出、小修提交、实测一律由主对话统一在 `/tmp/...` 创建临时 `git worktree`（用 `cp -cR <主仓>/node_modules <wt>/node_modules && (cd <wt> && npm install --prefer-offline --no-audit --no-fund)` 隔离 workspace 软链），子会话只读/自测，收尾由主对话统一删除 worktree 与临时 ref 并执行 `git worktree prune`。
 - **不为了找 bug 而找 bug（实用主义滤网）**：派发审查子会话时明确告知「审完没发现真实问题直接报无阻断就是最好结果」；主对话收到子会话回传的“阻断项”准备评论打回前，必须先过一道实用过滤——**正常用户按界面/常用流程会遇到吗？不修直接合进去会真出事吗？** 仅靠手工构造畸形参数才复现、现实中几乎遇不到的极低频边界（尤其是本机已登录机主专用工具里的安全剧场）一律直接忽略，绝不因此标 `awaiting-author` 让贡献者空耗。
-- **子 Agent 派发方式铁律**：所有巡检子任务（轻量分诊、独立 PR 审查、可复现 Bug 自动修复、L3 交叉复核）**一律通过 CodexHost CLI 跨/同 Harness 委派启动**（优先用 `$CODEXHOST_CLI_PATH`，若该路径不可执行则回退到 `PATH` 上的 `codexhost`；执行 `delegate start --harness <antigravity|codex> --watch true --task-name "<简短任务名>" --format compact --task-file - <<'EOF' ... EOF`，并用 `thread read <thread> --format compact` 读取结果），**不要使用原生 `invoke_subagent`**；调用时保持继承的 `CODEXHOST_RUNTIME_ENDPOINT`、`CODEXHOST_RUNTIME_TOKEN`、`CODEXHOST_THREAD_ID` 环境变量且绝不打印其值。**多路派发时应错峰启动**（避免同秒并发 3–4 个拉起触发 `Timed out waiting for Harness Session state`）。
+- **子 Agent 派发方式铁律**：所有巡检子任务（轻量分诊、独立 PR 审查、可复现 Bug 自动修复、L3 交叉复核）**一律通过 CodexHost CLI 跨/同 Harness 委派启动**（优先用 `$CODEXHOST_CLI_PATH`，若该路径不可执行则回退到 `PATH` 上的 `codexhost`；执行 `delegate start --harness <antigravity|codex> --watch true --task-name "<简短任务名>" --format compact --task-file - <<'EOF' ... EOF`，并用 `thread read <thread> --format compact` 读取结果），**不要使用原生 `invoke_subagent`**；调用时保持继承的 `CODEXHOST_RUNTIME_ENDPOINT`、`CODEXHOST_RUNTIME_TOKEN`、`CODEXHOST_THREAD_ID` 环境变量且绝不打印其值。**多路并发派发不设数量上限**，仅在批量同时拉起时适当错峰，避免同秒初始化超时。
 
 ## 1. 0-Token 预检（必做第一步）
 
@@ -36,7 +36,7 @@ node tools/repo-loop-preflight.mjs
 | **单 PR 独立深审（`dispatchMode: "dedicated"`，L1 代码 / L2）** | 正常代码 PR、UI PR（`apps/web-ui/`、`apps/desktop-shell/`、`packages/renderer-extension/`、`packages/console-server/`），以及**熟面孔外部贡献者（本仓已合并 PR ≥ 5）的非高风险中小改动** | **严格 1 PR = 1 个独立干净 `antigravity` 委派子会话**（经 `$CODEXHOST_CLI_PATH delegate start --watch true`）+ 独立临时 `git worktree`，一遍审透并完成单测或隔离实测截图，**子会话内不套娃再派读 diff 的子会话** |
 | **高风险双重把关（`dispatchMode: "dedicated"`，L3）** | 触及核心/高风险路径（`packages/protocol-core/`、`packages/shared-contracts/`、`crates/`、`scripts/release/`、`.github/`、鉴权/安全）、跨多包大改（生产文件 > 10）、**首次外部贡献者（`merged = 0`）**，或不熟悉外部贡献者（`merged < 5`）的中大改动 | **1 PR = 1 个独立 `antigravity` 委派子会话**（遵循 [codexhost-code-review](../codexhost-code-review/SKILL.md)）+ 通过 `$CODEXHOST_CLI_PATH delegate start --harness codex --watch true` 加派 `codex` 只读交叉复核（若 `codex` 额度不足则跳过并在简报中如实注明） |
 
-- **单轮并发上限**：每轮最多并行 **3 个** `dedicated` 代码 PR 委派子会话（其余留待下一轮）。若同轮包含多个 `hasRust: true` PR，避免并发争抢同一个 `CARGO_TARGET_DIR`，同轮最多并行 1–2 个 Rust PR 或为每个 worktree 分配独立 `CARGO_TARGET_DIR`。
+- **并发派发无上限**：不限制单轮并行派发的 `dedicated` 子会话数量，可按需同时并行推进；若同轮包含多个 `hasRust: true` PR，为各 worktree 分配独立 `CARGO_TARGET_DIR` 以免争抢缓存锁。
 - **子会话回传约定**：子会话不修改 `.codexhost/loop/state.json`、不擅自删除 worktree，只输出极简结构化结果（结论灯色、1–2 句大白话摘要、`+x/-y` 行数、推荐建议、已下载或实测保存的本地截图路径）；主对话收到 `--watch` 唤醒后通过 `thread read <thread> --format compact` 汇总，统一落盘记账与清理 worktree，严禁把长篇 diff/日志倾倒进主对话。
 
 **Issue 分诊与可复现 Bug 自动修复规则**（当本轮处理 Issue 时，同会话可顺手处理最多 5 个）：
@@ -50,7 +50,7 @@ node tools/repo-loop-preflight.mjs
   - **维护者已是最后回复人且提问者未回应**：直接静默记账跳过，不写进简报打扰用户。
   - **对外回复口吻铁律**：一律模拟真人维护者语气，**1–2 句简短自然的大白话**，禁止写成官腔模板或 AI 编号列表（不要写“同步一下当前进展：1. **xx** 2. **xx**”）。
 - **可稳定复现的 Bug Issue → 自动修复并提正式 PR（非 Draft）**：
-  - 当 Bug Issue **尚无关联 Open PR**，且满足：① 能在本地**稳定复现**（先写出修前必挂的复现单测，或在隔离环境稳定复现现象）；② 根因明确、无产品语义歧义、不碰红线路径（`.github/`、`scripts/release/`、鉴权/安全、公共契约破坏变更）；③ 改动克制（≤150 行、≤5 个生产文件）时，主对话可通过 `$CODEXHOST_CLI_PATH delegate start --harness antigravity --watch true` 单派 **1 个独立修复子会话**（每轮上限 1 个，在临时 `git worktree` + 新分支 `fix/issue-<n>-<slug>` 中执行）。
+  - 当 Bug Issue **尚无关联 Open PR**，且满足：① 能在本地**稳定复现**（先写出修前必挂的复现单测，或在隔离环境稳定复现现象）；② 根因明确、无产品语义歧义、不碰红线路径（`.github/`、`scripts/release/`、鉴权/安全、公共契约破坏变更）；③ 改动克制（≤150 行、≤5 个生产文件）时，主对话可通过 `$CODEXHOST_CLI_PATH delegate start --harness antigravity --watch true` 派发独立修复子会话（在临时 `git worktree` + 新分支 `fix/issue-<n>-<slug>` 中执行）。
   - **复现并实测确认已解决 → 直接提正式 PR（非 Draft）**（正文写清复现方式、根因、实测验证结果并带 `Fixes #<n>`；涉及 UI 必须按 [codexhost-isolated-testing](../codexhost-isolated-testing/SKILL.md) 实测并附前后对比图）：
     - 若属于**纯后端/逻辑/非 UI/非红线小修**，确认修前挂、修后单测全绿并经独立复核无阻断，可按第 5 节 🟢 绿灯直接锁 SHA 合并，并在原 Issue 用自然口吻同步“已修复，下版上线”。
     - 若含**可见 UI/交互改动**或超出绿灯范围，保留为**正式 PR（非 Draft）**，贴前后对比图入 🟡 黄灯简报等用户 10 秒拍板直接合并。
@@ -66,16 +66,22 @@ node tools/repo-loop-preflight.mjs
 
 ## 3. 验证与复现分界
 
-- **有可见 UI / 交互改动**：必须起隔离环境实测并保留关键状态截图（亮/暗色或前后对比）；未看渲染图不给放行结论。
+- **有可见 UI / 交互改动**：
+  - **中小型聚焦外部 PR**：作者已在 PR 描述附带与 diff 一致的真实渲染截图（亮/暗色或桌面/移动端）、代码深审无阻断且 CI 全绿 → 直接下载作者截图到本地 `scratch/` 贴给用户确认即可，不必逐个重起隔离环境。
+  - **必须委派独立会话起隔离环境实测并自截渲染图的 4 类情况**：① 我们自己修改的 UI/交互；② 超大体量或复杂交互状态机 PR（如跨主机群聊、重构聊天消息流/输入框/侧栏路由）；③ 触及 Codex Desktop 私有绑定（`renderer-extension`）、渲染性能/内存/卡顿、手势/滚动的改动；④ 正式发版前的全量隔离冒烟验收。未看真实渲染图不给放行结论。
+- **测试克制审核**：审 PR 时如发现违规为 `apps/web-ui` 编写浏览器/E2E/DOM 组件挂载测试，或为低风险改动堆砌大量重复样板测试，按 `CONTRIBUTING.md` 直接要求裁剪。
 - **环境专属 / 跨平台 Bug**（如 Windows 路径、特定版本 Harness CLI、代理/极端慢盘）：不在 Mac 上硬求真机复现，但**必须满足两点**：① 代码因果链成立；② 带边界单元测试（修前必挂、修后必过）。仅靠 `try/catch` 吞错或 `sleep` 碰运气的补丁直接打回。
 - **纯后端逻辑 / 协议 / 持久化 Bug**：运行对应包的聚焦单测（Vitest / `cargo test`）即可，无需启动整套桌面/Web 应用。
 - **Rust 编译缓存复用**：在临时 `worktree` 中跑 `cargo test` / `cargo clippy` 时，统一设置 `CARGO_TARGET_DIR=/tmp/codexhost-loop-target`，避免每次冷编译耗时过长。
 
 ## 4. 问题处理四象限（改、放、退、停）
 
-1. **确定是小问题**（有代码/测试实证，改动 ≤30 行、1–3 文件，不改变对外语义/UI）：
+0. **新功能 / 产品方向先审后改铁律（防白折腾贡献者）**：
+   - 遇到外部新功能（`feat`）、改交互/默认行为、或存在产品取舍争议的 PR（且尚未经用户明确认可方向）：**严禁先发长篇修改清单让作者来回返工多轮**。
+   - 先用 2–3 句纯大白话把「做什么、为什么、风险/取舍」报给用户确认「**方向要不要**」并标 `escalated`：用户否定方向则第一时间礼貌说明考量并关闭；用户确认要，再推进代码审查、修复或合并。
+1. **确定是小问题或已批准 PR 的简单合并冲突**（有代码/测试实证，改动 ≤30 行、1–3 文件、不改对外语义/UI，或用户已批准合并但因主干推进出现小冲突且 `maintainerCanModify: true`）：
    - 在临时 `git worktree` 检出 PR 分支，先 `git fetch` 确认远端 `headSha` 未变（若已变则放弃推送，留待下轮重审）。
-   - 保留原作者 commit，在顶部叠 1 笔简洁的 polish commit 并跑通聚焦测试后推送，在 PR 评论写清改了什么、为什么。
+   - 保留原作者 commit，在顶部叠 1 笔简洁的 polish/merge commit 并跑通聚焦测试后推送（通过 `codexhost` CLI 委派独立会话执行），在 PR 评论写清改了什么、为什么。
    - 更新本次实际审核的新 `headSha` 再进入第 5 节分流。
 2. **不确定是不是问题，或现实中几乎遇不到的极低频微瑕**（风格偏好、暂无实证的怀疑、或仅靠手工伪造畸形参数才能撞上的理论边界）：
    - 花 ≤1 分钟核对真实调用链与触发概率；**证不出真实使用场景下的明确反例 → 直接忽略，不改也不打回**（不因“能写出合成脚本复现”就硬升格为阻断）。
@@ -88,6 +94,8 @@ node tools/repo-loop-preflight.mjs
    - 立即停手，不改代码不合入，直接汇报证据与关闭/接管建议。
 
 ## 5. 三档决策边界（绿 / 黄 / 红，看实证与风险、不按作者身份一刀切）
+
+> **Feature Loop PR 专项把关（防过度实现铁律）**：当审查由 `codexhost-feature-loop` 提交的 PR（正文含 `## Approved Scope & Non-Goals` 或分支为 `feat/issue-*`）时，独立 L3 审查子会话**必须逐条对照 PR 中的 `Approved Scope`、`Non-Goals` 与原 Issue 核查是否存在过度实现（Scope Creep）**——凡未经用户事前批准的新设置项、额外开关、多余抽象、未商量的 UI 元素或顺手重构无关代码，**一律判为阻断打回（标 `awaiting-author` 并写清需裁剪项），绝不可按自有账号规则自动合入**。确认 0 阻断、无过度实现、实测/截图到位且 CI 全绿后方可自动合入；合入后的简报必须附 1–2 句最终落地效果与脱敏截图本地路径（如涉 UI），便于用户事后随时回看。标有 `状态:进行中` 的 Issue 归属 Feature Loop 推进中，本 Loop 预检自动跳过，不重复分诊或抢单。
 
 | 级别 | 范围 | Loop 动作 |
 | --- | --- | --- |
@@ -113,4 +121,5 @@ node tools/repo-loop-preflight.mjs --mark-issue <number> --updated-at <iso> \
   - **🟡 黄灯 / 🔴 红灯项**：按编号列出，每条 2–3 句白话写清「是什么事、当前进展、**我的推荐建议与理由**」，让用户可以直接回一句“全按建议”或“1 关、2 改 xx”完成批量拍板；**涉及 UI/交互改动时，统一把 PR 原图或隔离实测截图下载/保存到本会话 `scratch/` 目录并用本地绝对路径贴图给用户看**（不直接贴原始 GitHub 图片外链）。
 - **发版累计提醒**：若预检输出 `releaseReminder.shouldRemind` 为 `true`（默认距上一个正式版 tag 攒满 6 个用户可见改动，可通过 `--release-threshold` 调整），在简报末尾加 1 句提醒（如“📦 距 `v0.29.2` 已攒 N 个改动，需要现在发新版吗？”）；**绝不自动发版**，等用户明确说“发”再走 `codexhost-release`。
 - **累计待拍板总览**：若 `summary.pendingUserPrCount` 或 `summary.pendingUserIssueCount` 大于 0，在简报末尾加 1 句汇总提示（如“📋 当前累计待拍板：N 个 PR、M 个 Issue”）；用户随时要求集中批复时，可直接执行 `node tools/repo-loop-preflight.mjs --pending` 一键拉取当前仍开放的全部待拍板清单。
+- **沉淀共性坑到 [LESSONS.md](../../../LESSONS.md)**：巡检或审查中遇到跨文件、单测易漏且高复现的共性坑时，先记入本地 `.codexhost/loop/LESSONS_CANDIDATES.md`；攒够 3–5 条或发版前汇总给用户把关，经确认后提极简 `docs:` PR 补入 [LESSONS.md](../../../LESSONS.md)，并顺手清理已被 lint/CI 自动化覆盖的旧条目。
 - 清理本轮创建的临时 `git worktree`，等待用户批复或下一轮唤醒。

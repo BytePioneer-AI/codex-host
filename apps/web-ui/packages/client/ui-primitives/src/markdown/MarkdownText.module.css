@@ -169,6 +169,7 @@
   box-sizing: border-box;
   font: var(--dsw-font-markdown-code);
   font-family: var(--ds-font-family-code);
+  font-variant-ligatures: none;
   font-size: 0.875em !important;
   background-color: var(--dsw-alias-markdown-inline-code);
   border: 0.5px solid var(--dsw-alias-border-l1);
@@ -191,6 +192,7 @@
 .markdown :where(h1, h2, h3, h4, h5, h6) code {
   font: inherit;
   font-family: var(--ds-font-family-code);
+  font-variant-ligatures: none;
 }
 
 .markdown :global(.katex-display) {
@@ -408,6 +410,7 @@
   display: inline;
   font: inherit;
   font-family: var(--ds-font-family-code);
+  font-variant-ligatures: none;
   font-size: 1em !important;
   border-radius: var(--dsw-radius-xs);
   padding: 0 3px;

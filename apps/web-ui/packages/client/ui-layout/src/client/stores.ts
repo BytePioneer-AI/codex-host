@@ -15,6 +15,9 @@ import {
   SIDEBAR_MIN,
 } from "./columns.ts";
 
+/** Default initial width policy for a main panel's rightbar before user dragging. */
+export type RightbarDefaultWidth = "default" | "min";
+
 /**
  * Transient layout preferences. Responsive concessions never rewrite widths;
  * the right panel's expanded state belongs to its occupant.
@@ -24,6 +27,12 @@ type LayoutState = {
     /** Null selects the Conversation; global panels keep the current Session intact. */
     activePanelId: MainPanelId | null;
   };
+  /** Registered per-panel default rightbar width policies (only for panels opting in). */
+  panelRightbarDefaults: Record<string, RightbarDefaultWidth>;
+  /** Saved rightbar widths for panels with a registered default width policy. */
+  panelRightbarWidths: Record<string, number | null>;
+  /** Saved rightbar width for the Conversation and unregistered panels. */
+  conversationRightbar: number | null;
   layoutInfo: LayoutInfo;
 };
 
@@ -33,10 +42,17 @@ type LayoutInfo = {
   viewportWidth: number;
   narrowExpanded: boolean;
   /**
-   * Saved right panel width in px, or null before its first opening. Resizing
-   * the frame and closing the panel preserve this preference.
+   * Saved right panel width in px for the active rightbar slot, or null before its
+   * first opening. Resizing the frame and closing the panel preserve this preference.
    */
   rightbar: number | null;
+  /** Default rightbar width policy active for the current main panel. */
+  rightbarDefault: RightbarDefaultWidth;
+  /**
+   * Active rightbar width slot (`null` for Conversation and unregistered panels,
+   * or the panel id for panels with a registered default width policy).
+   */
+  rightbarSlot: MainPanelId | null;
   /**
    * Whether the right panel is drawn at all, in either presentation.
    *
@@ -64,32 +80,77 @@ type LayoutInfo = {
 type LayoutActions = {
   selectPanel: (draft: LayoutState, panelId: MainPanelId | null) => void;
   retainMainPanels: (draft: LayoutState, panelIds: readonly string[]) => void;
+  setPanelRightbarDefault: (
+    draft: LayoutState,
+    panelId: MainPanelId,
+    defaultWidth: RightbarDefaultWidth | null,
+  ) => void;
   setSidebar: (draft: LayoutState, px: number) => void;
   toggleSidebar: (draft: LayoutState) => void;
   setViewportWidth: (draft: LayoutState, width: number) => void;
-  setRightbar: (draft: LayoutState, px: number) => void;
+  setRightbar: (draft: LayoutState, px: number, expectedSlot?: MainPanelId | null) => void;
   openRightbar: (draft: LayoutState, track: boolean, fullscreen: boolean) => void;
   closeRightbar: (draft: LayoutState) => void;
 };
+
+function defaultRightbarWidth(viewportWidth: number, policy: RightbarDefaultWidth): number {
+  if (policy === "min") return RIGHTBAR_MIN;
+  return Math.max(RIGHTBAR_MIN, Math.round(viewportWidth * RIGHTBAR_DEFAULT_RATIO));
+}
+
+function activeRightbarSlot(state: LayoutState): {
+  panelId: MainPanelId | null;
+  policy: RightbarDefaultWidth;
+} {
+  const activePanelId = state.panelInfo.activePanelId;
+  if (activePanelId !== null) {
+    const policy = state.panelRightbarDefaults[activePanelId];
+    if (policy !== undefined) {
+      return { panelId: activePanelId, policy };
+    }
+  }
+  return { panelId: null, policy: "default" };
+}
+
+function syncActiveRightbar(draft: LayoutState): void {
+  const { panelId, policy } = activeRightbarSlot(draft);
+  const width =
+    panelId !== null ? (draft.panelRightbarWidths[panelId] ?? null) : draft.conversationRightbar;
+  if (draft.layoutInfo.rightbar !== width) {
+    draft.layoutInfo.rightbar = width;
+  }
+  if (draft.layoutInfo.rightbarDefault !== policy) {
+    draft.layoutInfo.rightbarDefault = policy;
+  }
+  if (draft.layoutInfo.rightbarSlot !== panelId) {
+    draft.layoutInfo.rightbarSlot = panelId;
+  }
+}
 
 /**
  * Create the layout panel store handle. For the sidebar the preference IS the
  * width, so closing it forgets its drag width — reopening restores the contract
  * default. The right panel initializes at 45% of the frame on first opening
- * and keeps that px preference across resizes and close. Drag writes clamp to
- * the current frame's range. Narrow sidebar toggles change only the expansion
- * override; opening the right panel clears that override.
+ * (or RIGHTBAR_MIN for panels opting into `"min"`) and keeps that px preference
+ * across resizes and close. Drag writes clamp to the current frame's range.
+ * Narrow sidebar toggles change only the expansion override; opening the right
+ * panel clears that override.
  * @returns the store handle (spec + type + identity + factory in one).
  */
 export function createLayoutStore(): EngineStoreHandle<LayoutState, LayoutActions> {
   const handle = defineStore({
     init: (): LayoutState => ({
       panelInfo: { activePanelId: null },
+      panelRightbarDefaults: {},
+      panelRightbarWidths: {},
+      conversationRightbar: null,
       layoutInfo: {
         sidebar: SIDEBAR_DEFAULT,
         viewportWidth: window.innerWidth,
         narrowExpanded: false,
         rightbar: null,
+        rightbarDefault: "default",
+        rightbarSlot: null,
         rightbarShown: false,
         rightbarTrack: false,
         rightbarFullscreen: false,
@@ -101,11 +162,26 @@ export function createLayoutStore(): EngineStoreHandle<LayoutState, LayoutAction
         d.panelInfo.activePanelId = panelId;
         if (panelId !== null && d.layoutInfo.viewportWidth < SIDEBAR_AUTO_COLLAPSE)
           d.layoutInfo.narrowExpanded = false;
+        syncActiveRightbar(d);
       },
       retainMainPanels: (d, panelIds: readonly string[]) => {
         if (d.panelInfo.activePanelId !== null && !panelIds.includes(d.panelInfo.activePanelId)) {
           d.panelInfo.activePanelId = null;
+          syncActiveRightbar(d);
         }
+      },
+      setPanelRightbarDefault: (
+        d,
+        panelId: MainPanelId,
+        defaultWidth: RightbarDefaultWidth | null,
+      ) => {
+        if (defaultWidth === null) {
+          delete d.panelRightbarDefaults[panelId];
+          delete d.panelRightbarWidths[panelId];
+        } else {
+          d.panelRightbarDefaults[panelId] = defaultWidth;
+        }
+        syncActiveRightbar(d);
       },
       setSidebar: (d, px: number) => {
         d.layoutInfo.rightbarInstant = false;
@@ -129,13 +205,21 @@ export function createLayoutStore(): EngineStoreHandle<LayoutState, LayoutAction
         }
         d.layoutInfo.viewportWidth = width;
       },
-      setRightbar: (d, px: number) => {
+      setRightbar: (d, px: number, expectedSlot?: MainPanelId | null) => {
+        const { panelId } = activeRightbarSlot(d);
+        if (expectedSlot !== undefined && panelId !== expectedSlot) return;
         d.layoutInfo.rightbarInstant = false;
-        d.layoutInfo.rightbar = clampWidth(
+        const clamped = clampWidth(
           px,
           RIGHTBAR_MIN,
           Math.max(RIGHTBAR_MIN, d.layoutInfo.viewportWidth * RIGHTBAR_MAX_RATIO),
         );
+        if (panelId !== null) {
+          d.panelRightbarWidths[panelId] = clamped;
+        } else {
+          d.conversationRightbar = clamped;
+        }
+        d.layoutInfo.rightbar = clamped;
       },
       openRightbar: (d, track: boolean, fullscreen: boolean) => {
         if (
@@ -147,10 +231,19 @@ export function createLayoutStore(): EngineStoreHandle<LayoutState, LayoutAction
         }
         if (!d.layoutInfo.rightbarShown && d.layoutInfo.viewportWidth < SIDEBAR_AUTO_COLLAPSE)
           d.layoutInfo.narrowExpanded = false;
-        d.layoutInfo.rightbar ??= Math.max(
-          RIGHTBAR_MIN,
-          Math.round(d.layoutInfo.viewportWidth * RIGHTBAR_DEFAULT_RATIO),
-        );
+        const { panelId, policy } = activeRightbarSlot(d);
+        const savedWidth =
+          panelId !== null ? (d.panelRightbarWidths[panelId] ?? null) : d.conversationRightbar;
+        const resolvedWidth =
+          savedWidth ?? defaultRightbarWidth(d.layoutInfo.viewportWidth, policy);
+        if (panelId !== null) {
+          d.panelRightbarWidths[panelId] = resolvedWidth;
+        } else {
+          d.conversationRightbar = resolvedWidth;
+        }
+        d.layoutInfo.rightbar = resolvedWidth;
+        d.layoutInfo.rightbarDefault = policy;
+        d.layoutInfo.rightbarSlot = panelId;
         d.layoutInfo.rightbarShown = true;
         d.layoutInfo.rightbarTrack = track;
         d.layoutInfo.rightbarFullscreen = fullscreen;

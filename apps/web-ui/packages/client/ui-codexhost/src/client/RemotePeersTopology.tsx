@@ -10,7 +10,11 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
-import { resolveRemotePeerColor, type RemotePeerColor } from "@codexhost/shared-contracts";
+import {
+  resolveRemotePeerColor,
+  type RemotePeerColor,
+} from "@codexhost/shared-contracts/remote-peers";
+import { scopeRelayV2StorageKey } from "@deepseek-ai/dsh-client-store";
 import {
   detectFallbackHostPlatform,
   hostPlatformLabel,
@@ -71,7 +75,7 @@ interface BeamEdge {
 
 function readStoredPositions(): StoredPositions {
   try {
-    const raw = window.localStorage.getItem(POSITIONS_STORAGE_KEY);
+    const raw = window.localStorage.getItem(scopeRelayV2StorageKey(POSITIONS_STORAGE_KEY));
     if (!raw) return {};
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
@@ -101,10 +105,11 @@ function readStoredPositions(): StoredPositions {
 
 function writeStoredPositions(positions: StoredPositions): void {
   try {
+    const key = scopeRelayV2StorageKey(POSITIONS_STORAGE_KEY);
     if (Object.keys(positions).length === 0) {
-      window.localStorage.removeItem(POSITIONS_STORAGE_KEY);
+      window.localStorage.removeItem(key);
     } else {
-      window.localStorage.setItem(POSITIONS_STORAGE_KEY, JSON.stringify(positions));
+      window.localStorage.setItem(key, JSON.stringify(positions));
     }
   } catch {
     // Ignore storage quota / private mode failures.

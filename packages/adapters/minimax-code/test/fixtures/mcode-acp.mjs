@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
@@ -19,21 +19,40 @@ const commands = (availableCommands, id) =>
 const usage = (data) => update({ sessionUpdate: "usage_update", ...data });
 const text = (messageId, text) =>
   update({ sessionUpdate: "agent_message_chunk", messageId, content: { type: "text", text } });
+const replacementNotice = () => text(undefined, "Model replacement: requested A, served by B.");
 const result = (id, result) => send({ id, result });
 let mode = "default";
-let model = wire;
+const slashModels = existsSync("slash-models");
+const version = slashModels ? "0.8.3" : "0.7.10";
+let model = slashModels ? "custom_provider:probe/org/nested-model" : wire;
+function slashChoice(value, name, providerId, modelId, variant) {
+  return { value, name, _meta: { "minimax-code/model": { providerId, modelId, variant } } };
+}
 const configOptions = () => [
   {
     id: "model",
     type: "select",
     currentValue: model,
-    options: [
-      { value: wire, name: "Fixture" },
-      { value: "m:minimax:MiniMax-M4:v:", name: "MiniMax M4" },
-      { value: "m:minimax:MiniMax-M4:v:thinking", name: "MiniMax M4 Thinking" },
-      { value: "m:minimax:MiniMax-M3:v:", name: "MiniMax M3" },
-      { value: "m:minimax:MiniMax-M3:v:thinking", name: "MiniMax M3 Thinking" },
-    ],
+    options: slashModels
+      ? [
+          slashChoice(
+            "custom_provider:probe/org/nested-model",
+            "Nested",
+            "custom_provider:probe",
+            "org/nested-model",
+            "",
+          ),
+          slashChoice("minimax/M4", "M4", "minimax", "M4", "thinking"),
+          slashChoice("minimax/M3#none-thinking", "M3", "minimax", "M3", ""),
+          slashChoice("minimax/M3#thinking", "M3 thinking", "minimax", "M3", "thinking"),
+        ]
+      : [
+          { value: wire, name: "Fixture" },
+          { value: "m:minimax:MiniMax-M4:v:", name: "MiniMax M4" },
+          { value: "m:minimax:MiniMax-M4:v:thinking", name: "MiniMax M4 Thinking" },
+          { value: "m:minimax:MiniMax-M3:v:", name: "MiniMax M3" },
+          { value: "m:minimax:MiniMax-M3:v:thinking", name: "MiniMax M3 Thinking" },
+        ],
   },
   {
     id: "thinkingEffort",
@@ -51,12 +70,13 @@ const configOptions = () => [
     options: [
       { value: "default", name: "Ask" },
       { value: "auto", name: "Auto" },
+      ...(existsSync("no-bypass") ? [] : [{ value: "bypassPermissions", name: "Full access" }]),
     ],
   },
 ];
 
 if (process.argv.includes("--version")) {
-  console.log(existsSync("old-version") ? "0.7.0" : "0.7.10");
+  console.log(existsSync("old-version") ? "0.7.0" : version);
 } else {
   let prompt;
   let questionInput;
@@ -134,7 +154,9 @@ if (process.argv.includes("--version")) {
           }),
         );
       delegationWriter
-        .prepare(`INSERT INTO local_runtime_turn_ingress VALUES (?, ?, ?, ?, ?, NULL)`)
+        .prepare(
+          `INSERT INTO local_runtime_turn_ingress (session_id, turn_id, status, accepted_at_ms, completed_at_ms, accepted_sequence) VALUES (?, ?, ?, ?, ?, NULL)`,
+        )
         .run(
           childId,
           rawOutput.details.sub_turn_id,
@@ -178,6 +200,7 @@ if (process.argv.includes("--version")) {
         [`user-${key}`, "user", input],
         [messageId, "assistant", toolCalls ? "" : "answer"],
       ]) {
+        if (!id) continue;
         row.run(
           sessionId,
           id,
@@ -193,14 +216,20 @@ if (process.argv.includes("--version")) {
         );
       }
       db.prepare(
-        "INSERT INTO local_runtime_turn_ingress VALUES (?, ?, ?, unixepoch() * 1000, NULL, NULL)",
+        "INSERT INTO local_runtime_turn_ingress (session_id, turn_id, status, accepted_at_ms, completed_at_ms, accepted_sequence) VALUES (?, ?, ?, unixepoch() * 1000, NULL, NULL)",
       ).run(sessionId, key, status);
     } finally {
       db.close();
     }
   }
   function questionOutput(content) {
-    const request = { question: "a", "question again": "b", "question conflict": "c" };
+    const request = {
+      question: "a",
+      "question again": "b",
+      "question conflict": "c",
+      "question chain": "d",
+      "question next": "e",
+    };
     return {
       content: [{ type: "text", text: content }],
       details: {
@@ -251,6 +280,52 @@ if (process.argv.includes("--version")) {
     );
     return rawOutput;
   }
+  function ask(input) {
+    questionInput = input;
+    update({
+      sessionUpdate: "tool_call",
+      toolCallId: questionToolId,
+      name: "ask_user",
+      title: "ask_user",
+      kind: "other",
+    });
+    const rawOutput = openQuestion(input);
+    if (input === "question chain" || input === "question next")
+      text(`answered-${input}-output`, input);
+    const updateBeforeForm = input !== "question" || existsSync("question-update-before-form");
+    if (updateBeforeForm) questionUpdate(rawOutput);
+    send({
+      method: "elicitation/create",
+      id: "question",
+      params: {
+        mode: "form",
+        sessionId,
+        message: "Fixture question",
+        requestedSchema: {
+          type: "object",
+          required: ["choice"],
+          properties: {
+            choice: {
+              type: "string",
+              title: "Choose",
+              oneOf: [
+                { const: "a", title: "A" },
+                { const: "b", title: "B" },
+              ],
+            },
+            extras: {
+              type: "array",
+              title: "Extras",
+              items: { anyOf: [{ const: "a", title: "A" }] },
+            },
+            extras__other: { type: "string", title: "Extras — Other" },
+            text: { type: "string", title: "Text" },
+          },
+        },
+      },
+    });
+    if (!updateBeforeForm) questionUpdate(rawOutput);
+  }
   for await (const line of createInterface({ input: process.stdin })) {
     const { id, method, params, result: response } = JSON.parse(line);
     if (id === "question") {
@@ -289,6 +364,24 @@ if (process.argv.includes("--version")) {
         db.close();
       }
       questionUpdate(rawOutput);
+      if (questionInput === "question chain") {
+        ask("question next");
+        continue;
+      }
+      if (questionInput === "question next") {
+        journal("continued", "continued-output", "continue");
+        text("continued-output", "continued answer");
+        result(prompt, {
+          stopReason: "end_turn",
+          _meta: {
+            "minimax-code/turn": {
+              turnId: "answered-question chain",
+              continuationTurnIds: ["answered-question next", "continued"],
+            },
+          },
+        });
+        continue;
+      }
       if (questionInput === "question again") text(messageId, "matching assistant update");
       if (questionInput === "question conflict") {
         journal("another-turn", "another-output", "other input");
@@ -345,7 +438,7 @@ if (process.argv.includes("--version")) {
           protocolVersion: existsSync("wrong-protocol") ? 2 : 1,
           agentInfo: {
             name: "minimax-code",
-            version: existsSync("wrong-identity") ? "0.7.1" : "0.7.10",
+            version: existsSync("wrong-identity") ? "0.7.1" : version,
           },
           agentCapabilities: { loadSession: true, sessionCapabilities: { close: {} } },
         });
@@ -373,7 +466,12 @@ if (process.argv.includes("--version")) {
         result(id, {});
         break;
       case "session/set_config_option":
-        if (params.configId === "model" && params.value === "m:minimax:MiniMax-M4:v:") {
+        if (existsSync("late-replacement")) replacementNotice();
+        if (
+          params.configId === "model" &&
+          (params.value === "m:minimax:MiniMax-M4:v:" ||
+            (params.value === "minimax/M3#none-thinking" && existsSync("reject-empty")))
+        ) {
           send({
             id,
             error: {
@@ -447,6 +545,36 @@ if (process.argv.includes("--version")) {
           result(id, { stopReason: "end_turn" });
           break;
         }
+        if (input === "replacement" || input === "declared turns" || input === "foreign update") {
+          journal("initial", "initial-output", input);
+          if (input === "replacement") replacementNotice();
+          text("initial-output", "answer");
+          if (input === "foreign update") {
+            journal("continued", "continued-output", "continuation");
+            text("continued-output", "continued answer");
+            journal("other", "foreign-output", "independent prompt");
+            text("foreign-output", "foreign answer");
+          }
+          const meta = input === "replacement" ? {} : JSON.parse(readFileSync("turn-meta", "utf8"));
+          result(id, { stopReason: "end_turn", _meta: meta });
+          break;
+        }
+        if (input === "busy decision" || input === "busy prompt") {
+          const error =
+            input === "busy decision"
+              ? {
+                  code: -32603,
+                  message: "Awaiting decision",
+                  data: {
+                    code: "local_session_busy",
+                    retryable: false,
+                    reason: "turn-awaiting-decision",
+                  },
+                }
+              : { code: -32602, message: "A prompt is already active for this session." };
+          send({ id, error });
+          break;
+        }
         if (input === "missing-message-id") {
           text(undefined, "ordinary output");
           result(id, { stopReason: "end_turn" });
@@ -457,7 +585,45 @@ if (process.argv.includes("--version")) {
           journal("sealing", "sealing-output", input, undefined, "running");
           text("sealing-output", "answer");
           result(id, { stopReason: "end_turn" });
+          replacementNotice();
           usage({ used: 42, size: 200 });
+          break;
+        }
+        if (input === "refusal with invalid metadata") {
+          journal("refused", "refused-output", input, undefined, "failed");
+          text("refused-output", "refused");
+          result(id, { stopReason: "refusal", _meta: { "minimax-code/turn": null } });
+          break;
+        }
+        if (input.startsWith("quota ")) {
+          const db = new DatabaseSync(
+            join(process.env.MINIMAX_DATA_DIR, "v2", "sqlite", "runtime-state.sqlite"),
+          );
+          const offset = db.prepare("SELECT count(*) AS n FROM local_runtime_turn_ingress").get().n;
+          const keys =
+            input === "quota ambiguous"
+              ? [`quota-${offset}`, `quota-${offset + 1}`]
+              : [`quota-${offset}`];
+          for (const key of keys) {
+            journal(key, undefined, input, undefined, "failed");
+            if (input === "quota unclaimed") continue;
+            const ownership = {
+              claimId: `turn-lease:${process.pid + (input === "quota foreign" ? 1 : 0)}:fixture.claim`,
+              turnId: key,
+              phase: "activated",
+            };
+            db.prepare(
+              "UPDATE local_runtime_turn_ingress SET input_metadata_json = ? WHERE turn_id = ?",
+            ).run(JSON.stringify({ pluginHookSession: { ownership } }), key);
+          }
+          db.close();
+          send({
+            id,
+            error: {
+              code: -32603,
+              message: "MiniMax Code Runtime failed: 429 usage limit exceeded",
+            },
+          });
           break;
         }
         if (input === "fail") {
@@ -465,49 +631,7 @@ if (process.argv.includes("--version")) {
           break;
         }
         if (input.startsWith("question")) {
-          questionInput = input;
-          update({
-            sessionUpdate: "tool_call",
-            toolCallId: questionToolId,
-            name: "ask_user",
-            title: "ask_user",
-            kind: "other",
-          });
-          const rawOutput = openQuestion(input);
-          const updateBeforeForm =
-            input !== "question" || existsSync("question-update-before-form");
-          if (updateBeforeForm) questionUpdate(rawOutput);
-          send({
-            method: "elicitation/create",
-            id: "question",
-            params: {
-              mode: "form",
-              sessionId,
-              message: "Fixture question",
-              requestedSchema: {
-                type: "object",
-                required: ["choice"],
-                properties: {
-                  choice: {
-                    type: "string",
-                    title: "Choose",
-                    oneOf: [
-                      { const: "a", title: "A" },
-                      { const: "b", title: "B" },
-                    ],
-                  },
-                  extras: {
-                    type: "array",
-                    title: "Extras",
-                    items: { anyOf: [{ const: "a", title: "A" }] },
-                  },
-                  extras__other: { type: "string", title: "Extras — Other" },
-                  text: { type: "string", title: "Text" },
-                },
-              },
-            },
-          });
-          if (!updateBeforeForm) questionUpdate(rawOutput);
+          ask(input);
           break;
         }
         journal(`other-${input}`, `other-output-${input}`, input);
@@ -515,11 +639,11 @@ if (process.argv.includes("--version")) {
           result(id, { stopReason: "end_turn" });
           break;
         }
-        if (input === "ambiguous") {
+        if (input === "ambiguous" || input === "ambiguous cancel") {
           journal("ambiguous", "ambiguous-output", input);
           text("ambiguous-output", "answer");
-          text("other-output-ambiguous", "other answer");
-          result(id, { stopReason: "end_turn" });
+          text(`other-output-${input}`, "other answer");
+          result(id, { stopReason: input === "ambiguous cancel" ? "cancelled" : "end_turn" });
           break;
         }
         update({

@@ -1,5 +1,5 @@
 /** The Host restores this public carrier after Web attachment context is prepared. */
-import { harnessCommandMentionPath } from "@codexhost/shared-contracts";
+import { harnessCommandMentionPath } from "@codexhost/shared-contracts/mentions";
 
 export const HARNESS_COMMAND_SOURCE = "codexhost-native";
 

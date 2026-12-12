@@ -158,6 +158,8 @@ export interface ModelCatalogModel {
 export interface ModelProviderGroup {
   readonly id: string;
   readonly name: string;
+  readonly defaultModelId?: string;
+  readonly defaultModelLabel?: string;
   readonly models: readonly ModelCatalogModel[];
 }
 
@@ -308,6 +310,10 @@ export interface SessionListRequest {
   readonly cursor?: string;
   /** With a cursor: read on until the page reaches a Session of this Workspace. */
   readonly workspaceId?: WorkspaceId;
+  /** Load one bounded page of recursive descendants under this parent Session. */
+  readonly parentSessionId?: SessionId;
+  /** Optional page size cap for `parentSessionId` descendant pagination. */
+  readonly limit?: number;
   /** Include archived summaries in this request; defaults to false. */
   readonly includeArchived?: boolean;
 }

@@ -21,6 +21,7 @@ import {
   resolveHostExtensionAssetUrl,
   type ManagedWebExtensionResources,
 } from "./api.ts";
+import { importHostExtensionModule, mountHostExtensionStyle } from "./nosw-loader.ts";
 import { webNativeExtensionRpcClient, type WebNativeExtensionRpcClient } from "./rpc.ts";
 import { createWebWidgetHost } from "./widgets.ts";
 
@@ -55,29 +56,30 @@ interface ActiveInstance {
   readonly digest: string;
   settingsRevision: number;
   disposed: boolean;
-  styleLink: HTMLLinkElement | undefined;
+  removeStyle: (() => void) | undefined;
   resources: ManagedWebExtensionResources | undefined;
   activateDispose: WebExtensionDispose | undefined;
   settingsSyncToken: number;
 }
 
 function defaultImportModule(url: string): Promise<unknown> {
-  return import(/* @vite-ignore */ url);
+  return importHostExtensionModule(url);
 }
 
-function installStyleLink(doc: Document, id: string, styleUrl: string): HTMLLinkElement {
-  const link = doc.createElement("link");
-  link.rel = "stylesheet";
-  link.setAttribute("data-cx-web-ext", id);
-  link.href = styleUrl;
-  (doc.head ?? doc.documentElement).append(link);
-  return link;
+function installStyle(doc: Document, id: string, styleUrl: string): () => void {
+  return mountHostExtensionStyle({
+    doc,
+    target: doc.head ?? doc.documentElement,
+    url: styleUrl,
+    position: "append",
+    attribute: { name: "data-cx-web-ext", value: id },
+  }).remove;
 }
 
 function removeStyleLink(instance: ActiveInstance): void {
-  if (instance.styleLink === undefined) return;
-  instance.styleLink.remove();
-  instance.styleLink = undefined;
+  if (instance.removeStyle === undefined) return;
+  instance.removeStyle();
+  instance.removeStyle = undefined;
 }
 
 /**
@@ -252,7 +254,7 @@ export function startWebNativeExtensionHost(
       digest: entry.digest,
       settingsRevision: entry.settingsRevision,
       disposed: false,
-      styleLink: undefined,
+      removeStyle: undefined,
       resources: undefined,
       activateDispose: undefined,
       settingsSyncToken: 0,
@@ -273,7 +275,7 @@ export function startWebNativeExtensionHost(
 
     try {
       if (styleUrl !== undefined) {
-        instance.styleLink = installStyleLink(doc, entry.id, styleUrl);
+        instance.removeStyle = installStyle(doc, entry.id, styleUrl);
       }
     } catch (error) {
       console.error(`[web-native-extensions] failed to mount style (${entry.id})`, error);

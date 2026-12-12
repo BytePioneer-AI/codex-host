@@ -1,5 +1,5 @@
-/** Type declaration for the build-owned PDF.js worker source. */
-declare module "pdfjs-dist/build/pdf.worker.min.mjs?raw" {
-  const source: string;
-  export default source;
+/** Type declaration for the externalized PDF.js worker asset URL. */
+declare module "pdfjs-dist/build/pdf.worker.min.mjs?url" {
+  const workerAsset: string | (() => string);
+  export default workerAsset;
 }

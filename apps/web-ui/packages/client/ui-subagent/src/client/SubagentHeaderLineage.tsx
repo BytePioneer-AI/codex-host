@@ -1,11 +1,14 @@
 import {
+  useCallback,
   useMemo,
   useEffect,
   useRef,
   useState,
   type CSSProperties,
+  type FocusEvent,
   type KeyboardEvent,
   type MouseEvent,
+  type PointerEvent as ReactPointerEvent,
 } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -356,7 +359,7 @@ function CatalogRows({
                   <IconChevronRightOutlineRegular />
                 </button>
               )}
-              <div className={css.clickarea}>
+              <div className={css.clickarea} data-lineage-clickarea="">
                 <span className={css.rowActivitySlot}>
                   <StateDot
                     state={entry.activity === "running" ? "ongoing" : completed ? "done" : "idle"}
@@ -524,10 +527,112 @@ function CatalogDropdown({
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const menuBodyRef = useRef<HTMLDivElement>(null);
+  const menuGlideRef = useRef<HTMLDivElement>(null);
+  const menuGlideTargetRef = useRef<HTMLElement | null>(null);
+  const menuGlideActiveRef = useRef(false);
   const hoverOpenTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const hoverCloseTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // A click-opened (pinned) menu ignores hover-out; only explicit dismissal closes it.
   const pinnedRef = useRef(false);
+
+  const hideMenuGlide = useCallback((): void => {
+    menuGlideTargetRef.current = null;
+    menuGlideActiveRef.current = false;
+    const body = menuBodyRef.current;
+    const pill = menuGlideRef.current;
+    if (body !== null) delete body.dataset.glideActive;
+    if (pill !== null) {
+      delete pill.dataset.visible;
+      delete pill.dataset.instant;
+    }
+  }, []);
+
+  const positionMenuGlide = useCallback(
+    (clickarea: HTMLElement | null): void => {
+      const body = menuBodyRef.current;
+      const pill = menuGlideRef.current;
+      if (body === null || pill === null || clickarea === null || !body.contains(clickarea)) {
+        hideMenuGlide();
+        return;
+      }
+      if (menuGlideTargetRef.current === clickarea && menuGlideActiveRef.current) return;
+      const bodyRect = body.getBoundingClientRect();
+      const targetRect = clickarea.getBoundingClientRect();
+      if (targetRect.width <= 0 || targetRect.height <= 0) {
+        hideMenuGlide();
+        return;
+      }
+      const x = targetRect.left - bodyRect.left + body.scrollLeft;
+      const y = targetRect.top - bodyRect.top + body.scrollTop;
+      const w = targetRect.width;
+      const h = targetRect.height;
+      const applyGeometry = (): void => {
+        pill.style.setProperty("--lineage-glide-x", `${x}px`);
+        pill.style.setProperty("--lineage-glide-y", `${y}px`);
+        pill.style.setProperty("--lineage-glide-w", `${w}px`);
+        pill.style.setProperty("--lineage-glide-h", `${h}px`);
+      };
+      menuGlideTargetRef.current = clickarea;
+      if (!menuGlideActiveRef.current) {
+        pill.dataset.instant = "true";
+        applyGeometry();
+        void pill.offsetWidth;
+        delete pill.dataset.instant;
+        menuGlideActiveRef.current = true;
+      } else {
+        applyGeometry();
+      }
+      body.dataset.glideActive = "true";
+      pill.dataset.visible = "true";
+    },
+    [hideMenuGlide],
+  );
+
+  const handleMenuPointerMove = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>): void => {
+      if (event.pointerType !== "mouse" || event.buttons !== 0) return;
+      const el = event.target instanceof Element ? event.target : null;
+      const row = el?.closest<HTMLElement>('[role="treeitem"]') ?? null;
+      const clickarea = row?.querySelector<HTMLElement>("[data-lineage-clickarea]") ?? null;
+      if (clickarea === null) {
+        hideMenuGlide();
+        return;
+      }
+      positionMenuGlide(clickarea);
+    },
+    [hideMenuGlide, positionMenuGlide],
+  );
+
+  const handleMenuFocusCapture = useCallback(
+    (event: FocusEvent<HTMLDivElement>): void => {
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      const row = target?.closest<HTMLElement>('[role="treeitem"]') ?? null;
+      const clickarea = row?.querySelector<HTMLElement>("[data-lineage-clickarea]") ?? null;
+      if (clickarea === null) return;
+      let focusVisible = false;
+      try {
+        focusVisible = row?.matches(":focus-visible") ?? false;
+      } catch {
+        focusVisible = true;
+      }
+      if (focusVisible) positionMenuGlide(clickarea);
+    },
+    [positionMenuGlide],
+  );
+
+  const handleMenuBlurCapture = useCallback(
+    (event: FocusEvent<HTMLDivElement>): void => {
+      const next = event.relatedTarget instanceof Node ? event.relatedTarget : null;
+      if (next !== null && menuBodyRef.current?.contains(next)) return;
+      hideMenuGlide();
+    },
+    [hideMenuGlide],
+  );
+
+  useEffect(() => {
+    hideMenuGlide();
+  }, [open, expanded, hideMenuGlide]);
   const currentEntry =
     currentSessionId === undefined
       ? undefined
@@ -781,7 +886,17 @@ function CatalogDropdown({
             onMouseEnter={cancelHoverClose}
             onMouseLeave={scheduleHoverClose}
           >
-            <div className={css.menuBody} role="tree" aria-label={t("tree.aria")}>
+            <div
+              ref={menuBodyRef}
+              className={css.menuBody}
+              role="tree"
+              aria-label={t("tree.aria")}
+              onPointerMove={handleMenuPointerMove}
+              onPointerLeave={hideMenuGlide}
+              onFocusCapture={handleMenuFocusCapture}
+              onBlurCapture={handleMenuBlurCapture}
+            >
+              <div ref={menuGlideRef} className={css.menuGlidePill} aria-hidden="true" />
               <CatalogRows
                 parentSessionId={rootSessionId}
                 currentSessionId={currentSessionId}

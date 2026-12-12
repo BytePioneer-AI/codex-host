@@ -23,8 +23,10 @@ import {
   readFileSync,
   statSync,
   writeFileSync,
+  type BigIntStats,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { BOOT_RECOVERY_SCRIPT } from "./boot-recovery.ts";
 import {
   checkExternalClientDependencies,
   readExternalClientAssets,
@@ -74,15 +76,46 @@ export interface WebAssetOptions {
   externalPlugins?: readonly ExternalClientPluginSource[];
   /** Native registry from the activated Host tree; absent for validation and recovery. */
   clients?: ClientAssets;
+  /** Serve built-in bundles from disk with a bounded cache instead of pinning all Buffers in heap. */
+  diskBackedBuiltins?: boolean;
+  /** Defer constructing a standalone ClientAssets until graph/index/plugin is accessed. */
+  deferClients?: boolean;
   /** Global configuration objects injected before the shell runs. */
   globals: Readonly<Record<string, unknown>>;
   /** Document title. */
   title: string;
 }
 
+export interface PrecompressedFile {
+  path: string;
+  size: number;
+  mtimeNs: bigint;
+}
+
+export interface PrecompressedAssets {
+  br?: string | Buffer | PrecompressedFile;
+  gzip?: string | Buffer | PrecompressedFile;
+}
+
 export interface AssetResponse {
-  body: Buffer;
+  /** Uncompressed bytes; disk-backed assets load lazily when accessed. */
+  readonly body: Buffer;
   contentType: string;
+  /** On-disk path when this asset is backed by a static file. */
+  filePath?: string;
+  /** Pre-computed weak validator token (unquoted) shared across encodings. */
+  etag?: string;
+  /** Optional build-time pre-compressed variants (file descriptor, path on disk, or raw bytes). */
+  precompressed?: PrecompressedAssets;
+}
+
+function statFile(path: string): BigIntStats | undefined {
+  try {
+    const st = statSync(path, { bigint: true });
+    return st.isFile() ? st : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Map every workspace package name to its directory. */
@@ -146,16 +179,41 @@ function globalScript(name: string, value: unknown): string {
 const THEME_SCRIPT = `(() => {
   let preference = "system"
   let fontSize = 14
+  let uiFont = ""
+  let codeFont = ""
+  const normalizeFont = (value) => {
+    if (typeof value !== 'string') return ''
+    let s = value.trim()
+    if (s.length >= 2 && ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))) {
+      s = s.slice(1, -1).trim()
+    }
+    s = s.replace(/[ \\t]+/g, ' ')
+    if (!s || s.length > 100 || /[\\u0000-\\u001f\\u007f;{},\\\\"'><]/.test(s)) return ''
+    return s
+  }
   try {
     const saved = JSON.parse(localStorage.getItem('codexhost.web.preferences.v1:ui-theme') || 'null')
     if (['light', 'dark', 'system'].includes(saved?.user?.preference)) preference = saved.user.preference
     if (Number.isInteger(saved?.user?.fontSize) && saved.user.fontSize >= 10 && saved.user.fontSize <= 22) fontSize = saved.user.fontSize
+    uiFont = normalizeFont(saved?.user?.uiFont)
+    codeFont = normalizeFont(saved?.user?.codeFont)
   } catch {}
   const systemDark = preference === 'system'
     && typeof matchMedia !== 'undefined'
     && matchMedia('(prefers-color-scheme: dark)').matches
   const dark = preference === 'dark' || systemDark
-  document.documentElement.dataset.dsThemeSource = preference
+  const root = document.documentElement
+  root.dataset.dsThemeSource = preference
+  if (uiFont) {
+    const uiStack = JSON.stringify(uiFont) + ', -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif'
+    root.dataset.dshUiFont = uiFont
+    root.style.setProperty('--dsw-font-family', uiStack)
+    root.style.setProperty('--dsh-ui-font-family', uiStack)
+  }
+  if (codeFont) {
+    root.dataset.dshCodeFont = codeFont
+    root.style.setProperty('--ds-font-family-code', JSON.stringify(codeFont) + ', "SF Mono", "JetBrains Mono", "Fira Code", Consolas, "Liberation Mono", Menlo, Courier, "PingFang SC", "Microsoft YaHei"')
+  }
   document.body.toggleAttribute('data-ds-dark-theme', dark)
   document.body.style.setProperty('--dsh-content-font-size', fontSize + 'px')
 })()`;
@@ -163,21 +221,35 @@ const THEME_SCRIPT = `(() => {
 /** Composed plugin graph plus the responses that serve it. */
 export class WebAssets {
   readonly distRoot: string;
-  private clients: ClientAssets;
+  private clientsValue: ClientAssets | undefined;
   private readonly records: PluginRecord[];
   private readonly byId: Map<string, PluginRecord>;
-  private indexHtml: Buffer;
+  private indexHtml: Buffer | undefined;
   private readonly runtimeVersions: ClientRuntimeVersions | undefined;
+
+  private get clients(): ClientAssets {
+    if (this.clientsValue === undefined) {
+      const diskBacked =
+        this.options.diskBackedBuiltins === true && !this.options.externalPlugins?.length;
+      this.clientsValue = createClientAssets(this.clientSources(), { diskBacked });
+    }
+    return this.clientsValue;
+  }
 
   constructor(private readonly options: WebAssetOptions) {
     if (options.packedRoot !== undefined) {
       this.distRoot = resolve(options.packedRoot);
-      const packed = JSON.parse(
-        readFileSync(join(this.distRoot, "plugins.json"), "utf8"),
-      ) as PackedPlugin[];
+      const pluginsJsonPath = join(this.distRoot, "plugins.json");
+      const packed = existsSync(pluginsJsonPath)
+        ? (JSON.parse(readFileSync(pluginsJsonPath, "utf8")) as PackedPlugin[])
+        : [];
+      const unifiedBuiltins = existsSync(join(this.distRoot, "asset-integrity.json"));
       const wanted = new Set(options.plugins);
       const records = packed
-        .filter((plugin) => wanted.size === 0 || wanted.has(plugin.id))
+        .filter((plugin) => {
+          if (unifiedBuiltins) return false;
+          return wanted.size === 0 || wanted.has(plugin.id);
+        })
         .map((plugin) => {
           const dir = join(this.distRoot, "plugins", plugin.dir);
           const clientPath = join(dir, "client.js");
@@ -191,8 +263,10 @@ export class WebAssets {
       this.runtimeVersions = packedClientRuntimeVersions(this.distRoot);
       this.records = this.composeRecords(records);
       this.byId = new Map(this.records.map((record) => [record.id, record]));
-      this.clients = options.clients ?? createClientAssets(this.clientSources());
-      this.indexHtml = this.renderIndex();
+      this.clientsValue = options.clients;
+      if (!options.deferClients || options.clients !== undefined) {
+        this.indexHtml = this.renderIndex();
+      }
       return;
     }
     if (options.repoRoot === undefined)
@@ -205,8 +279,10 @@ export class WebAssets {
       options.plugins,
       EXTERNAL_CLIENT_PLATFORM_MODULES,
     );
+    const unifiedBuiltins = existsSync(join(this.distRoot, "asset-integrity.json"));
     const records: PluginRecord[] = [];
     for (const id of options.plugins) {
+      if (unifiedBuiltins) continue;
       const dir = packages.get(id);
       if (dir === undefined) throw new Error(`web-assets: unknown client package ${id}`);
       const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as {
@@ -222,9 +298,10 @@ export class WebAssets {
         options.buildRoot ? resolve(options.buildRoot, relative(options.repoRoot, dir)) : dir,
         rel,
       );
+      if (!existsSync(clientPath)) continue;
       records.push({ id, dir, clientPath, manifest });
     }
-    const present = new Set(records.map((record) => record.id));
+    const present = new Set([...options.plugins, ...records.map((record) => record.id)]);
     const missing: string[] = [];
     const isClientPlugin = (name: string): boolean => {
       const dir = packages.get(name);
@@ -248,8 +325,10 @@ export class WebAssets {
     }
     this.records = this.composeRecords(records);
     this.byId = new Map(this.records.map((record) => [record.id, record]));
-    this.clients = options.clients ?? createClientAssets(this.clientSources());
-    this.indexHtml = this.renderIndex();
+    this.clientsValue = options.clients;
+    if (!options.deferClients || options.clients !== undefined) {
+      this.indexHtml = this.renderIndex();
+    }
   }
 
   /** Browser-only builtins seed the native registry without executing their unrelated Host halves. */
@@ -262,7 +341,7 @@ export class WebAssets {
   }
 
   private composeRecords(builtins: PluginRecord[]): PluginRecord[] {
-    const selectedIds = new Set(builtins.map((record) => record.id));
+    const selectedIds = new Set([...this.options.plugins, ...builtins.map((record) => record.id)]);
     for (const plugin of this.options.externalPlugins ?? []) {
       if (selectedIds.has(plugin.id))
         throw new Error(`web-assets: duplicate browser plugin ${plugin.id}`);
@@ -284,8 +363,9 @@ export class WebAssets {
       if (ids.has(id)) throw new Error(`web-assets: duplicate browser plugin ${id}`);
       ids.add(id);
     }
+    const available = new Set<string>([...ids, ...this.options.plugins]);
     const external = selected.map(readExternalClientAssets);
-    checkExternalClientDependencies(external, ids);
+    checkExternalClientDependencies(external, available);
     for (const plugin of external)
       checkClientRuntimeVersions(plugin.id, plugin.requirements, this.runtimeVersions);
     return [
@@ -339,7 +419,7 @@ export class WebAssets {
   shellRebuilt(): boolean {
     const previous = this.indexHtml;
     this.indexHtml = this.renderIndex();
-    return !previous.equals(this.indexHtml);
+    return previous === undefined || !previous.equals(this.indexHtml);
   }
 
   private renderIndex(): Buffer {
@@ -350,6 +430,7 @@ export class WebAssets {
     const head: string[] = [
       '<base href="./">',
       "<style>:root{color-scheme:light}body{background-color:#fff;--dsh-boot-bg:#fff}@media(prefers-color-scheme:dark){:root{color-scheme:dark}body{background-color:#151517;--dsh-boot-bg:#151517}}</style>",
+      scriptTag(BOOT_RECOVERY_SCRIPT),
     ];
     for (const [name, value] of Object.entries(this.options.globals))
       head.push(globalScript(name, value));
@@ -426,9 +507,17 @@ export class WebAssets {
 
   /** Static file from the Vite shell output. */
   dist(pathname: string): AssetResponse | undefined {
+    const effectivePathname =
+      pathname === "/__codexhost_asset_integrity__"
+        ? "/asset-integrity.json"
+        : pathname === "/apple-touch-icon-precomposed.png" ||
+            pathname === "/apple-touch-icon-180x180.png" ||
+            pathname === "/apple-touch-icon-180x180-precomposed.png"
+          ? "/apple-touch-icon.png"
+          : pathname;
     let decoded: string;
     try {
-      decoded = decodeURIComponent(pathname);
+      decoded = decodeURIComponent(effectivePathname);
     } catch {
       return undefined;
     }
@@ -438,8 +527,39 @@ export class WebAssets {
     const fromRoot = relative(this.distRoot, target);
     if (fromRoot === ".." || fromRoot.startsWith(`..${sep}`) || isAbsolute(fromRoot))
       return undefined;
-    if (!existsSync(target) || !statSync(target).isFile()) return undefined;
-    return { body: readFileSync(target), contentType: contentTypeOf(target) };
+    const targetStat = statFile(target);
+    if (targetStat === undefined) return undefined;
+    let precompressed: PrecompressedAssets | undefined;
+    if (!target.endsWith(".br") && !target.endsWith(".gz")) {
+      const brPath = `${target}.br`;
+      const gzPath = `${target}.gz`;
+      const brStat = statFile(brPath);
+      const gzStat = statFile(gzPath);
+      if (brStat !== undefined || gzStat !== undefined) {
+        precompressed = {
+          ...(brStat !== undefined
+            ? { br: { path: brPath, size: Number(brStat.size), mtimeNs: brStat.mtimeNs } }
+            : {}),
+          ...(gzStat !== undefined
+            ? { gzip: { path: gzPath, size: Number(gzStat.size), mtimeNs: gzStat.mtimeNs } }
+            : {}),
+        };
+      }
+    }
+    const etag = `${targetStat.size.toString(16)}-${targetStat.mtimeNs.toString(16)}${
+      targetStat.ino !== 0n ? `-${targetStat.ino.toString(16)}` : ""
+    }`;
+    let cachedBody: Buffer | undefined;
+    return {
+      get body(): Buffer {
+        if (cachedBody === undefined) cachedBody = readFileSync(target);
+        return cachedBody;
+      },
+      contentType: contentTypeOf(target),
+      filePath: target,
+      etag,
+      ...(precompressed !== undefined ? { precompressed } : {}),
+    };
   }
 }
 

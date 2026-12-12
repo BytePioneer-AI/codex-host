@@ -2,8 +2,15 @@ import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "re
 import { flushSync } from "react-dom";
 
 export const SEARCHABLE_HYDRATION_DELAY_MS = 150;
-export const SEARCHABLE_HYDRATION_CHUNK_SIZE = 8;
+/**
+ * Small per-idle batch cap: React 18 auto-batches synchronous `setHydrated(true)`
+ * calls inside one idle callback before DOM commit, so `deadline.timeRemaining()`
+ * cannot measure the upcoming commit cost; keeping each wave tiny prevents
+ * post-switch jank spikes on long tool-heavy transcripts.
+ */
+export const SEARCHABLE_HYDRATION_CHUNK_SIZE = 2;
 const IDLE_SLICE_MIN_REMAINING_MS = 4;
+const IDLE_CALLBACK_TIMEOUT_MS = 500;
 
 let searchableHiddenOverride: boolean | undefined;
 
@@ -118,7 +125,7 @@ function coordinatorForDocument(doc: Document): SearchableHydrationCoordinator {
     };
     if (win && typeof win.requestIdleCallback === "function") {
       idleUsesTimeout = false;
-      idleHandle = win.requestIdleCallback(runChunk, { timeout: 300 });
+      idleHandle = win.requestIdleCallback(runChunk, { timeout: IDLE_CALLBACK_TIMEOUT_MS });
     } else {
       idleUsesTimeout = true;
       idleHandle = setTimeout(() => runChunk(), 16) as unknown as number;

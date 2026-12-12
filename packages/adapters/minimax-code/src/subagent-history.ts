@@ -42,9 +42,11 @@ function liveRelativeDirectory(id: string, createdAtMs: number): string {
   return `${day}/${time}-session_${Buffer.from(id).toString("base64url")}`;
 }
 
+// Turns of a native Subagent are addressed by the parent's Native Session, the identity the
+// Host stores for the child Thread; only this child's own transcript and ingress rows are read.
 function readChildLedger(
   ledger: string,
-  id: string,
+  nativeSessionId: string,
   cwd: string,
   ingress: Map<unknown, SqlRow>,
 ): HostThreadSnapshot {
@@ -63,7 +65,7 @@ function readChildLedger(
     if (!nativeId(key) || !nativeId(messageId) || !Array.isArray(message?.content)) {
       throw historyError();
     }
-    const turn = turns.get(key) ?? historyTurn(id, key, ingress.get(key));
+    const turn = turns.get(key) ?? historyTurn(nativeSessionId, key, ingress.get(key));
     turns.set(key, turn);
     if (role === "toolResult") {
       const { toolCallId, toolName, isError } = message;
@@ -189,7 +191,7 @@ export function readSubagentHistory(
         .all(id);
       const metadata = new Map(ingress.map((row) => [row.turn_id, row]));
       if (metadata.size !== ingress.length) throw historyError();
-      return readChildLedger(ledger, id, cwd, metadata);
+      return readChildLedger(ledger, parent, cwd, metadata);
     });
   } catch (error) {
     if (error instanceof MiniMaxError) throw error;

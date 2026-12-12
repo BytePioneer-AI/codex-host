@@ -11,13 +11,18 @@ import {
 } from "@deepseek-ai/dsh-util-workspace-path";
 import type { GroupRoom } from "@codexhost/shared-contracts";
 import { isSafeGroupFilePath, type GroupOpenFileOptions } from "./GroupMessageMarkdown.tsx";
+import { GIT_TAB_KIND } from "../git/register-git-sidebar.ts";
+import { GROUP_MEMORY_TAB_KIND } from "./register-group-memory-sidebar.tsx";
 
 export type GroupSidebarRightFace = Pick<
   ClientContext["sidebarRight"],
   "mounted" | "openTabIn" | "openResourceIn"
 > &
   Partial<
-    Pick<ClientContext["sidebarRight"], "ready" | "isExpanded" | "toggleExpanded" | "tabsIn">
+    Pick<
+      ClientContext["sidebarRight"],
+      "ready" | "isExpanded" | "toggleExpanded" | "tabsIn" | "active"
+    >
   >;
 
 export type SidebarMountWaitResult = "mounted" | "cancelled" | "timeout";
@@ -56,33 +61,8 @@ function subscribeGroupSidebarRequest(listener: () => void): () => void {
   };
 }
 
-/**
- * Pick the backing Session for a Group Room's right workspace sidebar.
- * Prefers an explicitly requested member thread (when still in the room), then a non-removed
- * member whose cwd matches `room.defaultCwd`, then the first non-removed member.
- */
-export function resolveGroupWorkspaceSessionId(
-  room: GroupRoom | undefined,
-  getSessionCwd: (sessionId: SessionId) => string | undefined,
-  preferredThreadId?: string | undefined,
-): SessionId | undefined {
-  if (room === undefined) return undefined;
-  if (room.remote !== undefined && room.remote.filePreview !== true) return undefined;
-  if (preferredThreadId !== undefined) {
-    const preferredActive = room.members.find(
-      (m) => m.status !== "removed" && m.threadId === preferredThreadId,
-    );
-    if (preferredActive !== undefined) return preferredActive.threadId as SessionId;
-    const preferredAny = room.members.find((m) => m.threadId === preferredThreadId);
-    if (preferredAny !== undefined) return preferredAny.threadId as SessionId;
-  }
-  const activeMembers = room.members.filter((m) => m.status !== "removed");
-  const matchingDefaultCwd = activeMembers.find(
-    (m) => getSessionCwd(m.threadId as SessionId) === room.defaultCwd,
-  );
-  const chosen = matchingDefaultCwd ?? activeMembers[0] ?? room.members[0];
-  return chosen === undefined ? undefined : (chosen.threadId as SessionId);
-}
+import { resolveGroupWorkspaceSessionId } from "./open-file-session.ts";
+export { resolveGroupWorkspaceSessionId };
 
 export interface OpenGroupWorkspaceFileDeps {
   readonly getActiveRoom: () => GroupRoom | undefined;
@@ -263,6 +243,171 @@ export async function openGroupWorkspaceSidebar(
     ...(directory !== undefined ? { params: { directory } } : {}),
     ...(soleGuideTab !== undefined ? { replaceTab: soleGuideTab.id } : {}),
   });
+}
+
+/**
+ * Open or activate the Group Shared Memory tab inside Web's native right sidebar.
+ * Returns `true` when handled by the right sidebar (or cancelled mid-navigation),
+ * and `false` when no right sidebar or backing session is available so the caller
+ * can fall back to the standalone panel/modal.
+ */
+export async function openGroupMemorySidebar(
+  deps: Pick<
+    OpenGroupWorkspaceFileDeps,
+    | "getActiveRoom"
+    | "getSessionCwd"
+    | "ensureSessionSummary"
+    | "selectGroupSidebarSession"
+    | "getCurrentSidebarSessionId"
+    | "getSidebarRight"
+    | "isNavigationCancelled"
+    | "subscribeNavigation"
+    | "mountTimeoutMs"
+  >,
+  targetRoomId?: string,
+): Promise<boolean> {
+  const room = deps.getActiveRoom();
+  if (room === undefined) return false;
+  if (targetRoomId !== undefined && room.roomId !== targetRoomId) return false;
+  const sidebar = deps.getSidebarRight();
+  if (sidebar === undefined) return false;
+
+  const preferred = deps.getCurrentSidebarSessionId?.(room.roomId);
+  const sessionId = resolveGroupWorkspaceSessionId(room, deps.getSessionCwd, preferred);
+  if (sessionId === undefined) return false;
+
+  const startRoomId = room.roomId;
+  const requestSeq = beginGroupSidebarRequest();
+  const isSuperseded = (): boolean => requestSeq !== latestGroupSidebarRequestSeq;
+  const readySource = sidebar.ready ?? sidebar.mounted;
+  const isCancelled = (): boolean =>
+    isSuperseded() ||
+    Boolean(deps.isNavigationCancelled?.()) ||
+    deps.getActiveRoom()?.roomId !== startRoomId;
+  const subscribeCancel = (listener: () => void): (() => void) => {
+    const unsubNav = deps.subscribeNavigation?.(listener);
+    const unsubReq = subscribeGroupSidebarRequest(listener);
+    return () => {
+      unsubNav?.();
+      unsubReq();
+    };
+  };
+
+  if (readySource.getSnapshot() !== sessionId) {
+    if (deps.ensureSessionSummary !== undefined) {
+      try {
+        await deps.ensureSessionSummary(sessionId);
+      } catch {
+        return false;
+      }
+      if (isCancelled()) return true;
+    }
+    deps.selectGroupSidebarSession?.(startRoomId, sessionId);
+    const mountResult = await waitForSidebarMounted(
+      readySource,
+      sessionId,
+      deps.mountTimeoutMs ?? 2000,
+      {
+        isCancelled,
+        subscribeCancel,
+      },
+    );
+    if (mountResult === "cancelled" || isCancelled()) return true;
+    if (mountResult !== "mounted" || readySource.getSnapshot() !== sessionId) return false;
+  } else if (isCancelled()) {
+    return true;
+  } else {
+    deps.selectGroupSidebarSession?.(startRoomId, sessionId);
+  }
+
+  const existingTabs = sidebar.tabsIn?.(sessionId) ?? [];
+  const soleGuideTab =
+    existingTabs.length === 1 && existingTabs[0]?.kind === "guide" ? existingTabs[0] : undefined;
+  sidebar.openTabIn(sessionId, GROUP_MEMORY_TAB_KIND, {
+    params: { roomId: startRoomId },
+    ...(soleGuideTab !== undefined ? { replaceTab: soleGuideTab.id } : {}),
+  });
+  return true;
+}
+
+/**
+ * Open or activate the Git changes tab inside Web's native right sidebar for the active Group Chat.
+ */
+export async function openGroupGitSidebar(
+  deps: Pick<
+    OpenGroupWorkspaceFileDeps,
+    | "getActiveRoom"
+    | "getSessionCwd"
+    | "ensureSessionSummary"
+    | "selectGroupSidebarSession"
+    | "getCurrentSidebarSessionId"
+    | "getSidebarRight"
+    | "isNavigationCancelled"
+    | "subscribeNavigation"
+    | "mountTimeoutMs"
+  >,
+): Promise<boolean> {
+  const room = deps.getActiveRoom();
+  if (room === undefined || room.remote !== undefined) return false;
+  const sidebar = deps.getSidebarRight();
+  if (sidebar === undefined) return false;
+
+  const preferred = deps.getCurrentSidebarSessionId?.(room.roomId);
+  const sessionId = resolveGroupWorkspaceSessionId(room, deps.getSessionCwd, preferred);
+  if (sessionId === undefined) return false;
+
+  const startRoomId = room.roomId;
+  const requestSeq = beginGroupSidebarRequest();
+  const isSuperseded = (): boolean => requestSeq !== latestGroupSidebarRequestSeq;
+  const readySource = sidebar.ready ?? sidebar.mounted;
+  const isCancelled = (): boolean =>
+    isSuperseded() ||
+    Boolean(deps.isNavigationCancelled?.()) ||
+    deps.getActiveRoom()?.roomId !== startRoomId;
+  const subscribeCancel = (listener: () => void): (() => void) => {
+    const unsubNav = deps.subscribeNavigation?.(listener);
+    const unsubReq = subscribeGroupSidebarRequest(listener);
+    return () => {
+      unsubNav?.();
+      unsubReq();
+    };
+  };
+
+  if (readySource.getSnapshot() !== sessionId) {
+    if (deps.ensureSessionSummary !== undefined) {
+      try {
+        await deps.ensureSessionSummary(sessionId);
+      } catch {
+        return false;
+      }
+      if (isCancelled()) return true;
+    }
+    deps.selectGroupSidebarSession?.(startRoomId, sessionId);
+    const mountResult = await waitForSidebarMounted(
+      readySource,
+      sessionId,
+      deps.mountTimeoutMs ?? 2000,
+      {
+        isCancelled,
+        subscribeCancel,
+      },
+    );
+    if (mountResult === "cancelled" || isCancelled()) return true;
+    if (mountResult !== "mounted" || readySource.getSnapshot() !== sessionId) return false;
+  } else if (isCancelled()) {
+    return true;
+  } else {
+    deps.selectGroupSidebarSession?.(startRoomId, sessionId);
+  }
+
+  const existingTabs = sidebar.tabsIn?.(sessionId) ?? [];
+  const soleGuideTab =
+    existingTabs.length === 1 && existingTabs[0]?.kind === "guide" ? existingTabs[0] : undefined;
+  sidebar.openTabIn(sessionId, GIT_TAB_KIND, {
+    params: { section: "changes" },
+    ...(soleGuideTab !== undefined ? { replaceTab: soleGuideTab.id } : {}),
+  });
+  return true;
 }
 
 /**

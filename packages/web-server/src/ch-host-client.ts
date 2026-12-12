@@ -17,26 +17,37 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   CLIENT_THREAD_SECTION_MUTATIONS,
+  CODEX_INSTALLATION_METHOD,
+  CODEX_INSTALLATION_START_METHOD,
+  CODEX_INSTALLATION_STATUS_METHOD,
+  CODEX_STATUS_METHOD,
   GROUPS_ADD_MEMBER_METHOD,
+  GROUPS_CANCEL_WAKE_METHOD,
   GROUPS_CREATE_METHOD,
   GROUPS_DELETE_METHOD,
   GROUPS_GET_METHOD,
   GROUPS_INSPECT_CWD_METHOD,
+  GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MEMORY_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
   GROUPS_REBIND_MEMBER_METHOD,
+  GROUPS_RESET_MEMBER_METHOD,
+  GROUPS_RESET_MEMBERS_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
   GROUPS_STOP_METHOD,
+  GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
+  RELATED_THREADS_HOST_READ_METHOD,
   ROLES_DELETE_METHOD,
   ROLES_GET_METHOD,
   ROLES_LIST_METHOD,
   ROLES_SAVE_METHOD,
   THREAD_ARCHIVE_CONFIRM_METHOD,
+  THREAD_HANDOFF_CAPABILITIES_METHOD,
   THREAD_HANDOFF_METHOD,
   clientThreadPinsSchema,
   type ClientThreadSnapshot,
@@ -58,7 +69,14 @@ export interface ChHostClient {
   pins(change?: ChPinChange): Promise<string[]>;
   close(): void;
   readonly realtime?: {
-    subscribe(listener: (event: HostClientUpdate) => void, after?: ClientChannelCursor): () => void;
+    followThread?:
+      | ((threadId: string, signal: AbortSignal, onDisconnect: () => void) => Promise<void>)
+      | undefined;
+    subscribe(
+      listener: (event: HostClientUpdate) => void,
+      after?: ClientChannelCursor,
+      options?: { liveDelta?: boolean },
+    ): () => void;
     request<T = unknown>(
       method: string,
       params: Record<string, unknown>,
@@ -79,6 +97,7 @@ export interface ChPinChange {
 export interface ChProjectSnapshot {
   projects: ClientWorkspaceSnapshot["projects"];
   nativeProjects?: true | undefined;
+  nativeProjectsEmpty?: true | undefined;
   assignments: Record<string, string>;
   projectless: string[];
   /** Projects in each native custom section, keyed by official section ID; shared Host only. */
@@ -129,9 +148,14 @@ const METHODS = new Set([
   "codexhost/thread/queue/send-now",
   "codexhost/harness/plugins/list",
   "codexhost/harness/inspect",
+  CODEX_STATUS_METHOD,
+  CODEX_INSTALLATION_METHOD,
+  CODEX_INSTALLATION_START_METHOD,
+  CODEX_INSTALLATION_STATUS_METHOD,
   "codexhost/thread/inspect",
   "codexhost/thread/usage/inspect",
   "codexhost/thread/ownership/list",
+  RELATED_THREADS_HOST_READ_METHOD,
   "codexhost/thread/catalog/read",
   "codexhost/thread/model/select",
   "codexhost/thread/thinking/select",
@@ -141,6 +165,7 @@ const METHODS = new Set([
   "codexhost/skills/list",
   "codexhost/thread/command/execute",
   "codexhost/thread/fork",
+  THREAD_HANDOFF_CAPABILITIES_METHOD,
   THREAD_HANDOFF_METHOD,
   "codexhost/harness/session-import/sources",
   "codexhost/harness/session-import/list",
@@ -154,16 +179,21 @@ const METHODS = new Set([
   GROUPS_CREATE_METHOD,
   GROUPS_UPDATE_METHOD,
   GROUPS_STOP_METHOD,
+  GROUPS_CANCEL_WAKE_METHOD,
   GROUPS_DELETE_METHOD,
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
   GROUPS_REBIND_MEMBER_METHOD,
+  GROUPS_RESET_MEMBER_METHOD,
+  GROUPS_RESET_MEMBERS_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
   GROUPS_READ_MEMORY_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_INSPECT_CWD_METHOD,
+  GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
+  GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
 ]);
 
 async function requestPins(
@@ -363,9 +393,12 @@ export async function createChHostClient(
       return await operation;
     } catch (error) {
       const code = error instanceof Error && "code" in error ? error.code : undefined;
+      const message = error instanceof Error ? error.message : "Host request failed";
+      if (code === HostClientChannel.disconnectedCode)
+        throw new RpcError(code, message, { requestNotSent: true });
       throw new RpcError(
         code === -32094 ? "host/resync" : "host/rejected",
-        error instanceof Error ? error.message : "Host request failed",
+        message,
         code === undefined ? {} : { hostCode: code },
       );
     }
@@ -377,9 +410,14 @@ export async function createChHostClient(
     params: Record<string, unknown>,
     timeoutMs?: number,
   ): Promise<T> => hostOperation(channel.request<T>(method, params, timeoutMs));
+  const followThread = channel.followThread.bind(channel);
   return {
     realtime: {
-      subscribe: (listener, after) => channel.subscribe(listener, after),
+      // Reconnection may change the Host descriptor and its observation support.
+      get followThread() {
+        return channel.nativeThreadFollowSupported ? followThread : undefined;
+      },
+      subscribe: (listener, after, options) => channel.subscribe(listener, after, options),
       request: realtimeRequest,
       snapshot: (threadId, options) => hostOperation(channel.snapshot(threadId, options)),
       respond: (input) => hostOperation(channel.respond(input)),
@@ -391,6 +429,7 @@ export async function createChHostClient(
         ? channel.request<ClientWorkspaceSnapshot>("codexhost/workspace/read", {
             threadIds: ids,
             nativeProjects: true,
+            allowEmptyNativeFallback: true,
           })
         : desktop.projects(ids),
     pins: (change) => requestPins((method, params) => channel.request(method, params), change),

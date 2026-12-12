@@ -46,9 +46,10 @@ export interface WindowVisibilityGateOptions {
 
 /**
  * Keep `document.documentElement[data-codexhost-window-hidden]` synchronized
- * with both `document.hidden` and desktop-shell hide/minimize notifications.
- * Unfocused visible windows (for example on a secondary display) remain
- * unpaused because neither `blur` nor focus loss sets this attribute.
+ * with both `document.hidden` and desktop-shell hide/minimize/occlusion notifications.
+ * Unfocused visible windows (for example on a secondary display or when focusing
+ * an embedded preview iframe / child WebView) remain unpaused because neither
+ * `blur` nor focus loss sets this attribute.
  * @param options - Optional document/window seams for testing or custom owners.
  * @returns Disposer that detaches listeners and clears the attribute when not shell-hidden.
  */

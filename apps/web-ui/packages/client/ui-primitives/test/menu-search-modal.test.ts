@@ -151,4 +151,72 @@ describe("searchable Menu modal-layer and submenu regressions", () => {
     });
     expect(document.body.textContent).not.toContain("Child");
   });
+
+  it("exposes menuitemcheckbox role and aria-checked for checkable items while keeping command items as menuitem and supporting keyboard navigation", () => {
+    const onSelect = vi.fn();
+    function Harness() {
+      const [selectedIds, setSelectedIds] = useState<string[]>(["alice"]);
+      return createElement(Menu, {
+        open: true,
+        anchor: createElement("button", { type: "button" }, "Filter"),
+        items: [
+          { id: "all", label: "All messages" },
+          { type: "separator", id: "sep" },
+          { id: "alice", label: "Alice", role: "menuitemcheckbox" },
+          { id: "bob", label: "Bob", role: "menuitemcheckbox" },
+        ],
+        selectedIds: selectedIds.length === 0 ? ["all"] : selectedIds,
+        onSelect: (id) => {
+          onSelect(id);
+          if (id === "all") {
+            setSelectedIds([]);
+          } else {
+            setSelectedIds((prev) =>
+              prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+            );
+          }
+        },
+        onClose: () => {},
+      });
+    }
+
+    act(() => {
+      root.render(createElement(Harness));
+    });
+
+    const buttons = [
+      ...document.querySelectorAll<HTMLButtonElement>(
+        'button[role="menuitem"], button[role="menuitemcheckbox"]',
+      ),
+    ];
+    expect(buttons.map((b) => b.textContent)).toEqual(["All messages", "Alice", "Bob"]);
+    expect(buttons[0]?.getAttribute("role")).toBe("menuitem");
+    expect(buttons[0]?.hasAttribute("aria-checked")).toBe(false);
+    expect(buttons[1]?.getAttribute("role")).toBe("menuitemcheckbox");
+    expect(buttons[1]?.getAttribute("aria-checked")).toBe("true");
+    expect(buttons[2]?.getAttribute("role")).toBe("menuitemcheckbox");
+    expect(buttons[2]?.getAttribute("aria-checked")).toBe("false");
+
+    // ArrowDown walks from command item into menuitemcheckbox items, and Tab toggles the focused checkbox.
+    buttons[0]!.focus();
+    act(() => {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(document.activeElement).toBe(buttons[1]);
+    act(() => {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(document.activeElement).toBe(buttons[2]);
+    act(() => {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(onSelect).toHaveBeenCalledWith("bob");
+    expect(buttons[2]?.getAttribute("aria-checked")).toBe("true");
+  });
 });

@@ -67,7 +67,7 @@ export function classifyRemoteAccessChannel(
   activeRelayKind: WebRelayKind,
 ): TelemetryRemoteAccessChannel | null {
   if (isLocalConnection(request)) return null;
-  if (trust.relaySockets.has(request.socket)) {
+  if (trust.isRelay(request)) {
     return activeRelayKind === "self-hosted" ? "self-hosted-relay" : "official-relay";
   }
   if (trust.isExplicitTrustedProxy(request)) {

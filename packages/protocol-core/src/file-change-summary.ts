@@ -2,10 +2,16 @@ import path from "node:path";
 import { diffArrays, formatPatch, parsePatch, type StructuredPatch } from "diff";
 import type { HostFileChange } from "@codexhost/harness-adapter";
 
+function fileChangePath(file: string, cwd: string): string {
+  // Windows can report a drive path with a leading slash.
+  // Leave that spelling alone in POSIX workspaces, where C: is a valid directory name.
+  return /^[a-z]:[/\\]/i.test(cwd) ? file.replace(/^\/(?=[a-z]:[/\\])/iu, "") : file;
+}
+
 export function filePathKey(file: string, cwd: string): string {
   const windows = /^[a-z]:[/\\]/i.test(cwd) || /^[a-z]:[/\\]/i.test(file);
   const paths = windows ? path.win32 : path.posix;
-  const resolved = paths.resolve(cwd, file).replaceAll("\\", "/");
+  const resolved = paths.resolve(cwd, fileChangePath(file, cwd)).replaceAll("\\", "/");
   return windows ? resolved.toLowerCase() : resolved;
 }
 
@@ -91,10 +97,13 @@ function composePatches(changes: HostFileChange[]): StructuredPatch["hunks"] | n
 export function summarizeFileChanges(changes: HostFileChange[], cwd: string): HostFileChange[] {
   const groups = new Map<string, [HostFileChange, ...HostFileChange[]]>();
   for (const change of changes) {
-    const key = filePathKey(change.path, cwd);
+    const normalizedPath = fileChangePath(change.path, cwd);
+    const key = filePathKey(normalizedPath, cwd);
+    const normalized =
+      normalizedPath === change.path ? change : { ...change, path: normalizedPath };
     const group = groups.get(key);
-    if (group) group.push(change);
-    else groups.set(key, [change]);
+    if (group) group.push(normalized);
+    else groups.set(key, [normalized]);
   }
   return [...groups.values()].flatMap((group) => {
     const first = group[0];

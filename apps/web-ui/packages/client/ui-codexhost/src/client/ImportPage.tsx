@@ -1,11 +1,17 @@
-/** Main-column page listing native Harness sessions that can be imported. */
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+/** Unified Session Import page shared by Web / Tauri and Codex Desktop settings. */
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import clsx from "clsx";
+import type { HarnessId } from "@codexhost/shared-contracts";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   Button,
+  IconCheckCircleOutlineRegular,
+  IconCheckOutlineRegular,
   IconChevronLeftOutlineRegular,
   IconChevronRightOutlineRegular,
   IconClockOutlineRegular,
+  IconCloseOutlineRegular,
+  IconCopyOutlineRegular,
   IconDataOutlineRegular,
   IconFolderCloseRegular,
   IconRefreshOutlineRegular,
@@ -15,17 +21,36 @@ import {
   SelectField,
   StateDot,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { importApi, type ImportCandidate, type ImportSource } from "./api.ts";
+import { copyText } from "./api.ts";
+import {
+  classifyDefaultSessionImportError,
+  createWebSessionImportHostAdapter,
+  type SessionImportCandidate,
+  type SessionImportErrorKind,
+  type SessionImportHostAdapter,
+  type SessionImportHostSnapshot,
+  type SessionImportOpenSession,
+  type SessionImportSource,
+} from "./session-import-host-adapter.ts";
 import css from "./ImportPage.module.css";
 
 export interface ImportPageFace {
   /** Refresh the catalog and reveal the committed Thread, unless the page was disposed. */
-  openSession: (threadId: string, signal: AbortSignal) => void | Promise<void>;
+  openSession?: SessionImportOpenSession | undefined;
+  /** Optional host adapter; when omitted, defaults to Web's HTTP RPC transport. */
+  adapter?: SessionImportHostAdapter | undefined;
 }
 
 export type ImportPageProps = ImportPageFace & PropsLocale<"codexhostImport">;
 
 const TAB_ICON_SIZE = 14;
+const DEFAULT_PAGE_SIZE = 20;
+
+interface OpenRecoveryState {
+  readonly candidate: SessionImportCandidate;
+  readonly threadId: string;
+  readonly hostId?: string | undefined;
+}
 
 function relativeTime(epochMs: number): string {
   const seconds = Math.max(0, Math.round((Date.now() - epochMs) / 1000));
@@ -39,38 +64,151 @@ function relativeTime(epochMs: number): string {
   return new Date(epochMs).toLocaleDateString();
 }
 
+function fullTimestamp(epochMs: number): string {
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      dateStyle: "medium",
+      timeStyle: "short",
+    }).format(new Date(epochMs));
+  } catch {
+    return new Date(epochMs).toLocaleString();
+  }
+}
+
+function shortSessionId(value: string): string {
+  return value.length <= 18 ? value : `${value.slice(0, 10)}…${value.slice(-6)}`;
+}
+
 function messageOf(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason);
 }
 
-export function ImportPage({ openSession, t }: ImportPageProps): ReactNode {
-  const [sources, setSources] = useState<ImportSource[] | null>(null);
-  const [active, setActive] = useState<string | null>(null);
+function isAbortError(reason: unknown): boolean {
+  return reason instanceof Error && reason.name === "AbortError";
+}
+
+function candidateKey(
+  hostId: string | undefined,
+  harnessId: string,
+  nativeSessionId: string,
+): string {
+  return JSON.stringify([hostId ?? "", harnessId, nativeSessionId]);
+}
+
+export function ImportPage({
+  openSession,
+  adapter: providedAdapter,
+  t,
+}: ImportPageProps): ReactNode {
+  const adapter = useMemo<SessionImportHostAdapter>(() => {
+    if (providedAdapter) return providedAdapter;
+    return createWebSessionImportHostAdapter(
+      openSession ??
+        (() => {
+          throw new Error("Session navigation is unavailable");
+        }),
+    );
+  }, [providedAdapter, openSession]);
+
+  const isDesktop = adapter.host === "desktop";
+  const useRemoteIcons = adapter.useRemoteHarnessIcons ?? !isDesktop;
+  const useProjectRecovery = adapter.showProjectRecoveryOnOpenFailure ?? isDesktop;
+  const classifyError = useCallback(
+    (reason: unknown): SessionImportErrorKind =>
+      (adapter.classifyError ?? classifyDefaultSessionImportError)(reason),
+    [adapter],
+  );
+
+  const [hostSnapshot, setHostSnapshot] = useState<SessionImportHostSnapshot>(() =>
+    adapter.getHostSnapshot ? adapter.getHostSnapshot(undefined) : { hosts: [] },
+  );
+  const [selectedHostId, setSelectedHostId] = useState<string | undefined>(
+    () => hostSnapshot.selectedHostId,
+  );
+  const [sources, setSources] = useState<SessionImportSource[] | null>(null);
+  const [active, setActive] = useState<HarnessId | null>(null);
   const [query, setQuery] = useState("");
+  const [submittedQuery, setSubmittedQuery] = useState("");
   const [offset, setOffset] = useState(0);
-  const [pageSize, setPageSize] = useState(20);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [reload, setReload] = useState(0);
-  const [items, setItems] = useState<ImportCandidate[] | null>(null);
+  const [items, setItems] = useState<SessionImportCandidate[] | null>(null);
   const [total, setTotal] = useState(0);
-  const [error, setError] = useState<string | null>(null);
+  const [statusError, setStatusError] = useState<{
+    readonly kind: SessionImportErrorKind;
+    readonly message: string;
+  } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [importNotice, setImportNotice] = useState<string | null>(null);
+  const [openRecovery, setOpenRecovery] = useState<OpenRecoveryState | null>(null);
+  const [copyFeedback, setCopyFeedback] = useState<"idle" | "copied" | "failed">("idle");
+  const [retryingOpen, setRetryingOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [imported, setImported] = useState<Record<string, string>>({});
+  const [isComposing, setIsComposing] = useState(false);
+
   const pending = useRef(false);
+  const composing = useRef(false);
+  const forceRefresh = useRef(false);
   const lifetime = useRef<AbortController | null>(null);
+  const recoveryRef = useRef<HTMLElement | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
     lifetime.current = controller;
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+    };
   }, []);
 
   useEffect(() => {
+    if (!adapter.getHostSnapshot) {
+      setHostSnapshot({ hosts: [] });
+      setSelectedHostId(undefined);
+      return;
+    }
+    const syncHosts = (): void => {
+      const next = adapter.getHostSnapshot!(selectedHostId);
+      setHostSnapshot(next);
+      if (selectedHostId === undefined && next.selectedHostId !== undefined) {
+        setSelectedHostId(next.selectedHostId);
+      }
+    };
+    syncHosts();
+    return adapter.subscribeHosts?.(syncHosts);
+  }, [adapter, selectedHostId, reload]);
+
+  // Debounce live search edits (while respecting CJK IME composition).
+  useEffect(() => {
+    if (isComposing || composing.current) return;
+    const trimmed = query.trim();
+    if (trimmed === submittedQuery) return;
+    const delayMs = trimmed === "" ? 0 : 200;
+    const timer = setTimeout(() => {
+      setItems(null);
+      setOffset(0);
+      setStatusError(null);
+      setActionError(null);
+      setOpenRecovery(null);
+      setSubmittedQuery(trimmed);
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [query, submittedQuery, isComposing]);
+
+  // Load Harness sources for the selected Host.
+  useEffect(() => {
+    const controller = new AbortController();
     let live = true;
-    setError(null);
-    importApi.sources().then(
+    const refresh = forceRefresh.current;
+    forceRefresh.current = false;
+    setStatusError(null);
+    setSources(null);
+    setItems(null);
+    adapter.listSources({ hostId: selectedHostId, refresh, signal: controller.signal }).then(
       ({ harnesses }) => {
-        if (!live) return;
+        if (!live || controller.signal.aborted) return;
         setSources(harnesses);
         setActive((current) =>
           harnesses.some((source) => source.harnessId === current)
@@ -79,44 +217,65 @@ export function ImportPage({ openSession, t }: ImportPageProps): ReactNode {
         );
       },
       (reason: unknown) => {
-        if (live) setError(messageOf(reason));
+        if (!live || controller.signal.aborted || isAbortError(reason)) return;
+        setSources([]);
+        setActive(null);
+        setItems([]);
+        setTotal(0);
+        setStatusError({ kind: classifyError(reason), message: messageOf(reason) });
       },
     );
     return () => {
       live = false;
+      controller.abort();
     };
-  }, [reload]);
+  }, [adapter, selectedHostId, reload, classifyError]);
 
+  // Load paginated session candidates for the active Harness.
   useEffect(() => {
-    if (active === null) return;
+    if (active === null || sources === null) return;
+    const controller = new AbortController();
     let live = true;
     setItems(null);
-    setError(null);
-    const timer = setTimeout(
-      () => {
-        importApi.candidates({ harnessId: active, query, offset, limit: pageSize }).then(
-          ({ candidates, total: count }) => {
-            if (!live) return;
-            // A concurrent import/deletion may have removed the final page.
-            if (offset > 0 && offset >= count) {
-              setOffset(Math.max(0, Math.ceil(count / pageSize) - 1) * pageSize);
-              return;
-            }
-            setItems(candidates);
-            setTotal(count);
-          },
-          (reason: unknown) => {
-            if (live) setError(messageOf(reason));
-          },
-        );
-      },
-      query === "" ? 0 : 200,
-    );
+    setStatusError(null);
+    adapter
+      .listCandidates({
+        hostId: selectedHostId,
+        harnessId: active,
+        query: submittedQuery,
+        offset,
+        limit: pageSize,
+        signal: controller.signal,
+      })
+      .then(
+        ({ candidates, total: count }) => {
+          if (!live || controller.signal.aborted) return;
+          // A concurrent import/deletion may have removed the final page.
+          if (offset > 0 && offset >= count) {
+            setOffset(Math.max(0, Math.ceil(count / pageSize) - 1) * pageSize);
+            return;
+          }
+          setItems(candidates);
+          setTotal(count);
+        },
+        (reason: unknown) => {
+          if (!live || controller.signal.aborted || isAbortError(reason)) return;
+          setItems([]);
+          setTotal(0);
+          setStatusError({ kind: classifyError(reason), message: messageOf(reason) });
+        },
+      );
     return () => {
       live = false;
-      clearTimeout(timer);
+      controller.abort();
     };
-  }, [active, query, offset, pageSize, reload]);
+  }, [adapter, selectedHostId, active, sources, submittedQuery, offset, pageSize, reload]);
+
+  useEffect(() => {
+    if (openRecovery !== null) {
+      recoveryRef.current?.focus();
+    }
+  }, [openRecovery]);
 
   const home = useMemo(() => {
     const match = /^(\/Users\/[^/]+|\/home\/[^/]+)/u.exec(items?.[0]?.cwd ?? "");
@@ -127,65 +286,191 @@ export function ImportPage({ openSession, t }: ImportPageProps): ReactNode {
       ? `~${path.slice(home.length)}`
       : path;
 
-  const choose = async (candidate: ImportCandidate): Promise<void> => {
+  const isLocked = busy !== null || retryingOpen;
+
+  const choose = async (candidate: SessionImportCandidate): Promise<void> => {
     const signal = lifetime.current?.signal;
-    if (active === null || pending.current || !signal || signal.aborted) return;
-    const key = JSON.stringify([active, candidate.nativeSessionId]);
+    if (
+      active === null ||
+      candidate.running === true ||
+      pending.current ||
+      !signal ||
+      signal.aborted
+    ) {
+      return;
+    }
+    const key = candidateKey(selectedHostId, active, candidate.nativeSessionId);
     let threadId = imported[key];
     pending.current = true;
     setBusy(candidate.nativeSessionId);
     setActionError(null);
+    setImportNotice(null);
+    setOpenRecovery(null);
     try {
       if (!threadId) {
-        const result = await importApi.importSession(active, candidate.nativeSessionId);
+        const result = await adapter.importSession({
+          hostId: selectedHostId,
+          harnessId: active,
+          nativeSessionId: candidate.nativeSessionId,
+          signal,
+        });
         threadId = result.threadId;
         if (signal.aborted) return;
         setImported((current) => ({ ...current, [key]: result.threadId }));
       }
-      if (!signal.aborted) await openSession(threadId, signal);
+      if (!signal.aborted) {
+        if (adapter.openSession) {
+          await adapter.openSession(threadId, signal, selectedHostId);
+        } else {
+          setImportNotice(t("import.importedInCodex"));
+        }
+      }
     } catch (reason: unknown) {
-      if (!signal.aborted)
-        setActionError(t(threadId ? "openFailed" : "importFailed", { message: messageOf(reason) }));
+      if (signal.aborted || isAbortError(reason)) return;
+      if (threadId && useProjectRecovery && adapter.openSession) {
+        setCopyFeedback("idle");
+        setOpenRecovery({ candidate, threadId, hostId: selectedHostId });
+      } else if (threadId) {
+        setActionError(t("openFailed", { message: messageOf(reason) }));
+      } else if (classifyError(reason) === "unavailable") {
+        setActionError(t("import.unavailable"));
+      } else if (useProjectRecovery) {
+        setActionError(t("import.importFailedGeneric"));
+      } else {
+        setActionError(t("importFailed", { message: messageOf(reason) }));
+      }
     } finally {
       pending.current = false;
       if (!signal.aborted) setBusy(null);
     }
   };
 
+  const retryOpen = async (): Promise<void> => {
+    const signal = lifetime.current?.signal;
+    if (!openRecovery || !adapter.openSession || pending.current || !signal || signal.aborted) {
+      return;
+    }
+    pending.current = true;
+    setRetryingOpen(true);
+    try {
+      await adapter.openSession(openRecovery.threadId, signal, openRecovery.hostId);
+      if (!signal.aborted) setOpenRecovery(null);
+    } catch (reason: unknown) {
+      if (!signal.aborted && !isAbortError(reason)) {
+        recoveryRef.current?.focus();
+      }
+    } finally {
+      pending.current = false;
+      if (!signal.aborted) setRetryingOpen(false);
+    }
+  };
+
+  const handleCopyRecoveryPath = async (cwd: string): Promise<void> => {
+    if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+    try {
+      await copyText(cwd);
+      setCopyFeedback("copied");
+    } catch {
+      setCopyFeedback("failed");
+    }
+    copyTimerRef.current = setTimeout(() => {
+      setCopyFeedback("idle");
+      copyTimerRef.current = null;
+    }, 2_000);
+  };
+
   const resetList = (): void => {
     setItems(null);
     setOffset(0);
+    setStatusError(null);
     setActionError(null);
+    setImportNotice(null);
+    setOpenRecovery(null);
   };
 
   const refresh = (): void => {
+    if (isLocked) return;
+    forceRefresh.current = true;
+    setSources(null);
     setItems(null);
+    setStatusError(null);
+    setActionError(null);
+    setImportNotice(null);
+    setOpenRecovery(null);
     setReload((current) => current + 1);
   };
 
+  const selectHost = (hostId: string): void => {
+    if (isLocked || hostId === selectedHostId) return;
+    setSelectedHostId(hostId);
+    setActive(null);
+    setSources(null);
+    setItems(null);
+    setTotal(0);
+    setOffset(0);
+    setActionError(null);
+    setImportNotice(null);
+    setOpenRecovery(null);
+    setStatusError(null);
+  };
+
+  const showHostSelector =
+    hostSnapshot.hosts.length > 1 ||
+    (hostSnapshot.hosts.length === 1 && hostSnapshot.hosts[0]?.id !== "local");
+  const showHarnessTabs = sources !== null && (isDesktop ? sources.length > 0 : sources.length > 1);
+  const showSearch = sources !== null && sources.length > 0 && statusError === null;
+  const isLoading =
+    statusError === null && (sources === null || (active !== null && items === null));
+
   return (
-    <div className={css.page}>
+    <div
+      className={clsx(css.page, isDesktop && css.embedded)}
+      data-session-import-page=""
+      data-session-import-host={adapter.host}
+    >
       <div className={css.inner}>
-        <header className={css.header} data-window-drag>
+        <header className={css.header} data-window-drag={!isDesktop || undefined}>
           <div className={css.heading}>
             <h1 className={css.title}>{t("title")}</h1>
-            <p className={css.subtitle}>{t("subtitle")}</p>
+            <p className={css.subtitle}>
+              {isDesktop ? t("import.desktopSubtitle") : t("subtitle")}
+            </p>
+            {isDesktop && <p className={css.note}>{t("import.availabilityNote")}</p>}
           </div>
           <Button
             variant="outline"
             size="sm"
             className={css.refresh}
             icon={<IconRefreshOutlineRegular size={14} />}
-            disabled={busy !== null}
+            disabled={isLocked || isLoading}
             onClick={refresh}
           >
             {t("refresh")}
           </Button>
         </header>
-        {sources !== null && sources.length === 0 && (
-          <div className={css.status}>{t("noSources")}</div>
+
+        {showHostSelector && (
+          <div className={css.selectorRow}>
+            <span className={css.selectorLabel}>{t("import.host")}</span>
+            <div className={css.tabs} role="group" aria-label={t("import.host")}>
+              {hostSnapshot.hosts.map((host) => (
+                <button
+                  key={host.id}
+                  type="button"
+                  className={css.tab}
+                  data-active={host.id === selectedHostId || undefined}
+                  aria-pressed={host.id === selectedHostId}
+                  disabled={isLocked}
+                  onClick={() => selectHost(host.id)}
+                >
+                  {host.label}
+                </button>
+              ))}
+            </div>
+          </div>
         )}
-        {sources !== null && sources.length > 1 && (
+
+        {showHarnessTabs && (
           <div className={css.tabs} role="tablist" aria-label={t("sources")}>
             {sources.map((source) => (
               <button
@@ -195,7 +480,7 @@ export function ImportPage({ openSession, t }: ImportPageProps): ReactNode {
                 aria-selected={source.harnessId === active}
                 className={css.tab}
                 data-active={source.harnessId === active || undefined}
-                disabled={busy !== null}
+                disabled={isLocked}
                 onClick={() => {
                   if (source.harnessId === active) return;
                   resetList();
@@ -203,66 +488,199 @@ export function ImportPage({ openSession, t }: ImportPageProps): ReactNode {
                 }}
               >
                 <span className={css.tabIcon} aria-hidden="true">
-                  <RemotePluginIcon
-                    id={source.harnessId}
-                    src={`/harness-icons/${encodeURIComponent(source.harnessId)}`}
-                    presentationUrl="/harness-icons/presentation.json"
-                    size={TAB_ICON_SIZE}
-                    fallback={<IconDataOutlineRegular size={TAB_ICON_SIZE} />}
-                  />
+                  {useRemoteIcons ? (
+                    <RemotePluginIcon
+                      id={source.harnessId}
+                      src={`/harness-icons/${encodeURIComponent(source.harnessId)}`}
+                      presentationUrl="/harness-icons/presentation.json"
+                      size={TAB_ICON_SIZE}
+                      fallback={<IconDataOutlineRegular size={TAB_ICON_SIZE} />}
+                    />
+                  ) : (
+                    <IconDataOutlineRegular size={TAB_ICON_SIZE} />
+                  )}
                 </span>
                 {source.name}
               </button>
             ))}
           </div>
         )}
-        {sources !== null && sources.length > 0 && (
-          <label className={css.searchField}>
+
+        {showSearch && (
+          <div className={css.searchField} role="search">
             <IconSearchOutlineRegular size={16} className={css.searchIcon} />
             <input
-              className={css.search}
+              className={clsx(css.search, query !== "" && css.searchWithClear)}
               type="search"
               value={query}
+              maxLength={4_096}
               aria-label={t("search")}
               placeholder={t("search")}
-              disabled={busy !== null}
+              disabled={isLocked}
+              onCompositionStart={() => {
+                composing.current = true;
+                setIsComposing(true);
+              }}
+              onCompositionEnd={(event) => {
+                composing.current = false;
+                setIsComposing(false);
+                setQuery(event.currentTarget.value);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !composing.current && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  const trimmed = query.trim();
+                  if (trimmed !== submittedQuery) {
+                    resetList();
+                    setSubmittedQuery(trimmed);
+                  }
+                }
+              }}
               onChange={(event) => {
-                resetList();
                 setQuery(event.target.value);
               }}
             />
-          </label>
-        )}
-        {error !== null && (
-          <div role="alert" className={css.callout} data-tone="error">
-            <IconWarningOutlineRegular size={16} className={css.calloutIcon} />
-            <span>{t("error", { message: error })}</span>
+            {query !== "" && (
+              <button
+                type="button"
+                className={css.searchClear}
+                aria-label={t("import.clearSearch")}
+                disabled={isLocked}
+                onClick={() => {
+                  setQuery("");
+                  if (submittedQuery !== "") {
+                    resetList();
+                    setSubmittedQuery("");
+                  }
+                }}
+              >
+                <IconCloseOutlineRegular size={14} />
+              </button>
+            )}
           </div>
         )}
+
+        {statusError !== null && statusError.kind === "select-host" && (
+          <div role="status" className={css.statusCard}>
+            {t("import.selectHost")}
+          </div>
+        )}
+
+        {statusError !== null && statusError.kind === "unavailable" && (
+          <div role="status" className={css.statusCard}>
+            {t("import.unavailable")}
+          </div>
+        )}
+
+        {statusError !== null && statusError.kind === "other" && (
+          <div role="alert" className={css.callout} data-tone="error">
+            <IconWarningOutlineRegular size={16} className={css.calloutIcon} />
+            <span>
+              {useProjectRecovery
+                ? t("import.loadFailed")
+                : t("error", { message: statusError.message })}
+            </span>
+          </div>
+        )}
+
         {actionError !== null && (
           <div role="alert" className={css.callout} data-tone="error">
             <IconWarningOutlineRegular size={16} className={css.calloutIcon} />
             <span>{actionError}</span>
           </div>
         )}
-        {error === null && (sources === null || (active !== null && items === null)) && (
+
+        {importNotice !== null && (
+          <div role="status" className={css.callout} data-tone="success">
+            <IconCheckCircleOutlineRegular size={16} className={css.calloutIcon} />
+            <span>{importNotice}</span>
+          </div>
+        )}
+
+        {openRecovery !== null && (
+          <section
+            ref={recoveryRef}
+            className={css.recovery}
+            role="region"
+            aria-label={t("import.imported")}
+            tabIndex={-1}
+          >
+            <div className={css.recoveryCopy}>
+              <strong className={css.recoveryTitle}>{t("import.imported")}</strong>
+              <p className={css.recoveryDesc}>{t("import.openFailedProjectHint")}</p>
+            </div>
+            <div className={css.recoveryPath}>
+              <code className={css.recoveryCode} title={openRecovery.candidate.cwd}>
+                {openRecovery.candidate.cwd}
+              </code>
+              <Button
+                variant="outline"
+                size="sm"
+                className={css.recoveryCopyBtn}
+                icon={
+                  copyFeedback === "copied" ? (
+                    <IconCheckOutlineRegular size={14} />
+                  ) : (
+                    <IconCopyOutlineRegular size={14} />
+                  )
+                }
+                disabled={retryingOpen}
+                onClick={() => void handleCopyRecoveryPath(openRecovery.candidate.cwd)}
+              >
+                {copyFeedback === "copied"
+                  ? t("import.pathCopied")
+                  : copyFeedback === "failed"
+                    ? t("import.pathCopyFailed")
+                    : t("import.copyProjectPath")}
+              </Button>
+            </div>
+            <div className={css.recoveryActions}>
+              <Button
+                variant="primary"
+                size="sm"
+                icon={<IconRefreshOutlineRegular size={14} />}
+                disabled={retryingOpen}
+                onClick={() => void retryOpen()}
+              >
+                {retryingOpen ? t("import.retrying") : t("import.retryOpen")}
+              </Button>
+            </div>
+          </section>
+        )}
+
+        {statusError === null && sources !== null && sources.length === 0 && (
+          <div className={css.status}>{t("noSources")}</div>
+        )}
+
+        {isLoading && (
           <div className={css.status}>
             <StateDot state="ongoing" />
             {t("loading")}
           </div>
         )}
-        {items !== null && items.length === 0 && (
+
+        {statusError === null && openRecovery === null && items !== null && items.length === 0 && (
           <div className={css.empty}>
             <IconSearchOutlineRegular size={22} className={css.emptyIcon} />
-            {t("empty")}
+            {submittedQuery !== "" ? t("import.noMatches") : t("empty")}
           </div>
         )}
-        {items !== null && items.length > 0 && (
+
+        {statusError === null && openRecovery === null && items !== null && items.length > 0 && (
           <ul className={css.list}>
             {items.map((candidate) => {
-              const threadId = imported[JSON.stringify([active, candidate.nativeSessionId])];
+              const threadId =
+                active !== null
+                  ? imported[candidateKey(selectedHostId, active, candidate.nativeSessionId)]
+                  : undefined;
+              const isRunning = candidate.running === true;
+              const isImporting = busy === candidate.nativeSessionId;
               return (
-                <li key={candidate.nativeSessionId} className={css.row}>
+                <li
+                  key={candidate.nativeSessionId}
+                  className={css.row}
+                  data-session-import-id={candidate.nativeSessionId}
+                >
                   <div className={css.rowText}>
                     <div className={css.rowTitle}>{candidate.title ?? t("untitled")}</div>
                     <div className={css.rowMeta}>
@@ -270,31 +688,50 @@ export function ImportPage({ openSession, t }: ImportPageProps): ReactNode {
                         <IconFolderCloseRegular size={13} className={css.metaIcon} />
                         <span className={css.metaText}>{displayPath(candidate.cwd)}</span>
                       </span>
-                      <span className={css.metaItem}>
+                      <span
+                        className={clsx(css.metaItem, css.metaTime)}
+                        title={fullTimestamp(candidate.updatedAt)}
+                      >
                         <IconClockOutlineRegular size={13} className={css.metaIcon} />
-                        {relativeTime(candidate.updatedAt)}
+                        <span>{relativeTime(candidate.updatedAt)}</span>
+                      </span>
+                      <span
+                        className={clsx(css.metaItem, css.metaSessionId)}
+                        title={`${t("import.sessionId")}: ${candidate.nativeSessionId}`}
+                      >
+                        <code>{shortSessionId(candidate.nativeSessionId)}</code>
                       </span>
                     </div>
                   </div>
-                  <Button
-                    variant={threadId ? "outline" : "primary"}
-                    size="sm"
-                    className={css.action}
-                    disabled={busy !== null}
-                    onClick={() => void choose(candidate)}
-                  >
-                    {busy === candidate.nativeSessionId
-                      ? t("importing")
-                      : threadId
-                        ? t("open")
-                        : t("import")}
-                  </Button>
+                  <div className={css.rowAction}>
+                    {isRunning && (
+                      <span className={css.runningBadge} title={t("import.runningHint")}>
+                        {t("import.running")}
+                      </span>
+                    )}
+                    <Button
+                      variant={threadId ? "outline" : "primary"}
+                      size="sm"
+                      className={css.action}
+                      disabled={isLocked || isRunning}
+                      onClick={() => void choose(candidate)}
+                    >
+                      {isImporting
+                        ? t("importing")
+                        : threadId
+                          ? t("open")
+                          : isDesktop && adapter.openSession
+                            ? t("import.importAndOpen")
+                            : t("import")}
+                    </Button>
+                  </div>
                 </li>
               );
             })}
           </ul>
         )}
-        {active !== null && (
+
+        {statusError === null && active !== null && openRecovery === null && (
           <div className={css.footer}>
             <div className={css.pageSize}>
               <span>{t("pageSize")}</span>
@@ -306,7 +743,7 @@ export function ImportPage({ openSession, t }: ImportPageProps): ReactNode {
                 menuClassName={css.pageSizeMenu}
                 ariaLabel={t("pageSize")}
                 value={String(pageSize)}
-                disabled={busy !== null}
+                disabled={isLocked}
                 options={[20, 50, 100].map((size) => ({
                   value: String(size),
                   label: String(size),
@@ -333,7 +770,7 @@ export function ImportPage({ openSession, t }: ImportPageProps): ReactNode {
                 className={css.pageButton}
                 aria-label={t("previous")}
                 title={t("previous")}
-                disabled={busy !== null || items === null || offset === 0}
+                disabled={isLocked || items === null || offset === 0}
                 onClick={() => {
                   setItems(null);
                   setOffset(Math.max(0, offset - pageSize));
@@ -347,7 +784,7 @@ export function ImportPage({ openSession, t }: ImportPageProps): ReactNode {
                 className={css.pageButton}
                 aria-label={t("next")}
                 title={t("next")}
-                disabled={busy !== null || items === null || offset + pageSize >= total}
+                disabled={isLocked || items === null || offset + pageSize >= total}
                 onClick={() => {
                   setItems(null);
                   setOffset(offset + pageSize);

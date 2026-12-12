@@ -17,7 +17,7 @@
     "localAdaptations": [
       {
         "path": "apps/web-ui/packages/client/hmr/src/client/index.ts",
-        "reason": "Retains the existing shell-frame reload branch and adds a development-only plugins/shell-events subscription. The static Vite shell cannot be replaced by the module controller; graph/rebuilt still use only the official plugins/events transport."
+        "reason": "Retains the existing shell-frame reload branch, adds a development-only plugins/shell-events subscription, and coordinates EventSource leadership across same-origin tabs via Web Locks and BroadcastChannel so multiple open tabs do not exhaust the browser's HTTP/1.1 per-origin connection pool."
       },
       {
         "path": "apps/web-ui/packages/client/hmr/src/events.ts",

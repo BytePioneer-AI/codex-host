@@ -420,8 +420,10 @@ it("reads an applied-but-unacknowledged rollback from Host without treating it a
 it("allows editing the last sent message when thread inspection reports owner codex", async (t) => {
   const { host, page, edit } = fixture(t, 2);
   const request = host.request.bind(host);
+  const inspected: Record<string, unknown>[] = [];
   host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
     if (method === "codexhost/thread/inspect") {
+      inspected.push(params);
       return {
         owner: "codex",
         locked: false,
@@ -433,6 +435,8 @@ it("allows editing the last sent message when thread inspection reports owner co
   const seq = lastInput(await page());
   const result = await edit(seq, "edited codex request");
   assert.deepEqual(result, { ok: true, value: { status: "accepted" } });
+  // Editing decides on the Harness's real capabilities, not the passive cold-display budget.
+  assert.equal(inspected.filter((params) => params.awaitHistoryCapabilities === true).length, 1);
   assert.deepEqual(host.requests.find((r) => r.method === "thread/revert")?.params, {
     threadId: "source",
     beforeTurnId: "native-1",

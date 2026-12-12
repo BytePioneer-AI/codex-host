@@ -347,6 +347,18 @@ function fastMetadata(
   };
 }
 
+function parseModelThinkingOptions(model: unknown): HarnessThinkingOptionId[] | null {
+  const thinking = isRecord(model) && isRecord(model.thinking) ? model.thinking : null;
+  if (!thinking || !Array.isArray(thinking.efforts)) return null;
+  // OMP prepends Off to the advertised efforts in get_available_thinking_levels.
+  const options = new Set([harnessThinkingOptionIdSchema.parse("off")]);
+  for (const level of thinking.efforts) {
+    const parsed = harnessThinkingOptionIdSchema.safeParse(level);
+    if (parsed.success) options.add(parsed.data);
+  }
+  return [...options];
+}
+
 function parseSessionState(response: Record<string, unknown>, key: string): OmpSessionState {
   const data = sessionStateData(response);
   const model = parseNativeModel(data.model, "state");
@@ -360,15 +372,7 @@ function parseSessionState(response: Record<string, unknown>, key: string): OmpS
   if (thinkingLevel !== null && !thinkingLevel.success) {
     throw new OmpRpcFaultError("protocolError", "Omp RPC state has an invalid Thinking level");
   }
-  const thinking =
-    isRecord(data.model) && isRecord(data.model.thinking) ? data.model.thinking : null;
-  const availableThinkingLevels =
-    thinking && Array.isArray(thinking.efforts)
-      ? thinking.efforts.flatMap((level) => {
-          const parsed = harnessThinkingOptionIdSchema.safeParse(level);
-          return parsed.success ? [parsed.data] : [];
-        })
-      : null;
+  const availableThinkingLevels = parseModelThinkingOptions(data.model);
   const metadata = isRecord(data.model) ? fastMetadata(data.model) : {};
   const file = typeof data.sessionFile === "string" ? data.sessionFile : null;
   const eligible = model && supportsOmpChatGptFast({ ...model, ...metadata });
@@ -427,7 +431,13 @@ function parseAvailableModels(response: Record<string, unknown>): OmpNativeModel
         "Omp RPC catalog contains a Model without reasoning capability",
       );
     }
-    return { ...parsed, reasoning: model.reasoning, ...fastMetadata(model) };
+    const supportedThinkingOptionIds = model.reasoning ? parseModelThinkingOptions(model) : null;
+    return {
+      ...parsed,
+      reasoning: model.reasoning,
+      ...fastMetadata(model),
+      ...(supportedThinkingOptionIds !== null ? { supportedThinkingOptionIds } : {}),
+    };
   });
 }
 
@@ -598,8 +608,14 @@ export function ompRpcProcessCommand(
   if (platform !== "win32" || ![".cmd", ".bat"].includes(extension)) {
     return { command, arguments: arguments_, windowsVerbatimArguments: false };
   }
-  const quote = (value: string): string => `"${value.replaceAll("%", "%%").replaceAll('"', '""')}"`;
-  const commandLine = [command, ...arguments_].map(quote).join(" ");
+  const quoteCommand = (value: string): string =>
+    `"${value.replaceAll('"', '""').replaceAll("%", '"^%"')}"`;
+  const quoteArgument = (value: string): string =>
+    `"${value
+      .replace(/(\\*)"/gu, '$1$1""')
+      .replace(/(\\*)%/gu, '$1$1"^%"')
+      .replace(/(\\+)$/u, "$1$1")}"`;
+  const commandLine = [quoteCommand(command), ...arguments_.map(quoteArgument)].join(" ");
   return {
     command: options.environment?.ComSpec ?? options.environment?.COMSPEC ?? "cmd.exe",
     arguments: ["/d", "/v:off", "/s", "/c", `"${commandLine}"`],

@@ -6,6 +6,7 @@ import { ClientChannelEvents } from "../src/client-channel-events.js";
 const cleanup: Array<() => void> = [];
 afterEach(() => {
   for (const close of cleanup.splice(0)) close();
+  vi.useRealTimers();
 });
 
 const snapshot = (
@@ -29,6 +30,287 @@ const snapshot = (
     turnsPage: { data: [{ id: "turn-1", status }] },
     interactions: waiting ? [{ requestId: 42, kind: "approval" }] : [],
   }) as unknown as ClientThreadSnapshot;
+
+it("seeds only active IDs after start and makes the first read include running and waiting sessions", async () => {
+  const seedActiveThreadIds = vi.fn(() => [
+    "running",
+    "approval",
+    "question",
+    "running",
+    "",
+    "x".repeat(1025),
+  ]);
+  const readSnapshot = vi.fn(async (id: string) => {
+    const value = snapshot(id === "running", "failed", id !== "running");
+    if (id === "question") {
+      return { ...value, interactions: [{ ...value.interactions[0]!, kind: "question" as const }] };
+    }
+    return value;
+  });
+  const events = new ClientChannelEvents();
+  const activity = new ExtensionActivity({ events, snapshot: readSnapshot, seedActiveThreadIds });
+  cleanup.push(() => activity.close());
+  events.changed("cold", "turn/started");
+  await activity.whenSeeded();
+  expect(seedActiveThreadIds).not.toHaveBeenCalled();
+  expect(readSnapshot).not.toHaveBeenCalled();
+
+  activity.start();
+  activity.start();
+  const seeded = activity.whenSeeded();
+  await seeded;
+  expect(activity.whenSeeded()).toBe(seeded);
+  expect(seedActiveThreadIds).toHaveBeenCalledTimes(1);
+  expect(readSnapshot.mock.calls.map(([id]) => id)).toEqual(["running", "approval", "question"]);
+  expect(activity.read()).toMatchObject({
+    running: 1,
+    waiting: 2,
+    sessions: [
+      { threadId: "approval", state: "waiting" },
+      { threadId: "question", state: "waiting" },
+      { threadId: "running", state: "running" },
+    ],
+    notifications: [{ kind: "approval" }, { kind: "question" }],
+  });
+});
+
+it("finishes empty seeding immediately without snapshots or timers", async () => {
+  vi.useFakeTimers();
+  const readSnapshot = vi.fn(async () => snapshot());
+  const activity = new ExtensionActivity({
+    events: new ClientChannelEvents(),
+    snapshot: readSnapshot,
+    seedActiveThreadIds: () => [],
+  });
+  cleanup.push(() => activity.close());
+  activity.start();
+  let settled = false;
+  void activity.whenSeeded().then(() => {
+    settled = true;
+  });
+  await Promise.resolve();
+  expect(settled).toBe(true);
+  expect(readSnapshot).not.toHaveBeenCalled();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("bounds seeds to the activity capacity without evicting running or waiting sessions", async () => {
+  const events = new ClientChannelEvents();
+  const readSnapshot = vi.fn(async (id: string) => snapshot(id !== "0", "completed", id === "0"));
+  const activity = new ExtensionActivity({
+    events,
+    snapshot: readSnapshot,
+    seedActiveThreadIds: () => Array.from({ length: 300 }, (_, index) => String(index)),
+  });
+  cleanup.push(() => activity.close());
+  activity.start();
+  await activity.whenSeeded(1000);
+  expect(readSnapshot).toHaveBeenCalledTimes(256);
+  expect(activity.read()).toMatchObject({ running: 255, waiting: 1 });
+  events.changed("overflow", "turn/started");
+  expect(readSnapshot).toHaveBeenCalledTimes(256);
+});
+
+it.each(["completed", "failed"])(
+  "waits for the replacement snapshot and preserves a real %s notification arriving during a seed read",
+  async (status) => {
+    vi.useFakeTimers();
+    const events = new ClientChannelEvents();
+    const initial = Promise.withResolvers<ClientThreadSnapshot>();
+    const replacement = Promise.withResolvers<ClientThreadSnapshot>();
+    const readSnapshot = vi.fn(() => replacement.promise).mockReturnValueOnce(initial.promise);
+    const activity = new ExtensionActivity({
+      events,
+      snapshot: readSnapshot,
+      seedActiveThreadIds: () => ["thread"],
+    });
+    cleanup.push(() => activity.close());
+    activity.start();
+    let settled = false;
+    const seeded = activity.whenSeeded().then(() => {
+      settled = true;
+    });
+    events.changed("thread", "turn/completed");
+    initial.resolve(snapshot(true));
+    await vi.waitFor(() => expect(readSnapshot).toHaveBeenCalledTimes(2));
+    expect(settled).toBe(false);
+    expect(activity.read().sessions).toEqual([]);
+    replacement.resolve(snapshot(false, status));
+    await seeded;
+    expect(activity.read()).toMatchObject({
+      running: 0,
+      waiting: 0,
+      sessions: [{ threadId: "thread", state: status }],
+      notifications: [{ threadId: "thread", kind: status }],
+    });
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
+
+it("waits for a replacement snapshot when a superseded seed read fails, and still settles if the replacement fails", async () => {
+  vi.useFakeTimers();
+  const events = new ClientChannelEvents();
+  const initial = Promise.withResolvers<ClientThreadSnapshot>();
+  const replacement = Promise.withResolvers<ClientThreadSnapshot>();
+  const readSnapshot = vi.fn(() => replacement.promise).mockReturnValueOnce(initial.promise);
+  const activity = new ExtensionActivity({
+    events,
+    snapshot: readSnapshot,
+    seedActiveThreadIds: () => ["thread"],
+    retryDelaysMs: [50],
+  });
+  cleanup.push(() => activity.close());
+  activity.start();
+  let settled = false;
+  const seeded = activity.whenSeeded().then(() => {
+    settled = true;
+  });
+  events.changed("thread", "item/commandExecution/requestApproval");
+  initial.reject(new Error("stale failure"));
+  await vi.waitFor(() => expect(readSnapshot).toHaveBeenCalledTimes(2));
+  expect(settled).toBe(false);
+  replacement.reject(new Error("replacement failure"));
+  await seeded;
+  expect(activity.read().sessions).toEqual([]);
+  expect(vi.getTimerCount()).toBe(1);
+});
+
+it.each(["thread/deleted", "stop", "close"])(
+  "settles seeding on %s and discards late snapshots",
+  async (action) => {
+    vi.useFakeTimers();
+    const events = new ClientChannelEvents();
+    const initial = Promise.withResolvers<ClientThreadSnapshot>();
+    const activity = new ExtensionActivity({
+      events,
+      snapshot: () => initial.promise,
+      seedActiveThreadIds: () => ["thread"],
+    });
+    cleanup.push(() => activity.close());
+    activity.start();
+    const seeded = activity.whenSeeded();
+    expect(vi.getTimerCount()).toBe(1);
+    if (action === "thread/deleted") events.changed("thread", action);
+    else if (action === "stop") activity.stop();
+    else activity.close();
+    await seeded;
+    expect(vi.getTimerCount()).toBe(0);
+    initial.resolve(snapshot(true));
+    await vi.waitFor(() => expect(activity.read().sessions).toEqual([]));
+  },
+);
+
+it("bounds waiting for a slow seed and still publishes its eventual snapshot", async () => {
+  vi.useFakeTimers();
+  const initial = Promise.withResolvers<ClientThreadSnapshot>();
+  const activity = new ExtensionActivity({
+    events: new ClientChannelEvents(),
+    snapshot: () => initial.promise,
+    seedActiveThreadIds: () => ["thread"],
+  });
+  cleanup.push(() => activity.close());
+  activity.start();
+  const seeded = activity.whenSeeded();
+  let settled = false;
+  void seeded.then(() => {
+    settled = true;
+  });
+  await vi.advanceTimersByTimeAsync(249);
+  expect(settled).toBe(false);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(settled).toBe(true);
+  expect(activity.whenSeeded()).toBe(seeded);
+  expect(vi.getTimerCount()).toBe(0);
+  initial.resolve(snapshot(true));
+  await vi.waitFor(() => expect(activity.read().running).toBe(1));
+});
+
+it.each([{ retryDelaysMs: [] }, { retryDelaysMs: [50] }])(
+  "settles the first failed seed read before retries ($retryDelaysMs)",
+  async ({ retryDelaysMs }) => {
+    vi.useFakeTimers();
+    const activity = new ExtensionActivity({
+      events: new ClientChannelEvents(),
+      snapshot: async () => {
+        throw new Error("unavailable");
+      },
+      seedActiveThreadIds: () => ["thread"],
+      retryDelaysMs,
+    });
+    cleanup.push(() => activity.close());
+    activity.start();
+    await activity.whenSeeded();
+    expect(activity.read().sessions).toEqual([]);
+    expect(vi.getTimerCount()).toBe(retryDelaysMs.length);
+    activity.stop();
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
+
+it("keeps a restarted seed pending when an older subscription's read finishes", async () => {
+  vi.useFakeTimers();
+  const first = Promise.withResolvers<ClientThreadSnapshot>();
+  const second = Promise.withResolvers<ClientThreadSnapshot>();
+  const readSnapshot = vi.fn(() => second.promise).mockReturnValueOnce(first.promise);
+  const activity = new ExtensionActivity({
+    events: new ClientChannelEvents(),
+    snapshot: readSnapshot,
+    seedActiveThreadIds: () => ["thread"],
+  });
+  cleanup.push(() => activity.close());
+  activity.start();
+  const stopped = activity.whenSeeded();
+  activity.stop();
+  await stopped;
+  activity.start();
+  let settled = false;
+  const restarted = activity.whenSeeded().then(() => {
+    settled = true;
+  });
+  first.resolve(snapshot(true));
+  await vi.waitFor(() => expect(readSnapshot).toHaveBeenCalledTimes(2));
+  expect(settled).toBe(false);
+  second.resolve(snapshot(true));
+  await restarted;
+  expect(activity.read().running).toBe(1);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("diagnoses a failing seed source and keeps the live subscription", async () => {
+  const events = new ClientChannelEvents();
+  const error = new Error("seed source failed");
+  const diagnose = vi.fn();
+  const activity = new ExtensionActivity({
+    events,
+    snapshot: async () => snapshot(true),
+    seedActiveThreadIds: () => {
+      throw error;
+    },
+    diagnose,
+  });
+  cleanup.push(() => activity.close());
+  activity.start();
+  await activity.whenSeeded();
+  expect(diagnose).toHaveBeenCalledWith(error);
+  events.changed("thread", "turn/started");
+  await expect.poll(() => activity.read().running).toBe(1);
+});
+
+it("subscribes before collecting seeds and retains live completion flags", async () => {
+  const events = new ClientChannelEvents();
+  const activity = new ExtensionActivity({
+    events,
+    snapshot: async () => snapshot(false),
+    seedActiveThreadIds: () => {
+      events.changed("thread", "turn/completed");
+      return ["thread"];
+    },
+  });
+  cleanup.push(() => activity.close());
+  activity.start();
+  await activity.whenSeeded();
+  expect(activity.read().notifications).toMatchObject([{ kind: "completed" }]);
+});
 
 it("tracks canonical running, waiting and terminal state without replaying history", async () => {
   const events = new ClientChannelEvents();

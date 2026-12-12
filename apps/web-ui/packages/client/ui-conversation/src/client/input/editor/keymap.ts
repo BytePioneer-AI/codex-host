@@ -139,8 +139,10 @@ export function registerComposerKeymap(
   // root element and re-arms on root swaps.
   let composing = false;
   let composingUntil = 0;
+  let disposed = false;
   let rootElement: HTMLElement | null = null;
   const syncComposition = (): void => {
+    if (disposed) return;
     rootElement?.toggleAttribute("data-composer-composing", composing || editor.isComposing());
   };
   const onCompositionStart = (): void => {
@@ -150,9 +152,10 @@ export function registerComposerKeymap(
   const onCompositionEnd = (): void => {
     composing = false;
     composingUntil = Date.now() + 10;
-    // The native event can precede the committed draft, including an empty
-    // cancellation. The callback also runs when no document text changed.
-    editor.update(() => {}, { onUpdate: syncComposition });
+    // Defer attribute sync by one microtask without scheduling a synthetic editor.update();
+    // real document updates already trigger syncComposition via registerUpdateListener, and
+    // empty cancellations still clear the attribute once compositionend finishes.
+    queueMicrotask(syncComposition);
   };
   const recentlyComposing = (): boolean => composing || Date.now() < composingUntil;
 
@@ -189,6 +192,9 @@ export function registerComposerKeymap(
     };
 
   return mergeRegister(
+    () => {
+      disposed = true;
+    },
     editor.registerRootListener((root, prevRoot) => {
       prevRoot?.removeEventListener("compositionstart", onCompositionStart);
       prevRoot?.removeEventListener("compositionend", onCompositionEnd);

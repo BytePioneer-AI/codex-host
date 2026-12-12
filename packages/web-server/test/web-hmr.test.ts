@@ -4,11 +4,11 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:
 import { createServer, get, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { it } from "node:test";
 
 import { WebAssets } from "../src/web-assets.ts";
-import { SHELL_EVENTS_PATH, WebShellReload } from "../src/web-hmr.ts";
+import { resolveDevWebUi, SHELL_EVENTS_PATH, WebShellReload } from "../src/web-hmr.ts";
 
 const PLUGIN = "@fixture/alpha";
 
@@ -98,4 +98,20 @@ it("only reloads rebuilt shell documents; plugin events belong to the official t
   assert.deepEqual(frames[0], { type: "shell" });
   assert.match(assets.index().body.toString(), /b\.js/u);
   response.destroy();
+});
+
+it("resolves dev Web UI with CLI precedence over env and disables it in release builds", () => {
+  assert.equal(resolveDevWebUi(undefined, undefined, false), undefined);
+  assert.equal(resolveDevWebUi(undefined, "   ", false), undefined);
+  assert.equal(
+    resolveDevWebUi(undefined, "/repo/apps/web-ui", false),
+    resolve("/repo/apps/web-ui"),
+  );
+  assert.equal(
+    resolveDevWebUi("/cli/apps/web-ui", "/env/apps/web-ui", false),
+    resolve("/cli/apps/web-ui"),
+  );
+  assert.equal(resolveDevWebUi("", "/env/apps/web-ui", false), undefined);
+  assert.equal(resolveDevWebUi("/cli/apps/web-ui", "/env/apps/web-ui", true), undefined);
+  assert.equal(resolveDevWebUi(undefined, "/env/apps/web-ui", true), undefined);
 });

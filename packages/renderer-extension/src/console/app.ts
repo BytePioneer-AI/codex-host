@@ -1,4 +1,8 @@
-import { hostRequestManager, consoleUpdateClient } from "./api.js";
+import {
+  hostRequestManager,
+  consoleUpdateClient,
+  subscribeHarnessInspectionChanged,
+} from "./api.js";
 import { mountConsoleAnnouncement } from "./announcement.js";
 import { startAgentGroupSync } from "../agent-group-sync.js";
 import { getSharedAgentGroupPreferenceStore } from "../agent-group-preference.js";
@@ -137,7 +141,10 @@ export function startConsoleApp(document: Document): void {
       state.stop();
     }
   });
-  const diagnostics = createConsoleConnectionDiagnostics(modelClient);
+  const diagnostics = createConsoleConnectionDiagnostics(
+    modelClient,
+    subscribeHarnessInspectionChanged,
+  );
   const updateClient = consoleUpdateClient();
   const remoteConnections = createConsoleRemoteConnections(manager);
   const settingsPages = createDefaultRendererSettingsPages(

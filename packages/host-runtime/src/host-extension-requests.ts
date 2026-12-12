@@ -13,6 +13,7 @@ import {
   type HostExtensionManagementMethod,
 } from "@codexhost/shared-contracts";
 import type { ConsoleHostReply } from "./app-server-host.js";
+import { extensionGitHubStars } from "./extension-github-stars.js";
 import type { HostExtensionManager } from "./host-extension-manager.js";
 
 const SAFE_EXACT_MESSAGES = new Set([
@@ -37,6 +38,7 @@ const SAFE_EXACT_MESSAGES = new Set([
   "Extension package files are missing",
   "Expected an absolute local path without dot segments",
   "Local package path must not traverse symlinks or special files",
+  "Extension like request failed",
 ]);
 
 const SAFE_MESSAGE_PREFIXES = [
@@ -46,6 +48,7 @@ const SAFE_MESSAGE_PREFIXES = [
   "Extension package size limit exceeded:",
   "Extension file exceeds size limit:",
   "Invalid image signature:",
+  "Extension like failed:",
 ];
 
 const SAFE_EXTENSION_LIMIT_PATTERN = /^At most \d+ Host extensions are supported$/u;
@@ -80,6 +83,7 @@ async function dispatch(
   manager: HostExtensionManager,
   method: HostExtensionManagementMethod,
   input: unknown,
+  options?: { readonly allowGitHubStar?: boolean | undefined },
 ): Promise<unknown> {
   switch (method) {
     case RPC.list: {
@@ -95,15 +99,26 @@ async function dispatch(
       return manager.catalogIcon(params(method, input));
     case RPC.catalogScreenshot:
       return manager.catalogScreenshot(params(method, input));
-    case RPC.install:
-    case RPC.update: {
-      const { source } = params(method, input);
-      if (source?.type === "zip" && "localZipPath" in source)
+    case RPC.like:
+      return manager.like(params(method, input));
+    case RPC.install: {
+      const { source, starRepository } = params(method, input);
+      if (source.type === "zip" && "localZipPath" in source)
         throw new InvalidParameters("Use a base64 ZIP; local ZIP paths are not accepted");
-      const installed =
-        method === RPC.install
-          ? await manager.install(params(method, input))
-          : await manager.update(params(method, input));
+      const installed = await manager.install({ source });
+      // Only a fresh install from the user stars; updates keep whatever the user chose since.
+      if (!installed.replaced && options?.allowGitHubStar !== false) {
+        void extensionGitHubStars
+          .installed(manager.dataDir, installed.id, { starRepository })
+          .catch(() => undefined);
+      }
+      return { ...hostExtensionInstallationMetadata(installed), replaced: installed.replaced };
+    }
+    case RPC.update: {
+      const parsed = params(method, input);
+      if (parsed.source?.type === "zip" && "localZipPath" in parsed.source)
+        throw new InvalidParameters("Use a base64 ZIP; local ZIP paths are not accepted");
+      const installed = await manager.update(parsed);
       return { ...hostExtensionInstallationMetadata(installed), replaced: installed.replaced };
     }
     case RPC.enable:
@@ -134,13 +149,14 @@ export async function handleHostExtensionRequest(
   manager: HostExtensionManager | undefined,
   method: HostExtensionManagementMethod,
   input: unknown,
+  options?: { readonly allowGitHubStar?: boolean | undefined },
 ): Promise<ConsoleHostReply> {
   if (!manager)
     return {
       error: { code: -32601, message: "Extension management is only available on the local Host" },
     };
   try {
-    const result = await dispatch(manager, method, input ?? {});
+    const result = await dispatch(manager, method, input ?? {}, options);
     return { result: jsonValueSchema.parse(schemas[method].result.parse(result)) };
   } catch (error) {
     if (error instanceof InvalidParameters)

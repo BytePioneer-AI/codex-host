@@ -54,7 +54,15 @@ export async function inspectHarnessAccount(
   if (!adapter.inspectAccount && !adapter.inspectAccounts) {
     return harnessAccountInspectResultSchema.parse({ ...identity, account: null });
   }
-  const input = options?.refresh ? { refresh: true } : undefined;
+  const refreshInput = options?.refresh === true;
+  const allowCredentialRefresh = options?.allowCredentialRefresh === false;
+  const input =
+    refreshInput || allowCredentialRefresh
+      ? {
+          ...(refreshInput ? { refresh: true } : {}),
+          ...(allowCredentialRefresh ? { allowCredentialRefresh: false } : {}),
+        }
+      : undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const value = await Promise.race([
@@ -114,48 +122,117 @@ interface CachedHarnessAccountInspection {
   readonly freshUntil: number;
 }
 
+const NO_CREDENTIAL_REFRESH_SUFFIX = "\0no-credential-refresh";
+
+function harnessAccountCacheKey(harnessId: HarnessId, allowCredentialRefresh: boolean): string {
+  return allowCredentialRefresh ? harnessId : `${harnessId}${NO_CREDENTIAL_REFRESH_SUFFIX}`;
+}
+
 /** Per-Harness result cache shared by progressive and legacy account inspection routes. */
 export class HarnessAccountInspectionCache {
-  readonly #results = new Map<HarnessId, CachedHarnessAccountInspection>();
-  readonly #flights = new Map<HarnessId, Promise<HarnessAccountInspectResult>>();
+  readonly #results = new Map<string, CachedHarnessAccountInspection>();
+  readonly #flights = new Map<string, Promise<HarnessAccountInspectResult>>();
+  readonly #listeners = new Set<
+    (harnessId: HarnessId, result: HarnessAccountInspectResult) => void
+  >();
 
   constructor(
     private readonly ttlMs = DEFAULT_ACCOUNT_CACHE_TTL_MS,
     private readonly now: () => number = Date.now,
   ) {}
 
+  /**
+   * Called after a forced refresh (`inspect(..., true)`) stored its new snapshot, never after a
+   * cached or read-only answer, so a notification cannot feed back into another refresh.
+   * One cache may serve several Host connections; each subscriber forwards to its own clients.
+   * Listener exceptions are discarded so they cannot fail the refresh that stored the snapshot.
+   */
+  subscribe(
+    listener: (harnessId: HarnessId, result: HarnessAccountInspectResult) => void,
+  ): () => void {
+    this.#listeners.add(listener);
+    return () => {
+      this.#listeners.delete(listener);
+    };
+  }
+
+  /**
+   * Drops the cached snapshot of one Harness, or of every Harness. A read-only inspection that is
+   * already in flight keeps running and still answers its callers, but no longer refills the
+   * cache, and later read-only calls start a fresh inspection instead of joining it.
+   */
+  invalidate(harnessId?: HarnessId): void {
+    if (harnessId === undefined) {
+      this.#results.clear();
+      this.#flights.clear();
+    } else {
+      for (const key of [
+        harnessAccountCacheKey(harnessId, true),
+        harnessAccountCacheKey(harnessId, false),
+      ]) {
+        this.#results.delete(key);
+        this.#flights.delete(key);
+      }
+    }
+  }
+
   inspect(
     adapter: HarnessAdapter,
     descriptors: readonly HarnessPluginDescriptor[],
     refresh = false,
+    options?: InspectHarnessAccountInput,
   ): Promise<HarnessAccountInspectResult> {
-    const cached = this.#results.get(adapter.harnessId);
+    const allowCredentialRefresh = options?.allowCredentialRefresh !== false;
+    const cacheKey = harnessAccountCacheKey(adapter.harnessId, allowCredentialRefresh);
+    const cached = this.#results.get(cacheKey);
     if (!refresh && cached && this.now() < cached.freshUntil) {
       return Promise.resolve(cached.result);
     }
-    const active = this.#flights.get(adapter.harnessId);
+    const active = this.#flights.get(cacheKey);
     if (!refresh && active) return active;
     const flight = inspectHarnessAccount(
       adapter,
       descriptors,
       DEFAULT_ACCOUNT_INSPECTION_TIMEOUT_MS,
-      refresh ? { refresh: true } : undefined,
+      {
+        ...(refresh ? { refresh: true } : {}),
+        ...(options?.allowCredentialRefresh === false ? { allowCredentialRefresh: false } : {}),
+      },
     )
       .then((result) => {
-        if (this.#flights.get(adapter.harnessId) === flight) {
-          this.#results.set(adapter.harnessId, {
-            result,
-            freshUntil: this.now() + this.ttlMs,
-          });
+        // Only the flight still registered for this Harness may write back: one that
+        // `invalidate()` dropped while it was running must not put its stale snapshot back.
+        if (this.#flights.get(cacheKey) === flight) {
+          const snapshot = { result, freshUntil: this.now() + this.ttlMs };
+          this.#results.set(cacheKey, snapshot);
+          if (refresh) {
+            // A credential-enabled forced refresh is authoritative for the read-only bucket
+            // too, so a queued silent notification cannot replay an older maintenance null.
+            // Drop any older read-only flight so its late result cannot overwrite this snapshot.
+            // The reverse is not allowed: a maintenance result must never suppress settings.
+            if (allowCredentialRefresh) {
+              const readOnlyKey = harnessAccountCacheKey(adapter.harnessId, false);
+              this.#flights.delete(readOnlyKey);
+              this.#results.set(readOnlyKey, snapshot);
+            }
+            // The snapshot is already stored; a failed notification must not fail the refresh.
+            for (const listener of [...this.#listeners]) {
+              try {
+                listener(adapter.harnessId, result);
+              } catch {
+                // Keep notifying the remaining subscribers.
+              }
+            }
+          }
         }
         return result;
       })
       .finally(() => {
-        if (this.#flights.get(adapter.harnessId) === flight) {
-          this.#flights.delete(adapter.harnessId);
+        if (this.#flights.get(cacheKey) === flight) {
+          this.#flights.delete(cacheKey);
         }
       });
-    this.#flights.set(adapter.harnessId, flight);
+    this.#flights.set(cacheKey, flight);
     return flight;
   }
 }

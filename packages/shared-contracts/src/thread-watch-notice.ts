@@ -45,15 +45,22 @@ function oneLine(value: string, forbidden: RegExp): string {
   return value.replace(forbidden, " ").replace(/\s+/gu, " ").trim();
 }
 
-function formatEntry(entry: ThreadWatchNoticeEntry): string {
+type NoticeLine = {
+  threadId: string;
+  label: string;
+  hostId?: string | undefined;
+  note?: string | undefined;
+  outcome: ThreadWatchNoticeOutcome | "pending" | "running" | "cancelled";
+};
+function formatEntry(entry: NoticeLine): string {
   const label = oneLine(entry.label, /[[\]]/gu) || entry.threadId;
   const note = entry.note ? oneLine(entry.note, /\n/gu) : "";
   const query = entry.hostId ? `?hostId=${encodeURIComponent(entry.hostId)}` : "";
   return `- [${label}](thread://${entry.threadId}${query}): ${entry.outcome}${note ? `. ${note}` : ""}`;
 }
 
-export function formatThreadWatchNotice(entries: readonly ThreadWatchNoticeEntry[]): string {
-  return [THREAD_WATCH_NOTICE_HEADER, "", ...entries.map(formatEntry)].join("\n");
+export function formatThreadWatchNotice(entries: readonly NoticeLine[], summary = ""): string {
+  return [THREAD_WATCH_NOTICE_HEADER, summary, ...entries.map(formatEntry)].join("\n");
 }
 
 /** Entries of a well-formed notice; undefined for any other text. */

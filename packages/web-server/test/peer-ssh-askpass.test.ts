@@ -1,11 +1,22 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync, statSync } from "node:fs";
+import { once } from "node:events";
+import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import { it } from "node:test";
+import WebSocket from "ws";
 import * as c from "@codexhost/shared-contracts";
+import { AccessTokenStore } from "../src/access-tokens.ts";
+import { AccessAuth, CredentialConnections, LOCAL_CREDENTIAL } from "../src/auth.ts";
+import { createBrowserWebSocketServer } from "../src/browser-websocket.ts";
 import { classifySshPrompt, SshAskpassBroker } from "../src/peer-ssh-askpass.ts";
-import { EventHub, RpcError, type StreamSink } from "../src/transport.ts";
+import { isLocalConnection, RequestTrust } from "../src/request-trust.ts";
+import { DataDir } from "../src/store.ts";
+import { EventHub, RpcError, StreamRegistry, type StreamSink } from "../src/transport.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -29,7 +40,7 @@ it("classifies host-key, passphrase, OTP, password, and generic SSH prompts", ()
   assert.deepEqual(classifySshPrompt("Custom challenge:"), { kind: "generic", echo: false });
 });
 
-it("enforces Bearer auth, local-only event delivery, sessionId ownership, auto-consume once, and cancellation", async (t) => {
+it("enforces Bearer auth, local and remote event delivery, sessionId ownership, auto-consume once, and cancellation", async (t) => {
   const localReceived: Array<{ event: string; payload: unknown }> = [];
   const remoteReceived: Array<{ event: string; payload: unknown }> = [];
   const waiters: Array<() => void> = [];
@@ -111,7 +122,7 @@ it("enforces Bearer auth, local-only event delivery, sessionId ownership, auto-c
   assert.equal(localReceived.length, 0);
   assert.equal(remoteReceived.length, 0);
 
-  // 3. Second password prompt (wrong first password) MUST emit UI prompt to local sessions ONLY.
+  // 3. Second password prompt (wrong first password) MUST emit UI prompt to both local and remote sessions.
   const secondPassPromise = fetch(session.url, {
     method: "POST",
     headers: {
@@ -121,8 +132,9 @@ it("enforces Bearer auth, local-only event delivery, sessionId ownership, auto-c
     body: JSON.stringify({ prompt: "alice@gpu.internal's password:" }),
   });
   await waitForEmittedCount(1);
-  assert.equal(remoteReceived.length, 0);
   assert.equal(localReceived[0]?.event, c.REMOTE_PEERS_SSH_AUTH_PROMPT_EVENT);
+  assert.equal(remoteReceived[0]?.event, c.REMOTE_PEERS_SSH_AUTH_PROMPT_EVENT);
+  assert.deepEqual(remoteReceived[0]?.payload, localReceived[0]?.payload);
   const secondPrompt = c.remotePeerSshAuthPromptSchema.parse(localReceived[0]?.payload);
   assert.equal(secondPrompt.kind, "password");
   assert.equal(secondPrompt.echo, false);
@@ -166,7 +178,8 @@ it("enforces Bearer auth, local-only event delivery, sessionId ownership, auto-c
           env: { ...process.env, ...session.env() },
         });
   await waitForEmittedCount(2);
-  assert.equal(remoteReceived.length, 0);
+  assert.equal(remoteReceived.length, 2);
+  assert.deepEqual(remoteReceived[1]?.payload, localReceived[1]?.payload);
   const hostKeyPrompt = c.remotePeerSshAuthPromptSchema.parse(localReceived[1]?.payload);
   assert.equal(hostKeyPrompt.kind, "host-key");
   assert.equal(hostKeyPrompt.echo, true);
@@ -258,4 +271,154 @@ it("always assigns a non-empty sessionId and rejects respondAuth calls that omit
   broker.respond({ promptId: prompt.promptId, sessionId: prompt.sessionId, response: "123456" });
   const res = await reqPromise;
   assert.equal(res.status, 200);
+});
+
+it("broadcasts SSH auth prompts to authenticated remote and local WebSockets while rejecting unauthenticated upgrades", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "codexhost-askpass-ws-auth-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const data = new DataDir(root);
+  const tokens = new AccessTokenStore(data, { token: "local-askpass-test-token-123456" });
+  t.after(() => tokens.close());
+  const remoteToken = tokens.current().secret;
+
+  const trust = new RequestTrust(undefined);
+  const connections = new CredentialConnections();
+  const auth = new AccessAuth(tokens, trust, connections);
+  const events = new EventHub(root);
+  const streams = new StreamRegistry();
+  streams.register("$events", events.handler);
+  const wss = createBrowserWebSocketServer();
+
+  const server = createServer((_req, res) => {
+    res.writeHead(404).end();
+  });
+  server.on("upgrade", (request, socket, head) => {
+    const path = (request.url ?? "").split("?")[0];
+    if (!trust.sameOrigin(request)) {
+      socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+    const upgradeCredential = auth.admitUpgrade(request, socket);
+    if (upgradeCredential === undefined) return;
+    const upgradeLocal = upgradeCredential === LOCAL_CREDENTIAL && isLocalConnection(request);
+    if (path === "/api/remote.mux") {
+      wss.handleUpgrade(request, socket, head, (ws) => streams.attach(ws, false, upgradeLocal));
+    } else {
+      socket.destroy();
+    }
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    wss.close();
+    server.close();
+  });
+
+  const { port } = server.address() as AddressInfo;
+  const muxUrl = `ws://127.0.0.1:${String(port)}/api/remote.mux`;
+
+  const openEventsSocket = async (token: string) => {
+    const ws = new WebSocket(muxUrl, { headers: { authorization: `Bearer ${token}` } });
+    t.after(() => {
+      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+        ws.terminate();
+      }
+    });
+    await once(ws, "open");
+    const items: Array<{ type?: string; event?: string; args?: unknown[] }> = [];
+    const waiters: Array<() => void> = [];
+    ws.on("message", (raw) => {
+      const frame = JSON.parse(String(raw)) as {
+        type?: string;
+        value?: { type?: string; event?: string; args?: unknown[] };
+      };
+      if (frame.type === "item" && frame.value) {
+        items.push(frame.value);
+        for (const wake of waiters.splice(0)) wake();
+      }
+    });
+    ws.send(JSON.stringify({ type: "open", streamId: "events-1", endpoint: "$events" }));
+    const waitFor = async (
+      predicate: (item: { type?: string; event?: string; args?: unknown[] }) => boolean,
+      timeoutMs = 2_000,
+    ) => {
+      const deadline = Date.now() + timeoutMs;
+      while (true) {
+        const match = items.find(predicate);
+        if (match) return match;
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          throw new Error(`Timed out waiting for event frame; received ${JSON.stringify(items)}`);
+        }
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, remaining);
+          waiters.push(() => {
+            clearTimeout(timer);
+            resolve();
+          });
+        });
+      }
+    };
+    await waitFor((item) => item.type === "ready");
+    return { ws, items, waitFor };
+  };
+
+  // Unauthenticated and invalid-token upgrades MUST be rejected before subscribing to $events.
+  for (const headers of [{}, { authorization: "Bearer invalid-token" }]) {
+    const rejected = new WebSocket(muxUrl, { headers });
+    rejected.on("error", () => undefined);
+    const [, response] = (await once(rejected, "unexpected-response")) as [
+      unknown,
+      { statusCode?: number },
+    ];
+    rejected.terminate();
+    assert.equal(response.statusCode, 401);
+  }
+  assert.equal(events.clientCount, 0);
+
+  // Authenticated remote (non-local credential) and local WebSockets both subscribe to $events.
+  const remoteClient = await openEventsSocket(remoteToken);
+  const localClient = await openEventsSocket(tokens.localToken);
+  assert.equal(events.clientCount, 2);
+
+  const broker = new SshAskpassBroker(events, { promptTimeoutMs: 5_000 });
+  t.after(() => broker.close());
+  const session = await broker.openSession({
+    host: "gpu-remote.internal",
+    sessionId: "sess-remote-ws",
+  });
+  t.after(() => session.close());
+
+  const askpassPromise = fetch(session.url, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${session.token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ prompt: "alice@gpu-remote.internal's password:" }),
+  });
+
+  const remoteEmit = await remoteClient.waitFor(
+    (item) => item.type === "emit" && item.event === c.REMOTE_PEERS_SSH_AUTH_PROMPT_EVENT,
+  );
+  const localEmit = await localClient.waitFor(
+    (item) => item.type === "emit" && item.event === c.REMOTE_PEERS_SSH_AUTH_PROMPT_EVENT,
+  );
+
+  const remotePrompt = c.remotePeerSshAuthPromptSchema.parse(remoteEmit.args?.[0]);
+  const localPrompt = c.remotePeerSshAuthPromptSchema.parse(localEmit.args?.[0]);
+  assert.deepEqual(remotePrompt, localPrompt);
+  assert.equal(remotePrompt.host, "gpu-remote.internal");
+  assert.equal(remotePrompt.sessionId, "sess-remote-ws");
+  assert.equal(remotePrompt.kind, "password");
+
+  broker.respond({
+    promptId: remotePrompt.promptId,
+    sessionId: remotePrompt.sessionId,
+    response: "remote-approved-secret",
+  });
+  const res = await askpassPromise;
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { ok: true, response: "remote-approved-secret" });
 });

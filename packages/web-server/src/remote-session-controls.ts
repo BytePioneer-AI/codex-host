@@ -329,10 +329,10 @@ export async function selectRemoteModel(
   let changed = false;
   let refreshedAfterModel = false;
   let currentConfiguration = configuration;
-  if (
+  const switchedModel =
     !sameHarnessModelRef(currentConfiguration.effectiveModel, model) ||
-    entry.controls?.nativeModelWithoutTier !== undefined
-  ) {
+    entry.controls?.nativeModelWithoutTier !== undefined;
+  if (switchedModel) {
     await configure(entry, {
       modelId: model.id,
       ...(model.serviceTier ? { serviceTier: model.serviceTier } : {}),
@@ -353,9 +353,18 @@ export async function selectRemoteModel(
       }
     }
   }
+  const availableThinkingOptions =
+    currentConfiguration.owner === "external"
+      ? currentConfiguration.availableThinkingOptions
+      : undefined;
+  const skipThinkingAfterModelSwitch =
+    switchedModel &&
+    availableThinkingOptions !== undefined &&
+    !availableThinkingOptions.some((option) => option.id === request.reasoningEffort);
   if (
     typeof request.reasoningEffort === "string" &&
     (!changed || refreshedAfterModel) &&
+    !skipThinkingAfterModelSwitch &&
     request.reasoningEffort !== currentConfiguration.effectiveThinkingOptionId
   ) {
     await configure(entry, { thinkingOptionId: request.reasoningEffort });

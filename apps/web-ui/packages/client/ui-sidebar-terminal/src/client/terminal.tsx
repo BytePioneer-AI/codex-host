@@ -170,6 +170,15 @@ export function TerminalBody({
   );
 }
 
+function shouldBlinkCursor(visible: boolean, writable: boolean): boolean {
+  if (!visible || !writable) return false;
+  if (typeof document === "undefined") return true;
+  if (document.hidden) return false;
+  if (document.documentElement?.hasAttribute("data-codexhost-window-hidden")) return false;
+  if (typeof document.hasFocus === "function" && !document.hasFocus()) return false;
+  return true;
+}
+
 /* oxlint-disable typescript/no-non-null-assertion -- React sets the DOM ref, then these effects initialize and use the emulator. */
 function TerminalScreen({
   state,
@@ -202,7 +211,7 @@ function TerminalScreen({
     const node = element.current!;
     const xterm = new Terminal({
       minimumContrastRatio: 4.5,
-      cursorBlink: true,
+      cursorBlink: shouldBlinkCursor(current.current.visible, current.current.state.writable),
       fontSize: 13,
       fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
       scrollback: current.current.state.environment?.scrollback ?? 0,
@@ -243,7 +252,23 @@ function TerminalScreen({
     };
     const observer = new ResizeObserver(measure);
     observer.observe(node);
+    const syncBlink = (event?: Event): void => {
+      xterm.options.cursorBlink =
+        event?.type === "blur"
+          ? false
+          : shouldBlinkCursor(current.current.visible, current.current.state.writable);
+    };
+    const doc = node.ownerDocument;
+    const win = doc.defaultView;
+    doc.addEventListener("visibilitychange", syncBlink);
+    win?.addEventListener("focus", syncBlink);
+    win?.addEventListener("blur", syncBlink);
+    win?.addEventListener("codexhost:window-hidden-change", syncBlink);
     return () => {
+      doc.removeEventListener("visibilitychange", syncBlink);
+      win?.removeEventListener("focus", syncBlink);
+      win?.removeEventListener("blur", syncBlink);
+      win?.removeEventListener("codexhost:window-hidden-change", syncBlink);
       observer.disconnect();
       submission.current?.abort();
       input.dispose();
@@ -278,6 +303,7 @@ function TerminalScreen({
   useLayoutEffect(() => {
     const xterm = terminal.current!;
     xterm.options.disableStdin = !state.writable;
+    xterm.options.cursorBlink = shouldBlinkCursor(visible, state.writable);
     if (mobile && xterm.textarea) xterm.textarea.readOnly = true;
     if (visible && state.writable && element.current?.clientWidth && element.current.clientHeight) {
       fitScreen(xterm, fit.current!, state, model);

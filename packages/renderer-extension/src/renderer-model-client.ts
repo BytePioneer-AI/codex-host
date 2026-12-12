@@ -241,6 +241,7 @@ import {
 } from "./renderer-installation-client.js";
 
 import {
+  createRendererReadRetry,
   createRendererRequestSender,
   isUnsupportedMethod,
   RendererMethodUnavailableError,
@@ -662,11 +663,26 @@ export function createRendererModelClient(
         }
       },
     );
-    if (remove)
+    const retry = createRendererReadRetry();
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      retry.reset();
+      remove?.();
+      if (subscriptionId) unwatch(subscriptionId);
+    };
+    const subscribe = () => {
       void manager
         .sendRequest(THREAD_TREE_WATCH_METHOD, {})
         .then((value) => {
-          const result = threadTreeWatchResultSchema.parse(value);
+          const parsed = threadTreeWatchResultSchema.safeParse(value);
+          if (!parsed.success) {
+            if (isRecord(value) && typeof value.subscriptionId === "string")
+              unwatch(value.subscriptionId);
+            if (!closed) retry.schedule(subscribe);
+            return;
+          }
+          const result = parsed.data;
           if (closed) {
             unwatch(result.subscriptionId);
             return;
@@ -675,13 +691,14 @@ export function createRendererModelClient(
           revision = result.snapshot.revision;
           receive(result.snapshot);
         })
-        .catch(() => remove());
-    return () => {
-      if (closed) return;
-      closed = true;
-      remove?.();
-      if (subscriptionId) unwatch(subscriptionId);
+        .catch((error: unknown) => {
+          if (closed || subscriptionId !== undefined) return;
+          if (isUnsupportedMethod(error, THREAD_TREE_WATCH_METHOD)) close();
+          else retry.schedule(subscribe);
+        });
     };
+    if (remove) subscribe();
+    return close;
   };
 
   const inspectHarness = async (

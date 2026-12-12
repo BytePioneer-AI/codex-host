@@ -3,6 +3,9 @@ import {
   HARNESS_LAUNCH_SETTINGS_GET_METHOD,
   HARNESS_LAUNCH_SETTINGS_SET_METHOD,
   HOST_EXTENSIONS_RPC,
+  THREAD_TREE_SNAPSHOT_METHOD,
+  THREAD_TREE_UNWATCH_METHOD,
+  THREAD_TREE_WATCH_METHOD,
   WEB_CONNECT_DEVICES_METHOD,
   harnessIdSchema,
   type HarnessAccountsChanged,
@@ -81,6 +84,56 @@ const inspection = {
 };
 
 describe("Renderer fixed Model request client", () => {
+  it("reestablishes the shared tree watch for current subscribers after a failed first WATCH", async () => {
+    vi.useFakeTimers();
+    const snapshot = (revision: number) => ({
+      subscriptionId: "shared",
+      snapshot: { revision, parents: {}, nodes: {}, truncated: false },
+    });
+    let publish: ((notification: unknown) => void) | undefined;
+    const sendRequest = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Host disconnected"))
+      .mockResolvedValueOnce(snapshot(1))
+      .mockResolvedValue({});
+    const client = createRendererModelClient([
+      {
+        sendRequest,
+        addNotificationCallback: (_method, receive) => {
+          publish = receive;
+          return () => {
+            publish = undefined;
+          };
+        },
+      },
+    ])!;
+    const first: number[] = [],
+      second: number[] = [];
+    const stopFirst = client.watchThreadTree!((tree) => first.push(tree.revision));
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const stopSecond = client.watchThreadTree!((tree) => second.push(tree.revision));
+      try {
+        await vi.advanceTimersByTimeAsync(30_000);
+        publish?.({ method: THREAD_TREE_SNAPSHOT_METHOD, params: snapshot(2) });
+        expect(first).toEqual([1, 2]);
+        expect(second).toEqual([1, 2]);
+        expect(
+          sendRequest.mock.calls.filter(([method]) => method === THREAD_TREE_WATCH_METHOD),
+        ).toHaveLength(2);
+      } finally {
+        stopSecond();
+      }
+    } finally {
+      stopFirst();
+      vi.useRealTimers();
+    }
+    expect(sendRequest).toHaveBeenLastCalledWith(THREAD_TREE_UNWATCH_METHOD, {
+      subscriptionId: "shared",
+    });
+    expect(publish).toBeUndefined();
+  });
+
   it("lists Host extensions and reports a stale selection revision without treating it as a save", async () => {
     const listing = {
       revision: 7,
@@ -731,8 +784,10 @@ describe("Renderer fixed Model request client", () => {
       "openHarnessWebUi",
       "openWeb",
       "patchHarnessPreferences",
+      "previewHandoffReturn",
       "readDelegationThread",
       "readDesktopThreadRoute",
+      "readHandoffChain",
       "readHostExtensionAsset",
       "readHostExtensionCatalogIcon",
       "readHostExtensionCatalogScreenshot",
@@ -741,6 +796,7 @@ describe("Renderer fixed Model request client", () => {
       "refreshCodexAccounts",
       "removeMacOsSigning",
       "requestWebConnectDevices",
+      "returnHandoff",
       "runtimeStatus",
       "selectThreadModel",
       "selectThreadPermissionMode",

@@ -5038,6 +5038,7 @@ it.each(["local", "peer"])(
         sourceThreadId: source,
         targetThread: { threadId: seat.threadId, harnessId },
         returnToFormerSeat: true,
+        handbackInjection: 7,
       });
       try {
         await vi.waitFor(() => expect(roomLocks.get(room.roomId)).not.toBe(manualLock));

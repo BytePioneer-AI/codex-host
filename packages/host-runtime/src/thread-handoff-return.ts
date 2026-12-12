@@ -99,7 +99,7 @@ export class ThreadHandoffReturns {
     });
   }
   startRecovery() {
-    if (this.host.notify) this.#recovery.start();
+    return this.host.notify ? this.#recovery.start() : Promise.resolve();
   }
   requestRecovery() {
     this.#recovery.request();

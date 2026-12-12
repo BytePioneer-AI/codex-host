@@ -14,6 +14,8 @@ import { ThreadHandoffReturns } from "../src/thread-handoff-return.js";
 const original = hostThreadIdSchema.parse("original");
 const next = hostThreadIdSchema.parse("next");
 const latest = hostThreadIdSchema.parse("latest");
+const controlTarget = hostThreadIdSchema.parse("control-original");
+const controlSource = hostThreadIdSchema.parse("control-source");
 const started = Date.now() - 10_000;
 const turn = (id: string, time: number): JsonObject => ({
   id,
@@ -29,10 +31,11 @@ async function actors() {
   const sessions = path.join(directory, "sessions");
   await mkdir(sessions);
   const nativeHistory = (id: string) => path.join(sessions, id + ".jsonl");
-  await writeFile(
-    nativeHistory(original),
-    JSON.stringify({ type: "session_meta", payload: { id: original } }) + "\n",
-  );
+  for (const id of [original, controlTarget])
+    await writeFile(
+      nativeHistory(id),
+      JSON.stringify({ type: "session_meta", payload: { id } }) + "\n",
+    );
   const turns = new Map([[next, [turn("first-flight-work", started + 1)]]]);
   const packets: string[] = [];
   const notices: string[] = [];
@@ -354,18 +357,32 @@ it("rejects an intermediate Turn that can finish while the Host is reading the l
 it("only restores published delivery at startup and never starts another injection", async () => {
   const h = await actors();
   try {
+    h.turns.set(controlSource, [turn("control-work", started + 1)]);
+    await h.service.link({
+      sourceThreadId: controlTarget,
+      targetThreadId: controlSource,
+      createdAtMs: started,
+      provider: "example-plugin",
+    });
+    h.failAt("mail");
+    await expect(
+      h.service.handback({ sourceThreadId: controlSource, targetThreadId: controlTarget }),
+    ).rejects.toThrow("was published");
+    const published = (await h.repository.getPendingThreadHandoffReturn(controlTarget))!;
     h.failAt("publication");
     await expect(h.service.handback(params)).rejects.toThrow("was injected");
     await h.restart();
-    h.service.startRecovery();
+    await h.service.startRecovery();
+    expect(h.notices).toEqual([published.operationId]);
+    expect((await h.service.chain({ threadId: original })).headThreadId).toBe(next);
     // An unpublished accepted packet still needs confirmation before changing the head.
     h.failAt("mail");
     await expect(h.service.handback(params)).rejects.toThrow("was published");
     await h.restart();
-    expect(h.notices).toEqual([]);
-    h.service.startRecovery();
-    await vi.waitFor(() => expect(h.notices).toHaveLength(1));
-    expect(h.packets).toHaveLength(1);
+    expect(h.notices).toEqual([published.operationId]);
+    await h.service.startRecovery();
+    expect(h.notices).toHaveLength(2);
+    expect(h.packets).toHaveLength(2);
     expect((await h.service.chain({ threadId: original })).headThreadId).toBe(original);
   } finally {
     await h.close();

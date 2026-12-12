@@ -18,11 +18,10 @@ export class PublishedHandbackRecovery {
     },
   ) {}
 
-  start() {
-    if (this.#abort) return;
+  start(): Promise<void> {
+    if (this.#abort) return this.#running ?? Promise.resolve();
     this.#abort = new AbortController();
-    if (this.#running) void this.#running.then(() => this.#schedule(0));
-    else this.#schedule(0);
+    return this.#run(this.#abort.signal);
   }
 
   request() {
@@ -45,14 +44,22 @@ export class PublishedHandbackRecovery {
     const signal = this.#abort.signal;
     this.#timer = setTimeout(() => {
       this.#timer = undefined;
-      this.#running = this.#scan(signal).then((failed) => {
-        this.#running = undefined;
+      void this.#run(signal);
+    }, delay).unref();
+  }
+
+  #run(signal: AbortSignal) {
+    const running: Promise<void> = (this.#running ?? Promise.resolve())
+      .then(() => !signal.aborted && this.#scan(signal))
+      .then((failed) => {
+        if (this.#running === running) this.#running = undefined;
         if (signal.aborted) return;
         if (failed || this.#requested) this.#schedule(failed ? this.#backoff : FIRST_RETRY_MS);
         this.#requested = false;
         this.#backoff = failed ? Math.min(this.#backoff * 2, 60_000) : FIRST_RETRY_MS;
       });
-    }, delay).unref();
+    this.#running = running;
+    return running;
   }
 
   async #scan(signal: AbortSignal) {

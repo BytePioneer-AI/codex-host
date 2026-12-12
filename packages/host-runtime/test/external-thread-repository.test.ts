@@ -322,7 +322,11 @@ describe("ExternalThreadRepository", () => {
       });
       expect(aligned.record.turnMappings[0]).toEqual(anchor);
       expect(aligned.record.turnMappings[1]?.hostTurnId).not.toBe(pending);
-      expect(aligned.record.turnMappings[2]).toEqual(mapping(pending, "user-native-turn"));
+      expect(aligned.turns[1]?.codexhostTurnOutcome).toEqual(snapshot.turns[1]?.outcome);
+      expect(aligned.record.turnMappings[2]).toEqual({
+        ...mapping(pending, "user-native-turn"),
+        liveOutcome: "succeeded",
+      });
       expect(aligned.record.turnTimes?.[pending]).toEqual(timing);
       expect(aligned.turns[2]).toMatchObject({ id: pending, startedAt: 2, completedAt: 3 });
     } finally {

@@ -882,7 +882,8 @@ it("preserves and reconciles a pending Turn across an interleaved autonomous wak
     const afterAData = (afterA.result as { data: Array<{ id: string }> }).data;
     expect(afterAData).toHaveLength(3);
     expect(afterAData[0]?.id).toBe(turnM);
-    expect(afterAData[2]?.id).toBe(turnA);
+    expect(afterAData[2]).toMatchObject({ id: turnA, status: "completed" });
+    expect(afterAData[2]).not.toHaveProperty("codexhostTurnOutcome");
     const wakeTurnId = afterAData[1]?.id;
 
     // Next: Turn A2 completes as identityPending without a native row yet, then Turn B commits and maps.

@@ -540,6 +540,7 @@ describe("delegation watch handoff", () => {
     const store = memoryStore([mail]);
     const api = runtime();
     const service = new DelegationWatchService(api, { store, pollIntervalMs: 100 });
+    const notify = vi.fn();
     const ack = Promise.withResolvers<void>();
     const send = api.send.getMockImplementation()!;
     api.send.mockImplementationOnce(async (input) => {
@@ -549,6 +550,9 @@ describe("delegation watch handoff", () => {
     try {
       const hold = await service.beginWatchRebind("old");
       await vi.advanceTimersByTimeAsync(100);
+      expect(service.suppressesTurnNotification("recipient", "sent", "completed", notify)).toBe(
+        true,
+      );
       const deadline = Date.now() + mail.watchAfterDelivery!.timeoutMs;
       store.save.mockRejectedValueOnce(new Error("receipt write failed"));
       ack.resolve();
@@ -557,6 +561,7 @@ describe("delegation watch handoff", () => {
         mailDelivered: true,
         watchAfterDelivery: { deadline },
       });
+      expect(notify.mock.calls).toEqual([["recipient", "sent", "completed"]]);
       expect(service.suppressesTurnNotification("recipient", "delivered", "completed")).toBe(false);
       expect(await hold.apply("new")).toMatchObject({ reboundWatches: [{ id: mail.id }] });
       hold.release();
@@ -931,6 +936,13 @@ describe("delegation watch handoff", () => {
       },
     };
     const service = new DelegationWatchService(api, { setStore, pollIntervalMs: 100 });
+    const notify = vi.fn();
+    const send = api.send.getMockImplementation()!;
+    api.send.mockImplementationOnce(async (input) => {
+      const result = await send(input);
+      service.suppressesTurnNotification(input.threadId, result.turnId, "completed", notify);
+      return result;
+    });
     const set = watchSetRecord({ notifyThreadId: "old", members: [{ threadId: "a" }] });
     try {
       await service.watchAll(set);
@@ -938,6 +950,7 @@ describe("delegation watch handoff", () => {
       service.nudge();
       await vi.advanceTimersByTimeAsync(2);
       await preSendStarted.promise;
+      expect(service.suppressesTurnNotification("old", "previous", "completed", notify)).toBe(true);
 
       const hold = await service.beginWatchRebind("old");
       expect(hold.items).toMatchObject([
@@ -969,6 +982,7 @@ describe("delegation watch handoff", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(api.send).toHaveBeenCalledTimes(1);
       expect(api.send.mock.calls[0]?.[0]).toMatchObject({ threadId: "new" });
+      expect(notify.mock.calls).toEqual([["new", "sent", "completed"]]);
     } finally {
       releasePreSend.resolve();
       service.close();

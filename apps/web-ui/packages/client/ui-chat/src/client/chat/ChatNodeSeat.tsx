@@ -16,7 +16,6 @@ import type { ChatNodeStore } from "../contract/snapshot.ts";
 import {
   TURN_PROCESS_INDEPENDENT_KINDS,
   isIndependentProcessTool,
-  turnProcessAlwaysOpen,
 } from "../contract/turn-process.ts";
 import { storedTurnProcessEntry } from "../stores.ts";
 import { useNearViewport } from "./near-viewport.ts";
@@ -294,8 +293,7 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
       ? storedEntry
       : undefined;
   const liveProcess = processPresentation !== undefined && !processPresentation.turnClosed;
-  const interleavedInput = processPresentation?.hasInterleavedInput === true;
-  const alwaysOpen = liveProcess || interleavedInput || turnProcessAlwaysOpen(routedNode);
+  const alwaysOpen = processPresentation?.alwaysOpen === true;
   const processOpen = alwaysOpen || processEntry !== undefined;
   const setOpen = useCallback(
     (open: boolean) => {
@@ -339,16 +337,15 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
         ? undefined
         : {
             spec: processSpec,
-            foldable,
+            foldable: foldable && !alwaysOpen,
             hasContent:
-              !interleavedInput &&
-              (processPresentation?.hasExternalProcess === true || processSpec.inlineReasoning),
+              processPresentation?.hasExternalProcess === true || processSpec.inlineReasoning,
             open: processOpen,
             setOpen,
           },
     [
       foldable,
-      interleavedInput,
+      alwaysOpen,
       processOpen,
       processSpec,
       processPresentation?.hasExternalProcess,

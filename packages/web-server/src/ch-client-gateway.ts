@@ -25,6 +25,7 @@ import {
   PEER_DELEGATION_CHANNEL_METHOD,
   PEER_WATCH_NUDGE_METHOD,
   RELATED_THREADS_HOST_READ_METHOD,
+  WATCH_SETS_HOST_LIST_METHOD,
   PRODUCT_TELEMETRY_SET_METHOD,
   PRODUCT_TELEMETRY_SIGNAL_METHOD,
 } from "@codexhost/shared-contracts";
@@ -132,10 +133,11 @@ export async function serveChClientGateway(
           (event.type === "roles-changed" && !supportsRoles) ||
           (event.type === "group-turn-notification" && !supportsGroupTurnNotifications) ||
           (event.type === "harness-accounts-changed" && !supportsHarnessAccountsChanged) ||
+          event.type === "watch-sets-changed" ||
           (event.type === "related-threads-changed" && !supportsRelatedThreadsChanged);
         const frame = !hidden
           ? event
-          : event.type === "related-threads-changed"
+          : event.type === "related-threads-changed" || event.type === "watch-sets-changed"
             ? { type: "projects-changed", cursor: event.cursor }
             : { type: "hello", version: 1, cursor: event.cursor, reset: true };
         response.write(JSON.stringify(frame) + "\n");
@@ -166,6 +168,12 @@ export async function serveChClientGateway(
     if (!value || typeof value !== "object" || Array.isArray(value))
       throw new Error("Expected a request object");
     const input = value as Record<string, unknown>;
+    if (route === "/v1/rpc" && input.method === WATCH_SETS_HOST_LIST_METHOD) {
+      await reply(403, {
+        error: { code: -32601, message: "Watch set listing is internal to the Web server" },
+      });
+      return;
+    }
     if (route === "/v1/snapshot" && typeof input.threadId === "string") {
       const { threadId, ...options } = clientSnapshotRequestSchema.parse(input);
       await reply(200, { result: await channel.snapshot(threadId, options) });

@@ -1,0 +1,81 @@
+export const WATCH_SETS_LOCALE_NS = "codexhost.watchSets" as const;
+
+declare module "@deepseek-ai/dsh-client-ui-slots" {
+  interface LocaleNamespaceMap {
+    [WATCH_SETS_LOCALE_NS]: WatchSetsLocaleKey;
+  }
+}
+
+export const en = {
+  "region.label": "Delegated wave progress",
+  "summary.completed": "{completed}/{total} completed",
+  "summary.running": "{count} running",
+  "summary.pending": "{count} pending",
+  "summary.needsInput": "{count} needs reply",
+  "summary.failed": "{count} failed",
+  "summary.interrupted": "{count} stopped",
+  "progress.label": "{completed} of {total} completed",
+  "action.expand": "Expand wave details",
+  "action.collapse": "Collapse wave details",
+  "action.dismiss": "Dismiss completed wave",
+  "action.openMember": "Open {title}",
+  "delivery.pendingDelivery": "Delivering",
+  "delivery.inFlight": "Delivering",
+  "delivery.delivered": "Delivered",
+  "delivery.settled": "Finished",
+  "delivery.revoked": "Cancelled",
+  "delivery.undeliverable": "Delivery failed",
+  "delivery.deliveryUnknown": "Delivery uncertain",
+  "reason.watchTimedOut": "Timed out",
+  "member.state.pending": "Pending",
+  "member.state.running": "Running",
+  "member.state.completed": "Completed",
+  "member.state.failed": "Failed",
+  "member.state.interrupted": "Interrupted",
+  "member.state.needsInput": "Needs reply",
+  "member.state.timedOut": "Timed out",
+  "member.state.unreadable": "Unreadable",
+  "member.state.notFound": "Not found",
+  "member.state.cancelled": "Cancelled",
+  "elapsed.seconds": "{seconds}s",
+  "elapsed.minutes": "{minutes}m {seconds}s",
+  "elapsed.hours": "{hours}h {minutes}m",
+} as const;
+
+export type WatchSetsLocaleKey = keyof typeof en;
+
+export const zh: Record<WatchSetsLocaleKey, string> = {
+  "region.label": "委派波次进度",
+  "summary.completed": "{completed}/{total} 已完成",
+  "summary.running": "{count} 进行中",
+  "summary.pending": "{count} 等待中",
+  "summary.needsInput": "{count} 待回复",
+  "summary.failed": "{count} 失败",
+  "summary.interrupted": "{count} 已停止",
+  "progress.label": "已完成 {completed}/{total}",
+  "action.expand": "展开波次详情",
+  "action.collapse": "收起波次详情",
+  "action.dismiss": "关闭已完成波次",
+  "action.openMember": "打开 {title}",
+  "delivery.pendingDelivery": "汇总中",
+  "delivery.inFlight": "汇总中",
+  "delivery.delivered": "已汇总",
+  "delivery.settled": "已结束",
+  "delivery.revoked": "已取消",
+  "delivery.undeliverable": "汇总失败",
+  "delivery.deliveryUnknown": "状态未知",
+  "reason.watchTimedOut": "已超时",
+  "member.state.pending": "等待中",
+  "member.state.running": "进行中",
+  "member.state.completed": "已完成",
+  "member.state.failed": "失败",
+  "member.state.interrupted": "已中断",
+  "member.state.needsInput": "待回复",
+  "member.state.timedOut": "已超时",
+  "member.state.unreadable": "不可读",
+  "member.state.notFound": "未找到",
+  "member.state.cancelled": "已取消",
+  "elapsed.seconds": "{seconds}s",
+  "elapsed.minutes": "{minutes}m {seconds}s",
+  "elapsed.hours": "{hours}h {minutes}m",
+};

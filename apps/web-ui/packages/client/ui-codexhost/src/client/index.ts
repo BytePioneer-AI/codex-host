@@ -25,6 +25,7 @@ import {
 import {
   HARNESS_ACCOUNTS_CHANGED_METHOD,
   RELATED_THREADS_CHANGED_EVENT,
+  WATCH_SETS_CHANGED_EVENT,
 } from "@codexhost/shared-contracts/constants";
 import type {
   AgentRole,
@@ -114,6 +115,17 @@ import {
   zh as relatedThreadsZh,
 } from "./related-threads/related-threads-locales.ts";
 import { RelatedThreadsStore } from "./related-threads/related-threads-store.ts";
+import { parseWatchSetsChangedEvent } from "./watch-sets/watch-sets-api.ts";
+import {
+  en as watchSetsEn,
+  WATCH_SETS_LOCALE_NS,
+  zh as watchSetsZh,
+} from "./watch-sets/watch-sets-locales.ts";
+import { bindWatchSetsReconnect, WatchSetsStore } from "./watch-sets/watch-sets-store.ts";
+import {
+  WatchSetProgressDock,
+  type WatchSetProgressDockInjected,
+} from "./watch-sets/WatchSetProgressDock.tsx";
 import { chatFileMentions } from "./file-mentions.ts";
 import {
   LazyDocumentDownloadAction,
@@ -651,6 +663,42 @@ export function apply(ctx: ClientContext): void {
       }),
     "ui-codexhost: refresh related-threads on host changes",
   );
+  const watchSetsStore = new WatchSetsStore();
+  ctx.effect(
+    () =>
+      ctx.locale.register(WATCH_SETS_LOCALE_NS, {
+        zh: watchSetsZh,
+        en: watchSetsEn,
+      }),
+    "ui-codexhost: watch-sets dictionaries",
+  );
+  ctx.effect(() => () => watchSetsStore.dispose(), "ui-codexhost: watch-sets store");
+  ctx.effect(
+    () =>
+      ctx.remote.$on(WATCH_SETS_CHANGED_EVENT, (raw: unknown) => {
+        const payload = parseWatchSetsChangedEvent(raw);
+        if (payload !== undefined) watchSetsStore.handleServerChanged(payload);
+      }),
+    "ui-codexhost: refresh watch-sets on host changes",
+  );
+  ctx.effect(
+    () =>
+      bindWatchSetsReconnect(watchSetsStore, {
+        connection: ctx.get("connection") as ConnectionHandle | undefined,
+        onConnectionReset: (listener) => ctx.on("connection/reset", listener),
+      }),
+    "ui-codexhost: refresh watch-sets on reconnect",
+  );
+  ctx.effect(() => {
+    if (typeof document === "undefined") return () => {};
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        watchSetsStore.handleVisibilityChange(true);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, "ui-codexhost: refresh watch-sets on visibility change");
   let relatedController: RelatedThreadsController | undefined;
   let pendingRelatedAside: { target: RelatedThreadTarget; navigation: AbortSignal } | undefined;
   const showRelatedUnavailable = (offline = false): void => {
@@ -1973,6 +2021,32 @@ export function apply(ctx: ClientContext): void {
         inject: () => ({ navigation: ctx.uiWorkspace }),
       },
       SessionOpeningNotice,
+    ),
+  );
+  ctx.slots.inject("conversation.input.dock", () =>
+    ctx.slots.register(
+      {
+        name: "conversation.input.dock",
+        id: "codexhost.watch-set-progress",
+        order: 5,
+        locale: WATCH_SETS_LOCALE_NS,
+        inject: (): WatchSetProgressDockInjected => ({
+          store: watchSetsStore,
+          sessionsList: ctx.sessions.list,
+          relatedStore,
+          openRelatedAside: (target) => {
+            if (relatedController !== undefined) relatedController.openAside(target);
+            else openRelated(target, ctx.layout.beginNavigation());
+          },
+          navigateRelated: (threadId) => {
+            navigateRelated(threadId);
+          },
+          openSession: (sessionId) => {
+            face.openSession(sessionId);
+          },
+        }),
+      },
+      WatchSetProgressDock,
     ),
   );
   ctx.slots.inject("conversation.input.dock", () =>

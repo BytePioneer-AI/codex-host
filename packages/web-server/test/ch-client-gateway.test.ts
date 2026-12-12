@@ -26,6 +26,8 @@ import {
   PEER_WATCH_NUDGE_METHOD,
   RELATED_THREADS_CHANGED_CAPABILITY,
   RELATED_THREADS_HOST_READ_METHOD,
+  WATCH_SETS_CHANGED_CAPABILITY,
+  WATCH_SETS_HOST_LIST_METHOD,
   THREAD_SECTION_CAPABILITY,
   clientChannelEventSchema,
   harnessIdSchema,
@@ -636,7 +638,7 @@ it("gates harness-accounts-changed behind harnessAccountsChangedV1", async (t) =
   assert.deepEqual(capableFrames.slice(1), [event, changed]);
 });
 
-it("gates related-threads-changed behind relatedThreadsChangedV1", async (t) => {
+it("gates related thread changes and always hides watch set changes on the public stream", async (t) => {
   const host = new FakeChChannel();
   const server = createServer((request, response) => {
     void serveChClientGateway(host, request, response);
@@ -653,7 +655,10 @@ it("gates related-threads-changed behind relatedThreadsChangedV1", async (t) => 
   const options = { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5_000)]) };
   const [legacy, capable] = await Promise.all([
     fetch(url, options),
-    fetch(`${url}?${RELATED_THREADS_CHANGED_CAPABILITY}=1`, options),
+    fetch(
+      `${url}?${RELATED_THREADS_CHANGED_CAPABILITY}=1&${WATCH_SETS_CHANGED_CAPABILITY}=1`,
+      options,
+    ),
   ]);
   const cursor = { epoch: host.epoch, sequence: ++host.sequence };
   const event = {
@@ -664,20 +669,28 @@ it("gates related-threads-changed behind relatedThreadsChangedV1", async (t) => 
     childId: "child-1",
   };
   for (const listener of host.listeners) listener(event);
+  const watchCursor = { epoch: host.epoch, sequence: ++host.sequence };
+  for (const listener of host.listeners)
+    listener({
+      type: "watch-sets-changed",
+      cursor: watchCursor,
+      threadId: "private-parent",
+    });
+  const hidden = { type: "projects-changed", cursor: watchCursor };
   host.changed("shared", "thread/name/updated");
   const changed = {
     type: "changed",
-    cursor: { epoch: host.epoch, sequence: cursor.sequence + 1 },
+    cursor: { epoch: host.epoch, sequence: watchCursor.sequence + 1 },
     threadId: "shared",
     method: "thread/name/updated",
   };
 
-  async function readThree(response: Response) {
+  async function readFour(response: Response) {
     assert.equal(response.status, 200);
     const reader = defined(response.body).pipeThrough(new TextDecoderStream()).getReader();
     try {
       let text = "";
-      while (text.split("\n").length <= 3) {
+      while (text.split("\n").length <= 4) {
         const next = await reader.read();
         assert.equal(next.done, false);
         text += next.value;
@@ -691,9 +704,9 @@ it("gates related-threads-changed behind relatedThreadsChangedV1", async (t) => 
     }
   }
 
-  const [legacyFrames, capableFrames] = await Promise.all([readThree(legacy), readThree(capable)]);
-  assert.deepEqual(legacyFrames.slice(1), [{ type: "projects-changed", cursor }, changed]);
-  assert.deepEqual(capableFrames.slice(1), [event, changed]);
+  const [legacyFrames, capableFrames] = await Promise.all([readFour(legacy), readFour(capable)]);
+  assert.deepEqual(legacyFrames.slice(1), [{ type: "projects-changed", cursor }, hidden, changed]);
+  assert.deepEqual(capableFrames.slice(1), [event, hidden, changed]);
 });
 
 it("preserves numeric Host errors on every native client operation", async (t) => {
@@ -751,6 +764,12 @@ it("preserves numeric Host errors on every native client operation", async (t) =
   });
   assert.equal(deniedPeerWatchNudge.status, 403);
   assert.match(await deniedPeerWatchNudge.text(), /internal to the Web server/u);
+  const deniedWatchSets = await fetch(`${base}/rpc`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ method: WATCH_SETS_HOST_LIST_METHOD, params: { threadId: "parent-1" } }),
+  });
+  assert.equal(deniedWatchSets.status, 403);
   const deniedRelatedRead = await fetch(`${base}/rpc`, {
     method: "POST",
     headers: { "content-type": "application/json" },

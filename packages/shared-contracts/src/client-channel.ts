@@ -89,6 +89,7 @@ export const AGENT_ROLES_CAPABILITY = "agentRolesV1";
 export const GROUP_TURN_NOTIFICATIONS_CAPABILITY = "groupTurnNotificationsV1";
 export const HARNESS_ACCOUNTS_CHANGED_CAPABILITY = "harnessAccountsChangedV1";
 export const RELATED_THREADS_CHANGED_CAPABILITY = "relatedThreadsChangedV1";
+export const WATCH_SETS_CHANGED_CAPABILITY = "watchSetsChangedV1";
 export const LIVE_DELTA_CAPABILITY = "liveDeltaV1";
 const threadSectionName = z.string().trim().min(1);
 const threadSectionId = z.string().min(1);
@@ -442,6 +443,11 @@ export const clientChannelEventSchema = z.discriminatedUnion("type", [
     parentId: z.string().min(1),
     kind: relatedThreadKindSchema,
     childId: z.string().min(1).optional(),
+  }),
+  z.object({
+    type: z.literal("watch-sets-changed"),
+    cursor: clientChannelCursorSchema,
+    threadId: z.string().min(1),
   }),
 ]);
 export type ClientChannelEvent = z.infer<typeof clientChannelEventSchema>;

@@ -49,7 +49,7 @@ HTTP 与 MCP 的以下参数及 JSON 结果和 CLI 对齐（HTTP 用 `threadId`�
 | HTTP | MCP | 参数与结果 |
 | --- | --- | --- |
 | `POST /v1/thread/send` | `thread_send` | `message`、可选布尔值 `interrupt`、`steer` 与 `mailbox`、`watch` 及正整数 `watchTimeoutMs` |
-| `POST /v1/thread/handoff/return` | `thread_handback` | `sourceThreadId` 把进展交回给 `targetThreadId`。可选 `lastTurnId` 和 `rebindGroupMembers`，需要 `dispatch` 权限 |
+| `POST /v1/thread/handoff/return` | `thread_handback` | `sourceThreadId` 把进展交回给 `targetThreadId`。可选 `lastTurnId`、`rebindGroupMembers` 和 `rebindWatches`。启用 `rebindWatches` 时返回已搬运、已在途和失败的清单，需要 `dispatch` 权限 |
 | `POST /v1/thread/handoff/link` | `thread_handoff_link` | 插件提供 `sourceThreadId`、`targetThreadId`、`provider` 和可选的 `createdAtMs` 登记交接，需要 `dispatch` 权限 |
 | `POST /v1/thread/handoff/unlink` | `thread_handoff_unlink` | 按 `targetThreadId` 和 `provider` 撤下该插件登记的交接，需要 `dispatch` 权限 |
 | `POST /v1/thread/handoff/chain` | `thread_handoff_chain` | 传入本机 Thread，返回主对话、成员和连线，`read` 权限即可使用 |

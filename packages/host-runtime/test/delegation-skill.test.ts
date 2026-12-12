@@ -127,7 +127,7 @@ describe("delegation Skill installation", () => {
   });
 
   it("scopes delegation requests to CodexHost and points execution to the authoritative help", () => {
-    expect(CODEXHOST_DELEGATION_SKILL).toContain("version: 18");
+    expect(CODEXHOST_DELEGATION_SKILL).toContain("version: 19");
     expect(CODEXHOST_DELEGATION_SKILL).toContain("Use in a CodexHost-managed session");
     expect(CODEXHOST_DELEGATION_SKILL).toContain(
       "when the user explicitly requests\n  delegation or Thread operations through the codexhost CLI bridge",

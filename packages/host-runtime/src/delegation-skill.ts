@@ -3,7 +3,7 @@ import { mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-const SKILL_VERSION = 18;
+const SKILL_VERSION = 19;
 export const DELEGATION_SKILL_NAME = "codexhost-delegation";
 const SKILL_RELATIVE_PATH = path.join("skills", DELEGATION_SKILL_NAME, "SKILL.md");
 const PREVIOUS_MANAGED_DIGESTS: readonly string[] = [
@@ -41,6 +41,8 @@ const PREVIOUS_MANAGED_DIGESTS: readonly string[] = [
   "112f34807620f49b327f32d34345c100f9bea5515602acdc71592f7021c0ebf4",
   // v17, before returning work to an earlier Thread.
   "34b5b56407818aa394d91fc3362c2e28a88bdb16242e43bf612dced6872e8c72",
+  // v18, before optional watch transfer on handback.
+  "ac5cb615b609839c754f9a98032a7c4df8e076a27c8a0d117ba5b840a4a11393",
 ];
 
 export const CODEXHOST_DELEGATION_SKILL = `---
@@ -95,7 +97,10 @@ Keep requests to view or summarize a session read-only.
 When the user asks to return work to an earlier Thread in the same local
 handoff chain, run \`codexhost thread handback <source> --to <target>\`. The
 source is the Thread carrying the latest progress. The target receives that
-progress and resumes on its next message.
+progress and resumes on its next message. Add \`--rebind-watches\` when the
+user also wants the target to receive the source's active subscriptions.
+Check \`inFlightWatches\` and \`watchRebindFailures\` for sends already in flight
+and transfers that could not be confirmed.
 
 In a CodexHost-managed session, \`codexhost delegate start\` already enables
 thread watch by default (no need to pass \`--watch true\`). Check the returned

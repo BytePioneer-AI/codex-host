@@ -224,8 +224,15 @@ export function compactDelegationOutput(
       };
     }
     case "thread handback": {
-      const { threadId, handoffReturn, reboundGroups, groupRebindFailures } =
-        body as ThreadHandoffReturnResult;
+      const {
+        threadId,
+        handoffReturn,
+        reboundGroups,
+        groupRebindFailures,
+        reboundWatches,
+        inFlightWatches,
+        watchRebindFailures,
+      } = body as ThreadHandoffReturnResult;
       return {
         thread: threadLink(threadId),
         source: threadLink(handoffReturn.sourceThreadId),
@@ -233,6 +240,9 @@ export function compactDelegationOutput(
         omittedTurns: handoffReturn.omittedTurns,
         ...(reboundGroups ? { reboundGroups } : {}),
         ...(groupRebindFailures ? { groupRebindFailures } : {}),
+        ...(reboundWatches ? { reboundWatches } : {}),
+        ...(inFlightWatches ? { inFlightWatches } : {}),
+        ...(watchRebindFailures ? { watchRebindFailures } : {}),
       };
     }
     case "thread send": {

@@ -14,6 +14,7 @@ const BOOLEAN_SWITCH_OPTIONS: ReadonlySet<string> = new Set(["--interrupt", "--n
 /** Boolean options that are `true` alone and take `true`/`false` only when that word follows. */
 const BOOLEAN_VALUE_OR_SWITCH_OPTIONS: ReadonlySet<string> = new Set([
   "--rebind-group-members",
+  "--rebind-watches",
   "--refresh",
   "--refresh-account",
 ]);

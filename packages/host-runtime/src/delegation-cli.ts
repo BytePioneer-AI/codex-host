@@ -755,7 +755,12 @@ export async function runDelegationCli(input: {
       return 0;
     }
     if (group === "thread" && command === "handback") {
-      rejectUnknown(parsed, ["--to", "--last-turn-id", "--rebind-group-members"]);
+      rejectUnknown(parsed, [
+        "--to",
+        "--last-turn-id",
+        "--rebind-group-members",
+        "--rebind-watches",
+      ]);
       const [source] = parsed.positionals;
       const target = value(parsed, "--to");
       if (parsed.positionals.length !== 1 || !source || !target)
@@ -773,6 +778,7 @@ export async function runDelegationCli(input: {
             targetThreadId: localHandoffThreadId(target),
             lastTurnId: value(parsed, "--last-turn-id"),
             rebindGroupMembers: optionalBoolean(parsed, "--rebind-group-members"),
+            ...(optionalBoolean(parsed, "--rebind-watches") ? { rebindWatches: true } : {}),
           },
           ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
         }),

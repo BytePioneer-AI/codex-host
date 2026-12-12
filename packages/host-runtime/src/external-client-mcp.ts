@@ -374,6 +374,11 @@ const TOOLS: Tool[] = [
           type: "boolean",
           description: "Restore the target Thread's original group seats",
         },
+        rebindWatches: {
+          type: "boolean",
+          description:
+            "Move active subscriptions to the target (default false). Notifications already being sent stay with the source.",
+        },
       },
       required: ["sourceThreadId", "targetThreadId"],
     },

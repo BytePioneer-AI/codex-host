@@ -85,9 +85,9 @@ In a managed session (Host Runtime credentials with a calling Thread), --watch d
 --ref records where the work came from, such as an issue URL; repeat it for several. Absolute URIs only, at most 16 per Thread; credentials in a URI are removed. A child inherits its parent Thread's references.
 An external client that omits --parent-thread starts the work as itself (parent client:<name>) and must pass --cwd.
 The response confirms cwd and parent. Use its Thread reference with thread read, wait, send, cancel, or watch.`,
-  "thread handback": `codexhost thread handback <source> --to <target> [--last-turn-id <id>] [--rebind-group-members [true|false]] [--format json|compact|text]
-把本机交接链上的最新进展交回给较早的空闲对话。目标重新成为主对话，下次发送消息时继续工作。--last-turn-id 校验来源的最后一轮，包括已中断或失败的轮次。--rebind-group-members 同步换回目标原有的群聊座位。
-Return progress since the last handoff to an earlier idle Thread in the same local chain. The target becomes the head and resumes work on its next message. --last-turn-id checks the last source Turn, including an interrupted or failed Turn. --rebind-group-members also restores the target's original group seats.`,
+  "thread handback": `codexhost thread handback <source> --to <target> [--last-turn-id <id>] [--rebind-group-members [true|false]] [--rebind-watches [true|false]] [--format json|compact|text]
+把本机交接链上的最新进展交回给较早的空闲对话。目标重新成为主对话，下次发送消息时继续工作。--last-turn-id 校验来源的最后一轮，包括已中断或失败的轮次。--rebind-group-members 同步换回目标原有的群聊座位。--rebind-watches 将来源的活动订阅转给目标，默认关闭。已经开始投递的通知保留在来源。
+Return progress since the last handoff to an earlier idle Thread in the same local chain. The target becomes the head and resumes work on its next message. --last-turn-id checks the last source Turn, including an interrupted or failed Turn. --rebind-group-members also restores the target's original group seats. --rebind-watches moves active subscriptions to the target and defaults to false. Notifications already being sent stay with the source.`,
   "thread send": `codexhost thread send <thread> (--message <text> | --message-file <path|->) [--host <hostId>] [--interrupt] [--steer true|false] [--mailbox true|false] [--watch true|false] [--watch-timeout-ms <n>] [--format json|compact|text]
 Start a new Turn in a writable Thread and return after submission. Accepts thread://<id>?hostId=<encoded-host-id> or --host <remote-peer:id> for paired Peers.
 A Desktop SSH link also works from a Codex or external Harness Thread when the Runtime confirms that the caller is running on the same SSH Host. Use a local Thread ID for --watch on that Host.

@@ -89,7 +89,10 @@ import {
 } from "./lock-file.js";
 
 import { MappingStoreError } from "./mapping-store-error.js";
-import type { HandoffReturnContext } from "./pending-handoff-returns.js";
+import type {
+  HandoffReturnContext,
+  HandoffReturnPublishOptions,
+} from "./pending-handoff-returns.js";
 import { ThreadHandoffLinks } from "./thread-handoff-links.js";
 
 export { MappingStoreError, type MappingStoreErrorCode } from "./mapping-store-error.js";
@@ -1602,9 +1605,12 @@ export class MappingStore {
     return this.#groupRooms.get(roomId);
   }
 
-  async saveGroupRoom(room: GroupRoom): Promise<GroupRoom> {
+  async saveGroupRoom(room: GroupRoom, beforePublish?: () => void): Promise<GroupRoom> {
     this.#requireInitialized();
-    return this.#enqueue(() => this.#groupRooms.save(room));
+    return this.#enqueue(() => {
+      beforePublish?.();
+      return this.#groupRooms.save(room);
+    });
   }
 
   async deleteGroupRoom(roomId: string): Promise<boolean> {
@@ -1672,12 +1678,31 @@ export class MappingStore {
     return this.#handoffLinks.pendingReturn(targetThreadId);
   }
 
+  async listSupersededThreadHandoffReturns(targetThreadId: HostThreadId) {
+    this.#requireInitialized();
+    await this.#globalWriteTail;
+    return this.#handoffLinks.supersededReturns(targetThreadId);
+  }
+
+  async finishThreadHandoffReturn(...args: Parameters<ThreadHandoffLinks["finishReturn"]>) {
+    this.#requireInitialized();
+    await this.#globalWriteTail;
+    return this.#handoffLinks.finishReturn(...args);
+  }
+
+  async listPublishedHandoffEffectTargets() {
+    this.#requireInitialized();
+    await this.#globalWriteTail;
+    return this.#handoffLinks.publishedEffectTargets();
+  }
+
   async saveThreadHandoffReturn(
     targetThreadId: HostThreadId,
     handback: ThreadHandoffReturnMetadata,
     inject?: (operationId: string) => Promise<number | void>,
     context?: HandoffReturnContext,
     confirmedOperationId?: string,
+    options?: HandoffReturnPublishOptions,
   ): Promise<number | undefined> {
     this.#requireInitialized();
     let position: number | undefined;
@@ -1688,6 +1713,7 @@ export class MappingStore {
         inject,
         context,
         confirmedOperationId,
+        options,
       );
     });
     return position;

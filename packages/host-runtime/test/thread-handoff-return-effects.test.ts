@@ -1,0 +1,421 @@
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import type { JsonObject } from "@codexhost/protocol-core";
+import { MappingStore } from "@codexhost/mapping-store";
+import { harnessIdSchema, hostThreadIdSchema } from "@codexhost/shared-contracts";
+import { expect, it, vi } from "vitest";
+import { DelegationWatchService } from "../src/delegation-watch.js";
+import { ExternalThreadRepository } from "../src/external-thread-repository.js";
+import { GroupRoomHost } from "../src/group-room-host.js";
+import { ThreadHandoffReturns } from "../src/thread-handoff-return.js";
+
+const original = hostThreadIdSchema.parse("original");
+const next = hostThreadIdSchema.parse("next");
+const latest = hostThreadIdSchema.parse("latest");
+const started = Date.now() - 10_000;
+const turn = (id: string, time: number): JsonObject => ({
+  id,
+  status: "completed",
+  completedAtMs: time,
+  items: [{ type: "agentMessage", phase: "final", text: id }],
+});
+const params = { sourceThreadId: next, targetThreadId: original };
+
+async function actors() {
+  const directory = await mkdtemp(path.join(tmpdir(), "handback-effects-"));
+  const links = path.join(directory, "handoffs", "links.json");
+  const turns = new Map([[next, [turn("first-flight-work", started + 1)]]]);
+  const packets: string[] = [];
+  const notices: string[] = [];
+  const archived = new Set<string>();
+  const roomLocks = new Map<string, Promise<unknown>>();
+  let beforeReply: (() => Promise<void>) | undefined;
+  const watches = new DelegationWatchService({
+    read: async ({ threadId }) => ({
+      threadId,
+      harnessId: "pi",
+      status: "running",
+      turn: null,
+      progress: [],
+      result: { availability: "pending" },
+    }),
+    send: async () => {
+      throw Error("Unexpected automatic Turn");
+    },
+  });
+  let fail: "publication" | "after publication" | "mail" | undefined;
+  async function openHost() {
+    const repository = new ExternalThreadRepository(new MappingStore({ directory }));
+    await repository.initialize();
+    const groups = new GroupRoomHost({
+      store: repository,
+      roomLocks,
+      getRole: async () => null,
+      getThread: async (threadId) => ({ threadId, harnessId: harnessIdSchema.parse("codex") }),
+      createThread: async () => {
+        throw Error("Unexpected creation");
+      },
+      startTurn: async () => null,
+      activeTurn: () => undefined,
+      changed() {},
+      diagnose() {},
+    });
+    const service = new ThreadHandoffReturns({
+      repository,
+      groups,
+      watchRebindRegistry: watches,
+      reservations: new Map(),
+      local: async () => true,
+      history: async (threadId) => ({
+        threadId,
+        cwd: "",
+        harnessId: harnessIdSchema.parse("codex"),
+        archived: archived.has(threadId),
+        busy: false,
+        turns: turns.get(threadId) ?? [],
+      }),
+      children: async () => [],
+      nativeRollout: async () => undefined,
+      inject: async (_target, packet) => {
+        packets.push(packet);
+        await beforeReply?.();
+        if (fail === "publication") {
+          await rename(links, links + ".prior");
+          await mkdir(links);
+        }
+      },
+      changed() {
+        if (fail === "after publication") throw new Error("Host stopped after publication");
+      },
+      notify: async (_source, _target, operationId) => {
+        if (fail === "mail") throw new Error("Mailbox storage unavailable");
+        notices.push(operationId);
+      },
+      diagnose() {},
+    });
+    return {
+      service,
+      repository,
+      groups,
+      close: async () => {
+        await service.stopRecovery();
+        groups.close();
+        await repository.close();
+      },
+    };
+  }
+  let host = await openHost();
+  await host.service.link({
+    sourceThreadId: original,
+    targetThreadId: next,
+    createdAtMs: started,
+    provider: "example-plugin",
+  });
+  return {
+    directory,
+    archived,
+    roomLocks,
+    get repository() {
+      return host.repository;
+    },
+    setBeforeReply(fn: () => Promise<void>) {
+      beforeReply = fn;
+    },
+    get service() {
+      return host.service;
+    },
+    get groups() {
+      return host.groups;
+    },
+    watches,
+    packets,
+    notices,
+    turns,
+    failAt(value?: typeof fail) {
+      fail = value;
+    },
+    async restart() {
+      await host.close();
+      if (fail === "publication") {
+        await rm(links, { recursive: true });
+        await rename(links + ".prior", links);
+      }
+      fail = undefined;
+      host = await openHost();
+    },
+    async close() {
+      watches.close();
+      await host.close();
+      await rm(directory, { recursive: true, force: true });
+    },
+  };
+}
+
+it.each(["current", "legacy"] as const)(
+  "retires an accepted %s journal without replaying its progress in the next head's packet",
+  async (format) => {
+    const h = await actors();
+    try {
+      h.failAt("publication");
+      await expect(h.service.handback(params)).rejects.toThrow("was injected");
+      if (format === "legacy") {
+        const storeDir = path.join(h.directory, "handoffs");
+        const journal = path.join(
+          storeDir,
+          (await readdir(storeDir)).find((name) => name.startsWith("pending-return-"))!,
+        );
+        const value = JSON.parse(await readFile(journal, "utf8"));
+        delete value.context.includedProgress;
+        delete value.context.finishEffects;
+        delete value.context.previewRevision;
+        await writeFile(journal, JSON.stringify(value));
+      }
+      await h.restart();
+      const advanced = Date.now();
+      h.turns.set(latest, [turn("last-flight-work", advanced + 1)]);
+      await h.service.link({
+        sourceThreadId: next,
+        targetThreadId: latest,
+        createdAtMs: advanced,
+        provider: "example-plugin",
+      });
+      await expect(h.service.handback(params)).rejects.toMatchObject({ code: "CONFLICT" });
+      const request = { sourceThreadId: latest, targetThreadId: original };
+      const preview = await h.service.preview(request);
+      expect(preview.handoffReturn.preview).toContain("last-flight-work");
+      expect(preview.handoffReturn.preview).not.toContain("first-flight-work");
+      expect((await h.service.chain({ threadId: original })).headThreadId).toBe(latest);
+      await h.service.handback({ ...request, previewRevision: preview.previewRevision });
+      expect(h.packets).toEqual([
+        expect.stringContaining("first-flight-work"),
+        preview.handoffReturn.preview,
+      ]);
+      expect(
+        (await h.service.chain({ threadId: original })).links.filter((l) => l.kind === "return"),
+      ).toMatchObject([{ sourceThreadId: latest, targetThreadId: original }]);
+      await h.restart();
+      const [evidence] = await h.repository.listSupersededThreadHandoffReturns(original);
+      expect(evidence).toMatchObject({
+        handoffReturn: { sourceThreadId: next, preview: h.packets[0] },
+        receipt: {},
+      });
+    } finally {
+      await h.close();
+    }
+  },
+);
+
+it.each(["publication", "after publication"] as const)(
+  "keeps accepted progress and effects pending on an archived target after a fault at %s",
+  async (fault) => {
+    const h = await actors();
+    try {
+      const request = { ...params, rebindWatches: true };
+      await h.watches.watch({ threadId: "child", notifyThreadId: next, timeoutMs: 60_000 });
+      h.failAt(fault);
+      await expect(h.service.handback(request)).rejects.toThrow();
+      await h.restart();
+      h.archived.add(original);
+      await expect(h.service.handback(request)).rejects.toThrow(/unarchive|restore.*archived/i);
+      expect((await h.watches.watches()).watches).toMatchObject([
+        { threadId: "child", notifyThreadId: next },
+      ]);
+      expect(h.notices).toEqual([]);
+      expect(h.packets).toHaveLength(1);
+      expect((await h.service.chain({ threadId: original })).headThreadId).toBe(
+        fault === "publication" ? next : original,
+      );
+      h.archived.delete(original);
+      expect((await h.service.handback(request)).reboundWatches).toMatchObject([
+        { threadId: "child" },
+      ]);
+      expect(h.packets).toHaveLength(1);
+    } finally {
+      await h.close();
+    }
+  },
+);
+
+it("only restores published delivery at startup and never starts another injection", async () => {
+  const h = await actors();
+  try {
+    h.failAt("publication");
+    await expect(h.service.handback(params)).rejects.toThrow("was injected");
+    await h.restart();
+    h.service.startRecovery();
+    // An unpublished accepted packet still needs confirmation before changing the head.
+    h.failAt("mail");
+    await expect(h.service.handback(params)).rejects.toThrow("was published");
+    await h.restart();
+    expect(h.notices).toEqual([]);
+    h.service.startRecovery();
+    await vi.waitFor(() => expect(h.notices).toHaveLength(1));
+    expect(h.packets).toHaveLength(1);
+    expect((await h.service.chain({ threadId: original })).headThreadId).toBe(original);
+  } finally {
+    await h.close();
+  }
+});
+
+it.each(["after publication", "mail"] as const)(
+  "resumes only the published return's unfinished effects following a fault at %s",
+  async (fault) => {
+    const h = await actors();
+    try {
+      const request = { ...params, rebindWatches: true };
+      await h.watches.watch({
+        threadId: "original-child",
+        notifyThreadId: next,
+        timeoutMs: 60_000,
+      });
+      h.failAt(fault);
+      await expect(h.service.handback(request)).rejects.toThrow();
+      await h.restart();
+      expect((await h.service.chain({ threadId: original })).headThreadId).toBe(original);
+      await h.watches.watch({ threadId: "new-child", notifyThreadId: next, timeoutMs: 60_000 });
+      const recovered = await h.service.handback(request);
+      expect(recovered.reboundWatches).toMatchObject([{ threadId: "original-child" }]);
+      const state = await h.watches.watches();
+      expect(state.watches).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ threadId: "original-child", notifyThreadId: original }),
+          expect.objectContaining({ threadId: "new-child", notifyThreadId: next }),
+        ]),
+      );
+      expect(h.notices).toEqual([expect.stringMatching(/^[a-f0-9-]{36}$/u)]);
+      expect(h.packets).toHaveLength(1);
+    } finally {
+      await h.close();
+    }
+  },
+);
+
+it("recovery preserves a manual replacement and ignores group seats created after publication", async () => {
+  const h = await actors();
+  const bind = async (title: string) => {
+    const { room } = await h.groups.create({
+      title,
+      defaultCwd: "/workspace",
+      members: [{ kind: "existing", threadId: original }],
+    });
+    const seat = { roomId: room.roomId, memberId: room.members[0]!.memberId };
+    await h.groups.rebindMember({ ...seat, threadId: next });
+    return seat;
+  };
+  try {
+    const existing = await bind("Existing");
+    h.failAt("after publication");
+    const request = { ...params, rebindGroupMembers: true };
+    await expect(h.service.handback(request)).rejects.toThrow();
+    await h.restart();
+    const newer = await bind("New");
+    await h.groups.rebindMember({ ...existing, threadId: latest });
+    const result = await h.service.handback(request);
+    expect(result.reboundGroups ?? []).toEqual([]);
+    expect(result.groupRebindFailures).toMatchObject([{ ...existing }]);
+    for (const [seat, expected] of [
+      [existing, latest],
+      [newer, next],
+    ] as const)
+      expect((await h.groups.get(seat)).room?.members[0]?.threadId).toBe(expected);
+  } finally {
+    await h.close();
+  }
+});
+
+it("does not rebind a seat after a different connection advances the chain while its room lock is held", async () => {
+  const h = await actors();
+  const busy = Promise.withResolvers<void>();
+  try {
+    const { room } = await h.groups.create({
+      title: "Room",
+      defaultCwd: "/workspace",
+      members: [{ kind: "existing", threadId: original }],
+    });
+    await h.groups.rebindMember({
+      roomId: room.roomId,
+      memberId: room.members[0]!.memberId,
+      threadId: next,
+    });
+    h.roomLocks.set(room.roomId, busy.promise);
+    const returning = h.service.handback({ ...params, rebindGroupMembers: true });
+    try {
+      await vi.waitFor(() => expect(h.roomLocks.get(room.roomId)).not.toBe(busy.promise));
+      await h.repository.linkThreadHandoff({
+        sourceThreadId: next,
+        targetThreadId: latest,
+        provider: "example-plugin",
+        createdAtMs: Date.now() + 1,
+      });
+    } finally {
+      busy.resolve();
+    }
+    await expect(returning).rejects.toMatchObject({ code: "CONFLICT" });
+    expect((await h.groups.get({ roomId: room.roomId })).room?.members[0]?.threadId).toBe(next);
+  } finally {
+    busy.resolve();
+    await h.close();
+  }
+});
+
+it("freezes newly registered watches at injection acceptance and keeps later subscriptions with the source", async () => {
+  const h = await actors();
+  try {
+    h.setBeforeReply(async () => {
+      await h.watches.watch({
+        threadId: "registered-during-injection",
+        notifyThreadId: next,
+        timeoutMs: 60_000,
+      });
+    });
+    h.failAt("after publication");
+    const request = { ...params, rebindWatches: true };
+    await expect(h.service.handback(request)).rejects.toThrow();
+    await h.restart();
+    await h.watches.watch({
+      threadId: "registered-after-publication",
+      notifyThreadId: next,
+      timeoutMs: 60_000,
+    });
+    const result = await h.service.handback(request);
+    expect(result.reboundWatches).toMatchObject([{ threadId: "registered-during-injection" }]);
+    expect((await h.watches.watches()).watches).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ threadId: "registered-after-publication", notifyThreadId: next }),
+      ]),
+    );
+  } finally {
+    await h.close();
+  }
+});
+
+it("requires a fresh confirmation to supersede an accepted return when the same source is still head", async () => {
+  const h = await actors();
+  try {
+    const first = await h.service.preview(params);
+    h.failAt("publication");
+    await expect(
+      h.service.handback({ ...params, previewRevision: first.previewRevision }),
+    ).rejects.toThrow("was injected");
+    await h.restart();
+    await h.service.link({
+      sourceThreadId: original,
+      targetThreadId: latest,
+      createdAtMs: started - 100,
+      provider: "example-plugin",
+    });
+    h.turns.get(next)!.push(turn("later-work-on-same-head", Date.now()));
+    await expect(
+      h.service.handback({ ...params, previewRevision: first.previewRevision }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(h.service.handback(params)).rejects.toMatchObject({ code: "CONFLICT" });
+    const fresh = await h.service.preview(params);
+    expect(fresh.handoffReturn.preview).toContain("later-work-on-same-head");
+    expect(fresh.handoffReturn.preview).not.toContain("first-flight-work");
+    await h.service.handback({ ...params, previewRevision: fresh.previewRevision });
+    expect(h.packets).toHaveLength(2);
+  } finally {
+    await h.close();
+  }
+});

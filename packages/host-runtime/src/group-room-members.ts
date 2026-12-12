@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import type { HandoffReturnSeat } from "@codexhost/mapping-store";
 import {
   groupMemberThreadKey,
   groupRoomSchema,
@@ -97,6 +98,29 @@ export function handoffSeatHost(
   if (formerThreadId !== undefined && !member.formerThreadIds?.includes(formerThreadId)) return;
   if (member.hostId === undefined) return "local";
   return formerThreadId === undefined ? undefined : "remote";
+}
+
+export function groupHandoffSeats(
+  rooms: readonly GroupRoom[],
+  source: HostThreadId,
+  former?: HostThreadId,
+): HandoffReturnSeat[] {
+  const seats: HandoffReturnSeat[] = [];
+  for (const room of rooms) {
+    for (const member of room.members) {
+      const location = handoffSeatHost(member, source, former);
+      if (location)
+        seats.push({
+          roomId: room.roomId,
+          roomTitle: room.title,
+          memberId: member.memberId,
+          displayName: member.displayName,
+          remote: location === "remote",
+          rosterVersion: room.rosterVersion,
+        });
+    }
+  }
+  return seats;
 }
 
 export function validateGroupRoster(room: GroupRoom): void {

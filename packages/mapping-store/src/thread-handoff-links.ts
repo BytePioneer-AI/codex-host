@@ -9,6 +9,7 @@ import {
   type ThreadHandoffLinkParams,
   type ThreadHandoffMetadata,
   type ThreadHandoffReturnMetadata,
+  type ThreadHandoffReturnResult,
   type ThreadHandoffUnlinkParams,
 } from "@codexhost/shared-contracts";
 import { z } from "zod";
@@ -18,6 +19,9 @@ import {
   handoffChainRevision,
   threadHandoffComponentLinks,
   type HandoffReturnContext,
+  type HandoffReturnEffects,
+  type HandoffReturnPublishOptions,
+  type PendingHandoffReturn,
 } from "./pending-handoff-returns.js";
 import { MappingStoreError } from "./mapping-store-error.js";
 import { readHandoffFile, writeHandoffFile } from "./thread-handoffs.js";
@@ -43,6 +47,7 @@ const fileSchema = z.object({ formatVersion: z.literal(1), entries: z.array(entr
 export class ThreadHandoffLinks {
   #entries: Entry[] = [];
   readonly #pending: PendingHandoffReturns;
+  readonly #finishing = new Set<HostThreadId>();
 
   constructor(
     private readonly file: string,
@@ -78,18 +83,20 @@ export class ThreadHandoffLinks {
     return entries;
   }
 
-  list(): ThreadHandoffChainLink[] {
-    return this.#ordered().map((entry) => {
-      if (entry.kind === "handoff") return { ...entry };
-      const info =
-        entry.kind === "native" ? this.native().get(entry.targetThreadId)! : entry.handoffReturn;
-      return {
-        kind: entry.kind === "native" ? "handoff" : "return",
-        targetThreadId: entry.targetThreadId,
-        sourceThreadId: info.sourceThreadId,
-        createdAtMs: info.createdAtMs,
-      };
-    });
+  list(skipReturn?: string): ThreadHandoffChainLink[] {
+    return this.#ordered()
+      .filter((entry) => !skipReturn || entry.kind !== "return" || entry.operationId !== skipReturn)
+      .map((entry) => {
+        if (entry.kind === "handoff") return { ...entry };
+        const info =
+          entry.kind === "native" ? this.native().get(entry.targetThreadId)! : entry.handoffReturn;
+        return {
+          kind: entry.kind === "native" ? "handoff" : "return",
+          targetThreadId: entry.targetThreadId,
+          sourceThreadId: info.sourceThreadId,
+          createdAtMs: info.createdAtMs,
+        };
+      });
   }
 
   hasPluginLink(targetThreadId: HostThreadId): boolean {
@@ -148,18 +155,87 @@ export class ThreadHandoffLinks {
 
   async pendingReturn(target: HostThreadId) {
     const op = await this.#pending.get(target);
-    if (
-      !op ||
-      this.#entries.some((entry) => entry.kind === "return" && entry.operationId === op.operationId)
-    )
-      return undefined;
+    if (!op) return undefined;
+    const published = this.#entries.some(
+      (entry) => entry.kind === "return" && entry.operationId === op.operationId,
+    );
+    if (published && !op.context?.finishEffects) return undefined;
     if (!op.receipt && op.handoffReturn.targetHarnessId !== "codex") {
       // The external queue and its operation receipt share one atomic Thread record write.
       const saved = this.externalReceipt(target);
       if (saved?.operationId !== op.operationId) return undefined;
       op.receipt = saved.groupPosition === undefined ? {} : { groupPosition: saved.groupPosition };
     }
-    return op;
+    return {
+      ...op,
+      published,
+      baseRevision: handoffChainRevision(
+        threadHandoffComponentLinks(target, this.list(op.operationId)),
+      ),
+    };
+  }
+
+  async finishReturn(
+    target: HostThreadId,
+    operationId: string,
+    run: (
+      op: PendingHandoffReturn,
+      checkpoint: (changes: HandoffReturnEffects) => Promise<void>,
+      assertCurrent: () => void,
+    ) => Promise<ThreadHandoffReturnResult>,
+  ) {
+    if (this.#finishing.has(target))
+      throw new MappingStoreError("MAPPING_CONFLICT", "This handback is already being finalized.");
+    this.#finishing.add(target);
+    try {
+      const op = await this.pendingReturn(target);
+      if (!op?.published || op.operationId !== operationId || !op.context)
+        throw new MappingStoreError(
+          "MAPPING_CONFLICT",
+          "The handback changed before its delivery could be finalized.",
+        );
+      const assertCurrent = () => {
+        if (
+          !this.#entries.some(
+            (entry) => entry.kind === "return" && entry.operationId === operationId,
+          ) ||
+          op.context!.chainRevision !==
+            handoffChainRevision(threadHandoffComponentLinks(target, this.list(operationId)))
+        )
+          throw new MappingStoreError(
+            "MAPPING_CONFLICT",
+            "The handoff chain changed before the original delivery could finish.",
+          );
+      };
+      assertCurrent();
+      const result = await run(
+        op,
+        async (changes) => {
+          assertCurrent();
+          op.effects = { ...op.effects, ...changes };
+          await this.#pending.persist(op);
+        },
+        assertCurrent,
+      );
+      await this.#pending.published(op);
+      return result;
+    } finally {
+      this.#finishing.delete(target);
+    }
+  }
+
+  supersededReturns(target: HostThreadId) {
+    return this.#pending.superseded(target);
+  }
+
+  publishedEffectTargets() {
+    return this.#pending.withJournal(
+      new Set(
+        this.#entries.flatMap((entry) =>
+          entry.kind === "return" && entry.operationId ? [entry.targetThreadId] : [],
+        ),
+      ),
+    );
   }
 
   async saveReturn(
@@ -168,7 +244,13 @@ export class ThreadHandoffLinks {
     inject?: (operationId: string) => Promise<number | void>,
     context?: HandoffReturnContext,
     confirmedOperationId?: string,
+    options?: HandoffReturnPublishOptions,
   ): Promise<number | undefined> {
+    if (this.#finishing.has(targetThreadId))
+      throw new MappingStoreError(
+        "MAPPING_CONFLICT",
+        "A handback is still being finalized for this Thread.",
+      );
     if (
       context &&
       context.chainRevision !==
@@ -178,7 +260,21 @@ export class ThreadHandoffLinks {
         "MAPPING_CONFLICT",
         "The handoff chain changed before the operation could publish. Reopen the preview.",
       );
-    let op = await this.pendingReturn(targetThreadId);
+    const existing = await this.pendingReturn(targetThreadId);
+    if (existing?.published && existing.operationId !== options?.supersededOperationId)
+      throw new MappingStoreError("MAPPING_CONFLICT", "The handback has already been published.");
+    let op: PendingHandoffReturn | undefined = existing;
+    if (
+      op &&
+      op.operationId === options?.supersededOperationId &&
+      context &&
+      op.context?.chainRevision !== context.chainRevision
+    ) {
+      // The caller verified the receipt (including native rollout read-back) for this exact operation.
+      op.receipt ??= {};
+      await this.#pending.archive(op);
+      op = undefined;
+    }
     if (op && context && confirmedOperationId === undefined)
       throw new MappingStoreError(
         "MAPPING_CONFLICT",
@@ -204,6 +300,7 @@ export class ThreadHandoffLinks {
       return undefined;
     }
     if (!op) op = this.#pending.prepare(targetThreadId, handoffReturn, context);
+    if (op.context && context?.finishEffects) op.context.finishEffects = true;
     const operation = op;
     try {
       await this.#write(
@@ -233,7 +330,12 @@ export class ThreadHandoffLinks {
               await this.#pending.clear(operation);
             throw error;
           }
-          await this.#pending.accepted(operation, position);
+          try {
+            if (operation.context && options?.acceptedWatches)
+              Object.assign(operation.context, options.acceptedWatches());
+          } finally {
+            await this.#pending.accepted(operation, position);
+          }
         },
       );
     } catch (error) {
@@ -246,7 +348,9 @@ export class ThreadHandoffLinks {
       throw error;
     }
     // The published operation ID also proves completion if journal cleanup fails or the process stops here.
-    await this.#pending.published(operation).catch(() => undefined);
+    await this.#pending
+      .published(operation, !operation.context?.finishEffects)
+      .catch(() => undefined);
     return operation.receipt?.groupPosition;
   }
 

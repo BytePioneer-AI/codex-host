@@ -140,6 +140,11 @@ export function buildHandoffReturn(input: {
   workspace: string;
   children: HandoffChild[];
   watchSnapshot?: BuildThreadHandoffInput["watchSnapshot"];
+  acceptedPackets?: readonly {
+    includedProgress?: string[] | undefined;
+    createdAtMs: number;
+    preview: string;
+  }[];
   /** Native forward metadata records the exact source length when it handed off. */
   targetTurnsAtDeparture?: number;
 }) {
@@ -154,6 +159,10 @@ export function buildHandoffReturn(input: {
     );
   const source = histories.find((h) => h.threadId === params.sourceThreadId);
   const target = histories.find((h) => h.threadId === params.targetThreadId);
+  const accepted = new Set(
+    input.acceptedPackets?.flatMap((packet) => packet.includedProgress ?? []),
+  );
+  const legacyPackets = input.acceptedPackets?.filter((p) => !p.includedProgress) ?? [];
   if (!source || !target)
     throw new DelegationControlError("THREAD_NOT_FOUND", "Both Threads must exist on this Host.");
   if (target.readOnly)
@@ -228,10 +237,25 @@ export function buildHandoffReturn(input: {
           preexistingInput && messageIndex === 0 ? "" : stripReceivedContext(text),
         );
         if (!turn.userText && !turn.assistantText && !turn.activities.length) return [];
+        const progressId = createHash("sha256")
+          .update(JSON.stringify([h.threadId, turn, raw.status]))
+          .digest("hex");
+        if (accepted.has(progressId)) return [];
+        // Older journals lack Turn fingerprints. Omit only a complete rendered block present in the accepted packet.
+        const label = `\nthread://${h.threadId} (${raw.status})\n`;
+        if (
+          legacyPackets.length &&
+          legacyPackets.some(
+            (p) =>
+              time <= p.createdAtMs &&
+              p.preview.includes(label + fitTurnToBudget(turn, true, MAX_HANDOFF_BYTES) + "\n"),
+          )
+        )
+          return [];
         const leg = edges.findLastIndex(
           (edge) => edge.targetThreadId === h.threadId && edge.createdAtMs <= time,
         );
-        return [{ turn, id: h.threadId, status: String(raw.status), leg, time }];
+        return [{ turn, id: h.threadId, status: String(raw.status), leg, time, progressId }];
       });
     })
     .sort((a, b) => a.time - b.time || a.leg - b.leg || a.turn.turnNumber - b.turn.turnNumber);
@@ -297,5 +321,11 @@ export function buildHandoffReturn(input: {
     preview,
     createdAtMs: Math.max(Date.now(), edges.at(-1)!.createdAtMs),
   });
-  return { handoffReturn, legCount: lastByLeg.size, lastTurnId, previewRevision };
+  return {
+    handoffReturn,
+    legCount: lastByLeg.size,
+    lastTurnId,
+    previewRevision,
+    includedProgress: [...blocks.keys()].map((i) => progress[i]!.progressId),
+  };
 }

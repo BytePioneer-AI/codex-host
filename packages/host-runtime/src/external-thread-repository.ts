@@ -28,6 +28,7 @@ import {
   type StoredThreadHandoffV1,
   type StoredThreadRecordV1,
   type HandoffReturnContext,
+  type HandoffReturnPublishOptions,
   type StoredThreadSummaryV1,
   type StoredTurnMappingV1,
   type StoredTurnTimingV1,
@@ -158,6 +159,9 @@ export interface ExternalThreadStore extends GroupRoomStore {
   linkThreadHandoff?: MappingStore["linkThreadHandoff"];
   unlinkThreadHandoff?: MappingStore["unlinkThreadHandoff"];
   getPendingThreadHandoffReturn?: MappingStore["getPendingThreadHandoffReturn"];
+  listSupersededThreadHandoffReturns?: MappingStore["listSupersededThreadHandoffReturns"];
+  finishThreadHandoffReturn?: MappingStore["finishThreadHandoffReturn"];
+  listPublishedHandoffEffectTargets?: MappingStore["listPublishedHandoffEffectTargets"];
   getThreadHandoffReturn?: MappingStore["getThreadHandoffReturn"];
   saveThreadHandoffReturn?: MappingStore["saveThreadHandoffReturn"];
   removeHandoffLinksForThread?: MappingStore["removeHandoffLinksForThread"];
@@ -324,7 +328,8 @@ export class ExternalThreadRepository {
   getGroupRoom: GroupRoomStore["getGroupRoom"] = (id) => this.store.getGroupRoom(id);
   readFormerGroupSeatThreads: GroupRoomStore["readFormerGroupSeatThreads"] = (room, signal) =>
     this.store.readFormerGroupSeatThreads(room, signal);
-  saveGroupRoom: GroupRoomStore["saveGroupRoom"] = (room) => this.store.saveGroupRoom(room);
+  saveGroupRoom: GroupRoomStore["saveGroupRoom"] = (room, beforePublish) =>
+    this.store.saveGroupRoom(room, beforePublish);
   deleteGroupRoom: GroupRoomStore["deleteGroupRoom"] = (id) => this.store.deleteGroupRoom(id);
   appendGroupMessage: GroupRoomStore["appendGroupMessage"] = (message) =>
     this.store.appendGroupMessage(message);
@@ -446,14 +451,32 @@ export class ExternalThreadRepository {
     return this.store.getPendingThreadHandoffReturn?.(targetThreadId);
   }
 
+  async listSupersededThreadHandoffReturns(targetThreadId: HostThreadId) {
+    return (await this.store.listSupersededThreadHandoffReturns?.(targetThreadId)) ?? [];
+  }
+
+  async finishThreadHandoffReturn(...args: Parameters<MappingStore["finishThreadHandoffReturn"]>) {
+    if (!this.store.finishThreadHandoffReturn)
+      throw new Error("Handback finalization is unavailable");
+    return this.store.finishThreadHandoffReturn(...args);
+  }
+
+  async listPublishedHandoffEffectTargets() {
+    return (await this.store.listPublishedHandoffEffectTargets?.()) ?? [];
+  }
+
   async saveThreadHandoffReturn(
     targetThreadId: HostThreadId,
     handoffReturn: ThreadHandoffReturnMetadata,
     inject?: (operationId: string) => Promise<number | void>,
     context?: HandoffReturnContext,
     confirmedOperationId?: string,
+    options?: HandoffReturnPublishOptions,
   ): Promise<number | undefined> {
-    if (!this.store.saveThreadHandoffReturn)
+    if (
+      !this.store.saveThreadHandoffReturn ||
+      (context?.finishEffects && !this.store.finishThreadHandoffReturn)
+    )
       throw new Error("Thread handoff return storage is unavailable");
     return this.store.saveThreadHandoffReturn(
       targetThreadId,
@@ -461,6 +484,7 @@ export class ExternalThreadRepository {
       inject,
       context,
       confirmedOperationId,
+      options,
     );
   }
 

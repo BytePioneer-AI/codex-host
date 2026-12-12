@@ -124,6 +124,7 @@ export const groupMemberSchema = z.object({
   threadId: hostThreadIdSchema,
   /** The single pending context this binding may receive after a group-synced handback. */
   handbackInjection: z.int().positive().optional(),
+  handbackOperationId: z.uuid().optional(),
   formerThreadIds: z
     .array(hostThreadIdSchema)
     .transform(normalizeGroupFormerThreadIds)

@@ -16,23 +16,28 @@ import {
   type ThreadHandoffLinkParams,
   type ThreadHandoffReturnParams,
   type ThreadHandoffReturnResult,
-  type ThreadHandoffReturnMetadata,
   type ThreadHandoffUnlinkParams,
 } from "@codexhost/shared-contracts";
 import {
   MappingStoreError,
   handoffChainRevision,
   threadHandoffComponentLinks,
+  type PendingHandoffReturn,
 } from "@codexhost/mapping-store";
 import { ZodError } from "zod";
 import type { DelegationControlRegistry } from "./delegation-control-registry.js";
 import { DelegationControlError } from "./delegation-types.js";
 import { errorMessage, rpcEnvelope } from "./desktop-rpc.js";
-import type { ExternalThreadRepository } from "./external-thread-repository.js";
-import type { GroupRoomHost } from "./group-room-host.js";
-import { handoffSeatHost } from "./group-room-members.js";
+import { groupHandoffSeats } from "./group-room-members.js";
 import { handbackRolloutCursor, rolloutContainsHandback } from "./native-handoff-receipt.js";
 import { gitOutput } from "./git-output.js";
+import {
+  finishPublishedHandback,
+  type HandbackDeliveryHost,
+  type HandbackTarget,
+  type WatchRebindGuard,
+} from "./thread-handoff-return-delivery.js";
+import { PublishedHandbackRecovery } from "./thread-handoff-return-recovery.js";
 import { buildThreadHandoffChain } from "./thread-handoff-chain.js";
 import {
   buildHandoffReturn,
@@ -54,11 +59,9 @@ async function workspaceSnapshot(cwd: string) {
   return `Branch: ${branch ?? "unavailable"}\nHEAD: ${head ?? "unavailable"}\nChange summary: ${changes === undefined ? "unavailable" : changes || "No tracked changes"}\nStatus: ${status === undefined ? "unavailable" : status || "clean"}`;
 }
 
-type WatchRebindGuard = Awaited<ReturnType<DelegationControlRegistry["beginWatchRebind"]>>;
-
-interface ReturnHost {
-  repository: ExternalThreadRepository;
-  groups: GroupRoomHost;
+interface ReturnHost extends HandbackDeliveryHost {
+  changed(id: HostThreadId): void;
+  recoveryTarget?(id: HostThreadId): Promise<HandbackTarget>;
   reservations: Map<string, Promise<void>>;
   isArchiving?(id: HostThreadId): boolean;
   local(threadId: HostThreadId): Promise<boolean>;
@@ -71,9 +74,7 @@ interface ReturnHost {
     rebindGroupMembers: boolean,
     operationId: string,
   ): Promise<number | void>;
-  changed(threadId: HostThreadId): void;
   watchRebindRegistry?: Pick<DelegationControlRegistry, "beginWatchRebind" | "previewWatchRebind">;
-  notify?(source: string, target: string): Promise<void>;
   diagnose(error: unknown): void;
 }
 
@@ -88,7 +89,24 @@ export const returnMethods = [
 /** Serialize returns and plugin link changes on this Host. */
 export class ThreadHandoffReturns {
   #writes: Promise<void> = Promise.resolve();
-  constructor(private readonly host: ReturnHost) {}
+  readonly #recovery: PublishedHandbackRecovery;
+  constructor(private readonly host: ReturnHost) {
+    this.#recovery = new PublishedHandbackRecovery({
+      targets: () => host.repository.listPublishedHandoffEffectTargets(),
+      finish: (target, signal) => this.#recoverPublished(target, signal),
+      diagnose: host.diagnose,
+    });
+  }
+  startRecovery() {
+    if (this.host.notify) this.#recovery.start();
+  }
+  requestRecovery() {
+    this.#recovery.request();
+  }
+  stopRecovery() {
+    return this.#recovery.stop();
+  }
+
   #write<T>(action: () => Promise<T>): Promise<T> {
     const result = this.#writes.then(action);
     this.#writes = result.then(
@@ -143,7 +161,11 @@ export class ThreadHandoffReturns {
     return registry;
   }
 
-  async #prepare(params: ThreadHandoffReturnParams, watches?: WatchRebindGuard) {
+  async #prepare(
+    params: ThreadHandoffReturnParams,
+    watches?: WatchRebindGuard,
+    superseded?: PendingHandoffReturn,
+  ) {
     const { repository } = this.host;
     const links = threadHandoffComponentLinks(
       params.targetThreadId,
@@ -175,7 +197,7 @@ export class ThreadHandoffReturns {
       workspaceSnapshot(source.cwd),
       this.host.repository.listGroupRooms().catch((error) => {
         this.host.diagnose(error);
-        return [];
+        return undefined;
       }),
       departure.sourceThreadId === target.threadId &&
       departure.kind === "handoff" &&
@@ -186,25 +208,31 @@ export class ThreadHandoffReturns {
         ? (watches?.items ?? this.#watchRegistry().previewWatchRebind(source.threadId))
         : undefined,
     ]);
-    const packet = buildHandoffReturn({
+    const accepted = await repository.listSupersededThreadHandoffReturns(target.threadId);
+    if (superseded) accepted.push(superseded);
+    const { includedProgress, ...packet } = buildHandoffReturn({
       params,
       links,
       histories,
       workspace,
       children,
       watchSnapshot,
+      acceptedPackets: accepted.map((op) => ({
+        includedProgress: op.context?.includedProgress,
+        createdAtMs: op.handoffReturn.createdAtMs,
+        preview: op.handoffReturn.preview,
+      })),
       ...(forward ? { targetTurnsAtDeparture: forward.totalTurns } : {}),
     });
-    const canRebindGroupMembers = rooms.some((room) =>
-      room.members.some(
-        (member) => handoffSeatHost(member, source.threadId, target.threadId) === "local",
-      ),
-    );
+    const groupSeats = rooms && groupHandoffSeats(rooms, source.threadId, target.threadId);
+    const canRebindGroupMembers = groupSeats?.some((seat) => !seat.remote) === true;
     return {
       source,
       target,
       cutoffs,
       links,
+      includedProgress,
+      groupSeats,
       revision: handoffChainRevision(links),
       preview: { ...packet, canRebindGroupMembers },
     };
@@ -219,12 +247,19 @@ export class ThreadHandoffReturns {
       await this.host.repository.listHandoffLinks(),
     );
     if (
+      context &&
+      context.chainRevision !== op.baseRevision &&
+      buildThreadHandoffChain(params.targetThreadId, links).headThreadId === params.sourceThreadId
+    ) {
+      if (await this.#accepted(op)) return { superseded: op } as const;
+    }
+    if (
       !context ||
       op.handoffReturn.sourceThreadId !== params.sourceThreadId ||
       (params.lastTurnId !== undefined && params.lastTurnId !== context.lastTurnId) ||
       (params.previewRevision !== undefined &&
         params.previewRevision !== context.previewRevision) ||
-      context.chainRevision !== handoffChainRevision(links)
+      context.chainRevision !== op.baseRevision
     )
       throw new DelegationControlError(
         "CONFLICT",
@@ -237,9 +272,21 @@ export class ThreadHandoffReturns {
     return { ...op, context };
   }
 
+  async #accepted(op: PendingHandoffReturn) {
+    if (op.receipt) return true;
+    const cursor = op.context?.nativeCursor;
+    return (
+      !!cursor &&
+      this.host
+        .nativeRollout(op.targetThreadId)
+        .then((file) => rolloutContainsHandback(file, cursor, op.handoffReturn.preview))
+        .catch(() => false)
+    );
+  }
+
   async preview(params: ThreadHandoffReturnParams) {
     const pending = await this.#pending(params);
-    if (pending)
+    if (pending && !("superseded" in pending))
       return {
         handoffReturn: pending.handoffReturn,
         ...(pending.context.lastTurnId ? { lastTurnId: pending.context.lastTurnId } : {}),
@@ -249,11 +296,17 @@ export class ThreadHandoffReturns {
         canRebindGroupMembers: pending.context.rebindGroupMembers,
         pendingRebindWatches: pending.context.rebindWatches === true,
       };
-    return (await this.#prepare(params)).preview;
+    return (await this.#prepare(params, undefined, pending?.superseded)).preview;
   }
 
-  async handback(params: ThreadHandoffReturnParams): Promise<ThreadHandoffReturnResult> {
-    if (!params.rebindWatches) return this.#write(() => this.#handback(params));
+  handback(params: ThreadHandoffReturnParams): Promise<ThreadHandoffReturnResult> {
+    return this.#withWatchGuards(params, (watches) => this.#handback(params, watches));
+  }
+  async #withWatchGuards<T>(
+    params: ThreadHandoffReturnParams,
+    run: (watches?: WatchRebindGuard) => Promise<T>,
+  ): Promise<T> {
+    if (!params.rebindWatches) return this.#write(() => run());
     if (params.sourceThreadId === params.targetThreadId)
       throw new DelegationControlError(
         "INVALID_ARGUMENT",
@@ -266,7 +319,7 @@ export class ThreadHandoffReturns {
       const source = await registry.beginWatchRebind(params.sourceThreadId);
       guards.push(source);
       guards.push(await registry.beginWatchRebind(params.targetThreadId));
-      return await this.#write(() => this.#handback(params, source));
+      return await this.#write(() => run(source));
     } finally {
       for (const guard of guards.reverse()) {
         try {
@@ -278,27 +331,125 @@ export class ThreadHandoffReturns {
     }
   }
 
+  #checkArchives(ids: readonly HostThreadId[]) {
+    if (ids.some((id) => this.host.isArchiving?.(id)))
+      throw new DelegationControlError(
+        "THREAD_BUSY",
+        "A Thread is being archived. Retry after the archive finishes.",
+      );
+  }
+  #reserve(ids: HostThreadId[]) {
+    this.#checkArchives(ids);
+    const reservations = this.host.reservations;
+    if (ids.some((id) => reservations.has(id)))
+      throw new DelegationControlError("THREAD_BUSY", "A handback is already in progress.");
+    const released = Promise.withResolvers<void>();
+    for (const id of ids) reservations.set(id, released.promise);
+    return () => {
+      for (const id of ids) if (reservations.get(id) === released.promise) reservations.delete(id);
+      released.resolve();
+    };
+  }
+  async #withRecoveryTarget<T>(
+    params: ThreadHandoffReturnParams,
+    run: (target: HandbackTarget) => Promise<T>,
+  ) {
+    const release = this.#reserve([params.sourceThreadId, params.targetThreadId]);
+    try {
+      const target = await (this.host.recoveryTarget?.(params.targetThreadId) ??
+        this.host.history(params.targetThreadId));
+      if (target.archived)
+        throw new DelegationControlError(
+          "CONFLICT",
+          "Unarchive the target Thread to finish the previously accepted handback.",
+        );
+      return await run(target);
+    } finally {
+      release();
+    }
+  }
+  async #recoverPublished(targetThreadId: HostThreadId, signal: AbortSignal) {
+    const saved = await this.host.repository.getPendingThreadHandoffReturn(targetThreadId);
+    if (
+      !saved?.published ||
+      !saved.context ||
+      saved.baseRevision !== saved.context.chainRevision ||
+      signal.aborted
+    )
+      return;
+    const params = {
+      targetThreadId,
+      sourceThreadId: saved.handoffReturn.sourceThreadId,
+      rebindWatches: saved.context.rebindWatches === true && !saved.effects?.watches,
+      rebindGroupMembers: saved.context.rebindGroupMembers && !saved.effects?.groups,
+    };
+    try {
+      await this.#withWatchGuards(params, (watches) =>
+        this.#withRecoveryTarget(params, async (target) => {
+          signal.throwIfAborted();
+          const release = await this.host.groups.beginGroupHandoffGuard(params);
+          try {
+            await finishPublishedHandback(
+              this.host,
+              params,
+              saved.operationId,
+              target,
+              watches,
+              signal,
+            );
+          } finally {
+            release();
+          }
+        }),
+      );
+    } catch (error) {
+      if (signal.aborted) return;
+      const remaining = await this.host.repository.getPendingThreadHandoffReturn(targetThreadId);
+      if (
+        remaining?.operationId === saved.operationId &&
+        remaining.baseRevision === saved.context.chainRevision
+      )
+        throw error;
+    }
+  }
+
   async #handback(
     params: ThreadHandoffReturnParams,
     watches?: WatchRebindGuard,
   ): Promise<ThreadHandoffReturnResult> {
     const { sourceThreadId, targetThreadId } = params;
-    const checkArchives = () => {
-      if (this.host.isArchiving?.(sourceThreadId) || this.host.isArchiving?.(targetThreadId))
-        throw new DelegationControlError(
-          "THREAD_BUSY",
-          "A Thread is being archived. Retry after the archive finishes.",
-        );
+    const finish = (operationId: string, target: HandbackTarget, publishedNow: boolean) => {
+      this.requestRecovery();
+      if (publishedNow) {
+        this.host.changed(targetThreadId);
+        this.host.changed(sourceThreadId);
+      }
+      return finishPublishedHandback(this.host, params, operationId, target, watches);
     };
-    checkArchives();
+    this.#checkArchives([sourceThreadId, targetThreadId]);
     const release = await this.host.groups.beginGroupHandoffGuard({
       sourceThreadId,
       rebindGroupMembers: params.rebindGroupMembers === true,
     });
     try {
       const pending = await this.#pending(params);
-      if (pending) {
-        if (params.lastTurnId === undefined && pending.context.lastTurnId !== undefined) {
+      if (
+        pending &&
+        "superseded" in pending &&
+        pending.superseded.handoffReturn.sourceThreadId === sourceThreadId &&
+        !params.previewRevision
+      )
+        throw new DelegationControlError(
+          "CONFLICT",
+          "The chain changed since this return was accepted. Confirm a fresh handback preview.",
+        );
+      if (pending && !("superseded" in pending)) {
+        if (
+          !pending.published &&
+          params.previewRevision === undefined &&
+          params.lastTurnId === undefined &&
+          pending.context.lastTurnId !== undefined
+        ) {
           const source = await this.host.history(sourceThreadId);
           if (source.turns.at(-1)?.id !== pending.context.lastTurnId)
             throw new DelegationControlError(
@@ -316,38 +467,30 @@ export class ThreadHandoffReturns {
             "CONFLICT",
             "Retry the pending handback with its original watch transfer setting.",
           );
-        if (!pending.receipt) {
-          const cursor = pending.context.nativeCursor;
-          const recorded =
-            cursor &&
-            (await this.host
-              .nativeRollout(targetThreadId)
-              .then((file) => rolloutContainsHandback(file, cursor, pending.handoffReturn.preview))
-              .catch(() => false));
-          if (!recorded)
-            throw new DelegationControlError(
-              "CONFLICT",
-              `Codex did not confirm handback ${pending.operationId}. Check thread://${targetThreadId} for the packet shown in the preview. No second injection was attempted.`,
-            );
+        if (!(await this.#accepted(pending))) {
+          throw new DelegationControlError(
+            "CONFLICT",
+            `Codex did not confirm handback ${pending.operationId}. Check thread://${targetThreadId} for the packet shown in the preview. No second injection was attempted.`,
+          );
         }
-        const position = await this.host.repository.saveThreadHandoffReturn(
-          targetThreadId,
-          pending.handoffReturn,
-          undefined,
-          pending.context,
-          pending.operationId,
-        );
-        return await this.#finish(params, pending.handoffReturn, position, watches);
+        return await this.#withRecoveryTarget(params, async (target) => {
+          if (!pending.published) {
+            await this.host.repository.saveThreadHandoffReturn(
+              targetThreadId,
+              pending.handoffReturn,
+              undefined,
+              { ...pending.context, finishEffects: true },
+              pending.operationId,
+            );
+          }
+          return finish(pending.operationId, target, !pending.published);
+        });
       }
-      const { target, preview, revision, cutoffs, links } = await this.#prepare(params, watches);
+      const { target, preview, revision, cutoffs, links, includedProgress, groupSeats } =
+        await this.#prepare(params, watches, pending?.superseded);
       const { handoffReturn } = preview;
-      let handbackInjection: number | undefined;
-      const reservations = this.host.reservations;
-      checkArchives();
-      if ([...cutoffs.keys()].some((id) => reservations.has(id)))
-        throw new DelegationControlError("THREAD_BUSY", "A handback is already in progress.");
-      const released = Promise.withResolvers<void>();
-      for (const id of cutoffs.keys()) reservations.set(id, released.promise);
+      let acceptedOperationId: string | undefined;
+      const releaseThreads = this.#reserve([...cutoffs.keys()]);
       try {
         // History reads, worktree inspection and fsync can span a Turn transition.
         const current = [];
@@ -375,19 +518,26 @@ export class ThreadHandoffReturns {
                 .then(handbackRolloutCursor)
                 .catch(() => undefined)
             : undefined;
-        handbackInjection = await this.host.repository.saveThreadHandoffReturn(
+        await this.host.repository.saveThreadHandoffReturn(
           targetThreadId,
           handoffReturn,
-          (operationId) =>
-            this.host.inject(
+          (operationId) => {
+            acceptedOperationId = operationId;
+            return this.host.inject(
               target,
               handoffReturn.preview,
               params.rebindGroupMembers === true,
               operationId,
-            ),
+            );
+          },
           {
+            finishEffects: true,
+            watchIds: watches?.watchIds,
+            inFlightWatches: watches?.inFlightWatches,
+            groupSeats: params.rebindGroupMembers ? groupSeats : undefined,
             chainRevision: revision,
             previewRevision: preview.previewRevision,
+            includedProgress,
             legCount: preview.legCount,
             lastTurnId: preview.lastTurnId,
             // Older journals require this list for their former copy-on-return behavior.
@@ -396,64 +546,20 @@ export class ThreadHandoffReturns {
             rebindWatches: params.rebindWatches === true,
             nativeCursor,
           },
+          undefined,
+          {
+            supersededOperationId: pending?.superseded?.operationId,
+            acceptedWatches: watches?.snapshotForReturn,
+          },
         );
+        if (!acceptedOperationId) throw new Error("The handback has no injection receipt.");
+        return await finish(acceptedOperationId, target, true);
       } finally {
-        for (const id of cutoffs.keys()) reservations.delete(id);
-        released.resolve();
+        releaseThreads();
       }
-      return await this.#finish(params, handoffReturn, handbackInjection, watches, target.cwd);
     } finally {
       release();
     }
-  }
-
-  async #finish(
-    params: ThreadHandoffReturnParams,
-    handoffReturn: ThreadHandoffReturnMetadata,
-    handbackInjection: number | undefined,
-    watches?: WatchRebindGuard,
-    knownTargetCwd?: string,
-  ): Promise<ThreadHandoffReturnResult> {
-    const { sourceThreadId, targetThreadId } = params;
-    this.host.changed(targetThreadId);
-    this.host.changed(sourceThreadId);
-    const result: ThreadHandoffReturnResult = { threadId: targetThreadId, handoffReturn };
-    if (params.rebindGroupMembers) {
-      try {
-        let cwd = knownTargetCwd;
-        if (cwd === undefined) {
-          // A recovered journal has the accepted packet, but no working directory for the seat.
-          try {
-            cwd = (await this.host.history(targetThreadId)).cwd;
-          } catch (error) {
-            this.host.diagnose(error);
-          }
-        }
-        const { reboundGroups, failures } = await this.host.groups.rebindThreadsForHandoff({
-          sourceThreadId,
-          targetThread: { threadId: targetThreadId, harnessId: handoffReturn.targetHarnessId, cwd },
-          returnToFormerSeat: true,
-          ...(typeof handbackInjection === "number" ? { handbackInjection } : {}),
-        });
-        if (reboundGroups.length) result.reboundGroups = reboundGroups;
-        if (failures.length) result.groupRebindFailures = failures;
-      } catch (error) {
-        this.host.diagnose(error);
-        result.groupRebindFailures = [{ message: errorMessage(error) }];
-      }
-    }
-    if (watches) {
-      try {
-        Object.assign(result, await watches.apply(targetThreadId));
-      } catch (error) {
-        this.host.diagnose(error);
-        result.watchRebindFailures = [
-          { message: errorMessage(error).trim() || "Watch rebind failed" },
-        ];
-      }
-    }
-    await this.host.notify?.(sourceThreadId, targetThreadId).catch(this.host.diagnose);
-    return result;
   }
 
   async handle(request: JsonRpcRequest): Promise<JsonObject> {

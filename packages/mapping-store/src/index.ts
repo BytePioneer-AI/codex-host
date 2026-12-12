@@ -44,6 +44,9 @@ export {
 export type {
   PendingHandoffReturn,
   HandoffReturnContext,
+  HandoffReturnEffects,
+  HandoffReturnPublishOptions,
+  HandoffReturnSeat,
   HandoffRolloutCursor,
 } from "./pending-handoff-returns.js";
 export { storedThreadHandoffV1Schema } from "./thread-handoffs.js";

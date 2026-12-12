@@ -1,9 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
-import { open, readdir, rm } from "node:fs/promises";
+import { open, readdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import {
   hostThreadIdSchema,
   hostTurnIdSchema,
+  threadHandoffReboundGroupSchema,
+  threadHandoffReturnResultSchema,
   threadHandoffReturnMetadataSchema,
   type HostThreadId,
   type ThreadHandoffReturnMetadata,
@@ -52,9 +54,27 @@ export function handoffChainRevision(links: readonly ThreadHandoffChainLink[]) {
 }
 
 const cursor = z.object({ device: z.string(), inode: z.string(), offset: z.int().nonnegative() });
+const groupSeat = threadHandoffReboundGroupSchema.extend({
+  rosterVersion: z.int().nonnegative(),
+  remote: z.boolean(),
+});
+const effects = z.object({
+  groups: threadHandoffReturnResultSchema
+    .pick({ reboundGroups: true, groupRebindFailures: true })
+    .optional(),
+  watches: threadHandoffReturnResultSchema
+    .pick({ reboundWatches: true, inFlightWatches: true, watchRebindFailures: true })
+    .optional(),
+  notice: z.literal(true).optional(),
+});
 const context = z.object({
   chainRevision: z.string(),
   previewRevision: z.string().optional(),
+  includedProgress: z.array(z.string()).optional(),
+  finishEffects: z.literal(true).optional(),
+  watchIds: z.array(z.string()).optional(),
+  inFlightWatches: threadHandoffReturnResultSchema.shape.inFlightWatches,
+  groupSeats: z.array(groupSeat).optional(),
   lastTurnId: hostTurnIdSchema.optional(),
   legCount: z.int().nonnegative(),
   rebindGroupMembers: z.boolean(),
@@ -67,11 +87,18 @@ const pending = z.object({
   targetThreadId: hostThreadIdSchema,
   handoffReturn: threadHandoffReturnMetadataSchema,
   context: context.optional(),
+  effects: effects.optional(),
   receipt: z.object({ groupPosition: z.int().positive().optional() }).optional(),
 });
 
 export type PendingHandoffReturn = z.infer<typeof pending>;
 export type HandoffReturnContext = z.infer<typeof context>;
+export interface HandoffReturnPublishOptions {
+  supersededOperationId?: string | undefined;
+  acceptedWatches?: (() => Pick<HandoffReturnContext, "watchIds" | "inFlightWatches">) | undefined;
+}
+export type HandoffReturnEffects = z.infer<typeof effects>;
+export type HandoffReturnSeat = z.infer<typeof groupSeat>;
 export type HandoffRolloutCursor = z.infer<typeof cursor>;
 /** The native transport lost the reply after dispatch. Keep the intent for read-back. */
 export class UnconfirmedHandoffInjection extends Error {}
@@ -85,6 +112,37 @@ export class PendingHandoffReturns {
   #file(targetId: string): string {
     const key = createHash("sha256").update(targetId).digest("hex");
     return path.join(this.directory, `pending-return-${key}.json`);
+  }
+
+  #archivePrefix(targetId: string) {
+    return `superseded-return-${createHash("sha256").update(targetId).digest("hex")}-`;
+  }
+
+  async superseded(target: HostThreadId) {
+    const prefix = this.#archivePrefix(target);
+    const operations: PendingHandoffReturn[] = [];
+    for (const name of await readdir(this.directory)) {
+      if (!name.startsWith(prefix) || !name.endsWith(".json")) continue;
+      const op = pending.parse(await readHandoffFile(path.join(this.directory, name)));
+      if (op.targetThreadId === target && op.receipt) operations.push(op);
+    }
+    return operations;
+  }
+
+  async withJournal(targets: ReadonlySet<HostThreadId>) {
+    if (!targets.size) return [];
+    const names = new Set(await readdir(this.directory));
+    return [...targets].filter((id) => names.has(path.basename(this.#file(id))));
+  }
+
+  async archive(op: PendingHandoffReturn) {
+    await this.persist(op);
+    await rename(
+      this.#file(op.targetThreadId),
+      path.join(this.directory, this.#archivePrefix(op.targetThreadId) + op.operationId + ".json"),
+    );
+    await this.#syncDirectory();
+    this.#accepted.delete(op.operationId);
   }
 
   async get(targetId: HostThreadId): Promise<PendingHandoffReturn | undefined> {
@@ -121,7 +179,7 @@ export class PendingHandoffReturns {
   }
 
   async persist(op: PendingHandoffReturn) {
-    await writeHandoffFile(this.#file(op.targetThreadId), op);
+    await writeHandoffFile(this.#file(op.targetThreadId), pending.parse(op));
     await this.#syncDirectory();
   }
 
@@ -136,18 +194,25 @@ export class PendingHandoffReturns {
     await rm(this.#file(op.targetThreadId), { force: true });
   }
 
-  async published(op: PendingHandoffReturn) {
+  async published(op: PendingHandoffReturn, complete = true) {
     // Keep the durable receipt until the published links file survives a directory sync.
     await this.#syncDirectory();
-    await this.clear(op);
+    if (complete) await this.clear(op);
   }
 
   async forget(threadId: HostThreadId) {
     for (const name of await readdir(this.directory)) {
-      if (!/^pending-return-[a-f0-9]{64}\.json$/u.test(name)) continue;
+      if (
+        !/^(?:pending-return-[a-f0-9]{64}|superseded-return-[a-f0-9]{64}-[a-f0-9-]{36})\.json$/u.test(
+          name,
+        )
+      )
+        continue;
       const op = pending.parse(await readHandoffFile(path.join(this.directory, name)));
-      if (op.targetThreadId === threadId || op.handoffReturn.sourceThreadId === threadId)
-        await this.clear(op);
+      if (op.targetThreadId === threadId || op.handoffReturn.sourceThreadId === threadId) {
+        this.#accepted.delete(op.operationId);
+        await rm(path.join(this.directory, name), { force: true });
+      }
     }
   }
 }

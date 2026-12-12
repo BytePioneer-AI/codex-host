@@ -15,7 +15,7 @@ import {
 import type { ChHostClient } from "./ch-host-client.ts";
 import type { ChThreadHistory } from "./ch-thread-history.ts";
 import { requestOf } from "./store.ts";
-import { RpcError, type RpcRegistry } from "./transport.ts";
+import { isMethodUnavailableError, RpcError, type RpcRegistry } from "./transport.ts";
 
 export function registerHandback(
   rpc: RpcRegistry,
@@ -58,7 +58,10 @@ export function registerHandback(
 
 /** Refresh only open conversations. Comparing the read identities keeps stale replies out of the log. */
 export class ChHandoffState {
-  private readonly reads = new WeakMap<ChThreadHistory, Promise<WebHandoffState | null>>();
+  private readonly reads = new WeakMap<
+    ChThreadHistory,
+    Promise<WebHandoffState | null> | "retry" | "unsupported"
+  >();
 
   constructor(
     private readonly host: ChHostClient,
@@ -66,16 +69,21 @@ export class ChHandoffState {
     private readonly harnessName: (harnessId: string) => Promise<string>,
   ) {}
 
-  refresh(view: ChThreadHistory): void {
+  refresh(view: ChThreadHistory, mode: "refresh" | "retry" | "poll" = "refresh"): void {
+    const previous = this.reads.get(view);
+    if (mode === "retry" && previous !== "retry") return;
+    if (mode === "poll" && previous !== undefined && previous !== "retry") return;
     const read = this.read(view.thread.id);
     this.reads.set(view, read);
     void read.then(
       (state) => {
-        if (this.reads.get(view) === read)
-          view.log.setProjection(WEB_HANDOFF_STATE_PROJECTION, state);
+        if (this.reads.get(view) !== read) return;
+        this.reads.delete(view);
+        if (view.log.hasFollowers) view.log.setProjection(WEB_HANDOFF_STATE_PROJECTION, state);
       },
-      () => {
-        // Older Hosts have no chain route. Preserve the latest confirmed state on transient failures.
+      (error: unknown) => {
+        if (this.reads.get(view) === read)
+          this.reads.set(view, isMethodUnavailableError(error) ? "unsupported" : "retry");
       },
     );
   }

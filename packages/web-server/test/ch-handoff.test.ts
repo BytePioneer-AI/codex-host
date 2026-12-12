@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate as nextTick } from "node:timers/promises";
 import { it, type TestContext } from "node:test";
 import {
   THREAD_HANDOFF_METHOD,
@@ -33,6 +34,7 @@ import {
 } from "../src/transport.ts";
 import { Workspaces } from "../src/workspaces.ts";
 import { FakeChHost } from "./support/ch-host.ts";
+import { FakeChChannel } from "./support/ch-channel.ts";
 import { defined } from "./support/defined.ts";
 
 function sampleMetadata(
@@ -56,10 +58,9 @@ function sampleMetadata(
   });
 }
 
-function fixture(t: TestContext, count = 6) {
+function fixture(t: TestContext, count = 6, host: FakeChHost = new FakeChHost()) {
   const root = mkdtempSync(join(tmpdir(), "ch-handoff-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const host = new FakeChHost();
   const handoffs = new Map<string, ThreadHandoffMetadata>();
   const source = host.add("source", join(root, "workspace"));
   const initial = defined(source.turns[0]);
@@ -388,10 +389,11 @@ it("rejects drafts, invalid params, empty histories, and retired views without c
 });
 
 it(
-  "follows a plugin handoff and projects a handback only after Host confirmation",
+  "recovers a followed realtime handoff after transient chain and inspection errors",
   { timeout: 5000 },
   async (t) => {
-    const { host, source: original, makeSessions } = fixture(t, 1);
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    const { host, source: original, makeSessions } = fixture(t, 1, new FakeChChannel());
     const relay = host.add("relay", original.cwd, "Release notes");
     const metadata = {
       sourceThreadId: relay.id,
@@ -404,7 +406,14 @@ it(
     };
     const request = host.request.bind(host);
     let returned = false;
+    let failing: string | undefined = THREAD_HANDOFF_CHAIN_METHOD;
     host.request = async <T>(method: string, params: Record<string, unknown>) => {
+      if (
+        method === failing &&
+        (method === THREAD_HANDOFF_CHAIN_METHOD || params.threadId === relay.id)
+      ) {
+        throw new Error("Host reconnecting");
+      }
       if (method === THREAD_HANDOFF_CHAIN_METHOD)
         return {
           headThreadId: returned ? original.id : relay.id,
@@ -447,7 +456,7 @@ it(
         : value;
     };
     const { handlers, call, rpc } = makeSessions();
-    const shown = Promise.withResolvers<WebHandoffState>();
+    const shown: WebHandoffState[] = [];
     const applied = Promise.withResolvers<WebHandoffState>();
     const cleanup: Array<() => void> = [];
     t.after(() => {
@@ -469,7 +478,7 @@ it(
           !event.value
         )
           return;
-        if (event.value.head) shown.resolve(event.value);
+        if (event.value.head) shown.push(event.value);
         if (event.value.received) applied.resolve(event.value);
       },
     };
@@ -477,7 +486,16 @@ it(
       { request: { address: { sessionId: original.id } } },
       sink,
     );
-    assert.equal((await shown.promise).head?.title, relay.name);
+    await nextTick();
+    assert.equal(shown.length, 0);
+    failing = "codexhost/thread/inspect";
+    t.mock.timers.tick(10_000);
+    await nextTick();
+    assert.equal(shown.length, 0);
+    failing = undefined;
+    t.mock.timers.tick(10_000);
+    await nextTick();
+    assert.equal(shown.at(-1)?.head?.title, relay.name);
     const pair = { sourceThreadId: relay.id, targetThreadId: original.id };
     const preview = await call<{ lastTurnId: string }>("session/handbackPreview", pair);
     assert.equal(returned, false);

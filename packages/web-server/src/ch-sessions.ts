@@ -1213,9 +1213,9 @@ export class ChSessions {
           this.events.emit("api-session/removed", id);
         }
   }
-  private refreshOpenHandoffs(): void {
+  private refreshOpenHandoffs(mode: "refresh" | "retry" = "refresh"): void {
     for (const [, view] of this.threads.views()) {
-      if (view.log.hasFollowers) this.handoffState.refresh(view);
+      if (view.log.hasFollowers) this.handoffState.refresh(view, mode);
     }
   }
   private async readOwnership(id: string) {
@@ -3965,7 +3965,7 @@ export class ChSessions {
       const poll = setInterval(() => {
         if (busy || sink.closed) return;
         busy = true;
-        this.handoffState.refresh(view);
+        this.handoffState.refresh(view, "poll");
         void this.view(view.thread.id, true)
           .catch(() => sink.fail("host/disconnected", "CH is unavailable; refresh to reconnect."))
           .finally(() => {
@@ -4359,7 +4359,9 @@ export class ChSessions {
   }
 
   private runPeriodicSync(): void {
-    if (this.closed || this.refreshing || (this.realtime && !this.hostOnline)) return;
+    if (this.closed || (this.realtime && !this.hostOnline)) return;
+    if (this.realtime) this.refreshOpenHandoffs("retry");
+    if (this.refreshing) return;
     this.lastPeriodicSyncAt = Date.now();
     if (!this.realtime || !this.headCatalog) {
       void this.refresh().catch(() => undefined);

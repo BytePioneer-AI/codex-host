@@ -23,7 +23,7 @@ import type { PeerChHostClient } from "./peer-ch-host-client.ts";
 import { remoteThreadRowSchema } from "./remote-session-history.ts";
 import type { ProjectionListener } from "./session-log.ts";
 import { SessionListTiming } from "./session-list-timing.ts";
-import { EventHub, RpcError } from "./transport.ts";
+import { EventHub, isMethodUnavailableError, RpcError } from "./transport.ts";
 import { WebHarnessPreferences } from "./harness-preferences.ts";
 
 const MAX_CATALOG_PAGES = 100;
@@ -32,20 +32,6 @@ const legacyListPageSchema = z.object({
   data: z.array(remoteThreadRowSchema),
   nextCursor: z.string().nullable(),
 });
-
-export function isMethodUnavailableError(error: unknown): boolean {
-  if (error instanceof RpcError) {
-    if (error.code === "host/method-unavailable") return true;
-    const hostCode = (error.details as { hostCode?: unknown }).hostCode;
-    if (hostCode === -32601) return true;
-  }
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    (error.code === -32601 || error.code === "host/method-unavailable")
-  );
-}
 
 export interface PeerThreadProjector {
   projectInput(content: unknown[]): unknown[];

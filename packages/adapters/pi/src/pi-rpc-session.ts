@@ -196,6 +196,17 @@ export class PiRpcFaultError extends Error {
 /** A correlated native response explicitly refused steer before acceptance. */
 export class PiRpcSteerRejectedError extends Error {}
 
+/**
+ * The queued steer was withdrawn before this Turn ended, so the Host may deliver it as the next
+ * Turn. Distinct from {@link PiRpcSteerTargetEndedError}: nothing was inserted, nothing to undo.
+ */
+export class PiRpcSteerNotTakenError extends Error {
+  constructor() {
+    super("Pi Turn ended before the steering message reached a step boundary");
+    this.name = "PiRpcSteerNotTakenError";
+  }
+}
+
 /** An idle queue cannot establish delivery to the requested Turn. Never replay this input. */
 export class PiRpcSteerTargetEndedError extends PiRpcFaultError {
   constructor(readonly history: PiSessionHistory) {
@@ -275,6 +286,23 @@ interface CancellationRecovery {
   timer: NodeJS.Timeout;
   probe: Promise<void> | null;
   nativeStartGeneration: number;
+}
+
+/**
+ * A steer that Pi acknowledged but has not delivered yet. Resolution means the message reached a
+ * step boundary inside this Turn; rejection means it did not (or its fate is unknown).
+ */
+interface PendingSteer {
+  text: string;
+  /** Text Pi actually queued after input hooks, skills, or prompt-template expansion. */
+  queuedText: string | null;
+  seenQueued: boolean;
+  /** A `clear_queue` withdrawal is in flight; its empty queue update must not look consumed. */
+  withdrawing: boolean;
+  settled: boolean;
+  promise: Promise<void>;
+  resolve(): void;
+  reject(error: Error): void;
 }
 
 interface ActiveTurn {
@@ -456,6 +484,25 @@ function assistantText(value: unknown): string | null {
     .join("");
 }
 
+function stringArray(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null;
+  return value.every((item): item is string => typeof item === "string") ? value : null;
+}
+
+/** The text a delivered user message carries; Pi may send content as a string or as parts. */
+function userMessageText(value: unknown): string | null {
+  if (!isRecord(value) || value.role !== "user") return null;
+  if (typeof value.content === "string") return value.content;
+  if (!Array.isArray(value.content)) return null;
+  return value.content
+    .filter(
+      (content): content is Record<string, unknown> =>
+        isRecord(content) && content.type === "text" && typeof content.text === "string",
+    )
+    .map((content) => content.text as string)
+    .join("");
+}
+
 function assistantMessageId(value: unknown): string | null {
   if (!isRecord(value) || value.role !== "assistant") return null;
   return nonBlankString(value.responseId) ? value.responseId : null;
@@ -619,6 +666,9 @@ export class PiRpcSession {
     PiRpcSessionOptions;
   readonly #processAdapter: PiRpcProcessAdapter;
   #activeTurn: ActiveTurn | null = null;
+  #pendingSteer: PendingSteer | null = null;
+  #queueSteering: string[] | null = null;
+  #queueFollowUp: string[] = [];
   #runGeneration = 0;
   #deferredRunFrames: { value: Record<string, unknown>; generation: number }[] = [];
   #deferredRunBytes = 0;
@@ -1107,38 +1157,211 @@ export class PiRpcSession {
       throw new Error("Pi RPC Session is unavailable");
     }
     if (message.length === 0) throw new Error("Pi steer text must not be empty");
+    // One admitted steer at a time: Pi's default one-at-a-time mode delivers one message per
+    // completed assistant turn, so a second send would race this Turn's single boundary.
+    while (this.#pendingSteer) await this.#pendingSteer.promise.catch(() => undefined);
     const target = this.#activeTurn;
     if (!target || target.origin !== "requested" || target.settlement !== "pending") {
       throw new PiRpcSteerRejectedError("Pi Turn is not accepting native input");
     }
-    let admitted = false;
-    const response = await this.#send("steer", { message }, () => {
-      // Capture native frame order, not the state after an awaiting continuation runs.
-      admitted = this.#activeTurn === target && target.settlement === "pending";
-    });
-    if (
-      isRecord(response.data) &&
-      response.data.disposition !== undefined &&
-      response.data.disposition !== "queued"
-    ) {
-      // An input hook may have handled it already; retrying could repeat its effects.
-      throw new Error("Pi steer was handled without confirming same-Turn queue admission");
-    }
-    if (!admitted) {
-      // Native input hooks may outlive the run and then enqueue into an idle Session.
-      // Preserve the terminal history before closing this owned process and its queue.
-      let history: PiSessionHistory | undefined;
-      try {
-        history = await this.getEntries();
-      } finally {
-        try {
-          await this.close();
-        } catch (error) {
-          if (history !== undefined) throw error;
-        }
+    // Register before the command so the queue snapshot and user echo that follow admission are
+    // attributed to this steer rather than missed by a later continuation.
+    const pending = this.#beginPendingSteer(message);
+    try {
+      let admitted = false;
+      const response = await this.#send("steer", { message }, () => {
+        // Capture native frame order, not the state after an awaiting continuation runs.
+        admitted = this.#activeTurn === target && target.settlement === "pending";
+      });
+      if (
+        isRecord(response.data) &&
+        response.data.disposition !== undefined &&
+        response.data.disposition !== "queued"
+      ) {
+        // An input hook may have handled it already; retrying could repeat its effects.
+        throw new Error("Pi steer was handled without confirming same-Turn queue admission");
       }
-      throw new PiRpcSteerTargetEndedError(history);
+      if (!admitted) {
+        // Native input hooks may outlive the run and then enqueue into an idle Session.
+        // Preserve the terminal history before closing this owned process and its queue.
+        let history: PiSessionHistory | undefined;
+        try {
+          history = await this.getEntries();
+        } finally {
+          try {
+            await this.close();
+          } catch (error) {
+            if (history !== undefined) throw error;
+          }
+        }
+        throw new PiRpcSteerTargetEndedError(history);
+      }
+      // The Turn may settle while admission is in flight; the settled handler skipped its own
+      // withdrawal until this command answered, so decide now.
+      if (target.settlement !== "pending") await this.#settlePendingSteer();
+      await pending.promise;
+    } finally {
+      if (this.#pendingSteer === pending) this.#pendingSteer = null;
     }
+  }
+
+  #beginPendingSteer(text: string): PendingSteer {
+    const deferred = Promise.withResolvers<void>();
+    // A settled handler may reject before the awaiting continuation attaches; mark it as handled.
+    void deferred.promise.catch(() => undefined);
+    const exact = this.#queueSteering?.includes(text) ?? false;
+    const pending: PendingSteer = {
+      text,
+      // Native input hooks may expand this text before Pi queues it; the queue update tells us the
+      // text Pi actually holds, so keep the raw text only as a fallback until then.
+      queuedText: exact ? text : null,
+      // The enqueue `queue_update` usually precedes the RPC response; seed from the snapshot so a
+      // later dequeue can still be attributed to this message.
+      seenQueued: exact,
+      withdrawing: false,
+      settled: false,
+      promise: deferred.promise,
+      resolve: () => {
+        if (pending.settled) return;
+        pending.settled = true;
+        deferred.resolve();
+      },
+      reject: (error: Error) => {
+        if (pending.settled) return;
+        pending.settled = true;
+        deferred.reject(error);
+      },
+    };
+    this.#pendingSteer = pending;
+    return pending;
+  }
+
+  /** The entries newly present after a queue update; Pi appends steering messages. */
+  #addedQueueEntries(before: readonly string[] | null, after: readonly string[]): string[] {
+    if (!before) return [];
+    const remaining = [...before];
+    const added: string[] = [];
+    for (const text of after) {
+      const index = remaining.indexOf(text);
+      if (index >= 0) remaining.splice(index, 1);
+      else added.push(text);
+    }
+    return added;
+  }
+
+  /** `queue_update` is the authoritative queue snapshot: leaving it means Pi delivered the text. */
+  #noteQueueUpdate(value: Record<string, unknown>): void {
+    const steering = stringArray(value.steering);
+    const followUp = stringArray(value.followUp);
+    if (!steering || !followUp) {
+      throw new PiRpcFaultError("protocolError", "Pi RPC returned an invalid queue update");
+    }
+    const previous = this.#queueSteering;
+    this.#queueSteering = steering;
+    this.#queueFollowUp = followUp;
+    const pending = this.#pendingSteer;
+    if (!pending || pending.settled) return;
+    if (pending.queuedText === null) {
+      const added = this.#addedQueueEntries(previous, steering);
+      const addedText = added[0];
+      const only = steering[0];
+      if (added.length === 1 && addedText !== undefined) pending.queuedText = addedText;
+      else if (previous === null && steering.length === 1 && only !== undefined)
+        pending.queuedText = only;
+      else if (steering.includes(pending.text)) pending.queuedText = pending.text;
+    }
+    if (pending.queuedText !== null && steering.includes(pending.queuedText)) {
+      pending.seenQueued = true;
+      return;
+    }
+    // clear_queue emits an empty queue update before its response. That is not consumption; the
+    // response decides whether only this message was removed.
+    if (pending.withdrawing) return;
+    if (pending.seenQueued) pending.resolve();
+  }
+
+  #noteUserMessage(message: Record<string, unknown>): void {
+    const pending = this.#pendingSteer;
+    if (!pending || pending.settled) return;
+    if (userMessageText(message) === (pending.queuedText ?? pending.text)) pending.resolve();
+  }
+
+  /**
+   * The Turn settled while a steer was still queued: Pi returns before it polls the queue, so the
+   * message would be drained into the next run. Withdraw exactly this message, or report the
+   * outcome as unknown so nobody resends it.
+   */
+  async #settlePendingSteer(): Promise<void> {
+    const pending = this.#pendingSteer;
+    if (!pending || pending.settled) return;
+    // A withdrawal already owns the queue snapshot and its response.
+    if (pending.withdrawing) return;
+    // Admission is still in flight; the steer continuation decides once its response lands.
+    if (this.#hasPendingCommand(["steer"])) return;
+    const queued = this.#queueSteering;
+    if (queued === null || pending.queuedText === null) {
+      await this.#rejectPendingSteerUnknown(
+        pending,
+        "Pi did not report queue state for the steering message",
+      );
+      return;
+    }
+    if (queued.length !== 1 || queued[0] !== pending.queuedText) {
+      // clear_queue is all-or-nothing; it must not remove another client's steering input.
+      await this.#rejectPendingSteerUnknown(
+        pending,
+        "Pi steering queue does not contain only this message",
+      );
+      return;
+    }
+    if (this.#queueFollowUp.length > 0) {
+      // clear_queue drops the follow-up queue as well, which belongs to someone else.
+      await this.#rejectPendingSteerUnknown(
+        pending,
+        "Pi holds queued follow-up input that clear_queue would drop",
+      );
+      return;
+    }
+    let response: Record<string, unknown>;
+    pending.withdrawing = true;
+    try {
+      response = await this.#send("clear_queue", {});
+    } catch (error) {
+      pending.withdrawing = false;
+      await this.#rejectPendingSteerUnknown(pending, `Pi clear_queue failed: ${message(error)}`);
+      return;
+    }
+    pending.withdrawing = false;
+    const data = isRecord(response.data) ? response.data : null;
+    const cleared = data ? stringArray(data.steering) : null;
+    const followUp = data ? stringArray(data.followUp) : null;
+    if (
+      cleared &&
+      followUp &&
+      cleared.length === 1 &&
+      cleared[0] === pending.queuedText &&
+      followUp.length === 0
+    ) {
+      this.#queueSteering = [];
+      pending.reject(new PiRpcSteerNotTakenError());
+      return;
+    }
+    // clear_queue is all-or-nothing: anything else may have dropped another client's input.
+    await this.#rejectPendingSteerUnknown(
+      pending,
+      "Pi clear_queue did not confirm removing only this steering message",
+    );
+  }
+
+  async #rejectPendingSteerUnknown(pending: PendingSteer, reason: string): Promise<void> {
+    // Keep the terminal history: the adapter completes this Turn from it and then faults, which
+    // closes this owned process (and with it any queue still holding the message).
+    const history = await this.getEntries().catch(() => undefined);
+    pending.reject(
+      history
+        ? new PiRpcSteerTargetEndedError(history)
+        : new PiRpcFaultError("protocolError", reason),
+    );
   }
 
   async runTurn(text: string, onEvent: (event: PiTurnEvent) => void): Promise<PiTurnResult> {
@@ -1148,6 +1371,10 @@ export class PiRpcSession {
     if (this.isBusy) throw new PiRpcBusyError();
     if (text.length === 0) throw new Error("Pi text Turn must not be empty");
 
+    // A new native run starts with an empty steering queue; snapshots from the previous Turn
+    // must not be attributed to it.
+    this.#queueSteering = null;
+    this.#queueFollowUp = [];
     const settled = new Promise<PiTurnResult>((resolve, reject) => {
       this.#activeTurn = {
         origin: "requested",
@@ -1311,6 +1538,9 @@ export class PiRpcSession {
       this.#compactionTurn = null;
       active.onEvent({ type: "compaction.completed", outcome: "cancelled" });
     }
+    const pendingSteer = this.#pendingSteer;
+    this.#pendingSteer = null;
+    pendingSteer?.reject(fault);
     this.#closeInteractions(active, "cancelled");
     if (active.origin === "autonomous") {
       this.#emitAutonomousTurn(active, {
@@ -1374,6 +1604,10 @@ export class PiRpcSession {
     this.#omittedProgress = 0;
     this.#seenNoticeFrames.clear();
     this.#extensionStatuses.clear();
+    this.#pendingSteer?.reject(new PiRpcFaultError("unavailable", "Pi RPC Session closed"));
+    this.#pendingSteer = null;
+    this.#queueSteering = null;
+    this.#queueFollowUp = [];
     if (!this.#closed) {
       this.#closed = true;
       this.#rejectAll(new Error("Pi RPC Session closed"));
@@ -1466,6 +1700,18 @@ export class PiRpcSession {
           }
         });
       }
+      return;
+    }
+    if (value.type === "queue_update") {
+      this.#noteQueueUpdate(value);
+      return;
+    }
+    if (
+      (value.type === "message_start" || value.type === "message_end") &&
+      isRecord(value.message) &&
+      value.message.role === "user"
+    ) {
+      this.#noteUserMessage(value.message);
       return;
     }
     const settling = this.#activeTurn;
@@ -1646,6 +1892,9 @@ export class PiRpcSession {
     }
     if (value.type === "agent_settled") {
       if (active.settlement !== "pending") return;
+      // Pi returns before polling steering once the Turn ends; withdraw a queued steer now so it
+      // cannot be drained into the next run.
+      void this.#settlePendingSteer();
       active.settlement = "confirming";
       void this.#confirmSettledTurn(active, active.runGeneration);
     }
@@ -2447,6 +2696,10 @@ export class PiRpcSession {
       pending.reject(error);
     }
     this.#pending.clear();
+    const pendingSteer = this.#pendingSteer;
+    this.#pendingSteer = null;
+    pendingSteer?.reject(error);
+    this.#queueSteering = null;
     const manual = this.#manualCompaction;
     this.#manualCompaction = null;
     manual?.reject(error);

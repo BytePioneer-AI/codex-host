@@ -8,6 +8,7 @@ import type {
 
 import { FakeHarnessSession } from "@codexhost/harness-adapter/testing";
 import {
+  THREAD_STEER_DELIVERY_PARAM,
   THREAD_STEER_STRICT_TARGET_PARAM,
   harnessIdSchema,
   hostTurnIdSchema,
@@ -485,6 +486,156 @@ describe("Host native steering", () => {
     });
     await expect(f.coordinator.run(f.thread, f.params, f.start, f.insert)).rejects.toMatchObject({
       code: -32074,
+    });
+    expect(f.execute).not.toHaveBeenCalled();
+    expect(f.start).not.toHaveBeenCalled();
+  });
+
+  it("waits out a presented same-Turn steer without cancelling, then starts it", async () => {
+    const f = fixture();
+    f.thread.session.capabilities.steer = true;
+    f.insert.mockRejectedValueOnce(new ExternalSteerNotTakenError("no step boundary"));
+    const result = f.coordinator.run(
+      f.thread,
+      { ...f.params, [THREAD_STEER_DELIVERY_PARAM]: "activeTurn" },
+      f.start,
+      f.insert,
+    );
+    await vi.waitFor(() => expect(f.insert).toHaveBeenCalledOnce());
+    // The Turn must keep running: stopping it is the interruption the steer was meant to avoid.
+    expect(f.execute).not.toHaveBeenCalled();
+    expect(f.start).not.toHaveBeenCalled();
+    f.complete();
+    await expect(result).resolves.toEqual(f.replaced);
+    expect(f.start).toHaveBeenCalledExactlyOnceWith("new input", expect.any(Function));
+  });
+
+  it("does not start a presented steer after the user stopped its Turn", async () => {
+    const f = fixture();
+    f.thread.session.capabilities.steer = true;
+    let rejectInsert!: (error: Error) => void;
+    f.insert.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectInsert = reject;
+        }),
+    );
+    const result = f.coordinator.run(
+      f.thread,
+      { ...f.params, [THREAD_STEER_DELIVERY_PARAM]: "activeTurn" },
+      f.start,
+      f.insert,
+    );
+    await vi.waitFor(() => expect(f.insert).toHaveBeenCalledOnce());
+    f.coordinator.interrupt("thread", "old");
+    f.thread.running = false;
+    f.thread.activeTurnId = null;
+    f.coordinator.terminal("thread", "old", { status: "cancelled" });
+    rejectInsert(new ExternalSteerNotTakenError("no step boundary"));
+    await expect(result).rejects.toMatchObject({
+      code: -32074,
+      message: expect.stringContaining("stopped"),
+    });
+    expect(f.start).not.toHaveBeenCalled();
+  });
+
+  it("does not start a presented steer when the waited Turn ends cancelled", async () => {
+    const f = fixture();
+    f.thread.session.capabilities.steer = true;
+    f.insert.mockRejectedValueOnce(new ExternalSteerNotTakenError("no step boundary"));
+    const result = f.coordinator.run(
+      f.thread,
+      { ...f.params, [THREAD_STEER_DELIVERY_PARAM]: "activeTurn" },
+      f.start,
+      f.insert,
+    );
+    await vi.waitFor(() => expect(f.coordinator.hasPending("thread")).toBe(true));
+    f.thread.running = false;
+    f.thread.activeTurnId = null;
+    expect(f.coordinator.terminal("thread", "old", { status: "cancelled" })).toBe(true);
+    await expect(result).rejects.toMatchObject({
+      code: -32074,
+      message: expect.stringContaining("stopped"),
+    });
+    expect(f.start).not.toHaveBeenCalled();
+  });
+
+  it("does not start a presented steer after its Turn identity failed to persist", async () => {
+    const f = fixture();
+    f.thread.session.capabilities.steer = true;
+    f.insert.mockRejectedValueOnce(new ExternalSteerNotTakenError("no step boundary"));
+    const result = f.coordinator.run(
+      f.thread,
+      { ...f.params, [THREAD_STEER_DELIVERY_PARAM]: "activeTurn" },
+      f.start,
+      f.insert,
+    );
+    await vi.waitFor(() => expect(f.coordinator.hasPending("thread")).toBe(true));
+    f.thread.running = false;
+    f.thread.activeTurnId = null;
+    f.thread.persistenceError = new Error("disk full");
+    expect(f.coordinator.terminal("thread", "old", { status: "succeeded" })).toBe(true);
+    await expect(result).rejects.toMatchObject({
+      code: -32074,
+      message: "Previous External Turn identity could not be persisted",
+    });
+    expect(f.start).not.toHaveBeenCalled();
+  });
+
+  it("starts a presented same-Turn steer at once when that Turn already ended", async () => {
+    const f = fixture();
+    f.thread.session.capabilities.steer = true;
+    f.insert.mockImplementationOnce(async () => {
+      f.thread.running = false;
+      f.thread.activeTurnId = null;
+      throw new ExternalSteerNotTakenError("Turn ended first");
+    });
+    await expect(
+      f.coordinator.run(
+        f.thread,
+        { ...f.params, [THREAD_STEER_DELIVERY_PARAM]: "activeTurn" },
+        f.start,
+        f.insert,
+      ),
+    ).resolves.toEqual(f.replaced);
+    expect(f.execute).not.toHaveBeenCalled();
+    expect(f.start).toHaveBeenCalledOnce();
+  });
+
+  it("rejects a strict presented same-Turn steer instead of waiting for its Turn", async () => {
+    const f = fixture();
+    f.thread.session.capabilities.steer = true;
+    f.insert.mockRejectedValueOnce(new ExternalSteerNotTakenError("no step boundary"));
+    await expect(
+      f.coordinator.run(
+        f.thread,
+        {
+          ...f.params,
+          [THREAD_STEER_DELIVERY_PARAM]: "activeTurn",
+          [THREAD_STEER_STRICT_TARGET_PARAM]: true,
+        },
+        f.start,
+        f.insert,
+      ),
+    ).rejects.toMatchObject({ code: -32074 });
+    expect(f.execute).not.toHaveBeenCalled();
+    expect(f.start).not.toHaveBeenCalled();
+  });
+
+  it("gives up waiting for a presented same-Turn steer without cancelling it", async () => {
+    const f = fixture();
+    f.thread.session.capabilities.steer = true;
+    f.insert.mockRejectedValueOnce(new ExternalSteerNotTakenError("no step boundary"));
+    await expect(
+      f.coordinator.run(
+        f.thread,
+        { ...f.params, [THREAD_STEER_DELIVERY_PARAM]: "activeTurn" },
+        f.start,
+        f.insert,
+      ),
+    ).rejects.toMatchObject({
+      code: -32074,
+      message: expect.stringContaining("Timed out waiting for the active External Turn"),
     });
     expect(f.execute).not.toHaveBeenCalled();
     expect(f.start).not.toHaveBeenCalled();

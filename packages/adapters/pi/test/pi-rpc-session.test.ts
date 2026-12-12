@@ -248,6 +248,11 @@ class FakePiRpcProcess extends EventEmitter {
     this.#output(value);
   }
 
+  crash(signal: NodeJS.Signals = "SIGKILL"): void {
+    this.signalCode = signal;
+    this.emit("exit", null, signal);
+  }
+
   emitAutonomousStart(responseId = "autonomous-pending"): void {
     this.#isStreaming = true;
     const message = {
@@ -3682,6 +3687,54 @@ describe("Pi RPC Turn aggregation", () => {
       expect(native.exitCode).toBe(0);
       expect(onFault).toHaveBeenCalledTimes(1);
       await expect(rpc.runTurn("follow-up", () => undefined)).rejects.toThrow("unavailable");
+    } finally {
+      await rpc.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("rejects a queued Steer when Pi exits unexpectedly", async () => {
+    const native = new FakePiRpcProcess("cancel-no-settle");
+    const rpc = new PiRpcSession(
+      { cwd: process.cwd(), cancelTimeoutMs: 10 },
+      { spawn: () => native as unknown as ChildProcessWithoutNullStreams },
+    );
+    try {
+      await rpc.start();
+      const turn = rpc.runTurn("crash me", () => undefined);
+      void turn.catch(() => undefined);
+      const steering = rpc.steer("queued steer");
+      void steering.catch(() => undefined);
+      await vi.waitFor(() => expect(native.commands).toContain("steer"));
+      native.crash();
+
+      await expect(steering).rejects.toThrow("Pi RPC exited");
+      await expect(turn).rejects.toThrow("Pi RPC exited");
+    } finally {
+      await rpc.close();
+    }
+  });
+
+  it("rejects a queued Steer when cancellation recovery times out", async () => {
+    vi.useFakeTimers();
+    const native = new FakePiRpcProcess("cancel-no-settle");
+    const rpc = new PiRpcSession(
+      { cwd: process.cwd(), cancelTimeoutMs: 10 },
+      { spawn: () => native as unknown as ChildProcessWithoutNullStreams },
+    );
+    try {
+      await rpc.start();
+      const turn = rpc.runTurn("cancel me", () => undefined);
+      void turn.catch(() => undefined);
+      native.holdAborts = true;
+      const steering = rpc.steer("queued steer");
+      void steering.catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(0);
+      void rpc.abort().catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(10);
+
+      await expect(turn).resolves.toEqual({ text: "", cancelled: true });
+      await expect(steering).rejects.toThrow("cancellation did not settle");
     } finally {
       await rpc.close();
       vi.useRealTimers();

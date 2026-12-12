@@ -515,7 +515,7 @@ describe("Native steering fallbacks", () => {
   });
 
   it.each(["top-level", "native-context"])(
-    "keeps a Renderer-presented activeTurn delivery instead of restarting (%s)",
+    "waits out a Renderer-presented activeTurn refusal and then starts it (%s)",
     async (format) => {
       const fixture = createFixture();
       fixture.adapter.supportsSteer = true;
@@ -524,6 +524,7 @@ describe("Native steering fallbacks", () => {
         const turnId = await startPiTurn(fixture, threadId);
         const session = fixture.adapter.sessions[0];
         if (!session) throw new Error("Fake Session was not opened");
+        const execute = vi.spyOn(session, "execute");
         const context = (id: number): JsonObject =>
           format === "top-level"
             ? { codexhostSteerDelivery: "activeTurn" }
@@ -540,13 +541,31 @@ describe("Native steering fallbacks", () => {
                 },
               };
         session.refuseNextSteer();
-        await expect(
-          steer(fixture, 41, threadId, turnId, "presented in this Turn", context(41)),
-        ).resolves.toMatchObject({ error: { code: -32074 } });
-        await expect(
-          steer(fixture, 42, threadId, turnId, "now it joins", context(42)),
-        ).resolves.toMatchObject({ result: { turnId, delivery: "activeTurn" } });
+        let answered = false;
+        const pending = steer(fixture, 41, threadId, turnId, "presented in this Turn", context(41));
+        void pending.then(
+          () => {
+            answered = true;
+          },
+          () => {
+            answered = true;
+          },
+        );
+        await vi.waitFor(() =>
+          expect(execute).toHaveBeenCalledWith(expect.objectContaining({ type: "turn.steer" })),
+        );
+        // The presented steer is not turned into an interruption: no cancel, no early failure.
+        expect(execute).not.toHaveBeenCalledWith(expect.objectContaining({ type: "turn.cancel" }));
+        expect(answered).toBe(false);
         session.succeedTurn();
+        const response = await pending;
+        expect(response).toMatchObject({ result: { delivery: "newTurn" } });
+        expect((response.result as JsonObject).turnId).not.toBe(turnId);
+        expect(
+          fixture.collector.messages.some(
+            (message) => steeredUserMessage(message, turnId) !== null,
+          ),
+        ).toBe(false);
       } finally {
         await stopFixture(fixture);
       }

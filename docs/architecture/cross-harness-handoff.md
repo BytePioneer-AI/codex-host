@@ -57,12 +57,12 @@ Host 在当前 Runtime 中为源 Thread 设置内存守卫，拟承接订阅的�
 
 ## 交回已有 Thread
 
-打开已经交出工作的会话时，Web 在输入框上方显示当前主对话的标题、Agent 和可用的模型名称。用户可以打开主对话，也可以选择「交回此对话」。确认框从 Host 读取本次增量包的预览、参与棒数和轮数。若来源仍坐在目标原先的群成员座位上，确认框还提供换回座位的开关。提交失败时，确认框保留宿主错误。成功后，目标记录显示可展开的「上下文交回」，来源记录提供返回目标的链接。Desktop 的入口复用当前 Composer 和 Host 连接。
+打开已经交出工作的会话时，Web 在输入框上方显示当前主对话的标题、Agent 和可用的模型名称。用户可以打开主对话，也可以选择「交回此对话」。Web 与 Desktop 的确认框显示增量包的预览、参与棒数和轮数。「同时把仍在运行的子任务通知转给此对话」默认勾选，切换后会刷新预览。若来源仍坐在目标原先的群成员座位上，确认框还提供换回座位的开关。提交失败时，确认框保留宿主错误。成功后，目标记录显示可展开的「上下文交回」，来源记录提供返回目标的链接。Desktop 的入口复用当前 Composer 和 Host 连接。
 
-交回支持官方 Codex 和本机的外部 Harness。Host RPC 为 `codexhost/thread/handoff/return`，公开接口为 `POST /v1/thread/handoff/return`。两端必须存在且不同，目标必须是曾承担这项工作的链成员、尚未归档且空闲。待回答问题和待审批请求也会阻止交回。来源最后一轮须已结束。提供 `lastTurnId` 时，Host 核对来源最后一轮的 ID，包括中断或失败的轮次。预览之后新增任何一轮都需要重新确认。预览使用只读 Host RPC `codexhost/thread/handoff/return/preview`。CLI 可指定来源、目标、用于并发校验的轮次，以及是否换回群成员座位。
+交回支持官方 Codex 和本机的外部 Harness。Host RPC 为 `codexhost/thread/handoff/return`，公开接口为 `POST /v1/thread/handoff/return`。两端必须存在且不同，目标必须是曾承担这项工作的链成员、尚未归档且空闲。待回答问题和待审批请求也会阻止交回。来源最后一轮须已结束。提供 `lastTurnId` 时，Host 核对来源最后一轮的 ID，包括中断或失败的轮次。预览之后新增任何一轮都需要重新确认。预览使用只读 Host RPC `codexhost/thread/handoff/return/preview`。CLI 可分别选择换回群成员座位和承接订阅。公开接口、CLI 和 MCP 的 `rebindWatches` 默认关闭。
 
 ```sh
-codexhost thread handback <source> --to <target> [--last-turn-id <turn>] [--rebind-group-members]
+codexhost thread handback <source> --to <target> [--last-turn-id <turn>] [--rebind-group-members] [--rebind-watches]
 ```
 
 Host 从目标最近一次交出工作的时刻起，按时间整理其他成员的新进展。比如 O → N → N2 后交回 O，预览会按先后列出 N 和 N2 的工作。中断轮次可以贡献已产生的回复和操作摘要。目标自己的新轮次触发核对两边进展的提醒。包尾记录来源工作区的分支、HEAD、改动统计、状态，以及仍在运行或等待回答的子对话。读不到 Git 信息时注明不可用。
@@ -71,15 +71,15 @@ Host 从目标最近一次交出工作的时刻起，按时间整理其他成员
 
 确认之后，Host 向已有 Codex Thread 调用 `thread/inject_items`，或把上下文加入外部 Harness 的待发队列。交回本身不启动模型轮次。交回记录写在 mapping-store 的 `handoffs/links.json`，与原生正向交接的 `handoffs/handoffs.json` 分开。线程树的 `handoffs[target]` 表示正向来源，`handoffReturns[target]` 表示最近的交回来源，两种边都要求端点出现在 `nodes` 中。旧版快照可省略 `handoffReturns`。
 
-交回包列出来源仍在运行或等待回答的直属子对话，包括可识别的 Subagent 和 Side Chat。正在运行的子对话若已用单项 watch 订阅通知来源，Host 给目标补订相同通知，保留原订阅及其剩余时限。
+交回包列出来源仍在运行或等待回答的直属子对话，包括可识别的 Subagent 和 Side Chat。启用 `rebindWatches` 后，包尾另列拟承接的订阅快照，计入同一字节预算。来源持有的活动单项 watch、信箱的 `watchAfterDelivery` 承诺及整个 `watch-all` 集合都可以承接，范围不限于直属子对话。关闭时，订阅继续通知来源。
 
-对来源已登记、仍在观察且尚未到期的 `watch-all`，Host 给目标登记独立的集合副本。副本继承完整成员列表、已经观察到的完成状态、各成员的 `requestedTurnId` 和原截止时刻。原集合继续通知来源，副本向目标发送一次集合摘要。重复交回按原始集合和接收者识别已有订阅。若目标本身是该集合的本机成员，保留原集合并跳过这次复制，以遵守 watch-all 的自订阅限制。
+交回复用正向交接的订阅守卫。Host 在注入前占用来源和目标，两端任一已有重绑时返回可重试的 `THREAD_BUSY`。校验和注入均成功、交回关系落盘后，Host 才按原 ID 将活动订阅改为通知目标。集合保留成员状态、指定轮次与截止时间；信箱正文继续发往原收件人。已开始投递的通知由来源接收。提交回执中的 `reboundWatches`、`inFlightWatches`、`watchRebindFailures` 分别给出实际搬运、在途和失败的条目。若目标已有相同订阅、搬运会造成自订阅或写入失败，该项保留原归属。详见[异步 Thread 观察](thread-watch.md#交接承接)。
 
 来源空闲时，直接发给它的私聊信箱消息照常单独送达。下次订阅通知或已排队的信箱消息自动唤醒来源时，才会一起送达英文留言 `This task was handed back to [the main conversation](thread://<id>). If you are woken again, reply only: Handed back.`，其中 `<id>` 是交回目标的 Thread ID。通知失败记录到诊断日志。启用群聊换座时，Host 检查座位的现任会话和历史成员，只处理来源当前占用且目标曾占用的座位，按房间返回 `reboundGroups` 与 `groupRebindFailures`。外部 Harness 只有在成员座位实际换回，且待发队列位置和已保存的交回预览都匹配时，才将这个包交给该座位的群唤醒。其他私聊注入保留在原队列。手动换座会清除旧绑定的授权。
 
 ### 注入后恢复关系记录
 
-Host 在注入前为这次交回分配操作 ID，并将源、目标、原确认轮次、当时的链、换座选择和预览存入目标专属的恢复日志。收到注入确认后先保存回执，再发布 `links.json`。如果发布失败，重新打开同一来源和目标的交回预览，沿用原确认轮次与换座选择提交。Host 以原包和原创建时间补登关系，继续处理换座和子对话通知。明确拒绝注入的请求可以重新预览、提交。
+Host 在注入前为这次交回分配操作 ID，并将源、目标、原确认轮次、当时的链、换座和订阅搬运选择及预览存入目标专属的恢复日志。收到注入确认后先保存回执，再发布 `links.json`。如果发布失败，重新打开同一来源和目标的交回预览，沿用原确认轮次、换座和订阅搬运选择提交。Host 以原包和原创建时间补登关系，再按原选择处理换座和订阅搬运。明确拒绝注入的请求可以重新预览、提交。
 
 外部 Harness 的待发队列与操作回执在同一条 Thread 记录中原子保存。若 Codex 在注入请求发出后丢失确认，Host 只在已核验的同一份原生 rollout 中，从发送前的文件位置起读到完全匹配的用户上下文包时才补登。收到“无法确认”错误时，请保留操作 ID，打开目标会话，让原生历史落盘后用原参数重试。若原生文件已轮换或仍查不到投递证据，保留 `handoffs/pending-return-*.json`。可按错误中的 ID 找到对应记录，将其预览与目标历史核对。没有投递证据时 Host 会保留未决状态，用户可继续在当前主对话工作。若链已进入另一棒，请从链查询核对现任主对话后继续工作，原操作不会应用到新链。
 

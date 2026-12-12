@@ -285,6 +285,42 @@ describe("delegation watch handoff", () => {
     }
   });
 
+  it.each(["watch", "watchAfterDelivery"])(
+    "retains a %s when the target already owns an independent mailbox promise",
+    async (kind) => {
+      const candidate =
+        kind === "watch"
+          ? record("source-id", { threadId: "child", timeoutMs: 3000 })
+          : mailbox("source-id", "child", true);
+      const targetMail = {
+        ...mailbox("target-mail", "child"),
+        watchAfterDelivery: { notifyThreadId: "new", timeoutMs: 60_000 },
+      };
+      const relatedPromise = mailbox("moving-mail", "other-child", true);
+      const relatedWatch = record("moving-watch", { threadId: "other-child" });
+      const store = memoryStore([candidate, targetMail, relatedPromise, relatedWatch]);
+      const service = new DelegationWatchService(runtime(), { store });
+      try {
+        const guard = await service.beginWatchRebind("old");
+        const result = await guard.apply("new");
+        guard.release();
+        expect(result.watchRebindFailures).toMatchObject([{ id: candidate.id, code: "CONFLICT" }]);
+        expect(result.reboundWatches.map(({ id }) => id)).toEqual([
+          relatedPromise.id,
+          relatedWatch.id,
+        ]);
+        expect(store.records.get(candidate.id)).toEqual(candidate);
+        expect(store.records.get(targetMail.id)).toEqual(targetMail);
+        expect(store.records.get(relatedPromise.id)).toEqual({
+          ...relatedPromise,
+          watchAfterDelivery: { ...relatedPromise.watchAfterDelivery, notifyThreadId: "new" },
+        });
+      } finally {
+        service.close();
+      }
+    },
+  );
+
   it("reports a consumed watch without resending it when replaying the recorded IDs", async () => {
     const store = memoryStore([record("first"), record("second"), pending("consumed")]);
     const api = runtime();
@@ -861,12 +897,14 @@ describe("delegation watch handoff", () => {
       },
       remove: (id: string) => files.remove(id),
     };
-    let service = new DelegationWatchService(api, { store, setStore });
+    const diagnose = vi.fn();
+    let service = new DelegationWatchService(api, { store, setStore, diagnose });
     try {
       await service.watchAll(first);
       await service.watchAll(second);
       const hold = await service.beginWatchRebind("old");
       const result = await hold.apply("new");
+      expect(diagnose).toHaveBeenCalledWith(expect.objectContaining({ message: "disk full" }));
       expect(result.watchRebindFailures).toEqual([
         {
           provider: "thread-watch",

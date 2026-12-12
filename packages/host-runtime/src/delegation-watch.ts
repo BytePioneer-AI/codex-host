@@ -164,6 +164,14 @@ function isActiveWatch(watch: Watch, now: number): boolean {
   );
 }
 
+function hasDeliveryOrReceipt(watch: Watch): boolean {
+  return !!(
+    watch.sendStarted ||
+    watch.mailDelivered ||
+    Date.now() < (watch.deliveryDeadline ?? Infinity)
+  );
+}
+
 interface DeliveryResult {
   outcome: "delivered" | "rejected" | "permanent" | "unknown";
   turnId?: string | undefined;
@@ -581,13 +589,7 @@ export class DelegationWatchService {
       const mail = watch.message !== undefined;
       const subscriber = mail ? watch.watchAfterDelivery : watch;
       if (subscriber?.notifyThreadId !== source || watch.state === "undeliverable") return [];
-      if (
-        watch.state === "pendingDelivery" &&
-        !watch.sendStarted &&
-        !watch.mailDelivered &&
-        Date.now() >= (watch.deliveryDeadline ?? Infinity)
-      )
-        return [];
+      if (watch.state === "pendingDelivery" && !hasDeliveryOrReceipt(watch)) return [];
       const identity = {
         id: watch.id,
         provider: "thread-watch",
@@ -679,14 +681,21 @@ export class DelegationWatchService {
     }
     if (!owner.hostId && owner.threadId === target)
       throw new DelegationControlError("CONFLICT", "The target Thread cannot watch itself.");
-    // A promise keeps its own ID and deadline unless a watch moving in the same operation
-    // already shared that receiver. An unrelated target watch would consume the promise.
-    if (owner.watchAfterDelivery) {
+    if (owner.watchAfterDelivery || owner.state === "watching") {
       const existing = this.#watching(owner.threadId, target, owner.hostId);
-      if (existing && !movingIds.has(existing.id))
+      const promised = this.#watches.some(
+        (other) =>
+          other.hostId === owner.hostId &&
+          other.threadId === owner.threadId &&
+          other.watchAfterDelivery?.notifyThreadId === target &&
+          other.state === "pendingDelivery" &&
+          !movingIds.has(other.id) &&
+          hasDeliveryOrReceipt(other),
+      );
+      if ((existing && (!owner.watchAfterDelivery || !movingIds.has(existing.id))) || promised)
         throw new DelegationControlError(
           "CONFLICT",
-          "The target Thread already watches the mailbox recipient.",
+          "The target Thread already owns a watch or mailbox promise for this Thread.",
         );
       return;
     }
@@ -700,11 +709,10 @@ export class DelegationWatchService {
           other.threadId === owner.threadId &&
           other.notifyThreadId === target &&
           other.state === owner.state &&
-          (owner.state === "watching" ||
-            (owner.turnId === other.turnId &&
-              owner.outcome === other.outcome &&
-              owner.interactionId === other.interactionId &&
-              (other.sendStarted || (other.deliveryDeadline ?? Infinity) > Date.now()))),
+          owner.turnId === other.turnId &&
+          owner.outcome === other.outcome &&
+          owner.interactionId === other.interactionId &&
+          hasDeliveryOrReceipt(other),
       )
     )
       throw new DelegationControlError(
@@ -836,6 +844,8 @@ export class DelegationWatchService {
               needsImmediateTick = true;
             } catch (error) {
               beforePublish?.();
+              if (!(error instanceof DelegationControlError && error.code === "CONFLICT"))
+                this.#diagnose(error);
               watchRebindFailures.push({
                 ...identity,
                 ...(error instanceof DelegationControlError ? { code: error.code } : {}),

@@ -8,7 +8,11 @@ import {
   type JsonObject,
   type JsonRpcRequest,
 } from "@codexhost/protocol-core";
-import type { HostTurnId } from "@codexhost/shared-contracts";
+import {
+  isPeerGroupWakeId,
+  PEER_INPUT_ORIGIN_PARAM,
+  type HostTurnId,
+} from "@codexhost/shared-contracts";
 
 import { errorMessage } from "./desktop-rpc.js";
 import type { ExternalThreadRepository } from "./external-thread-repository.js";
@@ -62,6 +66,51 @@ function sha256(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");
 }
 
+export function holdsPrivateInjections(params: JsonObject): boolean {
+  return (
+    params[PEER_INPUT_ORIGIN_PARAM] !== undefined || isPeerGroupWakeId(params.clientUserMessageId)
+  );
+}
+
+/** Only a coordinator-local seat binding can authorize a pending handback for a group wake. */
+export async function groupInjectedText(
+  repository: ExternalThreadRepository,
+  stored: StoredThreadRecordV1 | null,
+  text: string,
+  options: { handbackInjection?: number | undefined; hideInput?: boolean } = {},
+): Promise<InjectedTurnText> {
+  const handoffPreview =
+    stored?.pendingInjectedText?.length && (stored.releasedInjectedTexts ?? 0) === 0
+      ? (await repository.getThreadHandoff(stored.hostThreadId))?.preview
+      : undefined;
+  const returnPreview =
+    options.handbackInjection !== undefined &&
+    options.handbackInjection === stored?.pendingGroupHandback
+      ? (await repository.getThreadHandoffReturn(stored.hostThreadId))?.preview
+      : undefined;
+  return withRoleOnlyInjectedText(stored, text, {
+    handoffPreview,
+    returnPreview,
+    hideInput: options.hideInput,
+  });
+}
+
+function injectedTurnText(
+  text: string,
+  entries: readonly string[],
+  through: number,
+  hideInput: boolean,
+): InjectedTurnText {
+  const prefix = entries.length ? `${entries.join("\n\n")}\n\n` : "";
+  const delivered = prefix + text;
+  const hidden = hideInput ? delivered : prefix;
+  return {
+    text: delivered,
+    through,
+    ...(hidden && { prefix: { length: hidden.length, sha256: sha256(hidden) } }),
+  };
+}
+
 /** Native Turn text that leads with held injected text, and how to recognize it on replay. */
 export function withInjectedText(
   held:
@@ -71,14 +120,7 @@ export function withInjectedText(
 ): InjectedTurnText {
   const pending = held?.pendingInjectedText ?? [];
   const released = held?.releasedInjectedTexts ?? 0;
-  const heldPrefix = pending.length ? `${pending.join("\n\n")}\n\n` : "";
-  const delivered = heldPrefix + text;
-  const prefix = hideInput ? delivered : heldPrefix;
-  return {
-    text: delivered,
-    through: released + pending.length,
-    ...(prefix && { prefix: { length: prefix.length, sha256: sha256(prefix) } }),
-  };
+  return injectedTurnText(text, pending, released + pending.length, hideInput);
 }
 
 /**
@@ -97,12 +139,13 @@ export function withRoleOnlyInjectedText(
   options?: {
     readonly handoffPreview?: string | undefined;
     readonly returnPreview?: string | undefined;
+    readonly hideInput?: boolean | undefined;
   },
 ): InjectedTurnText {
   const pending = held?.pendingInjectedText;
   const released = held?.releasedInjectedTexts ?? 0;
   if (!pending?.length) {
-    return { text, through: released };
+    return injectedTurnText(text, [], released, options?.hideInput === true);
   }
   let count = 0;
   const roleEntry = pending[count];
@@ -130,16 +173,10 @@ export function withRoleOnlyInjectedText(
   const returnContext = options?.returnPreview;
   const includeReturn = !!returnContext && offset >= count && pending[offset] === returnContext;
   if (includeReturn) entries.push(returnContext);
-  if (entries.length > 0) {
-    const prefix = `${entries.join("\n\n")}\n\n`;
-    return {
-      text: `${prefix}${text}`,
-      through: released + count,
-      ...(includeReturn && position !== undefined ? { groupHandback: position } : {}),
-      prefix: { length: prefix.length, sha256: sha256(prefix) },
-    };
-  }
-  return { text, through: released };
+  return {
+    ...injectedTurnText(text, entries, released + count, options?.hideInput === true),
+    ...(includeReturn && position !== undefined ? { groupHandback: position } : {}),
+  };
 }
 
 /** Once the Harness accepted the Turn, release the held text it carried. */

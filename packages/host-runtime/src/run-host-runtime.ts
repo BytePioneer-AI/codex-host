@@ -650,6 +650,7 @@ export async function runHostRuntime(input: {
       createHost: async (delegationEnvironment, _onDelegationApi, registry) => {
         const socketPath = remoteAppServerSocketPath(delegationEnvironment, listenUrl);
         const officialPlan = createRemoteOfficialAppServerPlan(input.arguments, socketPath);
+        const shareNative = delegationEnvironment.CODEXHOST_SSH_NATIVE_HOST === "shared";
         const officialRuntimeScope = new OfficialRuntimeScope({
           permanentHome: path.resolve(
             delegationEnvironment.CODEX_HOME ?? path.join(homedir(), ".codex"),
@@ -659,7 +660,7 @@ export async function runHostRuntime(input: {
           // reconnect, so a failed official generation must be replaced here.
           recovery: {},
           createBackend: () =>
-            delegationEnvironment.CODEXHOST_SSH_NATIVE_HOST === "shared"
+            shareNative
               ? sharedNativeBackend(
                   remoteSharedHostLaunch(
                     maintenanceRuntimePath,
@@ -759,6 +760,7 @@ export async function runHostRuntime(input: {
               mappingStore,
               closeMappingStoreOnExit: false,
               officialRuntimeScope,
+              listenerOwnsOfficialStartup: shareNative,
               accountControl,
               onDelegationApi: (api) => registry.register(api),
               ...announcementOptions,
@@ -793,17 +795,17 @@ export async function runHostRuntime(input: {
           );
           // Also covers a loss reported while the directory was being prepared.
           if (supervisorLost) return 0;
-          // Native Codex failure never closes this listener: external Harness
-          // sessions stay alive while the Scope restarts the official generation.
-          await officialRuntimeScope.start().catch(() => {
-            officialRuntimeScope.gate.unavailable();
-          });
-          if (supervisorLost) return 0;
           await listener.listen();
           await sharedListener.listen();
+          if (supervisorLost) return 0;
           process.title = MANAGED_REMOTE_APP_SERVER_PROCESS_TITLE;
           process.once("SIGINT", stop);
           process.once("SIGTERM", stop);
+          // The Shim waits for the sockets. A cold shared Host can take longer
+          // than that deadline, so let the Scope gate and retry native work.
+          void officialRuntimeScope.start().catch(() => {
+            officialRuntimeScope.gate.unavailable();
+          });
           await listener.closed;
           return 0;
         } finally {

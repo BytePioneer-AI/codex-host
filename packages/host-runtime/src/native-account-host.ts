@@ -68,7 +68,8 @@ function withDesktopContext(startup: NativeStartup, desktop: NodeJS.ProcessEnv):
   return { ...startup, environment };
 }
 
-async function canonicalCodexHome(home: string): Promise<string> {
+/** Resolve aliases even when the last directories have not been created yet. */
+export async function canonicalCodexHome(home: string): Promise<string> {
   const absolute = path.resolve(home);
   try {
     return await realpath(absolute);

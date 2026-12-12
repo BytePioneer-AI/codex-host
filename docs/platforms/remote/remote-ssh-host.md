@@ -59,6 +59,8 @@ If Desktop or Web uses a custom Host data directory, run `codexhost remote insta
 
 **Native Codex over SSH.** New installations from **Install and connect** use the shared Host for the default `$HOME/.codex`. SSH can start that Host before Desktop or Web opens. Each client has its own connection to one native backend. If the Host is unavailable, requests fail without starting a competing writer. Custom `CODEX_HOME` locations and manual CLI installs keep the previous default. Updates and repairs preserve the installed mode.
 
+The SSH listener accepts connections while the shared Host starts. SSH forwards native requests only after both sides resolve to the same Codex home. If Web uses `--ch-codex-home`, check that it matches the SSH user's directory. If the shared Host cannot report its home, finish active tasks, then update and restart the shared Host. SSH retries the connection automatically.
+
 If an existing installation reports `already has an active writer` when switching between SSH and Web, check that both use the same Codex home and Host data directory. Once tasks have finished, run `codexhost remote install --native-host shared` and then `codexhost remote restart` on the remote computer. Restart interrupts active work. Both runtimes must support the native relay. To restore separate execution, use `--native-host ssh` and restart again. Historical SSH-only external Threads keep their existing owner.
 
 ### Image and file attachments

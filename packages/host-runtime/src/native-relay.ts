@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import path from "node:path";
 import {
   discoverHostClientChannel,
@@ -27,6 +28,8 @@ import {
   PrivateOfficialHandshakeError,
 } from "./remote-official-connection.js";
 import type { RemoteAppServerSession, RemoteAppServerSessionStreams } from "./remote-app-server.js";
+import { canonicalCodexHome } from "./native-account-host.js";
+import { OfficialStartupError } from "./official-process-lifecycle.js";
 import { object, rpcId } from "./shared-thread-peer.js";
 
 /** Each SSH connection is an ordinary native client of the independent Host. */
@@ -134,15 +137,28 @@ export function sharedNativeBackend(launch: HostServiceLaunch): OwnedOfficialBac
       try {
         // SSH can be the first client after a reboot, before Desktop or Web starts the owner.
         await ensureHostService(launch);
-        descriptor = await discoverHostClientChannel(
+        const candidate = await discoverHostClientChannel(
           path.join(launch.dataDirectory, "client-hosts"),
         );
+        // The same Host data directory may have been started with a different
+        // --ch-codex-home. Verify the owner before opening any native socket.
+        if (candidate?.owner !== "service") throw new Error("Independent native Host unavailable");
+        if (!candidate.nativeCodexHome)
+          throw new OfficialStartupError(
+            "shared Host did not report its Codex home; update and restart it",
+          );
+        const home = await canonicalCodexHome(launch.codexHome ?? path.join(homedir(), ".codex"));
+        if (candidate.nativeCodexHome !== home)
+          throw new OfficialStartupError("shared Host uses a different Codex home");
+        descriptor = candidate;
         monitor = await connect();
       } catch (error) {
         const reason =
-          error instanceof PrivateOfficialHandshakeError
-            ? error.message
-            : "independent Host descriptor unavailable";
+          error instanceof OfficialStartupError
+            ? error.reason
+            : error instanceof PrivateOfficialHandshakeError
+              ? error.message
+              : "independent Host descriptor unavailable";
         process.stderr.write(`codexhost: shared native backend start: ${reason}\n`);
         throw error;
       }

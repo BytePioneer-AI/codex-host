@@ -14,6 +14,8 @@ const STARTUP_ERROR_CODES = [
 type StartupReason =
   | (typeof STARTUP_ERROR_CODES)[number]
   | "no compatible Codex executable found"
+  | "shared Host uses a different Codex home"
+  | "shared Host did not report its Codex home; update and restart it"
   | "app-server readiness timed out"
   | "app-server exited before ready"
   | `app-server exited before ready with code ${number}`

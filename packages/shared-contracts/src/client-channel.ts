@@ -746,6 +746,8 @@ export type ClientFileOperation = NonNullable<
 export const clientChannelDescriptorSchema = z.object({
   version: z.literal(CLIENT_CHANNEL_VERSION),
   owner: z.literal("service").optional(),
+  /** Canonical home of the native relay, recorded only in the private local descriptor. */
+  nativeCodexHome: z.string().min(1).optional(),
   pid: z.number().int().positive(),
   port: z.number().int().min(1).max(65535),
   token: z.string().regex(/^[0-9a-f]{64}$/u),

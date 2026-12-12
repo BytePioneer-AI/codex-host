@@ -49,26 +49,36 @@ describe.each(["watch", "watch-all"])("%s receiver notifications", (kind) => {
     await vi.advanceTimersByTimeAsync(25);
   }
 
-  it("holds the previous turn during persistence and releases only the turn returned by send", async () => {
+  function setupWithPausedSave() {
+    const saving = Promise.withResolvers<void>();
     const saved = Promise.withResolvers<void>();
-    const started = Promise.withResolvers<void>();
-    const ack = Promise.withResolvers<{ turnId: string }>();
+    const pause = async () => {
+      saving.resolve();
+      await saved.promise;
+    };
     const f = setup({
       store: {
         adopt: async () => [],
         save: async (w) => {
-          if (w.delivering) await saved.promise;
+          if (w.delivering) await pause();
         },
         remove: async () => {},
       },
       setStore: {
         adopt: async () => [],
         save: async (s) => {
-          if (s.deliveryState === "inFlight") await saved.promise;
+          if (s.deliveryState === "inFlight") await pause();
         },
         remove: async () => {},
       },
     });
+    return { ...f, saving: saving.promise, finishSave: saved.resolve };
+  }
+
+  it("holds the previous turn during persistence and releases only the turn returned by send", async () => {
+    const f = setupWithPausedSave();
+    const started = Promise.withResolvers<void>();
+    const ack = Promise.withResolvers<{ turnId: string }>();
     f.send.mockImplementationOnce(() => {
       started.resolve();
       return ack.promise;
@@ -76,11 +86,12 @@ describe.each(["watch", "watch-all"])("%s receiver notifications", (kind) => {
     const notify = vi.fn();
     try {
       await completeChild(f);
+      await f.saving;
       expect(f.send).not.toHaveBeenCalled();
       expect(f.service.suppressesTurnNotification("lead", "previous", "completed", notify)).toBe(
         true,
       );
-      saved.resolve();
+      f.finishSave();
       await started.promise;
       expect(f.service.suppressesTurnNotification("a", "t", "completed", notify)).toBe(true);
       expect(f.service.suppressesTurnNotification("lead", "early", "completed", notify)).toBe(true);
@@ -92,11 +103,72 @@ describe.each(["watch", "watch-all"])("%s receiver notifications", (kind) => {
         false,
       );
     } finally {
-      saved.resolve();
+      f.finishSave();
       ack.resolve({ turnId: "early" });
       f.service.close();
     }
   });
+
+  it.each(["upstream watch", "receiver only", "rebound receiver"])(
+    "preserves the checkpoint owner roles (%s)",
+    async (scenario) => {
+      const f = setupWithPausedSave();
+      const notify = vi.fn();
+      const watchLead = () =>
+        f.service.watch({ threadId: "lead", notifyThreadId: "upper", timeoutMs: 500 });
+      const receiver = scenario === "rebound receiver" ? "successor" : "lead";
+      try {
+        f.pages.set("lead", state("lead", "running", "T1"));
+        if (scenario !== "receiver only") await watchLead();
+        await completeChild(f);
+        await f.saving;
+        expect(f.send).not.toHaveBeenCalled();
+        f.pages.set("lead", state("lead", "completed", "T1"));
+        expect(f.service.suppressesTurnNotification("lead", "T1", "completed", notify)).toBe(true);
+
+        f.send.mockImplementationOnce(async () => {
+          f.pages.set(receiver, state(receiver, "running", "T2"));
+          return { turnId: "T2" };
+        });
+        if (scenario === "rebound receiver") {
+          const handoff = await f.service.beginWatchRebind("lead");
+          const applying = handoff.apply(receiver);
+          f.finishSave();
+          try {
+            await expect(applying).resolves.toMatchObject({
+              reboundWatches: [{ status: "rebound" }],
+            });
+          } finally {
+            handoff.release();
+          }
+        } else f.finishSave();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(f.send).toHaveBeenCalledWith(expect.objectContaining({ threadId: receiver }));
+        expect(notify.mock.calls).toEqual([]);
+
+        if (scenario === "receiver only") await watchLead();
+        f.send.mockRejectedValueOnce(
+          new DelegationControlError("THREAD_NOT_FOUND", "Missing upper"),
+        );
+        if (receiver === "lead") f.pages.set("lead", state("lead", "completed", "T2"));
+        await vi.advanceTimersByTimeAsync(50);
+        expect((await f.service.watches()).watches).toMatchObject([
+          {
+            threadId: "lead",
+            notifyThreadId: "upper",
+            state: "undeliverable",
+            reason: "Missing upper",
+          },
+        ]);
+        expect(notify.mock.calls).toEqual(
+          scenario === "receiver only" ? [] : [["lead", "T1", "completed"]],
+        );
+      } finally {
+        f.finishSave();
+        f.service.close();
+      }
+    },
+  );
 
   it("checks for new waits before releasing an acknowledged turn", async () => {
     const f = setup();

@@ -14,7 +14,7 @@ import type { DelegationWatchSetStore, PersistedWatchSet } from "./delegation-wa
 import {
   SuppressedWatchTurns,
   type ReceiverDelivery,
-  type SuppressionOwner,
+  type SuppressionOwners,
 } from "./delegation-watch-notifications.js";
 import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
@@ -1089,7 +1089,7 @@ export class DelegationWatchService {
     if (this.#closed) return false;
     if (this.#deliveredWatchTurns.has(JSON.stringify([threadId, turnId, status]))) return true;
     const now = Date.now();
-    const owners = new Set<SuppressionOwner>();
+    const owners: SuppressionOwners = new Map();
     const delivery =
       status === "completed" && this.#receiverDelivery?.threadId === threadId
         ? this.#receiverDelivery
@@ -1100,14 +1100,14 @@ export class DelegationWatchService {
       if (watch.barrier || isSyntheticOrigin(watch.notifyThreadId)) continue;
       if (!isActiveWatch(watch, now)) continue;
       if (watch.notifyThreadId === threadId) {
-        if (status === "completed") owners.add(watch);
+        if (status === "completed") owners.set(watch, "receiver");
       } else if (
         !watch.hostId &&
         watch.threadId === threadId &&
         ((watch.state === "watching" && !this.#held(watch)) ||
           (watch.turnId === turnId && watch.outcome === status))
       ) {
-        owners.add(watch);
+        owners.set(watch, "watched");
         watchedTurn = true;
       }
     }
@@ -1124,8 +1124,9 @@ export class DelegationWatchService {
         )
       ) {
         if (record.deliveryState === "delivered") return true;
-        owners.add(record);
-        if (record.notifyThreadId !== threadId) watchedTurn = true;
+        const role = record.notifyThreadId === threadId ? "receiver" : "watched";
+        owners.set(record, role);
+        if (role === "watched") watchedTurn = true;
       }
     }
     if (delivery) {
@@ -1136,7 +1137,7 @@ export class DelegationWatchService {
       if (receiverInFlight) {
         // Other receiver waits can change before send acknowledges the turn.
         if (!watchedTurn) owners.clear();
-        owners.add(delivery);
+        owners.set(delivery, "receiver");
       }
     }
     return (

@@ -32,6 +32,7 @@ import {
   REMOTE_CONTROLLER_REQUEST_MAX_BYTES,
   REMOTE_IDENTITY_MAX_LENGTH,
   WEB_FOLLOW_PROJECTION_KEYS,
+  webThreadMarkdownRequestSchema,
   webToolOutputReferenceSchema,
   webTurnDiffsRequestSchema,
   type HarnessCommandCatalog,
@@ -44,6 +45,7 @@ import type { ModelSelection } from "./ch-harness-catalog.ts";
 import { ChInteractions } from "./ch-interactions.ts";
 import { ChThreadHistory } from "./ch-thread-history.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
+import { formatThreadAsMarkdown } from "./ch-thread-markdown.ts";
 import { threadRecencyMs } from "./ch-thread-time.ts";
 import { tryGenerateThreadTitle } from "./ch-thread-titles.ts";
 import { ChThreadView, type ChThread } from "./ch-thread-view.ts";
@@ -4033,6 +4035,12 @@ export class RemoteSessions {
               throw new RpcError("session/diff-invalid", "Invalid Turn diff request.");
             throw new RpcError("session/diff-not-found", "This Turn is not loaded.");
           }
+          case "codexhost/threadMarkdown": {
+            const parsed = webThreadMarkdownRequestSchema.safeParse(input);
+            if (!parsed.success)
+              throw new RpcError("session/markdown-invalid", "Invalid Thread Markdown request.");
+            return { markdown: "", turnCount: 0 };
+          }
           case "session/selectModel": {
             await draft.select(
               input,
@@ -4282,6 +4290,19 @@ export class RemoteSessions {
           view.turnDiffsAsync(parsed.data.turn, parsed.data.path),
         ),
       };
+    }
+    if (method === "codexhost/threadMarkdown") {
+      const parsed = webThreadMarkdownRequestSchema.safeParse(request);
+      if (!parsed.success)
+        throw new RpcError("session/markdown-invalid", "Invalid Thread Markdown request.");
+      const identity = remoteSessionIdentity(id);
+      if (!identity) throw new RpcError("remote/identity-invalid", "Remote identity required");
+      if (identity.hostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX) && this.peers !== undefined) {
+        const source = this.requirePeerSource(identity.hostId);
+        return source.readThreadMarkdown(identity.threadId);
+      }
+      const snapshot = await readRemoteHistory((op) => this.invoke(op), identity);
+      return formatThreadAsMarkdown(snapshot.result.thread, snapshot.result.thread.turns);
     }
     if (method === "codexhost/skills/list") {
       return this.listThreadSkills(id);

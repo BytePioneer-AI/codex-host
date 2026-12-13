@@ -1,6 +1,17 @@
 import { basename, win32 } from "node:path";
-import { stripDelegationMentionFooter, stripDelegationMentions } from "@codexhost/shared-contracts";
+import { parseDelegationMentionFooter, stripDelegationMentions } from "@codexhost/shared-contracts";
 import { nativePreviewText } from "./native-user-input.ts";
+
+/** Old Host previews folded every run of whitespace to one space. Restore only
+ * the candidate separator for validation, never change an unverified preview. */
+function previewRequest(text: string): string {
+  const separator = text.lastIndexOf(" [codexhost delegation] ");
+  const candidate =
+    separator > 0 && text === text.replace(/\s+/gu, " ").trim()
+      ? `${text.slice(0, separator)}\n\n${text.slice(separator + 1)}`
+      : text;
+  return parseDelegationMentionFooter(candidate)?.request ?? text;
+}
 
 /**
  * Display title for a CH thread row: the stored name, then the first prompt
@@ -16,9 +27,7 @@ export function threadListTitle(row: {
 }): string {
   const name = row.name?.trim();
   if (name) return name;
-  const preview = stripDelegationMentions(
-    stripDelegationMentionFooter(nativePreviewText(row.preview ?? "")),
-  )
+  const preview = stripDelegationMentions(previewRequest(nativePreviewText(row.preview ?? "")))
     .text.replace(/\s+/gu, " ")
     .trim();
   if (preview) {

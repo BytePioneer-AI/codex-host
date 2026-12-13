@@ -5,8 +5,9 @@ import {
   type ResponseAnnotation,
 } from "@codexhost/shared-contracts/annotations";
 import {
+  projectDelegationMentionParts,
   restoreDelegationMentionCarriersForEdit,
-  restoreDelegationMentionParts,
+  unresolvedDelegationLabels,
   stripDelegationMentions,
 } from "@codexhost/shared-contracts/mentions";
 import type { PendingSubmissionAttachment } from "@deepseek-ai/dsh-api-session-controller/client";
@@ -74,12 +75,14 @@ interface QueueRowDisplay {
   readonly fallbackPreview: string;
   readonly annotationTooltip: string;
   readonly ambiguousDelegation: boolean;
+  readonly labels: readonly string[];
 }
 
 function buildRowDisplay(
   annotations: readonly ResponseAnnotation[],
   rawPreview: string,
   ambiguousDelegation: boolean,
+  labels: readonly string[],
 ): QueueRowDisplay {
   const preview = truncatePreview(rawPreview);
   if (annotations.length === 0) {
@@ -89,6 +92,7 @@ function buildRowDisplay(
       fallbackPreview: "",
       annotationTooltip: "",
       ambiguousDelegation,
+      labels,
     };
   }
   const first = annotations[0]!;
@@ -98,7 +102,7 @@ function buildRowDisplay(
       (entry, index) => `${String(index + 1)}. ${truncatePreview(entry.annotation ?? entry.text)}`,
     )
     .join("\n");
-  return { annotations, preview, fallbackPreview, annotationTooltip, ambiguousDelegation };
+  return { annotations, preview, fallbackPreview, annotationTooltip, ambiguousDelegation, labels };
 }
 
 function queueDisplayOf(content: InboxState["next-turn"][number]["content"]): QueueRowDisplay {
@@ -118,10 +122,13 @@ function queueDisplayOf(content: InboxState["next-turn"][number]["content"]): Qu
   }
   // The Host appends one footer to the last text block. Keep non-text
   // placeholders in their original positions, outside footer matching.
-  const restored = restoreDelegationMentionParts(texts);
+  const { parts: restored, unresolvedDelegationLabels: unresolved } =
+    projectDelegationMentionParts(texts);
   const preview = parts.map((part) => (typeof part === "number" ? restored[part] : part)).join(" ");
-  const ambiguous = restoreDelegationMentionCarriersForEdit(texts.join("\n\n")) === null;
-  return buildRowDisplay(annotations, preview, ambiguous);
+  const labels = unresolved ?? unresolvedDelegationLabels(content);
+  const ambiguous =
+    labels.length > 0 || restoreDelegationMentionCarriersForEdit(texts.join("\n\n")) === null;
+  return buildRowDisplay(annotations, preview, ambiguous, labels);
 }
 
 function QueueRowPreview({ display, t }: { display: QueueRowDisplay; t: QueueDockProps["t"] }) {
@@ -145,9 +152,7 @@ function QueueRowPreview({ display, t }: { display: QueueRowDisplay; t: QueueDoc
       >
         {display.preview === ""
           ? display.fallbackPreview
-          : display.ambiguousDelegation
-            ? display.preview
-            : projectUserText(display.preview, [])}
+          : projectUserText(display.preview, [], [], "skill", undefined, false, display.labels)}
       </span>
     </>
   );

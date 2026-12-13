@@ -47,6 +47,7 @@ export interface UserTextReferences {
  * @param slashKind - the chip kind those tokens render as.
  * @param references - optional file and skill preview actions; session and command tokens stay labels.
  * @param webLinks - enable HTTP(S) anchors in message bubbles; queue previews stay noninteractive.
+ * @param unresolvedLabels - delegation labels from a footer removed before this projection.
  * @returns inline nodes covering the whole text.
  */
 export function projectUserText(
@@ -56,10 +57,14 @@ export function projectUserText(
   slashKind: "skill" | "command" = "skill",
   references?: UserTextReferences,
   webLinks = false,
+  unresolvedLabels: readonly string[] = [],
 ): ReactNode {
   const sourceText = restoreDelegationMentionCarriers(text);
   const ranges = planUserTextRanges(sourceText, sessionLabels, slashNames, webLinks);
-  const targets = sourceText === text ? undefined : parseDelegationMentionFooter(text)?.mentions;
+  const targets =
+    sourceText === text
+      ? unresolvedLabels
+      : parseDelegationMentionFooter(text)?.mentions.map(({ label }) => label);
   const parts: ReactNode[] = [];
   let cursor = 0;
   const pushPlain = (from: number, to: number): void => {
@@ -76,7 +81,7 @@ export function projectUserText(
     if (
       kind === "plain" &&
       label.startsWith("@") &&
-      targets?.some((target) => sourceText.startsWith(target.label, tokenStart + 1))
+      targets?.some((target) => sourceText.startsWith(target, tokenStart + 1))
     )
       continue;
     if (tokenStart > cursor) pushPlain(cursor, tokenStart);

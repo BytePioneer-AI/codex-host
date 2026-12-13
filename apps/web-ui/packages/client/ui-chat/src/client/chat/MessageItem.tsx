@@ -6,6 +6,7 @@ import {
   responseAnnotationsOf,
   type ResponseAnnotation,
 } from "@codexhost/shared-contracts/annotations";
+import { unresolvedDelegationLabels } from "@codexhost/shared-contracts/mentions";
 import { parseGroupContextMessage } from "@codexhost/shared-contracts/group-chat";
 import { parseThreadWatchNoticeSections } from "@codexhost/shared-contracts/constants";
 import { ResponseAnnotationChip } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -428,7 +429,15 @@ function UserStyleBubble({
                           {answer}
                         </div>
                       ))
-                    : projectUserText(text, referenceLabels, skillNames, "skill", references, true)}
+                    : projectUserText(
+                        text,
+                        referenceLabels,
+                        skillNames,
+                        "skill",
+                        references,
+                        true,
+                        unresolvedDelegationLabels(content),
+                      )}
                   {rest.map((block, i) => (
                     <JsonBlock
                       key={i}

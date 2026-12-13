@@ -568,6 +568,7 @@ export {
   stripDelegationMentionFooter,
   restoreDelegationMentionCarriers,
   restoreDelegationMentionCarriersForEdit,
+  projectDelegationMentionParts,
   restoreDelegationMentionParts,
   type DelegationMention,
   type DelegationMentionRewrite,

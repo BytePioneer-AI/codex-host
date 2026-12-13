@@ -348,16 +348,36 @@ function matchDelegationMentions({
   return matches;
 }
 
+/** A queue or read-only message may have had its shared footer removed on the server. */
+export function unresolvedDelegationLabels(content: readonly unknown[]): readonly string[] {
+  for (const block of content) {
+    const part = block as { type?: unknown; unresolvedDelegationLabels?: unknown } | null;
+    if (part?.type !== "text") continue;
+    const labels = part.unresolvedDelegationLabels;
+    if (
+      Array.isArray(labels) &&
+      labels.every((label) => typeof label === "string" && label.length > 0)
+    )
+      return labels;
+  }
+  return [];
+}
+
+interface DelegationDisplay {
+  readonly parts: readonly string[];
+  readonly unresolvedDelegationLabels?: readonly string[];
+}
+
 /** Host deduplicates targets by identity, so repeated labels cannot be round-tripped safely. */
 function restoreDelegationParts(
   parts: readonly string[],
   editing: boolean,
-): readonly string[] | null {
+): DelegationDisplay | null {
   const last = parts.at(-1);
-  if (!last?.includes("[codexhost delegation]")) return parts;
+  if (!last?.includes("[codexhost delegation]")) return { parts };
   const text = parts.join("\n\n");
   const footer = parseDelegationMentionFooter(text);
-  if (!footer) return parts;
+  if (!footer) return { parts };
   const { request, mentions } = footer;
   const matches = matchDelegationMentions(footer);
   const complete =
@@ -385,12 +405,21 @@ function restoreDelegationParts(
     const roundTrip = stripDelegationMentions(result[0] ?? "");
     if (roundTrip.text !== request || roundTrip.mentions.length !== mentions.length) return null;
   }
-  return result;
+  return complete
+    ? { parts: result }
+    : {
+        parts: result,
+        unresolvedDelegationLabels: [...new Set(mentions.map(({ label }) => label))],
+      };
 }
 
-/** One native input can have several text blocks, with a single footer on the last. */
+/** A single footer can cover several blocks. Retain unresolved labels for file-chip projection. */
+export function projectDelegationMentionParts(parts: readonly string[]): DelegationDisplay {
+  return restoreDelegationParts(parts, false) ?? { parts };
+}
+
 export function restoreDelegationMentionParts(parts: readonly string[]): readonly string[] {
-  return restoreDelegationParts(parts, false) ?? parts;
+  return projectDelegationMentionParts(parts).parts;
 }
 
 export function restoreDelegationMentionCarriers(text: string): string {
@@ -399,7 +428,7 @@ export function restoreDelegationMentionCarriers(text: string): string {
 
 /** A display fallback is not executable input. Refuse edits that would silently drop targets. */
 export function restoreDelegationMentionCarriersForEdit(text: string): string | null {
-  return restoreDelegationParts([text], true)?.[0] ?? null;
+  return restoreDelegationParts([text], true)?.parts[0] ?? null;
 }
 
 /**

@@ -1146,4 +1146,391 @@ describe("external thread persisted usage snapshot", () => {
       }
     }
   });
+
+  it("does not overwrite a confirmed cold usage snapshot with an incomplete usage.history replay", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const prices = new ModelPriceCatalog();
+    const first = createFixture({ modelPrices: prices });
+    let second: ReturnType<typeof createFixture> | undefined;
+    let third: ReturnType<typeof createFixture> | undefined;
+    let firstClosed = false;
+    let secondClosed = false;
+    let nextId = 2_700;
+    const inspectUsage = async (host: ReturnType<typeof createFixture>, threadId: string) => {
+      const id = nextId++;
+      writeRequest(host.desktopInput, {
+        id,
+        method: "codexhost/thread/usage/inspect",
+        params: { threadId },
+      });
+      const response = await host.collector.waitFor((message) => message.id === id);
+      return threadUsageInspectionSchema.parse(response.result).usage;
+    };
+
+    try {
+      const threadId = await startPiThread(first);
+      const turn1 = await startPiTurn(first, threadId, nextId++);
+      await first.collector.waitFor((message) => turnEvent(message, "turn/started", turn1));
+      const session1 = first.adapter.sessions[0];
+      if (!session1) throw new Error("Missing first session");
+
+      // Turn 1 has complete cache_write data (e.g. Antigravity PromptResponse.usage) and saves a confirmed cold snapshot.
+      session1.emitEvent({ type: "usage.history", complete: true });
+      session1.emitEvent({
+        type: "usage.request",
+        request: {
+          requestId: "r-claude-1",
+          model: PRICED_MODEL,
+          inputTokens: 10_000,
+          cachedInputTokens: 6_000,
+          cacheWriteInputTokens: 2_000,
+          outputTokens: 1_000,
+        },
+      });
+      session1.publishUsage({
+        inputTokens: 10_000,
+        cachedInputTokens: 6_000,
+        cacheWriteInputTokens: 2_000,
+        outputTokens: 1_000,
+        totalTokens: 11_000,
+        contextUsedTokens: 52_000,
+        contextWindowTokens: 200_000,
+        contextUsagePercent: 26,
+      });
+      session1.appendText("turn 1 done");
+      session1.succeedTurn();
+      await first.collector.waitFor((message) => turnEvent(message, "turn/completed", turn1));
+
+      const price = (await prices.lookup()).find(PRICED_MODEL);
+      if (!price) throw new Error(`Missing bundled price for ${PRICED_MODEL}`);
+      const expectedCost =
+        ((10_000 - 6_000 - 2_000) * price.input +
+          6_000 * (price.cacheRead ?? 0) +
+          2_000 * (price.cacheWrite ?? 0) +
+          1_000 * price.output) /
+        1_000_000;
+
+      const snapshot1 = session1.persistedSnapshot();
+      const nativeRef = session1.initialState.nativeRef;
+      if (!nativeRef) throw new Error("Missing native ref");
+      await closeFixture(first);
+      firstClosed = true;
+
+      // Reopen on a fresh Host and replay incomplete transcript history (missing cacheWriteInputTokens -> complete: false).
+      const resumedAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+      vi.spyOn(resumedAdapter, "open").mockImplementation(async (input) => {
+        if (input.kind !== "resume") throw new Error("Expected resume");
+        const resumed = new FakeHarnessSession(
+          resumedAdapter.harnessId,
+          resumedAdapter.catalog,
+          resumedAdapter.catalog.defaultModel,
+          nativeRef,
+          snapshot1,
+        );
+        resumedAdapter.sessions.push(resumed);
+        return { ok: true, value: resumed };
+      });
+      second = createFixture({
+        mappingStoreDirectory: first.mappingStoreDirectory,
+        externalAdapters: new Map([[resumedAdapter.harnessId, resumedAdapter]]),
+        modelPrices: prices,
+      });
+
+      const resumeId = nextId++;
+      writeRequest(second.desktopInput, {
+        id: resumeId,
+        method: "thread/resume",
+        params: { threadId },
+      });
+      await second.collector.waitFor((message) => message.id === resumeId);
+      const resumed = resumedAdapter.sessions[0];
+      if (!resumed) throw new Error("Missing resumed session");
+
+      resumed.emitEvent({
+        type: "usage.request",
+        request: {
+          requestId: "r-claude-1",
+          historical: true,
+          model: PRICED_MODEL,
+          inputTokens: 10_000,
+          cachedInputTokens: 6_000,
+          outputTokens: 1_000,
+        },
+      });
+      resumed.emitEvent({ type: "usage.history", complete: false });
+      resumed.publishUsage({
+        inputTokens: 10_000,
+        cachedInputTokens: 6_000,
+        outputTokens: 1_000,
+        totalTokens: 11_000,
+      });
+
+      // Live view keeps hiding incomplete cost while retaining restored context.
+      await vi.waitFor(async () => {
+        const live = await inspectUsage(second!, threadId);
+        expect(live?.totalCostUsd).toBeUndefined();
+        expect(live?.costSource).toBeUndefined();
+        expect(live).toMatchObject({
+          inputTokens: 10_000,
+          cachedInputTokens: 6_000,
+          outputTokens: 1_000,
+          totalTokens: 11_000,
+          contextUsedTokens: 52_000,
+          contextWindowTokens: 200_000,
+          contextUsagePercent: 26,
+        });
+      });
+
+      // Advancing past the 5s debounce window must NOT overwrite the confirmed cold snapshot on disk.
+      await vi.advanceTimersByTimeAsync(6_000);
+      const metadataPath = join(first.mappingStoreDirectory, "thread-metadata", `${threadId}.json`);
+      const metadataAfterReplay = JSON.parse(await readFile(metadataPath, "utf8"));
+      expect(metadataAfterReplay.usageSnapshot?.values).toMatchObject({
+        inputTokens: 10_000,
+        cachedInputTokens: 6_000,
+        cacheWriteInputTokens: 2_000,
+        outputTokens: 1_000,
+        totalTokens: 11_000,
+        totalCostUsd: expectedCost,
+        costSource: "publicPrice",
+        sessionCacheHitRatePercent: 60,
+        contextUsedTokens: 52_000,
+        contextWindowTokens: 200_000,
+        contextUsagePercent: 26,
+      });
+
+      // Closing the session (persistUsageTelemetry) must also leave the confirmed cold snapshot intact.
+      await closeFixture(second);
+      secondClosed = true;
+
+      const thirdAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+      vi.spyOn(thirdAdapter, "open").mockImplementation(async (input) => {
+        if (input.kind !== "resume") throw new Error("Expected resume");
+        const reopened = new FakeHarnessSession(
+          thirdAdapter.harnessId,
+          thirdAdapter.catalog,
+          thirdAdapter.catalog.defaultModel,
+          nativeRef,
+          snapshot1,
+        );
+        thirdAdapter.sessions.push(reopened);
+        return { ok: true, value: reopened };
+      });
+      third = createFixture({
+        mappingStoreDirectory: first.mappingStoreDirectory,
+        externalAdapters: new Map([[thirdAdapter.harnessId, thirdAdapter]]),
+        modelPrices: prices,
+      });
+
+      expect(await inspectUsage(third, threadId)).toMatchObject({
+        inputTokens: 10_000,
+        cachedInputTokens: 6_000,
+        cacheWriteInputTokens: 2_000,
+        outputTokens: 1_000,
+        totalTokens: 11_000,
+        totalCostUsd: expectedCost,
+        costSource: "publicPrice",
+        sessionCacheHitRatePercent: 60,
+        contextUsedTokens: 52_000,
+        contextWindowTokens: 200_000,
+        contextUsagePercent: 26,
+      });
+
+      // A genuine new live Turn after incomplete replay DOES supersede the confirmed snapshot.
+      const resumeId2 = nextId++;
+      writeRequest(third.desktopInput, {
+        id: resumeId2,
+        method: "thread/resume",
+        params: { threadId },
+      });
+      await third.collector.waitFor((message) => message.id === resumeId2);
+      const reopened = thirdAdapter.sessions[0];
+      if (!reopened) throw new Error("Missing reopened session");
+      reopened.emitEvent({ type: "usage.history", complete: false });
+
+      const turn2 = await startPiTurn(third, threadId, nextId++);
+      await third.collector.waitFor((message) => turnEvent(message, "turn/started", turn2));
+      reopened.emitEvent({
+        type: "usage.request",
+        request: {
+          requestId: "r-claude-2",
+          model: PRICED_MODEL,
+          inputTokens: 8_000,
+          cachedInputTokens: 2_000,
+          cacheWriteInputTokens: 0,
+          outputTokens: 1_000,
+        },
+      });
+      reopened.publishUsage({
+        inputTokens: 18_000,
+        cachedInputTokens: 8_000,
+        outputTokens: 2_000,
+        totalTokens: 20_000,
+        contextUsedTokens: 76_000,
+        contextWindowTokens: 200_000,
+        contextUsagePercent: 38,
+      });
+      reopened.appendText("turn 2 done");
+      reopened.succeedTurn();
+      await third.collector.waitFor((message) => turnEvent(message, "turn/completed", turn2));
+
+      const metadataAfterTurn2 = JSON.parse(await readFile(metadataPath, "utf8"));
+      expect(metadataAfterTurn2.usageSnapshot?.turnCount).toBe(2);
+      expect(metadataAfterTurn2.usageSnapshot?.values).toMatchObject({
+        inputTokens: 18_000,
+        cachedInputTokens: 8_000,
+        outputTokens: 2_000,
+        totalTokens: 20_000,
+        contextUsedTokens: 76_000,
+        contextWindowTokens: 200_000,
+        contextUsagePercent: 38,
+      });
+      expect(metadataAfterTurn2.usageSnapshot?.values.totalCostUsd).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+      if (third) await stopFixture(third);
+      else if (second) {
+        if (!secondClosed) await closeFixture(second);
+        await rm(first.mappingStoreDirectory, { recursive: true, force: true });
+      } else {
+        if (!firstClosed) await closeFixture(first);
+        await rm(first.mappingStoreDirectory, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("preserves pending usage clear across #reviveIdleSession when disk clear fails transiently and retries once writable", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const seed = createFixture();
+    const mappingStoreDirectory = seed.mappingStoreDirectory;
+    await closeFixture(seed);
+
+    const store = new MappingStore({ directory: mappingStoreDirectory });
+    let failClear = false;
+    let clearAttempts = 0;
+    const originalSave = store.saveUsageSnapshot.bind(store);
+    vi.spyOn(store, "saveUsageSnapshot").mockImplementation(
+      async (hostThreadId, expectedRef, values, expectedBoundary) => {
+        if (values === null) {
+          clearAttempts += 1;
+          if (failClear) {
+            throw new Error("EIO: transient sidecar write failure");
+          }
+        }
+        return originalSave(hostThreadId, expectedRef, values, expectedBoundary);
+      },
+    );
+
+    const adapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+    const f = createFixture({
+      mappingStore: store,
+      mappingStoreDirectory,
+      externalAdapters: new Map([[adapter.harnessId, adapter]]),
+    });
+    let second: ReturnType<typeof createFixture> | undefined;
+    let firstClosed = false;
+    let nextId = 2_900;
+    const inspectUsage = async (host: ReturnType<typeof createFixture>, threadId: string) => {
+      const id = nextId++;
+      writeRequest(host.desktopInput, {
+        id,
+        method: "codexhost/thread/usage/inspect",
+        params: { threadId },
+      });
+      const response = await host.collector.waitFor((message) => message.id === id);
+      return threadUsageInspectionSchema.parse(response.result).usage;
+    };
+
+    try {
+      const threadId = await startPiThread(f);
+      const turnId = await startPiTurn(f, threadId, nextId++);
+      await f.collector.waitFor((message) => turnEvent(message, "turn/started", turnId));
+      const session1 = adapter.sessions[0];
+      if (!session1) throw new Error("Missing first session");
+      session1.publishUsage({
+        totalTokens: 5_000,
+        totalCostUsd: 0.12,
+        contextUsedTokens: 42_000,
+        contextWindowTokens: 200_000,
+        contextUsagePercent: 21,
+      });
+      session1.appendText("reply");
+      session1.succeedTurn();
+      await f.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
+
+      const snapshot1 = session1.persistedSnapshot();
+      const nativeRef = session1.initialState.nativeRef;
+      if (!nativeRef) throw new Error("Missing native ref");
+
+      // Clear usage while disk writes for sidecar clear fail transiently, then trigger #reviveIdleSession.
+      failClear = true;
+      session1.publishUsage(null);
+      await vi.waitFor(async () =>
+        expect((await inspectUsage(f, threadId))?.contextUsedTokens).toBeUndefined(),
+      );
+
+      vi.spyOn(session1, "readSnapshot").mockResolvedValueOnce({
+        ok: false,
+        error: { code: "invalidState", message: "session closed", retryable: true },
+      });
+      const openSpy = vi.spyOn(adapter, "open").mockImplementation(async (input) => {
+        if (input.kind !== "resume") throw new Error("Expected resume");
+        const revived = new FakeHarnessSession(
+          adapter.harnessId,
+          adapter.catalog,
+          adapter.catalog.defaultModel,
+          nativeRef,
+          snapshot1,
+        );
+        adapter.sessions.push(revived);
+        return { ok: true, value: revived };
+      });
+
+      const readId = nextId++;
+      writeRequest(f.desktopInput, {
+        id: readId,
+        method: "thread/read",
+        params: { threadId, includeTurns: true },
+      });
+      expect(await f.collector.waitFor((message) => message.id === readId)).not.toHaveProperty(
+        "error",
+      );
+      expect(openSpy).toHaveBeenCalledTimes(1);
+      expect(clearAttempts).toBe(1);
+
+      // Old snapshot is still on disk due to transient write error, but live inspect must NOT resurrect it.
+      const metadataPath = join(mappingStoreDirectory, "thread-metadata", `${threadId}.json`);
+      const metadataWhileFailed = JSON.parse(await readFile(metadataPath, "utf8"));
+      expect(metadataWhileFailed.usageSnapshot?.values?.contextUsedTokens).toBe(42_000);
+      const liveAfterRevive = await inspectUsage(f, threadId);
+      expect(liveAfterRevive?.contextUsedTokens).toBeUndefined();
+      expect(liveAfterRevive?.totalTokens).toBeUndefined();
+      expect(liveAfterRevive?.totalCostUsd).toBeUndefined();
+
+      // Once disk becomes writable again, the scheduled retry flush persists the clear.
+      failClear = false;
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.waitFor(async () => {
+        const metadataAfterRetry = JSON.parse(await readFile(metadataPath, "utf8"));
+        expect(metadataAfterRetry).not.toHaveProperty("usageSnapshot");
+      });
+      expect(clearAttempts).toBe(2);
+
+      await closeFixture(f);
+      firstClosed = true;
+
+      second = createFixture({ mappingStoreDirectory });
+      const coldAfterClear = await inspectUsage(second, threadId);
+      expect(coldAfterClear?.contextUsedTokens).toBeUndefined();
+      expect(coldAfterClear?.totalTokens).toBeUndefined();
+      expect(coldAfterClear?.totalCostUsd).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+      if (second) await stopFixture(second);
+      else {
+        if (!firstClosed) await closeFixture(f);
+        await rm(mappingStoreDirectory, { recursive: true, force: true });
+      }
+    }
+  });
 });

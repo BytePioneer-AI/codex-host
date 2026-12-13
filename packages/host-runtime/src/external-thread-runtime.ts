@@ -65,6 +65,7 @@ import {
   deriveExternalThreadUsage,
   extractPersistedUsageValues,
   initialRestoredUsageSnapshot,
+  isIncompleteUsageReplayForConfirmedSnapshot,
   mergePersistedUsageSnapshot,
   nextRestoredUsageSnapshotAfterLiveUsage,
   validPersistedUsageSnapshot,
@@ -115,6 +116,12 @@ export interface ExternalThread {
   restoredUsageSnapshot: StoredUsageSnapshotV1 | null;
   /** True after an explicit live `usage: null` clear until persisted or replaced by new usage. */
   usageSnapshotCleared: boolean;
+  /** Completeness reported by the latest `usage.history` on this Session, or null if unmetered. */
+  usageHistoryComplete: boolean | null;
+  /** True once this Session observes non-historical request usage or Turn-scoped live usage. */
+  hasLiveUsageObservation: boolean;
+  /** True once a live Turn commits on this Session, allowing post-turn updates to supersede replay. */
+  hasCompletedLiveTurn: boolean;
   /** turn/plan/updated params projected live since history was last loaded; newer than history. */
   livePlan: JsonObject | null;
   /** Host metering for the current Session only; replaced with it. */
@@ -512,6 +519,7 @@ export class ExternalThreadRuntime {
   readonly #usageSnapshotWrites = new DesktopRequestQueue();
   readonly #retiredUsageThreads = new WeakSet<ExternalThread>();
   readonly #usageSnapshotClearEpochs = new WeakMap<ExternalThread, number>();
+  readonly #pendingUsageSnapshotClears = new Map<string, NativeSessionRef>();
   #closed = false;
   readonly #onWorkspace: ((cwd: string) => void) | undefined;
   readonly #onHistoryHydrated: ((threadId: string) => void) | undefined;
@@ -601,6 +609,13 @@ export class ExternalThreadRuntime {
   #detach(threadId: string): void {
     this.#cancelUsageSnapshotFlush(threadId);
     const thread = this.#threads.get(threadId);
+    if (
+      thread?.usageSnapshotCleared &&
+      thread.record.nativeSessionRef &&
+      thread.record.usageSnapshot
+    ) {
+      this.#pendingUsageSnapshotClears.set(threadId, thread.record.nativeSessionRef);
+    }
     if (thread?.retainedPreview && thread.record.preview === undefined) {
       this.#detachedPreviews.set(threadId, thread.retainedPreview);
       if (this.#detachedPreviews.size > MAX_DETACHED_PREVIEWS) {
@@ -655,6 +670,7 @@ export class ExternalThreadRuntime {
 
   remove(threadId: string): void {
     this.#cancelUsageSnapshotFlush(threadId);
+    this.#pendingUsageSnapshotClears.delete(threadId);
     this.#liveFailures.delete(threadId);
     this.#detachedPreviews.delete(threadId);
     this.#threads.delete(threadId);
@@ -684,6 +700,7 @@ export class ExternalThreadRuntime {
 
   clear(): void {
     this.#cancelAllUsageSnapshotFlushes();
+    this.#pendingUsageSnapshotClears.clear();
     this.#liveFailures.clear();
     this.#detachedPreviews.clear();
     this.#threads.clear();
@@ -809,6 +826,15 @@ export class ExternalThreadRuntime {
       steeredTurnIds = new Set();
       this.#steeredTurnIds.set(input.record.hostThreadId, steeredTurnIds);
     }
+    const pendingClearRef = this.#pendingUsageSnapshotClears.get(input.record.hostThreadId);
+    this.#pendingUsageSnapshotClears.delete(input.record.hostThreadId);
+    const hasInitialPersistedUsage =
+      extractPersistedUsageValues(input.session.initialUsage) !== null;
+    const preservePendingClear =
+      pendingClearRef !== undefined &&
+      input.record.nativeSessionRef !== undefined &&
+      JSON.stringify(pendingClearRef) === JSON.stringify(input.record.nativeSessionRef) &&
+      Boolean(input.record.usageSnapshot);
     const externalThread: ExternalThread = {
       id: input.record.hostThreadId,
       cwd: input.record.cwd,
@@ -839,8 +865,13 @@ export class ExternalThreadRuntime {
       admittingTurnId: null,
       autonomousTurnSequence: 0,
       latestUsage: input.session.initialUsage,
-      restoredUsageSnapshot: initialRestoredUsageSnapshot(input.record, input.session.initialUsage),
-      usageSnapshotCleared: false,
+      restoredUsageSnapshot: preservePendingClear
+        ? null
+        : initialRestoredUsageSnapshot(input.record, input.session.initialUsage),
+      usageSnapshotCleared: preservePendingClear && !hasInitialPersistedUsage,
+      usageHistoryComplete: null,
+      hasLiveUsageObservation: false,
+      hasCompletedLiveTurn: false,
       livePlan: null,
       usageMeter: new UsageMeter(),
       usageTurnId: null,
@@ -867,6 +898,9 @@ export class ExternalThreadRuntime {
     if (preview && input.record.preview === undefined) externalThread.retainedPreview = preview;
     this.#detachedPreviews.delete(externalThread.id);
     this.#threads.set(externalThread.id, externalThread);
+    if (preservePendingClear) {
+      this.scheduleUsageSnapshotFlush(externalThread);
+    }
     this.idleRelease.touch(externalThread);
     externalThread.outputTask = this.#consumeOutputs(externalThread);
     this.#onWorkspace?.(externalThread.cwd);
@@ -966,6 +1000,7 @@ export class ExternalThreadRuntime {
       : input.record.transportModelId;
     const turns = this.#mergeFailedTurns(input.record, input.turns);
     this.#cancelUsageSnapshotFlush(current.id);
+    this.#pendingUsageSnapshotClears.delete(current.id);
     this.#threads.delete(current.id);
     return this.register({
       ...input,
@@ -1973,6 +2008,7 @@ export class ExternalThreadRuntime {
         aligned.record,
         this.#reconcileHistoryTurns(thread, this.#mergeFailedTurns(aligned.record, aligned.turns)),
       );
+      const previousNativeSessionRef = thread.record.nativeSessionRef;
       thread.session = session;
       thread.record = aligned.record;
       thread.turns = turns;
@@ -1991,15 +2027,28 @@ export class ExternalThreadRuntime {
       if (effectivePermissionModeId) thread.requestedPermissionModeId = effectivePermissionModeId;
       thread.stateObserver = new SessionStateObserver(observerState);
       this.#cancelUsageSnapshotFlush(thread.id);
+      const hasInitialPersistedUsage = extractPersistedUsageValues(session.initialUsage) !== null;
+      const preservePendingClear =
+        previousNativeSessionRef !== undefined &&
+        thread.record.nativeSessionRef !== undefined &&
+        JSON.stringify(previousNativeSessionRef) ===
+          JSON.stringify(thread.record.nativeSessionRef) &&
+        thread.usageSnapshotCleared &&
+        Boolean(thread.record.usageSnapshot);
       thread.latestUsage = session.initialUsage;
-      thread.restoredUsageSnapshot = initialRestoredUsageSnapshot(
-        thread.record,
-        session.initialUsage,
-      );
-      thread.usageSnapshotCleared = false;
+      thread.restoredUsageSnapshot = preservePendingClear
+        ? null
+        : initialRestoredUsageSnapshot(thread.record, session.initialUsage);
+      thread.usageSnapshotCleared = preservePendingClear && !hasInitialPersistedUsage;
+      thread.usageHistoryComplete = null;
+      thread.hasLiveUsageObservation = false;
+      thread.hasCompletedLiveTurn = false;
       thread.usageMeter = new UsageMeter();
       this.#restoreUsageMeasurements(thread);
       thread.usageTurnId = null;
+      if (preservePendingClear) {
+        this.scheduleUsageSnapshotFlush(thread);
+      }
       thread.thread = externalThreadValue({
         record: aligned.record,
         turns,
@@ -2065,7 +2114,11 @@ export class ExternalThreadRuntime {
   }
 
   /** Update live usage state, reconcile reconnect continuity, and schedule throttled persistence. */
-  noteUsageChanged(thread: ExternalThread, usage: HostUsage | null): void {
+  noteUsageChanged(
+    thread: ExternalThread,
+    usage: HostUsage | null,
+    options?: { readonly observedForTurnId?: HostTurnId },
+  ): void {
     thread.latestUsage = usage;
     if (usage === null) {
       thread.restoredUsageSnapshot = null;
@@ -2077,11 +2130,38 @@ export class ExternalThreadRuntime {
     } else {
       if (extractPersistedUsageValues(usage) !== null) {
         thread.usageSnapshotCleared = false;
+        if (
+          thread.activeTurnId !== null ||
+          options?.observedForTurnId !== undefined ||
+          thread.hasCompletedLiveTurn
+        ) {
+          thread.hasLiveUsageObservation = true;
+        }
       }
       thread.restoredUsageSnapshot = nextRestoredUsageSnapshotAfterLiveUsage(
         thread.restoredUsageSnapshot,
         usage,
       );
+    }
+    if (isIncompleteUsageReplayForConfirmedSnapshot(thread)) {
+      this.#cancelUsageSnapshotFlush(thread.id);
+      return;
+    }
+    this.scheduleUsageSnapshotFlush(thread);
+  }
+
+  /** Record a live (non-historical) metered request observation and schedule persistence. */
+  noteUsageRequest(thread: ExternalThread): void {
+    thread.hasLiveUsageObservation = true;
+    this.scheduleUsageSnapshotFlush(thread);
+  }
+
+  /** Record `usage.history` completeness and avoid overwriting confirmed snapshots with incomplete replays. */
+  noteUsageHistory(thread: ExternalThread, complete: boolean): void {
+    thread.usageHistoryComplete = complete;
+    if (isIncompleteUsageReplayForConfirmedSnapshot(thread)) {
+      this.#cancelUsageSnapshotFlush(thread.id);
+      return;
     }
     this.scheduleUsageSnapshotFlush(thread);
   }
@@ -2148,6 +2228,9 @@ export class ExternalThreadRuntime {
       thread.record.state !== "ready" ||
       !thread.record.nativeSessionRef
     ) {
+      return undefined;
+    }
+    if (isIncompleteUsageReplayForConfirmedSnapshot(thread)) {
       return undefined;
     }
     const clearEpoch = this.#usageSnapshotClearEpochs.get(thread) ?? 0;
@@ -2277,6 +2360,7 @@ export class ExternalThreadRuntime {
       thread.thread.recencyAt = updatedAt;
       if (!thread.activeTurnId) thread.projectedTerminalTurnId = turnId;
       if (thread.clientCommand) thread.clientCommand.subsequentTurnId ??= turnId;
+      thread.hasCompletedLiveTurn = true;
       turn = projected;
     });
     return turn;
@@ -2384,6 +2468,7 @@ export class ExternalThreadRuntime {
             ...(timing ? { timing } : {}),
           });
         }
+        thread.hasCompletedLiveTurn = true;
         return null;
       }
       return event.outcome.status === "succeeded"
@@ -2439,6 +2524,7 @@ export class ExternalThreadRuntime {
         if (typeof thread.thread.recencyAt !== "number" || updatedAt > thread.thread.recencyAt)
           thread.thread.recencyAt = updatedAt;
       });
+      thread.hasCompletedLiveTurn = true;
       thread.persistenceError = null;
       return null;
     } catch (error) {

@@ -12725,7 +12725,9 @@ export class AppServerHost {
     }
     if (event.type === "session.usage.changed") {
       if (this.#externalRuntime.get(thread.id) !== thread) return;
-      this.#externalRuntime.noteUsageChanged(thread, event.usage);
+      this.#externalRuntime.noteUsageChanged(thread, event.usage, {
+        ...(event.observedForTurnId ? { observedForTurnId: event.observedForTurnId } : {}),
+      });
       if (event.usage === null) {
         thread.usageTurnId = null;
         await this.#writer.json({
@@ -12762,10 +12764,10 @@ export class AppServerHost {
         const changed = thread.usageMeter.recordRequest(event.request, thread.activeTurnId);
         // Replayed history is announced once by the following usage.history.
         if (!changed || event.request.historical === true) return;
-        this.#externalRuntime.scheduleUsageSnapshotFlush(thread);
+        this.#externalRuntime.noteUsageRequest(thread);
       } else {
         thread.usageMeter.recordHistory(event.complete);
-        this.#externalRuntime.scheduleUsageSnapshotFlush(thread);
+        this.#externalRuntime.noteUsageHistory(thread, event.complete);
       }
       await this.#notifyThreadUsage(thread);
       return;

@@ -194,6 +194,28 @@ export function mergePersistedUsageSnapshot(
   }
 }
 
+export function isIncompleteUsageReplayForConfirmedSnapshot(thread: {
+  readonly record: StoredThreadRecordV1;
+  readonly usageHistoryComplete: boolean | null;
+  readonly hasLiveUsageObservation: boolean;
+  readonly usageSnapshotCleared: boolean;
+}): boolean {
+  if (
+    thread.usageSnapshotCleared ||
+    thread.hasLiveUsageObservation ||
+    thread.usageHistoryComplete !== false
+  ) {
+    return false;
+  }
+  const saved = validPersistedUsageSnapshot(thread.record);
+  if (!saved) return false;
+  const lastHostTurnId = thread.record.turnMappings.at(-1)?.hostTurnId;
+  return (
+    (saved.turnCount === undefined || saved.turnCount === thread.record.turnMappings.length) &&
+    saved.lastHostTurnId === lastHostTurnId
+  );
+}
+
 export function deriveExternalThreadUsage(
   thread: {
     readonly record: StoredThreadRecordV1;

@@ -480,12 +480,22 @@ describe("GroupComposer async send isolation and voice Enter guard", () => {
       await Promise.resolve();
     });
     expect(container.querySelector("textarea")!.value).toBe("Must not lose this");
+    expect(draftStore.getSnapshot("room-a").attachments.map((item) => item.name)).toEqual([
+      "keep.png",
+    ]);
     expect(revokeObjectURLSpy).not.toHaveBeenCalled();
 
     // Retry send and switch to Room B before Room A settles.
     shouldFail = false;
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-group-composer-action="send"]')!.click();
+    });
+    expect(onSend).toHaveBeenCalledTimes(2);
+    expect(onSend.mock.calls[1]?.[0]).toMatchObject({
+      roomId: "room-a",
+      attachments: [
+        expect.objectContaining({ attachmentId: "web-image:img-fail", name: "keep.png" }),
+      ],
     });
     await renderComposer(roomB);
     await act(async () => {

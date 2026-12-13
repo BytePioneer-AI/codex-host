@@ -505,6 +505,7 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   ): Promise<T>;
   subscribeGroupsChanged?(listener: (params: { roomId?: string }) => void): () => void;
   subscribeRolesChanged?(listener: () => void): () => void;
+  subscribeThreadTreeChanged?(listener: () => void): () => void;
 }
 
 /**
@@ -1472,6 +1473,18 @@ export function createRendererModelClient(
         if (!isRecord(notification) || notification.method !== ROLES_CHANGED_EVENT) return;
         listener();
       });
+    },
+    subscribeThreadTreeChanged(listener: () => void): () => void {
+      const notifications = notificationTarget(source);
+      if (!notifications?.addNotificationCallback) return () => {};
+      return notifications.addNotificationCallback(
+        "codexhost/thread/tree/changed",
+        (notification) => {
+          if (!isRecord(notification) || notification.method !== "codexhost/thread/tree/changed")
+            return;
+          listener();
+        },
+      );
     },
   });
 }

@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { harnessIconSources } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  harnessIconSources,
+  harnessIconSourcesVersion,
+  subscribeHarnessIconSources,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import { createDesktopStores } from "../src/client/desktop-surfaces/stores.ts";
 import { resolveHarnessDefaultModelLabel } from "../src/client/groups/GroupEditorModal.tsx";
 import type {
   DesktopHarnessCatalogListener,
+  DesktopHarnessIcon,
   DesktopHarnessOption,
   DesktopSurfacesAdapter,
 } from "../src/client/desktop-surfaces/types.ts";
@@ -300,6 +305,70 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
     } finally {
       release();
       stores.dispose();
+    }
+  });
+
+  it("publishes plugin Harness icons and vector presentation to sidebar stores without retaining the catalog", () => {
+    vi.stubGlobal("__DESKTOP_CODEX_ICON_DATA_URL__", "data:image/png;base64,CODEX");
+    vi.stubGlobal("__DESKTOP_BUILTIN_ROLE_AVATARS__", {});
+
+    const claudeStyle = {
+      vector: {
+        viewBox: "0 0 24 24",
+        color: "#d97757",
+        paths: [{ d: "M0 0h24v24H0z" }],
+      },
+    } as const;
+    let currentIcons: DesktopHarnessIcon[] = [
+      { id: "zcode", iconDataUrl: "data:image/svg+xml;base64,ZCODE" },
+    ];
+    const iconListeners = new Set<() => void>();
+    const { adapter, subscribeHarnessCatalog } = makeAdapter({
+      getHarnessIcons: () => currentIcons,
+      subscribeHarnessIcons: (listener) => {
+        iconListeners.add(listener);
+        return () => iconListeners.delete(listener);
+      },
+    });
+    const notifications: number[] = [];
+    const unsubscribeSources = subscribeHarnessIconSources(() => {
+      notifications.push(harnessIconSourcesVersion());
+    });
+    const stores = createDesktopStores(adapter, { enablePolling: false });
+    try {
+      expect(subscribeHarnessCatalog).not.toHaveBeenCalled();
+      expect(harnessIconSources("codex")).toEqual({
+        src: "data:image/png;base64,CODEX",
+        presentationUrl: "",
+      });
+      expect(harnessIconSources("zcode")).toEqual({
+        src: "data:image/svg+xml;base64,ZCODE",
+        presentationUrl: "",
+      });
+      expect(harnessIconSources("claude-code").src).toBe("/harness-icons/claude-code");
+
+      const beforeCount = notifications.length;
+      currentIcons = [
+        { id: "zcode", iconDataUrl: "data:image/svg+xml;base64,ZCODE" },
+        {
+          id: "claude-code",
+          iconDataUrl: "data:image/svg+xml;base64,CLAUDE",
+          iconStyle: claudeStyle,
+        },
+      ];
+      for (const listener of iconListeners) listener();
+
+      expect(notifications.length).toBeGreaterThan(beforeCount);
+      expect(harnessIconSources("claude-code")).toEqual({
+        src: "data:image/svg+xml;base64,CLAUDE",
+        presentationUrl: "",
+        presentation: claudeStyle,
+      });
+      expect(subscribeHarnessCatalog).not.toHaveBeenCalled();
+    } finally {
+      stores.dispose();
+      unsubscribeSources();
+      expect(iconListeners.size).toBe(0);
     }
   });
 });

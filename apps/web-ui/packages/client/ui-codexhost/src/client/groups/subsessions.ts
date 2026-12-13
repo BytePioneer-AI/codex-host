@@ -17,6 +17,8 @@ declare module "@deepseek-ai/dsh-api-session-controller/client" {
   interface SessionProjectionMap {
     /** Optional terminal error signal projected for threads in `systemError` state. */
     threadFailed?: boolean;
+    /** Harness that owns a delegated Thread; `"codex"` when it is a native Codex Thread. */
+    harnessId?: string;
   }
 }
 
@@ -33,6 +35,8 @@ export interface GroupDelegatedThreadItem {
   readonly memberId: string;
   readonly displayName: string;
   readonly roleSnapshot?: GroupMember["roleSnapshot"];
+  /** Harness that owns this Thread; `"codex"` when it is a native Codex Thread. */
+  readonly harnessId?: string | undefined;
   readonly depth: number;
 }
 
@@ -69,7 +73,7 @@ function roomHostId(room: Pick<GroupRoom, "remote">): string {
   return room.remote?.hostId ?? "local";
 }
 
-function delegatedParentIdOf(
+export function delegatedParentIdOf(
   summary: SessionSummary,
   sessionList: SessionListState,
 ): string | null {
@@ -222,6 +226,9 @@ export function deriveRoomDelegatedThreads(
       memberId: ownerMember.memberId,
       displayName: ownerMember.displayName,
       ...(ownerMember.roleSnapshot !== undefined ? { roleSnapshot: ownerMember.roleSnapshot } : {}),
+      ...(summary.projectionValues?.harnessId !== undefined
+        ? { harnessId: summary.projectionValues.harnessId }
+        : {}),
       depth,
     });
   }

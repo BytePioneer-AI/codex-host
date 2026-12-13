@@ -1,5 +1,6 @@
 const NAVIGATION_RAIL_SELECTOR = "nav[data-app-navigation-rail]";
 const RAIL_DESTINATION_SELECTOR = "[data-sidebar-destination]";
+const SIDEBAR_NAV_LIST_SELECTOR = "[data-sidebar-nav-list]";
 const SIDEBAR_NAVIGATION_ROOT_SELECTOR = "[data-sidebar-navigation-root]";
 const SIDEBAR_SCROLL_SELECTOR = "[data-app-action-sidebar-scroll]";
 const TITLEBAR_SELECTOR = "header[data-app-shell-titlebar]";
@@ -14,7 +15,7 @@ const ACTIVE_PAGE_SELECTOR = '[data-app-shell-active-page="true"]';
 const INACTIVE_PAGE_SELECTOR =
   '[data-app-shell-active-page="false"], [hidden], [inert], [aria-hidden="true"]';
 const CODEXHOST_TRIGGER_SELECTOR =
-  "[data-codexhost-settings-trigger], [data-codexhost-roles-trigger], [data-codexhost-groups-trigger]";
+  "[data-codexhost-settings-trigger], [data-codexhost-roles-trigger], [data-codexhost-groups-trigger], [data-codexhost-return-group-banner]";
 
 export type SidebarActionMountMode =
   "rail" | "titlebar-end" | "sidebar-nav-list" | "sidebar-footer" | "sidebar-header";
@@ -337,6 +338,53 @@ function isHiddenWithin(element: Element, boundary: Element): boolean {
   return false;
 }
 
+function directChildOf(parent: HTMLElement, descendant: HTMLElement): HTMLElement | null {
+  let cursor: HTMLElement | null = descendant;
+  while (cursor && cursor.parentElement !== parent) {
+    cursor = cursor.parentElement;
+  }
+  return cursor;
+}
+
+function resolveNavListContainer(
+  scroll: HTMLElement,
+  destinations: readonly HTMLElement[],
+): HTMLElement | null {
+  const last = destinations[destinations.length - 1]!;
+  const explicitList = last.closest<HTMLElement>(SIDEBAR_NAV_LIST_SELECTOR);
+  if (explicitList && scroll.contains(explicitList)) {
+    return explicitList;
+  }
+  const first = destinations[0]!;
+  let common = first.parentElement;
+  for (let index = 1; index < destinations.length && common; index += 1) {
+    const destination = destinations[index]!;
+    while (common && common !== scroll && !common.contains(destination)) {
+      common = common.parentElement;
+    }
+  }
+  // If only one destination is visible and wrapped in a horizontal row flex wrapper
+  // (e.g. for an interactive trailing button), step up to the vertical list container.
+  if (
+    destinations.length === 1 &&
+    common &&
+    common !== scroll &&
+    common.parentElement &&
+    scroll.contains(common.parentElement)
+  ) {
+    const view = common.ownerDocument?.defaultView;
+    const style = view?.getComputedStyle?.(common);
+    if (
+      style &&
+      (style.display === "flex" || style.display === "inline-flex") &&
+      style.flexDirection === "row"
+    ) {
+      common = common.parentElement;
+    }
+  }
+  return common && scroll.contains(common) ? common : first.parentElement;
+}
+
 function findNavListInsertionPoint(navRoot: HTMLElement): SidebarActionInsertionPoint | null {
   if (!isVisibleBox(navRoot) || navRoot.closest(INACTIVE_PAGE_SELECTOR)) return null;
   for (const scroll of navRoot.querySelectorAll<HTMLElement>(SIDEBAR_SCROLL_SELECTOR)) {
@@ -347,15 +395,18 @@ function findNavListInsertionPoint(navRoot: HTMLElement): SidebarActionInsertion
       (element) => !element.closest(CODEXHOST_TRIGGER_SELECTOR) && !isHiddenWithin(element, scroll),
     );
     if (destinations.length === 0) continue;
-    const parent = destinations[0]!.parentElement;
+    // A destination with an interactive trailing action is wrapped in a horizontal row div;
+    // mount into the vertical navigation list container rather than inside that row.
+    const parent = resolveNavListContainer(scroll, destinations);
     if (!parent || !scroll.contains(parent)) continue;
-    let lastDestination = destinations[0]!;
+    let lastRow: HTMLElement | null = null;
     for (const destination of destinations) {
-      if (destination.parentElement === parent) {
-        lastDestination = destination;
-      }
+      if (!parent.contains(destination)) continue;
+      const row = directChildOf(parent, destination);
+      if (row) lastRow = row;
     }
-    let before: ChildNode | null = lastDestination.nextSibling;
+    if (!lastRow) continue;
+    let before: ChildNode | null = lastRow.nextSibling;
     while (before instanceof Element && before.matches(CODEXHOST_TRIGGER_SELECTOR)) {
       before = before.nextSibling;
     }

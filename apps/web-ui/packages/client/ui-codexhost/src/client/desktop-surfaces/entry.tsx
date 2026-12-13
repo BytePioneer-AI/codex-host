@@ -3,10 +3,19 @@
  * Shares one live DesktopStores instance across the Codex Thread sidebar (`群聊` section)
  * and the Main conversation pane (`GroupChatPage`, `GroupOverlays`, `RolesPage`).
  */
-import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { createRoot } from "react-dom/client";
 import clsx from "clsx";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
+import type { GroupRoom } from "@codexhost/shared-contracts";
 import {
   IconChevronDownOutlineRegular,
   IconPlusOutlineRegular,
@@ -33,6 +42,12 @@ import {
   writeStoredContentLocalePreference,
 } from "../extensions-host-adapter.ts";
 import { toExtensionLocale } from "../web-extensions-helpers.ts";
+import { DesktopGroupMemberRows, useSnapshot } from "./DesktopGroupMemberRows.tsx";
+import {
+  deriveActiveMemberRoomId,
+  deriveHideableMemberThreadIds,
+  deriveSidebarGroupMembers,
+} from "./group-members.ts";
 import { createDesktopStores, resolveBuiltinRoleAvatarUrl, type DesktopStores } from "./stores.ts";
 import type {
   DesktopExtensionsSurfaceAdapter,
@@ -89,6 +104,70 @@ function EyeOffIcon(): ReactNode {
   );
 }
 
+const noActiveThread = () => null;
+const noThreadSubscription = () => () => {};
+
+/** One Group Chat row with its nested member rows. */
+const DesktopGroupRow = memo(function DesktopGroupRow({
+  room,
+  stores,
+  roomSelected,
+  membersExpanded,
+  activeMemberThreadId,
+  toggleMembers,
+  t,
+}: {
+  readonly room: GroupRoom;
+  readonly stores: DesktopStores;
+  /** Whether the Main pane shows this group's own conversation. */
+  readonly roomSelected: boolean;
+  readonly membersExpanded: boolean;
+  /** The active native Thread when it belongs to this group, else `null`. */
+  readonly activeMemberThreadId: string | null;
+  readonly toggleMembers: (roomId: string) => void;
+  readonly t: TranslateNS<"codexhostGroups">;
+}): ReactNode {
+  const members = useMemo(() => deriveSidebarGroupMembers(room), [room]);
+  const onCollapse = useCallback(() => toggleMembers(room.roomId), [toggleMembers, room.roomId]);
+  const hasMembers = members.length > 0;
+  // An expanded member tree moves the highlight from the group row to the member row.
+  const selected =
+    roomSelected || (activeMemberThreadId !== null && !(membersExpanded && hasMembers));
+  const memberExpand = useMemo(
+    () => ({ expanded: membersExpanded, hasMembers, onToggle: onCollapse }),
+    [membersExpanded, hasMembers, onCollapse],
+  );
+  return (
+    <>
+      <GroupSidebarRowView
+        room={room}
+        rowKey={`group:${room.roomId}`}
+        placement={room.pinned ? "pinned" : "section"}
+        showHost={false}
+        memberExpand={memberExpand}
+        selected={selected}
+        groupStore={stores.groupStore}
+        sessionsList={stores.sessionsList}
+        sessionStatus={stores.sessionStatus}
+        groupPanelId={GROUP_PANEL_ID}
+        t={t}
+      />
+      {membersExpanded && hasMembers && (
+        <DesktopGroupMemberRows
+          room={room}
+          members={members}
+          groupStore={stores.groupStore}
+          sessionsList={stores.sessionsList}
+          sessionStatus={stores.sessionStatus}
+          selectedThreadId={activeMemberThreadId}
+          onCollapse={onCollapse}
+          t={t}
+        />
+      )}
+    </>
+  );
+});
+
 /** Embedded `群聊` collapsible section inside Codex Desktop's native Thread sidebar. */
 function DesktopGroupsSidebarApp({
   stores,
@@ -114,10 +193,70 @@ function DesktopGroupsSidebarApp({
   );
   const [expanded, setExpanded] = useState(true);
   const isGroupMainActive = useSyncExternalStore(activeSource.subscribe, activeSource.get);
-  const state = useSyncExternalStore(
-    (fn) => stores.groupStore.store.subscribe(fn),
-    () => stores.groupStore.store.getSnapshot(),
+  const state = useSnapshot(stores.groupStore.store);
+  const sessionsList = useSnapshot(stores.sessionsList);
+
+  const activeThreadId = useSyncExternalStore(
+    adapter.subscribeActiveThread ?? noThreadSubscription,
+    adapter.getActiveThreadId ?? noActiveThread,
   );
+  const [expandedMemberRooms, setExpandedMemberRooms] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const activeMemberRoomId = useMemo(
+    () =>
+      state.showInSidebar && !isGroupMainActive
+        ? deriveActiveMemberRoomId(
+            state.rooms,
+            activeThreadId,
+            state.returnToGroupThreadId === activeThreadId ? state.returnToGroupRoomId : null,
+            sessionsList,
+          )
+        : null,
+    [
+      state.showInSidebar,
+      state.rooms,
+      sessionsList,
+      activeThreadId,
+      state.returnToGroupRoomId,
+      state.returnToGroupThreadId,
+      isGroupMainActive,
+    ],
+  );
+
+  const hideableThreadIds = useMemo(
+    () => (state.showInSidebar ? deriveHideableMemberThreadIds(state.rooms, sessionsList) : []),
+    [state.showInSidebar, state.rooms, sessionsList],
+  );
+  useEffect(
+    () => () => {
+      adapter.setGroupMemberProjectExclusions?.([]);
+    },
+    [adapter],
+  );
+  useEffect(() => {
+    adapter.setGroupMemberProjectExclusions?.(hideableThreadIds);
+  }, [adapter, hideableThreadIds]);
+
+  const toggleMembers = useCallback((roomId: string): void => {
+    setExpandedMemberRooms((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(roomId)) next.add(roomId);
+      return next;
+    });
+  }, []);
+  const moveRowFocus = (event: React.KeyboardEvent<HTMLDivElement>): void => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    const rows = [
+      ...event.currentTarget.querySelectorAll<HTMLElement>('[role="treeitem"][tabindex="0"]'),
+    ];
+    const index = rows.findIndex((row) => row.contains(event.target as Node));
+    if (index < 0) return;
+    const next = rows[index + (event.key === "ArrowDown" ? 1 : -1)];
+    event.preventDefault();
+    event.stopPropagation();
+    next?.focus();
+  };
 
   const orderedRooms = useMemo(() => {
     const pinned = state.rooms.filter((r) => r.pinned);
@@ -182,7 +321,7 @@ function DesktopGroupsSidebarApp({
             </span>
           </div>
           {expanded && (
-            <div className={clsx(sidebarCss.rows, css.sidebarRows)}>
+            <div className={clsx(sidebarCss.rows, css.sidebarRows)} onKeyDown={moveRowFocus}>
               {state.listStatus === "error" && (
                 <button
                   type="button"
@@ -203,17 +342,14 @@ function DesktopGroupsSidebarApp({
                 </button>
               )}
               {orderedRooms.map((room) => (
-                <GroupSidebarRowView
+                <DesktopGroupRow
                   key={room.roomId}
                   room={room}
-                  rowKey={`group:${room.roomId}`}
-                  placement={room.pinned ? "pinned" : "section"}
-                  showHost={false}
-                  selected={isGroupMainActive && state.activeRoomId === room.roomId}
-                  groupStore={stores.groupStore}
-                  sessionsList={stores.sessionsList}
-                  sessionStatus={stores.sessionStatus}
-                  groupPanelId={GROUP_PANEL_ID}
+                  stores={stores}
+                  roomSelected={isGroupMainActive && state.activeRoomId === room.roomId}
+                  membersExpanded={expandedMemberRooms.has(room.roomId)}
+                  activeMemberThreadId={activeMemberRoomId === room.roomId ? activeThreadId : null}
+                  toggleMembers={toggleMembers}
                   t={t}
                 />
               ))}

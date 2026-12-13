@@ -1393,6 +1393,8 @@ export function installRendererBindingProbe(
   };
   desktopSurfaces = installDesktopSurfacesLifecycle(window, {
     getClient: () => modelClientForHost("local"),
+    setGroupMemberProjectExclusions: sidebarThreadState.setGroupMemberProjectExclusions,
+    refreshGroupProjectFilter: sidebarThreadState.refreshGroupProjectFilter,
     getLocale: () => settingsLifecycle.locale,
     getWorkspaceRoots: () => [...draftWorkspaces.values()],
     openThread: (threadId, signal) => openLocalDesktopThread(threadId, signal),
@@ -1446,6 +1448,19 @@ export function installRendererBindingProbe(
         ? undefined
         : hostHarnessAvailabilityState("local").plugins?.find(({ id }) => id === agent);
     return compatibleRendererPluginPresentation(plugin, reference);
+  }
+  function syncDesktopSurfaceHarnessPlugins(): void {
+    const byId = new Map<string, HarnessPluginDescriptor>();
+    for (const [hostId, state] of harnessAvailabilityByHost) {
+      if (hostId === "local") continue;
+      for (const plugin of state.plugins ?? []) {
+        if (!byId.has(plugin.id)) byId.set(plugin.id, plugin);
+      }
+    }
+    for (const plugin of hostHarnessAvailabilityState("local").plugins ?? []) {
+      byId.set(plugin.id, plugin);
+    }
+    desktopSurfaces?.syncHarnessPlugins([...byId.values()]);
   }
   const codexAccountsForHost = (hostId: string | null): RendererCodexAccountState | null => {
     if (!hostId) return null;
@@ -4047,6 +4062,7 @@ export function installRendererBindingProbe(
     }
     if (state.directoryClient !== client) {
       state.plugins = null;
+      syncDesktopSurfaceHarnessPlugins();
       state.codex = null;
       state.codexRequest = null;
       state.availability = {};
@@ -4133,6 +4149,7 @@ export function installRendererBindingProbe(
           );
           controller.setEnabledAgents(enabledAgents);
           sidebarAgentIcons.refresh();
+          syncDesktopSurfaceHarnessPlugins();
           for (const mounted of mountedByComposer.values()) {
             if (mounted.hostId === hostId || hostId === "local") renderMounted(mounted);
           }
@@ -4152,6 +4169,7 @@ export function installRendererBindingProbe(
             state.errors = {};
             state.webUi = {};
             sidebarAgentIcons.refresh();
+            syncDesktopSurfaceHarnessPlugins();
             for (const mounted of mountedByComposer.values()) {
               if (mounted.hostId === hostId) renderMounted(mounted);
             }
@@ -5082,6 +5100,7 @@ export function installRendererBindingProbe(
   mutationObserver.observe(document.documentElement, {
     attributes: true,
     attributeFilter: [
+      "data-app-shell-active-page",
       "hidden",
       "aria-hidden",
       "aria-label",
@@ -5478,6 +5497,7 @@ export function installRendererBindingProbe(
         if (state.retryTimer !== null) window.clearTimeout(state.retryTimer);
       }
       harnessAvailabilityByHost.clear();
+      syncDesktopSurfaceHarnessPlugins();
       nativeDraftWorkspaces.clear();
       activeAvailabilityHostId = "local";
       sidebarAgentIcons.refresh();

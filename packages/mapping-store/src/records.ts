@@ -135,6 +135,8 @@ const storedThreadCoreV1Shape = {
     )
     .optional()
     .catch(undefined),
+  /** Exact pending identities, keyed by failed Host Turn ID. Kept outside strict failedTurns entries. */
+  failedTurnSubmissions: z.record(hostTurnIdSchema, z.string().min(1)).optional().catch(undefined),
   createdAt: isoDateSchema,
   updatedAt: isoDateSchema,
 };

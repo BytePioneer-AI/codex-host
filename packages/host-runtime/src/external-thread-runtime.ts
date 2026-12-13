@@ -2117,7 +2117,17 @@ export class ExternalThreadRuntime {
       const nativeTurnRef =
         thread.record.turnMappings.find(({ hostTurnId }) => hostTurnId === event.turnId)
           ?.nativeTurnRef ?? event.nativeTurnRef;
-      const failure = { hostTurnId: event.turnId, afterTurnId, nativeTurnRef, error } as const;
+      const submissionId =
+        !nativeTurnRef && typeof event.identityPending === "object"
+          ? event.identityPending.submissionId
+          : undefined;
+      const failure = {
+        hostTurnId: event.turnId,
+        afterTurnId,
+        nativeTurnRef,
+        ...(submissionId ? { submissionId } : {}),
+        error,
+      } as const;
       const live = this.#liveFailures.get(thread.id) ?? new Map<string, LiveFailedTurn>();
       const items = Array.isArray(turn.items)
         ? turn.items.filter(

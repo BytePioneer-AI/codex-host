@@ -15,6 +15,7 @@ import {
   type HarnessThinkingOption,
 } from "@codexhost/shared-contracts";
 import {
+  HermesNativeTurnError,
   HermesTransportError,
   type HermesOpenResult,
   type HermesNativeCommand,
@@ -702,27 +703,31 @@ export class HermesGatewaySessionTransport implements HermesSessionTransport {
       this.#usage(usage);
       const persistedTurn = gatewayRecord(payload.persisted_turn);
       const userRowId = persistedTurn.user_row_id;
+      const completion = {
+        ...(active.submissionId ? { submissionId: active.submissionId } : {}),
+        ...(eventAdmission &&
+        eventAdmission === active.admissionId &&
+        typeof userRowId === "number" &&
+        Number.isSafeInteger(userRowId) &&
+        userRowId > 0
+          ? { persistedTurn: { userRowId, complete: persistedTurn.complete === true } }
+          : {}),
+        ...(terminalUsage ? { usage: terminalUsage } : {}),
+      };
       if (payload.status === "error")
         active.reject(
-          new Error(
+          new HermesNativeTurnError(
             gatewayString(payload.error) ||
               gatewayString(payload.failure_reason) ||
               "Hermes turn failed",
+            completion,
           ),
         );
       else
         active.resolve({
+          ...completion,
           stopReason: payload.status === "interrupted" ? "cancelled" : "end_turn",
           ...(payload.status === "complete" && text.trim() ? { finalAnswerText: text } : {}),
-          ...(active.submissionId ? { submissionId: active.submissionId } : {}),
-          ...(eventAdmission &&
-          eventAdmission === active.admissionId &&
-          typeof userRowId === "number" &&
-          Number.isSafeInteger(userRowId) &&
-          userRowId > 0
-            ? { persistedTurn: { userRowId, complete: persistedTurn.complete === true } }
-            : {}),
-          ...(terminalUsage ? { usage: terminalUsage } : {}),
         });
     } else if (event.type === "error")
       active.reject(new Error(gatewayString(payload.message) || "Hermes gateway failed"));

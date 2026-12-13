@@ -61,6 +61,7 @@ import {
 } from "@codexhost/shared-contracts";
 
 import {
+  HermesNativeTurnError,
   HermesTransportError,
   type HermesSessionTransport,
   type HermesQuestionRequest,
@@ -662,6 +663,7 @@ export class HermesSession implements HarnessSession {
     if (active.compactionItem)
       this.#emit({ type: "item.started", turnId: active.turnId, item: active.compactionItem });
     let promptResponse: HermesPromptResponse | null = null;
+    let nativeFailure: HermesNativeTurnError | undefined;
     let failure: HarnessError | null = null;
     if (this.#activeTurn !== active) return;
     try {
@@ -672,6 +674,7 @@ export class HermesSession implements HarnessSession {
         (request) => this.#handleQuestionRequest(active, request),
       );
     } catch (error) {
+      if (error instanceof HermesNativeTurnError) nativeFailure = error;
       failure =
         error instanceof HermesTransportError
           ? transportErrorToHarness(error)
@@ -699,11 +702,12 @@ export class HermesSession implements HarnessSession {
     }
 
     active.nativeCompactionOutcome = promptResponse?.compactionOutcome;
-    active.submissionId = promptResponse?.submissionId;
-    const receipt = promptResponse?.persistedTurn;
+    const completion = promptResponse ?? nativeFailure?.completion;
+    active.submissionId = completion?.submissionId;
+    const receipt = completion?.persistedTurn;
     const receiptKey = receipt ? String(receipt.userRowId) : undefined;
     if (receipt?.complete) active.persistedNativeTurnKey = receiptKey;
-    const usage = promptResponse?.usage ? this.#usage.merge(promptResponse.usage) : null;
+    const usage = completion?.usage ? this.#usage.merge(completion.usage) : null;
     active.nativeResult = {
       outcome,
       usage,
@@ -721,10 +725,10 @@ export class HermesSession implements HarnessSession {
             (turn) => turn.nativeTurnRef.nativeTurnKey === receiptKey,
           );
         }
-        if (!active.nativeTurnSnapshot && active.submissionId)
-          active.nativeTurnSnapshot = turns.find(
-            (turn) => turn.submissionId === active.submissionId,
-          );
+        if (!active.nativeTurnSnapshot && active.submissionId) {
+          const candidates = turns.filter((turn) => turn.submissionId === active.submissionId);
+          if (candidates.length === 1) active.nativeTurnSnapshot = candidates[0];
+        }
       } catch {
         // History projection is separate from the native execution outcome.
       }
@@ -779,7 +783,7 @@ export class HermesSession implements HarnessSession {
         active.nativeTurnSnapshot ||
         active.persistedNativeTurnKey)
         ? { nativeTurnRef }
-        : active.persistsHistory && outcome.status === "succeeded" && active.submissionId
+        : active.persistsHistory && outcome.status !== "cancelled" && active.submissionId
           ? { identityPending: { submissionId: active.submissionId } }
           : {}),
       outcome,

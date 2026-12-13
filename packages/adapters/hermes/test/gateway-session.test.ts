@@ -336,10 +336,15 @@ describe("Hermes gateway native turn projection", () => {
     const outputs = await completed;
     const terminal = outputs.at(-1);
     expect(terminal).toMatchObject({ kind: "event", event: { type: "turn.completed", outcome } });
-    if (status === "complete") {
+    const submissions = f.request.mock.calls.filter(([method]) => method === "prompt.submit");
+    expect(submissions).toHaveLength(1);
+    if (status !== "interrupted") {
       expect(terminal).toMatchObject({
-        event: { identityPending: { submissionId: expect.any(String) } },
+        event: { identityPending: { submissionId: submissions[0]![1].submission_id } },
       });
+      expect(terminal).not.toHaveProperty("event.nativeTurnRef");
+    }
+    if (status === "complete") {
       expect(outputs).toContainEqual(
         expect.objectContaining({
           event: expect.objectContaining({
@@ -435,6 +440,66 @@ describe("Hermes gateway native turn projection", () => {
             : { identityPending: { submissionId: expect.any(String) } }),
         },
       });
+      await session.close();
+    },
+  );
+
+  it.each(["receipt", "submission", "ambiguous submission"])(
+    "keeps a persisted failed turn bound by %s",
+    async (identity) => {
+      const f = fixture();
+      const session = makeSession(f);
+      const completed = outputsUntilComplete(session);
+      const turnId = hostTurnIdSchema.parse("persisted-failure");
+      await session.execute({ type: "turn.start", turnId, input: [{ type: "text", text: "go" }] });
+      await pause();
+      const submit = f.request.mock.calls.find(([method]) => method === "prompt.submit");
+      const submissionId = submit?.[1].submission_id;
+      expect(submissionId).toEqual(expect.any(String));
+      const snapshot = (id: string, key: string) => ({
+        nativeTurnRef: {
+          harnessId: session.harnessId,
+          nativeSessionId: "native",
+          nativeTurnKey: key,
+          formatVersion: 1 as const,
+        },
+        submissionId: id,
+        input: [{ type: "text" as const, text: "go" }],
+        items: [],
+        outcome: { status: "unknown" as const, reason: "stored" },
+      });
+      if (identity === "receipt")
+        vi.mocked(f.bridge.readNativeSnapshot).mockRejectedValueOnce(
+          new Error("History unavailable"),
+        );
+      else
+        vi.mocked(f.bridge.readNativeSnapshot).mockResolvedValueOnce({
+          turns: [
+            snapshot(String(submissionId), "11"),
+            snapshot(
+              identity === "ambiguous submission" ? String(submissionId) : "another-submission",
+              "12",
+            ),
+          ],
+        });
+      f.emit("message.complete", {
+        status: "error",
+        error: "native execution failed",
+        ...(identity === "receipt" ? { persisted_turn: { user_row_id: 11, complete: true } } : {}),
+      });
+      const terminal = (await completed).at(-1);
+      expect(terminal).toMatchObject({
+        event: {
+          type: "turn.completed",
+          turnId,
+          ...(identity === "ambiguous submission"
+            ? { identityPending: { submissionId } }
+            : { nativeTurnRef: { nativeTurnKey: "11" } }),
+          outcome: { status: "failed", error: { message: "native execution failed" } },
+        },
+      });
+      if (identity === "ambiguous submission")
+        expect(terminal).not.toHaveProperty("event.nativeTurnRef");
       await session.close();
     },
   );

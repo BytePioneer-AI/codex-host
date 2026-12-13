@@ -264,10 +264,7 @@ describe("WebExtensionApi sessionMenu", () => {
     for (const call of rendererCalls) {
       expect(call.owner).toEqual({ sessionId: "s1", displayTitle: "My session" });
     }
-    const menuOpenState = rendererCalls.at(-1)?.menuOpenState as [
-      boolean,
-      (next: boolean) => void,
-    ];
+    const menuOpenState = rendererCalls.at(-1)?.menuOpenState as [boolean, (next: boolean) => void];
     expect(menuOpenState[0]).toBe(true);
     expect(menuOpenState[1]).toBeTypeOf("function");
 

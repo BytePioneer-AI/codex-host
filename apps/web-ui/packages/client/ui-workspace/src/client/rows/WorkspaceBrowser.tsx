@@ -2703,7 +2703,8 @@ function findSessionNode(
 ): SessionNode | undefined {
   for (const node of forest) {
     if (node.id === sessionId) return node;
-    const found = node.tree === undefined ? undefined : findSessionNode(node.tree.children, sessionId);
+    const found =
+      node.tree === undefined ? undefined : findSessionNode(node.tree.children, sessionId);
     if (found !== undefined) return found;
   }
   return undefined;
@@ -2865,11 +2866,10 @@ function WorkspaceBrowserContent({
     publishSessionMenuRenderer((owner, menuOpenState) => {
       const node = findSessionNode(threadView.forest, owner.sessionId);
       const sessionStatus = rawStatuses.get(owner.sessionId);
-      const markChildThreadsRead = node !== undefined &&
-        !node.archived &&
-        sessionStatus?.completionUnread === true
-        ? () => acknowledgeCompletionsRead(node.tree?.descendantIds ?? [])
-        : undefined;
+      const markChildThreadsRead =
+        node !== undefined && !node.archived && sessionStatus?.completionUnread === true
+          ? () => acknowledgeCompletionsRead(node.tree?.descendantIds ?? [])
+          : undefined;
       return renderSlot(
         "sidebar.workspaces.session.menu.item",
         {

@@ -2473,7 +2473,8 @@ export class AppServerHost {
       attachUsageStatistics: () => this.#attachUsageStatistics(),
       inspectHarnessAccount: (adapter, refresh, allowCredentialRefresh) =>
         this.#inspectHarnessAccount(adapter, refresh, allowCredentialRefresh),
-      notifyHarnessAuthChanged: (harnessId) => this.notifyHarnessAuthChanged(harnessId),
+      notifyHarnessAuthChanged: (harnessId, options) =>
+        this.notifyHarnessAuthChanged(harnessId, options),
       prepareHarnessAuthMutation: (harnessId) => this.#prepareHarnessAuthMutation(harnessId),
       recycleSessions: (params) => this.recycleSessions(params),
       releaseAnnouncement: options.releaseAnnouncement,
@@ -2800,7 +2801,10 @@ export class AppServerHost {
     );
   }
 
-  notifyHarnessAuthChanged(harnessId: string): void {
+  notifyHarnessAuthChanged(
+    harnessId: string,
+    options?: { readonly recycleSessions?: boolean },
+  ): void {
     const externalId = harnessId as ExternalHarnessId;
     void this.#options.availabilityCache?.invalidate(harnessId);
     this.#accountInspections.invalidate(harnessId as HarnessId);
@@ -2810,7 +2814,7 @@ export class AppServerHost {
     void this.#writer
       .json({ method: HARNESS_INSPECTION_CHANGED_METHOD, params: { harnessId } })
       .catch((error: unknown) => this.#diagnose(error));
-    if (this.#externalAdapters.has(externalId)) {
+    if (options?.recycleSessions !== false && this.#externalAdapters.has(externalId)) {
       void this.recycleSessions({
         harnessId: harnessId as HarnessId,
         refreshAccount: true,

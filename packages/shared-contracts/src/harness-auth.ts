@@ -138,6 +138,7 @@ export const harnessAuthParamsSchema = z.discriminatedUnion("action", [
       options: z.record(z.string().min(1).max(128), z.string().max(4096)).optional(),
       secrets: z.record(z.string().min(1).max(128), z.string().max(16_384)).optional(),
       addAsNewSlot: z.boolean().optional(),
+      force: z.boolean().optional(),
     })
     .strict(),
   z

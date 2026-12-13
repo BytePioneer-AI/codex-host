@@ -222,6 +222,14 @@ export function mountHarnessAuthPanel(
   let loading = false;
   let busyAction: string | null = null;
   let transientError: string | null = null;
+  let pendingForceMutation: {
+    readonly params: Extract<
+      HarnessAuthParams,
+      { action: "switchAccount" | "logout" | "loginStart" }
+    >;
+    readonly actionKey: string;
+    readonly opts: { notifyOnComplete?: boolean; closeAddPanel?: boolean };
+  } | null = null;
   let confirmRemoveAccountId: string | null = null;
   let callbackExpanded = false;
   let callbackDraft = "";
@@ -341,6 +349,7 @@ export function mountHarnessAuthPanel(
     cache.addAsNewSlot = false;
     status = null;
     transientError = null;
+    pendingForceMutation = null;
     section.hidden = true;
   };
 
@@ -463,6 +472,7 @@ export function mountHarnessAuthPanel(
     loading = false;
     busyAction = actionKey;
     transientError = null;
+    pendingForceMutation = null;
     confirmRemoveAccountId = null;
     const prevFingerprint = authFingerprint(status);
     const wasPending = isLoginPending(status?.activeLogin);
@@ -496,7 +506,17 @@ export function mountHarnessAuthPanel(
         markUnavailable();
         return;
       }
-      transientError = errorMessage(error, messages.errorFallback);
+      if (
+        isHarnessAuthExternalConflictError(error) &&
+        (params.action === "switchAccount" ||
+          params.action === "logout" ||
+          params.action === "loginStart") &&
+        !params.force
+      ) {
+        pendingForceMutation = { params, actionKey, opts };
+      } else {
+        transientError = errorMessage(error, messages.errorFallback);
+      }
     } finally {
       if (epoch === stateEpoch) {
         busyAction = null;
@@ -1391,10 +1411,13 @@ export function mountHarnessAuthPanel(
       container.append(tabs);
     }
 
-    if (selected.description) {
+    const methodDescription =
+      selected.description ??
+      (selected.primitive === "browser-oauth" ? messages.browserOAuthMethodHint : undefined);
+    if (methodDescription) {
       const desc = document.createElement("p");
       desc.className = "m-0 mb-1 text-[11px] leading-4 text-settings-muted";
-      desc.textContent = selected.description;
+      desc.textContent = methodDescription;
       container.append(desc);
     }
 
@@ -1507,6 +1530,55 @@ export function mountHarnessAuthPanel(
         cache.addingAccount || options.initialAddAsNewSlot ? cache.addAsNewSlot : false,
       );
       if (entry) body.append(entry);
+    }
+
+    if (pendingForceMutation) {
+      const pending = pendingForceMutation;
+      const conflictBox = document.createElement("div");
+      conflictBox.className =
+        "flex flex-wrap items-center justify-between gap-2 rounded-lg border border-settings-border bg-settings-inset px-2.5 py-2 text-[11px] leading-4 text-settings-text";
+      conflictBox.setAttribute("role", "alert");
+      conflictBox.dataset.harnessAuthConflict = pending.params.action;
+
+      const copy = document.createElement("span");
+      copy.className = "min-w-0 flex-1";
+      copy.textContent = messages.externalConflictNotice.replace(
+        "{harness}",
+        options.harnessName ?? harnessId,
+      );
+
+      const conflictActions = document.createElement("div");
+      conflictActions.className = "flex shrink-0 items-center gap-1.5";
+
+      const forceBtn = document.createElement("button");
+      forceBtn.type = "button";
+      forceBtn.dataset.harnessAuthAction = "force-confirm";
+      forceBtn.className = PRIMARY_BUTTON_CLASS;
+      forceBtn.disabled = busyAction !== null;
+      forceBtn.textContent =
+        pending.params.action === "logout"
+          ? messages.forceSignOutAction
+          : pending.params.action === "loginStart"
+            ? messages.forceSignInAction
+            : messages.forceSwitchAction;
+      forceBtn.addEventListener("click", () => {
+        void runMutation({ ...pending.params, force: true }, pending.actionKey, pending.opts);
+      });
+
+      const cancelConflictBtn = document.createElement("button");
+      cancelConflictBtn.type = "button";
+      cancelConflictBtn.dataset.harnessAuthAction = "force-cancel";
+      cancelConflictBtn.className = SECONDARY_BUTTON_CLASS;
+      cancelConflictBtn.disabled = busyAction !== null;
+      cancelConflictBtn.textContent = messages.cancel;
+      cancelConflictBtn.addEventListener("click", () => {
+        pendingForceMutation = null;
+        render();
+      });
+
+      conflictActions.append(forceBtn, cancelConflictBtn);
+      conflictBox.append(copy, conflictActions);
+      body.append(conflictBox);
     }
 
     if (transientError) {

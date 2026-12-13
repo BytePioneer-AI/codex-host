@@ -479,86 +479,73 @@ describe("KiroAdapter auth capability", () => {
       expect(opened.ok).toBe(true);
       if (!opened.ok) return;
 
-      // 1. Active Turn blocks SQLite mutation without closing sessions.
+      // 1. Active Turn is closed cleanly when switching/modifying SQLite, and residual WAL from
+      // our own recently-closed session does NOT false-positive trigger -32089.
       const started = await opened.value.execute({
         type: "turn.start",
         turnId: "turn-1" as never,
         input: [{ type: "text", text: "hello" }],
       });
       expect(started.ok).toBe(true);
-      await expect(
-        adapter.auth.handle({
-          harnessId: "kiro-cli",
-          action: "loginStart",
-          methodId: "kiro-api-key",
-          secrets: { apiKey: "ksk_blocked_by_turn" },
-        }),
-      ).rejects.toThrow(/Turn is running/i);
-      expect(closeSpy).not.toHaveBeenCalled();
-
-      // Finish active turn so session becomes idle.
-      turnGate!.resolve({ stopReason: "end_turn" });
-      await new Promise((resolve) => setTimeout(resolve, 30));
-
-      // 2. Idle sessions are closed BEFORE checking WAL; an external non-empty WAL then rejects
-      // with HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE (-32089).
-      await writeFile(`${sqliteFile}-wal`, Buffer.from("ACTIVE-WAL-FRAME"));
-      await expect(
-        adapter.auth.handle({
-          harnessId: "kiro-cli",
-          action: "loginStart",
-          methodId: "kiro-api-key",
-          secrets: { apiKey: "ksk_blocked_by_wal" },
-        }),
-      ).rejects.toMatchObject({
-        code: -32089,
-        message: expect.stringMatching(/actively writing/i),
-      });
-      expect(closeSpy).toHaveBeenCalledTimes(1);
-
-      // 3. Zero-byte WAL is allowed after closing idle sessions.
-      await writeFile(`${sqliteFile}-wal`, Buffer.alloc(0));
+      await writeFile(`${sqliteFile}-wal`, Buffer.from("OWN-SESSION-RESIDUAL-WAL"));
       const activated = await adapter.auth.handle({
         harnessId: "kiro-cli",
         action: "loginStart",
         methodId: "kiro-api-key",
-        secrets: { apiKey: "ksk_allowed_after_idle" },
+        secrets: { apiKey: "ksk_allowed_after_interrupt" },
       });
+      expect(closeSpy).toHaveBeenCalledTimes(1);
       expect(activated.authenticated).toBe(true);
+      turnGate!.resolve({ stopReason: "end_turn" });
       const preservedSqliteSlot = activated.accounts.find((a) => a.authKind === "device-code")!;
 
-      // 4. force: true overrides external WAL conflict on switchAccount and logout.
-      await writeFile(`${sqliteFile}-wal`, Buffer.from("EXTERNAL-WAL"));
-      await expect(
-        adapter.auth.handle({
+      // 2. When NO own session was open or recently closed (simulated via fresh adapter instance),
+      // an external non-empty WAL rejects switchAccount and logout with -32089 unless force: true.
+      const freshAdapter = new KiroAdapter({
+        environment: { HOME: root, XDG_DATA_HOME: path.join(root, "xdg"), PATH: "" },
+        authSlotsDir: slotsDir,
+        authDependencies: {
+          platform: "linux",
+          sqlitePath: () => sqliteFile,
+          resolveKiroCommand: () => "/usr/local/bin/kiro-cli",
+          runCommand: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+        },
+      });
+      try {
+        await writeFile(`${sqliteFile}-wal`, Buffer.from("EXTERNAL-WAL"));
+        await expect(
+          freshAdapter.auth.handle({
+            harnessId: "kiro-cli",
+            action: "switchAccount",
+            accountId: preservedSqliteSlot.id,
+          }),
+        ).rejects.toMatchObject({ code: -32089 });
+
+        const forcedSwitch = await freshAdapter.auth.handle({
           harnessId: "kiro-cli",
           action: "switchAccount",
           accountId: preservedSqliteSlot.id,
-        }),
-      ).rejects.toMatchObject({ code: -32089 });
+          force: true,
+        });
+        expect(forcedSwitch.activeAccountId).toBe(preservedSqliteSlot.id);
 
-      const forcedSwitch = await adapter.auth.handle({
-        harnessId: "kiro-cli",
-        action: "switchAccount",
-        accountId: preservedSqliteSlot.id,
-        force: true,
-      });
-      expect(forcedSwitch.activeAccountId).toBe(preservedSqliteSlot.id);
+        await writeFile(`${sqliteFile}-wal`, Buffer.from("EXTERNAL-WAL-2"));
+        await expect(
+          freshAdapter.auth.handle({
+            harnessId: "kiro-cli",
+            action: "logout",
+          }),
+        ).rejects.toMatchObject({ code: -32089 });
 
-      await writeFile(`${sqliteFile}-wal`, Buffer.from("EXTERNAL-WAL-2"));
-      await expect(
-        adapter.auth.handle({
+        const forcedLogout = await freshAdapter.auth.handle({
           harnessId: "kiro-cli",
           action: "logout",
-        }),
-      ).rejects.toMatchObject({ code: -32089 });
-
-      const forcedLogout = await adapter.auth.handle({
-        harnessId: "kiro-cli",
-        action: "logout",
-        force: true,
-      });
-      expect(forcedLogout.authenticated).toBe(false);
+          force: true,
+        });
+        expect(forcedLogout.authenticated).toBe(false);
+      } finally {
+        await freshAdapter.close();
+      }
     } finally {
       await adapter.close();
     }

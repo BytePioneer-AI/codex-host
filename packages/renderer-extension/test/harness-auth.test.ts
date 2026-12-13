@@ -2713,4 +2713,77 @@ describe("Harness Auth client bridge and unified UI", () => {
     cleanup?.();
     controller.abort();
   });
+
+  it("mountHarnessAuthPanel renders localized -32089 external conflict confirmation and retries with force: true", async () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const controller = new AbortController();
+    const initialStatus: HarnessAuthStatus = {
+      harnessId: "antigravity" as HarnessId,
+      mode: "single-slot",
+      authenticated: true,
+      activeAccountId: "ag-1",
+      accounts: [
+        { id: "ag-1", label: "a@example.com", authKind: "oauth", active: true, switchable: true },
+        { id: "ag-2", label: "b@example.com", authKind: "oauth", active: false, switchable: true },
+      ],
+      methods: [{ id: "agy-oauth", label: "Google OAuth", primitive: "browser-oauth" }],
+    };
+    const harnessAuth = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.action === "status") return initialStatus;
+      if (params.action === "switchAccount" && !params.force) {
+        throw Object.assign(new Error("External IDE writer active"), { code: -32089 });
+      }
+      return {
+        ...initialStatus,
+        activeAccountId: "ag-2",
+        accounts: initialStatus.accounts.map((a) => ({ ...a, active: a.id === "ag-2" })),
+      };
+    });
+
+    writeHarnessAuthCachedStatus(document, "local", "antigravity" as HarnessId, null, false);
+    const panel = mountHarnessAuthPanel(
+      root,
+      controller.signal,
+      () => ({ harnessAuth }),
+      rendererSettingsMessages("zh-CN").harnessAuth,
+      {
+        harnessId: "antigravity" as HarnessId,
+        harnessName: "Antigravity CLI",
+      },
+    );
+    root.append(panel.element);
+    await panel.refresh(true);
+    await flushMicrotasks();
+
+    const switchBtn = panel.element.querySelector<HTMLButtonElement>(
+      '[data-harness-auth-action="switch"]',
+    );
+    expect(switchBtn).toBeTruthy();
+    switchBtn!.click();
+    await flushMicrotasks();
+
+    const conflictBox = panel.element.querySelector<HTMLElement>(
+      '[data-harness-auth-conflict="switchAccount"]',
+    );
+    expect(conflictBox?.textContent).toContain("检测到外部 Antigravity CLI 客户端正在活动");
+    const forceBtn = conflictBox?.querySelector<HTMLButtonElement>(
+      '[data-harness-auth-action="force-confirm"]',
+    );
+    expect(forceBtn?.textContent).toBe("仍要切换");
+    forceBtn!.click();
+    await flushMicrotasks();
+
+    expect(harnessAuth).toHaveBeenCalledWith({
+      harnessId: "antigravity",
+      action: "switchAccount",
+      accountId: "ag-2",
+      force: true,
+    });
+    expect(panel.element.querySelector("[data-harness-auth-conflict]")).toBeNull();
+
+    panel.dispose();
+    controller.abort();
+    root.remove();
+  });
 });

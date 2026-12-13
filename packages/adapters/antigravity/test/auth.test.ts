@@ -359,16 +359,31 @@ describe("AntigravityAuthController 6-step switch & zero-PTY login", () => {
     keyring.items.set(liveKey, encodeGoKeyringBase64(payloadA));
     await controller.handle({ harnessId: agyId, action: "status" });
 
-    // Guard 1: Active Turn blocks switch
+    // Guard 1 (Plan A): Switching while a Turn is active closes sessions and succeeds cleanly,
+    // and recent non-empty WAL files in shared ~/.gemini/antigravity-cli/conversations (own
+    // `agy acp` multi-DB / subagent / residual WALs) never false-positive trigger -32089.
+    const cliWalDir = path.join(home, ".gemini", "antigravity-cli", "conversations");
+    await mkdir(cliWalDir, { recursive: true });
+    await writeFile(path.join(cliWalDir, "subagent-1.db-wal"), Buffer.from("own-cli-wal-1"));
+    await writeFile(path.join(cliWalDir, "historical-2.db-wal"), Buffer.from("own-cli-wal-2"));
     hasActiveTurn = true;
-    await expect(
-      controller.handle({ harnessId: agyId, action: "switchAccount", accountId: slotBId }),
-    ).rejects.toThrow(/Turn is running/iu);
-    expect(closeIdleSessions).not.toHaveBeenCalled();
+    const switchedDuringTurn = await controller.handle({
+      harnessId: agyId,
+      action: "switchAccount",
+      accountId: slotBId,
+    });
+    expect(switchedDuringTurn.activeAccountId).toBe(slotBId);
+    expect(closeIdleSessions).toHaveBeenCalledTimes(1);
     hasActiveTurn = false;
+    await controller.handle({
+      harnessId: agyId,
+      action: "switchAccount",
+      accountId: slotAId,
+    });
+    closeIdleSessions.mockClear();
 
-    // Guard 2: Active non-empty external WAL blocks switch with conflict code -32089,
-    // while force: true explicitly overrides it.
+    // Guard 2: Active non-empty external IDE WAL (~/.gemini/antigravity/conversations) still blocks
+    // switch with conflict code -32089, while force: true explicitly overrides it.
     const walDir = path.join(home, ".gemini", "antigravity", "conversations");
     await mkdir(walDir, { recursive: true });
     const walPath = path.join(walDir, "external.db-wal");
@@ -597,28 +612,45 @@ describe("AntigravityAuthController 6-step switch & zero-PTY login", () => {
         payload.id_token_email === "unified-b@example.com" ? "Google AI Pro" : "Google AI Ultra",
     }));
 
+    const closeIdleSessions = vi.fn(async () => undefined);
+    const onAuthChanged = vi.fn();
+    let capturedIsolatedHome: string | undefined;
+    let capturedEnv: NodeJS.ProcessEnv | undefined;
+
     const controller = new AntigravityAuthController({
       environment: { HOME: home },
       authSlotsDir: slotsDir,
-      hasActiveTurn: () => false,
-      closeIdleSessions: async () => undefined,
-      onAuthChanged: () => undefined,
+      hasActiveTurn: () => true,
+      closeIdleSessions,
+      onAuthChanged,
       dependencies: {
         storage: { platform: "darwin", homeDirectory: home, runCommand: keyring.runner },
         resolveExecutable: () => "/fake/agy",
         inspectSlotQuota,
         initialUrlWaitMs: 500,
         submitSettleWaitMs: 500,
-        spawnLoginProcess: (_exec, args) => {
+        spawnLoginProcess: (_exec, args, opts) => {
           expect(args).toEqual(["login", "--no-browser"]);
+          capturedEnv = opts.env;
+          capturedIsolatedHome = opts.env.HOME;
           const child = new FakeChildProcess();
           let buf = "";
           child.stdin.setEncoding("utf8");
           child.stdin.on("data", (chunk: string) => {
             buf += chunk;
             if (buf.includes("code-b\n")) {
-              keyring.items.set(unifiedLiveKey, encodeGoKeyringBase64(payloadB));
-              child.finish(0);
+              const targetHome = opts.env.HOME!;
+              void (async () => {
+                const geminiDir = path.join(targetHome, ".gemini");
+                const cliDir = path.join(geminiDir, "antigravity-cli");
+                await mkdir(cliDir, { recursive: true });
+                await writeFile(path.join(geminiDir, "antigravity-unified-session"), "");
+                await writeFile(
+                  path.join(cliDir, "antigravity-oauth-token-unified"),
+                  JSON.stringify(payloadB),
+                );
+                child.finish(0);
+              })();
             }
           });
           setImmediate(() => {
@@ -637,6 +669,16 @@ describe("AntigravityAuthController 6-step switch & zero-PTY login", () => {
     expect(initial.accounts[0]!.email).toBe("unified-a@example.com");
     const slotAId = initial.accounts[0]!.id;
 
+    // Even with an active turn and an external IDE WAL, adding a standby slot runs in an isolated
+    // temp HOME with SSH_CONNECTION and never closes sessions or touches live Keyring.
+    const ideWalDir = path.join(home, ".gemini", "antigravity", "conversations");
+    await mkdir(ideWalDir, { recursive: true });
+    const ideWalPath = path.join(ideWalDir, "ide-active.db-wal");
+    await writeFile(ideWalPath, Buffer.from("ide-wal"));
+    const liveWritesBeforeAdd = keyring.writeCalls.filter(
+      (call) => call.service === ANTIGRAVITY_KEYRING_SERVICE,
+    ).length;
+
     const started = await controller.handle({
       harnessId: agyId,
       action: "loginStart",
@@ -644,17 +686,49 @@ describe("AntigravityAuthController 6-step switch & zero-PTY login", () => {
       addAsNewSlot: true,
     });
     expect(started.activeLogin?.state).toBe("waiting");
+    expect(capturedIsolatedHome).toBeDefined();
+    expect(capturedIsolatedHome).not.toBe(home);
+    expect(capturedEnv?.SSH_CONNECTION).toBe("127.0.0.1 0 127.0.0.1 0");
+    expect(closeIdleSessions).not.toHaveBeenCalled();
+
+    // Cancelling an isolated standby login must clean up temp HOME and NEVER write live Keyring.
+    const cancelledTempHome = capturedIsolatedHome!;
+    await controller.handle({
+      harnessId: agyId,
+      action: "loginCancel",
+      loginId: started.activeLogin!.loginId,
+    });
+    expect(
+      keyring.writeCalls.filter((call) => call.service === ANTIGRAVITY_KEYRING_SERVICE),
+    ).toHaveLength(liveWritesBeforeAdd);
+    await expect(stat(cancelledTempHome)).rejects.toThrow();
+
+    // Start again and complete isolated standby login.
+    const startedAgain = await controller.handle({
+      harnessId: agyId,
+      action: "loginStart",
+      methodId: ANTIGRAVITY_OAUTH_METHOD_ID,
+      addAsNewSlot: true,
+    });
+    expect(startedAgain.activeLogin?.state).toBe("waiting");
 
     const afterAdd = await controller.handle({
       harnessId: agyId,
       action: "loginSubmit",
-      loginId: started.activeLogin!.loginId,
+      loginId: startedAgain.activeLogin!.loginId,
       input: "code-b",
     });
     expect(afterAdd.accounts).toHaveLength(2);
-    // addAsNewSlot keeps Account A active, restores A to live Keyring, and captures standby B's structured quota snapshot
+    // addAsNewSlot keeps Account A active, never writes live Keyring, cleans up isolated temp HOME,
+    // and captures standby B's structured quota snapshot.
     expect(afterAdd.activeAccountId).toBe(slotAId);
     expect(afterAdd.accounts.find((a) => a.active)?.email).toBe("unified-a@example.com");
+    expect(
+      keyring.writeCalls.filter((call) => call.service === ANTIGRAVITY_KEYRING_SERVICE),
+    ).toHaveLength(liveWritesBeforeAdd);
+    expect(onAuthChanged).not.toHaveBeenCalled();
+    await expect(stat(capturedIsolatedHome!)).rejects.toThrow();
+    await rm(ideWalPath, { force: true });
     const slotB = afterAdd.accounts.find((a) => a.email === "unified-b@example.com")!;
     expect(slotB.cachedCredits?.usedPercent).toBe(25);
     expect(slotB.cachedQuotaUpdatedAt).toBe("2026-12-12T16:30:00.000Z");
@@ -1201,6 +1275,24 @@ describe("AntigravityAuthController 6-step switch & zero-PTY login", () => {
       await expect(
         controller.preflightMutation({ harnessId: agyId, action: "logout" }),
       ).rejects.toMatchObject({ code: -32089 });
+      await expect(
+        controller.preflightMutation({ harnessId: agyId, action: "logout", accountId: slotAId }),
+      ).rejects.toMatchObject({ code: -32089 });
+      await expect(
+        controller.preflightMutation({
+          harnessId: agyId,
+          action: "loginStart",
+          methodId: ANTIGRAVITY_OAUTH_METHOD_ID,
+        }),
+      ).rejects.toMatchObject({ code: -32089 });
+      await expect(
+        controller.preflightMutation({
+          harnessId: agyId,
+          action: "loginStart",
+          methodId: ANTIGRAVITY_OAUTH_METHOD_ID,
+          addAsNewSlot: true,
+        }),
+      ).resolves.toBeUndefined();
 
       // force: true overrides external WAL conflict; standby slot logout & no-op switch are allowed.
       await expect(

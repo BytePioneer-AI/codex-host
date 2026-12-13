@@ -627,7 +627,10 @@ export class KiroAdapter implements HarnessAdapter {
         readSnapshot: readSnapshotFn,
         environment,
         onClose: () => {
-          if (session) this.#sessions.delete(session);
+          if (session) {
+            this.#sessions.delete(session);
+            this.auth.noteSessionClosed();
+          }
         },
       });
 

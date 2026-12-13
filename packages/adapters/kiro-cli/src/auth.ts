@@ -636,7 +636,12 @@ export class KiroAuthController implements HarnessAuthCapability {
   #activeEnvOverride: NodeJS.ProcessEnv = {};
   #envLoadPromise: Promise<void> | undefined;
   #activeLogin: ActiveKiroLogin | undefined;
+  #lastOwnSessionClosedAtMs: number | undefined;
   #disposed = false;
+
+  noteSessionClosed(): void {
+    this.#lastOwnSessionClosedAtMs = this.#now().getTime();
+  }
 
   constructor(options: KiroAuthOptions) {
     this.#baseEnvironment = { ...options.baseEnvironment };
@@ -737,9 +742,12 @@ export class KiroAuthController implements HarnessAuthCapability {
     await this.ensureEnvironmentLoaded();
     const sqliteFile = this.#sqlitePath(this.effectiveEnvironment());
     // All kiro-cli processes share a single data.sqlite3-wal file. While CodexHost holds open
-    // Kiro sessions (which preflight must not close), a recent non-empty WAL may belong to our
-    // own session; defer the active-WAL check to #assertSafeToMutateSqlite after closing sessions.
-    const allowActiveWal = this.#hasOpenSessions();
+    // Kiro sessions (or just closed them within the WAL window), a recent non-empty WAL may belong
+    // to our own session rather than an external client.
+    const ownSessionRecentlyClosed =
+      this.#lastOwnSessionClosedAtMs !== undefined &&
+      this.#now().getTime() - this.#lastOwnSessionClosedAtMs <= EXTERNAL_WAL_ACTIVE_WINDOW_MS;
+    const allowActiveWal = this.#hasOpenSessions() || ownSessionRecentlyClosed;
 
     if (params.action === "switchAccount") {
       if (!this.#store) {
@@ -756,16 +764,26 @@ export class KiroAuthController implements HarnessAuthCapability {
       return;
     }
 
-    if (params.action === "logout" && !params.accountId) {
+    if (params.action === "logout") {
       if (this.#store) {
         const index = await this.#store.readIndex();
+        if (params.accountId && params.accountId !== index.activeSlotId) {
+          return;
+        }
         const activeSlot = index.activeSlotId
           ? index.slots.find((entry) => entry.id === index.activeSlotId)
           : undefined;
         if (activeSlot?.authKind === "api-key") {
           return;
         }
+      } else if (params.accountId) {
+        return;
       }
+      await this.#assertWalSafe(sqliteFile, { force: params.force === true, allowActiveWal });
+      return;
+    }
+
+    if (params.action === "loginStart" && params.addAsNewSlot !== true) {
       await this.#assertWalSafe(sqliteFile, { force: params.force === true, allowActiveWal });
     }
   }
@@ -811,13 +829,16 @@ export class KiroAuthController implements HarnessAuthCapability {
     sqliteFile: string,
     options?: { readonly force?: boolean },
   ): Promise<void> {
-    if (!options?.force && this.#hasActiveTurn()) {
-      throw new Error(
-        "Cannot switch or modify Kiro account while a Turn is running; wait for active Turns to finish.",
-      );
-    }
+    const hadOwnSessions = this.#hasOpenSessions();
     await this.#closeIdleSessions();
-    await this.#assertWalSafe(sqliteFile, options);
+    const ownSessionRecentlyClosed =
+      hadOwnSessions ||
+      (this.#lastOwnSessionClosedAtMs !== undefined &&
+        this.#now().getTime() - this.#lastOwnSessionClosedAtMs <= EXTERNAL_WAL_ACTIVE_WINDOW_MS);
+    await this.#assertWalSafe(sqliteFile, {
+      ...options,
+      allowActiveWal: ownSessionRecentlyClosed,
+    });
   }
 
   async #syncActiveSlotEnv(): Promise<void> {
@@ -1043,7 +1064,7 @@ export class KiroAuthController implements HarnessAuthCapability {
     await this.#cancelExistingLoginAndRestore();
 
     const sqliteFile = this.#sqlitePath(this.effectiveEnvironment());
-    await this.#assertSafeToMutateSqlite(sqliteFile);
+    await this.#assertSafeToMutateSqlite(sqliteFile, { force: params.force === true });
 
     // Kiro CLI gives local data.sqlite3 higher precedence than KIRO_API_KEY.
     // Always back up live SQLite credentials to their slot and remove live files first.
@@ -1084,7 +1105,7 @@ export class KiroAuthController implements HarnessAuthCapability {
     await this.#cancelExistingLoginAndRestore();
 
     const sqliteFile = this.#sqlitePath(loginEnv);
-    await this.#assertSafeToMutateSqlite(sqliteFile);
+    await this.#assertSafeToMutateSqlite(sqliteFile, { force: params.force === true });
 
     const addAsNewSlot = params.addAsNewSlot === true;
     const backup = await this.#backupLiveSqlite({ removeLive: addAsNewSlot });

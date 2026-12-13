@@ -973,6 +973,24 @@
   white-space: nowrap;
 }
 
+.memberContextPct {
+  font-size: 10.5px;
+  font-weight: 550;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  flex: none;
+}
+
+.memberContextPctWarn {
+  color: var(--dsw-alias-state-warn-primary);
+}
+
+.memberContextPctCritical {
+  color: var(--dsw-alias-state-error-primary);
+}
+
 @keyframes group-status-pulse {
   0%,
   100% {

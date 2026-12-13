@@ -40,7 +40,7 @@ import type { OfficialCodexRuntimeControl } from "./native-account-host.js";
 import type { RuntimeMaintenance } from "./runtime-maintenance.js";
 import { readThreadCatalog } from "./thread-catalog.js";
 import { readOfficialImportTimes, type OfficialImportTimes } from "./official-import-duplicates.js";
-import { isOfficialThreadMissing } from "./official-thread-read.js";
+import { hasCompletedOfficialTurn, isOfficialThreadMissing } from "./official-thread-read.js";
 import { confirmNativeThreadArchived } from "./native-thread-archive-confirm.js";
 import { recoverZeroTurnOfficialHandoffArchive } from "./native-handoff-zero-turn-archive.js";
 import { readThreadHandoffHistoryPage } from "./thread-handoff.js";
@@ -110,6 +110,8 @@ import { listNativeProjects } from "./native-project-list.js";
 import { isModelPriceOverridesMethod } from "./model-price-overrides-file.js";
 import {
   GROUPS_CHANGED_EVENT,
+  PEER_GROUP_ROLE_CHECK_FAILED,
+  PEER_GROUP_ROLE_CONFLICT,
   HARNESS_ACCOUNTS_CHANGED_METHOD,
   HARNESS_DISPLAY_CHANGED_METHOD,
   HARNESS_INSPECTION_CHANGED_METHOD,
@@ -139,6 +141,7 @@ import { isRoleMethod } from "./roles-host.js";
 import { githubStarPrompt } from "./github-star-prompt.js";
 import { GroupRoomHost, extractGroupTurnCompletion } from "./group-room-host.js";
 import {
+  GROUP_WAKE_MESSAGE_PREFIX,
   RemoteGroupMemberCoordinator,
   createRemoteGroupMemberBridge,
   type RemoteGroupMemberBridge,
@@ -151,6 +154,11 @@ import {
   type GroupMemberConfigAccess,
   type InspectedGroupMemberThread,
 } from "./group-member-config.js";
+import type {
+  CompactGroupMemberOutcome,
+  GroupMemberUsageAccess,
+  InspectedGroupMemberUsage,
+} from "./group-member-usage.js";
 import {
   createOfficialGroupThread,
   GroupWakeSuperseded,
@@ -1315,6 +1323,7 @@ export class AppServerHost {
   readonly #groups: GroupRoomHost;
   readonly #remoteGroupMembers: RemoteGroupMemberCoordinator;
   readonly #unsubscribeGroupTurns: () => void;
+  #unsubscribeRoleLookup?: () => void;
   #pendingDesktopApprovals = new Map<HostApprovalRequestId, PendingDesktopApproval>();
   // Shared multi-select cards retain the upstream Host-value reply protocol.
   #pendingDesktopQuestions = new Map<HostQuestionRequestId, PendingDesktopQuestion>();
@@ -1975,8 +1984,10 @@ export class AppServerHost {
       getRemoteThread: (hostId, id) => this.#remoteGroupMembers.getThread(hostId, id),
       createRemoteThread: (input) =>
         maintenanceOperation(() => this.#remoteGroupMembers.createThread(input)),
-      startTurn: (id, context, claimWake, imagePaths) =>
-        maintenanceOperation(() => this.#startGroupTurn(id, context, claimWake, imagePaths)),
+      startTurn: (id, context, claimWake, imagePaths, firstWake) =>
+        maintenanceOperation(() =>
+          this.#startGroupTurn(id, context, claimWake, imagePaths, firstWake),
+        ),
       startRemoteTurn: (input) =>
         maintenanceOperation(() => this.#remoteGroupMembers.startTurn(input)),
       inspectRemoteCwd: (hostId, cwd) => this.#remoteGroupMembers.inspectCwd(hostId, cwd),
@@ -2005,6 +2016,7 @@ export class AppServerHost {
             this.#client.hasNativeInteractions(id) ||
             this.#pendingDelegationQuestions(id).length > 0,
       memberConfig: this.#groupMemberConfigAccess(),
+      memberUsage: this.#groupMemberUsageAccess(),
       changed: (roomId) => {
         this.clientEvents.groupsChanged(roomId);
         void this.#writer
@@ -2473,6 +2485,7 @@ export class AppServerHost {
     this.#remoteGroupMembers.close();
     this.#groups.close();
     this.#unsubscribeGroupTurns();
+    this.#unsubscribeRoleLookup?.();
     this.#nativeAccountObserver?.close();
     if (this.#ownsOfficialRuntimeScope) await this.#officialRuntimeScope.close();
     await this.#officialRuntime.close();
@@ -2678,6 +2691,9 @@ export class AppServerHost {
         this.#options.externalOnly ||
         this.#options.sharedThreads?.options.delegateCreates !== true
       ) {
+        this.#unsubscribeRoleLookup = this.#officialRuntimeScope.owner.registerPendingRoleStore(
+          this.#repository,
+        );
         const apply = async () => {
           const snapshot = await this.#preferences.get();
           this.#applyHarnessPreferences(snapshot);
@@ -2804,6 +2820,7 @@ export class AppServerHost {
       this.#remoteGroupMembers.close();
       this.#groups.close();
       this.#unsubscribeGroupTurns();
+      this.#unsubscribeRoleLookup?.();
       clearTimeout(this.#sectionReconcileTimer);
       this.#skills?.dispose();
       this.#unwatchRoles?.();
@@ -4568,6 +4585,22 @@ export class AppServerHost {
           typeof params.turnId === "string" ? params.turnId : undefined,
         );
       }
+      if (
+        method === "turn/start" &&
+        typeof params.threadId === "string" &&
+        typeof params.clientUserMessageId === "string" &&
+        params.clientUserMessageId.startsWith(GROUP_WAKE_MESSAGE_PREFIX)
+      ) {
+        try {
+          await this.#verifyGroupRole(params.threadId);
+        } catch (error) {
+          const code =
+            error instanceof DelegationControlError && error.code === "CONFLICT"
+              ? PEER_GROUP_ROLE_CONFLICT
+              : PEER_GROUP_ROLE_CHECK_FAILED;
+          return { error: { code, message: errorMessage(error) } };
+        }
+      }
       const rewritten = await this.#rewriteOfficialDelegationParams(method, params);
       const response = await this.#requestOfficial(method, rewritten ?? params, false);
       if (isRecord(response.error)) {
@@ -5146,6 +5179,158 @@ export class AppServerHost {
     };
   }
 
+  #groupMemberUsageAccess(): GroupMemberUsageAccess {
+    const isBusy = (threadId: HostThreadId, hostId?: RemotePeerHostId): boolean => {
+      if (hostId !== undefined) {
+        return Boolean(this.#remoteGroupMembers.activeTurn(groupMemberThreadKey(hostId, threadId)));
+      }
+      const live = this.#externalRuntime.get(threadId);
+      if (live) {
+        return this.#externalThreadBusy(live) || this.#pendingExternalCommandRequests.has(threadId);
+      }
+      return this.#liveActiveOfficialTurnId(threadId) !== undefined;
+    };
+    const controlError = (
+      reply: { readonly error?: { readonly code?: number; readonly message?: string } },
+      fallback: string,
+    ): DelegationControlError => {
+      const code = reply.error?.code;
+      const message =
+        typeof reply.error?.message === "string" && reply.error.message.trim().length > 0
+          ? reply.error.message
+          : fallback;
+      if (code === -32072 || /busy|active operation|turn in progress/iu.test(message)) {
+        return new DelegationControlError("THREAD_BUSY", message);
+      }
+      if (
+        code === -32076 ||
+        code === -32078 ||
+        /does not support|does not expose command/iu.test(message)
+      ) {
+        return new DelegationControlError("UNSUPPORTED", message);
+      }
+      return new DelegationControlError("DELEGATION_FAILED", message);
+    };
+    return {
+      inspectUsage: async (member: GroupMember): Promise<InspectedGroupMemberUsage> => {
+        if (member.hostId !== undefined) {
+          return this.#remoteGroupMembers.inspectMemberUsage(member);
+        }
+        const usageReply = await this.#handleControlRequest(
+          "codexhost/thread/usage/inspect",
+          { threadId: member.threadId },
+          undefined,
+          "client",
+        );
+        const running = isBusy(member.threadId);
+        if ("error" in usageReply) {
+          return {
+            usage: null,
+            running,
+            error:
+              typeof usageReply.error.message === "string" && usageReply.error.message.trim()
+                ? usageReply.error.message
+                : "Unable to inspect member usage",
+          };
+        }
+        const parsedUsage = threadUsageInspectionSchema.parse(usageReply.result);
+        let compactSupported: boolean | undefined;
+        if (member.harnessId === "codex") {
+          compactSupported = true;
+        } else {
+          const cmdReply = await this.#handleControlRequest(
+            "codexhost/thread/commands/inspect",
+            { threadId: member.threadId },
+            undefined,
+            "client",
+          );
+          if ("result" in cmdReply && cmdReply.result !== undefined) {
+            const catalog = harnessCommandCatalogSchema.safeParse(cmdReply.result);
+            if (catalog.success) {
+              const hasCompact = catalog.data.commands.some(
+                (command) =>
+                  command.invocation === "/compact" || command.invocation === "/compress",
+              );
+              if (hasCompact) {
+                compactSupported = true;
+              } else if (catalog.data.source !== "static") {
+                compactSupported = false;
+              }
+            }
+          }
+        }
+        return {
+          usage: parsedUsage.usage,
+          ...(compactSupported !== undefined ? { compactSupported } : {}),
+          running,
+        };
+      },
+      isBusy,
+      compact: async (member: GroupMember): Promise<CompactGroupMemberOutcome> => {
+        if (member.hostId !== undefined) {
+          return this.#remoteGroupMembers.compactMember(member);
+        }
+        if (member.harnessId === "codex") {
+          const reply = await this.#handleControlRequest(
+            "codexhost/thread/command/execute",
+            { threadId: member.threadId, commandId: "compact" },
+            undefined,
+            "client",
+          );
+          if ("error" in reply) {
+            throw controlError(reply, "Unable to compact Codex Thread");
+          }
+          const result = threadCommandExecuteResultSchema.parse(reply.result);
+          return {
+            accepted: result.accepted,
+            ...(result.turnId !== undefined ? { turnId: result.turnId } : {}),
+          };
+        }
+        const cmdReply = await this.#handleControlRequest(
+          "codexhost/thread/commands/inspect",
+          { threadId: member.threadId },
+          undefined,
+          "client",
+        );
+        const catalog =
+          "result" in cmdReply && cmdReply.result !== undefined
+            ? harnessCommandCatalogSchema.safeParse(cmdReply.result)
+            : undefined;
+        const compactCommand = catalog?.success
+          ? catalog.data.commands.find(
+              (command) => command.invocation === "/compact" || command.invocation === "/compress",
+            )
+          : undefined;
+        if (compactCommand !== undefined) {
+          const reply = await this.#handleControlRequest(
+            "codexhost/thread/command/execute",
+            { threadId: member.threadId, commandId: compactCommand.id },
+            undefined,
+            "client",
+          );
+          if ("error" in reply) {
+            throw controlError(reply, "Unable to compact member Thread");
+          }
+          const result = threadCommandExecuteResultSchema.parse(reply.result);
+          return {
+            accepted: result.accepted,
+            ...(result.turnId !== undefined ? { turnId: result.turnId } : {}),
+          };
+        }
+        const fallbackReply = await this.#handleControlRequest(
+          "thread/compact/start",
+          { threadId: member.threadId },
+          undefined,
+          "client",
+        );
+        if ("error" in fallbackReply) {
+          throw controlError(fallbackReply, "This Harness does not support context compaction");
+        }
+        return { accepted: true };
+      },
+    };
+  }
+
   async #createGroupThread(input: NewGroupThread) {
     const { harnessId, role, title } = input;
     let threadId: HostThreadId;
@@ -5153,10 +5338,15 @@ export class AppServerHost {
       threadId = await createOfficialGroupThread(
         (method, params) => this.#requestOfficial(method, params),
         input,
-      );
-      if (role) await this.#repository.saveOfficialRoleSnapshot(threadId, roleSnapshot(role));
-      await this.#requestOfficial("thread/name/set", { threadId, name: title }).catch((error) =>
-        this.#diagnose(error),
+        async (id, snapshot, instructions) => {
+          await this.#repository.savePendingRoleInstructions(id, instructions);
+          try {
+            await this.#repository.saveOfficialRoleSnapshot(id, snapshot);
+          } catch (error) {
+            await this.#repository.removePendingRoleInstructions(id);
+            throw error;
+          }
+        },
       );
     } else {
       if (input.permissionModeId) {
@@ -5217,11 +5407,33 @@ export class AppServerHost {
     return { threadId };
   }
 
+  async #verifyGroupRole(threadId: string): Promise<void> {
+    // Seat identity can survive a reset or rebind to a plain Thread.
+    if (
+      this.#repository.getPendingRoleInstructions(threadId) !== undefined ||
+      !(await this.#repository.getOfficialRoleSnapshot(threadId)) ||
+      // A successful handoff injects native context before recording the target, even with zero Turns.
+      (await this.#repository.getThreadHandoff(threadId))
+    )
+      return;
+    if (
+      !(await hasCompletedOfficialTurn(
+        (method, params) => this.#requestOfficial(method, params),
+        threadId,
+      ))
+    )
+      throw new DelegationControlError(
+        "CONFLICT",
+        "Original Role instructions are unavailable for this Thread. Reset the member to start with a new Role.",
+      );
+  }
+
   async #startGroupTurn(
     threadId: string,
     context: string,
     claimWake: () => boolean,
     imagePaths?: readonly string[],
+    firstWake = false,
   ): Promise<string | null> {
     const beforeSend = () => {
       if (!claimWake()) throw new GroupWakeSuperseded();
@@ -5230,8 +5442,9 @@ export class AppServerHost {
       const location = await this.#locateExternalThread(threadId);
       if (location.kind === "official") {
         const owner = this.#officialRuntimeScope.owner;
-        const start = () =>
-          startOfficialGroupTurn({
+        const start = async () => {
+          if (firstWake) await this.#verifyGroupRole(threadId);
+          return startOfficialGroupTurn({
             threadId,
             context,
             imagePaths,
@@ -5242,6 +5455,7 @@ export class AppServerHost {
             isBusy: () =>
               owner.hasPendingTurnStart(threadId) || this.#hasLiveActiveOfficialTurn(threadId),
           });
+        };
         return await (this.#nativeIdleRelease
           ? this.#nativeIdleRelease.runOperation(threadId, start, { waitForUnsubscribe: true })
           : start());

@@ -89,6 +89,7 @@ import type {
   SessionRowState,
   SessionStatuses,
 } from "../tree.ts";
+import { markChildThreadsReadOf } from "../tree.ts";
 import {
   deriveFlat,
   deriveGroups,
@@ -2852,13 +2853,12 @@ function WorkspaceBrowserContent({
   useEffect(() => {
     if (pendingSelectedId === undefined) return;
     const node = findSessionNode(threadView.forest, pendingSelectedId);
-    const sessionStatus = rawStatuses.get(pendingSelectedId);
-    if (
-      node !== undefined
-      && !node.archived
-      && sessionStatus?.completionUnread === true
-      && node.tree?.descendantIds?.length > 0
-    ) {
+    if (node === undefined || node.archived) return;
+    const hasUnreadDescendant =
+      node.tree?.descendantIds?.some(
+        (descId) => rawStatuses.get(descId)?.completionUnread === true,
+      ) ?? false;
+    if (hasUnreadDescendant && node.tree?.descendantIds?.length > 0) {
       acknowledgeCompletionsRead(node.tree.descendantIds);
     }
   }, [acknowledgeCompletionsRead, pendingSelectedId, rawStatuses, threadView.forest]);
@@ -2871,9 +2871,12 @@ function WorkspaceBrowserContent({
     if (publishSessionMenuRenderer === undefined) return;
     publishSessionMenuRenderer((owner, menuOpenState) => {
       const node = findSessionNode(threadView.forest, owner.sessionId);
-      const sessionStatus = rawStatuses.get(owner.sessionId);
+      const hasUnreadDescendant =
+        node?.tree?.descendantIds?.some(
+          (descId) => rawStatuses.get(descId)?.completionUnread === true,
+        ) ?? false;
       const markChildThreadsRead =
-        node !== undefined && !node.archived && sessionStatus?.completionUnread === true
+        node !== undefined && !node.archived && hasUnreadDescendant
           ? () => acknowledgeCompletionsRead(node.tree?.descendantIds ?? [])
           : undefined;
       return renderSlot(
@@ -2889,7 +2892,13 @@ function WorkspaceBrowserContent({
     return () => {
       publishSessionMenuRenderer(null);
     };
-  }, [acknowledgeCompletionsRead, publishSessionMenuRenderer, renderSlot, rawStatuses]);
+  }, [
+    acknowledgeCompletionsRead,
+    publishSessionMenuRenderer,
+    renderSlot,
+    rawStatuses,
+    threadView.forest,
+  ]);
   const prevMainSessionRef = useRef(mainSessionId);
   const prevPanelActiveRef = useRef(panelActive);
   useEffect(() => {

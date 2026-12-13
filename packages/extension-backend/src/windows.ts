@@ -39,6 +39,8 @@ export function createExtensionWindows(
       "LC_ALL",
     ].map((name) => [name, env[name]]),
   );
+  const forwardRoute = (route: string) =>
+    openRoute(route, executable!, hostDataDir!, spawn, environment, platform);
   const close = async () => {
     const current = child;
     child = undefined;
@@ -145,24 +147,44 @@ export function createExtensionWindows(
         hasTokenParam
       )
         throw new Error("Desktop Shell navigation requires a root-relative route");
-      await new Promise<void>((resolve, reject) => {
-        const activation = spawn(executable, ["--data-dir", hostDataDir, "--route", route], {
-          stdio: "ignore",
-          windowsHide: true,
-          env: environment,
-          detached: platform !== "win32",
-        });
-        activation.once("error", reject);
-        const timer = setTimeout(() => {
-          activation.unref();
-          resolve();
-        }, 500);
-        activation.once("close", (code) => {
-          clearTimeout(timer);
-          if (code === 0) resolve();
-          else reject(new Error("CodexHost Desktop Shell window could not be opened"));
-        });
-      });
+      await forwardRoute(route);
+    },
+    async openSession(threadId) {
+      if (!available || !executable || !hostDataDir || !path.isAbsolute(hostDataDir))
+        throw new Error("CodexHost Desktop Shell navigation is unavailable");
+      if (typeof threadId !== "string" || !threadId || threadId.length > 1024)
+        throw new Error("Desktop Shell navigation requires a Thread id");
+      const route = `/?session=${encodeURIComponent(threadId)}`;
+      if (route.length > 2048) throw new Error("Desktop Shell navigation requires a Thread id");
+      await forwardRoute(route);
     },
   };
+}
+
+async function openRoute(
+  route: string,
+  executable: string,
+  hostDataDir: string,
+  spawn: typeof import("node:child_process").spawn,
+  environment: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const activation = spawn(executable, ["--data-dir", hostDataDir, "--route", route], {
+      stdio: "ignore",
+      windowsHide: true,
+      env: environment,
+      detached: platform !== "win32",
+    });
+    activation.once("error", reject);
+    const timer = setTimeout(() => {
+      activation.unref();
+      resolve();
+    }, 500);
+    activation.once("close", (code) => {
+      clearTimeout(timer);
+      if (code === 0) resolve();
+      else reject(new Error("CodexHost Desktop Shell window could not be opened"));
+    });
+  });
 }

@@ -70,5 +70,8 @@ export interface ExtensionBackendServices {
     close(): Promise<void>;
     /** Show and navigate the standalone CodexHost Desktop Shell window (does not control Codex Desktop). */
     showHost(route?: string): Promise<void>;
+    /** Open a Thread in the running CodexHost main window without reloading the Web client.
+     * Older hosts omit this method. */
+    openSession?(threadId: string): Promise<void>;
   };
 }

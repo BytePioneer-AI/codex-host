@@ -729,14 +729,19 @@ pub(crate) fn show_main(app: &AppHandle, route: Option<&str>) {
         view.web_content_recovery.reset();
     }
     let mut target = None;
+    let mut live_session = None;
     if let Some(route) = route {
         if matches!(view.page, Page::Web) {
-            target = view.last_login.clone().map(|mut url| {
-                // The login redirect forces a fresh document load. The Web UI
-                // reads the section hash on mount, not on hashchange.
-                navigation::apply_host_route(&mut url, route);
-                url
-            });
+            if let Some(thread_id) = navigation::thread_id_from_route(route) {
+                live_session = Some(thread_id);
+            } else {
+                target = view.last_login.clone().map(|mut url| {
+                    // The login redirect forces a fresh document load. The Web UI
+                    // reads the section hash on mount, not on hashchange.
+                    navigation::apply_host_route(&mut url, route);
+                    url
+                });
+            }
         } else {
             view.pending_route = Some(route.to_owned());
         }
@@ -758,6 +763,10 @@ pub(crate) fn show_main(app: &AppHandle, route: Option<&str>) {
     };
     if begin {
         begin_web(app, !created_window);
+    } else if let Some(thread_id) = live_session {
+        if let Some(webview) = app.get_webview(MAIN) {
+            let _ = webview.eval(navigation::open_session_script(&thread_id));
+        }
     } else if let Some(url) = target {
         navigate(app, url);
     }

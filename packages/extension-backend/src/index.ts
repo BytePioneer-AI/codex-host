@@ -49,7 +49,8 @@ type HostCall =
   | { op: "watchUnread"; watchId: number; threadIds: string[] }
   | { op: "unwatchUnread"; watchId: number }
   | { op: "harness"; harnessId: string }
-  | { op: "showHost"; route: string };
+  | { op: "showHost"; route: string }
+  | { op: "openSession"; threadId: string };
 type HostCallLane = keyof typeof HOST_CALL_LIMITS;
 
 type BackendExports = { activate?: (context: HostExtensionBackendContext) => unknown };
@@ -74,7 +75,7 @@ const IPC_ERRORS = {
 function hostCallLane(op: HostCall["op"]): HostCallLane {
   if (op === "activity" || op === "watchUnread" || op === "unwatchUnread") return "activity";
   if (op === "harness") return "harness";
-  if (op === "showHost") return "window";
+  if (op === "showHost" || op === "openSession") return "window";
   return "settings";
 }
 
@@ -135,7 +136,7 @@ function backendChild(
   const laneFor = (op: HostCall["op"]): HostCallLane => {
     if (op === "activity" || op === "watchUnread" || op === "unwatchUnread") return "activity";
     if (op === "harness") return "harness";
-    if (op === "showHost") return "window";
+    if (op === "showHost" || op === "openSession") return "window";
     return "settings";
   };
   const limitErrorFor = (lane: HostCallLane): string => {
@@ -310,6 +311,9 @@ function backendChild(
           ...windowService,
           showHost: async (route = "/") => {
             await callHost({ op: "showHost", route });
+          },
+          openSession: async (threadId: string) => {
+            await callHost({ op: "openSession", threadId });
           },
         },
         handle: (method, handler) => {
@@ -516,6 +520,7 @@ export class ExtensionBackendProcess {
           "unwatchUnread",
           "harness",
           "showHost",
+          "openSession",
         ].includes(request.op)
       )
         return;
@@ -579,15 +584,17 @@ export class ExtensionBackendProcess {
               value ? extensionHarnessPresentationSchema.parse(value) : null,
             );
           }
-          if (request.op === "showHost") {
+          if (request.op === "showHost" || request.op === "openSession") {
             if (!this.#entry || this.#stopping) throw new Error("Backend is not active");
-            return createExtensionWindows(
+            const service = createExtensionWindows(
               this.#entry.desktopShell,
               this.#entry.dataDir,
               this.#entry.hostDataDir,
-            )
-              .showHost(request.route)
-              .then(() => null);
+            );
+            if (request.op === "showHost") return service.showHost(request.route).then(() => null);
+            const openSession = service.openSession;
+            if (!openSession) throw new Error("Desktop Shell Thread navigation is unavailable");
+            return openSession.call(service, request.threadId).then(() => null);
           }
           if (request.op === "activity") {
             return (
@@ -612,7 +619,7 @@ export class ExtensionBackendProcess {
               id: request.id,
               ok: false,
               error:
-                request.op === "showHost"
+                request.op === "showHost" || request.op === "openSession"
                   ? "Could not open the CodexHost Desktop Shell window"
                   : request.op === "watchUnread" || request.op === "unwatchUnread"
                     ? "Could not subscribe to Host Thread unread state"

@@ -33,6 +33,17 @@ it("rejects external Host routes before launching a main window", async () => {
     await expect(windows.showHost(route)).rejects.toThrow("root-relative route");
 });
 
+it("rejects invalid Thread ids before launching a session window", async () => {
+  const windows = createExtensionWindows(process.execPath, tmpdir(), tmpdir());
+  for (const threadId of ["", "x".repeat(2049), 42 as unknown as string])
+    await expect(windows.openSession?.(threadId)).rejects.toThrow("Thread id");
+});
+
+it("requires the Desktop Shell before opening a Thread", async () => {
+  const windows = createExtensionWindows(process.execPath, tmpdir());
+  await expect(windows.openSession?.("thread-1")).rejects.toThrow("navigation is unavailable");
+});
+
 it("marks click-through unsupported on Linux Wayland while keeping managed windows available", () => {
   const x11 = createExtensionWindows(
     process.execPath,

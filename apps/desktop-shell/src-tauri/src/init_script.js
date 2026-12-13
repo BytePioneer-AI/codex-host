@@ -223,6 +223,42 @@ function __codexhostDesktopShellInit(config) {
     };
 
     window.__codexhostDispatchNotificationClick = dispatchNotificationClick;
+
+    // Opening a Thread from a native companion window (or another launch of
+    // this shell) switches the running Web client instead of reloading it.
+    const openSessionListeners = new Set();
+    let pendingOpenSession = null;
+    const dispatchOpenSession = (threadId) => {
+      if (typeof threadId !== "string" || threadId.length === 0 || threadId.length > 1024) return;
+      if (openSessionListeners.size === 0) {
+        pendingOpenSession = threadId;
+        return;
+      }
+      for (const listener of [...openSessionListeners]) {
+        try {
+          listener(threadId);
+        } catch {}
+      }
+    };
+
+    window.__codexhostDispatchOpenSession = dispatchOpenSession;
+    window.__codexhostOpenSession = Object.freeze({
+      subscribe: (listener) => {
+        if (typeof listener !== "function") return () => {};
+        openSessionListeners.add(listener);
+        if (pendingOpenSession !== null) {
+          const queued = pendingOpenSession;
+          pendingOpenSession = null;
+          try {
+            listener(queued);
+          } catch {}
+        }
+        return () => {
+          openSessionListeners.delete(listener);
+        };
+      },
+    });
+
     window.__codexhostNotifications = Object.freeze({
       getState: async () => {
         const raw = await invoke("notification_get_state");

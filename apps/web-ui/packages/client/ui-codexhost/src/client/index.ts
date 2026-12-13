@@ -206,6 +206,7 @@ import {
 import type {} from "@deepseek-ai/dsh-client-web";
 import type { PwaInstallFace } from "./PwaInstallRow.tsx";
 import { getShellNotificationBridge, isNativeShell } from "./shell-notifications.ts";
+import { getOpenSessionBridge } from "./open-session.ts";
 import { LazyWallpaperController, type WallpaperHandle } from "./wallpaper-loader.ts";
 import {
   formatZoomShortcutHint,
@@ -2180,6 +2181,16 @@ export function apply(ctx: ClientContext): void {
     navigateRelated(parsed.sessionId);
   };
   openFromUrl();
+  const openSessionBridge = getOpenSessionBridge();
+  if (openSessionBridge !== undefined) {
+    ctx.effect(
+      () =>
+        openSessionBridge.subscribe((threadId) => {
+          navigateRelated(threadId);
+        }),
+      "ui-codexhost: native open-session requests",
+    );
+  }
   const onMessage = (event: MessageEvent): void => {
     const data = event.data as { type?: string; sessionId?: string; roomId?: string } | undefined;
     if (data?.type === "codexhost/open-session") {

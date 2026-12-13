@@ -169,6 +169,7 @@ Web 与 `web` 入口共用 `extensions-changed` 订阅和快照对账；Desktop 
 | `ctx.windows.open({ url, width, height })` | 为当前扩展后端幂等地打开单个无边框、透明、置顶、跳过任务栏的受管原生浮窗。仅接受显式端口且无 userinfo 的 `http://127.0.0.1:<port>/...`，逻辑宽高限定在 `96..=640`；更换 URL 需先 `close()` 再 `open()`。 |
 | `ctx.windows.close()` | 关闭当前扩展后端持有的原生浮窗。扩展禁用、更新、卸载、异常退出及共享 Host 退出时都会自动销毁窗口并回收进程树。 |
 | `ctx.windows.showHost(route?)` | 唤起并导航**独立 CodexHost Desktop Shell** 主窗口（不会控制独立的官方 Codex Desktop 进程）。仅允许根相对路径 `/`、`/?...` 或 `/#...`（≤ 2048 字符，禁止控制字符、空白、反斜杠及 `token` 查询参数），自动保留主壳已有 Web 登录态。 |
+| `ctx.windows.openSession?(threadId)` | 在已运行的 CodexHost 主窗口中切换到指定 Thread 并置前，不重新加载 WebView。`threadId` 为非空字符串（≤ 1024 字符）。主窗口与 Web client 已运行时通过客户端导航流程直接切换；启动期间收到的请求暂存到客户端就绪后处理。底层复用 `/?session=<threadId>` 根路由激活，旧宿主可能没有此方法，扩展应检查可用性。 |
 
 #### 活动摘要生命周期与状态语义
 

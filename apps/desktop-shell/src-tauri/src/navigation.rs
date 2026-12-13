@@ -48,6 +48,35 @@ pub(crate) fn apply_host_route(url: &mut Url, route: &str) {
     }
 }
 
+/// The Thread id of a root route that only asks for a session, e.g. `/?session=<id>`.
+/// Such a route can be delivered to an already-running Web client instead of reloading it.
+pub(crate) fn thread_id_from_route(route: &str) -> Option<String> {
+    if !valid_host_route(route) {
+        return None;
+    }
+    let target = Url::parse("http://127.0.0.1/")
+        .and_then(|base| base.join(route))
+        .ok()?;
+    if target.fragment().is_some_and(|fragment| !fragment.is_empty()) {
+        return None;
+    }
+    let mut pairs = target.query_pairs();
+    let (name, value) = pairs.next()?;
+    if name != "session" || pairs.next().is_some() {
+        return None;
+    }
+    let thread_id = value.into_owned();
+    (!thread_id.is_empty() && thread_id.len() <= 1024).then_some(thread_id)
+}
+
+pub(crate) fn open_session_script(thread_id: &str) -> String {
+    let json = serde_json::to_string(thread_id)
+        .unwrap_or_else(|_| "\"\"".to_owned())
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029");
+    format!("window.__codexhostDispatchOpenSession?.({json});")
+}
+
 #[derive(PartialEq, Eq, Debug)]
 pub(crate) enum Navigation {
     Embedded,
@@ -450,6 +479,34 @@ mod tests {
                 None
             ),
             NewWindowAction::Deny
+        );
+    }
+
+    #[test]
+    fn extracts_only_pure_session_routes_for_live_delivery() {
+        assert_eq!(
+            thread_id_from_route("/?session=thread-1").as_deref(),
+            Some("thread-1")
+        );
+        assert_eq!(
+            thread_id_from_route("/?session=example%231").as_deref(),
+            Some("example#1")
+        );
+        for route in [
+            "/",
+            "/#connect-devices",
+            "/?room=room-1",
+            "/?session=",
+            "/?session=a&room=b",
+            "/?session=a#section",
+            "/settings",
+            "/?token=leak",
+        ] {
+            assert_eq!(thread_id_from_route(route), None, "{route}");
+        }
+        assert_eq!(
+            open_session_script("thread-\"1\u{2028}"),
+            "window.__codexhostDispatchOpenSession?.(\"thread-\\\"1\\u2028\");"
         );
     }
 

@@ -18,6 +18,7 @@ it("exposes current activity over isolated backend IPC without inheriting Host s
     }));
     ctx.handle('window', () => ctx.windows.open({ url: 'http://127.0.0.1:1234/', width: 240, height: 280 }));
     ctx.handle('show-host', () => ctx.windows.showHost('/'));
+    ctx.handle('open-session', ({ id }) => ctx.windows.openSession(id));
     ctx.handle('icon', ({ id }) => ctx.harnesses.describe(id));
     return () => ctx.writeSettings({ disposed: true });
   }`;
@@ -84,6 +85,9 @@ it("exposes current activity over isolated backend IPC without inheriting Host s
     );
     await expect(backend.invoke("window", null)).rejects.toThrow("unavailable");
     await expect(backend.invoke("show-host", null)).rejects.toThrow(
+      "Could not open the CodexHost Desktop Shell window",
+    );
+    await expect(backend.invoke("open-session", { id: "thread-1" })).rejects.toThrow(
       "Could not open the CodexHost Desktop Shell window",
     );
     await backend.stop();

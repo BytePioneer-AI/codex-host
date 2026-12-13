@@ -80,8 +80,17 @@ async def _bridge():
     ticket = await asyncio.to_thread(_session_ticket, home, endpoint)
     url, protocols = gateway_ws_target(endpoint, ticket)
 
+    # The gateway is local (loopback), and Hermes's own client disables WebSocket
+    # pings there: a busy event loop can starve pongs, so the 20s default would
+    # kill a healthy bridge mid-turn. A dead gateway still closes the socket.
     async with connect(
-        url, subprotocols=protocols, open_timeout=10, max_size=8 * 1024 * 1024, proxy=None
+        url,
+        subprotocols=protocols,
+        open_timeout=10,
+        max_size=8 * 1024 * 1024,
+        proxy=None,
+        ping_interval=None,
+        ping_timeout=None,
     ) as ws:
         if protocols and ws.subprotocol != CANONICAL_GATEWAY_PROTOCOL:
             raise SystemExit("[bridge-exit] gateway protocol mismatch; update/restart required")

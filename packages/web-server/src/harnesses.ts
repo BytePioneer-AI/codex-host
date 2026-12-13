@@ -107,7 +107,7 @@ export class HarnessRegistry {
 export function groupOf(
   id: string,
   name: string,
-  inspection: Extract<Inspection, { status: "ready" }>,
+  inspection: Pick<Extract<Inspection, { status: "ready" }>, "catalog">,
 ): ModelGroup {
   const { catalog } = inspection;
   const options = new Map(catalog.thinkingOptions.map((option) => [option.id, option]));

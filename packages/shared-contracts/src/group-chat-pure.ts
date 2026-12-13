@@ -54,6 +54,8 @@ export const GROUPS_UPDATE_MEMORY_METHOD = "codexhost/groups/memory/update";
 export const GROUPS_INSPECT_CWD_METHOD = "codexhost/groups/cwd/inspect";
 export const GROUPS_INSPECT_MEMBER_CONFIG_METHOD = "codexhost/groups/member/config/inspect";
 export const GROUPS_UPDATE_MEMBER_CONFIG_METHOD = "codexhost/groups/member/config/update";
+export const GROUPS_INSPECT_USAGE_METHOD = "codexhost/groups/usage/inspect";
+export const GROUPS_COMPACT_MEMBER_METHOD = "codexhost/groups/member/compact";
 export const GROUPS_CREATE_MEMBER_THREAD_METHOD = "codexhost/groups/member/thread/create";
 export const GROUPS_CHANGED_EVENT = "codexhost/groups/changed";
 

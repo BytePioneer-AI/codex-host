@@ -36,7 +36,10 @@ type NativeCredentials = z.infer<typeof credentialSchema>;
 type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
 
 function kimiHome(environment: NodeJS.ProcessEnv): string {
-  return environment.KIMI_CODE_HOME ?? join(environment.HOME ?? homedir(), ".kimi-code");
+  const explicit = environment.KIMI_CODE_HOME?.trim();
+  if (explicit) return explicit;
+  const home = environment.HOME?.trim() || environment.USERPROFILE?.trim() || homedir();
+  return join(home, ".kimi-code");
 }
 
 function credentialPath(environment: NodeJS.ProcessEnv): string {

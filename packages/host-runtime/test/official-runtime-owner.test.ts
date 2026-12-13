@@ -9,6 +9,13 @@ import {
   OfficialRuntimeOwner,
   type OwnedOfficialBackend,
 } from "../src/codex-runtime/official-runtime-owner.js";
+import { OfficialRuntimeScope } from "../src/codex-runtime/official-runtime-scope.js";
+import {
+  closeFixture,
+  createFixture,
+  stopFixture,
+  writeRequest,
+} from "./app-server-host-fixture.js";
 import { OfficialWorkGate } from "../src/codex-runtime/official-work-gate.js";
 import { createOwnedLoopbackBackend } from "../src/codex-runtime/owned-official-backends.js";
 import type { OfficialAppServerExit } from "../src/official-app-server-connection.js";
@@ -38,6 +45,8 @@ function fixture() {
         if (request.method === "initialize")
           return { id: request.id ?? null, result: { userAgent: "synthetic" } };
         if (request.method === "initialized") return null;
+        if (request.method === "thread/delete" || request.method === "thread/settings/update")
+          return { id: request.id ?? null, result: {} };
         if (["thread/start", "thread/resume", "thread/fork"].includes(String(request.method)))
           return {
             id: request.id ?? null,
@@ -404,6 +413,69 @@ it("does not replace source Model settings with an invalid Fork identity", async
     client.close();
   }
 });
+
+it.each(["restore", "delete"])(
+  "keeps shared Role storage available for relay %s after a second Remote Control client disconnects",
+  async (action) => {
+    const f = fixture();
+    const scope = new OfficialRuntimeScope({
+      permanentHome: "/synthetic",
+      createBackend: f.create,
+      diagnosticOutput: new PassThrough(),
+    });
+    const locks = new Map<string, Promise<unknown>>();
+    const primary = createFixture({
+      officialRuntimeScope: scope,
+      remoteControlGroupRooms: { locks, primary: true },
+    });
+    const { mappingStore, mappingStoreDirectory } = primary;
+    const initialize = async (host: typeof primary) => {
+      writeRequest(host.desktopInput, { id: 1, method: "initialize", params: initialization });
+      await host.collector.waitFor((message) => message.id === 1);
+    };
+    const relay = scope.attach(async () => {});
+    const threadId = "synthetic-member";
+    const instructions =
+      '<codexhost_role slug="sample" name="Sample">\nSynthetic text\n</codexhost_role>';
+    try {
+      await initialize(primary);
+      await mappingStore.savePendingRoleInstructions!(threadId, instructions);
+      const secondary = createFixture({
+        officialRuntimeScope: scope,
+        mappingStore,
+        mappingStoreDirectory,
+        closeMappingStoreOnExit: false,
+        remoteControlGroupRooms: { locks, primary: false },
+      });
+      try {
+        await initialize(secondary);
+      } finally {
+        await closeFixture(secondary);
+      }
+      await relay.initialize(initialization);
+      if (action === "delete") {
+        await relay.send({ id: 2, method: "thread/delete", params: { threadId } });
+        await vi.waitFor(() =>
+          expect(mappingStore.getPendingRoleInstructions!(threadId)).toBeUndefined(),
+        );
+      } else {
+        await relay.request("thread/resume", { threadId });
+        await scope.stop();
+        await scope.start();
+        await relay.request("thread/settings/update", { threadId, effort: "low" });
+        const requests = f.native(1).connections.flatMap((connection) => connection.requests);
+        expect(requests.find((req) => req.method === "thread/resume")?.params).toMatchObject({
+          threadId,
+          developerInstructions: instructions,
+        });
+      }
+    } finally {
+      relay.close();
+      await stopFixture(primary);
+      await scope.close();
+    }
+  },
+);
 
 it("requires current native confirmation after restart before inheriting a Fork's Model", async () => {
   const f = fixture();

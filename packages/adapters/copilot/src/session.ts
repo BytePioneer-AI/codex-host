@@ -3,6 +3,8 @@ import type { CopilotClient, CopilotSession, SessionEvent } from "@microsoft/cop
 import {
   HarnessOutputChannel,
   unsupportedSteer,
+  type HarnessCommandCapability,
+  type HarnessCommandInvocation,
   type HarnessSession,
   type HarnessOutput,
   type HarnessResult,
@@ -14,7 +16,9 @@ import {
   type ResumeSessionInput,
 } from "@codexhost/harness-adapter";
 import {
+  harnessCommandCatalogSchema,
   hostTurnIdSchema,
+  type HarnessCommandCatalog,
   type HostTurnId,
   type HarnessSessionCapabilities,
 } from "@codexhost/shared-contracts";
@@ -67,6 +71,20 @@ export const copilotCapabilities: HarnessSessionCapabilities = {
   autonomousTurns: { observe: true },
 };
 
+export const COPILOT_COMPACT_COMMAND_ID = "copilot.compact";
+
+export const COPILOT_COMMAND_CATALOG: HarnessCommandCatalog = harnessCommandCatalogSchema.parse({
+  commands: [
+    {
+      id: COPILOT_COMPACT_COMMAND_ID,
+      invocation: "/compact",
+      label: "Compact",
+      description: "Compact conversation history to reduce context usage.",
+      argumentMode: "text",
+    },
+  ],
+});
+
 interface ActiveTurn {
   id: HostTurnId;
   items: CopilotItems;
@@ -75,6 +93,7 @@ interface ActiveTurn {
   error?: ReturnType<typeof nativeError>;
   cancelling: boolean;
   accepted: boolean;
+  manualCompaction?: boolean;
   identity: PromiseWithResolvers<undefined>;
   aliases: Set<string>;
   timer?: ReturnType<typeof setTimeout>;
@@ -83,6 +102,7 @@ interface ActiveTurn {
 export class CopilotHarnessSession implements HarnessSession {
   readonly harnessId = copilotId;
   readonly capabilities = copilotCapabilities;
+  readonly commands: HarnessCommandCapability;
   readonly initialUsage = null;
   readonly initialState: HarnessSessionState;
   readonly nativeWriterRef;
@@ -128,6 +148,15 @@ export class CopilotHarnessSession implements HarnessSession {
     this.durable = input.kind === "resume";
     this.state = this.durable ? { nativeRef: this.nativeWriterRef } : {};
     this.initialState = this.state;
+    this.commands = {
+      staticCatalog: COPILOT_COMMAND_CATALOG,
+      list: async () => {
+        if (this.closed || this.faulted)
+          return failure("invalidState", "Copilot session is closed.");
+        return { ok: true, value: COPILOT_COMMAND_CATALOG };
+      },
+      execute: (command) => this.executeCommand(command),
+    };
   }
 
   private emit(event: HostEvent): void {
@@ -492,7 +521,7 @@ export class CopilotHarnessSession implements HarnessSession {
         }
       }
       this.active?.items.accept(event);
-      if (event.type === "session.idle" && this.active) {
+      if (event.type === "session.idle" && this.active && !this.active.manualCompaction) {
         if (event.data.mode && event.data.mode !== "interactive")
           throw new CopilotOperationError(
             "unsupported",
@@ -629,7 +658,14 @@ export class CopilotHarnessSession implements HarnessSession {
       }, 30_000);
       try {
         if (!this.session) throw new Error("Copilot session is not initialized");
-        await bounded(this.session.abort());
+        if (
+          active.manualCompaction &&
+          typeof this.session.rpc?.history?.abortManualCompaction === "function"
+        ) {
+          await bounded(this.session.rpc.history.abortManualCompaction());
+        } else {
+          await bounded(this.session.abort());
+        }
         if (this.active === active) this.interactions.cancel(active.id);
         return { ok: true, value: { cancellationRequested: true } };
       } catch (error) {
@@ -716,6 +752,102 @@ export class CopilotHarnessSession implements HarnessSession {
     } finally {
       this.busy = false;
     }
+  }
+
+  private async executeCommand(
+    command: HarnessCommandInvocation,
+  ): Promise<HarnessResult<TurnStartAccepted>> {
+    if (this.closed || this.faulted) return failure("invalidState", "Copilot session is closed.");
+    if (command.commandId !== COPILOT_COMPACT_COMMAND_ID)
+      return failure("unsupported", `Copilot does not expose command '${command.commandId}'.`);
+    const args = command.arguments ?? {};
+    if (
+      Object.keys(args).some((key) => key !== "text") ||
+      (args.text !== undefined && typeof args.text !== "string")
+    ) {
+      return failure("invalidRequest", "Invalid Copilot compact command arguments.");
+    }
+    if (this.isBusy()) return failure("sessionBusy", "Copilot session is busy.");
+    const customInstructions = typeof args.text === "string" ? args.text.trim() : "";
+    const id = hostTurnIdSchema.parse(command.turnId);
+    this.busy = true;
+    let session: CopilotSession;
+    try {
+      await this.initialize();
+      if (this.closed || this.faulted) return failure("invalidState", "Copilot session is closed.");
+      if (!this.session) throw new Error("Copilot session is not initialized");
+      session = this.session;
+      if (typeof session.rpc?.history?.compact !== "function") {
+        return failure(
+          "unsupported",
+          "Installed Copilot CLI/SDK does not support manual history compaction.",
+        );
+      }
+      const active = this.startTurn(id);
+      active.manualCompaction = true;
+      active.accepted = true;
+      active.identity.resolve(undefined);
+      this.active = active;
+      this.compacting = true;
+      this.emit({ type: "turn.started", turnId: id });
+      void this.runManualCompaction(session, active, customInstructions);
+      return { ok: true, value: { turnId: id } };
+    } catch (error) {
+      return { ok: false, error: nativeError(error, "history.compact") };
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private async runManualCompaction(
+    session: CopilotSession,
+    active: ActiveTurn,
+    customInstructions: string,
+  ): Promise<void> {
+    let outcome: TurnOutcome;
+    try {
+      const result = await bounded(
+        session.rpc.history.compact({
+          ...(customInstructions ? { customInstructions } : {}),
+          trigger: "manual",
+        }),
+        300_000,
+      );
+      if (this.closed || this.faulted || this.active !== active) return;
+      if (result.contextWindow) {
+        this.usage = {
+          ...this.usage,
+          contextWindowTokens: result.contextWindow.tokenLimit,
+          contextUsedTokens: result.contextWindow.currentTokens,
+        };
+        this.emit({
+          type: "session.usage.changed",
+          usage: this.usage,
+          observedForTurnId: active.id,
+        });
+      }
+      if (active.cancelling) {
+        outcome = { status: "cancelled" };
+      } else if (result.success) {
+        outcome = { status: "succeeded" };
+      } else {
+        outcome = {
+          status: "failed",
+          error: nativeError(new Error("Copilot compaction did not succeed."), "history.compact"),
+        };
+      }
+    } catch (error) {
+      if (this.closed || this.faulted || this.active !== active) return;
+      outcome = active.cancelling
+        ? { status: "cancelled" }
+        : { status: "failed", error: nativeError(error, "history.compact") };
+    } finally {
+      this.compacting = false;
+    }
+    if (this.closed || this.faulted || this.active !== active) return;
+    active.items.ensureCompaction(outcome);
+    this.finish(outcome);
+    void this.refreshUsage().catch(() => {});
   }
 
   hasBackgroundWork(): boolean {

@@ -1,4 +1,8 @@
-import type { ThreadHandoffMetadata, UsageMeasurementsSnapshot } from "@codexhost/shared-contracts";
+import type {
+  PersistedThreadUsageValues,
+  ThreadHandoffMetadata,
+  UsageMeasurementsSnapshot,
+} from "@codexhost/shared-contracts";
 import { createHash, randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
@@ -16,10 +20,12 @@ import {
   type RebindSubagentSessionInput,
   type ReplaceReadySessionAfterLastTurnInput,
   type ReplaceReadySessionInput,
+  type SectionDefinitionPatch,
   type StoredDelegationRecordV1,
   type StoredSectionPlacementV1,
   type StoredThreadHandoffV1,
   type StoredThreadRecordV1,
+  type StoredThreadSection,
   type StoredThreadSummaryV1,
   type StoredTurnMappingV1,
   type StoredTurnTimingV1,
@@ -50,7 +56,9 @@ import {
 import { ownTurns } from "./external-thread-side-chat.js";
 import type { GroupRoomStore } from "./group-room-host.js";
 
-export type FailedTurn = NonNullable<StoredThreadRecordV1["failedTurns"]>[number];
+export type FailedTurn = NonNullable<StoredThreadRecordV1["failedTurns"]>[number] & {
+  submissionId?: string;
+};
 
 export interface ExternalThreadStore extends GroupRoomStore {
   initialize(): Promise<void>;
@@ -96,6 +104,15 @@ export interface ExternalThreadStore extends GroupRoomStore {
     expectedNativeSessionRef: NativeSessionRef,
     values: UsageMeasurementsSnapshot,
   ): Promise<StoredThreadRecordV1>;
+  saveUsageSnapshot?(
+    hostThreadId: HostThreadId,
+    expectedNativeSessionRef: NativeSessionRef,
+    values: PersistedThreadUsageValues | null,
+    expectedBoundary?: {
+      readonly turnCount?: number;
+      readonly lastHostTurnId?: HostTurnId;
+    },
+  ): Promise<StoredThreadRecordV1>;
   saveTurnTimes?(
     hostThreadId: HostThreadId,
     timings: Record<HostTurnId, StoredTurnTimingV1>,
@@ -105,7 +122,7 @@ export interface ExternalThreadStore extends GroupRoomStore {
     mappings: StoredTurnMappingV1[],
     batch?: UpsertTurnMappingsMetadataBatch,
   ): Promise<StoredThreadRecordV1>;
-  saveFailedTurn(hostThreadId: HostThreadId, failure: FailedTurn): Promise<StoredThreadRecordV1>;
+  saveFailedTurn: MappingStore["saveFailedTurn"];
   repairAntigravityTurnMappings: MappingStore["repairAntigravityTurnMappings"];
   reconcileTurnMappings(
     hostThreadId: HostThreadId,
@@ -139,6 +156,16 @@ export interface ExternalThreadStore extends GroupRoomStore {
   replaceSectionPlacements(
     placements: readonly StoredSectionPlacementV1[],
   ): Promise<StoredSectionPlacementV1[]>;
+  listSectionDefinitions?(): Promise<StoredThreadSection[]>;
+  createSectionDefinition?(section: StoredThreadSection): Promise<StoredThreadSection>;
+  updateSectionDefinition?(
+    sectionId: string,
+    patch: SectionDefinitionPatch,
+  ): Promise<StoredThreadSection | null>;
+  deleteSectionDefinition?(sectionId: string): Promise<boolean>;
+  getPendingRoleInstructions?: MappingStore["getPendingRoleInstructions"];
+  savePendingRoleInstructions?: MappingStore["savePendingRoleInstructions"];
+  removePendingRoleInstructions?: MappingStore["removePendingRoleInstructions"];
   getOfficialRoleSnapshot?: MappingStore["getOfficialRoleSnapshot"];
   saveOfficialRoleSnapshot?: MappingStore["saveOfficialRoleSnapshot"];
   removeOfficialRoleSnapshot?: MappingStore["removeOfficialRoleSnapshot"];
@@ -156,6 +183,7 @@ export interface ExternalThreadStore extends GroupRoomStore {
 /** A live Turn that succeeded before its native identity became available. */
 export interface PendingTurnIdentityHint {
   hostTurnId: HostTurnId;
+  submissionId?: string;
   afterHostTurnId?: HostTurnId;
   timing?: { startedAtMs: number; completedAtMs: number };
 }
@@ -292,6 +320,7 @@ export class ExternalThreadRepository {
   constructor(
     private readonly store: ExternalThreadStore,
     private readonly diagnose?: (error: unknown) => void,
+    private readonly onSubagentChanged?: (record: StoredThreadRecordV1) => void,
   ) {}
 
   initialize(): Promise<void> {
@@ -316,6 +345,20 @@ export class ExternalThreadRepository {
   readGroupMemory: GroupRoomStore["readGroupMemory"] = (id) => this.store.readGroupMemory(id);
   writeGroupMemory: GroupRoomStore["writeGroupMemory"] = (id, content) =>
     this.store.writeGroupMemory(id, content);
+
+  getPendingRoleInstructions(threadId: string): string | undefined {
+    return this.store.getPendingRoleInstructions?.(threadId);
+  }
+
+  savePendingRoleInstructions(threadId: string, instructions: string): Promise<void> {
+    if (!this.store.savePendingRoleInstructions)
+      throw new Error("Thread Store cannot persist pending Role instructions");
+    return this.store.savePendingRoleInstructions(threadId, instructions);
+  }
+
+  async removePendingRoleInstructions(threadId: string): Promise<void> {
+    await this.store.removePendingRoleInstructions?.(threadId);
+  }
 
   async getOfficialRoleSnapshot(threadId: string): Promise<ThreadRoleSnapshot | null> {
     return (await this.store.getOfficialRoleSnapshot?.(threadId)) ?? null;
@@ -395,6 +438,27 @@ export class ExternalThreadRepository {
     return this.store.replaceSectionPlacements(placements);
   }
 
+  async listSectionDefinitions(): Promise<StoredThreadSection[]> {
+    return (await this.store.listSectionDefinitions?.()) ?? [];
+  }
+
+  createSectionDefinition(section: StoredThreadSection): Promise<StoredThreadSection> {
+    if (!this.store.createSectionDefinition)
+      throw new Error("Thread Store cannot persist local Thread sections");
+    return this.store.createSectionDefinition(section);
+  }
+
+  async updateSectionDefinition(
+    sectionId: string,
+    patch: SectionDefinitionPatch,
+  ): Promise<StoredThreadSection | null> {
+    return (await this.store.updateSectionDefinition?.(sectionId, patch)) ?? null;
+  }
+
+  async deleteSectionDefinition(sectionId: string): Promise<boolean> {
+    return (await this.store.deleteSectionDefinition?.(sectionId)) ?? false;
+  }
+
   async listThreadHandoffs(): Promise<StoredThreadHandoffV1[]> {
     if (!this.store.listThreadHandoffs) return [];
     return this.store.listThreadHandoffs();
@@ -420,8 +484,17 @@ export class ExternalThreadRepository {
     if (parsed.success) await this.store.removeThreadHandoff(parsed.data);
   }
 
-  materializeSubagent(parent: StoredThreadRecordV1, child: HostSubagentState) {
-    return materializeExternalSubagent(this.store, parent, child);
+  materializeSubagent(
+    parent: StoredThreadRecordV1,
+    child: HostSubagentState,
+    options?: { notify?: boolean },
+  ) {
+    return materializeExternalSubagent(
+      this.store,
+      parent,
+      child,
+      options?.notify ? this.onSubagentChanged : undefined,
+    );
   }
 
   findByCreateRequest(createRequestId: string): Promise<StoredThreadRecordV1 | null> {
@@ -488,7 +561,7 @@ export class ExternalThreadRepository {
     record: StoredThreadRecordV1,
     turns: readonly JsonObject[],
     clearMissing = false,
-    failures = record.failedTurns ?? [],
+    failures: readonly FailedTurn[] = record.failedTurns ?? [],
   ): Promise<StoredThreadRecordV1> {
     const failedIds = new Set<string>(failures.map(({ hostTurnId }) => hostTurnId));
     const preview = firstUserMessagePreview(
@@ -552,6 +625,18 @@ export class ExternalThreadRepository {
     return this.store.saveUsageMeasurements(record.hostThreadId, record.nativeSessionRef, values);
   }
 
+  async saveUsageSnapshot(
+    record: StoredThreadRecordV1,
+    values: PersistedThreadUsageValues | null,
+  ): Promise<StoredThreadRecordV1> {
+    if (!record.nativeSessionRef || !this.store.saveUsageSnapshot) return record;
+    const lastHostTurnId = record.turnMappings.at(-1)?.hostTurnId;
+    return this.store.saveUsageSnapshot(record.hostThreadId, record.nativeSessionRef, values, {
+      turnCount: record.turnMappings.length,
+      ...(lastHostTurnId ? { lastHostTurnId } : {}),
+    });
+  }
+
   async persistTurn(
     record: StoredThreadRecordV1,
     hostTurnId: StoredTurnMappingV1["hostTurnId"],
@@ -561,6 +646,7 @@ export class ExternalThreadRepository {
     options?: {
       liveOutcome?: StoredTurnMappingV1["liveOutcome"];
       usageMeasurements?: UsageMeasurementsSnapshot;
+      usageSnapshot?: PersistedThreadUsageValues | null;
       metadataPatch?: ThreadMetadataPatch;
     },
   ): Promise<StoredThreadRecordV1> {
@@ -586,12 +672,20 @@ export class ExternalThreadRepository {
           values: options.usageMeasurements,
         }
       : undefined;
+    const usageSnapshot =
+      options?.usageSnapshot !== undefined
+        ? {
+            expectedNativeSessionRef: record.nativeSessionRef,
+            values: options.usageSnapshot,
+          }
+        : undefined;
     const metadataPatch = options?.metadataPatch;
     const batch: UpsertTurnMappingsMetadataBatch | undefined =
-      turnTimes || usageMeasurements || metadataPatch
+      turnTimes || usageMeasurements || usageSnapshot || metadataPatch
         ? {
             ...(turnTimes ? { turnTimes } : {}),
             ...(usageMeasurements ? { usageMeasurements } : {}),
+            ...(usageSnapshot ? { usageSnapshot } : {}),
             ...(metadataPatch ? { metadataPatch } : {}),
             onMetadataError: (error) => this.diagnose?.(error),
           }
@@ -610,8 +704,11 @@ export class ExternalThreadRepository {
     );
   }
 
-  saveFailedTurn(record: StoredThreadRecordV1, failure: FailedTurn): Promise<StoredThreadRecordV1> {
-    return this.store.saveFailedTurn(record.hostThreadId, failure);
+  saveFailedTurn(
+    record: StoredThreadRecordV1,
+    { submissionId, ...failure }: FailedTurn,
+  ): Promise<StoredThreadRecordV1> {
+    return this.store.saveFailedTurn(record.hostThreadId, failure, submissionId);
   }
 
   async commitDerivedSnapshot(
@@ -843,7 +940,7 @@ export class ExternalThreadRepository {
   async alignSnapshot(
     record: StoredThreadRecordV1,
     snapshot: HostThreadSnapshot,
-    failures = record.failedTurns ?? [],
+    failures: readonly FailedTurn[] = record.failedTurns ?? [],
     options?: {
       preserveUpdatedAt?: boolean;
       pendingIdentityTurns?: readonly PendingTurnIdentityHint[];
@@ -905,10 +1002,36 @@ export class ExternalThreadRepository {
     const resolvedHostTurnIds: (HostTurnId | undefined)[] = snapshot.turns.map((turn) =>
       mappingsByNative.get(nativeTurnKey(turn.nativeTurnRef)),
     );
+    for (const failure of failures) {
+      if (failure.nativeTurnRef || mappedHostTurns.has(failure.hostTurnId)) continue;
+      const submissionId =
+        failure.submissionId ?? record.failedTurnSubmissions?.[failure.hostTurnId];
+      if (!submissionId) continue;
+      const index = snapshot.turns.findIndex((turn) => turn.submissionId === submissionId);
+      if (
+        index < 0 ||
+        resolvedHostTurnIds[index] !== undefined ||
+        snapshot.turns.findLastIndex((turn) => turn.submissionId === submissionId) !== index
+      )
+        continue;
+      resolvedHostTurnIds[index] = failure.hostTurnId;
+      mappedHostTurns.add(failure.hostTurnId);
+    }
     const matchedPending = new Map<HostTurnId, PendingTurnIdentityHint>();
     if (options?.pendingIdentityTurns?.length) {
       for (const pending of options.pendingIdentityTurns) {
         if (mappedHostTurns.has(pending.hostTurnId)) continue;
+        if (pending.submissionId !== undefined) {
+          const index = snapshot.turns.findIndex(
+            (turn) => turn.submissionId === pending.submissionId,
+          );
+          if (index >= 0 && resolvedHostTurnIds[index] === undefined) {
+            resolvedHostTurnIds[index] = pending.hostTurnId;
+            mappedHostTurns.add(pending.hostTurnId);
+            matchedPending.set(pending.hostTurnId, pending);
+          }
+          continue;
+        }
         let searchStart = 0;
         if (pending.afterHostTurnId !== undefined) {
           const anchorIndex = resolvedHostTurnIds.indexOf(pending.afterHostTurnId);
@@ -998,9 +1121,15 @@ export class ExternalThreadRepository {
     record: StoredThreadRecordV1,
     snapshot: HostThreadSnapshot,
     previous?: StoredThreadRecordV1,
-    failures = record.failedTurns ?? [],
+    failures: readonly FailedTurn[] = record.failedTurns ?? [],
   ): Promise<AlignedExternalSnapshot> {
-    const projection = await projectExternalSnapshot(this.store, record, snapshot, previous);
+    const projection = await projectExternalSnapshot(
+      this.store,
+      record,
+      snapshot,
+      previous,
+      this.onSubagentChanged,
+    );
     return {
       record: await this.updatePreview(
         record,

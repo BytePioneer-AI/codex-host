@@ -47,6 +47,9 @@ import ai.bytepioneer.codexhost.android.core.RenderProcessRecovery
 import ai.bytepioneer.codexhost.android.core.SessionAuthRecovery
 import ai.bytepioneer.codexhost.android.core.SessionNetworkRecovery
 import ai.bytepioneer.codexhost.android.core.SpkiPinVerifier
+import ai.bytepioneer.codexhost.android.core.WebChromeTheme
+import ai.bytepioneer.codexhost.android.core.WebChromeThemeParser
+import ai.bytepioneer.codexhost.android.core.WebChromeThemeSessionState
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.progressindicator.CircularProgressIndicator
@@ -63,14 +66,17 @@ import kotlinx.coroutines.withContext
 internal class SessionWebActivity : NativeActivity() {
     private enum class SessionState { CONNECTING, CONNECTED, ERROR }
 
-    private inner class AndroidHostSwitcherBridge {
+    private inner class AndroidHostSwitcherBridge(
+        private val ownerWebView: WebView,
+        private val themeGeneration: Long,
+    ) {
         @JavascriptInterface
         fun getCurrentHostName(): String = currentHostName
 
         @JavascriptInterface
         fun registerMounted() {
             runOnUiThread {
-                if (!isFinishing && !isDestroyed) {
+                if (!isFinishing && !isDestroyed && web === ownerWebView) {
                     bridgeMounted = true
                     fallbackJob?.cancel()
                     fallbackPillBar.isVisible = false
@@ -81,7 +87,20 @@ internal class SessionWebActivity : NativeActivity() {
         @JavascriptInterface
         fun openHostSwitcher() {
             runOnUiThread {
-                if (!isFinishing && !isDestroyed) switcherSheet.show()
+                if (!isFinishing && !isDestroyed && web === ownerWebView) switcherSheet.show()
+            }
+        }
+
+        @JavascriptInterface
+        fun updateSystemBarsTheme(backgroundColor: String?, isDark: Boolean) {
+            val parsed = WebChromeThemeParser.parse(backgroundColor, darkHint = isDark) ?: return
+            runOnUiThread {
+                if (isFinishing || isDestroyed || failed || web !== ownerWebView) return@runOnUiThread
+                chromeThemeState.onThemeReported(
+                    generation = themeGeneration,
+                    theme = parsed,
+                    coverVisible = cover.isVisible,
+                )?.let(::applyWebChromeTheme)
             }
         }
     }
@@ -159,7 +178,10 @@ internal class SessionWebActivity : NativeActivity() {
     @Volatile
     private var currentHostName = ""
     private var sessionState = SessionState.CONNECTING
+    private val chromeThemeState = WebChromeThemeSessionState()
+    private var themeSyncScriptInstalled = false
     private lateinit var id: String
+    private lateinit var rootContainer: View
     private lateinit var fallbackPillBar: View
     private lateinit var pillStatusDot: View
     private lateinit var pillHostName: TextView
@@ -181,8 +203,8 @@ internal class SessionWebActivity : NativeActivity() {
         id = intent.getStringExtra(EXTRA_ID).orEmpty()
         setContentView(R.layout.activity_session_web)
 
-        val root = findViewById<View>(R.id.rootContainer)
-        installEdgeToEdge(root, root, root, includeIme = true)
+        rootContainer = findViewById(R.id.rootContainer)
+        installEdgeToEdge(rootContainer, rootContainer, rootContainer, includeIme = true)
 
         fallbackPillBar = findViewById(R.id.fallbackPillBar)
         pillStatusDot = findViewById(R.id.pillStatusDot)
@@ -421,8 +443,11 @@ internal class SessionWebActivity : NativeActivity() {
         relayOrigin: Origin?,
     ): WebView = WebView(this).also { view ->
         web = view
+        val themeGeneration = chromeThemeState.beginSession()
+        view.setBackgroundColor(ContextCompat.getColor(this, R.color.canvas_bg))
         BrowserBoundary.attachProfile(view, id)
         BrowserBoundary.installCompatPolyfills(view, selected)
+        themeSyncScriptInstalled = BrowserBoundary.installThemeSync(view, selected)
         BrowserBoundary.cookiesFor(id).setAcceptThirdPartyCookies(view, false)
         view.settings.apply {
             javaScriptEnabled = true
@@ -433,8 +458,8 @@ internal class SessionWebActivity : NativeActivity() {
             javaScriptCanOpenWindowsAutomatically = false
             setSupportMultipleWindows(true)
         }
-        view.addJavascriptInterface(AndroidHostSwitcherBridge(), BRIDGE_NAME)
-        view.webViewClient = SessionClient(selected, relayV2, relayOrigin)
+        view.addJavascriptInterface(AndroidHostSwitcherBridge(view, themeGeneration), BRIDGE_NAME)
+        view.webViewClient = SessionClient(selected, relayV2, relayOrigin, themeGeneration)
         view.webChromeClient = object : WebChromeClient() {
             override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<android.net.Uri>>, params: FileChooserParams): Boolean {
                 if (failed || cover.isVisible || web !== view) callback.onReceiveValue(null) else uploads.choose(callback, params)
@@ -510,6 +535,7 @@ internal class SessionWebActivity : NativeActivity() {
         private val selected: Origin,
         private val relayV2: RelayV2Profile?,
         private val relayOrigin: Origin?,
+        private val themeGeneration: Long,
     ) : WebViewClient() {
         private val extraSubresourceOrigins: Set<Origin> =
             if (relayOrigin != null && relayOrigin != selected) setOf(relayOrigin) else emptySet()
@@ -537,6 +563,10 @@ internal class SessionWebActivity : NativeActivity() {
             updatePillStatusDot()
             view.isVisible = true
             cover.isVisible = false
+            chromeThemeState.onPageCommitVisible(themeGeneration)?.let(::applyWebChromeTheme)
+            if (!themeSyncScriptInstalled || !chromeThemeState.hasAppliedTheme) {
+                BrowserBoundary.injectThemeSyncFallback(view)
+            }
             refreshHostUi()
             scheduleFallbackPillIfUnmounted()
             if (!opened) {
@@ -549,6 +579,9 @@ internal class SessionWebActivity : NativeActivity() {
             if (web !== view || failed || !opened || Origin.parse(url) != selected) return
             if (pageFinishedAtMillis == null) {
                 pageFinishedAtMillis = SystemClock.elapsedRealtime()
+            }
+            if (!chromeThemeState.hasAppliedTheme) {
+                BrowserBoundary.injectThemeSyncFallback(view)
             }
         }
 
@@ -698,7 +731,29 @@ internal class SessionWebActivity : NativeActivity() {
         return true
     }
 
+    private fun applyWebChromeTheme(theme: WebChromeTheme) {
+        rootContainer.setBackgroundColor(theme.backgroundColor)
+        window.decorView.setBackgroundColor(theme.backgroundColor)
+        web?.setBackgroundColor(theme.backgroundColor)
+        applySystemBarAppearance(
+            lightSystemBars = theme.lightSystemBars,
+            backgroundColor = theme.backgroundColor,
+        )
+    }
+
+    private fun resetChromeThemeToNative() {
+        if (!chromeThemeState.resetToNative()) return
+        val nativeBackground = ContextCompat.getColor(this, R.color.canvas_bg)
+        rootContainer.setBackgroundColor(nativeBackground)
+        window.decorView.setBackgroundColor(nativeBackground)
+        applySystemBarAppearance(
+            lightSystemBars = !isSystemNightMode(),
+            backgroundColor = nativeBackground,
+        )
+    }
+
     private fun showConnectingCover() {
+        resetChromeThemeToNative()
         sessionState = SessionState.CONNECTING
         updatePillStatusDot()
         web?.isVisible = false
@@ -714,6 +769,7 @@ internal class SessionWebActivity : NativeActivity() {
     }
 
     private fun showError(text: Int, canRetry: Boolean = true, retryOnNetwork: Boolean = false) {
+        resetChromeThemeToNative()
         opened = false
         pageFinishedAtMillis = null
         failed = true
@@ -838,6 +894,8 @@ internal class SessionWebActivity : NativeActivity() {
     private fun closeWebView() {
         opened = false
         pageFinishedAtMillis = null
+        chromeThemeState.invalidateSession()
+        themeSyncScriptInstalled = false
         clearPendingAudioPermissionRequests()
         closePopup()
         uploads.close()

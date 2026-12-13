@@ -1,5 +1,6 @@
 /** Prefetch queued image bytes and restore a removed queued message into the local composer draft. */
 import { splitAnnotatedMessage } from "@codexhost/shared-contracts/annotations";
+import { restoreDelegationMentionCarriersForEdit } from "@codexhost/shared-contracts/mentions";
 import type { ImageAttachmentRef } from "@deepseek-ai/dsh-attachment";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { RestoredQueuedMessage } from "../contract/slots.ts";
@@ -57,7 +58,16 @@ export function restoreQueuedTextAndAnnotations(
   rawText: string,
   rpcId?: string,
 ): void {
-  const { annotations, body } = splitAnnotatedMessage(rawText);
+  const { annotations, body: rawBody } = splitAnnotatedMessage(rawText);
+  // Both edit paths check before removal. If an older Host returns different
+  // text after taking the item, preserve it verbatim instead of dropping targets.
+  const restored = restoreDelegationMentionCarriersForEdit(rawBody) ?? rawBody;
+  // A footer appended after composeAnnotatedMessage hides its final newline
+  // from splitAnnotatedMessage. Remove only that envelope terminator.
+  const body =
+    annotations.length > 0 && restored !== rawBody && restored.endsWith("\n")
+      ? restored.slice(0, -1)
+      : restored;
   if (annotations.length > 0) {
     shell.addResponseAnnotations(shell.takeSubmittedAnnotationAnchors(rpcId, annotations));
   }

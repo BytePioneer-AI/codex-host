@@ -226,6 +226,7 @@ describe("HermesSession native recovery", () => {
       turns: [
         {
           nativeTurnRef,
+          submissionId: "fixture-submission",
           input: [{ type: "text" as const, text: "original prompt" }],
           items: [],
           outcome: { status: "unknown" as const, reason: "native history" },
@@ -247,7 +248,7 @@ describe("HermesSession native recovery", () => {
         async runTurn(...args: Parameters<FakeTurnTransport["runTurn"]>) {
           const response = await runTurn(...args);
           stored = history;
-          return response;
+          return { ...response, submissionId: "fixture-submission" };
         },
       }) as unknown as HermesSessionTransport,
       open: openResult(),

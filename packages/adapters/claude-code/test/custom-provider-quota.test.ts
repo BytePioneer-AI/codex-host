@@ -417,6 +417,81 @@ describe("Claude Code custom Provider quota", () => {
         probeClaudeCustomProviderAccounts({ readConfig: async () => null }),
       ).resolves.toEqual({ status: "unconfigured", accounts: [] });
 
+      // Unset or official Anthropic ANTHROPIC_BASE_URL (even with whitespace or trailing slash)
+      // resolves to `unconfigured` so official OAuth inspection can proceed.
+      const configDir = await createTempConfigDir();
+      const unconfiguredFetch = vi.fn<typeof fetch>();
+      for (const baseUrl of [
+        undefined,
+        "",
+        "   ",
+        "https://api.anthropic.com",
+        "  https://api.anthropic.com/  ",
+        "https://api.anthropic.com/v1/",
+        "https://api.anthropic.com.",
+        "https://anthropic.com/",
+      ]) {
+        await expect(
+          probeClaudeCustomProviderAccounts({
+            environment: {
+              CLAUDE_CONFIG_DIR: configDir,
+              ...(baseUrl !== undefined ? { ANTHROPIC_BASE_URL: baseUrl } : {}),
+              ANTHROPIC_AUTH_TOKEN: "sk-test",
+            },
+            fetch: unconfiguredFetch,
+          }),
+        ).resolves.toEqual({ status: "unconfigured", accounts: [] });
+      }
+      expect(unconfiguredFetch).not.toHaveBeenCalled();
+
+      // Non-official ANTHROPIC_BASE_URL without an API key cannot query custom quota endpoints,
+      // yet still resolves to `empty` (not `unconfigured`) so official OAuth inspection is skipped.
+      for (const baseUrl of [
+        "http://127.0.0.1:8317",
+        "  http://127.0.0.1:8317/  ",
+        "https://relay.example.test/v1/",
+        "https://api.anthropic.com.proxy.example/v1",
+      ]) {
+        await expect(
+          probeClaudeCustomProviderAccounts({
+            environment: {
+              CLAUDE_CONFIG_DIR: configDir,
+              ANTHROPIC_BASE_URL: baseUrl,
+            },
+            fetch: unconfiguredFetch,
+          }),
+        ).resolves.toEqual({ status: "empty", accounts: [] });
+      }
+      expect(unconfiguredFetch).not.toHaveBeenCalled();
+
+      // Non-official ANTHROPIC_BASE_URL in settings.json overrides an unset process env,
+      // and an official ANTHROPIC_BASE_URL in settings.json overrides a non-official process env.
+      await writeFile(
+        path.join(configDir, "settings.json"),
+        JSON.stringify({ env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:8317/" } }),
+      );
+      await expect(
+        probeClaudeCustomProviderAccounts({
+          environment: { CLAUDE_CONFIG_DIR: configDir },
+          fetch: unconfiguredFetch,
+        }),
+      ).resolves.toEqual({ status: "empty", accounts: [] });
+      await writeFile(
+        path.join(configDir, "settings.json"),
+        JSON.stringify({ env: { ANTHROPIC_BASE_URL: "  https://api.anthropic.com/  " } }),
+      );
+      await expect(
+        probeClaudeCustomProviderAccounts({
+          environment: {
+            CLAUDE_CONFIG_DIR: configDir,
+            ANTHROPIC_BASE_URL: "http://127.0.0.1:8317",
+            ANTHROPIC_AUTH_TOKEN: "sk-test",
+          },
+          fetch: unconfiguredFetch,
+        }),
+      ).resolves.toEqual({ status: "unconfigured", accounts: [] });
+      expect(unconfiguredFetch).not.toHaveBeenCalled();
+
       // Confirmed empty responses (200 empty seats + 200 unlimited key, or 404/401) yield `empty`.
       const emptyProbe = await probeClaudeCustomProviderAccounts({
         readConfig: async () => config,

@@ -76,11 +76,15 @@ export class GatewayTransportPool {
     }
     this.#idle.push(transport);
   }
-  async close(): Promise<void> {
-    this.#closed = true;
+  /** Close and discard all currently idle bridges without permanently closing the pool. */
+  async drain(): Promise<void> {
     const transports = this.#idle;
     this.#idle = [];
     await Promise.all(transports.map((transport) => transport.close().catch(() => undefined)));
+  }
+  async close(): Promise<void> {
+    this.#closed = true;
+    await this.drain();
   }
 }
 

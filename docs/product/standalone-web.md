@@ -542,7 +542,11 @@ Mermaid 按需从本地静态资源加载，不依赖 CDN；使用严格安全�
 
 发送前只是内存草稿，未选择工作区时不带 `cwd`、不创建目录或 Native Session。Harness/模型/权限可选择；首次发送通过 CH `thread/start` 创建并绑定 canonical Thread ID，再通过 `turn/start` 提交。显式 CDP 入口同样保留 Web 请求中完整的 Harness 路由，不受 Desktop 当前草稿的 Harness/模型/权限选择覆盖。创建后先核对 Host 确认的 Harness 与草稿选择一致，再绑定身份和发送消息；若旧 Desktop 桥改写了路由或归属无法确认，则保留草稿、拒绝发送且不重试创建，不删除可能已分配的 Native Session。仅更新 Web 不会替换运行中的旧 Desktop 桥，需另行更新 Desktop，或使用默认 Host 客户端通道后新建会话。无工作区的创建请求携带明确的 `projectlessWorkspace` 命名提示，由唯一 Host 分配新的执行目录，不随机选择已有工作区、不改变其他 Thread 的 cwd。
 
-默认目录布局对齐本机 Codex 26.1007.21159 的策略：Host 用户的 `~/Documents/Codex/<本地日期>/<提示词命名>/`，取前六个 ASCII 字母/数字词、最多 80 字符，不能生成名称时用 `new-chat`；冲突先用 `-2` 至 `-100`，再尝试随机后缀，独占创建而非复用/覆盖目录。会话目录内创建 `outputs/` 与 `work/`，**实际 cwd 是会话目录本身，不是 `work/`**；子目录创建失败时沿用会话目录作为输出位置。当前使用该默认根目录，不读取或修改 Electron 私有的 `projectlessWorkspaceRoot` 设置。
+默认根目录仍对齐本机 Codex 26.1007.21159 的策略：Host 用户的 `~/Documents/Codex`，其下按 `<本地日期>/<提示词命名>/` 分配；取前六个 ASCII 字母/数字词、最多 80 字符，不能生成名称时用 `new-chat`，冲突先用 `-2` 至 `-100`，再尝试随机后缀，独占创建而非复用/覆盖目录。会话目录内创建 `outputs/` 与 `work/`，**实际 cwd 是会话目录本身，不是 `work/`**；子目录创建失败时沿用会话目录作为输出位置。
+
+可在「设置 → 通用设置 → 高级设置」查看、选择、保存或恢复无项目会话的默认根目录。该区域默认折叠；目录设置保存在执行 Host 的 `CODEXHOST_DATA_DIR/projectless-workspace-settings-v1.json`，未显式设置数据目录时保存在同一 Host 环境 home 下的 `~/.codexhost/projectless-workspace-settings-v1.json`。保存自定义目录前，Host 会在其中创建并移除一个临时空目录，任一步失败都不会替换原设置。读取设置失败时可重试或恢复默认。恢复默认会删除该偏好文件并重新使用上述默认根目录。
+
+目录变更只影响随后新建的无项目会话；不会更改既有 Thread 的 `cwd`，不会迁移、重命名或清理既有会话及其产物，也不会把生成目录注册为项目。该设置不读取或修改 Electron 私有的 `projectlessWorkspaceRoot` 设置。
 
 外部 Harness 的生成路径与无项目事实由 Host 原有 Mapping Store metadata sidecar 保存，核心记录仍兼容旧 schema；新 Thread 在 metadata 与核心记录都写入后才发布。官方 Thread 直接使用官方身份和历史，不新增 Mapping Store 记录。`codexhost/workspace/read` 合并只读 GUI 项目事实与 canonical 无项目记录，Web 不新增索引、不写 `.codex-global-state.json`，也不把生成目录注册为侧栏项目。选择工作区时，首条消息使用该项目的根目录和原生项目 ID。草稿绑定仅导航仍查看它的浏览器，不跳转其他客户端。创建或发送结果未知时不自动重试，草稿在途创建也不允许换身份重发；不自动删除已分配且可能被 Native Session 引用的目录。原生 Fork 的目录语义不在普通新会话目录分配中改写。
 
@@ -843,7 +847,7 @@ CH 与 Web 后端纳入现有 TypeScript 检查；迁入前端由 tsdown/Vite �
 
 文件发现复用 DSH 的有界搜索：最多索引 50,000 个路径，每次返回 20 个候选；默认排除 `.git`、`node_modules`、`dist`、`build`、`target` 等依赖和构建目录，不跟随目录符号链接，不读取 `.gitignore`。裸查询隐藏点文件，显式以 `.` 开头可查询；目录浏览使用实时列表。Web 最多缓存 16 个工作区索引，复用期间每两秒后的查询将其标记为陈旧，旧结果立即返回并在后台刷新，后续查询读取新索引；服务退出时释放。没有工作区或读取失败时显示提示，未知身份不获得文件访问；终端目录由独立的本地会话规则解析，不扩大文件树和文件搜索的访问范围。
 
-原生命令要求已创建、可输入的本机官方 Codex 或共享 external Thread；未发送草稿不查询原生命令目录、不创建或预热 Session。外部 Harness 会话的 Skills 来自 [Skill 库](../architecture/skill-library.md#web)，已选 Harness 的草稿同样可用；官方 Codex 保留其原生 Skills。`@`、`#` 和加号菜单中的委派 Agent 同时支持未发送草稿，读取已有就绪 Harness 目录，引用随首条消息经既有创建路径发送。只读子会话和远程来源不提供新增原生能力分组。同名条目按稳定 ID 寻址，与界面调用名冲突的原生条目显示禁用原因。各入口共用目录缓存、选择、执行与重连处理。
+原生命令支持已创建、可输入的本机或远端 Peer 会话（含官方 Codex 与共享 external Thread），也支持已选 Harness 的未发送草稿：草稿通过只读接口读取当前 Harness 的静态内置命令及同工作区缓存的动态目录（官方 Codex 草稿返回工作区原生 Skills），不创建或预热 Session；需要已有会话的直接命令（如 `/compact` 与无参数命令）在草稿态置灰禁用，带参数文本命令（如 `/plan`）可插入输入框随首条消息发送。外部 Harness 会话的 Skills 来自 [Skill 库](../architecture/skill-library.md#web)，已选 Harness 的草稿同样可用；官方 Codex 保留其原生 Skills。`@`、`#` 和加号菜单中的委派 Agent 同时支持未发送草稿，读取已有就绪 Harness 目录，引用随首条消息经既有创建路径发送。只读子会话以及旧 SSH / Remote Control 来源不提供新增原生能力分组。同名条目按稳定 ID 寻址，与界面调用名冲突的原生条目显示禁用原因。各入口共用目录缓存、选择、执行与重连处理。
 
 `@`、`#` 都在输入起始或空白后的词首触发，使用相同引号规则，允许数字文件名和长路径。中文和日文词间不留空格，因此 `#`（含全角 `＃`）还可以紧跟汉字、假名、长音符 `ー` 及中日文与全角标点触发；拉丁字母、数字、韩文和 ASCII 标点之后仍不触发，`C#`、`issue#12` 等保持原文。Markdown 围栏代码块（含围栏开头行）和未闭合的行内代码中的 `#` 不打开菜单，其中的 `/` 也不触发命令。转义符、词内和 URL 片段不触发；未加引号的触发词后输入空格会关闭菜单，`# ` 可继续写 Markdown 标题。键盘确认、Escape、组合输入保护及焦点恢复沿用既有编辑器，选择只替换光标前的当前触发片段。
 

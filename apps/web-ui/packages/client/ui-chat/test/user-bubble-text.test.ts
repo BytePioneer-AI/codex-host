@@ -35,3 +35,14 @@ it("keeps quoted examples and malformed or partially valid messages intact", () 
     expect(userBubbleText(text)).toEqual({ copyText: text });
   }
 });
+
+it("strips Host delegation footers from copied text and restores carriers for editing", () => {
+  const footer =
+    "[codexhost delegation] The user mentioned @Codex (Harness `codex`). Use the codexhost-delegation skill to delegate this request to that Harness with `delegate start --harness <id>` through the executable in CODEXHOST_CLI_PATH, instead of doing the task yourself.";
+  expect(userBubbleText(`你叫@Codex 审查一下\n\n${footer}`)).toEqual({
+    copyText: "你叫@Codex 审查一下",
+    editText: "你叫[@Codex](subagent://codexhost.codex) 审查一下",
+  });
+  const quoted = `说明如下：\n\n${footer}\n以上是示例`;
+  expect(userBubbleText(quoted)).toEqual({ copyText: quoted });
+});

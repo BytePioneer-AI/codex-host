@@ -79,6 +79,16 @@ export class CopilotItems {
     for (const id of this.active.keys()) this.finish(id, outcome);
   }
 
+  ensureCompaction(outcome: HostItemOutcome): void {
+    const hasCompaction =
+      [...this.active.values()].some((item) => item.type === "contextCompaction") ||
+      [...this.snapshots.values()].some(({ item }) => item.type === "contextCompaction");
+    if (hasCompaction) return;
+    const id = itemId(`compaction-${this.turnId}`);
+    this.start({ type: "contextCompaction", itemId: id });
+    this.finish(id, outcome);
+  }
+
   private text(
     id: string,
     text: string,

@@ -6,6 +6,7 @@ import {
   responseAnnotationsOf,
   type ResponseAnnotation,
 } from "@codexhost/shared-contracts/annotations";
+import { unresolvedDelegationLabels } from "@codexhost/shared-contracts/mentions";
 import { parseGroupContextMessage } from "@codexhost/shared-contracts/group-chat";
 import { parseThreadWatchNoticeSections } from "@codexhost/shared-contracts/constants";
 import { ResponseAnnotationChip } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -296,8 +297,8 @@ function UserStyleBubble({
   sessionId?: SessionId | undefined;
   editor?: ReactNode;
   renderMessageImages: ChatNodeOwnerProps["renderMessageImages"];
-  /** Copy the displayed text, but keep the original input for editing. */
-  actions?: (copyText: string, sourceText: string) => ReactNode;
+  /** Copy the displayed text; offer editing only for recoverable input. */
+  actions?: (copyText: string, sourceText: string | null) => ReactNode;
   /** Whether this is the Host-authoritative pre-admission steering projection. */
   pending?: boolean;
   /** Whether this is a local submission echo (invisible marker; the echo renders exactly like its durable replacement). */
@@ -314,7 +315,7 @@ function UserStyleBubble({
   t: ChatViewSlotProps["t"];
 }): ReactNode {
   const { text, attachments: contentAttachments, rest } = contentParts(content);
-  const { copyText, replies } = userBubbleText(text);
+  const { copyText, editText = text, replies } = userBubbleText(text);
   const attachments = previewAttachments ?? contentAttachments;
   const compactImages = attachments.length > 1;
   const truncated = (total: number): string => t("json.truncated", { total });
@@ -322,7 +323,10 @@ function UserStyleBubble({
   const notice = parseThreadWatchNoticeSections(text);
   const groupContext = notice ? null : parseGroupContextMessage(text);
   const canCollapse = !notice && !groupContext && !editor && showBubble;
-  const collapse = useUserBubbleCollapse(canCollapse, `${text}\0${String(rest.length)}`);
+  const collapse = useUserBubbleCollapse(
+    canCollapse,
+    `${editText ?? text}\0${String(rest.length)}`,
+  );
   return (
     <div
       className={notice ? css.noticeRow : css.userRow}
@@ -425,7 +429,15 @@ function UserStyleBubble({
                           {answer}
                         </div>
                       ))
-                    : projectUserText(text, referenceLabels, skillNames, "skill", references, true)}
+                    : projectUserText(
+                        text,
+                        referenceLabels,
+                        skillNames,
+                        "skill",
+                        references,
+                        true,
+                        unresolvedDelegationLabels(content),
+                      )}
                   {rest.map((block, i) => (
                     <JsonBlock
                       key={i}
@@ -470,7 +482,7 @@ function UserStyleBubble({
           </div>
         )}
       </div>
-      {!notice && actions?.(copyText, text)}
+      {!notice && actions?.(copyText, editText)}
     </div>
   );
 }
@@ -633,6 +645,7 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
         <MessageIconActions
           extraActions={
             node.kind === "user" &&
+            sourceText !== null &&
             messageEditing?.targetSeq === data.seq &&
             !messageEditing.draft ? (
               <button

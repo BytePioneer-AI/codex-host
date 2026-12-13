@@ -80,6 +80,14 @@ export function getLiveQuotaEntry(harnessId: string | undefined): LiveQuotaEntry
   return entries.get(harnessId);
 }
 
+/** Reads the latest orb-fetched account credits snapshot for one Harness, if present. */
+export function readOrbLiveQuotaCredits(
+  harnessId: string | undefined,
+): AccountCreditsSnapshot | undefined {
+  const entry = getLiveQuotaEntry(harnessId);
+  return entry?.source === "orb" ? entry.accountCredits : undefined;
+}
+
 /** Subscribes to all live quota updates across sessions and the floating orb. */
 export function subscribeLiveQuota(listener: (entry: LiveQuotaEntry) => void): () => void {
   listeners.add(listener);

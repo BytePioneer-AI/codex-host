@@ -1,4 +1,5 @@
 export { DoubaoAdapter, type DoubaoAdapterOptions } from "./doubao-adapter.js";
+export { DoubaoAuthCapability, doubaoAllowedQrRoots, parseDoubaoQrLine } from "./auth.js";
 export { DOUBAO_HARNESS_ID, DoubaoSession } from "./doubao-session.js";
 export { DoubaoConnection, type DoubaoProcessFactory } from "./connection.js";
 export {

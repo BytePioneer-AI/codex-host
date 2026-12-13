@@ -230,11 +230,14 @@ import {
   LazyGroupChatsVisibilityRow,
   LazyNotificationsRow,
   LazyOpsPreferencesRow,
+  LazyProjectlessWorkspaceRow,
   LazyPwaInstallRow,
   LazyShellZoomRow,
   LazyVoiceSettingsRow,
   LazyWallpaperRow,
 } from "./LazyGeneralSettingsRows.tsx";
+import type { ProjectlessWorkspaceRowFace } from "./ProjectlessWorkspaceRow.tsx";
+import { normalizeLocalDirectoryListing } from "./create-workspace-model.ts";
 import type {} from "@deepseek-ai/dsh-client-ui-theme/client";
 import type {} from "@deepseek-ai/dsh-client-shortcuts/client";
 import { en, zh, type ImportLocaleKey } from "./locales.ts";
@@ -713,7 +716,7 @@ export function apply(ctx: ClientContext): void {
     );
   };
   const openRelated = (target: RelatedThreadTarget, navigation: AbortSignal): void => {
-    ctx.uiWorkspace.openSession(target.parentId as SessionId, navigation, true);
+    ctx.uiWorkspace.openSession(target.parentId as SessionId, navigation);
     if (relatedController === undefined) pendingRelatedAside = { target, navigation };
     else relatedController.openWhenParentReady(target, navigation);
   };
@@ -1857,6 +1860,22 @@ export function apply(ctx: ClientContext): void {
         locale: NS,
       },
       LazyVoiceSettingsRow,
+    ),
+  );
+  ctx.slots.inject("settings.general.item", () =>
+    ctx.slots.register(
+      {
+        name: "settings.general.item",
+        id: "codexhost.projectless-workspace-root",
+        order: 200,
+        locale: NS,
+        inject: (): ProjectlessWorkspaceRowFace => ({
+          listDirs: async (path, signal) =>
+            normalizeLocalDirectoryListing(await ctx.uiWorkspace.listDirectory(path, signal)),
+          createDir: (path, name) => ctx.uiWorkspace.createDirectory(path, name),
+        }),
+      },
+      LazyProjectlessWorkspaceRow,
     ),
   );
   const codexDesktopBridge = getCodexDesktopBridge();

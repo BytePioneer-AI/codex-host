@@ -12,6 +12,7 @@ import androidx.webkit.WebViewFeature
 import ai.bytepioneer.codexhost.android.core.Origin
 import ai.bytepioneer.codexhost.android.core.SingleProfileIsolation
 import ai.bytepioneer.codexhost.android.core.SingleProfileOwnerStore
+import ai.bytepioneer.codexhost.android.core.WebChromeThemeSyncScript
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.concurrent.Executor
@@ -36,6 +37,16 @@ internal object BrowserBoundary {
     fun installCompatPolyfills(view: WebView, origin: Origin) {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
         WebViewCompat.addDocumentStartJavaScript(view, WEBVIEW_COMPAT_POLYFILL_JS, setOf(origin.address))
+    }
+
+    fun installThemeSync(view: WebView, origin: Origin): Boolean {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return false
+        WebViewCompat.addDocumentStartJavaScript(view, WebChromeThemeSyncScript.SCRIPT, setOf(origin.address))
+        return true
+    }
+
+    fun injectThemeSyncFallback(view: WebView) {
+        view.evaluateJavascript(WebChromeThemeSyncScript.SCRIPT, null)
     }
 
     fun cookiesFor(id: String): CookieManager =

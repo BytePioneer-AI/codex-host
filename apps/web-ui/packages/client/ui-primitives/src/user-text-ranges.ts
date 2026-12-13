@@ -9,6 +9,9 @@ import { gfm } from "micromark-extension-gfm";
 const TRAILING_PUNCTUATION_RE = /[.,;:!?，。；：！？]+$/u;
 
 const HARNESS_URI_PREFIX = "subagent://codexhost.";
+const REMOTE_URI_PREFIX = "subagent://codexhost-remote/";
+const REMOTE_HOST_ID_RE = /^(?:local|remote-peer:[a-zA-Z0-9_-]{1,64})$/u;
+const HARNESS_ID_RE = /^[a-z0-9][a-z0-9-]*$/u;
 const THREAD_ANCHOR = "](thread://";
 const DSH_SESSION_ANCHOR = "](dsh-session:";
 
@@ -180,15 +183,21 @@ function scanThreadMentions(text: string): RankedRange[] {
     let cursor = nextSearch;
     const idStart = cursor;
     while (cursor < text.length && !/[/?#()[\]\s<>]/u.test(text[cursor]!)) cursor++;
-    if (cursor === idStart || !text.startsWith("?hostId=", cursor)) {
+    if (cursor === idStart) {
       floor = closeBracket + 1;
       searchFrom = Math.max(nextSearch, cursor);
       continue;
     }
-    cursor += "?hostId=".length;
-    const hostStart = cursor;
-    while (cursor < text.length && !/[&#()[\]\s<>]/u.test(text[cursor]!)) cursor++;
-    if (cursor === hostStart || text[cursor] !== ")") {
+    if (text.startsWith("?hostId=", cursor)) {
+      cursor += "?hostId=".length;
+      const hostStart = cursor;
+      while (cursor < text.length && !/[&#()[\]\s<>]/u.test(text[cursor]!)) cursor++;
+      if (cursor === hostStart || text[cursor] !== ")") {
+        floor = closeBracket + 1;
+        searchFrom = Math.max(nextSearch, cursor);
+        continue;
+      }
+    } else if (text[cursor] !== ")") {
       floor = closeBracket + 1;
       searchFrom = Math.max(nextSearch, cursor);
       continue;
@@ -293,6 +302,98 @@ function scanDshSessionMentions(text: string): RankedRange[] {
 const ROLE_MENTION_RE =
   /\[@([^\]\n\r]+)\]\((<)?subagent:\/\/codexhost-role\/[a-z0-9][a-z0-9-]{0,63}(>)?\)/gu;
 
+/**
+ * Anchor-based linear scanner for remote Host / remote Harness delegation links
+ * `[@Label](subagent://codexhost-remote/<hostId>[/<harnessId>])`.
+ */
+function scanRemoteMentions(text: string): RankedRange[] {
+  if (!text.includes(REMOTE_URI_PREFIX)) return [];
+  const results: RankedRange[] = [];
+  let searchFrom = 0;
+  let floor = 0;
+  while (searchFrom < text.length) {
+    const prefixStart = text.indexOf(REMOTE_URI_PREFIX, searchFrom);
+    if (prefixStart === -1) break;
+    let angleWrapped = false;
+    let closeBracket = -1;
+    if (prefixStart >= 2 && text[prefixStart - 1] === "(" && text[prefixStart - 2] === "]") {
+      closeBracket = prefixStart - 2;
+    } else if (
+      prefixStart >= 3 &&
+      text[prefixStart - 1] === "<" &&
+      text[prefixStart - 2] === "(" &&
+      text[prefixStart - 3] === "]"
+    ) {
+      angleWrapped = true;
+      closeBracket = prefixStart - 3;
+    }
+    if (closeBracket < floor) {
+      searchFrom = prefixStart + REMOTE_URI_PREFIX.length;
+      continue;
+    }
+    const hostStart = prefixStart + REMOTE_URI_PREFIX.length;
+    let cursor = hostStart;
+    while (cursor < text.length && /^[A-Za-z0-9_%-]$/u.test(text[cursor]!)) cursor++;
+    const rawHost = text.slice(hostStart, cursor);
+    let hostId: string | null = null;
+    if (rawHost.length > 0) {
+      try {
+        const decoded = decodeURIComponent(rawHost);
+        if (REMOTE_HOST_ID_RE.test(decoded)) hostId = decoded;
+      } catch {
+        hostId = null;
+      }
+    }
+    let validTarget = hostId !== null;
+    if (validTarget && text[cursor] === "/") {
+      const harnessStart = cursor + 1;
+      cursor = harnessStart;
+      while (cursor < text.length && /^[a-z0-9-]$/u.test(text[cursor]!)) cursor++;
+      validTarget = HARNESS_ID_RE.test(text.slice(harnessStart, cursor));
+    }
+    const end = validTarget
+      ? angleWrapped
+        ? text[cursor] === ">" && text[cursor + 1] === ")"
+          ? cursor + 2
+          : -1
+        : text[cursor] === ")"
+          ? cursor + 1
+          : -1
+      : -1;
+    if (end === -1) {
+      floor = closeBracket + 1;
+      searchFrom = Math.max(prefixStart + REMOTE_URI_PREFIX.length, cursor);
+      continue;
+    }
+    let start = -1;
+    for (let i = closeBracket - 1; i >= floor; i--) {
+      const ch = text[i]!;
+      if (ch === "\n" || ch === "\r" || ch === "]") break;
+      if (ch === "[" && text[i + 1] === "@") {
+        start = i;
+        break;
+      }
+    }
+    if (start !== -1 && start + 2 < closeBracket) {
+      const label = text.slice(start, end);
+      results.push({
+        start,
+        end,
+        label,
+        kind: "harness",
+        display: text.slice(start + 2, closeBracket).trim(),
+        priority: 0,
+      });
+      floor = end;
+      searchFrom = end;
+    } else {
+      floor = closeBracket + 1;
+      searchFrom = prefixStart + REMOTE_URI_PREFIX.length;
+    }
+  }
+  return results;
+}
+
 function scanRoleMentions(text: string): RankedRange[] {
   if (!text.includes("subagent://codexhost-role/")) return [];
   const results: RankedRange[] = [];
@@ -343,6 +444,7 @@ export function planUserTextRanges(
   }
   explicit.push(
     ...scanHarnessMentions(text),
+    ...scanRemoteMentions(text),
     ...scanRoleMentions(text),
     ...scanThreadMentions(text),
     ...scanDshSessionMentions(text),

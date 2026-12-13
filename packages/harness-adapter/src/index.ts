@@ -69,7 +69,6 @@ export type {
   HarnessSessionImportCapability,
   HarnessSessionImportPrepared,
   HarnessSessionImportSource,
-  HarnessSolsticeCapability,
   HarnessSubagentCapability,
   HarnessWebUiAction,
   HarnessSessionState,

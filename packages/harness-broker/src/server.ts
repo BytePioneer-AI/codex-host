@@ -13,6 +13,7 @@ import type {
 } from "@codexhost/harness-adapter";
 
 import {
+  HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE,
   harnessAccountListParamsSchema,
   harnessAccountSnapshotSchema,
   harnessAuthStatusSchema,
@@ -24,6 +25,7 @@ import {
 } from "@codexhost/shared-contracts";
 import { consumeBrokerFrames, writeBrokerFrame } from "./framing.js";
 import {
+  HARNESS_BROKER_EXTERNAL_CLIENT_CONFLICT_ERROR_CODE,
   HARNESS_BROKER_MAX_FRAME_BYTES,
   HARNESS_BROKER_MAX_PENDING_REQUESTS,
   HARNESS_BROKER_MAX_RESPONSE_BYTES,
@@ -98,6 +100,23 @@ export interface HarnessBrokerServer {
 
 function harnessError(message: string, retryable = true): HarnessError {
   return { code: "unavailable", message, retryable, stage: "harnessBroker" };
+}
+
+function brokerAuthError(error: unknown): { code: string; message: string; retryable: false } {
+  const message = error instanceof Error ? error.message : String(error);
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as { code?: unknown }).code === HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE
+  ) {
+    return {
+      code: HARNESS_BROKER_EXTERNAL_CLIENT_CONFLICT_ERROR_CODE,
+      message,
+      retryable: false,
+    };
+  }
+  return protocolError(message);
 }
 
 function isAuthenticationTerminal(output: HarnessOutput): boolean {
@@ -559,6 +578,20 @@ export async function startHarnessBrokerServer(input: {
           .filter((parsed) => parsed.success)
           .map((parsed) => parsed.data);
       }
+      if (request.method === "adapter.auth.preflightMutation") {
+        const auth = input.adapter.auth;
+        if (!auth) {
+          throw new Error("Harness authentication is unavailable on this broker");
+        }
+        const params = brokerAuthHandleParamsSchema.parse(request.params);
+        if (params.harnessId !== input.adapter.harnessId) {
+          throw new Error("Harness authentication request belongs to another Harness");
+        }
+        retireWhenIdle = false;
+        await auth.preflightMutation?.(params);
+        scheduleIdle();
+        return null;
+      }
       if (request.method === "adapter.auth.handle") {
         const auth = input.adapter.auth;
         if (!auth) {
@@ -572,7 +605,9 @@ export async function startHarnessBrokerServer(input: {
         const status = harnessAuthStatusSchema.parse(await auth.handle(params));
         const activeLogin = status.activeLogin;
         if (activeLogin && (activeLogin.state === "starting" || activeLogin.state === "waiting")) {
-          if (closed || state.closed) {
+          const existingOwner = activeAuthLogins.get(activeLogin.loginId);
+          const shouldOwn = params.action === "loginStart" || existingOwner === undefined;
+          if (closed || (state.closed && (shouldOwn || existingOwner?.connectionId === state.id))) {
             activeAuthLogins.delete(activeLogin.loginId);
             void auth
               .handle({
@@ -581,7 +616,7 @@ export async function startHarnessBrokerServer(input: {
                 loginId: activeLogin.loginId,
               })
               .catch(() => undefined);
-          } else {
+          } else if (!state.closed && shouldOwn) {
             activeAuthLogins.set(activeLogin.loginId, {
               connectionId: state.id,
               harnessId: params.harnessId,
@@ -1162,7 +1197,10 @@ export async function startHarnessBrokerServer(input: {
               });
               return;
             }
-            if (parsed.data.method === "adapter.auth.handle") {
+            if (
+              parsed.data.method === "adapter.auth.handle" ||
+              parsed.data.method === "adapter.auth.preflightMutation"
+            ) {
               // Run interactive auth RPCs off state.queue so they never block sessions or loginCancel.
               state.queuedFrames += 1;
               void (async () => {
@@ -1174,7 +1212,7 @@ export async function startHarnessBrokerServer(input: {
                 } catch (error) {
                   await respond(parsed.data, {
                     ok: false,
-                    error: protocolError(error instanceof Error ? error.message : String(error)),
+                    error: brokerAuthError(error),
                   });
                 } finally {
                   state.queuedFrames -= 1;

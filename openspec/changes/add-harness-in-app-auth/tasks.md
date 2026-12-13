@@ -13,7 +13,7 @@
 ## 3. Phase 1 Core Harness Adapters (Parallel Implementation)
 
 - [x] 3.1 Implement `auth` capability for `kimi-code` (region Device Code + multi-file slot store + ACP `"logout"` + full cache invalidation), `grok` (Device Code + file slot + OAuth/API-Key mutual exclusion + `#credits` clear), and `doubao` (`--qr=png` validated QR streaming + `logout`-then-login switch + `#inspections.clear()`), verified by focused adapter tests.
-- [x] 3.2 Implement `auth` capability for `opencode` (v2 SDK `integration.*`/`credential.*` with live `V2Connection` retention), `hermes` (converge `solstice.ts` + multi-provider `hermes auth add`/remove/priority + full cache clear while preserving `HERMES_SOLSTICE_METHOD`), and `pi` (dynamic `ModelRuntime.login`/`logout` bridge + `#inspectionInFlight` clear), verified by focused adapter tests.
+- [x] 3.2 Implement `auth` capability for `opencode` (v2 SDK `integration.*`/`credential.*` with live `V2Connection` retention), `hermes` (multi-provider `hermes auth add`/remove/priority + Google AI Ultra + full cache clear through `HARNESS_AUTH_METHOD`), and `pi` (dynamic `ModelRuntime.login`/`logout` bridge + `#inspectionInFlight` clear), verified by focused adapter tests.
 - [x] 3.3 Implement `auth` capability for `claude-code` (isolated temp `CLAUDE_CONFIG_DIR` + `BROWSER` URL capture + macOS Keychain hex-safe `-X`/`-U` & lock-ordered slot switching + broker `auth: true`) and `antigravity` (`agy acp --login` with `SSH_CLIENT=1` + idle ACP shutdown + macOS/Linux/Win Keyring `go-keyring-base64:` read-back verified slot switching + broker `auth: true`), verified by focused adapter tests.
 
 ## 4. Phase 2 Remaining Harness Adapters (Parallel Implementation)

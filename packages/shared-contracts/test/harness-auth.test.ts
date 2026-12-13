@@ -21,6 +21,9 @@ describe("harness-auth shared contracts", () => {
     expect(CLIENT_CHANNEL_METHODS).toContain(HARNESS_AUTH_METHOD);
     expect(CONSOLE_HOST_METHODS).toContain(HARNESS_AUTH_METHOD);
     expect(isConsoleHostMethod(HARNESS_AUTH_METHOD)).toBe(true);
+    expect(CLIENT_CHANNEL_METHODS).not.toContain("codexhost/harness/hermes/solstice");
+    expect(CONSOLE_HOST_METHODS).not.toContain("codexhost/harness/hermes/solstice");
+    expect(isConsoleHostMethod("codexhost/harness/hermes/solstice")).toBe(false);
   });
 
   it("parses all five interaction primitives and three account modes", () => {

@@ -28,9 +28,6 @@ import {
   HARNESS_AUTH_METHOD,
   harnessAuthParamsSchema,
   harnessAuthStatusSchema,
-  HERMES_SOLSTICE_METHOD,
-  hermesSolsticeParamsSchema,
-  hermesSolsticeStatusSchema,
   EXTENSION_AUTO_STAR_GET_METHOD,
   EXTENSION_AUTO_STAR_SET_METHOD,
   extensionAutoStarGetParamsSchema,
@@ -87,6 +84,7 @@ import {
   USAGE_STATISTICS_METHOD,
   usageStatisticsParamsSchema,
   type HarnessAuthParams,
+  type HarnessAuthStatus,
   type HarnessModelCatalog,
   type HarnessAccountInspectResult,
   type HarnessPluginDescriptor,
@@ -214,6 +212,26 @@ function sanitizeAuthErrorMessage(error: unknown, params: HarnessAuthParams): st
   }
   sanitized = sanitized.slice(0, 512).trim();
   return sanitized || "Harness authentication operation failed";
+}
+
+function shouldPrepareAuthSessionInterrupt(
+  status: HarnessAuthStatus,
+  params: HarnessAuthParams,
+): boolean {
+  if (status.mode === "coexistence" || status.mode === "external-app") {
+    return false;
+  }
+  if (params.action === "switchAccount") {
+    const target = status.accounts.find((account) => account.id === params.accountId);
+    if (!target || target.active || status.activeAccountId === params.accountId) {
+      return false;
+    }
+    return target.switchable !== false;
+  }
+  if (params.action === "logout" && !params.accountId) {
+    return status.authenticated;
+  }
+  return false;
 }
 
 /**
@@ -672,12 +690,21 @@ export class DesktopControlRequests {
         }
         try {
           const activeInstallation = this.#installationTasks.activeAction(harnessId);
-          const shouldInterruptSessions =
+          const mayInterruptSessions =
             params.data.action === "switchAccount" ||
             (params.data.action === "logout" && !params.data.accountId);
-          const prepared = shouldInterruptSessions
-            ? await this.#host.prepareHarnessAuthMutation?.(harnessId)
-            : undefined;
+          let prepared:
+            | { readonly interruptedTurnCount: number; readonly releasedSessionCount: number }
+            | undefined;
+          if (mayInterruptSessions && this.#host.prepareHarnessAuthMutation) {
+            const currentStatus = harnessAuthStatusSchema.parse(
+              await adapter.auth.handle({ harnessId, action: "status" }),
+            );
+            if (shouldPrepareAuthSessionInterrupt(currentStatus, params.data)) {
+              await adapter.auth.preflightMutation?.(params.data);
+              prepared = await this.#host.prepareHarnessAuthMutation(harnessId);
+            }
+          }
           const handled = await adapter.auth.handle(params.data);
           const interruptedTurnCount =
             (prepared?.interruptedTurnCount ?? 0) + (handled.interruptedTurnCount ?? 0);
@@ -715,56 +742,6 @@ export class DesktopControlRequests {
               : -32077;
           await this.#host.writeJson(
             rpcError(request, errorCode, sanitizeAuthErrorMessage(error, params.data)),
-          );
-        }
-      });
-      return true;
-    }
-    if (request.method === HERMES_SOLSTICE_METHOD) {
-      this.#host.dispatchReply(request, async () => {
-        const params = hermesSolsticeParamsSchema.safeParse(request.params);
-        if (!params.success) {
-          await this.#host.writeJson(rpcError(request, -32602, "Invalid Hermes Solstice request"));
-          return;
-        }
-        await this.#host.waitForPlugins();
-        const adapter = [...this.#host.externalAdapters.values()].find(
-          (candidate) => candidate.solstice !== undefined,
-        );
-        if (!adapter?.solstice) {
-          await this.#host.writeJson(
-            rpcEnvelope(request, {
-              result: jsonValueSchema.parse(
-                hermesSolsticeStatusSchema.parse({
-                  phase: "unavailable",
-                  pluginInstalled: false,
-                  authenticated: false,
-                  models: [],
-                }),
-              ),
-            }),
-          );
-          return;
-        }
-        try {
-          const activeInstallation = this.#installationTasks.activeAction("hermes");
-          const handled = await adapter.solstice.handle(params.data);
-          const result = hermesSolsticeStatusSchema.parse({
-            ...handled,
-            ...(activeInstallation ? { activeInstallation } : {}),
-          });
-          await this.#host.writeJson(
-            rpcEnvelope(request, { result: jsonValueSchema.parse(result) }),
-          );
-        } catch (error) {
-          await this.#host.writeJson(
-            rpcError(
-              request,
-              -32077,
-              error instanceof Error && error.message
-                ? error.message
-                : "Hermes Solstice operation failed",
-            ),
           );
         }
       });

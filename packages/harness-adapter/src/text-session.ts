@@ -16,8 +16,6 @@ import type {
   HarnessSessionImportCandidate,
   HarnessThinkingOption,
   HarnessThinkingOptionId,
-  HermesSolsticeParams,
-  HermesSolsticeStatus,
   HostInteractionId,
   HostItemId,
   HostTurnId,
@@ -46,8 +44,6 @@ export type {
   HarnessSessionImportCandidate,
   HarnessThinkingOption,
   HarnessThinkingOptionId,
-  HermesSolsticeParams,
-  HermesSolsticeStatus,
 } from "@codexhost/shared-contracts";
 
 export type HarnessErrorCode =
@@ -792,10 +788,6 @@ export interface ReadThreadSnapshotInput {
 
 export type { HarnessAuthCapability } from "./auth.js";
 
-export interface HarnessSolsticeCapability {
-  handle(params: HermesSolsticeParams): Promise<HermesSolsticeStatus>;
-}
-
 export interface HarnessAdapter {
   /** Native CLI version checks and explicit updates. Never updates the Host plugin,
    * starts a model Turn, or restarts existing Sessions. Commands are Adapter-owned.
@@ -809,7 +801,6 @@ export interface HarnessAdapter {
   readonly credentialExport?: HarnessCredentialExport;
   readonly credentialImports?: HarnessCredentialImports;
   readonly auth?: HarnessAuthCapability;
-  readonly solstice?: HarnessSolsticeCapability;
   readonly harnessId: HarnessId;
   /**
    * Budget the Host grants one `purpose: "availability"` probe of this Harness.

@@ -5,11 +5,6 @@ import {
   HARNESS_AUTH_MUTATION_TIMEOUT_MS,
   harnessAuthParamsSchema,
 } from "./harness-auth.js";
-import {
-  HERMES_SOLSTICE_METHOD,
-  HERMES_SOLSTICE_MUTATION_TIMEOUT_MS,
-  hermesSolsticeParamsSchema,
-} from "./hermes-solstice.js";
 import { harnessLocalizedTextSchema } from "./harness-presentation.js";
 import { harnessIdSchema } from "./ids.js";
 
@@ -47,11 +42,6 @@ export function harnessInstallationRequestTimeoutMs(
       return;
     }
     return HARNESS_AUTH_MUTATION_TIMEOUT_MS;
-  }
-  if (method === HERMES_SOLSTICE_METHOD) {
-    const parsed = hermesSolsticeParamsSchema.safeParse(params);
-    if (!parsed.success || parsed.data.action !== "installPlugin") return;
-    return HERMES_SOLSTICE_MUTATION_TIMEOUT_MS;
   }
   if (method !== HARNESS_INSTALLATION_METHOD) return;
   const parsed = harnessInstallationParamsSchema.safeParse(params);

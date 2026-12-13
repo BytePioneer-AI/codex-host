@@ -281,7 +281,6 @@ export const CLIENT_CHANNEL_METHODS = [
   "codexhost/harness/accounts/inspect",
   "codexhost/harness/credential-imports",
   HARNESS_AUTH_METHOD,
-  "codexhost/harness/hermes/solstice",
   "codexhost/account/list",
   "codexhost/account/refresh",
   "codexhost/account/usage/inspect",

@@ -708,7 +708,7 @@ export class ExternalThreadRuntime {
     let interruptedTurnCount = 0;
     let releasedSessionCount = 0;
     const cancelGraceMs = 1_500;
-    await Promise.all(
+    const results = await Promise.allSettled(
       targets.map(async (thread) => {
         const activeTurnId = thread.activeTurnId;
         if (activeTurnId !== null) {
@@ -731,15 +731,23 @@ export class ExternalThreadRuntime {
         await this.#withLifecycle(thread.id, async () => {
           if (this.#threads.get(thread.id) !== thread) return;
           thread.sessionUnavailable = true;
-          await this.#lifecycle
-            .release(thread.id, thread.session, thread.outputTask)
-            .catch(() => undefined);
+          await this.#lifecycle.release(thread.id, thread.session, thread.outputTask);
+          if (this.#threads.get(thread.id) !== thread) return;
           await this.#retireSubagents(thread).catch(() => undefined);
           this.#detach(thread.id);
           releasedSessionCount += 1;
-        }).catch(() => undefined);
+        });
       }),
     );
+    const rejected = results.filter(
+      (result): result is PromiseRejectedResult => result.status === "rejected",
+    );
+    if (rejected.length > 0) {
+      const releaseFailure = rejected.find(
+        (result) => result.reason instanceof ExternalSessionReleaseError,
+      );
+      throw releaseFailure?.reason ?? rejected[0]!.reason;
+    }
     return { interruptedTurnCount, releasedSessionCount };
   }
 

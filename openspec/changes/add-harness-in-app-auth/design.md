@@ -42,7 +42,7 @@ Deep-dive verification confirmed that all Phase 1 CLIs work with pure `child_pro
 - `grok`: `grok login --device-auth` (parse URL + code); enforce explicit mutual exclusion between `~/.grok/auth.json` and `XAI_API_KEY`; clear `#credits` on logout/switch.
 - `doubao`: `doubao logout` (for switch) → `doubao login --qr=png`, validate `QR_IMAGE=<path>` (canonical temp/doubao path, PNG magic header, <= 512 KiB), read immediately into memory as `data:image/png;base64,...`.
 - `opencode`: keep a single `V2Connection` alive across `integration.oauth.connect -> status -> complete`; map `credential.activate` / `credential.remove` directly.
-- `hermes`: generalize `solstice.ts` to cover Hermes multi-provider `hermes auth add` + `google-ai-ultra` (retaining plugin auto-install + loopback callback paste + legacy `HERMES_SOLSTICE_METHOD` forwarding).
+- `hermes`: cover Hermes multi-provider `hermes auth add` + `google-ai-ultra` (plugin auto-install + loopback callback paste) exclusively through `HARNESS_AUTH_METHOD`.
 - `pi`: dynamically load installed `@earendil-works/pi-coding-agent` `ModelRuntime.login()` / `logout()` via `AuthInteraction` bridge; clear `#inspectionInFlight` + `#inspectionCache`.
 
 ### 4. `harness-broker` Forwarding & Host Cache Invalidation
@@ -55,4 +55,3 @@ Deep-dive verification confirmed that all Phase 1 CLIs work with pure `child_pro
 - [Antigravity / Claude running processes overwrite newly switched Keyring] → Refuse switch if an active Turn is running; close idle Adapter-owned sessions before writing Keyring; verify read-back after Keyring write and roll back on mismatch.
 - [Secret leakage in logs, errors, CLI argv, or frontend state] → Pass secrets strictly via stdin/env/Keychain; sanitize all RPC errors to static or redacted messages; never echo secret values in `status` responses.
 - [Remote Web SSRF via callback URL forwarding] → Validate `protocol === "http:"`, `hostname ∈ {"127.0.0.1", "localhost"}`, exact `port`, and exact `pathname` matching the active login's `redirect_uri`.
-- [Dual-version compatibility with existing Hermes Solstice UI] → Keep `codexhost/harness/hermes/solstice` forwarding cleanly during migration so existing tests and clients do not break.

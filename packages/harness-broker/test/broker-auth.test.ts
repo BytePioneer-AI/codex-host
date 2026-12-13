@@ -6,6 +6,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import {
+  HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE,
   harnessIdSchema,
   type HarnessAccountSnapshot,
   type HarnessAuthParams,
@@ -248,6 +249,216 @@ describe("harness-broker auth forwarding", () => {
       await server.close();
       expect(cancelled).toContain("login-close");
     } finally {
+      await client.close();
+    }
+  });
+
+  it("preserves -32089 external-client conflict codes across auth handle and preflightMutation", async () => {
+    const paths = await fixturePaths();
+    const base = new FakeHarnessAdapter(harnessIdSchema.parse("antigravity"));
+    const preflightMutation = vi.fn(async (params: HarnessAuthParams) => {
+      if (params.action === "switchAccount" && !params.force) {
+        throw Object.assign(new Error("External Antigravity client is active"), {
+          code: HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE,
+        });
+      }
+    });
+    const authHandle = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.action === "logout" && !params.force) {
+        throw Object.assign(new Error("External Antigravity writer active during logout"), {
+          code: HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE,
+        });
+      }
+      return {
+        harnessId: harnessIdSchema.parse("antigravity"),
+        mode: "single-slot",
+        authenticated: true,
+        accounts: [],
+        methods: [],
+      };
+    });
+    Object.assign(base, {
+      auth: { handle: authHandle, preflightMutation },
+    });
+
+    const server = await startHarnessBrokerServer({ ...paths, adapter: base });
+    servers.push(server);
+
+    const client = new BrokeredHarnessAdapter({
+      harnessId: "antigravity",
+      descriptorPath: paths.descriptorPath,
+      startBroker: false,
+      auth: true,
+    });
+    try {
+      await expect(
+        client.auth!.preflightMutation?.({
+          harnessId: harnessIdSchema.parse("antigravity"),
+          action: "switchAccount",
+          accountId: "slot-2",
+        }),
+      ).rejects.toMatchObject({
+        code: HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE,
+        message: "External Antigravity client is active",
+      });
+
+      await expect(
+        client.auth!.preflightMutation?.({
+          harnessId: harnessIdSchema.parse("antigravity"),
+          action: "switchAccount",
+          accountId: "slot-2",
+          force: true,
+        }),
+      ).resolves.toBeUndefined();
+
+      await expect(
+        client.auth!.handle({
+          harnessId: harnessIdSchema.parse("antigravity"),
+          action: "logout",
+        }),
+      ).rejects.toMatchObject({
+        code: HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE,
+        message: "External Antigravity writer active during logout",
+      });
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("does not let read-only status polls from another client hijack activeAuthLogins ownership", async () => {
+    const paths = await fixturePaths();
+    const cancelled: string[] = [];
+    let activeLoginId: string | undefined;
+    const base = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
+    Object.assign(base, {
+      auth: {
+        handle: async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+          if (params.action === "loginStart") {
+            activeLoginId = "login-owned-by-client-a";
+            return waitingStatus(activeLoginId);
+          }
+          if (params.action === "loginCancel") {
+            cancelled.push(params.loginId);
+            activeLoginId = undefined;
+            return {
+              harnessId: harnessIdSchema.parse("claude-code"),
+              mode: "single-slot",
+              authenticated: false,
+              accounts: [],
+              methods: [],
+            };
+          }
+          return {
+            harnessId: harnessIdSchema.parse("claude-code"),
+            mode: "single-slot",
+            authenticated: false,
+            accounts: [],
+            methods: [],
+            ...(activeLoginId ? { activeLogin: waitingStatus(activeLoginId).activeLogin } : {}),
+          };
+        },
+      },
+    });
+
+    const server = await startHarnessBrokerServer({ ...paths, adapter: base });
+    servers.push(server);
+
+    const clientA = new BrokeredHarnessAdapter({
+      harnessId: "claude-code",
+      descriptorPath: paths.descriptorPath,
+      startBroker: false,
+      auth: true,
+    });
+    const clientB = new BrokeredHarnessAdapter({
+      harnessId: "claude-code",
+      descriptorPath: paths.descriptorPath,
+      startBroker: false,
+      auth: true,
+    });
+    try {
+      const started = await clientA.auth!.handle({
+        harnessId: harnessIdSchema.parse("claude-code"),
+        action: "loginStart",
+        methodId: "oauth",
+      });
+      expect(started.activeLogin?.loginId).toBe("login-owned-by-client-a");
+
+      // Second client reads status while login is active, then disconnects.
+      const polled = await clientB.auth!.handle({
+        harnessId: harnessIdSchema.parse("claude-code"),
+        action: "status",
+      });
+      expect(polled.activeLogin?.loginId).toBe("login-owned-by-client-a");
+      await clientB.close();
+      await new Promise((resolve) => setTimeout(resolve, 40));
+
+      // Closing the read-only client must NOT cancel clientA's active login.
+      expect(cancelled).toEqual([]);
+    } finally {
+      await clientB.close();
+      await clientA.close();
+    }
+
+    // Closing the owning client cancels the active login.
+    await vi.waitFor(() => {
+      expect(cancelled).toContain("login-owned-by-client-a");
+    });
+  });
+
+  it("uses the extended mutation timeout budget for status({ refresh: true })", async () => {
+    const paths = await fixturePaths();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const base = new FakeHarnessAdapter(harnessIdSchema.parse("antigravity"));
+    Object.assign(base, {
+      auth: {
+        handle: async (): Promise<HarnessAuthStatus> => {
+          entered.resolve();
+          await release.promise;
+          return {
+            harnessId: harnessIdSchema.parse("antigravity"),
+            mode: "single-slot",
+            authenticated: true,
+            accounts: [],
+            methods: [],
+          };
+        },
+      },
+    });
+
+    const server = await startHarnessBrokerServer({ ...paths, adapter: base });
+    servers.push(server);
+
+    const client = new BrokeredHarnessAdapter({
+      harnessId: "antigravity",
+      descriptorPath: paths.descriptorPath,
+      startBroker: false,
+      auth: true,
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const settled = vi.fn();
+      const rejected = vi.fn();
+      const pending = client.auth!.handle({
+        harnessId: harnessIdSchema.parse("antigravity"),
+        action: "status",
+        refresh: true,
+      });
+      const observed = pending.then(settled, rejected);
+      await entered.promise;
+
+      // Must survive beyond the default 15s request timeout (e.g. 20s standby quota probe).
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(settled).not.toHaveBeenCalled();
+      expect(rejected).not.toHaveBeenCalled();
+
+      release.resolve();
+      await observed;
+      expect(settled).toHaveBeenCalledTimes(1);
+      expect(rejected).not.toHaveBeenCalled();
+    } finally {
+      release.resolve();
+      vi.useRealTimers();
       await client.close();
     }
   });

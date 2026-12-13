@@ -51,7 +51,7 @@
 | `grok` | `single-slot` | `device-code`、`secret-form`（`XAI_API_KEY`） | OAuth 与 `XAI_API_KEY` 严格互斥；切号/登出同步清空 `#credits` |
 | `doubao` | `single-slot` | `qr-image`（`doubao login --qr=png`） | 换号前先 `doubao logout`；清空 `#inspections` 全部键 |
 | `opencode` | `coexistence` | v2 SDK `browser-oauth` / `device-code` / `secret-form` | OAuth 期间保活单一 `V2Connection` 并等待配置插件就绪 |
-| `hermes` | `coexistence` | `browser-oauth`（含 Google AI Ultra）、`device-code`、`secret-form`（Python stdin） | 保留既有 `HERMES_SOLSTICE_METHOD` 兼容；排空 `#gatewayPool` 与检查缓存 |
+| `hermes` | `coexistence` | `browser-oauth`（含 Google AI Ultra）、`device-code`、`secret-form`（Python stdin） | 统一走 `HARNESS_AUTH_METHOD`；排空 `#gatewayPool` 与检查缓存 |
 | `pi` | `coexistence` | 动态加载原生 `ModelRuntime.login`/`logout`（OAuth + API Key） | 委派 `codexhost-account-*` 移除给 `credentialImports`；清空 `#inspectionInFlight` |
 | `omp` | `coexistence` | `secret-form`（经 `omp auth import -` stdin） | 绝不直写加密 `agent.db`；只读解析 `omp auth export` 非密元数据 |
 | `qwen-code` | `single-slot` | `secret-form`（5 档百炼 / DashScope / OpenAI 兼容预设） | 冲突环境变量显式设空串避免 `@qwen-code/sdk` 从宿主环境复活旧 Key |

@@ -64,7 +64,6 @@ export const CONSOLE_HOST_METHODS = Object.freeze([
   "codexhost/harness/accounts/inspect",
   "codexhost/harness/credential-imports",
   HARNESS_AUTH_METHOD,
-  "codexhost/harness/hermes/solstice",
   "codexhost/harness/session-import/sources",
   "codexhost/harness/session-import/list",
   "codexhost/harness/session-import/import",

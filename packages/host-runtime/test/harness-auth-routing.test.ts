@@ -8,7 +8,7 @@ import {
   HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE,
   HARNESS_AUTH_METHOD,
   HARNESS_INSPECTION_CHANGED_METHOD,
-  HERMES_SOLSTICE_METHOD,
+  LOADED_SESSIONS_METHOD,
   harnessIdSchema,
   type HarnessAuthParams,
   type HarnessAuthStatus,
@@ -20,10 +20,12 @@ import { HarnessAccountInspectionCache } from "../src/harness-accounts.js";
 import { installedHarnessPluginOptions } from "../src/installed-harness-plugins.js";
 import {
   createFixture,
+  requestId,
   startPiThread,
   startPiTurn,
   stopFixture,
   turnEvent,
+  writeRequest,
 } from "./app-server-host-fixture.js";
 
 const tempDirs: string[] = [];
@@ -295,13 +297,6 @@ describe("Host HARNESS_AUTH_METHOD routing", () => {
           accountId: "slot-2",
         }),
       ).toMatchObject({ error: { code: HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE } });
-
-      // Legacy HERMES_SOLSTICE_METHOD remains untouched.
-      expect(
-        await fixture.host.handleConsoleRequest(HERMES_SOLSTICE_METHOD, { action: "status" }),
-      ).toMatchObject({
-        result: { phase: "unavailable", pluginInstalled: false, authenticated: false },
-      });
     } finally {
       await stopFixture(fixture);
     }
@@ -309,8 +304,13 @@ describe("Host HARNESS_AUTH_METHOD routing", () => {
 
   it("interrupts active turns and releases sessions before switchAccount while keeping persisted threads", async () => {
     const fixture = createFixture();
+    const order: string[] = [];
+    const preflightMutation = vi.fn(async () => {
+      order.push("preflight");
+    });
     const authHandle = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
       if (params.action === "switchAccount") {
+        order.push("switchAccount");
         return {
           harnessId: harnessIdSchema.parse("pi"),
           mode: "single-slot",
@@ -331,11 +331,29 @@ describe("Host HARNESS_AUTH_METHOD routing", () => {
         harnessId: harnessIdSchema.parse("pi"),
         mode: "single-slot",
         authenticated: true,
-        accounts: [],
+        activeAccountId: "slot-a",
+        accounts: [
+          {
+            id: "slot-a",
+            label: "Account A",
+            authKind: "oauth",
+            active: true,
+            switchable: false,
+          },
+          {
+            id: "slot-b",
+            label: "Account B",
+            authKind: "oauth",
+            active: false,
+            switchable: true,
+          },
+        ],
         methods: [],
       };
     });
-    Object.assign(fixture.adapter, { auth: { handle: authHandle } });
+    Object.assign(fixture.adapter, {
+      auth: { handle: authHandle, preflightMutation },
+    });
 
     try {
       const threadId = await startPiThread(fixture);
@@ -357,6 +375,10 @@ describe("Host HARNESS_AUTH_METHOD routing", () => {
           interruptedTurnCount: 1,
         },
       });
+      expect(preflightMutation).toHaveBeenCalledWith(
+        expect.objectContaining({ action: "switchAccount", accountId: "slot-b" }),
+      );
+      expect(order).toEqual(["preflight", "switchAccount"]);
       expect(authHandle).toHaveBeenCalledWith(
         expect.objectContaining({ action: "switchAccount", accountId: "slot-b" }),
       );
@@ -366,6 +388,178 @@ describe("Host HARNESS_AUTH_METHOD routing", () => {
       });
       expect(await fixture.mappingStore.getThread(threadId)).toBeDefined();
     } finally {
+      await stopFixture(fixture);
+    }
+  });
+
+  it("does not interrupt active turns when preflight rejects or mutation is gated out by status", async () => {
+    const fixture = createFixture();
+    let currentStatus: HarnessAuthStatus = {
+      harnessId: harnessIdSchema.parse("pi"),
+      mode: "single-slot",
+      authenticated: true,
+      activeAccountId: "slot-a",
+      accounts: [
+        { id: "slot-a", label: "Account A", authKind: "oauth", active: true, switchable: false },
+        { id: "slot-b", label: "Account B", authKind: "oauth", active: false, switchable: true },
+        { id: "slot-c", label: "Account C", authKind: "oauth", active: false, switchable: false },
+      ],
+      methods: [],
+    };
+    const preflightMutation = vi.fn(async () => {
+      throw Object.assign(new Error("External client writer is active"), {
+        code: HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE,
+      });
+    });
+    const authHandle = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.action === "status") return currentStatus;
+      return currentStatus;
+    });
+    Object.assign(fixture.adapter, {
+      auth: { handle: authHandle, preflightMutation },
+    });
+
+    try {
+      const threadId = await startPiThread(fixture);
+      const turnId = await startPiTurn(fixture, threadId, 2);
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/started", turnId));
+      const session = fixture.adapter.sessions[0]!;
+
+      // 1. preflightMutation rejects with -32089 -> turn remains running (sessionBusy), session stays open.
+      expect(
+        await fixture.host.handleConsoleRequest(HARNESS_AUTH_METHOD, {
+          harnessId: "pi",
+          action: "switchAccount",
+          accountId: "slot-b",
+        }),
+      ).toMatchObject({ error: { code: HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE } });
+      expect(await session.readSnapshot()).toMatchObject({
+        ok: false,
+        error: { code: "sessionBusy" },
+      });
+
+      // 2. Target account missing / already active / not switchable -> skips preflight & session interrupt.
+      preflightMutation.mockClear();
+      for (const accountId of ["missing-slot", "slot-a", "slot-c"]) {
+        expect(
+          await fixture.host.handleConsoleRequest(HARNESS_AUTH_METHOD, {
+            harnessId: "pi",
+            action: "switchAccount",
+            accountId,
+          }),
+        ).toMatchObject({ result: { harnessId: "pi" } });
+        expect(preflightMutation).not.toHaveBeenCalled();
+        expect(await session.readSnapshot()).toMatchObject({
+          ok: false,
+          error: { code: "sessionBusy" },
+        });
+      }
+
+      // 3. Coexistence mode -> skips session interrupt.
+      currentStatus = {
+        ...currentStatus,
+        mode: "coexistence",
+      };
+      expect(
+        await fixture.host.handleConsoleRequest(HARNESS_AUTH_METHOD, {
+          harnessId: "pi",
+          action: "switchAccount",
+          accountId: "slot-b",
+        }),
+      ).toMatchObject({ result: { mode: "coexistence" } });
+      expect(preflightMutation).not.toHaveBeenCalled();
+      expect(await session.readSnapshot()).toMatchObject({
+        ok: false,
+        error: { code: "sessionBusy" },
+      });
+
+      // 4. Logout without accountId when !authenticated -> skips session interrupt.
+      currentStatus = {
+        ...currentStatus,
+        mode: "single-slot",
+        authenticated: false,
+      };
+      expect(
+        await fixture.host.handleConsoleRequest(HARNESS_AUTH_METHOD, {
+          harnessId: "pi",
+          action: "logout",
+        }),
+      ).toMatchObject({ result: { authenticated: false } });
+      expect(preflightMutation).not.toHaveBeenCalled();
+      expect(await session.readSnapshot()).toMatchObject({
+        ok: false,
+        error: { code: "sessionBusy" },
+      });
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
+  it("aborts credential swap when session release fails with ExternalSessionReleaseError", async () => {
+    const fixture = createFixture();
+    const authHandle = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.action === "status") {
+        return {
+          harnessId: harnessIdSchema.parse("pi"),
+          mode: "single-slot",
+          authenticated: true,
+          activeAccountId: "slot-a",
+          accounts: [
+            { id: "slot-a", label: "A", authKind: "oauth", active: true, switchable: false },
+            { id: "slot-b", label: "B", authKind: "oauth", active: false, switchable: true },
+          ],
+          methods: [],
+        };
+      }
+      return {
+        harnessId: harnessIdSchema.parse("pi"),
+        mode: "single-slot",
+        authenticated: true,
+        activeAccountId: "slot-b",
+        accounts: [{ id: "slot-b", label: "B", authKind: "oauth", active: true }],
+        methods: [],
+      };
+    });
+    Object.assign(fixture.adapter, { auth: { handle: authHandle } });
+
+    let failClose = true;
+    try {
+      const threadId = await startPiThread(fixture);
+      const turnId = await startPiTurn(fixture, threadId, 2);
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/started", turnId));
+      const session = fixture.adapter.sessions[0]!;
+      session.succeedTurn();
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
+      const originalClose = session.close.bind(session);
+      session.close = async () => {
+        if (failClose) throw new Error("CLI refused to exit");
+        return originalClose();
+      };
+
+      const response = await fixture.host.handleConsoleRequest(HARNESS_AUTH_METHOD, {
+        harnessId: "pi",
+        action: "switchAccount",
+        accountId: "slot-b",
+      });
+
+      expect(response).toMatchObject({
+        error: {
+          code: -32077,
+          message: expect.stringContaining("External Session shutdown could not be confirmed"),
+        },
+      });
+      // adapter.auth.handle must NOT have been called with switchAccount after release failure.
+      expect(authHandle).not.toHaveBeenCalledWith(
+        expect.objectContaining({ action: "switchAccount" }),
+      );
+      // Session remains loaded (not detached) while release is unconfirmed.
+      writeRequest(fixture.desktopInput, { id: 3, method: LOADED_SESSIONS_METHOD, params: {} });
+      const loaded = await fixture.collector.waitFor((message) => requestId(message, 3));
+      expect(loaded).toMatchObject({
+        result: [expect.objectContaining({ threadId })],
+      });
+    } finally {
+      failClose = false;
       await stopFixture(fixture);
     }
   });

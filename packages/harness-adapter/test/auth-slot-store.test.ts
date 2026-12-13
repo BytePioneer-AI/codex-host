@@ -188,6 +188,19 @@ describe("AuthSlotStore", () => {
     await Promise.all([first, second]);
     expect(events).toEqual(["start-1", "end-1", "start-2", "end-2"]);
   });
+
+  it.each(["../escape", "/abs/path", "foo/bar", "codex", "Invalid_Upper", ".."])(
+    "rejects unsafe or reserved harnessId %s in createAuthSlotStore",
+    async (badHarnessId) => {
+      const root = await makeTempDir("cx-auth-bad-id-");
+      expect(() =>
+        createAuthSlotStore({
+          harnessId: harnessIdSchema.parse(badHarnessId),
+          authSlotsDir: path.join(root, "auth-slots"),
+        }),
+      ).toThrow();
+    },
+  );
 });
 
 describe("validateLoopbackCallbackUrl", () => {

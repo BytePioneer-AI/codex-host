@@ -532,6 +532,9 @@ export function createAccountsSettingsPage(
                 authByHarness.set(candidate.id, next);
                 writeHarnessAuthCachedStatus(document, "local", candidate.id, next, false);
                 changed = true;
+                const availablePicker = pickerCandidates();
+                addAccountBtn.hidden = !getClient()?.harnessAuth || availablePicker.length === 0;
+                openDialog?.updateCandidates(availablePicker);
               } catch (error) {
                 if (context.signal.aborted) return;
                 if (isHarnessAuthUnavailableError(error)) {
@@ -539,6 +542,9 @@ export function createAccountsSettingsPage(
                   authByHarness.delete(candidate.id);
                   writeHarnessAuthCachedStatus(document, "local", candidate.id, null, true);
                   changed = true;
+                  const availablePicker = pickerCandidates();
+                  addAccountBtn.hidden = !getClient()?.harnessAuth || availablePicker.length === 0;
+                  openDialog?.updateCandidates(availablePicker);
                 }
               }
             }),
@@ -1007,6 +1013,7 @@ export function createAccountsSettingsPage(
         const allExternalRows = buildExternalRows();
         const availablePicker = pickerCandidates();
         addAccountBtn.hidden = !getClient()?.harnessAuth || availablePicker.length === 0;
+        openDialog?.updateCandidates(availablePicker);
 
         const totalAccounts = accounts.length + allExternalRows.length;
         connectedCount.textContent =

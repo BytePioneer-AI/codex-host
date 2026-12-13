@@ -554,6 +554,7 @@ function methodHintLabel(status: HarnessAuthStatus, messages: HarnessAuthMessage
 
 export interface AddAccountDialogHandle {
   close(): void;
+  updateCandidates(candidates: readonly AccountsAuthPickerCandidate[]): void;
 }
 
 /**
@@ -583,6 +584,8 @@ export function openAddAccountDialog(options: {
   dialog.dataset.accountsAddDialog = "true";
   dialog.setAttribute("aria-label", messages.pickerTitle);
 
+  let currentCandidates: readonly AccountsAuthPickerCandidate[] = options.candidates;
+  let rerenderPickerList: (() => void) | null = null;
   let activePanel: HarnessAuthPanelHandle | null = null;
   let activePanelController: AbortController | null = null;
   let selectedCandidate: AccountsAuthPickerCandidate | null =
@@ -603,6 +606,7 @@ export function openAddAccountDialog(options: {
   const close = (): void => {
     if (closed) return;
     closed = true;
+    rerenderPickerList = null;
     disposePanel();
     if (dialog.open) dialog.close();
     dialog.remove();
@@ -615,7 +619,7 @@ export function openAddAccountDialog(options: {
     flat: AccountsAuthPickerCandidate[];
   } => {
     const q = query.trim().toLocaleLowerCase();
-    const matched = options.candidates.filter((c) => {
+    const matched = currentCandidates.filter((c) => {
       if (!q) return true;
       const hint = methodHintLabel(c.status, messages) ?? "";
       return `${c.name} ${c.id} ${hint}`.toLocaleLowerCase().includes(q);
@@ -682,7 +686,7 @@ export function openAddAccountDialog(options: {
         const empty = document.createElement("div");
         empty.className = "accounts-cmd__empty";
         empty.textContent =
-          options.candidates.length === 0 ? messages.pickerNoCandidates : messages.pickerEmpty;
+          currentCandidates.length === 0 ? messages.pickerNoCandidates : messages.pickerEmpty;
         listEl.append(empty);
         return;
       }
@@ -816,12 +820,14 @@ export function openAddAccountDialog(options: {
       }
     });
 
+    rerenderPickerList = renderList;
     renderList();
     dialog.append(searchRow, listEl, footer);
     searchInput.focus?.();
   };
 
   const renderAuthStep = (candidate: AccountsAuthPickerCandidate): void => {
+    rerenderPickerList = null;
     disposePanel();
     dialog.replaceChildren();
     dialog.dataset.accountsDialogStep = "auth";
@@ -929,9 +935,17 @@ export function openAddAccountDialog(options: {
   });
   signal.addEventListener("abort", () => close(), { once: true });
 
+  const updateCandidates = (nextCandidates: readonly AccountsAuthPickerCandidate[]): void => {
+    if (closed) return;
+    currentCandidates = nextCandidates;
+    if (!selectedCandidate) {
+      rerenderPickerList?.();
+    }
+  };
+
   root.append(dialog);
   render();
   if (typeof dialog.showModal === "function") dialog.showModal();
 
-  return { close };
+  return { close, updateCandidates };
 }

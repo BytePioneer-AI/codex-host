@@ -817,10 +817,18 @@ export function renderExternalAccountGroup(
   nameEl.translate = false;
   titleWrap.append(nameEl);
 
-  const sharedProvider = items.find((entry) =>
-    shouldShowProvider(entry.provider, lead.harnessName, null),
-  )?.provider;
-  if (sharedProvider) {
+  const distinctProviders = new Map<string, string>();
+  for (const entry of items) {
+    const raw = entry.provider?.trim();
+    if (!raw) continue;
+    const normalized = raw.toLocaleLowerCase();
+    if (!distinctProviders.has(normalized)) {
+      distinctProviders.set(normalized, raw);
+    }
+  }
+  const sharedProvider =
+    distinctProviders.size === 1 ? [...distinctProviders.values()][0] : undefined;
+  if (sharedProvider && shouldShowProvider(sharedProvider, lead.harnessName, null)) {
     const providerEl = document.createElement("span");
     providerEl.className = "settings-account-group__provider";
     providerEl.textContent = sharedProvider;

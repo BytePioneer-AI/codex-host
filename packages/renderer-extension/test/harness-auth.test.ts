@@ -1668,4 +1668,150 @@ describe("Harness Auth client bridge and unified UI", () => {
     cleanup?.();
     controller.abort();
   });
+
+  it("updates an open Add Account picker as slower probes resolve and hides divergent group providers", async () => {
+    const doc = makeDoc("accounts-picker-live-update");
+    const content = doc.createElement("div");
+    doc.body.append(content);
+    const controller = new AbortController();
+
+    let resolvePi!: (status: HarnessAuthStatus) => void;
+    const piPending = new Promise<HarnessAuthStatus>((resolve) => {
+      resolvePi = resolve;
+    });
+
+    const harnessAuth = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.harnessId === "pi") {
+        return piPending;
+      }
+      return {
+        harnessId: "antigravity" as HarnessId,
+        mode: "single-slot",
+        authenticated: true,
+        activeAccountId: "ag-1",
+        accounts: [
+          {
+            id: "ag-1",
+            label: "a@example.com",
+            email: "a@example.com",
+            provider: "google",
+            active: true,
+          },
+          {
+            id: "ag-2",
+            label: "b@example.com",
+            email: "b@example.com",
+            provider: "google",
+            active: false,
+          },
+        ],
+        methods: [{ id: "agy-oauth", label: "Google", primitive: "browser-oauth" }],
+      };
+    });
+
+    const page = createAccountsSettingsPage(
+      rendererSettingsMessages("zh-CN"),
+      () => ({
+        listCodexAccounts: vi.fn(async () => ({
+          version: 2 as const,
+          accounts: [],
+          currentAccountId: null,
+          phase: "ready" as const,
+          revision: 1,
+          instanceId: "host-1",
+        })),
+        listHarnessAccountSources: vi.fn(async () => ({
+          sources: [
+            { harnessId: "antigravity" as HarnessId, harnessName: "Antigravity CLI" },
+            { harnessId: "pi" as HarnessId, harnessName: "Pi" },
+          ],
+        })),
+        inspectHarnessAccount: vi.fn(async () => ({ account: null })),
+        listHarnessPlugins: vi.fn(async () => ({ plugins: [] })),
+        harnessAuth,
+      }),
+      () => ({
+        snapshot: () => ({
+          adapter: { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+          hosts: [
+            {
+              hostId: "local",
+              label: "Local",
+              connected: true,
+              state: "ready",
+              agents: [
+                { agent: "antigravity", availability: "available" as const, error: null },
+                { agent: "pi", availability: "available" as const, error: null },
+              ],
+            },
+          ],
+        }),
+        refresh: async () => undefined,
+        subscribe: () => () => undefined,
+      }),
+    );
+
+    const cleanup = page.mount({
+      content,
+      signal: controller.signal,
+      runLatest: async (task, handlers) => {
+        try {
+          handlers.success(await task());
+        } catch (error) {
+          handlers.failure(error);
+        }
+      },
+    });
+
+    // Wait for fast Antigravity probe so + 添加账号 becomes visible while Pi is still pending.
+    let addBtn: HTMLButtonElement | null = null;
+    await vi.waitFor(() => {
+      addBtn =
+        [...content.querySelectorAll<HTMLButtonElement>("button")].find((btn) =>
+          btn.textContent?.includes("添加账号"),
+        ) ?? null;
+      expect(addBtn && !addBtn.hidden).toBe(true);
+    });
+
+    addBtn!.click();
+    const dialog = content.querySelector<HTMLDialogElement>(
+      'dialog[data-accounts-add-dialog="true"]',
+    );
+    expect(dialog).toBeTruthy();
+    expect(dialog!.querySelector('[data-accounts-picker-harness="antigravity"]')).toBeTruthy();
+    expect(dialog!.querySelector('[data-accounts-picker-harness="pi"]')).toBeNull();
+
+    // Now resolve Pi while the picker dialog is still open with multiple distinct providers.
+    resolvePi({
+      harnessId: "pi" as HarnessId,
+      mode: "coexistence",
+      authenticated: true,
+      accounts: [
+        { id: "pi:anthropic", label: "Anthropic", provider: "anthropic", active: false },
+        { id: "pi:deepseek", label: "DeepSeek", provider: "deepseek", active: false },
+      ],
+      methods: [{ id: "api-key", label: "API Key", primitive: "secret-form" }],
+    });
+
+    await vi.waitFor(() => {
+      expect(dialog!.querySelector('[data-accounts-picker-harness="pi"]')).toBeTruthy();
+    });
+
+    dialog!.querySelector<HTMLButtonElement>(".accounts-cmd__close")!.click();
+
+    await vi.waitFor(() => {
+      const agyGroup = content.querySelector('[data-harness-group="antigravity"]');
+      const piGroup = content.querySelector('[data-harness-group="pi"]');
+      expect(agyGroup?.querySelector(".settings-account-group__provider")?.textContent).toBe(
+        "google",
+      );
+      expect(piGroup).toBeTruthy();
+      expect(piGroup?.querySelector(".settings-account-group__provider")).toBeNull();
+    });
+
+    clearAccountsPageSnapshot(doc);
+    clearPausedAccountProbes(doc);
+    cleanup?.();
+    controller.abort();
+  });
 });

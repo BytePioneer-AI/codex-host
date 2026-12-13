@@ -542,7 +542,7 @@ Mermaid 按需从本地静态资源加载，不依赖 CDN；使用严格安全�
 
 默认根目录仍对齐本机 Codex 26.1007.21159 的策略：Host 用户的 `~/Documents/Codex`，其下按 `<本地日期>/<提示词命名>/` 分配；取前六个 ASCII 字母/数字词、最多 80 字符，不能生成名称时用 `new-chat`，冲突先用 `-2` 至 `-100`，再尝试随机后缀，独占创建而非复用/覆盖目录。会话目录内创建 `outputs/` 与 `work/`，**实际 cwd 是会话目录本身，不是 `work/`**；子目录创建失败时沿用会话目录作为输出位置。
 
-可在「设置 → 通用设置 → 高级设置」查看、选择、保存或恢复无项目会话的默认根目录。该区域默认折叠；目录设置保存在执行 Host 的 `CODEXHOST_DATA_DIR/projectless-workspace-settings-v1.json`，未显式设置数据目录时保存在同一 Host 环境 home 下的 `~/.codexhost/projectless-workspace-settings-v1.json`。恢复默认会删除该偏好文件并重新使用上述默认根目录。
+可在「设置 → 通用设置 → 高级设置」查看、选择、保存或恢复无项目会话的默认根目录。该区域默认折叠；目录设置保存在执行 Host 的 `CODEXHOST_DATA_DIR/projectless-workspace-settings-v1.json`，未显式设置数据目录时保存在同一 Host 环境 home 下的 `~/.codexhost/projectless-workspace-settings-v1.json`。保存自定义目录前，Host 会在其中创建并移除一个临时空目录，任一步失败都不会替换原设置。读取设置失败时可重试或恢复默认。恢复默认会删除该偏好文件并重新使用上述默认根目录。
 
 目录变更只影响随后新建的无项目会话；不会更改既有 Thread 的 `cwd`，不会迁移、重命名或清理既有会话及其产物，也不会把生成目录注册为项目。该设置不读取或修改 Electron 私有的 `projectlessWorkspaceRoot` 设置。
 

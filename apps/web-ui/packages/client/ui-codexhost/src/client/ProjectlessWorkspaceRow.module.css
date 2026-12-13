@@ -92,6 +92,12 @@
   background: color-mix(in srgb, var(--dsw-alias-label-primary) 2%, transparent);
 }
 
+@media (pointer: coarse) {
+  .actions > button {
+    min-height: 44px;
+  }
+}
+
 @media (max-width: 640px) {
   .row {
     gap: 10px;

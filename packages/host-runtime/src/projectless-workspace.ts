@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { constants } from "node:fs";
-import { access, lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import {
@@ -86,9 +85,14 @@ export class ProjectlessWorkspaceSettingsStore {
     if (metadata === undefined || !metadata.isDirectory() || metadata.isSymbolicLink()) {
       throw new Error("The projectless workspace root must be an existing real folder");
     }
-    await access(normalized, constants.W_OK).catch(() => {
-      throw new Error("The projectless workspace root is not writable");
-    });
+    try {
+      const probe = await mkdtemp(path.join(normalized, ".codexhost-probe-"));
+      await rmdir(probe);
+    } catch (cause) {
+      throw new Error("Could not create and remove a folder in the projectless workspace root", {
+        cause,
+      });
+    }
     await mkdir(path.dirname(this.#file), { recursive: true, mode: 0o700 });
     const temporary = `${this.#file}.${randomUUID()}.tmp`;
     try {

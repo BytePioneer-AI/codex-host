@@ -132,7 +132,7 @@ export function ProjectlessWorkspaceRow({
         </div>
         <div className={css.actions}>
           {settings === null && !loading ? (
-            <Button variant="outline" size="sm" onClick={load}>
+            <Button variant="outline" size="sm" disabled={saving} onClick={load}>
               {t("projectlessWorkspace.retry")}
             </Button>
           ) : (
@@ -150,7 +150,7 @@ export function ProjectlessWorkspaceRow({
               {t(browsing ? "projectlessWorkspace.cancel" : "projectlessWorkspace.choose")}
             </Button>
           )}
-          {settings?.root && (
+          {!loading && !usingDefault && (
             <Button
               variant="ghost"
               size="sm"

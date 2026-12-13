@@ -295,6 +295,12 @@ export function projectPersonalCodingPlanQuota(
   return parsed.success ? parsed.data : null;
 }
 
+export interface PersonalCodingPlanQuotaOutcome {
+  snapshot: HarnessAccountSnapshot | null;
+  /** True only when exchanging a project credential was forbidden; see `quotaSnapshotOutcome`. */
+  skippedForCredentialRefresh: boolean;
+}
+
 /** Per-transport account scope. Keys stay in local reads and are never part of the CLI overlay. */
 export class PersonalCodingPlanAccount {
   #authorized = new Map<string, { family: Family; account: string }>();
@@ -439,13 +445,6 @@ export class PersonalCodingPlanAccount {
     }
   }
 
-  /**
-   * Read-only quota for the currently selected Personal Coding Plan. The key is sent
-   * only to this family's own business origin, never follows a redirect, and is
-   * rechecked against the account after the response so a Desktop account switch
-   * cannot surface the previous account's quota. Returns null when the plan is not
-   * the current selection or the endpoint reports no usable windows.
-   */
   async quotaSnapshot(
     providerId: string,
     accountType: string,
@@ -457,11 +456,41 @@ export class PersonalCodingPlanAccount {
       timeoutMs?: number;
     } = {},
   ): Promise<HarnessAccountSnapshot | null> {
+    return (await this.quotaSnapshotOutcome(providerId, accountType, existingCredential, options))
+      .snapshot;
+  }
+
+  /**
+   * Read-only quota for the currently selected Personal Coding Plan. The key is sent
+   * only to this family's own business origin, never follows a redirect, and is
+   * rechecked against the account after the response so a Desktop account switch
+   * cannot surface the previous account's quota. Returns null when the plan is not
+   * the current selection or the endpoint reports no usable windows.
+   * `skippedForCredentialRefresh` is true only when the plan is current and
+   * credentialed but a project-token exchange was forbidden; every other null
+   * (not selected, missing credential, failed or rejected query) invalidates a
+   * cached snapshot held by the caller.
+   */
+  async quotaSnapshotOutcome(
+    providerId: string,
+    accountType: string,
+    existingCredential?: CredentialReader,
+    options: {
+      fetch?: typeof fetch;
+      signal?: AbortSignal;
+      allowCredentialRefresh?: boolean;
+      timeoutMs?: number;
+    } = {},
+  ): Promise<PersonalCodingPlanQuotaOutcome> {
+    const skipped = (skippedForCredentialRefresh: boolean): PersonalCodingPlanQuotaOutcome => ({
+      snapshot: null,
+      skippedForCredentialRefresh,
+    });
     try {
       const family = familySchema.parse(accountType);
       const context = await this.#context(providerId, family, existingCredential);
-      if (!context?.current || (!context.project && !context.apiKey)) return null;
-      if (context.project && options.allowCredentialRefresh === false) return null;
+      if (!context?.current || (!context.project && !context.apiKey)) return skipped(false);
+      if (context.project && options.allowCredentialRefresh === false) return skipped(true);
       // One deadline covers the token exchange and the quota GET together, so the
       // pair cannot outlive the Host-side inspection budget.
       const timeoutMs =
@@ -491,7 +520,7 @@ export class PersonalCodingPlanAccount {
           signal,
         },
       );
-      if (!response.ok) return null;
+      if (!response.ok) return skipped(false);
       const payload: unknown = await response.json();
       const after = await this.#context(providerId, family);
       if (
@@ -501,10 +530,13 @@ export class PersonalCodingPlanAccount {
         after.apiKey !== context.apiKey ||
         JSON.stringify(after.project) !== JSON.stringify(context.project)
       )
-        return null;
-      return projectPersonalCodingPlanQuota(payload, family === "zai" ? "Z.AI" : "BigModel");
+        return skipped(false);
+      return {
+        snapshot: projectPersonalCodingPlanQuota(payload, family === "zai" ? "Z.AI" : "BigModel"),
+        skippedForCredentialRefresh: false,
+      };
     } catch {
-      return null;
+      return skipped(false);
     }
   }
 

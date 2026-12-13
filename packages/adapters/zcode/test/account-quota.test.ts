@@ -626,6 +626,112 @@ describe("ZcodeAccountQuota", () => {
     expect(calls.filter((call) => call.url.includes("/access_tokens"))).toHaveLength(1);
   });
 
+  it("does not let a delayed read-only Start Plan response overwrite a newer balance", async () => {
+    await writeFile(
+      path.join(installation.dataRoot, "setting.json"),
+      JSON.stringify({ providerFamilyDomain: "bigmodel" }),
+    );
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let startCalls = 0;
+    const gatedFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      calls.push({
+        url,
+        method: init?.method ?? "GET",
+        authorization: new Headers(init?.headers).get("authorization") ?? undefined,
+        deviceMid: new Headers(init?.headers).get("x-device-mid") ?? undefined,
+      });
+      if (url.includes("/api/v1/zcode-plan/billing/balance")) {
+        startCalls += 1;
+        const used = startCalls === 1 ? 30_000_000 : 270_000_000;
+        if (startCalls === 1) await gate;
+        const [primary, ...rest] = startPayload.data.balances;
+        return new Response(
+          JSON.stringify({
+            ...startPayload,
+            data: {
+              ...startPayload.data,
+              balances: [
+                { ...primary, used_units: used, remaining_units: 300_000_000 - used },
+                ...rest,
+              ],
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/monitor/usage/quota/limit"))
+        return new Response(JSON.stringify(codingPayload), { status: 200 });
+      throw new Error(`unexpected fetch ${url}`);
+    }) as typeof fetch;
+    const accountQuota = new ZcodeAccountQuota({
+      environment,
+      fetch: gatedFetch,
+      now: () => nowMs,
+      resolveInstallation: async () => installation,
+    });
+    const delayedReadOnly = accountQuota.inspectAccounts({ allowCredentialRefresh: false });
+    await vi.waitFor(() => expect(startCalls).toBe(1));
+    const fresh = await accountQuota.inspectAccounts();
+    expect(fresh[0]?.credits?.usedPercent).toBeCloseTo(90);
+    expect(accountQuota.credits()?.usedPercent).toBeCloseTo(90);
+    release();
+    await delayedReadOnly;
+    expect(accountQuota.credits()?.usedPercent).toBeCloseTo(90);
+    expect((await accountQuota.refreshCredits())?.usedPercent).toBeCloseTo(90);
+  });
+
+  it("drops the cached Coding Plan when the connection is switched away or its credential is gone", async () => {
+    const accountQuota = quota();
+    await accountQuota.inspectAccounts();
+    expect(accountQuota.credits()?.periodType).toBe("five_hour");
+
+    await writeFile(
+      path.join(installation.dataRoot, "setting.json"),
+      JSON.stringify({ providerFamilyDomain: "bigmodel" }),
+    );
+    calls = [];
+    const afterSwitch = await accountQuota.inspectAccounts({ allowCredentialRefresh: false });
+    expect(afterSwitch.map((account) => account.plan)).toEqual(["ZCODE GLOBAL BUILD"]);
+    expect(calls.some((call) => call.url.includes("quota/limit"))).toBe(false);
+    expect(accountQuota.credits()?.periodType).toBe("unknown");
+    expect((await accountQuota.refreshCredits())?.periodType).toBe("unknown");
+
+    await writeFile(
+      path.join(installation.dataRoot, "setting.json"),
+      JSON.stringify({
+        providerFamilyDomain: "zai",
+        providerFamilyConnectionSelections: { zai: { kind: "individual-coding-plan" } },
+      }),
+    );
+    expect((await accountQuota.inspectAccounts()).map((account) => account.plan)).toEqual([
+      "pro",
+      "ZCODE GLOBAL BUILD",
+    ]);
+    expect(accountQuota.credits()?.periodType).toBe("five_hour");
+
+    await writeFile(
+      path.join(installation.dataRoot, "credentials.json"),
+      JSON.stringify({
+        "oauth:active_provider": encrypt("zai"),
+        "oauth:zai:user_info": encrypt(
+          JSON.stringify({ id: "user-1", username: "u", displayName: "U" }),
+        ),
+        zcodejwttoken: encrypt(JWT),
+      }),
+    );
+    calls = [];
+    const afterCredentialLoss = await accountQuota.inspectAccounts({
+      allowCredentialRefresh: false,
+    });
+    expect(afterCredentialLoss.map((account) => account.plan)).toEqual(["ZCODE GLOBAL BUILD"]);
+    expect(calls.some((call) => call.url.includes("quota/limit"))).toBe(false);
+    expect(accountQuota.credits()?.periodType).toBe("unknown");
+  });
+
   it("bounds the project-token exchange and the quota GET by one shared deadline", async () => {
     await writeProjectCredentials();
     const credential = await readCredentials(installation, environment);

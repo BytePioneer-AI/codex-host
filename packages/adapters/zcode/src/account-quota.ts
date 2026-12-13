@@ -11,7 +11,10 @@ import { builtinProviderConfigSchema } from "./builtin-provider-config.js";
 import { readCredentials } from "./credentials.js";
 import { resolveInstallation, type ZcodeInstallation } from "./installation.js";
 import { readLoginChannel, type CredentialReader, type LoginChannel } from "./oauth-account.js";
-import { PersonalCodingPlanAccount } from "./personal-coding-plan.js";
+import {
+  PersonalCodingPlanAccount,
+  type PersonalCodingPlanQuotaOutcome,
+} from "./personal-coding-plan.js";
 
 /** Minimum interval between Composer quota refreshes for the same ZCode account. */
 export const ZCODE_CREDITS_REFRESH_COOLDOWN_MS = 60_000;
@@ -101,6 +104,13 @@ export class ZcodeAccountQuota {
   // Keyed by credential-refresh permission: a read-only inspection must never
   // join (and thereby trigger or receive) a project-token exchange, or vice versa.
   #inflight = new Map<boolean, InflightLoad>();
+  // Loads under different permissions run in parallel against the same slots.
+  // Each network-started load takes the next sequence; a slot only accepts a
+  // commit (or a clear) from a sequence newer than its last commit, so a
+  // delayed earlier response cannot overwrite a newer cached balance.
+  #nextSequence = 0;
+  #startSequence = 0;
+  #codingSequence = 0;
   #codingPlan: PersonalCodingPlanAccount | undefined;
   #codingPlanKey: string | undefined;
 
@@ -215,6 +225,7 @@ export class ZcodeAccountQuota {
       if (!force && now() - fetchedAt < ZCODE_CREDITS_REFRESH_COOLDOWN_MS)
         return this.#cachedSnapshots();
       inflight.networkStarted = true;
+      const sequence = ++this.#nextSequence;
       // Stamped before the request so a failing endpoint is also rate limited
       // for this permission; the other permission keeps its own freshness.
       this.#fetchedAtByPermission.set(allowCredentialRefresh, now());
@@ -224,24 +235,22 @@ export class ZcodeAccountQuota {
       const signal = this.#abort.signal;
       const codingProviderId = await codingPlanProviderId(installation, family);
       const codingPlan = this.#codingPlanFor(installation);
-      // The quota GET is the only request through this fetch (a project-token
-      // exchange uses the global fetch), so any call means the Coding Plan
-      // was actually queried rather than skipped for lack of permission.
-      let codingQueried = false;
-      const codingFetch = (async (input: string | URL | Request, init?: RequestInit) => {
-        codingQueried = true;
-        return fetchImpl(input, init);
-      }) as typeof fetch;
-      const [coding, start] = await Promise.all([
+      const [codingOutcome, start] = await Promise.all([
         codingProviderId
           ? codingPlan
-              .quotaSnapshot(codingProviderId, family, credential, {
-                fetch: codingFetch,
+              .quotaSnapshotOutcome(codingProviderId, family, credential, {
+                fetch: fetchImpl,
                 signal,
                 allowCredentialRefresh,
               })
-              .catch(() => null)
-          : Promise.resolve(null),
+              .catch((): PersonalCodingPlanQuotaOutcome => ({
+                snapshot: null,
+                skippedForCredentialRefresh: false,
+              }))
+          : Promise.resolve<PersonalCodingPlanQuotaOutcome>({
+              snapshot: null,
+              skippedForCredentialRefresh: false,
+            }),
         fetchStartPlanAccountSnapshot(installation, environment, credential, channel, label, {
           fetch: fetchImpl,
           signal,
@@ -259,15 +268,25 @@ export class ZcodeAccountQuota {
       if (this.#abort.signal.aborted || this.#fingerprint !== fingerprint) return [];
       const valid = (snapshot: HarnessAccountSnapshot | null) =>
         snapshot && harnessAccountSnapshotSchema.safeParse(snapshot).success ? snapshot : undefined;
-      const codingSnapshot = valid(coding);
+      const codingSnapshot = valid(codingOutcome.snapshot);
       const startSnapshot = valid(start);
-      // Save the windows this query actually fetched. Only an unqueried
-      // Coding Plan (a project token would need a forbidden exchange) keeps
-      // its cached snapshot; a queried Coding Plan with no result drops it.
-      this.#startSnapshot = startSnapshot;
-      if (codingSnapshot) this.#codingSnapshot = codingSnapshot;
-      else if (allowCredentialRefresh || codingProviderId === undefined || codingQueried)
+      // Save the windows this query actually fetched, unless a newer load has
+      // already committed the slot. Only a Coding Plan skipped solely because
+      // a project-token exchange was forbidden keeps its cached snapshot; a
+      // deselected or uncredentialed plan drops it.
+      if (sequence > this.#startSequence) {
+        this.#startSnapshot = startSnapshot;
+        this.#startSequence = sequence;
+      }
+      if (codingSnapshot) {
+        if (sequence > this.#codingSequence) {
+          this.#codingSnapshot = codingSnapshot;
+          this.#codingSequence = sequence;
+        }
+      } else if (!codingOutcome.skippedForCredentialRefresh && sequence > this.#codingSequence) {
         this.#codingSnapshot = undefined;
+        this.#codingSequence = sequence;
+      }
       return [codingSnapshot, startSnapshot].filter(
         (snapshot): snapshot is HarnessAccountSnapshot => snapshot !== undefined,
       );

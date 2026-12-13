@@ -1247,4 +1247,77 @@ describe("AntigravityAuthController 6-step switch & zero-PTY login", () => {
       await controller.dispose();
     }
   });
+
+  it("does not roll back live Keyring when logout/switchAccount runs right after a succeeded login before loginStatus clears activeLogin", async () => {
+    const home = await makeTempDir("cx-agy-post-success-");
+    const slotsDir = await makeTempDir("cx-agy-post-success-slots-");
+    const keyring = createMockMacKeyring();
+    const liveKey = `${ANTIGRAVITY_KEYRING_SERVICE}\0${ANTIGRAVITY_KEYRING_ACCOUNT}`;
+    const payloadA: AntigravityOAuthTokenPayload = {
+      id_token_email: "alice@example.com",
+      token: { refresh_token: "ref-a" },
+    };
+    const payloadB: AntigravityOAuthTokenPayload = {
+      id_token_email: "bob@example.com",
+      token: { refresh_token: "ref-b" },
+    };
+    keyring.items.set(liveKey, encodeGoKeyringBase64(payloadA));
+
+    let spawnedChild: FakeChildProcess | undefined;
+    let authChangedCount = 0;
+    const controller = new AntigravityAuthController({
+      environment: { HOME: home },
+      authSlotsDir: slotsDir,
+      hasActiveTurn: () => false,
+      closeIdleSessions: async () => undefined,
+      onAuthChanged: () => {
+        authChangedCount += 1;
+      },
+      dependencies: {
+        storage: { platform: "darwin", homeDirectory: home, runCommand: keyring.runner },
+        resolveExecutable: () => "/fake/agy",
+        initialUrlWaitMs: 50,
+        spawnLoginProcess: () => {
+          spawnedChild = new FakeChildProcess();
+          setImmediate(() => {
+            spawnedChild?.stdout.write(
+              "Open https://accounts.google.com/o/oauth2/auth?client_id=agy\n",
+            );
+          });
+          return spawnedChild as unknown as ChildProcess;
+        },
+      },
+    });
+
+    try {
+      const initial = await controller.handle({ harnessId: agyId, action: "status" });
+      const slotAId = initial.accounts[0]!.id;
+
+      await controller.handle({
+        harnessId: agyId,
+        action: "loginStart",
+        methodId: ANTIGRAVITY_OAUTH_METHOD_ID,
+      });
+      // Login completes and writes Bob into live Keyring, exiting 0 (without loginStatus clearing #activeLogin).
+      keyring.items.set(liveKey, encodeGoKeyringBase64(payloadB));
+      spawnedChild!.finish(0);
+      await vi.waitFor(() => {
+        expect(authChangedCount).toBeGreaterThan(0);
+      });
+
+      // Immediately deleting old slot A before loginStatus must NOT roll back live Keyring to Alice.
+      const afterDeleteA = await controller.handle({
+        harnessId: agyId,
+        action: "logout",
+        accountId: slotAId,
+      });
+      expect(afterDeleteA.accounts.some((a) => a.id === slotAId)).toBe(false);
+      expect(afterDeleteA.accounts.some((a) => a.email === "bob@example.com" && a.active)).toBe(
+        true,
+      );
+      expect(decodeAntigravityKeyringPayload(keyring.items.get(liveKey)!)).toEqual(payloadB);
+    } finally {
+      await controller.dispose();
+    }
+  });
 });

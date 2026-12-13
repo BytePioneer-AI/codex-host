@@ -1114,7 +1114,9 @@ export class AntigravityAuthController implements HarnessAuthCapability {
       login.timeoutTimer = null;
     }
     await killProcessTree(login.child, this.#storage.platform, this.#killGraceMs);
-    await this.#restoreLiveBackup(login);
+    if (login.state !== "succeeded") {
+      await this.#restoreLiveBackup(login);
+    }
     for (const resolve of login.urlResolvers.splice(0)) {
       resolve();
     }

@@ -4,6 +4,7 @@ import { mkdir, readdir, realpath, stat } from "node:fs/promises";
 import { resolve, dirname, join, isAbsolute } from "node:path";
 import { ZodError } from "zod";
 import * as c from "@codexhost/shared-contracts";
+import { projectHarnessId } from "./project-harness-default.ts";
 import type { Workspaces } from "./workspaces.ts";
 import type { RpcRegistry } from "./transport.ts";
 
@@ -104,6 +105,7 @@ export async function peerEndpoint(
       ...(options?.portForward ? { portForward: 1 } : {}),
       ...(advertiseRelayV2 ? { relayV2: 1 } : {}),
     };
+    const pinnedWorkspaceIds = new Set(workspaces.pinnedWorkspaceIds());
     return c.remotePeerManifestSchema.parse({
       version,
       epoch,
@@ -116,7 +118,22 @@ export async function peerEndpoint(
       projects: workspaces
         .list()
         .filter((w) => !w.remote)
-        .map((w) => ({ id: w.workspaceId, name: w.title, path: w.path, threadIds: w.sessionIds })),
+        .map((w) => {
+          let defaultHarnessId: string | undefined;
+          try {
+            defaultHarnessId = projectHarnessId(workspaces, w.workspaceId);
+          } catch {
+            defaultHarnessId = undefined;
+          }
+          return {
+            id: w.workspaceId,
+            name: w.title,
+            path: w.path,
+            threadIds: w.sessionIds,
+            ...(pinnedWorkspaceIds.has(w.workspaceId) ? { pinned: true } : {}),
+            ...(defaultHarnessId ? { defaultHarnessId } : {}),
+          };
+        }),
       ...(Object.keys(capabilities).length > 0 ? { capabilities } : {}),
     });
   };
@@ -182,6 +199,43 @@ export async function peerEndpoint(
     } catch (error) {
       throw mapFsError(error, "Unable to create directory");
     }
+  }
+  if (route === "workspaces/pin" && method === "POST") {
+    let workspaceId: string;
+    let pinned: boolean;
+    try {
+      ({ workspaceId, pinned } = c.remotePeerPinWorkspaceParamsSchema.parse(body));
+    } catch (error) {
+      throw mapFsError(error, "Invalid workspace pin request");
+    }
+    if (!workspaces.get(workspaceId)) throw new PeerEndpointError(404, "Unknown workspace");
+    const reply = await rpc.dispatch("workspace/setWorkspacePinned", {
+      args: { request: { workspaceId, pinned } },
+    });
+    if (!reply.ok) throw new PeerEndpointError(400, reply.error.message);
+    return { workspaceId, manifest: manifest() };
+  }
+  if (route === "workspaces/default-harness" && method === "POST") {
+    let workspaceId: string;
+    let selection: c.ProjectHarnessSelection | undefined;
+    try {
+      ({ workspaceId, selection } = c.remotePeerDefaultHarnessParamsSchema.parse(body));
+    } catch (error) {
+      throw mapFsError(error, "Invalid default Harness request");
+    }
+    if (!workspaces.get(workspaceId)) throw new PeerEndpointError(404, "Unknown workspace");
+    const reply = await rpc.dispatch("workspace/defaultHarness", {
+      args: { request: { workspaceId, ...(selection !== undefined ? { selection } : {}) } },
+    });
+    if (!reply.ok) throw new PeerEndpointError(400, reply.error.message);
+    const value =
+      reply.value && typeof reply.value === "object"
+        ? (reply.value as Record<string, unknown>)
+        : {};
+    return {
+      ...value,
+      ...(selection !== undefined ? { manifest: manifest() } : {}),
+    };
   }
   if (route === "workspaces") {
     let workspaceId: string;

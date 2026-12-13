@@ -16,6 +16,7 @@ import {
   harnessInspectParamsSchema,
   harnessModelRefFromKey,
   hostThreadIdSchema,
+  projectHarnessSelectionSchema,
   REMOTE_PEER_HOST_ID_PREFIX,
   RELATED_THREADS_FOLLOW_METHOD,
   RELATED_THREADS_LIST_METHOD,
@@ -38,6 +39,7 @@ import {
   webTurnDiffsRequestSchema,
   type ClientThreadSnapshot,
   type HarnessCommandCatalog,
+  type ProjectHarnessSelection,
   type RemotePeerPromptParams,
   type RemoteSessionOperation,
   type SkillsListResult,
@@ -102,6 +104,7 @@ import { applyUsageProjections } from "./usage-projection.ts";
 import {
   remoteWorkspaceGroups,
   remoteWorkspaceId,
+  remoteWorkspaceIdentity,
   remoteHostDisplayName,
   type RemoteWorkspaceHost,
 } from "./remote-workspaces.ts";
@@ -160,6 +163,8 @@ const hostsSchema = z.array(
           name: z.string(),
           path: z.string(),
           threadIds: z.array(z.string()),
+          pinned: z.boolean().optional(),
+          defaultHarnessId: z.string().optional(),
         }),
       )
       .optional(),
@@ -229,9 +234,22 @@ function isPreferenceRevisionConflict(error: unknown): boolean {
   );
 }
 
+export interface RemotePeerWorkspaceEndpoint extends PeerAttachmentEndpoint {
+  renameWorkspace?(params: { workspaceId: string; title: string }): Promise<unknown>;
+  deleteWorkspace?(workspaceId: string): Promise<unknown>;
+  setWorkspacePinned?(workspaceId: string, pinned: boolean): Promise<unknown>;
+  defaultHarness?(
+    workspaceId: string,
+    selection?: ProjectHarnessSelection,
+  ): Promise<{
+    selection?: ProjectHarnessSelection | undefined;
+    harnesses?: { id: string; name: string }[] | undefined;
+  }>;
+}
+
 export interface RemotePeerProvider {
   source(hostId: string): PeerThreadSource | undefined;
-  client?(hostId: string): PeerAttachmentEndpoint | undefined;
+  client?(hostId: string): RemotePeerWorkspaceEndpoint | undefined;
   nodeIdForHostId?(hostId: string): string | undefined;
   waitForInitialConnection?(hostId: string): Promise<void>;
   onThreadChanged?: (hostId: string, threadId: string) => unknown;
@@ -988,7 +1006,7 @@ export class RemoteSessions {
     // the Peer's saved defaults still apply.
     if (peerSource)
       return async () => ({
-        ...(await peerSource.catalog.models()),
+        ...(await peerSource.catalog.models(false, undefined, undefined, draft.projectHarnessId)),
         preferencesAvailable: false,
       });
     return () => loadCatalog(draft.target, (op) => this.invoke(op));
@@ -2115,7 +2133,8 @@ export class RemoteSessions {
         draft.submission ||
         draft.target.epoch !== target.epoch ||
         draft.target.cwd !== target.cwd ||
-        (matchProjectDefault === true && draft.roleSlug !== undefined)
+        (matchProjectDefault === true &&
+          (draft.roleSlug !== undefined || draft.projectHarnessId !== project.defaultHarnessId))
       )
         throw new RpcError("session/writer-held", "Start a fresh draft in this remote project.");
       draft.lastUsed = Date.now();
@@ -2133,6 +2152,7 @@ export class RemoteSessions {
       project.id,
       target,
       remoteHostDisplayName(host),
+      project.defaultHarnessId,
     );
     this.hosts.set(host.hostId, host);
     const permissions = this.draftPermissionLoader(draft);
@@ -2386,6 +2406,15 @@ export class RemoteSessions {
     }
     this.remoteWorkspaceBySession = bySession;
     this.workspaces?.setRemoteGroups(groups);
+    const remotePinned: string[] = [];
+    for (const host of this.hosts.values()) {
+      for (const project of host.projects ?? []) {
+        if (project.pinned === true) {
+          remotePinned.push(remoteWorkspaceId(host.hostId, project.id));
+        }
+      }
+    }
+    this.workspaces?.setRemotePinnedWorkspaces(remotePinned);
   }
   private workspaceMapForListing(): Map<string, string> {
     if (this.remoteWorkspaceBySession.size > 0 || this.entries.size === 0) {
@@ -4159,12 +4188,157 @@ export class RemoteSessions {
     return source;
   }
 
+  private async syncRemoteHostSnapshot(hostId: string): Promise<void> {
+    const hosts = hostsSchema.parse(await this.invoke({ kind: "hosts" }));
+    const updated = hosts.find((host) => host.hostId === hostId);
+    if (updated) {
+      this.hosts.set(updated.hostId, updated);
+    }
+    this.syncGroups();
+  }
+
+  private async handleRemoteWorkspaceRpc(
+    method:
+      | "workspace/rename"
+      | "workspace/delete"
+      | "workspace/setWorkspacePinned"
+      | "workspace/defaultHarness",
+    wsRequest: {
+      workspaceId: string;
+      title?: unknown;
+      pinned?: unknown;
+      selection?: unknown;
+    },
+    next: () => Promise<unknown>,
+  ): Promise<unknown> {
+    const { workspaceId } = wsRequest;
+    const identity = remoteWorkspaceIdentity(workspaceId);
+    if (!identity || identity.projectId === null) {
+      if (method === "workspace/setWorkspacePinned") return next();
+      throw new RpcError(
+        "workspace/invalid-request",
+        "Select a registered remote project for this action.",
+      );
+    }
+    if (!identity.hostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX)) {
+      if (method === "workspace/setWorkspacePinned") return next();
+      throw new RpcError("remote/unsupported", "This operation requires a paired remote peer.");
+    }
+    const peer = this.peers?.client?.(identity.hostId);
+    const host = this.hosts.get(identity.hostId);
+    if (!peer || peer.state !== "connected" || (host !== undefined && !host.online)) {
+      throw new RpcError("remote/offline", "Remote peer is offline.");
+    }
+    switch (method) {
+      case "workspace/rename": {
+        const title = typeof wsRequest.title === "string" ? wsRequest.title.trim() : "";
+        if (!title) {
+          throw new RpcError("workspace/invalid-request", "Enter a project name.");
+        }
+        if (!peer.renameWorkspace) {
+          throw new RpcError(
+            "remote/unsupported",
+            "Remote peer does not support renaming projects.",
+          );
+        }
+        await peer.renameWorkspace({ workspaceId: identity.projectId, title });
+        await this.syncRemoteHostSnapshot(identity.hostId);
+        const workspace =
+          this.workspaces?.list().find((item) => item.workspaceId === workspaceId) ??
+          this.remoteGroupsSnapshot().find((item) => item.workspaceId === workspaceId);
+        if (!workspace) {
+          throw new RpcError("workspace/not-found", `Unknown workspace ${workspaceId}`, {
+            workspaceId,
+          });
+        }
+        return { workspace };
+      }
+      case "workspace/delete": {
+        if (!peer.deleteWorkspace) {
+          throw new RpcError(
+            "remote/unsupported",
+            "Remote peer does not support removing projects.",
+          );
+        }
+        await peer.deleteWorkspace(identity.projectId);
+        this.workspaces?.removePinnedWorkspaceOverride(workspaceId);
+        await this.syncRemoteHostSnapshot(identity.hostId);
+        return { deleted: true };
+      }
+      case "workspace/setWorkspacePinned": {
+        if (typeof wsRequest.pinned !== "boolean") {
+          throw new RpcError("workspace/pin-invalid", "Invalid workspace pin request.");
+        }
+        if (!peer.setWorkspacePinned) return next();
+        try {
+          await peer.setWorkspacePinned(identity.projectId, wsRequest.pinned);
+        } catch (error) {
+          if (error instanceof RpcError && error.code === "remote/unsupported") {
+            return next();
+          }
+          throw error;
+        }
+        this.workspaces?.removePinnedWorkspaceOverride(workspaceId);
+        await this.syncRemoteHostSnapshot(identity.hostId);
+        return { pinnedWorkspaceIds: this.workspaces?.pinnedWorkspaceIds() ?? [] };
+      }
+      case "workspace/defaultHarness": {
+        if (!peer.defaultHarness) {
+          throw new RpcError(
+            "remote/unsupported",
+            "Remote peer does not support configuring project default Harness; update the remote host.",
+          );
+        }
+        let selection: ProjectHarnessSelection | undefined;
+        if (wsRequest.selection !== undefined) {
+          const parsed = projectHarnessSelectionSchema.safeParse(wsRequest.selection);
+          if (!parsed.success) {
+            throw new RpcError("workspace/invalid-request", "Choose a valid project default.");
+          }
+          selection = parsed.data;
+        }
+        const result = await peer.defaultHarness(identity.projectId, selection);
+        if (selection !== undefined) {
+          await this.syncRemoteHostSnapshot(identity.hostId);
+          return {};
+        }
+        return {
+          selection: result.selection ?? { mode: "global" },
+          harnesses: result.harnesses ?? [],
+        };
+      }
+    }
+  }
+
   install(rpc: RpcRegistry, streams: StreamRegistry): void {
     rpc.routeSessions(async (method, args, next) => {
       if (method === WATCH_SETS_LIST_METHOD) return next();
       if (method === RELATED_THREADS_LIST_METHOD || method === RELATED_THREADS_READ_METHOD) {
         assertLocalRelatedRoute(args);
         return next();
+      }
+      if (
+        method === "workspace/rename" ||
+        method === "workspace/delete" ||
+        method === "workspace/setWorkspacePinned" ||
+        method === "workspace/defaultHarness"
+      ) {
+        const wsRequest = requestOf<{
+          workspaceId?: unknown;
+          title?: unknown;
+          pinned?: unknown;
+          selection?: unknown;
+        }>(args);
+        if (
+          typeof wsRequest.workspaceId === "string" &&
+          wsRequest.workspaceId.startsWith("remote-workspace:")
+        ) {
+          return this.handleRemoteWorkspaceRpc(
+            method,
+            { ...wsRequest, workspaceId: wsRequest.workspaceId },
+            next,
+          );
+        }
       }
       if (method === "session/modelCatalog") {
         const catalogReq = requestOf<{

@@ -281,7 +281,7 @@ export function ProjectRowItem({
   onCreate: () => void;
   copyWorkingDirectory: (cwd: string) => void;
   pin?: { pinned: boolean; toggle: () => void } | undefined;
-  /** Local Workspace actions; absent for the ungrouped bucket and remote Workspaces. */
+  /** Workspace management actions; absent for the ungrouped bucket and offline/fallback remote groups. */
   actions?:
     | {
         newGroup?: () => void;
@@ -307,7 +307,7 @@ export function ProjectRowItem({
       : ({ pending: "warning", running: "ongoing", completed: "done", idle: undefined } as const)[
           threadActivityPriority(foldedActivity)
         ];
-  const actions = group.remote ? undefined : suppliedActions;
+  const actions = suppliedActions;
   const drag = suppliedDrag;
   const isRemoteFallback = isRemoteFallbackWorkspace(row);
   // The ungrouped bucket has no workspace title; remote fallback groups use the

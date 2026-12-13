@@ -103,6 +103,7 @@ export class RemoteProjectDraft {
     readonly projectId: string,
     readonly target: Target,
     readonly displayName: string,
+    readonly projectHarnessId?: string,
   ) {}
   ensureUploadScope(): string {
     this.uploadScope ??= randomUUID();

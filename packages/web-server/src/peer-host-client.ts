@@ -926,6 +926,23 @@ export class PeerHostClient {
         if (!response.body) throw new RpcError("remote/offline", "Remote peer stream unavailable");
         let checked = Date.now();
         let manifestRefreshInFlight = false;
+        let manifestRefreshQueued = false;
+        const scheduleManifestRefresh = () => {
+          if (streamAbort.signal.aborted || this.life.signal.aborted) return;
+          if (manifestRefreshInFlight) {
+            manifestRefreshQueued = true;
+            return;
+          }
+          checked = Date.now();
+          manifestRefreshInFlight = true;
+          void this.refreshManifest(streamAbort).finally(() => {
+            manifestRefreshInFlight = false;
+            if (manifestRefreshQueued) {
+              manifestRefreshQueued = false;
+              scheduleManifestRefresh();
+            }
+          });
+        };
         let pending = "";
         const decoder = new TextDecoder();
         let receivedHello = false;
@@ -937,11 +954,7 @@ export class PeerHostClient {
               !manifestRefreshInFlight &&
               Date.now() - checked >= this.manifestRefreshIntervalMs
             ) {
-              checked = Date.now();
-              manifestRefreshInFlight = true;
-              void this.refreshManifest(streamAbort).finally(() => {
-                manifestRefreshInFlight = false;
-              });
+              scheduleManifestRefresh();
             }
           }
           pending += decoder.decode(chunk, { stream: true });
@@ -985,6 +998,9 @@ export class PeerHostClient {
             } else if (receivedHello) {
               this.cursor = event.cursor;
               delay = 1000;
+              if (event.type === "projects-changed") {
+                scheduleManifestRefresh();
+              }
               this.publish(event);
             }
           }
@@ -1300,9 +1316,62 @@ export class PeerHostClient {
     return this.workspace("DELETE", { workspaceId });
   }
 
-  private async workspace(method: string, params: object) {
+  async setWorkspacePinned(workspaceId: string, pinned: boolean) {
+    try {
+      return await this.workspaceAt("/api/peer/v1/workspaces/pin", "POST", {
+        workspaceId,
+        pinned,
+      });
+    } catch (error) {
+      if (
+        error instanceof RpcError &&
+        (error.details as { httpStatus?: unknown }).httpStatus === 404 &&
+        error.message === "Unknown peer endpoint"
+      ) {
+        throw new RpcError(
+          "remote/unsupported",
+          "Remote peer does not support workspace pinning; update the remote host.",
+        );
+      }
+      throw error;
+    }
+  }
+
+  async defaultHarness(workspaceId: string, selection?: c.ProjectHarnessSelection) {
+    try {
+      const response = await this.fetch("/api/peer/v1/workspaces/default-harness", "POST", {
+        workspaceId,
+        ...(selection !== undefined ? { selection } : {}),
+      });
+      const result = c.remotePeerDefaultHarnessResultSchema.parse(await response.json());
+      if (result.manifest !== undefined) {
+        const shareOrigins = this.manifest?.shareOrigins;
+        this.manifest = { ...result.manifest, shareOrigins };
+        this.changed(this.hostId);
+      }
+      return result;
+    } catch (error) {
+      if (
+        error instanceof RpcError &&
+        (error.details as { httpStatus?: unknown }).httpStatus === 404 &&
+        error.message === "Unknown peer endpoint"
+      ) {
+        throw new RpcError(
+          "remote/unsupported",
+          "Remote peer does not support configuring project default Harness; update the remote host.",
+        );
+      }
+      throw error;
+    }
+  }
+
+  private workspace(method: string, params: object) {
+    return this.workspaceAt("/api/peer/v1/workspaces", method, params);
+  }
+
+  private async workspaceAt(path: PeerFetchPath, method: string, params: object) {
     const result = c.remotePeerWorkspaceMutationResultSchema.parse(
-      await (await this.fetch("/api/peer/v1/workspaces", method, params)).json(),
+      await (await this.fetch(path, method, params)).json(),
     );
     // Workspace mutation manifests do not advertise network access.
     const shareOrigins = this.manifest?.shareOrigins;

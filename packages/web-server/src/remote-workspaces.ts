@@ -8,10 +8,42 @@ export interface RemoteWorkspaceHost {
   displayName?: string | undefined;
   color?: RemotePeerColor | undefined;
   state?: string | undefined;
-  projects?: Array<{ id: string; name: string; path: string; threadIds: string[] }> | undefined;
+  projects?:
+    | Array<{
+        id: string;
+        name: string;
+        path: string;
+        threadIds: string[];
+        pinned?: boolean | undefined;
+        defaultHarnessId?: string | undefined;
+      }>
+    | undefined;
 }
 export function remoteWorkspaceId(hostId: string, projectId: string | null): string {
   return remotePeerWorkspaceId(hostId, projectId);
+}
+export function remoteWorkspaceIdentity(
+  workspaceId: string,
+): { readonly hostId: string; readonly projectId: string | null } | undefined {
+  if (!workspaceId.startsWith("remote-workspace:")) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(
+      Buffer.from(workspaceId.slice("remote-workspace:".length), "base64url").toString("utf8"),
+    );
+    if (
+      Array.isArray(parsed) &&
+      parsed.length === 2 &&
+      typeof parsed[0] === "string" &&
+      parsed[0].length > 0 &&
+      (parsed[1] === null || (typeof parsed[1] === "string" && parsed[1].length > 0)) &&
+      remoteWorkspaceId(parsed[0], parsed[1]) === workspaceId
+    ) {
+      return { hostId: parsed[0], projectId: parsed[1] };
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
 }
 export function remoteHostDisplayName(
   host: Pick<RemoteWorkspaceHost, "hostId" | "displayName">,

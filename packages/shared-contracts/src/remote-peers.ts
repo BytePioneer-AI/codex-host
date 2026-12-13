@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { groupAttachmentSchema } from "./group-chat.js";
+import { projectHarnessSelectionSchema } from "./harness-preferences.js";
 import { remotePeerHostIdSchema, remotePeerIdSchema, type RemotePeerHostId } from "./ids.js";
 import {
   MODEL_PRICE_DEFAULT_METHOD,
@@ -482,6 +483,8 @@ export const remotePeerManifestProjectSchema = z.object({
   name: z.string().min(1).max(512),
   path: z.string().min(1).max(8192),
   threadIds: z.array(z.string().min(1).max(1024)),
+  pinned: z.boolean().optional(),
+  defaultHarnessId: z.string().min(1).max(128).optional(),
 });
 export type RemotePeerManifestProject = z.infer<typeof remotePeerManifestProjectSchema>;
 
@@ -676,6 +679,32 @@ export const remotePeerDeleteWorkspaceParamsSchema = z.object({
   workspaceId: z.string().min(1).max(1024),
 });
 export type RemotePeerDeleteWorkspaceParams = z.infer<typeof remotePeerDeleteWorkspaceParamsSchema>;
+
+export const remotePeerPinWorkspaceParamsSchema = z.object({
+  workspaceId: z.string().min(1).max(1024),
+  pinned: z.boolean(),
+});
+export type RemotePeerPinWorkspaceParams = z.infer<typeof remotePeerPinWorkspaceParamsSchema>;
+
+export const remotePeerDefaultHarnessParamsSchema = z.object({
+  workspaceId: z.string().min(1).max(1024),
+  selection: projectHarnessSelectionSchema.optional(),
+});
+export type RemotePeerDefaultHarnessParams = z.infer<typeof remotePeerDefaultHarnessParamsSchema>;
+
+export const remotePeerDefaultHarnessResultSchema = z.object({
+  selection: projectHarnessSelectionSchema.optional(),
+  harnesses: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(128),
+        name: z.string().min(1).max(255),
+      }),
+    )
+    .optional(),
+  manifest: remotePeerManifestSchema.optional(),
+});
+export type RemotePeerDefaultHarnessResult = z.infer<typeof remotePeerDefaultHarnessResultSchema>;
 
 export const remotePeerWorkspaceMutationResultSchema = z.object({
   workspaceId: z.string().min(1).max(1024).optional(),

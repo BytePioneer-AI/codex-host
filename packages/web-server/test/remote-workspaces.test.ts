@@ -6,7 +6,13 @@ import { RemoteProjectDraft } from "../src/remote-project-draft.ts";
 import { decodeHarnessPluginRoute, type RemoteSessionOperation } from "@codexhost/shared-contracts";
 import { Workspaces } from "../src/workspaces.ts";
 import { DataDir } from "../src/store.ts";
-import { EventHub, RpcRegistry, StreamRegistry, type StreamHandler } from "../src/transport.ts";
+import {
+  EventHub,
+  RpcError,
+  RpcRegistry,
+  StreamRegistry,
+  type StreamHandler,
+} from "../src/transport.ts";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -814,5 +820,166 @@ it("PeerHostManager invokes onPeerRemoved only on permanent remove, not disable"
       .readJson<{ displayOrder?: string[] }>("workspaces.json", {})
       .displayOrder?.includes(rem.workspaceId),
     false,
+  );
+});
+
+it("routes remote workspace rename, pin (with legacy fallback), defaultHarness, and delete to the owning peer", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "remote-ws-ops-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const workspaces = new Workspaces(new DataDir(root), root);
+  const rpc = new RpcRegistry();
+  const streams = new StreamRegistry();
+  workspaces.register(rpc, streams);
+  rpc.register("workspace/defaultHarness", () => {
+    throw new Error("local workspace/defaultHarness should not be invoked for remote workspaces");
+  });
+
+  const hostId = remotePeerHostId("mac-mini");
+  let projectTitle = "Repo";
+  let projectPinned = false;
+  let projectDeleted = false;
+  let pinUnsupported = false;
+  let defaultHarnessSelection:
+    { mode: "global" } | { mode: "last" } | { mode: "manual"; harnessId: string } = {
+    mode: "global",
+  };
+  const calls: Array<{ kind: string; args: unknown }> = [];
+
+  const remote = new RemoteSessions(
+    new EventHub("remote-ws-ops"),
+    async (op) => {
+      if (op.kind === "hosts") {
+        return [
+          {
+            hostId,
+            displayName: "Mac mini",
+            online: true,
+            state: "connected",
+            projects: projectDeleted
+              ? []
+              : [
+                  {
+                    id: "proj-1",
+                    name: projectTitle,
+                    path: "/Users/me/repo",
+                    threadIds: [],
+                    pinned: projectPinned,
+                    ...(defaultHarnessSelection.mode === "manual"
+                      ? { defaultHarnessId: defaultHarnessSelection.harnessId }
+                      : {}),
+                  },
+                ],
+          },
+        ];
+      }
+      if (op.kind === "list") return { data: [], nextCursor: null };
+      return [];
+    },
+    workspaces,
+    {
+      source: () => undefined,
+      client: (targetHostId) => {
+        if (targetHostId !== hostId) return undefined;
+        return {
+          state: "connected",
+          uploadAttachment: async () => {
+            throw new Error("unused");
+          },
+          downloadAttachment: async () => {
+            throw new Error("unused");
+          },
+          renameWorkspace: async (params) => {
+            calls.push({ kind: "rename", args: params });
+            projectTitle = params.title;
+            return { workspaceId: params.workspaceId };
+          },
+          deleteWorkspace: async (workspaceId) => {
+            calls.push({ kind: "delete", args: workspaceId });
+            projectDeleted = true;
+            return { workspaceId };
+          },
+          setWorkspacePinned: async (workspaceId, pinned) => {
+            calls.push({ kind: "pin", args: { workspaceId, pinned } });
+            if (pinUnsupported) {
+              throw new RpcError("remote/unsupported", "legacy peer");
+            }
+            projectPinned = pinned;
+            return { workspaceId };
+          },
+          defaultHarness: async (workspaceId, selection) => {
+            calls.push({ kind: "defaultHarness", args: { workspaceId, selection } });
+            if (selection !== undefined) defaultHarnessSelection = selection;
+            return {
+              selection: defaultHarnessSelection,
+              harnesses: [{ id: "claude-code", name: "Claude Code" }],
+            };
+          },
+        };
+      },
+    },
+  );
+  t.after(() => remote.close());
+  remote.install(rpc, streams);
+  await remote.refresh();
+
+  const remoteWsId = remoteWorkspaceId(hostId, "proj-1");
+
+  // 1. Rename routes to peer and refreshes projected workspace title.
+  const renameRes = await rpc.dispatch("workspace/rename", {
+    args: { request: { workspaceId: remoteWsId, title: "Renamed Repo" } },
+  });
+  assert.equal(renameRes.ok, true);
+  assert.equal(workspaces.list().find((w) => w.workspaceId === remoteWsId)?.title, "Renamed Repo");
+
+  // 2. Pin routes to peer and projects into pinnedWorkspaceIds.
+  const pinRes = await rpc.dispatch("workspace/setWorkspacePinned", {
+    args: { request: { workspaceId: remoteWsId, pinned: true } },
+  });
+  assert.equal(pinRes.ok, true);
+  assert.equal(workspaces.pinnedWorkspaceIds().includes(remoteWsId), true);
+
+  // 3. Legacy peer returning remote/unsupported falls back to local pin storage cleanly.
+  pinUnsupported = true;
+  projectPinned = false;
+  await remote.refresh();
+  const fallbackPin = await rpc.dispatch("workspace/setWorkspacePinned", {
+    args: { request: { workspaceId: remoteWsId, pinned: true } },
+  });
+  assert.equal(fallbackPin.ok, true);
+  assert.equal(workspaces.pinnedWorkspaceIds().includes(remoteWsId), true);
+
+  // 4. Default Harness set + get routes to peer.
+  const dhSet = await rpc.dispatch("workspace/defaultHarness", {
+    args: {
+      request: {
+        workspaceId: remoteWsId,
+        selection: { mode: "manual", harnessId: "claude-code" },
+      },
+    },
+  });
+  assert.equal(dhSet.ok, true);
+  const dhGet = await rpc.dispatch("workspace/defaultHarness", {
+    args: { request: { workspaceId: remoteWsId } },
+  });
+  assert.equal(dhGet.ok, true);
+  if (dhGet.ok) {
+    assert.deepEqual((dhGet.value as { selection: unknown }).selection, {
+      mode: "manual",
+      harnessId: "claude-code",
+    });
+  }
+
+  // 5. Delete routes to peer and removes the remote workspace from the list.
+  const delRes = await rpc.dispatch("workspace/delete", {
+    args: { request: { workspaceId: remoteWsId } },
+  });
+  assert.equal(delRes.ok, true);
+  assert.equal(
+    workspaces.list().some((w) => w.workspaceId === remoteWsId),
+    false,
+  );
+  assert.deepEqual(
+    calls.map((c) => c.kind),
+    ["rename", "pin", "pin", "defaultHarness", "defaultHarness", "delete"],
   );
 });

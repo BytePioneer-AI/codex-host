@@ -48,9 +48,13 @@ async function projectDefaultHarness(
   });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const { result } = (await response.json()) as {
-    result: { ok: true; value: unknown } | { ok: false; error: { message: string } };
+    result: { ok: true; value: unknown } | { ok: false; error: { code?: string; message: string } };
   };
-  if (!result.ok) throw new Error(result.error.message);
+  if (!result.ok) {
+    const err = new Error(result.error.message) as Error & { code?: string };
+    if (result.error.code !== undefined) err.code = result.error.code;
+    throw err;
+  }
   return result.value;
 }
 
@@ -71,7 +75,9 @@ export function ProjectDefaultHarnessDialog({
   const [harnessId, setHarnessId] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<"loadFailed" | "saveFailed">();
+  const [error, setError] = useState<
+    { readonly kind: "loadFailed" | "saveFailed"; readonly detail?: string } | undefined
+  >();
 
   useEffect(() => {
     const load = new AbortController();
@@ -83,8 +89,17 @@ export function ProjectDefaultHarnessDialog({
         setMode(config.selection.mode);
         setHarnessId(config.selection.mode === "manual" ? config.selection.harnessId : "");
       })
-      .catch(() => {
-        if (!load.signal.aborted) setError("loadFailed");
+      .catch((reason: unknown) => {
+        if (load.signal.aborted) return;
+        const code =
+          reason && typeof reason === "object" && "code" in reason
+            ? (reason as { code?: unknown }).code
+            : undefined;
+        const detail =
+          (code === "remote/unsupported" || code === "remote/offline") && reason instanceof Error
+            ? reason.message
+            : undefined;
+        setError({ kind: "loadFailed", ...(detail ? { detail } : {}) });
       });
     return () => load.abort();
   }, [workspaceId]);
@@ -120,8 +135,16 @@ export function ProjectDefaultHarnessDialog({
     try {
       await projectDefaultHarness({ workspaceId, selection });
       onClose();
-    } catch {
-      setError("saveFailed");
+    } catch (reason: unknown) {
+      const code =
+        reason && typeof reason === "object" && "code" in reason
+          ? (reason as { code?: unknown }).code
+          : undefined;
+      const detail =
+        (code === "remote/unsupported" || code === "remote/offline") && reason instanceof Error
+          ? reason.message
+          : undefined;
+      setError({ kind: "saveFailed", ...(detail ? { detail } : {}) });
       setSaving(false);
     }
   };
@@ -215,7 +238,7 @@ export function ProjectDefaultHarnessDialog({
       ) : null}
       {error && (
         <div className={css.renameError} role="alert">
-          {t(`defaultHarness.${error}`)}
+          {error.detail ?? t(`defaultHarness.${error.kind}`)}
         </div>
       )}
     </Modal>

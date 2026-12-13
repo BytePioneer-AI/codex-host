@@ -25,6 +25,11 @@ export interface OpsQuotaWindow {
 
 export interface OpsAccountQuota {
   readonly id: string;
+  /**
+   * Stable cross-reload identity without dedupe suffixes or indexes: Codex accounts key on the
+   * account id, Harness accounts on their reported identity, so preferences can reference one.
+   */
+  readonly accountKey: string;
   readonly harnessId: string;
   readonly harnessName: string;
   readonly shortName: string;
@@ -50,6 +55,30 @@ export {
   summarizeCliUpdates,
   type HarnessCliCheckInput,
   type OpsCliUpdate,
+};
+
+import {
+  buildQuotaProbeFilter,
+  codexAccountKey,
+  computeMaxVisibleOrbs,
+  harnessAccountIdentity,
+  harnessAccountKey,
+  harnessReportedAccountKeys,
+  railHeightPx,
+  shouldBlockLiveQuotaMerge,
+  shouldSkipHarnessProbe,
+  type QuotaProbeFilter,
+} from "./quota-orb-visibility.ts";
+
+export {
+  buildQuotaProbeFilter,
+  codexAccountKey,
+  computeMaxVisibleOrbs,
+  harnessAccountKey,
+  railHeightPx,
+  shouldBlockLiveQuotaMerge,
+  shouldSkipHarnessProbe,
+  type QuotaProbeFilter,
 };
 
 export interface OpsStripSnapshot {
@@ -390,6 +419,7 @@ export function summarizeAccountQuotas(input: {
     const accountLabel = account.email ?? account.label;
     results.push({
       id: uniqueId(`codex:${account.accountId}`),
+      accountKey: codexAccountKey(account.accountId),
       harnessId: "codex",
       harnessName: "Codex",
       shortName: "Codex",
@@ -402,6 +432,12 @@ export function summarizeAccountQuotas(input: {
 
   for (const inspection of input.harnessInspections) {
     const reported = inspection.accounts ?? (inspection.account ? [inspection.account] : []);
+    // One deduped key set per Harness report keeps a single switch from ever governing
+    // two accounts (e.g. one mailbox on two Providers of the same Harness).
+    const accountKeys = harnessReportedAccountKeys(
+      inspection.harnessId,
+      reported.map((account) => harnessAccountIdentity(account)),
+    );
     reported.forEach((account, index) => {
       const windows = account.credits
         ? extractCreditsWindows(account.credits, input.locale, input.labels)
@@ -414,6 +450,9 @@ export function summarizeAccountQuotas(input: {
         : `${inspection.harnessId}:${String(index)}`;
       results.push({
         id: uniqueId(baseId),
+        accountKey:
+          accountKeys[index] ??
+          harnessAccountKey(inspection.harnessId, harnessAccountIdentity(account)),
         harnessId: inspection.harnessId,
         harnessName: inspection.harnessName,
         shortName: shortHarnessName(inspection.harnessId, inspection.harnessName),
@@ -454,11 +493,16 @@ export interface AccountQuotaFetchOutcome {
   readonly codexOk: boolean;
   readonly harnessOk: boolean;
   readonly accounts: readonly OpsAccountQuota[];
+  /** Account keys this fetch deliberately skipped (hidden from the orb); their data is kept. */
+  readonly skippedAccountKeys?: ReadonlySet<string>;
+  /** Harness ids this fetch deliberately skipped because every known account is hidden. */
+  readonly skippedHarnessIds?: ReadonlySet<string>;
 }
 
 /**
  * Reconciles a quota fetch against previously loaded accounts so transient RPC failures
- * never wipe existing quotas or advance the refresh timestamp.
+ * never wipe existing quotas or advance the refresh timestamp. Accounts skipped as hidden
+ * keep their previous data so re-enabling them renders instantly without a blank flash.
  */
 export function reconcileFetchedAccountQuotas(
   previous: readonly OpsAccountQuota[],
@@ -467,19 +511,45 @@ export function reconcileFetchedAccountQuotas(
   if (!outcome.codexOk && !outcome.harnessOk) {
     return { accounts: previous, shouldAdvanceTimestamp: false };
   }
+  const skippedKeys = outcome.skippedAccountKeys;
+  const skippedHarnessIds = outcome.skippedHarnessIds;
+  const probed =
+    skippedKeys === undefined && skippedHarnessIds === undefined
+      ? outcome.accounts
+      : mergeSkipped(previous, outcome.accounts, skippedKeys, skippedHarnessIds);
   if (outcome.codexOk && outcome.harnessOk) {
-    return { accounts: outcome.accounts, shouldAdvanceTimestamp: true };
+    return { accounts: probed, shouldAdvanceTimestamp: true };
   }
   const codexPart = outcome.codexOk
-    ? outcome.accounts.filter((account) => account.harnessId === "codex")
+    ? probed.filter((account) => account.harnessId === "codex")
     : previous.filter((account) => account.harnessId === "codex");
   const harnessPart = outcome.harnessOk
-    ? outcome.accounts.filter((account) => account.harnessId !== "codex")
+    ? probed.filter((account) => account.harnessId !== "codex")
     : previous.filter((account) => account.harnessId !== "codex");
   return {
     accounts: sortAccountQuotas([...codexPart, ...harnessPart]),
     shouldAdvanceTimestamp: false,
   };
+}
+
+function mergeSkipped(
+  previous: readonly OpsAccountQuota[],
+  probed: readonly OpsAccountQuota[],
+  skippedKeys: ReadonlySet<string> | undefined,
+  skippedHarnessIds: ReadonlySet<string> | undefined,
+): readonly OpsAccountQuota[] {
+  const probedKeys = new Set(probed.map((account) => account.accountKey));
+  const merged = [...probed];
+  for (const account of previous) {
+    const skipped =
+      (skippedKeys !== undefined && skippedKeys.has(account.accountKey)) ||
+      (skippedHarnessIds !== undefined && skippedHarnessIds.has(account.harnessId));
+    if (skipped && !probedKeys.has(account.accountKey)) {
+      merged.push(account);
+      probedKeys.add(account.accountKey);
+    }
+  }
+  return sortAccountQuotas(merged);
 }
 
 /**
@@ -533,6 +603,11 @@ export function mergeLiveQuotaCredits(
     update.harnessName?.trim() || (update.harnessId === "codex" ? "Codex" : update.harnessId);
   const created: OpsAccountQuota = {
     id: `${update.harnessId}:live`,
+    // Placeholder until a real fetch replaces it; never persisted as a hidden key.
+    accountKey:
+      update.harnessId === "codex"
+        ? codexAccountKey(update.harnessId)
+        : harnessAccountKey(update.harnessId, ""),
     harnessId: update.harnessId,
     harnessName,
     shortName:

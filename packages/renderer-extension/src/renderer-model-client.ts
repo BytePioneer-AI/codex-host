@@ -78,11 +78,16 @@ import {
   type RuntimeStatus,
 } from "@codexhost/shared-contracts";
 import {
+  CODEX_RESET_CREDITS_CONSUME_METHOD,
   CODEX_STATUS_METHOD,
+  codexResetCreditsConsumeParamsSchema,
+  codexResetCreditsConsumeResultSchema,
   codexStatusParamsSchema,
   codexStatusResultSchema,
   type CodexInstallationParams,
   type CodexInstallationState,
+  type CodexResetCreditsConsumeParams,
+  type CodexResetCreditsConsumeResult,
   type CodexStatusParams,
   type CodexStatusResult,
   type HarnessInstallationParams,
@@ -489,6 +494,9 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   ): Promise<WebConnectDevicesRequestResult>;
   openDesktopShell?(): Promise<DesktopShellOpenResult>;
   inspectCodexAccountUsage?(input: CodexAccountUsageParams): Promise<CodexAccountUsageResult>;
+  consumeCodexResetCredit?(
+    input: CodexResetCreditsConsumeParams,
+  ): Promise<CodexResetCreditsConsumeResult>;
   listHarnessAccountSources?(): Promise<HarnessAccountSourceListResult>;
   inspectHarnessAccount?(input: HarnessAccountInspectParams): Promise<HarnessAccountInspectResult>;
   listHarnessAccounts?(input?: HarnessAccountListParams): Promise<HarnessAccountListResult>;
@@ -1377,6 +1385,15 @@ export function createRendererModelClient(
         codexAccountUsageParamsSchema.parse(input),
       );
       return codexAccountUsageResultSchema.parse(result);
+    },
+    async consumeCodexResetCredit(
+      input: CodexResetCreditsConsumeParams,
+    ): Promise<CodexResetCreditsConsumeResult> {
+      const result = await manager.sendRequest(
+        CODEX_RESET_CREDITS_CONSUME_METHOD,
+        codexResetCreditsConsumeParamsSchema.parse(input),
+      );
+      return codexResetCreditsConsumeResultSchema.parse(result);
     },
     async listHarnessAccountSources(): Promise<HarnessAccountSourceListResult> {
       return harnessAccountSourceListResultSchema.parse(

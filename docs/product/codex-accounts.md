@@ -1,6 +1,6 @@
 # 账号与额度设置
 
-在 codexhost 的「设置 → 账号」查看当前 Codex 身份与额度，以及其他 Harness 的 `inspectAccount()` 快照。CodexHost 不管理多个原生 Codex 登录：不提供添加/登录/切换/退出/删除/恢复，也不消耗重置卡。官方 Desktop 登录与退出仍由官方后端处理。用户可以显式确认，将兼容的本地授权一次性复制到 Pi 的独立 Provider 配置；这是对原先全页只读边界的有限扩展，不建立 Host 凭据库，也不改变原生登录。
+在 codexhost 的「设置 → 账号」查看当前 Codex 身份与额度，以及其他 Harness 的 `inspectAccount()` 快照。CodexHost 不管理多个原生 Codex 登录：不提供添加/登录/切换/退出/删除/恢复。官方 Desktop 登录与退出仍由官方后端处理。用户可以在显式二次确认后手动使用当前 Codex 账号的可用重置卡，也可以显式确认将兼容的本地授权一次性复制到 Pi 的独立 Provider 配置；两者均不建立 Host 凭据库，也不改变原生登录。
 
 本地 `.codexhost-native-accounts` 文件若仍存在，启动和刷新都不会读取、改写或回收。
 
@@ -72,7 +72,13 @@ CLI 读取的是同一份快照：`codexhost harness account list [<harness>] [-
 
 ## 重置卡
 
-有重置卡快照时，在 Codex 行的账号信息下显示「重置卡 N 张」入口，点击可展开最近到期时间以及接口提供的逐张到期清单。不单独占用表格列；没有重置卡数据时不显示入口，也不推断为零张。CodexHost 不提供「使用重置」，也不调用官方消耗接口。额度重置时间与重置卡到期时间是两类独立信息。
+有重置卡快照时，在 Codex 行的账号信息下显示「重置卡 N 张」入口，点击可展开最近到期时间以及接口提供的逐张到期清单；不单独占用表格列，没有可用重置卡时隐藏入口，也不推断为零张。额度重置时间与重置卡到期时间是两类独立信息。
+
+当当前 Codex 账号存在可用重置卡（`availableCount > 0`）时，在「设置 → 账号」的重置卡详情区以及独立桌面/Web 会话额度弹窗的重置卡行提供「使用重置卡」操作：
+
+- 操作需显式二次确认（设置页使用模态确认弹窗，会话额度弹窗内使用内联确认条），提示消耗 1 张重置卡且不可撤销；提交期间禁用防连点，Host 按账号并发互斥。
+- 统一通过 `codexhost/codex/reset-credits/consume`（带 `idempotencyKey`）执行：主路径调用官方 `codex app-server` 的 `account/rateLimitResetCredit/consume`；仅当旧版 `codex` 返回 `-32601` 或 `-32600`（`unknown variant`）时，自动降级读取本地文件型 ChatGPT OAuth 凭据（`$CODEX_HOME/auth.json`）直连官方重置卡接口（10 秒超时、不跟随重定向、不做 `refresh_token` 刷新）。
+- 消耗接口返回（`reset` / `nothingToReset` / `noCredit` / `alreadyRedeemed`）后，Host 立即强制刷新 `account/rateLimits/read` 并返回/同步最新额度与剩余张数快照；所有认证失败、权限不足、限流或超时均返回脱敏错误码与可读提示，不向浏览器暴露凭据或原始认证头。
 
 ## 官方认证
 
@@ -91,6 +97,7 @@ SSH 维持远端原生单账号，不传输本地凭据。
 - `docs/product/codex-native-account-switching-design.md`：多账号能力已删除后的只读额度边界。
 - `openspec/changes/remove-codex-multi-account/`：删除 Host 多账号管理的产品契约。
 - `packages/host-runtime/src/account/codex-account-control.ts`：当前官方身份的只读投影。
+- `packages/host-runtime/src/account/codex-reset-credits.ts`：Codex 重置卡官方 RPC 消耗、`-32601` HTTP 降级与错误脱敏。
 - `packages/host-runtime/src/native-account-host.ts`：本地当前身份读取。
 - `packages/host-runtime/src/native-account-observer.ts`：原生认证后更新显示身份，不收藏凭据。
 - `packages/renderer-extension/src/settings/accounts-page.ts`：身份、额度与导入入口挂载。

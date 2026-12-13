@@ -220,8 +220,12 @@ import {
 } from "@codexhost/mapping-store";
 import {
   type HarnessAccountInspectResult,
+  CODEX_RESET_CREDITS_CONSUME_METHOD,
+  CODEX_RESET_CREDITS_ERROR_CODES,
   codexAccountUsageParamsSchema,
   codexAccountUsageResultSchema,
+  codexResetCreditsConsumeParamsSchema,
+  codexResetCreditsConsumeResultSchema,
   type HarnessPluginDescriptor,
   externalThreadForkParamsSchema,
   clientThreadPinParamsSchema,
@@ -436,6 +440,7 @@ import {
   SingleNativeCodexAccount,
   type CodexAccountControl,
 } from "./account/codex-account-control.js";
+import { CodexResetCreditsError, consumeCodexResetCredit } from "./account/codex-reset-credits.js";
 
 import {
   createOwnedConnectionBackend,
@@ -618,6 +623,7 @@ import {
   encodeJsonFrame,
   mapExternalThreadHarnessError,
   projectCodexRateLimitsToCredits,
+  observeCodexRateLimitResetCredits,
   observeCodexRateLimits,
   observeDeletedProject,
   parseJsonFrame,
@@ -724,6 +730,8 @@ export interface AppServerHostOptions {
   availabilityCache?: HarnessAvailabilityCache;
   /** Shared Harness Account snapshot cache; every Host of one runtime may share it. */
   accountInspections?: HarnessAccountInspectionCache;
+  /** Optional fetch implementation for the reset-credit HTTP fallback (tests). */
+  codexResetCreditsFetch?: typeof fetch;
 }
 
 interface TurnProjectionGate {
@@ -1018,6 +1026,9 @@ function officialThreadReadError(error: Record<string, unknown>): DelegationCont
 }
 
 function codexAccountRpcError(error: unknown): { code: number; message: string } {
+  if (error instanceof CodexResetCreditsError) {
+    return { code: error.code, message: error.message };
+  }
   const message = error instanceof Error ? error.message : "";
   return message === "Unknown Codex Account"
     ? { code: -32086, message }
@@ -4830,6 +4841,10 @@ export class AppServerHost {
 
   async #handleCodexAccountRequest(request: JsonRpcRequest): Promise<void> {
     try {
+      if (request.method === CODEX_RESET_CREDITS_CONSUME_METHOD) {
+        await this.#handleCodexResetCreditsConsume(request);
+        return;
+      }
       if (request.method === "codexhost/account/usage/inspect") {
         const { accountId, refresh } = codexAccountUsageParamsSchema.parse(requestObject(request));
         if (accountId !== (await this.#currentCodexAccountId()))
@@ -4857,6 +4872,115 @@ export class AppServerHost {
     } catch (error) {
       const failure = codexAccountRpcError(error);
       await this.#writer.json(rpcError(request, failure.code, failure.message));
+    }
+  }
+
+  async #handleCodexResetCreditsConsume(request: JsonRpcRequest): Promise<void> {
+    const parsed = codexResetCreditsConsumeParamsSchema.safeParse(requestObject(request));
+    if (!parsed.success) {
+      await this.#writer.json(rpcError(request, -32602, "Invalid reset credit request"));
+      return;
+    }
+    const accountSnapshot = await this.#codexAccountSnapshot(true).catch(() =>
+      this.#accountControl.snapshot(),
+    );
+    const currentAccountId = accountSnapshot.currentAccountId;
+    if (
+      parsed.data.accountId !== undefined &&
+      (!currentAccountId || parsed.data.accountId !== currentAccountId)
+    ) {
+      throw new CodexResetCreditsError(
+        CODEX_RESET_CREDITS_ERROR_CODES.ACCOUNT_MISMATCH,
+        "Unknown Codex Account",
+      );
+    }
+    const currentAccount =
+      currentAccountId === null
+        ? null
+        : (accountSnapshot.accounts.find((account) => account.accountId === currentAccountId) ??
+          null);
+    const expectedAccount =
+      currentAccountId === null
+        ? null
+        : {
+            ...(currentAccountId !== "current" ? { accountId: currentAccountId } : {}),
+            ...(currentAccount?.email ? { email: currentAccount.email } : {}),
+          };
+    const lockKey = currentAccountId ?? "__current__";
+    const inFlight = this.#officialRuntimeScope.resetCreditConsumesInFlight;
+    if (inFlight.has(lockKey)) {
+      throw new CodexResetCreditsError(
+        CODEX_RESET_CREDITS_ERROR_CODES.CONCURRENT,
+        "A reset credit request is already in progress",
+      );
+    }
+    inFlight.add(lockKey);
+    try {
+      const { outcome } = await consumeCodexResetCredit({
+        idempotencyKey: parsed.data.idempotencyKey,
+        requestOfficial: (method, params) => this.#requestOfficial(method, params),
+        environment: {
+          ...(this.#options.environment ?? process.env),
+          CODEX_HOME: this.#officialRuntimeScope.permanentHome,
+        },
+        expectedAccount,
+        ...(this.#options.codexResetCreditsFetch
+          ? { fetchImpl: this.#options.codexResetCreditsFetch }
+          : {}),
+      });
+      let rawRateLimits: JsonObject | undefined;
+      const readRateLimits = async (): Promise<JsonObject> => {
+        const response = await this.#requestOfficial("account/rateLimits/read", {});
+        if (isRecord(response.result) && isRecord(response.result.rateLimits)) {
+          rawRateLimits = response.result.rateLimits;
+        }
+        return response;
+      };
+      let usage: unknown = null;
+      let accountCredits: AccountCreditsSnapshot | null = null;
+      let freshness: "live" | "cached" = "cached";
+      let observedAt: string | null = null;
+      if (currentAccountId) {
+        const observation = await this.#officialRateLimits.refresh(
+          currentAccountId,
+          readRateLimits,
+          true,
+        );
+        usage = this.#officialRateLimits.get(currentAccountId);
+        accountCredits = this.#officialAccountCredits(currentAccountId);
+        freshness = observation.status === "live" ? "live" : "cached";
+        observedAt = observation.observedAt;
+      } else {
+        const response = await readRateLimits().catch(() => null);
+        if (response) {
+          const observedUsage = observeCodexRateLimits(response);
+          const resetCredits = observeCodexRateLimitResetCredits(response);
+          usage = observedUsage;
+          accountCredits = projectCodexRateLimitsToCredits(observedUsage, resetCredits);
+          if (observedUsage) {
+            freshness = "live";
+            observedAt = new Date().toISOString();
+          }
+        }
+      }
+      if (this.#options.externalOnly) {
+        this.clientEvents.harnessAccountsChanged();
+      } else if (rawRateLimits !== undefined) {
+        await this.#writer
+          .json({ method: "account/rateLimits/updated", params: { rateLimits: rawRateLimits } })
+          .catch((error: unknown) => this.#diagnose(error));
+      }
+      const result = codexResetCreditsConsumeResultSchema.parse({
+        outcome,
+        ...(currentAccountId ? { accountId: currentAccountId } : {}),
+        usage: usage ?? null,
+        ...(accountCredits ? { accountCredits } : {}),
+        freshness,
+        observedAt,
+      });
+      await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
+    } finally {
+      inFlight.delete(lockKey);
     }
   }
 

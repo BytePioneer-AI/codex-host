@@ -31,12 +31,14 @@ import { stageHostExtension, type HostExtensionCommitExpectation } from "./host-
 import { privateExtensionDirectory, readHostFile, utf8 } from "./host-extension-io.js";
 import { readLocalHostPackage, sha256 } from "./host-extension-package.js";
 import { renameWithWindowsRetry } from "./rename-with-windows-retry.js";
+import { raceVersionedCatalog } from "./versioned-catalog-race.js";
 
 const TTL = 5 * 60 * 1000;
 const STALE_FALLBACK_MAX_AGE_MS = 30 * 60 * 1000;
 const DISK_CATALOG_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const CATALOG_TIMEOUT_MS = 12_000;
 const CATALOG_RETRIES = 1;
+const CATALOG_PRIMARY_GRACE_MS = 2_000;
 const GITHUB_RELEASE_TIMEOUT_MS = 15_000;
 const GITHUB_RELEASE_RETRIES = 1;
 const ZIP_TIMEOUT_MS = 60_000;
@@ -342,6 +344,8 @@ async function readDiskCatalogCache(
   }
 }
 
+let diskCatalogWriteQueue: Promise<void> = Promise.resolve();
+
 async function writeDiskCatalogCache(
   dataDir: string | undefined,
   result: HostExtensionsCatalogResult,
@@ -353,6 +357,15 @@ async function writeDiskCatalogCache(
     if (existing && catalogGeneratedAtMs(existing) > nextMs) return;
   }
   await atomicWriteFile(catalogDiskCachePath(dataDir), JSON.stringify(result));
+}
+
+function enqueueDiskCatalogWrite(
+  dataDir: string | undefined,
+  result: HostExtensionsCatalogResult,
+): void {
+  if (!dataDir) return;
+  const run = diskCatalogWriteQueue.then(() => writeDiskCatalogCache(dataDir, result));
+  diskCatalogWriteQueue = run.catch(() => undefined);
 }
 
 export async function fetchCachedCatalogIcon({
@@ -469,76 +482,24 @@ function resolveCatalogUrls(environment: NodeJS.ProcessEnv = process.env): {
 
 async function raceCatalog(
   forceRefresh: boolean,
+  minTimestampMs: () => number,
   onPrimaryFresher?: (result: HostExtensionsCatalogResult) => void,
   acceptCandidate?: (result: HostExtensionsCatalogResult) => boolean,
 ): Promise<{ result: HostExtensionsCatalogResult; fromMirror: boolean }> {
   const { primaryUrl, mirrorUrl } = resolveCatalogUrls();
-  const primaryController = new AbortController();
-  const primaryPromise = fetchCatalogFrom(primaryUrl, primaryController.signal, forceRefresh);
-  if (!mirrorUrl) {
-    try {
-      return { result: await primaryPromise, fromMirror: false };
-    } catch (cause) {
-      primaryController.abort();
-      throw new Error("Host extension catalog unavailable", { cause });
-    }
-  }
-  const mirrorController = new AbortController();
-  const mirrorPromise = fetchCatalogFrom(mirrorUrl, mirrorController.signal, forceRefresh);
-  // Prevent unhandled rejection when one branch wins before the other settles.
-  primaryPromise.catch(() => undefined);
-  mirrorPromise.catch(() => undefined);
-
   try {
-    const first = await Promise.any([
-      primaryPromise.then((result) => ({ source: "primary" as const, result })),
-      mirrorPromise.then((result) => ({ source: "mirror" as const, result })),
-    ]);
-    if (first.source === "primary") {
-      if (!acceptCandidate || acceptCandidate(first.result)) {
-        mirrorController.abort();
-        return { result: first.result, fromMirror: false };
-      }
-      // Primary responded first but did not satisfy the expected freshness/version constraint:
-      // give the mirror a chance to satisfy it instead of aborting prematurely.
-      try {
-        const mirrorResult = await mirrorPromise;
-        if (acceptCandidate(mirrorResult)) {
-          return { result: mirrorResult, fromMirror: true };
-        }
-      } catch {
-        // Mirror unavailable; fall back to primary so the caller can check cache or reject.
-      }
-      return { result: first.result, fromMirror: false };
-    }
-    if (acceptCandidate && !acceptCandidate(first.result)) {
-      // Mirror returned a stale catalog (older timestamp or missing expected version):
-      // wait for the authoritative primary and never return the rejected stale mirror if primary fails.
-      try {
-        const primaryResult = await primaryPromise;
-        return { result: primaryResult, fromMirror: false };
-      } catch (cause) {
-        throw new Error("Host extension catalog unavailable", { cause });
-      }
-    }
-    // Mirror responded first: return immediately without blocking on primary,
-    // and let primary finish in the background to refresh cache if newer.
-    if (onPrimaryFresher) {
-      void primaryPromise.then(
-        (primaryResult) => {
-          if (catalogGeneratedAtMs(primaryResult) > catalogGeneratedAtMs(first.result)) {
-            onPrimaryFresher(primaryResult);
-          }
-        },
-        () => undefined,
-      );
-    } else {
-      primaryController.abort();
-    }
-    return { result: first.result, fromMirror: true };
+    const { result, fromMirror } = await raceVersionedCatalog({
+      primaryUrl,
+      mirrorUrls: mirrorUrl ? [mirrorUrl] : [],
+      fetcher: (url, signal) => fetchCatalogFrom(url, signal, forceRefresh),
+      getTimestampMs: catalogGeneratedAtMs,
+      minTimestampMs,
+      acceptCandidate,
+      preferPrimaryGraceMs: forceRefresh ? CATALOG_PRIMARY_GRACE_MS : 0,
+      onPrimaryFresher,
+    });
+    return { result, fromMirror };
   } catch (cause) {
-    primaryController.abort();
-    mirrorController.abort();
     throw new Error("Host extension catalog unavailable", { cause });
   }
 }
@@ -659,32 +620,28 @@ function startCatalogFetch(
     );
     const knownGeneratedAtMs = () =>
       Math.max(baselineGeneratedAtMs, cache ? catalogGeneratedAtMs(cache.result) : 0);
-    const effectiveAcceptCandidate = (candidate: HostExtensionsCatalogResult): boolean => {
-      const candidateMs = catalogGeneratedAtMs(candidate);
-      const knownMs = knownGeneratedAtMs();
-      if (knownMs > 0 && candidateMs > 0 && candidateMs < knownMs) {
-        return false;
-      }
-      return acceptCandidate ? acceptCandidate(candidate) : true;
-    };
     const commitCache = (merged: HostExtensionsCatalogResult) => {
-      if (generation < cacheWrittenGeneration) return;
       const mergedMs = catalogGeneratedAtMs(merged);
       const knownMs = knownGeneratedAtMs();
       if (knownMs > 0 && mergedMs > 0 && mergedMs < knownMs) {
         return;
       }
-      cacheWrittenGeneration = generation;
+      const isStrictlyNewer = mergedMs > knownMs;
+      if (generation < cacheWrittenGeneration && !isStrictlyNewer) {
+        return;
+      }
+      cacheWrittenGeneration = Math.max(cacheWrittenGeneration, generation);
       const now = Date.now();
       cache = {
         result: merged,
         expires: now + TTL,
         staleUntil: now + STALE_FALLBACK_MAX_AGE_MS,
       };
-      void writeDiskCatalogCache(dataDir, merged);
+      enqueueDiskCatalogWrite(dataDir, merged);
     };
     const { result: catalog } = await raceCatalog(
       forceRefresh,
+      knownGeneratedAtMs,
       (fresherPrimary) => {
         const knownStats =
           statsUrl && lastKnownDownloadStats?.url === statsUrl
@@ -692,7 +649,7 @@ function startCatalogFetch(
             : undefined;
         commitCache(mergeLiveDownloadStats(fresherPrimary, knownStats));
       },
-      effectiveAcceptCandidate,
+      acceptCandidate,
     );
     // Wait briefly for stats if already nearly ready; never block the catalog on a slow stats host.
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -735,7 +692,7 @@ function startCatalogFetch(
         if (cache && generation >= cacheWrittenGeneration) {
           const updated = mergeLiveDownloadStats(cache.result, lateStats);
           cache = { ...cache, result: updated };
-          void writeDiskCatalogCache(dataDir, updated);
+          enqueueDiskCatalogWrite(dataDir, updated);
         }
       });
     }

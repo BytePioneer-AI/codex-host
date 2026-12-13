@@ -1238,3 +1238,66 @@ it("accepts newer mirror when primary responds first with stale version and prot
   };
   expect(persistedAfter.extensions[0]?.version).toBe("0.5.1");
 });
+
+it("waits briefly for primary during forceRefresh when mirror still serves the same cached timestamp", async () => {
+  const entryBase = {
+    id: "grace-refresh",
+    format: "codexhost" as const,
+    targets: ["desktop", "web"] as const,
+    apis: { page: 1 },
+    name: label,
+    description: label,
+    author: "Fixture",
+    repository: "https://github.com/owner/grace-refresh",
+    downloadUrl: "https://github.com/owner/grace-refresh/releases/download/v1/grace-refresh.zip",
+    sha256: "c".repeat(64),
+  };
+  const oldCatalog = {
+    schemaVersion: 2 as const,
+    generatedAt: "2026-12-05T10:00:00.000Z",
+    extensions: [{ ...entryBase, version: "1.0.0" }],
+  };
+  const newCatalog = {
+    schemaVersion: 2 as const,
+    generatedAt: "2026-12-06T10:00:00.000Z",
+    extensions: [{ ...entryBase, version: "1.1.0" }],
+  };
+
+  let published = false;
+  vi.stubEnv("CODEXHOST_DESKTOP_EXTENSIONS_STATS_URL", "off");
+  vi.stubGlobal("fetch", async (request: string) => {
+    if (request === HOST_EXTENSION_CATALOG_MIRROR_URL) {
+      // Mirror keeps serving T_old immediately even after T_new is published.
+      return Response.json(oldCatalog);
+    }
+    if (request === HOST_EXTENSION_CATALOG_URL) {
+      if (!published) return Response.json(oldCatalog);
+      await new Promise((resolve) => setTimeout(resolve, 35));
+      return Response.json(newCatalog);
+    }
+    throw new Error(`Unexpected URL ${request}`);
+  });
+
+  vi.resetModules();
+  const mod = await import("../src/index.js");
+
+  // Seed cache with T_old (v1.0.0).
+  const initial = await mod.fetchHostExtensionCatalog({ dataDir, forceRefresh: true });
+  expect(initial.extensions[0]?.version).toBe("1.0.0");
+
+  // Publish T_new on primary while mirror still returns T_old instantly:
+  // forceRefresh must wait within the primary grace window and return v1.1.0.
+  published = true;
+  const refreshed = await mod.fetchHostExtensionCatalog({ dataDir, forceRefresh: true });
+  expect(refreshed.catalogUrl).toBe(HOST_EXTENSION_CATALOG_URL);
+  expect(refreshed.extensions[0]?.version).toBe("1.1.0");
+
+  // Wait for the background disk cache write to finish and verify it persisted v1.1.0.
+  const diskCacheFile = path.join(dataDir, "cache", "host-extension-catalog.v2.json");
+  await vi.waitFor(async () => {
+    const raw = JSON.parse(await readFile(diskCacheFile, "utf8")) as {
+      extensions: Array<{ version: string }>;
+    };
+    expect(raw.extensions[0]?.version).toBe("1.1.0");
+  });
+});

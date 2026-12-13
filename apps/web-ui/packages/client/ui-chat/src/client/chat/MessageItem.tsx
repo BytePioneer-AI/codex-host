@@ -7,6 +7,7 @@ import {
   type ResponseAnnotation,
 } from "@codexhost/shared-contracts/annotations";
 import { parseGroupContextMessage } from "@codexhost/shared-contracts/group-chat";
+import { stripDelegationInstructionFooter } from "@codexhost/shared-contracts/mentions";
 import { parseThreadWatchNoticeSections } from "@codexhost/shared-contracts/constants";
 import { ResponseAnnotationChip } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ResponseAnnotationLabels } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -138,17 +139,20 @@ function contentParts(content: readonly unknown[]): {
   const rest: unknown[] = [];
   for (const block of content) {
     const b = block as { type?: string; text?: string; attachment?: unknown };
-    // The annotation block is context for the model, shown as chips beside
-    // the bubble instead of raw JSON inside it.
+    // Strip Host-appended delegation instructions before parsing annotations so
+    // annotated messages trim their trailing newline cleanly and retain full
+    // request text for positive `@Label` validation.
     if (b.type === "text" && typeof b.text === "string")
-      texts.push(parseAnnotatedMessage(b.text).body);
+      texts.push(parseAnnotatedMessage(stripDelegationInstructionFooter(b.text)).body);
     else if (b.type === "image" && b.attachment !== undefined) {
       attachments.push({ type: "image", image: { attachment: (b as UserImage).attachment } });
     } else if (b.type === "file" && b.attachment !== undefined) {
       attachments.push({ type: "file", file: (b as UserFile).attachment });
     } else rest.push(block);
   }
-  return { text: texts.join(""), attachments, rest };
+  const joined = texts.join("");
+  const text = texts.length > 1 ? stripDelegationInstructionFooter(joined) : joined;
+  return { text, attachments, rest };
 }
 
 function retrySeconds(milliseconds: number): number {

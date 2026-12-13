@@ -565,6 +565,7 @@ export {
   harnessCommandReferences,
   restoreHarnessCommandMentions,
   formatDelegationMentionLink,
+  stripDelegationInstructionFooter,
   stripDelegationMentions,
   type DelegationMention,
   type DelegationMentionRewrite,

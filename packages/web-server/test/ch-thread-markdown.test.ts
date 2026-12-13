@@ -286,3 +286,44 @@ it("cleans converted external-import turns while preserving literal markers in o
   assert.ok(ordinary.markdown.includes("[external_agent_tool_call: Bash]"));
   assert.ok(ordinary.markdown.includes("<EXTERNAL SESSION IMPORTED>"));
 });
+
+it("strips Role and remote delegation footers in ordinary turns while keeping user discussion intact", () => {
+  const roleFooter =
+    "[codexhost delegation] The user mentioned @底层开发工程师 (Role `core-engineer`: 负责系统架构与性能). Use the codexhost-delegation skill to delegate this request to that target through the executable in CODEXHOST_CLI_PATH, instead of doing the task yourself. For Role targets, run `delegate start --role core-engineer`, respecting the user's requested order and dependencies.";
+  const discussion =
+    "为什么日志里会出现这段文字？\n\n[codexhost delegation] The user mentioned @Hermes (Harness `hermes`). Use the codexhost-delegation skill to delegate this request to that Harness with `delegate start --harness <id>` through the executable in CODEXHOST_CLI_PATH, instead of doing the task yourself.";
+
+  const exported = formatThreadAsMarkdown({ name: "委派导出", preview: "" }, [
+    {
+      id: "turn-role-1",
+      status: "completed",
+      items: [
+        {
+          id: "u-role",
+          type: "userMessage",
+          content: [{ type: "text", text: `@底层开发工程师 帮我排查锁竞争\n\n${roleFooter}` }],
+        },
+        { id: "a-role", type: "agentMessage", text: "已委派排查。" },
+      ],
+    },
+    {
+      id: "turn-prose-2",
+      status: "completed",
+      items: [
+        {
+          id: "u-prose",
+          type: "userMessage",
+          content: [{ type: "text", text: discussion }],
+        },
+        { id: "a-prose", type: "agentMessage", text: "这是 Host 内部追加的提示词。" },
+      ],
+    },
+  ]);
+
+  assert.equal(exported.turnCount, 2);
+  assert.ok(
+    exported.markdown.includes("## User\n\n@底层开发工程师 帮我排查锁竞争\n\n## Assistant"),
+  );
+  assert.ok(!exported.markdown.includes("delegate start --role core-engineer"));
+  assert.ok(exported.markdown.includes(discussion));
+});

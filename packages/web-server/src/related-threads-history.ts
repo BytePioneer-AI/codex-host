@@ -10,6 +10,7 @@ import {
   RELATED_THREADS_HOST_READ_METHOD,
   relatedThreadHostReadResultSchema,
   relatedThreadKindSchema,
+  stripDelegationInstructionFooter,
   type RelatedThreadBodyUnavailableReason,
   type RelatedThreadImage,
   type RelatedThreadItem,
@@ -18,7 +19,6 @@ import {
   type RelatedThreadProjectedTurn,
   type RelatedThreadTurn,
 } from "@codexhost/shared-contracts";
-import { stripDelegationFooter } from "./ch-external-import-history.ts";
 import type { ChHostClient } from "./ch-host-client.ts";
 import {
   ChThreadView,
@@ -268,7 +268,7 @@ async function collectUserParts(
 
   for (const part of parts) {
     if (part.type === "text") {
-      const cleaned = stripDelegationFooter(part.text).trim();
+      const cleaned = stripDelegationInstructionFooter(part.text).trim();
       if (cleaned) textParts.push(cleaned);
     } else if (part.type === "nativeImage") {
       const key = canonicalImageKey(part.source);
@@ -314,7 +314,7 @@ async function collectUserParts(
     });
   }
   return {
-    text: textParts.join("\n").trim(),
+    text: stripDelegationInstructionFooter(textParts.join("\n")).trim(),
     images,
     files: rawFiles
       .filter((file) => file.hasLineRange || !seenImageKeys.has(file.pathKey))
@@ -430,7 +430,8 @@ function projectTurnWithMainView(
         const seenImages = new Set<string>();
         return nativeUserInput(content).flatMap((part): unknown[] => {
           if (part.type === "other") return [part.value];
-          if (part.type === "text") return [{ ...part, text: stripDelegationFooter(part.text) }];
+          if (part.type === "text")
+            return [{ ...part, text: stripDelegationInstructionFooter(part.text) }];
           if (part.type === "nativeFile") {
             const hash = createHash("sha256")
               .update(JSON.stringify([turn.id, part]))

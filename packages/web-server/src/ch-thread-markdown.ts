@@ -1,6 +1,9 @@
 /** Format a full CH Thread conversation into clean Markdown for clipboard export. */
 import { basename } from "node:path";
-import type { WebThreadMarkdownResult } from "@codexhost/shared-contracts";
+import {
+  stripDelegationInstructionFooter,
+  type WebThreadMarkdownResult,
+} from "@codexhost/shared-contracts";
 import { externalImportHistoryItems } from "./ch-external-import-history.ts";
 import type { ChHostClient } from "./ch-host-client.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
@@ -61,16 +64,20 @@ function labelFromPath(filePath: string): string {
   return basename(normalized) || filePath;
 }
 
+function cleanUserTextBlock(text: string): string {
+  return normalizeBlock(stripDelegationInstructionFooter(normalizeBlock(text)));
+}
+
 function formatUserMessage(item: ChItem): string {
   if (!Array.isArray(item.content)) {
-    return typeof item.text === "string" ? normalizeBlock(item.text) : "";
+    return typeof item.text === "string" ? cleanUserTextBlock(item.text) : "";
   }
   const textParts: string[] = [];
   const attachments: string[] = [];
   for (const part of nativeUserInput(item.content)) {
     switch (part.type) {
       case "text": {
-        const clean = normalizeBlock(part.text);
+        const clean = cleanUserTextBlock(part.text);
         if (clean) textParts.push(clean);
         break;
       }
@@ -93,7 +100,7 @@ function formatUserMessage(item: ChItem): string {
       case "other": {
         if (!isRecord(part.value)) break;
         if (part.value.type === "input_text" && typeof part.value.text === "string") {
-          const clean = normalizeBlock(part.value.text);
+          const clean = cleanUserTextBlock(part.value.text);
           if (clean) textParts.push(clean);
         } else if (
           part.value.type === "mention" &&
@@ -107,7 +114,10 @@ function formatUserMessage(item: ChItem): string {
     }
   }
   const sections: string[] = [];
-  if (textParts.length > 0) sections.push(textParts.join("\n\n"));
+  if (textParts.length > 0) {
+    const joined = cleanUserTextBlock(textParts.join("\n\n"));
+    if (joined) sections.push(joined);
+  }
   if (attachments.length > 0) sections.push(attachments.join(" "));
   return sections.join("\n\n");
 }

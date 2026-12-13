@@ -1,13 +1,17 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  composeAnnotatedMessage,
   delegationMentionPath,
+  parseAnnotatedMessage,
   remoteDelegationMentionPath,
   roleDelegationMentionPath,
   formatDelegationMentionLink,
   harnessCommandMentionPath,
   harnessCommandReferences,
   restoreHarnessCommandMentions,
+  splitAnnotatedMessage,
+  stripDelegationInstructionFooter,
   stripDelegationMentions,
 } from "../src/index.js";
 
@@ -108,6 +112,94 @@ describe("delegation mention carrier", () => {
       "[@bad](subagent://codexhost-remote/local>)",
     ]) {
       expect(stripDelegationMentions(invalid)).toEqual({ text: invalid, mentions: [] });
+    }
+  });
+});
+
+describe("delegation instruction footer stripping", () => {
+  it("strips single and multiple local Harness footers including legacy CLI wording", () => {
+    const single =
+      "@Claude Code review this change\n\n[codexhost delegation] The user mentioned @Claude Code (Harness `claude-code`). Use the codexhost-delegation skill to delegate this request to that Harness with `delegate start --harness <id>` through the executable in CODEXHOST_CLI_PATH, instead of doing the task yourself.";
+    expect(stripDelegationInstructionFooter(single)).toBe("@Claude Code review this change");
+
+    const multi =
+      "@Claude Code and @Grok compare options\n\n[codexhost delegation] The user mentioned @Claude Code (Harness `claude-code`), @Grok (Harness `grok`). Use the codexhost-delegation skill to delegate this request to each mentioned Harness with `delegate start --harness <id>` through the executable in CODEXHOST_CLI_PATH, instead of doing the task yourself.";
+    expect(stripDelegationInstructionFooter(multi)).toBe("@Claude Code and @Grok compare options");
+
+    const legacy =
+      "@Hermes 总结改动\n\n[codexhost delegation] The user mentioned @Hermes (Harness `hermes`). Use the codexhost-delegation skill to delegate this request to that Harness with `codexhost delegate start --harness <id>`, instead of doing the task yourself.";
+    expect(stripDelegationInstructionFooter(legacy)).toBe("@Hermes 总结改动");
+  });
+
+  it("strips Role footers with and without descriptions, including punctuation inside descriptions", () => {
+    const roleWithDesc =
+      "@底层开发工程师 帮我优化性能\n\n[codexhost delegation] The user mentioned @底层开发工程师 (Role `core-engineer`: 负责 Rust, C++ (底层性能), `unsafe` 审计. 输出方案。). Use the codexhost-delegation skill to delegate this request to that target through the executable in CODEXHOST_CLI_PATH, instead of doing the task yourself. For Role targets, run `delegate start --role core-engineer`, respecting the user's requested order and dependencies.";
+    expect(stripDelegationInstructionFooter(roleWithDesc)).toBe("@底层开发工程师 帮我优化性能");
+
+    const roleNoDesc =
+      "@审查官 帮我看下这个 diff\n\n[codexhost delegation] The user mentioned @审查官 (Role `reviewer`). Use the codexhost-delegation skill to delegate this request to that target through the executable in CODEXHOST_CLI_PATH, instead of doing the task yourself. For Role targets, run `delegate start --role reviewer`, respecting the user's requested order and dependencies.";
+    expect(stripDelegationInstructionFooter(roleNoDesc)).toBe("@审查官 帮我看下这个 diff");
+
+    const multiRoles =
+      "First ask @调研员. Then @审查官.\n\n[codexhost delegation] The user mentioned @调研员 (Role `researcher`: Verify primary sources (docs, code)), @审查官 (Role `reviewer`). Use the codexhost-delegation skill to delegate this request to each mentioned target through the executable in CODEXHOST_CLI_PATH, instead of doing the task yourself. For Role targets, run `delegate start --role researcher`, `delegate start --role reviewer`, respecting the user's requested order and dependencies.";
+    expect(stripDelegationInstructionFooter(multiRoles)).toBe("First ask @调研员. Then @审查官.");
+  });
+
+  it("strips remote Host with Harness, remote Host-only, and mixed multi-target footers", () => {
+    const remoteWithHarness =
+      "@Mac Studio · Claude Code run tests\n\n[codexhost delegation] The user mentioned @Mac Studio · Claude Code (remote Host `remote-peer:peer-studio`, Harness `claude-code`). Use the codexhost-delegation skill to delegate this request to that target through the executable in CODEXHOST_CLI_PATH, instead of doing the task yourself. For remote targets with a Harness, run `delegate start --host <hostId> --harness <id> --cwd <remote-path>` (use `project list --host <hostId>` first if the user did not specify a remote path).";
+    expect(stripDelegationInstructionFooter(remoteWithHarness)).toBe(
+      "@Mac Studio · Claude Code run tests",
+    );
+
+    const remoteHostOnly =
+      "@Home Mini check disk space\n\n[codexhost delegation] The user mentioned @Home Mini (remote Host `remote-peer:peer-home`, Harness unspecified). Use the codexhost-delegation skill to delegate this request to that target through the executable in CODEXHOST_CLI_PATH, instead of doing the task yourself. For remote targets without a specified Harness, inspect available Harnesses with `harness list --host <hostId>` to choose an appropriate Harness, then run `delegate start --host <hostId> --harness <id> --cwd <remote-path>` (use `project list --host <hostId>` first if the user did not specify a remote path).";
+    expect(stripDelegationInstructionFooter(remoteHostOnly)).toBe("@Home Mini check disk space");
+
+    const mixed =
+      "@底层开发工程师 协调 @Mac Studio · Codex、@Home Mini 和 @Claude Code\n\n[codexhost delegation] The user mentioned @底层开发工程师 (Role `core-engineer`: 负责系统设计), @Mac Studio · Codex (remote Host `remote-peer:peer-studio`, Harness `codex`), @Home Mini (remote Host `remote-peer:peer-home`, Harness unspecified), @Claude Code (Harness `claude-code`). Use the codexhost-delegation skill to delegate this request to each mentioned target through the executable in CODEXHOST_CLI_PATH, instead of doing the task yourself. For Role targets, run `delegate start --role core-engineer`, respecting the user's requested order and dependencies. For remote targets with a Harness, run `delegate start --host <hostId> --harness <id> --cwd <remote-path>` (use `project list --host <hostId>` first if the user did not specify a remote path). For remote targets without a specified Harness, inspect available Harnesses with `harness list --host <hostId>` to choose an appropriate Harness, then run `delegate start --host <hostId> --harness <id> --cwd <remote-path>` (use `project list --host <hostId>` first if the user did not specify a remote path). For local targets, run `delegate start --harness <id>`.";
+    expect(stripDelegationInstructionFooter(mixed)).toBe(
+      "@底层开发工程师 协调 @Mac Studio · Codex、@Home Mini 和 @Claude Code",
+    );
+  });
+
+  it("cleanly composes with Response annotations when stripped before parsing annotations", () => {
+    const annotations = [{ text: "selected snippet", annotation: "optimize this" }];
+    const composed = composeAnnotatedMessage(annotations, "@底层开发工程师 帮我重构这段");
+    const withFooter = `${composed}\n\n[codexhost delegation] The user mentioned @底层开发工程师 (Role \`core-engineer\`: 负责底层重构). Use the codexhost-delegation skill to delegate this request to that target through the executable in CODEXHOST_CLI_PATH, instead of doing the task yourself. For Role targets, run \`delegate start --role core-engineer\`, respecting the user's requested order and dependencies.`;
+
+    const stripped = stripDelegationInstructionFooter(withFooter);
+    expect(stripped).toBe(composed);
+    expect(parseAnnotatedMessage(stripped)).toEqual({
+      annotations,
+      body: "@底层开发工程师 帮我重构这段",
+    });
+    expect(splitAnnotatedMessage(stripped)).toEqual({
+      annotations,
+      body: "@底层开发工程师 帮我重构这段",
+    });
+  });
+
+  it("preserves user prose discussing [codexhost delegation] or failing positive validation", () => {
+    const cases = [
+      // Plain discussion without trailing generated footer.
+      "为什么用户气泡里会出现 [codexhost delegation] 这段提示？",
+      // Pasted generated footer without matching @Label in request body.
+      "下面这段提示词不该显示：\n\n[codexhost delegation] The user mentioned @Hermes (Harness `hermes`). Use the codexhost-delegation skill to delegate this request to that Harness with `delegate start --harness <id>` through the executable in CODEXHOST_CLI_PATH, instead of doing the task yourself.",
+      // Footer appears in the middle rather than at the tail.
+      "@Hermes 看看这段：\n\n[codexhost delegation] The user mentioned @Hermes (Harness `hermes`). Use the codexhost-delegation skill to delegate this request to that Harness with `delegate start --harness <id>` through the executable in CODEXHOST_CLI_PATH, instead of doing the task yourself.\n\n上面这段为什么泄露了？",
+      // Non-matching tail wording.
+      "@Hermes 帮我看看\n\n[codexhost delegation] The user mentioned @Hermes (Harness `hermes`). 这是我手写的一句说明。",
+      // Singular target paired with plural wording.
+      "@Claude Code review\n\n[codexhost delegation] The user mentioned @Claude Code (Harness `claude-code`). Use the codexhost-delegation skill to delegate this request to each mentioned Harness with `delegate start --harness <id>` through the executable in CODEXHOST_CLI_PATH, instead of doing the task yourself.",
+      // Mismatched Role slug between target list and CLI command clause.
+      "@底层开发工程师 帮我看看\n\n[codexhost delegation] The user mentioned @底层开发工程师 (Role `core-engineer`). Use the codexhost-delegation skill to delegate this request to that target through the executable in CODEXHOST_CLI_PATH, instead of doing the task yourself. For Role targets, run `delegate start --role other-role`, respecting the user's requested order and dependencies.",
+      // Missing preceding request body (no \n\n separator).
+      "[codexhost delegation] The user mentioned @Hermes (Harness `hermes`). Use the codexhost-delegation skill to delegate this request to that Harness with `delegate start --harness <id>` through the executable in CODEXHOST_CLI_PATH, instead of doing the task yourself.",
+    ];
+
+    for (const text of cases) {
+      expect(stripDelegationInstructionFooter(text)).toBe(text);
     }
   });
 });

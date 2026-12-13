@@ -106,6 +106,7 @@ export class ExtensionSessionMenuRegistry {
       const [menuOpen, setMenuOpen] = useState(false);
       const menuOpenState = useMemo((): MenuOpenState => [menuOpen, setMenuOpen], [menuOpen]);
       const summary = useSessions((state) => state.byId[sessionId]);
+      const hidden = summary?.blank === true;
       // Shared menu renderer published by the WorkspaceBrowser entry; absent
       // only until that surface mounts, in which case the menu stays empty.
       const rendering: SessionMenuRendering | undefined = ctx.get("sessionMenuRendering");
@@ -121,7 +122,7 @@ export class ExtensionSessionMenuRegistry {
         if (
           render === undefined ||
           container === null ||
-          summary?.blank === true ||
+          hidden ||
           extensionSignal.aborted
         )
           return;
@@ -160,7 +161,6 @@ export class ExtensionSessionMenuRegistry {
                     spec.id,
                     typeof resolved === "function" ? resolved : undefined,
                   );
-                  container.replaceChildren();
                   return;
                 }
                 if (typeof resolved === "function") {
@@ -184,10 +184,10 @@ export class ExtensionSessionMenuRegistry {
           );
         }
         return teardown;
-      }, [sessionId, summary]);
+      }, [sessionId, hidden]);
 
       // Blank drafts have no session menu in the sidebar either; stay hidden here.
-      if (summary?.blank === true) return null;
+      if (hidden) return null;
 
       const label = resolveContributionTitle(ctx, spec.title);
       return (

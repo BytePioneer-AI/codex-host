@@ -283,4 +283,64 @@ describe("WebExtensionApi sessionMenu", () => {
     expect(blankHost.querySelector("button")).toBeNull();
     managed.reclaim();
   });
+
+  it("does not re-run custom render when the summary object changes but hidden state does not", async () => {
+    const { managed, registrations } = createApi();
+    let renderCalls = 0;
+    let resolveRender: ((dispose: () => void) => void) | undefined;
+    let disposed = false;
+    managed.api.sessionMenu?.registerTrigger({
+      id: "main",
+      title: "Session actions",
+      render: (container) => {
+        renderCalls++;
+        const label = document.createElement("span");
+        label.textContent = "Custom";
+        container.append(label);
+        return new Promise<() => void>((resolve) => {
+          resolveRender = resolve;
+        });
+      },
+    });
+    const component = registrations[0]?.component;
+    expect(component).toBeDefined();
+    if (component === undefined) return;
+
+    const useSessionsFor = (summary: unknown) => (selector: (state: { byId: Record<string, unknown> }) => unknown) =>
+      selector({ byId: { s1: summary } });
+    const host = renderTrigger(component, {
+      sessionId: "s1",
+      useSessions: useSessionsFor({ title: "My session", blank: false }),
+    });
+    expect(renderCalls).toBe(1);
+    expect(host.querySelector("button")?.textContent).toContain("Custom");
+
+    // A new summary object (e.g. a running-state change) with blank unchanged
+    // must not tear down and re-render the custom content.
+    act(() => {
+      root?.render(
+        createElement(component, {
+          sessionId: "s1",
+          useSessions: useSessionsFor({ title: "My session", blank: false, running: true }),
+        }),
+      );
+    });
+    expect(renderCalls).toBe(1);
+    expect(host.querySelector("button")?.textContent).toContain("Custom");
+
+    // The pending render resolving afterwards must not clear the content.
+    await act(async () => {
+      resolveRender?.(() => {
+        disposed = true;
+      });
+    });
+    expect(host.querySelector("button")?.textContent).toContain("Custom");
+
+    act(() => {
+      root?.unmount();
+    });
+    root = undefined;
+    expect(disposed).toBe(true);
+    managed.reclaim();
+  });
 });

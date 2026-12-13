@@ -63,13 +63,12 @@ export function projectDevinUserStatus(response: unknown): HarnessAccountSnapsho
     planInfo.hideWeeklyQuota === true
       ? undefined
       : quotaWindow(planStatus.weeklyQuotaRemainingPercent, planStatus.weeklyQuotaResetAtUnix);
-  // The shared period enum has no daily value; a native label keeps it explicit instead of guessing a period.
   const credits: AccountCreditsSnapshot | undefined = daily
     ? {
         ...daily,
         label: "Daily limit",
         localizations: { "zh-CN": { label: "日额度" } },
-        periodType: "unknown",
+        periodType: "daily",
         ...(weekly
           ? {
               productUsage: [

@@ -335,6 +335,7 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || !inputs.skip_npm
     needs: [prepare, package]
     runs-on: ubuntu-latest
+    timeout-minutes: 240
     permissions:
       contents: read
       actions: read
@@ -401,6 +402,11 @@ jobs:
           --version "$RELEASE_VERSION"
           --tag "$NPM_TAG"
           --provenance
+
+      - name: Trigger npmmirror sync
+        if: needs.prepare.outputs.npm_tag != 'test'
+        continue-on-error: true
+        run: npm run release:npm:publish -- --sync-npmmirror
 
   android-apk:
     name: Build Signed Android APK

@@ -6,7 +6,9 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import * as c from "@codexhost/shared-contracts";
 import type { PeerHostManager } from "./peer-host-manager.ts";
+import { handlePeerGroupMemberBridgeRequest } from "./peer-group-member-bridge.ts";
 import { translateThreadLinksForPeer } from "./peer-thread-links.ts";
+import type { RemotePeerAttachments } from "./remote-peer-attachments.ts";
 import { RpcError } from "./transport.ts";
 
 const MAX_BRIDGE_BODY_BYTES = 2 * 1024 * 1024;
@@ -20,7 +22,8 @@ export interface PeerDelegationBridge {
 
 export interface PeerDelegationBridgeOptions {
   peerManager: Pick<PeerHostManager, "client" | "delegationHosts"> &
-    Partial<Pick<PeerHostManager, "peerTokens" | "nodeIdForHostId">>;
+    Partial<Pick<PeerHostManager, "peerTokens" | "nodeIdForHostId" | "peerHost">>;
+  peerAttachments?: Pick<RemotePeerAttachments, "upload" | "prompt"> | undefined;
   dataDirectory: string;
   timeoutMs?: number;
 }
@@ -286,7 +289,10 @@ export async function startPeerDelegationBridge(
         return;
       }
       const pathname = (request.url ?? "/").split("?")[0];
-      if (request.method !== "POST" || pathname !== BRIDGE_ROUTE) {
+      if (
+        request.method !== "POST" ||
+        (pathname !== BRIDGE_ROUTE && pathname !== c.PEER_GROUP_MEMBER_BRIDGE_ROUTE)
+      ) {
         sendJson(response, 404, {
           ok: false,
           error: { code: "INVALID_ARGUMENT", message: "Unknown bridge route" },
@@ -304,6 +310,41 @@ export async function startPeerDelegationBridge(
           ok: false,
           error: { code: "INVALID_ARGUMENT", message: "Bridge request must be valid JSON" },
         });
+        return;
+      }
+      if (pathname === c.PEER_GROUP_MEMBER_BRIDGE_ROUTE) {
+        const groupReq = c.peerGroupMemberBridgeRequestSchema.safeParse(parsedJson);
+        if (!groupReq.success) {
+          sendJson(response, 400, {
+            ok: false,
+            error: {
+              code: "INVALID_ARGUMENT",
+              message: "Invalid peer group member bridge request",
+            },
+          });
+          return;
+        }
+        const abortController = new AbortController();
+        const abortOnClose = () => {
+          if (!response.writableEnded && !abortController.signal.aborted) {
+            abortController.abort();
+          }
+        };
+        request.once("aborted", abortOnClose);
+        response.once("close", abortOnClose);
+        try {
+          const reply = await handlePeerGroupMemberBridgeRequest(groupReq.data, {
+            peerManager: options.peerManager,
+            peerAttachments: options.peerAttachments,
+            signal: abortController.signal,
+          });
+          if (!response.writableEnded) {
+            sendJson(response, 200, reply);
+          }
+        } finally {
+          request.off("aborted", abortOnClose);
+          response.off("close", abortOnClose);
+        }
         return;
       }
       const parsed = c.peerDelegationBridgeRequestSchema.safeParse(parsedJson);

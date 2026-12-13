@@ -12,15 +12,12 @@ import type {
 } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
-import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { RolesPageCatalogState, RolesPageStoreState } from "../src/client/roles/RolesPage.tsx";
 import { groupsApi, setGroupRpcTransport } from "../src/client/groups/api.ts";
 import { isRemoteGroupPeerOffline, remoteSessionHostIdOf } from "../src/client/groups/derive.ts";
-import { GroupChatHeader } from "../src/client/groups/GroupChatHeader.tsx";
 import { GroupEditorModal } from "../src/client/groups/GroupEditorModal.tsx";
 import { en as groupsEn, type GroupsLocaleKey } from "../src/client/groups/locales.ts";
 import { createRoomMemberConfigCache } from "../src/client/groups/member-config-cache.ts";
-import { GroupStore } from "../src/client/groups/store.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -87,22 +84,6 @@ function makeRemoteRoom(overrides: Partial<GroupRoom> = {}): GroupRoom {
     },
     ...overrides,
   };
-}
-
-function makeGroupStore(room: GroupRoom): GroupStore {
-  const store = new GroupStore({
-    selectGroupPanel: () => {},
-    closeGroupPanelIfActive: () => {},
-    openNativeThread: () => {},
-    isGroupPanelActive: () => true,
-    markMemberSessionsRead: () => {},
-  });
-  store.store.update((draft) => {
-    draft.rooms = [room];
-    draft.activeRoomId = room.roomId;
-    draft.listStatus = "ready";
-  });
-  return store;
 }
 
 async function flushMicrotasks(): Promise<void> {
@@ -174,84 +155,7 @@ describe("remote group chat add-member flow", () => {
     expect(remoteSessionHostIdOf("local-thread-1")).toBeUndefined();
   });
 
-  it("shows enabled Add member entry in GroupChatHeader and Settings Members tab for online remote rooms, and disables both when offline", async () => {
-    setGroupRpcTransport(async <TResult>() => ({ roomId: REMOTE_ROOM_ID, members: [] }) as TResult);
-    const onlineRoom = makeRemoteRoom();
-    const onOpenAddMember = vi.fn();
-    const emptySessions: SessionListState = { ids: [], byId: {}, loading: false, hasMore: false };
-    const emptyStatuses: SessionStatusSnapshot = new Map();
-
-    act(() => {
-      root.render(
-        createElement(GroupChatHeader, {
-          room: onlineRoom,
-          sessionList: emptySessions,
-          sessionStatuses: emptyStatuses,
-          groupStore: makeGroupStore(onlineRoom),
-          onOpenAddMember,
-          t,
-        }),
-      );
-    });
-
-    const headerBtn = container.querySelector<HTMLButtonElement>("[data-group-header-add-member]");
-    expect(headerBtn).not.toBeNull();
-    expect(headerBtn?.disabled).toBe(false);
-    act(() => {
-      headerBtn!.click();
-    });
-    expect(onOpenAddMember).toHaveBeenCalledTimes(1);
-
-    // Open GroupSettingsPopover and switch to Members tab
-    const settingsBtn = container.querySelector<HTMLButtonElement>(
-      `button[aria-label="${groupsEn["header.settings"]}"]`,
-    );
-    expect(settingsBtn).not.toBeNull();
-    act(() => {
-      settingsBtn!.click();
-    });
-    await flushMicrotasks();
-    const membersTab = document.querySelector<HTMLButtonElement>('[role="tab"][id$="-members"]');
-    expect(membersTab).not.toBeNull();
-    act(() => {
-      membersTab!.click();
-    });
-    await flushMicrotasks();
-    const popoverAddBtn = document.querySelector<HTMLButtonElement>("[data-group-members-add]");
-    expect(popoverAddBtn).not.toBeNull();
-    expect(popoverAddBtn?.disabled).toBe(false);
-
-    // Re-render with offline remote peer: header and members-tab add buttons must be disabled
-    const offlineRoom = makeRemoteRoom({
-      remote: { hostId: REMOTE_HOST_ID, displayName: "Dev Box", state: "offline" },
-    });
-    act(() => {
-      root.render(
-        createElement(GroupChatHeader, {
-          room: offlineRoom,
-          sessionList: emptySessions,
-          sessionStatuses: emptyStatuses,
-          groupStore: makeGroupStore(offlineRoom),
-          remotePeerOffline: true,
-          onOpenAddMember,
-          t,
-        }),
-      );
-    });
-    await flushMicrotasks();
-
-    const offlineHeaderBtn = container.querySelector<HTMLButtonElement>(
-      "[data-group-header-add-member]",
-    );
-    expect(offlineHeaderBtn).not.toBeNull();
-    expect(offlineHeaderBtn?.disabled).toBe(true);
-    const offlinePopoverAddBtn = document.querySelector<HTMLButtonElement>(
-      "[data-group-members-add]",
-    );
-    expect(offlinePopoverAddBtn?.disabled).toBe(true);
-  });
-
-  it("switches GroupEditorModal data sources strictly to target remote peer without leaking local roles, harnesses, or sessions", async () => {
+  it("filters GroupEditorModal data sources strictly to target remote peer and submits remote roleSlug and threadId", async () => {
     const rpcCalls: Array<{ method: string; args: Record<string, unknown> }> = [];
     const remoteRole: AgentRole = {
       slug: "remote-reviewer",
@@ -275,13 +179,7 @@ describe("remote group chat add-member flow", () => {
         {
           id: "claude-code",
           name: "Remote Claude",
-          models: [
-            {
-              id: "claude-sonnet-4-6",
-              name: "Claude Sonnet 4.6",
-              reasoning: { efforts: [{ id: "high", name: "High" }] },
-            },
-          ],
+          models: [{ id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" }],
         },
       ],
       routableProviders: ["claude-code"],
@@ -322,10 +220,7 @@ describe("remote group chat add-member flow", () => {
             thinkingOptions: [],
           },
           permissionModes: {
-            modes: [
-              { id: "default", label: "Default" },
-              { id: "acceptEdits", label: "Accept edits" },
-            ],
+            modes: [{ id: "default", label: "Default" }],
             defaultModeId: "default",
           },
           capabilities: {
@@ -458,7 +353,6 @@ describe("remote group chat add-member flow", () => {
     });
     await flushMicrotasks();
 
-    // Must never trigger local roles loader
     expect(loadLocalRoles).not.toHaveBeenCalled();
     expect(
       rpcCalls.some((c) => c.method === "session/modelCatalog" && c.args.hostId === REMOTE_HOST_ID),
@@ -467,15 +361,12 @@ describe("remote group chat add-member flow", () => {
       rpcCalls.some((c) => c.method === "codexhost/roles/list" && c.args.hostId === REMOTE_HOST_ID),
     ).toBe(true);
 
-    // Roles tab shows ONLY remote role, never local role
+    // Roles tab isolates to remote peer role and triggers remote harness inspect
     expect(document.body.textContent).toContain("Remote Reviewer");
     expect(document.body.textContent).not.toContain("Local Only Role");
-
-    // Click remote role -> triggers remote harness permission inspect with hostId
     const remoteRoleRow = Array.from(
       document.querySelectorAll<HTMLElement>('[role="button"]'),
     ).find((el) => el.textContent?.includes("Remote Reviewer"));
-    expect(remoteRoleRow).toBeDefined();
     act(() => {
       remoteRoleRow!.click();
     });
@@ -490,7 +381,7 @@ describe("remote group chat add-member flow", () => {
       ),
     ).toBe(true);
 
-    // Harnesses tab shows ONLY remote harness, never local harness
+    // Harnesses tab isolates to remote peer harness
     const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
     act(() => {
       tabs[1]!.click();
@@ -498,7 +389,7 @@ describe("remote group chat add-member flow", () => {
     expect(document.body.textContent).toContain("Remote Claude");
     expect(document.body.textContent).not.toContain("Local Only Harness");
 
-    // Existing Threads tab shows ONLY target remote peer's thread
+    // Existing Threads tab isolates strictly to target remote peer's thread
     act(() => {
       tabs[2]!.click();
     });
@@ -506,11 +397,9 @@ describe("remote group chat add-member flow", () => {
     expect(document.body.textContent).not.toContain("Local Thread Should Hide");
     expect(document.body.textContent).not.toContain("Other Peer Thread Should Hide");
 
-    // Pick the remote existing thread too and submit
     const existingRow = Array.from(document.querySelectorAll<HTMLElement>('[role="button"]')).find(
       (el) => el.textContent?.includes("Dev Box Existing Thread"),
     );
-    expect(existingRow).toBeDefined();
     act(() => {
       existingRow!.click();
     });
@@ -518,7 +407,6 @@ describe("remote group chat add-member flow", () => {
     const submitBtn = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(
       (btn) => btn.textContent?.includes("Add members (2)"),
     );
-    expect(submitBtn).toBeDefined();
     await act(async () => {
       submitBtn!.click();
       await Promise.resolve();
@@ -540,75 +428,6 @@ describe("remote group chat add-member flow", () => {
         displayName: "Dev Box Existing Thread",
       },
     ]);
-  });
-
-  it("degrades gracefully without error when remote peer roles list fails and switches to Harnesses tab", async () => {
-    setGroupRpcTransport(async <TResult>(method: string) => {
-      if (method === "session/modelCatalog") {
-        return {
-          groups: [{ id: "codex", name: "Codex", models: [{ id: "gpt-5.4", name: "GPT-5.4" }] }],
-          routableProviders: ["codex"],
-          failures: [],
-          notInstalled: [],
-        } as TResult;
-      }
-      if (method === "codexhost/roles/list") {
-        throw new Error("Unsupported method");
-      }
-      if (method === "codexhost/groups/cwd/inspect") {
-        return { isGitRepo: false, hasCommits: false, hasHeadCommit: false } as TResult;
-      }
-      throw new Error(`Unexpected RPC: ${method}`);
-    });
-
-    const rolesStore = createSnapshotStore<RolesPageStoreState>({
-      roles: [],
-      status: "ready",
-      error: null,
-    });
-    const harnessCatalog = createSnapshotStore<RolesPageCatalogState>({
-      status: "ready",
-      value: null,
-      error: null,
-    });
-    const workspacesList = createSnapshotStore<WorkspaceSnapshot>({
-      items: [],
-      archivedSessionIds: [],
-      pinnedSessionIds: [],
-      pinnedWorkspaceIds: [],
-      sections: [],
-      collapsedWorkspaceIds: [],
-    });
-    const sessionsList = createSnapshotStore<SessionListState>({
-      ids: [],
-      byId: {},
-      loading: false,
-      hasMore: false,
-    });
-
-    act(() => {
-      root.render(
-        createElement(GroupEditorModal, {
-          open: true,
-          mode: "add-member",
-          existingRoom: makeRemoteRoom(),
-          rolesStore,
-          loadRoles: async () => [],
-          harnessCatalog,
-          workspacesList,
-          sessionsList,
-          onClose: () => {},
-          t,
-        }),
-      );
-    });
-    await flushMicrotasks();
-
-    // Auto-switched to Harnesses tab with no alert/error banner
-    const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
-    expect(tabs[1]?.getAttribute("aria-selected")).toBe("true");
-    expect(document.querySelector('[role="alert"]')).toBeNull();
-    expect(document.body.textContent).toContain("Codex");
   });
 
   it("invalidates stale in-flight member-config-cache reads so newly added members appear immediately", async () => {

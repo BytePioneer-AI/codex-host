@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -36,7 +37,7 @@ import type {
   UsePresentation,
 } from "../contract/slots.ts";
 import type { ChatStoreState, TurnProcessViewEntry } from "../contract/store.ts";
-import type { NS } from "../locales.ts";
+import type { NS } from "../locale.ts";
 import { ChatMarkdown } from "./ChatMarkdown.tsx";
 import { ChatNodeList } from "./ChatView.tsx";
 import { RunningStatus } from "./RunningStatus.tsx";
@@ -106,6 +107,7 @@ export function ReadOnlyChatView(props: ReadOnlyChatViewProps): ReactNode {
 function ReadOnlyChatViewInner({
   readOnlyId,
   events,
+  turnIds,
   running,
   cwd,
   turnTimes,
@@ -152,6 +154,27 @@ function ReadOnlyChatViewInner({
     createSnapshotStore<Readonly<Record<string, readonly unknown[]>> | undefined>(turnChanges),
   );
   const [localStore] = useState(() => createSnapshotStore<ChatStoreState>({ turnProcesses: [] }));
+  const previousTurnIds = useRef(turnIds);
+  useLayoutEffect(() => {
+    const previous = previousTurnIds.current;
+    previousTurnIds.current = turnIds;
+    if (!previous || !turnIds || previous === turnIds) return;
+    const { turnProcesses } = localStore.getSnapshot();
+    if (turnProcesses.length === 0) return;
+    const currentTurns = new Map(turnIds.map((id, index) => [id, index + 1]));
+    const next: TurnProcessViewEntry[] = [];
+    for (const entry of turnProcesses) {
+      const id = previous[entry.turn - 1];
+      const turn = id === undefined ? undefined : currentTurns.get(id);
+      if (turn !== undefined) next.push(turn === entry.turn ? entry : { ...entry, turn });
+    }
+    if (
+      next.length !== turnProcesses.length ||
+      next.some((entry, index) => entry !== turnProcesses[index])
+    ) {
+      localStore.set({ turnProcesses: next });
+    }
+  }, [localStore, turnIds]);
 
   // Sync incoming props into detached observable stores before paint.
   const prevEventsRef = useRef(events);

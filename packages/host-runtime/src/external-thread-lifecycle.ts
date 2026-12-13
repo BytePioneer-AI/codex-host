@@ -33,13 +33,13 @@ export class ExternalThreadLifecycle {
     return [...this.#pending];
   }
 
-  run<T>(id: string, operation: () => Promise<T>): Promise<T> {
+  run<T>(id: string, operation: () => Promise<T>, options?: { retryRelease: boolean }): Promise<T> {
     const previous = this.#pending.get(id) ?? Promise.resolve();
     // Admission is synchronous; even the first operation starts only after its barrier exists.
     const task = previous.then(async () => {
       // A failed release blocks the lane, including cleanup of an unsuccessful restore.
       const releasing = this.#releasing.get(id);
-      if (releasing) {
+      if (releasing && options?.retryRelease !== false) {
         await this.release(id, releasing.session, releasing.output, releasing.onReleased);
       }
       return operation();

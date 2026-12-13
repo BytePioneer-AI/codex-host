@@ -11,6 +11,8 @@ export const AVAILABILITY_INSPECT_CONCURRENCY = 4;
 export const AVAILABILITY_REVALIDATION_COOLDOWN_MS = 5_000;
 export const DEFAULT_AVAILABILITY_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 const DEFAULT_FLUSH_DELAY_MS = 100;
+// A declared budget above the 32-bit timer limit would fire at once instead of waiting.
+const MAX_PROBE_TIMEOUT_MS = 2_147_483_647;
 
 /** One Adapter availability call; `refresh` asks the Adapter to bypass its own caches. */
 export type AvailabilityProbe = (refresh: boolean) => Promise<unknown>;
@@ -21,10 +23,16 @@ export interface AvailabilityRequest {
   refresh?: boolean | undefined;
   /** Any credential access request bypasses the cache. */
   credentialAccess?: string | undefined;
+  /**
+   * Budget for this Harness's probe, taken from the Adapter's own declaration. A Harness whose
+   * probe starts a native CLI needs longer than the default before its answer is worth caching.
+   */
+  timeoutMs?: number | undefined;
 }
 
 interface ProbeRun {
   result: Promise<unknown>;
+  timeoutMs: number;
   /** Settles when the probe exceeds its budget; the probe itself keeps running. */
   overdue: Promise<void>;
 }
@@ -62,6 +70,7 @@ export interface HarnessAvailabilityCacheOptions {
   ttlMs?: number;
   now?: () => number;
   flushDelayMs?: number;
+  /** Upper bound for this instance's probe budgets. */
   timeoutMs?: number;
 }
 
@@ -76,7 +85,7 @@ export class HarnessAvailabilityCache {
   readonly #ttlMs: number;
   readonly #now: () => number;
   readonly #flushDelayMs: number;
-  readonly #timeoutMs: number;
+  readonly #timeoutLimitMs: number | undefined;
   readonly #entries = new Map<string, CachedAvailabilityEntry & { probed?: true }>();
   /** Latest probe per Harness and cwd; only it may write the cache. */
   readonly #probes = new Map<string, ProbeRun>();
@@ -93,7 +102,7 @@ export class HarnessAvailabilityCache {
     this.#ttlMs = options.ttlMs ?? DEFAULT_AVAILABILITY_CACHE_TTL_MS;
     this.#now = options.now ?? Date.now;
     this.#flushDelayMs = options.flushDelayMs ?? DEFAULT_FLUSH_DELAY_MS;
-    this.#timeoutMs = options.timeoutMs ?? AVAILABILITY_INSPECT_TIMEOUT_MS;
+    this.#timeoutLimitMs = options.timeoutMs;
   }
 
   /** Called with the Harness id whenever a probe changes or drops its cached answer. */
@@ -137,7 +146,7 @@ export class HarnessAvailabilityCache {
       status: "unavailable",
       error: {
         code: "timeout",
-        message: `Harness '${harnessId}' availability check timed out after ${this.#timeoutMs}ms`,
+        message: `Harness '${harnessId}' availability check timed out after ${run.timeoutMs}ms`,
         retryable: true,
       },
     } satisfies HarnessInspection;
@@ -171,8 +180,12 @@ export class HarnessAvailabilityCache {
     call: () => Promise<unknown>,
     isAdmitted: () => boolean,
   ): ProbeRun {
-    const { harnessId } = request;
+    const { harnessId, timeoutMs: declaredTimeoutMs } = request;
     const cacheable = request.cwd === undefined;
+    const timeoutMs =
+      declaredTimeoutMs !== undefined && Number.isFinite(declaredTimeoutMs) && declaredTimeoutMs > 0
+        ? Math.min(declaredTimeoutMs, this.#timeoutLimitMs ?? Infinity, MAX_PROBE_TIMEOUT_MS)
+        : Math.min(this.#timeoutLimitMs ?? AVAILABILITY_INSPECT_TIMEOUT_MS, MAX_PROBE_TIMEOUT_MS);
     const overdue = Promise.withResolvers<void>();
     let overdueReported = false;
     const isLatest = () => this.#probes.get(key) === run;
@@ -184,7 +197,7 @@ export class HarnessAvailabilityCache {
         overdueReported = true;
         release();
         overdue.resolve();
-      }, this.#timeoutMs);
+      }, timeoutMs);
       timer.unref?.();
       try {
         if (!isAdmitted()) throw new Error("Harness availability check was invalidated");
@@ -208,7 +221,7 @@ export class HarnessAvailabilityCache {
     })();
     // Background callers observe failures through the change notification.
     result.catch(() => undefined);
-    const run: ProbeRun = { result, overdue: overdue.promise };
+    const run: ProbeRun = { result, overdue: overdue.promise, timeoutMs };
     this.#probes.set(key, run);
     return run;
   }

@@ -44,6 +44,8 @@ interface RendererCreditsMessages {
   readonly remaining: string;
   readonly resets: string;
   readonly details: string;
+  readonly daily: string;
+  readonly dailyShort: string;
   readonly weekly: string;
   readonly weeklyShort: string;
   readonly monthly: string;
@@ -61,6 +63,8 @@ const ENGLISH_CREDITS_MESSAGES: RendererCreditsMessages = Object.freeze({
   remaining: "Remaining",
   resets: "Resets",
   details: "Account limit details",
+  daily: "Daily limit",
+  dailyShort: "Daily",
   weekly: "Weekly limit",
   weeklyShort: "Weekly",
   monthly: "Monthly limit",
@@ -78,6 +82,8 @@ const CHINESE_CREDITS_MESSAGES: RendererCreditsMessages = Object.freeze({
   remaining: "剩余",
   resets: "重置",
   details: "账号额度详情",
+  daily: "日额度",
+  dailyShort: "日额度",
   weekly: "周额度",
   weeklyShort: "周额度",
   monthly: "月额度",
@@ -130,6 +136,7 @@ export function creditsPeriodLabel(
   locale: RendererSettingsLocale = "en",
 ): string {
   const messages = rendererCreditsMessages(locale);
+  if (periodType === "daily") return messages.daily;
   if (periodType === "weekly") return messages.weekly;
   if (periodType === "monthly") return messages.monthly;
   if (periodType === "five_hour") return messages.fiveHour;
@@ -142,6 +149,7 @@ function compactPeriodLabel(
   locale: RendererSettingsLocale,
 ): string {
   const messages = rendererCreditsMessages(locale);
+  if (periodType === "daily") return messages.dailyShort;
   if (periodType === "weekly") return messages.weeklyShort;
   if (periodType === "monthly") return messages.monthlyShort;
   if (periodType === "five_hour") return messages.fiveHourShort;

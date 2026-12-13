@@ -58,6 +58,7 @@ import {
   shouldAutoFocusTextInput,
   StateDot,
   Toast,
+  useBackDismiss,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type { ModelSelectInjected } from "./slots.ts";
@@ -238,7 +239,9 @@ export function ModelSelect({
   );
   const effortLabel =
     reasoning === undefined
-      ? state.retainedEffort
+      ? currentChoice === undefined
+        ? state.retainedEffort
+        : undefined
       : (effortChoices.find((level) => level.effort === effectiveEffort)?.label ?? effectiveEffort);
   const { pending } = state;
   const busy = pending !== null;
@@ -362,8 +365,6 @@ export function ModelSelect({
   }, [open, pane, state, query]);
   /* jscpd:ignore-end */
 
-  if (!available) return null;
-
   const show = (): void => {
     setSelectionFocus(false);
     triggerRef.current?.focus();
@@ -417,6 +418,14 @@ export function ModelSelect({
     setPane("root");
   };
 
+  const dismissMenu = (): void => {
+    if (pane === "model" && state.current !== null) back();
+    else close(true);
+  };
+  useBackDismiss(menuRef, available && open, dismissMenu);
+
+  if (!available) return null;
+
   const moveFocus = (offset: number): void => {
     const inModel =
       pane === "model" &&
@@ -441,9 +450,7 @@ export function ModelSelect({
     if (event.nativeEvent.isComposing) return;
     if (event.key === "Escape" && open) {
       event.preventDefault();
-      // Escape backs out of the Model sibling first, then closes.
-      if (pane === "model" && state.current !== null) back();
-      else close(true);
+      dismissMenu();
       return;
     }
     if (!open) return;
@@ -832,6 +839,7 @@ export function ModelSelect({
                           className={css.retry}
                           disabled={refreshingModels}
                           onClick={() => {
+                            lastActionRef.current = "load";
                             setRefreshingModels(true);
                             void refreshModels(failure.id)
                               .catch(() => undefined)
@@ -839,6 +847,21 @@ export function ModelSelect({
                           }}
                         >
                           {t("action.refreshModels")}
+                        </button>
+                      ) : refreshModels ? (
+                        <button
+                          type="button"
+                          className={css.retry}
+                          disabled={refreshingModels}
+                          onClick={() => {
+                            lastActionRef.current = "load";
+                            setRefreshingModels(true);
+                            void refreshModels(failure.id)
+                              .catch(() => undefined)
+                              .finally(() => setRefreshingModels(false));
+                          }}
+                        >
+                          {t("action.reload")}
                         </button>
                       ) : (
                         <button type="button" className={css.retry} onClick={reload}>

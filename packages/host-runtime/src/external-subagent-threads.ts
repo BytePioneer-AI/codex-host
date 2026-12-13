@@ -143,7 +143,9 @@ function subagentMaterializer(
         !isGenericSubagentToolTitle(child.description) &&
         child.description.trim().length > 0
           ? await store
-              .setTitle(existing.hostThreadId, child.description.trim())
+              .setTitle(existing.hostThreadId, child.description.trim(), {
+                expectedTitle: existing.title,
+              })
               .catch(() => existing)
           : existing;
       if (upgraded.nativeSessionRef?.nativeSessionId === nativeRef.nativeSessionId) return upgraded;
@@ -334,11 +336,15 @@ async function projectSnapshotTurns(
   for (const [index, turn] of snapshot.turns.entries()) {
     const mapping = record.turnMappings[index];
     if (!mapping) throw new Error("External Snapshot mapping is incomplete");
+    const resolved =
+      turn.outcome.status === "unknown" && mapping.liveOutcome
+        ? { ...turn, outcome: { status: mapping.liveOutcome } }
+        : turn;
     turns.push(
       await projectExternalTurn(
         record,
         mapping.hostTurnId,
-        turn,
+        resolved,
         materialize,
         historicalPlans,
         record.turnTimes?.[mapping.hostTurnId],

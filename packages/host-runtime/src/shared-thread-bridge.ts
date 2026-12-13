@@ -4,8 +4,13 @@ import { homedir } from "node:os";
 import type { JsonObject, JsonRpcRequest } from "@codexhost/protocol-core";
 import { classifyCreateRequestRoute } from "./app-server-host.js";
 import {
+  clientThreadTreeSchema,
+  type HostThreadId,
+  threadInspectionSchema,
+  type ThreadHandoffMetadata,
   threadOwnershipListResultSchema,
   type ThreadOwnership,
+  type ThreadTreeHandoff,
   THREAD_TREE_SNAPSHOT_METHOD,
   THREAD_TREE_UNWATCH_METHOD,
   THREAD_TREE_WATCH_METHOD,
@@ -16,8 +21,13 @@ import {
   SESSIONS_RECYCLE_METHOD,
   USAGE_STATISTICS_METHOD,
   SKILLS_LIST_METHOD,
+  THREAD_HANDOFF_CAPABILITIES_METHOD,
+  THREAD_HANDOFF_HISTORY_METHOD,
   THREAD_HANDOFF_METHOD,
   RELATED_THREADS_HOST_READ_METHOD,
+  THREAD_QUESTIONS_PENDING_METHOD,
+  threadQuestionsPendingResultSchema,
+  type ThreadQuestionsUpdatedParams,
 } from "@codexhost/shared-contracts";
 import {
   storedSectionPlacementV1Schema,
@@ -444,6 +454,24 @@ export class SharedThreadBridge {
     return entries;
   }
 
+  async pendingSharedQuestions(): Promise<readonly ThreadQuestionsUpdatedParams[]> {
+    const peer = await this.#connect();
+    if (!peer) return [];
+    const reply = await peer.request(THREAD_QUESTIONS_PENDING_METHOD, {});
+    if (reply.error !== undefined) {
+      if (object(reply.error) && reply.error.code === -32601) return [];
+      const message =
+        object(reply.error) && typeof reply.error.message === "string"
+          ? reply.error.message
+          : "Shared pending Questions request failed";
+      throw new Error(message);
+    }
+    const parsed = threadQuestionsPendingResultSchema.safeParse(reply.result);
+    if (!parsed.success) throw new Error("Invalid shared pending Questions snapshot");
+    for (const entry of parsed.data.threads) this.#known.add(entry.threadId);
+    return parsed.data.threads;
+  }
+
   handlesControl(method: string): boolean {
     return (
       this.options.delegateCreates &&
@@ -454,6 +482,9 @@ export class SharedThreadBridge {
         USAGE_STATISTICS_METHOD,
         SKILLS_LIST_METHOD,
         THREAD_HANDOFF_METHOD,
+        THREAD_HANDOFF_CAPABILITIES_METHOD,
+        THREAD_HANDOFF_HISTORY_METHOD,
+        THREAD_QUESTIONS_PENDING_METHOD,
       ].some((value) => value === method)
     );
   }
@@ -461,6 +492,19 @@ export class SharedThreadBridge {
   async request(method: string, params: JsonObject): Promise<JsonObject> {
     const peer = await this.#connect();
     if (!peer) throw new Error("Shared Thread Host is disconnected");
+    const reply = await peer.request(method, params);
+    if (LIST_CHANGING_METHODS.has(method)) this.#invalidateLists();
+    return reply;
+  }
+
+  async requestIfConnected(method: string, params: JsonObject): Promise<JsonObject | null> {
+    const peer = await this.#connect();
+    if (!peer) {
+      if (this.#peerMayExist || this.options.delegateCreates) {
+        throw new Error("Shared Thread Host is disconnected");
+      }
+      return null;
+    }
     const reply = await peer.request(method, params);
     if (LIST_CHANGING_METHODS.has(method)) this.#invalidateLists();
     return reply;
@@ -520,9 +564,14 @@ export class SharedThreadBridge {
         ? params.threadId
         : request.method === RELATED_THREADS_HOST_READ_METHOD && typeof params.childId === "string"
           ? params.childId
-          : request.method === THREAD_HANDOFF_METHOD && typeof params.sourceThreadId === "string"
+          : (request.method === THREAD_HANDOFF_METHOD ||
+                request.method === THREAD_HANDOFF_CAPABILITIES_METHOD) &&
+              typeof params.sourceThreadId === "string"
             ? params.sourceThreadId
-            : null;
+            : request.method === THREAD_HANDOFF_HISTORY_METHOD &&
+                typeof params.targetThreadId === "string"
+              ? params.targetThreadId
+              : null;
     if (!shared && routedThreadId !== null) {
       shared =
         this.#known.has(routedThreadId) ||
@@ -618,6 +667,49 @@ export class SharedThreadBridge {
       this.options.diagnose(error);
       return [];
     }
+  }
+
+  async readThreadHandoff(threadId: HostThreadId): Promise<ThreadHandoffMetadata | null> {
+    const reply = await this.requestIfConnected("codexhost/thread/inspect", { threadId });
+    if (!reply) return null;
+    if (reply.error !== undefined) {
+      const message =
+        object(reply.error) && typeof reply.error.message === "string"
+          ? reply.error.message
+          : "Shared Thread handoff inspect failed";
+      throw new Error(message);
+    }
+    const parsed = threadInspectionSchema.safeParse(reply.result);
+    if (!parsed.success) {
+      throw new Error("Invalid shared Thread inspection response");
+    }
+    return parsed.data.handoff ?? null;
+  }
+
+  async readHandoffs(): Promise<Record<string, ThreadTreeHandoff>> {
+    const peer = await this.#connect();
+    if (!peer) {
+      if (this.#peerMayExist || this.options.delegateCreates) {
+        throw new Error("Shared Thread Host is disconnected");
+      }
+      return {};
+    }
+    const reply = await peer.request("codexhost/thread/tree/read", { includeHandoffs: true });
+    if (reply.error !== undefined) {
+      if (object(reply.error) && (reply.error.code === -32602 || reply.error.code === -32601)) {
+        return {};
+      }
+      const message =
+        object(reply.error) && typeof reply.error.message === "string"
+          ? reply.error.message
+          : "Shared Thread handoff tree read failed";
+      throw new Error(message);
+    }
+    const parsed = clientThreadTreeSchema.safeParse(reply.result);
+    if (!parsed.success) {
+      throw new Error("Invalid shared Thread tree response");
+    }
+    return parsed.data.handoffs ?? {};
   }
 
   async placements(requireComplete = false): Promise<StoredSectionPlacementV1[]> {

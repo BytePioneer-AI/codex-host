@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 
 import type { HostThreadSnapshot, HostTurnSnapshot } from "@codexhost/harness-adapter";
-import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
+import { FakeHarnessAdapter, FakeHarnessSession } from "@codexhost/harness-adapter/testing";
 import { MappingStore } from "@codexhost/mapping-store";
 import { decodeThreadListRequest, type JsonObject } from "@codexhost/protocol-core";
 import {
@@ -18,6 +18,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { listExternalTurns } from "../src/external-thread-history.js";
+import { ExternalThreadLifecycle } from "../src/external-thread-lifecycle.js";
 import { listExternalThreadMetadata } from "../src/external-thread-list.js";
 import { ExternalThreadRepository } from "../src/external-thread-repository.js";
 import { ExternalThreadRuntime } from "../src/external-thread-runtime.js";
@@ -33,6 +34,31 @@ const sourceRef = nativeSessionRefSchema.parse({
 const replacementRef = nativeSessionRefSchema.parse({
   ...sourceRef,
   nativeSessionId: "replacement",
+});
+
+it("does not retry release when a queued read-only operation encounters a failed close", async () => {
+  const lifecycle = new ExternalThreadLifecycle();
+  const session = new FakeHarnessSession(harnessId);
+  const close = vi.spyOn(session, "close").mockRejectedValueOnce(new Error("Close failed"));
+  const ready = Promise.withResolvers<void>();
+  const release = lifecycle.run(parentId, async () => {
+    await ready.promise;
+    await lifecycle.release(parentId, session, Promise.resolve());
+  });
+  const rejected = expect(release).rejects.toThrow(
+    "External Session shutdown could not be confirmed",
+  );
+  const read = lifecycle.run(parentId, async () => lifecycle.isReleasing(parentId), {
+    retryRelease: false,
+  });
+  ready.resolve();
+  await rejected;
+  await expect(read).resolves.toBe(true);
+  expect(close).toHaveBeenCalledTimes(1);
+  await expect(lifecycle.run(parentId, async () => lifecycle.isReleasing(parentId))).resolves.toBe(
+    false,
+  );
+  expect(close).toHaveBeenCalledTimes(2);
 });
 
 function turn(ref: NativeSessionRef, key: string, children: string[] = []): HostTurnSnapshot {

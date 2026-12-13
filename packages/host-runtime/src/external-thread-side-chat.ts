@@ -65,15 +65,17 @@ export function withInjectedText(
   held:
     Pick<StoredThreadRecordV1, "pendingInjectedText" | "releasedInjectedTexts"> | null | undefined,
   text: string,
+  hideInput = false,
 ): InjectedTurnText {
-  const pending = held?.pendingInjectedText;
+  const pending = held?.pendingInjectedText ?? [];
   const released = held?.releasedInjectedTexts ?? 0;
-  if (!pending?.length) return { text, through: released };
-  const prefix = `${pending.join("\n\n")}\n\n`;
+  const heldPrefix = pending.length ? `${pending.join("\n\n")}\n\n` : "";
+  const delivered = heldPrefix + text;
+  const prefix = hideInput ? delivered : heldPrefix;
   return {
-    text: `${prefix}${text}`,
+    text: delivered,
     through: released + pending.length,
-    prefix: { length: prefix.length, sha256: sha256(prefix) },
+    ...(prefix && { prefix: { length: prefix.length, sha256: sha256(prefix) } }),
   };
 }
 
@@ -147,7 +149,8 @@ export function withoutInjectedText(
   const first = input[0];
   if (!prefix || !first || first.text.length < prefix.length) return input;
   if (sha256(first.text.slice(0, prefix.length)) !== prefix.sha256) return input;
-  return [{ ...first, text: first.text.slice(prefix.length) }, ...input.slice(1)];
+  const remaining = first.text.slice(prefix.length);
+  return remaining ? [{ ...first, text: remaining }, ...input.slice(1)] : input.slice(1);
 }
 
 /**

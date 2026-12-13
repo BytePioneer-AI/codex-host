@@ -10,12 +10,14 @@ import {
   type HarnessCommandCatalog,
   type SkillsListParams,
   type SkillsListResult,
+  type WebThreadMarkdownResult,
 } from "@codexhost/shared-contracts";
 import { ChHarnessCatalog } from "./ch-harness-catalog.ts";
 import { requireDirectCommand } from "./ch-harness-commands.ts";
 import { ChRealtime } from "./ch-realtime.ts";
 import { nextCatalogCursor, readSessionPage } from "./ch-session-page.ts";
 import { ChThreadHistory } from "./ch-thread-history.ts";
+import { readThreadMarkdown } from "./ch-thread-markdown.ts";
 import type { ChThread } from "./ch-thread-view.ts";
 import { ChThreadTree } from "./ch-thread-tree.ts";
 import { harnessIconStyles } from "./harness-icon-styles.ts";
@@ -23,7 +25,7 @@ import type { PeerChHostClient } from "./peer-ch-host-client.ts";
 import { remoteThreadRowSchema } from "./remote-session-history.ts";
 import type { ProjectionListener } from "./session-log.ts";
 import { SessionListTiming } from "./session-list-timing.ts";
-import { EventHub, RpcError } from "./transport.ts";
+import { EventHub, RpcError, isMethodUnavailableError } from "./transport.ts";
 import { WebHarnessPreferences } from "./harness-preferences.ts";
 
 const MAX_CATALOG_PAGES = 100;
@@ -32,20 +34,6 @@ const legacyListPageSchema = z.object({
   data: z.array(remoteThreadRowSchema),
   nextCursor: z.string().nullable(),
 });
-
-export function isMethodUnavailableError(error: unknown): boolean {
-  if (error instanceof RpcError) {
-    if (error.code === "host/method-unavailable") return true;
-    const hostCode = (error.details as { hostCode?: unknown }).hostCode;
-    if (hostCode === -32601) return true;
-  }
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    (error.code === -32601 || error.code === "host/method-unavailable")
-  );
-}
 
 export interface PeerThreadProjector {
   projectInput(content: unknown[]): unknown[];
@@ -59,6 +47,7 @@ export interface PeerThreadSourceOptions {
   onCatalogChanged(): unknown;
   onThreadChanged(threadId: string): unknown;
   onThreadInteraction?: (threadId: string) => unknown;
+  onThreadStatusChanged?: (threadId: string) => unknown;
   onThreadConfigurationChanged?: (threadId: string) => void;
   onUsageChanged?: (threadId: string) => void;
   onCatalogInspectionChanged?: () => void;
@@ -232,6 +221,9 @@ export class PeerThreadSource {
         },
         interaction: async (threadId) => {
           await options.onThreadInteraction?.(threadId);
+        },
+        status: async (threadId) => {
+          await options.onThreadStatusChanged?.(threadId);
         },
         usage: (threadId) => {
           options.onUsageChanged?.(threadId);
@@ -817,6 +809,10 @@ export class PeerThreadSource {
       }
       throw error;
     }
+  }
+
+  readThreadMarkdown(threadId: string): Promise<WebThreadMarkdownResult> {
+    return readThreadMarkdown(this.host, threadId);
   }
 
   discard(threadId: string): void {

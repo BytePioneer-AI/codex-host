@@ -14,6 +14,7 @@ import { FakeChHost, startFakeChDebugger } from "./support/ch-host.ts";
 import { PNG } from "./support/image.ts";
 import { startServer } from "./support/server.ts";
 import { fakeTailscale, RUNNING, serveStatus } from "./support/tailscale.ts";
+import { TAILSCALE_TRUST_REFRESH_MS } from "../src/tailscale-serve.ts";
 
 const LOCAL_TOKEN = "local-token-for-http-tests";
 
@@ -504,11 +505,12 @@ it("trusts forwarding headers only from a configured proxy", async (t) => {
 
 it(
   "refreshes Serve trust on page reads and withdraws it within 30 seconds",
-  { timeout: 90_000 },
+  { timeout: 15_000 },
   async (t) => {
+    assert.equal(TAILSCALE_TRUST_REFRESH_MS, 30_000);
     const cli = fakeTailscale(t);
     cli.set(RUNNING);
-    const { base, access } = await start(t, [], cli.environment);
+    const { base, access } = await start(t, ["--tailscale-refresh-ms", "50"], cli.environment);
     const { secret } = await access();
     const forwarded = {
       "x-forwarded-for": "100.64.0.1",
@@ -558,7 +560,13 @@ it(
     assert.equal((await login(forwarded)).status, 429);
     assert.equal((await login({ ...forwarded, "x-forwarded-for": "100.64.0.2" })).status, 200);
     cli.set(RUNNING);
-    await new Promise((done) => setTimeout(done, 31_000));
+    const deadline = Date.now() + 5_000;
+    while (
+      (await login({ ...forwarded, origin: "https://phone.example" })).status !== 403 &&
+      Date.now() < deadline
+    ) {
+      await new Promise((done) => setTimeout(done, 25));
+    }
     const revoked = await login(forwarded);
     assert.equal(revoked.status, 200);
     assert.doesNotMatch(String(revoked.headers["set-cookie"]), /Secure/u);

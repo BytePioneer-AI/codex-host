@@ -1,7 +1,11 @@
 import { access, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { CopilotClient, type CopilotSession, type SessionConfig } from "@github/copilot-sdk";
+import {
+  CopilotClient,
+  type CopilotSession,
+  type CreateSessionOptions,
+} from "@microsoft/copilot-sdk";
 import { describe, expect, it, vi } from "vitest";
 import { hostTurnIdSchema } from "@codexhost/shared-contracts";
 import type { HarnessOutput } from "@codexhost/harness-adapter";
@@ -18,7 +22,7 @@ describe.runIf(process.env.CODEXHOST_COPILOT_NATIVE_TEST === "1")(
       const create = CopilotClient.prototype.createSession;
       const spy = vi
         .spyOn(CopilotClient.prototype, "createSession")
-        .mockImplementation(async function (this: CopilotClient, config: SessionConfig) {
+        .mockImplementation(async function (this: CopilotClient, config: CreateSessionOptions) {
           const session = await create.call(this, config);
           created.push(session);
           return session;

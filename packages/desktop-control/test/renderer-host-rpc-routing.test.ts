@@ -825,6 +825,80 @@ it("restores the native port when routing is disposed", async () => {
   expect((fixture.MessagePort.prototype as { postMessage: unknown }).postMessage).toBe(original);
 });
 
+it("binds a Codex Role only to the selected draft's native start, including a retry", async () => {
+  const fixture = setup();
+  const routing = await install(fixture);
+  try {
+    const policy = policyOf(routing.forHost("local"));
+    const draftId = "client-new-thread:reviewer";
+    const options = { clientThreadId: draftId };
+    policy.selectRole(draftId, { slug: "reviewer" });
+    const prewarm = creation("prewarmConversation", "official", options);
+    const other = creation("startConversation", "official", {
+      clientThreadId: "client-new-thread:other",
+    });
+    const submit = creation("startConversation", "user-selected", options, { preserved: true });
+
+    fixture.post(prewarm);
+    fixture.post(other);
+    expect(fixture.sent).toEqual([prewarm, other]);
+    expect(fixture.rpc.sendRequest).not.toHaveBeenCalled();
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      fixture.post(submit);
+      const [input, routedOptions] = (
+        (fixture.sent.at(-1) as unknown[])[1] as unknown[]
+      )[3] as unknown[];
+      expect(input).toMatchObject({
+        collaborationMode: { settings: { model: "user-selected", reasoning_effort: "high" } },
+        config: { codexhostRoleSlug: "reviewer", preserved: true },
+        cwd: "/work",
+      });
+      expect(routedOptions).toEqual(options);
+      expect(
+        await consumeCreationPrewarm(input as Record<string, unknown>, () => "ordinary-thread"),
+      ).toBeNull();
+    }
+    policy.selectRole(draftId, null);
+    fixture.post(submit);
+    expect(fixture.sent.at(-1)).toBe(submit);
+  } finally {
+    routing.dispose();
+  }
+});
+
+it("defers the external Role carrier until its first submission", async () => {
+  const fixture = setup();
+  const routing = await install(fixture);
+  try {
+    const policy = policyOf(routing.forHost("local"));
+    const draftId = "client-new-thread:external-role";
+    const options = { clientThreadId: draftId };
+    policy.select(carrier, draftId, undefined, true);
+    policy.selectRole(draftId, { slug: "frontend-designer" });
+
+    const prewarm = creation("prewarmConversation", "codex-model", {});
+    fixture.post(prewarm);
+    expect(fixture.sent.at(-1)).toBe(prewarm);
+    expect(fixture.rpc.sendRequest).not.toHaveBeenCalled();
+
+    fixture.post(creation("startConversation", "codex-model", options));
+    expect(fixture.sent.at(-1)).toEqual(
+      creation("startConversation", carrier, options, {
+        model: carrier,
+        codexhostRoleSlug: "frontend-designer",
+      }),
+    );
+    policy.selectRole(draftId, null);
+    policy.select(null, draftId);
+    const ordinary = creation("startConversation", "codex-model", options);
+    fixture.post(ordinary);
+    expect(fixture.sent.at(-1)).toBe(ordinary);
+  } finally {
+    routing.dispose();
+  }
+});
+
 it("stays unavailable when Host connection values are ambiguous", async () => {
   const fixture = setup({ connectionFamilies: 2 });
   vi.useFakeTimers();

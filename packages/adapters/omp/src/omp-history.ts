@@ -301,6 +301,11 @@ function taskSubagentDelegations(
       waitJob?.reasoningEffort ??
       nonBlankString(raw.resolvedThinkingLevel) ??
       config.reasoningEffort;
+    const resultSummary = fromResults
+      ? (nonBlankString(textContent(raw.output)) ??
+        nonBlankString(raw.error) ??
+        (rows.length === 1 ? nonBlankString(textContent(nativeMessage.content)) : undefined))
+      : undefined;
 
     const subagent: HostSubagentState = {
       subagentId: nativeSubagentId,
@@ -309,6 +314,7 @@ function taskSubagentDelegations(
       ...(role ? { role } : {}),
       ...(model ? { model } : {}),
       ...(reasoningEffort ? { reasoningEffort } : {}),
+      ...(resultSummary ? { resultSummary } : {}),
       background,
       status,
     };
@@ -411,7 +417,10 @@ function snapshotItems(
     const delegations = taskSubagentDelegations(call, nativeMessage, waitJobs);
     if (delegations) {
       snapshots.push(...delegations);
-      continue;
+      const results = isRecord(nativeMessage.details) ? nativeMessage.details.results : undefined;
+      // Preserve the batch output when it cannot be attributed to one result.
+      if (!Array.isArray(results) || results.length <= 1 || !textContent(nativeMessage.content))
+        continue;
     }
     const output = toolOutput(nativeMessage.content);
     const item = {

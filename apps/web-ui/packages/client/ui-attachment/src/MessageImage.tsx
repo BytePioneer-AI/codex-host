@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ImageAttachmentRef } from "@deepseek-ai/dsh-attachment";
+import type {
+  MessageImageLoader,
+  OriginalImageLease,
+} from "@deepseek-ai/dsh-client-ui-conversation/client";
 import {
   IconLoadingOutlineRegular,
   IconRefreshOutlineRegular,
@@ -49,20 +52,9 @@ function sharedImageObserverFor(root: Element | null): SharedImageObserver {
   return created;
 }
 
-/** Scoped handle for a full-resolution original image URL opened in the lightbox. */
-export interface OriginalImageLease {
-  readonly url: string;
-  readonly release: () => void;
-}
-
-/** Loads a session-authorized durable image URL and may expose cached metadata and original leases. */
-export type ImageLoader = ((attachment: ImageAttachmentRef) => Promise<string>) & {
-  peek?: (attachment: ImageAttachmentRef) => string | undefined;
-  dimensions?: (
-    attachment: ImageAttachmentRef,
-  ) => { readonly width: number; readonly height: number } | undefined;
-  loadOriginal?: (attachment: ImageAttachmentRef) => Promise<OriginalImageLease>;
-};
+export type { OriginalImageLease };
+export type ImageLoader = MessageImageLoader;
+type ImageAttachmentRef = Parameters<MessageImageLoader>[0];
 
 /** One gallery entry: a durable admitted reference, or a submission echo's local preview. */
 export type MessageImageSpec =
@@ -186,10 +178,40 @@ export function MessageImage({
   // Retry re-arms the one load effect below, so every attempt — first load or
   // retry — runs under the same liveness guard and the same reset.
   const [attempt, setAttempt] = useState(0);
+  const [retry, setRetry] = useState<{
+    id: ImageAttachmentRef["attachmentId"];
+    cached: string | undefined;
+    once: ImageLoader;
+  }>();
+  const retryLoad =
+    retry &&
+    attachment &&
+    retry.id === attachment.attachmentId &&
+    retry.cached === load.peek?.(attachment)
+      ? retry.once
+      : undefined;
+  const thumbnailLoad = retryLoad ?? load;
   const request = useCallback(() => {
     setNearViewport(true);
+    if (attachment && load.reload) {
+      // A click owns one revalidation even if a live update replaces the loader mid-read.
+      const cached = load.peek?.(attachment);
+      const reload = load.reload;
+      const pending = Promise.resolve().then(() => reload(attachment));
+      let resolved: string | undefined;
+      // Preserve the recovered URL while the upstream cache still points to the failed one.
+      void pending.then(
+        (url) => {
+          resolved = url;
+        },
+        () => {},
+      );
+      const once: ImageLoader = () => pending;
+      once.peek = () => resolved;
+      setRetry({ id: attachment.attachmentId, cached, once });
+    }
     setAttempt((a) => a + 1);
-  }, []);
+  }, [attachment, load]);
   const close = useCallback(() => {
     setOpen(false);
   }, []);
@@ -213,7 +235,7 @@ export function MessageImage({
 
   useLayoutEffect(() => {
     if (attachment === undefined) return;
-    const cached = load.peek?.(attachment);
+    const cached = thumbnailLoad.peek?.(attachment);
     if (cached !== undefined) {
       setLoaded(cached);
       setNearViewport(true);
@@ -235,11 +257,11 @@ export function MessageImage({
       shared.callbacks.delete(frame);
       shared.observer.unobserve(frame);
     };
-  }, [attachment, load, nearViewport]);
+  }, [attachment, thumbnailLoad, nearViewport]);
 
   useEffect(() => {
     if (attachment === undefined) return;
-    const cached = load.peek?.(attachment) ?? null;
+    const cached = thumbnailLoad.peek?.(attachment) ?? null;
     if (cached !== null) {
       setError(null);
       setLoaded(cached);
@@ -255,12 +277,16 @@ export function MessageImage({
     setError(null);
     setNatural(undefined);
     setLoaded(null);
-    void load(attachment)
+    void thumbnailLoad(attachment)
       .then((url) => {
         if (live) setLoaded(url);
       })
       .catch((error: unknown) => {
         if (!live) return;
+        if (retryLoad && error instanceof Error && error.name === "AbortError") {
+          setRetry((current) => (current?.once === retryLoad ? undefined : current));
+          return;
+        }
         const reason =
           error !== null && typeof error === "object" && "details" in error
             ? (error.details as { reason?: unknown } | undefined)?.reason
@@ -274,7 +300,7 @@ export function MessageImage({
     return () => {
       live = false;
     };
-  }, [attachment, load, attempt, nearViewport]);
+  }, [attachment, thumbnailLoad, attempt, nearViewport, retryLoad]);
 
   useEffect(() => {
     if (!open || attachment === undefined || typeof load.loadOriginal !== "function") {

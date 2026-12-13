@@ -28,6 +28,8 @@ import {
   GROUPS_GET_METHOD,
   GROUPS_INSPECT_CWD_METHOD,
   GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
+  GROUPS_INSPECT_USAGE_METHOD,
+  GROUPS_COMPACT_MEMBER_METHOD,
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MEMORY_METHOD,
@@ -47,6 +49,8 @@ import {
   ROLES_LIST_METHOD,
   ROLES_SAVE_METHOD,
   THREAD_ARCHIVE_CONFIRM_METHOD,
+  THREAD_HANDOFF_CAPABILITIES_METHOD,
+  THREAD_HANDOFF_HISTORY_METHOD,
   THREAD_HANDOFF_METHOD,
   clientThreadPinsSchema,
   type ClientThreadSnapshot,
@@ -96,6 +100,7 @@ export interface ChPinChange {
 export interface ChProjectSnapshot {
   projects: ClientWorkspaceSnapshot["projects"];
   nativeProjects?: true | undefined;
+  nativeProjectsEmpty?: true | undefined;
   assignments: Record<string, string>;
   projectless: string[];
   /** Projects in each native custom section, keyed by official section ID; shared Host only. */
@@ -163,6 +168,8 @@ const METHODS = new Set([
   "codexhost/skills/list",
   "codexhost/thread/command/execute",
   "codexhost/thread/fork",
+  THREAD_HANDOFF_CAPABILITIES_METHOD,
+  THREAD_HANDOFF_HISTORY_METHOD,
   THREAD_HANDOFF_METHOD,
   "codexhost/harness/session-import/sources",
   "codexhost/harness/session-import/list",
@@ -191,6 +198,8 @@ const METHODS = new Set([
   GROUPS_INSPECT_CWD_METHOD,
   GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
   GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
+  GROUPS_INSPECT_USAGE_METHOD,
+  GROUPS_COMPACT_MEMBER_METHOD,
 ]);
 
 async function requestPins(
@@ -426,6 +435,7 @@ export async function createChHostClient(
         ? channel.request<ClientWorkspaceSnapshot>("codexhost/workspace/read", {
             threadIds: ids,
             nativeProjects: true,
+            allowEmptyNativeFallback: true,
           })
         : desktop.projects(ids),
     pins: (change) => requestPins((method, params) => channel.request(method, params), change),

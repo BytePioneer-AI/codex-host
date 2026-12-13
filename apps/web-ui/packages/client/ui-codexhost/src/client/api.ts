@@ -78,6 +78,7 @@ import type {
   WebFileDiff,
   WebRelayState,
   WebTailscaleState,
+  WebThreadMarkdownResult,
 } from "@codexhost/shared-contracts";
 
 import type { RestoredQueuedMessage } from "@deepseek-ai/dsh-client-ui-conversation/client";
@@ -638,6 +639,12 @@ export const importApi = {
     }),
 };
 
+export const interruptedTurnResumeApi = {
+  async resume(sessionId: string, turnId: string): Promise<void> {
+    await call("codexhost/resumeInterruptedTurn", { sessionId, turnId });
+  },
+};
+
 /** Cumulative file diffs are scoped to one displayed Session and Turn. */
 export const turnDiffsApi = {
   read: async (sessionId: string, turn: number, path?: string): Promise<WebFileDiff[]> =>
@@ -646,6 +653,14 @@ export const turnDiffsApi = {
         request: { sessionId, turn, ...(path === undefined ? {} : { path }) },
       })
     ).diffs,
+};
+
+/** Full chronological conversation transcript formatted as Markdown for clipboard export. */
+export const threadMarkdownApi = {
+  read: (sessionId: string): Promise<WebThreadMarkdownResult> =>
+    call<WebThreadMarkdownResult>("codexhost/threadMarkdown", {
+      request: { sessionId },
+    }),
 };
 
 /** Edits address a displayed occurrence; the gateway resolves its native identity. */
@@ -659,6 +674,11 @@ export const sentMessageEditApi = {
 
 /** Cross-Harness context handoff: creates a new target Thread with packaged context. */
 export const handoffApi = {
+  history: (sessionId: string, beforeTurn?: number) =>
+    call<import("@codexhost/shared-contracts").ThreadHandoffHistoryPage>(
+      "session/handoff/history",
+      { request: { sessionId, ...(beforeTurn === undefined ? {} : { beforeTurn }) } },
+    ),
   handoff: (request: {
     sessionId: string;
     atSeq?: number;

@@ -371,15 +371,21 @@
 }
 
 @media (pointer: coarse) {
+  .detailHeader {
+    height: 44px;
+  }
+
   .listRow {
     min-height: 44px;
   }
 
   .backButton {
-    width: 32px;
-    height: 32px;
+    width: 44px;
+    height: 44px;
   }
 
+  .inlineAction,
+  .loadMore,
   .noticeDismiss {
     min-width: 44px;
     min-height: 44px;

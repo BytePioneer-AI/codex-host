@@ -78,6 +78,7 @@ export type DroppedDirectories = ReadonlyMap<File, FileSystemDirectoryEntry | un
 
 declare module "@deepseek-ai/cordis" {
   interface Context {
+    interruptedTurnResume?: { resume(sessionId: string, turnId: string): Promise<void> };
     /** Host lookup of a dropped folder the browser reports without a path. */
     droppedFolderResolution?: {
       resolve(
@@ -171,6 +172,8 @@ export interface OriginalImageLease {
 /** Durable image loader with an optional synchronous cache read and on-demand original lease. */
 export type MessageImageLoader = ((attachment: ImageAttachmentRef) => Promise<string>) & {
   peek?: (attachment: ImageAttachmentRef) => string | undefined;
+  /** Revalidate the image reference after the user explicitly retries a failed thumbnail. */
+  reload?: (attachment: ImageAttachmentRef) => Promise<string>;
   dimensions?: (
     attachment: ImageAttachmentRef,
   ) => { readonly width: number; readonly height: number } | undefined;
@@ -612,10 +615,12 @@ export interface ComposerBarInjected {
   revealResponseAnnotation: ((id: DraftAttachmentId) => void) | undefined;
   /** Toggle the existing command menu at the editor selection. */
   toggleCommandMenu: ((selection: EditSelection) => void) | undefined;
+  resumeInterruptedTurn?: (turnId: string) => Promise<void>;
   stop: (() => void) | undefined;
   hooks: {
     /** Live plain-text content of the pending New Session draft. */
     pendingDraftText: ObservableSnapshot<string>;
+    pendingResumes: ObservableSnapshot<readonly { sessionId: string; turnId: string }[]>;
     /** Readable sequence while the fixed Stop command is registered. */
     stopShortcut: ObservableSnapshot<readonly string[]>;
     /**

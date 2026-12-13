@@ -37,6 +37,13 @@ node tools/repo-loop-preflight.mjs
 | **高风险双重把关（`dispatchMode: "dedicated"`，L3）** | 触及核心/高风险路径（`packages/protocol-core/`、`packages/shared-contracts/`、`crates/`、`scripts/release/`、`.github/`、鉴权/安全）、跨多包大改（生产文件 > 10）、**首次外部贡献者（`merged = 0`）**，或不熟悉外部贡献者（`merged < 5`）的中大改动 | **1 PR = 1 个独立 `antigravity` 委派子会话**（遵循 [codexhost-code-review](../codexhost-code-review/SKILL.md)）+ 通过 `$CODEXHOST_CLI_PATH delegate start --harness codex --watch true` 加派 `codex` 只读交叉复核（若 `codex` 额度不足则跳过并在简报中如实注明） |
 
 - **并发派发无上限**：不限制单轮并行派发的 `dedicated` 子会话数量，可按需同时并行推进；若同轮包含多个 `hasRust: true` PR，为各 worktree 分配独立 `CARGO_TARGET_DIR` 以免争抢缓存锁。
+- **默认原生优先 + 按需可选角色路由**（不凑角色清单，本机未安装对应 Role 时自动回退原生 `--harness`）：
+  - **常规默认（大多数场景）**：直接原生 `--harness antigravity`（轻量分诊、文档小 PR、盯 CI 用 `--model gemini-4-hydrogen`；常规 PR 审查、隔离实测与小修用默认模型）。
+  - **按需选用 3 个高收益角色**：
+    - `--role reviewer`（代码审查员）：L3 高风险交叉复核与 Feature Loop PR 独立终审（高信噪比 P0–P3 严控误报与反过度实现；若角色默认 Harness 不可用，可显式覆盖 `--harness` / `--model` 复用其审查指令）。
+    - `--role core-engineer`（底层开发工程师）：纯后端引擎/协议/并发/测试重构类 Bug 自动修、自有 PR 后端阻断自修、沉睡后端 PR 接管与跨平台 CI 修复。
+    - `--role frontend-designer`（前端设计师）：仅在需要独立界面设计或重度视觉交互打磨时使用（普通 UI 小修直接原生 `antigravity`）。
+  - **不纳入自动 Loop**：外部联网深研类角色（如 `orchestra-research`）不在日常巡检中自动调用，留待人工按需点名，避免空耗额度。
 - **子会话回传约定**：子会话不修改 `.codexhost/loop/state.json`、不擅自删除 worktree，只输出极简结构化结果（结论灯色、1–2 句大白话摘要、`+x/-y` 行数、推荐建议、已下载或实测保存的本地截图路径）；主对话收到 `--watch` 唤醒后通过 `thread read <thread> --format compact` 汇总，统一落盘记账与清理 worktree，严禁把长篇 diff/日志倾倒进主对话。
 
 **Issue 分诊与可复现 Bug 自动修复规则**（当本轮处理 Issue 时，同会话可顺手处理最多 5 个）：
@@ -66,16 +73,22 @@ node tools/repo-loop-preflight.mjs
 
 ## 3. 验证与复现分界
 
-- **有可见 UI / 交互改动**：必须起隔离环境实测并保留关键状态截图（亮/暗色或前后对比）；未看渲染图不给放行结论。
+- **有可见 UI / 交互改动**：
+  - **中小型聚焦外部 PR**：作者已在 PR 描述附带与 diff 一致的真实渲染截图（亮/暗色或桌面/移动端）、代码深审无阻断且 CI 全绿 → 直接下载作者截图到本地 `scratch/` 贴给用户确认即可，不必逐个重起隔离环境。
+  - **必须委派独立会话起隔离环境实测并自截渲染图的 4 类情况**：① 我们自己修改的 UI/交互；② 超大体量或复杂交互状态机 PR（如跨主机群聊、重构聊天消息流/输入框/侧栏路由）；③ 触及 Codex Desktop 私有绑定（`renderer-extension`）、渲染性能/内存/卡顿、手势/滚动的改动；④ 正式发版前的全量隔离冒烟验收。未看真实渲染图不给放行结论。
+- **测试克制审核**：审 PR 时如发现违规为 `apps/web-ui` 编写浏览器/E2E/DOM 组件挂载测试，或为低风险改动堆砌大量重复样板测试，按 `CONTRIBUTING.md` 直接要求裁剪。
 - **环境专属 / 跨平台 Bug**（如 Windows 路径、特定版本 Harness CLI、代理/极端慢盘）：不在 Mac 上硬求真机复现，但**必须满足两点**：① 代码因果链成立；② 带边界单元测试（修前必挂、修后必过）。仅靠 `try/catch` 吞错或 `sleep` 碰运气的补丁直接打回。
 - **纯后端逻辑 / 协议 / 持久化 Bug**：运行对应包的聚焦单测（Vitest / `cargo test`）即可，无需启动整套桌面/Web 应用。
 - **Rust 编译缓存复用**：在临时 `worktree` 中跑 `cargo test` / `cargo clippy` 时，统一设置 `CARGO_TARGET_DIR=/tmp/codexhost-loop-target`，避免每次冷编译耗时过长。
 
 ## 4. 问题处理四象限（改、放、退、停）
 
-1. **确定是小问题**（有代码/测试实证，改动 ≤30 行、1–3 文件，不改变对外语义/UI）：
+0. **新功能 / 产品方向先审后改铁律（防白折腾贡献者）**：
+   - 遇到外部新功能（`feat`）、改交互/默认行为、或存在产品取舍争议的 PR（且尚未经用户明确认可方向）：**严禁先发长篇修改清单让作者来回返工多轮**。
+   - 先用 2–3 句纯大白话把「做什么、为什么、风险/取舍」报给用户确认「**方向要不要**」并标 `escalated`：用户否定方向则第一时间礼貌说明考量并关闭；用户确认要，再推进代码审查、修复或合并。
+1. **确定是小问题或已批准 PR 的简单合并冲突**（有代码/测试实证，改动 ≤30 行、1–3 文件、不改对外语义/UI，或用户已批准合并但因主干推进出现小冲突且 `maintainerCanModify: true`）：
    - 在临时 `git worktree` 检出 PR 分支，先 `git fetch` 确认远端 `headSha` 未变（若已变则放弃推送，留待下轮重审）。
-   - 保留原作者 commit，在顶部叠 1 笔简洁的 polish commit 并跑通聚焦测试后推送，在 PR 评论写清改了什么、为什么。
+   - 保留原作者 commit，在顶部叠 1 笔简洁的 polish/merge commit 并跑通聚焦测试后推送（通过 `codexhost` CLI 委派独立会话执行），在 PR 评论写清改了什么、为什么。
    - 更新本次实际审核的新 `headSha` 再进入第 5 节分流。
 2. **不确定是不是问题，或现实中几乎遇不到的极低频微瑕**（风格偏好、暂无实证的怀疑、或仅靠手工伪造畸形参数才能撞上的理论边界）：
    - 花 ≤1 分钟核对真实调用链与触发概率；**证不出真实使用场景下的明确反例 → 直接忽略，不改也不打回**（不因“能写出合成脚本复现”就硬升格为阻断）。

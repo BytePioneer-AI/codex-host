@@ -23,6 +23,10 @@ const REQUEST_TIMEOUT_MS = 10_000;
 const SEAT_QUOTA_TIMEOUT_MS = 5_000;
 const MAX_CUSTOM_PROVIDER_ACCOUNTS = 8;
 
+/** Zhipu origins expose a Coding Plan usage endpoint instead of seat/key quota. */
+const BIGMODEL_QUOTA_PATH = "/api/monitor/usage/quota/limit";
+const BIGMODEL_HOSTS = new Set(["open.bigmodel.cn", "api.z.ai"]);
+
 export interface ClaudeCustomProviderConfig {
   readonly baseUrl: string;
   readonly apiKey: string;
@@ -165,7 +169,7 @@ export async function readClaudeCustomProviderConfig(
 interface ProjectedWindow {
   readonly product: string;
   readonly periodType: AccountCreditsSnapshot["periodType"];
-  readonly scope?: { readonly id: string; readonly label: string };
+  readonly scope?: NonNullable<AccountCreditsSnapshot["productUsage"]>[number]["scope"];
   readonly usagePercent: number;
   readonly used?: number;
   readonly limit?: number;
@@ -347,15 +351,100 @@ type FetchJsonResult =
   | { readonly ok: true; readonly payload: unknown }
   | { readonly ok: false; readonly transient: boolean };
 
+function isBigModelProviderHost(hostname: string): boolean {
+  return BIGMODEL_HOSTS.has(hostname.toLowerCase().replace(/\.+$/u, ""));
+}
+
+/**
+ * Project `GET /api/monitor/usage/quota/limit` (`data.limits[]`) into CodexHost
+ * account snapshots. `percentage` is the used share of each window; windows are
+ * assembled in the fixed order 5-hour → 7-day → monthly tool calls regardless
+ * of the API's array order, so the 5-hour window always leads. Raw usage totals
+ * exist only for the tool-call limit.
+ */
+export function projectBigModelQuotaLimits(
+  payload: unknown,
+  fallbackLabel: string,
+): HarnessAccountSnapshot | null {
+  const envelope = record(payload);
+  if (envelope.success === false) return null;
+  const data = record(envelope.data);
+  if (!Array.isArray(data.limits)) return null;
+  const plan = trimmedString(data.planName) ?? trimmedString(data.level);
+  const resetsAtOf = (entry: Record<string, unknown>): string | undefined => {
+    const timestamp = finiteNonNegative(entry.nextResetTime);
+    if (timestamp === null || timestamp <= 0) return undefined;
+    // Outside Date's time-value range getTime() is NaN, so this never throws.
+    const date = new Date(timestamp);
+    return Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
+  };
+  let fiveHour: ProjectedWindow | undefined;
+  let sevenDay: ProjectedWindow | undefined;
+  let toolCalls: ProjectedWindow | undefined;
+  for (const entry of data.limits) {
+    const limit = record(entry);
+    const percentage = finiteNonNegative(limit.percentage);
+    if (percentage === null || percentage > 100) continue;
+    const resetsAt = resetsAtOf(limit);
+    const tokenWindow =
+      limit.type === "TOKENS_LIMIT" || limit.type === "CREDIT_LIMIT" ? limit : undefined;
+    if (tokenWindow && limit.unit === 3) {
+      fiveHour ??= {
+        product: "5-hour window",
+        periodType: "five_hour",
+        usagePercent: percentage,
+        ...(resetsAt ? { resetsAt } : {}),
+      };
+    } else if (tokenWindow && limit.unit === 6) {
+      sevenDay ??= {
+        product: "7-day window",
+        periodType: "seven_day",
+        usagePercent: percentage,
+        ...(resetsAt ? { resetsAt } : {}),
+      };
+    } else if (limit.type === "TIME_LIMIT") {
+      const used = finiteNonNegative(limit.currentValue) ?? undefined;
+      const limitTotal = finiteNonNegative(limit.usage) ?? undefined;
+      toolCalls ??= {
+        product: "Monthly tool calls",
+        periodType: "monthly",
+        scope: {
+          id: "tool_calls",
+          label: "Tool calls",
+          localizations: { en: { label: "Tool calls" }, "zh-CN": { label: "工具调用" } },
+        },
+        usagePercent: percentage,
+        ...(used !== undefined ? { used } : {}),
+        ...(limitTotal !== undefined ? { limit: limitTotal } : {}),
+        unit: "calls",
+        ...(resetsAt ? { resetsAt } : {}),
+      };
+    }
+  }
+  const credits = creditsFromWindows(
+    [fiveHour, sevenDay, toolCalls].filter(
+      (window): window is ProjectedWindow => window !== undefined,
+    ),
+  );
+  if (!credits) return null;
+  const parsed = harnessAccountSnapshotSchema.safeParse({
+    ...(fallbackLabel ? { label: fallbackLabel.slice(0, 256) } : {}),
+    ...(plan ? { plan: plan.slice(0, 128) } : {}),
+    credits,
+  });
+  return parsed.success ? parsed.data : null;
+}
+
 async function fetchJson(
   url: string,
   apiKey: string,
   fetchImpl: typeof fetch,
   signal: AbortSignal,
+  authStyle: "bearer" | "raw" = "bearer",
 ): Promise<FetchJsonResult> {
   const response = await fetchImpl(url, {
     headers: {
-      Authorization: `Bearer ${apiKey}`,
+      Authorization: authStyle === "raw" ? apiKey : `Bearer ${apiKey}`,
       Accept: "application/json",
     },
     redirect: "error",
@@ -442,6 +531,30 @@ export async function probeClaudeCustomProviderAccounts(
   const providerIdentity = customProviderIdentity(config);
   const fetchImpl = input.fetch ?? fetch;
   let transientFailure = false;
+
+  // Zhipu origins answer the Coding Plan usage endpoint; their seats/key-quota
+  // paths would 404, so probe that one instead.
+  if (isBigModelProviderHost(config.hostLabel)) {
+    const quotaUrl = customProviderEndpoint(config.baseUrl, BIGMODEL_QUOTA_PATH);
+    if (!quotaUrl) return { status: "empty", accounts: [], providerIdentity };
+    const quotaResult = await withTimeout(callerSignal, remainingMs(), (signal) =>
+      fetchJson(quotaUrl, config.apiKey, fetchImpl, signal, "raw"),
+    ).catch((): FetchJsonResult => ({ ok: false, transient: true }));
+    if (callerSignal?.aborted) {
+      return { status: "transientError", accounts: [], providerIdentity };
+    }
+    if (!quotaResult.ok) {
+      return {
+        status: quotaResult.transient ? "transientError" : "empty",
+        accounts: [],
+        providerIdentity,
+      };
+    }
+    const account = projectBigModelQuotaLimits(quotaResult.payload, config.hostLabel);
+    return account
+      ? { status: "ready", accounts: [account], providerIdentity }
+      : { status: "empty", accounts: [], providerIdentity };
+  }
 
   const seatsUrl = customProviderEndpoint(config.baseUrl, SEAT_QUOTA_PATH);
   const seatsBudget = Math.min(SEAT_QUOTA_TIMEOUT_MS, remainingMs());

@@ -20,6 +20,16 @@ reviews:
     # The repository does not require a minimum docstring coverage percentage.
     docstrings:
       mode: "off"
+  path_instructions:
+    - path: "apps/web-ui/**"
+      instructions: >-
+        Do not request browser, e2e, or UI component tests for visible Web UI changes;
+        UI changes are verified via sanitized screenshots in the PR description.
+    - path: "**/*"
+      instructions: >-
+        Follow AGENTS.md testing restraint: do not request new tests for small/low-risk
+        changes, docs, or rare synthetic edge cases, and prefer concise focused
+        regression tests (or extending existing test.each cases) over heavy test suites.
 
 knowledge_base:
   code_guidelines:

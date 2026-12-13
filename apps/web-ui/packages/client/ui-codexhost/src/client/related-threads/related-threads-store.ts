@@ -123,7 +123,7 @@ function catalogKey(parentId: string, kind: RelatedThreadKind): string {
   return `${parentId}\0${kind}`;
 }
 
-function isEligibleLocalParent(parentId: string): boolean {
+export function isEligibleLocalParent(parentId: string): boolean {
   return (
     Boolean(parentId) &&
     !parentId.startsWith("draft-") &&
@@ -149,6 +149,7 @@ interface ViewerEntry {
   snapshotRevision: number;
   reconnectDelayMs: number;
   headRead?: AbortController;
+  imageReads: AbortController;
   listeners: Set<() => void>;
   refCount: number;
   stopStream?: () => void;
@@ -220,6 +221,7 @@ export class RelatedThreadsStore {
     for (const viewer of this.viewers.values()) {
       viewer.disposed = true;
       viewer.headRead?.abort();
+      viewer.imageReads.abort();
       if (viewer.reconnectTimer) clearTimeout(viewer.reconnectTimer);
       viewer.stopStream?.();
       viewer.listeners.clear();
@@ -471,7 +473,7 @@ export class RelatedThreadsStore {
     if (this.disposed || !isEligibleLocalParent(parentId)) return;
     const entry = this.entryForCatalog(parentId, "subagent");
     if (entry.inFlightHead) return;
-    if (entry.snapshot.status === "idle" || entry.snapshot.status === "error") {
+    if (entry.stale || entry.snapshot.status === "idle" || entry.snapshot.status === "error") {
       void this.fetchCatalogPage(parentId, "subagent", null, false);
       return;
     }
@@ -621,9 +623,10 @@ export class RelatedThreadsStore {
     } finally {
       if (!append && entry.requestToken === token) {
         entry.inFlightHead = false;
-        if (entry.pendingHeadRefresh && !this.disposed && entry.listeners.size > 0) {
+        if (entry.pendingHeadRefresh && !this.disposed) {
           entry.pendingHeadRefresh = false;
-          void this.fetchCatalogPage(parentId, kind, null, false);
+          if (entry.listeners.size > 0) void this.fetchCatalogPage(parentId, kind, null, false);
+          else entry.stale = true;
         }
       }
     }
@@ -679,22 +682,27 @@ export class RelatedThreadsStore {
     }
   }
 
-  getViewerSnapshot(target: RelatedThreadTarget): RelatedViewerSnapshot {
+  getViewerSnapshot(
+    target: RelatedThreadTarget,
+    initial?: RelatedViewerSnapshot,
+  ): RelatedViewerSnapshot {
     const address = relatedThreadAddress(target);
     const existing = this.viewers.get(address);
     if (existing) return existing.snapshot;
-    return {
-      target,
-      imageRetryGeneration: 0,
-      status: "loading",
-      epoch: null,
-      summary: this.getKnownSummary(address) ?? null,
-      turns: [],
-      nextCursor: null,
-      hasOlder: false,
-      loadingOlder: false,
-      liveSupported: false,
-    };
+    return (
+      initial ?? {
+        target,
+        imageRetryGeneration: 0,
+        status: "loading",
+        epoch: null,
+        summary: this.getKnownSummary(address) ?? null,
+        turns: [],
+        nextCursor: null,
+        hasOlder: false,
+        loadingOlder: false,
+        liveSupported: false,
+      }
+    );
   }
 
   subscribeViewer(target: RelatedThreadTarget, listener: () => void): () => void {
@@ -703,6 +711,7 @@ export class RelatedThreadsStore {
     if (!entry) {
       entry = {
         snapshot: this.getViewerSnapshot(target),
+        imageReads: new AbortController(),
         loadOlderToken: 0,
         snapshotRevision: 0,
         reconnectDelayMs: INITIAL_RECONNECT_MS,
@@ -726,6 +735,7 @@ export class RelatedThreadsStore {
       if (current.refCount === 0) {
         current.disposed = true;
         current.headRead?.abort();
+        current.imageReads.abort();
         current.loadOlderToken += 1;
         if (current.reconnectTimer) clearTimeout(current.reconnectTimer);
         current.stopStream?.();
@@ -1030,6 +1040,12 @@ export class RelatedThreadsStore {
     if (stopped) unsubscribe();
   }
 
+  /** Retire auxiliary reads when a new authoritative manual head starts, even if it later fails. */
+  imageHistorySignal(target: RelatedThreadTarget): AbortSignal {
+    const entry = this.viewers.get(relatedThreadAddress(target));
+    return entry && !entry.headRead ? entry.imageReads.signal : AbortSignal.abort();
+  }
+
   async refreshViewer(target: RelatedThreadTarget): Promise<void> {
     const address = relatedThreadAddress(target);
     const entry = this.viewers.get(address);
@@ -1046,6 +1062,10 @@ export class RelatedThreadsStore {
     const reqToken = ++entry.loadOlderToken;
     const controller = new AbortController();
     entry.headRead = controller;
+    if (mode === "manual") {
+      entry.imageReads.abort();
+      entry.imageReads = new AbortController();
+    }
     const revision = entry.snapshotRevision;
     if (entry.snapshot.loadingOlder) {
       entry.snapshot = { ...entry.snapshot, loadingOlder: false };

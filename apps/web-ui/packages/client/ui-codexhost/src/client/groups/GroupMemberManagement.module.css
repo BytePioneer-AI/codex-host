@@ -263,6 +263,94 @@
   opacity: 0.9;
 }
 
+.hostPill {
+  --ch-peer-dot-color: #3b76cc;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 18px;
+  max-width: 132px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ch-peer-dot-color) 12%, transparent);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+.hostPill[data-color="blue"] {
+  --ch-peer-dot-color: #3b76cc;
+}
+.hostPill[data-color="purple"] {
+  --ch-peer-dot-color: #7460cc;
+}
+.hostPill[data-color="cyan"] {
+  --ch-peer-dot-color: #0e8fa8;
+}
+.hostPill[data-color="green"] {
+  --ch-peer-dot-color: #2f8c70;
+}
+.hostPill[data-color="amber"] {
+  --ch-peer-dot-color: #c27803;
+}
+.hostPill[data-color="rose"] {
+  --ch-peer-dot-color: #c94a6a;
+}
+.hostPill[data-color="slate"] {
+  --ch-peer-dot-color: #64748b;
+}
+
+:global(body[data-ds-dark-theme]) .hostPill[data-color="blue"] {
+  --ch-peer-dot-color: #7bb0f8;
+}
+:global(body[data-ds-dark-theme]) .hostPill[data-color="purple"] {
+  --ch-peer-dot-color: #a899f2;
+}
+:global(body[data-ds-dark-theme]) .hostPill[data-color="cyan"] {
+  --ch-peer-dot-color: #4dd0e1;
+}
+:global(body[data-ds-dark-theme]) .hostPill[data-color="green"] {
+  --ch-peer-dot-color: #5fd0a8;
+}
+:global(body[data-ds-dark-theme]) .hostPill[data-color="amber"] {
+  --ch-peer-dot-color: #e8b55d;
+}
+:global(body[data-ds-dark-theme]) .hostPill[data-color="rose"] {
+  --ch-peer-dot-color: #ee829d;
+}
+:global(body[data-ds-dark-theme]) .hostPill[data-color="slate"] {
+  --ch-peer-dot-color: #94a3b8;
+}
+
+.hostPillDot {
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--ch-peer-dot-color);
+}
+
+.hostPillOffline {
+  opacity: 0.78;
+}
+
+.hostPillOffline .hostPillDot {
+  background: var(--dsw-alias-state-error-primary);
+}
+
+.hostPillName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.statusPillOffline {
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 11%, transparent);
+  color: var(--dsw-alias-state-error-primary);
+}
+
 .saveNameBtn:disabled {
   opacity: 0.5;
   cursor: not-allowed;

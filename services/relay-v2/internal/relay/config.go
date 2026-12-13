@@ -3,9 +3,11 @@ package relay
 import (
 	"crypto/tls"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/url"
+	"path"
 	"strings"
 	"time"
 )
@@ -27,29 +29,51 @@ type Config struct {
 	MaxClientsPerHost int
 	MaxStandbyPerHost int
 
+	// Traffic protection defaults (0 = unlimited).
+	MonthlyQuotaBytes int64
+	DailyQuotaBytes   int64
+	RateBytesPerSec   int64
+	BillingDay        int // UTC billing-cycle start day (1..28; 0 defaults to 1)
+
+	// Protected admin API and aggregate-only status page options.
+	AdminListen    string
+	AdminToken     string
+	AdminHostStats bool
+	StatusPath     string
+	StatusToken    string
+
 	// Timing parameters; zero values default to protocol specifications.
-	RegisterTimeout   time.Duration
-	HeartbeatInterval time.Duration
-	PairTimeout       time.Duration
-	FirstFrameTimeout time.Duration
-	DrainGracePeriod  time.Duration
-	WriteTimeout      time.Duration
+	RegisterTimeout    time.Duration
+	HeartbeatInterval  time.Duration
+	PairTimeout        time.Duration
+	FirstFrameTimeout  time.Duration
+	DrainGracePeriod   time.Duration
+	WriteTimeout       time.Duration
+	StatsFlushInterval time.Duration
+
+	// Now overrides the wall clock for deterministic tests when non-nil.
+	Now func() time.Time
+
+	// ErrorWriter receives PII-free operational error logs (e.g. periodic stats save failures).
+	ErrorWriter io.Writer
 }
 
 // DefaultConfig returns a Config populated with Relay v2 protocol defaults.
 func DefaultConfig() Config {
 	return Config{
-		Listen:            ":8080",
-		DataDir:           "./data",
-		MaxConns:          DefaultMaxConns,
-		MaxClientsPerHost: DefaultMaxClientsHost,
-		MaxStandbyPerHost: DefaultMaxStandbyPerHost,
-		RegisterTimeout:   10 * time.Second,
-		HeartbeatInterval: 25 * time.Second,
-		PairTimeout:       10 * time.Second,
-		FirstFrameTimeout: 15 * time.Second,
-		DrainGracePeriod:  5 * time.Second,
-		WriteTimeout:      10 * time.Second,
+		Listen:             ":8080",
+		DataDir:            "./data",
+		MaxConns:           DefaultMaxConns,
+		MaxClientsPerHost:  DefaultMaxClientsHost,
+		MaxStandbyPerHost:  DefaultMaxStandbyPerHost,
+		BillingDay:         DefaultBillingDay,
+		RegisterTimeout:    10 * time.Second,
+		HeartbeatInterval:  25 * time.Second,
+		PairTimeout:        10 * time.Second,
+		FirstFrameTimeout:  15 * time.Second,
+		DrainGracePeriod:   5 * time.Second,
+		WriteTimeout:       10 * time.Second,
+		StatsFlushInterval: 30 * time.Second,
 	}
 }
 
@@ -85,6 +109,68 @@ func (c *Config) normalize() {
 	if c.WriteTimeout <= 0 {
 		c.WriteTimeout = def.WriteTimeout
 	}
+	if c.StatsFlushInterval <= 0 {
+		c.StatsFlushInterval = def.StatsFlushInterval
+	}
+	if c.BillingDay == 0 {
+		c.BillingDay = DefaultBillingDay
+	}
+}
+
+// ValidateBillingDay verifies that day is within [1, 28].
+func ValidateBillingDay(day int) error {
+	if day < MinBillingDay || day > MaxBillingDay {
+		return fmt.Errorf("billing day %d out of range (%d..%d)", day, MinBillingDay, MaxBillingDay)
+	}
+	return nil
+}
+
+// ValidateAdminListen ensures --admin-listen binds strictly to a loopback address.
+// An empty address disables the admin listener and returns nil.
+func ValidateAdminListen(addr string) error {
+	trimmed := strings.TrimSpace(addr)
+	if trimmed == "" {
+		return nil
+	}
+	host, _, err := net.SplitHostPort(trimmed)
+	if err != nil {
+		return fmt.Errorf("invalid --admin-listen %q: %w", addr, err)
+	}
+	if host == "" {
+		return fmt.Errorf("invalid --admin-listen %q: must bind to a loopback address (e.g. 127.0.0.1:8444 or [::1]:8444)", addr)
+	}
+	if strings.EqualFold(host, "localhost") {
+		return nil
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return nil
+	}
+	return fmt.Errorf("invalid --admin-listen %q: must bind to a loopback address (e.g. 127.0.0.1:8444 or [::1]:8444)", addr)
+}
+
+// NormalizeStatusPath validates and normalizes --status-path.
+// An empty input disables the public status page and returns ("", nil).
+func NormalizeStatusPath(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	if strings.ContainsAny(trimmed, " \t\r\n?#") {
+		return "", fmt.Errorf("invalid status path %q: must not contain whitespace, query, or fragment", raw)
+	}
+	if strings.Contains(trimmed, "..") {
+		return "", fmt.Errorf("invalid status path %q: must not contain '..'", raw)
+	}
+	cleaned := path.Clean("/" + trimmed)
+	if cleaned == "/" {
+		return "", fmt.Errorf("invalid status path %q: cannot collide with '/'", raw)
+	}
+	for _, reserved := range []string{"/healthz", "/v2", "/cdn"} {
+		if cleaned == reserved || strings.HasPrefix(cleaned, reserved+"/") {
+			return "", fmt.Errorf("invalid status path %q: collides with reserved prefix %s", raw, reserved)
+		}
+	}
+	return cleaned, nil
 }
 
 // ResolveAccessKey returns the effective access key and whether access key enforcement is active.

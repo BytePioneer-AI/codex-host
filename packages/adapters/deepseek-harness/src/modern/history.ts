@@ -81,6 +81,7 @@ export const MODERN_TOOL_OUTPUT_LIMIT = 64_000;
 const DEEPSEEK_HARNESS_ID = harnessIdSchema.parse("deepseek-harness");
 
 const KNOWN_EVENT_TYPES = new Set([
+  "action-cards/decision",
   "agent-preset/selected",
   "agent/inbox/spliced",
   "approval/asked",
@@ -143,6 +144,7 @@ const KNOWN_EVENT_TYPES = new Set([
   "user/message",
   "web/deepseek-search-llm-request",
   "working-directory/change",
+  "workspace-root/change",
   "workspace/changes",
 ]);
 
@@ -335,6 +337,8 @@ export class ModernEventValidator {
         validateImageOffload(data, trace);
         return;
       case "workspace/changes":
+      case "workspace-root/change":
+      case "action-cards/decision":
         return;
       case "working-directory/change":
         exactKeys(data, ["cwd"]);
@@ -1035,13 +1039,16 @@ export function modernItemId(sessionId: string, key: string): HostItemId {
   return hostItemIdSchema.parse(`dsh-modern:${sessionId}:${key}`);
 }
 
-/** Working directory after `event`; DSH records each change its `working_directory` tool makes. */
+/**
+ * Working directory after `event`. DSH records each change its `working_directory` tool made, and
+ * from 0.3.0 each move of the Session to another directory, such as a worktree.
+ */
 export function modernWorkingDirectory(
   current: string | undefined,
   event: ModernJournalEvent,
 ): string | undefined {
   if (
-    event.type !== "working-directory/change" ||
+    (event.type !== "working-directory/change" && event.type !== "workspace-root/change") ||
     !isRecord(event.data) ||
     typeof event.data.cwd !== "string"
   ) {

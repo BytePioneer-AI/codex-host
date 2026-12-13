@@ -120,7 +120,11 @@ command -v codex >/dev/null 2>&1 || exit 57
 {prefetch}
 npm install -g --prefer-offline "$CLI_SPEC" "$PLATFORM_SPEC" >/dev/null 2>&1 || exit 46
 command -v codexhost >/dev/null || exit 54
-codexhost remote install >/dev/null 2>&1 || exit 47
+set -- remote install
+# Desktop and SSH must not open separate writers for the same native Thread.
+# A custom Codex home may intentionally select a different account or store.
+case "${{CODEX_HOME:-}}" in ""|"$HOME/.codex") set -- "$@" --native-host shared ;; esac
+codexhost "$@" >/dev/null 2>&1 || exit 47
 codexhost remote start >/dev/null 2>&1 || {started} || exit 48
 printf '\n__CODEXHOST_SSH_STATE__=installed\n'"#
             ))
@@ -161,16 +165,36 @@ printf '\n__CODEXHOST_SSH_STATE__=installed\n'"#
         // Missing or mismatched platform packages are detected explicitly so they do not masquerade
         // as configuration file-permission errors.
         "repair" => {
-            // Uninstall removes the manifest, so both opt-ins are read in one pass before any
+            // Uninstall removes the manifest, so read all selections in one pass before any
             // service mutation: a second read could see a manifest written by an install running
             // at the same time, which does not take this lock, and mix the two revisions'
             // options. The session opt-in stays empty for legacy SSH installs. A custom shared
             // Host directory is otherwise recovered only from the profile environment, which a
             // damaged installation may have lost; without it the reinstalled SSH Host would
             // silently bridge to a different shared owner. A malformed value fails closed.
-            let opt_ins = r#"CH_OPT_INS=$(node -e 'const fs = require("node:fs"), path = require("node:path"); try { const manifest = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); const session = manifest.executionSession; if (session !== undefined && session !== "ssh" && session !== "desktop") process.exit(1); const shared = manifest.sharedDataDirectory; if (shared !== undefined && (typeof shared !== "string" || !path.isAbsolute(shared) || /[\0\n\r]/.test(shared))) process.exit(1); process.stdout.write([session === "desktop" ? "desktop" : "", shared === undefined ? "" : shared].join("\n")); } catch (error) { if (error.code !== "ENOENT") process.exit(1); }' "$HOME/.codexhost/remote/manifest.json" 2>/dev/null) || exit 47; CH_SESSION=$(printf '%s\n' "$CH_OPT_INS" | sed -n 1p); CH_SHARED=$(printf '%s\n' "$CH_OPT_INS" | sed -n 2p); "#;
+            let opt_ins = r#"CH_OPT_INS=$(node -e '
+const fs = require("node:fs"), path = require("node:path");
+try {
+  const manifest = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  const session = manifest.executionSession;
+  if (session !== undefined && session !== "ssh" && session !== "desktop") process.exit(1);
+  const shared = manifest.sharedDataDirectory;
+  if (shared !== undefined && (typeof shared !== "string" || !path.isAbsolute(shared) || /[\0\n\r]/.test(shared))) process.exit(1);
+  const native = manifest.nativeHost;
+  if (native !== undefined && native !== "shared") process.exit(1);
+  process.stdout.write([session === "desktop" ? "desktop" : "", shared ?? "", native ?? ""].join("\n"));
+} catch (error) {
+  if (error.code !== "ENOENT") process.exit(1);
+}' "$HOME/.codexhost/remote/manifest.json" 2>/dev/null) || exit 47
+CH_SESSION=$(printf '%s\n' "$CH_OPT_INS" | sed -n 1p)
+CH_SHARED=$(printf '%s\n' "$CH_OPT_INS" | sed -n 2p)
+CH_NATIVE=$(printf '%s\n' "$CH_OPT_INS" | sed -n 3p)
+"#;
             Ok(format!(
-                r#"{node}set -e; command -v codexhost >/dev/null 2>&1 || exit 58; {lock}{opt_ins}set -- remote install; [ "$CH_SESSION" != desktop ] || set -- "$@" --session desktop; [ -z "$CH_SHARED" ] || set -- "$@" --shared-data "$CH_SHARED";
+                r#"{node}set -e; command -v codexhost >/dev/null 2>&1 || exit 58; {lock}{opt_ins}set -- remote install
+[ "$CH_SESSION" != desktop ] || set -- "$@" --session desktop
+[ -z "$CH_SHARED" ] || set -- "$@" --shared-data "$CH_SHARED"
+[ "$CH_NATIVE" != shared ] || set -- "$@" --native-host shared
 CH_STOP_ERR=$(codexhost remote stop 2>&1) || {{ case "$CH_STOP_ERR" in {platform_pkg_missing_patterns}) exit 61 ;; esac; }}
 CH_UNINSTALL_ERR=$(codexhost remote uninstall 2>&1) || {{ case "$CH_UNINSTALL_ERR" in {platform_pkg_missing_patterns}) exit 61 ;; *) exit 51 ;; esac; }}
 codexhost "$@" >/dev/null 2>&1 || exit 47

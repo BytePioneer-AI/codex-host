@@ -648,6 +648,42 @@ describe("WorkBuddy Adapter identity", () => {
     },
   );
 
+  it.each([
+    ["global", "workbuddy", "WorkBuddy"],
+    ["cn", "workbuddy-cn", "WorkBuddy CN"],
+  ] as const)(
+    "keeps %s availability light and preserves its authentication failure",
+    async (distribution, harnessId, brand) => {
+      const open = vi.fn<CodeBuddyClient["open"]>();
+      const initialize = vi
+        .fn<CodeBuddyClient["initialize"]>()
+        .mockResolvedValue({ protocolVersion: 1 });
+      const adapter = new WorkBuddyAdapter({
+        distribution,
+        platform: "win32",
+        clientFactory: (context) => ({ ...fakeFactory()(context), initialize, open }),
+        productModels: async () => [{ id: "static-model", name: "Static Model" }],
+      });
+      adapters.push(adapter);
+
+      expect(adapter.harnessId).toBe(harnessId);
+      await expect(adapter.inspect({ purpose: "availability" })).resolves.toMatchObject({
+        status: "ready",
+        catalog: { models: [{ ref: { id: "static-model" } }] },
+      });
+      initialize.mockRejectedValueOnce(
+        new CodeBuddyError("authenticationRequired", "Sign in again"),
+      );
+      await expect(
+        adapter.inspect({ purpose: "availability", refresh: true }),
+      ).resolves.toMatchObject({
+        status: "unavailable",
+        error: { code: "authenticationRequired", message: `${brand}: Sign in again` },
+      });
+      expect(open).not.toHaveBeenCalled();
+    },
+  );
+
   it("brands authentication failures as WorkBuddy", async () => {
     const adapter = new WorkBuddyAdapter({
       clientFactory: () => {

@@ -758,7 +758,6 @@ describe("Renderer fixed Model request client", () => {
       "setupSsh",
       "snapshotHostExtensions",
       "starGitHubRepository",
-      "startRoleThread",
       "startUpdate",
       "subscribeCodexAccounts",
       "subscribeGroupsChanged",
@@ -1475,8 +1474,7 @@ describe("Renderer fixed Model request client", () => {
         threadId: "thread-1",
         configuration: { effectivePermissionModeId: ":workspace" },
       })
-      .mockResolvedValueOnce({ parents: { "t-2": "t-1" } })
-      .mockResolvedValueOnce({ thread: { id: "thread-role-1" } });
+      .mockResolvedValueOnce({ parents: { "t-2": "t-1" } });
     let capturedHandler: ((notification: unknown) => void) | undefined;
     const addNotificationCallback = vi.fn(
       (_method: string, handler: (notification: unknown) => void) => {
@@ -1512,10 +1510,6 @@ describe("Renderer fixed Model request client", () => {
     await expect(client.sendDesktopSurfaceRequest?.("arbitrary/evil/method", {})).rejects.toThrow(
       /Unsupported Desktop surface method/u,
     );
-    await expect(
-      client.startRoleThread?.({ roleSlug: "reviewer", cwd: "/repo/a" }),
-    ).resolves.toEqual({ threadId: "thread-role-1" });
-    await expect(client.startRoleThread?.({ roleSlug: "INVALID SLUG" })).rejects.toThrow();
     expect(sendRequest.mock.calls).toEqual([
       ["codexhost/groups/list", {}],
       [
@@ -1531,7 +1525,6 @@ describe("Renderer fixed Model request client", () => {
         },
       ],
       ["codexhost/thread/tree/read", {}],
-      ["thread/start", { roleSlug: "reviewer", cwd: "/repo/a" }],
     ]);
 
     const received: { roomId?: string }[] = [];

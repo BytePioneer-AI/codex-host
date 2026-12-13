@@ -710,16 +710,22 @@ export function modelSelectionForAgent(
   };
 }
 
+export type ApplyRendererDraftAgent = (
+  agent: RendererAgent,
+  model?: HarnessModelRef,
+  thinkingOptionId?: HarnessThinkingOptionId,
+  permissionModeId?: HarnessPermissionModeId,
+  composer?: Element,
+  options?: {
+    deferPrewarm?: boolean;
+    onNativeDefaultsRestored?: ((defaults: Record<string, unknown>) => void) | undefined;
+  },
+) => boolean;
+
 export function installCurrentRendererAdapter(): {
   status: RendererAdapterStatus;
   modelControl: RendererModelClient | null;
-  applyAgent(
-    agent: RendererAgent,
-    model?: HarnessModelRef,
-    thinkingOptionId?: HarnessThinkingOptionId,
-    permissionModeId?: HarnessPermissionModeId,
-    composer?: Element,
-  ): boolean;
+  applyAgent: ApplyRendererDraftAgent;
   canOpenHandoff(composer: Element, hostId?: string | null): boolean;
   openHandoff(composer: Element, targetHarnessId?: string, anchor?: HTMLElement): boolean;
   dispose(): void;
@@ -1019,6 +1025,7 @@ export function installCurrentRendererAdapter(): {
 
   const selectedPolicies = new Map<string, RendererDraftPrewarmPolicy>();
   const draftModels = createScopedDraftModelWriter();
+  const deferredDraftCarriers = new Map<string, string>();
   const handleRoutingPolicyChange = (): void => {
     currentRequestRoute();
     handoffControl.refresh();
@@ -1026,12 +1033,13 @@ export function installCurrentRendererAdapter(): {
   window.addEventListener("codexhost:draft-prewarm-policy-changed", handleRoutingPolicyChange);
   currentRequestRoute();
 
-  const applyAgent = (
-    agent: RendererAgent,
-    model?: HarnessModelRef,
-    thinkingOptionId?: HarnessThinkingOptionId,
-    permissionModeId?: HarnessPermissionModeId,
-    composer?: Element,
+  const applyAgent: ApplyRendererDraftAgent = (
+    agent,
+    model,
+    thinkingOptionId,
+    permissionModeId,
+    composer,
+    { deferPrewarm = false, onNativeDefaultsRestored } = {},
   ): boolean => {
     if (disposed || (composer && isOrbitComposer(composer))) return false;
     const selection = modelSelectionForAgent(
@@ -1057,28 +1065,41 @@ export function installCurrentRendererAdapter(): {
         return agent === "codex" || rejectDraftSwitch("draft-identity-unavailable");
       const draftKey = target[1];
       const binding = findScopedDraftModelBinding(composer, draftKey);
+      const deferred = deferredDraftCarriers.get(draftKey);
       if (!binding || !route.policy.scopedCreation) {
         return (
-          (agent === "codex" && !draftModels.has(draftKey)) ||
+          (agent === "codex" && !draftModels.has(draftKey) && deferred === undefined) ||
           rejectDraftSwitch(binding ? "scoped-creation-unavailable" : "draft-writer-unverified")
         );
       }
       if (carrier && route.policy.requiresCreationMode && !binding.creationModes?.length)
         return rejectDraftSwitch("draft-submit-mode-unverified");
-      // The draft write may synchronously render a new creation mode.
-      const previous = draftModels.model(draftKey);
-      const policyChanged = route.policy.select(carrier ?? null, draftKey, binding.creationModes);
+      const previous = deferred ?? draftModels.model(draftKey);
+      // Register before changing the native draft. The role binding also marks the
+      // committed mode after the switch, and again at submission.
+      const policyChanged = route.policy.select(
+        carrier ?? null,
+        draftKey,
+        binding.creationModes,
+        deferPrewarm,
+      );
       try {
-        draftModels.apply(draftKey, binding, carrier ?? null);
+        const defaults = draftModels.apply(
+          draftKey,
+          binding,
+          deferPrewarm ? null : (carrier ?? null),
+        );
+        if (defaults) onNativeDefaultsRestored?.(defaults);
       } catch (error) {
-        // The draft keeps its previous model, so its selection must name that model again.
         try {
-          route.policy.select(previous, draftKey, binding.creationModes);
-        } catch {
-          // The outer handler reports the route as unavailable.
+          route.policy.select(previous, draftKey, binding.creationModes, deferred !== undefined);
+        } catch (rollbackError) {
+          console.warn("Could not restore draft routing", { draftKey, agent, rollbackError });
         }
         throw error;
       }
+      if (deferPrewarm && carrier) deferredDraftCarriers.set(draftKey, carrier);
+      else deferredDraftCarriers.delete(draftKey);
       if (policyChanged) {
         modelUpdates += 1;
         liveStatus.modelUpdates = modelUpdates;
@@ -1104,6 +1125,7 @@ export function installCurrentRendererAdapter(): {
     dispose() {
       if (disposed) return;
       disposed = true;
+      deferredDraftCarriers.clear();
       draftModels.dispose();
       window.removeEventListener(
         "codexhost:draft-prewarm-policy-changed",

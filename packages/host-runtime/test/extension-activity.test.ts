@@ -597,3 +597,53 @@ it("bounds session metadata, prioritizes attention and removes persistently unre
   await expect.poll(() => activity.read().waiting).toBe(0);
   expect(activity.read().sessions.some((session) => session.threadId === "waiting")).toBe(false);
 });
+
+it("watches authoritative parent and child unread state, reports unknown, follows changes, and releases", async () => {
+  const events = new ClientChannelEvents();
+  const unread = new Map<string, boolean | null>([
+    ["parent", false],
+    ["child", true],
+    ["unknown", null],
+  ]);
+  const readUnread = vi.fn(async (id: string) => unread.get(id) ?? null);
+  const activity = new ExtensionActivity({
+    events,
+    snapshot: async () => snapshot(),
+    readUnread,
+  });
+  activity.start();
+  cleanup.push(() => activity.close());
+  const received: Array<Record<string, boolean | null>> = [];
+  const stop = activity.watchUnread(["parent", "child", "unknown"], (value) =>
+    received.push({ ...value }),
+  );
+  cleanup.push(stop);
+
+  expect(received).toEqual([{ parent: null, child: null, unknown: null }]);
+  await expect
+    .poll(() => received.at(-1))
+    .toEqual({
+      parent: false,
+      child: true,
+      unknown: null,
+    });
+
+  unread.set("parent", true);
+  events.changed("parent", "thread/readState/changed");
+  await expect
+    .poll(() => received.at(-1))
+    .toMatchObject({
+      parent: true,
+      child: true,
+      unknown: null,
+    });
+
+  stop();
+  const callsAtRelease = readUnread.mock.calls.length;
+  const framesAtRelease = received.length;
+  unread.set("child", false);
+  events.changed("child", "thread/readState/changed");
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(readUnread).toHaveBeenCalledTimes(callsAtRelease);
+  expect(received).toHaveLength(framesAtRelease);
+});

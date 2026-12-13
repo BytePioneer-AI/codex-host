@@ -265,10 +265,13 @@ export { observeComposition } from "./keyboard-composition.ts";
 export { focusWithoutRing, isMobileDevice, shouldAutoFocusTextInput } from "./focus.ts";
 export {
   closeTopModal,
+  dismissBackLayer,
   foregroundModals,
   isBehindModal,
   modalSelector,
   topModal,
+  subscribeBackLayerOpen,
+  useBackDismiss,
   useModalLayer,
 } from "./useModalLayer.ts";
 export { hasCoarsePrimaryPointer, pointerModality } from "./input-modality.ts";

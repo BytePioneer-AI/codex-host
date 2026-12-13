@@ -18,6 +18,17 @@ import { terminateWindowsProcessTree } from "./process-termination.js";
 const sessionEndCarrier = "codexhost.codebuddy/sessionEnd";
 
 /**
+ * Starting the native CLI in `--acp` mode loads its headless bundle; measured cold starts on
+ * Windows reached 11.5-16s before `initialize` answered, and `session/new` follows it. The
+ * budget leaves room for that distribution instead of dying at the threshold, and stays finite
+ * so a wedged CLI still fails.
+ */
+export const CODEBUDDY_STARTUP_TIMEOUT_MS = 45_000;
+
+/** Availability budget with headroom for process startup and routine shutdown around initialize. */
+export const CODEBUDDY_AVAILABILITY_TIMEOUT_MS = 60_000;
+
+/**
  * Native `session_end` is not an ACP SDK 1.3 update variant, so the SDK rejects it before the
  * handler. Carry it inside an accepted update; it keeps its place among the other updates.
  */
@@ -221,7 +232,7 @@ export class CodeBuddyAcpClient implements CodeBuddyClient {
           clientCapabilities: { _meta: { "codebuddy.ai": { question: true } } },
         }),
       "ACP initialize",
-      15_000,
+      CODEBUDDY_STARTUP_TIMEOUT_MS,
     );
     if (result.protocolVersion !== 1 || !result.agentCapabilities?.loadSession) {
       throw new CodeBuddyError("unsupported", "ACP v1 with session/load is required");
@@ -237,7 +248,7 @@ export class CodeBuddyAcpClient implements CodeBuddyClient {
             ? this.#connection.loadSession({ cwd, sessionId, mcpServers: [] })
             : this.#connection.newSession({ cwd, mcpServers: [] }),
         "ACP Session open",
-        20_000,
+        CODEBUDDY_STARTUP_TIMEOUT_MS,
       ),
     );
   }

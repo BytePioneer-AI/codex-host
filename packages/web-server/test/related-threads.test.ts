@@ -2348,4 +2348,16 @@ it("includeArchived=true returns both active and archived related threads across
     ["side-archived-2"],
   );
   assert.equal(page2.nextCursor, null);
+  const { phase: _phase, ...legacyArchivedCursor } = JSON.parse(
+    Buffer.from(page1.nextCursor, "base64url").toString("utf8"),
+  );
+  const legacy = await svc.handleList({
+    hostId: "local",
+    parentId: parent.id,
+    kind: "sidechat",
+    includeArchived: true,
+    limit: 2,
+    cursor: Buffer.from(JSON.stringify(legacyArchivedCursor)).toString("base64url"),
+  });
+  assert.deepEqual(legacy, page2);
 });

@@ -5,7 +5,6 @@ import {
   pointerModality,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ChatNodeViewProps } from "../contract/slots.ts";
-import { turnProcessAlwaysOpen } from "../contract/turn-process.ts";
 import { formatRunDuration } from "./message-chrome.ts";
 import a11yCss from "./accessibility.module.css";
 import css from "./TurnProcessNodeView.module.css";
@@ -22,8 +21,7 @@ export const TurnProcessNodeView = memo(function TurnProcessNodeView({
   const turn =
     node.location.kind === "turn" || node.location.kind === "step" ? node.location.turn : undefined;
   if (turn?.status !== "closed") return null;
-  const canCollapse =
-    turnProcess.foldable && turnProcess.hasContent && !turnProcessAlwaysOpen(node);
+  const canCollapse = turnProcess.foldable && turnProcess.hasContent;
   const reason = turn.end?.data.reason.kind;
   // Native history without Turn timing replays both boundaries at one instant;
   // show no duration rather than an invented minimum.
@@ -67,7 +65,7 @@ export const TurnProcessNodeView = memo(function TurnProcessNodeView({
         data-turn-process-tool-calls={node.data.toolCallCount}
         data-turn-process-subagents={node.data.subagentCount}
         disabled={!canCollapse}
-        aria-expanded={turnProcess.hasContent ? open : undefined}
+        aria-expanded={canCollapse ? open : undefined}
         onClick={(event) => {
           const button = event.currentTarget;
           const active = button.ownerDocument.activeElement;

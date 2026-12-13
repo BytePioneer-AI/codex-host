@@ -42,7 +42,7 @@ Claude Code 2.1.319 的原生测试记录把同轮插入记成主 Session transc
 
 附件不创建新的 Turn，不作为 checkpoint，也不消耗 assistant / tool 的身份序号。根级 user UUID 继续作为 `nativeTurnRef.nativeTurnKey`；checkpoint 仍只能来自根级 assistant 或原生中断记录，且必须位于最后一条已送达插入之后。只有附件、没有原生 Turn 锚点时拒绝映射。Fork / rollback 沿用完整历史前缀校验，包含恢复出的输入；原生派生丢失这些输入时拒绝并清理派生 Session，不改源 Session。一轮中的多条插入不增加 rollback 的轮数。
 
-公共历史契约能够表达同轮 `userMessage`，无须扩展 Host 契约；它不携带每条输入的发送时间或本地 Web requestId，不能从原生历史重建实时 `source.rpcId`，也不保证冷历史 Item ID 与 Host 实时分配的 Item ID 相同。未送达、没有持久记录的排队输入无法由该路径恢复。其他 CLI 版本若缺少明确人类来源信息，保守忽略，而非把所有附件当作输入。原生 transcript 缺少完整 Result 终态时仍报告 unknown，不根据工具成功或最终文本猜测 Turn 成功。
+公共历史契约能够表达同轮 `userMessage`，无须扩展 Host 契约；它不携带每条输入的发送时间或本地 Web requestId，不能从原生历史重建实时 `source.rpcId`，也不保证冷历史 Item ID 与 Host 实时分配的 Item ID 相同。未送达、没有持久记录的排队输入无法由该路径恢复。其他 CLI 版本若缺少明确人类来源信息，保守忽略，而非把所有附件当作输入。原生 transcript 不保存 Result 终态。仅当末条根级 assistant 带终态 stop_reason（end_turn / stop_sequence）且其后无未处理插话或工具结果时判 succeeded，其余报告 unknown；不根据工具成功或最终文本猜测 Turn 成功。
 
 ## 验证
 

@@ -6,6 +6,7 @@ import type {
 } from "@codexhost/harness-adapter";
 import { hostTurnIdSchema, nativeSessionRefSchema } from "@codexhost/shared-contracts";
 import { HermesGatewayTransport, type GatewayRecord } from "../src/gateway-transport.js";
+import { HERMES_SURFACE_GUIDANCE } from "../src/gateway-delegation.js";
 import { HermesGatewaySessionTransport } from "../src/gateway-session-transport.js";
 import { HermesSession } from "../src/hermes-session.js";
 import type { HermesTransportEvent } from "../src/hermes-transport.js";
@@ -29,6 +30,14 @@ function fixture() {
     if (method === "session.compress")
       return { status: "compressed", summary: { noop: true, note: "Nothing to compress" } };
     if (method === "session.mutate") {
+      if (params.operation === "compress") {
+        return {
+          session_id: params.session_id,
+          operation: "compress",
+          status: "noop",
+          summary: { noop: true, note: "Nothing to compress" },
+        };
+      }
       const payload = (params.payload ?? {}) as { model?: string; provider?: string };
       return {
         session_id: params.session_id,
@@ -590,7 +599,7 @@ describe("Hermes gateway native turn projection", () => {
     const request = f.request.getMockImplementation();
     if (!request) throw new Error("request mock is not set");
     f.request.mockImplementation(async (method, ...args) =>
-      method === "session.compress"
+      method === "session.mutate" && args[0]?.operation === "compress"
         ? {
             status: "aborted",
             summary: {
@@ -627,6 +636,92 @@ describe("Hermes gateway native turn projection", () => {
           },
         },
       },
+    });
+    await s.close();
+  });
+  it("runs canonical session.mutate compress, retries once on stale CAS fences, and reads session.stats", async () => {
+    const f = fixture();
+    const request = f.request.getMockImplementation();
+    if (!request) throw new Error("request mock is not set");
+    let mutateCalls = 0;
+    let resumeCalls = 0;
+    f.request.mockImplementation(async (method, params) => {
+      if (method === "session.resume") {
+        resumeCalls += 1;
+        return {
+          revision: resumeCalls === 1 ? 2 : 3,
+          execution_generation: resumeCalls === 1 ? 1 : 2,
+        };
+      }
+      if (method === "session.mutate" && params.operation === "compress") {
+        mutateCalls += 1;
+        if (mutateCalls === 1) throw new Error("revision_conflict");
+        return {
+          target_session_id: "compressed-child-1",
+          previous_target_session_id: "runtime",
+          execution_generation: 3,
+          message_count: 4,
+          summary: {
+            headline: "Compressed: 24 -> 4 messages",
+            token_line: "180K -> 28K tokens",
+          },
+        };
+      }
+      if (method === "session.stats") {
+        return {
+          context_tokens: 28_000,
+          context_length: 200_000,
+          input_tokens: 180_000,
+          output_tokens: 12_000,
+          reasoning_tokens: 1_500,
+          total_tokens: 192_000,
+          prompt_tokens: 180_000,
+          cache_read_tokens: 90_000,
+        };
+      }
+      return request(method, params);
+    });
+    const s = makeSession(f);
+    const outputs = outputsUntilComplete(s);
+    await s.commands.execute({
+      turnId: hostTurnIdSchema.parse("canonical-compact"),
+      commandId: "hermes.compress",
+      arguments: { text: "keep decisions" },
+    });
+    const completed = await outputs;
+    expect(mutateCalls).toBe(2);
+    expect(f.request).toHaveBeenCalledWith(
+      "session.mutate",
+      expect.objectContaining({
+        session_id: "runtime",
+        operation: "compress",
+        expected_revision: 3,
+        expected_generation: 2,
+        payload: { focus: "keep decisions" },
+      }),
+      300_000,
+    );
+    expect(
+      completed.find((o) => o.kind === "event" && o.event.type === "turn.completed"),
+    ).toMatchObject({ event: { outcome: { status: "succeeded" } } });
+    expect(
+      completed.find(
+        (o) =>
+          o.kind === "event" &&
+          o.event.type === "item.completed" &&
+          o.event.snapshot.item.type === "contextCompaction",
+      ),
+    ).toMatchObject({ event: { snapshot: { outcome: { status: "succeeded" } } } });
+    const usage = await f.bridge.readUsage();
+    expect(usage).toMatchObject({
+      inputTokens: 180_000,
+      outputTokens: 12_000,
+      reasoningOutputTokens: 1_500,
+      totalTokens: 192_000,
+      contextUsedTokens: 28_000,
+      contextWindowTokens: 200_000,
+      contextUsagePercent: 14,
+      cacheHitRatePercent: 50,
     });
     await s.close();
   });
@@ -785,8 +880,8 @@ describe("Hermes gateway canonical review fixes", () => {
   });
 });
 
-describe("delegation guidance via api_text", () => {
-  it("injects the guidance on the first submit only, text stays verbatim", async () => {
+describe("delegation and host surface guidance via api_text", () => {
+  it("injects both host surface and delegation guidance on the first submit only, text stays verbatim", async () => {
     const f = fixture();
     const bridge = new HermesGatewaySessionTransport(
       f.raw,
@@ -837,10 +932,125 @@ describe("delegation guidance via api_text", () => {
       { api_text?: string; text: string },
       { api_text?: string; text: string },
     ];
+    expect(firstParams.api_text).toContain(HERMES_SURFACE_GUIDANCE);
     expect(firstParams.api_text).toContain("GUIDANCE(probe-thread-668)");
     expect(firstParams.api_text?.endsWith("first question")).toBe(true);
     expect(firstParams.text).toBe("first question");
     expect(secondParams.api_text).toBeUndefined();
     expect(secondParams.text).toBe("second question");
+  });
+
+  it("injects host surface guidance even without delegation and preserves it across leading slash commands", async () => {
+    const f = fixture();
+    const submitCalls: Array<{ api_text?: string; text: string }> = [];
+    let admissionSeq = 0;
+    f.request.mockImplementation(async (method, params) => {
+      if (method === "slash.exec") return { output: "help output" };
+      if (method === "prompt.submit") {
+        submitCalls.push(params as { api_text?: string; text: string });
+        admissionSeq += 1;
+        return { status: "started", admission_id: `a${admissionSeq}` };
+      }
+      return {};
+    });
+
+    await expect(
+      f.bridge.runTurn(
+        "/help",
+        () => {},
+        async () => null,
+      ),
+    ).resolves.toMatchObject({ stopReason: "end_turn" });
+    expect(submitCalls).toHaveLength(0);
+
+    const first = f.bridge.runTurn(
+      "show a markdown table",
+      () => {},
+      async () => null,
+    );
+    await pause();
+    f.raw.onEvent({
+      type: "message.complete",
+      session_id: "runtime",
+      admission_id: "a1",
+      payload: { text: "ok", status: "complete" },
+    });
+    await expect(first).resolves.toMatchObject({ stopReason: "end_turn" });
+
+    const second = f.bridge.runTurn(
+      "follow up",
+      () => {},
+      async () => null,
+    );
+    await pause();
+    f.raw.onEvent({
+      type: "message.complete",
+      session_id: "runtime",
+      admission_id: "a2",
+      payload: { text: "ok2", status: "complete" },
+    });
+    await expect(second).resolves.toMatchObject({ stopReason: "end_turn" });
+
+    expect(submitCalls).toHaveLength(2);
+    expect(submitCalls[0]?.api_text).toBe(`${HERMES_SURFACE_GUIDANCE}\n\nshow a markdown table`);
+    expect(submitCalls[0]?.text).toBe("show a markdown table");
+    expect(submitCalls[1]?.api_text).toBeUndefined();
+    expect(submitCalls[1]?.text).toBe("follow up");
+  });
+
+  it("retains first-turn guidance until prompt.submit is accepted", async () => {
+    const f = fixture();
+    const submitCalls: Array<{ api_text?: string; text: string }> = [];
+    let attempt = 0;
+    f.request.mockImplementation(async (method, params) => {
+      if (method === "prompt.submit") {
+        submitCalls.push(params as { api_text?: string; text: string });
+        attempt += 1;
+        if (attempt === 1) throw new Error("transient gateway refusal");
+        return { status: "started", admission_id: `a${attempt}` };
+      }
+      return {};
+    });
+
+    await expect(
+      f.bridge.runTurn(
+        "first try",
+        () => {},
+        async () => null,
+      ),
+    ).rejects.toThrow("transient gateway refusal");
+
+    const retry = f.bridge.runTurn(
+      "second try",
+      () => {},
+      async () => null,
+    );
+    await pause();
+    f.raw.onEvent({
+      type: "message.complete",
+      session_id: "runtime",
+      admission_id: "a2",
+      payload: { text: "ok", status: "complete" },
+    });
+    await expect(retry).resolves.toMatchObject({ stopReason: "end_turn" });
+
+    const later = f.bridge.runTurn(
+      "third try",
+      () => {},
+      async () => null,
+    );
+    await pause();
+    f.raw.onEvent({
+      type: "message.complete",
+      session_id: "runtime",
+      admission_id: "a3",
+      payload: { text: "ok2", status: "complete" },
+    });
+    await expect(later).resolves.toMatchObject({ stopReason: "end_turn" });
+
+    expect(submitCalls).toHaveLength(3);
+    expect(submitCalls[0]?.api_text).toBe(`${HERMES_SURFACE_GUIDANCE}\n\nfirst try`);
+    expect(submitCalls[1]?.api_text).toBe(`${HERMES_SURFACE_GUIDANCE}\n\nsecond try`);
+    expect(submitCalls[2]?.api_text).toBeUndefined();
   });
 });

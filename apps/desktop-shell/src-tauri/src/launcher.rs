@@ -239,11 +239,23 @@ impl Launcher {
         });
         let mut last = None;
         let mut last_primary = None;
+        let mut node_error = None;
         for line in candidates {
             last = Some(line);
-            if !Self::is_secondary_console_error(line) {
-                last_primary = Some(line);
+            if Self::is_secondary_console_error(line) {
+                continue;
             }
+            // Node ends an uncaught exception with a version banner after the stack.
+            if line.starts_with("Node.js v") {
+                last_primary = node_error.take().or(last_primary);
+                continue;
+            }
+            if let Some((kind, _)) = line.split_once(':')
+                && (kind.ends_with("Error") || kind.contains("Error [ERR_"))
+            {
+                node_error = Some(line);
+            }
+            last_primary = Some(line);
         }
         let line = last_primary.or(last)?;
         let cleaned = line
@@ -647,6 +659,13 @@ exit 1
 
     #[test]
     fn summarizes_launcher_stderr_without_node_warnings_or_tokens() {
+        assert_eq!(
+            Launcher::summarize_stderr(
+                b"node:internal/modules/cjs/loader:123\n  throw err;\nError: Cannot find module 'console.js'\n    at Module._load (loader:123:1)\n\nNode.js v22.22.3\ncodexhost launcher: codexhost console could not be started\n"
+            )
+            .as_deref(),
+            Some("Error: Cannot find module 'console.js'")
+        );
         let stderr = b"(node:123) [UNDICI-EHPA] Warning: EnvHttpProxyAgent is experimental\n(Use `node --trace-warnings ...` to show where the warning was created)\ncodexhost launcher: Web port 4400 is in use; see http://127.0.0.1:4400/?token=secret123&x=1\n";
         assert_eq!(
             Launcher::summarize_stderr(stderr).as_deref(),

@@ -141,7 +141,10 @@ export async function buildReleaseHostBundle({ repositoryRoot, outputPath }) {
     packages: "bundle",
     sourcemap: false,
     metafile: true,
-    minify: false,
+    minify: true,
+    // Extension backends serialize helper functions with Function.prototype.toString() into an
+    // isolated `node --eval` subprocess, where esbuild's top-level `__name` helper does not exist.
+    keepNames: false,
     treeShaking: true,
     charset: "utf8",
     legalComments: "none",
@@ -167,7 +170,8 @@ export async function buildReleaseHostBundle({ repositoryRoot, outputPath }) {
     packages: "bundle",
     sourcemap: false,
     metafile: true,
-    minify: false,
+    minify: true,
+    keepNames: true,
     treeShaking: true,
     charset: "utf8",
     legalComments: "none",

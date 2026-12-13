@@ -39,7 +39,8 @@ function notAFile(path: string, kind: "directory" | "symlink"): RemoteResult<Wor
 }
 
 function regularFile(path: string): RemoteResult<WorkspaceFileStat> {
-  return { ok: true, value: { absolutePath: `${cwd}/${path}`, bytes: 8, version: "v1" } };
+  const absolutePath = path.startsWith("/") ? path : `${cwd}/${path}`;
+  return { ok: true, value: { absolutePath, bytes: 8, version: "v1" } };
 }
 
 describe("open a local Markdown workspace link in chat", () => {
@@ -61,17 +62,31 @@ describe("open a local Markdown workspace link in chat", () => {
   });
 
   it.each([
-    ["README", undefined],
-    ["README#L7", { params: { line: 7 } }],
-  ])("opens regular file %s in the session preview", async (href, options) => {
+    ["README", "README", undefined],
+    ["README#L7", "README", { params: { line: 7 } }],
+    ["sandbox:/mnt/data/report.md", "/mnt/data/report.md", undefined],
+    ["sandbox:/tmp/report%201.md#L3", "/tmp/report%201.md", { params: { line: 3 } }],
+  ])("opens regular file %s in the session preview", async (href, path, options) => {
     const sidebar = destinations();
-    await openLink(href, { stat: async () => regularFile("README") }, sidebar);
+    await openLink(href, { stat: async (_session, target) => regularFile(target) }, sidebar);
     expect(sidebar.openResourceIn).toHaveBeenCalledWith(
       sessionId,
-      `dsh-resource://file/session/${sessionId}/README`,
+      `dsh-resource://file/session/${sessionId}/${path}`,
       options,
     );
     expect(sidebar.openTabIn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "sandbox:/",
+    "sandbox:report.md",
+    "sandbox://host/report.md",
+    "sandbox:/%2Fhost/report.md",
+    "sandbox:/report.md?download=1",
+    "sandbox:/report%00.md",
+    "sandbox:/report%ZZ.md",
+  ])("rejects invalid sandbox file link %s", (href) => {
+    expect(parseFileLink(href)).toBeUndefined();
   });
 
   it("keeps non-directory errors on the preview path", async () => {

@@ -1,4 +1,4 @@
-import { appendFile, cp, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -15,6 +15,7 @@ import {
   readJsonLine,
   requiredMessageId,
 } from "./app-server-host-fixture.js";
+import { copyPreinstalledPlugin } from "./preinstalled-plugin-fixture.js";
 
 let root: string, plugins: string, home: string;
 const thread = "00000000-0000-4000-8000-000000000001";
@@ -24,11 +25,7 @@ beforeEach(async () => {
   home = path.join(root, "native");
   await mkdir(plugins);
   await mkdir(path.join(home, "sessions"), { recursive: true });
-  await cp(
-    path.resolve("packages/host-runtime/dist/plugins/codex-usage"),
-    path.join(plugins, "codex-usage"),
-    { recursive: true },
-  );
+  await copyPreinstalledPlugin("codex-usage", plugins);
   await writeFile(
     path.join(plugins, "enabled.json"),
     JSON.stringify({ version: 1, enabled: ["codex-usage"] }),
@@ -72,6 +69,7 @@ afterEach(async () => {
 it("loads a relocated Codex usage bundle independently of Desktop or workspace modules", async () => {
   const options = {
     roots: [plugins],
+    sharedChunkRoots: [plugins],
     context: {
       environment: { CODEX_HOME: home },
       platform: process.platform,
@@ -109,6 +107,7 @@ it("serves Codex plugin usage through the normal Host statistics and reprices wi
   });
   const fixture = createFixture({
     pluginDirectory: plugins,
+    sharedPluginRoots: [plugins],
     environment: { CODEX_HOME: home },
     usageStatistics,
   });
@@ -159,6 +158,7 @@ it("serves Codex plugin usage through the normal Host statistics and reprices wi
 it("restores session usage and updates TTFT and request cost during an unfinished official turn", async () => {
   const fixture = createFixture({
     pluginDirectory: plugins,
+    sharedPluginRoots: [plugins],
     environment: { CODEX_HOME: home },
     modelPrices: new ModelPriceCatalog({ directory: root }),
     accountControl: {
@@ -258,6 +258,7 @@ it("restores session usage and updates TTFT and request cost during an unfinishe
 it("subscribes internally despite Desktop raw defaults, preserving its notification exclusions", async () => {
   const fixture = createFixture({
     pluginDirectory: plugins,
+    sharedPluginRoots: [plugins],
     environment: { CODEX_HOME: home },
     modelPrices: new ModelPriceCatalog({ directory: root }),
     accountControl: {
@@ -367,6 +368,7 @@ it("meters a native thread created through the shared Host client channel", asyn
       }),
     },
     pluginDirectory: plugins,
+    sharedPluginRoots: [plugins],
     environment: { CODEX_HOME: home },
   });
   const emit = (method: string, params: Record<string, unknown>) =>
@@ -420,7 +422,11 @@ it("negotiates telemetry even when its cold load exceeds the former 250ms cutoff
     entry,
     `await new Promise(r => setTimeout(r, 1500));\n${await readFile(entry, "utf8")}`,
   );
-  const fixture = createFixture({ pluginDirectory: plugins, environment: { CODEX_HOME: home } });
+  const fixture = createFixture({
+    pluginDirectory: plugins,
+    sharedPluginRoots: [plugins],
+    environment: { CODEX_HOME: home },
+  });
   try {
     const params = {
       clientInfo: { name: "slow-usage-test", version: "1" },
@@ -463,6 +469,7 @@ it("does not execute or expose a disabled statistics plugin", async () => {
   await writeFile(path.join(plugins, "enabled.json"), JSON.stringify({ version: 1, enabled: [] }));
   const registry = await loadHarnessPlugins({
     roots: [plugins],
+    sharedChunkRoots: [plugins],
     context: {
       environment: { CODEX_HOME: home },
       platform: process.platform,

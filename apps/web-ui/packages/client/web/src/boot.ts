@@ -14,6 +14,9 @@ import type {
   DshWindow,
 } from "@deepseek-ai/dsh-client-modules/client";
 import type { WebNativeExtensionHostHandle } from "@deepseek-ai/dsh-client-ui-codexhost/src/client/native-extensions/index.ts";
+import { isNativeShell } from "@deepseek-ai/dsh-client-ui-codexhost/src/client/shell-notifications.ts";
+import type {} from "@deepseek-ai/dsh-client-ui-layout/client";
+import { isMobileDevice } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   bootClient,
   bootStaticBuiltins,
@@ -153,7 +156,7 @@ export class AppWebEntry {
       const prefetching = this.prefetchImmediateTier(core);
       const ctx = new Context();
       this.ctx = ctx;
-      if (this.pwaInstall !== undefined) ctx.provide("pwaInstall", this.pwaInstall);
+      this.provideRuntimeServices(ctx, browser);
       this.page.setTotal(core.plugins.length);
       await prefetching;
       await bootClient({
@@ -185,6 +188,20 @@ export class AppWebEntry {
     }
   }
 
+  private provideRuntimeServices(ctx: Context, browser: Window | null): void {
+    if (
+      browser !== null &&
+      !isNativeShell(browser) &&
+      !("dshDesktop" in browser) &&
+      !("dshDesktopBoot" in browser) &&
+      /^https?:$/u.test(browser.location.protocol) &&
+      isMobileDevice()
+    ) {
+      ctx.provide("mobileWebBack", true);
+    }
+    if (this.pwaInstall !== undefined) ctx.provide("pwaInstall", this.pwaInstall);
+  }
+
   /**
    * Unified static ESM boot path: activate Tier-0 built-in plugins directly from
    * Vite's module graph, mount immediately, then progressively activate deferred
@@ -199,7 +216,7 @@ export class AppWebEntry {
   ): Promise<void> {
     const ctx = new Context();
     this.ctx = ctx;
-    if (this.pwaInstall !== undefined) ctx.provide("pwaInstall", this.pwaInstall);
+    this.provideRuntimeServices(ctx, this.container.ownerDocument.defaultView);
     this.page.setTotal(builtins.eager.length);
 
     const staticInternal = await bootStaticBuiltins({

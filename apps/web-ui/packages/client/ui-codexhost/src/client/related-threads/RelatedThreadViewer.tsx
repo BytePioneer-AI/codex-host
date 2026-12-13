@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useState,
   useSyncExternalStore,
@@ -18,21 +19,29 @@ import {
   IconNewChatOutlineRegular,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRenderSlots, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
-import type { ImageLoader } from "@deepseek-ai/dsh-client-ui-attachment";
-import type { ImageAttachmentRef, SessionEvent } from "@deepseek-ai/dsh-session/types";
+import type { MessageImageLoader } from "@deepseek-ai/dsh-client-ui-conversation/client";
+import { MessageId } from "@deepseek-ai/dsh-llm/brand";
+import { SessionSeq, type SessionEvent } from "@deepseek-ai/dsh-session/types";
 import type {} from "@deepseek-ai/dsh-client-ui-chat/client";
 import { SubagentAvatar } from "./SubagentAvatar.tsx";
 import { readRelatedThread } from "./related-threads-api.ts";
-import { rereadRelatedImage, type ImageLocation } from "./related-threads-image-retry.ts";
-import { parseRelatedThreadAddress } from "./related-threads-address.ts";
+import {
+  relatedImageAt,
+  rereadRelatedImage,
+  type ImageLocation,
+  type NextImagePage,
+} from "./related-threads-image-retry.ts";
+import { parseRelatedThreadAddress, RELATED_THREAD_TAB_KIND } from "./related-threads-address.ts";
 import { RELATED_THREADS_LOCALE_NS, relatedEffortLabel } from "./related-threads-locales.ts";
-import type { RelatedThreadsStore } from "./related-threads-store.ts";
+import { isEligibleLocalParent, type RelatedThreadsStore } from "./related-threads-store.ts";
 import {
   formatElapsedDuration,
   formatRelatedRelativeTime,
   isActiveRelatedStatus,
 } from "./subagent-group-model.ts";
 import css from "./RelatedThreadViewer.module.css";
+
+type ImageAttachmentRef = Parameters<MessageImageLoader>[0];
 
 export type RelatedThreadPanelNavParams =
   { readonly mode: "list" } | { readonly mode: "detail"; readonly target: RelatedThreadTarget };
@@ -86,7 +95,7 @@ interface AssembledTranscript {
 /**
  * Assemble per-turn `ChThreadView`-projected events into one monotonic DSH
  * `SessionEvent[]` timeline for `conversation.chat.readonly`. Falls back to
- * minimal synthetic events only when a fixture/older server omits `projected`.
+ * minimal synthetic events when the main-view projection is unavailable.
  */
 function assembleReadOnlyTranscript(turns: readonly RelatedThreadTurn[]): AssembledTranscript {
   const events: SessionEvent[] = [];
@@ -115,8 +124,12 @@ function assembleReadOnlyTranscript(turns: readonly RelatedThreadTurn[]): Assemb
       if (projected.images) {
         for (const [attachmentId, image] of Object.entries(projected.images)) {
           const loc = projected.imageLocations?.[attachmentId];
+          const fromItem =
+            loc && image.available && image.url === undefined
+              ? relatedImageAt(turn, loc)
+              : undefined;
           images.set(attachmentId, {
-            image,
+            image: fromItem ?? image,
             turnId: turn.id,
             ...(loc !== undefined ? { itemId: loc.itemId } : {}),
             ...(loc?.index !== undefined ? { index: loc.index } : {}),
@@ -142,30 +155,32 @@ function assembleReadOnlyTranscript(turns: readonly RelatedThreadTurn[]): Assemb
       continue;
     }
 
-    // Minimal fallback for test fixtures without `projected` events.
-    const startedAt = turn.startedAt ?? Date.now();
+    const startedAt = turn.startedAt ?? turn.completedAt ?? 0;
     const completedAt = turn.completedAt ?? startedAt;
-    turnTimes[String(turnNumber)] = { start: startedAt, end: completedAt };
+    turnTimes[String(turnNumber)] = {
+      start: turn.startedAt ?? null,
+      end: turn.completedAt ?? null,
+    };
     events.push({
-      seq: ++seq,
-      ts: startedAt,
+      seq: SessionSeq(++seq),
+      time: startedAt,
       type: "turn/start",
       data: { turn: turnNumber },
-    } as unknown as SessionEvent);
+    });
     let step = 0;
     for (const item of turn.items) {
       if (item.type === "userMessage") {
-        const content: unknown[] = [];
+        const content: Array<SessionEvent<"user/message">["data"]["content"][number]> = [];
         if (item.text) content.push({ type: "text", text: item.text });
         if (item.files) {
           for (const name of item.files) {
             content.push({
               type: "file",
               attachment: {
-                attachmentId: `rt-fallback-file:${turn.id}:${item.itemId}:${name}`,
+                attachmentId:
+                  `rt-fallback-file:${turn.id}:${item.itemId}:${name}` as ImageAttachmentRef["attachmentId"],
                 name,
                 bytes: 0,
-                mediaType: "application/octet-stream",
               },
             });
           }
@@ -182,62 +197,74 @@ function assembleReadOnlyTranscript(turns: readonly RelatedThreadTurn[]): Assemb
             content.push({
               type: "image",
               attachment: {
-                attachmentId,
+                attachmentId: attachmentId as ImageAttachmentRef["attachmentId"],
                 name: img.name,
                 mediaType: "image/png",
                 bytes: 0,
-                width: 64,
-                height: 64,
+                width: 0,
+                height: 0,
               },
             });
           });
         }
         events.push({
-          seq: ++seq,
-          ts: startedAt,
+          seq: SessionSeq(++seq),
+          time: startedAt,
           type: "user/message",
+          surfaceOp: "append",
           data: {
-            turn: turnNumber,
-            message: { role: "user", content, source: { kind: "user" } },
+            id: MessageId(`rt-fallback:${turn.id}:${item.itemId}`),
+            role: "user",
+            content,
+            source: { kind: "user" },
           },
-        } as unknown as SessionEvent);
+        });
       } else if (item.type === "agentMessage") {
         step += 1;
         events.push({
-          seq: ++seq,
-          ts: completedAt,
+          seq: SessionSeq(++seq),
+          time: completedAt,
           type: "step/start",
           data: { turn: turnNumber, step },
-        } as unknown as SessionEvent);
+        });
         events.push({
-          seq: ++seq,
-          ts: completedAt,
+          seq: SessionSeq(++seq),
+          time: completedAt,
           type: "assistant/message",
+          surfaceOp: "append",
           data: {
             turn: turnNumber,
             step,
+            stream: [],
             message: {
+              id: MessageId(`rt-fallback:${turn.id}:${item.itemId}`),
               role: "assistant",
               content: [{ type: "text", text: item.text }],
-              stopReason: "stop",
+              source: { kind: "model", provider: "unknown", model: "unknown" },
             },
           },
-        } as unknown as SessionEvent);
+        });
         events.push({
-          seq: ++seq,
-          ts: completedAt,
+          seq: SessionSeq(++seq),
+          time: completedAt,
           type: "step/end",
-          data: { turn: turnNumber, step, reason: "stop" },
-        } as unknown as SessionEvent);
+          data: { turn: turnNumber, step },
+        });
       }
     }
     if (turn.status !== "inProgress" && turn.status !== "running") {
+      const reason: SessionEvent<"turn/end">["data"]["reason"] =
+        turn.status === "failed"
+          ? { kind: "error", error: { code: "UNKNOWN", message: turn.errorMessage ?? "" } }
+          : turn.status === "completed"
+            ? { kind: "completed" }
+            : { kind: "unknown" };
       events.push({
-        seq: ++seq,
-        ts: completedAt,
+        seq: SessionSeq(++seq),
+        time: completedAt,
         type: "turn/end",
-        data: { turn: turnNumber, reason: turn.status === "failed" ? "error" : "stop" },
-      } as unknown as SessionEvent);
+        data: { turn: turnNumber, reason },
+      });
     }
   }
 
@@ -333,7 +360,8 @@ function RelatedThreadListView({
     return { activeItems: active, doneItems: done };
   }, [subagents.items]);
 
-  const hasActive = activeItems.length > 0;
+  const hasActive =
+    activeItems.length > 0 || sidechats.items.some((item) => isActiveRelatedStatus(item.status));
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
     const intervalMs = hasActive ? 1_000 : 60_000;
@@ -391,7 +419,11 @@ function RelatedThreadListView({
     );
   };
 
-  const hasSidechats = sidechats.items.length > 0 || sidechats.nextCursor !== null;
+  const hasSidechats =
+    sidechats.items.length > 0 ||
+    sidechats.nextCursor !== null ||
+    sidechats.status === "loading" ||
+    sidechats.status === "error";
 
   return (
     <div className={css.listScroll} data-related-thread-list="">
@@ -448,6 +480,21 @@ function RelatedThreadListView({
             <h2 className={css.sectionHeading}>
               <span>{t("list.section.sidechats", { count: String(sidechats.items.length) })}</span>
             </h2>
+            {sidechats.status === "loading" ? (
+              <div className={css.listEmpty}>{t("list.loading")}</div>
+            ) : null}
+            {sidechats.status === "error" ? (
+              <div className={css.listError} role="status">
+                <span>{t("list.sidechatError")}</span>
+                <button
+                  type="button"
+                  className={css.inlineAction}
+                  onClick={() => store.refreshCatalog(sessionId, "sidechat")}
+                >
+                  {t("list.retry")}
+                </button>
+              </div>
+            ) : null}
             <div className={css.rowList}>
               {sidechats.items.map((item) => renderRow(item, isActiveRelatedStatus(item.status)))}
             </div>
@@ -481,68 +528,124 @@ function RelatedThreadDetailView({
   readonly onBack: () => void;
   readonly t: RelatedThreadViewerProps["t"];
 }): ReactNode {
+  const initial = useMemo(() => store.getViewerSnapshot(target), [store, target]);
+  const getSnapshot = useCallback(
+    () => store.getViewerSnapshot(target, initial),
+    [store, target, initial],
+  );
   const snapshot = useSyncExternalStore(
     useCallback((listener) => store.subscribeViewer(target, listener), [store, target]),
-    useCallback(() => store.getViewerSnapshot(target), [store, target]),
-    useCallback(() => store.getViewerSnapshot(target), [store, target]),
+    getSnapshot,
+    getSnapshot,
   );
 
   const imagePageCursors = useMemo(() => new WeakMap<RelatedThreadTurn, string>(), []);
 
-  const assembled = useMemo(() => assembleReadOnlyTranscript(snapshot.turns), [snapshot.turns]);
+  const { epoch, imageRetryGeneration, turns } = snapshot;
+  const assembled = useMemo(() => assembleReadOnlyTranscript(turns), [turns]);
+  const turnIds = useMemo(() => turns.map((turn) => turn.id), [turns]);
+  const imageHistory = useMemo(
+    () => ({
+      signal: null as AbortSignal | null,
+      generation: null as AbortSignal | null,
+      combined: null as AbortSignal | null,
+    }),
+    [store, target],
+  );
+  const imageContinuations = useMemo(
+    () => new Map<string, NextImagePage>(),
+    [epoch, imageRetryGeneration, store, target],
+  );
+  useLayoutEffect(() => {
+    const pending = new AbortController();
+    imageHistory.signal = pending.signal;
+    return () => {
+      imageHistory.signal = null;
+      imageHistory.generation = null;
+      imageHistory.combined = null;
+      pending.abort();
+    };
+  }, [imageHistory]);
 
-  const loadImage = useMemo<ImageLoader>(() => {
-    const loader = (async (attachment: ImageAttachmentRef): Promise<string> => {
+  const loadImage = useMemo<MessageImageLoader>(() => {
+    const readImage = async (attachment: ImageAttachmentRef, retry = false): Promise<string> => {
+      const lifetime = imageHistory.signal;
+      if (!lifetime) throw new DOMException("Related thread viewer closed", "AbortError");
+      lifetime.throwIfAborted();
+      const generation = store.imageHistorySignal(target);
+      generation.throwIfAborted();
+      // Share the abort composition for this view generation instead of creating a follower per image.
+      if (imageHistory.generation !== generation || imageHistory.combined === null) {
+        imageHistory.generation = generation;
+        imageHistory.combined = AbortSignal.any([lifetime, generation]);
+      }
+      const signal = imageHistory.combined;
       const entry = assembled.images.get(attachment.attachmentId);
-      if (entry?.image.available && entry.image.url) return entry.image.url;
       if (!entry || !entry.itemId) throw new Error("Related image unavailable");
-      const turn = snapshot.turns.find((row) => row.id === entry.turnId);
+      const turn = turns.find((row) => row.id === entry.turnId);
       if (!turn) throw new Error("Related image turn missing");
       const location: ImageLocation = {
         turnId: entry.turnId,
         itemId: entry.itemId,
         ...(entry.index !== undefined ? { index: entry.index } : {}),
       };
-      const controller = new AbortController();
+      const locationKey = JSON.stringify([location.turnId, location.itemId, location.index]);
       const result = await rereadRelatedImage(
         async (request, pending) => {
           const page = await readRelatedThread(request, pending);
           if (
-            !controller.signal.aborted &&
+            !signal.aborted &&
             page.hostId === target.hostId &&
             page.parentId === target.parentId &&
             page.childId === target.childId &&
             page.kind === target.kind
           ) {
-            if (page.epoch !== snapshot.epoch) {
-              store.noteAuxiliaryHistoryEpochChanged(target, snapshot.epoch);
+            if (page.epoch !== epoch) {
+              store.noteAuxiliaryHistoryEpochChanged(target, epoch);
             } else if (page.bodyUnavailableReason === "unknown-inherited-boundary") {
-              store.noteAuxiliaryHistoryBoundaryUnavailable(target, snapshot.epoch);
+              store.noteAuxiliaryHistoryBoundaryUnavailable(target, epoch);
             }
           }
           return page;
         },
         target,
-        snapshot.epoch,
+        epoch,
         location,
-        imagePageCursors.get(turn),
-        snapshot.turns[0]?.id,
-        controller.signal,
+        (retry ? imageContinuations.get(locationKey) : undefined) ?? imagePageCursors.get(turn),
+        turns[0]?.id,
+        signal,
       ).catch((error: unknown) => {
-        store.noteAuxiliaryHistoryReadFailure(target, snapshot.epoch, error);
+        signal.throwIfAborted();
+        store.noteAuxiliaryHistoryReadFailure(target, epoch, error);
         throw error;
       });
+      signal.throwIfAborted();
+      if (result && "nextCursor" in result) imageContinuations.set(locationKey, result);
+      else if (!signal.aborted) imageContinuations.delete(locationKey);
       if (result && "available" in result && result.available && result.url) {
         return result.url;
       }
       throw new Error("Related image unavailable");
-    }) as ImageLoader;
-    loader.peek = (attachment: ImageAttachmentRef) => {
+    };
+    const peek = (attachment: ImageAttachmentRef) => {
       const entry = assembled.images.get(attachment.attachmentId);
       return entry?.image.available ? entry.image.url : undefined;
     };
+    const loader: MessageImageLoader = async (attachment) =>
+      peek(attachment) ?? readImage(attachment);
+    loader.peek = peek;
+    loader.reload = (attachment) => readImage(attachment, true);
     return loader;
-  }, [assembled.images, target, snapshot, store, imagePageCursors]);
+  }, [
+    assembled.images,
+    epoch,
+    imageContinuations,
+    imageHistory,
+    imagePageCursors,
+    store,
+    target,
+    turns,
+  ]);
 
   const loadOlder = async () => {
     const cursor = snapshot.nextCursor;
@@ -576,7 +679,10 @@ function RelatedThreadDetailView({
       {snapshot.status === "reconnecting" ? (
         <div className={css.statusBanner}>{t("status.reconnecting")}</div>
       ) : null}
-      {snapshot.status === "ready" && !snapshot.liveSupported && status === "running" ? (
+      {snapshot.status === "ready" &&
+      !snapshot.liveSupported &&
+      !snapshot.manualRefreshFailed &&
+      !isTerminalUnavailable ? (
         <div className={css.statusBanner}>
           <span>{t("viewer.snapshotOnly")}</span>
           <button
@@ -667,6 +773,16 @@ function RelatedThreadDetailView({
                   ? t("viewer.unknownBoundaryUnavailable")
                   : t("viewer.coldReadUnavailable")}
               </span>
+              {snapshot.bodyUnavailableReason === "cold-read-unsupported" &&
+              !snapshot.manualRefreshFailed ? (
+                <button
+                  type="button"
+                  className={css.inlineAction}
+                  onClick={() => void store.refreshViewer(target)}
+                >
+                  {t("list.retry")}
+                </button>
+              ) : null}
             </div>
           )}
         </div>
@@ -675,6 +791,7 @@ function RelatedThreadDetailView({
           {renderSlot("conversation.chat.readonly", {
             readOnlyId: `readonly:${target.kind}:${target.childId}`,
             events: assembled.events,
+            turnIds,
             running: status === "running",
             turnTimes: assembled.turnTimes,
             turnChanges: assembled.turnChanges,
@@ -707,21 +824,15 @@ export function RelatedThreadViewer({
   t,
 }: RelatedThreadViewerProps): ReactNode {
   const { tab } = useTabInfo();
-  const navRevision = tab.navigation.revision;
   const navParams = tab.navigation.params;
   const navTarget = useMemo(
     () => resolveNavTarget(tab.contentId, navParams),
     [tab.contentId, navParams],
   );
 
-  const [selectedTarget, setSelectedTarget] = useState<RelatedThreadTarget | null>(navTarget);
-
-  useEffect(() => {
-    setSelectedTarget(navTarget);
-  }, [navRevision, navTarget, sessionId]);
-
-  const effectiveTarget =
-    selectedTarget !== null && selectedTarget.parentId === sessionId ? selectedTarget : null;
+  const effectiveTarget = navTarget !== null && navTarget.parentId === sessionId ? navTarget : null;
+  const navigate = (params: RelatedThreadPanelNavParams) =>
+    tab.actions.openTab(RELATED_THREAD_TAB_KIND, { replaceTab: true, params });
 
   return (
     <div
@@ -729,12 +840,14 @@ export function RelatedThreadViewer({
       data-related-thread-viewer={effectiveTarget ? effectiveTarget.kind : "list"}
       data-related-thread-child={effectiveTarget?.childId}
     >
-      {effectiveTarget ? (
+      {!isEligibleLocalParent(sessionId) ? (
+        <div className={css.emptyState}>{t("list.unsupported")}</div>
+      ) : effectiveTarget ? (
         <RelatedThreadDetailView
           target={effectiveTarget}
           store={store}
           renderSlot={renderSlot}
-          onBack={() => setSelectedTarget(null)}
+          onBack={() => navigate({ mode: "list" })}
           t={t}
         />
       ) : (
@@ -742,7 +855,7 @@ export function RelatedThreadViewer({
           sessionId={sessionId}
           store={store}
           locale={getLocale()}
-          onSelect={setSelectedTarget}
+          onSelect={(target) => navigate({ mode: "detail", target })}
           t={t}
         />
       )}

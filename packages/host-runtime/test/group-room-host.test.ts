@@ -90,6 +90,7 @@ import {
 } from "../src/group-turn-text.js";
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import {
+  closeFixture,
   createFixture,
   messageParams,
   readJsonLine,
@@ -505,12 +506,18 @@ it("starts official Codex Turns natively and reads only the matching completed T
       permissionModeId: ":read-only",
     },
   ]);
-  expect(
-    await nativeReply("thread/start", {
-      thread: { id: "native-member" },
-      activePermissionProfile: { id: ":read-only" },
-    }),
-  ).toMatchObject({
+  const nativeSettings = {
+    thread: { id: "native-member" },
+    activePermissionProfile: { id: ":read-only" },
+    model: "codex-test",
+    reasoningEffort: "high",
+    modelProvider: "openai",
+    approvalPolicy: "on-request",
+    approvalsReviewer: "user",
+    sandbox: { type: "readOnly" },
+    cwd: "/synthetic",
+  };
+  expect(await nativeReply("thread/start", nativeSettings)).toMatchObject({
     cwd: "/synthetic",
     model: "codex-test",
     config: { model_reasoning_effort: "high" },
@@ -518,6 +525,11 @@ it("starts official Codex Turns natively and reads only the matching completed T
     permissions: ":read-only",
   });
   await nativeReply("thread/name/set", {});
+  expect(await nativeReply("thread/settings/update", {})).toMatchObject({
+    threadId: "native-member",
+    model: "codex-test",
+  });
+  await nativeReply("thread/resume", nativeSettings);
   const { roomId } = await creating;
   await post(roomId, `${formatGroupMemberMentionLink("codex", "codex")} hello`);
   const start = await readJsonLine(fixture.official.stdin);
@@ -4481,8 +4493,8 @@ it("auto-rebinds group members on cross-harness handoff, delivers role + handoff
   ]);
 });
 
-it("auto-rebinds a group member handed off to official Codex and lets the Codex seat reply in the group", async () => {
-  const { fixture, call, create, post, read, started, answer, nativeReply, nativeInitialize } =
+it.each(["live", "restarted"])("wakes a Codex role after handoff (%s Host)", async (state) => {
+  let { fixture, call, create, post, read, started, answer, nativeReply, nativeInitialize } =
     await setup();
   await nativeInitialize();
   const role = rolesSaveResultSchema.parse(
@@ -4533,8 +4545,26 @@ it("auto-rebinds a group member handed off to official Codex and lets the Codex 
     name: "Architect",
   });
 
-  // Wake the rebound Codex member in the group: starts natively without needing thread/resume.
+  if (state === "restarted") {
+    const { mappingStoreDirectory } = fixture;
+    await closeFixture(fixture);
+    fixtures.splice(fixtures.indexOf(fixture), 1);
+    ({ fixture, post, read, nativeReply, nativeInitialize } = await setup({
+      mappingStoreDirectory,
+    }));
+    await nativeInitialize();
+    expect(await fixture.mappingStore.getThreadHandoff?.(handedOff.threadId)).toEqual(
+      handedOff.handoff,
+    );
+  }
   await post(room.roomId, `${formatGroupMemberMentionLink("Arch", arch.memberId)} refine API`);
+  if (state === "restarted") {
+    expect(
+      await nativeReply("thread/resume", {
+        thread: { id: handedOff.threadId, status: { type: "idle" }, turns: [] },
+      }),
+    ).toEqual({ threadId: handedOff.threadId, excludeTurns: true });
+  }
   const turnStart = await nativeReply("turn/start", {
     turn: { id: "codex-turn-1", status: "inProgress", items: [] },
   });
@@ -6042,6 +6072,8 @@ it("preserves memberId identity during CLI/turn dedup, serializes dedup inside r
   >();
   let memoryOnlyRoomId: string | null = null;
   const wrappedStore = {
+    listGroupRoomIds: async () => [...(await rawStore.listGroupRoomIds()), ...memoryRooms.keys()],
+    readFormerGroupSeatThreads: rawStore.readFormerGroupSeatThreads.bind(rawStore),
     listGroupRooms: async () => {
       const diskRooms = await rawStore.listGroupRooms();
       return [...diskRooms, ...memoryRooms.values().map((r) => structuredClone(r))];
@@ -6996,7 +7028,12 @@ it("suppresses failure notices when a single member turn fails after turn/interr
 });
 
 it("tags group turn completions with roomId, suppresses [[NO_REPLY]], and keeps 1:1 turns unrouted", async () => {
-  const { fixture, create, post, started, answer } = await setup();
+  const { fixture, create, post, started, answer } = await setup({
+    onDelegationApi: (registration) => {
+      registration.setTurnNotificationFilter?.(() => true);
+      return undefined;
+    },
+  });
   const events: ClientChannelEvent[] = [];
   const stop = fixture.host.clientEvents.subscribe((event) => events.push(event));
   try {
@@ -7022,14 +7059,14 @@ it("tags group turn completions with roomId, suppresses [[NO_REPLY]], and keeps 
         }),
       );
     });
-    expect(events).toContainEqual(
-      expect.objectContaining({
-        type: "changed",
-        threadId: piMember.threadId,
-        method: "turn/completed",
-        groupNotificationPending: true,
-      }),
+    const groupChanged = events.find(
+      (event) =>
+        event.type === "changed" &&
+        event.threadId === piMember.threadId &&
+        event.method === "turn/completed",
     );
+    expect(groupChanged).toMatchObject({ groupNotificationPending: true });
+    expect(groupChanged).not.toHaveProperty("delegationNotificationSuppressed");
 
     // 2. Group-awakened silent [[NO_REPLY]] -> group-turn-notification with silent: true.
     events.length = 0;
@@ -7062,6 +7099,7 @@ it("tags group turn completions with roomId, suppresses [[NO_REPLY]], and keeps 
     expect(directChanged).not.toHaveProperty("groupRoomId");
     expect(directChanged).not.toHaveProperty("groupNotificationPending");
     expect(directChanged).not.toHaveProperty("groupNotificationSuppressed");
+    expect(directChanged).toHaveProperty("delegationNotificationSuppressed", true);
     expect(events.some((event) => event.type === "group-turn-notification")).toBe(false);
 
     // 4. Group-awakened failed turn -> non-silent group-turn-notification with roomId and failed: true.

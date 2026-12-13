@@ -274,6 +274,12 @@
   padding: 4px 0;
 }
 
+@media (pointer: coarse) {
+  .itemBtn.subagentBtn {
+    min-height: 44px;
+  }
+}
+
 .subagentAvatars {
   display: inline-flex;
   align-items: center;

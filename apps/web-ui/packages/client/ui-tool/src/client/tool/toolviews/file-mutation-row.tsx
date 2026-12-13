@@ -55,6 +55,7 @@ function fileStatsFromDiffs(diffs: DiffHunk[]): { path: string; added: number; r
  */
 export function FileMutationRow({
   toolName,
+  callId,
   block,
   cwd,
   home,
@@ -79,6 +80,20 @@ export function FileMutationRow({
         count: fileStats.length,
       })
     : t(model.titleKey);
+  const openFileWithCardDiff: typeof openFile = (path, options) => {
+    const diffs = diff?.card.diffs.filter((hunk) => hunk.path === path) ?? [];
+    if (diffs.length === 0) {
+      openFile(path, options);
+      return;
+    }
+    openFile(path, {
+      ...options,
+      change: {
+        origin: { kind: "tool-call", callId },
+        diffs,
+      },
+    });
+  };
   return (
     <ToolRow
       useDisclosure={useDisclosure}
@@ -96,7 +111,7 @@ export function FileMutationRow({
       fileStats={multi ? fileStats : undefined}
       state={model.state}
       filePath={multi ? undefined : model.filePath}
-      onOpenFile={openFile}
+      onOpenFile={openFileWithCardDiff}
       inspect={inspect}
     />
   );

@@ -19,11 +19,11 @@ export interface HandoffSessionSnapshotLike {
 
 export interface ResolvedHandoffPoint {
   readonly status: Exclude<HarnessHandoffStatus, "unsupported">;
-  /** Set only when the latest ended Turn is incomplete and an earlier completed Turn exists. */
+  /** Cut at an earlier eligible Turn when the latest end cannot be handed off. */
   readonly atSeq?: number;
 }
 
-/** Derive whether a local bound session has a completed Turn ready for context handoff. */
+/** A historical end can bound a handoff even when its execution result is unknown. */
 export function resolveHandoffPoint(
   session: HandoffSessionSnapshotLike | undefined,
   window: HandoffEventWindowLike | undefined,
@@ -31,27 +31,16 @@ export function resolveHandoffPoint(
   if (session === undefined || window === undefined || session.openState !== "open") {
     return { status: session?.running === true ? "pending" : "unavailable" };
   }
-  let lastTurnEnd: TurnEndLikeEvent | undefined;
-  let lastCompletedSeq: number | undefined;
+  let sawLaterEnd = false;
   for (let i = window.entries.length - 1; i >= 0; i -= 1) {
     const event = window.entries[i]?.event;
     if (event?.type !== "turn/end") continue;
-    lastTurnEnd ??= event;
-    if (event.data?.reason?.kind === "completed" && typeof event.seq === "number") {
-      lastCompletedSeq = event.seq;
-      break;
+    const kind = event.data?.reason?.kind;
+    if (kind === "completed" || kind === "unknown") {
+      if (!sawLaterEnd) return { status: "ready" };
+      if (typeof event.seq === "number") return { status: "ready", atSeq: event.seq };
     }
-  }
-  if (lastTurnEnd === undefined) {
-    return window.hasMore
-      ? { status: "ready" }
-      : { status: session.running ? "pending" : "unavailable" };
-  }
-  if (lastTurnEnd.data?.reason?.kind === "completed") {
-    return { status: "ready" };
-  }
-  if (lastCompletedSeq !== undefined) {
-    return { status: "ready", atSeq: lastCompletedSeq };
+    sawLaterEnd = true;
   }
   return window.hasMore
     ? { status: "ready" }

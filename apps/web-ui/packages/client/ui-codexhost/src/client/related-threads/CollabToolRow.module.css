@@ -330,12 +330,14 @@
 }
 
 @media (pointer: coarse) {
-  .headerRow {
-    min-height: 36px;
+  .headerRow,
+  .agentButton,
+  .subRowInteractive {
+    min-height: 44px;
   }
 
-  .subRow,
+  .agentButton,
   .subRowInteractive {
-    min-height: 32px;
+    min-width: 44px;
   }
 }

@@ -248,6 +248,8 @@ export const en = {
   "usage.plan.fiveHour.short": "5-hour",
   "usage.plan.sevenDay": "7-day limit",
   "usage.plan.sevenDay.short": "7-day",
+  "usage.plan.daily": "Daily limit",
+  "usage.plan.daily.short": "Daily",
   "usage.plan.weekly": "Weekly limit",
   "usage.plan.weekly.short": "Weekly",
   "usage.plan.monthly": "Monthly limit",
@@ -599,8 +601,8 @@ export const en = {
   "remotePeers.color.slate": "Slate",
   "remotePeers.field.enabled": "Enabled",
   "remotePeers.field.enabledHint": "Keep this remote host connected and show its workspaces.",
-  "remotePeers.placeholder.link": "https://myhost.r.chost.dev/#token=… or http://192.168.x.x:…",
-  "remotePeers.placeholder.origin": "https://myhost.r.chost.dev",
+  "remotePeers.placeholder.link": "https://app.chost.dev/#2.… or http://192.168.x.x:…",
+  "remotePeers.placeholder.origin": "https://host.example.com or http://192.168.x.x:4400",
   "remotePeers.placeholder.token": "Paste access token",
   "remotePeers.placeholder.tokenKeep": "Leave blank to keep existing token",
   "remotePeers.placeholder.name": "e.g. Office Mac Studio",
@@ -1544,6 +1546,11 @@ export const en = {
     "Stars BytePioneer-AI/codex-host via your local GitHub CLI, without opening a browser",
   "githubStar.tipBrowser": "Opens BytePioneer-AI/codex-host on GitHub in your browser",
   "githubStar.close": "Dismiss",
+
+  "session.copyAsMarkdown": "Copy conversation as Markdown",
+  "session.copyAsMarkdownCopied": "Conversation copied as Markdown",
+  "session.copyAsMarkdownEmpty": "This conversation has no messages to copy",
+  "session.copyAsMarkdownFailed": "Could not copy conversation as Markdown",
 } as const;
 
 export type ImportLocaleKey = keyof typeof en;
@@ -1790,6 +1797,8 @@ export const zh: Record<ImportLocaleKey, string> = {
   "usage.plan.fiveHour.short": "5 小时",
   "usage.plan.sevenDay": "7 天额度",
   "usage.plan.sevenDay.short": "7 天",
+  "usage.plan.daily": "日额度",
+  "usage.plan.daily.short": "日额度",
   "usage.plan.weekly": "周额度",
   "usage.plan.weekly.short": "周额度",
   "usage.plan.monthly": "月额度",
@@ -2567,8 +2576,8 @@ export const zh: Record<ImportLocaleKey, string> = {
   "remotePeers.color.slate": "石板灰",
   "remotePeers.field.enabled": "启用此主机",
   "remotePeers.field.enabledHint": "保持与该远程主机的连接并显示其工作区。",
-  "remotePeers.placeholder.link": "https://myhost.r.chost.dev/#token=… 或 http://192.168.x.x:…",
-  "remotePeers.placeholder.origin": "https://myhost.r.chost.dev",
+  "remotePeers.placeholder.link": "https://app.chost.dev/#2.… 或 http://192.168.x.x:…",
+  "remotePeers.placeholder.origin": "https://host.example.com 或 http://192.168.x.x:4400",
   "remotePeers.placeholder.token": "粘贴访问令牌",
   "remotePeers.placeholder.tokenKeep": "留空则保持当前令牌不变",
   "remotePeers.placeholder.name": "例如：办公室 Mac Studio",
@@ -2982,4 +2991,9 @@ export const zh: Record<ImportLocaleKey, string> = {
   "githubStar.tipGh": "通过本机 GitHub CLI 直接点 Star，不打开浏览器",
   "githubStar.tipBrowser": "在浏览器中打开 GitHub 上的 BytePioneer-AI/codex-host",
   "githubStar.close": "关闭",
+
+  "session.copyAsMarkdown": "复制对话为 Markdown",
+  "session.copyAsMarkdownCopied": "已复制对话为 Markdown",
+  "session.copyAsMarkdownEmpty": "该会话暂无可复制的对话内容",
+  "session.copyAsMarkdownFailed": "复制对话为 Markdown 失败",
 };

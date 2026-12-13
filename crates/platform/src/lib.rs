@@ -66,6 +66,8 @@ pub use independent_service::{
     IndependentServiceRegistration, ProcessInstance, UnregisterOutcome,
     register_independent_service,
 };
+#[cfg(target_os = "windows")]
+pub use process_identity::observe_expected_process_snapshot;
 pub use process_identity::{
     ProcessIdentity, ProcessIdentityExpectation, observe_expected_process_identity,
     observe_process_identity, process_identity, process_instance,

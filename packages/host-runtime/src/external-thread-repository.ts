@@ -16,10 +16,12 @@ import {
   type RebindSubagentSessionInput,
   type ReplaceReadySessionAfterLastTurnInput,
   type ReplaceReadySessionInput,
+  type SectionDefinitionPatch,
   type StoredDelegationRecordV1,
   type StoredSectionPlacementV1,
   type StoredThreadHandoffV1,
   type StoredThreadRecordV1,
+  type StoredThreadSection,
   type StoredThreadSummaryV1,
   type StoredTurnMappingV1,
   type StoredTurnTimingV1,
@@ -139,6 +141,13 @@ export interface ExternalThreadStore extends GroupRoomStore {
   replaceSectionPlacements(
     placements: readonly StoredSectionPlacementV1[],
   ): Promise<StoredSectionPlacementV1[]>;
+  listSectionDefinitions?(): Promise<StoredThreadSection[]>;
+  createSectionDefinition?(section: StoredThreadSection): Promise<StoredThreadSection>;
+  updateSectionDefinition?(
+    sectionId: string,
+    patch: SectionDefinitionPatch,
+  ): Promise<StoredThreadSection | null>;
+  deleteSectionDefinition?(sectionId: string): Promise<boolean>;
   getPendingRoleInstructions?: MappingStore["getPendingRoleInstructions"];
   savePendingRoleInstructions?: MappingStore["savePendingRoleInstructions"];
   removePendingRoleInstructions?: MappingStore["removePendingRoleInstructions"];
@@ -410,6 +419,27 @@ export class ExternalThreadRepository {
     placements: readonly StoredSectionPlacementV1[],
   ): Promise<StoredSectionPlacementV1[]> {
     return this.store.replaceSectionPlacements(placements);
+  }
+
+  async listSectionDefinitions(): Promise<StoredThreadSection[]> {
+    return (await this.store.listSectionDefinitions?.()) ?? [];
+  }
+
+  createSectionDefinition(section: StoredThreadSection): Promise<StoredThreadSection> {
+    if (!this.store.createSectionDefinition)
+      throw new Error("Thread Store cannot persist local Thread sections");
+    return this.store.createSectionDefinition(section);
+  }
+
+  async updateSectionDefinition(
+    sectionId: string,
+    patch: SectionDefinitionPatch,
+  ): Promise<StoredThreadSection | null> {
+    return (await this.store.updateSectionDefinition?.(sectionId, patch)) ?? null;
+  }
+
+  async deleteSectionDefinition(sectionId: string): Promise<boolean> {
+    return (await this.store.deleteSectionDefinition?.(sectionId)) ?? false;
   }
 
   async listThreadHandoffs(): Promise<StoredThreadHandoffV1[]> {

@@ -528,6 +528,8 @@ export async function moveThreadSection(input: {
   movingExternal: boolean;
   externalThreadIds: ReadonlySet<string>;
   placements: readonly StoredSectionPlacementV1[];
+  localDefinitions?: ReadonlyMap<string, StoredThreadSection>;
+  skipOfficialOrder?: (sectionId: string) => boolean;
   requestOfficial: OfficialRequest;
   savePlacements(placements: StoredSectionPlacementV1[]): Promise<unknown>;
   now: Date;
@@ -570,7 +572,9 @@ export async function moveThreadSection(input: {
         input.placements.find((placement) => placement.hostThreadId === move.threadId)?.section
           .id ?? null;
       if (move.sectionId !== null)
-        destination = await findOfficialSection(requestOfficial, move.sectionId);
+        destination =
+          input.localDefinitions?.get(move.sectionId) ??
+          (await findOfficialSection(requestOfficial, move.sectionId));
     } else {
       const read = await requestOfficial("thread/read", { threadId: move.threadId });
       const error = officialError(read);
@@ -586,11 +590,13 @@ export async function moveThreadSection(input: {
     const nativeOrders = input.movingExternal ? null : new Map<string, string[]>();
     for (const sectionId of new Set([currentSectionId, move.sectionId])) {
       if (sectionId === null) continue;
-      const native = await officialSectionOrder({
-        sectionId,
-        requestOfficial,
-        requireComplete: custom !== undefined || nativeOrders !== null,
-      });
+      const native = input.skipOfficialOrder?.(sectionId)
+        ? []
+        : await officialSectionOrder({
+            sectionId,
+            requestOfficial,
+            requireComplete: custom !== undefined || nativeOrders !== null,
+          });
       nativeOrders?.set(sectionId, native);
       orders.set(
         sectionId,

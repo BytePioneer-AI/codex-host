@@ -493,6 +493,20 @@ export class Workspaces {
     return this.remoteGroups.some((group) => group.workspaceId === workspaceId);
   }
 
+  private localWorkspaceIds(): Set<string> {
+    return new Set(
+      this.list()
+        .filter((workspace) => !workspace.remote && !this.isRemote(workspace.workspaceId))
+        .map((workspace) => workspace.workspaceId),
+    );
+  }
+
+  private isLocalWorkspace(workspaceId: string): boolean {
+    if (this.isRemote(workspaceId)) return false;
+    const workspace = this.list().find((item) => item.workspaceId === workspaceId);
+    return workspace !== undefined && !workspace.remote;
+  }
+
   appendToDisplayOrderIfPresent(workspaceId: string): void {
     const current = this.state.displayOrder;
     if (!current || current.length === 0 || current.includes(workspaceId)) return;
@@ -830,9 +844,8 @@ export class Workspaces {
       return workspaceIds.length > 0 ? { ...section, workspaceIds } : { ...section };
     });
     const saved = this.state.projectSectionOverrides;
-    const registered =
-      this.nativeWorkspaces && new Set(this.nativeWorkspaces.map((item) => item.workspaceId));
-    if (registered) {
+    const registered = this.localWorkspaceIds();
+    if (registered.size > 0) {
       const located = new Set(next.flatMap((section) => section.workspaceIds ?? []));
       for (const section of next) {
         // An absent renderer row is unknown; an observed empty row confirms that the projects left.
@@ -851,7 +864,7 @@ export class Workspaces {
         }
       }
     }
-    if (registered && saved) {
+    if (saved) {
       const available = new Set(next.map((section) => section.id));
       const valid = Object.fromEntries(
         Object.entries(saved).filter(
@@ -935,10 +948,16 @@ export class Workspaces {
 
   private publishProjectSections(): void {
     const official = this.officialThreadSections ?? [];
-    const overrides = this.nativeWorkspaces ? this.state.projectSectionOverrides : undefined;
-    const order = this.nativeWorkspaces ? this.state.projectSectionOrder : undefined;
+    const registered = this.localWorkspaceIds();
+    const rawOverrides = this.state.projectSectionOverrides;
+    const overrides = rawOverrides
+      ? Object.fromEntries(Object.entries(rawOverrides).filter(([id]) => registered.has(id)))
+      : undefined;
+    const order = this.state.projectSectionOrder;
+    const hasOverrides = overrides !== undefined && Object.keys(overrides).length > 0;
+    const hasOrder = order !== undefined && Object.keys(order).length > 0;
     const next =
-      !overrides && !order
+      !hasOverrides && !hasOrder
         ? official
         : official.map(({ workspaceIds, ...section }) => {
             const ids = (workspaceIds ?? []).filter(
@@ -1030,7 +1049,7 @@ export class Workspaces {
     if (
       typeof workspaceId !== "string" ||
       !this.officialThreadSections ||
-      !this.nativeWorkspaces?.some((workspace) => workspace.workspaceId === workspaceId) ||
+      !this.isLocalWorkspace(workspaceId) ||
       !(sectionId === null || (typeof sectionId === "string" && this.hasThreadSection(sectionId)))
     )
       throw new RpcError("workspace/section-invalid", "Unknown local project or sidebar section.");
@@ -1779,8 +1798,31 @@ export class Workspaces {
           ([id]) => id !== request.workspaceId,
         ),
       );
+      const nextProjectSectionOverrides = Object.fromEntries(
+        Object.entries(this.state.projectSectionOverrides ?? {}).filter(
+          ([id]) => id !== request.workspaceId,
+        ),
+      );
+      const nextProjectSectionOrder = Object.fromEntries(
+        Object.entries(this.state.projectSectionOrder ?? {}).flatMap(([sectionId, ids]) => {
+          const remaining = ids.filter((id) => id !== request.workspaceId);
+          return remaining.length > 1 ? [[sectionId, remaining]] : [];
+        }),
+      );
+      const hadSectionOverride =
+        Object.keys(nextProjectSectionOverrides).length !==
+          Object.keys(this.state.projectSectionOverrides ?? {}).length ||
+        JSON.stringify(nextProjectSectionOrder) !==
+          JSON.stringify(this.state.projectSectionOrder ?? {});
+      const {
+        projectSectionOverrides: _prevSectionOverrides,
+        projectSectionOrder: _prevSectionOrder,
+        ...restState
+      } = stateWithoutOrderOrPins;
+      void _prevSectionOverrides;
+      void _prevSectionOrder;
       const state: WorkspaceState = {
-        ...stateWithoutOrderOrPins,
+        ...restState,
         items: this.state.items.filter((item) => item.workspaceId !== request.workspaceId),
         deletedPaths: [...(this.state.deletedPaths ?? []), workspace.path],
         ...(nextDisplayOrder && nextDisplayOrder.length > 0
@@ -1792,22 +1834,31 @@ export class Workspaces {
         ...(Object.keys(nextHarnessPreferences).length > 0
           ? { harnessPreferences: nextHarnessPreferences }
           : {}),
+        ...(Object.keys(nextProjectSectionOverrides).length > 0
+          ? { projectSectionOverrides: nextProjectSectionOverrides }
+          : {}),
+        ...(Object.keys(nextProjectSectionOrder).length > 0
+          ? { projectSectionOrder: nextProjectSectionOrder }
+          : {}),
       };
       this.data.writeJson(FILE, state);
       this.state = state;
       this.broadcast({ type: "remove", workspaceId: request.workspaceId });
       this.publishPinnedWorkspaces();
       if (
+        hadSectionOverride ||
         this.officialThreadSections?.some(({ workspaceIds }) =>
           workspaceIds?.includes(workspace.workspaceId),
         )
       ) {
-        this.officialThreadSections = this.officialThreadSections.map((section) => {
-          if (!section.workspaceIds?.includes(workspace.workspaceId)) return section;
-          const { workspaceIds, ...rest } = section;
-          const remaining = workspaceIds.filter((id) => id !== workspace.workspaceId);
-          return remaining.length ? { ...rest, workspaceIds: remaining } : rest;
-        });
+        if (this.officialThreadSections) {
+          this.officialThreadSections = this.officialThreadSections.map((section) => {
+            if (!section.workspaceIds?.includes(workspace.workspaceId)) return section;
+            const { workspaceIds, ...rest } = section;
+            const remaining = workspaceIds.filter((id) => id !== workspace.workspaceId);
+            return remaining.length ? { ...rest, workspaceIds: remaining } : rest;
+          });
+        }
         this.publishProjectSections();
       }
       return { deleted: true };

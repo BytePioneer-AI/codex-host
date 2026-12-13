@@ -162,3 +162,86 @@ describe("Mapping Store section placements", () => {
     await second.close();
   });
 });
+
+describe("Mapping Store local section definitions", () => {
+  it("persists local section CRUD atomically and syncs or prunes placements", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-section-defs-"));
+    temporaryDirectories.push(directory);
+    const first = await openStore(directory, "first");
+    const a = await createThread(first, "thread-a");
+    const b = await createThread(first, "thread-b");
+
+    const created = await first.createSectionDefinition({
+      id: "local-1",
+      name: "Work",
+      appearance: null,
+    });
+    expect(created).toEqual({ id: "local-1", name: "Work", appearance: null });
+    await expect(
+      first.createSectionDefinition({ id: "local-1", name: "Duplicate", appearance: null }),
+    ).rejects.toMatchObject({ code: "IO_ERROR" });
+    await expect(
+      first.createSectionDefinition({ id: "local-blank", name: "   ", appearance: null }),
+    ).rejects.toMatchObject({ code: "IO_ERROR" });
+
+    await first.replaceSectionPlacements([
+      {
+        hostThreadId: a,
+        section: created,
+        enteredAt: "2026-09-30T00:00:00.000Z",
+        beforeThreadId: null,
+      },
+      {
+        hostThreadId: b,
+        section: { id: "official-1", name: "Official", appearance: null },
+        enteredAt: "2026-09-30T00:00:00.000Z",
+        beforeThreadId: null,
+      },
+    ]);
+
+    const appearance = { icon: "folder", color: "blue" };
+    const updated = await first.updateSectionDefinition("local-1", {
+      name: "Renamed",
+      appearance,
+    });
+    expect(updated).toEqual({ id: "local-1", name: "Renamed", appearance });
+    await expect(first.updateSectionDefinition("missing", { name: "Nope" })).resolves.toBeNull();
+    await expect(first.listSectionPlacements()).resolves.toMatchObject([
+      { hostThreadId: a, section: { id: "local-1", name: "Renamed", appearance } },
+      { hostThreadId: b, section: { id: "official-1", name: "Official", appearance: null } },
+    ]);
+    await first.close();
+
+    const second = await openStore(directory, "second");
+    await expect(second.listSectionDefinitions()).resolves.toEqual([
+      { id: "local-1", name: "Renamed", appearance },
+    ]);
+    await expect(second.deleteSectionDefinition("missing")).resolves.toBe(false);
+    await expect(second.deleteSectionDefinition("local-1")).resolves.toBe(true);
+    await expect(second.listSectionDefinitions()).resolves.toEqual([]);
+    // Deleting the local section removes placements pointing to it while leaving other sections intact.
+    await expect(second.listSectionPlacements()).resolves.toMatchObject([
+      { hostThreadId: b, section: { id: "official-1", name: "Official", appearance: null } },
+    ]);
+    await second.close();
+  });
+
+  it("quarantines a corrupt definitions.json without blocking Thread access", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-section-defs-"));
+    temporaryDirectories.push(directory);
+    const first = await openStore(directory, "first");
+    const a = await createThread(first, "thread-a");
+    await first.close();
+    await writeFile(path.join(directory, "sections", "definitions.json"), "{corrupt json");
+
+    const second = await openStore(directory, "second");
+    await expect(second.getThread(a)).resolves.toMatchObject({ hostThreadId: a });
+    await expect(second.listSectionDefinitions()).resolves.toEqual([]);
+    expect(
+      (await readdir(path.join(directory, "quarantine"))).some((name) =>
+        name.startsWith("section-definitions.json."),
+      ),
+    ).toBe(true);
+    await second.close();
+  });
+});

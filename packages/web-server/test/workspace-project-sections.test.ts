@@ -275,3 +275,97 @@ it("allows moving a project into sections absent from Desktop renderer metadata"
   assert.deepEqual(next.at(-1)?.[0]?.workspaceIds, [one]);
   assert.equal(next.at(-1)?.[1]?.workspaceIds, undefined);
 });
+
+it("moves, reorders, persists, and cleans up non-native local workspaces in sections without nativeWorkspaces", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "project-section-non-native-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dirOne = join(root, "alpha");
+  const dirTwo = join(root, "beta");
+  mkdirSync(dirOne);
+  mkdirSync(dirTwo);
+
+  const openNonNative = () => {
+    const workspaces = new Workspaces(new DataDir(root), root);
+    const rpc = new RpcRegistry();
+    let follow!: StreamHandler;
+    class Streams extends StreamRegistry {
+      override register(name: string, callback: StreamHandler) {
+        super.register(name, callback);
+        if (name === "workspace/follow") follow = callback;
+      }
+    }
+    workspaces.register(rpc, new Streams());
+    return {
+      workspaces,
+      rpc,
+      move: (request: object) =>
+        rpc.dispatch("workspace/moveWorkspaceToSection", { args: { request } }),
+      remove: (workspaceId: string) =>
+        rpc.dispatch("workspace/delete", { args: { request: { workspaceId } } }),
+      follow: async () => {
+        const snapshots: ThreadSectionView[][] = [];
+        await follow(
+          {},
+          {
+            id: "fixture",
+            closed: false,
+            end() {},
+            onClose() {},
+            fail(code, message) {
+              throw new Error(code + " " + message);
+            },
+            push(frame) {
+              const msg = frame as {
+                type: string;
+                value?: { threadSections: ThreadSectionView[] };
+                threadSections?: ThreadSectionView[];
+              };
+              const list = msg.value?.threadSections ?? msg.threadSections;
+              if (list) snapshots.push(list);
+            },
+          },
+        );
+        return snapshots;
+      },
+    };
+  };
+
+  const first = openNonNative();
+  const wsOne = first.workspaces.create(dirOne).workspace.workspaceId;
+  const wsTwo = first.workspaces.create(dirTwo).workspace.workspaceId;
+  first.workspaces.setReferenceThreadSections(sections, [], {}, true);
+  const frames = await first.follow();
+
+  // Remote or unknown workspaces are still rejected.
+  assert.equal((await first.move({ workspaceId: "remote", sectionId: "b" })).ok, false);
+
+  // Move both local workspaces into section "b" and reorder them.
+  assert.deepEqual(await first.move({ workspaceId: wsOne, sectionId: "b" }), {
+    ok: true,
+    value: { sectionId: "b" },
+  });
+  assert.deepEqual(await first.move({ workspaceId: wsTwo, sectionId: "b" }), {
+    ok: true,
+    value: { sectionId: "b" },
+  });
+  assert.deepEqual(frames.at(-1)?.[1]?.workspaceIds, [wsTwo, wsOne]);
+  assert.deepEqual(
+    await first.move({ workspaceId: wsTwo, sectionId: "b", beforeWorkspaceId: null }),
+    { ok: true, value: { sectionId: "b" } },
+  );
+  assert.deepEqual(frames.at(-1)?.[1]?.workspaceIds, [wsOne, wsTwo]);
+
+  // Persists across restart without nativeWorkspaces.
+  const restarted = openNonNative();
+  restarted.workspaces.setReferenceThreadSections(sections, [], {}, true);
+  const next = await restarted.follow();
+  assert.deepEqual(next[0]?.[1]?.workspaceIds, [wsOne, wsTwo]);
+
+  // Deleting a local workspace removes it from persisted section overrides and order.
+  assert.deepEqual(await restarted.remove(wsOne), { ok: true, value: { deleted: true } });
+  assert.deepEqual(next.at(-1)?.[1]?.workspaceIds, [wsTwo]);
+  const afterDelete = openNonNative();
+  afterDelete.workspaces.setReferenceThreadSections(sections, [], {}, true);
+  const finalFrames = await afterDelete.follow();
+  assert.deepEqual(finalFrames[0]?.[1]?.workspaceIds, [wsTwo]);
+});

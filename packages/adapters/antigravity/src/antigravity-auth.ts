@@ -378,15 +378,20 @@ export class AntigravityAuthController implements HarnessAuthCapability {
     this.#submitSettleWaitMs = deps.submitSettleWaitMs ?? SUBMIT_SETTLE_WAIT_MS;
   }
 
-  /** Reads the persisted subscription tier label for the currently active slot, if known. */
-  async readActiveSlotPlan(): Promise<string | undefined> {
-    if (this.#disposed) return undefined;
+  /** Reads persisted identity & subscription tier for the currently active slot, if known. */
+  async readActiveSlotProfile(): Promise<{ email?: string; plan?: string }> {
+    if (this.#disposed) return {};
     try {
       const index = await this.#slotStore.readIndex();
-      if (!index.activeSlotId) return undefined;
-      return index.slots.find((slot) => slot.id === index.activeSlotId)?.plan;
+      if (!index.activeSlotId) return {};
+      const slot = index.slots.find((entry) => entry.id === index.activeSlotId);
+      if (!slot) return {};
+      return {
+        ...(slot.email ? { email: slot.email } : {}),
+        ...(slot.plan ? { plan: slot.plan } : {}),
+      };
     } catch {
-      return undefined;
+      return {};
     }
   }
 

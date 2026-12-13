@@ -3000,14 +3000,11 @@ export class AntigravityAdapter implements HarnessAdapter {
     if (quota) return quota;
     return force ? null : this.#quota;
   }
-  async #resolveActivePlan(force: boolean): Promise<string | undefined> {
+  async #resolveActivePlan(force: boolean, persistedPlan?: string): Promise<string | undefined> {
     if (!force && this.#activePlan) return this.#activePlan;
-    if (!force) {
-      const persisted = await this.auth.readActiveSlotPlan();
-      if (persisted) {
-        this.#activePlan = persisted;
-        return persisted;
-      }
+    if (!force && persistedPlan) {
+      this.#activePlan = persistedPlan;
+      return persistedPlan;
     }
     if (this.#planProbe) return this.#planProbe;
     const command = resolveAntigravityExecutable({
@@ -3038,9 +3035,10 @@ export class AntigravityAdapter implements HarnessAdapter {
   async inspectAccount(input?: InspectHarnessAccountInput) {
     const force = input?.refresh === true;
     const activeTurn = [...this.#sessions].some((session) => session.hasActiveTurn);
+    const activeProfile = await this.auth.readActiveSlotProfile();
     const [quota, plan] = await Promise.all([
       this.#refreshQuota(force, force ? undefined : { activeTurn }),
-      this.#resolveActivePlan(force),
+      this.#resolveActivePlan(force, activeProfile.plan),
     ]);
     const credits = quota ? projectAntigravityQuota(quota) : null;
     if (!credits) return null;
@@ -3056,6 +3054,7 @@ export class AntigravityAdapter implements HarnessAdapter {
       .recordActiveSlotCredits(projectedCredits, quota?.fetchedAt, plan)
       .catch(() => undefined);
     return {
+      ...(activeProfile.email ? { email: activeProfile.email } : {}),
       ...(plan ? { plan } : {}),
       credits: projectedCredits,
     };

@@ -424,7 +424,7 @@ export function antigravityFallbackTokenFilePath(homeDirectory: string): string 
 }
 
 export function antigravityUnifiedFallbackTokenFilePath(homeDirectory: string): string {
-  return path.join(homeDirectory, ".gemini", "antigravity-cli", "antigravity-unified-oauth-token");
+  return path.join(homeDirectory, ".gemini", "antigravity-cli", "antigravity-oauth-token-unified");
 }
 
 export function antigravityUnifiedSessionMarkerPath(homeDirectory: string): string {

@@ -712,9 +712,18 @@ export function createAccountsSettingsPage(
                 orderedAuthAccounts.find(
                   (candidate) =>
                     !matchedAuthIds.has(candidate.id) &&
-                    ((telemetry.email && candidate.email === telemetry.email) ||
+                    ((telemetry.email &&
+                      candidate.email?.toLowerCase() === telemetry.email.toLowerCase()) ||
                       (telemetry.label && candidate.label === telemetry.label)),
-                ) ?? (index === 0 ? activeAuthAccount : undefined);
+                ) ??
+                (index === 0 &&
+                activeAuthAccount &&
+                !matchedAuthIds.has(activeAuthAccount.id) &&
+                (!telemetry.email ||
+                  !activeAuthAccount.email ||
+                  telemetry.email.toLowerCase() === activeAuthAccount.email.toLowerCase())
+                  ? activeAuthAccount
+                  : undefined);
               if (matchedAuth) matchedAuthIds.add(matchedAuth.id);
 
               const harnessName = resolveHarnessName(harnessId, telemetry.harnessName);
@@ -815,6 +824,17 @@ export function createAccountsSettingsPage(
           }
 
           if (groupRows.length > 0) {
+            if (authStatus?.mode === "single-slot" && groupRows.length > 1) {
+              groupRows.sort((a, b) => Number(b.isCurrent) - Number(a.isCurrent));
+              for (let i = 0; i < groupRows.length; i++) {
+                const row = groupRows[i]!;
+                groupRows[i] = {
+                  ...row,
+                  isSecondarySlot: i > 0,
+                  showOverflowMenu: i === 0,
+                };
+              }
+            }
             groups.push({
               hasQuota: groupRows.some((r) =>
                 Boolean(r.telemetry?.credits || r.telemetry?.balance),

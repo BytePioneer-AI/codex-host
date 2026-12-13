@@ -47,9 +47,22 @@ function createMockRpc(): WebNativeExtensionRpcClient {
 function createHarness() {
   const registrations: RegisteredEntry[] = [];
   const released: string[] = [];
-  const shortcutCatalog = {
-    getSnapshot: () => [],
-    subscribe: () => () => undefined,
+  // Shared session-menu renderer holder, mirroring the `sessionMenuRendering`
+  // service the WorkspaceBrowser entry publishes in the real host.
+  let publishedRenderer: unknown = null;
+  const rendererListeners = new Set<() => void>();
+  const sessionMenuRenderer = {
+    getSnapshot: () => publishedRenderer,
+    subscribe: (listener: () => void) => {
+      rendererListeners.add(listener);
+      return () => {
+        rendererListeners.delete(listener);
+      };
+    },
+  };
+  const publishRenderer = (renderer: unknown): void => {
+    publishedRenderer = renderer;
+    for (const listener of [...rendererListeners]) listener();
   };
   const slots = {
     inject(name: string, factory: () => () => void) {
@@ -74,7 +87,7 @@ function createHarness() {
   };
   const services: Record<string, unknown> = {
     slots,
-    shortcuts: { catalog: shortcutCatalog },
+    sessionMenuRendering: { renderer: sessionMenuRenderer },
     locale: {
       getLocale: () => ({ active: "en" }),
       subscribe: () => () => undefined,
@@ -85,7 +98,7 @@ function createHarness() {
       return services[name];
     },
   } as unknown as ClientContext;
-  return { ctx, registrations, released, shortcutCatalog, services };
+  return { ctx, registrations, released, publishRenderer, services };
 }
 
 function createApi(id = "sample-ext") {
@@ -123,8 +136,8 @@ function renderTrigger(
 }
 
 describe("WebExtensionApi sessionMenu", () => {
-  it("registers a namespaced trigger into the header actions list with the session menu child face", () => {
-    const { managed, registrations, released, shortcutCatalog } = createApi();
+  it("registers a namespaced trigger into the header actions list without redeclaring the session menu slot", () => {
+    const { managed, registrations, released } = createApi();
     const dispose = managed.api.sessionMenu?.registerTrigger({
       id: "main",
       title: { en: "Session actions", "zh-CN": "会话操作" },
@@ -135,19 +148,18 @@ describe("WebExtensionApi sessionMenu", () => {
     expect(entry?.name).toBe("conversation.session.header.actions");
     expect(entry?.id).toBe("cx-ext-session-menu:sample-ext:main");
     expect(entry?.order).toBe(100);
-    const child = entry?.children?.["sidebar.workspaces.session.menu.item"];
-    expect(child?.kind).toBe("list");
-    expect(child?.scope).toBe("root");
-    const hooks = (child?.inject as { hooks: Record<string, unknown> }).hooks;
-    expect(hooks.menuOpenState).toBeTypeOf("function");
-    expect(hooks.shortcuts).toBe(shortcutCatalog);
+    // The sidebar entry owns the `sidebar.workspaces.session.menu.item`
+    // declaration; the trigger must not redeclare it as a child (the real
+    // slot registry rejects a second declaration), it renders the menu
+    // through the shared `sessionMenuRendering` capability instead.
+    expect(entry?.children).toBeUndefined();
 
     dispose?.();
     expect(released).toContain("conversation.session.header.actions");
     managed.reclaim();
   });
 
-  it("validates trigger specs and requires slots and shortcuts services", () => {
+  it("validates trigger specs", () => {
     const { managed } = createApi();
     expect(() => managed.api.sessionMenu?.registerTrigger({ id: " ", title: "Actions" })).toThrow(
       /non-empty string id/,
@@ -197,7 +209,7 @@ describe("WebExtensionApi sessionMenu", () => {
   });
 
   it("renders the default trigger, opens the current session menu with host menu items, and hides for blank sessions", () => {
-    const { managed, registrations } = createApi();
+    const { managed, registrations, publishRenderer } = createApi();
     const contexts: Array<{ sessionId: string }> = [];
     let disposed = false;
     managed.api.sessionMenu?.registerTrigger({
@@ -218,19 +230,23 @@ describe("WebExtensionApi sessionMenu", () => {
     expect(component).toBeDefined();
     if (component === undefined) return;
 
-    const renderSlotCalls: Array<{ key: string; owner: unknown; hookContext: unknown }> = [];
-    const renderSlot = (key: string, owner: unknown, opts?: { hookContext?: unknown }) => {
-      renderSlotCalls.push({ key, owner, hookContext: opts?.hookContext });
+    // The shared renderer (published by the WorkspaceBrowser entry in the
+    // real host) records the owner facts the trigger passes it.
+    const rendererCalls: Array<{ owner: unknown; menuOpenState: unknown }> = [];
+    publishRenderer((owner: unknown, menuOpenState: unknown) => {
+      rendererCalls.push({ owner, menuOpenState });
       return createElement("div", { "data-testid": "session-menu-items" });
-    };
-    const summary = { displayTitle: "My session", blank: false };
+    });
+    // displayTitle is the fallback label (directory name / id); the menu
+    // owner fact must be the persisted title, trimmed — as the sidebar rows
+    // pass it — so the rename dialog never seeds from the fallback.
+    const summary = { title: "  My session  ", displayTitle: "my-dir", blank: false };
     const useSessions = (selector: (state: { byId: Record<string, unknown> }) => unknown) =>
       selector({ byId: { s1: summary } });
 
     const host = renderTrigger(component, {
       sessionId: "s1",
       useSessions,
-      renderSlot,
     });
     const button = host.querySelector<HTMLButtonElement>("button");
     expect(button).not.toBeNull();
@@ -244,14 +260,16 @@ describe("WebExtensionApi sessionMenu", () => {
       button?.click();
     });
     expect(button?.getAttribute("aria-expanded")).toBe("true");
-    expect(renderSlotCalls.length).toBeGreaterThan(0);
-    for (const call of renderSlotCalls) {
-      expect(call.key).toBe("sidebar.workspaces.session.menu.item");
+    expect(rendererCalls.length).toBeGreaterThan(0);
+    for (const call of rendererCalls) {
       expect(call.owner).toEqual({ sessionId: "s1", displayTitle: "My session" });
     }
-    const hookContext = renderSlotCalls.at(-1)?.hookContext as [boolean, (next: boolean) => void];
-    expect(hookContext[0]).toBe(true);
-    expect(hookContext[1]).toBeTypeOf("function");
+    const menuOpenState = rendererCalls.at(-1)?.menuOpenState as [
+      boolean,
+      (next: boolean) => void,
+    ];
+    expect(menuOpenState[0]).toBe(true);
+    expect(menuOpenState[1]).toBeTypeOf("function");
 
     act(() => {
       root?.unmount();
@@ -263,8 +281,7 @@ describe("WebExtensionApi sessionMenu", () => {
     const blankHost = renderTrigger(component, {
       sessionId: "s1",
       useSessions: (selector: (state: { byId: Record<string, unknown> }) => unknown) =>
-        selector({ byId: { s1: { displayTitle: "New session", blank: true } } }),
-      renderSlot,
+        selector({ byId: { s1: { title: "", displayTitle: "New session", blank: true } } }),
     });
     expect(blankHost.querySelector("button")).toBeNull();
     managed.reclaim();

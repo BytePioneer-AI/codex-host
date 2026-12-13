@@ -43,6 +43,7 @@ import type {
   WorkspaceBrowserProps,
 } from "../contract/slots.ts";
 import type { GroupNode, SearchResultNode, SessionNode } from "../tree.ts";
+import { markChildThreadsReadOf } from "../tree.ts";
 import { effectiveThreadDescendantCount } from "../thread-tree.ts";
 import {
   THREAD_REFERENCE_MIME,
@@ -790,12 +791,7 @@ export const SessionNodeItem = memo(
     const depth = tree?.depth ?? 0;
     const descendantCount = effectiveThreadDescendantCount(node, childrenLoadState(node.id));
     const treeActivity = tree?.activity ?? EMPTY_TREE_ACTIVITY;
-    const markChildThreadsRead =
-      !row.archived && tree !== undefined && tree.activity.completed > 0
-        ? () => {
-            markCompletionsRead(tree.descendantIds.map(SessionId));
-          }
-        : undefined;
+    const markChildThreadsRead = markChildThreadsReadOf(row, markCompletionsRead);
     const expanded = expansion[node.id] === true;
     const drag = depth === 0 ? suppliedDrag : undefined;
     const movingInFlight = useMovingSectionSessions((ids) => ids.has(node.id));

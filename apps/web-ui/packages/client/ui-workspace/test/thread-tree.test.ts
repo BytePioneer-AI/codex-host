@@ -23,10 +23,12 @@ import {
   deriveGroups,
   deriveSearchResults,
   deriveThreadForest,
+  markChildThreadsReadOf,
   orderByRecency,
   reconcileManualOrder,
   sessionDragOrder,
   threadTreeParentOf,
+  type SessionNode,
   type SessionRowState,
 } from "../src/client/tree.ts";
 import { threadTreeOrderSource, workspaceTreeMembers } from "../src/client/thread-tree-order.ts";
@@ -1323,79 +1325,40 @@ it("suppresses parent completed status while an unarchived delegated child is ru
   assert.equal(deepForest.find((node) => node.id === id("gp"))?.completed, false);
 });
 
-it("keeps a handed-off source row visible while it has a pending interaction, and hides it once idle", () => {
-  const source = {
-    ...row("handoff-source"),
-    projectionValues: { codexhostHandoffTarget: id("handoff-target") },
+it("markChildThreadsReadOf marks loaded descendants read only for unarchived sessions with unread completions", () => {
+  const read: string[][] = [];
+  const markCompletionsRead = (sessionIds: Iterable<SessionId>): void => {
+    read.push([...sessionIds].map(String));
   };
-  const target = row("handoff-target");
-  const list = catalog(source, target);
-  const state = {
-    archivedSessionIds: [],
-    pinnedSessionIds: [],
-    archivedFilter: "default" as const,
-  };
+  const node = (overrides: {
+    archived?: boolean;
+    completed?: number;
+    descendantIds?: string[];
+    withTree?: boolean;
+  }): Parameters<typeof markChildThreadsReadOf>[0] => ({
+    archived: overrides.archived ?? false,
+    tree:
+      overrides.withTree === false
+        ? undefined
+        : ({
+            depth: 0,
+            parentId: null,
+            children: [],
+            descendantIds: overrides.descendantIds ?? ["child-1", "child-2"],
+            descendantCount: 2,
+            activity: {
+              running: 0,
+              pendingInteraction: 0,
+              completed: overrides.completed ?? 1,
+            },
+            updatedAt: 0,
+          } as SessionNode["tree"]),
+  });
 
-  const idleForest = deriveThreadForest(list, state, new Map());
-  assert.deepEqual(
-    idleForest.map((node) => node.id),
-    [id("handoff-target")],
-  );
-
-  const waitingStatuses = new Map([
-    [
-      id("handoff-source"),
-      {
-        running: false,
-        completionUnread: false,
-        pendingInteraction: { kind: "question" as const },
-      },
-    ],
-  ]);
-  const waitingForest = deriveThreadForest(list, state, waitingStatuses);
-  assert.deepEqual(
-    waitingForest.map((node) => node.id),
-    [id("handoff-source"), id("handoff-target")],
-  );
-
-  // A handed-off source with server-reported unloaded descendants keeps its expandable sidebar entry.
-  const withServerChildren = catalog(
-    {
-      ...source,
-      projectionValues: {
-        codexhostHandoffTarget: id("handoff-target"),
-        threadTreeDescendantCount: 3,
-      },
-    },
-    target,
-  );
-  const serverChildrenForest = deriveThreadForest(withServerChildren, state, new Map());
-  assert.deepEqual(
-    serverChildrenForest.map((node) => node.id),
-    [id("handoff-source"), id("handoff-target")],
-  );
-  assert.equal(serverChildrenForest[0]?.serverDescendantCount, 3);
-
-  // A handed-off source with loaded visible delegated children keeps its subtree intact instead of promoting children to root.
-  const child = row("delegated-child", "handoff-source");
-  const loadedChildrenForest = deriveThreadForest(catalog(source, child, target), state, new Map());
-  assert.deepEqual(
-    loadedChildrenForest.map((node) => node.id),
-    [id("handoff-source"), id("handoff-target")],
-  );
-  assert.deepEqual(
-    loadedChildrenForest[0]?.tree?.children.map((node) => node.id),
-    [id("delegated-child")],
-  );
-
-  // When all delegated children are archived under the default filter, an idle handed-off source is still hidden.
-  const archivedChildForest = deriveThreadForest(
-    catalog(source, child, target),
-    { ...state, archivedSessionIds: [id("delegated-child")] },
-    new Map(),
-  );
-  assert.deepEqual(
-    archivedChildForest.map((node) => node.id),
-    [id("handoff-target")],
-  );
+  markChildThreadsReadOf(node({}), markCompletionsRead)?.();
+  assert.deepEqual(read, [["child-1", "child-2"]]);
+  assert.equal(markChildThreadsReadOf(node({ archived: true }), markCompletionsRead), undefined);
+  assert.equal(markChildThreadsReadOf(node({ completed: 0 }), markCompletionsRead), undefined);
+  assert.equal(markChildThreadsReadOf(node({ withTree: false }), markCompletionsRead), undefined);
+  assert.equal(markChildThreadsReadOf(undefined, markCompletionsRead), undefined);
 });

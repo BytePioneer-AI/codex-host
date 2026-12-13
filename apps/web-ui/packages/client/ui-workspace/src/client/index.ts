@@ -56,6 +56,8 @@ import {
   type SessionArchiveConfirmInjected,
   type SessionArchiveConfirmRequest,
   type RenameSessionInjected,
+  type SessionMenuItemsRenderer,
+  type SessionMenuRendering,
   type RowToast,
   type RowToastInjected,
   type RowToastState,
@@ -150,6 +152,8 @@ export type {
   RowToast,
   ReferenceSessionInjected,
   SessionDraftReference,
+  SessionMenuItemsRenderer,
+  SessionMenuRendering,
   SessionOpenOptions,
   SessionRenameTarget,
   SessionRowOwnerProps,
@@ -165,6 +169,13 @@ export type {
   WorkspacePickerProps,
 } from "./contract/slots.ts";
 export type { WorkspaceKey } from "./locales.ts";
+
+declare module "@deepseek-ai/cordis" {
+  interface Context {
+    /** Shared session-menu rendering published by the WorkspaceBrowser entry. */
+    sessionMenuRendering: SessionMenuRendering;
+  }
+}
 
 declare module "@deepseek-ai/dsh-client-ui-slots" {
   interface GlobalStandardProps {
@@ -237,6 +248,22 @@ export function apply(ctx: Context): void {
   }, "ui-workspace: browser-local archive query scope");
   const viewStore: typeof viewHandle = { ...viewHandle, create: () => viewInstance };
   const rowToast = createSnapshotStore<RowToastState | null>(null);
+  // Shared session-menu renderer holder: the browser entry publishes its
+  // bound menu-slot renderer (see WorkspaceBrowserContent); other surfaces
+  // render the same shipped actions through the `sessionMenuRendering`
+  // service instead of redeclaring the slot the browser owns. The renderer
+  // rides in a wrapper object because snapshot-store `set` forwards function
+  // values to the underlying store as updater functions.
+  const sessionMenuRenderer = createSnapshotStore<{ renderer: SessionMenuItemsRenderer } | null>(
+    null,
+  );
+  const sessionMenuRendering: SessionMenuRendering = {
+    renderer: {
+      getSnapshot: () => sessionMenuRenderer.getSnapshot()?.renderer ?? null,
+      subscribe: (listener) => sessionMenuRenderer.subscribe(listener),
+    },
+  };
+  ctx.reflect.provide("sessionMenuRendering", sessionMenuRendering);
   let toastSeq = 0;
   const notify = (toast: RowToast): void => {
     rowToast.set({ ...toast, seq: ++toastSeq });
@@ -704,6 +731,9 @@ export function apply(ctx: Context): void {
     copyWorkingDirectory,
     markCompletionsRead: (sessionIds) => {
       ctx.get("uiSession")?.markCompletionsRead(sessionIds);
+    },
+    publishSessionMenuRenderer: (renderer) => {
+      sessionMenuRenderer.set(renderer === null ? null : { renderer });
     },
     searchSessions,
     refreshSessions: () => {

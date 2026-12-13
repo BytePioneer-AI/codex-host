@@ -2,19 +2,22 @@
  * Host bridge for `api.sessionMenu.registerTrigger`.
  *
  * A registered trigger mounts into the existing title-adjacent header actions
- * list slot and opens a menu whose rows are the host's existing
- * `sidebar.workspaces.session.menu.item` entries for the header's session, so
- * extensions reuse the shipped session actions instead of coupling to the
- * sidebar row or the internal slot machinery. With no trigger registered the
- * header is unchanged.
+ * list slot and opens a menu rendered through the host's shared
+ * session-menu renderer (`sessionMenuRendering` service, published by the
+ * WorkspaceBrowser entry that owns the `sidebar.workspaces.session.menu.item`
+ * slot declaration), so extensions reuse the shipped session actions
+ * instead of coupling to the sidebar row or redeclaring the menu slot. With
+ * no trigger registered the header is unchanged.
  */
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { Context as ClientContext } from "@deepseek-ai/cordis";
 import { IconEllipsisOutlineRegular, Menu } from "@deepseek-ai/dsh-client-ui-primitives";
-import type { PropsRenderSlots, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
-import type { HostObservable, SlotHookFactory } from "@deepseek-ai/dsh-client-ui-slots";
-import type { ShortcutCatalogEntry } from "@deepseek-ai/dsh-client-shortcuts/client";
-import type { MenuOpenState, UseMenuOpenState } from "@deepseek-ai/dsh-client-ui-workspace/client";
+import type { PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
+import type {
+  MenuOpenState,
+  SessionMenuItemsRenderer,
+  SessionMenuRendering,
+} from "@deepseek-ai/dsh-client-ui-workspace/client";
 import type {} from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type {} from "@deepseek-ai/dsh-client-ui-workspace/client";
 import type {
@@ -29,18 +32,10 @@ import {
 import { useHostLocale } from "./right-sidebar.tsx";
 import css from "./session-menu.module.css";
 
-type SessionMenuTriggerProps = PropsRuntime<"conversation.session.header.actions"> &
-  PropsRenderSlots<"sidebar.workspaces.session.menu.item">;
+type SessionMenuTriggerProps = PropsRuntime<"conversation.session.header.actions">;
 
-/**
- * Binds the trigger occurrence's menu-open state pair (passed as hookContext)
- * into the entries' `useMenuOpenState` hook, mirroring the sidebar row's
- * declaration of the same slot face.
- */
-const menuOpenStateFactory: SlotHookFactory<
-  "sidebar.workspaces.session.menu.item",
-  UseMenuOpenState
-> = (_standard, state) => () => state;
+const NOOP_SUBSCRIBE = (): (() => void) => () => undefined;
+const getNoRenderer = (): SessionMenuItemsRenderer | null => null;
 
 interface RegisteredTriggerRecord {
   dispose: () => void;
@@ -105,16 +100,20 @@ export class ExtensionSessionMenuRegistry {
     const { ctx, extensionId, extensionSignal, activeControllers } = this;
     const render = spec.render;
 
-    const TriggerComponent = ({
-      sessionId,
-      useSessions,
-      renderSlot,
-    }: SessionMenuTriggerProps): ReactNode => {
+    const TriggerComponent = ({ sessionId, useSessions }: SessionMenuTriggerProps): ReactNode => {
       // Re-resolve the localized trigger label when the host language switches.
       useHostLocale(ctx);
       const [menuOpen, setMenuOpen] = useState(false);
       const menuOpenState = useMemo((): MenuOpenState => [menuOpen, setMenuOpen], [menuOpen]);
       const summary = useSessions((state) => state.byId[sessionId]);
+      // Shared menu renderer published by the WorkspaceBrowser entry; absent
+      // only until that surface mounts, in which case the menu stays empty.
+      const rendering: SessionMenuRendering | undefined = ctx.get("sessionMenuRendering");
+      const renderer = useSyncExternalStore<SessionMenuItemsRenderer | null>(
+        rendering?.renderer.subscribe ?? NOOP_SUBSCRIBE,
+        rendering?.renderer.getSnapshot ?? getNoRenderer,
+        rendering?.renderer.getSnapshot ?? getNoRenderer,
+      );
       const contentRef = useRef<HTMLSpanElement | null>(null);
 
       useEffect(() => {
@@ -213,41 +212,29 @@ export class ExtensionSessionMenuRegistry {
             </button>
           }
         >
-          {renderSlot(
-            "sidebar.workspaces.session.menu.item",
+          {renderer?.(
             {
               sessionId,
-              displayTitle: summary?.displayTitle ?? "",
+              // Persisted title (blank for unnamed sessions), mirroring the
+              // sidebar rows: the rename dialog seeds its draft from this.
+              displayTitle: summary?.title?.trim() ?? "",
             },
-            { hookContext: menuOpenState },
-          )}
+            menuOpenState,
+          ) ?? null}
         </Menu>
       );
     };
 
-    const shortcuts = ctx.get("shortcuts" as never) as
-      { readonly catalog?: HostObservable<readonly ShortcutCatalogEntry[]> } | undefined;
-    if (shortcuts?.catalog === undefined) {
-      throw new Error("Shortcuts service is unavailable");
-    }
-    const shortcutCatalog = shortcuts.catalog;
-
     const slotId = `cx-ext-session-menu:${extensionId}:${spec.id}`;
+    // No children declaration: the menu slot stays owned by the sidebar
+    // entry, and the trigger renders its items through the shared
+    // `sessionMenuRendering` capability that entry publishes.
     const releaseInjection = slots.inject("conversation.session.header.actions", () =>
       slots.register(
         {
           name: "conversation.session.header.actions",
           id: slotId,
           order: EXTENSION_CONTRIBUTION_ORDER,
-          children: {
-            "sidebar.workspaces.session.menu.item": {
-              kind: "list",
-              scope: "root",
-              inject: {
-                hooks: { menuOpenState: menuOpenStateFactory, shortcuts: shortcutCatalog },
-              },
-            },
-          },
         },
         TriggerComponent,
       ),

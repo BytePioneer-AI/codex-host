@@ -38,6 +38,7 @@
  * session-scoped seat would force a Session binding, which would activate and
  * retain every listed Session.
  */
+import type { ReactNode } from "react";
 import type { ConfigFormSnapshot } from "@deepseek-ai/dsh-client-ui-settings/client";
 import type { WorkspacePreferences, ThreadTreeCollapseStyle } from "../workspace-preferences.ts";
 import type {
@@ -126,6 +127,26 @@ export const menuOpenStateFactory: SlotHookFactory<
   "sidebar.workspaces.session.menu.item",
   UseMenuOpenState
 > = (_standard, state) => () => state;
+
+/**
+ * Shared session-menu rendering capability: renders the shipped
+ * `sidebar.workspaces.session.menu.item` entries for one Session, completed
+ * with the row-menu owner facts (the descendant-read callback) the browser
+ * alone can derive. The WorkspaceBrowser entry publishes the current
+ * renderer here because it owns the menu slot's declaration — other
+ * surfaces (the conversation header) reuse the same actions through this
+ * capability instead of redeclaring the slot.
+ */
+export type SessionMenuItemsRenderer = (
+  owner: SessionMenuOwnerProps,
+  menuOpenState: MenuOpenState,
+) => ReactNode;
+
+/** The host-shared session-menu rendering service (`sessionMenuRendering`). */
+export interface SessionMenuRendering {
+  /** Currently published menu renderer, or null while the browser surface is not mounted. */
+  readonly renderer: HostObservable<SessionMenuItemsRenderer | null>;
+}
 
 /**
  * Owner share of the two Session-row schedule seats. Both receive only the
@@ -391,6 +412,12 @@ export type WorkspaceBrowserInjected = {
   cancelPrewarmSession?: (() => void) | undefined;
   /** Acknowledge unread completion reminders for the given Sessions without opening them. */
   markCompletionsRead?: ((sessionIds: Iterable<SessionId>) => void) | undefined;
+  /**
+   * Publish (or withdraw, with null) the shared session-menu renderer other
+   * surfaces consume through the `sessionMenuRendering` service. The browser
+   * entry owns the menu slot declaration, so only it can publish a renderer.
+   */
+  publishSessionMenuRenderer?: ((renderer: SessionMenuItemsRenderer | null) => void) | undefined;
   /**
    * Search current visible conversation messages. The Host fixes the result
    * bound; `hasMore` means the query needs narrowing.

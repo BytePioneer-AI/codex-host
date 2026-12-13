@@ -91,6 +91,28 @@ export interface SessionNode {
   updatedAt: number;
 }
 
+/**
+ * The "mark child Threads read" callback for one Session's menu: present
+ * only for an unarchived Session with unread-completed loaded descendants.
+ * Shared by the sidebar row menu and the header session menu (through the
+ * published session-menu renderer) so both offer the same actions.
+ * @param node - the Session's browser node, when it is in the forest.
+ * @param markCompletionsRead - acknowledge unread completions for the given Sessions.
+ * @returns the callback, or undefined when the action does not apply.
+ */
+export function markChildThreadsReadOf(
+  node: Pick<SessionNode, "archived" | "tree"> | undefined,
+  markCompletionsRead: (sessionIds: Iterable<SessionId>) => void,
+): (() => void) | undefined {
+  const tree = node?.tree;
+  if (node === undefined || node.archived || tree === undefined || tree.activity.completed <= 0) {
+    return undefined;
+  }
+  return () => {
+    markCompletionsRead(tree.descendantIds.map(SessionId));
+  };
+}
+
 /** Session order selected by the Workspace browser. */
 export type SessionOrderBy = "manual" | "updated";
 

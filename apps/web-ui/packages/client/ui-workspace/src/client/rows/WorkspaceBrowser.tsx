@@ -94,6 +94,7 @@ import {
   deriveGroups,
   deriveSearchResults,
   deriveThreadForest,
+  markChildThreadsReadOf,
   orderByRecency,
   owningGroupKey,
   pinCurrentBlank,
@@ -2695,6 +2696,19 @@ function SearchResults({
   );
 }
 
+/** Find one Session node by id in the display forest (roots carry the tree). */
+function findSessionNode(
+  forest: readonly SessionNode[],
+  sessionId: SessionNode["id"],
+): SessionNode | undefined {
+  for (const node of forest) {
+    if (node.id === sessionId) return node;
+    const found = node.tree === undefined ? undefined : findSessionNode(node.tree.children, sessionId);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
 /**
  * Render the browsing region.
  * @param props - composed slot props (shell owner share + store + injected actions).
@@ -2721,6 +2735,7 @@ function WorkspaceBrowserContent({
   copyWorkingDirectory,
   open,
   markCompletionsRead,
+  publishSessionMenuRenderer,
   requestSessionRename,
   notifyArchivedNotOpenable,
   renameWorkspace,
@@ -2840,6 +2855,30 @@ function WorkspaceBrowserContent({
       acknowledgeCompletionsRead([pendingSelectedId]);
     }
   }, [acknowledgeCompletionsRead, pendingSelectedId, rawStatuses]);
+  // Publish the shared session-menu renderer for surfaces outside this tree
+  // (the conversation header trigger): this entry owns the menu slot's
+  // declaration, so its bound renderSlot is the authorization other surfaces
+  // delegate to instead of redeclaring the slot. The renderer completes the
+  // owner facts only the browser forest can derive (descendant-read).
+  useEffect(() => {
+    if (publishSessionMenuRenderer === undefined) return;
+    publishSessionMenuRenderer((owner, menuOpenState) => {
+      const node = findSessionNode(threadView.forest, owner.sessionId);
+      const markChildThreadsRead = markChildThreadsReadOf(node, acknowledgeCompletionsRead);
+      return renderSlot(
+        "sidebar.workspaces.session.menu.item",
+        {
+          sessionId: owner.sessionId,
+          displayTitle: owner.displayTitle,
+          ...(markChildThreadsRead === undefined ? {} : { markChildThreadsRead }),
+        },
+        { hookContext: menuOpenState },
+      );
+    });
+    return () => {
+      publishSessionMenuRenderer(null);
+    };
+  }, [acknowledgeCompletionsRead, publishSessionMenuRenderer, renderSlot, threadView.forest]);
   const prevMainSessionRef = useRef(mainSessionId);
   const prevPanelActiveRef = useRef(panelActive);
   useEffect(() => {

@@ -3,6 +3,7 @@ import { it } from "node:test";
 import { harnessInspectionSchema, type HarnessInspection } from "@codexhost/shared-contracts";
 import { ChHarnessCatalog } from "../src/ch-harness-catalog.ts";
 import { groupOf, type Inspection } from "../src/harnesses.ts";
+import { remoteModelCatalog, type RemoteControlsEntry } from "../src/remote-session-controls.ts";
 import { EventHub, RpcError } from "../src/transport.ts";
 import { FakeChChannel } from "./support/ch-channel.ts";
 import { nativeCodex } from "./support/native-codex.ts";
@@ -669,4 +670,107 @@ it("retries model assembly when the directory changes while Codex inspection is 
   assert.equal(catalog.cachedList(), undefined);
   await assert.rejects(catalog.models(), { code: "host/no-harness" });
   assert.deepEqual(await catalog.list(), []);
+});
+
+it("overlays sessionModels without mutating global failures and works when no global Harness is ready", async (t) => {
+  const { host, catalog } = fixture();
+  t.after(() => catalog.close());
+  nativeCodex(host);
+  const request = host.request.bind(host);
+  let codexReady = true;
+  host.request = async <T>(method: string, params: Record<string, unknown>) => {
+    if (method === "codexhost/harness/inspect") {
+      if (params.harnessId === "fake") return failed as T;
+      if (params.harnessId === "codex" && !codexReady) return failed as T;
+    }
+    return request<T>(method, params);
+  };
+
+  const sessionCatalog = {
+    models: [
+      { ref: { id: "session-a" }, label: "Session A" },
+      { ref: { id: "session-b" }, label: "Session B" },
+    ],
+    defaultModel: { id: "session-a" },
+    thinkingOptions: [],
+  };
+  const merged = await catalog.sessionModels("fake", sessionCatalog, { id: "session-b" });
+  assert.deepEqual(
+    merged.groups.map((group) => group.id),
+    ["codex", "fake"],
+  );
+  assert.deepEqual(
+    merged.groups.find((group) => group.id === "fake")?.models.map((model) => model.id),
+    ["session-a", "session-b"],
+  );
+  assert.equal(
+    merged.failures.some((failure) => failure.id === "fake"),
+    false,
+  );
+
+  // Global models() cache stays untouched and still reports fake as failed.
+  const globalCatalog = await catalog.models();
+  assert.deepEqual(
+    globalCatalog.groups.map((group) => group.id),
+    ["codex"],
+  );
+  assert.deepEqual(
+    globalCatalog.failures.map((failure) => failure.id),
+    ["fake"],
+  );
+
+  // Even when NO global Harness is ready (host/no-harness), sessionModels still builds a valid catalog.
+  codexReady = false;
+  await assert.rejects(catalog.models(true), { code: "host/no-harness" });
+  const standalone = await catalog.sessionModels("fake", sessionCatalog, { id: "session-b" });
+  assert.deepEqual(standalone.default, { provider: "fake", model: "session-b" });
+  assert.deepEqual(
+    standalone.groups.map((group) => group.id),
+    ["fake"],
+  );
+  assert.deepEqual(standalone.failures, []);
+});
+
+it("falls back to remote Thread configuration.catalog when remote inspection is unavailable, and rejects when empty", () => {
+  const baseEntry = (catalog?: {
+    models: Array<{ ref: { id: string }; label: string }>;
+    defaultModel?: { id: string };
+    thinkingOptions: Array<{ id: string; label: string }>;
+  }): RemoteControlsEntry => ({
+    identity: { hostId: "remote-peer:p1" },
+    online: true,
+    row: { modelProvider: "codexhost", parentThreadId: null, canAcceptDirectInput: true },
+    controls: {
+      inspection: failed,
+      harness: { id: "antigravity", name: "Antigravity CLI" },
+      configuration: {
+        owner: "external",
+        locked: true,
+        harnessId: "antigravity",
+        effectiveModel: { id: "gemini-3.1-pro" },
+        ...(catalog ? { catalog } : {}),
+      },
+    },
+  });
+
+  const fallback = remoteModelCatalog(
+    baseEntry({
+      models: [
+        { ref: { id: "gemini-3.1-pro" }, label: "Gemini 3.1 Pro" },
+        { ref: { id: "claude-opus-4-6" }, label: "Claude Opus 4.6" },
+      ],
+      defaultModel: { id: "gemini-3.1-pro" },
+      thinkingOptions: [],
+    }),
+  );
+  assert.deepEqual(fallback.default, { provider: "antigravity", model: "gemini-3.1-pro" });
+  assert.deepEqual(
+    fallback.groups[0]?.models.map((model) => model.id),
+    ["gemini-3.1-pro", "claude-opus-4-6"],
+  );
+
+  assert.throws(() => remoteModelCatalog(baseEntry({ models: [], thinkingOptions: [] })), {
+    code: "remote/unsupported",
+  });
+  assert.throws(() => remoteModelCatalog(baseEntry(undefined)), { code: "remote/unsupported" });
 });

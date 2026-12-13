@@ -23,6 +23,7 @@ import {
   permissionModeFixedAtCreate,
   type HarnessCommandDescriptor,
   type HarnessEnablementGetResult,
+  type HarnessInspection,
   type HarnessPluginDescriptor,
   type HarnessModelCatalog,
   type HarnessModelRef,
@@ -936,6 +937,21 @@ function catalogWithConfigurationState(
     delete normalized.defaultThinkingOptionId;
   }
   return normalized;
+}
+
+function hasUsableModelCatalog(
+  catalog: HarnessModelCatalog | undefined,
+): catalog is HarnessModelCatalog {
+  return catalog !== undefined && catalog.models.length > 0;
+}
+
+function sessionSupportsThinkingSelection(
+  catalog: HarnessModelCatalog,
+  configuration: HarnessModelSelectionState | undefined,
+): boolean {
+  return (
+    catalog.thinkingOptions.length > 0 || (configuration?.availableThinkingOptions?.length ?? 0) > 0
+  );
 }
 
 async function inspectThreadModelCatalog(
@@ -2343,9 +2359,11 @@ export function installRendererBindingProbe(
     if (!hostState.plugins) void refreshHarnessAvailabilityForHost(requestHostId);
     const availability =
       hostState.availability[agent] ?? (hostState.plugins ? "unavailable" : "checking");
+    const hasSessionCatalog = !isDraft && hasUsableModelCatalog(mounted.sessionCatalog);
     // The selected Harness inspection already validates availability. Waiting
     // for its background discovery first would defeat interactive scheduling.
     if (
+      !hasSessionCatalog &&
       availability !== "ready" &&
       availability !== "checking" &&
       !(credentialAccess && hostState.errors[agent]?.code === "credentialAccessRequired")
@@ -2378,41 +2396,69 @@ export function installRendererBindingProbe(
       }
       catalogRequest = { client, hostId: requestHostId, agent, generation };
       catalogRequests.set(mounted, catalogRequest);
-      const inspection = await client.inspectHarness({
-        harnessId: harnessIdSchema.parse(agent),
-        ...(refresh ? { refresh: true } : {}),
-        ...(credentialAccess ? { credentialAccess } : {}),
-      });
-      if (
-        !isCurrentModelRequest(mounted, generation) ||
-        controller.get(mounted.composer).agent !== agent ||
-        mounted.hostId !== requestHostId ||
-        modelControl !== requestModelControl ||
-        modelClientForHostFrom(requestModelControl, requestHostId) !== client ||
-        activeModelHostId(mounted.composer) !== requestHostId
-      ) {
-        return;
+      const isCurrentCatalogRequest = (): boolean =>
+        isCurrentModelRequest(mounted, generation) &&
+        controller.get(mounted.composer).agent === agent &&
+        mounted.hostId === requestHostId &&
+        modelControl === requestModelControl &&
+        modelClientForHostFrom(requestModelControl, requestHostId) === client &&
+        activeModelHostId(mounted.composer) === requestHostId;
+      let readyInspection: Extract<HarnessInspection, { status: "ready" }> | undefined;
+      let inspectionError: Error | undefined;
+      const shouldInspectHarness =
+        !hasSessionCatalog ||
+        refresh ||
+        Boolean(credentialAccess) ||
+        availability === "ready" ||
+        availability === "checking";
+      if (shouldInspectHarness) {
+        try {
+          const inspection = await client.inspectHarness({
+            harnessId: harnessIdSchema.parse(agent),
+            ...(refresh ? { refresh: true } : {}),
+            ...(credentialAccess ? { credentialAccess } : {}),
+          });
+          if (!isCurrentCatalogRequest()) return;
+          if (credentialAccess) {
+            hostState.availability = { ...hostState.availability, [agent]: inspection.status };
+            hostState.errors[agent] =
+              inspection.status === "ready"
+                ? undefined
+                : {
+                    code: inspection.error.code,
+                    message: inspection.error.message,
+                    retryable: inspection.error.retryable,
+                  };
+            hostState.webUi[agent] =
+              requestHostId === "local" &&
+              inspection.status === "ready" &&
+              inspection.webUi?.open === true;
+            publishConnectionStatus();
+            for (const candidate of mountedByComposer.values())
+              if (candidate !== mounted && candidate.hostId === requestHostId)
+                renderMounted(candidate);
+          }
+          if (inspection.status === "ready") {
+            readyInspection = inspection;
+          } else {
+            inspectionError = new Error(inspection.error.message);
+          }
+        } catch (error) {
+          if (!isCurrentCatalogRequest()) return;
+          inspectionError = error instanceof Error ? error : new Error(String(error));
+        }
       }
-      if (credentialAccess) {
-        hostState.availability = { ...hostState.availability, [agent]: inspection.status };
-        hostState.errors[agent] =
-          inspection.status === "ready"
-            ? undefined
-            : {
-                code: inspection.error.code,
-                message: inspection.error.message,
-                retryable: inspection.error.retryable,
-              };
-        hostState.webUi[agent] =
-          requestHostId === "local" &&
-          inspection.status === "ready" &&
-          inspection.webUi?.open === true;
-        publishConnectionStatus();
-        for (const candidate of mountedByComposer.values())
-          if (candidate !== mounted && candidate.hostId === requestHostId) renderMounted(candidate);
-      }
-      if (inspection.status !== "ready") throw new Error(inspection.error.message);
       const current = controller.get(mounted.composer);
+      const lockedSessionCatalog =
+        current.phase === "locked" && hasUsableModelCatalog(mounted.sessionCatalog)
+          ? mounted.sessionCatalog
+          : undefined;
+      if (!readyInspection && !lockedSessionCatalog) {
+        throw (
+          inspectionError ??
+          new Error(hostState.errors[agent]?.message ?? `${agent} runtime is ${availability}`)
+        );
+      }
       const roleBinding = draftRoleBinding(mounted.modelTarget);
       const initialRole =
         roleBinding?.configurationPending && roleBinding.role.harnessId === agent
@@ -2421,7 +2467,7 @@ export function installRendererBindingProbe(
       const modelCatalog =
         current.phase === "locked" && mounted.sessionCatalog
           ? mounted.sessionCatalog
-          : inspection.catalog;
+          : readyInspection!.catalog;
       const previousModel = controller.modelForAgent(mounted.composer, agent);
       const previousModelAvailable =
         previousModel !== undefined &&
@@ -2431,24 +2477,26 @@ export function installRendererBindingProbe(
           ? readNewThreadExternalConfigurationPreference(
               agent,
               modelCatalog,
-              inspection.permissionModes,
+              readyInspection?.permissionModes,
               rendererNewThreadPreferenceStorage(mounted.hostId),
             )
           : undefined;
       const previousPermissionModeId = controller.permissionModeForAgent(mounted.composer, agent);
-      const permissionModeLock = permissionModeSelectionLocked({
-        phase: current.phase,
-        permissionModeScope: inspection.capabilities.configuration.permissionModeScope,
-      })
-        ? {
-            selectionLocked: true as const,
-            selectionLockedReason: rendererHarnessMessages(settingsLifecycle.locale)
-              .permissionModeFixedAtCreate,
-          }
-        : {};
+      const permissionModeLock =
+        readyInspection &&
+        permissionModeSelectionLocked({
+          phase: current.phase,
+          permissionModeScope: readyInspection.capabilities.configuration.permissionModeScope,
+        })
+          ? {
+              selectionLocked: true as const,
+              selectionLockedReason: rendererHarnessMessages(settingsLifecycle.locale)
+                .permissionModeFixedAtCreate,
+            }
+          : {};
       let selectedPermissionModeId: HarnessPermissionModeId | undefined;
-      if (inspection.capabilities.configuration.selectPermissionMode) {
-        const permissionModes = inspection.permissionModes;
+      if (readyInspection?.capabilities.configuration.selectPermissionMode) {
+        const permissionModes = readyInspection.permissionModes;
         if (!permissionModes) {
           throw new Error("External Harness omitted its Permission Mode catalog");
         }
@@ -2484,7 +2532,13 @@ export function installRendererBindingProbe(
         mounted.permissionModeView = { status: "unsupported" };
       }
 
-      if (!inspection.capabilities.configuration.selectModel || modelCatalog.models.length === 0) {
+      const selectModelSupported = readyInspection
+        ? readyInspection.capabilities.configuration.selectModel
+        : true;
+      const selectThinkingSupported = readyInspection
+        ? readyInspection.capabilities.configuration.selectThinkingOption
+        : sessionSupportsThinkingSelection(modelCatalog, mounted.threadConfiguration);
+      if (!selectModelSupported || modelCatalog.models.length === 0) {
         mounted.modelView = {
           status: "empty",
           catalog: modelCatalog,
@@ -2506,7 +2560,7 @@ export function installRendererBindingProbe(
           status: "error",
           catalog: modelCatalog,
           selected: previousModel,
-          thinkingSelectionSupported: inspection.capabilities.configuration.selectThinkingOption,
+          thinkingSelectionSupported: selectThinkingSupported,
           error: "Existing Thread Model is absent from the current Catalog",
         };
         if (selectedPermissionModeId && mounted.permissionModeView.catalog) {
@@ -2525,7 +2579,7 @@ export function installRendererBindingProbe(
         mounted.modelView = {
           status: "error",
           catalog: modelCatalog,
-          thinkingSelectionSupported: inspection.capabilities.configuration.selectThinkingOption,
+          thinkingSelectionSupported: selectThinkingSupported,
           error: `Role Model '${roleModel.id}' is absent from the current Catalog`,
         };
         if (selectedPermissionModeId && mounted.permissionModeView.catalog) {
@@ -2543,7 +2597,9 @@ export function installRendererBindingProbe(
         roleModel ??
         (!initialRole && previousModelAvailable
           ? previousModel
-          : (preferredConfiguration?.model ?? modelCatalog.defaultModel));
+          : (preferredConfiguration?.model ??
+            modelCatalog.defaultModel ??
+            (lockedSessionCatalog ? modelCatalog.models[0]?.ref : undefined)));
       if (!selected) throw new Error("External Harness did not report its default Model");
       const effectiveCatalog =
         current.phase === "locked" && mounted.threadConfiguration
@@ -2558,7 +2614,7 @@ export function installRendererBindingProbe(
         : previousModelAvailable
           ? previousThinkingOptionId
           : preferredConfiguration?.thinkingOptionId;
-      const selectedThinkingOptionId = inspection.capabilities.configuration.selectThinkingOption
+      const selectedThinkingOptionId = selectThinkingSupported
         ? draftThinkingOptionForModel(effectiveCatalog, selected, requestedThinkingOptionId)
         : undefined;
       if (
@@ -2603,7 +2659,7 @@ export function installRendererBindingProbe(
         ...(mounted.threadConfiguration?.resolvedModelLabel
           ? { resolvedModelLabel: mounted.threadConfiguration.resolvedModelLabel }
           : {}),
-        thinkingSelectionSupported: inspection.capabilities.configuration.selectThinkingOption,
+        thinkingSelectionSupported: selectThinkingSupported,
       };
       if (selectedPermissionModeId && mounted.permissionModeView.catalog) {
         mounted.permissionModeView = {
@@ -2672,6 +2728,13 @@ export function installRendererBindingProbe(
     const recheck = (harnessAvailabilityRechecks.get(key) ?? 0) + 1;
     harnessAvailabilityRechecks.set(key, recheck);
     beginHarnessAvailabilityRefresh(hostId, agent);
+    const lockedThreadId =
+      controller.get(mounted.composer).phase === "locked"
+        ? threadIdFromComposerModelTarget(mounted.modelTarget)
+        : undefined;
+    const sessionCatalogPromise = lockedThreadId
+      ? inspectThreadModelCatalog(client, lockedThreadId, agent).catch(() => undefined)
+      : Promise.resolve(undefined);
     let status: RendererAgentAvailability = "error";
     let nextError: CodexhostError | undefined;
     let webUiAvailable = false;
@@ -2705,6 +2768,7 @@ export function installRendererBindingProbe(
         stage: "request",
       };
     }
+    const refreshedSessionCatalog = await sessionCatalogPromise;
     const current =
       !disposed &&
       harnessAvailabilityRechecks.get(key) === recheck &&
@@ -2718,7 +2782,16 @@ export function installRendererBindingProbe(
     endHarnessAvailabilityRefresh(state, hostId, client, agent);
     // Something else (a Harness switch, a newer load) already replaced the loading view.
     if (mounted.modelView !== loadingView || !isMountedComposer(mounted.composer)) return;
-    // Not ready: the load settles the Composer back on a pressable error.
+    if (
+      lockedThreadId &&
+      refreshedSessionCatalog !== undefined &&
+      threadIdFromComposerModelTarget(mounted.modelTarget) === lockedThreadId &&
+      controller.get(mounted.composer).agent === agent
+    ) {
+      mounted.sessionCatalog = refreshedSessionCatalog;
+    }
+    // Not ready: the load settles the Composer back on a pressable error unless
+    // this locked Thread returned a usable native session catalog.
     void loadExternalCatalog(mounted, undefined, current && status === "ready");
   };
 
@@ -2747,6 +2820,30 @@ export function installRendererBindingProbe(
       // Refresh so an Adapter that cached the failed inspection inspects again.
       const availability = hostHarnessAvailabilityState(hostId).availability[agent];
       if (availability === "ready" || availability === "checking") {
+        const lockedThreadId =
+          controller.get(mounted.composer).phase === "locked"
+            ? threadIdFromComposerModelTarget(mounted.modelTarget)
+            : undefined;
+        if (lockedThreadId) {
+          const loadingView: MountedComposer["modelView"] = {
+            status: "loading",
+            thinkingSelectionSupported: false,
+          };
+          mounted.modelView = loadingView;
+          renderMounted(mounted);
+          const sessionCatalog = await inspectThreadModelCatalog(
+            client,
+            lockedThreadId,
+            agent,
+          ).catch(() => undefined);
+          if (mounted.modelView !== loadingView || !matchesTarget(mounted)) return;
+          if (
+            sessionCatalog !== undefined &&
+            threadIdFromComposerModelTarget(mounted.modelTarget) === lockedThreadId
+          ) {
+            mounted.sessionCatalog = sessionCatalog;
+          }
+        }
         void loadExternalCatalog(mounted, undefined, true);
       } else {
         void recheckFailedHarnessCatalog(mounted, hostId, agent);
@@ -2791,20 +2888,33 @@ export function installRendererBindingProbe(
           matchesTarget(candidate) &&
           isCurrentModelRequest(candidate, request.generation);
         try {
-          const inspection = await harnessInspection;
-          if (inspection.status !== "ready" || !isCurrent()) return;
+          const inspection = await harnessInspection.catch(() => undefined);
+          if (!isCurrent()) return;
+          const readyInspection = inspection?.status === "ready" ? inspection : undefined;
           const locked = controller.get(candidate.composer).phase === "locked";
           const threadId = locked
             ? threadIdFromComposerModelTarget(candidate.modelTarget)
             : undefined;
-          let modelCatalog = inspection.catalog;
+          let modelCatalog = readyInspection?.catalog;
           if (threadId) {
-            const sessionCatalog = await inspectThreadModelCatalog(client, threadId, agent);
+            const sessionCatalog = await inspectThreadModelCatalog(client, threadId, agent).catch(
+              () => undefined,
+            );
             if (!isCurrent() || threadIdFromComposerModelTarget(candidate.modelTarget) !== threadId)
               return;
-            candidate.sessionCatalog = sessionCatalog;
-            modelCatalog = sessionCatalog ?? modelCatalog;
+            if (sessionCatalog !== undefined) {
+              candidate.sessionCatalog = sessionCatalog;
+            }
+            if (readyInspection) {
+              modelCatalog = sessionCatalog ?? modelCatalog;
+            } else if (hasUsableModelCatalog(sessionCatalog)) {
+              modelCatalog = sessionCatalog;
+            }
           }
+          if (!modelCatalog) return;
+          const thinkingSelectionSupported = readyInspection
+            ? readyInspection.capabilities.configuration.selectThinkingOption
+            : sessionSupportsThinkingSelection(modelCatalog, candidate.threadConfiguration);
           // A catalog refresh does not write the Composer's confirmed selection.
           const { selected, selectedThinkingOptionId, resolvedModelLabel } = candidate.modelView;
           const missingModel = locked && selected && !catalogModelForRef(modelCatalog, selected);
@@ -2823,7 +2933,7 @@ export function installRendererBindingProbe(
             ...(selected ? { selected } : {}),
             ...(selectedThinkingOptionId ? { selectedThinkingOptionId } : {}),
             ...(resolvedModelLabel ? { resolvedModelLabel } : {}),
-            thinkingSelectionSupported: inspection.capabilities.configuration.selectThinkingOption,
+            thinkingSelectionSupported,
           };
         } catch {
           // Keep the usable catalog when the Host could not refresh it.
@@ -3726,13 +3836,24 @@ export function installRendererBindingProbe(
         pendingCatalog.hostId === hostId &&
         pendingCatalog.agent === agent &&
         isCurrentModelRequest(mounted, pendingCatalog.generation);
+      const configurationStable = isExternalConfigurationStable(
+        mounted.modelView,
+        mounted.permissionModeView,
+      );
+      const keepSessionCatalogView =
+        !forcedRefresh &&
+        status !== "ready" &&
+        composerState.phase === "locked" &&
+        hasUsableModelCatalog(mounted.sessionCatalog) &&
+        configurationStable;
       if (
         composerState.agent === agent &&
+        !keepSessionCatalogView &&
         (status !== "ready" || !loadingCurrentCatalog || forcedRefresh) &&
         shouldReloadExternalCatalogAfterAvailabilityRefresh(
           previousStatus,
           status,
-          isExternalConfigurationStable(mounted.modelView, mounted.permissionModeView),
+          configurationStable,
           forcedRefresh,
         )
       ) {

@@ -131,10 +131,47 @@ const githubDownload = (url: URL) =>
     "https://objects.githubusercontent.com",
     "https://release-assets.githubusercontent.com",
   ].includes(url.origin);
-let cache: { result: HostExtensionsCatalogResult; expires: number; staleUntil: number } | undefined;
-let pending: { forceRefresh: boolean; promise: Promise<HostExtensionsCatalogResult> } | undefined;
-let catalogGeneration = 0;
-let cacheWrittenGeneration = 0;
+const CATALOG_SCOPE_MEMORY_LIMIT = 32;
+
+interface CatalogScopeState {
+  cache?: { result: HostExtensionsCatalogResult; expires: number; staleUntil: number } | undefined;
+  pending?: { forceRefresh: boolean; promise: Promise<HostExtensionsCatalogResult> } | undefined;
+  catalogGeneration: number;
+  cacheWrittenGeneration: number;
+  diskCatalogWriteQueue: Promise<void>;
+}
+
+const catalogScopes = new Map<string, CatalogScopeState>();
+
+function resolveCatalogScope(
+  dataDir: string | undefined,
+  primaryUrl: string,
+  mirrorUrl: string | undefined,
+): CatalogScopeState {
+  const normalizedDataDir = dataDir ? path.resolve(dataDir) : "";
+  const key = `${normalizedDataDir}\0${primaryUrl}\0${mirrorUrl ?? ""}`;
+  let state = catalogScopes.get(key);
+  if (state) {
+    catalogScopes.delete(key);
+    catalogScopes.set(key, state);
+    return state;
+  }
+  state = {
+    catalogGeneration: 0,
+    cacheWrittenGeneration: 0,
+    diskCatalogWriteQueue: Promise.resolve(),
+  };
+  catalogScopes.set(key, state);
+  if (catalogScopes.size > CATALOG_SCOPE_MEMORY_LIMIT) {
+    for (const [oldestKey, oldestState] of catalogScopes) {
+      if (oldestKey !== key && !oldestState.pending) {
+        catalogScopes.delete(oldestKey);
+        if (catalogScopes.size <= CATALOG_SCOPE_MEMORY_LIMIT) break;
+      }
+    }
+  }
+  return state;
+}
 interface LiveDownloadStats {
   readonly downloads: ReadonlyMap<string, number>;
   readonly downloads7d?: ReadonlyMap<string, number> | undefined;
@@ -329,11 +366,19 @@ function catalogDiskCachePath(dataDir: string): string {
 
 async function readDiskCatalogCache(
   dataDir: string,
+  allowedCatalogUrls?: readonly string[],
 ): Promise<HostExtensionsCatalogResult | undefined> {
   try {
     const raw = await readFile(catalogDiskCachePath(dataDir), "utf8");
     const parsed = hostExtensionsCatalogResultSchema.safeParse(JSON.parse(raw));
     if (!parsed.success) return undefined;
+    if (
+      allowedCatalogUrls &&
+      allowedCatalogUrls.length > 0 &&
+      !allowedCatalogUrls.includes(parsed.data.catalogUrl)
+    ) {
+      return undefined;
+    }
     const fetchedAtMs = Date.parse(parsed.data.fetchedAt);
     if (Number.isFinite(fetchedAtMs) && Date.now() - fetchedAtMs > DISK_CATALOG_MAX_AGE_MS) {
       return undefined;
@@ -344,27 +389,30 @@ async function readDiskCatalogCache(
   }
 }
 
-let diskCatalogWriteQueue: Promise<void> = Promise.resolve();
-
 async function writeDiskCatalogCache(
   dataDir: string | undefined,
   result: HostExtensionsCatalogResult,
+  allowedCatalogUrls: readonly string[],
 ): Promise<void> {
   if (!dataDir) return;
   const nextMs = catalogGeneratedAtMs(result);
-  const existing = await readDiskCatalogCache(dataDir);
+  const existing = await readDiskCatalogCache(dataDir, allowedCatalogUrls);
   const existingMs = existing ? catalogGeneratedAtMs(existing) : 0;
   if (existingMs > 0 && nextMs < existingMs) return;
   await atomicWriteFile(catalogDiskCachePath(dataDir), JSON.stringify(result));
 }
 
 function enqueueDiskCatalogWrite(
+  scope: CatalogScopeState,
   dataDir: string | undefined,
   result: HostExtensionsCatalogResult,
+  allowedCatalogUrls: readonly string[],
 ): void {
   if (!dataDir) return;
-  const run = diskCatalogWriteQueue.then(() => writeDiskCatalogCache(dataDir, result));
-  diskCatalogWriteQueue = run.catch(() => undefined);
+  const run = scope.diskCatalogWriteQueue.then(() =>
+    writeDiskCatalogCache(dataDir, result, allowedCatalogUrls),
+  );
+  scope.diskCatalogWriteQueue = run.catch(() => undefined);
 }
 
 export async function fetchCachedCatalogIcon({
@@ -480,12 +528,13 @@ function resolveCatalogUrls(environment: NodeJS.ProcessEnv = process.env): {
 }
 
 async function raceCatalog(
+  urls: { readonly primaryUrl: string; readonly mirrorUrl: string | undefined },
   forceRefresh: boolean,
   minTimestampMs: () => number,
   onPrimaryFresher?: (result: HostExtensionsCatalogResult) => void,
   acceptCandidate?: (result: HostExtensionsCatalogResult) => boolean,
 ): Promise<{ result: HostExtensionsCatalogResult; fromMirror: boolean }> {
-  const { primaryUrl, mirrorUrl } = resolveCatalogUrls();
+  const { primaryUrl, mirrorUrl } = urls;
   try {
     const { result, fromMirror } = await raceVersionedCatalog({
       primaryUrl,
@@ -601,24 +650,38 @@ function mergeLiveDownloadStats(
 }
 
 function startCatalogFetch(
+  scope: CatalogScopeState,
+  urls: { readonly primaryUrl: string; readonly mirrorUrl: string | undefined },
+  allowedCatalogUrls: readonly string[],
   forceRefresh: boolean,
   dataDir: string | undefined,
   acceptCandidate?: (result: HostExtensionsCatalogResult) => boolean,
 ): Promise<HostExtensionsCatalogResult> {
-  if (!acceptCandidate && pending && (!forceRefresh || pending.forceRefresh)) {
-    return pending.promise;
+  if (!acceptCandidate && scope.pending && (!forceRefresh || scope.pending.forceRefresh)) {
+    return scope.pending.promise;
   }
-  const generation = ++catalogGeneration;
+  const generation = ++scope.catalogGeneration;
   const statsUrl = resolveHostExtensionStatsUrl();
   const statsPromise = fetchLiveDownloadStats(statsUrl, forceRefresh);
   const created = (async () => {
-    const diskBaseline = !cache && dataDir ? await readDiskCatalogCache(dataDir) : undefined;
+    const activeMemoryCache = () =>
+      scope.cache && Date.now() <= scope.cache.staleUntil ? scope.cache : undefined;
+    const initialCache = activeMemoryCache();
+    const diskBaseline =
+      !initialCache && dataDir
+        ? await readDiskCatalogCache(dataDir, allowedCatalogUrls)
+        : undefined;
     const baselineGeneratedAtMs = Math.max(
-      cache ? catalogGeneratedAtMs(cache.result) : 0,
+      initialCache ? catalogGeneratedAtMs(initialCache.result) : 0,
       diskBaseline ? catalogGeneratedAtMs(diskBaseline) : 0,
     );
-    const knownGeneratedAtMs = () =>
-      Math.max(baselineGeneratedAtMs, cache ? catalogGeneratedAtMs(cache.result) : 0);
+    const knownGeneratedAtMs = () => {
+      const currentCache = activeMemoryCache();
+      return Math.max(
+        baselineGeneratedAtMs,
+        currentCache ? catalogGeneratedAtMs(currentCache.result) : 0,
+      );
+    };
     const commitCache = (merged: HostExtensionsCatalogResult): boolean => {
       const mergedMs = catalogGeneratedAtMs(merged);
       const knownMs = knownGeneratedAtMs();
@@ -626,20 +689,21 @@ function startCatalogFetch(
         return false;
       }
       const isStrictlyNewer = mergedMs > knownMs;
-      if (generation < cacheWrittenGeneration && !isStrictlyNewer) {
+      if (generation < scope.cacheWrittenGeneration && !isStrictlyNewer) {
         return false;
       }
-      cacheWrittenGeneration = Math.max(cacheWrittenGeneration, generation);
+      scope.cacheWrittenGeneration = Math.max(scope.cacheWrittenGeneration, generation);
       const now = Date.now();
-      cache = {
+      scope.cache = {
         result: merged,
         expires: now + TTL,
         staleUntil: now + STALE_FALLBACK_MAX_AGE_MS,
       };
-      enqueueDiskCatalogWrite(dataDir, merged);
+      enqueueDiskCatalogWrite(scope, dataDir, merged, allowedCatalogUrls);
       return true;
     };
     const { result: catalog } = await raceCatalog(
+      urls,
       forceRefresh,
       knownGeneratedAtMs,
       (fresherPrimary) => {
@@ -689,27 +753,27 @@ function startCatalogFetch(
           stats: lateStats,
           expires: Date.now() + TTL,
         };
-        if (cache && generation >= cacheWrittenGeneration) {
-          const updated = mergeLiveDownloadStats(cache.result, lateStats);
-          cache = { ...cache, result: updated };
-          enqueueDiskCatalogWrite(dataDir, updated);
+        if (scope.cache && generation >= scope.cacheWrittenGeneration) {
+          const updated = mergeLiveDownloadStats(scope.cache.result, lateStats);
+          scope.cache = { ...scope.cache, result: updated };
+          enqueueDiskCatalogWrite(scope, dataDir, updated, allowedCatalogUrls);
         }
       });
     }
 
     const merged = mergeLiveDownloadStats(catalog, initialStats);
     const committed = commitCache(merged);
-    if (!committed && cache && (!acceptCandidate || acceptCandidate(cache.result))) {
-      return cache.result;
+    if (!committed && scope.cache && (!acceptCandidate || acceptCandidate(scope.cache.result))) {
+      return scope.cache.result;
     }
     return merged;
   })().finally(() => {
-    if (pending?.promise === created) pending = undefined;
+    if (scope.pending?.promise === created) scope.pending = undefined;
   });
   // Prevent unhandled rejections if every waiter aborts before the shared fetch settles.
   created.catch(() => undefined);
   if (!acceptCandidate) {
-    pending = { forceRefresh, promise: created };
+    scope.pending = { forceRefresh, promise: created };
   }
   return created;
 }
@@ -729,43 +793,54 @@ export async function fetchHostExtensionCatalog({
   acceptMirror?: ((result: HostExtensionsCatalogResult) => boolean) | undefined;
   signal?: AbortSignal | undefined;
 } = {}): Promise<HostExtensionsCatalogResult> {
-  if (!forceRefresh && cache && Date.now() < cache.expires)
-    return { ...structuredClone(cache.result), cached: true };
+  const urls = resolveCatalogUrls();
+  const allowedCatalogUrls = urls.mirrorUrl ? [urls.primaryUrl, urls.mirrorUrl] : [urls.primaryUrl];
+  const scope = resolveCatalogScope(dataDir, urls.primaryUrl, urls.mirrorUrl);
+
+  if (!forceRefresh && scope.cache && Date.now() < scope.cache.expires)
+    return { ...structuredClone(scope.cache.result), cached: true };
   if (signal?.aborted)
     throw new ExtensionDownloadError("Download aborted", { cause: signal.reason });
 
   if (!forceRefresh && staleWhileRevalidate) {
     const staleEntry =
-      cache && Date.now() <= cache.staleUntil
-        ? cache.result
+      scope.cache && Date.now() <= scope.cache.staleUntil
+        ? scope.cache.result
         : dataDir
-          ? await readDiskCatalogCache(dataDir)
+          ? await readDiskCatalogCache(dataDir, allowedCatalogUrls)
           : undefined;
     if (staleEntry) {
       const now = Date.now();
-      if (!cache) {
-        cache = {
+      if (!scope.cache) {
+        scope.cache = {
           result: staleEntry,
           expires: now,
           staleUntil: now + STALE_FALLBACK_MAX_AGE_MS,
         };
       }
-      void startCatalogFetch(false, dataDir);
+      void startCatalogFetch(scope, urls, allowedCatalogUrls, false, dataDir);
       return { ...structuredClone(staleEntry), cached: true, stale: true };
     }
   }
 
-  const request = startCatalogFetch(forceRefresh, dataDir, acceptMirror);
+  const request = startCatalogFetch(
+    scope,
+    urls,
+    allowedCatalogUrls,
+    forceRefresh,
+    dataDir,
+    acceptMirror,
+  );
   try {
     const result = await raceWithSignal(request, signal);
     return structuredClone(result);
   } catch (error) {
     if (fallbackToCache && !signal?.aborted) {
-      if (cache && Date.now() <= cache.staleUntil) {
-        return { ...structuredClone(cache.result), cached: true };
+      if (scope.cache && Date.now() <= scope.cache.staleUntil) {
+        return { ...structuredClone(scope.cache.result), cached: true };
       }
       if (dataDir) {
-        const diskFallback = await readDiskCatalogCache(dataDir);
+        const diskFallback = await readDiskCatalogCache(dataDir, allowedCatalogUrls);
         if (diskFallback) return { ...structuredClone(diskFallback), cached: true };
       }
     }
@@ -1021,9 +1096,18 @@ export async function prepareHostExtension({
         ) {
           // If the live fetch returned a stale version, check whether our local
           // memory/disk cache already holds a fresher catalog entry.
+          const urls = resolveCatalogUrls();
+          const allowedCatalogUrls = urls.mirrorUrl
+            ? [urls.primaryUrl, urls.mirrorUrl]
+            : [urls.primaryUrl];
+          const scope = resolveCatalogScope(dataDir, urls.primaryUrl, urls.mirrorUrl);
           const cachedCandidate =
-            (cache && satisfiesCatalog(cache.result) ? cache.result : undefined) ??
-            (await readDiskCatalogCache(dataDir).then((disk) =>
+            (scope.cache &&
+            Date.now() <= scope.cache.staleUntil &&
+            satisfiesCatalog(scope.cache.result)
+              ? scope.cache.result
+              : undefined) ??
+            (await readDiskCatalogCache(dataDir, allowedCatalogUrls).then((disk) =>
               disk && satisfiesCatalog(disk) ? disk : undefined,
             ));
           if (cachedCandidate) {

@@ -700,8 +700,8 @@ it("retries transient download errors and falls back to cached catalog during fo
     throw new Error(`Unexpected URL ${request}`);
   });
 
-  // Prime in-memory catalog cache.
-  await fetchHostExtensionCatalog({ forceRefresh: true });
+  // Prime in-memory catalog cache for this dataDir.
+  await fetchHostExtensionCatalog({ dataDir, forceRefresh: true });
 
   // Non-retryable 404 and malformed redirect fail immediately without retrying.
   await expect(
@@ -724,7 +724,7 @@ it("retries transient download errors and falls back to cached catalog during fo
 
   // Forced catalog refresh without fallback still rejects when offline.
   catalogOffline = true;
-  await expect(fetchHostExtensionCatalog({ forceRefresh: true })).rejects.toThrow(
+  await expect(fetchHostExtensionCatalog({ dataDir, forceRefresh: true })).rejects.toThrow(
     "Host extension catalog unavailable",
   );
 
@@ -1329,4 +1329,73 @@ it("waits briefly for primary during forceRefresh when mirror still serves the s
     extensions: Array<{ version: string }>;
   };
   expect(diskAfterInvalid.extensions[0]?.version).toBe("1.1.0");
+});
+
+it("isolates catalog memory cache and monotonic baseline across distinct dataDirs and catalog URLs", async () => {
+  const dirA = path.join(dataDir, "scope-a");
+  const dirB = path.join(dataDir, "scope-b");
+  const makeEntry = (id: string, version: string) => ({
+    id,
+    version,
+    format: "codexhost" as const,
+    targets: ["desktop", "web"] as const,
+    apis: { page: 1 },
+    name: label,
+    description: label,
+    author: "Fixture",
+    repository: `https://github.com/owner/${id}`,
+    downloadUrl: `https://github.com/owner/${id}/releases/download/v${version}/${id}.zip`,
+    sha256: "d".repeat(64),
+  });
+
+  let currentCatalog = {
+    schemaVersion: 2 as const,
+    generatedAt: "2026-12-13T12:00:00.000Z",
+    extensions: [makeEntry("newer-ext", "1.0.0")],
+  };
+  const customCatalogUrl = "https://custom-registry.example/extensions/catalog.json";
+  const customCatalog = {
+    schemaVersion: 2 as const,
+    generatedAt: "2026-12-01T00:00:00.000Z",
+    extensions: [makeEntry("custom-ext", "1.0.0")],
+  };
+
+  vi.stubEnv("CODEXHOST_DESKTOP_EXTENSIONS_STATS_URL", "off");
+  vi.stubGlobal("fetch", async (request: string) => {
+    if (request === HOST_EXTENSION_CATALOG_URL || request === HOST_EXTENSION_CATALOG_MIRROR_URL) {
+      return Response.json(currentCatalog);
+    }
+    if (request === customCatalogUrl) {
+      return Response.json(customCatalog);
+    }
+    throw new Error(`Unexpected URL ${request}`);
+  });
+
+  // Prime dirA with a newer timestamp and wait for its disk cache to flush.
+  const seededA = await fetchHostExtensionCatalog({ dataDir: dirA, forceRefresh: true });
+  expect(seededA.extensions.map((item) => item.id)).toEqual(["newer-ext"]);
+  const dirACacheFile = path.join(dirA, "cache", "host-extension-catalog.v2.json");
+  await vi.waitFor(async () => {
+    const raw = JSON.parse(await readFile(dirACacheFile, "utf8")) as {
+      extensions: Array<{ id: string }>;
+    };
+    expect(raw.extensions[0]?.id).toBe("newer-ext");
+  });
+
+  // A separate dataDir must not inherit dirA's cached catalog or newer generatedAt baseline.
+  currentCatalog = {
+    schemaVersion: 2 as const,
+    generatedAt: "2026-12-04T20:00:00.000Z",
+    extensions: [makeEntry("older-fixture-ext", "2.0.0")],
+  };
+  const fetchedB = await fetchHostExtensionCatalog({ dataDir: dirB });
+  expect(fetchedB.cached).toBe(false);
+  expect(fetchedB.extensions.map((item) => item.id)).toEqual(["older-fixture-ext"]);
+
+  // Switching CODEXHOST_DESKTOP_EXTENSIONS_CATALOG_URL for the same dataDir also isolates cache & disk baseline.
+  vi.stubEnv("CODEXHOST_DESKTOP_EXTENSIONS_CATALOG_URL", customCatalogUrl);
+  const fetchedCustom = await fetchHostExtensionCatalog({ dataDir: dirA, forceRefresh: true });
+  expect(fetchedCustom.cached).toBe(false);
+  expect(fetchedCustom.catalogUrl).toBe(customCatalogUrl);
+  expect(fetchedCustom.extensions.map((item) => item.id)).toEqual(["custom-ext"]);
 });

@@ -9,7 +9,6 @@ import type {
   HarnessSession,
   HarnessSessionImportCandidate,
   HarnessSessionImportSource,
-  HarnessSolsticeCapability,
   InspectHarnessInput,
   OpenSessionInput,
 } from "@codexhost/harness-adapter";
@@ -44,7 +43,6 @@ import {
 import type { HarnessUsageStatisticsCapability } from "@codexhost/harness-adapter";
 import { createHermesUsageStatistics } from "./usage-statistics.js";
 import { createHermesAuthCapability } from "./auth.js";
-import { createHermesSolsticeCapability } from "./solstice.js";
 import {
   gatewayCapabilities,
   gatewayPermissionModes,
@@ -88,8 +86,6 @@ export class HermesAdapter implements HarnessAdapter {
   #openingNativeIds = new Set<string>();
   readonly usageStatistics: HarnessUsageStatisticsCapability;
   readonly auth: HarnessAuthCapability;
-  readonly solstice: HarnessSolsticeCapability;
-  readonly #disposeSolstice: () => void;
   constructor(options: HermesAdapterOptions = {}) {
     this.#options = options;
     // Read-only over Hermes' own state database for global usage statistics; no CLI is started.
@@ -97,13 +93,6 @@ export class HermesAdapter implements HarnessAdapter {
     const onAuthMutated = () => {
       this.#invalidateRuntimeCaches();
     };
-    const solsticeCapability = createHermesSolsticeCapability({
-      ...(options.command ? { command: options.command } : {}),
-      ...(options.environment ? { environment: options.environment } : {}),
-      onMutated: onAuthMutated,
-    });
-    this.solstice = solsticeCapability;
-    this.#disposeSolstice = solsticeCapability.dispose;
     this.auth = createHermesAuthCapability({
       ...(options.command ? { command: options.command } : {}),
       ...(options.environment ? { environment: options.environment } : {}),
@@ -403,7 +392,6 @@ export class HermesAdapter implements HarnessAdapter {
   async close(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
-    this.#disposeSolstice();
     this.#inspectionCache = null;
     this.#inspectionCacheScope = null;
     this.#lastInventory = null;

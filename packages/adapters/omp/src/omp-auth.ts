@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import os from "node:os";
 
 import { sanitizeDiagnosticTail, type HarnessAuthCapability } from "@codexhost/harness-adapter";
@@ -18,6 +18,11 @@ const OMP_HARNESS_ID = harnessIdSchema.parse("omp");
 const ANSI_ESCAPE = /\u001b\[[0-9;?]*[a-zA-Z]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/gu;
 const PROVIDER_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/u;
 const COMMAND_TIMEOUT_MS = 10_000;
+const KILL_GRACE_MS = 1_500;
+const MAX_ACCOUNTS = 64;
+const MAX_ID_LENGTH = 256;
+const MAX_LABEL_LENGTH = 320;
+const MAX_PROVIDER_LENGTH = 128;
 
 const WELL_KNOWN_ENV_PROVIDERS: ReadonlyArray<{ envVar: string; provider: string; label: string }> =
   [
@@ -81,6 +86,8 @@ export interface OmpAuthCommandInput {
   environment: NodeJS.ProcessEnv;
   stdin?: string;
   timeoutMs?: number;
+  killGraceMs?: number;
+  signal?: AbortSignal;
 }
 
 export interface OmpAuthCommandResult {
@@ -101,8 +108,38 @@ export interface OmpAuthOptions {
   dependencies?: OmpAuthDependencies | undefined;
 }
 
-function defaultRunCommand(input: OmpAuthCommandInput): Promise<OmpAuthCommandResult> {
+function killChildWithEscalation(
+  child: ChildProcess,
+  isExited: () => boolean,
+  killGraceMs: number,
+): ReturnType<typeof setTimeout> {
+  try {
+    child.kill("SIGTERM");
+  } catch {
+    // Ignore already exited.
+  }
+  const killTimer = setTimeout(() => {
+    if (!isExited()) {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // Ignore already exited.
+      }
+    }
+  }, killGraceMs);
+  killTimer.unref?.();
+  return killTimer;
+}
+
+export function defaultRunCommand(
+  input: OmpAuthCommandInput,
+  activeChildren?: Set<ChildProcess>,
+): Promise<OmpAuthCommandResult> {
   return new Promise((resolve, reject) => {
+    if (input.signal?.aborted) {
+      reject(new Error("Oh My Pi auth capability is disposed"));
+      return;
+    }
     const env = withNodeRuntimeOnPath({
       ...input.environment,
       OMP_SKIP_VERSION_CHECK: "1",
@@ -116,18 +153,41 @@ function defaultRunCommand(input: OmpAuthCommandInput): Promise<OmpAuthCommandRe
       windowsHide: true,
       windowsVerbatimArguments: invocation.windowsVerbatimArguments,
     });
+    activeChildren?.add(child);
 
     let stdout = "";
     let stderr = "";
     let settled = false;
+    let exited = false;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    const killGraceMs = input.killGraceMs ?? KILL_GRACE_MS;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (killTimer) {
+        clearTimeout(killTimer);
+        killTimer = undefined;
+      }
+      input.signal?.removeEventListener("abort", onAbort);
+      activeChildren?.delete(child);
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (!exited) {
+        killTimer = killChildWithEscalation(child, () => exited, killGraceMs);
+      }
+      reject(new Error("Oh My Pi auth capability is disposed"));
+    };
+    input.signal?.addEventListener("abort", onAbort, { once: true });
 
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        // Ignore already exited.
+      if (!exited) {
+        killTimer = killChildWithEscalation(child, () => exited, killGraceMs);
       }
       reject(new Error("Oh My Pi auth command timed out"));
     }, input.timeoutMs ?? COMMAND_TIMEOUT_MS);
@@ -141,16 +201,18 @@ function defaultRunCommand(input: OmpAuthCommandInput): Promise<OmpAuthCommandRe
     });
 
     child.on("error", (error) => {
+      exited = true;
+      cleanup();
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
       reject(error);
     });
 
     child.on("close", (code) => {
+      exited = true;
+      cleanup();
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
       resolve({
         exitCode: code ?? 1,
         stdout,
@@ -200,10 +262,12 @@ export function parseSanitizedOmpExport(rawJson: string): HarnessAuthAccount[] {
   const counts = new Map<string, number>();
   const accounts: HarnessAuthAccount[] = [];
   for (const entry of credentials) {
+    if (accounts.length >= MAX_ACCOUNTS) break;
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
     const record = entry as Record<string, unknown>;
-    const provider = typeof record.provider === "string" ? record.provider.trim() : "";
-    if (!provider) continue;
+    const rawProvider = typeof record.provider === "string" ? record.provider.trim() : "";
+    if (!rawProvider) continue;
+    const provider = rawProvider.slice(0, MAX_PROVIDER_LENGTH);
 
     const cred =
       record.credential &&
@@ -216,17 +280,18 @@ export function parseSanitizedOmpExport(rawJson: string): HarnessAuthAccount[] {
       rawType === "oauth" ? "oauth" : rawType === "api_key" ? "api-key" : "credential";
     const email =
       typeof cred?.email === "string" && cred.email.trim().includes("@")
-        ? cred.email.trim().slice(0, 320)
+        ? cred.email.trim().slice(0, MAX_LABEL_LENGTH)
         : undefined;
 
     const occurrence = (counts.get(provider) ?? 0) + 1;
     counts.set(provider, occurrence);
-    const id = occurrence === 1 ? `omp:${provider}` : `omp:${provider}:${occurrence}`;
-    const label = email
-      ? `${provider} (${email})`
-      : occurrence === 1
-        ? provider
-        : `${provider} #${occurrence}`;
+    const id = (occurrence === 1 ? `omp:${provider}` : `omp:${provider}:${occurrence}`).slice(
+      0,
+      MAX_ID_LENGTH,
+    );
+    const label = (
+      email ? `${provider} (${email})` : occurrence === 1 ? provider : `${provider} #${occurrence}`
+    ).slice(0, MAX_LABEL_LENGTH);
 
     accounts.push({
       id,
@@ -261,6 +326,8 @@ export class OmpAuthController implements HarnessAuthCapability {
   readonly #onAuthChanged: () => void;
   readonly #resolveCommand: NonNullable<OmpAuthDependencies["resolveCommand"]>;
   readonly #runCommand: NonNullable<OmpAuthDependencies["runCommand"]>;
+  readonly #activeChildren = new Set<ChildProcess>();
+  readonly #disposeController = new AbortController();
   #disposed = false;
 
   constructor(options: OmpAuthOptions) {
@@ -274,7 +341,9 @@ export class OmpAuthController implements HarnessAuthCapability {
           ...(this.#command ? { command: this.#command } : {}),
           environment: env,
         }));
-    this.#runCommand = options.dependencies?.runCommand ?? defaultRunCommand;
+    this.#runCommand =
+      options.dependencies?.runCommand ??
+      ((input) => defaultRunCommand(input, this.#activeChildren));
   }
 
   async handle(params: HarnessAuthParams): Promise<HarnessAuthStatus> {
@@ -306,7 +375,17 @@ export class OmpAuthController implements HarnessAuthCapability {
   }
 
   dispose(): void {
+    if (this.#disposed) return;
     this.#disposed = true;
+    this.#disposeController.abort();
+    for (const child of [...this.#activeChildren]) {
+      killChildWithEscalation(
+        child,
+        () => child.exitCode !== null || child.signalCode !== null,
+        KILL_GRACE_MS,
+      );
+    }
+    this.#activeChildren.clear();
   }
 
   async #buildStatus(): Promise<HarnessAuthStatus> {
@@ -321,10 +400,12 @@ export class OmpAuthController implements HarnessAuthCapability {
         args: ["auth", "export"],
         environment: this.#environment,
         timeoutMs: 5_000,
+        signal: this.#disposeController.signal,
       });
       if (result.exitCode === 0) {
         const exported = parseSanitizedOmpExport(result.stdout);
         for (const account of exported) {
+          if (accounts.length >= MAX_ACCOUNTS) break;
           accounts.push(account);
           if (account.provider) seenProviders.add(account.provider.toLowerCase());
         }
@@ -337,6 +418,7 @@ export class OmpAuthController implements HarnessAuthCapability {
 
     // Supplement with boolean-only environment variable detection (never read or expose values).
     for (const entry of WELL_KNOWN_ENV_PROVIDERS) {
+      if (accounts.length >= MAX_ACCOUNTS) break;
       if (this.#environment[entry.envVar]?.trim() && !seenProviders.has(entry.provider)) {
         seenProviders.add(entry.provider);
         accounts.push({
@@ -395,6 +477,7 @@ export class OmpAuthController implements HarnessAuthCapability {
       environment: this.#environment,
       stdin: payload,
       timeoutMs: COMMAND_TIMEOUT_MS,
+      signal: this.#disposeController.signal,
     });
 
     if (result.exitCode !== 0) {

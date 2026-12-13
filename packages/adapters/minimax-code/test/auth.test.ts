@@ -11,6 +11,7 @@ import { MiniMaxCodeAdapter } from "../src/adapter.js";
 import {
   MINIMAX_API_KEY_METHOD_ID,
   MINIMAX_OAUTH_METHOD_ID,
+  createMiniMaxAuth,
   type MiniMaxLoginProcess,
 } from "../src/auth.js";
 import { createHarnessAdapter } from "../src/plugin.js";
@@ -31,10 +32,12 @@ async function makeTempDir(prefix: string): Promise<string> {
 class FakeLoginProcess extends EventEmitter implements MiniMaxLoginProcess {
   readonly stdout = new PassThrough();
   readonly stderr = new PassThrough();
+  readonly signals: Array<NodeJS.Signals | number | undefined> = [];
   killed = false;
 
-  kill(): boolean {
+  kill(signal?: NodeJS.Signals | number): boolean {
     this.killed = true;
+    this.signals.push(signal);
     return true;
   }
 }
@@ -190,5 +193,117 @@ describe("MiniMaxCodeAdapter auth", () => {
     expect(pluginStatus.authenticated).toBe(true);
     await pluginAdapter.close();
     await adapter.close();
+  });
+
+  it("clears native OAuth credentials on logout, marks OAuth slots non-switchable, and escalates timeout to SIGKILL with exit guard", async () => {
+    const root = await makeTempDir("cx-minimax-oauth-hardening-");
+    const slotsDir = path.join(root, "auth-slots");
+    const logoutCalls: string[][] = [];
+    let failLogout = false;
+    const processes: FakeLoginProcess[] = [];
+
+    const auth = createMiniMaxAuth({
+      authSlotsDir: slotsDir,
+      environment: {},
+      resolveInvocation: () => ({ executable: "/fake/mcode", args: [] }),
+      loginTimeoutMs: 25,
+      killGraceMs: 25,
+      spawnLogin: () => {
+        const proc = new FakeLoginProcess();
+        processes.push(proc);
+        queueMicrotask(() => {
+          proc.stdout.write("Open https://auth.minimax.io/login\n");
+        });
+        return proc;
+      },
+      runLogout: async (_invocation, args) => {
+        logoutCalls.push(args);
+        if (failLogout) throw new Error("mcode logout failed");
+      },
+    });
+
+    // Complete OAuth login, then add an API-key slot so the OAuth slot becomes inactive.
+    const started = await auth.handle({
+      harnessId,
+      action: "loginStart",
+      methodId: MINIMAX_OAUTH_METHOD_ID,
+      options: { region: "cn" },
+    });
+    processes[0]!.emit("exit", 0, null);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await auth.handle({
+      harnessId,
+      action: "loginStatus",
+      loginId: started.activeLogin!.loginId,
+    });
+
+    const withApiKey = await auth.handle({
+      harnessId,
+      action: "loginStart",
+      methodId: MINIMAX_API_KEY_METHOD_ID,
+      addAsNewSlot: true,
+      options: { region: "global", label: "Global Key" },
+      secrets: { apiKey: "sk-minimax-global" },
+    });
+    const oauthAccount = withApiKey.accounts.find((a) => a.authKind === "oauth");
+    expect(oauthAccount?.switchable).toBe(false);
+
+    // Attempting switchAccount to an unbacked OAuth slot must fail honestly.
+    await expect(
+      auth.handle({
+        harnessId,
+        action: "switchAccount",
+        accountId: oauthAccount!.id,
+      }),
+    ).rejects.toThrow(/OAuth/i);
+
+    // Failing native logout must NOT silently delete the OAuth stub.
+    failLogout = true;
+    await expect(
+      auth.handle({
+        harnessId,
+        action: "logout",
+        accountId: oauthAccount!.id,
+      }),
+    ).rejects.toThrow(/logout failed/i);
+    const stillPresent = await auth.handle({ harnessId, action: "status" });
+    expect(stillPresent.accounts.some((a) => a.id === oauthAccount!.id)).toBe(true);
+
+    // Succeeding native logout runs `mcode logout` and removes the stub.
+    failLogout = false;
+    const afterOAuthLogout = await auth.handle({
+      harnessId,
+      action: "logout",
+      accountId: oauthAccount!.id,
+    });
+    expect(logoutCalls).toContainEqual(["logout"]);
+    expect(afterOAuthLogout.accounts.some((a) => a.id === oauthAccount!.id)).toBe(false);
+
+    // Timeout sends SIGTERM -> SIGKILL, preserves timeout state on exit(0), and dispose kills unexited child even after loginStatus clears activeLogin.
+    const hanging = await auth.handle({
+      harnessId,
+      action: "loginStart",
+      methodId: MINIMAX_OAUTH_METHOD_ID,
+      options: { region: "global" },
+    });
+    const hangingProc = processes[1]!;
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(hangingProc.signals).toEqual(["SIGTERM", "SIGKILL"]);
+
+    const polled = await auth.handle({
+      harnessId,
+      action: "loginStatus",
+      loginId: hanging.activeLogin!.loginId,
+    });
+    expect(polled.activeLogin?.state).toBe("failed");
+    expect(polled.activeLogin?.error).toContain("timed out");
+
+    // Late exit(0) must NOT resurrect succeeded state or create an OAuth slot.
+    hangingProc.emit("exit", 0, null);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const statusAfterExit = await auth.handle({ harnessId, action: "status" });
+    expect(statusAfterExit.accounts.some((a) => a.authKind === "oauth")).toBe(false);
+
+    await auth.dispose?.();
   });
 });

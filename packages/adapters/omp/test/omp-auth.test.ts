@@ -2,7 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 import { harnessAuthStatusSchema } from "@codexhost/shared-contracts";
 
 import { OmpAdapter, type OmpTurnTransport } from "../src/omp-adapter.js";
-import { parseSanitizedOmpExport, type OmpAuthCommandInput } from "../src/omp-auth.js";
+import {
+  OmpAuthController,
+  defaultRunCommand,
+  parseSanitizedOmpExport,
+  type OmpAuthCommandInput,
+} from "../src/omp-auth.js";
 
 describe("OMP auth sanitization & stdin import", () => {
   it("strips all secret fields when projecting omp auth export JSON", () => {
@@ -226,5 +231,66 @@ describe("OMP auth sanitization & stdin import", () => {
     } finally {
       await adapter.close();
     }
+  });
+
+  it("caps exported accounts at 64, clamps field lengths, escalates command timeout to SIGKILL, and kills in-flight children on dispose()", async () => {
+    const credentials = Array.from({ length: 80 }, (_, index) => ({
+      provider: `${"p".repeat(180)}-${index}`,
+      credential: {
+        type: "oauth",
+        email: `${"u".repeat(340)}@example.com`,
+      },
+    }));
+    const accounts = parseSanitizedOmpExport(JSON.stringify({ version: 1, credentials }));
+    expect(accounts).toHaveLength(64);
+    for (const account of accounts) {
+      expect(account.id.length).toBeLessThanOrEqual(256);
+      expect(account.label.length).toBeLessThanOrEqual(320);
+      expect((account.provider ?? "").length).toBeLessThanOrEqual(128);
+      expect((account.email ?? "").length).toBeLessThanOrEqual(320);
+    }
+    expect(() =>
+      harnessAuthStatusSchema.parse({
+        harnessId: "omp",
+        mode: "coexistence",
+        authenticated: true,
+        activeAccountId: accounts[0]!.id,
+        accounts,
+        methods: [],
+      }),
+    ).not.toThrow();
+
+    // defaultRunCommand escalates SIGTERM -> SIGKILL for a child that ignores SIGTERM.
+    const ignoreTermScript = 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);';
+    await expect(
+      defaultRunCommand({
+        command: process.execPath,
+        args: ["-e", ignoreTermScript],
+        environment: process.env,
+        timeoutMs: 60,
+        killGraceMs: 40,
+      }),
+    ).rejects.toThrow(/timed out/i);
+
+    // dispose() aborts and terminates in-flight child spawned by OmpAuthController.
+    const auth = new OmpAuthController({
+      environment: process.env,
+      onAuthChanged: () => undefined,
+      dependencies: {
+        resolveCommand: () => process.execPath,
+        runCommand: (input) =>
+          defaultRunCommand({
+            ...input,
+            args: ["-e", "setInterval(() => {}, 1000);"],
+            timeoutMs: 30_000,
+            killGraceMs: 40,
+          }),
+      },
+    });
+    const statusPromise = auth.handle({ harnessId: "omp", action: "status" });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    auth.dispose();
+    const resolved = await statusPromise;
+    expect(resolved.authenticated).toBe(false);
   });
 });

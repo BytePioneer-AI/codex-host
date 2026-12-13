@@ -2,7 +2,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises
 import os from "node:os";
 import path from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { harnessIdSchema } from "@codexhost/shared-contracts";
 
 import { DevinAdapter } from "../src/adapter.js";
@@ -202,5 +202,85 @@ describe("DevinAdapter auth & credentials", () => {
 
     await pluginAdapter.close();
     await adapter.close();
+  });
+
+  it("propagates active auth slot env to DevinAccountQuota and catches slot resolution errors in inspect/open", async () => {
+    const root = await makeTempDir("cx-devin-quota-and-errors-");
+    const slotsDir = path.join(root, "auth-slots");
+    const isolatedHome = path.join(root, "home");
+    const xdgData = path.join(isolatedHome, ".local", "share");
+    await mkdir(path.join(xdgData, "devin"), { recursive: true });
+    await writeFile(
+      path.join(xdgData, "devin", "credentials.toml"),
+      'windsurf_api_key = "cog_native_account_a"\napi_server_url = "https://devin.example.com"\n',
+      "utf8",
+    );
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          userStatus: {
+            email: "native-a@example.com",
+            planStatus: {
+              planInfo: {
+                planName: "Pro",
+                billingStrategy: "BILLING_STRATEGY_QUOTA",
+              },
+              dailyQuotaRemainingPercent: 75,
+            },
+          },
+        }),
+        { status: 200 },
+      ),
+    );
+
+    const adapter = new DevinAdapter({
+      authSlotsDir: slotsDir,
+      environment: {
+        HOME: isolatedHome,
+        USERPROFILE: isolatedHome,
+        XDG_DATA_HOME: xdgData,
+        APPDATA: path.join(isolatedHome, "AppData", "Roaming"),
+      },
+    });
+
+    try {
+      // With no active API-key slot, quota reads native credentials.toml (Account A).
+      const before = await adapter.inspectAccount();
+      expect(before?.email).toBe("native-a@example.com");
+      expect(adapter.credits()?.usedPercent).toBe(25);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+      // Activating an API-key slot (Account B) invalidates cached credits and suppresses Account A quota.
+      const slotStatus = await adapter.auth.handle({
+        harnessId,
+        action: "loginStart",
+        methodId: DEVIN_API_KEY_METHOD_ID,
+        options: { label: "Account B" },
+        secrets: { apiKey: "cog_slot_b_override" },
+      });
+      expect(adapter.credits()).toBeNull();
+      expect(await adapter.inspectAccount()).toBeNull();
+      expect(await adapter.refreshCredits()).toBeNull();
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+      // Corrupt the active slot payload so #resolveTransportOptions() throws.
+      const slotPayloadPath = path.join(
+        slotsDir,
+        "devin",
+        "slots",
+        slotStatus.activeAccountId!,
+        "payload.json",
+      );
+      await writeFile(slotPayloadPath, "{not-valid-json", "utf8");
+
+      const inspectRes = await adapter.inspect({ cwd: root });
+      expect(inspectRes.status).toBe("unavailable");
+      const openRes = await adapter.open({ kind: "create", cwd: root });
+      expect(openRes.ok).toBe(false);
+    } finally {
+      fetchSpy.mockRestore();
+      await adapter.close();
+    }
   });
 });

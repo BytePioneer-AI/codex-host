@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -11,6 +11,7 @@ import { CopilotAdapter } from "../src/adapter.js";
 import {
   parseCopilotDeviceOutput,
   parseGhAuthStatusOutput,
+  resolveCopilotProcessInvocation,
   type CopilotAuthProcess,
 } from "../src/auth.js";
 import { createHarnessAdapter } from "../src/plugin.js";
@@ -360,6 +361,152 @@ describe("CopilotAdapter auth capability", () => {
       expect(env2.COPILOT_GITHUB_TOKEN).toBe(patSecret);
     } finally {
       await coldAdapter.close();
+    }
+  });
+
+  it("wraps Windows .js entrypoints with process.execPath, detects Copilot CLI config.json, guards non-PAT logout, suppresses ambient tokens on gh switch, and escalates timeout to SIGKILL", async () => {
+    expect(
+      resolveCopilotProcessInvocation(
+        "C:\\Users\\dev\\AppData\\Roaming\\npm\\node_modules\\@github\\copilot\\cli.js",
+        ["login", "--device-code"],
+        "win32",
+      ),
+    ).toEqual({
+      command: process.execPath,
+      args: [
+        "C:\\Users\\dev\\AppData\\Roaming\\npm\\node_modules\\@github\\copilot\\cli.js",
+        "login",
+        "--device-code",
+      ],
+    });
+    expect(resolveCopilotProcessInvocation("/usr/local/bin/copilot", ["logout"], "darwin")).toEqual(
+      {
+        command: "/usr/local/bin/copilot",
+        args: ["logout"],
+      },
+    );
+
+    const root = await makeTempDir();
+    const slotsDir = path.join(root, "slots");
+    const copilotHome = path.join(root, "copilot-home");
+    await mkdir(copilotHome, { recursive: true });
+    await writeFile(
+      path.join(copilotHome, "config.json"),
+      JSON.stringify({
+        logged_in_users: [{ host: "github.com", login: "cli-octo" }],
+        last_logged_in_user: { host: "github.com", login: "cli-octo" },
+      }),
+      "utf8",
+    );
+
+    const commandsRun: Array<{ command: string; args: string[] }> = [];
+    let proc: FakeProcess | undefined;
+
+    const adapter = new CopilotAdapter(
+      {
+        PATH: "",
+        COPILOT_HOME: copilotHome,
+        COPILOT_GITHUB_TOKEN: "github_pat_ambient_env",
+        GITHUB_TOKEN: "gho_ambient_github",
+        GH_TOKEN: "gho_ambient_gh",
+      },
+      {
+        authSlotsDir: slotsDir,
+        authDependencies: {
+          initialWaitMs: 10,
+          loginTimeoutMs: 25,
+          killGraceMs: 25,
+          resolveCopilotCommand: () => "/usr/local/bin/copilot",
+          runCommand: async (command, args) => {
+            commandsRun.push({ command, args });
+            if (command === "gh" && args[0] === "auth" && args[1] === "status") {
+              return { exitCode: 1, stdout: "", stderr: "" };
+            }
+            return { exitCode: 0, stdout: "", stderr: "" };
+          },
+          spawnLogin: () => {
+            proc = new FakeProcess();
+            return proc;
+          },
+        },
+      },
+    );
+
+    try {
+      // Detects Copilot CLI OAuth session from config.json even when gh CLI has no accounts.
+      const cliStatus = harnessAuthStatusSchema.parse(
+        await adapter.auth.handle({ harnessId: "copilot", action: "status" }),
+      );
+      expect(cliStatus.authenticated).toBe(true);
+      expect(cliStatus.activeAccountId).toBe("copilot:cli:github.com:cli-octo");
+
+      // Activate a PAT slot, then attempt logout on non-PAT/unknown IDs -> must NOT wipe PAT or run `copilot logout`.
+      const patSecret = "github_pat_11PROTECTED_PAT_1234";
+      const withPat = await adapter.auth.handle({
+        harnessId: "copilot",
+        action: "loginStart",
+        methodId: "copilot-pat",
+        secrets: { token: patSecret },
+      });
+      const patSlotId = withPat.activeAccountId!;
+      commandsRun.length = 0;
+
+      await expect(
+        adapter.auth.handle({
+          harnessId: "copilot",
+          action: "logout",
+          accountId: "gh:github.com:octocat",
+        }),
+      ).rejects.toThrow(/gh auth logout/i);
+      await expect(
+        adapter.auth.handle({
+          harnessId: "copilot",
+          action: "logout",
+          accountId: "copilot:env-token",
+        }),
+      ).rejects.toThrow(/environment variable/i);
+      await expect(
+        adapter.auth.handle({
+          harnessId: "copilot",
+          action: "logout",
+          accountId: "pat-nonexistent",
+        }),
+      ).rejects.toThrow(/does not exist/i);
+
+      expect(commandsRun.some((c) => c.args[0] === "logout")).toBe(false);
+      expect(adapter.auth.effectiveEnvironment().COPILOT_GITHUB_TOKEN).toBe(patSecret);
+      const stillPat = await adapter.auth.handle({ harnessId: "copilot", action: "status" });
+      expect(stillPat.activeAccountId).toBe(patSlotId);
+
+      // Switching to gh:* must explicitly unset ambient COPILOT_GITHUB_TOKEN / GITHUB_TOKEN / GH_TOKEN.
+      await adapter.auth.handle({
+        harnessId: "copilot",
+        action: "switchAccount",
+        accountId: "gh:github.com:octocat",
+      });
+      const envAfterGh = adapter.auth.effectiveEnvironment();
+      expect(envAfterGh.COPILOT_GITHUB_TOKEN).toBeUndefined();
+      expect(envAfterGh.GITHUB_TOKEN).toBeUndefined();
+      expect(envAfterGh.GH_TOKEN).toBeUndefined();
+
+      // Login timeout sends SIGTERM, escalates to SIGKILL, and ignores late exit(0).
+      const started = await adapter.auth.handle({
+        harnessId: "copilot",
+        action: "loginStart",
+        methodId: "copilot-device",
+      });
+      await new Promise((resolve) => setTimeout(resolve, 90));
+      expect(proc?.killedSignals).toEqual(["SIGTERM", "SIGKILL"]);
+      proc?.emit("exit", 0, null);
+      const timedOut = await adapter.auth.handle({
+        harnessId: "copilot",
+        action: "loginStatus",
+        loginId: started.activeLogin!.loginId,
+      });
+      expect(timedOut.activeLogin?.state).toBe("failed");
+      expect(timedOut.activeLogin?.error).toContain("timed out");
+    } finally {
+      await adapter.close();
     }
   });
 });

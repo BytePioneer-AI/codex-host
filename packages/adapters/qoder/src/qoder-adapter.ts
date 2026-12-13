@@ -55,7 +55,12 @@ import { QoderSessionImport } from "./qoder-session-import.js";
 import { createQoderUsageStatistics } from "./qoder-usage-statistics.js";
 
 import { QODER_RUNTIMES, qoderAuthForEnvironment, type QoderVariant } from "./qoder-runtime.js";
-import { createQoderAuth, type QoderAuthController, type QoderSpawnLogin } from "./qoder-auth.js";
+import {
+  createQoderAuth,
+  type QoderAuthController,
+  type QoderRunLogout,
+  type QoderSpawnLogin,
+} from "./qoder-auth.js";
 
 export interface QoderAdapterOptions {
   variant?: QoderVariant;
@@ -64,6 +69,7 @@ export interface QoderAdapterOptions {
   authSlotsDir?: string;
   platform?: NodeJS.Platform;
   spawnLogin?: QoderSpawnLogin;
+  runLogout?: QoderRunLogout;
   queryFactory?: QoderQueryFactory;
   forkSession?: (sessionId: string, options?: ForkSessionOptions) => Promise<ForkSessionResult>;
   getSessionMessages?: (
@@ -173,6 +179,7 @@ export class QoderAdapter implements HarnessAdapter {
           platform: this.#platform,
         }),
       ...(options.spawnLogin ? { spawnLogin: options.spawnLogin } : {}),
+      ...(options.runLogout ? { runLogout: options.runLogout } : {}),
       onAuthChanged: () => {
         this.#inspections.clear();
         this.#inFlightInspections.clear();

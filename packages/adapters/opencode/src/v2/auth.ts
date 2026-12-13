@@ -435,6 +435,8 @@ export function createOpenCodeV2Auth(config: OpenCodeV2AuthOptions): HarnessAuth
 
   let activeLogin: ActiveOAuthLogin | null = null;
   let disposed = false;
+  let oauthStartGeneration = 0;
+  const pendingConnections = new Set<V2AuthConnection>();
   const activatedByIntegration = new Map<string, string>();
   const credentialToIntegration = new Map<string, string>();
 
@@ -461,12 +463,14 @@ export function createOpenCodeV2Auth(config: OpenCodeV2AuthOptions): HarnessAuth
   }> => {
     if (disposed) throw new Error("OpenCode auth capability is closed");
     const connection = createConnection(config.serverOptions, cwd);
+    pendingConnections.add(connection);
     try {
       const client = await connection.client();
       await waitPlugins(client, cwd, startupTimeoutMs);
       if (disposed) throw new Error("OpenCode auth capability closed during startup");
       return { connection, client };
     } catch (error) {
+      pendingConnections.delete(connection);
       await connection.close().catch(() => undefined);
       throw error;
     }
@@ -481,6 +485,7 @@ export function createOpenCodeV2Auth(config: OpenCodeV2AuthOptions): HarnessAuth
     try {
       return await run(client);
     } finally {
+      pendingConnections.delete(connection);
       await connection.close().catch(() => undefined);
     }
   };
@@ -591,8 +596,49 @@ export function createOpenCodeV2Auth(config: OpenCodeV2AuthOptions): HarnessAuth
             );
           }
 
+          const startGen = ++oauthStartGeneration;
           await releaseActiveLogin({ cancelRemote: true });
-          const { connection, client } = await openReadyConnection();
+          if (disposed) return fallbackStatus("OpenCode Adapter is closed");
+          if (startGen !== oauthStartGeneration) {
+            return withClient((client) =>
+              readStatusWithClient(
+                client,
+                activeLogin ? buildActiveLoginSnapshot(activeLogin, "waiting") : undefined,
+              ),
+            ).catch(() => fallbackStatus("OpenCode OAuth sign-in was superseded"));
+          }
+
+          let connection: V2AuthConnection;
+          let client: OpenCodeClient;
+          try {
+            ({ connection, client } = await openReadyConnection());
+          } catch (error) {
+            return fallbackStatus(
+              sanitizeErrorMessage(error, "Failed to start OpenCode OAuth sign-in"),
+            );
+          }
+
+          const releaseUnadopted = async (attemptID?: string) => {
+            if (attemptID) {
+              await client.integration.oauth
+                .cancel({ integrationID, attemptID, location })
+                .catch(() => undefined);
+            }
+            pendingConnections.delete(connection);
+            await connection.close().catch(() => undefined);
+          };
+
+          if (disposed || startGen !== oauthStartGeneration) {
+            await releaseUnadopted();
+            if (disposed) return fallbackStatus("OpenCode Adapter is closed");
+            return withClient((activeClient) =>
+              readStatusWithClient(
+                activeClient,
+                activeLogin ? buildActiveLoginSnapshot(activeLogin, "waiting") : undefined,
+              ),
+            ).catch(() => fallbackStatus("OpenCode OAuth sign-in was superseded"));
+          }
+
           let createdSession: ActiveOAuthLogin | undefined;
           try {
             const answer = extractAnswerPayload(params.options, params.secrets, new Set(["label"]));
@@ -603,6 +649,17 @@ export function createOpenCodeV2Auth(config: OpenCodeV2AuthOptions): HarnessAuth
               ...(label ? { label } : {}),
               ...(answer ? { answer } : {}),
             });
+            if (disposed || startGen !== oauthStartGeneration) {
+              await releaseUnadopted(attempt.attemptID);
+              if (disposed) return fallbackStatus("OpenCode Adapter is closed");
+              return withClient((activeClient) =>
+                readStatusWithClient(
+                  activeClient,
+                  activeLogin ? buildActiveLoginSnapshot(activeLogin, "waiting") : undefined,
+                ),
+              ).catch(() => fallbackStatus("OpenCode OAuth sign-in was superseded"));
+            }
+
             const verificationUri = safeHttpUrl(attempt.url);
             const instructions = attempt.instructions
               ? clampString(attempt.instructions, 2048)
@@ -631,11 +688,14 @@ export function createOpenCodeV2Auth(config: OpenCodeV2AuthOptions): HarnessAuth
               timer: setTimeout(() => {
                 if (activeLogin === session) {
                   void releaseActiveLogin({ cancelRemote: true });
+                } else {
+                  void session.connection.close().catch(() => undefined);
                 }
               }, remainingMs),
             };
             session.timer.unref?.();
             createdSession = session;
+            pendingConnections.delete(connection);
             activeLogin = session;
 
             return await readStatusWithClient(client, buildActiveLoginSnapshot(session, "waiting"));
@@ -645,9 +705,12 @@ export function createOpenCodeV2Auth(config: OpenCodeV2AuthOptions): HarnessAuth
               if (activeLogin === createdSession) activeLogin = null;
             }
             const message = sanitizeErrorMessage(error, "Failed to start OpenCode OAuth sign-in");
-            const status = await readStatusWithClient(client, undefined, message).catch(() =>
-              fallbackStatus(message),
-            );
+            const status = disposed
+              ? fallbackStatus("OpenCode Adapter is closed")
+              : await readStatusWithClient(client, undefined, message).catch(() =>
+                  fallbackStatus(message),
+                );
+            pendingConnections.delete(connection);
             await connection.close().catch(() => undefined);
             return status;
           }
@@ -856,7 +919,11 @@ export function createOpenCodeV2Auth(config: OpenCodeV2AuthOptions): HarnessAuth
 
     async dispose(): Promise<void> {
       disposed = true;
+      oauthStartGeneration += 1;
       await releaseActiveLogin({ cancelRemote: true });
+      const inFlight = [...pendingConnections];
+      pendingConnections.clear();
+      await Promise.all(inFlight.map((conn) => conn.close().catch(() => undefined)));
     },
   };
 }

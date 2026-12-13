@@ -1142,10 +1142,15 @@ export class QwenCodeAdapter implements HarnessAdapter {
       };
     }
     const cwd = path.resolve(input.cwd);
-    const sessionEnvironment = await this.#auth.resolveEnvironment(
-      this.#environment,
-      input.environment,
-    );
+    let sessionEnvironment: NodeJS.ProcessEnv | undefined;
+    try {
+      sessionEnvironment = await this.#auth.resolveEnvironment(
+        this.#environment,
+        input.environment,
+      );
+    } catch (error) {
+      return { ok: false, error: normalizeError(error, "unavailable") };
+    }
     let initialPermissionModeId = QWEN_CODE_DEFAULT_PERMISSION_MODE_ID;
     if (input.kind === "create") {
       const requested =

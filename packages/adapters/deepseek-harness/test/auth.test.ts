@@ -187,4 +187,132 @@ describe("DeepSeekHarnessAdapter auth & .credentials.yaml atomic switching", () 
     await pluginAdapter.close();
     await adapter.close();
   });
+
+  it("handles inline refs flow mappings, preserves non-refs sections in version-less files, and backs up unslotted live keys even when slots already exist", async () => {
+    // 1. Inline flow mapping update & removal without duplicating `refs:`.
+    const flowYaml = [
+      "version: 1",
+      'refs: { DEEPSEEK_API_KEY: "sk-inline-1", OTHER_KEY: "keep-me" }',
+      "records:",
+      "  sample:",
+      "    kind: grant",
+      "",
+    ].join("\n");
+    expect(readCredentialRef(flowYaml, "DEEPSEEK_API_KEY")).toBe("sk-inline-1");
+    expect(readCredentialRef(flowYaml, "OTHER_KEY")).toBe("keep-me");
+
+    const updatedFlow = updateDshCredentialsYaml(flowYaml, "DEEPSEEK_API_KEY", "sk-inline-2")!;
+    expect(updatedFlow.match(/^refs\s*:/gmu)).toHaveLength(1);
+    expect(readCredentialRef(updatedFlow, "DEEPSEEK_API_KEY")).toBe("sk-inline-2");
+    expect(readCredentialRef(updatedFlow, "OTHER_KEY")).toBe("keep-me");
+    expect(updatedFlow).toContain("records:\n  sample:\n    kind: grant");
+
+    const removedFlow = updateDshCredentialsYaml(flowYaml, "DEEPSEEK_API_KEY", undefined)!;
+    expect(removedFlow.match(/^refs\s*:/gmu)).toHaveLength(1);
+    expect(readCredentialRef(removedFlow, "DEEPSEEK_API_KEY")).toBeUndefined();
+    expect(readCredentialRef(removedFlow, "OTHER_KEY")).toBe("keep-me");
+
+    // 2. Version-less file with non-refs section keeps `records:` at top level (not nested under refs).
+    const versionless = ["records:", "  entry:", "    DEEPSEEK_API_KEY: nested-value", ""].join(
+      "\n",
+    );
+    const updatedVersionless = updateDshCredentialsYaml(
+      versionless,
+      "DEEPSEEK_API_KEY",
+      "sk-top-level",
+    )!;
+    expect(readCredentialRef(updatedVersionless, "DEEPSEEK_API_KEY")).toBe("sk-top-level");
+    expect(updatedVersionless).toMatch(/^records:\n  entry:\n    DEEPSEEK_API_KEY: nested-value/mu);
+
+    // 3. Preserve unslotted live key when activeSlotId is unset and slots.length > 0 on both loginStart(addAsNewSlot) and switchAccount().
+    const root = await makeTempDir("cx-dsh-unslotted-");
+    const dshHome = path.join(root, ".dsh");
+    const slotsDir = path.join(root, "auth-slots");
+    const credentialsPath = path.join(dshHome, ".credentials.yaml");
+    await mkdir(dshHome, { recursive: true });
+
+    const adapter = new DeepSeekHarnessAdapter({
+      authSlotsDir: slotsDir,
+      environment: { DSH_HOME: dshHome },
+    });
+
+    try {
+      const s1 = await adapter.auth.handle({
+        harnessId,
+        action: "loginStart",
+        methodId: DSH_API_KEY_METHOD_ID,
+        options: { label: "Slot 1" },
+        secrets: { apiKey: "sk-slot-1" },
+      });
+      const id1 = s1.activeAccountId!;
+      await adapter.auth.handle({
+        harnessId,
+        action: "loginStart",
+        methodId: DSH_API_KEY_METHOD_ID,
+        addAsNewSlot: true,
+        options: { label: "Slot 2" },
+        secrets: { apiKey: "sk-slot-2" },
+      });
+      // Logout active Slot 2 -> activeSlotId is now unset while Slot 1 still exists in index.slots!
+      await adapter.auth.handle({ harnessId, action: "logout" });
+
+      // User writes a native key directly to .credentials.yaml.
+      await writeFile(
+        credentialsPath,
+        'version: 1\nrefs:\n  DEEPSEEK_API_KEY: "sk-native-unslotted-a"\n',
+        "utf8",
+      );
+
+      // loginStart({ addAsNewSlot: true }) must back up sk-native-unslotted-a before writing Slot 3.
+      const afterAdd = await adapter.auth.handle({
+        harnessId,
+        action: "loginStart",
+        methodId: DSH_API_KEY_METHOD_ID,
+        addAsNewSlot: true,
+        options: { label: "Slot 3" },
+        secrets: { apiKey: "sk-slot-3" },
+      });
+      const preserved1 = afterAdd.accounts.find((a) => a.label === "Existing DeepSeek API Key");
+      expect(preserved1).toBeDefined();
+
+      // Switch to preserved1 to prove its key was saved intact.
+      await adapter.auth.handle({
+        harnessId,
+        action: "switchAccount",
+        accountId: preserved1!.id,
+      });
+      expect(readCredentialRef(await readFile(credentialsPath, "utf8"), "DEEPSEEK_API_KEY")).toBe(
+        "sk-native-unslotted-a",
+      );
+
+      // Logout again (activeSlotId unset, slots.length > 0), write another native key, then switchAccount(id1).
+      await adapter.auth.handle({ harnessId, action: "logout" });
+      await writeFile(
+        credentialsPath,
+        'version: 1\nrefs:\n  DEEPSEEK_API_KEY: "sk-native-unslotted-b"\n',
+        "utf8",
+      );
+      const afterSwitch = await adapter.auth.handle({
+        harnessId,
+        action: "switchAccount",
+        accountId: id1,
+      });
+      const preserved2 = afterSwitch.accounts.find((a) => a.label === "Existing DeepSeek API Key");
+      expect(preserved2).toBeDefined();
+      expect(readCredentialRef(await readFile(credentialsPath, "utf8"), "DEEPSEEK_API_KEY")).toBe(
+        "sk-slot-1",
+      );
+
+      await adapter.auth.handle({
+        harnessId,
+        action: "switchAccount",
+        accountId: preserved2!.id,
+      });
+      expect(readCredentialRef(await readFile(credentialsPath, "utf8"), "DEEPSEEK_API_KEY")).toBe(
+        "sk-native-unslotted-b",
+      );
+    } finally {
+      await adapter.close();
+    }
+  });
 });

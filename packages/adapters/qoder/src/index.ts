@@ -3,7 +3,9 @@ export {
   QODER_CN_PAT_METHOD_ID,
   QODER_OAUTH_METHOD_ID,
   QODER_PAT_METHOD_ID,
+  resolveQoderCommandInvocation,
   type QoderLoginProcess,
+  type QoderRunLogout,
   type QoderSpawnLogin,
 } from "./qoder-auth.js";
 export {

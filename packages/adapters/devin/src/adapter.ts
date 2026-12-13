@@ -111,15 +111,20 @@ export class DevinAdapter implements HarnessAdapter {
   #closePromise: Promise<void> | undefined;
   readonly #accountQuota: DevinAccountQuota;
   constructor(readonly options: DevinAdapterOptions = {}) {
-    this.#accountQuota = new DevinAccountQuota({ environment: options.environment ?? process.env });
     this.#auth = createDevinAuth({
       ...(options.authSlotsDir ? { authSlotsDir: options.authSlotsDir } : {}),
       ...(options.environment ? { environment: options.environment } : {}),
       onAuthChanged: () => {
         this.#inspections.clear();
+        this.#accountQuota.invalidate();
       },
     });
     this.auth = this.#auth;
+    this.#accountQuota = new DevinAccountQuota({
+      environment: options.environment ?? process.env,
+      resolveEnvironment: () =>
+        this.#auth.resolveEnvironment(this.options.environment ?? process.env),
+    });
   }
   inspectAccount() {
     return this.#closed ? Promise.resolve(null) : this.#accountQuota.inspect();
@@ -197,8 +202,9 @@ export class DevinAdapter implements HarnessAdapter {
           };
         }
       }
-      const transport = new DevinTransport(await this.#resolveTransportOptions(cwd));
+      let transport: DevinTransport | undefined;
       try {
+        transport = new DevinTransport(await this.#resolveTransportOptions(cwd));
         const info = await transport.open();
         return {
           status: "ready",
@@ -213,7 +219,7 @@ export class DevinAdapter implements HarnessAdapter {
           error: failure,
         };
       } finally {
-        await transport.close();
+        await transport?.close();
       }
     })();
     // Keep results, including failures, until explicit refresh or Adapter shutdown.
@@ -233,7 +239,6 @@ export class DevinAdapter implements HarnessAdapter {
       input.permissionModeId !== "bypass"
     )
       return rejected("invalidRequest", "unattended-full-access requires Devin bypass mode");
-    const options = await this.#resolveTransportOptions(input.cwd, input.environment);
     let transport: DevinTransport | undefined;
     let session: DevinSession | undefined;
     try {
@@ -241,6 +246,7 @@ export class DevinAdapter implements HarnessAdapter {
       if (input.kind === "fork" || input.kind === "rollbackLastTurn") {
         ({ transport, info } = await this.#derive(input));
       } else {
+        const options = await this.#resolveTransportOptions(input.cwd, input.environment);
         transport = new DevinTransport(options);
         info = await transport.open(
           input.kind === "resume" ? input.nativeRef.nativeSessionId : undefined,

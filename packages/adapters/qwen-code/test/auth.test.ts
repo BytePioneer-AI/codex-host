@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -192,5 +192,34 @@ describe("QwenCodeAdapter auth", () => {
     expect(loggedOut.accounts).toEqual([]);
 
     await adapter.close();
+  });
+
+  it("returns { ok: false, error } from open() when active auth slot payload is missing or corrupted", async () => {
+    const root = await makeTempDir("cx-qwen-open-err-");
+    const slotsDir = path.join(root, "auth-slots");
+    const adapter = new QwenCodeAdapter(
+      { authSlotsDir: slotsDir, environment: {} },
+      { createTransport: () => createFakeTransport() },
+    );
+
+    try {
+      const slot = await adapter.auth.handle({
+        harnessId,
+        action: "loginStart",
+        methodId: QWEN_API_KEY_METHOD_ID,
+        options: { preset: "bailian-token-plan", label: "Corrupt Me" },
+        secrets: { apiKey: "sk-corrupt-test" },
+      });
+      await writeFile(
+        path.join(slotsDir, "qwen-code", "slots", slot.activeAccountId!, "payload.json"),
+        "{bad-json",
+        "utf8",
+      );
+
+      const res = await adapter.open({ kind: "create", cwd: root });
+      expect(res.ok).toBe(false);
+    } finally {
+      await adapter.close();
+    }
   });
 });

@@ -401,4 +401,111 @@ describe("OpenCode v2 auth capability", () => {
     await v2Adapter.close();
     expect(mock.createdConnections[0]?.close).toHaveBeenCalledTimes(1);
   });
+
+  it("closes V2Connection servers without leaking on dispose() or overlapping OAuth loginStart calls", async () => {
+    // 1. dispose() during client.integration.oauth.connect() closes the foreground server immediately and cancels the attempt.
+    const mock1 = makeMockSdk(sampleIntegrations);
+    let resolveConnect!: (value: unknown) => void;
+    let markConnectEntered!: () => void;
+    const connectEntered = new Promise<void>((resolve) => {
+      markConnectEntered = resolve;
+    });
+    mock1.client.integration.oauth.connect.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveConnect = resolve;
+          markConnectEntered();
+        }) as never,
+    );
+    const auth1 = createOpenCodeV2Auth({
+      serverOptions: {},
+      cwd: "/workspace",
+      createConnection: mock1.createConnection,
+    });
+    const pending1 = auth1.handle({
+      harnessId,
+      action: "loginStart",
+      methodId: "oauth:anthropic:browser",
+    });
+    await connectEntered;
+    expect(mock1.createdConnections).toHaveLength(1);
+    const disposePromise = auth1.dispose?.();
+    resolveConnect({
+      location: { directory: "/workspace" },
+      data: {
+        attemptID: "attempt-disposed",
+        url: "https://auth.example.com/oauth/anthropic",
+        instructions: "Open URL",
+        mode: "auto",
+        time: { created: Date.now(), expires: Date.now() + 60_000 },
+      },
+    });
+    await Promise.all([pending1, disposePromise]);
+    expect(mock1.createdConnections[0]?.close).toHaveBeenCalled();
+
+    // 2. Overlapping OAuth loginStart calls supersede the earlier one and close its connection.
+    const mock2 = makeMockSdk(sampleIntegrations);
+    let resolveFirstConnect!: (value: unknown) => void;
+    let markFirstEntered!: () => void;
+    const firstEntered = new Promise<void>((resolve) => {
+      markFirstEntered = resolve;
+    });
+    let callIdx = 0;
+    mock2.client.integration.oauth.connect.mockImplementation((input) => {
+      callIdx += 1;
+      if (callIdx === 1) {
+        return new Promise((resolve) => {
+          resolveFirstConnect = resolve;
+          markFirstEntered();
+        }) as never;
+      }
+      return Promise.resolve({
+        location: { directory: "/workspace" },
+        data: {
+          attemptID: `attempt-second-${input.integrationID}`,
+          url: "https://auth.example.com/oauth/second",
+          instructions: "Second attempt",
+          mode: "auto" as const,
+          time: { created: Date.now(), expires: Date.now() + 60_000 },
+        },
+      });
+    });
+
+    const auth2 = createOpenCodeV2Auth({
+      serverOptions: {},
+      cwd: "/workspace",
+      createConnection: mock2.createConnection,
+    });
+    const firstStart = auth2.handle({
+      harnessId,
+      action: "loginStart",
+      methodId: "oauth:anthropic:browser",
+    });
+    await firstEntered;
+    const secondStart = await auth2.handle({
+      harnessId,
+      action: "loginStart",
+      methodId: "oauth:anthropic:code-flow",
+    });
+    expect(secondStart.activeLogin?.loginId).toBe("attempt-second-anthropic");
+
+    resolveFirstConnect({
+      location: { directory: "/workspace" },
+      data: {
+        attemptID: "attempt-first-stale",
+        url: "https://auth.example.com/oauth/first",
+        instructions: "First stale attempt",
+        mode: "auto",
+        time: { created: Date.now(), expires: Date.now() + 60_000 },
+      },
+    });
+    await firstStart;
+
+    expect(mock2.createdConnections).toHaveLength(2);
+    expect(mock2.createdConnections[0]?.close).toHaveBeenCalledTimes(1);
+    expect(mock2.createdConnections[1]?.close).not.toHaveBeenCalled();
+
+    await auth2.dispose?.();
+    expect(mock2.createdConnections[1]?.close).toHaveBeenCalledTimes(1);
+  });
 });

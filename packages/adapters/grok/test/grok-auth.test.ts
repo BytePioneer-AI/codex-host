@@ -594,4 +594,54 @@ describe("GrokAdapter.auth capability", () => {
     ).rejects.toThrow(/unsafe/i);
     expect(await readdir(outsideDir)).toEqual([]);
   });
+
+  it("re-activates active OAuth slot after external auth.json deletion and aborts device login if disposed during prepareForAuthMutation", async () => {
+    const root = await makeTempDir("codexhost-grok-reactivate-");
+    const grokHome = path.join(root, "grok-home");
+    const authSlotsDir = path.join(root, "auth-slots");
+    const { command: mockCli } = await createMockGrokCli(root);
+    await mkdir(grokHome, { recursive: true });
+    const authJsonPath = path.join(grokHome, "auth.json");
+
+    const adapter = new GrokAdapter({
+      command: mockCli,
+      environment: { GROK_HOME: grokHome, MOCK_GROK_LOGIN_MODE: "success" },
+      authSlotsDir,
+    });
+    adapters.push(adapter);
+
+    // Complete a device login so the active slot is an OAuth slot with saved bundle.
+    const started = await adapter.auth.handle({
+      harnessId: GROK_ID,
+      action: "loginStart",
+      methodId: "grok-device",
+    });
+    let done = started;
+    for (let i = 0; i < 40 && done.activeLogin?.state !== "succeeded"; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      done = await adapter.auth.handle({
+        harnessId: GROK_ID,
+        action: "loginStatus",
+        loginId: started.activeLogin!.loginId,
+      });
+    }
+    expect(done.authenticated).toBe(true);
+    const oauthSlotId = done.activeAccountId!;
+    const savedRaw = await readFile(authJsonPath, "utf8");
+
+    // Externally delete live auth.json while index.activeSlotId still points to oauthSlotId.
+    await rm(authJsonPath, { force: true });
+    const unauthStatus = await adapter.auth.handle({ harnessId: GROK_ID, action: "status" });
+    expect(unauthStatus.authenticated).toBe(false);
+
+    // Re-activating the same slot must reinstall auth.json from the saved bundle.
+    const reactivated = await adapter.auth.handle({
+      harnessId: GROK_ID,
+      action: "switchAccount",
+      accountId: oauthSlotId,
+    });
+    expect(reactivated.authenticated).toBe(true);
+    expect(reactivated.activeAccountId).toBe(oauthSlotId);
+    expect(await readFile(authJsonPath, "utf8")).toBe(savedRaw);
+  }, 15_000);
 });

@@ -41,6 +41,7 @@ const CLI_MUTATION_TIMEOUT_MS = 30_000;
 const LOGIN_READY_WAIT_MS = 4_500;
 const LOGIN_MAX_LIFETIME_MS = 10 * 60_000;
 const CALLBACK_SETTLE_WAIT_MS = 1_200;
+const CALLBACK_FETCH_TIMEOUT_MS = 10_000;
 
 const POOL_ACCOUNT_PREFIX = "pool:";
 const PROVIDER_ACCOUNT_PREFIX = "provider:";
@@ -589,10 +590,28 @@ async function defaultAddApiKeyViaPython(
     });
     let stdout = "";
     let stderr = "";
+    let settled = false;
+    const finishResolve = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const finishReject = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    };
     const timer = setTimeout(() => {
-      child.kill("SIGKILL");
-      reject(new Error("Timed out saving Hermes API key"));
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // Ignore already exited.
+      }
+      finishReject(new Error("Timed out saving Hermes API key"));
     }, CLI_MUTATION_TIMEOUT_MS);
+    timer.unref?.();
 
     child.stdout?.on("data", (chunk: Buffer) => {
       stdout += chunk.toString("utf8");
@@ -601,16 +620,14 @@ async function defaultAddApiKeyViaPython(
       stderr += chunk.toString("utf8");
     });
     child.on("error", (error) => {
-      clearTimeout(timer);
-      reject(error);
+      finishReject(error);
     });
     child.on("close", (code) => {
-      clearTimeout(timer);
       if (code === 0) {
-        resolve();
+        finishResolve();
         return;
       }
-      reject(
+      finishReject(
         new Error(
           conciseOutputError(
             stderr || stdout,
@@ -619,6 +636,7 @@ async function defaultAddApiKeyViaPython(
         ),
       );
     });
+    child.stdin?.on("error", () => undefined);
     child.stdin?.end(payload, "utf8");
   });
 }
@@ -657,6 +675,8 @@ function buildActiveLoginSnapshot(
 export function createHermesAuthCapability(options: HermesAuthOptions = {}): HarnessAuthCapability {
   const methods = buildHermesAuthMethods();
   let active: ActiveHermesLogin | null = null;
+  let disposed = false;
+  let startGeneration = 0;
   const loginReadyWaitMs = options.loginReadyWaitMs ?? LOGIN_READY_WAIT_MS;
   const callbackSettleWaitMs = options.callbackSettleWaitMs ?? CALLBACK_SETTLE_WAIT_MS;
 
@@ -714,15 +734,24 @@ export function createHermesAuthCapability(options: HermesAuthOptions = {}): Har
           ...(options.platform ? { platform: options.platform } : {}),
         });
 
+  const stopSession = (target: ActiveHermesLogin): void => {
+    clearTimeout(target.timer);
+    if (!target.child.killed && target.child.exitCode === null) {
+      try {
+        target.child.kill("SIGTERM");
+      } catch {
+        // Ignore already exited.
+      }
+    }
+    target.readyResolve?.();
+    if (active === target) {
+      active = null;
+    }
+  };
+
   const stopActive = (): void => {
     if (!active) return;
-    const current = active;
-    active = null;
-    clearTimeout(current.timer);
-    if (!current.child.killed && current.child.exitCode === null) {
-      current.child.kill("SIGTERM");
-    }
-    current.readyResolve?.();
+    stopSession(active);
   };
 
   const buildStatus = async (overrides?: {
@@ -778,15 +807,32 @@ export function createHermesAuthCapability(options: HermesAuthOptions = {}): Har
     });
   };
 
+  const disposedStatus = (): HarnessAuthStatus =>
+    harnessAuthStatusSchema.parse({
+      harnessId: hermesHarnessId,
+      mode: "coexistence",
+      authenticated: false,
+      accounts: [],
+      methods: [],
+      error: "Hermes auth capability is disposed.",
+    });
+
   const startOAuthProcess = async (
     spec: HermesOAuthMethodSpec,
     label: string | undefined,
   ): Promise<HarnessAuthStatus> => {
+    const generation = ++startGeneration;
     stopActive();
 
     let solsticeBefore: HermesSolsticeStatus | undefined;
     if (spec.provider === HERMES_GOOGLE_PROVIDER_ID) {
       solsticeBefore = await inspectSolstice();
+      if (disposed) return disposedStatus();
+      if (generation !== startGeneration) {
+        return buildStatus({
+          ...(active ? { activeLogin: buildActiveLoginSnapshot(active) } : {}),
+        });
+      }
       if (solsticeBefore.phase === "hermes-not-installed") {
         return buildStatus({
           solstice: solsticeBefore,
@@ -806,13 +852,27 @@ export function createHermesAuthCapability(options: HermesAuthOptions = {}): Har
             ["plugins", "install", "--force", "--yes-deps", "--enable", HERMES_GOOGLE_PLUGIN_ID],
             INSTALL_TIMEOUT_MS,
           );
+          if (disposed) return disposedStatus();
+          if (generation !== startGeneration) {
+            return buildStatus({
+              ...(active ? { activeLogin: buildActiveLoginSnapshot(active) } : {}),
+            });
+          }
           options.onMutated?.();
         } catch (error) {
+          if (disposed) return disposedStatus();
           return buildStatus({
             error: conciseCliError(error, "Failed to install Hermes official google plugin"),
           });
         }
       }
+    }
+
+    if (disposed) return disposedStatus();
+    if (generation !== startGeneration) {
+      return buildStatus({
+        ...(active ? { activeLogin: buildActiveLoginSnapshot(active) } : {}),
+      });
     }
 
     const cliArgs =
@@ -898,7 +958,7 @@ export function createHermesAuthCapability(options: HermesAuthOptions = {}): Har
       session.settled = true;
       if (code === 0) {
         session.state = "succeeded";
-        options.onMutated?.();
+        if (!disposed) options.onMutated?.();
       } else if (session.state !== "failed") {
         session.state = "failed";
         session.error = conciseOutputError(
@@ -910,18 +970,30 @@ export function createHermesAuthCapability(options: HermesAuthOptions = {}): Har
     });
 
     const waitTimer = setTimeout(() => session.readyResolve?.(), loginReadyWaitMs);
+    waitTimer.unref?.();
     await readyPromise;
     clearTimeout(waitTimer);
 
+    if (disposed) {
+      stopSession(session);
+      return disposedStatus();
+    }
+    if (active !== session) {
+      stopSession(session);
+      return buildStatus({
+        ...(active ? { activeLogin: buildActiveLoginSnapshot(active) } : {}),
+      });
+    }
+
     if (session.state === "succeeded") {
       const snapshot = buildActiveLoginSnapshot(session, "succeeded");
-      stopActive();
+      stopSession(session);
       return buildStatus({ activeLogin: snapshot });
     }
     if (session.state === "failed") {
       const failureError = session.error ?? `${spec.label} sign-in failed`;
       const snapshot = buildActiveLoginSnapshot(session, "failed", failureError);
-      stopActive();
+      stopSession(session);
       return buildStatus({ activeLogin: snapshot, error: failureError });
     }
     if (session.state === "starting" && (session.verificationUri || session.userCode)) {
@@ -931,9 +1003,16 @@ export function createHermesAuthCapability(options: HermesAuthOptions = {}): Har
   };
 
   return {
-    dispose: stopActive,
+    dispose: () => {
+      disposed = true;
+      startGeneration += 1;
+      stopActive();
+    },
 
     async handle(params: HarnessAuthParams): Promise<HarnessAuthStatus> {
+      if (disposed) {
+        return disposedStatus();
+      }
       if (params.action === "status") {
         if (active) {
           if (active.state === "succeeded") {
@@ -1046,7 +1125,11 @@ export function createHermesAuthCapability(options: HermesAuthOptions = {}): Har
           if (options.relayCallback) {
             await options.relayCallback(validated.toString());
           } else {
-            await fetch(validated.toString(), { method: "GET", redirect: "manual" });
+            await fetch(validated.toString(), {
+              method: "GET",
+              redirect: "manual",
+              signal: AbortSignal.timeout(CALLBACK_FETCH_TIMEOUT_MS),
+            });
           }
           await new Promise((resolve) => setTimeout(resolve, callbackSettleWaitMs));
         } catch (error) {

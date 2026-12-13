@@ -722,6 +722,9 @@ export class GrokAuthCapability implements HarnessAuthCapability {
     this.#lastTerminalLogin = null;
 
     await this.#deps.prepareForAuthMutation();
+    if (this.#disposed) {
+      throw new Error("Grok Auth capability is disposed");
+    }
     const baseEnv = this.#deps.environment();
     const executable = this.#deps.resolveExecutable(baseEnv);
     const grokHome = this.#grokHome(baseEnv);
@@ -731,6 +734,9 @@ export class GrokAuthCapability implements HarnessAuthCapability {
       const captured = this.#store
         ? await this.#store.withLock(() => this.#captureCurrentSlotUnlocked())
         : await this.#captureCurrentSlotUnlocked();
+      if (this.#disposed) {
+        throw new Error("Grok Auth capability is disposed");
+      }
       preLoginBackup = captured.liveBackup;
       if (preLoginBackup) {
         await removeLiveGrokAuthJson(grokHome);
@@ -748,9 +754,19 @@ export class GrokAuthCapability implements HarnessAuthCapability {
           liveBackup: await readLiveGrokAuthJson(grokHome).catch(() => null),
         };
       });
+      if (this.#disposed) {
+        throw new Error("Grok Auth capability is disposed");
+      }
       preLoginBackup = captured.liveBackup;
     } else {
       preLoginBackup = await readLiveGrokAuthJson(grokHome).catch(() => null);
+    }
+
+    if (this.#disposed) {
+      if (params.addAsNewSlot && preLoginBackup) {
+        await installLiveGrokAuthJson(grokHome, preLoginBackup).catch(() => undefined);
+      }
+      throw new Error("Grok Auth capability is disposed");
     }
 
     const childEnv: NodeJS.ProcessEnv = {
@@ -1024,10 +1040,24 @@ export class GrokAuthCapability implements HarnessAuthCapability {
 
     await this.#store.withLock(async () => {
       const index = await this.#store!.readIndex();
-      if (!index.slots.some((slot) => slot.id === accountId)) {
+      const targetSlot = index.slots.find((slot) => slot.id === accountId);
+      if (!targetSlot) {
         throw new Error(`Grok Account slot '${accountId}' does not exist`);
       }
       if (index.activeSlotId === accountId) {
+        if (targetSlot.authKind === "oauth") {
+          const liveAuth = await readLiveGrokAuthJson(grokHome);
+          if (!liveAuth) {
+            const files = await this.#store!.readSlotFiles(accountId);
+            const authJson = files[AUTH_JSON_FILE];
+            if (!authJson) {
+              throw new Error(`Grok OAuth slot '${accountId}' is missing auth.json`);
+            }
+            await installLiveGrokAuthJson(grokHome, authJson);
+            this.#overlayLoadPromise = Promise.resolve();
+            this.#runtimeOverlay = { suppressEnvApiKeys: true };
+          }
+        }
         return;
       }
       const activeSlot = index.activeSlotId

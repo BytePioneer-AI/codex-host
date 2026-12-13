@@ -1,5 +1,6 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { promisify } from "node:util";
 
 import {
   createAuthSlotStore,
@@ -25,8 +26,11 @@ export const MINIMAX_OAUTH_METHOD_ID = "minimax-oauth";
 
 export type MiniMaxRegion = "cn" | "global";
 
+const execFileAsync = promisify(execFile);
+
 const INITIAL_URL_WAIT_MS = 1_500;
 const LOGIN_TIMEOUT_MS = 10 * 60_000;
+const LOGOUT_TIMEOUT_MS = 10_000;
 const KILL_GRACE_MS = 1_500;
 const ANSI_ESCAPE = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/gu;
 const URL_PATTERN = /https?:\/\/[^\s"'<>)\]]+/giu;
@@ -50,6 +54,12 @@ export type MiniMaxSpawnLogin = (
   options: { env: NodeJS.ProcessEnv },
 ) => MiniMaxLoginProcess;
 
+export type MiniMaxRunLogout = (
+  invocation: Invocation,
+  args: string[],
+  options: { env: NodeJS.ProcessEnv },
+) => Promise<void>;
+
 interface ActiveMiniMaxLogin {
   readonly loginId: string;
   readonly methodId: string;
@@ -59,11 +69,13 @@ interface ActiveMiniMaxLogin {
   verificationUri?: string;
   error?: string;
   cancelled: boolean;
+  timedOut: boolean;
   exited: boolean;
   readonly urlReady: Promise<void>;
   resolveUrlReady: () => void;
   readonly finished: Promise<void>;
   ttlTimer?: ReturnType<typeof setTimeout> | undefined;
+  killTimer?: ReturnType<typeof setTimeout> | undefined;
 }
 
 const REGION_OPTIONS = [
@@ -182,7 +194,8 @@ function slotToAccount(
     authKind: slot.authKind,
     active,
     removable: true,
-    switchable: !active,
+    // Native mcode OAuth credentials are not captured into per-slot snapshots, so only API-key slots are switchable.
+    switchable: !active && slot.authKind !== "oauth",
     ...(slot.cachedQuotaSummary ? { cachedQuotaSummary: slot.cachedQuotaSummary } : {}),
     updatedAt: slot.updatedAt,
   };
@@ -201,13 +214,29 @@ function defaultSpawnLogin(
   });
 }
 
+async function defaultRunLogout(
+  invocation: Invocation,
+  args: string[],
+  options: { env: NodeJS.ProcessEnv },
+): Promise<void> {
+  await execFileAsync(invocation.executable, [...invocation.args, ...args], {
+    env: options.env,
+    timeout: LOGOUT_TIMEOUT_MS,
+    maxBuffer: 256 * 1024,
+    windowsHide: true,
+  });
+}
+
 export interface MiniMaxAuthOptions {
   readonly authSlotsDir?: string;
   readonly environment: NodeJS.ProcessEnv;
   readonly resolveInvocation: () => Invocation;
   readonly spawnLogin?: MiniMaxSpawnLogin;
+  readonly runLogout?: MiniMaxRunLogout;
   readonly onAuthChanged?: () => void;
   readonly now?: () => Date;
+  readonly loginTimeoutMs?: number;
+  readonly killGraceMs?: number;
 }
 
 export interface MiniMaxAuthController extends HarnessAuthCapability {
@@ -220,6 +249,9 @@ export interface MiniMaxAuthController extends HarnessAuthCapability {
 export function createMiniMaxAuth(options: MiniMaxAuthOptions): MiniMaxAuthController {
   const now = options.now ?? (() => new Date());
   const spawnLogin = options.spawnLogin ?? defaultSpawnLogin;
+  const runLogout = options.runLogout ?? defaultRunLogout;
+  const loginTimeoutMs = options.loginTimeoutMs ?? LOGIN_TIMEOUT_MS;
+  const killGraceMs = options.killGraceMs ?? KILL_GRACE_MS;
   const store: AuthSlotStore | undefined = options.authSlotsDir
     ? createAuthSlotStore({
         harnessId: HARNESS_ID,
@@ -229,6 +261,7 @@ export function createMiniMaxAuth(options: MiniMaxAuthOptions): MiniMaxAuthContr
     : undefined;
 
   let activeLogin: ActiveMiniMaxLogin | undefined;
+  const runningLogins = new Set<ActiveMiniMaxLogin>();
 
   const requireStore = (): AuthSlotStore => {
     if (!store) {
@@ -307,37 +340,40 @@ export function createMiniMaxAuth(options: MiniMaxAuthOptions): MiniMaxAuthContr
     });
   };
 
-  const cancelRunningLogin = async (expectedLoginId?: string): Promise<void> => {
-    const current = activeLogin;
-    if (!current) return;
-    if (expectedLoginId && current.loginId !== expectedLoginId) return;
-    current.cancelled = true;
-    if (current.ttlTimer) {
-      clearTimeout(current.ttlTimer);
-      current.ttlTimer = undefined;
+  const terminateLogin = async (target: ActiveMiniMaxLogin): Promise<void> => {
+    target.cancelled = true;
+    if (target.ttlTimer) {
+      clearTimeout(target.ttlTimer);
+      target.ttlTimer = undefined;
     }
-    activeLogin = undefined;
-    if (!current.exited) {
+    if (target.killTimer) {
+      clearTimeout(target.killTimer);
+      target.killTimer = undefined;
+    }
+    if (activeLogin === target) {
+      activeLogin = undefined;
+    }
+    if (!target.exited) {
       try {
-        current.child.kill("SIGTERM");
+        target.child.kill("SIGTERM");
       } catch {
         // Already exited.
       }
       let escalateTimer: ReturnType<typeof setTimeout> | undefined;
       try {
         await Promise.race([
-          current.finished,
+          target.finished,
           new Promise<void>((resolve) => {
             escalateTimer = setTimeout(() => {
-              if (!current.exited) {
+              if (!target.exited) {
                 try {
-                  current.child.kill("SIGKILL");
+                  target.child.kill("SIGKILL");
                 } catch {
                   // Ignore already exited.
                 }
               }
               resolve();
-            }, KILL_GRACE_MS);
+            }, killGraceMs);
             escalateTimer.unref?.();
           }),
         ]);
@@ -345,7 +381,23 @@ export function createMiniMaxAuth(options: MiniMaxAuthOptions): MiniMaxAuthContr
         clearTimeout(escalateTimer);
       }
     }
-    current.resolveUrlReady();
+    target.resolveUrlReady();
+  };
+
+  const cancelRunningLogin = async (expectedLoginId?: string): Promise<void> => {
+    if (expectedLoginId) {
+      const target =
+        activeLogin?.loginId === expectedLoginId
+          ? activeLogin
+          : [...runningLogins].find((entry) => entry.loginId === expectedLoginId);
+      if (target) {
+        await terminateLogin(target);
+      }
+      return;
+    }
+    const targets = new Set<ActiveMiniMaxLogin>(runningLogins);
+    if (activeLogin) targets.add(activeLogin);
+    await Promise.all([...targets].map((target) => terminateLogin(target)));
   };
 
   const resolveEnvironment = async (
@@ -419,13 +471,16 @@ export function createMiniMaxAuth(options: MiniMaxAuthOptions): MiniMaxAuthContr
       child,
       state: "starting",
       cancelled: false,
+      timedOut: false,
       exited: false,
       urlReady,
       resolveUrlReady,
       finished,
     };
+    runningLogins.add(login);
     login.ttlTimer = setTimeout(() => {
-      if (activeLogin === login && !login.cancelled && !login.exited) {
+      if (activeLogin === login && !login.cancelled && !login.exited && !login.timedOut) {
+        login.timedOut = true;
         login.state = "failed";
         login.error = "MiniMax Code OAuth login timed out";
         try {
@@ -433,9 +488,19 @@ export function createMiniMaxAuth(options: MiniMaxAuthOptions): MiniMaxAuthContr
         } catch {
           // Ignore already exited.
         }
+        login.killTimer = setTimeout(() => {
+          if (!login.exited) {
+            try {
+              login.child.kill("SIGKILL");
+            } catch {
+              // Ignore already exited.
+            }
+          }
+        }, killGraceMs);
+        login.killTimer.unref?.();
         login.resolveUrlReady();
       }
-    }, LOGIN_TIMEOUT_MS);
+    }, loginTimeoutMs);
     login.ttlTimer.unref?.();
     activeLogin = login;
 
@@ -455,13 +520,27 @@ export function createMiniMaxAuth(options: MiniMaxAuthOptions): MiniMaxAuthContr
     child.stdout?.on("data", (chunk: Buffer | string) => inspectOutput(String(chunk), false));
     child.stderr?.on("data", (chunk: Buffer | string) => inspectOutput(String(chunk), true));
 
-    child.once("error", (error) => {
-      login.exited = true;
+    const cleanupTimers = (): void => {
       if (login.ttlTimer) {
         clearTimeout(login.ttlTimer);
         login.ttlTimer = undefined;
       }
-      if (login.cancelled) {
+      if (login.killTimer) {
+        clearTimeout(login.killTimer);
+        login.killTimer = undefined;
+      }
+      runningLogins.delete(login);
+    };
+
+    child.once("error", (error) => {
+      login.exited = true;
+      cleanupTimers();
+      if (
+        login.cancelled ||
+        login.timedOut ||
+        login.state === "succeeded" ||
+        login.state === "failed"
+      ) {
         login.resolveUrlReady();
         resolveFinished();
         return;
@@ -474,36 +553,44 @@ export function createMiniMaxAuth(options: MiniMaxAuthOptions): MiniMaxAuthContr
 
     child.once("exit", (code, signal) => {
       login.exited = true;
-      if (login.ttlTimer) {
-        clearTimeout(login.ttlTimer);
-        login.ttlTimer = undefined;
-      }
-      if (login.cancelled) {
+      cleanupTimers();
+      if (
+        login.cancelled ||
+        login.timedOut ||
+        login.state === "succeeded" ||
+        login.state === "failed"
+      ) {
         login.resolveUrlReady();
         resolveFinished();
         return;
       }
       if (code === 0) {
         const finish = store
-          ? store.upsertSlot(
-              {
+          ? store.withLock(async () => {
+              const index = await store.readIndex();
+              const nextSlots = index.slots.filter((slot) => slot.authKind !== "oauth");
+              nextSlots.push({
                 id: `oauth-${region}`,
                 label: region === "cn" ? "MiniMax OAuth (CN)" : "MiniMax OAuth (Global)",
                 provider: region === "cn" ? "MiniMax CN" : "MiniMax Global",
                 authKind: "oauth",
                 extra: { region },
                 updatedAt: now().toISOString(),
-              },
-              { setActive: true },
-            )
+              });
+              await store.writeIndex({
+                schemaVersion: 1,
+                activeSlotId: `oauth-${region}`,
+                slots: nextSlots,
+              });
+            })
           : Promise.resolve();
         void finish
           .then(() => {
             options.onAuthChanged?.();
-            if (!login.cancelled) login.state = "succeeded";
+            if (!login.cancelled && !login.timedOut) login.state = "succeeded";
           })
           .catch((err: unknown) => {
-            if (!login.cancelled) {
+            if (!login.cancelled && !login.timedOut) {
               login.state = "failed";
               login.error = sanitizeLoginError(
                 err instanceof Error ? err.message : String(err),
@@ -616,6 +703,13 @@ export function createMiniMaxAuth(options: MiniMaxAuthOptions): MiniMaxAuthContr
     if (params.action === "switchAccount") {
       await cancelRunningLogin();
       const activeStore = requireStore();
+      const index = await activeStore.readIndex();
+      const targetSlot = index.slots.find((slot) => slot.id === params.accountId);
+      if (targetSlot?.authKind === "oauth") {
+        throw new Error(
+          "MiniMax Code OAuth credentials are managed natively by mcode and cannot be switched as saved slots; run MiniMax OAuth login instead",
+        );
+      }
       await activeStore.setActiveSlot(params.accountId);
       options.onAuthChanged?.();
       return buildStatus(undefined);
@@ -625,8 +719,27 @@ export function createMiniMaxAuth(options: MiniMaxAuthOptions): MiniMaxAuthContr
       const activeStore = requireStore();
       const index = await activeStore.readIndex();
       const targetId = params.accountId ?? index.activeSlotId;
-      if (targetId && index.slots.some((slot) => slot.id === targetId)) {
-        await activeStore.deleteSlot(targetId);
+      const targetSlot = targetId ? index.slots.find((slot) => slot.id === targetId) : undefined;
+      const shouldClearNativeOAuth =
+        targetSlot?.authKind === "oauth" || (!params.accountId && !index.activeSlotId);
+      if (shouldClearNativeOAuth) {
+        const invocation = options.resolveInvocation();
+        const logoutEnv: NodeJS.ProcessEnv = { ...options.environment };
+        delete logoutEnv.MCODE_PROVIDER_API_KEY;
+        delete logoutEnv.MINIMAX_API_KEY;
+        try {
+          await runLogout(invocation, ["logout"], { env: logoutEnv });
+        } catch (error) {
+          throw new Error(
+            sanitizeLoginError(
+              error instanceof Error ? error.message : String(error),
+              "Failed to clear native MiniMax Code OAuth credentials",
+            ),
+          );
+        }
+      }
+      if (targetSlot) {
+        await activeStore.deleteSlot(targetSlot.id);
       } else if (!params.accountId && index.activeSlotId) {
         await activeStore.setActiveSlot(undefined);
       }

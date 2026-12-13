@@ -519,9 +519,7 @@ export function createPiAuthCapability(options: PiAuthOptions = {}): HarnessAuth
       const rawType = typeof entry.type === "string" ? entry.type : "unknown";
       const authKind = rawType === "oauth" || rawType === "api_key" ? rawType : "unknown";
       const email = extractSanitizedEmailFromOAuth(entry);
-      const isOwnedImport =
-        ownedImports.has(providerId) ||
-        (typeof entry.codexhostImportId === "string" && entry.codexhostImportId.length > 0);
+      const isOwnedImport = ownedImports.has(providerId);
       const importLabel = ownedImports.get(providerId);
       const id = isOwnedImport
         ? clampString(`${IMPORT_ACCOUNT_PREFIX}${providerId}`, 256)
@@ -630,6 +628,16 @@ export function createPiAuthCapability(options: PiAuthOptions = {}): HarnessAuth
               error,
               "Pi in-app authentication requires an npm-installed @earendil-works/pi-coding-agent package.",
             ),
+          });
+        }
+        if (disposed) {
+          return harnessAuthStatusSchema.parse({
+            harnessId: piHarnessId,
+            mode: "coexistence",
+            authenticated: false,
+            accounts: [],
+            methods: [],
+            error: "Pi Adapter is closed",
           });
         }
 
@@ -948,13 +956,18 @@ export function createPiAuthCapability(options: PiAuthOptions = {}): HarnessAuth
       }
 
       const ownedImports = await readOwnedImportNames();
-      const strippedImportName = accountId.startsWith(IMPORT_ACCOUNT_PREFIX)
+      const prefixedImportName = accountId.startsWith(IMPORT_ACCOUNT_PREFIX)
         ? accountId.slice(IMPORT_ACCOUNT_PREFIX.length).trim()
+        : undefined;
+      const ownedImportName = prefixedImportName
+        ? ownedImports.has(prefixedImportName)
+          ? prefixedImportName
+          : undefined
         : ownedImports.has(accountId)
           ? accountId
           : undefined;
 
-      if (strippedImportName) {
+      if (ownedImportName) {
         if (!options.credentialImports) {
           return buildStatus({
             error:
@@ -962,18 +975,21 @@ export function createPiAuthCapability(options: PiAuthOptions = {}): HarnessAuth
           });
         }
         try {
-          await options.credentialImports.remove(strippedImportName);
+          await options.credentialImports.remove(ownedImportName);
           options.onMutated?.();
           return await buildStatus();
         } catch (error) {
           return buildStatus({
             error: sanitizeErrorMessage(
               error,
-              `Failed to remove imported Pi account '${strippedImportName}'`,
+              `Failed to remove imported Pi account '${ownedImportName}'`,
             ),
           });
         }
       }
+
+      // If ownership was dropped from ownedImports, fall back to runtime.logout() with the provider key.
+      const logoutTargetId = prefixedImportName || accountId;
 
       let loaded: { backend: PiAuthStorageBackend; runtime: PiModelRuntimeLike };
       try {
@@ -986,16 +1002,29 @@ export function createPiAuthCapability(options: PiAuthOptions = {}): HarnessAuth
           ),
         });
       }
+      if (disposed) {
+        return harnessAuthStatusSchema.parse({
+          harnessId: piHarnessId,
+          mode: "coexistence",
+          authenticated: false,
+          accounts: [],
+          methods: [],
+          error: "Pi Adapter is closed",
+        });
+      }
 
       try {
         const controller = new AbortController();
-        await loaded.runtime.logout(accountId, { signal: controller.signal });
+        await loaded.runtime.logout(logoutTargetId, { signal: controller.signal });
         options.onMutated?.();
         return await buildStatus({ loaded });
       } catch (error) {
         return buildStatus({
           loaded,
-          error: sanitizeErrorMessage(error, `Failed to sign out of Pi provider '${accountId}'`),
+          error: sanitizeErrorMessage(
+            error,
+            `Failed to sign out of Pi provider '${logoutTargetId}'`,
+          ),
         });
       }
     },

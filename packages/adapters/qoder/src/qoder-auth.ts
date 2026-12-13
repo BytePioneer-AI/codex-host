@@ -1,5 +1,6 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { promisify } from "node:util";
 
 import {
   createAuthSlotStore,
@@ -24,10 +25,14 @@ export const QODER_PAT_METHOD_ID = "qoder-pat";
 export const QODER_CN_PAT_METHOD_ID = "qoder-cn-pat";
 export const QODER_OAUTH_METHOD_ID = "qoder-oauth";
 
+const execFileAsync = promisify(execFile);
+
 const NATIVE_OAUTH_SLOT_ID = "native-oauth";
 const INITIAL_URL_WAIT_MS = 1_500;
 const LOGIN_TIMEOUT_MS = 10 * 60_000;
+const LOGOUT_TIMEOUT_MS = 10_000;
 const KILL_GRACE_MS = 1_500;
+const MAX_LABEL_LENGTH = 320;
 const ANSI_ESCAPE = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/gu;
 const URL_PATTERN = /https?:\/\/[^\s"'<>)\]]+/giu;
 
@@ -49,6 +54,12 @@ export type QoderSpawnLogin = (
   options: { env: NodeJS.ProcessEnv },
 ) => QoderLoginProcess;
 
+export type QoderRunLogout = (
+  executable: string,
+  args: string[],
+  options: { env: NodeJS.ProcessEnv },
+) => Promise<void>;
+
 interface ActiveOAuthLogin {
   readonly loginId: string;
   readonly methodId: string;
@@ -57,11 +68,13 @@ interface ActiveOAuthLogin {
   verificationUri?: string;
   error?: string;
   cancelled: boolean;
+  timedOut: boolean;
   exited: boolean;
   readonly urlReady: Promise<void>;
   resolveUrlReady: () => void;
   readonly finished: Promise<void>;
   ttlTimer?: ReturnType<typeof setTimeout> | undefined;
+  killTimer?: ReturnType<typeof setTimeout> | undefined;
 }
 
 function stripAnsi(text: string): string {
@@ -108,7 +121,7 @@ function slotToAccount(
   const active = slot.id === activeSlotId;
   return {
     id: slot.id,
-    label: slot.label,
+    label: slot.label.slice(0, MAX_LABEL_LENGTH),
     ...(slot.email ? { email: slot.email } : {}),
     ...(slot.plan ? { plan: slot.plan } : {}),
     ...(slot.provider ? { provider: slot.provider } : {}),
@@ -170,8 +183,11 @@ export interface QoderAuthOptions {
   readonly environment: Record<string, string | undefined>;
   readonly resolveExecutable: () => string;
   readonly spawnLogin?: QoderSpawnLogin;
+  readonly runLogout?: QoderRunLogout;
   readonly onAuthChanged?: () => void;
   readonly now?: () => Date;
+  readonly loginTimeoutMs?: number;
+  readonly killGraceMs?: number;
 }
 
 export interface QoderAuthController extends HarnessAuthCapability {
@@ -181,15 +197,41 @@ export interface QoderAuthController extends HarnessAuthCapability {
   ): Promise<Record<string, string | undefined>>;
 }
 
+export function resolveQoderCommandInvocation(
+  executable: string,
+  args: string[],
+): { command: string; args: string[] } {
+  // Windows npm shims resolve to the CLI's JavaScript entrypoint, which requires node.
+  if (/\.[cm]?js$/iu.test(executable)) {
+    return { command: process.execPath, args: [executable, ...args] };
+  }
+  return { command: executable, args };
+}
+
 function defaultSpawnLogin(
   executable: string,
   args: string[],
   options: { env: NodeJS.ProcessEnv },
 ): ChildProcess {
-  return spawn(executable, args, {
+  const invocation = resolveQoderCommandInvocation(executable, args);
+  return spawn(invocation.command, invocation.args, {
     env: options.env,
     stdio: ["ignore", "pipe", "pipe"],
     shell: false,
+    windowsHide: true,
+  });
+}
+
+async function defaultRunLogout(
+  executable: string,
+  args: string[],
+  options: { env: NodeJS.ProcessEnv },
+): Promise<void> {
+  const invocation = resolveQoderCommandInvocation(executable, args);
+  await execFileAsync(invocation.command, invocation.args, {
+    env: options.env,
+    timeout: LOGOUT_TIMEOUT_MS,
+    maxBuffer: 256 * 1024,
     windowsHide: true,
   });
 }
@@ -201,6 +243,9 @@ export function createQoderAuth(options: QoderAuthOptions): QoderAuthController 
   const displayName = options.variant === "cn" ? "Qoder CN" : "Qoder";
   const now = options.now ?? (() => new Date());
   const spawnLogin = options.spawnLogin ?? defaultSpawnLogin;
+  const runLogout = options.runLogout ?? defaultRunLogout;
+  const loginTimeoutMs = options.loginTimeoutMs ?? LOGIN_TIMEOUT_MS;
+  const killGraceMs = options.killGraceMs ?? KILL_GRACE_MS;
   const methods = qoderAuthMethods(options.variant);
 
   const store: AuthSlotStore | undefined = options.authSlotsDir
@@ -212,6 +257,7 @@ export function createQoderAuth(options: QoderAuthOptions): QoderAuthController 
     : undefined;
 
   let activeLogin: ActiveOAuthLogin | undefined;
+  const runningLogins = new Set<ActiveOAuthLogin>();
 
   const requireStore = (): AuthSlotStore => {
     if (!store) {
@@ -290,37 +336,40 @@ export function createQoderAuth(options: QoderAuthOptions): QoderAuthController 
     });
   };
 
-  const cancelRunningLogin = async (expectedLoginId?: string): Promise<void> => {
-    const current = activeLogin;
-    if (!current) return;
-    if (expectedLoginId && current.loginId !== expectedLoginId) return;
-    current.cancelled = true;
-    if (current.ttlTimer) {
-      clearTimeout(current.ttlTimer);
-      current.ttlTimer = undefined;
+  const terminateLogin = async (target: ActiveOAuthLogin): Promise<void> => {
+    target.cancelled = true;
+    if (target.ttlTimer) {
+      clearTimeout(target.ttlTimer);
+      target.ttlTimer = undefined;
     }
-    activeLogin = undefined;
-    if (!current.exited) {
+    if (target.killTimer) {
+      clearTimeout(target.killTimer);
+      target.killTimer = undefined;
+    }
+    if (activeLogin === target) {
+      activeLogin = undefined;
+    }
+    if (!target.exited) {
       try {
-        current.child.kill("SIGTERM");
+        target.child.kill("SIGTERM");
       } catch {
         // Process may already have exited.
       }
       let escalateTimer: ReturnType<typeof setTimeout> | undefined;
       try {
         await Promise.race([
-          current.finished,
+          target.finished,
           new Promise<void>((resolve) => {
             escalateTimer = setTimeout(() => {
-              if (!current.exited) {
+              if (!target.exited) {
                 try {
-                  current.child.kill("SIGKILL");
+                  target.child.kill("SIGKILL");
                 } catch {
                   // Ignore already exited.
                 }
               }
               resolve();
-            }, KILL_GRACE_MS);
+            }, killGraceMs);
             escalateTimer.unref?.();
           }),
         ]);
@@ -328,7 +377,23 @@ export function createQoderAuth(options: QoderAuthOptions): QoderAuthController 
         clearTimeout(escalateTimer);
       }
     }
-    current.resolveUrlReady();
+    target.resolveUrlReady();
+  };
+
+  const cancelRunningLogin = async (expectedLoginId?: string): Promise<void> => {
+    if (expectedLoginId) {
+      const target =
+        activeLogin?.loginId === expectedLoginId
+          ? activeLogin
+          : [...runningLogins].find((entry) => entry.loginId === expectedLoginId);
+      if (target) {
+        await terminateLogin(target);
+      }
+      return;
+    }
+    const targets = new Set<ActiveOAuthLogin>(runningLogins);
+    if (activeLogin) targets.add(activeLogin);
+    await Promise.all([...targets].map((target) => terminateLogin(target)));
   };
 
   const resolveEnvironment = async (
@@ -406,13 +471,16 @@ export function createQoderAuth(options: QoderAuthOptions): QoderAuthController 
       child,
       state: "starting",
       cancelled: false,
+      timedOut: false,
       exited: false,
       urlReady,
       resolveUrlReady,
       finished,
     };
+    runningLogins.add(login);
     login.ttlTimer = setTimeout(() => {
-      if (activeLogin === login && !login.cancelled && !login.exited) {
+      if (activeLogin === login && !login.cancelled && !login.exited && !login.timedOut) {
+        login.timedOut = true;
         login.state = "failed";
         login.error = `${displayName} OAuth login timed out`;
         try {
@@ -420,9 +488,19 @@ export function createQoderAuth(options: QoderAuthOptions): QoderAuthController 
         } catch {
           // Ignore already exited.
         }
+        login.killTimer = setTimeout(() => {
+          if (!login.exited) {
+            try {
+              login.child.kill("SIGKILL");
+            } catch {
+              // Ignore already exited.
+            }
+          }
+        }, killGraceMs);
+        login.killTimer.unref?.();
         login.resolveUrlReady();
       }
-    }, LOGIN_TIMEOUT_MS);
+    }, loginTimeoutMs);
     login.ttlTimer.unref?.();
     activeLogin = login;
 
@@ -442,13 +520,27 @@ export function createQoderAuth(options: QoderAuthOptions): QoderAuthController 
     child.stdout?.on("data", (chunk: Buffer | string) => inspectOutput(String(chunk), false));
     child.stderr?.on("data", (chunk: Buffer | string) => inspectOutput(String(chunk), true));
 
-    child.once("error", (error) => {
-      login.exited = true;
+    const cleanupTimers = (): void => {
       if (login.ttlTimer) {
         clearTimeout(login.ttlTimer);
         login.ttlTimer = undefined;
       }
-      if (login.cancelled) {
+      if (login.killTimer) {
+        clearTimeout(login.killTimer);
+        login.killTimer = undefined;
+      }
+      runningLogins.delete(login);
+    };
+
+    child.once("error", (error) => {
+      login.exited = true;
+      cleanupTimers();
+      if (
+        login.cancelled ||
+        login.timedOut ||
+        login.state === "succeeded" ||
+        login.state === "failed"
+      ) {
         login.resolveUrlReady();
         resolveFinished();
         return;
@@ -461,11 +553,13 @@ export function createQoderAuth(options: QoderAuthOptions): QoderAuthController 
 
     child.once("exit", (code, signal) => {
       login.exited = true;
-      if (login.ttlTimer) {
-        clearTimeout(login.ttlTimer);
-        login.ttlTimer = undefined;
-      }
-      if (login.cancelled) {
+      cleanupTimers();
+      if (
+        login.cancelled ||
+        login.timedOut ||
+        login.state === "succeeded" ||
+        login.state === "failed"
+      ) {
         login.resolveUrlReady();
         resolveFinished();
         return;
@@ -473,10 +567,10 @@ export function createQoderAuth(options: QoderAuthOptions): QoderAuthController 
       if (code === 0) {
         void recordOAuthSuccess()
           .then(() => {
-            if (!login.cancelled) login.state = "succeeded";
+            if (!login.cancelled && !login.timedOut) login.state = "succeeded";
           })
           .catch((err: unknown) => {
-            if (!login.cancelled) {
+            if (!login.cancelled && !login.timedOut) {
               login.state = "failed";
               login.error = sanitizeLoginError(
                 err instanceof Error ? err.message : String(err),
@@ -553,7 +647,7 @@ export function createQoderAuth(options: QoderAuthOptions): QoderAuthController 
         params.secrets?.token ?? params.secrets?.pat ?? params.secrets?.apiKey,
         "Personal Access Token",
       );
-      const customLabel = params.options?.label?.trim();
+      const customLabel = params.options?.label?.trim().slice(0, MAX_LABEL_LENGTH);
 
       await activeStore.withLock(async () => {
         const index = await activeStore.readIndex();
@@ -562,8 +656,11 @@ export function createQoderAuth(options: QoderAuthOptions): QoderAuthController 
           : undefined;
         const reuseActive = !params.addAsNewSlot && activeEntry && activeEntry.authKind === "pat";
         const slotId = reuseActive ? activeEntry.id : `slot-${randomUUID().slice(0, 12)}`;
-        const label =
-          customLabel || (reuseActive ? activeEntry.label : undefined) || `${displayName} PAT`;
+        const label = (
+          customLabel ||
+          (reuseActive ? activeEntry.label : undefined) ||
+          `${displayName} PAT`
+        ).slice(0, MAX_LABEL_LENGTH);
         await activeStore.writeSlotJson(slotId, { token } satisfies QoderPatPayload);
         const slotMeta: AuthSlotMetadata = {
           id: slotId,
@@ -597,8 +694,29 @@ export function createQoderAuth(options: QoderAuthOptions): QoderAuthController 
       const activeStore = requireStore();
       const index = await activeStore.readIndex();
       const targetId = params.accountId ?? index.activeSlotId;
-      if (targetId && index.slots.some((slot) => slot.id === targetId)) {
-        await activeStore.deleteSlot(targetId);
+      const targetSlot = targetId ? index.slots.find((slot) => slot.id === targetId) : undefined;
+      const shouldClearNativeOAuth =
+        targetSlot?.authKind === "oauth" || (!params.accountId && !index.activeSlotId);
+      if (shouldClearNativeOAuth) {
+        const executable = options.resolveExecutable();
+        const logoutEnv: NodeJS.ProcessEnv = {
+          ...process.env,
+          ...options.environment,
+        };
+        delete logoutEnv[runtime.accessTokenEnvironmentVariable];
+        try {
+          await runLogout(executable, ["logout"], { env: logoutEnv });
+        } catch (error) {
+          throw new Error(
+            sanitizeLoginError(
+              error instanceof Error ? error.message : String(error),
+              `Failed to clear native ${displayName} OAuth credentials`,
+            ),
+          );
+        }
+      }
+      if (targetSlot) {
+        await activeStore.deleteSlot(targetSlot.id);
       } else if (!params.accountId && index.activeSlotId) {
         await activeStore.setActiveSlot(undefined);
       }

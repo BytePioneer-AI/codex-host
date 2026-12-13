@@ -32,6 +32,115 @@ function unquote(value: string): string {
   return trimmed.replace(/(?:^|\s+)#.*$/u, "").trim();
 }
 
+export function parseInlineYamlMapping(
+  text: string,
+): Array<{ key: string; rawValue: string }> | undefined {
+  let quote: '"' | "'" | null = null;
+  let escaped = false;
+  let start = -1;
+  let end = -1;
+  let depth = 0;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (quote) {
+      if (quote === '"' && escaped) {
+        escaped = false;
+      } else if (quote === '"' && ch === "\\") {
+        escaped = true;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "#" && start === -1) return undefined;
+    if (ch === "{") {
+      if (depth === 0) start = i;
+      depth += 1;
+    } else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        end = i;
+        break;
+      }
+      if (depth < 0) return undefined;
+    }
+  }
+  if (start === -1 || end === -1 || depth !== 0) return undefined;
+  const trailing = text.slice(end + 1).trim();
+  if (trailing && !trailing.startsWith("#")) return undefined;
+
+  const inner = text.slice(start + 1, end).trim();
+  if (!inner) return [];
+
+  const parts: string[] = [];
+  let tokenStart = 0;
+  let nested = 0;
+  quote = null;
+  escaped = false;
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i]!;
+    if (quote) {
+      if (quote === '"' && escaped) {
+        escaped = false;
+      } else if (quote === '"' && ch === "\\") {
+        escaped = true;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "{" || ch === "[") nested += 1;
+    else if (ch === "}" || ch === "]") nested -= 1;
+    else if (ch === "," && nested === 0) {
+      parts.push(inner.slice(tokenStart, i));
+      tokenStart = i + 1;
+    }
+  }
+  parts.push(inner.slice(tokenStart));
+
+  const entries: Array<{ key: string; rawValue: string }> = [];
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    let sep = -1;
+    let q: '"' | "'" | null = null;
+    let esc = false;
+    for (let i = 0; i < trimmed.length; i++) {
+      const ch = trimmed[i]!;
+      if (q) {
+        if (q === '"' && esc) esc = false;
+        else if (q === '"' && ch === "\\") esc = true;
+        else if (ch === q) q = null;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        q = ch;
+        continue;
+      }
+      if (ch === ":") {
+        sep = i;
+        break;
+      }
+    }
+    if (sep <= 0) return undefined;
+    const rawKey = trimmed.slice(0, sep).trim();
+    const key = unquote(rawKey);
+    const rawValue = trimmed.slice(sep + 1).trim();
+    if (!key) return undefined;
+    entries.push({ key, rawValue });
+  }
+  return entries;
+}
+
 /** `refs.<name>` of a `version: 1` credentials document, or a legacy flat entry. */
 export function readCredentialRef(text: string, name: string): string | undefined {
   const lines = text.split(/\r?\n/u);
@@ -43,6 +152,15 @@ export function readCredentialRef(text: string, name: string): string | undefine
     if (!line.trim() || line.trimStart().startsWith("#")) continue;
     const indent = line.length - line.trimStart().length;
     if (indent === 0) {
+      const inlineRefs = /^refs\s*:\s*(\{.*)$/u.exec(line);
+      if (inlineRefs) {
+        const parsed = parseInlineYamlMapping(inlineRefs[1] ?? "");
+        const matched = parsed?.find((item) => item.key === name);
+        if (matched) return unquote(matched.rawValue) || undefined;
+        inRefs = false;
+        refsIndent = -1;
+        continue;
+      }
       inRefs = /^refs\s*:\s*(?:#.*)?$/u.test(line);
       refsIndent = -1;
       if (!versioned) {

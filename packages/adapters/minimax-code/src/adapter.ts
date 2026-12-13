@@ -17,7 +17,12 @@ import {
   type HarnessInstallationState,
 } from "@codexhost/shared-contracts";
 import { AcpTransport } from "./acp-transport.js";
-import { createMiniMaxAuth, type MiniMaxAuthController, type MiniMaxSpawnLogin } from "./auth.js";
+import {
+  createMiniMaxAuth,
+  type MiniMaxAuthController,
+  type MiniMaxRunLogout,
+  type MiniMaxSpawnLogin,
+} from "./auth.js";
 import { capabilities, Configuration } from "./configuration.js";
 import { readHistory, validateSessionRef } from "./history.js";
 import { cliVersion, dataRoot, resolveMiniMaxCode } from "./installation.js";
@@ -61,6 +66,7 @@ async function verifiedCli(
 export interface MiniMaxCodeAdapterOptions {
   readonly authSlotsDir?: string;
   readonly spawnLogin?: MiniMaxSpawnLogin;
+  readonly runLogout?: MiniMaxRunLogout;
 }
 
 export class MiniMaxCodeAdapter implements HarnessAdapter {
@@ -83,6 +89,7 @@ export class MiniMaxCodeAdapter implements HarnessAdapter {
       environment: this.environment,
       resolveInvocation: () => resolveMiniMaxCode(this.environment, this.launchCommand),
       ...(options.spawnLogin ? { spawnLogin: options.spawnLogin } : {}),
+      ...(options.runLogout ? { runLogout: options.runLogout } : {}),
       onAuthChanged: () => {
         this.#availability = undefined;
       },

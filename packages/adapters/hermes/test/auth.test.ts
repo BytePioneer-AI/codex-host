@@ -399,7 +399,7 @@ describe("Hermes unified auth capability", () => {
     expect(runCli).toHaveBeenLastCalledWith(["auth", "logout", "openrouter"], expect.any(Number));
   });
 
-  it("drains idle gateway transports without permanently closing the pool and preserves HermesAdapter.solstice", async () => {
+  it("drains idle gateway transports without permanently closing the pool and exposes unified auth without solstice", async () => {
     const pool = new GatewayTransportPool(2);
     const makeTransport = (cwd: string) =>
       ({
@@ -423,10 +423,118 @@ describe("Hermes unified auth capability", () => {
     expect(pool.acquire("/usr/bin/python3", "/w1", { HERMES_HOME: "/tmp/h" })).toBe(second);
     await pool.close();
 
-    // HermesAdapter exposes both auth and legacy solstice simultaneously
     const adapter = new HermesAdapter();
-    expect(adapter.solstice).toBeDefined();
     expect(adapter.auth).toBeDefined();
+    expect("solstice" in adapter).toBe(false);
     await adapter.close();
+  });
+
+  it("guards async OAuth startup against dispose and overlapping loginStart, and passes AbortSignal timeout to loopback relay", async () => {
+    const home = await createTempHermesHome();
+
+    // 1. Disposing while inspectSolstice() is awaiting must NOT spawn a child process.
+    let resolveProbe!: (status: HermesSolsticeStatus) => void;
+    const spawnOnDispose = vi.fn(() => makeFakeChild());
+    const auth1 = createHermesAuthCapability({
+      environment: { HERMES_HOME: home },
+      inspectSolstice: () =>
+        new Promise<HermesSolsticeStatus>((resolve) => {
+          resolveProbe = resolve;
+        }),
+      spawnCli: spawnOnDispose,
+    });
+    const pendingStart = auth1.handle({
+      harnessId,
+      action: "loginStart",
+      methodId: "google-ai-ultra",
+    });
+    await auth1.dispose?.();
+    resolveProbe(readySolstice);
+    await pendingStart;
+    expect(spawnOnDispose).not.toHaveBeenCalled();
+
+    // 2. Overlapping loginStart during plugin install must not spawn orphaned child or kill the newer login.
+    let resolveInstall!: () => void;
+    const newerChild = makeFakeChild();
+    const spawnCli = vi.fn(() => {
+      queueMicrotask(() => {
+        newerChild.stdout.write("Visit https://auth.openai.com/device\nEnter code: NEW1-2345\n");
+      });
+      return newerChild;
+    });
+    const auth2 = createHermesAuthCapability({
+      environment: { HERMES_HOME: home },
+      inspectSolstice: async () => ({
+        phase: "plugin-not-installed",
+        hermesVersion: "1.0.0",
+        pluginInstalled: false,
+        authenticated: false,
+        models: [],
+      }),
+      runCli: () =>
+        new Promise<{ stdout: string; stderr: string }>((resolve) => {
+          resolveInstall = () => resolve({ stdout: "", stderr: "" });
+        }),
+      spawnCli,
+      loginReadyWaitMs: 300,
+    });
+    const slowGoogle = auth2.handle({
+      harnessId,
+      action: "loginStart",
+      methodId: "google-ai-ultra",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const fastCodex = await auth2.handle({
+      harnessId,
+      action: "loginStart",
+      methodId: "openai-codex",
+    });
+    expect(fastCodex.activeLogin?.methodId).toBe("openai-codex");
+    resolveInstall();
+    await slowGoogle;
+    // Only openai-codex was spawned and it remains alive (not killed by the superseded google-ai-ultra flow).
+    expect(spawnCli).toHaveBeenCalledTimes(1);
+    expect(newerChild.kill).not.toHaveBeenCalled();
+    await auth2.dispose?.();
+
+    // 3. Default loopback relay passes an AbortSignal timeout to fetch().
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response("ok", { status: 200 }));
+    const cbChild = makeFakeChild();
+    const auth3 = createHermesAuthCapability({
+      environment: { HERMES_HOME: home },
+      inspectSolstice: async () => readySolstice,
+      spawnCli: () => {
+        queueMicrotask(() => {
+          cbChild.stdout.write(
+            "Open https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=http%3A%2F%2F127.0.0.1%3A51299%2Fcb\n",
+          );
+        });
+        return cbChild;
+      },
+      loginReadyWaitMs: 300,
+      callbackSettleWaitMs: 5,
+    });
+    const started = await auth3.handle({
+      harnessId,
+      action: "loginStart",
+      methodId: "google-ai-ultra",
+    });
+    await auth3.handle({
+      harnessId,
+      action: "loginSubmit",
+      loginId: started.activeLogin!.loginId,
+      input: "http://127.0.0.1:51299/cb?code=abc",
+    });
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "http://127.0.0.1:51299/cb?code=abc",
+      expect.objectContaining({
+        method: "GET",
+        redirect: "manual",
+        signal: expect.any(AbortSignal),
+      }),
+    );
+    await auth3.dispose?.();
   });
 });

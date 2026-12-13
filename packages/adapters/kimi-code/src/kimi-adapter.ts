@@ -98,6 +98,7 @@ export interface KimiAcpTransportLike {
 export interface KimiAdapterDependencies {
   rollbackNativeSession?: typeof rollbackKimiNativeSession;
   createTransport?: (options: KimiAcpTransportOptions) => KimiAcpTransportLike;
+  fetchAccount?: typeof fetchKimiAccount;
   resolveExecutable?: (input: {
     command?: string;
     environment?: NodeJS.ProcessEnv;
@@ -179,8 +180,7 @@ export class KimiAdapter implements HarnessAdapter {
   #inspectionCache: HarnessInspection | null = null;
   #closed = false;
   #commandCatalog: HarnessCommandCatalog = KIMI_DEFAULT_COMMAND_CATALOG;
-  #accountInspectionAbort: AbortController | null = null;
-  #accountInspectionInFlight: Promise<unknown> | null = null;
+  #accountInspections = new Set<{ controller: AbortController; promise: Promise<unknown> }>();
 
   get commandCatalog(): HarnessCommandCatalog {
     return this.#commandCatalog;
@@ -229,12 +229,11 @@ export class KimiAdapter implements HarnessAdapter {
   }
 
   async #prepareForAuthMutation(): Promise<void> {
-    if (this.#accountInspectionAbort) {
-      this.#accountInspectionAbort.abort();
+    const inFlight = [...this.#accountInspections];
+    for (const entry of inFlight) {
+      entry.controller.abort();
     }
-    if (this.#accountInspectionInFlight) {
-      await this.#accountInspectionInFlight.catch(() => undefined);
-    }
+    await Promise.all(inFlight.map((entry) => entry.promise.catch(() => undefined)));
     const idleSessions = [...this.#sessions].filter((session) => !session.hasActiveTurn);
     for (const session of idleSessions) {
       this.#sessions.delete(session);
@@ -270,25 +269,22 @@ export class KimiAdapter implements HarnessAdapter {
   async inspectAccount(input?: InspectHarnessAccountInput) {
     if (this.#closed) return null;
     const controller = new AbortController();
-    this.#accountInspectionAbort = controller;
+    const fetchAccount = this.#deps.fetchAccount ?? fetchKimiAccount;
     const task = (async () => {
       const environment = await this.#effectiveEnvironment();
-      return fetchKimiAccount({
+      if (controller.signal.aborted || this.#closed) return null;
+      return fetchAccount({
         environment,
         signal: controller.signal,
         allowCredentialRefresh: input?.allowCredentialRefresh !== false,
       });
     })();
-    this.#accountInspectionInFlight = task;
+    const entry = { controller, promise: task };
+    this.#accountInspections.add(entry);
     try {
       return await task;
     } finally {
-      if (this.#accountInspectionInFlight === task) {
-        this.#accountInspectionInFlight = null;
-      }
-      if (this.#accountInspectionAbort === controller) {
-        this.#accountInspectionAbort = null;
-      }
+      this.#accountInspections.delete(entry);
     }
   }
 
@@ -798,9 +794,12 @@ export class KimiAdapter implements HarnessAdapter {
     this.#closed = true;
     this.#inspectionCache = null;
     this.#commandCatalog = KIMI_DEFAULT_COMMAND_CATALOG;
-    this.#accountInspectionAbort?.abort();
+    const inFlight = [...this.#accountInspections];
+    for (const entry of inFlight) {
+      entry.controller.abort();
+    }
     await this.auth.dispose?.();
-    await this.#accountInspectionInFlight?.catch(() => undefined);
+    await Promise.all(inFlight.map((entry) => entry.promise.catch(() => undefined)));
     await this.sessionImport.close();
 
     for (const session of this.#sessions) {

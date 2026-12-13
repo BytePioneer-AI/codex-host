@@ -17,7 +17,7 @@ import {
   type HarnessAuthMethod,
 } from "@codexhost/shared-contracts";
 
-import { dshHome, readCredentialRef } from "./account-balance.js";
+import { dshHome, parseInlineYamlMapping, readCredentialRef } from "./account-balance.js";
 
 const DEEPSEEK_HARNESS_ID = harnessIdSchema.parse("deepseek-harness");
 export const DSH_API_KEY_METHOD_ID = "dsh-api-key";
@@ -111,26 +111,54 @@ export function updateDshCredentialsYaml(
     ? normalized.slice(0, -1).split("\n")
     : normalized.split("\n");
   const versionLineIndex = lines.findIndex((line) => /^version\s*:/u.test(line));
-  const refsHeaderIndex = lines.findIndex((line) =>
-    /^refs\s*:\s*(?:\{\s*\}\s*)?(?:#.*)?$/u.test(line),
-  );
+  const refsHeaderIndex = lines.findIndex((line) => /^refs\s*:/u.test(line));
 
-  // Legacy flat credentials file without `version:` or `refs:` section: normalize to `version: 1`.
+  // File without `version:` or `refs:`: preserve non-refs block sections (e.g. `records:`)
+  // at top level while normalizing any legacy flat scalar entries into `refs:`.
   if (versionLineIndex === -1 && refsHeaderIndex === -1) {
     const preservedRefs: string[] = [];
-    for (const line of lines) {
+    const preservedSections: string[] = [];
+    let inSection = false;
+    for (let index = 0; index < lines.length; index++) {
+      const line = lines[index]!;
       const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith("#")) continue;
+      if (!trimmed || trimmed.startsWith("#")) {
+        if (inSection) preservedSections.push(line);
+        continue;
+      }
+      const indent = line.length - line.trimStart().length;
+      if (indent > 0) {
+        inSection = true;
+        preservedSections.push(line);
+        continue;
+      }
+      const kvMatch = /^([^:#][^:]*):(.*)$/u.exec(line);
+      const restWithoutComment = kvMatch
+        ? (kvMatch[2] ?? "").replace(/(?:^|\s+)#.*$/u, "").trim()
+        : "";
+      const nextMeaningful = lines
+        .slice(index + 1)
+        .find((candidate) => candidate.trim().length > 0 && !candidate.trimStart().startsWith("#"));
+      const nextIsIndented = Boolean(
+        nextMeaningful && nextMeaningful.length - nextMeaningful.trimStart().length > 0,
+      );
+      if (!kvMatch || (!restWithoutComment && nextIsIndented)) {
+        inSection = true;
+        preservedSections.push(line);
+        continue;
+      }
+      inSection = false;
       if (entryPattern.test(line)) continue;
       preservedRefs.push(`  ${trimmed}`);
     }
     if (encodedValue !== undefined) {
       preservedRefs.push(`  ${refName}: ${encodedValue}`);
     }
-    if (preservedRefs.length === 0) {
-      return "version: 1\nrefs: {}\n";
-    }
-    return `version: 1\nrefs:\n${preservedRefs.join("\n")}\n`;
+    const header =
+      preservedRefs.length === 0
+        ? ["version: 1", "refs: {}"]
+        : ["version: 1", "refs:", ...preservedRefs];
+    return `${[...header, ...preservedSections].join("\n")}\n`;
   }
 
   const out = [...lines];
@@ -146,12 +174,26 @@ export function updateDshCredentialsYaml(
   }
 
   const headerLine = out[refsHeaderIndex]!;
-  const isInlineEmpty = /^refs\s*:\s*\{\s*\}\s*(?:#.*)?$/u.test(headerLine);
-  if (isInlineEmpty) {
-    if (encodedValue === undefined) {
-      return `${out.join("\n")}\n`;
+  const inlineRest = headerLine.replace(/^refs\s*:\s*/u, "");
+  const inlineMapping = parseInlineYamlMapping(inlineRest);
+  if (inlineMapping !== undefined) {
+    const nextEntries = inlineMapping.filter((entry) => entry.key !== refName);
+    if (encodedValue !== undefined) {
+      nextEntries.push({ key: refName, rawValue: encodedValue });
     }
-    out.splice(refsHeaderIndex, 1, "refs:", `  ${refName}: ${encodedValue}`);
+    if (nextEntries.length === 0) {
+      out[refsHeaderIndex] = "refs: {}";
+    } else {
+      out.splice(
+        refsHeaderIndex,
+        1,
+        "refs:",
+        ...nextEntries.map((entry) => `  ${entry.key}: ${entry.rawValue}`),
+      );
+    }
+    if (versionLineIndex === -1) {
+      out.unshift("version: 1");
+    }
     return `${out.join("\n")}\n`;
   }
 
@@ -371,6 +413,31 @@ export function createDeepSeekAuth(options: DeepSeekAuthOptions): HarnessAuthCap
     });
   };
 
+  const preserveUnslottedLiveKey = async (
+    activeStore: AuthSlotStore,
+    slots: AuthSlotMetadata[],
+  ): Promise<void> => {
+    const live = await captureLiveDeepSeekKey(options.environment);
+    if (!live) return;
+    for (const slot of slots) {
+      const existing = await activeStore
+        .readSlotJson<DeepSeekSlotPayload>(slot.id)
+        .catch(() => null);
+      if (existing?.apiKey === live.apiKey) {
+        return;
+      }
+    }
+    const preservedId = `slot-${randomUUID().slice(0, 12)}`;
+    await activeStore.writeSlotJson(preservedId, live);
+    slots.push({
+      id: preservedId,
+      label: "Existing DeepSeek API Key",
+      provider: "DeepSeek",
+      authKind: "api-key",
+      updatedAt: now().toISOString(),
+    });
+  };
+
   const handle = async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
     const submittedSecrets =
       params.action === "loginStart" && params.secrets ? Object.values(params.secrets) : [];
@@ -403,16 +470,8 @@ export function createDeepSeekAuth(options: DeepSeekAuthOptions): HarnessAuthCap
             if (live) {
               if (index.activeSlotId && nextSlots.some((slot) => slot.id === index.activeSlotId)) {
                 await activeStore.writeSlotJson(index.activeSlotId, live);
-              } else if (nextSlots.length === 0) {
-                const preservedId = `slot-${randomUUID().slice(0, 12)}`;
-                await activeStore.writeSlotJson(preservedId, live);
-                nextSlots.push({
-                  id: preservedId,
-                  label: "Existing DeepSeek API Key",
-                  provider: "DeepSeek",
-                  authKind: "api-key",
-                  updatedAt: now().toISOString(),
-                });
+              } else {
+                await preserveUnslottedLiveKey(activeStore, nextSlots);
               }
             }
           }
@@ -450,6 +509,25 @@ export function createDeepSeekAuth(options: DeepSeekAuthOptions): HarnessAuthCap
       }
       if (params.action === "switchAccount") {
         const activeStore = requireStore();
+        await activeStore.withLock(async () => {
+          const index = await activeStore.readIndex();
+          if (!index.slots.some((slot) => slot.id === params.accountId)) {
+            throw new Error(`Auth slot '${params.accountId}' does not exist`);
+          }
+          const hasValidActive = Boolean(
+            index.activeSlotId && index.slots.some((slot) => slot.id === index.activeSlotId),
+          );
+          if (!hasValidActive) {
+            const nextSlots = [...index.slots];
+            await preserveUnslottedLiveKey(activeStore, nextSlots);
+            if (nextSlots.length !== index.slots.length) {
+              await activeStore.writeIndex({
+                schemaVersion: 1,
+                slots: nextSlots,
+              });
+            }
+          }
+        });
         await activeStore.saveBeforeSwitch<DeepSeekSlotPayload>({
           targetSlotId: params.accountId,
           captureCurrent: () => captureLiveDeepSeekKey(options.environment),

@@ -1027,6 +1027,9 @@ export class KimiAuthCapability implements HarnessAuthCapability {
     this.#lastTerminalLogin = null;
 
     await this.#deps.prepareForAuthMutation();
+    if (this.#disposed) {
+      throw new Error("Kimi Code Auth capability is disposed");
+    }
 
     const baseEnv = this.#deps.environment();
     const executable = this.#deps.resolveExecutable(baseEnv);
@@ -1039,6 +1042,9 @@ export class KimiAuthCapability implements HarnessAuthCapability {
       const captured = this.#store
         ? await this.#store.withLock(() => this.#captureCurrentSlotUnlocked())
         : await this.#captureCurrentSlotUnlocked();
+      if (this.#disposed) {
+        throw new Error("Kimi Code Auth capability is disposed");
+      }
       preLoginBackup = captured.liveBackup;
       preLoginActiveSlotId = captured.previousActiveSlotId;
       if (preLoginBackup) {
@@ -1058,8 +1064,18 @@ export class KimiAuthCapability implements HarnessAuthCapability {
           liveBackup: await captureLiveKimiOAuthBundle(kimiHome).catch(() => null),
         };
       });
+      if (this.#disposed) {
+        throw new Error("Kimi Code Auth capability is disposed");
+      }
       preLoginBackup = captured.liveBackup;
       preLoginActiveSlotId = captured.previousActiveSlotId;
+    }
+
+    if (this.#disposed) {
+      if (params.addAsNewSlot && preLoginBackup) {
+        await installLiveKimiOAuthBundle(kimiHome, preLoginBackup).catch(() => undefined);
+      }
+      throw new Error("Kimi Code Auth capability is disposed");
     }
 
     const childEnv: NodeJS.ProcessEnv = {
@@ -1343,10 +1359,20 @@ export class KimiAuthCapability implements HarnessAuthCapability {
 
     await this.#store.withLock(async () => {
       const index = await this.#store!.readIndex();
-      if (!index.slots.some((slot) => slot.id === accountId)) {
+      const targetSlot = index.slots.find((slot) => slot.id === accountId);
+      if (!targetSlot) {
         throw new Error(`Kimi Code Account slot '${accountId}' does not exist`);
       }
       if (index.activeSlotId === accountId) {
+        if (targetSlot.authKind === "oauth") {
+          const liveBundle = await captureLiveKimiOAuthBundle(kimiHome);
+          if (!liveBundle) {
+            const files = await this.#store!.readSlotFiles(accountId);
+            await installLiveKimiOAuthBundle(kimiHome, files);
+            this.#overlayLoadPromise = Promise.resolve();
+            this.#runtimeOverlay = { suppressEnvApiKeys: true };
+          }
+        }
         return;
       }
       const activeSlot = index.activeSlotId

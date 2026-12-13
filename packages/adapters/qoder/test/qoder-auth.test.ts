@@ -12,10 +12,12 @@ import {
   QODER_OAUTH_METHOD_ID,
   QODER_PAT_METHOD_ID,
   QoderAdapter,
+  resolveQoderCommandInvocation,
   type QoderLoginProcess,
   type QoderOptions,
   type QoderQuery,
 } from "../src/index.js";
+import { createQoderAuth } from "../src/qoder-auth.js";
 
 const tempDirs: string[] = [];
 
@@ -32,10 +34,12 @@ async function makeTempDir(prefix: string): Promise<string> {
 class FakeLoginProcess extends EventEmitter implements QoderLoginProcess {
   readonly stdout = new PassThrough();
   readonly stderr = new PassThrough();
+  readonly signals: Array<NodeJS.Signals | number | undefined> = [];
   killed = false;
 
-  kill(): boolean {
+  kill(signal?: NodeJS.Signals | number): boolean {
     this.killed = true;
+    this.signals.push(signal);
     return true;
   }
 }
@@ -200,5 +204,97 @@ describe("QoderAdapter auth (global & cn)", () => {
     expect(processes[1]?.killed).toBe(true);
 
     await adapter.close();
+  });
+
+  it("wraps .js entrypoints, clears native OAuth on logout, clamps long labels, and escalates timeout to SIGKILL with exit guard", async () => {
+    expect(resolveQoderCommandInvocation("C:\\npm\\qodercli.js", ["login"])).toEqual({
+      command: process.execPath,
+      args: ["C:\\npm\\qodercli.js", "login"],
+    });
+    expect(resolveQoderCommandInvocation("/usr/local/bin/qodercli", ["login"])).toEqual({
+      command: "/usr/local/bin/qodercli",
+      args: ["login"],
+    });
+
+    const root = await makeTempDir("cx-qoder-hardening-");
+    const slotsDir = path.join(root, "auth-slots");
+    const harnessId = harnessIdSchema.parse("qoder");
+    const logoutCalls: Array<{ executable: string; args: string[] }> = [];
+    const processes: FakeLoginProcess[] = [];
+
+    const auth = createQoderAuth({
+      variant: "global",
+      authSlotsDir: slotsDir,
+      environment: {},
+      resolveExecutable: () => "/fake/qodercli",
+      loginTimeoutMs: 25,
+      killGraceMs: 25,
+      spawnLogin: () => {
+        const proc = new FakeLoginProcess();
+        processes.push(proc);
+        queueMicrotask(() => {
+          proc.stdout.write("Open https://auth.qoder.com/oauth\n");
+        });
+        return proc;
+      },
+      runLogout: async (executable, args) => {
+        logoutCalls.push({ executable, args });
+      },
+    });
+
+    // Long label (>320 chars) must be clamped so status never throws ZodError.
+    const longLabel = "Q".repeat(600);
+    const patStatus = await auth.handle({
+      harnessId,
+      action: "loginStart",
+      methodId: QODER_PAT_METHOD_ID,
+      options: { label: longLabel },
+      secrets: { token: "qoder-pat-long-label" },
+    });
+    expect(patStatus.accounts[0]?.label.length).toBe(320);
+
+    // Complete OAuth login, then logout -> must invoke native `qodercli logout`.
+    const oauthStart = await auth.handle({
+      harnessId,
+      action: "loginStart",
+      methodId: QODER_OAUTH_METHOD_ID,
+    });
+    processes[0]!.emit("exit", 0, null);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const oauthDone = await auth.handle({
+      harnessId,
+      action: "loginStatus",
+      loginId: oauthStart.activeLogin!.loginId,
+    });
+    expect(oauthDone.activeAccountId).toBe("native-oauth");
+
+    const afterLogout = await auth.handle({ harnessId, action: "logout" });
+    expect(logoutCalls).toEqual([{ executable: "/fake/qodercli", args: ["logout"] }]);
+    expect(afterLogout.accounts.some((a) => a.id === "native-oauth")).toBe(false);
+
+    // Timeout sends SIGTERM -> SIGKILL and ignores late exit(0).
+    const hanging = await auth.handle({
+      harnessId,
+      action: "loginStart",
+      methodId: QODER_OAUTH_METHOD_ID,
+    });
+    const hangingProc = processes[1]!;
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(hangingProc.signals).toEqual(["SIGTERM", "SIGKILL"]);
+
+    const polled = await auth.handle({
+      harnessId,
+      action: "loginStatus",
+      loginId: hanging.activeLogin!.loginId,
+    });
+    expect(polled.activeLogin?.state).toBe("failed");
+    expect(polled.activeLogin?.error).toContain("timed out");
+
+    hangingProc.emit("exit", 0, null);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const afterLateExit = await auth.handle({ harnessId, action: "status" });
+    expect(afterLateExit.accounts.some((a) => a.id === "native-oauth")).toBe(false);
+
+    await auth.dispose?.();
   });
 });

@@ -612,4 +612,118 @@ describe("KimiAdapter.auth capability", () => {
       expect(await readdir(outsideDir)).toEqual([]);
     }
   });
+
+  it("aborts and awaits ALL overlapping inspectAccount() calls before switching accounts, and re-activates externally deleted OAuth slot", async () => {
+    const root = await makeTempDir("codexhost-kimi-concurrent-inspect-");
+    const kimiHome = path.join(root, "kimi-home");
+    const authSlotsDir = path.join(root, "auth-slots");
+    const mockCli = await createMockKimiCli(root);
+    await mkdir(path.join(kimiHome, "credentials"), { recursive: true });
+
+    const observedSignals: AbortSignal[] = [];
+    const settledFlags: boolean[] = [];
+
+    const adapter = new KimiAdapter(
+      {
+        command: mockCli,
+        environment: { KIMI_CODE_HOME: kimiHome, MOCK_KIMI_LOGIN_MODE: "success" },
+        authSlotsDir,
+      },
+      {
+        fetchAccount: async ({ signal }) => {
+          const index = observedSignals.length;
+          if (signal) observedSignals.push(signal);
+          settledFlags.push(false);
+          await new Promise<void>((resolve) => {
+            if (signal?.aborted) {
+              settledFlags[index] = true;
+              resolve();
+              return;
+            }
+            signal?.addEventListener(
+              "abort",
+              () => {
+                setTimeout(() => {
+                  settledFlags[index] = true;
+                  resolve();
+                }, 15);
+              },
+              { once: true },
+            );
+          });
+          return null;
+        },
+      },
+    );
+    adapters.push(adapter);
+
+    // Complete an OAuth login and add an API-key slot so we can switch between them.
+    const started = await adapter.auth.handle({
+      harnessId: KIMI_ID,
+      action: "loginStart",
+      methodId: "kimi-device",
+      options: { region: "mainland-cn" },
+    });
+    let done = started;
+    for (let i = 0; i < 40 && done.activeLogin?.state !== "succeeded"; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      done = await adapter.auth.handle({
+        harnessId: KIMI_ID,
+        action: "loginStatus",
+        loginId: started.activeLogin!.loginId,
+      });
+    }
+    expect(done.authenticated).toBe(true);
+    const oauthSlotId = done.activeAccountId!;
+    const credPath = path.join(kimiHome, "credentials", "kimi-code.json");
+    const savedCredRaw = await readFile(credPath, "utf8");
+
+    const withApiKey = await adapter.auth.handle({
+      harnessId: KIMI_ID,
+      action: "loginStart",
+      methodId: "kimi-api-key",
+      addAsNewSlot: true,
+      secrets: { apiKey: "sk-kimi-switch-target" },
+    });
+    const apiKeySlotId = withApiKey.activeAccountId!;
+
+    // Start TWO overlapping inspectAccount() calls simultaneously.
+    const inspect1 = adapter.inspectAccount();
+    const inspect2 = adapter.inspectAccount();
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(observedSignals).toHaveLength(2);
+
+    // Switching account must abort and await BOTH overlapping inspectAccount() calls.
+    await adapter.auth.handle({
+      harnessId: KIMI_ID,
+      action: "switchAccount",
+      accountId: oauthSlotId,
+    });
+    expect(observedSignals.every((sig) => sig.aborted)).toBe(true);
+    expect(settledFlags).toEqual([true, true]);
+    await Promise.all([inspect1, inspect2]);
+
+    // Externally delete live credentials/kimi-code.json while activeSlotId === oauthSlotId.
+    await rm(credPath, { force: true });
+    const unauth = await adapter.auth.handle({ harnessId: KIMI_ID, action: "status" });
+    expect(unauth.authenticated).toBe(false);
+
+    // Re-activating oauthSlotId must reinstall the stored bundle onto disk.
+    const reactivated = await adapter.auth.handle({
+      harnessId: KIMI_ID,
+      action: "switchAccount",
+      accountId: oauthSlotId,
+    });
+    expect(reactivated.authenticated).toBe(true);
+    expect(reactivated.activeAccountId).toBe(oauthSlotId);
+    expect(await readFile(credPath, "utf8")).toBe(savedCredRaw);
+
+    // Switch back to apiKeySlotId just to verify clean state.
+    const back = await adapter.auth.handle({
+      harnessId: KIMI_ID,
+      action: "switchAccount",
+      accountId: apiKeySlotId,
+    });
+    expect(back.activeAccountId).toBe(apiKeySlotId);
+  }, 15_000);
 });

@@ -460,4 +460,98 @@ describe("Pi unified auth capability", () => {
     expect(createTransport).toHaveBeenCalledTimes(2);
     await adapter.close();
   });
+
+  it("allows removing orphaned codexhostImportId entries via runtime.logout() and guards dispose() across loadRuntime()", async () => {
+    const dir = createTempDir();
+    const authPath = path.join(dir, "auth.json");
+    writeFileSync(
+      authPath,
+      JSON.stringify({
+        orphaned: {
+          type: "oauth",
+          access: "old-token",
+          refresh: "old-ref",
+          expires: 9999999999,
+          codexhostImportId: "dropped-owner-id",
+        },
+      }),
+    );
+
+    const backend = makeFileBackend(authPath);
+    const logout = vi.fn(async (providerId: string) => {
+      await backend.withLockAsync!(async (current) => {
+        const data = JSON.parse(current ?? "{}");
+        delete data[providerId];
+        return { result: undefined, next: JSON.stringify(data) };
+      });
+    });
+    const login = vi.fn(async () => undefined);
+    const runtime: PiModelRuntimeLike = {
+      getProviders: () => sampleProviders,
+      login,
+      logout,
+    };
+    const removeImport = vi.fn(async () => {
+      throw new Error("not owned");
+    });
+    const credentialImports: HarnessCredentialImports = {
+      providers: ["openai-codex"],
+      // Ownership was dropped (list() does NOT include "orphaned").
+      list: async () => [],
+      add: async () => undefined,
+      reimport: async () => undefined,
+      remove: removeImport,
+    };
+
+    const auth = createPiAuthCapability({
+      environment: { PI_CODING_AGENT_DIR: dir },
+      credentialImports,
+      loadRuntime: async () => ({ backend, runtime }),
+    });
+
+    // Status exposes plain providerId ("orphaned"), not the owned-import prefix.
+    const status = await auth.handle({ harnessId, action: "status" });
+    expect(status.accounts).toEqual([
+      expect.objectContaining({
+        id: "orphaned",
+        provider: "orphaned",
+      }),
+    ]);
+
+    // Removing with a stale `codexhost-account-orphaned` ID also falls back to runtime.logout("orphaned").
+    const afterLogout = await auth.handle({
+      harnessId,
+      action: "logout",
+      accountId: "codexhost-account-orphaned",
+    });
+    expect(removeImport).not.toHaveBeenCalled();
+    expect(logout).toHaveBeenCalledWith(
+      "orphaned",
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    expect(afterLogout.accounts).toEqual([]);
+
+    // Disposing while loadRuntime() is pending in loginStart must NOT call runtime.login().
+    let resolveLoad!: (value: {
+      backend: PiAuthStorageBackend;
+      runtime: PiModelRuntimeLike;
+    }) => void;
+    const auth2 = createPiAuthCapability({
+      environment: { PI_CODING_AGENT_DIR: dir },
+      loadRuntime: () =>
+        new Promise((resolve) => {
+          resolveLoad = resolve;
+        }),
+    });
+    const pendingLogin = auth2.handle({
+      harnessId,
+      action: "loginStart",
+      methodId: "oauth:anthropic",
+    });
+    auth2.dispose?.();
+    resolveLoad({ backend, runtime });
+    const disposedStatus = await pendingLogin;
+    expect(disposedStatus.error).toContain("closed");
+    expect(login).not.toHaveBeenCalled();
+  });
 });

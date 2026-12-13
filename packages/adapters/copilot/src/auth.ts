@@ -1,6 +1,8 @@
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import os from "node:os";
+import path from "node:path";
 import { promisify } from "node:util";
 
 import {
@@ -36,6 +38,8 @@ const DEVICE_CODE_PATTERN = /\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/u;
 const INITIAL_OUTPUT_WAIT_MS = 1_500;
 const COMMAND_TIMEOUT_MS = 10_000;
 const LOGIN_TIMEOUT_MS = 15 * 60_000;
+const KILL_GRACE_MS = 2_000;
+const CLI_ACCOUNT_PREFIX = "copilot:cli:";
 
 export const COPILOT_AUTH_METHODS: readonly HarnessAuthMethod[] = [
   {
@@ -98,6 +102,12 @@ export interface CopilotGhAccount {
   active: boolean;
 }
 
+export interface CopilotCliAccount {
+  host: string;
+  username: string;
+  active: boolean;
+}
+
 export interface CopilotDeviceLoginInfo {
   verificationUri?: string;
   userCode?: string;
@@ -130,8 +140,11 @@ export interface CopilotAuthDependencies {
     environment: NodeJS.ProcessEnv,
   ) => CopilotAuthProcess;
   resolveCopilotCommand?: (environment: NodeJS.ProcessEnv) => string;
+  readNativeCliAccounts?: (environment: NodeJS.ProcessEnv) => Promise<CopilotCliAccount[]>;
   now?: () => Date;
   initialWaitMs?: number;
+  loginTimeoutMs?: number;
+  killGraceMs?: number;
 }
 
 export interface CopilotAuthOptions {
@@ -156,6 +169,8 @@ interface ActiveDeviceLogin {
   error?: string;
   process?: CopilotAuthProcess | undefined;
   timeout?: ReturnType<typeof setTimeout> | undefined;
+  killTimer?: ReturnType<typeof setTimeout> | undefined;
+  timedOut?: boolean;
   outputBuffer: string;
   readyResolvers: Array<() => void>;
 }
@@ -240,14 +255,112 @@ function parseGhAccountId(accountId: string): { host: string; username: string }
   return { host, username };
 }
 
+function cliAccountId(host: string, username: string): string {
+  return `${CLI_ACCOUNT_PREFIX}${host}:${username}`;
+}
+
+function normalizeHostLoose(raw: unknown): string {
+  if (typeof raw !== "string") return DEFAULT_HOST;
+  const trimmed = raw
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//iu, "")
+    .replace(/\/.*$/u, "");
+  return trimmed && HOST_PATTERN.test(trimmed) ? trimmed : DEFAULT_HOST;
+}
+
+export async function readCopilotCliConfigAccounts(
+  environment: NodeJS.ProcessEnv,
+): Promise<CopilotCliAccount[]> {
+  const copilotHome =
+    environment.COPILOT_HOME?.trim() ||
+    path.join(
+      environment.HOME?.trim() || environment.USERPROFILE?.trim() || os.homedir(),
+      ".copilot",
+    );
+  const configPath = path.join(copilotHome, "config.json");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(await readFile(configPath, "utf8"));
+  } catch {
+    return [];
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return [];
+  const config = parsed as Record<string, unknown>;
+
+  const lastUser =
+    config.last_logged_in_user &&
+    typeof config.last_logged_in_user === "object" &&
+    !Array.isArray(config.last_logged_in_user)
+      ? (config.last_logged_in_user as Record<string, unknown>)
+      : undefined;
+  const lastLogin =
+    typeof lastUser?.login === "string"
+      ? lastUser.login.trim()
+      : typeof lastUser?.username === "string"
+        ? lastUser.username.trim()
+        : "";
+  const lastHost = lastLogin ? normalizeHostLoose(lastUser?.host) : undefined;
+
+  const accounts: CopilotCliAccount[] = [];
+  const seen = new Set<string>();
+  const addUser = (rawEntry: unknown) => {
+    if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) return;
+    const entry = rawEntry as Record<string, unknown>;
+    const username =
+      typeof entry.login === "string"
+        ? entry.login.trim()
+        : typeof entry.username === "string"
+          ? entry.username.trim()
+          : "";
+    if (!username) return;
+    const host = normalizeHostLoose(entry.host);
+    const key = `${host}:${username.toLowerCase()}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    accounts.push({
+      host,
+      username,
+      active: Boolean(
+        lastLogin && lastHost === host && lastLogin.toLowerCase() === username.toLowerCase(),
+      ),
+    });
+  };
+
+  if (Array.isArray(config.logged_in_users)) {
+    for (const entry of config.logged_in_users) {
+      addUser(entry);
+    }
+  }
+  if (lastUser) {
+    addUser(lastUser);
+  }
+  if (accounts.length > 0 && !accounts.some((entry) => entry.active)) {
+    accounts[0]!.active = true;
+  }
+  return accounts;
+}
+
+export function resolveCopilotProcessInvocation(
+  command: string,
+  args: string[],
+  platform: NodeJS.Platform = process.platform,
+): { command: string; args: string[] } {
+  if (platform === "win32" && /\.[cm]?js$/iu.test(command)) {
+    return { command: process.execPath, args: [command, ...args] };
+  }
+  return { command, args };
+}
+
 function defaultRunCommand(
   command: string,
   args: string[],
   environment: NodeJS.ProcessEnv,
   timeoutMs = COMMAND_TIMEOUT_MS,
 ): Promise<CopilotAuthCommandResult> {
+  const invocation = resolveCopilotProcessInvocation(command, args);
   return new Promise((resolve, reject) => {
-    execFileAsync(command, args, {
+    execFileAsync(invocation.command, invocation.args, {
       env: withNodeRuntimeOnPath(environment),
       timeout: timeoutMs,
       maxBuffer: 256 * 1024,
@@ -280,7 +393,8 @@ function defaultSpawnLogin(
   args: string[],
   environment: NodeJS.ProcessEnv,
 ): CopilotAuthProcess {
-  return spawn(command, args, {
+  const invocation = resolveCopilotProcessInvocation(command, args);
+  return spawn(invocation.command, invocation.args, {
     cwd: environment.HOME ?? environment.USERPROFILE ?? os.homedir(),
     env: withNodeRuntimeOnPath(environment),
     stdio: ["pipe", "pipe", "pipe"],
@@ -308,8 +422,11 @@ export class CopilotAuthController implements HarnessAuthCapability {
   readonly #runCommand: NonNullable<CopilotAuthDependencies["runCommand"]>;
   readonly #spawnLogin: NonNullable<CopilotAuthDependencies["spawnLogin"]>;
   readonly #resolveCopilotCommand: NonNullable<CopilotAuthDependencies["resolveCopilotCommand"]>;
+  readonly #readNativeCliAccounts: NonNullable<CopilotAuthDependencies["readNativeCliAccounts"]>;
   readonly #now: () => Date;
   readonly #initialWaitMs: number;
+  readonly #loginTimeoutMs: number;
+  readonly #killGraceMs: number;
   #activeEnvOverride: NodeJS.ProcessEnv = {};
   #envLoadPromise: Promise<void> | undefined;
   #activeLogin: ActiveDeviceLogin | undefined;
@@ -320,11 +437,15 @@ export class CopilotAuthController implements HarnessAuthCapability {
     this.#onAuthChanged = options.onAuthChanged;
     this.#now = options.dependencies?.now ?? (() => new Date());
     this.#initialWaitMs = options.dependencies?.initialWaitMs ?? INITIAL_OUTPUT_WAIT_MS;
+    this.#loginTimeoutMs = options.dependencies?.loginTimeoutMs ?? LOGIN_TIMEOUT_MS;
+    this.#killGraceMs = options.dependencies?.killGraceMs ?? KILL_GRACE_MS;
     this.#runCommand = options.dependencies?.runCommand ?? defaultRunCommand;
     this.#spawnLogin = options.dependencies?.spawnLogin ?? defaultSpawnLogin;
     this.#resolveCopilotCommand =
       options.dependencies?.resolveCopilotCommand ??
       ((env) => resolveCopilotExecutable({ environment: env }));
+    this.#readNativeCliAccounts =
+      options.dependencies?.readNativeCliAccounts ?? readCopilotCliConfigAccounts;
     if (options.authSlotsDir) {
       this.#store = createAuthSlotStore({
         harnessId: copilotId,
@@ -433,8 +554,9 @@ export class CopilotAuthController implements HarnessAuthCapability {
 
   async #buildStatus(): Promise<HarnessAuthStatus> {
     const emptyIndex: AuthSlotIndex = { schemaVersion: 1, slots: [] };
-    const [ghAccounts, index] = await Promise.all([
+    const [ghAccounts, cliAccounts, index] = await Promise.all([
       this.#readGhAccounts(),
+      this.#readNativeCliAccounts(this.#baseEnvironment).catch(() => []),
       this.#store ? this.#store.readIndex().catch(() => emptyIndex) : Promise.resolve(emptyIndex),
     ]);
 
@@ -454,6 +576,23 @@ export class CopilotAuthController implements HarnessAuthCapability {
         active: !activePatSlot && gh.active,
         switchable: true,
         removable: false,
+      });
+    }
+
+    const hasActiveGhAccount = accounts.some((entry) => entry.active);
+    for (const cli of cliAccounts) {
+      const id = cliAccountId(cli.host, cli.username).slice(0, 256);
+      const label = (
+        cli.host === DEFAULT_HOST ? cli.username : `${cli.username} (${cli.host})`
+      ).slice(0, 320);
+      accounts.push({
+        id,
+        label,
+        provider: cli.host.slice(0, 128),
+        authKind: "copilot-cli",
+        active: !activePatSlot && !hasActiveGhAccount && cli.active,
+        switchable: false,
+        removable: true,
       });
     }
 
@@ -619,38 +758,74 @@ export class CopilotAuthController implements HarnessAuthCapability {
     child.stderr?.on("data", onChunk);
 
     child.on("error", (error) => {
-      if (this.#disposed || this.#activeLogin !== login) return;
       clearTimeout(login.timeout);
+      clearTimeout(login.killTimer);
+      login.timeout = undefined;
+      login.killTimer = undefined;
       login.process = undefined;
+      if (
+        this.#disposed ||
+        this.#activeLogin !== login ||
+        login.timedOut ||
+        login.state === "succeeded" ||
+        login.state === "failed"
+      ) {
+        notifyReady();
+        return;
+      }
       login.state = "failed";
       login.error = sanitizeLoginError(error.message, "Failed to launch Copilot CLI login");
       notifyReady();
     });
 
     child.on("exit", (code) => {
-      if (this.#disposed || this.#activeLogin !== login) return;
       clearTimeout(login.timeout);
+      clearTimeout(login.killTimer);
+      login.timeout = undefined;
+      login.killTimer = undefined;
       login.process = undefined;
+      if (
+        this.#disposed ||
+        this.#activeLogin !== login ||
+        login.timedOut ||
+        login.state === "succeeded" ||
+        login.state === "failed"
+      ) {
+        notifyReady();
+        return;
+      }
       if (code === 0) {
         void (async () => {
           try {
-            if (this.#disposed || this.#activeLogin !== login) return;
+            if (
+              this.#disposed ||
+              this.#activeLogin !== login ||
+              login.timedOut ||
+              login.state === "succeeded" ||
+              login.state === "failed"
+            ) {
+              return;
+            }
             if (this.#store) {
               await this.#store
                 .withLock(async () => {
-                  if (this.#disposed || this.#activeLogin !== login) return;
+                  if (this.#disposed || this.#activeLogin !== login || login.timedOut) return;
                   const index = await this.#store!.readIndex();
-                  if (this.#disposed || this.#activeLogin !== login) return;
+                  if (this.#disposed || this.#activeLogin !== login || login.timedOut) return;
                   if (index.activeSlotId !== undefined) {
                     delete index.activeSlotId;
                     await this.#store!.writeIndex(index);
                   }
                 })
                 .catch(() => undefined);
-              if (this.#disposed || this.#activeLogin !== login) return;
+              if (this.#disposed || this.#activeLogin !== login || login.timedOut) return;
             }
-            if (this.#disposed || this.#activeLogin !== login) return;
-            this.#activeEnvOverride = {};
+            if (this.#disposed || this.#activeLogin !== login || login.timedOut) return;
+            this.#activeEnvOverride = {
+              COPILOT_GITHUB_TOKEN: undefined,
+              GITHUB_TOKEN: undefined,
+              GH_TOKEN: undefined,
+            };
             login.state = "succeeded";
             this.#onAuthChanged();
           } finally {
@@ -671,21 +846,35 @@ export class CopilotAuthController implements HarnessAuthCapability {
       if (
         this.#disposed ||
         this.#activeLogin !== login ||
+        login.timedOut ||
         login.state === "succeeded" ||
         login.state === "failed"
       ) {
         return;
       }
+      login.timedOut = true;
       login.state = "failed";
       login.error = "Copilot device login timed out";
-      try {
-        login.process?.kill("SIGTERM");
-      } catch {
-        // Ignore kill error on already exited process.
+      const proc = login.process;
+      if (proc) {
+        try {
+          proc.kill("SIGTERM");
+        } catch {
+          // Ignore kill error on already exited process.
+        }
+        login.killTimer = setTimeout(() => {
+          if (login.process === proc) {
+            try {
+              proc.kill("SIGKILL");
+            } catch {
+              // Ignore kill error on already exited process.
+            }
+          }
+        }, this.#killGraceMs);
+        login.killTimer.unref?.();
       }
-      login.process = undefined;
       notifyReady();
-    }, LOGIN_TIMEOUT_MS);
+    }, this.#loginTimeoutMs);
     login.timeout.unref?.();
 
     // Wait briefly so the initial response carries the verification URI and code when emitted promptly.
@@ -758,7 +947,12 @@ export class CopilotAuthController implements HarnessAuthCapability {
       if (this.#store) {
         await this.#store.setActiveSlot(undefined);
       }
-      this.#activeEnvOverride = {};
+      this.#activeEnvOverride = {
+        COPILOT_GITHUB_TOKEN: undefined,
+        GITHUB_TOKEN: undefined,
+        GH_TOKEN: undefined,
+        GH_HOST: ghTarget.host !== DEFAULT_HOST ? ghTarget.host : undefined,
+      };
       this.#onAuthChanged();
       return this.#buildStatus();
     }
@@ -785,40 +979,56 @@ export class CopilotAuthController implements HarnessAuthCapability {
   }
 
   async #handleLogout(accountId?: string): Promise<HarnessAuthStatus> {
-    if (accountId && this.#store) {
-      const index = await this.#store.readIndex();
-      if (index.slots.some((slot) => slot.id === accountId) && index.activeSlotId !== accountId) {
-        await this.#store.deleteSlot(accountId);
-        this.#onAuthChanged();
-        return this.#buildStatus();
+    if (accountId !== undefined) {
+      if (this.#store) {
+        const index = await this.#store.readIndex();
+        if (index.slots.some((slot) => slot.id === accountId)) {
+          const wasActive = index.activeSlotId === accountId;
+          if (wasActive) {
+            this.#terminateActiveLogin();
+            this.#activeLogin = undefined;
+          }
+          await this.#store.deleteSlot(accountId);
+          if (wasActive) {
+            this.#activeEnvOverride = {};
+          }
+          this.#onAuthChanged();
+          return this.#buildStatus();
+        }
       }
-    }
 
-    this.#terminateActiveLogin();
-    this.#activeLogin = undefined;
-
-    if (accountId && this.#store) {
-      const index = await this.#store.readIndex();
-      if (index.slots.some((slot) => slot.id === accountId)) {
-        const wasActive = index.activeSlotId === accountId;
-        await this.#store.deleteSlot(accountId);
-        if (wasActive) {
-          this.#activeEnvOverride = {};
+      if (accountId.startsWith(CLI_ACCOUNT_PREFIX)) {
+        try {
+          const executable = this.#resolveCopilotCommand(this.#baseEnvironment);
+          await this.#runCommand(executable, ["logout"], this.#baseEnvironment, COMMAND_TIMEOUT_MS);
+        } catch {
+          // Best-effort native CLI logout when copilot binary or native session is absent.
         }
         this.#onAuthChanged();
         return this.#buildStatus();
       }
+
+      if (parseGhAccountId(accountId)) {
+        throw new Error("GitHub CLI accounts must be signed out with `gh auth logout`");
+      }
+      if (accountId === "copilot:env-token") {
+        throw new Error(
+          "Environment token credentials cannot be signed out here; unset the environment variable instead",
+        );
+      }
+      throw new Error(`Copilot account '${accountId}' does not exist`);
     }
+
+    this.#terminateActiveLogin();
+    this.#activeLogin = undefined;
 
     if (this.#store) {
       const index = await this.#store.readIndex();
       if (index.activeSlotId) {
         await this.#store.setActiveSlot(undefined);
         this.#activeEnvOverride = {};
-        if (!accountId) {
-          this.#onAuthChanged();
-          return this.#buildStatus();
-        }
+        this.#onAuthChanged();
+        return this.#buildStatus();
       }
     }
 
@@ -837,6 +1047,9 @@ export class CopilotAuthController implements HarnessAuthCapability {
     const login = this.#activeLogin;
     if (!login) return;
     if (login.timeout) clearTimeout(login.timeout);
+    if (login.killTimer) clearTimeout(login.killTimer);
+    login.timeout = undefined;
+    login.killTimer = undefined;
     if (login.process) {
       const proc = login.process;
       login.process = undefined;
@@ -851,7 +1064,7 @@ export class CopilotAuthController implements HarnessAuthCapability {
         } catch {
           // Already exited.
         }
-      }, 2_000);
+      }, this.#killGraceMs);
       hardKill.unref?.();
     }
   }

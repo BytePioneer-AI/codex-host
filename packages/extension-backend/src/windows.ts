@@ -155,8 +155,17 @@ export function createExtensionWindows(
         throw new Error("CodexHost Desktop Shell navigation is unavailable");
       if (typeof threadId !== "string" || !threadId || threadId.length > 1024)
         throw new Error("Desktop Shell navigation requires a Thread id");
-      const route = `/?session=${encodeURIComponent(threadId)}`;
-      if (route.length > 2048) throw new Error("Desktop Shell navigation requires a Thread id");
+      let route: string;
+      try {
+        route = `/?session=${encodeURIComponent(threadId)}`;
+      } catch {
+        throw new Error("Desktop Shell navigation requires a Thread id");
+      }
+      // A 1024-unit id percent-encodes to at most 9 chars per unit (a 3-byte BMP
+      // character), so the longest session route is 10 + 9 * 1024 chars. This
+      // exceeds showHost's general 2048-char route limit by design; the shell
+      // accepts session routes up to the same bound.
+      if (route.length > 9226) throw new Error("Desktop Shell navigation requires a Thread id");
       await forwardRoute(route);
     },
   };

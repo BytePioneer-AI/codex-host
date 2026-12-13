@@ -71,7 +71,8 @@ export interface ExtensionBackendServices {
     /** Show and navigate the standalone CodexHost Desktop Shell window (does not control Codex Desktop). */
     showHost(route?: string): Promise<void>;
     /** Open a Thread in the running CodexHost main window without reloading the Web client.
-     * Older hosts omit this method. */
+     * The Thread id is a non-empty string of at most 1024 UTF-16 code units; its
+     * percent-encoded session route may reach 9226 chars. Older hosts omit this method. */
     openSession?(threadId: string): Promise<void>;
   };
 }

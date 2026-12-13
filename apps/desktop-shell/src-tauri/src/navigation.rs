@@ -14,8 +14,44 @@ pub(crate) fn embedded(path: &str) -> Url {
     Url::parse(&format!("{APP_ORIGIN}{path}")).expect("bundled page URL")
 }
 
+const MAX_HOST_ROUTE_LEN: usize = 2048;
+/// Thread id limit, counted in UTF-16 code units to match JavaScript `string.length`
+/// at every producer (extension backend, init script, Web client).
+const MAX_THREAD_ID_LEN: usize = 1024;
+/// Longest `/?session=<id>` route for a maximum Thread id: each UTF-16 unit expands
+/// to at most 9 chars when percent-encoded (a 3-byte BMP character as `%XX%XX%XX`),
+/// plus the 10-char `/?session=` prefix. Session routes may exceed the general
+/// route limit up to this bound so every documented Thread id can be delivered.
+const MAX_SESSION_ROUTE_LEN: usize = 10 + 9 * MAX_THREAD_ID_LEN;
+
+fn valid_thread_id(thread_id: &str) -> bool {
+    !thread_id.is_empty() && thread_id.encode_utf16().count() <= MAX_THREAD_ID_LEN
+}
+
+/// Decoded Thread id of a pure `/?session=<id>` route, without length validation.
+fn session_thread_id(route: &str) -> Option<String> {
+    let target = Url::parse("http://127.0.0.1/")
+        .and_then(|base| base.join(route))
+        .ok()?;
+    if target
+        .fragment()
+        .is_some_and(|fragment| !fragment.is_empty())
+    {
+        return None;
+    }
+    let mut pairs = target.query_pairs();
+    let (name, value) = pairs.next()?;
+    if name != "session" || pairs.next().is_some() {
+        return None;
+    }
+    Some(value.into_owned())
+}
+
 pub(crate) fn valid_host_route(route: &str) -> bool {
-    route.len() <= 2048
+    let within_len = route.len() <= MAX_HOST_ROUTE_LEN
+        || (route.len() <= MAX_SESSION_ROUTE_LEN
+            && session_thread_id(route).is_some_and(|thread_id| valid_thread_id(&thread_id)));
+    within_len
         && (route == "/" || route.starts_with("/?") || route.starts_with("/#"))
         && !route
             .chars()
@@ -54,19 +90,7 @@ pub(crate) fn thread_id_from_route(route: &str) -> Option<String> {
     if !valid_host_route(route) {
         return None;
     }
-    let target = Url::parse("http://127.0.0.1/")
-        .and_then(|base| base.join(route))
-        .ok()?;
-    if target.fragment().is_some_and(|fragment| !fragment.is_empty()) {
-        return None;
-    }
-    let mut pairs = target.query_pairs();
-    let (name, value) = pairs.next()?;
-    if name != "session" || pairs.next().is_some() {
-        return None;
-    }
-    let thread_id = value.into_owned();
-    (!thread_id.is_empty() && thread_id.len() <= 1024).then_some(thread_id)
+    session_thread_id(route).filter(|thread_id| valid_thread_id(thread_id))
 }
 
 pub(crate) fn open_session_script(thread_id: &str) -> String {
@@ -515,6 +539,40 @@ mod tests {
             open_session_script("thread-\"1\u{2028}"),
             "window.__codexhostDispatchOpenSession?.(\"thread-\\\"1\\u2028\");"
         );
+        // Percent-encoded routes for ids at the 1024-unit limit exceed the
+        // general 2048-char route limit but must still be accepted.
+        let e_acute = "é".repeat(340);
+        let e_acute_route = format!("/?session={}", "%C3%A9".repeat(340));
+        assert!(e_acute_route.len() > 2048);
+        assert!(valid_host_route(&e_acute_route));
+        assert_eq!(
+            thread_id_from_route(&e_acute_route).as_deref(),
+            Some(e_acute.as_str())
+        );
+        let cjk = "中".repeat(1024);
+        let cjk_route = format!("/?session={}", "%E4%B8%AD".repeat(1024));
+        assert_eq!(cjk_route.len(), MAX_SESSION_ROUTE_LEN);
+        assert!(valid_host_route(&cjk_route));
+        assert_eq!(
+            thread_id_from_route(&cjk_route).as_deref(),
+            Some(cjk.as_str())
+        );
+        // Astral characters count as 2 UTF-16 units: 512 emoji are exactly at
+        // the limit, 513 are over it even though the route fits the session bound.
+        let emoji = "😀".repeat(512);
+        let emoji_route = format!("/?session={}", "%F0%9F%98%80".repeat(512));
+        assert_eq!(
+            thread_id_from_route(&emoji_route).as_deref(),
+            Some(emoji.as_str())
+        );
+        let over_emoji_route = format!("/?session={}", "%F0%9F%98%80".repeat(513));
+        assert_eq!(thread_id_from_route(&over_emoji_route), None);
+        assert!(!valid_host_route(&over_emoji_route));
+        let over_cjk_route = format!("/?session={}", "%E4%B8%AD".repeat(1025));
+        assert_eq!(thread_id_from_route(&over_cjk_route), None);
+        assert!(!valid_host_route(&over_cjk_route));
+        // Long non-session routes stay rejected.
+        assert!(!valid_host_route(&format!("/?room={}", "x".repeat(3000))));
     }
 
     #[test]

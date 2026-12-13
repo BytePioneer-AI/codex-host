@@ -35,8 +35,16 @@ it("rejects external Host routes before launching a main window", async () => {
 
 it("rejects invalid Thread ids before launching a session window", async () => {
   const windows = createExtensionWindows(process.execPath, tmpdir(), tmpdir());
-  for (const threadId of ["", "x".repeat(2049), 42 as unknown as string])
+  for (const threadId of ["", "x".repeat(1025), "\uD800", 42 as unknown as string])
     await expect(windows.openSession?.(threadId)).rejects.toThrow("Thread id");
+});
+
+it("accepts Thread ids whose encoded session route exceeds the general route limit", async () => {
+  const windows = createExtensionWindows(process.execPath, tmpdir(), tmpdir());
+  // process.execPath (Node) exits nonzero on the shell's --data-dir flag, so a
+  // validation pass surfaces as a launch failure, not a Thread id rejection.
+  for (const threadId of ["é".repeat(340), "中".repeat(1024)])
+    await expect(windows.openSession?.(threadId)).rejects.toThrow("could not be opened");
 });
 
 it("requires the Desktop Shell before opening a Thread", async () => {

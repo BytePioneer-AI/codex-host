@@ -90,9 +90,9 @@ Adapter 按以下顺序选取传给 CLI 的 `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE`
 
 Adapter 实现公共 `inspectAccount()` / `inspectAccounts()` 与会话胶囊用的 `credits()` / `refreshCredits()`，编排在 `src/account-quota.ts`，投影分别在 `src/account.ts` 与 `src/personal-coding-plan.ts`。设置页与 Web 额度悬浮球经 Host 的账号接口展示同一快照，不发起模型 Turn，不写回或轮换原生凭据。
 
-- **Start Plan**：复用权益判定同一条 `GET /api/v1/zcode-plan/billing/balance`（Bearer JWT 与 `X-Device-Mid`，用量查询限时 10 秒）。有效套餐下每条余额按 `used_units` / `total_units` 投影为一个 Token 额度窗口（单位取 `unit_type` 的规范化值，缺失时为 `tokens`；只有 `remaining_units` / `available_units` 时由总额倒推已用量），最紧缺的一条作主窗口，其余作附属窗口。Start Plan 是一次性授予，余额的截止时间不是周期重置，因此不报告重置时间，周期记为未知。
+- **Start Plan**：复用权益判定同一条 `GET /api/v1/zcode-plan/billing/balance`（Bearer JWT 与 `X-Device-Mid`，用量查询限时 10 秒、禁止重定向）。有效套餐下每条余额按 `used_units` / `total_units` 投影为一个 Token 额度窗口（单位取 `unit_type` 的规范化值，缺失时为 `tokens`；只有 `remaining_units` / `available_units` 时由总额倒推已用量），最紧缺的一条作主窗口，其余作附属窗口。Start Plan 是一次性授予，余额的截止时间不是周期重置，因此不报告重置时间，周期记为未知。
 - **个人 Coding Plan**：仅当 Desktop 当前选择是该账号家族的个人套餐时查询。旧版 API Key 或项目令牌交换得到的短期令牌以原始 `Authorization`（不带 Bearer）发送到该家族业务域名（Z.AI 为 `api.z.ai`，BigModel 为 `bigmodel.cn`，含既有环境覆盖）的 `GET /api/monitor/usage/quota/limit`，禁止重定向，限时 10 秒。窗口只按原生 `type + unit + number` 识别：`TOKENS_LIMIT` / `CREDIT_LIMIT` 的 `unit=3, number=5` 为 5 小时池，`unit=6, number=1` 为周池（部分账号不返回，缺失即隐藏），`TIME_LIMIT` 的 `unit=5, number=1` 为月度工具调用（已用取 `currentValue`，上限取 `usage`）；`level` / `planName` 作套餐名。`allowCredentialRefresh: false`（维护路由）时不交换项目令牌，该路径返回无数据。响应返回后按与权益查询相同的方式复核账号、选择与 Key/定位，跨账号变化的结果丢弃。
-- **并存与缓存**：Start Plan 与当前个人 Coding Plan 可同时报告，各为一行 Billing Source，快照顺序为个人 Coding Plan 在前、Start Plan 在后。`inspectAccount(s)` 每次新鲜查询（Host 侧仍有 15 秒缓存与 12 秒超时）；`credits()` 只读进程内缓存，`refreshCredits()` 对同一账号冷却 60 秒且并发合并。账号指纹（登录渠道、会话修订号与 Start Plan JWT 的哈希）变化时先清空旧缓存。没有可展示窗口、未安装、未登录或接口失败时不产生账号行。
+- **并存与缓存**：Start Plan 与当前个人 Coding Plan 可同时报告，各为一行 Billing Source，快照顺序为个人 Coding Plan 在前、Start Plan 在后。`inspectAccount(s)` 每次新鲜查询（Host 侧仍有 15 秒缓存与 12 秒超时）；`credits()` 只读进程内缓存，`refreshCredits()` 对同一账号冷却 60 秒；并发合并与冷却新鲜度按 `allowCredentialRefresh` 分隔，强制新鲜查询不会复用仍在冷却判定阶段的在途读取。个人 Coding Plan 查询复用同一账号对象，其项目令牌交换与配额请求共用 10 秒预算。账号指纹（登录渠道、会话修订号与 Start Plan JWT 的哈希）变化时先清空旧缓存。没有可展示窗口、未安装、未登录或接口失败时不产生账号行。
 - **钥匙串边界**：与模型探测一致，`enc:v2:os:` 只复用 Host 进程内已缓存的系统密钥，用量查询不主动触发 macOS 钥匙串弹窗；在当前 Host 进程内打开过 ZCode 会话后才可读到该类账号的用量，`enc:v1:` 与 `enc:v2:env:` 不受影响。
 
 ## 账号验证页

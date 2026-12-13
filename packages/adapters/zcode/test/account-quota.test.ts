@@ -296,6 +296,77 @@ describe("ZcodeAccountQuota", () => {
     );
   };
 
+  const writeZaiCnProjectCredentials = async (cnUserId = "cn-user-1") => {
+    const locationKey = `project-key-location:v1:${encodeURIComponent(
+      JSON.stringify(["https://bigmodel.cn", "bigmodel", "bm-customer-1", null, 1, "non-team"]),
+    )}`;
+    await writeFile(
+      installation.builtinProviderConfig,
+      JSON.stringify({
+        schemaVersion: 1,
+        revision: 31,
+        config: {
+          providerConfigRules: {
+            providerRules: [
+              {
+                providerId: "account:bigmodel-start-plan",
+                config: {
+                  builtinModelIds: ["GLM-5.3"],
+                  access: { type: "zhipu-account", mode: "start-plan", accountType: "bigmodel" },
+                },
+              },
+              {
+                providerId: "account:bigmodel-individual-coding-plan",
+                config: {
+                  builtinModelIds: ["GLM-5.3"],
+                  access: {
+                    type: "zhipu-account",
+                    mode: "individual-coding-plan",
+                    accountType: "bigmodel",
+                  },
+                },
+              },
+            ],
+          },
+          modelConfigRules: {},
+        },
+      }),
+    );
+    await writeFile(
+      path.join(installation.dataRoot, "setting.json"),
+      JSON.stringify({
+        providerFamilyDomain: "bigmodel",
+        providerFamilyConnectionSelections: { bigmodel: { kind: "individual-coding-plan" } },
+      }),
+    );
+    await writeFile(
+      path.join(installation.dataRoot, "credentials.json"),
+      JSON.stringify({
+        "oauth:active_provider": encrypt("zai_cn"),
+        "oauth:zai_cn:user_info": encrypt(
+          JSON.stringify({ id: cnUserId, username: "cn", displayName: "CN" }),
+        ),
+        "oauth:zai_cn:access_token": encrypt("synthetic-cn-token"),
+        "oauth:linked_bigmodel": encrypt(
+          JSON.stringify({
+            userId: "cn-user-1",
+            customerId: "bm-customer-1",
+            accessToken: "synthetic-linked-bigmodel-token",
+          }),
+        ),
+        "oauth:session_revision": encrypt("rev-cn-1"),
+        zcodejwttoken: encrypt(JWT),
+        [locationKey]: encrypt(
+          JSON.stringify({
+            organizationId: "org-bm",
+            projectId: "project-bm",
+            apiKeyId: "key-bm",
+          }),
+        ),
+      }),
+    );
+  };
+
   const quota = () =>
     new ZcodeAccountQuota({
       environment,
@@ -467,6 +538,50 @@ describe("ZcodeAccountQuota", () => {
       expect(calls.find((call) => call.url.includes("quota/limit"))?.authorization).toBe(
         PROJECT_TOKEN,
       );
+    } finally {
+      await adapter.close();
+    }
+  });
+
+  it("queries the linked BigModel Coding Plan for a zai_cn login without sending the CN token to the business origin", async () => {
+    await writeZaiCnProjectCredentials();
+    // ProjectToken resolves through the global fetch; route it to the same stub.
+    vi.spyOn(globalThis, "fetch").mockImplementation(quotaFetch);
+    const adapter = new ZcodeAdapter({
+      environment,
+      fetch: quotaFetch,
+      resolveInstallation: async () => installation,
+    });
+    try {
+      const readOnly = await adapter.inspectAccounts({ allowCredentialRefresh: false });
+      expect(readOnly.map((account) => account.plan)).toEqual(["ZCODE GLOBAL BUILD"]);
+      expect(readOnly[0]?.label).toBe("BigModel");
+      expect(calls.filter((call) => call.url.includes("/access_tokens"))).toHaveLength(0);
+      expect(calls.some((call) => call.url.includes("quota/limit"))).toBe(false);
+
+      const allowed = await adapter.inspectAccounts();
+      expect(allowed.map((account) => account.plan)).toEqual(["pro", "ZCODE GLOBAL BUILD"]);
+      expect(allowed[0]?.label).toBe("BigModel");
+      const tokenPosts = calls.filter((call) => call.url.includes("/access_tokens"));
+      expect(tokenPosts).toHaveLength(1);
+      expect(tokenPosts[0]?.url).toContain(
+        "https://bigmodel.cn/api/biz/v1/organization/org-bm/projects/project-bm/api_keys/key-bm/access_tokens",
+      );
+      expect(tokenPosts[0]?.authorization).toBe("Bearer synthetic-linked-bigmodel-token");
+      const quotaCall = calls.find((call) => call.url.includes("quota/limit"));
+      expect(quotaCall?.url).toContain("https://bigmodel.cn/api/monitor/usage/quota/limit");
+      expect(quotaCall?.authorization).toBe(PROJECT_TOKEN);
+      expect(calls.some((call) => call.authorization?.includes("synthetic-cn-token"))).toBe(false);
+
+      // A different CN user no longer matches the linked BigModel account, so
+      // the cached Coding Plan quota must be dropped rather than shown.
+      await writeZaiCnProjectCredentials("cn-user-2");
+      calls = [];
+      const afterSwitch = await adapter.inspectAccounts();
+      expect(afterSwitch.map((account) => account.plan)).toEqual(["ZCODE GLOBAL BUILD"]);
+      expect(adapter.credits()?.periodType).toBe("unknown");
+      expect(calls.some((call) => call.url.includes("quota/limit"))).toBe(false);
+      expect(calls.filter((call) => call.url.includes("/access_tokens"))).toHaveLength(0);
     } finally {
       await adapter.close();
     }

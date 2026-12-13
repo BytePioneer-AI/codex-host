@@ -30,6 +30,14 @@ function fixture() {
     if (method === "session.compress")
       return { status: "compressed", summary: { noop: true, note: "Nothing to compress" } };
     if (method === "session.mutate") {
+      if (params.operation === "compress") {
+        return {
+          session_id: params.session_id,
+          operation: "compress",
+          status: "noop",
+          summary: { noop: true, note: "Nothing to compress" },
+        };
+      }
       const payload = (params.payload ?? {}) as { model?: string; provider?: string };
       return {
         session_id: params.session_id,
@@ -591,7 +599,7 @@ describe("Hermes gateway native turn projection", () => {
     const request = f.request.getMockImplementation();
     if (!request) throw new Error("request mock is not set");
     f.request.mockImplementation(async (method, ...args) =>
-      method === "session.compress"
+      method === "session.mutate" && args[0]?.operation === "compress"
         ? {
             status: "aborted",
             summary: {
@@ -628,6 +636,84 @@ describe("Hermes gateway native turn projection", () => {
           },
         },
       },
+    });
+    await s.close();
+  });
+  it("runs canonical session.mutate compress, retries once on stale CAS fences, and reads session.stats", async () => {
+    const f = fixture();
+    const request = f.request.getMockImplementation();
+    if (!request) throw new Error("request mock is not set");
+    let mutateCalls = 0;
+    let resumeCalls = 0;
+    f.request.mockImplementation(async (method, params) => {
+      if (method === "session.resume") {
+        resumeCalls += 1;
+        return {
+          revision: resumeCalls === 1 ? 2 : 3,
+          execution_generation: resumeCalls === 1 ? 1 : 2,
+        };
+      }
+      if (method === "session.mutate" && params.operation === "compress") {
+        mutateCalls += 1;
+        if (mutateCalls === 1) throw new Error("revision_conflict");
+        return {
+          target_session_id: "compressed-child-1",
+          previous_target_session_id: "runtime",
+          execution_generation: 3,
+          message_count: 4,
+          summary: {
+            headline: "Compressed: 24 -> 4 messages",
+            token_line: "180K -> 28K tokens",
+          },
+        };
+      }
+      if (method === "session.stats") {
+        return {
+          context_used: 28_000,
+          context_max: 200_000,
+          context_percent: 14,
+          input: 180_000,
+          output: 12_000,
+        };
+      }
+      return request(method, params);
+    });
+    const s = makeSession(f);
+    const outputs = outputsUntilComplete(s);
+    await s.commands.execute({
+      turnId: hostTurnIdSchema.parse("canonical-compact"),
+      commandId: "hermes.compress",
+      arguments: { text: "keep decisions" },
+    });
+    const completed = await outputs;
+    expect(mutateCalls).toBe(2);
+    expect(f.request).toHaveBeenCalledWith(
+      "session.mutate",
+      expect.objectContaining({
+        session_id: "runtime",
+        operation: "compress",
+        expected_revision: 3,
+        expected_generation: 2,
+        payload: { focus: "keep decisions" },
+      }),
+      300_000,
+    );
+    expect(
+      completed.find((o) => o.kind === "event" && o.event.type === "turn.completed"),
+    ).toMatchObject({ event: { outcome: { status: "succeeded" } } });
+    expect(
+      completed.find(
+        (o) =>
+          o.kind === "event" &&
+          o.event.type === "item.completed" &&
+          o.event.snapshot.item.type === "contextCompaction",
+      ),
+    ).toMatchObject({ event: { snapshot: { outcome: { status: "succeeded" } } } });
+    const usage = await f.bridge.readUsage();
+    expect(usage).toMatchObject({
+      contextUsedTokens: 28_000,
+      contextWindowTokens: 200_000,
+      contextUsagePercent: 14,
     });
     await s.close();
   });

@@ -21,7 +21,7 @@ import { modelCatalog, normalizeStoredCopilotModelRef, readModels } from "./conf
 import { bounded, failure, nativeError, CopilotOperationError } from "./errors.js";
 import { forkBoundary, readPersistedEvents, rootMessages } from "./history.js";
 import { copilotId, sessionIdFromRef, sessionRef, sessionIsUnattended } from "./refs.js";
-import { CopilotHarnessSession, copilotCapabilities } from "./session.js";
+import { COPILOT_COMMAND_CATALOG, CopilotHarnessSession, copilotCapabilities } from "./session.js";
 import { projectHistory } from "./projection.js";
 import { CopilotAccount } from "./account.js";
 
@@ -57,6 +57,7 @@ const permissionModes = harnessPermissionModeCatalogSchema.parse({
 export class CopilotAdapter implements HarnessAdapter {
   readonly normalizeStoredModelRef = normalizeStoredCopilotModelRef;
   readonly harnessId = copilotId;
+  readonly commandCatalog = COPILOT_COMMAND_CATALOG;
   private readonly sessions = new Map<string, CopilotHarnessSession>();
   private readonly clients = new Set<CopilotClient>();
   private readonly inspections = new Map<string, HarnessInspection>();

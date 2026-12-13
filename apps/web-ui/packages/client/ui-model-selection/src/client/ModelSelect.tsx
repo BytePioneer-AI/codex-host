@@ -839,6 +839,7 @@ export function ModelSelect({
                           className={css.retry}
                           disabled={refreshingModels}
                           onClick={() => {
+                            lastActionRef.current = "load";
                             setRefreshingModels(true);
                             void refreshModels(failure.id)
                               .catch(() => undefined)
@@ -846,6 +847,21 @@ export function ModelSelect({
                           }}
                         >
                           {t("action.refreshModels")}
+                        </button>
+                      ) : refreshModels ? (
+                        <button
+                          type="button"
+                          className={css.retry}
+                          disabled={refreshingModels}
+                          onClick={() => {
+                            lastActionRef.current = "load";
+                            setRefreshingModels(true);
+                            void refreshModels(failure.id)
+                              .catch(() => undefined)
+                              .finally(() => setRefreshingModels(false));
+                          }}
+                        >
+                          {t("action.reload")}
                         </button>
                       ) : (
                         <button type="button" className={css.retry} onClick={reload}>

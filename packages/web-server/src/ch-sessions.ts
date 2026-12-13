@@ -3181,8 +3181,19 @@ export class ChSessions {
       const request = requestOf<{ sessionId: string; beforeTurn?: number }>(args);
       return readHandoffHistory(this.host, request.sessionId, request.beforeTurn);
     });
-    rpc.register("session/modelCatalog", (args) => {
-      const request = requestOf<{ refresh?: true; harnessId?: string } | undefined>(args);
+    rpc.register("session/modelCatalog", async (args) => {
+      const request = requestOf<
+        { sessionId?: string; refresh?: true; harnessId?: string } | undefined
+      >(args);
+      if (typeof request?.sessionId === "string" && request.sessionId.length > 0) {
+        const draft = this.drafts.get(request.sessionId);
+        if (!draft || draft.canonicalId) {
+          const owner = await this.owner(request.sessionId).catch(() => undefined);
+          if (owner?.owner === "external" && owner.catalog && owner.catalog.models.length > 0) {
+            return this.catalog.sessionModels(owner.harnessId, owner.catalog, owner.effectiveModel);
+          }
+        }
+      }
       return this.catalog.models(request?.refresh === true, request?.harnessId);
     });
     rpc.register("session/selectModel", async (args) => {

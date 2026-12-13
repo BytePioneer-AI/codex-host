@@ -64,6 +64,7 @@ export async function startClientChannelServer(options: {
   /** When provided, routes internal remote-peer watch nudges from A-side Web server exclusively here. */
   peerWatchNudge?: (params: unknown) => Promise<{ result: JsonValue }> | { result: JsonValue };
   nativeSession?: (streams: RemoteAppServerSessionStreams) => RemoteAppServerSession;
+  nativeCodexHome?: string;
   externalSession?: (streams: RemoteAppServerSessionStreams) => RemoteAppServerSession;
   desktopSession?: (
     streams: RemoteAppServerSessionStreams,
@@ -283,6 +284,9 @@ export async function startClientChannelServer(options: {
   const descriptor = {
     version: 1 as const,
     ...(options.owner ? { owner: options.owner } : {}),
+    ...(options.nativeSession && options.nativeCodexHome
+      ? { nativeCodexHome: options.nativeCodexHome }
+      : {}),
     pid: process.pid,
     port: (server.address() as AddressInfo).port,
     token,

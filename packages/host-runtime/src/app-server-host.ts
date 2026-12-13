@@ -648,6 +648,8 @@ export interface AppServerHostOptions {
   accountControl?: CodexAccountControl;
   /** Shared by all Desktop/Remote Control sessions belonging to one Host. */
   officialRuntimeScope?: OfficialRuntimeScope;
+  /** SSH can negotiate its transport while the listener starts and recovers the shared Scope. */
+  listenerOwnsOfficialStartup?: boolean;
   /** Shared official Codex startup/re-detection controller from prepareLocalCodex. */
   codexRuntimeControl?: OfficialCodexRuntimeControl;
   /** Shared Codex engine status/install controller across Host sessions. */
@@ -2706,7 +2708,8 @@ export class AppServerHost {
       return this.#closeRequested ? 0 : 1;
     }
     try {
-      if (!this.#options.externalOnly) await this.#officialRuntime.initialize();
+      if (!this.#options.externalOnly && !this.#options.listenerOwnsOfficialStartup)
+        await this.#officialRuntime.initialize();
     } catch (error) {
       this.#diagnose(`Official app-server connection failed: ${errorMessage(error)}`);
       // Keep the Desktop client attached for Host initialization and later recovery.

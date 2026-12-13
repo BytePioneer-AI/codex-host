@@ -1,9 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { FakeHarnessSession } from "@codexhost/harness-adapter/testing";
 
 import type { JsonObject } from "@codexhost/protocol-core";
 
 import {
   createFixture,
+  completePiTurn,
   requestId,
   startPiThread,
   startPiTurn,
@@ -13,6 +15,58 @@ import {
 } from "./app-server-host-fixture.js";
 
 describe("AppServerHost external Thread occurrence search", () => {
+  it("does not report complete results while resumed running history is unavailable", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    const fixture = createFixture();
+    try {
+      const threadId = await startPiThread(fixture);
+      await completePiTurn(fixture, threadId, 2);
+      const source = fixture.adapter.sessions[0];
+      if (!source) throw new Error("Missing source Session");
+      const snapshot = await source.readSnapshot();
+      if (!snapshot.ok) throw new Error(snapshot.error.message);
+      const open = fixture.adapter.open.bind(fixture.adapter);
+      vi.spyOn(fixture.adapter, "open").mockImplementation(async (input) => {
+        if (input.kind !== "resume") return open(input);
+        return {
+          ok: true,
+          value: new FakeHarnessSession(
+            fixture.adapter.harnessId,
+            fixture.adapter.catalog,
+            undefined,
+            input.nativeRef,
+            snapshot.value,
+          ),
+        };
+      });
+      const pending =
+        Promise.withResolvers<
+          Awaited<ReturnType<NonNullable<typeof fixture.adapter.readSnapshot>>>
+        >();
+      fixture.adapter.readSnapshot = vi.fn(() => pending.promise);
+      writeRequest(fixture.desktopInput, {
+        id: 900,
+        method: "codexhost/settings/idle-release/set",
+        params: { enabled: true, timeoutMinutes: 10 },
+      });
+      await fixture.collector.waitFor((message) => requestId(message, 900));
+      await vi.advanceTimersByTimeAsync(11 * 60_000);
+      const turnId = await startPiTurn(fixture, threadId, 901);
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/started", turnId));
+      writeRequest(fixture.desktopInput, {
+        id: 902,
+        method: "thread/searchOccurrences",
+        params: { threadId, searchTerm: "answer" },
+      });
+      expect(await fixture.collector.waitFor((message) => requestId(message, 902))).toMatchObject({
+        error: { code: -32076 },
+      });
+      pending.resolve(snapshot);
+    } finally {
+      await stopFixture(fixture);
+      vi.useRealTimers();
+    }
+  });
   it("returns exact visible matches and a Turn cursor usable by native history", async () => {
     const fixture = createFixture();
     try {

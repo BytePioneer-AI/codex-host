@@ -10275,6 +10275,12 @@ export class AppServerHost {
     thread: ExternalThread,
     historyFresh: boolean,
   ): Promise<void> {
+    if (!thread.hasLoadedHistory && (thread.running || thread.admittingTurnId)) {
+      await this.#writer.json(
+        rpcError(request, -32076, "External Thread history is not loaded; retry search"),
+      );
+      return;
+    }
     if (!thread.running && !thread.admittingTurnId && !historyFresh) {
       const refreshed = await this.#refreshExternalThread(thread, { preserveUpdatedAt: true });
       if (refreshed) {

@@ -5,11 +5,13 @@ import {
 import {
   parseAnnotatedMessage,
   parseGroupContextMessage,
+  parseThreadWatchNotice,
   splitAnnotatedMessage,
   splitGroupMentionSegments,
 } from "@codexhost/shared-contracts";
 import type { ChatNode } from "../contract/chat-nodes.ts";
 import type { ChatSnapshot } from "../contract/snapshot.ts";
+import { userBubbleText } from "./user-bubble-text.ts";
 
 export interface ChatSearchMatch {
   readonly nodeKey: string;
@@ -44,8 +46,12 @@ function messageText(node: ChatNode): string {
     const raw = node.data.content
       .flatMap((part) => (part.type === "text" ? [part.text] : []))
       .join("");
-    const group = parseGroupContextMessage(raw);
-    if (group) {
+    const notice = parseThreadWatchNotice(raw);
+    const group = notice ? null : parseGroupContextMessage(raw);
+    const reply = userBubbleText(raw);
+    if (notice) {
+      text = "";
+    } else if (group) {
       text = group.messages
         .map((entry) => {
           const split = splitAnnotatedMessage(entry.content);
@@ -61,6 +67,8 @@ function messageText(node: ChatNode): string {
             .join("");
         })
         .join(" ");
+    } else if (reply.replies) {
+      text = reply.copyText;
     } else {
       const body = node.data.content
         .flatMap((part) => (part.type === "text" ? [parseAnnotatedMessage(part.text).body] : []))
@@ -163,7 +171,9 @@ export function searchMessageRanges(row: HTMLElement, query: string): readonly R
       if (parent === null || node.length === 0) {
         continue;
       }
-      const block = parent.closest("p, pre, li, th, td, h1, h2, h3, h4, h5, h6, blockquote");
+      const block = parent.closest(
+        "p, pre, li, th, td, h1, h2, h3, h4, h5, h6, blockquote, [data-chat-search-block]",
+      );
       if (text !== "" && (lineBreak || block !== previousBlock)) {
         append(" ", node, 0);
       }

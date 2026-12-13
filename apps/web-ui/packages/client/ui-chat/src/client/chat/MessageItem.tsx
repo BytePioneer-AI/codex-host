@@ -422,8 +422,10 @@ function UserStyleBubble({
                   {replies
                     ? replies.map(({ question, answer }, index) => (
                         <div className={css.questionReply} key={index}>
-                          <div className={css.quotedQuestion}>{question}</div>
-                          {answer}
+                          <div className={css.quotedQuestion} data-chat-search-block>
+                            {question}
+                          </div>
+                          <span data-chat-search-block>{answer}</span>
                         </div>
                       ))
                     : projectUserText(text, referenceLabels, skillNames, "skill", references, true)}

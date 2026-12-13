@@ -1237,6 +1237,7 @@ export class MappingStore {
   async saveFailedTurn(
     hostThreadId: HostThreadId,
     failure: NonNullable<StoredThreadRecordV1["failedTurns"]>[number],
+    submissionId?: string,
   ): Promise<StoredThreadRecordV1> {
     return this.#update(hostThreadId, (record) => {
       const ref = failure.nativeTurnRef;
@@ -1251,7 +1252,18 @@ export class MappingStore {
         );
       }
       if (record.failedTurns?.some((turn) => turn.hostTurnId === failure.hostTurnId)) return null;
-      return { ...record, failedTurns: [...(record.failedTurns ?? []), failure] };
+      return {
+        ...record,
+        failedTurns: [...(record.failedTurns ?? []), failure],
+        ...(submissionId
+          ? {
+              failedTurnSubmissions: {
+                ...record.failedTurnSubmissions,
+                [failure.hostTurnId]: submissionId,
+              },
+            }
+          : {}),
+      };
     });
   }
 

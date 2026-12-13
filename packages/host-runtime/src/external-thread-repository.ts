@@ -52,7 +52,9 @@ import {
 import { ownTurns } from "./external-thread-side-chat.js";
 import type { GroupRoomStore } from "./group-room-host.js";
 
-export type FailedTurn = NonNullable<StoredThreadRecordV1["failedTurns"]>[number];
+export type FailedTurn = NonNullable<StoredThreadRecordV1["failedTurns"]>[number] & {
+  submissionId?: string;
+};
 
 export interface ExternalThreadStore extends GroupRoomStore {
   initialize(): Promise<void>;
@@ -107,7 +109,7 @@ export interface ExternalThreadStore extends GroupRoomStore {
     mappings: StoredTurnMappingV1[],
     batch?: UpsertTurnMappingsMetadataBatch,
   ): Promise<StoredThreadRecordV1>;
-  saveFailedTurn(hostThreadId: HostThreadId, failure: FailedTurn): Promise<StoredThreadRecordV1>;
+  saveFailedTurn: MappingStore["saveFailedTurn"];
   repairAntigravityTurnMappings: MappingStore["repairAntigravityTurnMappings"];
   reconcileTurnMappings(
     hostThreadId: HostThreadId,
@@ -168,6 +170,7 @@ export interface ExternalThreadStore extends GroupRoomStore {
 /** A live Turn that succeeded before its native identity became available. */
 export interface PendingTurnIdentityHint {
   hostTurnId: HostTurnId;
+  submissionId?: string;
   afterHostTurnId?: HostTurnId;
   timing?: { startedAtMs: number; completedAtMs: number };
 }
@@ -545,7 +548,7 @@ export class ExternalThreadRepository {
     record: StoredThreadRecordV1,
     turns: readonly JsonObject[],
     clearMissing = false,
-    failures = record.failedTurns ?? [],
+    failures: readonly FailedTurn[] = record.failedTurns ?? [],
   ): Promise<StoredThreadRecordV1> {
     const failedIds = new Set<string>(failures.map(({ hostTurnId }) => hostTurnId));
     const preview = firstUserMessagePreview(
@@ -667,8 +670,11 @@ export class ExternalThreadRepository {
     );
   }
 
-  saveFailedTurn(record: StoredThreadRecordV1, failure: FailedTurn): Promise<StoredThreadRecordV1> {
-    return this.store.saveFailedTurn(record.hostThreadId, failure);
+  saveFailedTurn(
+    record: StoredThreadRecordV1,
+    { submissionId, ...failure }: FailedTurn,
+  ): Promise<StoredThreadRecordV1> {
+    return this.store.saveFailedTurn(record.hostThreadId, failure, submissionId);
   }
 
   async commitDerivedSnapshot(
@@ -900,7 +906,7 @@ export class ExternalThreadRepository {
   async alignSnapshot(
     record: StoredThreadRecordV1,
     snapshot: HostThreadSnapshot,
-    failures = record.failedTurns ?? [],
+    failures: readonly FailedTurn[] = record.failedTurns ?? [],
     options?: {
       preserveUpdatedAt?: boolean;
       pendingIdentityTurns?: readonly PendingTurnIdentityHint[];
@@ -962,10 +968,36 @@ export class ExternalThreadRepository {
     const resolvedHostTurnIds: (HostTurnId | undefined)[] = snapshot.turns.map((turn) =>
       mappingsByNative.get(nativeTurnKey(turn.nativeTurnRef)),
     );
+    for (const failure of failures) {
+      if (failure.nativeTurnRef || mappedHostTurns.has(failure.hostTurnId)) continue;
+      const submissionId =
+        failure.submissionId ?? record.failedTurnSubmissions?.[failure.hostTurnId];
+      if (!submissionId) continue;
+      const index = snapshot.turns.findIndex((turn) => turn.submissionId === submissionId);
+      if (
+        index < 0 ||
+        resolvedHostTurnIds[index] !== undefined ||
+        snapshot.turns.findLastIndex((turn) => turn.submissionId === submissionId) !== index
+      )
+        continue;
+      resolvedHostTurnIds[index] = failure.hostTurnId;
+      mappedHostTurns.add(failure.hostTurnId);
+    }
     const matchedPending = new Map<HostTurnId, PendingTurnIdentityHint>();
     if (options?.pendingIdentityTurns?.length) {
       for (const pending of options.pendingIdentityTurns) {
         if (mappedHostTurns.has(pending.hostTurnId)) continue;
+        if (pending.submissionId !== undefined) {
+          const index = snapshot.turns.findIndex(
+            (turn) => turn.submissionId === pending.submissionId,
+          );
+          if (index >= 0 && resolvedHostTurnIds[index] === undefined) {
+            resolvedHostTurnIds[index] = pending.hostTurnId;
+            mappedHostTurns.add(pending.hostTurnId);
+            matchedPending.set(pending.hostTurnId, pending);
+          }
+          continue;
+        }
         let searchStart = 0;
         if (pending.afterHostTurnId !== undefined) {
           const anchorIndex = resolvedHostTurnIds.indexOf(pending.afterHostTurnId);
@@ -1055,7 +1087,7 @@ export class ExternalThreadRepository {
     record: StoredThreadRecordV1,
     snapshot: HostThreadSnapshot,
     previous?: StoredThreadRecordV1,
-    failures = record.failedTurns ?? [],
+    failures: readonly FailedTurn[] = record.failedTurns ?? [],
   ): Promise<AlignedExternalSnapshot> {
     const projection = await projectExternalSnapshot(
       this.store,

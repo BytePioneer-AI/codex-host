@@ -911,7 +911,7 @@ async fn choose_surface(
     let remember = remember.unwrap_or(false);
     launcher_action(shell.launcher.clone(), move |launcher| {
         if matches!(surface, Surface::CodexDesktop) && !launcher.codex_installed()? {
-            return Err("Codex Desktop is not installed / æœªå®‰è£…å®˜æ–¹ Codex Desktop".into());
+            return Err("Codex Desktop is not installed / 未安装官方 Codex Desktop".into());
         }
         launcher.set_surface(surface, remember)?;
         if matches!(surface, Surface::CodexDesktop) {

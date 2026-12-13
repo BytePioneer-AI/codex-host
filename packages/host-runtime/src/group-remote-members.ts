@@ -10,6 +10,7 @@ import {
   hostThreadIdSchema,
   peerGroupMemberBridgeResponseSchema,
   threadRoleSnapshotSchema,
+  threadUsageSnapshotSchema,
   type AgentRole,
   type GroupMember,
   type GroupsInspectCwdResult,
@@ -28,6 +29,7 @@ import {
 } from "@codexhost/shared-contracts";
 import { DelegationControlError, type DelegationControlErrorCode } from "./delegation-types.js";
 import type { InspectedGroupMemberThread } from "./group-member-config.js";
+import type { CompactGroupMemberOutcome, InspectedGroupMemberUsage } from "./group-member-usage.js";
 import { GroupWakeSuperseded } from "./group-native-turns.js";
 import type { GroupTurnCompletionDetails } from "./group-room-host.js";
 import type { GroupTurnFinalResult } from "./group-turn-text.js";
@@ -800,6 +802,64 @@ export class RemoteGroupMemberCoordinator {
       input: { threadId, permissionModeId },
     });
     return harnessConfigurationStateSchema.parse(raw);
+  }
+
+  async inspectMemberUsage(member: GroupMember): Promise<InspectedGroupMemberUsage> {
+    if (!member.hostId) {
+      throw new DelegationControlError(
+        "INVALID_ARGUMENT",
+        "Member does not belong to a remote Peer",
+      );
+    }
+    const raw = await this.options.bridge.call({
+      hostId: member.hostId,
+      operation: "inspectMemberUsage",
+      input: {
+        threadId: member.threadId,
+        harnessId: member.harnessId,
+      },
+    });
+    if (!isPlainRecord(raw)) {
+      return { usage: null, error: "Unable to inspect remote member usage" };
+    }
+    const usage =
+      raw.usage === null || raw.usage === undefined
+        ? null
+        : threadUsageSnapshotSchema.parse(raw.usage);
+    return {
+      usage,
+      ...(typeof raw.compactSupported === "boolean"
+        ? { compactSupported: raw.compactSupported }
+        : {}),
+      ...(typeof raw.running === "boolean" ? { running: raw.running } : {}),
+      ...(typeof raw.error === "string" && raw.error.trim().length > 0 ? { error: raw.error } : {}),
+    };
+  }
+
+  async compactMember(member: GroupMember): Promise<CompactGroupMemberOutcome> {
+    if (!member.hostId) {
+      throw new DelegationControlError(
+        "INVALID_ARGUMENT",
+        "Member does not belong to a remote Peer",
+      );
+    }
+    const raw = await this.options.bridge.call({
+      hostId: member.hostId,
+      operation: "compactMember",
+      input: {
+        threadId: member.threadId,
+        harnessId: member.harnessId,
+      },
+    });
+    if (!isPlainRecord(raw)) {
+      throw new DelegationControlError("DELEGATION_FAILED", "Unable to compact remote member");
+    }
+    return {
+      accepted: raw.accepted !== false,
+      ...(typeof raw.turnId === "string" && raw.turnId.trim().length > 0
+        ? { turnId: raw.turnId }
+        : {}),
+    };
   }
 
   async #fetchTurnState(input: {

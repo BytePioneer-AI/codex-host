@@ -722,7 +722,7 @@ export const skillLibraryApi = {
     call<SkillsListResult>("codexhost/skills/list", { sessionId }),
 };
 
-/** A Thread's native catalog; a draft only gets official Codex Skills from its workspace. */
+/** A Thread's native catalog, or a draft's read-only catalog for its selected Harness and workspace. */
 export const harnessCommandApi = {
   inspect: (sessionId: string) =>
     call<HarnessCommandCatalog>("codexhost/threadCommands", {

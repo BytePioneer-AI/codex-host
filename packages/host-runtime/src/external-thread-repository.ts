@@ -304,6 +304,7 @@ export class ExternalThreadRepository {
   constructor(
     private readonly store: ExternalThreadStore,
     private readonly diagnose?: (error: unknown) => void,
+    private readonly onSubagentChanged?: (record: StoredThreadRecordV1) => void,
   ) {}
 
   initialize(): Promise<void> {
@@ -467,8 +468,17 @@ export class ExternalThreadRepository {
     if (parsed.success) await this.store.removeThreadHandoff(parsed.data);
   }
 
-  materializeSubagent(parent: StoredThreadRecordV1, child: HostSubagentState) {
-    return materializeExternalSubagent(this.store, parent, child);
+  materializeSubagent(
+    parent: StoredThreadRecordV1,
+    child: HostSubagentState,
+    options?: { notify?: boolean },
+  ) {
+    return materializeExternalSubagent(
+      this.store,
+      parent,
+      child,
+      options?.notify ? this.onSubagentChanged : undefined,
+    );
   }
 
   findByCreateRequest(createRequestId: string): Promise<StoredThreadRecordV1 | null> {
@@ -1047,7 +1057,13 @@ export class ExternalThreadRepository {
     previous?: StoredThreadRecordV1,
     failures = record.failedTurns ?? [],
   ): Promise<AlignedExternalSnapshot> {
-    const projection = await projectExternalSnapshot(this.store, record, snapshot, previous);
+    const projection = await projectExternalSnapshot(
+      this.store,
+      record,
+      snapshot,
+      previous,
+      this.onSubagentChanged,
+    );
     return {
       record: await this.updatePreview(
         record,

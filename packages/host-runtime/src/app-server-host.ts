@@ -1737,6 +1737,15 @@ export class AppServerHost {
           diagnose: (message) => this.#diagnose(message),
         }),
       (error) => this.#diagnose(error),
+      (record) => {
+        if (!record.subagent) return;
+        this.#client.noteExternalThread(record.hostThreadId);
+        this.#client.clientEvents.relatedThreadsChanged(
+          record.subagent.parentHostThreadId,
+          "subagent",
+          record.hostThreadId,
+        );
+      },
     );
     this.#threadPins = new ThreadPins(
       this.#repository,

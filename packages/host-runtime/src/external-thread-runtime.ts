@@ -2058,7 +2058,7 @@ export class ExternalThreadRuntime {
         record,
         turnId,
         snapshot,
-        (child) => this.#repository.materializeSubagent(record, child),
+        (child) => this.#repository.materializeSubagent(record, child, { notify: true }),
         undefined,
         record.turnTimes?.[turnId],
       );

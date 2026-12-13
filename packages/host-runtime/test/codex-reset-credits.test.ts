@@ -19,6 +19,7 @@ import {
   OfficialRuntimeScope,
   createOwnedConnectionBackend,
 } from "../src/codex-runtime/official-runtime-scope.js";
+import type { OwnedOfficialBackend } from "../src/codex-runtime/official-runtime-owner.js";
 import type {
   OfficialAppServerConnection,
   OfficialAppServerExit,
@@ -33,7 +34,12 @@ function encodeJwt(payload: Record<string, unknown>): string {
 
 function writeCodexAuthFile(
   dir: string,
-  options: { accessToken?: string; refreshToken?: string; accountId?: string } = {},
+  options: {
+    accessToken?: string;
+    refreshToken?: string;
+    accountId?: string;
+    email?: string | null;
+  } = {},
 ): { accessToken: string; refreshToken: string; accountId: string } {
   const accountId = options.accountId ?? "acct-test-123";
   const accessToken =
@@ -45,7 +51,10 @@ function writeCodexAuthFile(
       "https://api.openai.com/auth": { chatgpt_account_id: accountId },
     });
   const refreshToken = options.refreshToken ?? "rt-super-secret-refresh-token";
-  const idToken = encodeJwt({ email: "user@example.com" });
+  const idToken =
+    options.email === null
+      ? encodeJwt({ sub: "user-sub-1" })
+      : encodeJwt({ email: options.email ?? "user@example.com" });
   writeFileSync(
     path.join(dir, "auth.json"),
     JSON.stringify({
@@ -290,6 +299,149 @@ describe("consumeCodexResetCredit", () => {
       rmSync(emptyHome, { recursive: true, force: true });
     }
   });
+
+  it("maps fallback HTTP body-read stall after headers to TIMEOUT", async () => {
+    const codexHome = mkdtempSync(path.join(tmpdir(), "codex-reset-body-timeout-"));
+    try {
+      writeCodexAuthFile(codexHome);
+      const cancel = vi.fn(async () => undefined);
+      const fetchImpl = vi.fn(
+        async () =>
+          ({
+            ok: true,
+            status: 200,
+            body: { cancel },
+            json: () => new Promise(() => undefined),
+          }) as unknown as Response,
+      );
+      const err = await consumeCodexResetCredit({
+        idempotencyKey: "44444444-4444-4444-8444-444444444445",
+        requestOfficial: async () => ({
+          id: "req-body-timeout",
+          error: { code: -32601, message: "No" },
+        }),
+        environment: { CODEX_HOME: codexHome },
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+        timeoutMs: 25,
+      }).catch((error: unknown) => error);
+      expect(err).toBeInstanceOf(CodexResetCreditsError);
+      expect((err as CodexResetCreditsError).code).toBe(CODEX_RESET_CREDITS_ERROR_CODES.TIMEOUT);
+      expect(cancel).toHaveBeenCalledTimes(1);
+    } finally {
+      rmSync(codexHome, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects prototype-chain response codes like 'toString' with typed NETWORK error", async () => {
+    const codexHome = mkdtempSync(path.join(tmpdir(), "codex-reset-proto-"));
+    try {
+      writeCodexAuthFile(codexHome);
+      const fetchImpl = vi.fn(
+        async () =>
+          new Response(JSON.stringify({ code: "toString" }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
+      );
+      const err = await consumeCodexResetCredit({
+        idempotencyKey: "44444444-4444-4444-8444-444444444446",
+        requestOfficial: async () => ({ id: "req-proto", error: { code: -32601, message: "No" } }),
+        environment: { CODEX_HOME: codexHome },
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      }).catch((error: unknown) => error);
+      expect(err).toBeInstanceOf(CodexResetCreditsError);
+      expect((err as CodexResetCreditsError).code).toBe(CODEX_RESET_CREDITS_ERROR_CODES.NETWORK);
+    } finally {
+      rmSync(codexHome, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    {
+      label: "different accountId",
+      file: { accountId: "acct-stale", email: "user@example.com" },
+      expectedAccount: { accountId: "acct-active", email: "user@example.com" },
+    },
+    {
+      label: "different email",
+      file: { accountId: "acct-active", email: "stale@example.com" },
+      expectedAccount: { accountId: "acct-active", email: "active@example.com" },
+    },
+    {
+      label: "placeholder 'current' accountId with different email",
+      file: { accountId: "acct-stale", email: "stale@example.com" },
+      expectedAccount: { accountId: "current", email: "active@example.com" },
+    },
+    {
+      label: "missing id_token email when active email is known",
+      file: { accountId: "acct-active", email: null },
+      expectedAccount: { accountId: "acct-active", email: "active@example.com" },
+    },
+    {
+      label: "signed-out active account (null)",
+      file: { accountId: "acct-stale", email: "stale@example.com" },
+      expectedAccount: null,
+    },
+    {
+      label: "unverifiable placeholder 'current' with no email",
+      file: { accountId: "acct-stale", email: "stale@example.com" },
+      expectedAccount: { accountId: "current" },
+    },
+  ])(
+    "rejects HTTP fallback with ACCOUNT_MISMATCH without calling fetchImpl on $label",
+    async ({ file, expectedAccount }) => {
+      const codexHome = mkdtempSync(path.join(tmpdir(), "codex-reset-mismatch-"));
+      try {
+        writeCodexAuthFile(codexHome, file);
+        const fetchImpl = vi.fn();
+        const err = await consumeCodexResetCredit({
+          idempotencyKey: "66666666-6666-4666-8666-666666666667",
+          requestOfficial: async () => ({
+            id: "req-mismatch",
+            error: { code: -32601, message: "No" },
+          }),
+          environment: { CODEX_HOME: codexHome },
+          expectedAccount,
+          fetchImpl: fetchImpl as unknown as typeof fetch,
+        }).catch((error: unknown) => error);
+        expect(fetchImpl).not.toHaveBeenCalled();
+        expect(err).toBeInstanceOf(CodexResetCreditsError);
+        expect((err as CodexResetCreditsError).code).toBe(
+          CODEX_RESET_CREDITS_ERROR_CODES.ACCOUNT_MISMATCH,
+        );
+      } finally {
+        rmSync(codexHome, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("matches case-insensitive email when active accountId is placeholder 'current'", async () => {
+    const codexHome = mkdtempSync(path.join(tmpdir(), "codex-reset-email-case-"));
+    try {
+      writeCodexAuthFile(codexHome, { accountId: "acct-real-1", email: "user@example.com" });
+      const fetchImpl = vi.fn(
+        async () =>
+          new Response(JSON.stringify({ code: "reset" }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
+      );
+      const result = await consumeCodexResetCredit({
+        idempotencyKey: "66666666-6666-4666-8666-666666666668",
+        requestOfficial: async () => ({
+          id: "req-email-case",
+          error: { code: -32601, message: "No" },
+        }),
+        environment: { CODEX_HOME: codexHome },
+        expectedAccount: { accountId: "current", email: "User@Example.COM" },
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      });
+      expect(result).toEqual({ outcome: "reset", via: "http-fallback" });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    } finally {
+      rmSync(codexHome, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("AppServerHost codexhost/codex/reset-credits/consume", () => {
@@ -461,7 +613,7 @@ describe("AppServerHost codexhost/codex/reset-credits/consume", () => {
 
   it("falls back to HTTP on -32601 inside AppServerHost and refreshes quota", async () => {
     const codexHome = mkdtempSync(path.join(tmpdir(), "codex-host-fallback-"));
-    writeCodexAuthFile(codexHome);
+    writeCodexAuthFile(codexHome, { accountId: "account-a" });
     const fetchImpl = vi.fn(
       async () =>
         new Response(JSON.stringify({ code: "reset" }), {
@@ -638,6 +790,215 @@ describe("AppServerHost codexhost/codex/reset-credits/consume", () => {
       expect(seenMethods).toContain("account/rateLimits/read");
     } finally {
       await stopFixture(fixture);
+      await officialRuntimeScope.close();
+      rmSync(codexHome, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects AppServerHost HTTP fallback with ACCOUNT_MISMATCH when auth.json belongs to another account", async () => {
+    const codexHome = mkdtempSync(path.join(tmpdir(), "codex-host-stale-auth-"));
+    writeCodexAuthFile(codexHome, { accountId: "acct-stale-disk", email: "stale@example.com" });
+    const fetchImpl = vi.fn();
+    const accountControl = new SingleNativeCodexAccount(
+      () => ({
+        version: 2,
+        currentAccountId: "current",
+        phase: "ready",
+        revision: 1,
+        accounts: [
+          { accountId: "current", label: "active@example.com", email: "active@example.com" },
+        ],
+      }),
+      async () => ({
+        version: 2,
+        currentAccountId: "current",
+        phase: "ready",
+        revision: 2,
+        accounts: [
+          { accountId: "current", label: "active@example.com", email: "active@example.com" },
+        ],
+      }),
+    );
+    const fixture = createFixture({
+      accountControl,
+      environment: { ...process.env, CODEX_HOME: codexHome },
+      codexResetCreditsFetch: fetchImpl as unknown as typeof fetch,
+    });
+    fixture.official.stdin.on("data", (chunk: Buffer) => {
+      for (const line of chunk.toString("utf8").split("\n")) {
+        if (!line) continue;
+        const message = JSON.parse(line) as JsonObject;
+        if (message.method === CODEX_RESET_CREDITS_RPC_METHOD) {
+          fixture.official.stdout.write(
+            `${JSON.stringify({ id: message.id, error: { code: -32601, message: "Unknown" } })}\n`,
+          );
+        }
+      }
+    });
+    try {
+      await fixture.ready;
+      writeRequest(fixture.desktopInput, {
+        id: 402,
+        method: CODEX_RESET_CREDITS_CONSUME_METHOD,
+        params: {
+          idempotencyKey: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+          accountId: "current",
+        },
+      });
+      await expect(
+        fixture.collector.waitFor((message) => requestId(message, 402)),
+      ).resolves.toMatchObject({
+        id: 402,
+        error: { code: CODEX_RESET_CREDITS_ERROR_CODES.ACCOUNT_MISMATCH },
+      });
+      expect(fetchImpl).not.toHaveBeenCalled();
+    } finally {
+      await stopFixture(fixture);
+      rmSync(codexHome, { recursive: true, force: true });
+    }
+  });
+
+  it("shares the per-account in-flight redemption lock across AppServerHost instances on one OfficialRuntimeScope", async () => {
+    const codexHome = mkdtempSync(path.join(tmpdir(), "codex-host-shared-lock-"));
+    const backendClosed = Promise.withResolvers<OfficialAppServerExit>();
+    const connections = new Set<OfficialAppServerConnection>();
+    let pendingConsume: { id: string | number; stdout: PassThrough } | undefined;
+    let consumeCalls = 0;
+    const diagnosticOutput = new PassThrough();
+    diagnosticOutput.resume();
+    const officialRuntimeScope = new OfficialRuntimeScope({
+      permanentHome: codexHome,
+      diagnosticOutput,
+      createBackend: (): OwnedOfficialBackend => ({
+        closed: backendClosed.promise,
+        async start() {},
+        async connect() {
+          const stdin = new PassThrough();
+          const stdout = new PassThrough();
+          const stderr = new PassThrough();
+          const closed = Promise.withResolvers<OfficialAppServerExit>();
+          stdin.on("data", (chunk: Buffer) => {
+            for (const line of chunk.toString("utf8").split("\n")) {
+              if (!line) continue;
+              const message = JSON.parse(line) as JsonObject;
+              if (message.method === "initialize") {
+                stdout.write(
+                  `${JSON.stringify({
+                    id: message.id,
+                    result: { userAgent: "fake-codex", codexHome, platformFamily: "unix" },
+                  })}\n`,
+                );
+              } else if (message.method === CODEX_RESET_CREDITS_RPC_METHOD) {
+                consumeCalls += 1;
+                pendingConsume = { id: message.id as string | number, stdout };
+              } else if (message.method === "account/rateLimits/read") {
+                stdout.write(
+                  `${JSON.stringify({
+                    id: message.id,
+                    result: {
+                      rateLimits: { primary: { usedPercent: 0, windowDurationMins: 300 } },
+                      rateLimitResetCredits: { availableCount: 1, credits: [] },
+                    },
+                  })}\n`,
+                );
+              }
+            }
+          });
+          const connection: OfficialAppServerConnection = {
+            stdin,
+            stdout,
+            stderr,
+            closed: closed.promise,
+            close() {
+              stdin.end();
+              stdout.end();
+              stderr.end();
+              closed.resolve({ code: 0, signal: null });
+              connections.delete(connection);
+            },
+          };
+          connections.add(connection);
+          return connection;
+        },
+        async stop() {
+          for (const connection of [...connections]) connection.close();
+          backendClosed.resolve({ code: 0, signal: null });
+        },
+      }),
+    });
+    const accountControl = accountControlFor("account-a");
+    const webHost = createFixture({
+      externalOnly: true,
+      officialRuntimeScope,
+      accountControl,
+    });
+    const desktopHost = createFixture({
+      officialRuntimeScope,
+      accountControl,
+    });
+    try {
+      await desktopHost.ready;
+      writeRequest(webHost.desktopInput, {
+        id: 501,
+        method: CODEX_RESET_CREDITS_CONSUME_METHOD,
+        params: {
+          idempotencyKey: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+          accountId: "account-a",
+        },
+      });
+      await vi.waitFor(() => expect(pendingConsume).toBeDefined());
+
+      // Concurrent click from the Desktop AppServerHost must be rejected by the shared lock.
+      writeRequest(desktopHost.desktopInput, {
+        id: 502,
+        method: CODEX_RESET_CREDITS_CONSUME_METHOD,
+        params: {
+          idempotencyKey: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+          accountId: "account-a",
+        },
+      });
+      await expect(
+        desktopHost.collector.waitFor((message) => requestId(message, 502)),
+      ).resolves.toMatchObject({
+        id: 502,
+        error: { code: CODEX_RESET_CREDITS_ERROR_CODES.CONCURRENT },
+      });
+      expect(consumeCalls).toBe(1);
+
+      pendingConsume!.stdout.write(
+        `${JSON.stringify({ id: pendingConsume!.id, result: { outcome: "reset" } })}\n`,
+      );
+      await expect(
+        webHost.collector.waitFor((message) => requestId(message, 501)),
+      ).resolves.toMatchObject({
+        id: 501,
+        result: { outcome: "reset", accountId: "account-a", freshness: "live" },
+      });
+
+      // After release, the Desktop Host can acquire the shared lock.
+      pendingConsume = undefined;
+      writeRequest(desktopHost.desktopInput, {
+        id: 503,
+        method: CODEX_RESET_CREDITS_CONSUME_METHOD,
+        params: {
+          idempotencyKey: "12345678-1234-4123-8123-1234567890ab",
+          accountId: "account-a",
+        },
+      });
+      await vi.waitFor(() => expect(pendingConsume).toBeDefined());
+      pendingConsume!.stdout.write(
+        `${JSON.stringify({ id: pendingConsume!.id, result: { outcome: "nothingToReset" } })}\n`,
+      );
+      await expect(
+        desktopHost.collector.waitFor((message) => requestId(message, 503)),
+      ).resolves.toMatchObject({
+        id: 503,
+        result: { outcome: "nothingToReset", accountId: "account-a", freshness: "live" },
+      });
+      expect(consumeCalls).toBe(2);
+    } finally {
+      await stopFixture(webHost);
+      await stopFixture(desktopHost);
       await officialRuntimeScope.close();
       rmSync(codexHome, { recursive: true, force: true });
     }

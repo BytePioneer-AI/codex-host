@@ -317,11 +317,11 @@ export function createAccountsSettingsPage(
             if (context.signal.aborted) return;
             const outcomeText = resetCreditOutcomeMessage(result.outcome, messages);
             loadMessage = outcomeText;
-            if (result.accountCredits) {
+            if (result.accountCredits && result.freshness === "live") {
               usageByAccountId.set(account.accountId, {
                 status: "ready",
                 credits: result.accountCredits,
-                freshness: result.freshness ?? "live",
+                freshness: "live",
                 observedAt: result.observedAt ?? null,
               });
             } else {

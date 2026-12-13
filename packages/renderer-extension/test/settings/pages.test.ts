@@ -2339,6 +2339,94 @@ describe("Renderer Codex Accounts page", () => {
     expect(visibleText(content)).toContain("100%");
     scope.dispose();
   });
+
+  it("falls back to forced usage reload when consume returns stale cached accountCredits", async () => {
+    const inspectCodexAccountUsage = vi
+      .fn()
+      .mockResolvedValueOnce({
+        accountId: "work",
+        usage: null,
+        accountCredits: {
+          usedPercent: 85,
+          periodType: "five_hour" as const,
+          resetsAt: "2026-09-10T03:32:00.000Z",
+          resetCredits: { availableCount: 2 },
+        },
+        freshness: "live" as const,
+        observedAt: "2026-09-10T03:32:00.000Z",
+      })
+      .mockResolvedValueOnce({
+        accountId: "work",
+        usage: null,
+        accountCredits: {
+          usedPercent: 0,
+          periodType: "five_hour" as const,
+          resetsAt: "2026-09-10T08:32:00.000Z",
+          resetCredits: { availableCount: 1 },
+        },
+        freshness: "live" as const,
+        observedAt: "2026-09-10T03:33:10.000Z",
+      });
+    const consumeCodexResetCredit = vi.fn(async () => ({
+      outcome: "reset" as const,
+      accountId: "work",
+      usage: null,
+      // Stale pre-redeem snapshot returned when immediate post-redeem refresh failed.
+      accountCredits: {
+        usedPercent: 85,
+        periodType: "five_hour" as const,
+        resetsAt: "2026-09-10T03:32:00.000Z",
+        resetCredits: { availableCount: 2 },
+      },
+      freshness: "cached" as const,
+      observedAt: "2026-09-10T03:32:00.000Z",
+    }));
+    const client = {
+      listCodexAccounts: vi.fn(async () =>
+        accountSnapshot([{ accountId: "work", label: "Work", email: "work@example.com" }], "work"),
+      ),
+      inspectCodexAccountUsage,
+      consumeCodexResetCredit,
+    };
+    const page = createDefaultRendererSettingsPages(
+      rendererSettingsMessages("zh-CN"),
+      () => null,
+      () => null,
+      () => client,
+    ).find(({ id }) => id === "accounts");
+    if (!page) throw new Error("Accounts page is not registered");
+    const document = new FakeDocument();
+    const content = document.createElement("main");
+    const scope = new RendererSettingsPageScope();
+    page.mount({
+      content: content as unknown as HTMLElement,
+      signal: scope.signal,
+      runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
+    });
+    await vi.waitFor(() =>
+      expect(inspectCodexAccountUsage).toHaveBeenCalledWith({ accountId: "work" }),
+    );
+    const summaryButton = descendants(content).find(
+      (element) =>
+        element.tagName === "button" && element.className === "settings-account-reset-summary",
+    );
+    summaryButton?.dispatch("click");
+    const useButton = descendants(content).find(
+      (element) => element.tagName === "button" && element.textContent === "使用重置卡",
+    );
+    useButton?.dispatch("click");
+    const dialog = descendants(content).find((element) => element.tagName === "dialog");
+    const confirmButton = descendants(dialog!).find(
+      (element) => element.tagName === "button" && element.textContent === "确认使用",
+    );
+    confirmButton?.dispatch("click");
+    await vi.waitFor(() =>
+      expect(inspectCodexAccountUsage).toHaveBeenCalledWith({ accountId: "work", refresh: true }),
+    );
+    await vi.waitFor(() => expect(visibleText(content)).toContain("100%"));
+    expect(visibleText(content)).toContain("1 张");
+    scope.dispose();
+  });
 });
 
 describe("Renderer Updates page", () => {

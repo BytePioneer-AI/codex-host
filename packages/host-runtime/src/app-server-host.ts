@@ -1404,7 +1404,6 @@ export class AppServerHost {
   #pendingOfficialDeletes = new Map<string | number, string>();
   #pendingOfficialTerminalStatuses = new Map<string, DelegationStartResult["status"]>();
   readonly #officialRateLimits = new AccountRateLimits();
-  readonly #resetCreditConsumesInFlight = new Set<string>();
   #routeObservationTracker = new RequestRouteObservationTracker();
   #officialServerRequests = new Map<JsonRpcId, JsonRpcId>();
   #officialBlockingRequests = new Map<JsonRpcId, string>();
@@ -4880,7 +4879,10 @@ export class AppServerHost {
       await this.#writer.json(rpcError(request, -32602, "Invalid reset credit request"));
       return;
     }
-    const currentAccountId = await this.#currentCodexAccountId();
+    const accountSnapshot = await this.#codexAccountSnapshot(true).catch(() =>
+      this.#accountControl.snapshot(),
+    );
+    const currentAccountId = accountSnapshot.currentAccountId;
     if (
       parsed.data.accountId !== undefined &&
       (!currentAccountId || parsed.data.accountId !== currentAccountId)
@@ -4890,14 +4892,27 @@ export class AppServerHost {
         "Unknown Codex Account",
       );
     }
+    const currentAccount =
+      currentAccountId === null
+        ? null
+        : (accountSnapshot.accounts.find((account) => account.accountId === currentAccountId) ??
+          null);
+    const expectedAccount =
+      currentAccountId === null
+        ? null
+        : {
+            ...(currentAccountId !== "current" ? { accountId: currentAccountId } : {}),
+            ...(currentAccount?.email ? { email: currentAccount.email } : {}),
+          };
     const lockKey = currentAccountId ?? "__current__";
-    if (this.#resetCreditConsumesInFlight.has(lockKey)) {
+    const inFlight = this.#officialRuntimeScope.resetCreditConsumesInFlight;
+    if (inFlight.has(lockKey)) {
       throw new CodexResetCreditsError(
         CODEX_RESET_CREDITS_ERROR_CODES.CONCURRENT,
         "A reset credit request is already in progress",
       );
     }
-    this.#resetCreditConsumesInFlight.add(lockKey);
+    inFlight.add(lockKey);
     try {
       const { outcome } = await consumeCodexResetCredit({
         idempotencyKey: parsed.data.idempotencyKey,
@@ -4906,6 +4921,7 @@ export class AppServerHost {
           ...(this.#options.environment ?? process.env),
           CODEX_HOME: this.#officialRuntimeScope.permanentHome,
         },
+        expectedAccount,
         ...(this.#options.codexResetCreditsFetch
           ? { fetchImpl: this.#options.codexResetCreditsFetch }
           : {}),
@@ -4962,7 +4978,7 @@ export class AppServerHost {
       });
       await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
     } finally {
-      this.#resetCreditConsumesInFlight.delete(lockKey);
+      inFlight.delete(lockKey);
     }
   }
 

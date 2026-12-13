@@ -70,10 +70,19 @@ function classifyOfficialRpcError(error: Record<string, unknown>): CodexResetCre
   );
 }
 
+export interface CodexResetCreditAccountIdentity {
+  /** Concrete active Codex account ID; placeholder `"current"` is treated as unavailable. */
+  readonly accountId?: string | null;
+  /** Active Codex account email from `accountControl` / `account/read`, if known. */
+  readonly email?: string | null;
+}
+
 export interface ConsumeCodexResetCreditInput {
   readonly idempotencyKey: string;
   readonly requestOfficial: (method: string, params: JsonObject) => Promise<JsonObject>;
   readonly environment: NodeJS.ProcessEnv;
+  /** When supplied (including `null` for signed-out), HTTP fallback requires a matching `auth.json` credential. */
+  readonly expectedAccount?: CodexResetCreditAccountIdentity | null;
   readonly fetchImpl?: typeof fetch;
   readonly timeoutMs?: number;
 }
@@ -83,9 +92,81 @@ export interface ConsumeCodexResetCreditResult {
   readonly via: "official-rpc" | "http-fallback";
 }
 
+function normalizeConcreteAccountId(value: string | null | undefined): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed === "current") return undefined;
+  return trimmed;
+}
+
+function normalizeEmail(value: string | null | undefined): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim().toLowerCase();
+  return trimmed.includes("@") ? trimmed : undefined;
+}
+
+function verifyFallbackCredentialIdentity(
+  credential: NonNullable<Awaited<ReturnType<typeof readCodexCredentialFile>>>,
+  expectedAccount: CodexResetCreditAccountIdentity | null | undefined,
+): void {
+  if (expectedAccount === undefined) return;
+  if (expectedAccount === null) {
+    throw new CodexResetCreditsError(
+      CODEX_RESET_CREDITS_ERROR_CODES.ACCOUNT_MISMATCH,
+      "Active Codex account does not match file credentials",
+    );
+  }
+  const expectedAccountId = normalizeConcreteAccountId(expectedAccount.accountId);
+  const expectedEmail = normalizeEmail(expectedAccount.email);
+  if (!expectedAccountId && !expectedEmail) {
+    throw new CodexResetCreditsError(
+      CODEX_RESET_CREDITS_ERROR_CODES.ACCOUNT_MISMATCH,
+      "Active Codex account identity cannot be verified against file credentials",
+    );
+  }
+  const credentialAccountId = normalizeConcreteAccountId(credential.oauth.accountId);
+  if (expectedAccountId && credentialAccountId !== expectedAccountId) {
+    throw new CodexResetCreditsError(
+      CODEX_RESET_CREDITS_ERROR_CODES.ACCOUNT_MISMATCH,
+      "Active Codex account does not match file credentials",
+    );
+  }
+  const credentialEmail = normalizeEmail(credential.source.label);
+  if (expectedEmail && credentialEmail !== expectedEmail) {
+    throw new CodexResetCreditsError(
+      CODEX_RESET_CREDITS_ERROR_CODES.ACCOUNT_MISMATCH,
+      "Active Codex account does not match file credentials",
+    );
+  }
+}
+
+function readJsonWithAbort(response: Response, signal: AbortSignal): Promise<unknown> {
+  if (signal.aborted) {
+    return Promise.reject(new DOMException("Aborted", "AbortError"));
+  }
+  return new Promise<unknown>((resolve, reject) => {
+    const onAbort = () => {
+      void response.body?.cancel().catch(() => undefined);
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    response.json().then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 async function consumeViaHttpFallback(
   idempotencyKey: string,
   environment: NodeJS.ProcessEnv,
+  expectedAccount: CodexResetCreditAccountIdentity | null | undefined,
   fetchImpl: typeof fetch,
   timeoutMs: number,
 ): Promise<ConsumeCodexResetCreditResult> {
@@ -101,6 +182,7 @@ async function consumeViaHttpFallback(
       "ChatGPT file sign-in credentials are unavailable",
     );
   }
+  verifyFallbackCredentialIdentity(credential, expectedAccount);
 
   const controller = new AbortController();
   let timedOut = false;
@@ -109,72 +191,83 @@ async function consumeViaHttpFallback(
     controller.abort();
   }, timeoutMs);
 
-  let response: Response;
+  let body: unknown;
   try {
-    response = await fetchImpl(CODEX_RESET_CREDITS_FALLBACK_URL, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${credential.oauth.access}`,
-        "ChatGPT-Account-Id": credential.oauth.accountId,
-        "Content-Type": "application/json",
-        "User-Agent": "codexhost",
-      },
-      body: JSON.stringify({ redeem_request_id: idempotencyKey }),
-      redirect: "manual",
-      signal: controller.signal,
-    });
-  } catch (error) {
-    if (timedOut || isTimeoutOrAbortError(error)) {
+    let response: Response;
+    try {
+      response = await fetchImpl(CODEX_RESET_CREDITS_FALLBACK_URL, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${credential.oauth.access}`,
+          "ChatGPT-Account-Id": credential.oauth.accountId,
+          "Content-Type": "application/json",
+          "User-Agent": "codexhost",
+        },
+        body: JSON.stringify({ redeem_request_id: idempotencyKey }),
+        redirect: "manual",
+        signal: controller.signal,
+      });
+    } catch (error) {
+      if (timedOut || isTimeoutOrAbortError(error)) {
+        throw new CodexResetCreditsError(
+          CODEX_RESET_CREDITS_ERROR_CODES.TIMEOUT,
+          "Reset credit request timed out",
+        );
+      }
       throw new CodexResetCreditsError(
-        CODEX_RESET_CREDITS_ERROR_CODES.TIMEOUT,
-        "Reset credit request timed out",
+        CODEX_RESET_CREDITS_ERROR_CODES.NETWORK,
+        "Failed to reach Codex reset credit service",
       );
     }
-    throw new CodexResetCreditsError(
-      CODEX_RESET_CREDITS_ERROR_CODES.NETWORK,
-      "Failed to reach Codex reset credit service",
-    );
+
+    if (response.status === 401) {
+      throw new CodexResetCreditsError(
+        CODEX_RESET_CREDITS_ERROR_CODES.AUTH_EXPIRED,
+        "Codex sign-in expired; sign in again",
+      );
+    }
+    if (response.status === 403) {
+      throw new CodexResetCreditsError(
+        CODEX_RESET_CREDITS_ERROR_CODES.FORBIDDEN,
+        "This account is not permitted to use reset credits",
+      );
+    }
+    if (response.status === 429) {
+      throw new CodexResetCreditsError(
+        CODEX_RESET_CREDITS_ERROR_CODES.RATE_LIMITED,
+        "Too many reset credit requests; try again later",
+      );
+    }
+    if (!response.ok) {
+      throw new CodexResetCreditsError(
+        CODEX_RESET_CREDITS_ERROR_CODES.NETWORK,
+        "Reset credit request failed",
+      );
+    }
+
+    try {
+      body = await readJsonWithAbort(response, controller.signal);
+    } catch (error) {
+      if (timedOut || isTimeoutOrAbortError(error)) {
+        throw new CodexResetCreditsError(
+          CODEX_RESET_CREDITS_ERROR_CODES.TIMEOUT,
+          "Reset credit request timed out",
+        );
+      }
+      throw new CodexResetCreditsError(
+        CODEX_RESET_CREDITS_ERROR_CODES.NETWORK,
+        "Invalid response from reset credit service",
+      );
+    }
   } finally {
     clearTimeout(timer);
   }
 
-  if (response.status === 401) {
-    throw new CodexResetCreditsError(
-      CODEX_RESET_CREDITS_ERROR_CODES.AUTH_EXPIRED,
-      "Codex sign-in expired; sign in again",
-    );
-  }
-  if (response.status === 403) {
-    throw new CodexResetCreditsError(
-      CODEX_RESET_CREDITS_ERROR_CODES.FORBIDDEN,
-      "This account is not permitted to use reset credits",
-    );
-  }
-  if (response.status === 429) {
-    throw new CodexResetCreditsError(
-      CODEX_RESET_CREDITS_ERROR_CODES.RATE_LIMITED,
-      "Too many reset credit requests; try again later",
-    );
-  }
-  if (!response.ok) {
-    throw new CodexResetCreditsError(
-      CODEX_RESET_CREDITS_ERROR_CODES.NETWORK,
-      "Reset credit request failed",
-    );
-  }
-
-  let body: unknown;
-  try {
-    body = await response.json();
-  } catch {
-    throw new CodexResetCreditsError(
-      CODEX_RESET_CREDITS_ERROR_CODES.NETWORK,
-      "Invalid response from reset credit service",
-    );
-  }
-
   const rawCode = isRecord(body) && typeof body.code === "string" ? body.code : undefined;
-  const outcome = rawCode ? HTTP_CODE_TO_OUTCOME[rawCode] : undefined;
+  const outcome =
+    rawCode && Object.hasOwn(HTTP_CODE_TO_OUTCOME, rawCode)
+      ? HTTP_CODE_TO_OUTCOME[rawCode]
+      : undefined;
   if (!outcome) {
     throw new CodexResetCreditsError(
       CODEX_RESET_CREDITS_ERROR_CODES.NETWORK,
@@ -226,6 +319,7 @@ export async function consumeCodexResetCredit(
       return consumeViaHttpFallback(
         input.idempotencyKey,
         input.environment,
+        input.expectedAccount,
         input.fetchImpl ?? fetch,
         input.timeoutMs ?? CODEX_RESET_CREDITS_FALLBACK_TIMEOUT_MS,
       );

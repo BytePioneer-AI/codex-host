@@ -678,6 +678,7 @@ export function HostUsageDock({ useProjection, t }: HostUsageDockProps) {
   const [resetFeedback, setResetFeedback] = useState<ResetFeedback | null>(null);
   const resetKeyRef = useRef<string | null>(null);
   const resetAbortRef = useRef<AbortController | null>(null);
+  const refreshAbortRef = useRef<AbortController | null>(null);
   const lastSessionSeqRef = useRef(0);
 
   // Publish live session quota changes into the shared store so the floating orb updates in lockstep.
@@ -740,6 +741,7 @@ export function HostUsageDock({ useProjection, t }: HostUsageDockProps) {
   useEffect(
     () => () => {
       resetAbortRef.current?.abort();
+      refreshAbortRef.current?.abort();
     },
     [],
   );
@@ -778,7 +780,7 @@ export function HostUsageDock({ useProjection, t }: HostUsageDockProps) {
         resetKeyRef.current = null;
         setResetPhase("idle");
         setResetFeedback(resetOutcomeFeedback(result.outcome, t));
-        if (result.accountCredits) {
+        if (result.accountCredits && result.freshness === "live") {
           setRedeemedAccount(result.accountCredits);
           publishSessionLiveQuota({
             harnessId: "codex",
@@ -786,6 +788,35 @@ export function HostUsageDock({ useProjection, t }: HostUsageDockProps) {
             accountCredits: result.accountCredits,
           });
           lastSessionSeqRef.current = getLiveQuotaEntry("codex")?.seq ?? lastSessionSeqRef.current;
+        } else if (result.accountId) {
+          const refreshController = new AbortController();
+          refreshAbortRef.current?.abort();
+          refreshAbortRef.current = refreshController;
+          void opsStripApi
+            .inspectCodexAccountUsage(result.accountId, refreshController.signal, true)
+            .then((refreshed) => {
+              if (
+                refreshController.signal.aborted ||
+                refreshed.freshness !== "live" ||
+                !refreshed.accountCredits
+              ) {
+                return;
+              }
+              setRedeemedAccount(refreshed.accountCredits);
+              publishSessionLiveQuota({
+                harnessId: "codex",
+                harnessName: harnessName ?? "Codex",
+                accountCredits: refreshed.accountCredits,
+              });
+              lastSessionSeqRef.current =
+                getLiveQuotaEntry("codex")?.seq ?? lastSessionSeqRef.current;
+            })
+            .catch(() => undefined)
+            .finally(() => {
+              if (refreshAbortRef.current === refreshController) {
+                refreshAbortRef.current = null;
+              }
+            });
         }
       })
       .catch((error: unknown) => {

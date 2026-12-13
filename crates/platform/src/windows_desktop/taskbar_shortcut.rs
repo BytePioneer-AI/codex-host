@@ -52,16 +52,22 @@ impl WindowsTaskbarShortcut {
         self.cache.join("desktop.ico")
     }
 
+    fn staged_link(&self) -> PathBuf {
+        self.cache.join("staged.lnk")
+    }
+
     // A manual workaround can have exactly the same name and AppID. Match the
     // installing launcher and both files, tolerating a manually deleted file.
     fn verify_ownership(&self) -> Result<(), PlatformError> {
         let owner = fs::read_to_string(self.cache.join("owner")).unwrap_or_default();
         let mut lines = owner.lines();
+        let staged = self.staged_link();
         if lines.next() == Some(self.target.to_string_lossy().as_ref())
             && lines.next() == Some(self.link.to_string_lossy().as_ref())
             && let (Some(link), Some(icon)) = (lines.next(), lines.next())
             && (!self.link.try_exists()? || sha256_file(&self.link)? == link)
             && (!self.icon().try_exists()? || sha256_file(&self.icon())? == icon)
+            && (!staged.try_exists()? || sha256_file(&staged)? == link)
         {
             return Ok(());
         }
@@ -81,7 +87,7 @@ impl WindowsTaskbarShortcut {
         fs::create_dir_all(self.link.parent().expect("Start menu directory"))?;
         fs::create_dir_all(self.cache.parent().expect("cache directory"))?;
         fs::create_dir(&self.cache)?;
-        let staged = self.cache.join("staged.lnk");
+        let staged = self.staged_link();
         let result = (|| {
             fs::write(self.icon(), icon)?;
             self.save_link(&staged)?;
@@ -102,10 +108,10 @@ impl WindowsTaskbarShortcut {
             }
             Ok(())
         })();
-        let _ = fs::remove_file(staged);
         if result.is_err() {
             let _ = self.clean_cache();
         } else {
+            let _ = fs::remove_file(staged);
             self.notify(true);
         }
         result
@@ -126,10 +132,20 @@ impl WindowsTaskbarShortcut {
     }
 
     fn clean_cache(&self) -> io::Result<()> {
-        for file in [self.icon(), self.cache.join("owner")] {
+        // Keep the ownership record until no staged or unrelated files can block cleanup.
+        for file in [self.staged_link(), self.icon()] {
             if file.try_exists()? {
                 fs::remove_file(file)?;
             }
+        }
+        let owner = self.cache.join("owner");
+        for entry in fs::read_dir(&self.cache)? {
+            if entry?.path() != owner {
+                return Err(io::ErrorKind::DirectoryNotEmpty.into());
+            }
+        }
+        if owner.try_exists()? {
+            fs::remove_file(owner)?;
         }
         fs::remove_dir(&self.cache)
     }

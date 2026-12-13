@@ -7,6 +7,8 @@ import type { Writable } from "node:stream";
 import {
   OfficialProcessLifecycle,
   OfficialProcessStopTimeoutError,
+  OfficialStartupError,
+  officialStartupReason,
 } from "./official-process-lifecycle.js";
 
 export interface RemoteOfficialAppServerExit {
@@ -98,6 +100,19 @@ function sameUnixFileIdentity(left: UnixFileIdentity, right: UnixFileIdentity): 
   return left.dev === right.dev && left.ino === right.ino;
 }
 
+function earlyExitError(
+  target: "socket" | "endpoint",
+  code: number | null,
+  signal: NodeJS.Signals | null,
+) {
+  return new OfficialStartupError(
+    code === null
+      ? "app-server exited before ready"
+      : `app-server exited before ready with code ${code}`,
+    `Shared official app-server exited before its ${target} was ready (code=${String(code)}, signal=${String(signal)})`,
+  );
+}
+
 async function waitForOfficialSocket(
   socketPath: string,
   closed: Promise<RemoteOfficialAppServerExit>,
@@ -111,11 +126,12 @@ async function waitForOfficialSocket(
   while (Date.now() < deadline) {
     const exit = state.exit;
     if (exit) {
-      throw new Error(
-        exit.error
-          ? `Shared official app-server failed: ${exit.error.message}`
-          : `Shared official app-server exited before its socket was ready (code=${String(exit.code)}, signal=${String(exit.signal)})`,
-      );
+      if (exit.error)
+        throw new OfficialStartupError(
+          officialStartupReason(exit.error),
+          `Shared official app-server failed: ${exit.error.message}`,
+        );
+      throw earlyExitError("socket", exit.code, exit.signal);
     }
     const socket = await inspectSocket(socketPath);
     if (socket !== null) {
@@ -124,7 +140,10 @@ async function waitForOfficialSocket(
     }
     await new Promise<void>((resolve) => setTimeout(resolve, 25));
   }
-  throw new Error(`Shared official app-server socket was not ready after 10000ms: ${socketPath}`);
+  throw new OfficialStartupError(
+    "app-server readiness timed out",
+    `Shared official app-server socket was not ready after 10000ms: ${socketPath}`,
+  );
 }
 
 export function createRemoteOfficialAppServerListener(input: {
@@ -218,7 +237,10 @@ export function createRemoteOfficialAppServerListener(input: {
             (await inspectSocket(input.socketPath).catch(() => null))?.identity ?? null;
           // A live process may still own the socket after an unconfirmed exit.
           if (!stopFailed) await removeOwnedSocket();
-          throw new Error(`Shared official app-server startup failed: ${errorMessage(error)}`);
+          throw new OfficialStartupError(
+            officialStartupReason(error),
+            `Shared official app-server startup failed: ${errorMessage(error)}`,
+          );
         }
       })();
       return listening;
@@ -334,17 +356,19 @@ export function createLoopbackOfficialAppServerListener(input: {
         });
         spawned.once("error", failReady);
         spawned.once("exit", (code, signal) => {
-          failReady(
-            new Error(
-              `Shared official app-server exited before its endpoint was ready (code=${String(code)}, signal=${String(signal)})`,
-            ),
-          );
+          failReady(earlyExitError("endpoint", code, signal));
         });
         let timer: NodeJS.Timeout | null = null;
         try {
           const timeout = new Promise<never>((_, reject) => {
             timer = setTimeout(
-              () => reject(new Error(`loopback endpoint was not ready after ${listenTimeoutMs}ms`)),
+              () =>
+                reject(
+                  new OfficialStartupError(
+                    "app-server readiness timed out",
+                    `loopback endpoint was not ready after ${listenTimeoutMs}ms`,
+                  ),
+                ),
               listenTimeoutMs,
             );
             timer.unref();
@@ -356,7 +380,10 @@ export function createLoopbackOfficialAppServerListener(input: {
           } catch {
             // terminate() already reports an unconfirmed exit; startup keeps its cause.
           }
-          throw new Error(`Shared official app-server startup failed: ${errorMessage(error)}`);
+          throw new OfficialStartupError(
+            officialStartupReason(error),
+            `Shared official app-server startup failed: ${errorMessage(error)}`,
+          );
         } finally {
           if (timer) clearTimeout(timer);
         }

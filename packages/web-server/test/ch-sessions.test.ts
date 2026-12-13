@@ -783,15 +783,20 @@ it("shares canonical CH identity and cwd without a Web index/history or physical
   assert.deepEqual(readdirSync(root), ["workspaces.json"]);
 });
 
-it("uses the first prompt when Web's external Thread title generator returns null or fails", async (t) => {
-  for (const generation of ["null", "failure", "success", "renamed"] as const) {
+it("respects native titles, manual renames and prompt fallback on new external Threads", async (t) => {
+  for (const generation of ["null", "failure", "success", "renamed", "native"] as const) {
     await t.test(generation, async (t) => {
       const root = mkdtempSync(join(tmpdir(), "ch-first-title-"));
       const host = new FakeChHost();
       const title = Promise.withResolvers<string | null>();
       const request = host.request.bind(host);
       host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
-        if (method === "codexhost/thread/title/generate") return (await title.promise) as T;
+        if (method === "codexhost/thread/inspect" && generation === "native")
+          return { ...(await request<object>(method, params)), nativeAutoTitle: true } as T;
+        if (method === "codexhost/thread/title/generate") {
+          host.requests.push({ method, params });
+          return (await title.promise) as T;
+        }
         if (method === "thread/start") {
           const result = await request<{ thread: { id: string; name: string } }>(method, params);
           const row = host.threads.get(result.thread.id);
@@ -835,6 +840,14 @@ it("uses the first prompt when Web's external Thread title generator returns nul
       if (generation === "failure") title.reject(new Error("Native title unavailable"));
       else title.resolve(generation === "success" ? "Generated title" : null);
       await new Promise<void>((resolve) => setImmediate(resolve));
+      if (generation === "native") {
+        assert.equal(
+          host.requests.some((r) => r.method === "codexhost/thread/title/generate"),
+          false,
+        );
+        assert.equal(thread.name, "");
+        return;
+      }
       const expected =
         generation === "renamed"
           ? "My title"

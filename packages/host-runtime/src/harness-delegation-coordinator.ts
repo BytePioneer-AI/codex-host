@@ -61,6 +61,7 @@ import { normalizeStoredModelRef } from "./stored-model-ref.js";
 import { isPeerOrigin, isSyntheticOrigin, originClientName } from "./external-client-origin.js";
 import { delegationTitle } from "./delegation-title.js";
 import { projectDelegationThreadSnapshot, validateReadOptions } from "./delegation-snapshot.js";
+import { ownTurns } from "./external-thread-side-chat.js";
 import {
   createExternalThreadRecordInput,
   externalThreadValue,
@@ -728,6 +729,7 @@ export class HarnessDelegationCoordinator {
       return { kind: "retained" as const, ...retained };
     });
     if (source.kind === "cold" || source.kind === "retained") {
+      const coldTurns = source.kind === "cold" ? ownTurns(source.record, source.turns) : undefined;
       const snapshot = projectDelegationThreadSnapshot({
         ...input,
         thread:
@@ -739,19 +741,20 @@ export class HarnessDelegationCoordinator {
                 preview: source.record.preview ?? "",
               },
         harnessId: source.record.harnessId as RoutedHarnessId,
-        turns: source.turns,
+        turns: coldTurns ?? source.turns,
         running: false,
       });
-      if (source.kind === "cold") {
+      if (coldTurns) {
         const delegation = await this.#repository.getDelegationByChild(source.record.hostThreadId);
-        const status = statusFromTurns(source.turns, false);
+        const status = statusFromTurns(coldTurns, false);
         if (delegation && delegation.status !== status) {
           await this.#repository.setDelegationStatus(delegation.delegationId, status);
         }
       }
       return this.#withPendingQuestions(snapshot, input.threadId);
     }
-    const { thread, turns, busy } = source;
+    const { thread, busy } = source;
+    const turns = ownTurns(thread.record, source.turns);
     const snapshot = projectDelegationThreadSnapshot({
       ...input,
       threadId: thread.id,

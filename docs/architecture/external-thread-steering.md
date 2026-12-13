@@ -34,8 +34,8 @@ codexhost 对外部 Harness Thread 保留一个「调整方向」操作，按当
 
 - Fork 先解析请求的实际 Checkpoint 边界，再检查该边界的 Host Turn；省略 `lastTurnId` 或使用 `beforeTurnId` 不会绕过保护。
 - 对 steered 边界的 Fork，以及撤销范围内包含 steered Turn 的撤销，返回 `-32080` 并要求重新打开 Thread。原生历史只会在 steered Turn 内多分出一轮，它之后的 Turn 仍与原生 Turn 一一对应，所以只撤销之后的 Turn 不受限制。
-- 空闲释放只卸载 Native Session，不等于 Desktop 已读取历史；Session 恢复后继续使用同一组未读标记。
-- Desktop 重新读取历史并成功收到 Turn 边界后，只清除实际返回的已结束 Turn 的标记。只读取 Items 或未包含该 Turn 的分页不会解除保护。
+- 空闲释放只卸载 Native Session，不等于客户端已读取历史；Session 恢复后继续使用同一组未读标记。
+- Desktop 重新读取历史（含冷态无状态快照的 `thread/read` 与 `thread/turns/list`），或 Web 端历史视图通过 `clientSnapshot({ acknowledgeHistory: true })` 同步历史并成功收到 Turn 边界后，只清除实际返回的已结束 Turn 的标记。只读取 Items、未包含该 Turn 的分页，或未声明 `acknowledgeHistory` 的后台快照（如推送通知、交互/群聊状态同步）不会解除保护。
 - 标记不落盘；Host 进程重启后自然消失。
 
 这项保护只覆盖 Desktop 视图与原生历史暂时不一致的窗口，不改变 Fork 或回退的持久化格式。

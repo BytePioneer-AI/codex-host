@@ -25,6 +25,7 @@ export function wasOfficialStatusProbeHistorySkipped(): boolean {
 }
 
 import type { OfficialAppServerConnection } from "../official-app-server-connection.js";
+import { officialStartupReason } from "../official-process-lifecycle.js";
 import { NativeAsyncQuestions } from "../native-async-questions.js";
 import type { CodexRuntimeOutput } from "./codex-runtime.js";
 import {
@@ -125,9 +126,9 @@ export class OfficialRuntimeScope {
         // The generation may already have failed while this start was settling.
         if (this.gate.phase === "unavailable") this.#scheduleRecovery();
       },
-      () => {
+      (error: unknown) => {
         if (this.#starting === starting) this.#starting = undefined;
-        this.#scheduleRecovery();
+        this.#scheduleRecovery(error);
       },
     );
     return starting;
@@ -196,13 +197,15 @@ export class OfficialRuntimeScope {
     this.#scheduleRecovery();
   }
 
-  #scheduleRecovery(): void {
+  #scheduleRecovery(error?: unknown): void {
     if (!this.#recovery || this.#closed || this.#recoveryTimer || this.#starting) return;
     const { delaysMs } = this.#recovery;
     const delay = delaysMs[Math.min(this.#recoveryAttempt, delaysMs.length - 1)] ?? 0;
     this.#recoveryAttempt++;
+    const cause = error instanceof OfficialAdmissionError ? error.cause : error;
+    const reason = error === undefined ? "" : ` (${officialStartupReason(cause)})`;
     this.#diagnosticOutput.write(
-      `codexhost: official Codex is unavailable; restarting in ${String(delay)}ms\n`,
+      `codexhost: official Codex is unavailable${reason}; restarting in ${String(delay)}ms\n`,
     );
     const timer = setTimeout(() => {
       this.#recoveryTimer = undefined;

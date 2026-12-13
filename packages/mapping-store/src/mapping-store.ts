@@ -1301,7 +1301,9 @@ export class MappingStore {
         }
         seenHost.add(update.hostTurnId);
         seenNative.add(nativeTurnKey(update));
-        return { ...update };
+        return hostMatch?.liveOutcome
+          ? { ...update, liveOutcome: hostMatch.liveOutcome }
+          : { ...update };
       });
 
       return sameJson(current.turnMappings, ordered) ? null : { ...current, turnMappings: ordered };
@@ -1878,6 +1880,7 @@ export class MappingStore {
         if (!hostMatch.nativeCheckpointRef && update.nativeCheckpointRef) {
           hostMatch.nativeCheckpointRef = update.nativeCheckpointRef;
         }
+        if (update.liveOutcome) hostMatch.liveOutcome ??= update.liveOutcome;
         continue;
       }
       const added = { ...update };

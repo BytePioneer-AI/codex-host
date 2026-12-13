@@ -13,6 +13,28 @@ import {
 } from "./hermes-runtime.js";
 
 export type GatewayRecord = Record<string, unknown>;
+export interface GatewaySessionCreateSupport {
+  readonly sources: ReadonlySet<string>;
+  readonly parameters: ReadonlySet<string>;
+  readonly capabilities: ReadonlySet<string>;
+}
+const EMPTY_SESSION_CREATE_SUPPORT: GatewaySessionCreateSupport = {
+  sources: new Set(),
+  parameters: new Set(),
+  capabilities: new Set(),
+};
+function stringSet(value: unknown): ReadonlySet<string> {
+  if (!Array.isArray(value)) return new Set();
+  return new Set(value.filter((entry): entry is string => typeof entry === "string" && !!entry));
+}
+function parseSessionCreateSupport(description: GatewayRecord): GatewaySessionCreateSupport {
+  const sessionCreate = gatewayRecord(description.session_create);
+  return {
+    sources: stringSet(sessionCreate.sources),
+    parameters: stringSet(sessionCreate.parameters),
+    capabilities: stringSet(description.capabilities),
+  };
+}
 export function gatewayRecord(value: unknown): GatewayRecord {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as GatewayRecord)
@@ -202,6 +224,7 @@ export class HermesGatewayTransport {
   >();
   #stderr = "";
   #delegation: Awaited<ReturnType<typeof prepareGatewayDelegation>> | undefined;
+  #sessionCreateSupport: GatewaySessionCreateSupport = EMPTY_SESSION_CREATE_SUPPORT;
   constructor(
     readonly runtime: HermesPythonRuntime,
     readonly cwd: string,
@@ -211,6 +234,10 @@ export class HermesGatewayTransport {
   /** Model-facing delegation guidance for this Thread, or null without delegation. */
   get delegationGuidance(): string | null {
     return this.#delegation?.guidance ?? null;
+  }
+  /** Canonical session.create fields/sources advertised by runtime.describe, if supported. */
+  get sessionCreateSupport(): GatewaySessionCreateSupport {
+    return this.#sessionCreateSupport;
   }
   /** Whether start() already ran (a warm transport skips prepare/start on reuse). */
   get started(): boolean {
@@ -334,6 +361,16 @@ export class HermesGatewayTransport {
     const capabilities = await this.request("gateway.capabilities", {});
     if (capabilities.per_session_exclusive_submit !== true)
       throw new Error("Hermes gateway does not enforce exclusive turns");
+    // Older gateways may omit runtime.describe; probe nonfatally so create can
+    // negotiate native surface/client fields when advertised and fall back cleanly.
+    const description = await this.request(
+      "runtime.describe",
+      {},
+      Math.min(this.timeoutMs, 5_000),
+      false,
+    ).catch(() => null);
+    if (description && !this.#closed)
+      this.#sessionCreateSupport = parseSessionCreateSupport(description);
   }
 
   async waitForSession(sessionId: string): Promise<GatewayRecord> {

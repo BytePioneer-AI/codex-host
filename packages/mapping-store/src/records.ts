@@ -30,6 +30,8 @@ export const storedTurnMappingV1Schema = z.object({
   hostTurnId: hostTurnIdSchema,
   nativeTurnRef: nativeTurnRefSchema,
   nativeCheckpointRef: nativeCheckpointRefSchema.optional(),
+  /** Terminal result observed live. Execution failures are recorded in failedTurns. */
+  liveOutcome: z.enum(["succeeded", "cancelled"]).optional().catch(undefined),
 });
 
 export type StoredTurnMappingV1 = z.infer<typeof storedTurnMappingV1Schema>;

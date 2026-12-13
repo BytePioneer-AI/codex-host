@@ -4,13 +4,34 @@ import type { OpenSessionInput, HarnessSessionCapabilities } from "@codexhost/ha
 import {
   harnessPermissionModeCatalogSchema,
   nativeSessionRefSchema,
+  type HarnessThinkingOption,
   type NativeSessionRef,
 } from "@codexhost/shared-contracts";
-import { type HermesGatewayTransport, gatewayString, gatewayRecord } from "./gateway-transport.js";
+import {
+  type GatewayRecord,
+  type GatewaySessionCreateSupport,
+  type HermesGatewayTransport,
+  gatewayString,
+  gatewayRecord,
+} from "./gateway-transport.js";
+import { HERMES_SURFACE_GUIDANCE } from "./gateway-delegation.js";
 import { HermesGatewayHistory, HermesGatewayHistoryError } from "./gateway-history.js";
 import { HermesGatewaySessionTransport } from "./gateway-session-transport.js";
 import { HermesSession } from "./hermes-session.js";
 import type { HermesGatewayModelResolver } from "./hermes-inventory.js";
+
+const CODEXHOST_CLIENT_NAME = { name: "codexhost" } as const;
+const CODEXHOST_CLIENT_IDENTITY = { name: "codexhost", kind: "desktop" } as const;
+
+function gatewayCreateSurfaceParams(support: GatewaySessionCreateSupport): GatewayRecord {
+  const params: GatewayRecord = {};
+  const supportsSource = support.parameters.size === 0 || support.parameters.has("source");
+  if (supportsSource && support.sources.has("tui")) params.source = "tui";
+  if (support.capabilities.has("client-identity-v1")) params.client = CODEXHOST_CLIENT_IDENTITY;
+  else if (support.parameters.has("client") || support.capabilities.has("session-client-v1"))
+    params.client = CODEXHOST_CLIENT_NAME;
+  return params;
+}
 
 async function sameDirectory(left: string, right: string): Promise<boolean> {
   return (
@@ -69,6 +90,7 @@ export async function openGatewaySession(
   onSettle: (session: HermesSession) => void,
   inheritedPermissionMode?: string,
   resolveGatewayModel?: HermesGatewayModelResolver,
+  resolveThinkingOptions?: (modelId: string) => HarnessThinkingOption[] | undefined,
 ): Promise<HermesSession> {
   const source =
     input.kind === "create" ? null : input.kind === "resume" ? input.nativeRef : input.sourceRef;
@@ -133,8 +155,7 @@ export async function openGatewaySession(
         input.kind === "fork" ? { checkpoint: input.checkpoint } : { rollbackLastTurn: true },
       );
     }
-    // Use explicit native routes for named endpoints; all other choices retain
-    // the Gateway's model-only resolution.
+    // Explicit routes keep the provider separate from the literal model name.
     const response = await transport.request(
       nativeRef ? "session.resume" : "session.create",
       // Canonical wire (hermes-gateway-v1, CanonicalCreateParams/CanonicalResumeParams):
@@ -143,6 +164,7 @@ export async function openGatewaySession(
         ? { session_id: nativeRef.nativeSessionId, omit_messages: true }
         : {
             cwd: input.cwd,
+            ...gatewayCreateSurfaceParams(transport.sessionCreateSupport),
             ...selection,
             ...(input.kind === "create" && input.thinkingOptionId
               ? { reasoning: input.thinkingOptionId }
@@ -175,6 +197,7 @@ export async function openGatewaySession(
       },
       transport.delegationGuidance,
       resolveGatewayModel,
+      HERMES_SURFACE_GUIDANCE,
     );
     // An approval the gateway already waits on rides the create/resume
     // snapshot's prompts list; it is answered on the first turn context.
@@ -217,6 +240,7 @@ export async function openGatewaySession(
       open,
       onSettle,
       watchNativeTitle: (publish) => bridge.watchTitle(publish),
+      ...(resolveThinkingOptions ? { resolveThinkingOptions } : {}),
     });
   } catch (error) {
     await transport.close().catch(() => undefined);

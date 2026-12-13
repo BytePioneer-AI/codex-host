@@ -572,10 +572,18 @@ export { desktopImageAttachmentPaths } from "./desktop-attachments.js";
 export {
   THREAD_WATCH_NOTICE_HEADER,
   THREAD_WATCH_NOTICE_OUTCOMES,
+  THREAD_WATCH_SET_MEMBER_OUTCOMES,
+  THREAD_WATCH_SET_REASONS,
   formatThreadWatchNotice,
   parseThreadWatchNotice,
+  parseThreadWatchNoticeSections,
+  type ParsedThreadWatchNoticeSection,
   type ThreadWatchNoticeEntry,
   type ThreadWatchNoticeOutcome,
+  type ThreadWatchSetMemberOutcome,
+  type ThreadWatchSetNoticeEntry,
+  type ThreadWatchSetReason,
+  type ThreadWatchSetSummary,
 } from "./thread-watch-notice.js";
 
 export {

@@ -588,6 +588,7 @@ export function apply(ctx: ClientContext): void {
   };
   ctx.provide("chatHandoff", {
     handoff: handoffApi.handoff,
+    history: handoffApi.history,
     groupMemberships: (sessionId) =>
       activeGroupStore
         ? activeGroupStore.getGroupBindingsState(sessionId)
@@ -712,7 +713,7 @@ export function apply(ctx: ClientContext): void {
     );
   };
   const openRelated = (target: RelatedThreadTarget, navigation: AbortSignal): void => {
-    ctx.uiWorkspace.openSession(target.parentId as SessionId, navigation);
+    ctx.uiWorkspace.openSession(target.parentId as SessionId, navigation, true);
     if (relatedController === undefined) pendingRelatedAside = { target, navigation };
     else relatedController.openWhenParentReady(target, navigation);
   };

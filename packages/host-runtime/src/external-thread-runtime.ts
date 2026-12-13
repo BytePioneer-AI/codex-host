@@ -16,7 +16,6 @@ import {
   decodeExternalTransportSelection,
   encodeExternalTransportSelection,
   mapExternalThreadHarnessError,
-  type CodexTurnProjector,
   type ExternalConfigurationSelection,
   type ExternalHarnessId,
   type ExternalThreadRpcError,
@@ -52,6 +51,7 @@ import {
   withFailedTurns,
   hasOpenDetachedCommands,
   type LiveFailedTurn,
+  type ProjectedTurn,
 } from "./external-turn-projection.js";
 import { ownTurns } from "./external-thread-side-chat.js";
 import { reconcileExternalTurnItemIds } from "./external-turn-item-ids.js";
@@ -107,7 +107,9 @@ export interface ExternalThread {
   /** Host metering for the current Session only; replaced with it. */
   usageMeter: UsageMeter;
   usageTurnId: HostTurnId | null;
-  projectedTurns: Map<HostTurnId, { projector: CodexTurnProjector }>;
+  projectedTurns: Map<HostTurnId, ProjectedTurn>;
+  /** Display-only first input retained after an unsuccessful Turn. */
+  retainedPreview?: string;
   responseGates: Map<HostTurnId, TurnProjectionGate>;
   pendingSteerProjections: Set<Promise<void>>;
   ephemeralTurnIds: Set<HostTurnId>;
@@ -279,6 +281,7 @@ function recoveryError(error: unknown): ExternalThreadRpcError {
 
 const EMPTY_PRICE_LOOKUP = { find: () => null };
 const MAX_CONCURRENT_EPHEMERAL_RESTORES = 2;
+const MAX_DETACHED_PREVIEWS = 256;
 const DEFAULT_EPHEMERAL_RESTORE_WAIT_TIMEOUT_MS = 15_000;
 
 interface ConcurrencyLease {
@@ -478,6 +481,8 @@ export class ExternalThreadRuntime {
   readonly #subagentRunning: (threadId: string) => boolean;
   readonly #threads = new Map<string, ExternalThread>();
   readonly #liveFailures = new Map<string, Map<string, LiveFailedTurn>>();
+  // Keep only the display hint while a Thread has no Session, never the Session itself.
+  readonly #detachedPreviews = new Map<string, string>();
   // Only completed snapshots mutate this ledger; never hold this gate while
   // closing a Session (close drains its outputs).
   readonly #historyWrites = new DesktopRequestQueue();
@@ -561,10 +566,58 @@ export class ExternalThreadRuntime {
     return this.#historyCapabilities.get(harnessId);
   }
 
+  detachedPreview(threadId: string): string | undefined {
+    return this.#detachedPreviews.get(threadId);
+  }
+
   #detach(threadId: string): void {
     const thread = this.#threads.get(threadId);
+    if (thread?.retainedPreview && thread.record.preview === undefined) {
+      this.#detachedPreviews.set(threadId, thread.retainedPreview);
+      if (this.#detachedPreviews.size > MAX_DETACHED_PREVIEWS) {
+        const oldest = this.#detachedPreviews.keys().next().value;
+        if (oldest !== undefined) this.#detachedPreviews.delete(oldest);
+      }
+    }
     this.#threads.delete(threadId);
     if (!thread || thread.steeredTurnIds.size === 0) this.#steeredTurnIds.delete(threadId);
+  }
+
+  /**
+   * Clears unread steer markers for settled Turns that a client history view actually received
+   * from hydrated (or cold-aligned) native history.
+   */
+  markSteeredHistoryRead(
+    threadId: string,
+    turns: readonly Readonly<Record<string, unknown>>[],
+    options?: { allowCold?: boolean },
+  ): void {
+    const steered = this.#steeredTurnIds.get(threadId);
+    if (!steered || steered.size === 0) return;
+    const loaded = this.#threads.get(threadId);
+    if (loaded) {
+      if (!loaded.historyHydrated) return;
+    } else if (!options?.allowCold) {
+      return;
+    }
+    const activeTurnId = loaded?.activeTurnId ?? null;
+    for (const turnId of steered) {
+      if (
+        turnId !== activeTurnId &&
+        turns.some(
+          (turn) =>
+            turn.id === turnId &&
+            (turn.status === "completed" ||
+              turn.status === "failed" ||
+              turn.status === "interrupted"),
+        )
+      ) {
+        steered.delete(turnId);
+      }
+    }
+    if (!loaded && steered.size === 0) {
+      this.#steeredTurnIds.delete(threadId);
+    }
   }
 
   values(): ExternalThread[] {
@@ -573,6 +626,7 @@ export class ExternalThreadRuntime {
 
   remove(threadId: string): void {
     this.#liveFailures.delete(threadId);
+    this.#detachedPreviews.delete(threadId);
     this.#threads.delete(threadId);
     this.#steeredTurnIds.delete(threadId);
     this.#coldHistoryCache.delete(threadId);
@@ -598,6 +652,7 @@ export class ExternalThreadRuntime {
 
   clear(): void {
     this.#liveFailures.clear();
+    this.#detachedPreviews.clear();
     this.#threads.clear();
     this.#steeredTurnIds.clear();
   }
@@ -652,7 +707,7 @@ export class ExternalThreadRuntime {
     if (this.#threads.get(thread.id) !== thread) return;
     await this.persistUsageMeasurements(thread);
     await this.#retireSubagents(thread);
-    if (this.#threads.get(thread.id) === thread) this.#threads.delete(thread.id);
+    if (this.#threads.get(thread.id) === thread) this.#detach(thread.id);
   }
 
   /** Called without awaiting from the output consumer: release itself drains that consumer. */
@@ -772,6 +827,9 @@ export class ExternalThreadRuntime {
       }
     }
     this.#restoreUsageMeasurements(externalThread);
+    const preview = this.#detachedPreviews.get(externalThread.id);
+    if (preview && input.record.preview === undefined) externalThread.retainedPreview = preview;
+    this.#detachedPreviews.delete(externalThread.id);
     this.#threads.set(externalThread.id, externalThread);
     this.idleRelease.touch(externalThread);
     externalThread.outputTask = this.#consumeOutputs(externalThread);
@@ -1194,7 +1252,12 @@ export class ExternalThreadRuntime {
       snapshotState?.effectivePermissionModeId ?? storedSelection?.permissionModeId;
     const sessionId = await this.#repository.sessionTreeId(aligned.record);
     const turns = this.#mergeFailedTurns(aligned.record, aligned.turns);
-    const thread = externalThreadValue({ record: aligned.record, turns, sessionId });
+    const thread = externalThreadValue({
+      record: aligned.record,
+      turns,
+      sessionId,
+      fallbackPreview: this.#detachedPreviews.get(aligned.record.hostThreadId),
+    });
     if (cacheHistory) {
       if (this.#coldHistoryCache.size >= 32) {
         const oldest = this.#coldHistoryCache.keys().next().value;
@@ -1539,9 +1602,12 @@ export class ExternalThreadRuntime {
     const loaded = this.get(threadId);
     const record = loaded?.record ?? (await this.#repository.find(threadId));
     if (!record || loaded?.activeTurnId || loaded?.admittingTurnId) return;
-    const turns = this.#mergeFailedTurns(
+    const turns = ownTurns(
       record,
-      record.turnMappings.map(({ hostTurnId }) => ({ id: hostTurnId })),
+      this.#mergeFailedTurns(
+        record,
+        record.turnMappings.map(({ hostTurnId }) => ({ id: hostTurnId })),
+      ),
     );
     const latest = turns.at(-1);
     if (latest?.status !== "failed" || (loaded && loaded.projectedTerminalTurnId !== latest.id))
@@ -2134,6 +2200,7 @@ export class ExternalThreadRuntime {
           event.outcome.checkpoint,
           timing,
           {
+            ...(event.outcome.status !== "failed" ? { liveOutcome: event.outcome.status } : {}),
             ...(usageMeasurements ? { usageMeasurements } : {}),
             ...(metadataPatch ? { metadataPatch } : {}),
           },

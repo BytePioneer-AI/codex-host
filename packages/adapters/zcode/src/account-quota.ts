@@ -89,9 +89,15 @@ async function codingPlanProviderId(
 export class ZcodeAccountQuota {
   readonly #options: ZcodeAccountQuotaOptions;
   readonly #abort = new AbortController();
-  #snapshots: HarnessAccountSnapshot[] = [];
+  // The two plans are cached in separate slots so a query that fetched fresh
+  // windows can replace them without discarding a Coding Plan it was not
+  // allowed to query.
+  #codingSnapshot: HarnessAccountSnapshot | undefined;
+  #startSnapshot: HarnessAccountSnapshot | undefined;
   #fingerprint: string | undefined;
-  #fetchedAt = Number.NEGATIVE_INFINITY;
+  // Freshness is keyed by credential-refresh permission: a read-only query
+  // that skipped the Coding Plan must not cool down an allowed refresh.
+  #fetchedAtByPermission = new Map<boolean, number>();
   // Keyed by credential-refresh permission: a read-only inspection must never
   // join (and thereby trigger or receive) a project-token exchange, or vice versa.
   #inflight = new Map<boolean, InflightLoad>();
@@ -103,7 +109,7 @@ export class ZcodeAccountQuota {
   }
 
   credits(): AccountCreditsSnapshot | null {
-    return this.#snapshots[0]?.credits ?? null;
+    return this.#codingSnapshot?.credits ?? this.#startSnapshot?.credits ?? null;
   }
 
   async inspectAccounts(input?: InspectHarnessAccountInput): Promise<HarnessAccountSnapshot[]> {
@@ -140,10 +146,17 @@ export class ZcodeAccountQuota {
     return this.#codingPlan;
   }
 
+  #cachedSnapshots(): HarnessAccountSnapshot[] {
+    return [this.#codingSnapshot, this.#startSnapshot].filter(
+      (snapshot): snapshot is HarnessAccountSnapshot => snapshot !== undefined,
+    );
+  }
+
   #dropCache(): void {
-    this.#snapshots = [];
+    this.#codingSnapshot = undefined;
+    this.#startSnapshot = undefined;
     this.#fingerprint = undefined;
-    this.#fetchedAt = Number.NEGATIVE_INFINITY;
+    this.#fetchedAtByPermission.clear();
   }
 
   #load(force: boolean, allowCredentialRefresh: boolean): Promise<HarnessAccountSnapshot[]> {
@@ -192,26 +205,38 @@ export class ZcodeAccountQuota {
       const { credential, channel, fingerprint } = identity;
       if (fingerprint !== this.#fingerprint) {
         this.#fingerprint = fingerprint;
-        this.#snapshots = [];
-        this.#fetchedAt = Number.NEGATIVE_INFINITY;
+        this.#codingSnapshot = undefined;
+        this.#startSnapshot = undefined;
+        this.#fetchedAtByPermission.clear();
       }
       const now = this.#options.now ?? Date.now;
-      if (!force && now() - this.#fetchedAt < ZCODE_CREDITS_REFRESH_COOLDOWN_MS)
-        return this.#snapshots;
+      const fetchedAt =
+        this.#fetchedAtByPermission.get(allowCredentialRefresh) ?? Number.NEGATIVE_INFINITY;
+      if (!force && now() - fetchedAt < ZCODE_CREDITS_REFRESH_COOLDOWN_MS)
+        return this.#cachedSnapshots();
       inflight.networkStarted = true;
-      // Stamped before the request so a failing endpoint is also rate limited.
-      this.#fetchedAt = now();
+      // Stamped before the request so a failing endpoint is also rate limited
+      // for this permission; the other permission keeps its own freshness.
+      this.#fetchedAtByPermission.set(allowCredentialRefresh, now());
       const family = startFamily(channel);
       const label = familyLabel(family);
       const fetchImpl = this.#options.fetch ?? fetch;
       const signal = this.#abort.signal;
       const codingProviderId = await codingPlanProviderId(installation, family);
       const codingPlan = this.#codingPlanFor(installation);
+      // The quota GET is the only request through this fetch (a project-token
+      // exchange uses the global fetch), so any call means the Coding Plan
+      // was actually queried rather than skipped for lack of permission.
+      let codingQueried = false;
+      const codingFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        codingQueried = true;
+        return fetchImpl(input, init);
+      }) as typeof fetch;
       const [coding, start] = await Promise.all([
         codingProviderId
           ? codingPlan
               .quotaSnapshot(codingProviderId, family, credential, {
-                fetch: fetchImpl,
+                fetch: codingFetch,
                 signal,
                 allowCredentialRefresh,
               })
@@ -232,15 +257,20 @@ export class ZcodeAccountQuota {
         return [];
       }
       if (this.#abort.signal.aborted || this.#fingerprint !== fingerprint) return [];
-      const snapshots = [coding, start].filter((snapshot): snapshot is HarnessAccountSnapshot => {
-        if (!snapshot) return false;
-        const parsed = harnessAccountSnapshotSchema.safeParse(snapshot);
-        return parsed.success;
-      });
-      // A read-only load must not evict an already-cached Coding Plan snapshot
-      // obtained under a credential-refresh allowance for the same identity.
-      if (allowCredentialRefresh || this.#snapshots.length === 0) this.#snapshots = snapshots;
-      return snapshots;
+      const valid = (snapshot: HarnessAccountSnapshot | null) =>
+        snapshot && harnessAccountSnapshotSchema.safeParse(snapshot).success ? snapshot : undefined;
+      const codingSnapshot = valid(coding);
+      const startSnapshot = valid(start);
+      // Save the windows this query actually fetched. Only an unqueried
+      // Coding Plan (a project token would need a forbidden exchange) keeps
+      // its cached snapshot; a queried Coding Plan with no result drops it.
+      this.#startSnapshot = startSnapshot;
+      if (codingSnapshot) this.#codingSnapshot = codingSnapshot;
+      else if (allowCredentialRefresh || codingProviderId === undefined || codingQueried)
+        this.#codingSnapshot = undefined;
+      return [codingSnapshot, startSnapshot].filter(
+        (snapshot): snapshot is HarnessAccountSnapshot => snapshot !== undefined,
+      );
     } catch {
       // A failed identity read (signed out, uninstalled, deferred keychain) must
       // not keep showing the previous account's cached quota in the Composer.

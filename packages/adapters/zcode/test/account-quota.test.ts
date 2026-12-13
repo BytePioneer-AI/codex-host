@@ -528,6 +528,104 @@ describe("ZcodeAccountQuota", () => {
     expect(calls.filter((call) => call.url.includes("/access_tokens"))).toHaveLength(1);
   });
 
+  it("does not let a cold read-only inspection cool down an allowed credits refresh", async () => {
+    await writeProjectCredentials();
+    // ProjectToken resolves through the global fetch; route it to the same stub.
+    vi.spyOn(globalThis, "fetch").mockImplementation(quotaFetch);
+    const accountQuota = quota();
+    const readOnly = await accountQuota.inspectAccounts({ allowCredentialRefresh: false });
+    expect(readOnly.map((account) => account.plan)).toEqual(["ZCODE GLOBAL BUILD"]);
+    expect(calls.filter((call) => call.url.includes("/access_tokens"))).toHaveLength(0);
+
+    const credits = await accountQuota.refreshCredits();
+    expect(credits).toEqual(
+      expect.objectContaining({ periodType: "five_hour", usedPercent: 12.5 }),
+    );
+    expect(calls.filter((call) => call.url.includes("/access_tokens"))).toHaveLength(1);
+    expect(calls.find((call) => call.url.includes("quota/limit"))?.authorization).toBe(
+      PROJECT_TOKEN,
+    );
+    expect(accountQuota.credits()).toEqual(credits);
+  });
+
+  it("updates the fetched Start Plan window on a read-only inspection while retaining the unqueried Coding Plan", async () => {
+    await writeProjectCredentials();
+    let startUsed = 30_000_000;
+    const mutableFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      calls.push({
+        url,
+        method: init?.method ?? "GET",
+        authorization: new Headers(init?.headers).get("authorization") ?? undefined,
+        deviceMid: new Headers(init?.headers).get("x-device-mid") ?? undefined,
+      });
+      if (url.includes("/api/v1/zcode-plan/billing/balance")) {
+        const [primary, ...rest] = startPayload.data.balances;
+        return new Response(
+          JSON.stringify({
+            ...startPayload,
+            data: {
+              ...startPayload.data,
+              balances: [
+                {
+                  ...primary,
+                  used_units: startUsed,
+                  remaining_units: 300_000_000 - startUsed,
+                },
+                ...rest,
+              ],
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/monitor/usage/quota/limit"))
+        return new Response(JSON.stringify(codingPayload), { status: 200 });
+      if (url.includes("/access_tokens"))
+        return new Response(
+          JSON.stringify({
+            code: 200,
+            success: true,
+            data: {
+              accessToken: PROJECT_TOKEN,
+              tokenType: "Bearer",
+              expiresIn: 3600,
+              expiresAt: Date.now() / 1000 + 3600,
+            },
+          }),
+          { status: 200 },
+        );
+      throw new Error(`unexpected fetch ${url}`);
+    }) as typeof fetch;
+    vi.spyOn(globalThis, "fetch").mockImplementation(mutableFetch);
+    const accountQuota = new ZcodeAccountQuota({
+      environment,
+      fetch: mutableFetch,
+      now: () => nowMs,
+      resolveInstallation: async () => installation,
+    });
+    const readOnly = () => accountQuota.inspectAccounts({ allowCredentialRefresh: false });
+
+    expect((await readOnly()).map((account) => account.plan)).toEqual(["ZCODE GLOBAL BUILD"]);
+    expect(accountQuota.credits()?.usedPercent).toBeCloseTo(10);
+
+    startUsed = 270_000_000;
+    expect((await readOnly())[0]?.credits?.usedPercent).toBeCloseTo(90);
+    // The fetched Start Plan window replaces the cached one instead of freezing it.
+    expect(accountQuota.credits()?.usedPercent).toBeCloseTo(90);
+
+    const allowedCredits = await accountQuota.refreshCredits();
+    expect(allowedCredits).toEqual(
+      expect.objectContaining({ periodType: "five_hour", usedPercent: 12.5 }),
+    );
+
+    startUsed = 135_000_000;
+    expect((await readOnly())[0]?.credits?.usedPercent).toBeCloseTo(45);
+    // The Coding Plan the read-only query could not fetch stays cached.
+    expect(accountQuota.credits()).toEqual(allowedCredits);
+    expect(calls.filter((call) => call.url.includes("/access_tokens"))).toHaveLength(1);
+  });
+
   it("bounds the project-token exchange and the quota GET by one shared deadline", async () => {
     await writeProjectCredentials();
     const credential = await readCredentials(installation, environment);

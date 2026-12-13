@@ -1148,6 +1148,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                     name: member.displayName,
                   })} · ${statusLabel}${memberContextTooltipSuffix}${memberCostTooltipSuffix}${offlineTooltipSuffix}${pendingWakeTooltipSuffix}${subsessionTooltipSuffix}`}
                   side="bottom"
+                  portal
                 >
                   <button
                     type="button"
@@ -1217,11 +1218,13 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                         {formatGroupPercent(memberContextPct)}
                       </span>
                     )}
-                    {!memberOffline && (
+                    {!memberOffline && runtime.status !== "idle" && (
                       <span className={clsx(css.statusDot, statusClass)} aria-label={statusLabel} />
                     )}
                   </button>
                 </Tooltip>
+
+                <span className={css.memberPillDivider} aria-hidden="true" />
 
                 <Menu
                   open={openMemberMenuId === member.memberId}

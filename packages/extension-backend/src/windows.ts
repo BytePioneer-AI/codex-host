@@ -1,4 +1,5 @@
 import type { ExtensionBackendServices } from "@codexhost/shared-contracts";
+import type { spawn as spawnProcess } from "node:child_process";
 
 export function createExtensionWindows(
   executable: string | undefined,
@@ -165,7 +166,7 @@ async function openRoute(
   route: string,
   executable: string,
   hostDataDir: string,
-  spawn: typeof import("node:child_process").spawn,
+  spawn: typeof spawnProcess,
   environment: NodeJS.ProcessEnv,
   platform: NodeJS.Platform,
 ): Promise<void> {

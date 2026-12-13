@@ -188,6 +188,13 @@ pub(crate) fn is_main_web_page_path(path: &str) -> bool {
     matches!(path, "/" | "/index.html" | "/extensions")
 }
 
+/// Whether `url` is a top-level Web document that runs the codexhost Web client
+/// and can receive live navigation requests. `/extensions` renders the
+/// standalone extension management page without the client.
+pub(crate) fn is_web_client_document(url: &Url, login: &Url) -> bool {
+    is_same_web_origin(url, login) && matches!(url.path(), "/" | "/index.html")
+}
+
 /// Returns true only for HTTP(S) URLs on the exact live Web origin without
 /// userinfo that are not image/media preview resources.
 pub(crate) fn is_live_web_document(url: &Url, login: &Url) -> bool {
@@ -508,6 +515,22 @@ mod tests {
             open_session_script("thread-\"1\u{2028}"),
             "window.__codexhostDispatchOpenSession?.(\"thread-\\\"1\\u2028\");"
         );
+    }
+
+    #[test]
+    fn only_spa_documents_can_receive_live_session_requests() {
+        let web = Url::parse("http://127.0.0.1:4400/?token=fixture").unwrap();
+        assert!(is_web_client_document(&web, &web));
+        assert!(is_web_client_document(&web.join("/index.html").unwrap(), &web));
+        assert!(!is_web_client_document(&web.join("/extensions").unwrap(), &web));
+        assert!(!is_web_client_document(
+            &web.join("/api/file?path=preview.png").unwrap(),
+            &web
+        ));
+        assert!(!is_web_client_document(
+            &Url::parse("http://127.0.0.1:4401/").unwrap(),
+            &web
+        ));
     }
 
     #[test]

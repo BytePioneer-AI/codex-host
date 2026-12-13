@@ -709,7 +709,7 @@ pub(crate) fn show_main(app: &AppHandle, route: Option<&str>) {
         return;
     }
     let has_window = app.get_window(MAIN).is_some();
-    let current_url = if route.is_none() && has_window {
+    let current_url = if has_window {
         app.get_webview(MAIN).and_then(|webview| webview.url().ok())
     } else {
         None
@@ -732,7 +732,17 @@ pub(crate) fn show_main(app: &AppHandle, route: Option<&str>) {
     let mut live_session = None;
     if let Some(route) = route {
         if matches!(view.page, Page::Web) {
-            if let Some(thread_id) = navigation::thread_id_from_route(route) {
+            // Only the SPA document runs the Web client that receives live
+            // open-session requests; `/extensions` and preview resources need
+            // the regular navigation fallback.
+            let can_dispatch_live = current_url.as_ref().is_some_and(|url| {
+                view.last_login
+                    .as_ref()
+                    .is_some_and(|login| navigation::is_web_client_document(url, login))
+            });
+            if let Some(thread_id) =
+                navigation::thread_id_from_route(route).filter(|_| can_dispatch_live)
+            {
                 live_session = Some(thread_id);
             } else {
                 target = view.last_login.clone().map(|mut url| {

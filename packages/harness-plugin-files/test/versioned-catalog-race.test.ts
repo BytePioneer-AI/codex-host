@@ -271,4 +271,68 @@ describe("raceVersionedCatalog", () => {
       expect(primaryTimedOut).toBe(true);
     });
   });
+
+  it("rejects unparseable or non-positive timestamps when a valid baseline exists", async () => {
+    await expect(
+      raceVersionedCatalog<MockCatalog>({
+        primaryUrl: "https://primary.example/catalog.json",
+        mirrorUrls: ["https://fastly.example/catalog.json", "https://cdn.example/catalog.json"],
+        minTimestampMs: Date.parse(T2),
+        getTimestampMs: (item) => (item.generatedAt === "zero" ? 0 : Date.parse(item.generatedAt)),
+        fetcher: async (url) => {
+          if (url.includes("fastly")) {
+            return { id: "nan-mirror", generatedAt: "not-a-date" };
+          }
+          if (url.includes("cdn")) {
+            return { id: "zero-mirror", generatedAt: "zero" };
+          }
+          throw new Error("HTTP 503");
+        },
+      }),
+    ).rejects.toThrow("stale catalog");
+  });
+
+  it("re-validates held bestMirror against dynamic baseline on grace timeout and primary failure", async () => {
+    // 1) Grace timeout after baseline advances to T2 must reject held T1 mirror.
+    let baselineMs = Date.parse(T1);
+    await expect(
+      raceVersionedCatalog<MockCatalog>({
+        primaryUrl: "https://primary.example/catalog.json",
+        mirrorUrls: ["https://fastly.example/catalog.json"],
+        minTimestampMs: () => baselineMs,
+        preferPrimaryGraceMs: 40,
+        getTimestampMs,
+        fetcher: async (url, signal) => {
+          if (url.includes("fastly")) {
+            setTimeout(() => {
+              baselineMs = Date.parse(T2);
+            }, 10);
+            return { id: "mirror-v1", generatedAt: T1 };
+          }
+          await delay(5_000, signal);
+          return { id: "primary-never", generatedAt: T3 };
+        },
+      }),
+    ).rejects.toThrow("stale catalog");
+
+    // 2) Primary failure during grace after baseline advances to T2 must reject held T1 mirror.
+    baselineMs = Date.parse(T1);
+    await expect(
+      raceVersionedCatalog<MockCatalog>({
+        primaryUrl: "https://primary.example/catalog.json",
+        mirrorUrls: ["https://fastly.example/catalog.json"],
+        minTimestampMs: () => baselineMs,
+        preferPrimaryGraceMs: 500,
+        getTimestampMs,
+        fetcher: async (url, signal) => {
+          if (url.includes("fastly")) {
+            return { id: "mirror-v1", generatedAt: T1 };
+          }
+          await delay(15, signal);
+          baselineMs = Date.parse(T2);
+          throw new Error("HTTP 503");
+        },
+      }),
+    ).rejects.toThrow("stale catalog");
+  });
 });

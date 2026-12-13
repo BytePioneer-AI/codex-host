@@ -651,4 +651,47 @@ describe("RoleCatalogService", () => {
     expect(disk.document.generatedAt).toBe(T_NEW);
     expect(disk.document.roles).toHaveLength(2);
   });
+
+  it("ignores disk cache expired past staleMaxAgeMs as baseline so online catalog can recover", async () => {
+    const home = await makeHome();
+    const DAY_MS = 24 * 60 * 60 * 1_000;
+    let nowMs = Date.parse("2026-12-01T00:00:00.000Z");
+    const T_EXPIRED_HIGH = "2026-12-10T00:00:00.000Z";
+    const T_LIVE_EARLIER = "2026-12-05T00:00:00.000Z";
+
+    // Seed disk cache with a high generatedAt timestamp.
+    const seeder = new RoleCatalogService({
+      codexhostHome: home,
+      urls: ["https://primary.example/roles.json"],
+      statsUrl: null,
+      fetchImpl: async () => jsonResponse(catalogDoc([SAMPLE_ROLE, SECOND_ROLE], T_EXPIRED_HIGH)),
+      now: () => nowMs,
+      staleMaxAgeMs: 7 * DAY_MS,
+    });
+    expect((await seeder.getCatalog()).roles).toHaveLength(2);
+
+    // Advance past staleMaxAgeMs (8 days): the disk cache is no longer fallback-eligible
+    // and must not block a live online catalog with an earlier generatedAt.
+    nowMs += 8 * DAY_MS;
+    const recoveredService = new RoleCatalogService({
+      codexhostHome: home,
+      urls: ["https://primary.example/roles.json", "https://fastly.example/roles.json"],
+      statsUrl: null,
+      fetchImpl: async () => jsonResponse(catalogDoc([SAMPLE_ROLE], T_LIVE_EARLIER)),
+      now: () => nowMs,
+      staleMaxAgeMs: 7 * DAY_MS,
+    });
+
+    const recovered = await recoveredService.getCatalog();
+    expect(recovered.roles).toEqual([SAMPLE_ROLE]);
+    expect(recovered.stale).toBeUndefined();
+    expect(recovered.error).toBeUndefined();
+
+    const cacheFile = join(home, "roles", ".catalog-cache.json");
+    const disk = JSON.parse(await readFile(cacheFile, "utf8")) as {
+      document: RoleCatalogDocument;
+    };
+    expect(disk.document.generatedAt).toBe(T_LIVE_EARLIER);
+    expect(disk.document.roles).toEqual([SAMPLE_ROLE]);
+  });
 });

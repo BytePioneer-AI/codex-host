@@ -30,6 +30,10 @@ function toSourceError(url: string, error: unknown): Error {
   return new Error(`${url}: ${errorMessage(error)}`, { cause: error });
 }
 
+function normalizeTimestampMs(value: number): number {
+  return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
 function startAttempt<T>(
   url: string,
   fetcher: (url: string, signal: AbortSignal) => Promise<T>,
@@ -93,7 +97,7 @@ export function raceVersionedCatalog<T>(
       typeof options.minTimestampMs === "function"
         ? options.minTimestampMs()
         : options.minTimestampMs;
-    return typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? raw : 0;
+    return typeof raw === "number" ? normalizeTimestampMs(raw) : 0;
   };
   const graceMs =
     typeof options.preferPrimaryGraceMs === "number" &&
@@ -102,10 +106,12 @@ export function raceVersionedCatalog<T>(
       ? options.preferPrimaryGraceMs
       : 0;
 
+  const candidateTimestampMs = (candidate: T): number =>
+    normalizeTimestampMs(getTimestampMs(candidate));
   const isStale = (candidate: T): boolean => {
     const minMs = resolveMinMs();
-    const candidateMs = getTimestampMs(candidate);
-    return minMs > 0 && candidateMs > 0 && candidateMs < minMs;
+    const candidateMs = candidateTimestampMs(candidate);
+    return minMs > 0 && candidateMs < minMs;
   };
   const isAccepted = (candidate: T): boolean =>
     !isStale(candidate) && (acceptCandidate ? acceptCandidate(candidate) : true);
@@ -155,7 +161,7 @@ export function raceVersionedCatalog<T>(
       }
       void primaryAttempt.promise.then(
         (primaryResult) => {
-          const primaryMs = getTimestampMs(primaryResult);
+          const primaryMs = candidateTimestampMs(primaryResult);
           if (primaryMs > winnerMs && isAccepted(primaryResult)) {
             try {
               onPrimaryFresher(primaryResult, primaryUrl);
@@ -200,14 +206,26 @@ export function raceVersionedCatalog<T>(
       reject(new Error(summary, cause !== undefined ? { cause } : undefined));
     };
 
+    const pruneStaleBestMirror = (): boolean => {
+      if (!bestMirror) return false;
+      if (isAccepted(bestMirror.result)) return true;
+      errors.push(
+        new Error(
+          `${bestMirror.url}: ${isStale(bestMirror.result) ? "stale catalog" : "catalog did not satisfy acceptance criteria"}`,
+        ),
+      );
+      bestMirror = undefined;
+      return false;
+    };
+
     const checkAllSettled = () => {
       if (settled) return;
       if (primaryState.status === "pending" || pendingMirrors > 0) return;
-      if (bestMirror) {
+      if (pruneStaleBestMirror() && bestMirror) {
         finishWithMirror(bestMirror);
         return;
       }
-      if (primaryState.status === "resolved" && !primaryState.stale) {
+      if (primaryState.status === "resolved" && !isStale(primaryState.result)) {
         finishWithPrimary(primaryState.result);
         return;
       }
@@ -221,9 +239,9 @@ export function raceVersionedCatalog<T>(
         primaryState = { status: "resolved", result: primaryResult, stale, accepted };
         if (settled) return;
 
-        const primaryMs = getTimestampMs(primaryResult);
-        if (bestMirror) {
-          if (accepted && (primaryMs >= bestMirror.timestampMs || bestMirror.timestampMs === 0)) {
+        const primaryMs = candidateTimestampMs(primaryResult);
+        if (pruneStaleBestMirror() && bestMirror) {
+          if (accepted && primaryMs >= bestMirror.timestampMs) {
             finishWithPrimary(primaryResult);
           } else {
             finishWithMirror(bestMirror);
@@ -248,7 +266,7 @@ export function raceVersionedCatalog<T>(
         errors.push(toSourceError(primaryUrl, error));
         if (settled) return;
 
-        if (bestMirror) {
+        if (pruneStaleBestMirror() && bestMirror) {
           finishWithMirror(bestMirror);
           return;
         }
@@ -273,7 +291,8 @@ export function raceVersionedCatalog<T>(
             return;
           }
 
-          const mirrorMs = getTimestampMs(mirrorResult);
+          pruneStaleBestMirror();
+          const mirrorMs = candidateTimestampMs(mirrorResult);
           const candidate = { result: mirrorResult, url: attempt.url, timestampMs: mirrorMs };
           if (!bestMirror || mirrorMs > bestMirror.timestampMs) {
             bestMirror = candidate;
@@ -294,8 +313,10 @@ export function raceVersionedCatalog<T>(
           if (graceTimer === undefined) {
             graceTimer = setTimeout(() => {
               graceTimer = undefined;
-              if (bestMirror) {
+              if (pruneStaleBestMirror() && bestMirror) {
                 finishWithMirror(bestMirror);
+              } else {
+                finishWithError();
               }
             }, graceMs);
             graceTimer.unref?.();

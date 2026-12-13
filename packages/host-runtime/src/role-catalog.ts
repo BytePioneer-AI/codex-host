@@ -106,7 +106,7 @@ export interface RoleCatalogServiceOptions {
 
 function catalogGeneratedAtMs(document: RoleCatalogDocument): number {
   const parsed = Date.parse(document.generatedAt);
-  return Number.isFinite(parsed) ? parsed : 0;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
 }
 
 async function atomicWrite(file: string, content: string | Uint8Array): Promise<void> {
@@ -467,11 +467,19 @@ export class RoleCatalogService {
     return Math.max(0, nowMs - parsed);
   }
 
+  #isFallbackEligible(entry: CachedCatalog, nowMs: number): boolean {
+    return this.#ageMs(entry, nowMs) <= this.#staleMaxAgeMs;
+  }
+
   #adoptMemoryCacheIfFresher(candidate: CachedCatalog): void {
-    if (
-      this.#memoryCache &&
-      catalogGeneratedAtMs(this.#memoryCache.document) > catalogGeneratedAtMs(candidate.document)
-    ) {
+    const nowMs = this.#now();
+    const current =
+      this.#memoryCache && this.#isFallbackEligible(this.#memoryCache, nowMs)
+        ? this.#memoryCache
+        : undefined;
+    const currentMs = current ? catalogGeneratedAtMs(current.document) : 0;
+    const candidateMs = catalogGeneratedAtMs(candidate.document);
+    if (currentMs > 0 && candidateMs < currentMs) {
       return;
     }
     this.#memoryCache = candidate;
@@ -490,23 +498,35 @@ export class RoleCatalogService {
 
   async #fetchWithFallback(refresh: boolean): Promise<RolesCatalogResult> {
     const generation = ++this.#catalogGeneration;
-    const diskBaseline = await this.#readDiskCache();
+    const startNowMs = this.#now();
+    const eligibleMemory =
+      this.#memoryCache && this.#isFallbackEligible(this.#memoryCache, startNowMs)
+        ? this.#memoryCache
+        : undefined;
+    const diskCache = await this.#readDiskCache();
+    const eligibleDisk =
+      diskCache && this.#isFallbackEligible(diskCache, startNowMs) ? diskCache : undefined;
     const baselineGeneratedAtMs = Math.max(
-      this.#memoryCache ? catalogGeneratedAtMs(this.#memoryCache.document) : 0,
-      diskBaseline ? catalogGeneratedAtMs(diskBaseline.document) : 0,
+      eligibleMemory ? catalogGeneratedAtMs(eligibleMemory.document) : 0,
+      eligibleDisk ? catalogGeneratedAtMs(eligibleDisk.document) : 0,
     );
-    const knownGeneratedAtMs = () =>
-      Math.max(
+    const knownGeneratedAtMs = () => {
+      const currentMemory =
+        this.#memoryCache && this.#isFallbackEligible(this.#memoryCache, this.#now())
+          ? this.#memoryCache
+          : undefined;
+      return Math.max(
         baselineGeneratedAtMs,
-        this.#memoryCache ? catalogGeneratedAtMs(this.#memoryCache.document) : 0,
+        currentMemory ? catalogGeneratedAtMs(currentMemory.document) : 0,
       );
+    };
 
     const commitCache = async (
       document: RoleCatalogDocument,
     ): Promise<CachedCatalog | undefined> => {
       const candidateMs = catalogGeneratedAtMs(document);
       const knownMs = knownGeneratedAtMs();
-      if (knownMs > 0 && candidateMs > 0 && candidateMs < knownMs) {
+      if (knownMs > 0 && candidateMs < knownMs) {
         return undefined;
       }
       const isStrictlyNewer = candidateMs > knownMs;
@@ -555,11 +575,15 @@ export class RoleCatalogService {
       const summary = errorMessage(error) || "No catalog URLs configured";
       this.#diagnose(`Role catalog fetch failed: ${summary}`);
 
+      const nowMs = this.#now();
+      const latestDisk = await this.#readDiskCache();
       const fallback = this.#pickFresherCache(
-        this.#memoryCache,
-        diskBaseline ?? (await this.#readDiskCache()),
+        this.#memoryCache && this.#isFallbackEligible(this.#memoryCache, nowMs)
+          ? this.#memoryCache
+          : undefined,
+        latestDisk && this.#isFallbackEligible(latestDisk, nowMs) ? latestDisk : eligibleDisk,
       );
-      if (fallback && this.#ageMs(fallback, this.#now()) <= this.#staleMaxAgeMs) {
+      if (fallback && this.#isFallbackEligible(fallback, nowMs)) {
         this.#adoptMemoryCacheIfFresher(fallback);
         return {
           roles: fallback.document.roles,
@@ -571,7 +595,7 @@ export class RoleCatalogService {
 
       return {
         roles: [],
-        fetchedAt: new Date(this.#now()).toISOString(),
+        fetchedAt: new Date(nowMs).toISOString(),
         error: summary,
       };
     }
@@ -625,11 +649,13 @@ export class RoleCatalogService {
 
   async #writeDiskCache(cached: CachedCatalog): Promise<void> {
     const nextMs = catalogGeneratedAtMs(cached.document);
-    if (nextMs > 0) {
-      const existing = await this.#readDiskCache();
-      if (existing && catalogGeneratedAtMs(existing.document) > nextMs) {
-        return;
-      }
+    const existing = await this.#readDiskCache();
+    const existingMs =
+      existing && this.#isFallbackEligible(existing, this.#now())
+        ? catalogGeneratedAtMs(existing.document)
+        : 0;
+    if (existingMs > 0 && nextMs < existingMs) {
+      return;
     }
     try {
       await atomicWrite(this.#cacheFile, `${JSON.stringify(cached, null, 2)}\n`);

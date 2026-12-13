@@ -352,10 +352,9 @@ async function writeDiskCatalogCache(
 ): Promise<void> {
   if (!dataDir) return;
   const nextMs = catalogGeneratedAtMs(result);
-  if (nextMs > 0) {
-    const existing = await readDiskCatalogCache(dataDir);
-    if (existing && catalogGeneratedAtMs(existing) > nextMs) return;
-  }
+  const existing = await readDiskCatalogCache(dataDir);
+  const existingMs = existing ? catalogGeneratedAtMs(existing) : 0;
+  if (existingMs > 0 && nextMs < existingMs) return;
   await atomicWriteFile(catalogDiskCachePath(dataDir), JSON.stringify(result));
 }
 
@@ -415,7 +414,7 @@ function raceWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T
 
 function catalogGeneratedAtMs(result: HostExtensionsCatalogResult): number {
   const parsed = Date.parse(result.generatedAt);
-  return Number.isFinite(parsed) ? parsed : 0;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
 }
 
 function meetsMinimumVersion(candidate: string, minVersion: string): boolean {
@@ -620,15 +619,15 @@ function startCatalogFetch(
     );
     const knownGeneratedAtMs = () =>
       Math.max(baselineGeneratedAtMs, cache ? catalogGeneratedAtMs(cache.result) : 0);
-    const commitCache = (merged: HostExtensionsCatalogResult) => {
+    const commitCache = (merged: HostExtensionsCatalogResult): boolean => {
       const mergedMs = catalogGeneratedAtMs(merged);
       const knownMs = knownGeneratedAtMs();
-      if (knownMs > 0 && mergedMs > 0 && mergedMs < knownMs) {
-        return;
+      if (knownMs > 0 && mergedMs < knownMs) {
+        return false;
       }
       const isStrictlyNewer = mergedMs > knownMs;
       if (generation < cacheWrittenGeneration && !isStrictlyNewer) {
-        return;
+        return false;
       }
       cacheWrittenGeneration = Math.max(cacheWrittenGeneration, generation);
       const now = Date.now();
@@ -638,6 +637,7 @@ function startCatalogFetch(
         staleUntil: now + STALE_FALLBACK_MAX_AGE_MS,
       };
       enqueueDiskCatalogWrite(dataDir, merged);
+      return true;
     };
     const { result: catalog } = await raceCatalog(
       forceRefresh,
@@ -698,7 +698,10 @@ function startCatalogFetch(
     }
 
     const merged = mergeLiveDownloadStats(catalog, initialStats);
-    commitCache(merged);
+    const committed = commitCache(merged);
+    if (!committed && cache && (!acceptCandidate || acceptCandidate(cache.result))) {
+      return cache.result;
+    }
     return merged;
   })().finally(() => {
     if (pending?.promise === created) pending = undefined;

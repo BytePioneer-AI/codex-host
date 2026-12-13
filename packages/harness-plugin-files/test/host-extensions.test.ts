@@ -1300,4 +1300,33 @@ it("waits briefly for primary during forceRefresh when mirror still serves the s
     };
     expect(raw.extensions[0]?.version).toBe("1.1.0");
   });
+
+  // Unparseable generatedAt from a mirror must not bypass baseline protection or overwrite disk cache.
+  vi.stubGlobal("fetch", async (request: string) => {
+    if (request === HOST_EXTENSION_CATALOG_MIRROR_URL) {
+      return Response.json({
+        ...oldCatalog,
+        generatedAt: "invalid-timestamp",
+        extensions: [{ ...entryBase, version: "0.9.0" }],
+      });
+    }
+    if (request === HOST_EXTENSION_CATALOG_URL) {
+      return new Response(null, { status: 503 });
+    }
+    throw new Error(`Unexpected URL ${request}`);
+  });
+
+  await expect(mod.fetchHostExtensionCatalog({ dataDir, forceRefresh: true })).rejects.toThrow(
+    "Host extension catalog unavailable",
+  );
+  const kept = await mod.fetchHostExtensionCatalog({
+    dataDir,
+    forceRefresh: true,
+    fallbackToCache: true,
+  });
+  expect(kept.extensions[0]?.version).toBe("1.1.0");
+  const diskAfterInvalid = JSON.parse(await readFile(diskCacheFile, "utf8")) as {
+    extensions: Array<{ version: string }>;
+  };
+  expect(diskAfterInvalid.extensions[0]?.version).toBe("1.1.0");
 });

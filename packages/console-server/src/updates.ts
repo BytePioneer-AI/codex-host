@@ -18,9 +18,11 @@ import {
   discoverActiveUpdateStatus,
   discoverRecentCompletedUpdateStatus,
   createNpmReleaseAvailability,
+  fetchLatestCnbRelease,
   fetchLatestGitHubRelease,
   fetchLatestGitHubReleaseWithGitHubCli,
   fetchLatestNpmRelease,
+  fetchLatestRelease,
   readStagedUpdate,
   recoverUpdateOperationLock,
   resolveNpmRuntimePaths,
@@ -117,18 +119,27 @@ export function createConsoleUpdates(options: CreateConsoleUpdatesOptions): Cons
   const npmRelease = options.npmRelease ?? createNpmReleaseAvailability();
   const stateDirectory = (): string =>
     options.stateDirectory ?? defaultUpdateStateDirectory(platform, environment);
-  const fetchLatest =
-    options.fetchLatest ??
-    (async (signal?: AbortSignal): Promise<CodexhostLatestRelease> => {
-      const timeoutSignal = AbortSignal.timeout(15_000);
-      const requestSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
-      const authenticated = await fetchLatestGitHubReleaseWithGitHubCli({
-        environment,
-        platform,
-        signal: requestSignal,
-      });
-      return authenticated ?? fetchLatestGitHubRelease({ signal: requestSignal });
+  const fetchLatest = async (
+    currentVersion?: string,
+    signal?: AbortSignal,
+  ): Promise<CodexhostLatestRelease> => {
+    if (options.fetchLatest) return options.fetchLatest(signal);
+    const timeoutSignal = AbortSignal.timeout(15_000);
+    const requestSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+    return fetchLatestRelease({
+      signal: requestSignal,
+      ...(currentVersion ? { currentVersion } : {}),
+      fetchGitHub: async (githubSignal) => {
+        const authenticated = await fetchLatestGitHubReleaseWithGitHubCli({
+          environment,
+          platform,
+          signal: githubSignal,
+        });
+        return authenticated ?? fetchLatestGitHubRelease({ signal: githubSignal });
+      },
+      fetchCnb: (cnbSignal) => fetchLatestCnbRelease({ signal: cnbSignal }),
     });
+  };
   let candidate: CodexhostLatestRelease | null = null;
   let handedOff = false;
 
@@ -284,7 +295,7 @@ export function createConsoleUpdates(options: CreateConsoleUpdatesOptions): Cons
         await cleanupTerminalUpdateState(stateDirectory());
         await cleanupStagedUpdates(stateDirectory(), { currentVersion: metadata.version });
         status = await latestStatus();
-        const release = await fetchLatest(signal).catch((error) =>
+        const release = await fetchLatest(metadata.version, signal).catch((error) =>
           npmFallbackRelease(metadata, target, error),
         );
         candidate = release;
@@ -377,7 +388,7 @@ export function createConsoleUpdates(options: CreateConsoleUpdatesOptions): Cons
       }
       currentStatusPath = null;
       try {
-        const release = await fetchLatest().catch((error) =>
+        const release = await fetchLatest(candidate?.version ?? metadata.version).catch((error) =>
           npmFallbackRelease(metadata, target, error),
         );
         if (

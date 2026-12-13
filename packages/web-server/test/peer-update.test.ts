@@ -133,7 +133,11 @@ it("caches latest formal release across callers, reuses local update check, and 
       status: null,
       error: "source checkout",
     }),
-    fetchImpl: (async (_input: string | URL | Request, init?: RequestInit) => {
+    fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("cnb.cool")) {
+        throw new Error("CNB unavailable in ETag test");
+      }
       githubCalls += 1;
       const headers = new Headers(init?.headers);
       seenIfNoneMatch = headers.get("if-none-match");
@@ -213,6 +217,68 @@ it("caches latest formal release across callers, reuses local update check, and 
     }) as typeof fetch,
   });
   assert.equal(await offlineInstalledCache.resolve(), "0.38.0");
+
+  // 4. CNB fallback resolves latest version when GitHub is unreachable, and prefers newer GitHub within freshness window.
+  const cnbFallbackCache = new PeerLatestReleaseCache({
+    now: () => currentTime,
+    freshnessWaitMs: 50,
+    fetchImpl: (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes("api.github.com")) {
+        throw new Error("ECONNREFUSED api.github.com");
+      }
+      if (url.includes("cnb.cool")) {
+        return new Response(
+          JSON.stringify({
+            schemaVersion: 1,
+            tagName: "v0.45.0",
+            version: "0.45.0",
+            name: "codexhost 0.45.0",
+            body: "CNB notes",
+            publishedAt: "2026-12-13T00:00:00.000Z",
+            prerelease: false,
+            assets: [],
+          }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`unexpected url: ${url}`);
+    }) as typeof fetch,
+  });
+  assert.equal(await cnbFallbackCache.resolve(), "0.45.0");
+
+  const freshnessCache = new PeerLatestReleaseCache({
+    now: () => currentTime,
+    freshnessWaitMs: 400,
+    fetchImpl: (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes("cnb.cool")) {
+        return new Response(
+          JSON.stringify({
+            schemaVersion: 1,
+            tagName: "v0.45.0",
+            version: "0.45.0",
+            name: "codexhost 0.45.0",
+            body: "CNB notes",
+            publishedAt: "2026-12-13T00:00:00.000Z",
+            prerelease: false,
+            assets: [],
+          }),
+          { status: 200 },
+        );
+      }
+      await sleep(30);
+      return new Response(
+        JSON.stringify({
+          draft: false,
+          prerelease: false,
+          tag_name: "v0.46.0",
+        }),
+        { status: 200 },
+      );
+    }) as typeof fetch,
+  });
+  assert.equal(await freshnessCache.resolve(), "0.46.0");
 });
 
 it("enforces strict validation, active-task protection, and idempotency on /api/peer/v1/update", async (t) => {

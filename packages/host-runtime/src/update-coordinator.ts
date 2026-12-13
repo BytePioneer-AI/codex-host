@@ -21,9 +21,11 @@ import {
   createNpmReleaseAvailability,
   discoverActiveUpdateStatus,
   discoverRecentCompletedUpdateStatus,
+  fetchLatestCnbRelease,
   fetchLatestGitHubRelease,
   fetchLatestGitHubReleaseWithGitHubCli,
   fetchLatestNpmRelease,
+  fetchLatestRelease,
   isUpdateOperationActive,
   readRuntimeMetadata,
   readStagedUpdate,
@@ -140,27 +142,38 @@ export function createHostUpdateCoordinator(
   let lastEtag: string | null = null;
   let lastEtagRelease: CodexhostLatestRelease | null = null;
 
-  const fetchLatest: (signal?: AbortSignal) => Promise<CodexhostLatestRelease> =
-    options.fetchLatest ??
-    (async (signal?: AbortSignal) => {
-      const timeoutSignal = AbortSignal.timeout(15_000);
-      const requestSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
-      const authenticated = await fetchLatestGitHubReleaseWithGitHubCli({
-        ...(options.environment ? { environment: options.environment } : {}),
-        platform,
-        signal: requestSignal,
-      });
-      if (authenticated) return authenticated;
-      const fetched = await fetchLatestGitHubRelease({
-        signal: requestSignal,
-        ...(lastEtag && lastEtagRelease ? { etag: lastEtag, cachedRelease: lastEtagRelease } : {}),
-        onEtag: (etag) => {
-          lastEtag = etag;
-        },
-      });
-      lastEtagRelease = fetched;
-      return fetched;
+  const fetchLatest = async (
+    currentVersion?: string,
+    signal?: AbortSignal,
+  ): Promise<CodexhostLatestRelease> => {
+    if (options.fetchLatest) return options.fetchLatest(signal);
+    const timeoutSignal = AbortSignal.timeout(15_000);
+    const requestSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+    return fetchLatestRelease({
+      signal: requestSignal,
+      ...(currentVersion ? { currentVersion } : {}),
+      fetchGitHub: async (githubSignal) => {
+        const authenticated = await fetchLatestGitHubReleaseWithGitHubCli({
+          ...(options.environment ? { environment: options.environment } : {}),
+          platform,
+          signal: githubSignal,
+        });
+        if (authenticated) return authenticated;
+        const fetched = await fetchLatestGitHubRelease({
+          signal: githubSignal,
+          ...(lastEtag && lastEtagRelease
+            ? { etag: lastEtag, cachedRelease: lastEtagRelease }
+            : {}),
+          onEtag: (etag) => {
+            lastEtag = etag;
+          },
+        });
+        lastEtagRelease = fetched;
+        return fetched;
+      },
+      fetchCnb: (cnbSignal) => fetchLatestCnbRelease({ signal: cnbSignal }),
     });
+  };
 
   /**
    * The stable version the npm registry advertises, when GitHub Release version
@@ -462,8 +475,8 @@ export function createHostUpdateCoordinator(
         if (await isUpdateOperationActive(context.common.stateDirectory)) {
           return;
         }
-        const release = await fetchLatest(backgroundAbort.signal).catch((error) =>
-          npmFallbackRelease(context, error, backgroundAbort.signal),
+        const release = await fetchLatest(context.metadata.version, backgroundAbort.signal).catch(
+          (error) => npmFallbackRelease(context, error, backgroundAbort.signal),
         );
         if (disposed) return;
         candidate = release;
@@ -577,7 +590,7 @@ export function createHostUpdateCoordinator(
       }
       const status = await latestStatus(context);
       try {
-        const release = await fetchLatest(signal).catch((error) =>
+        const release = await fetchLatest(context.metadata.version, signal).catch((error) =>
           npmFallbackRelease(context, error, signal),
         );
         candidate = release;
@@ -656,7 +669,9 @@ export function createHostUpdateCoordinator(
       });
 
       try {
-        const release = await fetchLatest().catch((error) => npmFallbackRelease(context, error));
+        const release = await fetchLatest(candidate?.version ?? context.metadata.version).catch(
+          (error) => npmFallbackRelease(context, error),
+        );
         if (
           compareSemanticVersions(context.metadata.version, release.version) >= 0 ||
           (candidate && candidate.version !== release.version)

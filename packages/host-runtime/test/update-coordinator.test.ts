@@ -16,7 +16,13 @@ import {
 
 import { createHostUpdateCoordinator } from "../src/update-coordinator.js";
 
-const discovery = vi.hoisted(() => ({ cli: vi.fn(), http: vi.fn() }));
+const discovery = vi.hoisted(() => ({
+  cli: vi.fn(),
+  http: vi.fn(),
+  cnb: vi.fn(async (): Promise<CodexhostLatestRelease> => {
+    throw new Error("CNB mirror unavailable in default mock");
+  }),
+}));
 // The user's npm and its registry are external: every npm release is installable by default.
 const npmRegistry = vi.hoisted(() => ({
   installable: vi.fn(async (): Promise<boolean> => true),
@@ -33,6 +39,7 @@ vi.mock("@codexhost/update-manager", async (importOriginal) => {
     ...original,
     fetchLatestGitHubReleaseWithGitHubCli: discovery.cli,
     fetchLatestGitHubRelease: discovery.http,
+    fetchLatestCnbRelease: discovery.cnb,
     createNpmReleaseAvailability: () => ({ installable: npmRegistry.installable }),
     fetchLatestNpmRelease: npmRegistry.latest,
     createBackgroundUpdateManager: (
@@ -271,6 +278,83 @@ describe("Host update coordinator", () => {
     expect(npmRegistry.installable).toHaveBeenCalledWith(
       expect.objectContaining({ version: "1.3.0" }),
     );
+  });
+
+  it("discovers updates purely via CNB mirror when GitHub CLI and API are unreachable", async () => {
+    const fixture = await macFixture();
+    const bytes = Buffer.from("cnb-dmg-bytes");
+    discovery.cli.mockResolvedValue(null);
+    discovery.http.mockRejectedValue(new Error("ECONNREFUSED api.github.com"));
+    discovery.cnb.mockResolvedValueOnce({
+      version: "1.2.3",
+      tagName: "v1.2.3",
+      publishedAt: "2026-12-13T00:00:00.000Z",
+      releaseNotes: "CNB Release 1.2.3",
+      releaseNotesUrl: "https://github.com/BytePioneer-AI/codex-host/releases/tag/v1.2.3",
+      assets: [
+        {
+          name: "codexhost-1.2.3-macos-arm64.dmg",
+          size: bytes.length,
+          digest: `sha256:${digest(bytes)}`,
+          downloadUrl:
+            "https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v1.2.3/codexhost-1.2.3-macos-arm64.dmg",
+          alternateDownloadUrls: [
+            "https://github.com/BytePioneer-AI/codex-host/releases/download/v1.2.3/codexhost-1.2.3-macos-arm64.dmg",
+          ],
+        },
+      ],
+    });
+    const coordinator = createHostUpdateCoordinator({
+      ...fixture,
+      platform: "darwin",
+      architecture: "arm64",
+    });
+    const result = await coordinator.check();
+    expect(updateCheckResultSchema.parse(result)).toMatchObject({
+      currentVersion: "1.2.2",
+      installation: "macos-dmg",
+      latestVersion: "1.2.3",
+      updateAvailable: true,
+      installationAvailable: true,
+      releaseNotes: "CNB Release 1.2.3",
+      error: null,
+    });
+  });
+
+  it("uses candidate.version as freshness baseline in start() so lagging CNB does not mark candidate stale", async () => {
+    const fixture = await npmFixture();
+    // Installed = 1.2.2, CNB = 1.2.5 (lagging), GitHub = 1.3.0 (newest).
+    discovery.cli.mockResolvedValue(null);
+    discovery.http.mockResolvedValueOnce(release("1.3.0"));
+    discovery.cnb.mockRejectedValueOnce(new Error("CNB temporarily unavailable"));
+
+    const coordinator = createHostUpdateCoordinator({
+      ...fixture,
+      platform: "darwin",
+      architecture: "arm64",
+    });
+
+    const checked = await coordinator.check();
+    expect(checked).toMatchObject({
+      currentVersion: "1.2.2",
+      latestVersion: "1.3.0",
+      updateAvailable: true,
+      installationAvailable: true,
+    });
+
+    // During start(), CNB responds immediately with 1.2.5 (> installed 1.2.2, < candidate 1.3.0)
+    // while GitHub responds slightly slower with 1.3.0.
+    discovery.cnb.mockResolvedValueOnce(release("1.2.5"));
+    discovery.http.mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      return release("1.3.0");
+    });
+
+    const started = await coordinator.start();
+    expect(started.status).toMatchObject({
+      version: "1.3.0",
+      installation: "npm",
+    });
   });
 
   it("does not fall back to the npm registry for native installations", async () => {

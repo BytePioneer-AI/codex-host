@@ -68,14 +68,15 @@ async function answerOfficialChildName(
   fixture.official.stdout.write(`${JSON.stringify({ id: request.id, result: {} })}\n`);
 }
 
-function seedLoggedInCodexHome(mappingStoreDirectory: string): void {
-  const codexHome = path.join(mappingStoreDirectory, ".codex");
-  mkdirSync(codexHome, { recursive: true });
-  writeFileSync(
-    path.join(codexHome, "auth.json"),
-    JSON.stringify({
-      tokens: { access_token: "access", refresh_token: "refresh", account_id: "account" },
-    }),
+async function answerOfficialAccountRead(
+  fixture: ReturnType<typeof createFixture>,
+  account: unknown,
+  requiresOpenaiAuth = true,
+): Promise<void> {
+  const request = await readJsonLine(fixture.official.stdin);
+  expect(request).toMatchObject({ method: "account/read", params: { refreshToken: false } });
+  fixture.official.stdout.write(
+    `${JSON.stringify({ id: request.id, result: { requiresOpenaiAuth, account } })}\n`,
   );
 }
 
@@ -1317,8 +1318,6 @@ describe("AppServerHost HarnessAdapter projection", () => {
     await vi.waitFor(async () => expect(await fixture.mappingStore.listThreads()).toEqual([]));
     if (!delegationApi) throw new Error("Delegation API was not registered");
 
-    seedLoggedInCodexHome(fixture.mappingStoreDirectory);
-
     const inspection = delegationApi.inspect({ harnessId: "codex" });
     const modelList = await readJsonLine(fixture.official.stdin);
     expect(modelList).toMatchObject({ method: "model/list", params: {} });
@@ -1342,6 +1341,11 @@ describe("AppServerHost HarnessAdapter projection", () => {
         },
       })}\n`,
     );
+    await answerOfficialAccountRead(fixture, {
+      type: "chatgpt",
+      email: "a@example.com",
+      accountId: "account-a",
+    });
     const inspectConfig = await readJsonLine(fixture.official.stdin);
     expect(inspectConfig).toMatchObject({
       method: "config/read",
@@ -1398,6 +1402,11 @@ describe("AppServerHost HarnessAdapter projection", () => {
         },
       })}\n`,
     );
+    await answerOfficialAccountRead(fixture, {
+      type: "chatgpt",
+      email: "a@example.com",
+      accountId: "account-a",
+    });
     const validationConfig = await readJsonLine(fixture.official.stdin);
     expect(validationConfig).toMatchObject({
       method: "config/read",
@@ -1455,7 +1464,6 @@ describe("AppServerHost HarnessAdapter projection", () => {
     await vi.waitFor(async () => expect(await fixture.mappingStore.listThreads()).toEqual([]));
     if (!delegationApi) throw new Error("Delegation API was not registered");
 
-    seedLoggedInCodexHome(fixture.mappingStoreDirectory);
     const pending = delegationApi.start({
       harnessId: "codex",
       task: "review auth",
@@ -1471,6 +1479,11 @@ describe("AppServerHost HarnessAdapter projection", () => {
         result: { data: [{ model: "gpt-5.6-luna", isDefault: true }] },
       })}\n`,
     );
+    await answerOfficialAccountRead(fixture, {
+      type: "chatgpt",
+      email: "a@example.com",
+      accountId: "account-a",
+    });
     const configRead = await readJsonLine(fixture.official.stdin);
     expect(configRead).toMatchObject({
       method: "config/read",
@@ -1512,7 +1525,7 @@ describe("AppServerHost HarnessAdapter projection", () => {
     await stopFixture(fixture);
   });
 
-  it("reports official Codex unavailable when auth.json is missing", async () => {
+  it("reports official Codex unavailable when account/read reports no account", async () => {
     let delegationApi: DelegationControlApi | undefined;
     const fixture = createFixture({
       onDelegationApi: (api) => {
@@ -1533,14 +1546,52 @@ describe("AppServerHost HarnessAdapter projection", () => {
         result: { data: [{ model: "gpt-5", displayName: "GPT-5" }] },
       })}\n`,
     );
+    await answerOfficialAccountRead(fixture, null);
     await expect(inspection).resolves.toMatchObject({
       harnessId: "codex",
       inspection: {
         status: "unavailable",
-        error: { code: "notLoggedIn", retryable: false },
+        error: { code: "authenticationRequired", retryable: false },
       },
     });
     await expect(readJsonLine(fixture.official.stdin)).rejects.toThrow();
+    await stopFixture(fixture);
+  });
+
+  it("stays ready when account/read needs no OpenAI auth and reports no account", async () => {
+    let delegationApi: DelegationControlApi | undefined;
+    const fixture = createFixture({
+      onDelegationApi: (api) => {
+        delegationApi = api;
+        return undefined;
+      },
+    });
+    await fixture.ready;
+    await vi.waitFor(async () => expect(await fixture.mappingStore.listThreads()).toEqual([]));
+    if (!delegationApi) throw new Error("Delegation API was not registered");
+
+    const inspection = delegationApi.inspect({ harnessId: "codex" });
+    const modelList = await readJsonLine(fixture.official.stdin);
+    expect(modelList).toMatchObject({ method: "model/list", params: {} });
+    fixture.official.stdout.write(
+      `${JSON.stringify({
+        id: modelList.id,
+        result: { data: [{ model: "gpt-5", displayName: "GPT-5", isDefault: true }] },
+      })}\n`,
+    );
+    await answerOfficialAccountRead(fixture, null, false);
+    const inspectConfig = await readJsonLine(fixture.official.stdin);
+    expect(inspectConfig).toMatchObject({
+      method: "config/read",
+      params: { includeLayers: false },
+    });
+    fixture.official.stdout.write(
+      `${JSON.stringify({ id: inspectConfig.id, result: { config: {}, origins: {} } })}\n`,
+    );
+    await expect(inspection).resolves.toMatchObject({
+      harnessId: "codex",
+      inspection: { status: "ready" },
+    });
     await stopFixture(fixture);
   });
 
@@ -2526,11 +2577,22 @@ describe("AppServerHost HarnessAdapter projection", () => {
 
   it("projects official Codex token Usage and account rate limits for inspection", async () => {
     const fixture = createFixture({ codexUsage: true });
-    seedLoggedInCodexHome(fixture.mappingStoreDirectory);
     fixture.official.stdin.on("data", (chunk: Buffer) => {
       for (const line of chunk.toString("utf8").split("\n")) {
         if (!line) continue;
         const message = JSON.parse(line) as JsonObject;
+        if (message.method === "account/read") {
+          fixture.official.stdout.write(
+            `${JSON.stringify({
+              id: message.id,
+              result: {
+                requiresOpenaiAuth: true,
+                account: { type: "chatgpt", email: "a@example.com", accountId: "account-a" },
+              },
+            })}\n`,
+          );
+          continue;
+        }
         if (message.method !== "account/rateLimits/read") continue;
         fixture.official.stdout.write(
           `${JSON.stringify({
@@ -2694,7 +2756,22 @@ describe("AppServerHost HarnessAdapter projection", () => {
         }),
       },
     });
-    seedLoggedInCodexHome(fixture.mappingStoreDirectory);
+    fixture.official.stdin.on("data", (chunk: Buffer) => {
+      for (const line of chunk.toString("utf8").split("\n")) {
+        if (!line) continue;
+        const message = JSON.parse(line) as JsonObject;
+        if (message.method !== "account/read") continue;
+        fixture.official.stdout.write(
+          `${JSON.stringify({
+            id: message.id,
+            result: {
+              requiresOpenaiAuth: true,
+              account: { type: "chatgpt", email: "a@example.com", accountId: "account-a" },
+            },
+          })}\n`,
+        );
+      }
+    });
     fixture.official.stdout.write(
       `${JSON.stringify({
         method: "thread/tokenUsage/updated",

@@ -174,7 +174,6 @@ import {
 } from "./role-threads.js";
 import { managedDelegationSkillReference } from "./delegation-skill.js";
 import { AccountRateLimits } from "./codex-runtime/account-rate-limits.js";
-import { readOfficialCodexLoginState } from "./codex-runtime/official-login-state.js";
 import { nativeQueuePauseReason } from "./native-queued-input.js";
 import { NativeAccountObserver } from "./native-account-observer.js";
 import { nativeThreadSupportsReferences } from "./native-thread-reference-capability.js";
@@ -5503,14 +5502,24 @@ export class AppServerHost {
       );
     }
     const result = isRecord(response.result) ? response.result : null;
-    const loginState = await readOfficialCodexLoginState(this.#officialRuntimeScope.permanentHome);
-    if (loginState === "notLoggedIn") {
+    // Ask the official runtime whether an account is present instead of
+    // reading auth.json: credentials may live in a keyring, the
+    // environment, or a provider that needs no OpenAI auth. Only a
+    // server that requires OpenAI auth and reports no account counts as
+    // not logged in; an unimplemented or failing account/read leaves
+    // the previous ready behaviour in place.
+    const accountResponse = await this.#requestOfficial("account/read", {
+      refreshToken: false,
+    }).catch(() => undefined);
+    const account =
+      isRecord(accountResponse) && isRecord(accountResponse.result) ? accountResponse.result : null;
+    if (account?.requiresOpenaiAuth === true && account.account === null) {
       return {
         harnessId: input.harnessId,
         inspection: {
           status: "unavailable",
           error: {
-            code: "notLoggedIn",
+            code: "authenticationRequired",
             message: "Official Codex is not logged in. Run `codex login`, then try again.",
             retryable: false,
           },

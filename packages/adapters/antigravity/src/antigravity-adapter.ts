@@ -411,6 +411,7 @@ export class AntigravitySession implements HarnessSession {
   readonly harnessId = harnessId;
   readonly capabilities: HarnessSessionCapabilities = ((session: AntigravitySession) => ({
     ...antigravitySessionCapabilities,
+    nativeAutoTitle: true,
     // Read live: agy acp (>= 1.5.0) accepts concurrent session/prompt steering only while
     // a prompt is submitted and not yet cancelled or responded.
     get steer(): boolean {

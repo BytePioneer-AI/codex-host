@@ -162,7 +162,7 @@ interface Draft {
   canonicalId?: string;
   creating?: Promise<string>;
   /** Host-confirmed Thread awaiting project assignment; retries reuse it instead of starting another. */
-  started?: { thread: ChThread; harnessId: string };
+  started?: { thread: ChThread; harnessId: string; nativeAutoTitle: boolean };
   titleRequested?: boolean;
   /** Agent Role the first prompt starts with; its Model choices are already in `selection`. */
   roleSlug?: string;
@@ -2114,7 +2114,11 @@ export class ChSessions {
             actualHarnessId: owner.harnessId,
           },
         );
-      draft.started = { thread: result.thread, harnessId: owner.harnessId };
+      draft.started = {
+        thread: result.thread,
+        harnessId: owner.harnessId,
+        nativeAutoTitle: owner.owner === "external" && owner.nativeAutoTitle === true,
+      };
     }
     const { thread, harnessId } = draft.started;
     if (draft.projectId && thread.projectId !== draft.projectId) {
@@ -3466,7 +3470,7 @@ export class ChSessions {
           );
         }
       }
-      if (draft && !draft.titleRequested) {
+      if (draft && !draft.started?.nativeAutoTitle && !draft.titleRequested) {
         draft.titleRequested = true;
         const row = this.rows.get(threadId);
         if (row) {

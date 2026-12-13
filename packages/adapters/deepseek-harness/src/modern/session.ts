@@ -510,7 +510,10 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     this.#usage = this.initialUsage;
     this.#fallbackModel = configuration.state.effectiveModel as HarnessModelRef;
     this.#fallbackThinkingOptionId = configuration.state.effectiveThinkingOptionId;
-    this.capabilities = modernSessionCapabilities(this.#permissionModes);
+    this.capabilities = {
+      ...modernSessionCapabilities(this.#permissionModes),
+      nativeAutoTitle: true,
+    };
     this.outputs = this.#channel.outputs;
     // A fork's inherited journal can contain the parent Session's title.
     const latestTitle = this.#events.findLast(

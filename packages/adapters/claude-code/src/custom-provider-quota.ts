@@ -90,10 +90,26 @@ function isOfficialAnthropicHost(hostname: string): boolean {
   return normalized === "anthropic.com" || normalized.endsWith(".anthropic.com");
 }
 
+function isOfficialAnthropicBaseUrl(baseUrl: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(baseUrl.trim());
+  } catch {
+    return false;
+  }
+  return (
+    url.protocol === "https:" &&
+    !url.username &&
+    !url.password &&
+    Boolean(url.hostname) &&
+    isOfficialAnthropicHost(url.hostname)
+  );
+}
+
 function parseCustomProviderBaseUrl(baseUrl: string): URL | null {
   let url: URL;
   try {
-    url = new URL(baseUrl);
+    url = new URL(baseUrl.trim());
   } catch {
     return null;
   }
@@ -143,6 +159,33 @@ async function readUserSettingsEnv(
   }
 }
 
+type ClaudeCustomProviderResolution =
+  | { readonly kind: "unconfigured" }
+  | { readonly kind: "customWithoutQuotaConfig" }
+  | { readonly kind: "configured"; readonly config: ClaudeCustomProviderConfig };
+
+async function resolveClaudeCustomProvider(
+  environment: NodeJS.ProcessEnv,
+  signal?: AbortSignal,
+): Promise<ClaudeCustomProviderResolution> {
+  const settingsEnv = await readUserSettingsEnv(environment, signal);
+  const env: NodeJS.ProcessEnv = { ...environment, ...settingsEnv };
+  const baseUrl = trimmedString(env.ANTHROPIC_BASE_URL);
+  if (!baseUrl || isOfficialAnthropicBaseUrl(baseUrl)) return { kind: "unconfigured" };
+  const apiKey = trimmedString(env.ANTHROPIC_AUTH_TOKEN) ?? trimmedString(env.ANTHROPIC_API_KEY);
+  if (!apiKey) return { kind: "customWithoutQuotaConfig" };
+  const parsedUrl = parseCustomProviderBaseUrl(baseUrl);
+  if (!parsedUrl) return { kind: "customWithoutQuotaConfig" };
+  return {
+    kind: "configured",
+    config: {
+      baseUrl,
+      apiKey,
+      hostLabel: parsedUrl.hostname,
+    },
+  };
+}
+
 /**
  * Resolve a non-official Anthropic-compatible Provider from Claude Code's
  * process environment and user `settings.json` `env` (matching Claude Code
@@ -152,18 +195,8 @@ export async function readClaudeCustomProviderConfig(
   environment: NodeJS.ProcessEnv = process.env,
   signal?: AbortSignal,
 ): Promise<ClaudeCustomProviderConfig | null> {
-  const settingsEnv = await readUserSettingsEnv(environment, signal);
-  const env: NodeJS.ProcessEnv = { ...environment, ...settingsEnv };
-  const baseUrl = trimmedString(env.ANTHROPIC_BASE_URL);
-  const apiKey = trimmedString(env.ANTHROPIC_AUTH_TOKEN) ?? trimmedString(env.ANTHROPIC_API_KEY);
-  if (!baseUrl || !apiKey) return null;
-  const parsedUrl = parseCustomProviderBaseUrl(baseUrl);
-  if (!parsedUrl) return null;
-  return {
-    baseUrl,
-    apiKey,
-    hostLabel: parsedUrl.hostname,
-  };
+  const resolved = await resolveClaudeCustomProvider(environment, signal);
+  return resolved.kind === "configured" ? resolved.config : null;
 }
 
 interface ProjectedWindow {
@@ -515,18 +548,22 @@ export async function probeClaudeCustomProviderAccounts(
   const deadline = Date.now() + REQUEST_TIMEOUT_MS;
   const remainingMs = () => Math.max(0, deadline - Date.now());
   const environment = input.environment ?? process.env;
-  let config: ClaudeCustomProviderConfig | null;
+  let resolution: ClaudeCustomProviderResolution;
   try {
-    config = await withTimeout(callerSignal, remainingMs(), (signal) =>
-      input.readConfig
-        ? input.readConfig(signal)
-        : readClaudeCustomProviderConfig(environment, signal),
-    );
+    resolution = await withTimeout(callerSignal, remainingMs(), async (signal) => {
+      if (input.readConfig) {
+        const config = await input.readConfig(signal);
+        return config ? { kind: "configured", config } : { kind: "unconfigured" };
+      }
+      return resolveClaudeCustomProvider(environment, signal);
+    });
   } catch {
     return { status: "transientError", accounts: [] };
   }
   if (callerSignal?.aborted) return { status: "transientError", accounts: [] };
-  if (!config) return { status: "unconfigured", accounts: [] };
+  if (resolution.kind === "unconfigured") return { status: "unconfigured", accounts: [] };
+  if (resolution.kind === "customWithoutQuotaConfig") return { status: "empty", accounts: [] };
+  const { config } = resolution;
 
   const providerIdentity = customProviderIdentity(config);
   const fetchImpl = input.fetch ?? fetch;

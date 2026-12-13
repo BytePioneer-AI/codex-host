@@ -1,7 +1,11 @@
 /** Format a full CH Thread conversation into clean Markdown for clipboard export. */
 import { basename } from "node:path";
-import type { WebThreadMarkdownResult } from "@codexhost/shared-contracts";
-import { externalImportHistoryItems } from "./ch-external-import-history.ts";
+import {
+  stripDelegationMentionFooter,
+  stripDelegationMentions,
+  type WebThreadMarkdownResult,
+} from "@codexhost/shared-contracts";
+import { externalImportHistoryItems, IMPORTED_TURN } from "./ch-external-import-history.ts";
 import type { ChHostClient } from "./ch-host-client.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
 import type { ChItem, ChThread, ChTurn } from "./ch-thread-view.ts";
@@ -10,7 +14,6 @@ import { RpcError } from "./transport.ts";
 
 const MARKDOWN_PAGE_LIMIT = 50;
 const MAX_MARKDOWN_PAGES = 200;
-const IMPORTED_TURN = /^external-import-turn-\d+$/u;
 const IMPORTED_TOOL_CALL =
   /^\[external_agent_tool_call: [^\]\n]+\]\n[\s\S]*\n\[\/external_agent_tool_call\]$/u;
 const IMPORTED_TOOL_RESULT =
@@ -61,16 +64,20 @@ function labelFromPath(filePath: string): string {
   return basename(normalized) || filePath;
 }
 
+function formatUserText(text: string): string {
+  return normalizeBlock(stripDelegationMentions(stripDelegationMentionFooter(text)).text);
+}
+
 function formatUserMessage(item: ChItem): string {
   if (!Array.isArray(item.content)) {
-    return typeof item.text === "string" ? normalizeBlock(item.text) : "";
+    return typeof item.text === "string" ? formatUserText(item.text) : "";
   }
   const textParts: string[] = [];
   const attachments: string[] = [];
   for (const part of nativeUserInput(item.content)) {
     switch (part.type) {
       case "text": {
-        const clean = normalizeBlock(part.text);
+        const clean = formatUserText(part.text);
         if (clean) textParts.push(clean);
         break;
       }
@@ -93,7 +100,7 @@ function formatUserMessage(item: ChItem): string {
       case "other": {
         if (!isRecord(part.value)) break;
         if (part.value.type === "input_text" && typeof part.value.text === "string") {
-          const clean = normalizeBlock(part.value.text);
+          const clean = formatUserText(part.value.text);
           if (clean) textParts.push(clean);
         } else if (
           part.value.type === "mention" &&

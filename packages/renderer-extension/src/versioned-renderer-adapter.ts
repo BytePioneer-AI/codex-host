@@ -946,6 +946,15 @@ export function installCurrentRendererAdapter(): {
       if (!client.inspectCodexAccountUsage) throw new Error("Codex Account Usage is unavailable");
       return client.inspectCodexAccountUsage(input);
     },
+    consumeCodexResetCredit: (
+      input: Parameters<NonNullable<RendererModelClient["consumeCodexResetCredit"]>>[0],
+    ) => {
+      const client = settingsModelClient();
+      if (!client.consumeCodexResetCredit) {
+        throw new Error("Codex reset card redemption is unavailable");
+      }
+      return client.consumeCodexResetCredit(input);
+    },
     listHarnessAccountSources: () => {
       const client = settingsModelClient();
       if (!client.listHarnessAccountSources) {

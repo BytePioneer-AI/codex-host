@@ -404,6 +404,23 @@
 .settings-account-reset-list li + li {
   margin-top: 4px;
 }
+.settings-account-reset-actions {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+}
+.settings-account-reset-use {
+  min-height: 28px;
+  padding: 4px 10px;
+  font-size: 12px;
+}
+.settings-account-reset-dialog__outcome {
+  margin: 0;
+  color: var(--settings-text);
+  font-size: 13px;
+  line-height: 1.5;
+}
 .settings-account-empty {
   text-align: center;
   color: var(--settings-muted);

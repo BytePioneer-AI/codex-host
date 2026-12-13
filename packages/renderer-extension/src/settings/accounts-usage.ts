@@ -253,10 +253,17 @@ export function renderAccountUsage(
   return { cells, continuationCells };
 }
 
+export interface AccountResetCreditsRenderOptions {
+  readonly onUseResetCredit?: () => void;
+  readonly busy?: boolean;
+  readonly focusKey?: string;
+}
+
 export function renderAccountResetCredits(
   document: Document,
   credits: AccountCreditsSnapshot,
   messages: RendererSettingsMessages,
+  options?: AccountResetCreditsRenderOptions,
 ): { summary: HTMLButtonElement; details: HTMLElement } | null {
   const resetCredits = credits.resetCredits;
   if (!resetCredits) return null;
@@ -307,5 +314,20 @@ export function renderAccountResetCredits(
     copy.append(list);
   }
   details.append(copy);
+  if (resetCredits.availableCount > 0 && options?.onUseResetCredit) {
+    const actions = document.createElement("div");
+    actions.className = "settings-account-reset-actions";
+    const useButton = document.createElement("button");
+    useButton.type = "button";
+    useButton.className =
+      "settings-command-button settings-command-button--secondary settings-account-reset-use";
+    useButton.textContent = messages.accountResetCreditsUse;
+    useButton.setAttribute("aria-haspopup", "dialog");
+    if (options.focusKey) useButton.dataset.accountFocus = options.focusKey;
+    useButton.disabled = options.busy === true;
+    useButton.addEventListener("click", () => options.onUseResetCredit?.());
+    actions.append(useButton);
+    details.append(actions);
+  }
   return { summary, details };
 }

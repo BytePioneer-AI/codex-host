@@ -16,6 +16,7 @@ export {
   storedThreadRecordV1Schema,
   storedTurnMappingV1Schema,
   storedTurnTimingV1Schema,
+  storedUsageSnapshotV1Schema,
 } from "./records.js";
 export type {
   CommitReadyThreadInput,
@@ -33,6 +34,7 @@ export type {
   StoredThreadSummaryV1,
   StoredTurnMappingV1,
   StoredTurnTimingV1,
+  StoredUsageSnapshotV1,
   ThreadMetadataPatch,
 } from "./records.js";
 export { storedSectionDefinitionsFileV1Schema } from "./section-definitions.js";

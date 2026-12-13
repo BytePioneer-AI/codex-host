@@ -28,7 +28,6 @@ import type {
 } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type {} from "@deepseek-ai/dsh-client-ui-layout/client";
-import type {} from "@deepseek-ai/dsh-client-ui-session/client";
 import type { DraftInitializationOptions } from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type { RowToast, SidebarGroupListStatus, SidebarGroupRoomItem } from "./contract/slots.ts";
 import type { HostObservable } from "@deepseek-ai/dsh-client-ui-slots";
@@ -125,7 +124,7 @@ export interface UiWorkspace {
    * @param target - Session identity or durable direct-parent subagent address to display.
    * @param continuation - existing layout navigation when revealing the verified parent of a related Thread.
    */
-  openSession(target: SessionTarget, continuation?: AbortSignal, original?: boolean): void;
+  openSession(target: SessionTarget, continuation?: AbortSignal): void;
   /** Replace the selected conversation tab after a confirmed handoff. */
   continueSession?(sourceId: SessionId, targetId: SessionId): Promise<void>;
   /** Read-only single-slot speculative prewarm for pointerdown/hover; never alters selection. */
@@ -291,8 +290,6 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   private disposeGroupRoomsSource: (() => void) | undefined;
   /** Blanks this client pointed at a section; a plain New Session reusing one clears it. */
   private readonly sectionTargetedDrafts = new Set<SessionId>();
-  /** Handed-off source sessions explicitly opened by the user so their open tabs remain switchable. */
-  private readonly explicitSourceTabs = new Set<SessionId>();
 
   /**
    * @param ctx - Client root Context.
@@ -466,7 +463,6 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     panel: "reveal" | "preserve",
     beforeOpen?: (sessionId: SessionId) => void,
     preserveSavedSelection = false,
-    replaceTab?: SessionId,
   ): void {
     this.replaceMain(sessionId, navigation, panel, beforeOpen, preserveSavedSelection);
     if (this.mainReference?.sessionId === sessionId) this.openedProjectlessBlank = sessionId;
@@ -608,7 +604,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     };
   }
 
-  openSession(target: SessionTarget, continuation?: AbortSignal, original = false): void {
+  openSession(target: SessionTarget, continuation?: AbortSignal): void {
     if (continuation?.aborted) return;
     if (
       typeof target === "string" &&
@@ -622,61 +618,8 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       this.lifetime.signal,
     ]);
     const openInMain = (): void => {
-      const openDirect = (): void => {
-        if (navigation.aborted) return;
-        if (
-          typeof target === "string" &&
-          this.workspaces.list.getSnapshot().archivedSessionIds.includes(target)
-        ) {
-          this.notify({ kind: "archivedNotOpenable" });
-          return;
-        }
-        if (original && typeof target === "string") this.explicitSourceTabs.add(target);
-        this.replaceMain(target, navigation, continuation === undefined ? "reveal" : "preserve");
-        if (continuation !== undefined) this.ctx.layout.selectPanel(null, navigation);
-      };
-      if (!original && typeof target === "string") {
-        const source = target;
-        const attempted = new Set<SessionId>([source]);
-        const tryContinue = (): void => {
-          if (navigation.aborted) return;
-          const next = this.handoffContinuation(source);
-          if (next === undefined) {
-            openDirect();
-            return;
-          }
-          if (this.sessions.list.getSnapshot().byId[next] !== undefined) {
-            const replaceTab = this.isExplicitSourceTab(source, next) ? undefined : source;
-            this.replaceMain(
-              next,
-              navigation,
-              continuation === undefined ? "reveal" : "preserve",
-              undefined,
-              false,
-              replaceTab,
-            );
-            if (continuation !== undefined) this.ctx.layout.selectPanel(null, navigation);
-            return;
-          }
-          if (attempted.has(next) || attempted.size >= 8) {
-            openDirect();
-            return;
-          }
-          attempted.add(next);
-          void this.resolveSession(
-            next,
-            navigation,
-            tryContinue,
-            () => this.openSession(source),
-            openDirect,
-          );
-        };
-        if (this.handoffContinuation(source) !== undefined) {
-          tryContinue();
-          return;
-        }
-      }
-      openDirect();
+      this.replaceMain(target, navigation, continuation === undefined ? "reveal" : "preserve");
+      if (continuation !== undefined) this.ctx.layout.selectPanel(null, navigation);
     };
     this.clearOpening();
     if (
@@ -719,40 +662,8 @@ class UiWorkspaceService extends Service implements UiWorkspace {
         }
         openInMain();
       },
-      () => this.openSession(target, undefined, original),
+      () => this.openSession(target),
     );
-  }
-
-  private handoffContinuation(sourceId: SessionId): SessionId | undefined {
-    const source = this.sessions.list.getSnapshot().byId[sourceId];
-    const next = source?.projectionValues?.codexhostHandoffTarget;
-    const status = this.ctx.uiSession?.sessionStatus.getSnapshot().get(sourceId);
-    if (
-      !next ||
-      next === sourceId ||
-      (status?.running ?? source?.running) ||
-      status?.pendingInteraction !== undefined
-    )
-      return undefined;
-    return this.workspaces.list.getSnapshot().archivedSessionIds.includes(next) ? undefined : next;
-  }
-
-  /** Switch to an open tab, keeping explicitly opened handed-off source tabs usable. */
-  openRecentTab(target: SessionTarget): void {
-    const keepOriginal = typeof target === "string" && this.isExplicitSourceTab(target);
-    this.openSession(target, undefined, keepOriginal);
-  }
-
-  private isExplicitSourceTab(sourceId: SessionId, targetId?: SessionId): boolean {
-    const entries = this.recentVisits.entries.getSnapshot();
-    const hasSource = entries.some((entry) => entry.sessionId === sourceId);
-    if (!hasSource) {
-      this.explicitSourceTabs.delete(sourceId);
-      return false;
-    }
-    if (this.explicitSourceTabs.has(sourceId)) return true;
-    const next = targetId ?? this.handoffContinuation(sourceId);
-    return next !== undefined && entries.some((entry) => entry.sessionId === next);
   }
 
   async continueSession(sourceId: SessionId, targetId: SessionId): Promise<void> {
@@ -767,7 +678,6 @@ class UiWorkspaceService extends Service implements UiWorkspace {
         this.notify({ kind: "archivedNotOpenable" });
         return;
       }
-      this.explicitSourceTabs.delete(sourceId);
       this.replaceMain(targetId, navigation, "preserve", undefined, false, sourceId);
     };
     if (
@@ -793,13 +703,11 @@ class UiWorkspaceService extends Service implements UiWorkspace {
 
   /** Remove only the tab entry; keep the current conversation and navigation unchanged. */
   closeSessionTab(sessionId: SessionId): void {
-    this.explicitSourceTabs.delete(sessionId);
     this.recentVisits.close(sessionId);
   }
 
   /** Remove all tab entries without changing the current conversation or navigation. */
   closeAllSessionTabs(): void {
-    this.explicitSourceTabs.clear();
     this.recentVisits.closeAll();
   }
 
@@ -824,7 +732,6 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     resolved: () => void,
     retry: () => void,
     onMissing?: (offline?: { readonly message: string }) => void,
-    onError?: () => void,
   ): Promise<void> {
     if (signal.aborted) return;
     this.openingLoad?.stop();
@@ -884,7 +791,6 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       }
       this.retryOpen = retry;
       this.opening.set({ state: "error", sessionId, message: creationFailureMessage(error) });
-      onError?.();
     }
   }
 
@@ -1266,26 +1172,13 @@ class UiWorkspaceService extends Service implements UiWorkspace {
                 // Reusing a draft still needs authoritative Workspace membership/writer checks.
                 initial = "waiting";
                 reconcile();
+              } else if (this.workspaces.list.getSnapshot().archivedSessionIds.includes(id)) {
+                if (this.selection.getSnapshot().sessionId === id) this.selection.set({});
+                initial = "waiting";
+                reconcile();
               } else {
-                const restoreSource = (): boolean => {
-                  if (navigation.aborted) return false;
-                  if (this.workspaces.list.getSnapshot().archivedSessionIds.includes(id)) {
-                    if (this.selection.getSnapshot().sessionId === id) this.selection.set({});
-                    initial = "waiting";
-                    reconcile();
-                    return false;
-                  }
-                  if (this.mainReference?.sessionId !== id) {
-                    this.replaceMain(id, navigation, "preserve");
-                  }
-                  initial = "done";
-                  return true;
-                };
-                void this.restoreStartupContinuation(id, navigation, restoreSource).then(
-                  (opened) => {
-                    if (opened) initial = "done";
-                  },
-                );
+                this.replaceMain(id, navigation, "preserve");
+                initial = "done";
               }
             },
             restore,
@@ -1315,63 +1208,6 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     };
   }
 
-  private restoreStartupContinuation(
-    sourceId: SessionId,
-    navigation: AbortSignal,
-    restoreSource: () => boolean,
-  ): Promise<boolean> {
-    return new Promise<boolean>((resolve) => {
-      let settled = false;
-      const onAbort = (): void => finish(false);
-      const finish = (opened: boolean): void => {
-        if (settled) return;
-        settled = true;
-        navigation.removeEventListener("abort", onAbort);
-        resolve(opened);
-      };
-      const fallback = (): void => {
-        finish(restoreSource());
-      };
-      const attempted = new Set<SessionId>([sourceId]);
-      const step = (): void => {
-        if (navigation.aborted) {
-          finish(false);
-          return;
-        }
-        const continued = this.handoffContinuation(sourceId);
-        if (continued === undefined) {
-          fallback();
-          return;
-        }
-        if (this.sessions.list.getSnapshot().byId[continued] !== undefined) {
-          const replaceTab = this.isExplicitSourceTab(sourceId, continued) ? undefined : sourceId;
-          this.replaceMain(continued, navigation, "preserve", undefined, false, replaceTab);
-          finish(true);
-          return;
-        }
-        if (attempted.has(continued) || attempted.size >= 8) {
-          fallback();
-          return;
-        }
-        attempted.add(continued);
-        void this.resolveSession(
-          continued,
-          navigation,
-          step,
-          () => {
-            this.clearOpening();
-            attempted.delete(continued);
-            step();
-          },
-          fallback,
-          fallback,
-        );
-      };
-      navigation.addEventListener("abort", onAbort, { once: true });
-      step();
-    });
-  }
-
   private async restoreSelection(
     workspaces: WorkspaceSnapshot,
     sessions: SessionListState,
@@ -1379,48 +1215,21 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     savedRemoteOffline: boolean,
   ): Promise<boolean> {
     const saved: MainSelection = savedRemoteOffline ? {} : this.selection.getSnapshot();
+    const workspaceItems = savedRemoteOffline
+      ? workspaces.items.filter((item) => item.remote === undefined)
+      : workspaces.items;
     if (saved.subagentAddress !== undefined) {
       this.replaceMain(saved.subagentAddress, navigation, "preserve");
       return true;
     }
-    let currentWorkspaces = workspaces;
-    let currentSessions = sessions;
-    if (saved.sessionId !== undefined && this.handoffContinuation(saved.sessionId) !== undefined) {
-      const sourceId = saved.sessionId;
-      const restoreSource = (): boolean => {
-        if (navigation.aborted) return false;
-        const latestWorkspaces = this.workspaces.list.getSnapshot();
-        const latestSessions = this.sessions.list.getSnapshot();
-        const summary = latestSessions.byId[sourceId];
-        if (
-          summary === undefined ||
-          latestWorkspaces.archivedSessionIds.includes(sourceId) ||
-          summary.blank
-        ) {
-          return false;
-        }
-        if (this.mainReference?.sessionId !== sourceId) {
-          this.replaceMain(sourceId, navigation, "preserve");
-        }
-        return true;
-      };
-      if (await this.restoreStartupContinuation(sourceId, navigation, restoreSource)) return true;
-      if (navigation.aborted) return false;
-      currentWorkspaces = this.workspaces.list.getSnapshot();
-      currentSessions = this.sessions.list.getSnapshot();
-    }
-    const workspaceItems = savedRemoteOffline
-      ? currentWorkspaces.items.filter((item) => item.remote === undefined)
-      : currentWorkspaces.items;
-    const summary =
-      saved.sessionId === undefined ? undefined : currentSessions.byId[saved.sessionId];
+    const summary = saved.sessionId === undefined ? undefined : sessions.byId[saved.sessionId];
     const workspace =
       summary === undefined
         ? undefined
         : workspaceItems.find((item) => item.sessionIds.includes(summary.id));
     if (
       summary !== undefined &&
-      !currentWorkspaces.archivedSessionIds.includes(summary.id) &&
+      !workspaces.archivedSessionIds.includes(summary.id) &&
       (!summary.blank || workspace === undefined)
     ) {
       if (summary.blank) this.openProjectlessBlank(summary.id, navigation, "preserve");
@@ -1432,11 +1241,11 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       summary !== undefined &&
       workspace !== undefined &&
       summary.cwd === workspace.path &&
-      !currentWorkspaces.archivedSessionIds.includes(summary.id)
+      !workspaces.archivedSessionIds.includes(summary.id)
     ) {
       sessionId = await this.tryReuseBlank(workspace.workspaceId, summary.id, { restore: true });
     }
-    if (sessionId === undefined && currentWorkspaces.canStartProjectless && summary === undefined) {
+    if (sessionId === undefined && workspaces.canStartProjectless && summary === undefined) {
       sessionId = await this.reuseOrCreateProjectlessBlank();
       if (!navigation.aborted) {
         this.openProjectlessBlank(sessionId, navigation, "preserve", undefined, savedRemoteOffline);
@@ -1444,14 +1253,14 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       }
       return false;
     }
-    let target = workspace?.workspaceId ?? recentWorkspace(workspaceItems, currentSessions.byId);
-    const hasLocalSessions = currentSessions.ids.some(
-      (id) => !currentWorkspaces.archivedSessionIds.includes(id) && !this.isRemoteSession(id),
+    let target = workspace?.workspaceId ?? recentWorkspace(workspaceItems, sessions.byId);
+    const hasLocalSessions = sessions.ids.some(
+      (id) => !workspaces.archivedSessionIds.includes(id) && !this.isRemoteSession(id),
     );
     if (
       target === undefined &&
       workspaceItems.length === 0 &&
-      (savedRemoteOffline ? !hasLocalSessions : currentSessions.ids.length === 0)
+      (savedRemoteOffline ? !hasLocalSessions : sessions.ids.length === 0)
     ) {
       const prepared = await this.initializeDefaultWorkspace(navigation);
       if (navigation.aborted) return false;

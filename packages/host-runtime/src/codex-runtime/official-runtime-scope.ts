@@ -50,6 +50,8 @@ const DEFAULT_RECOVERY_STABLE_MS = 60_000;
 /** Process ownership shared by all AppServerHost clients in one Host deployment. */
 export class OfficialRuntimeScope {
   readonly asyncQuestions = new NativeAsyncQuestions();
+  /** Per-account in-flight reset-credit redemptions shared by all Host instances on this Scope. */
+  readonly resetCreditConsumesInFlight = new Set<string>();
   readonly owner: OfficialRuntimeOwner;
   readonly gate: OfficialWorkGate;
   readonly permanentHome: string;

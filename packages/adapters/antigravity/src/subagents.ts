@@ -65,6 +65,7 @@ export interface AntigravitySubagentOptions {
 
 export class AntigravitySubagents {
   readonly #states = new Map<string, HostSubagentState>();
+  readonly #publishedStatus = new Map<string, HostSubagentStatus>();
   readonly #transcripts = new Map<string, string>();
   readonly #unavailableSince = new Map<string, number>();
   #timer: ReturnType<typeof setInterval> | undefined;
@@ -87,6 +88,7 @@ export class AntigravitySubagents {
       item.type === "subagentDelegation"
         ? item.subagents.find((state) => state.nativeSubagentId === id)
         : undefined;
+    if (child?.status) this.#publishedStatus.set(id, child.status);
     this.#states.set(id, {
       subagentId: id,
       nativeSubagentId: id,
@@ -117,6 +119,7 @@ export class AntigravitySubagents {
   }
   #publish(id: string, state: HostSubagentState): void {
     this.#states.set(id, state);
+    this.#publishedStatus.set(id, state.status);
     this.options.emit({
       type: "subagent.state.changed",
       nativeSubagentId: id,
@@ -183,7 +186,12 @@ export class AntigravitySubagents {
         : undefined;
       const resultSummary =
         last?.type === "agentMessage" ? last.text.slice(0, 2000) : previous.resultSummary;
-      if (status !== previous.status || resultSummary !== previous.resultSummary)
+      const publishedStatus = this.#publishedStatus.get(id);
+      if (
+        status !== previous.status ||
+        (observed.status === status && status !== publishedStatus) ||
+        resultSummary !== previous.resultSummary
+      )
         this.#publish(id, { ...previous, status, ...(resultSummary ? { resultSummary } : {}) });
       if (transcript.ok) {
         const content = JSON.stringify(transcript.value);

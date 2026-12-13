@@ -18,7 +18,8 @@
         "desktop-downloads",
         "codex-desktop",
         "extension-window",
-        "sidebar-browser"
+        "sidebar-browser",
+        "system-fonts"
       ],
       "csp": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost"
     }

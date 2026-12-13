@@ -1018,11 +1018,13 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                         {t("member.pendingWakeBadge")}
                       </span>
                     )}
-                    {!memberOffline && (
+                    {!memberOffline && runtime.status !== "idle" && (
                       <span className={clsx(css.statusDot, statusClass)} aria-label={statusLabel} />
                     )}
                   </button>
                 </Tooltip>
+
+                <span className={css.memberPillDivider} aria-hidden="true" />
 
                 <Menu
                   open={openMemberMenuId === member.memberId}

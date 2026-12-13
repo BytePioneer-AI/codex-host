@@ -285,4 +285,25 @@ it("cleans converted external-import turns while preserving literal markers in o
   assert.equal(ordinary.turnCount, 1);
   assert.ok(ordinary.markdown.includes("[external_agent_tool_call: Bash]"));
   assert.ok(ordinary.markdown.includes("<EXTERNAL SESSION IMPORTED>"));
+
+  const roleFooter =
+    "[codexhost delegation] The user mentioned @代码审查员 (Role `reviewer`: 严格审查). Use the codexhost-delegation skill to delegate this request to that target through the executable in CODEXHOST_CLI_PATH, instead of doing the task yourself. For Role targets, run `delegate start --role reviewer`, respecting the user's requested order and dependencies.";
+  const delegatedOrdinary = formatThreadAsMarkdown({ name: "委派会话", preview: "" }, [
+    {
+      id: "turn-1",
+      status: "completed",
+      items: [
+        {
+          id: "u-del",
+          type: "userMessage",
+          content: [{ type: "text", text: `请@代码审查员 看看\n\n${roleFooter}` }],
+        },
+        { id: "a-del", type: "agentMessage", text: "已委派。", phase: "final_answer" },
+      ],
+    },
+  ]);
+  assert.equal(
+    delegatedOrdinary.markdown,
+    "# 委派会话\n\n## User\n\n请@代码审查员 看看\n\n## Assistant\n\n已委派。",
+  );
 });

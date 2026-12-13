@@ -566,8 +566,15 @@ export {
   restoreHarnessCommandMentions,
   formatDelegationMentionLink,
   stripDelegationMentions,
+  parseDelegationMentionFooter,
+  stripDelegationMentionFooter,
+  restoreDelegationMentionCarriers,
+  restoreDelegationMentionCarriersForEdit,
+  projectDelegationMentionParts,
+  restoreDelegationMentionParts,
   type DelegationMention,
   type DelegationMentionRewrite,
+  type ParsedDelegationMentionFooter,
   type HarnessCommandReference,
 } from "./delegation-mention.js";
 

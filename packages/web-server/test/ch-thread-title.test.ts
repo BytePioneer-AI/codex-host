@@ -83,3 +83,19 @@ it(
     assert.equal(threadListTitle({ id: "t1", cwd: "/a/web\\notes" }), "web\\notes");
   },
 );
+
+it("strips delegation footers and carrier links from preview titles", () => {
+  const footer =
+    "[codexhost delegation] The user mentioned @Codex (Harness `codex`). Use the codexhost-delegation skill to delegate this request to that Harness with `delegate start --harness <id>` through the executable in CODEXHOST_CLI_PATH, instead of doing the task yourself.";
+  assert.equal(
+    threadListTitle({ id: "t1", preview: `你叫@Codex 审查一下\n\n${footer}` }),
+    "你叫@Codex 审查一下",
+  );
+  assert.equal(
+    threadListTitle({
+      id: "t1",
+      preview: "请[@代码审查员](subagent://codexhost-role/reviewer) 检查",
+    }),
+    "请@代码审查员 检查",
+  );
+});

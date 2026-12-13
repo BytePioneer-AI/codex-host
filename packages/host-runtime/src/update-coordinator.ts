@@ -117,7 +117,12 @@ export function createHostUpdateCoordinator(
   options: CreateHostUpdateCoordinatorOptions,
 ): HostUpdateCoordinator {
   const platform = options.platform ?? process.platform;
-  const manager = options.manager ?? createBackgroundUpdateManager({ platform });
+  const manager =
+    options.manager ??
+    createBackgroundUpdateManager({
+      platform,
+      ...(options.environment ? { environment: options.environment } : {}),
+    });
   const npmRelease = options.npmRelease ?? createNpmReleaseAvailability();
   const backgroundConfig = {
     enabled: options.background?.enabled ?? false,
@@ -417,6 +422,9 @@ export function createHostUpdateCoordinator(
             target: context.metadata.target,
             assetName: selected.name,
             source: selected.source,
+            ...(context.common.dataDirectory
+              ? { dataDirectory: context.common.dataDirectory }
+              : {}),
             onProgress: (progress) => {
               if (disposed) return;
               if (progress.totalBytes !== undefined && progress.totalBytes > 0) {

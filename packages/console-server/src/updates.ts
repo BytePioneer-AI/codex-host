@@ -115,7 +115,7 @@ function installationKind(metadata: DistributionMetadata): UpdateInstallation {
 export function createConsoleUpdates(options: CreateConsoleUpdatesOptions): ConsoleUpdates {
   const environment = options.environment ?? process.env;
   const platform = options.platform ?? process.platform;
-  const manager = options.manager ?? createBackgroundUpdateManager({ platform });
+  const manager = options.manager ?? createBackgroundUpdateManager({ platform, environment });
   const npmRelease = options.npmRelease ?? createNpmReleaseAvailability();
   const stateDirectory = (): string =>
     options.stateDirectory ?? defaultUpdateStateDirectory(platform, environment);

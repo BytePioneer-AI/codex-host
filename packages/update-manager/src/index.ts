@@ -9,6 +9,18 @@ export {
   type DownloadArtifactOptions,
 } from "./artifact.js";
 export {
+  DOWNLOAD_PING_PLATFORMS,
+  buildReleaseDownloadPingPayload,
+  inferReleaseDownloadSource,
+  reportReleaseDownload,
+  resolveDownloadPingUrl,
+  type DownloadPingPlatform,
+  type ReleaseDownloadPingPayload,
+  type ReleaseDownloadReporter,
+  type ReleaseDownloadSource,
+  type ReportReleaseDownloadOptions,
+} from "./download-telemetry.js";
+export {
   fetchWithAllowedRedirects,
   inferRedirectPolicy,
   isAllowedCnbHost,

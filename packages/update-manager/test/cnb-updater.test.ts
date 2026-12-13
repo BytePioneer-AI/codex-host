@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -12,7 +12,9 @@ import {
   fetchLatestRelease,
   fetchWithAllowedRedirects,
   parseCnbReleaseManifest,
+  reportReleaseDownload,
   selectInstallerReleaseArtifact,
+  stageArtifact,
 } from "../src/index.js";
 
 const roots: string[] = [];
@@ -632,5 +634,306 @@ describe("concurrent speed-racing download and automatic fallback", () => {
       ),
     ).rejects.toThrow("SHA-256 mismatch");
     expect(await readdir(root)).toEqual([]);
+  });
+});
+
+describe("zero-ID release download counter ping", () => {
+  const officialGhUrl =
+    "https://github.com/BytePioneer-AI/codex-host/releases/download/v0.45.0/codexhost-0.45.0-macos-arm64.dmg";
+  const officialCnbUrl =
+    "https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v0.45.0/codexhost-0.45.0-macos-arm64.dmg";
+  const payloadBytes = Buffer.from("verified-installer-0.45.0");
+  const officialSource = {
+    url: officialGhUrl,
+    alternateUrls: [officialCnbUrl],
+    sha256: sha256(payloadBytes),
+    size: payloadBytes.length,
+  };
+
+  it("reports strict allowlisted zero-ID payload for GitHub and CNB downloads (including fallback to CNB)", async () => {
+    const root = await temporaryDirectory();
+    const sent: Array<{ url: string; init: RequestInit; body: Record<string, unknown> }> = [];
+    const pingFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      sent.push({
+        url: String(input),
+        init: init ?? {},
+        body: JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+      });
+      return new Response(null, { status: 204 });
+    }) as unknown as typeof fetch;
+
+    const debugLines: string[] = [];
+    const okGh = await reportReleaseDownload({
+      version: "0.45.0",
+      source: officialSource,
+      finalUrl: "https://release-assets.githubusercontent.com/blobs/codexhost.dmg",
+      assetName: "codexhost-0.45.0-macos-arm64.dmg",
+      platform: "macos-arm64",
+      distribution: "installer",
+      dataDirectory: root,
+      environment: { CODEXHOST_TELEMETRY_DEBUG: "1" },
+      fetchImpl: pingFetch,
+      debugLog: (line) => debugLines.push(line),
+    });
+    expect(okGh).toBe(true);
+    expect(sent[0]?.url).toBe("https://ext-stats.chost.dev/v1/downloads/ping");
+    expect(sent[0]?.init).toMatchObject({
+      method: "POST",
+      credentials: "omit",
+      redirect: "error",
+      headers: { "Content-Type": "application/json" },
+    });
+    expect(sent[0]?.body).toEqual({
+      version: "0.45.0",
+      source: "github",
+      asset: "codexhost-0.45.0-macos-arm64.dmg",
+      platform: "macos-arm64",
+      channel: "app",
+    });
+    expect(Object.keys(sent[0]!.body).sort()).toEqual([
+      "asset",
+      "channel",
+      "platform",
+      "source",
+      "version",
+    ]);
+    expect(debugLines).toHaveLength(1);
+    expect(debugLines[0]).toContain("POST https://ext-stats.chost.dev/v1/downloads/ping ");
+
+    // Simulate full stageArtifact flow where GitHub fails and falls back to CNB: ping reports source="cnb".
+    const stateDir = path.join(root, "state");
+    const downloadFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const range = new Headers(init?.headers).get("range");
+      if (range === "bytes=0-0") {
+        // GitHub wins probe, CNB slower.
+        if (url === officialGhUrl)
+          return new Response(payloadBytes.subarray(0, 1), { status: 206 });
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        return new Response(payloadBytes.subarray(0, 1), { status: 206 });
+      }
+      if (url === officialGhUrl) {
+        return new Response("corrupted", { status: 200 });
+      }
+      if (url === officialCnbUrl) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: "https://asset.cnb.cool/blobs/codexhost-0.45.0-macos-arm64.dmg" },
+        });
+      }
+      if (url === "https://asset.cnb.cool/blobs/codexhost-0.45.0-macos-arm64.dmg") {
+        return new Response(payloadBytes, { status: 200 });
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    }) as unknown as typeof fetch;
+
+    let pingDone!: () => void;
+    const pingObserved = new Promise<void>((resolve) => {
+      pingDone = resolve;
+    });
+    await stageArtifact({
+      stateDirectory: stateDir,
+      version: "0.45.0",
+      target: "macos-arm64",
+      assetName: "codexhost-0.45.0-macos-arm64.dmg",
+      source: officialSource,
+      dataDirectory: root,
+      environment: { CODEXHOST_TELEMETRY_URL: "https://custom-stats.example/" },
+      download: (src, dest, onProgress) =>
+        downloadArtifact(src, dest, onProgress, {
+          fetch: downloadFetch,
+          probeTimeoutMs: 200,
+          stallTimeoutMs: 200,
+        }),
+      reportDownload: async (opts) => {
+        const res = await reportReleaseDownload({ ...opts, fetchImpl: pingFetch });
+        pingDone();
+        return res;
+      },
+    });
+    await pingObserved;
+
+    expect(sent).toHaveLength(2);
+    expect(sent[1]?.url).toBe("https://custom-stats.example/v1/downloads/ping");
+    expect(sent[1]?.body).toEqual({
+      version: "0.45.0",
+      source: "cnb",
+      asset: "codexhost-0.45.0-macos-arm64.dmg",
+      platform: "macos-arm64",
+      channel: "app",
+    });
+  });
+
+  it.each([
+    ["CODEXHOST_TELEMETRY=0", { CODEXHOST_TELEMETRY: "0" }],
+    ["CODEXHOST_TELEMETRY=off", { CODEXHOST_TELEMETRY: "off" }],
+    ["DO_NOT_TRACK=1", { DO_NOT_TRACK: "1" }],
+    ["CODEXHOST_TELEMETRY_URL=off", { CODEXHOST_TELEMETRY_URL: "off" }],
+    ["CI=true", { CI: "true" }],
+    ["GITHUB_ACTIONS=true", { GITHUB_ACTIONS: "true" }],
+  ])("sends zero requests when disabled via %s", async (_label, environment) => {
+    const root = await temporaryDirectory();
+    const fetchImpl = vi.fn();
+    const sent = await reportReleaseDownload({
+      version: "0.45.0",
+      source: officialSource,
+      finalUrl: "https://asset.cnb.cool/blobs/file.dmg",
+      assetName: "codexhost-0.45.0-macos-arm64.dmg",
+      platform: "macos-arm64",
+      distribution: "installer",
+      dataDirectory: root,
+      environment,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    expect(sent).toBe(false);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("sends zero requests when telemetry-v1.json disables telemetry, on development builds, or for non-official repos", async () => {
+    const root = await temporaryDirectory();
+    const dataDir = path.join(root, "data");
+    await mkdir(dataDir, { recursive: true });
+    await writeFile(
+      path.join(dataDir, "telemetry-v1.json"),
+      JSON.stringify({ version: 1, enabled: false }),
+    );
+
+    const fetchImpl = vi.fn();
+
+    // 1. telemetry-v1.json enabled: false
+    await expect(
+      reportReleaseDownload({
+        version: "0.45.0",
+        source: officialSource,
+        finalUrl: "https://asset.cnb.cool/blobs/file.dmg",
+        assetName: "codexhost-0.45.0-macos-arm64.dmg",
+        platform: "macos-arm64",
+        distribution: "installer",
+        dataDirectory: dataDir,
+        environment: {},
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      }),
+    ).resolves.toBe(false);
+
+    // 2. development build
+    const cleanDataDir = path.join(root, "clean-data");
+    await expect(
+      reportReleaseDownload({
+        version: "0.45.0",
+        source: officialSource,
+        finalUrl: "https://asset.cnb.cool/blobs/file.dmg",
+        assetName: "codexhost-0.45.0-macos-arm64.dmg",
+        platform: "macos-arm64",
+        distribution: "development",
+        dataDirectory: cleanDataDir,
+        environment: {},
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      }),
+    ).resolves.toBe(false);
+
+    // 3. non-official custom repository
+    await expect(
+      reportReleaseDownload({
+        version: "0.45.0",
+        source: {
+          url: "https://github.com/someone/fork/releases/download/v0.45.0/codexhost-0.45.0-macos-arm64.dmg",
+          sha256: officialSource.sha256,
+          size: officialSource.size,
+        },
+        finalUrl: "https://release-assets.githubusercontent.com/blobs/fork.dmg",
+        assetName: "codexhost-0.45.0-macos-arm64.dmg",
+        platform: "macos-arm64",
+        distribution: "installer",
+        dataDirectory: cleanDataDir,
+        environment: {},
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      }),
+    ).resolves.toBe(false);
+
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("never throws or blocks updates when download ping times out, returns 500, or errors", async () => {
+    const root = await temporaryDirectory();
+
+    const networkErrorFetch = vi.fn(async () => {
+      throw new Error("ECONNRESET");
+    }) as unknown as typeof fetch;
+    await expect(
+      reportReleaseDownload({
+        version: "0.45.0",
+        source: officialSource,
+        finalUrl: "https://asset.cnb.cool/blobs/file.dmg",
+        assetName: "codexhost-0.45.0-macos-arm64.dmg",
+        platform: "macos-arm64",
+        dataDirectory: root,
+        environment: {},
+        fetchImpl: networkErrorFetch,
+      }),
+    ).resolves.toBe(false);
+
+    const server500Fetch = vi.fn(
+      async () => new Response("internal error", { status: 500 }),
+    ) as unknown as typeof fetch;
+    await expect(
+      reportReleaseDownload({
+        version: "0.45.0",
+        source: officialSource,
+        finalUrl: "https://asset.cnb.cool/blobs/file.dmg",
+        assetName: "codexhost-0.45.0-macos-arm64.dmg",
+        platform: "macos-arm64",
+        dataDirectory: root,
+        environment: {},
+        fetchImpl: server500Fetch,
+      }),
+    ).resolves.toBe(false);
+
+    let pingAborted = false;
+    const hangingFetch = vi.fn(
+      async (_input: string | URL | Request, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            pingAborted = true;
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        }),
+    ) as unknown as typeof fetch;
+
+    const started = Date.now();
+    await expect(
+      reportReleaseDownload({
+        version: "0.45.0",
+        source: officialSource,
+        finalUrl: "https://asset.cnb.cool/blobs/file.dmg",
+        assetName: "codexhost-0.45.0-macos-arm64.dmg",
+        platform: "macos-arm64",
+        dataDirectory: root,
+        environment: {},
+        fetchImpl: hangingFetch,
+        timeoutMs: 50,
+      }),
+    ).resolves.toBe(false);
+    expect(pingAborted).toBe(true);
+    expect(Date.now() - started).toBeLessThan(1_000);
+
+    // Non-blocking: stageArtifact resolves immediately even if reportDownload hangs/rejects.
+    const stageStarted = Date.now();
+    const staged = await stageArtifact({
+      stateDirectory: path.join(root, "state"),
+      version: "0.45.0",
+      target: "macos-arm64",
+      assetName: "codexhost-0.45.0-macos-arm64.dmg",
+      source: officialSource,
+      download: async (_src, dest) => {
+        await writeFile(dest, payloadBytes, { flag: "wx", mode: 0o600 });
+        return {
+          bytes: payloadBytes.length,
+          finalUrl: "https://asset.cnb.cool/blobs/codexhost-0.45.0-macos-arm64.dmg",
+        };
+      },
+      reportDownload: () => Promise.reject(new Error("ping boom")),
+    });
+    expect(staged.version).toBe("0.45.0");
+    expect(Date.now() - stageStarted).toBeLessThan(500);
   });
 });

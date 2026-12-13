@@ -59,14 +59,41 @@ fn read(path: &PathBuf) -> WindowState {
         .unwrap_or_default()
 }
 
+/// Keep any overlap with a work area. If the saved display is gone, use the
+/// first work area, or leave placement to the OS when none are available.
+fn restore_position(
+    (x, y, width, height): (i32, i32, u32, u32),
+    areas: impl Iterator<Item = tauri::PhysicalRect<i32, u32>>,
+) -> Option<tauri::PhysicalPosition<i32>> {
+    let mut fallback = None;
+    for area in areas {
+        let left = area.position.x;
+        let top = area.position.y;
+        if x < left.saturating_add_unsigned(area.size.width)
+            && y < top.saturating_add_unsigned(area.size.height)
+            && x + width as i32 > left
+            && y + height as i32 > top
+        {
+            return Some(tauri::PhysicalPosition::new(x, y));
+        }
+        fallback.get_or_insert(area.position);
+    }
+    fallback
+}
+
 pub(crate) fn restore(window: &WebviewWindow) {
     let Some(path) = state_path(window.app_handle()) else {
         return;
     };
     let state = read(&path);
-    if let Some((x, y, width, height)) = state.valid_bounds() {
+    if let Some(bounds @ (_, _, width, height)) = state.valid_bounds() {
         let _ = window.set_size(tauri::PhysicalSize::new(width, height));
-        let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+        if let Ok(monitors) = window.available_monitors()
+            && let Some(position) =
+                restore_position(bounds, monitors.iter().map(|m| *m.work_area()))
+        {
+            let _ = window.set_position(position);
+        }
     }
     if state.fullscreen {
         let _ = window.set_fullscreen(true);
@@ -76,6 +103,10 @@ pub(crate) fn restore(window: &WebviewWindow) {
 }
 
 pub(crate) fn save(window: &Window) {
+    // Minimize events can report temporary bounds and clear the previous mode.
+    if window.is_minimized().unwrap_or(false) {
+        return;
+    }
     let Some(path) = state_path(window.app_handle()) else {
         return;
     };
@@ -109,7 +140,29 @@ pub(crate) fn save(window: &Window) {
 
 #[cfg(test)]
 mod tests {
-    use super::WindowState;
+    use super::{WindowState, restore_position};
+
+    #[test]
+    fn restores_partial_overlap_and_relocates_disconnected_windows() {
+        let main = tauri::PhysicalRect {
+            position: tauri::PhysicalPosition::new(0, 40),
+            size: tauri::PhysicalSize::new(1920, 1040),
+        };
+        let secondary = tauri::PhysicalRect {
+            position: tauri::PhysicalPosition::new(-1920, 0),
+            ..main
+        };
+        let bounds = (-2000, 80, 1200, 800);
+        assert_eq!(
+            restore_position(bounds, [main, secondary].into_iter()),
+            Some(tauri::PhysicalPosition::new(-2000, 80))
+        );
+        assert_eq!(
+            restore_position(bounds, [main].into_iter()),
+            Some(main.position)
+        );
+        assert_eq!(restore_position(bounds, std::iter::empty()), None);
+    }
 
     #[test]
     fn reads_valid_saved_bounds_and_rejects_unusable_values() {

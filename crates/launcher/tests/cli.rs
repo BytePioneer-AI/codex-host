@@ -307,6 +307,10 @@ fn native_subcommand_help_succeeds_without_starting_services() {
         (&["app"], "codexhost app [--onboarding]"),
         (&["launch-prefs"], "codexhost launch-prefs get --json"),
         (&["autostart"], "codexhost autostart on|off|status"),
+        (
+            &["shortcut"],
+            "codexhost shortcut install|remove|status [--json]\n  codexhost shortcut install|remove --windows-taskbar",
+        ),
         (&["console"], "codexhost console"),
         (&["update"], "codexhost update"),
         (&["desktop-screenshot"], "codexhost desktop-screenshot"),

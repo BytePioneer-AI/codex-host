@@ -500,6 +500,13 @@ pub fn discover_codex_desktop() -> Result<DesktopInstallation, PlatformError> {
     discover_registered_codex_desktop()
 }
 
+#[cfg(target_os = "windows")]
+pub(super) fn registered_desktop_icon() -> Result<PathBuf, PlatformError> {
+    Ok(discover_installed_windows_package()?
+        .install_root
+        .join(r"app\resources\chatgpt-app-light.ico"))
+}
+
 /// Discover the current user's registered Store installation, ignoring overrides.
 #[cfg(target_os = "windows")]
 pub fn discover_registered_codex_desktop() -> Result<DesktopInstallation, PlatformError> {

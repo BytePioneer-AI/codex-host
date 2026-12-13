@@ -14,6 +14,21 @@
 
 ## 一、先建立分层模型
 
+### Windows 直启的 ChatGPT 任务栏图标偏小或显示白纸
+
+使用 Windows 安装版且通过 WindowsDirect 直启官方客户端时，可以在安装目录的 `bin` 下运行：
+
+```powershell
+.\codexhost.exe shortcut install --windows-taskbar
+```
+
+这会在当前用户的开始菜单添加 `ChatGPT (codexhost)`，指向原有的 `codexhost-start.exe`，沿用启动偏好。
+图标从当前商店包复制到本地固定路径，旧包被清理后仍可读取。完全退出官方客户端，按原方式重新打开后查看效果。
+该选项默认关闭，不会修改独立壳、现有快捷方式或任务栏固定项。
+
+Windows 可能在多个使用 `com.openai.codex` 的快捷方式间选择。普通直启的 ChatGPT 也可能使用此入口，且已有固定项可能仍显示旧图标。
+需要确保经过 CodexHost 时，请从原来的 codexhost 入口启动。撤销时运行 `.\codexhost.exe shortcut remove --windows-taskbar`。
+手动创建的同名快捷方式和修改过的文件会保留。
 ### 打开 External Thread 后侧栏行消失，但详情仍在
 
 先区分存储记录、Desktop 目录条目和行组件订阅。记录未归档、目录仍含 Thread，

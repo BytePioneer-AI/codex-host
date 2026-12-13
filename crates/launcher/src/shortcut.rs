@@ -14,6 +14,10 @@ use crate::installation_layout::is_source_checkout_build;
 use crate::{NPM_LAUNCHER_PATH_ENV, NPM_NODE_PATH_ENV};
 use crate::{NPM_PACKAGE_ROOT_ENV, host_service, startup_record};
 
+pub const USAGE: &str = "codexhost shortcut install|remove|status [--json]\n  \
+    codexhost shortcut install|remove --windows-taskbar\n\
+    Optional WindowsDirect icon for the Windows installer. Shares the unpackaged ChatGPT taskbar group.";
+
 const PROMPT_FILE: &str = "shortcut-prompt-v1.json";
 const PROMPT_VERSION: u8 = 1;
 const NO_PROMPT_ENV: &str = "CODEXHOST_NO_SHORTCUT_PROMPT";
@@ -227,6 +231,25 @@ pub fn maybe_prompt_on_first_run() {
 }
 
 pub fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
+    #[cfg(target_os = "windows")]
+    if let [action, flag] = arguments
+        && flag == "--windows-taskbar"
+        && matches!(action.as_str(), "install" | "remove")
+    {
+        let shortcut = codexhost_platform::WindowsTaskbarShortcut::new(
+            &windows_start_menu_dir()?,
+            &env::current_exe()?.with_file_name("codexhost-start.exe"),
+        )?;
+        if action == "install" {
+            shortcut.install()?;
+            println!(
+                "Installed ChatGPT (codexhost). Windows may also use this entry for other unpackaged ChatGPT windows."
+            );
+        } else if shortcut.remove()? {
+            println!("Removed the ChatGPT (codexhost) taskbar shortcut.");
+        }
+        return Ok(());
+    }
     let data_dir = startup_record::data_directory().ok_or("User data directory is unavailable")?;
     match arguments {
         [action] if action == "install" => {
@@ -273,7 +296,7 @@ pub fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
             println!("{}", status.to_json());
             Ok(())
         }
-        _ => Err("usage: codexhost shortcut install|remove|status [--json]".into()),
+        _ => Err(format!("usage: {USAGE}").into()),
     }
 }
 
@@ -568,18 +591,21 @@ fn windows_shortcut_paths() -> Result<Vec<PathBuf>, Box<dyn Error>> {
         let profile = env::var_os("USERPROFILE").ok_or("USERPROFILE is unavailable")?;
         PathBuf::from(profile).join("Desktop")
     };
-    let start_menu = if let Some(override_dir) = env::var_os(WINDOWS_START_MENU_DIR_ENV)
-        && !override_dir.is_empty()
-    {
-        PathBuf::from(override_dir)
-    } else {
-        let appdata = env::var_os("APPDATA").ok_or("APPDATA is unavailable")?;
-        PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs")
-    };
     Ok(vec![
         desktop.join("codexhost.lnk"),
-        start_menu.join("codexhost.lnk"),
+        windows_start_menu_dir()?.join("codexhost.lnk"),
     ])
+}
+
+#[cfg(target_os = "windows")]
+fn windows_start_menu_dir() -> Result<PathBuf, Box<dyn Error>> {
+    if let Some(override_dir) = env::var_os(WINDOWS_START_MENU_DIR_ENV)
+        && !override_dir.is_empty()
+    {
+        return Ok(PathBuf::from(override_dir));
+    }
+    let appdata = env::var_os("APPDATA").ok_or("APPDATA is unavailable")?;
+    Ok(PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs"))
 }
 
 #[cfg(any(target_os = "windows", test))]

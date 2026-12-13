@@ -336,6 +336,7 @@ const USAGE: &str = "usage:
   codexhost status
   codexhost autostart on|off|status
   codexhost shortcut install|remove|status [--json]
+  codexhost shortcut install|remove --windows-taskbar
   codexhost macos-signing status|setup|remove [--app <path>] [--json]
   codexhost console
   codexhost update

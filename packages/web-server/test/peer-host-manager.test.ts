@@ -60,9 +60,11 @@ import {
 } from "../src/peer-thread-links.ts";
 import { RequestTrust } from "../src/request-trust.ts";
 import { deliverRemoteInput, readRemoteThreadStatus } from "../src/remote-session-delivery.ts";
+import { serveChClientGateway } from "../src/ch-client-gateway.ts";
 import { DataDir } from "../src/store.ts";
 import { Workspaces } from "../src/workspaces.ts";
 import { EventHub, RpcError, RpcRegistry, StreamRegistry } from "../src/transport.ts";
+import { FakeChChannel } from "./support/ch-channel.ts";
 it("normalizes credential links, enforces SSRF host policy, and classifies LAN/Tailscale/Relay", () => {
   for (const [host, kind] of [
     ["100.64.0.1", "tailscale"],
@@ -3878,4 +3880,128 @@ it("maps -32601 list_turns is not supported yet to remote/unsupported while pres
       err.message === "method not found" &&
       (err.details as { hostCode?: unknown }).hostCode === -32601,
   );
+});
+
+it("immediately refreshes peer manifest defaultHarnessId when last-used workspace Harness changes", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "peer-last-harness-sync-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repoDir = join(root, "repo");
+  mkdirSync(repoDir);
+
+  const host = new FakeChChannel();
+  const ws = new Workspaces(new DataDir(join(root, "peer-data")), root);
+  const { workspace } = ws.create(repoDir);
+  ws.setHarnessSelection(workspace.workspaceId, { mode: "last" });
+  ws.rememberHarness(workspace.workspaceId, "codex");
+
+  const peerRpc = new RpcRegistry();
+  ws.register(peerRpc, new StreamRegistry());
+  const token = "last-harness-sync-token";
+  let manifestFetches = 0;
+
+  const server = createServer(async (req, res) => {
+    if (req.headers.authorization !== `Bearer ${token}`) {
+      res.writeHead(401).end();
+      return;
+    }
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (url.pathname.startsWith("/api/ch/")) {
+      await serveChClientGateway(host, req, res, {
+        authenticated: true,
+        subscribeLocalWorkspaces: (listener) => ws.onLocalChange(listener),
+      });
+      return;
+    }
+    if (url.pathname.startsWith("/api/peer/v1/")) {
+      if (req.method === "GET" && url.pathname === "/api/peer/v1/manifest") {
+        manifestFetches += 1;
+      }
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk as Uint8Array));
+      const body = chunks.length
+        ? (JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown)
+        : {};
+      const reply = await peerEndpoint(
+        req.method ?? "GET",
+        url,
+        body,
+        ws,
+        peerRpc,
+        host.epoch,
+        "1",
+      );
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(reply));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const store = new PeerHostStore(new DataDir(join(root, "hub-data")));
+  const events = new EventHub("peer-last-harness-sync");
+  const manager = new PeerHostManager(store, async () => [], events, { allowLoopback: true });
+  t.after(() => manager.close());
+  const hubRpc = new RpcRegistry();
+  manager.register(hubRpc);
+  const added = await hubRpc.dispatch(
+    methods.add,
+    { args: { connectionUrl: `${origin}/#token=${token}`, name: "Peer" } },
+    { local: true, credential: "local", release() {} },
+  );
+  assert.equal(added.ok, true);
+  const hostId = (added.value as { peer: { hostId: string } }).peer.hostId;
+  await manager.waitForInitialConnection(hostId);
+
+  const projectDefaultHarness = () =>
+    manager.hosts().find((h) => h.hostId === hostId)?.projects[0]?.defaultHarnessId;
+  assert.equal(projectDefaultHarness(), "codex");
+
+  const waitForDefaultHarness = (expected: string) =>
+    new Promise<void>((resolveWait, rejectWait) => {
+      const timer = setTimeout(() => {
+        rejectWait(
+          new Error(
+            `Timed out waiting for defaultHarnessId=${expected}; got ${String(projectDefaultHarness())}`,
+          ),
+        );
+      }, 2000);
+      manager.onChange = (changedHostId) => {
+        if (changedHostId === hostId && projectDefaultHarness() === expected) {
+          clearTimeout(timer);
+          resolveWait();
+        }
+      };
+      if (projectDefaultHarness() === expected) {
+        clearTimeout(timer);
+        resolveWait();
+      }
+    });
+
+  // Updating lastHarnessId while selection.mode === "last" must push projects-changed immediately.
+  const fetchesBefore = manifestFetches;
+  const switchedToClaude = waitForDefaultHarness("claude-code");
+  ws.rememberHarness(workspace.workspaceId, "claude-code");
+  await switchedToClaude;
+  assert.ok(manifestFetches > fetchesBefore);
+
+  // Switching to manual mode pushes the manual Harness, and subsequent rememberHarness calls
+  // do not emit redundant local workspace changes because manifest defaultHarnessId is unaffected.
+  const switchedToManual = waitForDefaultHarness("codex");
+  ws.setHarnessSelection(workspace.workspaceId, { mode: "manual", harnessId: "codex" });
+  await switchedToManual;
+
+  let localNotifications = 0;
+  const stopListening = ws.onLocalChange(() => {
+    localNotifications += 1;
+  });
+  t.after(stopListening);
+  ws.rememberHarness(workspace.workspaceId, "gemini");
+  assert.equal(localNotifications, 0);
+  assert.equal(projectDefaultHarness(), "codex");
 });

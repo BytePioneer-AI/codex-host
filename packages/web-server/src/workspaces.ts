@@ -1453,6 +1453,7 @@ export class Workspaces {
     const current = this.harnessPreference(workspaceId);
     if (current.lastHarnessId === harnessId) return;
     this.saveHarnessPreference(workspaceId, { ...current, lastHarnessId: harnessId });
+    if (current.selection.mode === "last") this.notifyLocalChange();
   }
 
   removeHarnessPreference(workspaceId: string): void {

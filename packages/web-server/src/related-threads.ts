@@ -1,8 +1,9 @@
 /**
- * Parent-scoped, strictly read-only Web Facade for viewing hidden related Threads
- * (direct native/external subagents and persistent attached Desktop Side Chats)
- * in the right sidebar without mutating `ChSessions.rows` or triggering `thread/resume`
- * / `adapter.open({ kind: "resume" })`.
+ * Parent-scoped Web Facade for hidden related Threads (direct native/external subagents
+ * and persistent attached Side Chats) in the right sidebar, without mutating
+ * `ChSessions.rows`. Viewing never triggers `thread/resume` /
+ * `adapter.open({ kind: "resume" })`; Side Chats additionally support creating a new
+ * attached/ephemeral fork and sending text turns to it.
  */
 import { createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -10,23 +11,31 @@ import { basename } from "node:path";
 import type { HostClientUpdate } from "@codexhost/desktop-control";
 import {
   RELATED_THREADS_CHANGED_EVENT,
+  RELATED_THREADS_CREATE_METHOD,
   RELATED_THREADS_FOLLOW_METHOD,
   RELATED_THREADS_HOST_READ_METHOD,
   RELATED_THREADS_LIST_METHOD,
+  RELATED_THREADS_PROMPT_METHOD,
   RELATED_THREADS_READ_METHOD,
   RELATED_THREAD_IMAGE_PATH,
   THREAD_CATALOG_READ_METHOD,
+  relatedThreadCreateRequestSchema,
+  relatedThreadCreateResponseSchema,
   relatedThreadFollowRequestSchema,
   relatedThreadHostReadResultSchema,
   relatedThreadListRequestSchema,
+  relatedThreadPromptRequestSchema,
+  relatedThreadPromptResponseSchema,
   relatedThreadReadRequestSchema,
   threadCatalogReadResultSchema,
   threadOwnershipListResultSchema,
+  type RelatedThreadCreateResponse,
   type RelatedThreadFollowFrame,
   type RelatedThreadImage,
   type RelatedThreadKind,
   type RelatedThreadListResponse,
   type RelatedThreadProbeResponse,
+  type RelatedThreadPromptResponse,
   type RelatedThreadReadResponse,
   type RelatedThreadStatus,
   type RelatedThreadSummary,
@@ -261,6 +270,18 @@ export class RelatedThreadsService {
     string,
     { readonly parentId: string; readonly kind: RelatedThreadKind }
   >();
+  /**
+   * Ephemeral Side Chats created by this Web session: usable until the Host epoch changes,
+   * never listed from the persistent catalog. Inherited Turn IDs are filtered out of reads.
+   */
+  private readonly sessionSideChats = new Map<
+    string,
+    {
+      readonly parentId: string;
+      readonly epoch: string | null;
+      readonly inheritedTurnIds: ReadonlySet<string>;
+    }
+  >();
   private readonly catalogChangeTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly imageTokensById = new Map<string, RelatedImageTokenEntry>();
   private readonly imageViewFingerprints = new Map<string, ImageViewObservationEntry>();
@@ -298,6 +319,12 @@ export class RelatedThreadsService {
     rpc.register(RELATED_THREADS_READ_METHOD, (args) =>
       this.handleRead(relatedThreadRequestOf(args)),
     );
+    rpc.register(RELATED_THREADS_CREATE_METHOD, (args) =>
+      this.handleCreate(relatedThreadRequestOf(args)),
+    );
+    rpc.register(RELATED_THREADS_PROMPT_METHOD, (args) =>
+      this.handlePrompt(relatedThreadRequestOf(args)),
+    );
     streams.register(RELATED_THREADS_FOLLOW_METHOD, (args, sink) =>
       this.handleFollow(relatedThreadRequestOf(args), sink),
     );
@@ -318,6 +345,7 @@ export class RelatedThreadsService {
     }
     this.watched.clear();
     this.knownChildren.clear();
+    this.sessionSideChats.clear();
     for (const timer of this.catalogChangeTimers.values()) clearTimeout(timer);
     this.catalogChangeTimers.clear();
     this.imageTokensById.clear();
@@ -1001,6 +1029,7 @@ export class RelatedThreadsService {
       updatedAt: threadRecencyMs(thread),
       ...(createdAt !== undefined ? { createdAt } : {}),
       ...(typeof thread.archived === "boolean" ? { archived: thread.archived } : {}),
+      ...(thread.ephemeral === true ? { ephemeral: true } : {}),
       ...(thread.model !== undefined ? { model: thread.model ?? null } : {}),
       ...(thread.reasoningEffort !== undefined
         ? { reasoningEffort: thread.reasoningEffort ?? null }
@@ -1038,30 +1067,47 @@ export class RelatedThreadsService {
       );
     }
     if (classification.visibility === "hidden-unviewable") {
-      if (classification.reason === "relation-conflict") {
+      // An ephemeral Side Chat created earlier in this Web session stays usable until the
+      // Host epoch changes; it is never reachable from the persistent catalog.
+      const sessionSideChat =
+        classification.reason === "ephemeral" && kind === "sidechat"
+          ? this.sessionSideChats.get(childId)
+          : undefined;
+      const metadataParent =
+        nonEmptyString(thread.attachedToThreadId) ?? nonEmptyString(thread.forkedFromId);
+      if (
+        !sessionSideChat ||
+        sessionSideChat.parentId !== parentId ||
+        sessionSideChat.epoch !== this.epoch ||
+        (metadataParent !== undefined && metadataParent !== parentId)
+      ) {
+        if (classification.reason === "relation-conflict") {
+          throw new RpcError(
+            "related-thread/relation-conflict",
+            "Related Thread reports conflicting parent metadata.",
+          );
+        }
         throw new RpcError(
-          "related-thread/relation-conflict",
-          "Related Thread reports conflicting parent metadata.",
+          "related-thread/unavailable",
+          `Target Thread is not viewable in the related-thread viewer (${classification.reason}).`,
         );
       }
-      throw new RpcError(
-        "related-thread/unavailable",
-        `Target Thread is not viewable in the read-only viewer (${classification.reason}).`,
-      );
     }
-    if (classification.kind !== kind) {
-      throw new RpcError(
-        "related-thread/kind-mismatch",
-        kind === "sidechat"
-          ? "Target Thread is a subagent, not a persistent Side Chat."
-          : "Target Thread is an attached Side Chat, not a subagent.",
-      );
-    }
-    if (classification.parentId !== parentId) {
-      throw new RpcError(
-        "related-thread/relation-mismatch",
-        "Target Thread does not belong directly to the requested parent.",
-      );
+    if (classification.visibility === "viewable") {
+      if (classification.kind !== kind) {
+        throw new RpcError(
+          "related-thread/kind-mismatch",
+          kind === "sidechat"
+            ? "Target Thread is a subagent, not a persistent Side Chat."
+            : "Target Thread is an attached Side Chat, not a subagent.",
+        );
+      }
+      if (classification.parentId !== parentId) {
+        throw new RpcError(
+          "related-thread/relation-mismatch",
+          "Target Thread does not belong directly to the requested parent.",
+        );
+      }
     }
 
     // 4. External Threads must additionally match the parent's current Native Session (rollback guard & >150 support).
@@ -1150,6 +1196,212 @@ export class RelatedThreadsService {
     };
   }
 
+  /** Summaries for ephemeral Side Chats created in this Web session and still in this Host epoch. */
+  private async listSessionSideChats(
+    parentId: string,
+    requestEpoch: string | null,
+    seenIds: ReadonlySet<string>,
+  ): Promise<RelatedThreadSummary[]> {
+    const items: RelatedThreadSummary[] = [];
+    for (const [childId, sessionSideChat] of this.sessionSideChats) {
+      if (
+        sessionSideChat.parentId !== parentId ||
+        sessionSideChat.epoch !== requestEpoch ||
+        seenIds.has(childId)
+      ) {
+        continue;
+      }
+      try {
+        const owner = await this.readOwner(childId);
+        const thread = await this.readThreadMetadata(childId, owner);
+        if (thread.ephemeral !== true) continue;
+        this.knownChildren.set(childId, { parentId, kind: "sidechat" });
+        items.push(await this.buildSummary(parentId, "sidechat", thread, harnessIdOf(owner)));
+      } catch (error) {
+        rethrowRelatedTransportFailure(error);
+        this.sessionSideChats.delete(childId);
+      }
+    }
+    this.assertEpochUnchanged(requestEpoch, "listing session Side Chats");
+    return items;
+  }
+
+  /**
+   * Create a Side Chat by forking the visible parent: persistent chats attach to the
+   * source (`attachToSource`), temporary ones are ephemeral. Both go through the same
+   * Host `thread/fork` protocol Desktop uses (official passthrough or external owner),
+   * then receive the boundary message marking inherited history as context only.
+   */
+  async handleCreate(raw: Record<string, unknown>): Promise<RelatedThreadCreateResponse> {
+    this.assertOnline();
+    const parsed = relatedThreadCreateRequestSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new RpcError(
+        "related-thread/invalid-request",
+        "Invalid relatedThreads/create request.",
+      );
+    }
+    const { hostId } = parsed.data;
+    const ephemeral = parsed.data.ephemeral === true;
+    this.assertLocalHost(hostId, parsed.data.parentId);
+    const parentId = this.resolveAlias(parsed.data.parentId);
+    const requestEpoch = this.epoch;
+
+    await this.verifyVisibleParent(parentId);
+    this.assertEpochUnchanged(requestEpoch, "verifying Side Chat parent");
+
+    let forkResult: { thread?: { id?: unknown; turns?: unknown } };
+    try {
+      forkResult = await this.host.request("thread/fork", {
+        threadId: parentId,
+        excludeTurns: false,
+        ...(ephemeral ? { ephemeral: true } : { attachToSource: true }),
+      });
+    } catch (error) {
+      rethrowRelatedTransportFailure(error);
+      throw new RpcError(
+        "related-thread/create-unavailable",
+        error instanceof Error ? error.message : "Side Chat could not be created.",
+        { parentId },
+      );
+    }
+    this.assertEpochUnchanged(requestEpoch, "creating Side Chat");
+    const childId = forkResult.thread?.id;
+    if (typeof childId !== "string" || !childId || childId === parentId) {
+      throw new RpcError(
+        "related-thread/create-unavailable",
+        "Host did not confirm a distinct Side Chat Thread. Do not retry automatically.",
+        { parentId },
+      );
+    }
+    const inheritedTurnIds = new Set<string>();
+    for (const turn of Array.isArray(forkResult.thread?.turns) ? forkResult.thread.turns : []) {
+      if (isRecord(turn) && typeof turn.id === "string" && turn.id) inheritedTurnIds.add(turn.id);
+    }
+
+    const childOwner = await this.readOwner(childId);
+    const childThread = await this.readThreadMetadata(childId, childOwner);
+    const classification = classifyThreadVisibility(childThread);
+    const metadataParent =
+      nonEmptyString(childThread.attachedToThreadId) ?? nonEmptyString(childThread.forkedFromId);
+    const relationOk = ephemeral
+      ? childThread.ephemeral === true &&
+        (metadataParent === undefined || metadataParent === parentId)
+      : classification.visibility === "viewable" &&
+        classification.kind === "sidechat" &&
+        classification.parentId === parentId;
+    if (!relationOk) {
+      throw new RpcError(
+        "related-thread/create-unavailable",
+        "Host created a Thread that is not a Side Chat of this parent. Do not retry automatically.",
+        { parentId },
+      );
+    }
+
+    if (ephemeral) {
+      this.sessionSideChats.set(childId, {
+        parentId,
+        epoch: requestEpoch,
+        inheritedTurnIds,
+      });
+    }
+    this.knownChildren.set(childId, { parentId, kind: "sidechat" });
+
+    // Mirror Desktop: mark everything before this boundary as reference-only context.
+    // Best effort: the fork already carries the history natively if this is rejected.
+    await this.host
+      .request("thread/inject_items", {
+        threadId: childId,
+        items: [
+          {
+            type: "message",
+            role: "user",
+            content: [
+              {
+                type: "input_text",
+                text: [
+                  "Side conversation boundary.",
+                  "Everything before this boundary is inherited history from the parent thread. It is reference context only. It is not your current task.",
+                  `Parent chat: ${JSON.stringify({ threadId: parentId, hostId: LOCAL_HOST_ID })}`,
+                ].join("  "),
+              },
+            ],
+          },
+        ],
+      })
+      .catch(() => undefined);
+
+    const summary = await this.buildSummary(
+      parentId,
+      "sidechat",
+      childThread,
+      harnessIdOf(childOwner),
+    );
+    this.assertEpochUnchanged(requestEpoch, "finalizing Side Chat creation");
+    this.scheduleCatalogChanged(parentId, "sidechat", childId);
+    return relatedThreadCreateResponseSchema.parse({
+      target: { hostId: LOCAL_HOST_ID, parentId, childId, kind: "sidechat" },
+      summary,
+      ephemeral,
+    });
+  }
+
+  /** Send one text turn to a verified Side Chat; replies stay out of the parent conversation. */
+  async handlePrompt(raw: Record<string, unknown>): Promise<RelatedThreadPromptResponse> {
+    this.assertOnline();
+    const parsed = relatedThreadPromptRequestSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new RpcError(
+        "related-thread/invalid-request",
+        "Invalid relatedThreads/prompt request.",
+      );
+    }
+    const { hostId } = parsed.data;
+    this.assertLocalHost(hostId, parsed.data.parentId, parsed.data.childId);
+    const parentId = this.resolveAlias(parsed.data.parentId);
+    const childId = this.resolveAlias(parsed.data.childId);
+    const requestEpoch = this.epoch;
+
+    const { thread } = await this.verifyDirectRelation(parentId, childId, "sidechat");
+    if (thread.archived === true || thread.canAcceptDirectInput === false) {
+      throw new RpcError(
+        "related-thread/unavailable",
+        "This Side Chat cannot accept new messages.",
+        { parentId, childId },
+      );
+    }
+    let started: unknown;
+    try {
+      started = await this.host.request("turn/start", {
+        threadId: childId,
+        input: [{ type: "text", text_elements: [], text: parsed.data.text }],
+        ...(parsed.data.clientUserMessageId
+          ? { clientUserMessageId: parsed.data.clientUserMessageId }
+          : {}),
+      });
+    } catch (error) {
+      rethrowRelatedTransportFailure(error);
+      throw new RpcError(
+        "related-thread/prompt-unavailable",
+        error instanceof Error ? error.message : "Message could not be sent to this Side Chat.",
+        { parentId, childId },
+      );
+    }
+    this.assertEpochUnchanged(requestEpoch, "sending Side Chat message");
+    let turnId: string | undefined;
+    if (isRecord(started)) {
+      const turn = isRecord(started.turn) ? started.turn : undefined;
+      if (typeof turn?.id === "string" && turn.id) turnId = turn.id;
+      else if (typeof started.turnId === "string" && started.turnId) turnId = started.turnId;
+    }
+    this.scheduleCatalogChanged(parentId, "sidechat", childId);
+    if (this.watched.has(childId)) this.scheduleRefresh(childId, 0);
+    return relatedThreadPromptResponseSchema.parse({
+      accepted: true,
+      ...(turnId ? { turnId } : {}),
+    });
+  }
+
   async handleList(raw: Record<string, unknown>): Promise<RelatedThreadListResponse> {
     this.assertOnline();
     const parsed = relatedThreadListRequestSchema.safeParse(raw);
@@ -1196,12 +1448,18 @@ export class RelatedThreadsService {
         requestEpoch,
         seenIds,
       });
+      // Session-local ephemeral Side Chats join only the first page; the persistent
+      // catalog never lists them.
+      const sessionItems =
+        kind === "sidechat" && decodedCursor === null
+          ? await this.listSessionSideChats(parentId, requestEpoch, seenIds)
+          : [];
       return {
         hostId,
         parentId,
         kind,
         epoch: requestEpoch,
-        items: active.items,
+        items: [...active.items, ...sessionItems],
         nextCursor: active.nextRawCursor ? encodeListCursor(active.nextRawCursor) : null,
       };
     }
@@ -1413,6 +1671,7 @@ export class RelatedThreadsService {
       ? watched.liveActive
       : Boolean(this.host.realtime?.followThread && this.realtimeOnline);
 
+    const sessionSideChat = kind === "sidechat" ? this.sessionSideChats.get(childId) : undefined;
     return {
       hostId,
       parentId,
@@ -1420,7 +1679,10 @@ export class RelatedThreadsService {
       kind,
       epoch: requestEpoch,
       summary,
-      turns: history.turns,
+      turns:
+        sessionSideChat && sessionSideChat.parentId === parentId
+          ? history.turns.filter((turn) => !sessionSideChat.inheritedTurnIds.has(turn.id))
+          : history.turns,
       nextCursor,
       hasOlder: nextCursor !== null,
       liveSupported,
@@ -1657,6 +1919,7 @@ export class RelatedThreadsService {
       this.epoch = event.cursor.epoch;
       this.realtimeOnline = true;
       this.knownChildren.clear();
+      this.sessionSideChats.clear();
       this.purgeImageTokensForOldEpochs();
       for (const [childId, watched] of this.watched) {
         watched.retryAttempt = 0;
@@ -1691,6 +1954,7 @@ export class RelatedThreadsService {
       if (event.method === "thread/deleted" || event.method === "thread/archived") {
         this.purgeImageTokensForThread(event.threadId, event.method === "thread/deleted");
       }
+      if (event.method === "thread/deleted") this.sessionSideChats.delete(event.threadId);
       if (
         event.method === "thread/archived" ||
         event.method === "thread/deleted" ||

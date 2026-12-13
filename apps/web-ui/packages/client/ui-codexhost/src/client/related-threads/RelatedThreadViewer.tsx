@@ -24,7 +24,7 @@ import { MessageId } from "@deepseek-ai/dsh-llm/brand";
 import { SessionSeq, type SessionEvent } from "@deepseek-ai/dsh-session/types";
 import type {} from "@deepseek-ai/dsh-client-ui-chat/client";
 import { SubagentAvatar } from "./SubagentAvatar.tsx";
-import { readRelatedThread } from "./related-threads-api.ts";
+import { createSideChat, promptSideChat, readRelatedThread } from "./related-threads-api.ts";
 import {
   relatedImageAt,
   rereadRelatedImage,
@@ -419,11 +419,27 @@ function RelatedThreadListView({
     );
   };
 
-  const hasSidechats =
-    sidechats.items.length > 0 ||
-    sidechats.nextCursor !== null ||
-    sidechats.status === "loading" ||
-    sidechats.status === "error";
+  const [creatingSideChat, setCreatingSideChat] = useState<"persistent" | "ephemeral" | null>(null);
+  const [sideChatCreateError, setSideChatCreateError] = useState(false);
+  const createSideChatForParent = async (ephemeral: boolean) => {
+    if (creatingSideChat) return;
+    setCreatingSideChat(ephemeral ? "ephemeral" : "persistent");
+    setSideChatCreateError(false);
+    try {
+      const created = await createSideChat({
+        hostId: "local",
+        parentId: sessionId,
+        kind: "sidechat",
+        ...(ephemeral ? { ephemeral: true } : {}),
+      });
+      store.refreshCatalog(sessionId, "sidechat");
+      onSelect(created.target);
+    } catch {
+      setSideChatCreateError(true);
+    } finally {
+      setCreatingSideChat(null);
+    }
+  };
 
   return (
     <div className={css.listScroll} data-related-thread-list="">
@@ -475,41 +491,74 @@ function RelatedThreadListView({
           )}
         </section>
 
-        {hasSidechats ? (
-          <section className={css.section} data-related-list-section="sidechats">
-            <h2 className={css.sectionHeading}>
-              <span>{t("list.section.sidechats", { count: String(sidechats.items.length) })}</span>
-            </h2>
-            {sidechats.status === "loading" ? (
-              <div className={css.listEmpty}>{t("list.loading")}</div>
-            ) : null}
-            {sidechats.status === "error" ? (
-              <div className={css.listError} role="status">
-                <span>{t("list.sidechatError")}</span>
-                <button
-                  type="button"
-                  className={css.inlineAction}
-                  onClick={() => store.refreshCatalog(sessionId, "sidechat")}
-                >
-                  {t("list.retry")}
-                </button>
-              </div>
-            ) : null}
-            <div className={css.rowList}>
-              {sidechats.items.map((item) => renderRow(item, isActiveRelatedStatus(item.status)))}
+        <section className={css.section} data-related-list-section="sidechats">
+          <h2 className={css.sectionHeading}>
+            <span>{t("list.section.sidechats", { count: String(sidechats.items.length) })}</span>
+          </h2>
+          <div className={css.sidechatCreateRow}>
+            <button
+              type="button"
+              className={css.createSideChatButton}
+              disabled={creatingSideChat !== null}
+              onClick={() => void createSideChatForParent(false)}
+            >
+              <IconNewChatOutlineRegular size={14} />
+              <span>
+                {creatingSideChat === "persistent" ? t("list.loading") : t("list.newSideChat")}
+              </span>
+            </button>
+            <button
+              type="button"
+              className={css.createSideChatButton}
+              disabled={creatingSideChat !== null}
+              onClick={() => void createSideChatForParent(true)}
+            >
+              <span>
+                {creatingSideChat === "ephemeral"
+                  ? t("list.loading")
+                  : t("list.newEphemeralSideChat")}
+              </span>
+            </button>
+          </div>
+          {sideChatCreateError ? (
+            <div className={css.listError} role="status">
+              <span>{t("list.sidechatCreateError")}</span>
             </div>
-            {sidechats.nextCursor ? (
+          ) : null}
+          {sidechats.status === "loading" ? (
+            <div className={css.listEmpty}>{t("list.loading")}</div>
+          ) : null}
+          {sidechats.status === "error" ? (
+            <div className={css.listError} role="status">
+              <span>{t("list.sidechatError")}</span>
               <button
                 type="button"
-                className={css.loadMore}
-                disabled={sidechats.loadingMore}
-                onClick={() => store.loadMoreCatalog(sessionId, "sidechat")}
+                className={css.inlineAction}
+                onClick={() => store.refreshCatalog(sessionId, "sidechat")}
               >
-                {sidechats.loadingMore ? t("list.loading") : t("list.loadMore")}
+                {t("list.retry")}
               </button>
-            ) : null}
-          </section>
-        ) : null}
+            </div>
+          ) : null}
+          {sidechats.items.length === 0 &&
+          sidechats.status !== "loading" &&
+          sidechats.status !== "error" ? (
+            <div className={css.listEmpty}>{t("list.empty.sidechats")}</div>
+          ) : null}
+          <div className={css.rowList}>
+            {sidechats.items.map((item) => renderRow(item, isActiveRelatedStatus(item.status)))}
+          </div>
+          {sidechats.nextCursor ? (
+            <button
+              type="button"
+              className={css.loadMore}
+              disabled={sidechats.loadingMore}
+              onClick={() => store.loadMoreCatalog(sessionId, "sidechat")}
+            >
+              {sidechats.loadingMore ? t("list.loading") : t("list.loadMore")}
+            </button>
+          ) : null}
+        </section>
       </div>
     </div>
   );
@@ -669,6 +718,34 @@ function RelatedThreadDetailView({
   );
   const metaText = metaParts.join(" · ");
 
+  const [sideChatDraft, setSideChatDraft] = useState("");
+  const [sideChatSending, setSideChatSending] = useState(false);
+  const [sideChatSendError, setSideChatSendError] = useState(false);
+  const sendSideChatMessage = async () => {
+    const text = sideChatDraft.trim();
+    if (!text || sideChatSending) return;
+    setSideChatSending(true);
+    setSideChatSendError(false);
+    try {
+      await promptSideChat({
+        hostId: target.hostId,
+        parentId: target.parentId,
+        childId: target.childId,
+        kind: "sidechat",
+        text,
+        ...(typeof globalThis.crypto?.randomUUID === "function"
+          ? { clientUserMessageId: globalThis.crypto.randomUUID() }
+          : {}),
+      });
+      setSideChatDraft("");
+      await store.refreshViewer(target).catch(() => undefined);
+    } catch {
+      setSideChatSendError(true);
+    } finally {
+      setSideChatSending(false);
+    }
+  };
+
   const isTerminalUnavailable =
     snapshot.status === "unavailable" ||
     snapshot.status === "error" ||
@@ -747,6 +824,9 @@ function RelatedThreadDetailView({
             {metaText}
           </span>
         ) : null}
+        {target.kind === "sidechat" && summary?.ephemeral ? (
+          <span className={css.detailMeta}>{t("viewer.sidechatTemporary")}</span>
+        ) : null}
       </div>
 
       {isTerminalUnavailable ? (
@@ -811,6 +891,49 @@ function RelatedThreadDetailView({
           })}
         </div>
       )}
+
+      {target.kind === "sidechat" && !isTerminalUnavailable ? (
+        <form
+          className={css.sidechatComposer}
+          data-related-sidechat-composer=""
+          onSubmit={(event) => {
+            event.preventDefault();
+            void sendSideChatMessage();
+          }}
+        >
+          {sideChatSendError ? (
+            <div className={css.composerError} role="status">
+              {t("viewer.sidechatComposer.error")}
+            </div>
+          ) : null}
+          <div className={css.sidechatComposerRow}>
+            <textarea
+              className={css.sidechatComposerInput}
+              value={sideChatDraft}
+              rows={2}
+              placeholder={t("viewer.sidechatComposer.placeholder")}
+              aria-label={t("viewer.sidechatComposer.placeholder")}
+              disabled={sideChatSending}
+              onChange={(event) => setSideChatDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  void sendSideChatMessage();
+                }
+              }}
+            />
+            <button
+              type="submit"
+              className={css.sidechatComposerSend}
+              disabled={sideChatSending || sideChatDraft.trim().length === 0}
+            >
+              {sideChatSending
+                ? t("viewer.sidechatComposer.sending")
+                : t("viewer.sidechatComposer.send")}
+            </button>
+          </div>
+        </form>
+      ) : null}
     </>
   );
 }

@@ -73,6 +73,7 @@ const OFFICIAL_METHODS: Readonly<Record<string, "native" | "host">> = {
   [NATIVE_CODEX_GOAL_METHOD]: "native",
   "thread/resume": "native",
   "thread/fork": "native",
+  "thread/inject_items": "native",
   "thread/revert": "native",
   "thread/turns/list": "native",
   "thread/items/list": "native",

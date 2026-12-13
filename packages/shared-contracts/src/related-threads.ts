@@ -1,9 +1,11 @@
 import { z } from "zod";
 export {
   RELATED_THREADS_CHANGED_EVENT,
+  RELATED_THREADS_CREATE_METHOD,
   RELATED_THREADS_FOLLOW_METHOD,
   RELATED_THREADS_HOST_READ_METHOD,
   RELATED_THREADS_LIST_METHOD,
+  RELATED_THREADS_PROMPT_METHOD,
   RELATED_THREADS_READ_METHOD,
   RELATED_THREAD_HIDDEN_ERROR_CODE,
   RELATED_THREAD_IMAGE_PATH,
@@ -58,6 +60,7 @@ export const relatedThreadSummarySchema = z.object({
   updatedAt: z.number().finite(),
   createdAt: z.number().finite().optional(),
   archived: z.boolean().optional(),
+  ephemeral: z.boolean().optional(),
   model: z.string().nullable().optional(),
   reasoningEffort: z.string().nullable().optional(),
   agentNickname: z.string().nullable().optional(),
@@ -299,6 +302,38 @@ export const relatedThreadHostReadResultSchema = z.union([
   }),
 ]);
 export type RelatedThreadHostReadResult = z.infer<typeof relatedThreadHostReadResultSchema>;
+
+export const relatedThreadCreateRequestSchema = z.object({
+  hostId: z.string().min(1),
+  parentId: z.string().min(1),
+  kind: z.literal("sidechat"),
+  /** Temporary Side Chats last only for the current Web session; the default stays attached to the source. */
+  ephemeral: z.boolean().optional(),
+});
+export type RelatedThreadCreateRequest = z.infer<typeof relatedThreadCreateRequestSchema>;
+
+export const relatedThreadCreateResponseSchema = z.object({
+  target: relatedThreadTargetSchema,
+  summary: relatedThreadSummarySchema,
+  ephemeral: z.boolean(),
+});
+export type RelatedThreadCreateResponse = z.infer<typeof relatedThreadCreateResponseSchema>;
+
+export const relatedThreadPromptRequestSchema = z.object({
+  hostId: z.string().min(1),
+  parentId: z.string().min(1),
+  childId: z.string().min(1),
+  kind: z.literal("sidechat"),
+  text: z.string().trim().min(1).max(32_768),
+  clientUserMessageId: z.string().min(1).max(128).optional(),
+});
+export type RelatedThreadPromptRequest = z.infer<typeof relatedThreadPromptRequestSchema>;
+
+export const relatedThreadPromptResponseSchema = z.object({
+  accepted: z.literal(true),
+  turnId: z.string().min(1).optional(),
+});
+export type RelatedThreadPromptResponse = z.infer<typeof relatedThreadPromptResponseSchema>;
 
 export const relatedThreadFollowRequestSchema = z.object({
   hostId: z.string().min(1),

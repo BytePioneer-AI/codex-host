@@ -189,6 +189,7 @@ export const CLIENT_CHANNEL_METHODS = [
   NATIVE_CODEX_GOAL_METHOD,
   "thread/resume",
   "thread/fork",
+  "thread/inject_items",
   "thread/turns/list",
   "thread/revert",
   "thread/items/list",

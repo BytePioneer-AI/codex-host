@@ -8149,13 +8149,24 @@ export class AppServerHost {
     child: StoredThreadRecordV1,
     target: { parentId: string; kind: "subagent" | "sidechat" },
   ): boolean {
-    if (child.ephemeral || target.parentId === child.hostThreadId) return false;
+    if (target.parentId === child.hostThreadId) return false;
     const visibleParent =
       parent &&
       !parent.archived &&
       !parent.ephemeral &&
       !parent.subagent &&
       !parent.attachedToThreadId;
+    if (child.ephemeral) {
+      // Only an ephemeral Side Chat forked from this parent may match; the Web facade
+      // decides session-local usability and never lists ephemeral chats persistently.
+      return (
+        target.kind === "sidechat" &&
+        !child.subagent &&
+        (child.attachedToThreadId === target.parentId ||
+          child.forkSource?.hostThreadId === target.parentId) &&
+        (!parent || Boolean(visibleParent))
+      );
+    }
     if (target.kind === "sidechat") {
       // The Web facade separately verifies the visible parent when it is owned by Codex.
       return child.attachedToThreadId === target.parentId && (!parent || Boolean(visibleParent));

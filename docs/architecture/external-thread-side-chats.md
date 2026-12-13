@@ -37,4 +37,4 @@ Desktop 打开侧边聊天时不指定边界 Turn：持久侧边聊天带 `attac
 
 - 其他 Fork 行为不变：边界 Turn 没有 Native Checkpoint 时返回 `-32080`。最后一个完成的 Turn 没有 Native Checkpoint 时，侧边聊天同样返回 `-32080`。
 - 新增的记录字段读取失败时按缺省处理，不隔离整个 Thread。旧版 Host 会保留这些字段，但会把侧边聊天显示在普通列表中。
-- 独立 Web 与 CodexHost 桌面壳在本机 Host 上通过父会话作用域的 `codexhost/relatedThreads/*`（`kind: "sidechat"`）按需调用 `thread/list({ attachedToThreadId })` 并在右栏只读查看持久侧边聊天（仅展示侧聊自身 Turns，不进入 `ChSessions.rows`、左侧栏或全局 `subagentCatalog`）；`ephemeral: true` 临时侧边聊天继续被排除。
+- 独立 Web 与 CodexHost 桌面壳在本机 Host 上通过父会话作用域的 `codexhost/relatedThreads/*`（`kind: "sidechat"`）按需调用 `thread/list({ attachedToThreadId })` 并在右栏查看持久侧边聊天（仅展示侧聊自身 Turns，不进入 `ChSessions.rows`、左侧栏或全局 `subagentCatalog`）；子代理仍只读。右栏侧边聊天分组可新建持久（`attachToSource`）或临时（`ephemeral: true`）侧边聊天：Web Facade 先核验可见来源，再转发同一 `thread/fork` 协议并注入边界消息，详情页发送文本走 `turn/start`，消息不写进主对话。临时侧边聊天只登记在当前 Web 会话与 Host epoch 内，在此期间可重新打开、发送与读取（按创建时捕获的继承 Turn ID 过滤历史），重启或 epoch 切换后不再可达，也不出现在持久目录列表中。

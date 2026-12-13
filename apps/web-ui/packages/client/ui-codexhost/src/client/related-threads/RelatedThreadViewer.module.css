@@ -185,6 +185,44 @@
   color: var(--dsw-alias-state-error-primary);
 }
 
+.sidechatCreateRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 2px 8px 8px;
+}
+
+.createSideChatButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 4px 10px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: 6px;
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+.createSideChatButton:hover:not(:disabled) {
+  color: var(--dsw-alias-label-primary);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent);
+}
+
+.createSideChatButton:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.createSideChatButton:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .loadMore {
   margin-inline-start: 44px;
   margin-top: 8px;
@@ -316,6 +354,91 @@
   color: var(--dsw-alias-label-secondary);
   font-size: 12px;
   line-height: 18px;
+}
+
+/* ==================== Side Chat Composer ==================== */
+
+.sidechatComposer {
+  flex: none;
+  padding: 8px 12px 12px;
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+  box-sizing: border-box;
+}
+
+.sidechatComposerRow {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.sidechatComposerInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 20px;
+  resize: vertical;
+  box-sizing: border-box;
+}
+
+.sidechatComposerInput:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.sidechatComposerInput:disabled {
+  opacity: 0.6;
+}
+
+.sidechatComposerSend {
+  flex: none;
+  min-height: 36px;
+  padding: 6px 14px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-bg-base);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.sidechatComposerSend:hover:not(:disabled) {
+  opacity: 0.88;
+}
+
+.sidechatComposerSend:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.sidechatComposerSend:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.composerError {
+  padding: 0 2px 8px;
+  color: var(--dsw-alias-state-error-primary);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+@media (pointer: coarse) {
+  .sidechatComposerInput {
+    font-size: 16px;
+  }
+
+  .sidechatComposerSend,
+  .createSideChatButton {
+    min-height: 44px;
+  }
 }
 
 /* ==================== Tab Title & Toast ==================== */

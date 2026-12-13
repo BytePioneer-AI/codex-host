@@ -6,9 +6,11 @@ import { join } from "node:path";
 import { it, type TestContext } from "node:test";
 import { setImmediate as settle, setTimeout as delay } from "node:timers/promises";
 import {
+  RELATED_THREADS_CREATE_METHOD,
   RELATED_THREADS_FOLLOW_METHOD,
   RELATED_THREADS_HOST_READ_METHOD,
   RELATED_THREADS_LIST_METHOD,
+  RELATED_THREADS_PROMPT_METHOD,
   RELATED_THREADS_READ_METHOD,
   RELATED_THREAD_HIDDEN_ERROR_CODE,
   type RelatedThreadBodyUnavailableReason,
@@ -108,6 +110,8 @@ function createMockHost(options?: {
   treeParents?: Record<string, string>;
   onOwnershipRead?: (ids: string[]) => void;
   onHostRead?: (params: Record<string, unknown>) => unknown;
+  /** Allow thread/fork + thread/inject_items + turn/start writes for Side Chat creation tests. */
+  sideChatWrites?: boolean;
 }) {
   const threads = new Map<string, MockHostThread>();
   const requests: Array<{ method: string; params: Record<string, unknown> }> = [];
@@ -150,8 +154,66 @@ function createMockHost(options?: {
   const host: ChHostClient = {
     async request<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
       requests.push({ method, params });
-      if (method === "thread/resume" || method === "turn/start" || method === "turn/interrupt") {
+      if (
+        !options?.sideChatWrites &&
+        (method === "thread/resume" || method === "turn/start" || method === "turn/interrupt")
+      ) {
         throw new Error(`Forbidden write/resume call: ${method}`);
+      }
+      if (options?.sideChatWrites && method === "thread/fork") {
+        const parent = threads.get(String(params.threadId ?? ""));
+        if (!parent) throw new Error("Fork parent not found");
+        const ephemeral = params.ephemeral === true;
+        const childId = `side-created-${threads.size}`;
+        const inherited = [...parent.turns];
+        const row = add(childId, parent.cwd, {
+          owner: parent.owner,
+          harnessId: parent.harnessId,
+          name: "Side chat",
+          preview: "",
+          ephemeral,
+          forkedFromId: String(params.threadId),
+          ...(params.attachToSource === true
+            ? { attachedToThreadId: String(params.threadId) }
+            : {}),
+          // Attached listing shows only own Turns; ephemeral external history still
+          // carries inherited Turns, which the Web facade filters by captured IDs.
+          turns: ephemeral && parent.owner === "external" ? inherited : [],
+        });
+        return { thread: { ...row, turns: inherited } } as T;
+      }
+      if (options?.sideChatWrites && method === "thread/inject_items") {
+        return {} as T;
+      }
+      if (options?.sideChatWrites && method === "turn/start") {
+        const row = threads.get(String(params.threadId ?? ""));
+        if (!row) throw new Error("Turn thread not found");
+        const input = (params.input as Array<{ type?: string; text?: string }> | undefined) ?? [];
+        const text = input.find((part) => part.type === "text")?.text ?? "";
+        const turnId = `side-turn-${row.turns.length + 1}`;
+        row.turns = [
+          ...row.turns,
+          {
+            id: turnId,
+            status: "completed",
+            startedAt: 1_700_000_200,
+            completedAt: 1_700_000_210,
+            items: [
+              {
+                id: `${turnId}-u`,
+                type: "userMessage",
+                content: [{ type: "text", text }],
+              },
+              {
+                id: `${turnId}-a`,
+                type: "agentMessage",
+                text: "Side answer",
+                phase: "final_answer",
+              },
+            ],
+          },
+        ];
+        return { turn: { id: turnId } } as T;
       }
       if (method === "codexhost/thread/ownership/list") {
         const ids = (params.threadIds as string[] | undefined) ?? [];
@@ -184,7 +246,10 @@ function createMockHost(options?: {
             child.listedUnderParent !== false &&
             (params.kind === "subagent"
               ? child.parentThreadId === params.parentId
-              : child.attachedToThreadId === params.parentId && child.ephemeral !== true);
+              : child.ephemeral === true
+                ? child.attachedToThreadId === params.parentId ||
+                  child.forkedFromId === params.parentId
+                : child.attachedToThreadId === params.parentId);
           return {
             mode: "verifyExternalRelation",
             owner: "external",
@@ -196,7 +261,10 @@ function createMockHost(options?: {
         if (params.mode === "readHistory") {
           assert.equal(Object.hasOwn(params, "threadId"), false);
           const row = threads.get(String(params.childId ?? ""));
-          assert.equal(params.parentId, row?.parentThreadId ?? row?.attachedToThreadId);
+          assert.equal(
+            params.parentId,
+            row?.parentThreadId ?? row?.attachedToThreadId ?? row?.forkedFromId,
+          );
           assert.equal(params.kind, row?.parentThreadId ? "subagent" : "sidechat");
           if (!row || row.owner !== "external") {
             return {
@@ -2360,4 +2428,159 @@ it("includeArchived=true returns both active and archived related threads across
     cursor: Buffer.from(JSON.stringify(legacyArchivedCursor)).toString("base64url"),
   });
   assert.deepEqual(legacy, page2);
+});
+
+it("creates and prompts persistent and ephemeral Side Chats without touching the parent or main list", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-sidechat-create-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const mock = createMockHost({ sideChatWrites: true });
+  const parent = mock.add("parent-1", root, {
+    name: "Parent Thread",
+    turns: [makeTurn("parent-t1", "Parent question", "Parent answer")],
+  });
+  const extParent = mock.add("parent-ext", root, {
+    owner: "external",
+    harnessId: "claude-code",
+    name: "External Parent",
+    turns: [makeTurn("ext-t1", "External question", "External answer")],
+  });
+
+  const rpc = new RpcRegistry();
+  const streams = new CapturingStreams();
+  const events = new EventHub();
+  const related = new RelatedThreadsService({ host: mock.host, debounceMs: 1 });
+  related.register(rpc, streams);
+  t.after(() => related.close());
+
+  // Persistent Side Chat on an official Codex parent: attached fork + boundary + prompt.
+  const created = await rpc.dispatch(RELATED_THREADS_CREATE_METHOD, {
+    args: { hostId: "local", parentId: "parent-1", kind: "sidechat" },
+  });
+  assert.equal(created.ok, true);
+  const createdVal = created.value as {
+    target: { childId: string; parentId: string; kind: string };
+    ephemeral: boolean;
+  };
+  assert.equal(createdVal.target.parentId, "parent-1");
+  assert.equal(createdVal.ephemeral, false);
+  const forkReq = mock.requests.find((r) => r.method === "thread/fork");
+  assert.equal(forkReq?.params.threadId, "parent-1");
+  assert.equal(forkReq?.params.attachToSource, true);
+  const injectReq = mock.requests.find((r) => r.method === "thread/inject_items");
+  assert.equal(injectReq?.params.threadId, createdVal.target.childId);
+  assert.match(JSON.stringify(injectReq?.params.items), /Side conversation boundary/u);
+
+  const prompted = await rpc.dispatch(RELATED_THREADS_PROMPT_METHOD, {
+    args: {
+      hostId: "local",
+      parentId: "parent-1",
+      childId: createdVal.target.childId,
+      kind: "sidechat",
+      text: "  What did we decide?  ",
+    },
+  });
+  assert.equal(prompted.ok, true);
+  const turnStarts = mock.requests.filter((r) => r.method === "turn/start");
+  assert.equal(turnStarts.length, 1);
+  assert.equal(turnStarts[0]?.params.threadId, createdVal.target.childId);
+  assert.equal(parent.turns.length, 1, "parent conversation must not receive the side message");
+
+  const read = await rpc.dispatch(RELATED_THREADS_READ_METHOD, {
+    args: {
+      hostId: "local",
+      parentId: "parent-1",
+      childId: createdVal.target.childId,
+      kind: "sidechat",
+    },
+  });
+  assert.equal(read.ok, true);
+  const readVal = read.value as RelatedThreadReadResponse;
+  assert.deepEqual(
+    readVal.turns.map((turn) => turn.id),
+    ["side-turn-1"],
+  );
+
+  // The persistent Side Chat lists under its parent but never in ordinary sessions.
+  const list = await rpc.dispatch(RELATED_THREADS_LIST_METHOD, {
+    args: { hostId: "local", parentId: "parent-1", kind: "sidechat" },
+  });
+  assert.deepEqual(
+    (list.value as RelatedThreadListResponse).items.map((item) => item.childId),
+    [createdVal.target.childId],
+  );
+
+  // Ephemeral Side Chat on an external parent: usable this session, inherited turns hidden.
+  const createdEphemeral = await rpc.dispatch(RELATED_THREADS_CREATE_METHOD, {
+    args: { hostId: "local", parentId: "parent-ext", kind: "sidechat", ephemeral: true },
+  });
+  assert.equal(createdEphemeral.ok, true);
+  const ephemeralVal = createdEphemeral.value as {
+    target: { childId: string };
+    ephemeral: boolean;
+  };
+  assert.equal(ephemeralVal.ephemeral, true);
+  const ephemeralFork = mock.requests.filter((r) => r.method === "thread/fork").at(-1);
+  assert.equal(ephemeralFork?.params.ephemeral, true);
+  assert.equal(ephemeralFork?.params.attachToSource, undefined);
+
+  const promptedEphemeral = await rpc.dispatch(RELATED_THREADS_PROMPT_METHOD, {
+    args: {
+      hostId: "local",
+      parentId: "parent-ext",
+      childId: ephemeralVal.target.childId,
+      kind: "sidechat",
+      text: "Temporary question",
+    },
+  });
+  assert.equal(promptedEphemeral.ok, true);
+  assert.equal(extParent.turns.length, 1);
+
+  const readEphemeral = await rpc.dispatch(RELATED_THREADS_READ_METHOD, {
+    args: {
+      hostId: "local",
+      parentId: "parent-ext",
+      childId: ephemeralVal.target.childId,
+      kind: "sidechat",
+    },
+  });
+  assert.equal(readEphemeral.ok, true);
+  assert.deepEqual(
+    (readEphemeral.value as RelatedThreadReadResponse).turns.map((turn) => turn.id),
+    ["side-turn-2"],
+  );
+
+  const ephemeralList = await rpc.dispatch(RELATED_THREADS_LIST_METHOD, {
+    args: { hostId: "local", parentId: "parent-ext", kind: "sidechat" },
+  });
+  assert.deepEqual(
+    (ephemeralList.value as RelatedThreadListResponse).items.map((item) => item.childId),
+    [ephemeralVal.target.childId],
+  );
+
+  // A fresh service (new Web session) can no longer reach the ephemeral Side Chat.
+  const restarted = new RelatedThreadsService({ host: mock.host, debounceMs: 1 });
+  t.after(() => restarted.close());
+  await assert.rejects(
+    restarted.handleRead({
+      hostId: "local",
+      parentId: "parent-ext",
+      childId: ephemeralVal.target.childId,
+      kind: "sidechat",
+    }),
+    (error: unknown) => error instanceof RpcError && error.code === "related-thread/unavailable",
+  );
+
+  // Prompting with the wrong parent is rejected before any turn/start.
+  const beforeTurnStarts = mock.requests.filter((r) => r.method === "turn/start").length;
+  const wrongParent = await rpc.dispatch(RELATED_THREADS_PROMPT_METHOD, {
+    args: {
+      hostId: "local",
+      parentId: "parent-ext",
+      childId: createdVal.target.childId,
+      kind: "sidechat",
+      text: "wrong parent",
+    },
+  });
+  assert.equal(wrongParent.ok, false);
+  assert.equal(mock.requests.filter((r) => r.method === "turn/start").length, beforeTurnStarts);
 });

@@ -1,15 +1,21 @@
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import {
+  RELATED_THREADS_CREATE_METHOD,
   RELATED_THREADS_FOLLOW_METHOD,
   RELATED_THREADS_LIST_METHOD,
+  RELATED_THREADS_PROMPT_METHOD,
   RELATED_THREADS_READ_METHOD,
 } from "@codexhost/shared-contracts/constants";
 import type {
+  RelatedThreadCreateRequest,
+  RelatedThreadCreateResponse,
   RelatedThreadFollowFrame,
   RelatedThreadFollowRequest,
   RelatedThreadListRequest,
   RelatedThreadListResponse,
   RelatedThreadProbeResponse,
+  RelatedThreadPromptRequest,
+  RelatedThreadPromptResponse,
   RelatedThreadReadRequest,
   RelatedThreadReadResponse,
 } from "@codexhost/shared-contracts";
@@ -101,6 +107,30 @@ export function readRelatedThread(
 ): Promise<RelatedThreadReadResponse> {
   return callRelatedRpc<RelatedThreadReadResponse>(
     RELATED_THREADS_READ_METHOD,
+    request as unknown as Record<string, unknown>,
+    signal,
+  );
+}
+
+/** Create a persistent (attached) or temporary (ephemeral) Side Chat for a visible parent. */
+export function createSideChat(
+  request: RelatedThreadCreateRequest,
+  signal?: AbortSignal,
+): Promise<RelatedThreadCreateResponse> {
+  return callRelatedRpc<RelatedThreadCreateResponse>(
+    RELATED_THREADS_CREATE_METHOD,
+    request as unknown as Record<string, unknown>,
+    signal,
+  );
+}
+
+/** Send one text message to a Side Chat; the reply never enters the parent conversation. */
+export function promptSideChat(
+  request: RelatedThreadPromptRequest,
+  signal?: AbortSignal,
+): Promise<RelatedThreadPromptResponse> {
+  return callRelatedRpc<RelatedThreadPromptResponse>(
+    RELATED_THREADS_PROMPT_METHOD,
     request as unknown as Record<string, unknown>,
     signal,
   );

@@ -54,6 +54,45 @@ describe("WorkBuddy product Model metadata", () => {
     }
   });
 
+  it("only supplements a bundled global four-tier CLI with named chat candidates", () => {
+    const chat = {
+      name: "Chat",
+      supportsToolCall: true,
+      maxInputTokens: 1000,
+      maxOutputTokens: 500,
+      credits: "x0.00",
+    };
+    const product = {
+      dataFolderName: ".workbuddy-ai",
+      agents: [
+        { name: "cli", models: ["fast-model", "balanced-model", "primary-model", "deep-model"] },
+        { name: "internal", models: ["internal-only"] },
+      ],
+      models: [
+        { ...chat, id: "extra" },
+        { ...chat, id: "default-model" },
+        { ...chat, id: "internal-only" },
+        { ...chat, id: "disabled", disabled: true },
+        { ...chat, id: "hidden", hidden: true },
+        { ...chat, id: "image", tags: ["text-to-image"] },
+        { id: "media", name: "Media" },
+      ],
+    };
+    expect(parseWorkBuddyProductModels(product, true)).toEqual([
+      { id: "extra", name: "Chat", bundledCandidate: true },
+    ]);
+    expect(parseWorkBuddyProductModels(product)).toEqual([]);
+    expect(parseWorkBuddyProductModels({ ...product, dataFolderName: ".workbuddy" }, true)).toEqual(
+      [],
+    );
+    expect(
+      parseWorkBuddyProductModels(
+        { ...product, agents: [{ name: "cli", models: ["auto"] }] },
+        true,
+      ),
+    ).toEqual([]);
+  });
+
   it("reads only bounded public Model metadata and deduplicates native IDs", () => {
     expect(
       parseWorkBuddyProductModels({

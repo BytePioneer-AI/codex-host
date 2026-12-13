@@ -63,6 +63,7 @@ import {
 import {
   capabilitiesForProfile,
   configuration,
+  openedConfiguration,
   restoreConfiguration,
   selectConfiguration,
 } from "./configuration.js";
@@ -319,7 +320,12 @@ export class CodeBuddySession implements HarnessSession {
           : {}),
       });
       this.#apply(
-        configuration(opened.configOptions, this.profile, record(opened.models).availableModels),
+        await openedConfiguration(
+          opened.configOptions,
+          this.profile,
+          this.environment,
+          record(opened.models).availableModels,
+        ),
         false,
       );
       if (this.input.kind === "create" && this.input.executionPolicy === "unattended-full-access") {
@@ -447,7 +453,14 @@ export class CodeBuddySession implements HarnessSession {
       this.#emit({ type: "session.title.changed", title: update.title });
     }
     if (update.sessionUpdate === "config_option_update" && this.#config) {
-      this.#apply(configuration(update.configOptions, this.profile, this.#config.nativeModels));
+      this.#apply(
+        configuration(
+          update.configOptions,
+          this.profile,
+          this.#config.nativeModels,
+          this.#state.effectiveModel?.id,
+        ),
+      );
     }
     if (
       update.sessionUpdate === "usage_update" &&
@@ -578,6 +591,7 @@ export class CodeBuddySession implements HarnessSession {
       value,
       this.profile,
       this.#configurationRequest(),
+      this.environment,
     );
     this.#assertClient(generation);
     this.#apply(confirmed);
@@ -1025,10 +1039,16 @@ export class CodeBuddySession implements HarnessSession {
       const generation = this.#generation;
       const loaded = await this.#openClient();
       const restored = await restoreConfiguration(
-        configuration(loaded.configOptions, this.profile, record(loaded.models).availableModels),
+        await openedConfiguration(
+          loaded.configOptions,
+          this.profile,
+          this.environment,
+          record(loaded.models).availableModels,
+        ),
         this.#state,
         this.profile,
         this.#configurationRequest(),
+        this.environment,
       );
       this.#assertClient(generation);
       this.#apply(restored);

@@ -7,7 +7,7 @@ import {
   harnessModelCatalogSchema,
 } from "@codexhost/shared-contracts";
 import { workBuddyInvocation } from "./command.js";
-import type { WorkBuddyDistribution } from "./distribution.js";
+import { workBuddyDistributionOfProduct, type WorkBuddyDistribution } from "./distribution.js";
 
 const MAX_PRODUCT_SNAPSHOT_BYTES = 8 * 1024 * 1024;
 const PRODUCT_CONFIG_PATH_ENV = "ACC_PRODUCT_CONFIG_PATH";
@@ -20,6 +20,16 @@ export interface WorkBuddyProductModel {
   id: string;
   name: string;
   credits?: string;
+  bundledCandidate?: boolean;
+}
+
+const tiers = new Set(["fast-model", "balanced-model", "primary-model", "deep-model"]);
+
+export function isTierCatalog(ids: readonly string[]): boolean {
+  const native = new Set(
+    ids.filter((id) => !id.startsWith("custom-local:") && !id.startsWith("custom:")),
+  );
+  return native.size === tiers.size && [...native].every((id) => tiers.has(id));
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -34,7 +44,28 @@ function nonBlank(value: unknown): string | undefined {
   return normalized || undefined;
 }
 
-export function parseWorkBuddyProductModels(value: unknown): WorkBuddyProductModel[] {
+function isBundledChatModel(source: Record<string, unknown>, id: string): boolean {
+  const tags = source.tags ?? [];
+  return (
+    id !== "default-model" &&
+    /^[a-z0-9][a-z0-9._-]*$/iu.test(id) &&
+    !source.disabled &&
+    !source.hidden &&
+    source.supportsToolCall === true &&
+    typeof source.maxInputTokens === "number" &&
+    source.maxInputTokens > 0 &&
+    typeof source.maxOutputTokens === "number" &&
+    source.maxOutputTokens > 0 &&
+    /^x\d+(?:\.\d+)?(?:\s+credits)?$/iu.test(nonBlank(source.credits) ?? "") &&
+    Array.isArray(tags) &&
+    tags.every((tag) => tag === "craft" || tag === "chat")
+  );
+}
+
+export function parseWorkBuddyProductModels(
+  value: unknown,
+  bundledGlobal = false,
+): WorkBuddyProductModel[] {
   const product = record(value);
   const models = product.models;
   const agents = product.agents;
@@ -42,25 +73,46 @@ export function parseWorkBuddyProductModels(value: unknown): WorkBuddyProductMod
   const cli = agents.map(record).find((agent) => nonBlank(agent.name) === "cli");
   if (!Array.isArray(cli?.models)) return [];
   const configuredIds = new Set(cli.models);
+  // The global lite CLI can resolve a user-selected Model by ID even when its
+  // initialization snapshot only lists the four routing tiers. Never widen an
+  // account-specific snapshot or offer media and internal Agent dependencies.
+  const supplemental =
+    bundledGlobal &&
+    workBuddyDistributionOfProduct(product) === "global" &&
+    cli.models.every((id) => typeof id === "string") &&
+    isTierCatalog(cli.models);
+  const internalIds = new Set(
+    agents
+      .map(record)
+      .filter((agent) => agent !== cli)
+      .flatMap((agent) => (Array.isArray(agent.models) ? agent.models : [])),
+  );
   const parsed: WorkBuddyProductModel[] = [];
   const ids = new Set<string>();
   for (const value of models) {
     const source = record(value);
     const id = source.id;
     const name = nonBlank(source.name);
-    if (typeof id !== "string" || !name || !configuredIds.has(id) || ids.has(id)) continue;
+    if (typeof id !== "string" || !name || ids.has(id)) continue;
+    const candidate = !configuredIds.has(id);
+    if (candidate && (!supplemental || internalIds.has(id) || !isBundledChatModel(source, id)))
+      continue;
     try {
       modelRef(id);
     } catch {
       continue;
     }
-    ids.add(id);
     if (name.length > HARNESS_MODEL_LABEL_MAX_LENGTH) continue;
+    ids.add(id);
     const credits = nonBlank(source.credits);
     parsed.push({
       id,
       name,
-      ...(credits && credits.length <= 64 ? { credits } : {}),
+      ...(candidate
+        ? { bundledCandidate: true }
+        : credits && credits.length <= 64
+          ? { credits }
+          : {}),
     });
   }
   return parsed;
@@ -105,7 +157,7 @@ export async function loadWorkBuddyProductModels(
   const fallback = bundledFallbackProductPath(invocation);
   if (!fallback) return [];
   try {
-    return parseWorkBuddyProductModels(await readProductJson(fallback));
+    return parseWorkBuddyProductModels(await readProductJson(fallback), distribution === "global");
   } catch {
     return [];
   }
@@ -128,7 +180,14 @@ export function mergeWorkBuddyProductModels(
       ?.trim()
       .replace(/^x(\d+(?:\.\d+)?)(?:\s+credits)?$/iu, "$1x");
     const rateLabel = /^0+(?:\.0+)?x$/iu.test(creditLabel ?? "") ? "Free" : creditLabel;
-    const annotatedLabel = rateLabel ? `${productModel.name} · ${rateLabel}` : productModel.name;
+    const suffix = productModel.bundledCandidate ? "Bundled" : rateLabel;
+    const duplicate =
+      productModel.bundledCandidate &&
+      productModels.some(
+        (other) => other.id !== productModel.id && other.name === productModel.name,
+      );
+    const name = duplicate ? productModel.id : productModel.name;
+    const annotatedLabel = suffix ? `${name} · ${suffix}` : name;
     models.push({
       ref,
       label:

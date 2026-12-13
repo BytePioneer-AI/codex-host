@@ -20,6 +20,7 @@
 import type { ReactNode } from "react";
 import clsx from "clsx";
 import {
+  delegationMentionMatcher,
   parseDelegationMentionFooter,
   restoreDelegationMentionCarriers,
 } from "@codexhost/shared-contracts/mentions";
@@ -63,8 +64,9 @@ export function projectUserText(
   const ranges = planUserTextRanges(sourceText, sessionLabels, slashNames, webLinks);
   const targets =
     sourceText === text
-      ? unresolvedLabels
-      : parseDelegationMentionFooter(text)?.mentions.map(({ label }) => label);
+      ? unresolvedLabels.map((label) => ({ label }))
+      : parseDelegationMentionFooter(text)?.mentions;
+  const targetAt = targets?.length ? delegationMentionMatcher(sourceText, targets) : undefined;
   const parts: ReactNode[] = [];
   let cursor = 0;
   const pushPlain = (from: number, to: number): void => {
@@ -78,12 +80,7 @@ export function projectUserText(
     if (range.start < cursor) continue;
     const { start: tokenStart, end, label, kind } = range;
     // An unresolved delegation label is literal text, not a file to open.
-    if (
-      kind === "plain" &&
-      label.startsWith("@") &&
-      targets?.some((target) => sourceText.startsWith(target, tokenStart + 1))
-    )
-      continue;
+    if (kind === "plain" && targetAt?.(tokenStart)) continue;
     if (tokenStart > cursor) pushPlain(cursor, tokenStart);
     if (kind === "web" && range.href !== undefined) {
       parts.push(

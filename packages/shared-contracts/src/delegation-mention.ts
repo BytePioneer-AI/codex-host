@@ -324,24 +324,38 @@ interface DelegationMatch {
   mention: DelegationMention;
 }
 
-function matchDelegationMentions({
-  request,
-  mentions,
-}: ParsedDelegationMentionFooter): DelegationMatch[] {
+/** Resolve the longest label first, using the same boundaries for recovery and display. */
+export function delegationMentionMatcher(
+  request: string,
+  mentions: readonly DelegationMention[],
+): (at: number) => DelegationMention | undefined {
   const candidates = [...mentions].sort((a, b) => b.label.length - a.label.length);
-  const matches: DelegationMatch[] = [];
-  for (let at = request.indexOf("@"); at >= 0; at = request.indexOf("@", at + 1)) {
+  return (at) => {
     // Never infer a target from email, a longer identifier, a path, or a Markdown link.
-    if (/[A-Za-z0-9_\\/]/u.test(request[at - 1] ?? "")) continue;
+    if (request[at] !== "@" || /[A-Za-z0-9_\\/]/u.test(request[at - 1] ?? "")) return undefined;
     const mention = candidates.find(({ label }) => request.startsWith(label, at + 1));
-    if (!mention) continue;
+    if (!mention) return undefined;
     const end = at + 1 + mention.label.length;
     if (
       (request[at - 1] === "[" && request.startsWith("](", end)) ||
       (/[A-Za-z0-9]$/u.test(mention.label) && /[A-Za-z0-9_-]/u.test(request[end] ?? "")) ||
       /^[\\/]|^\.[\p{L}\p{N}_]/u.test(request.slice(end, end + 3))
     )
-      continue;
+      return undefined;
+    return mention;
+  };
+}
+
+function matchDelegationMentions({
+  request,
+  mentions,
+}: ParsedDelegationMentionFooter): DelegationMatch[] {
+  const mentionAt = delegationMentionMatcher(request, mentions);
+  const matches: DelegationMatch[] = [];
+  for (let at = request.indexOf("@"); at >= 0; at = request.indexOf("@", at + 1)) {
+    const mention = mentionAt(at);
+    if (!mention) continue;
+    const end = at + 1 + mention.label.length;
     matches.push({ start: at, end, mention });
     at = end - 1;
   }

@@ -627,7 +627,9 @@ jobs:
           ref: ${{ needs.prepare.outputs.automation_sha }}
           path: .release-automation
           persist-credentials: false
-          sparse-checkout: packages/repository-automation
+          sparse-checkout: |
+            packages/repository-automation
+            scripts/release
 
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -706,17 +708,26 @@ jobs:
             exit 1
           fi
 
-          node scripts/release/release-manifest.mjs \
+          RELEASE_EXISTS="false"
+          MANIFEST_PRERELEASE="$PRERELEASE"
+          if EXISTING_PRERELEASE="$(gh release view "$TAG" --repo "${{ github.repository }}" --json isPrerelease --jq .isPrerelease 2>/dev/null)"; then
+            RELEASE_EXISTS="true"
+            if [[ "$EXISTING_PRERELEASE" == "true" || "$EXISTING_PRERELEASE" == "false" ]]; then
+              MANIFEST_PRERELEASE="$EXISTING_PRERELEASE"
+            fi
+          fi
+
+          node .release-automation/scripts/release/release-manifest.mjs \
             --tag "$TAG" \
             --version "$VERSION" \
             --name "codexhost ${VERSION}" \
             --notes-file release-metadata/release-notes.md \
-            --prerelease "$PRERELEASE" \
+            --prerelease "$MANIFEST_PRERELEASE" \
             --output release-metadata/release-manifest.json \
             "${files[@]}"
           files+=("release-metadata/release-manifest.json")
 
-          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+          if [[ "$RELEASE_EXISTS" == "true" ]]; then
             gh release upload "$TAG" "${files[@]}" --clobber --repo "${{ github.repository }}"
           else
             flags=(
@@ -767,12 +778,13 @@ jobs:
             echo "CNB_TOKEN or CNB_REPO_SLUG is not configured; skipping CNB release mirror sync."
           fi
 
-      - name: Checkout immutable release commit
+      - name: Checkout pinned release sync scripts
         if: steps.check.outputs.configured == 'true'
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: ${{ needs.prepare.outputs.commit_sha }}
+          ref: ${{ needs.prepare.outputs.automation_sha }}
           persist-credentials: false
+          sparse-checkout: scripts/release
 
       - name: Setup Node.js
         if: steps.check.outputs.configured == 'true'

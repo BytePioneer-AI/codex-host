@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -97,6 +97,31 @@ export async function collectAssetPaths({ dir, files = [] } = {}) {
     .map(([, filePath]) => filePath);
 }
 
+async function safeRealpath(filePath) {
+  try {
+    return await realpath(filePath);
+  } catch {
+    return null;
+  }
+}
+
+export async function assertOutputDoesNotCollideWithAssets(outputPath, assetPaths) {
+  const resolvedOutput = path.resolve(outputPath);
+  const realOutput = await safeRealpath(resolvedOutput);
+  for (const assetPath of assetPaths) {
+    const resolvedAsset = path.resolve(assetPath);
+    if (resolvedAsset === resolvedOutput) {
+      throw new Error(`--output path collides with input release asset: ${resolvedOutput}`);
+    }
+    if (realOutput) {
+      const realAsset = await safeRealpath(resolvedAsset);
+      if (realAsset && realAsset === realOutput) {
+        throw new Error(`--output path collides with input release asset: ${resolvedOutput}`);
+      }
+    }
+  }
+}
+
 export async function buildReleaseManifest({
   tagName,
   version,
@@ -107,6 +132,7 @@ export async function buildReleaseManifest({
   prerelease = false,
   dir,
   files = [],
+  outputPath,
 }) {
   if (typeof tagName !== "string" || tagName.trim().length === 0) {
     throw new Error("--tag is required");
@@ -133,6 +159,9 @@ export async function buildReleaseManifest({
   const assetPaths = await collectAssetPaths({ dir, files });
   if (assetPaths.length === 0) {
     throw new Error("no release assets found to include in release-manifest.json");
+  }
+  if (outputPath) {
+    await assertOutputDoesNotCollideWithAssets(outputPath, assetPaths);
   }
 
   const assets = [];
@@ -280,7 +309,7 @@ export async function runReleaseManifestCli(arguments_, { stdout = process.stdou
     return null;
   }
 
-  const manifest = await buildReleaseManifest(parsed);
+  const manifest = await buildReleaseManifest({ ...parsed, outputPath: parsed.output });
   if (parsed.output) {
     await writeReleaseManifest(parsed.output, manifest);
   } else {

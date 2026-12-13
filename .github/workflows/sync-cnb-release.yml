@@ -73,32 +73,71 @@ jobs:
 
           LATEST_TAG="$(gh release view --repo "$REPO" --json tagName --jq .tagName 2>/dev/null || true)"
           if [[ -n "$LATEST_TAG" && "$TAG" == "$LATEST_TAG" && "$IS_PRERELEASE" != "true" ]]; then
-            echo "make_latest=true" >> "$GITHUB_OUTPUT"
+            # Omit --make-latest so sync-cnb.mjs still compares against CNB's existing formal releases.
+            echo "make_latest=" >> "$GITHUB_OUTPUT"
           else
             echo "make_latest=false" >> "$GITHUB_OUTPUT"
           fi
 
           gh release download "$TAG" --repo "$REPO" --dir release-assets --clobber
 
-          if [[ ! -s release-assets/release-manifest.json ]]; then
-            node --input-type=module -e '
-              import { readFile } from "node:fs/promises";
-              import {
-                buildReleaseManifest,
-                writeReleaseManifest,
-              } from "./scripts/release/release-manifest.mjs";
-              const meta = JSON.parse(await readFile("release-metadata/github-release.json", "utf8"));
-              const manifest = await buildReleaseManifest({
+          node --input-type=module -e '
+            import { existsSync } from "node:fs";
+            import { readFile } from "node:fs/promises";
+            import {
+              RELEASE_MANIFEST_SCHEMA_VERSION,
+              buildReleaseManifest,
+              writeReleaseManifest,
+            } from "./scripts/release/release-manifest.mjs";
+
+            const meta = JSON.parse(await readFile("release-metadata/github-release.json", "utf8"));
+            const manifestPath = "release-assets/release-manifest.json";
+            const liveName = meta.name || meta.tagName;
+            const liveBody = meta.body ?? "";
+            const livePrerelease = Boolean(meta.isPrerelease);
+            const livePublishedAt =
+              meta.publishedAt && Number.isFinite(Date.parse(meta.publishedAt))
+                ? new Date(meta.publishedAt).toISOString()
+                : undefined;
+
+            let reconciled = null;
+            if (existsSync(manifestPath)) {
+              try {
+                const existing = JSON.parse(await readFile(manifestPath, "utf8"));
+                if (
+                  existing &&
+                  typeof existing === "object" &&
+                  !Array.isArray(existing) &&
+                  existing.schemaVersion === RELEASE_MANIFEST_SCHEMA_VERSION &&
+                  existing.tagName === meta.tagName &&
+                  Array.isArray(existing.assets) &&
+                  existing.assets.length > 0
+                ) {
+                  reconciled = {
+                    ...existing,
+                    name: liveName,
+                    body: liveBody,
+                    prerelease: livePrerelease,
+                    ...(livePublishedAt ? { publishedAt: livePublishedAt } : {}),
+                  };
+                }
+              } catch {
+                reconciled = null;
+              }
+            }
+
+            const manifest =
+              reconciled ??
+              (await buildReleaseManifest({
                 dir: "release-assets",
                 tagName: meta.tagName,
-                name: meta.name || meta.tagName,
-                body: meta.body ?? "",
+                name: liveName,
+                body: liveBody,
                 publishedAt: meta.publishedAt,
-                prerelease: Boolean(meta.isPrerelease),
-              });
-              await writeReleaseManifest("release-assets/release-manifest.json", manifest);
-            '
-          fi
+                prerelease: livePrerelease,
+              }));
+            await writeReleaseManifest(manifestPath, manifest);
+          '
 
       - name: Sync release assets to CNB
         shell: bash
@@ -115,8 +154,10 @@ jobs:
             --dir release-assets
             --manifest release-assets/release-manifest.json
             --keep "${KEEP:-15}"
-            --make-latest "${MAKE_LATEST:-false}"
           )
+          if [[ -n "$MAKE_LATEST" ]]; then
+            args+=(--make-latest "$MAKE_LATEST")
+          fi
           if [[ "$DRY_RUN" == "true" ]]; then
             args+=(--dry-run)
           fi

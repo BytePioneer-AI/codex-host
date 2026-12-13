@@ -3,9 +3,15 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { RELEASE_MANIFEST_FILENAME, RELEASE_MANIFEST_SCHEMA_VERSION } from "./release-manifest.mjs";
+import {
+  RELEASE_MANIFEST_FILENAME,
+  RELEASE_MANIFEST_SCHEMA_VERSION,
+  computeFileIntegrity,
+} from "./release-manifest.mjs";
 
 export const DEFAULT_CNB_API_BASE = "https://api.cnb.cool";
+// CNB hosts a release-mirror repository with only the initial `main` branch (no mirrored GitHub
+// source commits or tags), so newly created CNB releases anchor auto-created tags on `main`.
 export const DEFAULT_TARGET_COMMITISH = "main";
 export const DEFAULT_KEEP_RELEASES = 15;
 export const DEFAULT_RETRY_ATTEMPTS = 3;
@@ -17,6 +23,7 @@ export const MAX_LIST_PAGES = 40;
 export const CNB_API_ACCEPT = "application/vnd.cnb.api+json";
 
 const positiveIntegerPattern = /^[1-9]\d*$/u;
+const sha256HexPattern = /^[0-9a-f]{64}$/u;
 const semverTagPattern =
   /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?$/u;
 const numericIdentifierPattern = /^(?:0|[1-9]\d*)$/u;
@@ -407,7 +414,9 @@ async function readAndValidateManifest(manifestPath) {
       typeof asset.name !== "string" ||
       asset.name.trim().length === 0 ||
       !Number.isSafeInteger(asset.size) ||
-      asset.size <= 0
+      asset.size <= 0 ||
+      typeof asset.sha256 !== "string" ||
+      !sha256HexPattern.test(asset.sha256)
     ) {
       throw new Error(`release manifest contains an invalid asset entry: ${manifestPath}`);
     }
@@ -495,13 +504,18 @@ export async function resolveUploadPlan({
         );
       }
       const filePath = matches[0];
-      const info = await stat(filePath);
-      if (info.size !== asset.size) {
+      const { size, sha256 } = await computeFileIntegrity(filePath);
+      if (size !== asset.size) {
         throw new Error(
-          `asset size mismatch for "${asset.name}": manifest expects ${asset.size} bytes, found ${info.size} bytes`,
+          `asset size mismatch for "${asset.name}": manifest expects ${asset.size} bytes, found ${size} bytes`,
         );
       }
-      binaryAssets.push({ name: asset.name, path: filePath, size: info.size });
+      if (sha256 !== asset.sha256) {
+        throw new Error(
+          `asset sha256 mismatch for "${asset.name}": manifest expects ${asset.sha256}, found ${sha256}`,
+        );
+      }
+      binaryAssets.push({ name: asset.name, path: filePath, size });
     }
   } else {
     const entries = await readdir(resolvedDir, { withFileTypes: true });
@@ -673,30 +687,21 @@ export async function syncCnbRelease({
     return result.json;
   }
 
-  async function upsertRelease(effectiveMakeLatest) {
+  async function prepareRelease() {
     const existing = await getReleaseByTag(plan.tag);
     if (existing) {
-      const patchUrl = `${baseUrl}/${encodedRepo}/-/releases/${encodeURIComponent(existing.id)}`;
+      const wasDraft = Boolean(existing.draft);
       if (dryRun) {
-        log(`[dry-run] would update CNB release ${plan.tag} (id=${existing.id})`);
-        return { id: existing.id, action: "update" };
+        log(`[dry-run] would reuse CNB release ${plan.tag} (id=${existing.id}, draft=${wasDraft})`);
+        return { id: existing.id, action: "update", wasDraft };
       }
-      await requestCnbApi("PATCH", patchUrl, {
-        bodyJson: {
-          name: plan.name,
-          body: plan.body,
-          draft: false,
-          prerelease: plan.prerelease,
-          make_latest: effectiveMakeLatest,
-        },
-      });
-      log(`Updated CNB release ${plan.tag} (id=${existing.id}).`);
-      return { id: existing.id, action: "update" };
+      log(`Found existing CNB release ${plan.tag} (id=${existing.id}, draft=${wasDraft}).`);
+      return { id: existing.id, action: "update", wasDraft };
     }
 
     if (dryRun) {
-      log(`[dry-run] would create CNB release ${plan.tag} in ${normalizedRepo}`);
-      return { id: "dry-run", action: "create" };
+      log(`[dry-run] would create draft CNB release ${plan.tag} in ${normalizedRepo}`);
+      return { id: "dry-run", action: "create", wasDraft: true };
     }
 
     const createUrl = `${baseUrl}/${encodedRepo}/-/releases`;
@@ -707,9 +712,9 @@ export async function syncCnbRelease({
         target_commitish: effectiveTargetCommitish,
         name: plan.name,
         body: plan.body,
-        draft: false,
+        draft: true,
         prerelease: plan.prerelease,
-        make_latest: effectiveMakeLatest,
+        make_latest: "false",
       },
     });
 
@@ -718,26 +723,43 @@ export async function syncCnbRelease({
       if (!raced) {
         throw new Error(`CNB release create returned 409 for ${plan.tag}, but tag lookup failed`);
       }
-      const patchUrl = `${baseUrl}/${encodedRepo}/-/releases/${encodeURIComponent(raced.id)}`;
-      await requestCnbApi("PATCH", patchUrl, {
-        bodyJson: {
-          name: plan.name,
-          body: plan.body,
-          draft: false,
-          prerelease: plan.prerelease,
-          make_latest: effectiveMakeLatest,
-        },
-      });
-      log(`Updated CNB release ${plan.tag} after 409 conflict (id=${raced.id}).`);
-      return { id: raced.id, action: "update" };
+      const wasDraft = Boolean(raced.draft);
+      log(
+        `Reusing CNB release ${plan.tag} after 409 conflict (id=${raced.id}, draft=${wasDraft}).`,
+      );
+      return { id: raced.id, action: "update", wasDraft };
     }
 
     const createdId = createResult.json?.id;
     if (typeof createdId !== "string" || createdId.length === 0) {
       throw new Error(`CNB release create for ${plan.tag} returned no release id`);
     }
-    log(`Created CNB release ${plan.tag} (id=${createdId}).`);
-    return { id: createdId, action: "create" };
+    log(`Created draft CNB release ${plan.tag} (id=${createdId}).`);
+    return { id: createdId, action: "create", wasDraft: true };
+  }
+
+  async function finalizeRelease(releaseResult, effectiveMakeLatest) {
+    if (dryRun) {
+      log(
+        `[dry-run] would publish CNB release ${plan.tag} (id=${releaseResult.id}, draft=false, make_latest=${effectiveMakeLatest})`,
+      );
+      return;
+    }
+
+    const patchUrl = `${baseUrl}/${encodedRepo}/-/releases/${encodeURIComponent(releaseResult.id)}`;
+    await requestCnbApi("PATCH", patchUrl, {
+      bodyJson: {
+        name: plan.name,
+        body: plan.body,
+        draft: false,
+        prerelease: plan.prerelease,
+        make_latest: effectiveMakeLatest,
+      },
+    });
+    const verb = releaseResult.wasDraft ? "Published" : "Updated";
+    log(
+      `${verb} CNB release ${plan.tag} (id=${releaseResult.id}, make_latest=${effectiveMakeLatest}).`,
+    );
   }
 
   async function uploadSingleAsset(releaseId, asset) {
@@ -854,7 +876,12 @@ export async function syncCnbRelease({
     for (let page = 1; page <= MAX_LIST_PAGES; page += 1) {
       const listUrl = `${baseUrl}/${encodedRepo}/-/releases?page=${page}&page_size=${pageSize}`;
       const result = await requestCnbApi("GET", listUrl);
-      const items = Array.isArray(result.json) ? result.json : [];
+      if (!Array.isArray(result.json)) {
+        throw new Error(
+          `CNB list releases (${sanitizeUrlForLog(listUrl)}) returned non-array JSON payload`,
+        );
+      }
+      const items = result.json;
       if (items.length === 0) break;
 
       let addedOnPage = 0;
@@ -896,7 +923,7 @@ export async function syncCnbRelease({
     }
   }
 
-  const releaseResult = await upsertRelease(effectiveMakeLatest);
+  const releaseResult = await prepareRelease();
 
   const uploadedAssets = [];
   for (const asset of plan.assets) {
@@ -904,29 +931,27 @@ export async function syncCnbRelease({
     uploadedAssets.push(asset.name);
   }
 
-  // Prune old formal releases only after every asset (including release-manifest.json) succeeded.
+  await finalizeRelease(releaseResult, effectiveMakeLatest);
+
+  // Prune old formal releases only after every asset and final publication succeeded.
   const prunedTags = [];
   const pruneWarnings = [];
   try {
-    let allReleases;
-    if (prefetchedReleases !== null) {
-      const syncedEntry = {
-        id: releaseResult.id,
-        tag_name: plan.tag,
-        name: plan.name,
-        draft: false,
-        prerelease: plan.prerelease,
-        published_at: plan.publishedAt || new Date().toISOString(),
-      };
-      allReleases = [
-        syncedEntry,
-        ...prefetchedReleases.filter(
-          (release) => release && release.id !== releaseResult.id && release.tag_name !== plan.tag,
-        ),
-      ];
-    } else {
-      allReleases = await listAllReleases();
-    }
+    const baseReleases = prefetchedReleases !== null ? prefetchedReleases : await listAllReleases();
+    const syncedEntry = {
+      id: releaseResult.id,
+      tag_name: plan.tag,
+      name: plan.name,
+      draft: false,
+      prerelease: plan.prerelease,
+      published_at: plan.publishedAt || new Date().toISOString(),
+    };
+    const allReleases = [
+      syncedEntry,
+      ...baseReleases.filter(
+        (release) => release && release.id !== releaseResult.id && release.tag_name !== plan.tag,
+      ),
+    ];
     const toDelete = selectReleasesToPrune(allReleases, {
       keep,
       currentTag: plan.tag,
@@ -1099,6 +1124,9 @@ export async function runSyncCnbCli(arguments_, env = process.env) {
         "         [--repo <org/repo>] [--keep <n>] [--name <title>] [--notes-file <path> | --body <text>]",
         "         [--prerelease[=true|false]] [--target-commitish <ref>] [--make-latest <true|false|legacy>]",
         "         [--api-base <url>] [--dry-run]",
+        "",
+        "notes:",
+        "  --make-latest overrides automatic CNB version comparison; omit it to only mark latest when >= existing CNB formal releases.",
         "",
         "environment:",
         "  CNB_TOKEN      CNB personal/repo access token with repo-release:rw",

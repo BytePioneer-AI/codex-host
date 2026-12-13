@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
 
 import {
   RELEASE_MANIFEST_FILENAME,
@@ -163,6 +164,19 @@ describe("release-manifest generator", () => {
     expect(() =>
       parseReleaseManifestArguments(["--tag", "v0.45.0", "--body", "a", "--notes-file", "b", "x"]),
     ).toThrow("--body and --notes-file cannot be combined");
+  });
+
+  it("refuses to overwrite an input release asset when --output collides with it", async () => {
+    const dir = await createTempDir("codexhost-manifest-collide-");
+    const assetPath = path.join(dir, "codexhost-0.45.0-macos-arm64.dmg");
+    const originalBytes = Buffer.from("original-dmg-bytes-must-survive", "utf8");
+    await writeFile(assetPath, originalBytes);
+
+    await expect(
+      runReleaseManifestCli(["--tag", "v0.45.0", "--output", assetPath, assetPath]),
+    ).rejects.toThrow("--output path collides with input release asset");
+
+    expect(await readFile(assetPath)).toEqual(originalBytes);
   });
 });
 
@@ -334,13 +348,29 @@ describe("CNB release sync end-to-end", () => {
           target_commitish: DEFAULT_TARGET_COMMITISH,
           name: "codexhost 0.45.0",
           body: "Release notes for v0.45.0",
+          draft: true,
+          prerelease: false,
+          make_latest: "false",
+        });
+        events.push("create-draft-release");
+        res.writeHead(201, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ id: "rel-45", tag_name: "v0.45.0", draft: true }));
+        return;
+      }
+
+      if (url.pathname === "/org/codex-host/-/releases/rel-45" && req.method === "PATCH") {
+        expect(req.headers.authorization).toBe(`Bearer ${token}`);
+        const payload = JSON.parse(bodyBuffer.toString("utf8"));
+        expect(payload).toEqual({
+          name: "codexhost 0.45.0",
+          body: "Release notes for v0.45.0",
           draft: false,
           prerelease: false,
           make_latest: "true",
         });
-        events.push("create-release");
-        res.writeHead(201, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ id: "rel-45", tag_name: "v0.45.0" }));
+        events.push("publish-release");
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ id: "rel-45", tag_name: "v0.45.0", draft: false }));
         return;
       }
 
@@ -444,13 +474,14 @@ describe("CNB release sync end-to-end", () => {
     });
 
     // Exact order: list is fetched once and reused for pruning (no duplicate list pass),
-    // binaries (even zzz-*) are uploaded and verified BEFORE release-manifest.json,
-    // and DELETE pruning only runs AFTER release-manifest.json is verified.
+    // release starts as draft, binaries (even zzz-*) are uploaded and verified BEFORE
+    // release-manifest.json, release is published via PATCH only after manifest verifies,
+    // and DELETE pruning runs last.
     expect(events).toEqual([
       "list:page=1",
       "list:page=2",
       "list:page=3",
-      "create-release",
+      "create-draft-release",
       "init:codexhost-0.45.0-macos-arm64.dmg",
       "put:codexhost-0.45.0-macos-arm64.dmg",
       "verify:codexhost-0.45.0-macos-arm64.dmg",
@@ -460,6 +491,7 @@ describe("CNB release sync end-to-end", () => {
       `init:${RELEASE_MANIFEST_FILENAME}`,
       `put:${RELEASE_MANIFEST_FILENAME}`,
       `verify:${RELEASE_MANIFEST_FILENAME}`,
+      "publish-release",
       "delete:rel-43",
       "delete:rel-42",
     ]);
@@ -799,7 +831,12 @@ describe("CNB release sync end-to-end", () => {
       if (url.pathname === "/org/repo/-/releases" && req.method === "POST") {
         createPayloads.push(JSON.parse(bodyBuffer.toString("utf8")));
         res.writeHead(201, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ id: "rel-46", tag_name: "v0.46.0" }));
+        res.end(JSON.stringify({ id: "rel-46", tag_name: "v0.46.0", draft: true }));
+        return;
+      }
+      if (url.pathname === "/org/repo/-/releases/rel-46" && req.method === "PATCH") {
+        res.writeHead(200);
+        res.end();
         return;
       }
       if (
@@ -909,13 +946,19 @@ describe("CNB release sync end-to-end", () => {
         }
         if (url.pathname === "/org/repo/-/releases" && req.method === "POST") {
           const payload = JSON.parse(bodyBuffer.toString("utf8"));
-          recordedMakeLatest = payload.make_latest;
+          expect(payload.draft).toBe(true);
+          expect(payload.make_latest).toBe("false");
           res.writeHead(201, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ id: `id-${tag}`, tag_name: tag }));
+          res.end(JSON.stringify({ id: `id-${tag}`, tag_name: tag, draft: true }));
           return;
         }
-        if (url.pathname === "/org/repo/-/releases/rel-45" && req.method === "PATCH") {
+        if (
+          (url.pathname === "/org/repo/-/releases/rel-45" ||
+            url.pathname === `/org/repo/-/releases/id-${tag}`) &&
+          req.method === "PATCH"
+        ) {
           const payload = JSON.parse(bodyBuffer.toString("utf8"));
+          expect(payload.draft).toBe(false);
           recordedMakeLatest = payload.make_latest;
           res.writeHead(200);
           res.end();
@@ -983,6 +1026,308 @@ describe("CNB release sync end-to-end", () => {
       listPage1Calls: 1,
     });
   });
+
+  it("rejects invalid manifest sha256 format and local files with matching size but mismatched sha256", async () => {
+    const work = await createTempDir("codexhost-cnb-sha256-");
+    const binPath = path.join(work, "codexhost-0.45.0-linux-x64.tar.gz");
+    await writeFile(binPath, Buffer.from("aaaa-original", "utf8"));
+    const manifestPath = path.join(work, RELEASE_MANIFEST_FILENAME);
+    const manifest = await buildReleaseManifest({ tagName: "v0.45.0", files: [binPath] });
+    await writeReleaseManifest(manifestPath, manifest);
+
+    // Replace local file with identical byte length (13 bytes) but different content.
+    await writeFile(binPath, Buffer.from("bbbb-tampered", "utf8"));
+    await expect(
+      syncCnbRelease({
+        dir: work,
+        manifestPath,
+        repo: "org/repo",
+        token: "tok",
+        log: () => {},
+        warn: () => {},
+      }),
+    ).rejects.toThrow('asset sha256 mismatch for "codexhost-0.45.0-linux-x64.tar.gz"');
+
+    // Invalid sha256 format in manifest (not 64 lowercase hex chars).
+    const badManifest = {
+      ...manifest,
+      assets: [{ ...manifest.assets[0], sha256: "INVALID_HEX" }],
+    };
+    await writeReleaseManifest(manifestPath, badManifest);
+    await expect(
+      syncCnbRelease({
+        dir: work,
+        manifestPath,
+        repo: "org/repo",
+        token: "tok",
+        log: () => {},
+        warn: () => {},
+      }),
+    ).rejects.toThrow("release manifest contains an invalid asset entry");
+  });
+
+  it("treats non-array or empty HTTP 200 list responses as errors instead of empty arrays", async () => {
+    const work = await createTempDir("codexhost-cnb-badlist-");
+    const binPath = path.join(work, "codexhost-0.44.0-linux-x64.tar.gz");
+    await writeFile(binPath, Buffer.from("linux-44", "utf8"));
+    await writeReleaseManifest(
+      path.join(work, RELEASE_MANIFEST_FILENAME),
+      await buildReleaseManifest({ tagName: "v0.44.0", files: [binPath] }),
+    );
+
+    let publishedMakeLatest = null;
+    let deleteCalls = 0;
+    let apiBaseUrl = "";
+    apiBaseUrl = await startMockServer(async (req, res) => {
+      const url = new URL(req.url, apiBaseUrl);
+      const bodyBuffer = await readRequestBody(req);
+      if (url.pathname === "/org/repo/-/releases" && req.method === "GET") {
+        // HTTP 200 with empty body (not a valid JSON array) -> must NOT be treated as [].
+        res.writeHead(200, { "Content-Type": "text/plain" });
+        res.end("");
+        return;
+      }
+      if (url.pathname === "/org/repo/-/releases/tags/v0.44.0" && req.method === "GET") {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      if (url.pathname === "/org/repo/-/releases" && req.method === "POST") {
+        res.writeHead(201, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ id: "rel-44", tag_name: "v0.44.0", draft: true }));
+        return;
+      }
+      if (url.pathname === "/org/repo/-/releases/rel-44" && req.method === "PATCH") {
+        publishedMakeLatest = JSON.parse(bodyBuffer.toString("utf8")).make_latest;
+        res.writeHead(200);
+        res.end();
+        return;
+      }
+      if (url.pathname.endsWith("/asset-upload-url") && req.method === "POST") {
+        const payload = JSON.parse(bodyBuffer.toString("utf8"));
+        res.writeHead(201, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            upload_url: `${apiBaseUrl}/put/${encodeURIComponent(payload.asset_name)}`,
+            verify_url: `${apiBaseUrl}/verify/${encodeURIComponent(payload.asset_name)}`,
+          }),
+        );
+        return;
+      }
+      if (url.pathname.startsWith("/put/") && req.method === "PUT") {
+        res.writeHead(200);
+        res.end();
+        return;
+      }
+      if (url.pathname.startsWith("/verify/") && req.method === "POST") {
+        res.writeHead(200);
+        res.end();
+        return;
+      }
+      if (req.method === "DELETE") {
+        deleteCalls += 1;
+        res.writeHead(200);
+        res.end();
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    const warnings = [];
+    const result = await syncCnbRelease({
+      dir: work,
+      repo: "org/repo",
+      token: "tok",
+      apiBaseUrl,
+      log: () => {},
+      warn: (line) => warnings.push(line),
+    });
+
+    expect(publishedMakeLatest).toBe("false");
+    expect(deleteCalls).toBe(0);
+    expect(result.pruneWarnings).toHaveLength(1);
+    expect(warnings.some((line) => line.includes("non-array JSON payload"))).toBe(true);
+  });
+
+  it("keeps new releases as draft if asset upload fails and publishes existing drafts only after all uploads succeed", async () => {
+    const work = await createTempDir("codexhost-cnb-draft-");
+    const binPath = path.join(work, "codexhost-0.46.0-linux-x64.tar.gz");
+    await writeFile(binPath, Buffer.from("linux-46", "utf8"));
+    await writeReleaseManifest(
+      path.join(work, RELEASE_MANIFEST_FILENAME),
+      await buildReleaseManifest({ tagName: "v0.46.0", files: [binPath] }),
+    );
+
+    let failPut = true;
+    let releaseState = null;
+    const patchEvents = [];
+    let apiBaseUrl = "";
+    apiBaseUrl = await startMockServer(async (req, res) => {
+      const url = new URL(req.url, apiBaseUrl);
+      const bodyBuffer = await readRequestBody(req);
+
+      if (url.pathname === "/org/repo/-/releases" && req.method === "GET") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(releaseState ? [releaseState] : []));
+        return;
+      }
+      if (url.pathname === "/org/repo/-/releases/tags/v0.46.0" && req.method === "GET") {
+        if (!releaseState) {
+          res.writeHead(404);
+          res.end();
+        } else {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(releaseState));
+        }
+        return;
+      }
+      if (url.pathname === "/org/repo/-/releases" && req.method === "POST") {
+        const payload = JSON.parse(bodyBuffer.toString("utf8"));
+        releaseState = {
+          id: "rel-46",
+          tag_name: payload.tag_name,
+          draft: payload.draft,
+          prerelease: payload.prerelease,
+        };
+        res.writeHead(201, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(releaseState));
+        return;
+      }
+      if (url.pathname === "/org/repo/-/releases/rel-46" && req.method === "PATCH") {
+        const payload = JSON.parse(bodyBuffer.toString("utf8"));
+        patchEvents.push(payload);
+        releaseState = { ...releaseState, draft: payload.draft };
+        res.writeHead(200);
+        res.end();
+        return;
+      }
+      if (url.pathname.endsWith("/asset-upload-url") && req.method === "POST") {
+        const payload = JSON.parse(bodyBuffer.toString("utf8"));
+        res.writeHead(201, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            upload_url: `${apiBaseUrl}/put/${encodeURIComponent(payload.asset_name)}`,
+            verify_url: `${apiBaseUrl}/verify/${encodeURIComponent(payload.asset_name)}`,
+          }),
+        );
+        return;
+      }
+      if (url.pathname.startsWith("/put/") && req.method === "PUT") {
+        if (failPut) {
+          res.writeHead(403);
+          res.end("simulated put failure");
+          return;
+        }
+        res.writeHead(200);
+        res.end();
+        return;
+      }
+      if (url.pathname.startsWith("/verify/") && req.method === "POST") {
+        res.writeHead(200);
+        res.end();
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    // Attempt 1: upload fails -> release stays draft=true and PATCH is never called.
+    await expect(
+      syncCnbRelease({
+        dir: work,
+        repo: "org/repo",
+        token: "tok",
+        apiBaseUrl,
+        retryAttempts: 0,
+        log: () => {},
+        warn: () => {},
+      }),
+    ).rejects.toThrow("HTTP 403");
+    expect(releaseState).toEqual({
+      id: "rel-46",
+      tag_name: "v0.46.0",
+      draft: true,
+      prerelease: false,
+    });
+    expect(patchEvents).toEqual([]);
+
+    // Attempt 2: retry against existing draft -> uploads succeed, then PATCH publishes draft=false.
+    failPut = false;
+    const retryResult = await syncCnbRelease({
+      dir: work,
+      repo: "org/repo",
+      token: "tok",
+      apiBaseUrl,
+      log: () => {},
+      warn: () => {},
+    });
+    expect(retryResult.action).toBe("update");
+    expect(patchEvents).toHaveLength(1);
+    expect(patchEvents[0]).toMatchObject({ draft: false, make_latest: "true" });
+    expect(releaseState.draft).toBe(false);
+  });
+
+  it("includes an uncreated formal target release in --dry-run prune preview without mutating CNB", async () => {
+    const work = await createTempDir("codexhost-cnb-dryrun-");
+    const binPath = path.join(work, "codexhost-0.46.0-linux-x64.tar.gz");
+    await writeFile(binPath, Buffer.from("linux-46", "utf8"));
+    await writeReleaseManifest(
+      path.join(work, RELEASE_MANIFEST_FILENAME),
+      await buildReleaseManifest({ tagName: "v0.46.0", files: [binPath] }),
+    );
+
+    const writeMethods = [];
+    let apiBaseUrl = "";
+    apiBaseUrl = await startMockServer(async (req, res) => {
+      const url = new URL(req.url, apiBaseUrl);
+      await readRequestBody(req);
+      if (req.method !== "GET") {
+        writeMethods.push(`${req.method} ${url.pathname}`);
+        res.writeHead(500);
+        res.end();
+        return;
+      }
+      if (url.pathname === "/org/repo/-/releases" && req.method === "GET") {
+        const page = Number(url.searchParams.get("page") || "1");
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify(
+            page === 1
+              ? [{ id: "rel-45", tag_name: "v0.45.0", draft: false, prerelease: false }]
+              : [],
+          ),
+        );
+        return;
+      }
+      if (url.pathname === "/org/repo/-/releases/tags/v0.46.0" && req.method === "GET") {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    // Even with explicit makeLatest="false" (where prefetchedReleases is null), dry-run must count
+    // the pending v0.46.0 formal release so keep=1 accurately previews pruning v0.45.0.
+    const dryRunResult = await syncCnbRelease({
+      dir: work,
+      repo: "org/repo",
+      token: "tok",
+      keep: 1,
+      makeLatest: "false",
+      dryRun: true,
+      apiBaseUrl,
+      log: () => {},
+      warn: () => {},
+    });
+
+    expect(dryRunResult.dryRun).toBe(true);
+    expect(dryRunResult.action).toBe("create");
+    expect(dryRunResult.prunedTags).toEqual(["v0.45.0"]);
+    expect(writeMethods).toEqual([]);
+  });
 });
 
 describe("CNB release workflow wiring", () => {
@@ -993,21 +1338,37 @@ describe("CNB release workflow wiring", () => {
       path.join(repoRoot, ".github/workflows/release-packages.yml"),
       "utf8",
     );
-    const publishSection = releaseWorkflow.slice(
-      releaseWorkflow.indexOf("  publish-release:"),
-      releaseWorkflow.indexOf("  sync-cnb-release:"),
+    const parsed = parseYaml(releaseWorkflow);
+    const publishJob = parsed.jobs["publish-release"];
+    const cnbJob = parsed.jobs["sync-cnb-release"];
+
+    const publishCheckout = publishJob.steps.find(
+      (step) => step.name === "Checkout pinned verification code",
     );
-    const cnbSection = releaseWorkflow.slice(releaseWorkflow.indexOf("  sync-cnb-release:"));
+    expect(publishCheckout.with.ref).toBe("${{ needs.prepare.outputs.automation_sha }}");
+    expect(publishCheckout.with["sparse-checkout"]).toContain("packages/repository-automation");
+    expect(publishCheckout.with["sparse-checkout"]).toContain("scripts/release");
 
-    expect(publishSection).toContain("scripts/release/release-manifest.mjs");
-    expect(publishSection).toContain('files+=("release-metadata/release-manifest.json")');
-    expect(publishSection).toContain("name: release-manifest");
+    const publishStep = publishJob.steps.find(
+      (step) => step.name === "Validate artifacts and publish the release",
+    );
+    expect(publishStep.run).toContain(".release-automation/scripts/release/release-manifest.mjs");
+    expect(publishStep.run).toContain("--json isPrerelease --jq .isPrerelease");
+    expect(publishStep.run).toContain('files+=("release-metadata/release-manifest.json")');
+    expect(publishJob.steps.some((step) => step.with?.name === "release-manifest")).toBe(true);
 
-    expect(cnbSection).toContain("needs: [prepare, publish-release]");
-    expect(cnbSection).toContain("continue-on-error: true");
-    expect(cnbSection).toContain("secrets.CNB_TOKEN");
-    expect(cnbSection).toContain("secrets.CNB_REPO_SLUG");
-    expect(cnbSection).toContain("scripts/release/sync-cnb.mjs");
+    expect(cnbJob.needs).toEqual(["prepare", "publish-release"]);
+    expect(cnbJob["continue-on-error"]).toBe(true);
+    const cnbCheckout = cnbJob.steps.find((step) =>
+      String(step.uses ?? "").startsWith("actions/checkout@"),
+    );
+    expect(cnbCheckout.with.ref).toBe("${{ needs.prepare.outputs.automation_sha }}");
+    expect(cnbCheckout.with["sparse-checkout"]).toContain("scripts/release");
+
+    const cnbSyncStep = cnbJob.steps.find((step) => step.name === "Sync release assets to CNB");
+    expect(cnbSyncStep.env.CNB_TOKEN).toBe("${{ secrets.CNB_TOKEN }}");
+    expect(cnbSyncStep.env.CNB_REPO_SLUG).toContain("secrets.CNB_REPO_SLUG");
+    expect(cnbSyncStep.run).toContain("scripts/release/sync-cnb.mjs");
   });
 
   it("provides manual workflow_dispatch backfill workflow for existing GitHub Releases", async () => {
@@ -1015,14 +1376,24 @@ describe("CNB release workflow wiring", () => {
       path.join(repoRoot, ".github/workflows/sync-cnb-release.yml"),
       "utf8",
     );
-    expect(manualWorkflow).toContain("workflow_dispatch:");
-    expect(manualWorkflow).toContain("tag:");
-    expect(manualWorkflow).toContain("keep:");
-    expect(manualWorkflow).toContain("gh release view");
-    expect(manualWorkflow).toContain("--json tagName --jq .tagName");
-    expect(manualWorkflow).toContain('--make-latest "${MAKE_LATEST:-false}"');
-    expect(manualWorkflow).toContain("gh release download");
-    expect(manualWorkflow).toContain("scripts/release/release-manifest.mjs");
-    expect(manualWorkflow).toContain("scripts/release/sync-cnb.mjs");
+    const parsed = parseYaml(manualWorkflow);
+    expect(parsed.on.workflow_dispatch.inputs.tag.required).toBe(true);
+    expect(parsed.on.workflow_dispatch.inputs.keep.default).toBe("15");
+
+    const prepareStep = parsed.jobs["sync-cnb"].steps.find((step) => step.id === "prepare");
+    expect(prepareStep.run).toContain("gh release view");
+    expect(prepareStep.run).toContain("--json tagName --jq .tagName");
+    expect(prepareStep.run).toContain('echo "make_latest=" >> "$GITHUB_OUTPUT"');
+    expect(prepareStep.run).toContain('echo "make_latest=false" >> "$GITHUB_OUTPUT"');
+    expect(prepareStep.run).toContain("gh release download");
+    expect(prepareStep.run).toContain("prerelease: livePrerelease");
+    expect(prepareStep.run).toContain("scripts/release/release-manifest.mjs");
+
+    const syncStep = parsed.jobs["sync-cnb"].steps.find(
+      (step) => step.name === "Sync release assets to CNB",
+    );
+    expect(syncStep.run).toContain("scripts/release/sync-cnb.mjs");
+    expect(syncStep.run).toContain('if [[ -n "$MAKE_LATEST" ]]; then');
+    expect(syncStep.run).toContain('args+=(--make-latest "$MAKE_LATEST")');
   });
 });

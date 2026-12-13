@@ -5,8 +5,13 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { projectStartPlanBalance } from "../src/account.js";
 import { ZcodeAccountQuota } from "../src/account-quota.js";
+import { ZcodeAdapter } from "../src/adapter.js";
+import { readCredentials } from "../src/credentials.js";
 import type { ZcodeInstallation } from "../src/installation.js";
-import { projectPersonalCodingPlanQuota } from "../src/personal-coding-plan.js";
+import {
+  PersonalCodingPlanAccount,
+  projectPersonalCodingPlanQuota,
+} from "../src/personal-coding-plan.js";
 
 const SECRET = "fixture-only";
 const JWT = "synthetic.jwt.value";
@@ -132,6 +137,7 @@ describe("ZCode Start Plan balance projection", () => {
     expect(snapshot?.credits?.unit).toBe("tokens");
     expect(snapshot?.credits?.usedPercent).toBeCloseTo(66.82850266666667);
     expect(snapshot?.credits?.resetsAt).toBeUndefined();
+    expect(snapshot?.credits?.label).toBe("ZCODE GLOBAL BUILD · GLM-5.3");
     expect(snapshot?.credits?.scope).toEqual({ id: "ent-glm", label: "GLM-5.3" });
     expect(snapshot?.credits?.productUsage).toEqual([
       {
@@ -214,9 +220,41 @@ describe("ZcodeAccountQuota", () => {
   let nowMs: number;
   let calls: Array<{
     url: string;
+    method: string;
     authorization: string | undefined;
     deviceMid: string | undefined;
   }>;
+
+  const PROJECT_TOKEN = "synthetic-project-token";
+  const quotaFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    const headers = new Headers(init?.headers);
+    calls.push({
+      url,
+      method: init?.method ?? "GET",
+      authorization: headers.get("authorization") ?? undefined,
+      deviceMid: headers.get("x-device-mid") ?? undefined,
+    });
+    if (url.includes("/api/v1/zcode-plan/billing/balance"))
+      return new Response(JSON.stringify(startPayload), { status: 200 });
+    if (url.includes("/api/monitor/usage/quota/limit"))
+      return new Response(JSON.stringify(codingPayload), { status: 200 });
+    if (url.includes("/access_tokens"))
+      return new Response(
+        JSON.stringify({
+          code: 200,
+          success: true,
+          data: {
+            accessToken: PROJECT_TOKEN,
+            tokenType: "Bearer",
+            expiresIn: 3600,
+            expiresAt: Date.now() / 1000 + 3600,
+          },
+        }),
+        { status: 200 },
+      );
+    throw new Error(`unexpected fetch ${url}`);
+  }) as typeof fetch;
 
   const writeCredentials = async (jwt: string) => {
     await writeFile(
@@ -233,23 +271,35 @@ describe("ZcodeAccountQuota", () => {
     );
   };
 
+  const writeProjectCredentials = async (jwt: string = JWT) => {
+    const locationKey = `project-key-location:v1:${encodeURIComponent(
+      JSON.stringify(["https://api.z.ai", "zai", "user-1", null, 1, "non-team"]),
+    )}`;
+    await writeFile(
+      path.join(installation.dataRoot, "credentials.json"),
+      JSON.stringify({
+        "oauth:active_provider": encrypt("zai"),
+        "oauth:zai:user_info": encrypt(
+          JSON.stringify({ id: "user-1", username: "u", displayName: "U" }),
+        ),
+        "oauth:zai:access_token": encrypt("synthetic-login-token"),
+        "oauth:session_revision": encrypt("rev-1"),
+        zcodejwttoken: encrypt(jwt),
+        [locationKey]: encrypt(
+          JSON.stringify({
+            organizationId: "org-one",
+            projectId: "project-one",
+            apiKeyId: "key-one",
+          }),
+        ),
+      }),
+    );
+  };
+
   const quota = () =>
     new ZcodeAccountQuota({
       environment,
-      fetch: (async (input: string | URL | Request, init?: RequestInit) => {
-        const url = String(input);
-        const headers = new Headers(init?.headers);
-        calls.push({
-          url,
-          authorization: headers.get("authorization") ?? undefined,
-          deviceMid: headers.get("x-device-mid") ?? undefined,
-        });
-        if (url.includes("/api/v1/zcode-plan/billing/balance"))
-          return new Response(JSON.stringify(startPayload), { status: 200 });
-        if (url.includes("/api/monitor/usage/quota/limit"))
-          return new Response(JSON.stringify(codingPayload), { status: 200 });
-        throw new Error(`unexpected fetch ${url}`);
-      }) as typeof fetch,
+      fetch: quotaFetch,
       now: () => nowMs,
       resolveInstallation: async () => installation,
     });
@@ -341,5 +391,167 @@ describe("ZcodeAccountQuota", () => {
     await accountQuota.refreshCredits();
     expect(calls.length).toBeGreaterThan(afterCooldown);
     expect(calls.at(-1)?.authorization).toBeDefined();
+  });
+
+  it("does not let a forced inspection reuse an in-flight cooldown read", async () => {
+    const accountQuota = quota();
+    await accountQuota.inspectAccounts();
+    const settledCalls = calls.length;
+    // refreshCredits is still in its identity/cooldown phase when the forced
+    // inspection arrives in the same tick; the forced call must query afresh.
+    const refreshing = accountQuota.refreshCredits();
+    const forced = accountQuota.inspectAccounts();
+    const accounts = await forced;
+    await refreshing;
+    expect(calls.length).toBeGreaterThan(settledCalls);
+    expect(accounts.map((account) => account.plan)).toEqual(["pro", "ZCODE GLOBAL BUILD"]);
+  });
+
+  it("discards a result whose account changed while the request was in flight", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const gatedFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      calls.push({
+        url,
+        method: init?.method ?? "GET",
+        authorization: new Headers(init?.headers).get("authorization") ?? undefined,
+        deviceMid: new Headers(init?.headers).get("x-device-mid") ?? undefined,
+      });
+      if (url.includes("/billing/balance")) {
+        await gate;
+        return new Response(JSON.stringify(startPayload), { status: 200 });
+      }
+      if (url.includes("/api/monitor/usage/quota/limit"))
+        return new Response(JSON.stringify(codingPayload), { status: 200 });
+      throw new Error(`unexpected fetch ${url}`);
+    }) as typeof fetch;
+    const accountQuota = new ZcodeAccountQuota({
+      environment,
+      fetch: gatedFetch,
+      now: () => nowMs,
+      resolveInstallation: async () => installation,
+    });
+    const pending = accountQuota.inspectAccounts();
+    await vi.waitFor(() =>
+      expect(calls.some((call) => call.url.includes("/billing/balance"))).toBe(true),
+    );
+    await writeCredentials("synthetic.jwt.other-account");
+    release();
+    expect(await pending).toEqual([]);
+    expect(accountQuota.credits()).toBeNull();
+  });
+
+  it("never exchanges a project token through the adapter when credential refresh is disallowed", async () => {
+    await writeProjectCredentials();
+    // ProjectToken resolves through the global fetch; route it to the same stub.
+    vi.spyOn(globalThis, "fetch").mockImplementation(quotaFetch);
+    const adapter = new ZcodeAdapter({
+      environment,
+      fetch: quotaFetch,
+      resolveInstallation: async () => installation,
+    });
+    try {
+      const readOnly = await adapter.inspectAccounts({ allowCredentialRefresh: false });
+      expect(readOnly.map((account) => account.plan)).toEqual(["ZCODE GLOBAL BUILD"]);
+      expect(calls.filter((call) => call.url.includes("/access_tokens"))).toHaveLength(0);
+      expect(calls.some((call) => call.url.includes("quota/limit"))).toBe(false);
+
+      const allowed = await adapter.inspectAccounts();
+      expect(allowed.map((account) => account.plan)).toEqual(["pro", "ZCODE GLOBAL BUILD"]);
+      const tokenPosts = calls.filter((call) => call.url.includes("/access_tokens"));
+      expect(tokenPosts).toHaveLength(1);
+      expect(tokenPosts[0]?.method).toBe("POST");
+      expect(calls.find((call) => call.url.includes("quota/limit"))?.authorization).toBe(
+        PROJECT_TOKEN,
+      );
+    } finally {
+      await adapter.close();
+    }
+  });
+
+  it("keeps a read-only inspection out of an in-flight token exchange", async () => {
+    await writeProjectCredentials();
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const gatedFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      calls.push({
+        url,
+        method: init?.method ?? "GET",
+        authorization: new Headers(init?.headers).get("authorization") ?? undefined,
+        deviceMid: new Headers(init?.headers).get("x-device-mid") ?? undefined,
+      });
+      if (url.includes("/access_tokens")) {
+        await gate;
+        return new Response(
+          JSON.stringify({
+            code: 200,
+            success: true,
+            data: {
+              accessToken: PROJECT_TOKEN,
+              tokenType: "Bearer",
+              expiresIn: 3600,
+              expiresAt: Date.now() / 1000 + 3600,
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/monitor/usage/quota/limit"))
+        return new Response(JSON.stringify(codingPayload), { status: 200 });
+      if (url.includes("/billing/balance"))
+        return new Response(JSON.stringify(startPayload), { status: 200 });
+      throw new Error(`unexpected fetch ${url}`);
+    }) as typeof fetch;
+    vi.spyOn(globalThis, "fetch").mockImplementation(gatedFetch);
+    const accountQuota = new ZcodeAccountQuota({
+      environment,
+      fetch: gatedFetch,
+      now: () => nowMs,
+      resolveInstallation: async () => installation,
+    });
+    const allowed = accountQuota.inspectAccounts();
+    await vi.waitFor(() =>
+      expect(calls.some((call) => call.url.includes("/access_tokens"))).toBe(true),
+    );
+    const readOnlyAccounts = await accountQuota.inspectAccounts({
+      allowCredentialRefresh: false,
+    });
+    expect(readOnlyAccounts.map((account) => account.plan)).toEqual(["ZCODE GLOBAL BUILD"]);
+    release();
+    expect((await allowed).map((account) => account.plan)).toEqual(["pro", "ZCODE GLOBAL BUILD"]);
+    expect(calls.filter((call) => call.url.includes("/access_tokens"))).toHaveLength(1);
+  });
+
+  it("bounds the project-token exchange and the quota GET by one shared deadline", async () => {
+    await writeProjectCredentials();
+    const credential = await readCredentials(installation, environment);
+    const codingPlan = new PersonalCodingPlanAccount(installation, environment);
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      async (_input: string | URL | Request, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          const { signal } = init ?? {};
+          if (!signal) return;
+          if (signal.aborted) reject(signal.reason);
+          else signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        }),
+    );
+    let quotaGets = 0;
+    const startedAt = Date.now();
+    const snapshot = await codingPlan.quotaSnapshot(CODING_PROVIDER_ID, "zai", credential, {
+      fetch: (async () => {
+        quotaGets += 1;
+        return new Response(JSON.stringify(codingPayload), { status: 200 });
+      }) as typeof fetch,
+      timeoutMs: 60,
+    });
+    expect(snapshot).toBeNull();
+    expect(quotaGets).toBe(0);
+    expect(Date.now() - startedAt).toBeLessThan(5_000);
   });
 });

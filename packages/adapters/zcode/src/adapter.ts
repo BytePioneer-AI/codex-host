@@ -9,10 +9,12 @@ import type {
   HarnessInspection,
   HarnessResult,
   HarnessSession,
+  InspectHarnessAccountInput,
   InspectHarnessInput,
   OpenSessionInput,
 } from "@codexhost/harness-adapter";
 import { nativeSessionRefSchema, type HarnessModelRef } from "@codexhost/shared-contracts";
+import type { ZcodeInstallation } from "./installation.js";
 import { CliTransport, type TransportOptions } from "./transport.js";
 import type { ReadSystemKeyOptions } from "./credential-keyring.js";
 import {
@@ -39,6 +41,10 @@ export interface ZcodeAdapterOptions {
   environment?: NodeJS.ProcessEnv;
   /** ZCode application location; defaults to CODEXHOST_ZCODE_APP or the platform default. */
   app?: string;
+  /** Account-quota fetch; injectable so tests never need the real gateways. */
+  fetch?: typeof fetch;
+  /** Account-quota App resolution; injectable so tests never need a real ZCode Desktop. */
+  resolveInstallation?: () => Promise<ZcodeInstallation>;
   timeoutMs?: number;
   openLocalPage?: (url: string) => Promise<HarnessLocalPage>;
   createVerifier?: (options: ZcodeVerifierOptions) => ZcodeVerifier;
@@ -96,13 +102,19 @@ export class ZcodeAdapter implements HarnessAdapter {
     this.#accountQuota = new ZcodeAccountQuota({
       environment: options.environment ?? process.env,
       ...(options.app ? { app: options.app } : {}),
+      ...(options.fetch ? { fetch: options.fetch } : {}),
+      ...(options.resolveInstallation ? { resolveInstallation: options.resolveInstallation } : {}),
     });
   }
-  inspectAccounts() {
-    return this.#closed ? Promise.resolve([]) : this.#accountQuota.inspectAccounts();
+  inspectAccounts(input?: InspectHarnessAccountInput) {
+    return this.#closed
+      ? Promise.resolve([])
+      : this.#accountQuota.inspectAccounts(
+          input?.allowCredentialRefresh === false ? { allowCredentialRefresh: false } : undefined,
+        );
   }
-  async inspectAccount() {
-    return (await this.inspectAccounts())[0] ?? null;
+  async inspectAccount(input?: InspectHarnessAccountInput) {
+    return (await this.inspectAccounts(input))[0] ?? null;
   }
   credits() {
     return this.#closed ? null : this.#accountQuota.credits();

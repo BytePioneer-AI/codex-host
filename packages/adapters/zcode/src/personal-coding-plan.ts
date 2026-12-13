@@ -13,6 +13,9 @@ import { ZcodeError } from "./errors.js";
 import type { ZcodeInstallation } from "./installation.js";
 import { ProjectToken, readProjectCredential, type ProjectCredential } from "./project-token.js";
 
+/** Total budget for one quota lookup, including any project-token exchange. */
+export const PERSONAL_CODING_PLAN_QUOTA_TIMEOUT_MS = 10_000;
+
 const familySchema = z.enum(["zai", "bigmodel"]);
 type Family = z.infer<typeof familySchema>;
 const recordSchema = z.record(z.string(), z.unknown());
@@ -447,19 +450,32 @@ export class PersonalCodingPlanAccount {
     providerId: string,
     accountType: string,
     existingCredential?: CredentialReader,
-    options: { fetch?: typeof fetch; signal?: AbortSignal; allowCredentialRefresh?: boolean } = {},
+    options: {
+      fetch?: typeof fetch;
+      signal?: AbortSignal;
+      allowCredentialRefresh?: boolean;
+      timeoutMs?: number;
+    } = {},
   ): Promise<HarnessAccountSnapshot | null> {
     try {
       const family = familySchema.parse(accountType);
       const context = await this.#context(providerId, family, existingCredential);
       if (!context?.current || (!context.project && !context.apiKey)) return null;
       if (context.project && options.allowCredentialRefresh === false) return null;
-      const signal = options.signal ?? new AbortController().signal;
+      // One deadline covers the token exchange and the quota GET together, so the
+      // pair cannot outlive the Host-side inspection budget.
+      const timeoutMs =
+        options.timeoutMs !== undefined &&
+        Number.isFinite(options.timeoutMs) &&
+        options.timeoutMs > 0
+          ? options.timeoutMs
+          : PERSONAL_CODING_PLAN_QUOTA_TIMEOUT_MS;
+      const timeout = AbortSignal.timeout(timeoutMs);
+      const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
       signal.throwIfAborted();
       const apiKey = context.project
         ? await this.#projectToken.resolve(context.project, this.installation.version, signal)
         : context.apiKey;
-      const timeout = AbortSignal.timeout(10_000);
       const response = await (options.fetch ?? fetch)(
         `${personalCodingPlanOrigin(family, this.environment)}/api/monitor/usage/quota/limit`,
         {
@@ -472,7 +488,7 @@ export class PersonalCodingPlanAccount {
             Accept: "application/json",
           },
           redirect: "error",
-          signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
+          signal,
         },
       );
       if (!response.ok) return null;

@@ -189,6 +189,7 @@ export function projectStartPlanBalance(
     label: accountLabel,
     plan: primary.planName.slice(0, 128),
     credits: {
+      label: `${primary.planName} · ${primary.scopeLabel}`.slice(0, 256),
       used: primary.used,
       limit: primary.limit,
       unit: primary.unit,
@@ -279,6 +280,7 @@ async function queryStartPlanBalance(
         Authorization: `Bearer ${jwt}`,
         "X-Device-Mid": deviceMid,
       },
+      redirect: "error",
       signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
     });
     if (!response.ok) return undefined;

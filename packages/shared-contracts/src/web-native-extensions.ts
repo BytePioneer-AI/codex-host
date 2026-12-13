@@ -89,6 +89,40 @@ export interface WebExtensionRightSidebarApi {
   toggleTab(id: string, options?: WebExtensionRightSidebarOpenOptions): boolean;
 }
 
+export interface WebExtensionSessionMenuTriggerContext {
+  readonly signal: AbortSignal;
+  /** Session this header occurrence belongs to (the session whose menu opens). */
+  readonly sessionId: string;
+}
+
+export type WebExtensionSessionMenuTriggerRender = (
+  container: HTMLElement,
+  context: WebExtensionSessionMenuTriggerContext,
+) => void | WebExtensionDispose | Promise<void | WebExtensionDispose>;
+
+export interface WebExtensionSessionMenuTrigger {
+  id: string;
+  /** Accessible label of the host-rendered trigger button. */
+  title: WebExtensionLocalizedText;
+  /**
+   * Optional custom trigger content rendered into the host button (for example a
+   * larger touch target). Omit it to get the host's default ellipsis button.
+   * The host owns activation: clicking the trigger always opens the current
+   * session's menu with the host's existing session actions.
+   */
+  render?: WebExtensionSessionMenuTriggerRender;
+}
+
+export interface WebExtensionSessionMenuApi {
+  /**
+   * Mount a trigger for the current session's menu in the conversation header,
+   * next to the session title. Only rendered while this extension is enabled
+   * and a non-blank session is shown; several extensions may register their
+   * own triggers side by side. Returns a disposer that removes the trigger.
+   */
+  registerTrigger(trigger: WebExtensionSessionMenuTrigger): () => void;
+}
+
 export interface WebExtensionApi {
   readonly id: string;
   readonly signal: AbortSignal;
@@ -134,6 +168,7 @@ export interface WebExtensionApi {
     register(panel: WebExtensionContribution & { placement: "main" | "sidebar" }): () => void;
   };
   rightSidebar?: WebExtensionRightSidebarApi;
+  sessionMenu?: WebExtensionSessionMenuApi;
 }
 export interface WebExtensionModule {
   /* eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- A CSS/DOM-only extension may not need a disposer. */

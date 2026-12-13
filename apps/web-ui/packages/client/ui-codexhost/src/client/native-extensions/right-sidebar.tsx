@@ -334,7 +334,7 @@ function getSidebarRightService(ctx: ClientContext): SidebarRightServiceLike | u
     : undefined;
 }
 
-function useHostLocale(ctx: ClientContext): string {
+export function useHostLocale(ctx: ClientContext): string {
   return useSyncExternalStore(
     (onStoreChange) => {
       const locale = ctx.get("locale");

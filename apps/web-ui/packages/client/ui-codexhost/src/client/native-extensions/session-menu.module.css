@@ -1,0 +1,51 @@
+/* Host-owned trigger button for extension session-menu entries in the header actions band. */
+.trigger {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    color 120ms ease,
+    background-color 120ms ease;
+}
+
+.trigger:active {
+  transform: scale(0.94);
+}
+
+.trigger:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+@media (hover: hover) {
+  .trigger:hover {
+    color: var(--dsw-alias-label-primary);
+    background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
+  }
+}
+
+/* Extension-supplied content is inert decoration: the host button owns activation. */
+.triggerContent {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  pointer-events: none;
+}
+
+@media (pointer: coarse) {
+  .trigger {
+    min-width: 44px;
+    height: 44px;
+  }
+}

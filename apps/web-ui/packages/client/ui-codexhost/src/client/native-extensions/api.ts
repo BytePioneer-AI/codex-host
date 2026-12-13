@@ -20,6 +20,7 @@ import {
 } from "@codexhost/shared-contracts";
 import { ExtensionContributionRegistry } from "./contributions.ts";
 import { ExtensionRightSidebarRegistry } from "./right-sidebar.tsx";
+import { ExtensionSessionMenuRegistry } from "./session-menu.tsx";
 import type { WebNativeExtensionRpcClient } from "./rpc.ts";
 import { createTabIconContribution } from "./tab-icon.ts";
 
@@ -333,6 +334,7 @@ export function createWebExtensionApi(
   const hasBackend = Boolean(entry.manifest.backend);
   const controller = new AbortController();
   const contributions = new ExtensionContributionRegistry(ctx, id, controller.signal);
+  const sessionMenu = new ExtensionSessionMenuRegistry(ctx, id, controller.signal);
   const rightSidebar = new ExtensionRightSidebarRegistry({
     ctx,
     document: doc,
@@ -845,6 +847,12 @@ export function createWebExtensionApi(
         return rightSidebar.toggleTab(tabId, options);
       },
     },
+    sessionMenu: {
+      registerTrigger(trigger) {
+        guard();
+        return sessionMenu.registerTrigger(trigger);
+      },
+    },
   };
 
   const reclaim = (activateDispose?: WebExtensionDispose): void => {
@@ -853,6 +861,7 @@ export function createWebExtensionApi(
     if (!controller.signal.aborted) controller.abort();
     contributions.abortAll();
     rightSidebar.abortAll();
+    sessionMenu.abortAll();
 
     // Drop subscriptions before invoking user cleanup.
     storageListeners.clear();
@@ -862,6 +871,7 @@ export function createWebExtensionApi(
     // Unregister custom settings pages, panels, and right-sidebar tabs.
     contributions.disposeAll();
     rightSidebar.disposeAll();
+    sessionMenu.disposeAll();
 
     // Run activate() disposer and tracked disposers (LIFO) with full isolation.
     if (typeof activateDispose === "function") {

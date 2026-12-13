@@ -15,7 +15,7 @@ import type {} from "@deepseek-ai/dsh-client-ui-sidebar/client";
 import type { WebExtensionContribution, WebExtensionDispose } from "@codexhost/shared-contracts";
 
 /** Default navigation order placing extension contributions after built-in entries. */
-const EXTENSION_CONTRIBUTION_ORDER = 100;
+export const EXTENSION_CONTRIBUTION_ORDER = 100;
 
 interface RegisteredContributionRecord {
   dispose: () => void;
@@ -62,7 +62,7 @@ function validateContribution(contribution: WebExtensionContribution, kind: stri
   }
 }
 
-function runDisposerSafely(
+export function runDisposerSafely(
   extensionId: string,
   contributionId: string,
   disposer: WebExtensionDispose | undefined,

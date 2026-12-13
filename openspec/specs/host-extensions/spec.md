@@ -113,3 +113,24 @@ Web 宿主注入契约 `WebExtensionApi` SHALL 以可选属性形式提供 `righ
 - **WHEN** 扩展调用注册返回的清理函数，或用户禁用、热更新、卸载该扩展
 - **THEN** 宿主 SHALL 中止相关挂载 `AbortSignal`、执行扩展返回的清理回调，并移除其开始页卡片、顶栏快捷按钮及当前已打开的对应标签页，不留控制台报错
 - **AND** 若持久化布局中残留已卸载扩展的标签页记录，右侧栏 MUST 以原生不可用占位态平滑展示且允许关闭，不得崩溃或影响其他内置标签页
+
+### Requirement: Web extension session menu trigger in conversation header (`api.sessionMenu`)
+
+Web 宿主注入契约 `WebExtensionApi` SHALL 以可选属性形式提供 `sessionMenu`，允许已启用的 Web 扩展在会话顶栏标题旁注册触发当前会话菜单的入口，同时保持未安装或未启用该扩展时的默认界面零变化。宿主 MUST 强制使用带扩展身份前缀的命名空间隔离底层入口标识，并绑定扩展、`triggerId` 与代次所有权，允许多个扩展的入口并存而不互相覆盖；触发 MUST 打开宿主现有的会话菜单动作集合（与侧边栏行菜单相同的动作列表），扩展 MUST NOT 直接耦合内部 React 插槽或自行拼装会话动作。当前会话为空白新会话时 MUST NOT 渲染入口。
+
+#### Scenario: 注册入口并在顶栏打开当前会话菜单
+
+- **WHEN** 已启用的 Web 扩展调用 `api.sessionMenu.registerTrigger(...)` 声明入口（含双语标题与可选自定义渲染内容）
+- **THEN** 会话顶栏标题旁 SHALL 渲染宿主托管的入口按钮（未提供 `render` 时为默认省略号按钮，标题作为可访问性标签）
+- **AND** 点击入口 SHALL 打开锚定于该按钮的菜单，菜单项为宿主现有会话动作集合（置顶、重命名、派生、归档等，与侧边栏行菜单动作来源一致），操作对象为顶栏所示的当前会话
+
+#### Scenario: 命名空间隔离与默认界面零变化
+
+- **WHEN** 两个已启用扩展以相同的 `triggerId` 注册入口，或未安装任何注册了入口的扩展
+- **THEN** 宿主 SHALL 将两个入口隔离在各自的 `cx-ext-session-menu:<extensionId>:<triggerId>` 命名空间下并排渲染，互不抢占
+- **AND** 无任何入口注册时会话顶栏 MUST 与未开放该能力时完全一致，不保留空占位
+
+#### Scenario: 停用与卸载回收
+
+- **WHEN** 扩展调用注册返回的清理函数，或用户禁用、热更新、卸载该扩展
+- **THEN** 宿主 SHALL 中止自定义渲染内容的 `AbortSignal`、执行其清理回调，并移除顶栏入口，不留残留按钮或控制台报错

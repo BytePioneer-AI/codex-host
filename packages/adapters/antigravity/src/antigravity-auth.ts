@@ -56,6 +56,7 @@ const ANSI_ESCAPE_PATTERN =
 const GOOGLE_AUTH_URL_PATTERN = /https:\/\/accounts\.google\.com\/[^\s"'<>]+/iu;
 const INITIAL_URL_WAIT_MS = 4_000;
 const SUBMIT_SETTLE_WAIT_MS = 3_000;
+const LOGIN_TIMEOUT_MS = 10 * 60_000;
 const PROCESS_CLOSE_TIMEOUT_MS = 3_000;
 
 export const ANTIGRAVITY_AUTH_METHODS: readonly HarnessAuthMethod[] = [
@@ -90,6 +91,8 @@ export interface AntigravityAuthDependencies {
   inspectSlotQuota?: AntigravityInspectSlotQuota;
   initialUrlWaitMs?: number;
   submitSettleWaitMs?: number;
+  loginTimeoutMs?: number;
+  killGraceMs?: number;
   now?: () => Date;
 }
 
@@ -128,6 +131,8 @@ interface PendingAntigravityLogin {
   stdoutTail: string;
   stderrTail: string;
   cancelled: boolean;
+  timedOut: boolean;
+  timeoutTimer: ReturnType<typeof setTimeout> | null;
   restorePromise: Promise<void> | null;
   urlResolvers: Array<() => void>;
   completionPromise: Promise<void>;
@@ -251,7 +256,11 @@ async function inspectIsolatedAntigravitySlotQuota(
   }
 }
 
-async function killProcessTree(child: ChildProcess, platform: NodeJS.Platform): Promise<void> {
+async function killProcessTree(
+  child: ChildProcess,
+  platform: NodeJS.Platform,
+  graceMs = PROCESS_CLOSE_TIMEOUT_MS,
+): Promise<void> {
   const pid = child.pid;
   if (!pid || child.exitCode !== null || child.signalCode !== null) return;
   if (platform === "win32") {
@@ -260,7 +269,7 @@ async function killProcessTree(child: ChildProcess, platform: NodeJS.Platform): 
       await executeFile(
         path.win32.join(root, "System32", "taskkill.exe"),
         ["/PID", String(pid), "/T", "/F"],
-        { timeout: PROCESS_CLOSE_TIMEOUT_MS, windowsHide: true },
+        { timeout: graceMs, windowsHide: true },
       ).catch(() => undefined);
     } else {
       try {
@@ -280,9 +289,12 @@ async function killProcessTree(child: ChildProcess, platform: NodeJS.Platform): 
       const code = (error as NodeJS.ErrnoException).code;
       if (signal === 0 && code === "EPERM") return true;
       if (code === "ESRCH") {
-        if (signal !== 0 && child.exitCode === null && child.signalCode === null) {
+        if (signal === 0) {
+          return child.exitCode === null && child.signalCode === null;
+        }
+        if (child.exitCode === null && child.signalCode === null) {
           try {
-            child.kill(signal);
+            return child.kill(signal);
           } catch {
             // Process already exited.
           }
@@ -299,7 +311,7 @@ async function killProcessTree(child: ChildProcess, platform: NodeJS.Platform): 
   };
 
   if (!sendGroup("SIGTERM")) return;
-  const deadline = Date.now() + PROCESS_CLOSE_TIMEOUT_MS;
+  const deadline = Date.now() + graceMs;
   while (Date.now() < deadline) {
     if (child.exitCode !== null || child.signalCode !== null || !sendGroup(0)) return;
     await new Promise((resolve) => setTimeout(resolve, 25));
@@ -328,6 +340,8 @@ export class AntigravityAuthController implements HarnessAuthCapability {
   readonly #inspectSlotQuota: AntigravityInspectSlotQuota;
   readonly #initialUrlWaitMs: number;
   readonly #submitSettleWaitMs: number;
+  readonly #loginTimeoutMs: number;
+  readonly #killGraceMs: number;
   readonly #now: () => Date;
 
   #activeLogin: PendingAntigravityLogin | null = null;
@@ -376,6 +390,8 @@ export class AntigravityAuthController implements HarnessAuthCapability {
       });
     this.#initialUrlWaitMs = deps.initialUrlWaitMs ?? INITIAL_URL_WAIT_MS;
     this.#submitSettleWaitMs = deps.submitSettleWaitMs ?? SUBMIT_SETTLE_WAIT_MS;
+    this.#loginTimeoutMs = deps.loginTimeoutMs ?? LOGIN_TIMEOUT_MS;
+    this.#killGraceMs = deps.killGraceMs ?? PROCESS_CLOSE_TIMEOUT_MS;
   }
 
   /** Reads persisted identity & subscription tier for the currently active slot, if known. */
@@ -661,6 +677,10 @@ export class AntigravityAuthController implements HarnessAuthCapability {
 
   async #handleSwitchAccount(accountId: string, force = false): Promise<HarnessAuthStatus> {
     this.#assertNoEnvOverrides();
+    if (this.#activeLogin) {
+      await this.#cancelPendingLogin(this.#activeLogin);
+      this.#activeLogin = null;
+    }
     await this.#syncLiveKeyringIntoIndex();
 
     await this.#slotStore.withLock(async () => {
@@ -836,6 +856,8 @@ export class AntigravityAuthController implements HarnessAuthCapability {
       stdoutTail: "",
       stderrTail: "",
       cancelled: false,
+      timedOut: false,
+      timeoutTimer: null,
       restorePromise: null,
       urlResolvers: [],
       completionPromise,
@@ -843,7 +865,7 @@ export class AntigravityAuthController implements HarnessAuthCapability {
     this.#activeLogin = login;
 
     const inspectChunk = (chunk: string): void => {
-      if (login.verificationUri) return;
+      if (login.verificationUri || login.cancelled || login.timedOut) return;
       const url = extractGoogleOAuthUrl(chunk);
       if (!url) return;
       login.verificationUri = url;
@@ -866,9 +888,17 @@ export class AntigravityAuthController implements HarnessAuthCapability {
       inspectChunk(chunk);
     });
 
+    const clearLoginTimeout = (): void => {
+      if (login.timeoutTimer) {
+        clearTimeout(login.timeoutTimer);
+        login.timeoutTimer = null;
+      }
+    };
+
     const finalize = async (exitCode: number | null, spawnError?: Error): Promise<void> => {
+      clearLoginTimeout();
       try {
-        if (login.cancelled) {
+        if (login.cancelled || login.timedOut) {
           await this.#restoreLiveBackup(login);
           return;
         }
@@ -916,6 +946,27 @@ export class AntigravityAuthController implements HarnessAuthCapability {
       finalized = true;
       void finalize(code);
     });
+
+    login.timeoutTimer = setTimeout(() => {
+      if (finalized || login.cancelled) return;
+      finalized = true;
+      login.timedOut = true;
+      clearLoginTimeout();
+      void (async () => {
+        try {
+          await killProcessTree(child, this.#storage.platform, this.#killGraceMs);
+          await this.#restoreLiveBackup(login);
+        } finally {
+          login.state = "failed";
+          login.error = "Antigravity login timed out";
+          for (const resolve of login.urlResolvers.splice(0)) {
+            resolve();
+          }
+          resolveCompletion();
+        }
+      })();
+    }, this.#loginTimeoutMs);
+    login.timeoutTimer.unref?.();
 
     await this.#waitForUrlOrExit(login, this.#initialUrlWaitMs);
     return login;
@@ -1030,7 +1081,11 @@ export class AntigravityAuthController implements HarnessAuthCapability {
 
   async #cancelPendingLogin(login: PendingAntigravityLogin): Promise<void> {
     login.cancelled = true;
-    await killProcessTree(login.child, this.#storage.platform);
+    if (login.timeoutTimer) {
+      clearTimeout(login.timeoutTimer);
+      login.timeoutTimer = null;
+    }
+    await killProcessTree(login.child, this.#storage.platform, this.#killGraceMs);
     await this.#restoreLiveBackup(login);
     for (const resolve of login.urlResolvers.splice(0)) {
       resolve();
@@ -1095,27 +1150,41 @@ export class AntigravityAuthController implements HarnessAuthCapability {
   }
 
   async #handleLogout(accountId?: string, force = false): Promise<HarnessAuthStatus> {
-    const index = await this.#slotStore.readIndex();
-    if (accountId && accountId !== index.activeSlotId) {
-      const exists = index.slots.some((slot) => slot.id === accountId);
-      if (!exists) {
-        throw new Error(`Antigravity account slot '${accountId}' does not exist`);
+    if (this.#activeLogin) {
+      await this.#cancelPendingLogin(this.#activeLogin);
+      this.#activeLogin = null;
+    }
+    await this.#syncLiveKeyringIntoIndex();
+
+    const mutatedLive = await this.#slotStore.withLock(async () => {
+      const index = await this.#slotStore.readIndex();
+      if (accountId && accountId !== index.activeSlotId) {
+        const exists = index.slots.some((slot) => slot.id === accountId);
+        if (!exists) {
+          throw new Error(`Antigravity account slot '${accountId}' does not exist`);
+        }
+        await this.#storage.deleteSlotPayloadUnlocked(this.#slotStore, accountId);
+        index.slots = index.slots.filter((slot) => slot.id !== accountId);
+        await this.#slotStore.writeIndex(index);
+        return false;
       }
-      await this.#storage.deleteSlotPayload(this.#slotStore, accountId);
-      return this.#handleStatus();
+
+      this.#assertNoEnvOverrides();
+      await this.#assertSafeToMutateKeyring({ force });
+
+      await this.#storage.deleteLiveCredential();
+      if (index.activeSlotId) {
+        await this.#storage.deleteSlotPayloadUnlocked(this.#slotStore, index.activeSlotId);
+        index.slots = index.slots.filter((slot) => slot.id !== index.activeSlotId);
+      }
+      delete index.activeSlotId;
+      await this.#slotStore.writeIndex(index);
+      return true;
+    });
+
+    if (mutatedLive) {
+      this.#onAuthChanged();
     }
-
-    this.#assertNoEnvOverrides();
-    await this.#assertSafeToMutateKeyring({ force });
-
-    await this.#storage.deleteLiveCredential();
-    if (index.activeSlotId) {
-      await this.#storage.deleteSlotPayload(this.#slotStore, index.activeSlotId);
-    } else {
-      await this.#slotStore.setActiveSlot(undefined);
-    }
-
-    this.#onAuthChanged();
     return this.#handleStatus();
   }
 }

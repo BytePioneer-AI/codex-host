@@ -625,8 +625,13 @@ export class AntigravityAuthStorage {
 
   async writeLiveCredential(payload: AntigravityOAuthTokenPayload): Promise<void> {
     const account = await this.#liveKeyringAccountForWrite(payload);
+    const staleAccount =
+      account === ANTIGRAVITY_UNIFIED_KEYRING_ACCOUNT
+        ? ANTIGRAVITY_KEYRING_ACCOUNT
+        : ANTIGRAVITY_UNIFIED_KEYRING_ACCOUNT;
     if (this.#platform === "darwin") {
       await this.#writeMacKeychain(ANTIGRAVITY_KEYRING_SERVICE, account, payload);
+      await this.#deleteMacKeychain(ANTIGRAVITY_KEYRING_SERVICE, staleAccount);
       return;
     }
     if (this.#platform === "linux") {
@@ -651,13 +656,30 @@ export class AntigravityAuthStorage {
             output.exitCode,
           );
         }
+        const clearOutput = await this.#runCommand(
+          "secret-tool",
+          ["clear", "service", ANTIGRAVITY_KEYRING_SERVICE, "username", staleAccount],
+          { env: this.#environment },
+        );
+        if (clearOutput.exitCode !== 0 && clearOutput.exitCode !== 1) {
+          const detail = clearOutput.stderr.trim() || `exit code ${clearOutput.exitCode}`;
+          throw new AntigravityKeyringError(
+            `Linux secret-tool clear failed: ${detail}`,
+            clearOutput.exitCode,
+          );
+        }
         return;
       }
       const targetPath =
         account === ANTIGRAVITY_UNIFIED_KEYRING_ACCOUNT
           ? this.unifiedFallbackTokenFilePath
           : this.fallbackTokenFilePath;
+      const stalePath =
+        account === ANTIGRAVITY_UNIFIED_KEYRING_ACCOUNT
+          ? this.fallbackTokenFilePath
+          : this.unifiedFallbackTokenFilePath;
       await atomicWriteFile0600(this.#platform, targetPath, `${serialized}\n`);
+      await rm(stalePath, { force: true });
       return;
     }
     throw new AntigravityKeyringError(
@@ -747,5 +769,21 @@ export class AntigravityAuthStorage {
       ).catch(() => undefined);
     }
     await slotStore.deleteSlot(slotId);
+  }
+
+  /**
+   * Removes a slot's stored secret payload (Keychain item on macOS and on-disk slot directory)
+   * without acquiring `slotStore.withLock()`, for callers that already hold the slot lock.
+   */
+  async deleteSlotPayloadUnlocked(slotStore: AuthSlotStore, slotId: string): Promise<void> {
+    const service = antigravitySlotKeychainService(slotId);
+    if (this.#platform === "darwin") {
+      await this.#deleteMacKeychain(service, ANTIGRAVITY_KEYRING_ACCOUNT).catch(() => undefined);
+    }
+    const slotsDir = path.resolve(slotStore.rootDir, "slots");
+    const slotDir = path.resolve(slotsDir, slotId);
+    if (slotDir.startsWith(`${slotsDir}${path.sep}`)) {
+      await rm(slotDir, { recursive: true, force: true }).catch(() => undefined);
+    }
   }
 }

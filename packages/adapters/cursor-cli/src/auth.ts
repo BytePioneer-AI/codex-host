@@ -34,6 +34,7 @@ const CURSOR_LOGIN_URL_PATTERN = /https:\/\/(?:www\.)?cursor\.(?:com|sh)\/login[
 const INITIAL_OUTPUT_WAIT_MS = 1_500;
 const COMMAND_TIMEOUT_MS = 10_000;
 const LOGIN_TIMEOUT_MS = 15 * 60_000;
+const KILL_GRACE_MS = 2_000;
 const AUTH_FILE_NAME = "auth.json";
 
 export const CURSOR_AUTH_METHODS: readonly HarnessAuthMethod[] = [
@@ -93,6 +94,8 @@ export interface CursorAuthDependencies {
   fetchAccount?: (environment: NodeJS.ProcessEnv) => Promise<HarnessAccountSnapshot | null>;
   now?: () => Date;
   initialWaitMs?: number;
+  loginTimeoutMs?: number;
+  killGraceMs?: number;
 }
 
 export interface CursorAuthOptions {
@@ -117,6 +120,10 @@ interface ActiveCursorLogin {
   error?: string;
   process?: CursorAuthProcess | undefined;
   timeout?: ReturnType<typeof setTimeout> | undefined;
+  terminal: boolean;
+  exited: boolean;
+  exitPromise: Promise<void>;
+  resolveExit: () => void;
   outputBuffer: string;
   readyResolvers: Array<() => void>;
   stashedAuthJson?: Buffer | null;
@@ -274,6 +281,8 @@ export class CursorAuthController implements HarnessAuthCapability {
   readonly #fetchAccount: NonNullable<CursorAuthDependencies["fetchAccount"]>;
   readonly #now: () => Date;
   readonly #initialWaitMs: number;
+  readonly #loginTimeoutMs: number;
+  readonly #killGraceMs: number;
   #activeEnvOverride: NodeJS.ProcessEnv = {};
   #envLoadPromise: Promise<void> | undefined;
   #activeLogin: ActiveCursorLogin | undefined;
@@ -286,6 +295,8 @@ export class CursorAuthController implements HarnessAuthCapability {
     this.#platform = options.dependencies?.platform ?? process.platform;
     this.#now = options.dependencies?.now ?? (() => new Date());
     this.#initialWaitMs = options.dependencies?.initialWaitMs ?? INITIAL_OUTPUT_WAIT_MS;
+    this.#loginTimeoutMs = options.dependencies?.loginTimeoutMs ?? LOGIN_TIMEOUT_MS;
+    this.#killGraceMs = options.dependencies?.killGraceMs ?? KILL_GRACE_MS;
     this.#authFilePath =
       options.dependencies?.authFilePath ?? ((env) => cursorAuthFilePath(env, this.#platform));
     this.#spawnLogin =
@@ -307,6 +318,7 @@ export class CursorAuthController implements HarnessAuthCapability {
           timeout: COMMAND_TIMEOUT_MS,
           maxBuffer: 256 * 1024,
           windowsHide: true,
+          windowsVerbatimArguments: invocation.windowsVerbatimArguments,
         }).catch(() => undefined);
       });
     this.#fetchAccount =
@@ -361,9 +373,13 @@ export class CursorAuthController implements HarnessAuthCapability {
     this.#disposed = true;
     const active = this.#activeLogin;
     if (active) {
-      this.#terminateActiveLogin();
+      const shouldRestore = active.state !== "succeeded";
+      active.terminal = true;
       this.#activeLogin = undefined;
-      await this.#restoreStashedAuth(active);
+      await this.#stopLoginProcessAndWait(active);
+      if (shouldRestore) {
+        await this.#restoreStashedAuth(active);
+      }
     }
   }
 
@@ -564,9 +580,13 @@ export class CursorAuthController implements HarnessAuthCapability {
   async #cancelExistingLoginAndRestore(): Promise<void> {
     const previous = this.#activeLogin;
     if (!previous) return;
-    this.#terminateActiveLogin();
+    const shouldRestore = previous.state !== "succeeded";
+    previous.terminal = true;
     this.#activeLogin = undefined;
-    await this.#restoreStashedAuth(previous);
+    await this.#stopLoginProcessAndWait(previous);
+    if (shouldRestore) {
+      await this.#restoreStashedAuth(previous);
+    }
   }
 
   async #handleLoginStart(
@@ -594,6 +614,8 @@ export class CursorAuthController implements HarnessAuthCapability {
 
     await this.#cancelExistingLoginAndRestore();
     await this.#captureLiveOAuthSlotBeforeMutation();
+    const authFile = this.#authFilePath(this.effectiveEnvironment());
+    await rm(authFile, { force: true }).catch(() => undefined);
 
     const label = (params.options?.label ?? "").trim() || "Cursor API Key";
     const slotId = `apikey-${randomUUID().slice(0, 8)}`;
@@ -655,11 +677,19 @@ export class CursorAuthController implements HarnessAuthCapability {
     );
 
     const loginId = randomUUID();
+    let resolveExit!: () => void;
+    const exitPromise = new Promise<void>((resolve) => {
+      resolveExit = resolve;
+    });
     const login: ActiveCursorLogin = {
       loginId,
       methodId: "cursor-login",
       state: "starting",
       process: child,
+      terminal: false,
+      exited: false,
+      exitPromise,
+      resolveExit,
       outputBuffer: "",
       readyResolvers: [],
       ...(params.addAsNewSlot ? { stashedAuthJson, previousActiveSlotId } : {}),
@@ -672,7 +702,7 @@ export class CursorAuthController implements HarnessAuthCapability {
     };
 
     const onChunk = (chunk: Buffer | string) => {
-      if (this.#disposed || this.#activeLogin !== login) return;
+      if (this.#disposed || this.#activeLogin !== login || login.terminal) return;
       login.outputBuffer = `${login.outputBuffer}${chunk.toString()}`.slice(-16_384);
       const url = parseCursorLoginUrl(login.outputBuffer);
       if (url) {
@@ -688,9 +718,12 @@ export class CursorAuthController implements HarnessAuthCapability {
     child.stderr?.on("data", onChunk);
 
     child.on("error", (error) => {
-      if (this.#disposed || this.#activeLogin !== login) return;
-      clearTimeout(login.timeout);
+      login.exited = true;
+      login.resolveExit();
+      if (login.timeout) clearTimeout(login.timeout);
       login.process = undefined;
+      if (this.#disposed || this.#activeLogin !== login || login.terminal) return;
+      login.terminal = true;
       void this.#restoreStashedAuth(login).finally(() => {
         if (this.#disposed || this.#activeLogin !== login) {
           notifyReady();
@@ -703,9 +736,12 @@ export class CursorAuthController implements HarnessAuthCapability {
     });
 
     child.on("exit", (code) => {
-      if (this.#disposed || this.#activeLogin !== login) return;
-      clearTimeout(login.timeout);
+      login.exited = true;
+      login.resolveExit();
+      if (login.timeout) clearTimeout(login.timeout);
       login.process = undefined;
+      if (this.#disposed || this.#activeLogin !== login || login.terminal) return;
+      login.terminal = true;
       if (code === 0) {
         void this.#finalizeBrowserLogin(login, loginEnv, authFile).finally(() => notifyReady());
       } else {
@@ -725,30 +761,18 @@ export class CursorAuthController implements HarnessAuthCapability {
     });
 
     login.timeout = setTimeout(() => {
-      if (
-        this.#disposed ||
-        this.#activeLogin !== login ||
-        login.state === "succeeded" ||
-        login.state === "failed"
-      ) {
+      if (this.#disposed || this.#activeLogin !== login || login.terminal) {
         return;
       }
-      try {
-        login.process?.kill("SIGTERM");
-      } catch {
-        // Ignore already exited.
-      }
-      login.process = undefined;
-      void this.#restoreStashedAuth(login).finally(() => {
-        if (this.#disposed || this.#activeLogin !== login) {
+      login.terminal = true;
+      login.state = "failed";
+      login.error = "Cursor browser login timed out";
+      void this.#stopLoginProcessAndWait(login)
+        .then(() => this.#restoreStashedAuth(login))
+        .finally(() => {
           notifyReady();
-          return;
-        }
-        login.state = "failed";
-        login.error = "Cursor browser login timed out";
-        notifyReady();
-      });
-    }, LOGIN_TIMEOUT_MS);
+        });
+    }, this.#loginTimeoutMs);
     login.timeout.unref?.();
 
     if (this.#initialWaitMs > 0) {
@@ -885,8 +909,9 @@ export class CursorAuthController implements HarnessAuthCapability {
   async #handleLoginCancel(loginId: string): Promise<HarnessAuthStatus> {
     if (this.#activeLogin && this.#activeLogin.loginId === loginId) {
       const cancelled = this.#activeLogin;
-      this.#terminateActiveLogin();
+      cancelled.terminal = true;
       this.#activeLogin = undefined;
+      await this.#stopLoginProcessAndWait(cancelled);
       await this.#restoreStashedAuth(cancelled);
     }
     return this.#buildStatus();
@@ -956,6 +981,7 @@ export class CursorAuthController implements HarnessAuthCapability {
       },
       installTarget: async (payload) => {
         if (payload.kind === "api-key") {
+          await rm(authFile, { force: true }).catch(() => undefined);
           this.#activeEnvOverride = { CURSOR_API_KEY: payload.apiKey };
         } else {
           await atomicWritePrivateFile(authFile, payload.authJson);
@@ -983,8 +1009,12 @@ export class CursorAuthController implements HarnessAuthCapability {
       }
     }
 
-    this.#terminateActiveLogin();
-    this.#activeLogin = undefined;
+    if (this.#activeLogin) {
+      const cancelled = this.#activeLogin;
+      cancelled.terminal = true;
+      this.#activeLogin = undefined;
+      await this.#stopLoginProcessAndWait(cancelled);
+    }
     const authFile = this.#authFilePath(this.effectiveEnvironment());
 
     if (this.#store) {
@@ -1014,26 +1044,44 @@ export class CursorAuthController implements HarnessAuthCapability {
     return this.#buildStatus();
   }
 
-  #terminateActiveLogin(): void {
-    const login = this.#activeLogin;
-    if (!login) return;
+  async #stopLoginProcessAndWait(login: ActiveCursorLogin): Promise<void> {
     if (login.timeout) clearTimeout(login.timeout);
-    if (login.process) {
-      const proc = login.process;
-      login.process = undefined;
+    const proc = login.process;
+    login.process = undefined;
+    if (!proc || login.exited) return;
+
+    try {
+      proc.kill("SIGTERM");
+    } catch {
+      // Already exited.
+    }
+
+    const waitForExit = (ms: number): Promise<void> =>
+      new Promise<void>((resolve) => {
+        if (login.exited) {
+          resolve();
+          return;
+        }
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(done, ms);
+        timer.unref?.();
+        void login.exitPromise.then(done);
+      });
+
+    await waitForExit(this.#killGraceMs);
+    if (!login.exited) {
       try {
-        proc.kill("SIGTERM");
+        proc.kill("SIGKILL");
       } catch {
         // Already exited.
       }
-      const hardKill = setTimeout(() => {
-        try {
-          proc.kill("SIGKILL");
-        } catch {
-          // Already exited.
-        }
-      }, 2_000);
-      hardKill.unref?.();
+      await waitForExit(Math.min(this.#killGraceMs, 500));
     }
   }
 }

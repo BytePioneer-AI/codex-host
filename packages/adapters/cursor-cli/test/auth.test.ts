@@ -197,11 +197,18 @@ describe("CursorAdapter auth capability", () => {
       });
       expect(afterDeleteOAuth.accounts.some((a) => a.id === oauthSlotA)).toBe(false);
 
-      await adapter.auth.handle({
+      const afterLogout = await adapter.auth.handle({
         harnessId: "cursor-cli",
         action: "logout",
       });
       expect(adapter.auth.effectiveEnvironment().CURSOR_API_KEY).toBeUndefined();
+      // Live auth.json was removed when activating the API-key slot, so deleted OAuth slot A
+      // MUST NOT resurrect as cursor:native after logging out of the API-key slot.
+      expect(afterLogout.authenticated).toBe(false);
+      expect(
+        afterLogout.accounts.some((a) => a.id === "cursor:native" || a.id === oauthSlotA),
+      ).toBe(false);
+      await expect(readFile(fakeAuthFile, "utf8")).rejects.toThrow();
       // Direct native logout when no slots remain.
       await adapter.auth.handle({ harnessId: "cursor-cli", action: "logout" });
       expect(logoutCalled).toBeGreaterThanOrEqual(1);
@@ -443,6 +450,160 @@ describe("CursorAdapter auth capability", () => {
           secrets: { apiKey: "key_sym_check" },
         }),
       ).rejects.toThrow(/non-regular/i);
+    } finally {
+      await adapter.close();
+    }
+  });
+
+  it("escalates login timeout to SIGKILL, awaits exit before restoring auth.json, and ignores post-timeout exit(0)", async () => {
+    const root = await makeTempDir();
+    const slotsDir = path.join(root, "auth-slots");
+    const fakeAuthFile = path.join(root, "home", ".cursor", "auth.json");
+    const fakeBin = path.join(root, "cursor-agent");
+    await writeFile(fakeBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    await mkdir(path.dirname(fakeAuthFile), { recursive: true });
+    const originalAuth = JSON.stringify({
+      accessToken: "orig-cursor-tok",
+      refreshToken: "orig-cursor-ref",
+    });
+    await writeFile(fakeAuthFile, originalAuth);
+
+    let proc: FakeProcess | undefined;
+    const events: string[] = [];
+
+    const adapter = new CursorAdapter({
+      environment: { HOME: path.join(root, "home"), PATH: "" },
+      command: fakeBin,
+      authSlotsDir: slotsDir,
+      authDependencies: {
+        platform: "darwin",
+        initialWaitMs: 10,
+        loginTimeoutMs: 40,
+        killGraceMs: 40,
+        authFilePath: () => fakeAuthFile,
+        fetchAccount: async () => null,
+        spawnLogin: () => {
+          const next = new FakeProcess();
+          const origKill = next.kill.bind(next);
+          next.kill = (signal?: NodeJS.Signals | number) => {
+            events.push(`kill:${String(signal)}`);
+            origKill(signal);
+            if (signal === "SIGKILL") {
+              setTimeout(() => {
+                events.push("child-exit");
+                next.emit("exit", 0, null);
+              }, 10);
+            }
+            return true;
+          };
+          proc = next;
+          return next;
+        },
+      },
+    });
+
+    try {
+      const started = await adapter.auth.handle({
+        harnessId: "cursor-cli",
+        action: "loginStart",
+        methodId: "cursor-login",
+        addAsNewSlot: true,
+      });
+      await expect(readFile(fakeAuthFile, "utf8")).rejects.toThrow();
+
+      await new Promise((resolve) => setTimeout(resolve, 160));
+      expect(proc?.killedSignals).toEqual(["SIGTERM", "SIGKILL"]);
+      expect(events).toEqual(["kill:SIGTERM", "kill:SIGKILL", "child-exit"]);
+      expect(await readFile(fakeAuthFile, "utf8")).toBe(originalAuth);
+
+      const status = await adapter.auth.handle({
+        harnessId: "cursor-cli",
+        action: "loginStatus",
+        loginId: started.activeLogin!.loginId,
+      });
+      expect(status.activeLogin?.state).toBe("failed");
+      expect(status.activeLogin?.error).toMatch(/timed out/i);
+    } finally {
+      await adapter.close();
+    }
+  });
+
+  it("removes live auth.json when switching to an API-key slot so deleted OAuth cannot resurrect on logout", async () => {
+    const root = await makeTempDir();
+    const slotsDir = path.join(root, "auth-slots");
+    const fakeAuthFile = path.join(root, "home", ".cursor", "auth.json");
+    const fakeBin = path.join(root, "cursor-agent");
+    await writeFile(fakeBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+
+    let proc: FakeProcess | undefined;
+    const adapter = new CursorAdapter({
+      environment: { HOME: path.join(root, "home"), PATH: "" },
+      command: fakeBin,
+      authSlotsDir: slotsDir,
+      authDependencies: {
+        platform: "darwin",
+        initialWaitMs: 20,
+        authFilePath: () => fakeAuthFile,
+        fetchAccount: async () => null,
+        runLogout: async () => undefined,
+        spawnLogin: () => {
+          proc = new FakeProcess();
+          return proc;
+        },
+      },
+    });
+
+    try {
+      // 1. Create OAuth slot A
+      const started = await adapter.auth.handle({
+        harnessId: "cursor-cli",
+        action: "loginStart",
+        methodId: "cursor-login",
+      });
+      await mkdir(path.dirname(fakeAuthFile), { recursive: true });
+      await writeFile(
+        fakeAuthFile,
+        JSON.stringify({ accessToken: "oauth-a", refreshToken: "r-a" }),
+      );
+      proc!.emit("exit", 0, null);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      const afterOAuth = await adapter.auth.handle({
+        harnessId: "cursor-cli",
+        action: "loginStatus",
+        loginId: started.activeLogin!.loginId,
+      });
+      const slotA = afterOAuth.activeAccountId!;
+
+      // 2. Add API-key slot K (must back up slot A and remove live auth.json)
+      const afterKey = await adapter.auth.handle({
+        harnessId: "cursor-cli",
+        action: "loginStart",
+        methodId: "cursor-api-key",
+        secrets: { apiKey: "key_cursor_k" },
+      });
+      const slotK = afterKey.activeAccountId!;
+      await expect(readFile(fakeAuthFile, "utf8")).rejects.toThrow();
+
+      // 3. Switch back to slot A (restores auth.json), then switch to slot K (must remove auth.json again)
+      await adapter.auth.handle({
+        harnessId: "cursor-cli",
+        action: "switchAccount",
+        accountId: slotA,
+      });
+      expect(await readFile(fakeAuthFile, "utf8")).toContain("oauth-a");
+      await adapter.auth.handle({
+        harnessId: "cursor-cli",
+        action: "switchAccount",
+        accountId: slotK,
+      });
+      await expect(readFile(fakeAuthFile, "utf8")).rejects.toThrow();
+
+      // 4. Delete slot A, then logout of slot K -> must stay unauthenticated with zero resurrected accounts!
+      await adapter.auth.handle({ harnessId: "cursor-cli", action: "logout", accountId: slotA });
+      const finalStatus = await adapter.auth.handle({ harnessId: "cursor-cli", action: "logout" });
+      expect(finalStatus.authenticated).toBe(false);
+      expect(finalStatus.accounts).toEqual([]);
+      await expect(readFile(fakeAuthFile, "utf8")).rejects.toThrow();
     } finally {
       await adapter.close();
     }

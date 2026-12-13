@@ -16,6 +16,7 @@ import {
 } from "@codexhost/harness-adapter";
 import { commandInvocation } from "@codexhost/harness-discovery";
 import {
+  HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE,
   harnessAuthStatusSchema,
   harnessIdSchema,
   type HarnessAuthAccount,
@@ -40,9 +41,21 @@ const CONTROL_CHAR_PATTERN = /[\u0000-\u001F\u007F]/u;
 const INITIAL_OUTPUT_WAIT_MS = 1_500;
 const COMMAND_TIMEOUT_MS = 10_000;
 const LOGIN_TIMEOUT_MS = 15 * 60_000;
+const KILL_GRACE_MS = 2_000;
 const EXTERNAL_WAL_ACTIVE_WINDOW_MS = 60_000;
 const SQLITE_MAIN_FILE = "data.sqlite3";
 const SQLITE_SIDECAR_FILES = ["data.sqlite3-wal", "data.sqlite3-shm"] as const;
+
+export class KiroExternalClientConflictError extends Error {
+  readonly code = HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE;
+
+  constructor(
+    message = "Another Kiro CLI process appears to be actively writing to data.sqlite3 (active non-empty WAL); wait until it is idle or force switch.",
+  ) {
+    super(message);
+    this.name = "KiroExternalClientConflictError";
+  }
+}
 
 export type KiroAccountType = "free" | "google" | "github" | "pro";
 
@@ -148,6 +161,8 @@ export interface KiroAuthDependencies {
   ) => Promise<KiroAuthCommandResult>;
   now?: () => Date;
   initialWaitMs?: number;
+  loginTimeoutMs?: number;
+  killGraceMs?: number;
 }
 
 export interface KiroAuthOptions {
@@ -171,6 +186,7 @@ interface ActiveKiroLogin {
   loginId: string;
   methodId: string;
   accountType: KiroAccountType;
+  addAsNewSlot: boolean;
   startUrl?: string;
   region?: string;
   state: HarnessAuthActiveLogin["state"];
@@ -179,6 +195,10 @@ interface ActiveKiroLogin {
   error?: string;
   process?: KiroAuthProcess | undefined;
   timeout?: ReturnType<typeof setTimeout> | undefined;
+  terminal: boolean;
+  exited: boolean;
+  exitPromise: Promise<void>;
+  resolveExit: () => void;
   outputBuffer: string;
   readyResolvers: Array<() => void>;
   stashedSqlite?: Record<string, Buffer> | null;
@@ -194,6 +214,9 @@ export function kiroSqlitePath(
   if (platform === "win32") {
     const base = environment.LOCALAPPDATA ?? path.join(home, "AppData", "Local");
     return path.join(base, "kiro-cli", SQLITE_MAIN_FILE);
+  }
+  if (platform === "darwin") {
+    return path.join(home, "Library", "Application Support", "kiro-cli", SQLITE_MAIN_FILE);
   }
   const xdgData = environment.XDG_DATA_HOME?.trim() || path.join(home, ".local", "share");
   return path.join(xdgData, "kiro-cli", SQLITE_MAIN_FILE);
@@ -532,14 +555,16 @@ function defaultRunCommand(
   args: string[],
   environment: NodeJS.ProcessEnv,
   timeoutMs = COMMAND_TIMEOUT_MS,
+  platform: NodeJS.Platform = process.platform,
 ): Promise<KiroAuthCommandResult> {
-  const invocation = commandInvocation(command, args, environment);
+  const invocation = commandInvocation(command, args, environment, platform);
   return new Promise((resolve, reject) => {
     execFileAsync(invocation.command, invocation.arguments, {
       env: environment,
       timeout: timeoutMs,
       maxBuffer: 256 * 1024,
       windowsHide: true,
+      windowsVerbatimArguments: invocation.windowsVerbatimArguments,
     }).then(
       ({ stdout, stderr }) =>
         resolve({ exitCode: 0, stdout: String(stdout), stderr: String(stderr) }),
@@ -604,6 +629,8 @@ export class KiroAuthController implements HarnessAuthCapability {
   readonly #runCommand: NonNullable<KiroAuthDependencies["runCommand"]>;
   readonly #now: () => Date;
   readonly #initialWaitMs: number;
+  readonly #loginTimeoutMs: number;
+  readonly #killGraceMs: number;
   #activeEnvOverride: NodeJS.ProcessEnv = {};
   #envLoadPromise: Promise<void> | undefined;
   #activeLogin: ActiveKiroLogin | undefined;
@@ -618,6 +645,8 @@ export class KiroAuthController implements HarnessAuthCapability {
     this.#platform = options.dependencies?.platform ?? process.platform;
     this.#now = options.dependencies?.now ?? (() => new Date());
     this.#initialWaitMs = options.dependencies?.initialWaitMs ?? INITIAL_OUTPUT_WAIT_MS;
+    this.#loginTimeoutMs = options.dependencies?.loginTimeoutMs ?? LOGIN_TIMEOUT_MS;
+    this.#killGraceMs = options.dependencies?.killGraceMs ?? KILL_GRACE_MS;
     this.#sqlitePath =
       options.dependencies?.sqlitePath ?? ((env) => kiroSqlitePath(env, this.#platform));
     this.#resolveKiroCommand =
@@ -638,7 +667,10 @@ export class KiroAuthController implements HarnessAuthCapability {
           windowsHide: true,
           windowsVerbatimArguments,
         }));
-    this.#runCommand = options.dependencies?.runCommand ?? defaultRunCommand;
+    this.#runCommand =
+      options.dependencies?.runCommand ??
+      ((command, args, environment, timeoutMs) =>
+        defaultRunCommand(command, args, environment, timeoutMs, this.#platform));
     if (options.authSlotsDir) {
       this.#store = createAuthSlotStore({
         harnessId: KIRO_HARNESS_ID,
@@ -648,8 +680,20 @@ export class KiroAuthController implements HarnessAuthCapability {
     }
   }
 
+  hasActiveEnvOverride(): boolean {
+    return Object.keys(this.#activeEnvOverride).length > 0;
+  }
+
   effectiveEnvironment(): NodeJS.ProcessEnv {
-    return mergeEnv(this.#baseEnvironment, this.#activeEnvOverride);
+    const merged = mergeEnv(this.#baseEnvironment, this.#activeEnvOverride);
+    // Preserve explicit undefined deletion markers (e.g. KIRO_API_KEY: undefined) so downstream
+    // transport env merges delete ambient process.env entries instead of resurrecting them.
+    for (const [key, value] of Object.entries(this.#activeEnvOverride)) {
+      if (value === undefined) {
+        merged[key] = undefined;
+      }
+    }
+    return merged;
   }
 
   async ensureEnvironmentLoaded(): Promise<NodeJS.ProcessEnv> {
@@ -677,9 +721,9 @@ export class KiroAuthController implements HarnessAuthCapability {
       case "loginCancel":
         return this.#handleLoginCancel(params.loginId);
       case "switchAccount":
-        return this.#handleSwitchAccount(params.accountId);
+        return this.#handleSwitchAccount(params.accountId, params.force === true);
       case "logout":
-        return this.#handleLogout(params.accountId);
+        return this.#handleLogout(params.accountId, params.force === true);
     }
   }
 
@@ -687,30 +731,36 @@ export class KiroAuthController implements HarnessAuthCapability {
     this.#disposed = true;
     const active = this.#activeLogin;
     if (active) {
-      this.#terminateActiveLogin();
+      const shouldRestore = active.state !== "succeeded";
+      active.terminal = true;
       this.#activeLogin = undefined;
-      await this.#restoreStashedSqlite(active);
+      await this.#stopLoginProcessAndWait(active);
+      if (shouldRestore) {
+        await this.#restoreStashedSqlite(active);
+      }
     }
   }
 
-  async #assertSafeToMutateSqlite(sqliteFile: string): Promise<void> {
-    if (this.#hasActiveTurn()) {
+  async #assertSafeToMutateSqlite(
+    sqliteFile: string,
+    options?: { readonly force?: boolean },
+  ): Promise<void> {
+    if (!options?.force && this.#hasActiveTurn()) {
       throw new Error(
         "Cannot switch or modify Kiro account while a Turn is running; wait for active Turns to finish.",
       );
     }
+    await this.#closeIdleSessions();
     const walPath = `${sqliteFile}-wal`;
     try {
       const info = await lstat(walPath);
       if (info.isSymbolicLink()) {
         throw new Error(`Refusing symlinked Kiro SQLite WAL file: ${path.basename(walPath)}`);
       }
-      if (info.isFile() && info.size > 0) {
+      if (!options?.force && info.isFile() && info.size > 0) {
         const ageMs = this.#now().getTime() - info.mtimeMs;
         if (ageMs <= EXTERNAL_WAL_ACTIVE_WINDOW_MS) {
-          throw new Error(
-            "Another Kiro CLI process appears to be actively writing to data.sqlite3 (active non-empty WAL); wait until it is idle before switching accounts.",
-          );
+          throw new KiroExternalClientConflictError();
         }
       }
     } catch (error) {
@@ -718,7 +768,6 @@ export class KiroAuthController implements HarnessAuthCapability {
         throw error;
       }
     }
-    await this.#closeIdleSessions();
   }
 
   async #syncActiveSlotEnv(): Promise<void> {
@@ -909,9 +958,13 @@ export class KiroAuthController implements HarnessAuthCapability {
   async #cancelExistingLoginAndRestore(): Promise<void> {
     const previous = this.#activeLogin;
     if (!previous) return;
-    this.#terminateActiveLogin();
+    const shouldRestore = previous.state !== "succeeded";
+    previous.terminal = true;
     this.#activeLogin = undefined;
-    await this.#restoreStashedSqlite(previous);
+    await this.#stopLoginProcessAndWait(previous);
+    if (shouldRestore) {
+      await this.#restoreStashedSqlite(previous);
+    }
   }
 
   async #handleLoginStart(
@@ -983,21 +1036,10 @@ export class KiroAuthController implements HarnessAuthCapability {
     const sqliteFile = this.#sqlitePath(loginEnv);
     await this.#assertSafeToMutateSqlite(sqliteFile);
 
-    let stashedSqlite: Record<string, Buffer> | null = null;
-    let previousActiveSlotId: string | undefined;
-    if (params.addAsNewSlot) {
-      const backup = await this.#backupLiveSqlite({ removeLive: true });
-      stashedSqlite = backup.stashedSqlite;
-      previousActiveSlotId = backup.previousActiveSlotId;
-    } else if (this.#store) {
-      const index = await this.#store.readIndex();
-      const activeSlot = index.activeSlotId
-        ? index.slots.find((entry) => entry.id === index.activeSlotId)
-        : undefined;
-      if (!activeSlot || activeSlot.authKind !== "device-code") {
-        await this.#backupLiveSqlite({ removeLive: false });
-      }
-    }
+    const addAsNewSlot = params.addAsNewSlot === true;
+    const backup = await this.#backupLiveSqlite({ removeLive: addAsNewSlot });
+    const stashedSqlite = backup.stashedSqlite;
+    const previousActiveSlotId = backup.previousActiveSlotId;
 
     const child = this.#spawnLogin(
       invocation.command,
@@ -1007,17 +1049,27 @@ export class KiroAuthController implements HarnessAuthCapability {
     );
 
     const loginId = randomUUID();
+    let resolveExit!: () => void;
+    const exitPromise = new Promise<void>((resolve) => {
+      resolveExit = resolve;
+    });
     const login: ActiveKiroLogin = {
       loginId,
       methodId: "kiro-device",
       accountType: parsed.accountType,
+      addAsNewSlot,
       ...(parsed.startUrl ? { startUrl: parsed.startUrl } : {}),
       ...(parsed.region ? { region: parsed.region } : {}),
       state: "starting",
       process: child,
+      terminal: false,
+      exited: false,
+      exitPromise,
+      resolveExit,
       outputBuffer: "",
       readyResolvers: [],
-      ...(params.addAsNewSlot ? { stashedSqlite, previousActiveSlotId } : {}),
+      stashedSqlite,
+      previousActiveSlotId,
     };
     this.#activeLogin = login;
 
@@ -1027,7 +1079,7 @@ export class KiroAuthController implements HarnessAuthCapability {
     };
 
     const onChunk = (chunk: Buffer | string) => {
-      if (this.#disposed || this.#activeLogin !== login) return;
+      if (this.#disposed || this.#activeLogin !== login || login.terminal) return;
       login.outputBuffer = `${login.outputBuffer}${chunk.toString()}`.slice(-16_384);
       const info = parseKiroDeviceOutput(login.outputBuffer);
       if (info.verificationUri) login.verificationUri = info.verificationUri;
@@ -1044,9 +1096,12 @@ export class KiroAuthController implements HarnessAuthCapability {
     child.stderr?.on("data", onChunk);
 
     child.on("error", (error) => {
-      if (this.#disposed || this.#activeLogin !== login) return;
-      clearTimeout(login.timeout);
+      login.exited = true;
+      login.resolveExit();
+      if (login.timeout) clearTimeout(login.timeout);
       login.process = undefined;
+      if (this.#disposed || this.#activeLogin !== login || login.terminal) return;
+      login.terminal = true;
       void this.#restoreStashedSqlite(login).finally(() => {
         if (this.#disposed || this.#activeLogin !== login) {
           notifyReady();
@@ -1059,9 +1114,12 @@ export class KiroAuthController implements HarnessAuthCapability {
     });
 
     child.on("exit", (code) => {
-      if (this.#disposed || this.#activeLogin !== login) return;
-      clearTimeout(login.timeout);
+      login.exited = true;
+      login.resolveExit();
+      if (login.timeout) clearTimeout(login.timeout);
       login.process = undefined;
+      if (this.#disposed || this.#activeLogin !== login || login.terminal) return;
+      login.terminal = true;
       if (code === 0) {
         void this.#finalizeDeviceLogin(login, executable, loginEnv).finally(() => notifyReady());
       } else {
@@ -1081,30 +1139,18 @@ export class KiroAuthController implements HarnessAuthCapability {
     });
 
     login.timeout = setTimeout(() => {
-      if (
-        this.#disposed ||
-        this.#activeLogin !== login ||
-        login.state === "succeeded" ||
-        login.state === "failed"
-      ) {
+      if (this.#disposed || this.#activeLogin !== login || login.terminal) {
         return;
       }
-      try {
-        login.process?.kill("SIGTERM");
-      } catch {
-        // Ignore already exited.
-      }
-      login.process = undefined;
-      void this.#restoreStashedSqlite(login).finally(() => {
-        if (this.#disposed || this.#activeLogin !== login) {
+      login.terminal = true;
+      login.state = "failed";
+      login.error = "Kiro device login timed out";
+      void this.#stopLoginProcessAndWait(login)
+        .then(() => this.#restoreStashedSqlite(login))
+        .finally(() => {
           notifyReady();
-          return;
-        }
-        login.state = "failed";
-        login.error = "Kiro device login timed out";
-        notifyReady();
-      });
-    }, LOGIN_TIMEOUT_MS);
+        });
+    }, this.#loginTimeoutMs);
     login.timeout.unref?.();
 
     if (this.#initialWaitMs > 0) {
@@ -1153,7 +1199,6 @@ export class KiroAuthController implements HarnessAuthCapability {
       }
 
       if (this.#store && bundle) {
-        const slotId = `kiro-${randomUUID().slice(0, 8)}`;
         const defaultLabel =
           login.accountType === "pro"
             ? "Kiro Pro"
@@ -1169,19 +1214,49 @@ export class KiroAuthController implements HarnessAuthCapability {
         };
         await this.#store.withLock(async () => {
           if (this.#disposed || this.#activeLogin !== login) return;
-          await this.#store!.writeSlotFiles(slotId, bundle as AuthSlotFileBundle);
-          if (this.#disposed || this.#activeLogin !== login) return;
           const index = await this.#store!.readIndex();
           if (this.#disposed || this.#activeLogin !== login) return;
-          index.slots.push({
+
+          let matched = identity.email
+            ? index.slots.find(
+                (slot) =>
+                  slot.authKind === "device-code" &&
+                  slot.email?.toLowerCase() === identity.email!.toLowerCase(),
+              )
+            : undefined;
+          if (!matched && !login.addAsNewSlot) {
+            const candidateActiveId = login.previousActiveSlotId ?? index.activeSlotId;
+            const activeSlot = candidateActiveId
+              ? index.slots.find(
+                  (slot) => slot.id === candidateActiveId && slot.authKind === "device-code",
+                )
+              : undefined;
+            if (activeSlot && (!identity.email || !activeSlot.email)) {
+              matched = activeSlot;
+            }
+          }
+
+          const slotId = matched?.id ?? `kiro-${randomUUID().slice(0, 8)}`;
+          await this.#store!.writeSlotFiles(slotId, bundle as AuthSlotFileBundle);
+          if (this.#disposed || this.#activeLogin !== login) return;
+
+          const resolvedEmail = identity.email ?? matched?.email;
+          const slotRecord = {
+            ...(matched ?? {}),
             id: slotId,
-            label: identity.label ?? defaultLabel,
-            ...(identity.email ? { email: identity.email } : {}),
+            label: identity.label ?? matched?.label ?? defaultLabel,
+            ...(resolvedEmail ? { email: resolvedEmail } : {}),
             provider: login.accountType,
-            authKind: "device-code",
+            authKind: "device-code" as const,
             updatedAt: this.#now().toISOString(),
             extra,
-          });
+          };
+          const pos = index.slots.findIndex((entry) => entry.id === slotId);
+          if (pos >= 0) {
+            index.slots[pos] = slotRecord;
+          } else {
+            index.slots.push(slotRecord);
+          }
           index.activeSlotId = slotId;
           await this.#store!.writeIndex(index);
         });
@@ -1243,14 +1318,15 @@ export class KiroAuthController implements HarnessAuthCapability {
   async #handleLoginCancel(loginId: string): Promise<HarnessAuthStatus> {
     if (this.#activeLogin && this.#activeLogin.loginId === loginId) {
       const cancelled = this.#activeLogin;
-      this.#terminateActiveLogin();
+      cancelled.terminal = true;
       this.#activeLogin = undefined;
+      await this.#stopLoginProcessAndWait(cancelled);
       await this.#restoreStashedSqlite(cancelled);
     }
     return this.#buildStatus();
   }
 
-  async #handleSwitchAccount(accountId: string): Promise<HarnessAuthStatus> {
+  async #handleSwitchAccount(accountId: string, force = false): Promise<HarnessAuthStatus> {
     if (!this.#store) {
       throw new Error("Auth slot storage is unavailable on this Host");
     }
@@ -1266,7 +1342,7 @@ export class KiroAuthController implements HarnessAuthCapability {
     }
 
     const sqliteFile = this.#sqlitePath(this.effectiveEnvironment());
-    await this.#assertSafeToMutateSqlite(sqliteFile);
+    await this.#assertSafeToMutateSqlite(sqliteFile, { force });
 
     await this.#store.withLock(async () => {
       const latestIndex = await this.#store!.readIndex();
@@ -1337,7 +1413,7 @@ export class KiroAuthController implements HarnessAuthCapability {
     return this.#buildStatus();
   }
 
-  async #handleLogout(accountId?: string): Promise<HarnessAuthStatus> {
+  async #handleLogout(accountId?: string, force = false): Promise<HarnessAuthStatus> {
     if (accountId !== undefined) {
       const index = this.#store ? await this.#store.readIndex() : undefined;
       if (accountId !== index?.activeSlotId) {
@@ -1349,8 +1425,12 @@ export class KiroAuthController implements HarnessAuthCapability {
       }
     }
 
-    this.#terminateActiveLogin();
-    this.#activeLogin = undefined;
+    if (this.#activeLogin) {
+      const cancelled = this.#activeLogin;
+      cancelled.terminal = true;
+      this.#activeLogin = undefined;
+      await this.#stopLoginProcessAndWait(cancelled);
+    }
     const env = this.effectiveEnvironment();
     const sqliteFile = this.#sqlitePath(env);
 
@@ -1366,7 +1446,7 @@ export class KiroAuthController implements HarnessAuthCapability {
           this.#onAuthChanged();
           return this.#buildStatus();
         }
-        await this.#assertSafeToMutateSqlite(sqliteFile);
+        await this.#assertSafeToMutateSqlite(sqliteFile, { force });
         await this.#store.deleteSlot(activeSlot.id);
         await this.#runNativeLogout(env);
         await removeLiveSqlite(sqliteFile).catch(() => undefined);
@@ -1376,7 +1456,7 @@ export class KiroAuthController implements HarnessAuthCapability {
       }
     }
 
-    await this.#assertSafeToMutateSqlite(sqliteFile);
+    await this.#assertSafeToMutateSqlite(sqliteFile, { force });
     await this.#runNativeLogout(env);
     await removeLiveSqlite(sqliteFile).catch(() => undefined);
     this.#activeEnvOverride = { KIRO_API_KEY: undefined };
@@ -1393,26 +1473,44 @@ export class KiroAuthController implements HarnessAuthCapability {
     }
   }
 
-  #terminateActiveLogin(): void {
-    const login = this.#activeLogin;
-    if (!login) return;
+  async #stopLoginProcessAndWait(login: ActiveKiroLogin): Promise<void> {
     if (login.timeout) clearTimeout(login.timeout);
-    if (login.process) {
-      const proc = login.process;
-      login.process = undefined;
+    const proc = login.process;
+    login.process = undefined;
+    if (!proc || login.exited) return;
+
+    try {
+      proc.kill("SIGTERM");
+    } catch {
+      // Already exited.
+    }
+
+    const waitForExit = (ms: number): Promise<void> =>
+      new Promise<void>((resolve) => {
+        if (login.exited) {
+          resolve();
+          return;
+        }
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(done, ms);
+        timer.unref?.();
+        void login.exitPromise.then(done);
+      });
+
+    await waitForExit(this.#killGraceMs);
+    if (!login.exited) {
       try {
-        proc.kill("SIGTERM");
+        proc.kill("SIGKILL");
       } catch {
         // Already exited.
       }
-      const hardKill = setTimeout(() => {
-        try {
-          proc.kill("SIGKILL");
-        } catch {
-          // Already exited.
-        }
-      }, 2_000);
-      hardKill.unref?.();
+      await waitForExit(Math.min(this.#killGraceMs, 500));
     }
   }
 }

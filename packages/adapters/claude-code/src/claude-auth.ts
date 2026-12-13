@@ -64,6 +64,7 @@ const URL_CANDIDATE_PATTERN = /https?:\/\/[^\s"'<>]+/giu;
 const INITIAL_URL_WAIT_MS = 4_000;
 const URL_POLL_INTERVAL_MS = 50;
 const CALLBACK_SETTLE_WAIT_MS = 3_000;
+const LOGIN_TIMEOUT_MS = 10 * 60_000;
 const LOGOUT_TIMEOUT_MS = 15_000;
 const PROCESS_CLOSE_TIMEOUT_MS = 3_000;
 
@@ -157,6 +158,8 @@ export interface ClaudeAuthDependencies {
   tempRoot?: string;
   initialUrlWaitMs?: number;
   callbackSettleWaitMs?: number;
+  loginTimeoutMs?: number;
+  killGraceMs?: number;
   now?: () => Date;
 }
 
@@ -187,6 +190,7 @@ interface PendingClaudeOAuthLogin {
   urlResolvers: Array<() => void>;
   completionPromise: Promise<void>;
   pollTimer: ReturnType<typeof setInterval> | null;
+  timeoutTimer: ReturnType<typeof setTimeout> | null;
 }
 
 function defaultSpawnLoginProcess(
@@ -350,7 +354,16 @@ async function createTempBrowserScript(
     const scriptPath = path.join(tempDir, "open-browser.cmd");
     await writeFile(
       scriptPath,
-      '@echo off\r\nif not "%CODEXHOST_BROWSER_URL_FILE%"=="" echo %~1>"%CODEXHOST_BROWSER_URL_FILE%"\r\n',
+      [
+        "@echo off",
+        "setlocal DisableDelayedExpansion",
+        'if "%CODEXHOST_BROWSER_URL_FILE%"=="" exit /b 0',
+        'set "URL=%~1"',
+        'set "OUT=%CODEXHOST_BROWSER_URL_FILE%"',
+        "setlocal EnableDelayedExpansion",
+        '>"!OUT!" echo(!URL!',
+        "",
+      ].join("\r\n"),
       "utf8",
     );
     return scriptPath;
@@ -420,6 +433,8 @@ export class ClaudeAuthController implements HarnessAuthCapability {
   readonly #tempRoot: string;
   readonly #initialUrlWaitMs: number;
   readonly #callbackSettleWaitMs: number;
+  readonly #loginTimeoutMs: number;
+  readonly #killGraceMs: number;
   readonly #now: () => Date;
 
   #activeLogin: PendingClaudeOAuthLogin | null = null;
@@ -455,6 +470,8 @@ export class ClaudeAuthController implements HarnessAuthCapability {
     this.#tempRoot = deps.tempRoot ?? os.tmpdir();
     this.#initialUrlWaitMs = deps.initialUrlWaitMs ?? INITIAL_URL_WAIT_MS;
     this.#callbackSettleWaitMs = deps.callbackSettleWaitMs ?? CALLBACK_SETTLE_WAIT_MS;
+    this.#loginTimeoutMs = deps.loginTimeoutMs ?? LOGIN_TIMEOUT_MS;
+    this.#killGraceMs = deps.killGraceMs ?? PROCESS_CLOSE_TIMEOUT_MS;
     const hasExplicitSlotIndex =
       Boolean(options.authSlotsDir) && existsSync(path.join(this.#slotStore.rootDir, "index.json"));
     this.#runtimeLoaded = !hasExplicitSlotIndex;
@@ -888,8 +905,23 @@ export class ClaudeAuthController implements HarnessAuthCapability {
       urlResolvers: [],
       completionPromise,
       pollTimer: null,
+      timeoutTimer: null,
     };
     this.#activeLogin = login;
+
+    const stopPollTimer = (): void => {
+      if (login.pollTimer) {
+        clearInterval(login.pollTimer);
+        login.pollTimer = null;
+      }
+    };
+
+    const clearLoginTimeout = (): void => {
+      if (login.timeoutTimer) {
+        clearTimeout(login.timeoutTimer);
+        login.timeoutTimer = null;
+      }
+    };
 
     const notifyUrlCaptured = (rawText: string): void => {
       if (login.verificationUri) return;
@@ -899,6 +931,7 @@ export class ClaudeAuthController implements HarnessAuthCapability {
       if (extracted.redirectUri) {
         login.expectedRedirectUri = extracted.redirectUri;
       }
+      stopPollTimer();
       if (login.state === "starting") {
         login.state = "waiting";
       }
@@ -908,7 +941,10 @@ export class ClaudeAuthController implements HarnessAuthCapability {
     };
 
     const pollUrlFile = async (): Promise<void> => {
-      if (login.verificationUri || login.cancelled || login.cleanupPromise) return;
+      if (login.verificationUri || login.cancelled || login.cleanupPromise) {
+        stopPollTimer();
+        return;
+      }
       try {
         const content = await readFile(login.urlFilePath, "utf8");
         if (content.trim()) {
@@ -936,10 +972,8 @@ export class ClaudeAuthController implements HarnessAuthCapability {
     });
 
     const finalize = async (exitCode: number | null, spawnError?: Error): Promise<void> => {
-      if (login.pollTimer) {
-        clearInterval(login.pollTimer);
-        login.pollTimer = null;
-      }
+      stopPollTimer();
+      clearLoginTimeout();
       try {
         if (login.cancelled) {
           return;
@@ -986,6 +1020,27 @@ export class ClaudeAuthController implements HarnessAuthCapability {
       finalized = true;
       void finalize(code);
     });
+
+    login.timeoutTimer = setTimeout(() => {
+      if (finalized || login.cancelled) return;
+      finalized = true;
+      stopPollTimer();
+      clearLoginTimeout();
+      void (async () => {
+        try {
+          await this.#terminateLoginProcess(login.child);
+          await this.#cleanupTempLoginResources(login);
+        } finally {
+          login.state = "failed";
+          login.error = "Claude Code login timed out";
+          for (const resolve of login.urlResolvers.splice(0)) {
+            resolve();
+          }
+          resolveCompletion();
+        }
+      })();
+    }, this.#loginTimeoutMs);
+    login.timeoutTimer.unref?.();
 
     await this.#waitForUrlOrExit(login, this.#initialUrlWaitMs);
     return this.#handleStatus();
@@ -1111,31 +1166,51 @@ export class ClaudeAuthController implements HarnessAuthCapability {
     return login.cleanupPromise;
   }
 
+  async #terminateLoginProcess(child: ChildProcess): Promise<void> {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const exited = new Promise<void>((resolve) => {
+      if (child.exitCode !== null || child.signalCode !== null) {
+        resolve();
+      } else {
+        child.once("exit", () => resolve());
+        child.once("close", () => resolve());
+      }
+    });
+    await closeClaudeProcessGroup(child, this.#killGraceMs, false, exited).catch(() => undefined);
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // Process already exited.
+      }
+      await Promise.race([
+        exited,
+        new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, this.#killGraceMs);
+          timer.unref?.();
+        }),
+      ]);
+      if (child.exitCode === null && child.signalCode === null) {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // Process already exited.
+        }
+      }
+    }
+  }
+
   async #cancelPendingLogin(login: PendingClaudeOAuthLogin): Promise<void> {
     login.cancelled = true;
     if (login.pollTimer) {
       clearInterval(login.pollTimer);
       login.pollTimer = null;
     }
-    if (login.child.exitCode === null && login.child.signalCode === null) {
-      const exited = new Promise<void>((resolve) => {
-        if (login.child.exitCode !== null || login.child.signalCode !== null) {
-          resolve();
-        } else {
-          login.child.once("exit", () => resolve());
-        }
-      });
-      await closeClaudeProcessGroup(login.child, PROCESS_CLOSE_TIMEOUT_MS, false, exited).catch(
-        () => undefined,
-      );
-      if (login.child.exitCode === null && login.child.signalCode === null) {
-        try {
-          login.child.kill("SIGKILL");
-        } catch {
-          // Process already exited.
-        }
-      }
+    if (login.timeoutTimer) {
+      clearTimeout(login.timeoutTimer);
+      login.timeoutTimer = null;
     }
+    await this.#terminateLoginProcess(login.child);
     await this.#cleanupTempLoginResources(login);
     for (const resolve of login.urlResolvers.splice(0)) {
       resolve();

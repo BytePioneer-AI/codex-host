@@ -646,4 +646,122 @@ describe("ClaudeAuthController flows", () => {
       await server.close();
     }
   });
+
+  it("writes a cmd.exe-safe Windows BROWSER hook script that avoids bare echo %~1> splitting on &", async () => {
+    const home = await makeTempDir("cx-claude-win-");
+    const slotsDir = await makeTempDir("cx-claude-win-slots-");
+    const tempRoot = await makeTempDir("cx-claude-win-tmp-");
+    let capturedScript = "";
+
+    const controller = new ClaudeAuthController({
+      environment: { HOME: home, USER: "alice" },
+      authSlotsDir: slotsDir,
+      dependencies: {
+        storage: { platform: "win32", homeDirectory: home },
+        resolveExecutable: () => "claude.exe",
+        tempRoot,
+        initialUrlWaitMs: 50,
+        spawnLoginProcess: (_exec, _args, options) => {
+          const browserScript = options.env.BROWSER!;
+          expect(browserScript.endsWith("open-browser.cmd")).toBe(true);
+          const child = new FakeChildProcess();
+          void readFile(browserScript, "utf8").then((content) => {
+            capturedScript = content;
+          });
+          setImmediate(() => {
+            child.stdout.write(
+              "https://claude.ai/oauth/authorize?client_id=abc&redirect_uri=http%3A%2F%2Flocalhost%3A4000%2Fcallback&state=1\n",
+            );
+          });
+          return child as unknown as ChildProcess;
+        },
+      },
+    });
+
+    try {
+      await controller.handle({
+        harnessId: claudeId,
+        action: "loginStart",
+        methodId: CLAUDE_OAUTH_METHOD_ID,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(capturedScript).toContain("setlocal DisableDelayedExpansion");
+      expect(capturedScript).toContain('set "URL=%~1"');
+      expect(capturedScript).toContain("setlocal EnableDelayedExpansion");
+      expect(capturedScript).toContain('>"!OUT!" echo(!URL!');
+      expect(capturedScript).not.toMatch(/echo\s+%~1>/iu);
+    } finally {
+      await controller.dispose();
+    }
+  });
+
+  it("stops the URL poll timer once verificationUri is captured and enforces overall login timeout with SIGTERM -> SIGKILL", async () => {
+    const home = await makeTempDir("cx-claude-timeout-");
+    const slotsDir = await makeTempDir("cx-claude-timeout-slots-");
+    const tempRoot = await makeTempDir("cx-claude-timeout-tmp-");
+    let capturedTempDir = "";
+    const killedSignals: Array<NodeJS.Signals | number | undefined> = [];
+    const clearIntervalSpy = vi.spyOn(globalThis, "clearInterval");
+
+    const controller = new ClaudeAuthController({
+      environment: { HOME: home, USER: "alice" },
+      authSlotsDir: slotsDir,
+      dependencies: {
+        storage: { platform: "linux", homeDirectory: home },
+        resolveExecutable: () => "/fake/claude",
+        tempRoot,
+        initialUrlWaitMs: 100,
+        loginTimeoutMs: 80,
+        killGraceMs: 40,
+        spawnLoginProcess: (_exec, _args, options) => {
+          capturedTempDir = options.env.CLAUDE_CONFIG_DIR!;
+          const child = new FakeChildProcess();
+          // Stubborn child ignores SIGTERM and only exits on SIGKILL (with code 0 to test guard).
+          child.kill = (signal?: NodeJS.Signals | number) => {
+            killedSignals.push(signal);
+            if (signal === "SIGKILL") {
+              child.killed = true;
+              child.exitCode = 0;
+              child.emit("close", 0, null);
+            }
+            return true;
+          };
+          setImmediate(() => {
+            child.stdout.write(
+              "https://claude.ai/oauth/authorize?client_id=t&redirect_uri=http%3A%2F%2Flocalhost%3A4123%2Fcb\n",
+            );
+          });
+          return child as unknown as ChildProcess;
+        },
+      },
+    });
+
+    try {
+      const clearCountBefore = clearIntervalSpy.mock.calls.length;
+      const started = await controller.handle({
+        harnessId: claudeId,
+        action: "loginStart",
+        methodId: CLAUDE_OAUTH_METHOD_ID,
+      });
+      expect(started.activeLogin?.state).toBe("waiting");
+      // Poll timer must already have been cleared upon capturing verificationUri (before exit/timeout).
+      expect(clearIntervalSpy.mock.calls.length).toBeGreaterThan(clearCountBefore);
+
+      // Wait for overall login timeout -> SIGTERM -> SIGKILL -> temp cleanup.
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(killedSignals).toEqual(["SIGTERM", "SIGKILL"]);
+      await expect(access(capturedTempDir)).rejects.toThrow();
+
+      const status = await controller.handle({
+        harnessId: claudeId,
+        action: "loginStatus",
+        loginId: started.activeLogin!.loginId,
+      });
+      expect(status.activeLogin?.state).toBe("failed");
+      expect(status.activeLogin?.error).toMatch(/timed out/i);
+    } finally {
+      clearIntervalSpy.mockRestore();
+      await controller.dispose();
+    }
+  });
 });

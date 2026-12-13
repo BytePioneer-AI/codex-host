@@ -292,49 +292,111 @@ export function formatAntigravityTierPlan(
   return nonEmptyString(tier?.name) ?? nonEmptyString(tier?.id);
 }
 
+export interface ProbeAntigravityAcpTierOptions {
+  timeoutMs?: number | undefined;
+  signal?: AbortSignal | undefined;
+  graceMs?: number | undefined;
+}
+
 /**
  * Probes the Google subscription tier via official `agy acp` JSON-RPC
  * (`initialize` -> `authenticate(oauth-personal)` -> `_meta.antigravity.tier`).
  * Does not create a session or consume tokens.
+ * Always awaits child exit (with SIGTERM -> SIGKILL escalation) before resolving.
  */
 export async function probeAntigravityAcpTier(
   executable: string,
   environment: NodeJS.ProcessEnv,
-  timeoutMs = 12_000,
+  timeoutOrOptions: number | ProbeAntigravityAcpTierOptions = 12_000,
 ): Promise<string | undefined> {
+  const options =
+    typeof timeoutOrOptions === "number" ? { timeoutMs: timeoutOrOptions } : timeoutOrOptions;
+  const timeoutMs = options.timeoutMs ?? 12_000;
+  const graceMs = options.graceMs ?? 500;
+  const signal = options.signal;
+  if (signal?.aborted) return undefined;
+
   const invocation = commandInvocation(executable, ["acp"], environment);
   return new Promise<string | undefined>((resolve) => {
-    let settled = false;
+    let finishing = false;
+    let exited = false;
     let sentAuth = false;
     let stdoutBuffer = "";
     let child: ReturnType<typeof spawn> | undefined;
-    let closeKillTimer: ReturnType<typeof setTimeout> | undefined;
+    let termTimer: ReturnType<typeof setTimeout> | undefined;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
 
-    const finish = (plan: string | undefined): void => {
-      if (settled) return;
-      settled = true;
+    const clearShutdownTimers = (): void => {
+      if (termTimer) clearTimeout(termTimer);
+      if (killTimer) clearTimeout(killTimer);
+      if (fallbackTimer) clearTimeout(fallbackTimer);
+    };
+
+    const killChild = (sig: NodeJS.Signals): void => {
+      try {
+        if (child && !exited && child.exitCode === null && child.signalCode === null) {
+          child.kill(sig);
+        }
+      } catch {
+        // Ignore already-exited child.
+      }
+    };
+
+    const finish = (plan: string | undefined, immediateKill = false): void => {
+      if (finishing) return;
+      finishing = true;
       clearTimeout(timeoutTimer);
+      signal?.removeEventListener("abort", onAbort);
       try {
         child?.stdin?.end();
       } catch {
         // Ignore already-closed stdin.
       }
-      if (child && child.exitCode === null && child.signalCode === null) {
-        closeKillTimer = setTimeout(() => {
-          try {
-            if (child && child.exitCode === null && child.signalCode === null) {
-              child.kill("SIGTERM");
-            }
-          } catch {
-            // Ignore already-exited child.
-          }
-        }, 500);
-        closeKillTimer.unref?.();
+      if (!child || exited || child.exitCode !== null || child.signalCode !== null) {
+        clearShutdownTimers();
+        resolve(plan);
+        return;
       }
-      resolve(plan);
+
+      let resolved = false;
+      const done = (): void => {
+        if (resolved) return;
+        resolved = true;
+        clearShutdownTimers();
+        resolve(plan);
+      };
+      child.once("close", done);
+      child.once("error", done);
+
+      const escalateToKill = (): void => {
+        killChild("SIGTERM");
+        killTimer = setTimeout(() => {
+          killChild("SIGKILL");
+        }, graceMs);
+        killTimer.unref?.();
+      };
+
+      if (immediateKill) {
+        escalateToKill();
+      } else {
+        termTimer = setTimeout(
+          () => {
+            escalateToKill();
+          },
+          Math.min(graceMs, 200),
+        );
+        termTimer.unref?.();
+      }
+
+      fallbackTimer = setTimeout(done, graceMs * 2 + 1_000);
+      fallbackTimer.unref?.();
     };
 
-    const timeoutTimer = setTimeout(() => finish(undefined), timeoutMs);
+    const onAbort = (): void => finish(undefined, true);
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    const timeoutTimer = setTimeout(() => finish(undefined, true), timeoutMs);
     timeoutTimer.unref?.();
 
     try {
@@ -345,13 +407,18 @@ export async function probeAntigravityAcpTier(
         windowsVerbatimArguments: invocation.windowsVerbatimArguments,
       });
     } catch {
+      exited = true;
       finish(undefined);
       return;
     }
 
-    child.once("error", () => finish(undefined));
+    child.stdin?.on("error", () => undefined);
+    child.once("error", () => {
+      exited = true;
+      finish(undefined);
+    });
     child.once("close", () => {
-      if (closeKillTimer) clearTimeout(closeKillTimer);
+      exited = true;
       finish(undefined);
     });
 

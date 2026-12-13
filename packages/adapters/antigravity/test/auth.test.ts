@@ -10,7 +10,7 @@ import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import { startHarnessBrokerServer } from "@codexhost/harness-broker";
 import { harnessAuthStatusSchema, harnessIdSchema } from "@codexhost/shared-contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { formatAntigravityTierPlan } from "../src/quota.js";
+import { formatAntigravityTierPlan, probeAntigravityAcpTier } from "../src/quota.js";
 
 import {
   ANTIGRAVITY_KEYRING_ACCOUNT,
@@ -213,18 +213,20 @@ describe("Antigravity auth storage & Keyring codecs", () => {
     const secretStore = new Map<string, string>();
     const linuxRunner: AntigravityProcessRunner = async (command, args, options = {}) => {
       expect(command).toBe("secret-tool");
+      const username = args[args.indexOf("username") + 1] ?? "antigravity";
+      const key = `gemini:${username}`;
       if (args[0] === "store") {
-        secretStore.set("gemini:antigravity", options.stdin ?? "");
+        secretStore.set(key, options.stdin ?? "");
         return { exitCode: 0, stdout: "", stderr: "" };
       }
       if (args[0] === "lookup") {
-        const val = secretStore.get("gemini:antigravity");
+        const val = secretStore.get(key);
         return val
           ? { exitCode: 0, stdout: val, stderr: "" }
           : { exitCode: 1, stdout: "", stderr: "" };
       }
       if (args[0] === "clear") {
-        secretStore.delete("gemini:antigravity");
+        secretStore.delete(key);
         return { exitCode: 0, stdout: "", stderr: "" };
       }
       return { exitCode: 1, stdout: "", stderr: "unknown" };
@@ -828,5 +830,297 @@ describe("AntigravityAuthController 6-step switch & zero-PTY login", () => {
       await client.close();
       await server.close();
     }
+  });
+
+  it("clears stale legacy/unified Keyring slot when switching between legacy and unified accounts without marker", async () => {
+    const home = await makeTempDir("cx-agy-mixed-");
+    const slotsDir = await makeTempDir("cx-agy-mixed-slots-");
+    const keyring = createMockMacKeyring();
+    const legacyKey = `${ANTIGRAVITY_KEYRING_SERVICE}\0${ANTIGRAVITY_KEYRING_ACCOUNT}`;
+    const unifiedKey = `${ANTIGRAVITY_KEYRING_SERVICE}\0${ANTIGRAVITY_UNIFIED_KEYRING_ACCOUNT}`;
+
+    const legacyPayload: AntigravityOAuthTokenPayload = {
+      id_token_email: "legacy@example.com",
+      token: { access_token: "acc-leg", refresh_token: "ref-leg" },
+    };
+    const unifiedPayload: AntigravityOAuthTokenPayload = {
+      id_token_email: "unified@example.com",
+      unified: true,
+      token: { access_token: "acc-uni", refresh_token: "ref-uni" },
+    };
+
+    // Start with unified in unifiedKey so status adopts it, then save it as a slot and restore legacy.
+    keyring.items.set(unifiedKey, encodeGoKeyringBase64(unifiedPayload));
+    const controller = new AntigravityAuthController({
+      environment: { HOME: home },
+      authSlotsDir: slotsDir,
+      hasActiveTurn: () => false,
+      closeIdleSessions: async () => undefined,
+      onAuthChanged: () => undefined,
+      dependencies: {
+        storage: { platform: "darwin", homeDirectory: home, runCommand: keyring.runner },
+        resolveExecutable: () => "/fake/agy",
+      },
+    });
+
+    try {
+      const statusUni = await controller.handle({ harnessId: agyId, action: "status" });
+      const unifiedSlotId = statusUni.accounts[0]!.id;
+      keyring.items.set(
+        `${antigravitySlotKeychainService(unifiedSlotId)}\0${ANTIGRAVITY_KEYRING_ACCOUNT}`,
+        encodeGoKeyringBase64(unifiedPayload),
+      );
+
+      // Put legacy account into live `antigravity` and remove `antigravity-unified` (marker is absent).
+      keyring.items.delete(unifiedKey);
+      keyring.items.set(legacyKey, encodeGoKeyringBase64(legacyPayload));
+      const statusLeg = await controller.handle({ harnessId: agyId, action: "status" });
+      const legacySlotId = statusLeg.accounts.find((a) => a.email === "legacy@example.com")!.id;
+      expect(statusLeg.activeAccountId).toBe(legacySlotId);
+
+      // Switching from legacy -> unified must write `antigravity-unified` AND clear stale `antigravity`
+      // so immediate readLiveCredential() verification succeeds without rolling back!
+      const switchedToUnified = await controller.handle({
+        harnessId: agyId,
+        action: "switchAccount",
+        accountId: unifiedSlotId,
+      });
+      expect(switchedToUnified.activeAccountId).toBe(unifiedSlotId);
+      expect(keyring.items.has(legacyKey)).toBe(false);
+      expect(decodeAntigravityKeyringPayload(keyring.items.get(unifiedKey)!)).toEqual(
+        unifiedPayload,
+      );
+
+      // Switching back unified -> legacy must write `antigravity` AND clear stale `antigravity-unified`.
+      const switchedToLegacy = await controller.handle({
+        harnessId: agyId,
+        action: "switchAccount",
+        accountId: legacySlotId,
+      });
+      expect(switchedToLegacy.activeAccountId).toBe(legacySlotId);
+      expect(keyring.items.has(unifiedKey)).toBe(false);
+      expect(decodeAntigravityKeyringPayload(keyring.items.get(legacyKey)!)).toEqual(legacyPayload);
+    } finally {
+      await controller.dispose();
+    }
+  });
+
+  it("syncs live Keyring before logout and cancels active login on switchAccount and logout", async () => {
+    const home = await makeTempDir("cx-agy-sync-logout-");
+    const slotsDir = await makeTempDir("cx-agy-sync-logout-slots-");
+    const keyring = createMockMacKeyring();
+    const liveKey = `${ANTIGRAVITY_KEYRING_SERVICE}\0${ANTIGRAVITY_KEYRING_ACCOUNT}`;
+
+    const payloadA: AntigravityOAuthTokenPayload = {
+      id_token_email: "alice@example.com",
+      token: { refresh_token: "ref-a" },
+    };
+    const payloadB: AntigravityOAuthTokenPayload = {
+      id_token_email: "bob@example.com",
+      token: { refresh_token: "ref-b" },
+    };
+    keyring.items.set(liveKey, encodeGoKeyringBase64(payloadA));
+
+    let spawnedChild: FakeChildProcess | undefined;
+    const controller = new AntigravityAuthController({
+      environment: { HOME: home },
+      authSlotsDir: slotsDir,
+      hasActiveTurn: () => false,
+      closeIdleSessions: async () => undefined,
+      onAuthChanged: () => undefined,
+      dependencies: {
+        storage: { platform: "darwin", homeDirectory: home, runCommand: keyring.runner },
+        resolveExecutable: () => "/fake/agy",
+        initialUrlWaitMs: 50,
+        spawnLoginProcess: () => {
+          spawnedChild = new FakeChildProcess();
+          setImmediate(() => {
+            spawnedChild?.stdout.write(
+              "Open https://accounts.google.com/o/oauth2/auth?client_id=agy\n",
+            );
+          });
+          return spawnedChild as unknown as ChildProcess;
+        },
+      },
+    });
+
+    try {
+      const initial = await controller.handle({ harnessId: agyId, action: "status" });
+      const slotAId = initial.accounts[0]!.id;
+
+      // User externally runs `agy login` and switches live Keyring to Bob without calling status.
+      keyring.items.set(liveKey, encodeGoKeyringBase64(payloadB));
+
+      // Logging out stale slot A must sync Bob into index first and NOT delete Bob from live Keyring!
+      const afterDeleteA = await controller.handle({
+        harnessId: agyId,
+        action: "logout",
+        accountId: slotAId,
+      });
+      expect(afterDeleteA.accounts.some((a) => a.id === slotAId)).toBe(false);
+      expect(afterDeleteA.accounts.some((a) => a.email === "bob@example.com" && a.active)).toBe(
+        true,
+      );
+      expect(decodeAntigravityKeyringPayload(keyring.items.get(liveKey)!)).toEqual(payloadB);
+
+      // Start a login, then call logout -> active login subprocess must be cancelled.
+      await controller.handle({
+        harnessId: agyId,
+        action: "loginStart",
+        methodId: ANTIGRAVITY_OAUTH_METHOD_ID,
+      });
+      const loginChild1 = spawnedChild!;
+      expect(loginChild1.killed).toBe(false);
+      await controller.handle({ harnessId: agyId, action: "logout" });
+      expect(loginChild1.killed).toBe(true);
+      expect(keyring.items.has(liveKey)).toBe(false);
+
+      // Re-seed A & B, start a login, then switchAccount -> active login subprocess must be cancelled.
+      keyring.items.set(liveKey, encodeGoKeyringBase64(payloadA));
+      const sA = await controller.handle({ harnessId: agyId, action: "status" });
+      const newSlotA = sA.accounts[0]!.id;
+      keyring.items.set(liveKey, encodeGoKeyringBase64(payloadB));
+      const sB = await controller.handle({ harnessId: agyId, action: "status" });
+      const newSlotB = sB.accounts.find((a) => a.email === "bob@example.com")!.id;
+      keyring.items.set(
+        `${antigravitySlotKeychainService(newSlotA)}\0${ANTIGRAVITY_KEYRING_ACCOUNT}`,
+        encodeGoKeyringBase64(payloadA),
+      );
+
+      await controller.handle({
+        harnessId: agyId,
+        action: "loginStart",
+        methodId: ANTIGRAVITY_OAUTH_METHOD_ID,
+      });
+      const loginChild2 = spawnedChild!;
+      const switched = await controller.handle({
+        harnessId: agyId,
+        action: "switchAccount",
+        accountId: newSlotA,
+      });
+      expect(loginChild2.killed).toBe(true);
+      expect(switched.activeAccountId).toBe(newSlotA);
+      expect(switched.activeLogin).toBeUndefined();
+      expect(newSlotB).not.toBe(newSlotA);
+    } finally {
+      await controller.dispose();
+    }
+  });
+
+  it("enforces overall login timeout with SIGTERM -> SIGKILL escalation and ignores post-timeout exit(0)", async () => {
+    const home = await makeTempDir("cx-agy-timeout-");
+    const slotsDir = await makeTempDir("cx-agy-timeout-slots-");
+    const keyring = createMockMacKeyring();
+    const liveKey = `${ANTIGRAVITY_KEYRING_SERVICE}\0${ANTIGRAVITY_KEYRING_ACCOUNT}`;
+    const originalPayload: AntigravityOAuthTokenPayload = {
+      id_token_email: "keep@example.com",
+      token: { refresh_token: "ref-keep" },
+    };
+    keyring.items.set(liveKey, encodeGoKeyringBase64(originalPayload));
+
+    const killedSignals: Array<NodeJS.Signals | number | undefined> = [];
+    const controller = new AntigravityAuthController({
+      environment: { HOME: home },
+      authSlotsDir: slotsDir,
+      hasActiveTurn: () => false,
+      closeIdleSessions: async () => undefined,
+      onAuthChanged: () => undefined,
+      dependencies: {
+        storage: { platform: "darwin", homeDirectory: home, runCommand: keyring.runner },
+        resolveExecutable: () => "/fake/agy",
+        initialUrlWaitMs: 10,
+        loginTimeoutMs: 40,
+        killGraceMs: 40,
+        spawnLoginProcess: () => {
+          const child = new FakeChildProcess();
+          // Stubborn child ignores SIGTERM and only exits on SIGKILL (with code 0 to test guard).
+          child.kill = (signal?: NodeJS.Signals | number) => {
+            killedSignals.push(signal);
+            if (signal === "SIGKILL") {
+              child.killed = true;
+              child.exitCode = 0;
+              child.emit("close", 0, null);
+            }
+            return true;
+          };
+          return child as unknown as ChildProcess;
+        },
+      },
+    });
+
+    try {
+      const started = await controller.handle({
+        harnessId: agyId,
+        action: "loginStart",
+        methodId: ANTIGRAVITY_OAUTH_METHOD_ID,
+      });
+      keyring.items.delete(liveKey);
+
+      await new Promise((resolve) => setTimeout(resolve, 160));
+      expect(killedSignals).toEqual(["SIGTERM", "SIGKILL"]);
+      expect(decodeAntigravityKeyringPayload(keyring.items.get(liveKey)!)).toEqual(originalPayload);
+
+      const status = await controller.handle({
+        harnessId: agyId,
+        action: "loginStatus",
+        loginId: started.activeLogin!.loginId,
+      });
+      expect(status.activeLogin?.state).toBe("failed");
+      expect(status.activeLogin?.error).toMatch(/timed out/i);
+    } finally {
+      await controller.dispose();
+    }
+  });
+
+  it("awaits child exit (with SIGTERM -> SIGKILL escalation) in probeAntigravityAcpTier before resolving", async () => {
+    if (process.platform === "win32") return;
+    const root = await makeTempDir("cx-agy-probe-");
+    const pidFile = path.join(root, "child.pid");
+    const fakeAgy = path.join(root, "fake-agy.mjs");
+    // Script responds with tier info, ignores stdin EOF and SIGTERM, and only dies on SIGKILL.
+    await writeFile(
+      fakeAgy,
+      [
+        "#!/usr/bin/env node",
+        'import { writeFileSync } from "node:fs";',
+        `writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
+        'process.on("SIGTERM", () => {});',
+        'let buf = "";',
+        'process.stdin.setEncoding("utf8");',
+        'process.stdin.on("data", (chunk) => {',
+        "  buf += chunk;",
+        '  for (const line of buf.split("\\n")) {',
+        "    if (!line.trim()) continue;",
+        "    try {",
+        "      const msg = JSON.parse(line);",
+        "      if (msg.id === 1) {",
+        '        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { agentCapabilities: { _meta: { antigravity: { tier: true } } } } }) + "\\n");',
+        "      } else if (msg.id === 2) {",
+        '        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 2, result: { _meta: { antigravity: { tier: { id: "g1-pro-tier", name: "Google AI Pro" } } } } }) + "\\n");',
+        "      }",
+        "    } catch {}",
+        "  }",
+        '  buf = "";',
+        "});",
+        "setInterval(() => {}, 10_000);",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+
+    const plan = await probeAntigravityAcpTier(fakeAgy, process.env, {
+      timeoutMs: 5_000,
+      graceMs: 80,
+    });
+    expect(plan).toBe("AI Pro");
+
+    // By the time probeAntigravityAcpTier resolves, the stubborn child MUST already be dead!
+    const pid = Number(await readFile(pidFile, "utf8"));
+    let alive = true;
+    try {
+      process.kill(pid, 0);
+    } catch {
+      alive = false;
+    }
+    expect(alive).toBe(false);
   });
 });

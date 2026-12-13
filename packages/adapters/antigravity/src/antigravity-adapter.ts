@@ -2675,6 +2675,7 @@ export class AntigravityAdapter implements HarnessAdapter {
   #quotaCwd = process.cwd();
   #activePlan: string | undefined;
   #planProbe: Promise<string | undefined> | undefined;
+  readonly #activeProbes = new Set<{ abort: AbortController; done: Promise<void> }>();
   constructor(readonly options: AntigravityAdapterOptions = {}) {
     this.#environment = options.environment ?? process.env;
     this.auth = new AntigravityAuthController({
@@ -2685,7 +2686,10 @@ export class AntigravityAdapter implements HarnessAdapter {
       hasActiveTurn: () => [...this.#sessions].some((session) => session.hasActiveTurn),
       closeIdleSessions: async () => {
         const sessions = [...this.#sessions];
-        await Promise.all(sessions.map((session) => session.close()));
+        await Promise.all([
+          ...sessions.map((session) => session.close()),
+          this.#abortAndAwaitLiveProbes(),
+        ]);
       },
       ownNativeSessionIds: () => this.#ownNativeSessionIds(),
       onAuthChanged: () => this.#invalidateAuthCaches(),
@@ -2715,6 +2719,13 @@ export class AntigravityAdapter implements HarnessAdapter {
     }
     return ids;
   }
+  async #abortAndAwaitLiveProbes(): Promise<void> {
+    const probes = [...this.#activeProbes];
+    for (const probe of probes) {
+      probe.abort.abort();
+    }
+    await Promise.allSettled(probes.map((probe) => probe.done));
+  }
   #invalidateAuthCaches(): void {
     this.#cache.clear();
     this.#inflight.clear();
@@ -2725,6 +2736,9 @@ export class AntigravityAdapter implements HarnessAdapter {
     this.#quotaRefreshForce = false;
     this.#activePlan = undefined;
     this.#planProbe = undefined;
+    for (const probe of this.#activeProbes) {
+      probe.abort.abort();
+    }
   }
   #knownCatalog(cwd: string): HarnessModelCatalog | undefined {
     const exact = this.#cache.get(`${path.resolve(cwd)}\0catalog`);
@@ -3101,11 +3115,17 @@ export class AntigravityAdapter implements HarnessAdapter {
     });
     if (!command) return this.#activePlan;
     const generation = this.#quotaGeneration;
-    const flight = probeAntigravityAcpTier(
-      command,
-      this.#environment,
-      Math.min(this.options.inspectTimeoutMs ?? 12_000, 12_000),
-    )
+    const probeAbort = new AbortController();
+    const onAdapterAbort = () => probeAbort.abort();
+    if (this.#abort.signal.aborted) {
+      probeAbort.abort();
+    } else {
+      this.#abort.signal.addEventListener("abort", onAdapterAbort, { once: true });
+    }
+    const flight = probeAntigravityAcpTier(command, this.#environment, {
+      timeoutMs: Math.min(this.options.inspectTimeoutMs ?? 12_000, 12_000),
+      signal: probeAbort.signal,
+    })
       .then((plan) => {
         if (!this.#closed && generation === this.#quotaGeneration && plan) {
           this.#activePlan = plan;
@@ -3115,8 +3135,20 @@ export class AntigravityAdapter implements HarnessAdapter {
       })
       .catch(() => this.#activePlan)
       .finally(() => {
+        this.#abort.signal.removeEventListener("abort", onAdapterAbort);
         if (this.#planProbe === flight) this.#planProbe = undefined;
       });
+    const probeEntry = {
+      abort: probeAbort,
+      done: flight.then(
+        () => undefined,
+        () => undefined,
+      ),
+    };
+    this.#activeProbes.add(probeEntry);
+    void probeEntry.done.finally(() => {
+      this.#activeProbes.delete(probeEntry);
+    });
     this.#planProbe = flight;
     return flight;
   }
@@ -3163,7 +3195,10 @@ export class AntigravityAdapter implements HarnessAdapter {
     this.#activePlan = undefined;
     this.#planProbe = undefined;
     await Promise.resolve(this.auth.dispose?.()).catch(() => undefined);
-    await Promise.all([...this.#sessions].map((session) => session.close()));
+    await Promise.all([
+      ...[...this.#sessions].map((session) => session.close()),
+      this.#abortAndAwaitLiveProbes(),
+    ]);
     this.#sessions.clear();
   }
 }

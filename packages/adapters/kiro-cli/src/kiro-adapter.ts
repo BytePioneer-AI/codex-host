@@ -326,7 +326,9 @@ export class KiroAdapter implements HarnessAdapter {
   async #inspectCwd(cwd: string): Promise<HarnessInspection> {
     const effectiveEnvironment = this.#options.authSlotsDir
       ? await this.auth.ensureEnvironmentLoaded()
-      : this.#options.environment;
+      : this.auth.hasActiveEnvOverride()
+        ? this.auth.effectiveEnvironment()
+        : this.#options.environment;
     try {
       if (this.#deps.inspectInstallation) {
         this.#deps.inspectInstallation();
@@ -414,7 +416,9 @@ export class KiroAdapter implements HarnessAdapter {
 
     const baseEnvironment = this.#options.authSlotsDir
       ? await this.auth.ensureEnvironmentLoaded()
-      : this.#options.environment;
+      : this.auth.hasActiveEnvOverride()
+        ? this.auth.effectiveEnvironment()
+        : this.#options.environment;
     const environment = { ...(baseEnvironment ?? {}), ...(input.environment ?? {}) };
     let session: KiroSession | undefined;
     const usage = new KiroUsage();

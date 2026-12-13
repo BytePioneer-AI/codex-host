@@ -89,7 +89,7 @@ export function ProjectlessWorkspaceRow({
   };
 
   const effectiveRoot = settings === null ? "" : (settings.root ?? settings.defaultRoot);
-  const usingDefault = settings?.root === null;
+  const usingDefault = settings !== null && settings.root === null;
 
   return (
     <div className={css.wrapper}>
@@ -97,24 +97,28 @@ export function ProjectlessWorkspaceRow({
         <div className={css.text}>
           <div className={css.title}>{t("projectlessWorkspace.title")}</div>
           <div className={css.description}>{t("projectlessWorkspace.description")}</div>
-          <div className={css.pathLine}>
-            <span className={css.source}>
-              {t(
-                usingDefault
-                  ? "projectlessWorkspace.defaultLabel"
-                  : "projectlessWorkspace.customLabel",
+          {(loading || settings !== null) && (
+            <div className={css.pathLine}>
+              {settings !== null && (
+                <span className={css.source}>
+                  {t(
+                    usingDefault
+                      ? "projectlessWorkspace.defaultLabel"
+                      : "projectlessWorkspace.customLabel",
+                  )}
+                </span>
               )}
-            </span>
-            {loading ? (
-              <span role="status" className={css.muted}>
-                {t("projectlessWorkspace.loading")}
-              </span>
-            ) : (
-              <span className={css.path} title={effectiveRoot}>
-                {effectiveRoot}
-              </span>
-            )}
-          </div>
+              {loading ? (
+                <span role="status" className={css.muted}>
+                  {t("projectlessWorkspace.loading")}
+                </span>
+              ) : (
+                <span className={css.path} title={effectiveRoot}>
+                  {effectiveRoot}
+                </span>
+              )}
+            </div>
+          )}
           {notice !== "" && (
             <div role="status" className={css.notice}>
               {notice}

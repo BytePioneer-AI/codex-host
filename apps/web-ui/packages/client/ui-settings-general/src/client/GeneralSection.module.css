@@ -49,6 +49,13 @@
   line-height: 20px;
 }
 
+@media (pointer: coarse) {
+  .advancedRow {
+    height: auto;
+    min-height: 44px;
+  }
+}
+
 .groupTitle {
   margin: 0 0 10px;
   color: var(--dsw-alias-label-primary);

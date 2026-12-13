@@ -9,6 +9,7 @@ import {
 } from "@codexhost/shared-contracts/remote-peers";
 import {
   CODEX_INSTALLATION_METHOD,
+  CODEX_RESET_CREDITS_CONSUME_METHOD,
   DROPPED_FOLDER_RESOLVE_METHOD,
   GITHUB_STAR_ADD_METHOD,
   GITHUB_STAR_PROMPT_ACTION_METHOD,
@@ -25,6 +26,7 @@ import type {
   CodexAccountListResult,
   CodexAccountUsageResult,
   CodexInstallationState,
+  CodexResetCreditsConsumeResult,
   DelegationHostHarnessesResult,
   DelegationRemoteHostsResult,
   DroppedFolderResolveParams,
@@ -146,11 +148,21 @@ async function call<T>(method: string, args: Record<string, unknown>): Promise<T
   return envelope.result.value;
 }
 
+export class HostRpcError extends Error {
+  constructor(
+    message: string,
+    readonly code?: number,
+  ) {
+    super(message);
+  }
+}
+
 async function callHostRpc<T>(
   method: string,
   params: Record<string, unknown>,
   signal: AbortSignal,
   failureMessage: string,
+  priority: "high" | "low" | "auto" = "low",
 ): Promise<T> {
   const init: RequestInit & { priority?: "high" | "low" | "auto" } = {
     method: "POST",
@@ -159,15 +171,27 @@ async function callHostRpc<T>(
     body: JSON.stringify({ method, params }),
     signal,
     // Keep background status/quota/CLI polling below user-driven navigation and script loads on HTTP/1.1.
-    priority: "low",
+    priority,
   };
   const response = await fetch("api/ch/v1/rpc", init);
-  if (!response.ok) throw new Error(`HTTP ${String(response.status)}`);
-  const reply = (await response.json()) as {
+  let reply: {
     result?: T;
-    error?: { message?: string };
-  };
-  if (reply.error) throw new Error(reply.error.message ?? failureMessage);
+    error?: { code?: number; message?: string };
+  } | null = null;
+  try {
+    reply = (await response.json()) as {
+      result?: T;
+      error?: { code?: number; message?: string };
+    };
+  } catch {
+    reply = null;
+  }
+  if (!response.ok || !reply || reply.error) {
+    throw new HostRpcError(
+      reply?.error?.message ?? (response.ok ? failureMessage : `HTTP ${String(response.status)}`),
+      typeof reply?.error?.code === "number" ? reply.error.code : undefined,
+    );
+  }
   return reply.result as T;
 }
 
@@ -244,6 +268,17 @@ export const opsStripApi = {
       refresh ? { accountId, refresh: true } : { accountId },
       signal,
       "Codex account usage inspect failed",
+    ),
+  consumeCodexResetCredit: async (
+    idempotencyKey: string,
+    signal: AbortSignal,
+  ): Promise<CodexResetCreditsConsumeResult> =>
+    callHostRpc<CodexResetCreditsConsumeResult>(
+      CODEX_RESET_CREDITS_CONSUME_METHOD,
+      { idempotencyKey },
+      signal,
+      "Codex reset credit consume failed",
+      "high",
     ),
   listHarnessAccountSources: async (signal: AbortSignal): Promise<HarnessAccountSourceListResult> =>
     callHostRpc<HarnessAccountSourceListResult>(

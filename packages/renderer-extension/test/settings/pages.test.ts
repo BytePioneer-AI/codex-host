@@ -2232,24 +2232,42 @@ describe("Renderer Codex Accounts page", () => {
     scope.dispose();
   });
 
-  it("renders current Account quota and reset-credit count without consume or login actions", async () => {
+  it("renders current Account quota and reset-card confirmation flow without login actions", async () => {
     const inspectCodexAccountUsage = vi.fn(async ({ accountId }: { accountId: string }) => ({
       accountId,
       usage: null,
       accountCredits: {
-        usedPercent: 27,
-        periodType: "weekly" as const,
+        usedPercent: 85,
+        periodType: "five_hour" as const,
         resetsAt: "2026-09-10T03:32:00.000Z",
         resetCredits: { availableCount: 2 },
       },
       freshness: "cached" as const,
       observedAt: "2026-09-10T03:32:00.000Z",
     }));
+    const consumeCodexResetCredit = vi
+      .fn()
+      .mockRejectedValueOnce(Object.assign(new Error("Expired"), { jsonRpcCode: -32041 }))
+      .mockRejectedValueOnce(Object.assign(new Error("Rate limited"), { code: -32043 }))
+      .mockResolvedValueOnce({
+        outcome: "reset" as const,
+        accountId: "work",
+        usage: null,
+        accountCredits: {
+          usedPercent: 0,
+          periodType: "five_hour" as const,
+          resetsAt: "2026-09-10T08:32:00.000Z",
+          resetCredits: { availableCount: 1 },
+        },
+        freshness: "live" as const,
+        observedAt: "2026-09-10T03:33:00.000Z",
+      });
     const client = {
       listCodexAccounts: vi.fn(async () =>
         accountSnapshot([{ accountId: "work", label: "Work", email: "work@example.com" }], "work"),
       ),
       inspectCodexAccountUsage,
+      consumeCodexResetCredit,
     };
     const page = createDefaultRendererSettingsPages(
       rendererSettingsMessages("zh-CN"),
@@ -2277,7 +2295,48 @@ describe("Renderer Codex Accounts page", () => {
         .map((element) => element.textContent),
     ).not.toContain("登录");
     expect(visibleText(content)).not.toContain("添加 Codex 账号");
-    expect(descendants(content).some(({ textContent }) => textContent === "使用重置")).toBe(false);
+
+    // Expand reset-card details and click "使用重置卡"
+    const summaryButton = descendants(content).find(
+      (element) =>
+        element.tagName === "button" && element.className === "settings-account-reset-summary",
+    );
+    summaryButton?.dispatch("click");
+    const useButton = descendants(content).find(
+      (element) => element.tagName === "button" && element.textContent === "使用重置卡",
+    );
+    expect(useButton).toBeDefined();
+    useButton?.dispatch("click");
+
+    const dialog = descendants(content).find((element) => element.tagName === "dialog");
+    expect(dialog?.open).toBe(true);
+    expect(visibleText(dialog!)).toContain("不可撤销");
+
+    // First confirm fails with Desktop-style jsonRpcCode -32041 -> localized auth error
+    const confirmButton = descendants(dialog!).find(
+      (element) => element.tagName === "button" && element.textContent === "确认使用",
+    );
+    confirmButton?.dispatch("click");
+    await vi.waitFor(() => expect(consumeCodexResetCredit).toHaveBeenCalledTimes(1));
+    const firstKey = consumeCodexResetCredit.mock.calls[0]?.[0]?.idempotencyKey;
+    expect(typeof firstKey).toBe("string");
+    expect(firstKey.length).toBeGreaterThan(0);
+    await vi.waitFor(() => expect(visibleText(dialog!)).toContain("Codex 登录已过期"));
+    expect(dialog?.open).toBe(true);
+
+    // Second confirm fails with Web-style code -32043 -> localized rate-limit error, reusing key
+    confirmButton?.dispatch("click");
+    await vi.waitFor(() => expect(consumeCodexResetCredit).toHaveBeenCalledTimes(2));
+    expect(consumeCodexResetCredit.mock.calls[1]?.[0]?.idempotencyKey).toBe(firstKey);
+    await vi.waitFor(() => expect(visibleText(dialog!)).toContain("请求过于频繁"));
+
+    // Third confirm succeeds inside the same dialog, reusing idempotencyKey and refreshing quota
+    confirmButton?.dispatch("click");
+    await vi.waitFor(() => expect(consumeCodexResetCredit).toHaveBeenCalledTimes(3));
+    expect(consumeCodexResetCredit.mock.calls[2]?.[0]?.idempotencyKey).toBe(firstKey);
+    await vi.waitFor(() => expect(visibleText(dialog!)).toContain("已使用 1 张重置卡，额度已重置"));
+    expect(visibleText(content)).toContain("1 张");
+    expect(visibleText(content)).toContain("100%");
     scope.dispose();
   });
 });

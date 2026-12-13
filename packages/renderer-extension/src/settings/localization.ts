@@ -332,6 +332,28 @@ export interface RendererSettingsMessages {
   readonly accountResetCredits: string;
   readonly accountResetCreditsDetails: string;
   readonly accountResetCreditsCardExpiry: string;
+  readonly accountResetCreditsUse: string;
+  readonly accountResetCreditsDialogTitle: string;
+  readonly accountResetCreditsDialogWarning: string;
+  readonly accountResetCreditsDialogAccount: string;
+  readonly accountResetCreditsDialogAvailable: string;
+  readonly accountResetCreditsDialogCancel: string;
+  readonly accountResetCreditsDialogConfirm: string;
+  readonly accountResetCreditsDialogSubmitting: string;
+  readonly accountResetCreditsDialogClose: string;
+  readonly accountResetCreditsOutcomeReset: string;
+  readonly accountResetCreditsOutcomeNothingToReset: string;
+  readonly accountResetCreditsOutcomeNoCredit: string;
+  readonly accountResetCreditsOutcomeAlreadyRedeemed: string;
+  readonly accountResetCreditsErrorAuthExpired: string;
+  readonly accountResetCreditsErrorForbidden: string;
+  readonly accountResetCreditsErrorRateLimited: string;
+  readonly accountResetCreditsErrorTimeout: string;
+  readonly accountResetCreditsErrorConcurrent: string;
+  readonly accountResetCreditsErrorCredentialsUnavailable: string;
+  readonly accountResetCreditsErrorAccountMismatch: string;
+  readonly accountResetCreditsErrorUnsupported: string;
+  readonly accountResetCreditsErrorFailed: string;
   readonly connectionAdapter: string;
   readonly connectionHosts: string;
   readonly connectionLocalHost: string;
@@ -661,6 +683,30 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   accountResetCredits: "Reset cards",
   accountResetCreditsDetails: "Reset card details",
   accountResetCreditsCardExpiry: "Card {index} · expires {time}",
+  accountResetCreditsUse: "Use reset card",
+  accountResetCreditsDialogTitle: "Use reset card",
+  accountResetCreditsDialogWarning:
+    "Uses 1 reset card to reset your current Codex quota. This cannot be undone.",
+  accountResetCreditsDialogAccount: "Account",
+  accountResetCreditsDialogAvailable: "Available",
+  accountResetCreditsDialogCancel: "Cancel",
+  accountResetCreditsDialogConfirm: "Confirm use",
+  accountResetCreditsDialogSubmitting: "Redeeming…",
+  accountResetCreditsDialogClose: "Close",
+  accountResetCreditsOutcomeReset: "Reset card used. Quota has been reset.",
+  accountResetCreditsOutcomeNothingToReset: "Quota does not need a reset. No card was used.",
+  accountResetCreditsOutcomeNoCredit: "No reset cards available.",
+  accountResetCreditsOutcomeAlreadyRedeemed: "This reset was already redeemed.",
+  accountResetCreditsErrorAuthExpired: "Codex sign-in expired. Sign in again and retry.",
+  accountResetCreditsErrorForbidden: "This account is not permitted to use reset cards.",
+  accountResetCreditsErrorRateLimited: "Too many requests. Try again shortly.",
+  accountResetCreditsErrorTimeout: "Request timed out. Refresh quota before retrying.",
+  accountResetCreditsErrorConcurrent: "A reset request is already in progress.",
+  accountResetCreditsErrorCredentialsUnavailable:
+    "Update Codex CLI or use ChatGPT file sign-in to redeem reset cards.",
+  accountResetCreditsErrorAccountMismatch: "Codex account changed. Refresh and retry.",
+  accountResetCreditsErrorUnsupported: "This Host version does not support redeeming reset cards.",
+  accountResetCreditsErrorFailed: "Failed to use reset card. Try again later.",
   connectionAdapter: "Renderer adapter",
   connectionHosts: "Hosts",
   connectionLocalHost: "Local",
@@ -1031,6 +1077,29 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   accountResetCredits: "重置卡",
   accountResetCreditsDetails: "重置卡详情",
   accountResetCreditsCardExpiry: "第 {index} 张 · {time}到期",
+  accountResetCreditsUse: "使用重置卡",
+  accountResetCreditsDialogTitle: "使用重置卡",
+  accountResetCreditsDialogWarning: "将消耗 1 张重置卡重置当前 Codex 额度，操作不可撤销。",
+  accountResetCreditsDialogAccount: "账号",
+  accountResetCreditsDialogAvailable: "可用张数",
+  accountResetCreditsDialogCancel: "取消",
+  accountResetCreditsDialogConfirm: "确认使用",
+  accountResetCreditsDialogSubmitting: "使用中…",
+  accountResetCreditsDialogClose: "关闭",
+  accountResetCreditsOutcomeReset: "已使用 1 张重置卡，额度已重置。",
+  accountResetCreditsOutcomeNothingToReset: "当前额度无需重置，未消耗重置卡。",
+  accountResetCreditsOutcomeNoCredit: "当前没有可用的重置卡。",
+  accountResetCreditsOutcomeAlreadyRedeemed: "该次重置已处理，未重复扣卡。",
+  accountResetCreditsErrorAuthExpired: "Codex 登录已过期，请重新登录 Codex 后重试。",
+  accountResetCreditsErrorForbidden: "当前账号无权限使用重置卡。",
+  accountResetCreditsErrorRateLimited: "请求过于频繁，请稍后再试。",
+  accountResetCreditsErrorTimeout: "请求超时，请刷新额度确认后再试。",
+  accountResetCreditsErrorConcurrent: "重置操作正在处理中，请稍候。",
+  accountResetCreditsErrorCredentialsUnavailable:
+    "请升级 Codex CLI 或使用 ChatGPT 文件登录以支持使用重置卡。",
+  accountResetCreditsErrorAccountMismatch: "当前 Codex 账号已变更，请刷新后重试。",
+  accountResetCreditsErrorUnsupported: "当前 Host 版本不支持使用重置卡。",
+  accountResetCreditsErrorFailed: "使用重置卡失败，请稍后重试。",
   connectionAdapter: "Renderer 适配器",
   connectionHosts: "Host 列表",
   connectionLocalHost: "本地",

@@ -16,6 +16,7 @@ import {
   CODEX_INSTALLATION_METHOD,
   CODEX_INSTALLATION_START_METHOD,
   CODEX_INSTALLATION_STATUS_METHOD,
+  CODEX_RESET_CREDITS_CONSUME_METHOD,
   CODEX_STATUS_METHOD,
   CONSOLE_OPEN_METHOD,
   DESKTOP_SHELL_OPEN_METHOD,
@@ -564,7 +565,8 @@ export class DesktopControlRequests {
     if (
       request.method === "codexhost/account/usage/inspect" ||
       request.method === "codexhost/account/list" ||
-      request.method === "codexhost/account/refresh"
+      request.method === "codexhost/account/refresh" ||
+      request.method === CODEX_RESET_CREDITS_CONSUME_METHOD
     ) {
       this.#host.dispatchReply(request, () => this.#host.handleCodexAccountRequest(request));
       return true;

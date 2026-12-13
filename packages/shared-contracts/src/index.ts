@@ -256,6 +256,8 @@ export * from "./harness-installation.js";
 export * from "./codex-engine.js";
 export { codexhostErrorSchema } from "./errors.js";
 export {
+  CODEX_RESET_CREDITS_CONSUME_METHOD,
+  CODEX_RESET_CREDITS_ERROR_CODES,
   codexAccountUsageParamsSchema,
   codexAccountUsageResultSchema,
   codexAccountChangedSchema,
@@ -263,6 +265,9 @@ export {
   codexAccountListResultSchema,
   codexAccountPlanTypeSchema,
   codexAccountSchema,
+  codexResetCreditsOutcomeSchema,
+  codexResetCreditsConsumeParamsSchema,
+  codexResetCreditsConsumeResultSchema,
 } from "./codex-accounts.js";
 export type {
   CodexAccountUsageParams,
@@ -272,6 +277,9 @@ export type {
   CodexAccountListResult,
   CodexAccountPlanType,
   CodexAccountSummary,
+  CodexResetCreditsOutcome,
+  CodexResetCreditsConsumeParams,
+  CodexResetCreditsConsumeResult,
 } from "./codex-accounts.js";
 export { REASONING_TRANSCRIPT_COMMAND } from "./reasoning-transcript.js";
 export type { CodexhostError } from "./errors.js";

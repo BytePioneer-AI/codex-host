@@ -72,6 +72,17 @@ export const LIVE_DELTA_CAPABILITY = "liveDeltaV1";
 
 export const DROPPED_FOLDER_RESOLVE_METHOD = "codexhost/droppedFolders/resolve";
 export const CODEX_INSTALLATION_METHOD = "codexhost/codex/installation";
+export const CODEX_RESET_CREDITS_CONSUME_METHOD = "codexhost/codex/reset-credits/consume";
+export const CODEX_RESET_CREDITS_ERROR_CODES = {
+  AUTH_EXPIRED: -32041,
+  FORBIDDEN: -32042,
+  RATE_LIMITED: -32043,
+  TIMEOUT: -32044,
+  NETWORK: -32045,
+  CONCURRENT: -32046,
+  CREDENTIALS_UNAVAILABLE: -32047,
+  ACCOUNT_MISMATCH: -32048,
+} as const;
 export const HARNESS_INSTALLATION_METHOD = "codexhost/harness/installation";
 export const GITHUB_STAR_ADD_METHOD = "codexhost/githubStar/star";
 export const GITHUB_STAR_PROMPT_GET_METHOD = "codexhost/githubStar/prompt/get";

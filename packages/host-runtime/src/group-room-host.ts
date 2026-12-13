@@ -119,6 +119,7 @@ interface GroupRoomHostOptions extends GroupMemberThreads {
     context: string,
     claimWake: () => boolean,
     imagePaths?: readonly string[],
+    firstWake?: boolean,
   ): Promise<string | null>;
   startRemoteTurn?(input: {
     hostId: RemotePeerHostId;
@@ -3192,6 +3193,7 @@ export class GroupRoomHost {
             prepared.context,
             claimWake,
             prepared.imagePaths,
+            prepared.member.lastRosterVersion === 0,
           );
         }
         if (!turnId) continue;

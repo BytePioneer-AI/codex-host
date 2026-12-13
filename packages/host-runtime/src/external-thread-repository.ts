@@ -139,6 +139,9 @@ export interface ExternalThreadStore extends GroupRoomStore {
   replaceSectionPlacements(
     placements: readonly StoredSectionPlacementV1[],
   ): Promise<StoredSectionPlacementV1[]>;
+  getPendingRoleInstructions?: MappingStore["getPendingRoleInstructions"];
+  savePendingRoleInstructions?: MappingStore["savePendingRoleInstructions"];
+  removePendingRoleInstructions?: MappingStore["removePendingRoleInstructions"];
   getOfficialRoleSnapshot?: MappingStore["getOfficialRoleSnapshot"];
   saveOfficialRoleSnapshot?: MappingStore["saveOfficialRoleSnapshot"];
   removeOfficialRoleSnapshot?: MappingStore["removeOfficialRoleSnapshot"];
@@ -316,6 +319,20 @@ export class ExternalThreadRepository {
   readGroupMemory: GroupRoomStore["readGroupMemory"] = (id) => this.store.readGroupMemory(id);
   writeGroupMemory: GroupRoomStore["writeGroupMemory"] = (id, content) =>
     this.store.writeGroupMemory(id, content);
+
+  getPendingRoleInstructions(threadId: string): string | undefined {
+    return this.store.getPendingRoleInstructions?.(threadId);
+  }
+
+  savePendingRoleInstructions(threadId: string, instructions: string): Promise<void> {
+    if (!this.store.savePendingRoleInstructions)
+      throw new Error("Thread Store cannot persist pending Role instructions");
+    return this.store.savePendingRoleInstructions(threadId, instructions);
+  }
+
+  async removePendingRoleInstructions(threadId: string): Promise<void> {
+    await this.store.removePendingRoleInstructions?.(threadId);
+  }
 
   async getOfficialRoleSnapshot(threadId: string): Promise<ThreadRoleSnapshot | null> {
     return (await this.store.getOfficialRoleSnapshot?.(threadId)) ?? null;

@@ -196,6 +196,7 @@ export function MemberAvatar({
 export interface GroupAvatarStackProps {
   readonly members: readonly GroupMember[];
   readonly size?: "xs" | "sm" | "md";
+  readonly maxVisible?: number;
   readonly className?: string | undefined;
 }
 
@@ -209,11 +210,12 @@ const ITEM_PIXEL_SIZE = {
 export function GroupAvatarStack({
   members,
   size = "xs",
+  maxVisible = 3,
   className,
 }: GroupAvatarStackProps): ReactNode {
   useSyncExternalStore(subscribeRoleAvatars, roleAvatarsVersion, roleAvatarsVersion);
   const active = members.filter((m) => m.status !== "removed");
-  const shown = active.slice(0, 3);
+  const shown = active.slice(0, maxVisible);
   const px = ITEM_PIXEL_SIZE[size];
 
   if (shown.length === 0) {

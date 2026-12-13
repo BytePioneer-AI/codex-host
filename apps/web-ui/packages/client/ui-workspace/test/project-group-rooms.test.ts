@@ -36,8 +36,14 @@ describe("project-group-rooms", () => {
   it("normalizes POSIX and Windows paths consistently", () => {
     expect(normalizeWorkspacePathKey("/Users/alice/repo/")).toBe("/Users/alice/repo");
     expect(normalizeWorkspacePathKey("/")).toBe("/");
+    expect(normalizeWorkspacePathKey("/Users/alice/ repo ")).toBe("/Users/alice/ repo ");
+    expect(normalizeWorkspacePathKey("/Users/alice/ repo /")).toBe("/Users/alice/ repo ");
     expect(normalizeWorkspacePathKey("C:/Work/Repo\\")).toBe("c:\\work\\repo");
     expect(normalizeWorkspacePathKey("C:\\")).toBe("c:\\");
+    expect(normalizeWorkspacePathKey("\\\\Server\\Share\\Repo\\")).toBe("\\\\server\\share\\repo");
+    expect(normalizeWorkspacePathKey("\\\\Server\\Share/Repo/")).toBe("\\\\server\\share\\repo");
+    expect(normalizeWorkspacePathKey("\\\\Server\\Share\\")).toBe("\\\\server\\share");
+    expect(normalizeWorkspacePathKey("//Users/alice/repo/")).toBe("/Users/alice/repo");
     expect(normalizeWorkspacePathKey("   ")).toBeNull();
   });
 

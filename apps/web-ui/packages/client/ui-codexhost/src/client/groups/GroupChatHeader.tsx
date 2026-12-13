@@ -854,18 +854,28 @@ export const GroupChatHeader = memo(function GroupChatHeader({
             </Tooltip>
           )}
 
-          {room.remote === undefined && onStartConversation !== undefined && (
-            <Tooltip label={t("header.newSessionTooltip")} side="bottom">
-              <button
-                type="button"
-                className={css.headerActionBtn}
-                aria-label={t("header.newSession")}
-                data-group-header-new-session=""
-                onClick={onStartConversation}
-              >
-                <IconNewChatOutlineRegular size={13} />
-                <span className={css.actionBtnLabel}>{t("header.newSession")}</span>
-              </button>
+          {onStartConversation !== undefined && (
+            <Tooltip
+              label={
+                addMemberDisabled && room.remote !== undefined
+                  ? t("header.newSessionRemoteOffline", { host: room.remote.displayName })
+                  : t("header.newSessionTooltip")
+              }
+              side="bottom"
+            >
+              <span className={css.headerActionTooltipWrap}>
+                <button
+                  type="button"
+                  className={css.headerActionBtn}
+                  aria-label={t("header.newSession")}
+                  disabled={addMemberDisabled}
+                  data-group-header-new-session=""
+                  onClick={onStartConversation}
+                >
+                  <IconNewChatOutlineRegular size={13} />
+                  <span className={css.actionBtnLabel}>{t("header.newSession")}</span>
+                </button>
+              </span>
             </Tooltip>
           )}
 

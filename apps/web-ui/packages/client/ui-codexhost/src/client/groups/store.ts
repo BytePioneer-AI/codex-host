@@ -12,6 +12,7 @@ import { GroupStoreCore, type GroupStoreCallbacks } from "./store-core.ts";
 export {
   GroupStoreCore,
   mergeRoomSnapshot,
+  type FailedDraftGroupJoin,
   type GroupChatRuntime,
   type GroupChatRuntimeFactory,
   type GroupLeaderUpdateError,

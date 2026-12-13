@@ -28,7 +28,7 @@ import {
   WATCH_SETS_CHANGED_EVENT,
 } from "@codexhost/shared-contracts/constants";
 import {
-  hostThreadIdSchema,
+  remotePeerWorkspaceId,
   type GroupRoom,
   type AgentRole,
   type RelatedThreadsChangedEvent,
@@ -76,7 +76,12 @@ import {
   CreateGroupFromSessionMenuItem,
   type AddSessionToGroupMenuFace,
 } from "./groups/AddSessionToGroupModal.tsx";
-import { normalizeWorkspacePathKey } from "@deepseek-ai/dsh-util-workspace-path";
+import {
+  joinBoundThreadToGroup,
+  resolveStartGroupConversationTarget,
+  retryFailedDraftJoins,
+} from "./groups/auto-join.ts";
+import { remotePeerIdFromHostId } from "./groups/derive.ts";
 import type { GroupChatsVisibilityFace } from "./groups/GroupChatsVisibilityRow.tsx";
 import { SessionGroupPrefix } from "./groups/SessionGroupPrefix.tsx";
 import {
@@ -91,6 +96,7 @@ import {
   handoffApi,
   interruptedTurnResumeApi,
   queueMessageEditApi,
+  remotePeersApi,
   sentMessageEditApi,
   turnDiffsApi,
   voiceApi,
@@ -1068,34 +1074,105 @@ export function apply(ctx: ClientContext): void {
         }),
       "ui-codexhost: sync group sidebar visibility preference",
     );
+    const groupsT = ctx.locale.bind(GROUPS_NS);
+    const onAutoJoinedThread = (roomId: string, threadId: string): void => {
+      const cache = getRoomMemberConfigCache(groupStore);
+      cache.invalidate(roomId);
+      cache.prefetch(roomId);
+      expandGroupRowInSidebar(roomId);
+      groupStore.markReturnToGroup(roomId, threadId);
+    };
+    const retryFailedGroupJoin = (threadId: string): Promise<void> => {
+      const entry = groupStore.store.getSnapshot().failedDraftJoins[threadId];
+      if (entry === undefined) return Promise.resolve();
+      return joinBoundThreadToGroup(groupStore, entry.roomId, threadId, {
+        isRetry: true,
+        t: groupsT,
+        onJoined: onAutoJoinedThread,
+      }).then(() => undefined);
+    };
     scope.effect(
       () =>
         scope.on("connection/reset", () => {
           recovery.syncPreferences();
           void groupStore.refreshRooms().catch(() => undefined);
+          void retryFailedDraftJoins(groupStore, {
+            t: groupsT,
+            onJoined: onAutoJoinedThread,
+          }).catch(() => undefined);
         }),
       "ui-codexhost: refresh groups on reconnect",
     );
-    const startGroupConversation = (room: GroupRoom): void => {
-      if (room.remote !== undefined) return;
-      const targetCwd =
-        room.projectlessWorkspace === undefined ? normalizeWorkspacePathKey(room.defaultCwd) : null;
-      const matchedWorkspace =
-        targetCwd === null
-          ? undefined
-          : scope.workspaces.list
-              .getSnapshot()
-              .items.find(
-                (item) =>
-                  !item.remote &&
-                  !String(item.workspaceId).startsWith("web-remote:") &&
-                  normalizeWorkspacePathKey(item.path) === targetCwd,
-              );
-      scope.uiWorkspace.startSession(matchedWorkspace?.workspaceId, {
+    const startGroupConversationInWorkspace = (
+      roomId: string,
+      workspaceId: WorkspaceId | null,
+    ): void => {
+      scope.uiWorkspace.startSession(workspaceId, {
         beforeOpen: (draftId) => {
-          groupStore.setPendingDraftRoom(draftId, room.roomId);
+          groupStore.setPendingDraftRoom(draftId, roomId);
         },
       });
+    };
+    const startGroupConversation = (room: GroupRoom): void => {
+      const target = resolveStartGroupConversationTarget(room, scope.workspaces.list.getSnapshot());
+      if (target.kind === "remote-offline") {
+        groupStore.showNotice(groupsT("newConversation.remoteOffline", { host: target.hostName }));
+        return;
+      }
+      if (target.kind === "projectless") {
+        startGroupConversationInWorkspace(room.roomId, null);
+        return;
+      }
+      if (target.kind === "workspace") {
+        startGroupConversationInWorkspace(room.roomId, target.workspaceId);
+        return;
+      }
+      groupStore.openStartConversationModal(room.roomId);
+    };
+    const registerWorkspaceForGroup = async (room: GroupRoom): Promise<WorkspaceId> => {
+      const targetPath = room.defaultCwd;
+      if (room.remote === undefined) {
+        const created = await scope.workspaces.create({ path: targetPath });
+        return created.workspaceId;
+      }
+      const peerId = remotePeerIdFromHostId(room.remote.hostId);
+      if (peerId === undefined) {
+        throw new Error(`Invalid remote host ID: ${room.remote.hostId}`);
+      }
+      const created = await remotePeersApi.createWorkspace({
+        peerId,
+        path: targetPath,
+      });
+      if (created.workspaceId === undefined) {
+        throw new Error("Remote host did not return a workspace ID.");
+      }
+      const expectedId = remotePeerWorkspaceId(
+        room.remote.hostId,
+        created.workspaceId,
+      ) as WorkspaceId;
+      // Wait briefly for the remote manifest sync to register the new workspace before opening its draft.
+      if (
+        !scope.workspaces.list.getSnapshot().items.some((item) => item.workspaceId === expectedId)
+      ) {
+        await new Promise<void>((resolve) => {
+          const timer = window.setTimeout(() => {
+            unsub();
+            resolve();
+          }, 3000);
+          const unsub = scope.workspaces.list.subscribe(() => {
+            if (
+              scope.workspaces.list
+                .getSnapshot()
+                .items.some((item) => item.workspaceId === expectedId)
+            ) {
+              window.clearTimeout(timer);
+              unsub();
+              resolve();
+            }
+          });
+        });
+      }
+      return expectedId;
     };
 
     groupStore.reconcileSessionList(scope.sessions.list.getSnapshot());
@@ -1104,10 +1181,22 @@ export function apply(ctx: ClientContext): void {
         scope.uiWorkspace.setGroupSidebarSource(
           groupStore.sidebarRooms,
           groupStore.sidebarStatus,
-          (cwd) => groupStore.openCreateModal({ defaultCwd: cwd }),
+          ({ cwd, hostId }) =>
+            groupStore.openCreateModal({
+              defaultCwd: cwd,
+              ...(hostId !== undefined ? { hostId } : {}),
+            }),
           {
-            onDraftSwitched: (fromId, toId) => groupStore.carryPendingDraftRoom(fromId, toId),
-            onPlainSessionStart: () => groupStore.clearPendingDraftRoom(),
+            onDraftSwitched: (fromId, toId, targetWorkspaceId) => {
+              const targetHostId =
+                targetWorkspaceId != null
+                  ? scope.workspaces.list
+                      .getSnapshot()
+                      .items.find((ws) => ws.workspaceId === targetWorkspaceId)?.remote?.hostId
+                  : undefined;
+              groupStore.carryPendingDraftRoom(fromId, toId, targetHostId);
+            },
+            onPlainSessionStart: (sessionId) => groupStore.clearPendingDraftRoom(sessionId),
           },
         ),
       "ui-codexhost: bind group sidebar source",
@@ -1128,6 +1217,7 @@ export function apply(ctx: ClientContext): void {
       groupStore,
       sessionsList: scope.sessions.list,
       sessionStatus: scope.uiSession.sessionStatus,
+      workspacesList: scope.workspaces.list,
       loadSessionSummary: (id) => scope.sessions.loadSummary(id),
       startGroupConversation,
       groupPanelId: GROUP_CHAT_PANEL_ID,
@@ -1550,6 +1640,7 @@ export function apply(ctx: ClientContext): void {
           inject: (): ReturnToGroupBannerFace => ({
             groupStore,
             sessionsList: scope.sessions.list,
+            retryFailedJoin: retryFailedGroupJoin,
           }),
         },
         ReturnToGroupBanner,
@@ -1571,6 +1662,8 @@ export function apply(ctx: ClientContext): void {
             searchSessions: searchLocalSessions,
             loadSessionSummary,
             loadMoreSessions,
+            startGroupConversationInWorkspace,
+            registerWorkspaceForGroup,
           }),
         },
         LazyGroupOverlays,
@@ -2173,35 +2266,17 @@ export function apply(ctx: ClientContext): void {
         if (pendingRoomId !== undefined && activeGroupStore !== undefined) {
           const store = activeGroupStore;
           const sid = String(threadId);
-          const roomTitle =
-            store.store.getSnapshot().rooms.find((r) => r.roomId === pendingRoomId)?.title ?? "";
           const groupsT = ctx.locale.bind(GROUPS_NS);
-          void store
-            .addMember({
-              roomId: pendingRoomId,
-              member: {
-                kind: "existing",
-                threadId: hostThreadIdSchema.parse(sid),
-                includeRecentHistory: true,
-              },
-            })
-            .then((updatedRoom) => {
+          void joinBoundThreadToGroup(store, pendingRoomId, sid, {
+            t: groupsT,
+            onJoined: (joinedRoomId, joinedThreadId) => {
               const cache = getRoomMemberConfigCache(store);
-              cache.invalidate(pendingRoomId);
-              cache.prefetch(pendingRoomId);
-              expandGroupRowInSidebar(pendingRoomId);
-              store.markReturnToGroup(pendingRoomId, sid);
-              store.showNotice(
-                groupsT("newConversation.joined", { title: updatedRoom.title || roomTitle }),
-              );
-            })
-            .catch((err: unknown) => {
-              store.showNotice(
-                groupsT("newConversation.failed", {
-                  message: err instanceof Error ? err.message : String(err),
-                }),
-              );
-            });
+              cache.invalidate(joinedRoomId);
+              cache.prefetch(joinedRoomId);
+              expandGroupRowInSidebar(joinedRoomId);
+              store.markReturnToGroup(joinedRoomId, joinedThreadId);
+            },
+          });
         }
       }),
     "ui-codexhost: canonical CH identity",

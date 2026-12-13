@@ -461,3 +461,18 @@ it("prunes nested hidden group members and promotes visible non-member descendan
   assert.equal(promotedEntry.node.tree?.depth, 0);
   assert.equal(promotedEntry.node.tree?.parentId, null);
 });
+
+it("hides hiddenMemberIds from Recents even when rooms is empty (project-assigned rooms or hidden Groups section)", () => {
+  const sessions = [
+    recentRow("hidden-member", 1000),
+    recentRow("pinned-hidden-member", 950, { pinned: true }),
+    recentRow("solo-1", 900),
+  ];
+  const result = recentSidebarWindow(sessions, [], GROUP_INITIAL_ROWS, undefined, undefined, {
+    hiddenMemberIds: new Set(["hidden-member", "pinned-hidden-member"]),
+  });
+  assert.deepEqual(
+    result.entries.map((entry) => (entry.kind === "session" ? entry.node.id : entry.room.roomId)),
+    ["pinned-hidden-member", "solo-1"],
+  );
+});

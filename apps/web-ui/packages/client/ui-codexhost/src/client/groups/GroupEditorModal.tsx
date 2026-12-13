@@ -17,6 +17,7 @@ import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers
 import {
   harnessThinkingOptionIdSchema,
   isKnownHarnessDefaultModel,
+  remotePeerHostIdSchema,
   roleModelToSelectionKey,
   selectionKeyToRoleModel,
   type AgentRole,
@@ -24,6 +25,7 @@ import {
   type GroupRoom,
   type GroupUnmentionedPolicy,
   type HarnessPermissionModeId,
+  type RemotePeerHostId,
   type RoleAccentColor,
   type RoleAvatar as RoleAvatarRef,
 } from "@codexhost/shared-contracts";
@@ -141,6 +143,7 @@ export interface GroupEditorModalProps {
   readonly mode: "create" | "add-member";
   readonly existingRoom?: GroupRoom | undefined;
   readonly initialDefaultCwd?: string | undefined;
+  readonly initialHostId?: string | undefined;
   readonly initialSessionId?: SessionId | undefined;
   readonly rolesStore: HostObservable<RolesPageStoreState>;
   readonly loadRoles: () => Promise<readonly AgentRole[]>;
@@ -160,6 +163,7 @@ export interface GroupEditorModalProps {
     | ((input: {
         title?: string;
         defaultCwd?: string;
+        hostId?: RemotePeerHostId;
         unmentionedPolicy: GroupUnmentionedPolicy;
         allowAgentMentions: boolean;
         maxAgentHops: number;
@@ -262,6 +266,7 @@ function GroupEditorModalContent({
   mode,
   existingRoom,
   initialDefaultCwd,
+  initialHostId,
   initialSessionId,
   rolesStore,
   loadRoles,
@@ -311,22 +316,51 @@ function GroupEditorModalContent({
     getSessionsSnapshot,
   );
 
-  const remoteHost = mode === "add-member" ? existingRoom?.remote : undefined;
-  const isRemoteRoom = remoteHost !== undefined;
-  const remoteHostId = remoteHost?.hostId;
-  const remoteHostDisplayName = remoteHost?.displayName ?? "";
+  const isRemoteAddMember = mode === "add-member" && existingRoom?.remote !== undefined;
   const {
     peers: remotePeers,
     byHostId: remotePeersByHostId,
     loaded: remotePeersLoaded,
     reconnectingPeerIds,
     reconnectPeer,
-  } = useRemotePeers(workspacesSnapshot, { enabled: open && !isRemoteRoom });
+  } = useRemotePeers(workspacesSnapshot, { enabled: open && !isRemoteAddMember });
+  const createRemoteHost = useMemo(() => {
+    if (mode !== "create" || initialHostId === undefined) return undefined;
+    const peer = remotePeersByHostId.get(initialHostId);
+    const wsRemote = workspacesSnapshot.items.find(
+      (item) => item.remote?.hostId === initialHostId,
+    )?.remote;
+    return {
+      hostId: initialHostId,
+      displayName:
+        peer?.displayName ||
+        wsRemote?.displayName ||
+        remotePeerIdFromHostId(initialHostId) ||
+        initialHostId,
+      ...(peer?.color !== undefined
+        ? { color: peer.color }
+        : wsRemote?.color !== undefined
+          ? { color: wsRemote.color }
+          : {}),
+      online:
+        peer !== undefined
+          ? peer.online
+          : wsRemote !== undefined
+            ? wsRemote.state === "connected"
+            : true,
+    };
+  }, [mode, initialHostId, remotePeersByHostId, workspacesSnapshot.items]);
+  const remoteHost = mode === "add-member" ? existingRoom?.remote : createRemoteHost;
+  const isRemoteRoom = remoteHost !== undefined;
+  const remoteHostId = remoteHost?.hostId;
+  const remoteHostDisplayName = remoteHost?.displayName ?? "";
   const supportsCrossHost = !isRemoteRoom && remotePeers.length > 0;
   const remotePeerOffline =
-    isRemoteRoom && existingRoom !== undefined
+    mode === "add-member" && existingRoom?.remote !== undefined
       ? isRemoteGroupPeerOffline(existingRoom, workspacesSnapshot)
-      : false;
+      : createRemoteHost !== undefined
+        ? !createRemoteHost.online
+        : false;
 
   const [title, setTitle] = useState("");
   const [defaultCwd, setDefaultCwd] = useState("");
@@ -371,13 +405,17 @@ function GroupEditorModalContent({
     ? remoteHostDisplayName
     : (activeRemotePeer?.displayName ?? "");
 
+  const rawEffectiveLocalCwd = mode === "add-member" ? existingRoom?.defaultCwd : defaultCwd;
   const effectiveLocalCwd =
-    (mode === "add-member" ? existingRoom?.defaultCwd : defaultCwd)?.trim() ?? "";
+    rawEffectiveLocalCwd !== undefined && rawEffectiveLocalCwd.trim().length > 0
+      ? rawEffectiveLocalCwd
+      : "";
 
   const remoteWorkspacesForHost = useCallback(
     (hostId: string) =>
       workspacesSnapshot.items.filter(
-        (item) => item.remote?.hostId === hostId && Boolean(item.path),
+        (item) =>
+          item.remote?.hostId === hostId && item.remote.fallback !== true && Boolean(item.path),
       ),
     [workspacesSnapshot.items],
   );
@@ -483,7 +521,10 @@ function GroupEditorModalContent({
     setDefaultCwd(
       mode === "add-member" && existingRoom
         ? existingRoom.defaultCwd
-        : (initialDefaultCwd ?? defaultLocalCwd(workspacesSnapshot, sessionsSnapshot)),
+        : (initialDefaultCwd ??
+            (isRemoteRoom && remoteHostId !== undefined
+              ? (remoteWorkspacesForHost(remoteHostId)[0]?.path ?? "")
+              : defaultLocalCwd(workspacesSnapshot, sessionsSnapshot))),
     );
     setTab(isRemoteRoom ? "roles" : roleState.roles.length > 0 ? "roles" : "harnesses");
     setSearch("");
@@ -635,9 +676,21 @@ function GroupEditorModalContent({
   // Fill default workspace if workspaces load slightly after open (unless the user already chose one).
   useEffect(() => {
     if (!open || mode !== "create" || defaultCwd !== "" || userTouchedWorkspaceRef.current) return;
-    const candidate = defaultLocalCwd(workspacesSnapshot, sessionsSnapshot);
+    const candidate =
+      isRemoteRoom && remoteHostId !== undefined
+        ? (remoteWorkspacesForHost(remoteHostId)[0]?.path ?? "")
+        : defaultLocalCwd(workspacesSnapshot, sessionsSnapshot);
     if (candidate !== "") setDefaultCwd(candidate);
-  }, [open, mode, defaultCwd, workspacesSnapshot, sessionsSnapshot]);
+  }, [
+    open,
+    mode,
+    defaultCwd,
+    isRemoteRoom,
+    remoteHostId,
+    remoteWorkspacesForHost,
+    workspacesSnapshot,
+    sessionsSnapshot,
+  ]);
 
   // Inspect Git status per (hostId, cwd) so worktree availability is accurate for both local and remote hosts.
   useEffect(() => {
@@ -1454,14 +1507,17 @@ function GroupEditorModalContent({
       const memberInputs = buildInputs();
       if (mode === "create" && onCreateRoom) {
         const trimmedTitle = title.trim();
-        const trimmedCwd = defaultCwd.trim();
+        const hasDefaultCwd = defaultCwd.trim().length > 0;
         const leaderIndex =
           effectiveLeaderKey !== null
             ? selected.findIndex((item) => item.key === effectiveLeaderKey)
             : -1;
         await onCreateRoom({
           ...(trimmedTitle.length > 0 ? { title: trimmedTitle } : {}),
-          ...(trimmedCwd.length > 0 ? { defaultCwd: trimmedCwd } : {}),
+          ...(hasDefaultCwd ? { defaultCwd } : {}),
+          ...(isRemoteRoom && remoteHostId !== undefined
+            ? { hostId: remotePeerHostIdSchema.parse(remoteHostId) }
+            : {}),
           unmentionedPolicy: "none",
           allowAgentMentions: true,
           maxAgentHops: DEFAULT_GROUP_MAX_AGENT_HOPS,
@@ -1600,13 +1656,12 @@ function GroupEditorModalContent({
               value={defaultCwd}
               ariaLabel={t("editor.workspace")}
               disabled={submitting}
-              options={[
-                {
-                  value: "",
-                  label: t("editor.workspaceNone"),
-                  description: t("editor.workspaceNoneDesc"),
-                },
-                ...localWorkspaces.map((ws) => {
+              options={(() => {
+                const candidateWorkspaces =
+                  isRemoteRoom && remoteHostId !== undefined
+                    ? remoteWorkspacesForHost(remoteHostId)
+                    : localWorkspaces;
+                const wsOptions = candidateWorkspaces.map((ws) => {
                   const cwd = ws.path ?? "";
                   const label = ws.title || workspaceTitleOf(cwd) || cwd;
                   return {
@@ -1614,8 +1669,32 @@ function GroupEditorModalContent({
                     label,
                     ...(cwd && cwd !== label ? { description: cwd } : {}),
                   };
-                }),
-              ]}
+                });
+                const hasCustomPrefill =
+                  defaultCwd.trim().length > 0 &&
+                  !wsOptions.some((opt) => opt.value === defaultCwd);
+                const prefillOption = hasCustomPrefill
+                  ? (() => {
+                      const label = workspaceTitleOf(defaultCwd) || defaultCwd;
+                      return [
+                        {
+                          value: defaultCwd,
+                          label,
+                          ...(defaultCwd !== label ? { description: defaultCwd } : {}),
+                        },
+                      ];
+                    })()
+                  : [];
+                return [
+                  {
+                    value: "",
+                    label: t("editor.workspaceNone"),
+                    description: t("editor.workspaceNoneDesc"),
+                  },
+                  ...prefillOption,
+                  ...wsOptions,
+                ];
+              })()}
               onChange={(nextCwd) => {
                 userTouchedWorkspaceRef.current = true;
                 setDefaultCwd(nextCwd);

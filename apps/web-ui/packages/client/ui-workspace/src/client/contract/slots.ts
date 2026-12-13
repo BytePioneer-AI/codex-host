@@ -364,8 +364,9 @@ export type WorkspaceBrowserInjected = {
     /** Active sidebar host & workspace scope filter state. */
     hostScopeFilter: HostObservable<HostScopeFilterState>;
   };
-  /** Start a new Group Chat prefilled with a local Project's working directory. */
-  createProjectGroup?: ((cwd: string) => void) | undefined;
+  /** Start a new Group Chat prefilled with a Project's working directory and optional owning Host. */
+  createProjectGroup?:
+    ((target: { readonly cwd: string; readonly hostId?: string | undefined }) => void) | undefined;
   /** Persist and publish a host & workspace scope filter update. */
   setHostScopeFilter: (
     next: HostScopeFilterState | ((prev: HostScopeFilterState) => HostScopeFilterState),

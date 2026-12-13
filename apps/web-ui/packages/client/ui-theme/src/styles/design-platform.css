@@ -289,6 +289,13 @@ body {
   --dsw-specific-sidebar-nav-item-active: var(--dsw-static-neutral-bluish-100);
   --dsw-specific-sidebar-nav-item-hover: var(--dsw-static-neutral-bluish-75);
   --dsw-specific-tip: var(--dsw-static-neutral-bluish-60);
+  --dsw-specific-peer-blue: #3b76cc;
+  --dsw-specific-peer-purple: #7460cc;
+  --dsw-specific-peer-cyan: #0e8fa8;
+  --dsw-specific-peer-green: #2f8c70;
+  --dsw-specific-peer-amber: #c27803;
+  --dsw-specific-peer-rose: #c94a6a;
+  --dsw-specific-peer-slate: #64748b;
 
   background-color: var(--dsw-alias-bg-base);
 }
@@ -419,6 +426,13 @@ body[data-ds-dark-theme] {
   --dsw-specific-sidebar-nav-item-active: var(--dsw-static-neutral-bluish-750);
   --dsw-specific-sidebar-nav-item-hover: var(--dsw-static-neutral-bluish-850);
   --dsw-specific-tip: var(--dsw-static-neutral-bluish-800);
+  --dsw-specific-peer-blue: #7bb0f8;
+  --dsw-specific-peer-purple: #a899f2;
+  --dsw-specific-peer-cyan: #4dd0e1;
+  --dsw-specific-peer-green: #5fd0a8;
+  --dsw-specific-peer-amber: #e8b55d;
+  --dsw-specific-peer-rose: #ee829d;
+  --dsw-specific-peer-slate: #94a3b8;
 }
 
 /* Overlays without MenuSurface's opaque backing cannot blur page content over

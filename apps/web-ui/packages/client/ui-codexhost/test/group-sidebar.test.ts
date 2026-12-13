@@ -26,6 +26,12 @@ import {
   startGroupListRecovery,
 } from "../src/client/groups/recovery.ts";
 import { resolveSessionGroupPrefixRoom } from "../src/client/groups/SessionGroupPrefix.tsx";
+import {
+  joinBoundThreadToGroup,
+  resolveStartGroupConversationTarget,
+  retryFailedDraftJoins,
+} from "../src/client/groups/auto-join.ts";
+import { eligibleRoomsForSession } from "../src/client/groups/AddSessionToGroupModal.tsx";
 import { GroupStore, mergeRoomSnapshot } from "../src/client/groups/store.ts";
 
 function makeRoom(
@@ -1722,5 +1728,250 @@ describe("GroupStore leader selection queue", () => {
     expect(store.store.getSnapshot().hasMoreByRoom[room.roomId]).toBe(true);
 
     store.dispose();
+  });
+
+  it("tracks concurrent pendingDraftRooms independently, preserves across stale refreshes, and enforces remote host compatibility", async () => {
+    const localRoom = makeRoom("r-local", "Local Room", []);
+    const remoteRoom = makeRoom("web-remote:remote-peer:mac:r-1", "Mac Room", [], {
+      remote: { hostId: "remote-peer:mac", displayName: "Mac mini", state: "connected" },
+    });
+    const store = makeGroupStore([localRoom, remoteRoom]);
+    const draftA = SessionId("draft-a");
+    const draftB = SessionId("draft-b");
+    const draftB2 = SessionId("draft-b2");
+    const draftLocal = SessionId("draft-local");
+
+    store.setPendingDraftRoom(draftA, localRoom.roomId);
+    store.setPendingDraftRoom(draftB, remoteRoom.roomId);
+    expect(store.store.getSnapshot().pendingDraftRooms).toEqual({
+      "draft-a": localRoom.roomId,
+      "draft-b": remoteRoom.roomId,
+    });
+
+    // Transient stale refresh omitting remoteRoom must NOT wipe its pending draft.
+    setGroupRpcTransport(async (method) => {
+      if (method === "codexhost/groups/list") return { rooms: [localRoom] } as never;
+      return {} as never;
+    });
+    await store.refreshRooms();
+    expect(store.store.getSnapshot().pendingDraftRooms["draft-b"]).toBe(remoteRoom.roomId);
+
+    // Same-host workspace switch carries the remote pending draft; switching to local drops it.
+    store.store.update((draft) => {
+      draft.rooms = [localRoom, remoteRoom];
+    });
+    store.carryPendingDraftRoom(draftB, draftB2, "remote-peer:mac");
+    expect(store.store.getSnapshot().pendingDraftRooms["draft-b2"]).toBe(remoteRoom.roomId);
+    expect(store.store.getSnapshot().pendingDraftRooms["draft-b"]).toBeUndefined();
+
+    store.carryPendingDraftRoom(draftB2, draftLocal, undefined);
+    expect(store.store.getSnapshot().pendingDraftRooms["draft-b2"]).toBeUndefined();
+    expect(store.store.getSnapshot().pendingDraftRooms["draft-local"]).toBeUndefined();
+    // Concurrent draftA remained intact throughout.
+    expect(store.consumePendingDraftRoom(draftA)).toBe(localRoom.roomId);
+    expect(store.store.getSnapshot().pendingDraftRooms).toEqual({});
+
+    store.dispose();
+  });
+
+  it("resolves start-conversation workspace targets without silently falling back on unregistered defaultCwd", () => {
+    const localRoom = makeRoom("r-local", "Local", [], { defaultCwd: "/work/app" });
+    const unregisteredLocal = makeRoom("r-unreg", "Unreg", [], { defaultCwd: "/work/missing" });
+    const projectlessLocal = makeRoom("r-projless", "Projectless", [], {
+      defaultCwd: "/tmp/projless",
+      projectlessWorkspace: true,
+    });
+    const remoteRoom = makeRoom("web-remote:remote-peer:mac:r-1", "Mac", [], {
+      defaultCwd: "/Users/me/app",
+      remote: { hostId: "remote-peer:mac", displayName: "Mac mini", state: "connected" },
+    });
+    const remoteUnreg = makeRoom("web-remote:remote-peer:mac:r-2", "Mac Unreg", [], {
+      defaultCwd: "/Users/me/other",
+      remote: { hostId: "remote-peer:mac", displayName: "Mac mini", state: "connected" },
+    });
+    const remoteOffline = makeRoom("web-remote:remote-peer:off:r-3", "Off", [], {
+      defaultCwd: "/Users/me/app",
+      remote: { hostId: "remote-peer:off", displayName: "Offline Box", state: "disconnected" },
+    });
+    const workspaces = {
+      canStartProjectless: true,
+      items: [
+        {
+          workspaceId: "ws-local" as never,
+          path: "/work/app/",
+          title: "app",
+          sessionIds: [],
+          createdAt: "2026-01-01",
+          updatedAt: "2026-01-01",
+        },
+        {
+          workspaceId: "remote-workspace:mac-app" as never,
+          path: "/Users/me/app",
+          title: "app",
+          sessionIds: [],
+          createdAt: "2026-01-01",
+          updatedAt: "2026-01-01",
+          remote: { hostId: "remote-peer:mac", displayName: "Mac mini", state: "connected" },
+        },
+      ],
+    };
+
+    expect(resolveStartGroupConversationTarget(localRoom, workspaces)).toEqual({
+      kind: "workspace",
+      workspaceId: "ws-local",
+    });
+    expect(resolveStartGroupConversationTarget(unregisteredLocal, workspaces)).toEqual({
+      kind: "choose-workspace",
+    });
+    expect(resolveStartGroupConversationTarget(projectlessLocal, workspaces)).toEqual({
+      kind: "projectless",
+    });
+    expect(
+      resolveStartGroupConversationTarget(projectlessLocal, {
+        ...workspaces,
+        canStartProjectless: false,
+      }),
+    ).toEqual({ kind: "choose-workspace" });
+    expect(resolveStartGroupConversationTarget(remoteRoom, workspaces)).toEqual({
+      kind: "workspace",
+      workspaceId: "remote-workspace:mac-app",
+    });
+    expect(resolveStartGroupConversationTarget(remoteUnreg, workspaces)).toEqual({
+      kind: "choose-workspace",
+    });
+    expect(resolveStartGroupConversationTarget(remoteOffline, workspaces)).toEqual({
+      kind: "remote-offline",
+      hostName: "Offline Box",
+    });
+  });
+
+  it("recovers failed auto-joins idempotently without duplicate addMember calls and cleans up dissolved rooms", async () => {
+    const room = makeRoom("r-join", "Join Room", []);
+    const store = makeGroupStore([room]);
+    const t = ((key: string, params?: Record<string, string>) =>
+      params ? `${key}:${JSON.stringify(params)}` : key) as never;
+    const joinedCalls: Array<{ roomId: string; threadId: string }> = [];
+    let addCalls = 0;
+
+    // 1. Initial addMember fails transiently -> records failedDraftJoins.
+    setGroupRpcTransport(async (method) => {
+      if (method === "codexhost/groups/member/add") {
+        addCalls += 1;
+        throw new GroupRequestError("network drop", "http");
+      }
+      if (method === "codexhost/groups/get") {
+        return { room, messages: [], hasMore: false } as never;
+      }
+      return {} as never;
+    });
+    const first = await joinBoundThreadToGroup(store, room.roomId, "thread-new-1", {
+      t,
+      onJoined: (r, th) => joinedCalls.push({ roomId: r, threadId: th }),
+    });
+    expect(first.status).toBe("failed");
+    expect(addCalls).toBe(1);
+    expect(store.store.getSnapshot().failedDraftJoins["thread-new-1"]?.roomId).toBe(room.roomId);
+
+    // 2. On retry, server ALREADY contains thread-new-1 -> skips addMember and clears failure.
+    const roomWithMember = makeRoom(
+      "r-join",
+      "Join Room",
+      [{ memberId: "m-new", threadId: "thread-new-1" }],
+      { rosterVersion: 2 },
+    );
+    const retried = await joinBoundThreadToGroup(store, room.roomId, "thread-new-1", {
+      isRetry: true,
+      t,
+      fetchRoom: async () => roomWithMember,
+      onJoined: (r, th) => joinedCalls.push({ roomId: r, threadId: th }),
+    });
+    expect(retried.status).toBe("already-member");
+    expect(addCalls).toBe(1);
+    expect(store.store.getSnapshot().failedDraftJoins["thread-new-1"]).toBeUndefined();
+    expect(joinedCalls).toEqual([{ roomId: room.roomId, threadId: "thread-new-1" }]);
+
+    // 3. Reconnect retry succeeds when server still lacks thread-new-2.
+    const room2 = makeRoom("r-join-2", "Join Room 2", []);
+    store.store.update((draft) => {
+      draft.rooms = [...draft.rooms, room2];
+    });
+    store.setFailedDraftJoin({
+      threadId: "thread-new-2",
+      roomId: room2.roomId,
+      roomTitle: room2.title,
+      errorMessage: "offline",
+      retrying: false,
+    });
+    const room2WithMember = makeRoom(
+      "r-join-2",
+      "Join Room 2",
+      [{ memberId: "m-new-2", threadId: "thread-new-2" }],
+      { rosterVersion: 2 },
+    );
+    setGroupRpcTransport(async (method) => {
+      if (method === "codexhost/groups/get")
+        return { room: room2, messages: [], hasMore: false } as never;
+      if (method === "codexhost/groups/member/add") {
+        addCalls += 1;
+        return { room: room2WithMember, member: room2WithMember.members[0] } as never;
+      }
+      return {} as never;
+    });
+    await retryFailedDraftJoins(store, {
+      t,
+      onJoined: (r, th) => joinedCalls.push({ roomId: r, threadId: th }),
+    });
+    expect(addCalls).toBe(2);
+    expect(store.store.getSnapshot().failedDraftJoins["thread-new-2"]).toBeUndefined();
+
+    // 4. Retry on dissolved room clears failure cleanly.
+    store.setFailedDraftJoin({
+      threadId: "thread-new-3",
+      roomId: "r-gone",
+      roomTitle: "Gone",
+      errorMessage: "err",
+      retrying: false,
+    });
+    const gone = await joinBoundThreadToGroup(store, "r-gone", "thread-new-3", {
+      isRetry: true,
+      t,
+      fetchRoom: async () => null,
+    });
+    expect(gone.status).toBe("not-found");
+    expect(store.store.getSnapshot().failedDraftJoins["thread-new-3"]).toBeUndefined();
+
+    store.dispose();
+  });
+
+  it("matches eligible remote same-host and local mixed rooms for a remote session", () => {
+    const localRoom = makeRoom("r-local", "Local Mixed", [], {
+      defaultCwd: "/local/app",
+      updatedAt: "2026-06-01T10:05:00.000Z",
+    });
+    const macSameCwd = makeRoom("web-remote:remote-peer:mac:r-1", "Mac App", [], {
+      defaultCwd: "/Users/me/app",
+      updatedAt: "2026-06-01T10:01:00.000Z",
+      remote: { hostId: "remote-peer:mac", displayName: "Mac mini", state: "connected" },
+    });
+    const macOtherCwd = makeRoom("web-remote:remote-peer:mac:r-2", "Mac Other", [], {
+      defaultCwd: "/Users/me/other",
+      updatedAt: "2026-06-01T10:09:00.000Z",
+      remote: { hostId: "remote-peer:mac", displayName: "Mac mini", state: "connected" },
+    });
+    const tbRoom = makeRoom("web-remote:remote-peer:tb:r-3", "TB Room", [], {
+      defaultCwd: "/Users/me/app",
+      remote: { hostId: "remote-peer:tb", displayName: "ThinkBook", state: "connected" },
+    });
+    const eligible = eligibleRoomsForSession(
+      [localRoom, macOtherCwd, macSameCwd, tbRoom],
+      SessionId("web-remote:remote-peer:mac:t-1"),
+      "/Users/me/app",
+      "remote-peer:mac",
+    );
+    expect(eligible.map((r) => r.roomId)).toEqual([
+      macSameCwd.roomId,
+      macOtherCwd.roomId,
+      localRoom.roomId,
+    ]);
   });
 });

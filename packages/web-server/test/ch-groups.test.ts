@@ -2269,3 +2269,111 @@ it("forwards member/session reset and room reset to remote peers with projected 
   legacyLocalGroups.close();
   busyLocalGroups.close();
 });
+
+it("forwards groups/create with hostId to target remote peer, strips hostId, unwraps existing threads, and rejects offline/cross-peer targets", async () => {
+  const HOST_ID = "remote-peer:peer-create";
+  const OTHER_HOST_ID = "remote-peer:peer-other";
+  const forwarded: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const createdRoom: GroupRoom = {
+    ...ROOM,
+    roomId: "33333333-3333-4333-8333-333333333333",
+    title: "Mac Project Room",
+    defaultCwd: "/Users/me/repo",
+    members: [{ ...MEMBER, threadId: "native-thread-1" }],
+  };
+  const peer = {
+    hostId: HOST_ID,
+    displayName: "Mac mini",
+    state: "connected",
+    online: true,
+    leaderMode: true,
+    sharedMemoryMaxBytes: true,
+    host: {
+      request: async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+        forwarded.push({ method, params });
+        return { room: createdRoom } as T;
+      },
+    },
+  };
+  const unexpectedLocal = {
+    request: async <T>(): Promise<T> => {
+      throw new Error("local host should not be called when hostId targets a remote peer");
+    },
+  };
+  const rpc = new RpcRegistry();
+  const groups = new WebGroups(
+    unexpectedLocal,
+    { emit: () => undefined },
+    {
+      peers: () => [peer],
+      peer: (id) => (id === HOST_ID ? peer : undefined),
+    },
+  );
+  groups.register(rpc);
+
+  const okRes = await rpc.dispatch(GROUPS_CREATE_METHOD, {
+    args: {
+      hostId: HOST_ID,
+      title: "Mac Project Room",
+      defaultCwd: "/Users/me/repo",
+      members: [
+        {
+          kind: "existing",
+          threadId: remoteSessionId(HOST_ID, "native-thread-1"),
+          displayName: "Reviewer",
+        },
+        {
+          kind: "harness",
+          harnessId: "codex",
+          hostId: HOST_ID,
+          displayName: "Codex",
+        },
+      ],
+    },
+  });
+  assert.equal(okRes.ok, true);
+  assert.equal(forwarded.length, 1);
+  assert.equal(forwarded[0]?.method, GROUPS_CREATE_METHOD);
+  assert.equal("hostId" in (forwarded[0]?.params ?? {}), false);
+  assert.deepEqual(forwarded[0]?.params.members, [
+    {
+      kind: "existing",
+      threadId: "native-thread-1",
+      displayName: "Reviewer",
+      includeRecentHistory: true,
+    },
+    { kind: "harness", harnessId: "codex", displayName: "Codex" },
+  ]);
+  if (okRes.ok) {
+    const value = okRes.value as { room: GroupRoom };
+    assert.equal(value.room.roomId, remoteGroupRoomId(HOST_ID, createdRoom.roomId));
+    assert.equal(value.room.remote?.hostId, HOST_ID);
+    assert.equal(value.room.members[0]?.threadId, remoteSessionId(HOST_ID, "native-thread-1"));
+  }
+
+  // Rejects cross-peer existing thread when creating a remote-owned room.
+  const crossPeer = await rpc.dispatch(GROUPS_CREATE_METHOD, {
+    args: {
+      hostId: HOST_ID,
+      members: [
+        {
+          kind: "existing",
+          threadId: remoteSessionId(OTHER_HOST_ID, "other-thread"),
+        },
+      ],
+    },
+  });
+  assert.equal(crossPeer.ok, false);
+  if (!crossPeer.ok) assert.equal(crossPeer.error.code, "groups/invalid");
+
+  // Rejects offline target peer cleanly.
+  const offline = await rpc.dispatch(GROUPS_CREATE_METHOD, {
+    args: {
+      hostId: OTHER_HOST_ID,
+      members: [{ kind: "harness", harnessId: "codex" }],
+    },
+  });
+  assert.equal(offline.ok, false);
+  if (!offline.ok) assert.equal(offline.error.code, "remote/offline");
+  groups.close();
+});

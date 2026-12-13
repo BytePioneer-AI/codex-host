@@ -10,6 +10,7 @@ import {
 } from "react";
 import clsx from "clsx";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
+import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { HostObservable, PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
@@ -38,6 +39,8 @@ import {
   deriveRoomActivity,
   deriveRoomDelegatedThreads,
   formatGroupRelativeTime,
+  isRemoteGroupPeerOffline,
+  resolveMemberHost,
   roomRemoteHostSummaries,
   visibleRoomMembers,
 } from "./derive.ts";
@@ -48,6 +51,7 @@ export interface GroupSidebarRowFace {
   readonly groupStore: GroupStore;
   readonly sessionsList: HostObservable<SessionListState>;
   readonly sessionStatus: HostObservable<SessionStatusSnapshot>;
+  readonly workspacesList?: HostObservable<WorkspaceSnapshot> | undefined;
   readonly loadSessionSummary?: ((id: SessionId) => Promise<unknown>) | undefined;
   readonly startGroupConversation?: ((room: GroupRoom) => void) | undefined;
   readonly groupPanelId: string;
@@ -62,13 +66,47 @@ export interface GroupSidebarRowViewProps
   readonly selected: boolean;
 }
 
+const NOOP_SUBSCRIBE = () => () => {};
+const EMPTY_WORKSPACES: Pick<WorkspaceSnapshot, "items"> = { items: [] };
+
 /** Remember per-row expansion across panel/conversation switches so clicking a sub-conversation keeps it open. */
 const persistedMemberExpansion = new Map<string, boolean>();
+const memberExpansionListeners = new Set<() => void>();
+
+function subscribeMemberExpansion(listener: () => void): () => void {
+  memberExpansionListeners.add(listener);
+  return () => {
+    memberExpansionListeners.delete(listener);
+  };
+}
+
+function notifyMemberExpansion(): void {
+  for (const listener of memberExpansionListeners) listener();
+}
+
+function setPersistedMemberExpansion(key: string, expanded: boolean): void {
+  if (persistedMemberExpansion.get(key) === expanded) return;
+  persistedMemberExpansion.set(key, expanded);
+  notifyMemberExpansion();
+}
 
 /** Ensure a Group Chat's sidebar rows stay expanded (e.g. after starting a new conversation inside it). */
 export function expandGroupRowInSidebar(roomId: string): void {
-  persistedMemberExpansion.set(`section:${roomId}`, true);
-  persistedMemberExpansion.set(`project:${roomId}`, true);
+  let changed = false;
+  for (const key of [`section:${roomId}`, `project:${roomId}`, `pinned:${roomId}`]) {
+    if (persistedMemberExpansion.get(key) !== true) {
+      persistedMemberExpansion.set(key, true);
+      changed = true;
+    }
+  }
+  if (changed) notifyMemberExpansion();
+}
+
+/** Clear cached sidebar row expansion state (for unit tests). */
+export function resetGroupRowExpansionForTest(): void {
+  if (persistedMemberExpansion.size === 0) return;
+  persistedMemberExpansion.clear();
+  notifyMemberExpansion();
 }
 
 export const GroupSidebarRowView = memo(function GroupSidebarRowView({
@@ -80,20 +118,27 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
   groupStore,
   sessionsList,
   sessionStatus,
+  workspacesList,
   loadSessionSummary,
   startGroupConversation,
   t,
 }: GroupSidebarRowViewProps): ReactNode {
   const phoneSidebar = usePhoneSidebar();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [contextPoint, setContextPoint] = useState<DOMRect | null>(null);
   const expandKey = `${placement}:${room.roomId}`;
-  const [membersExpanded, setMembersExpandedState] = useState<boolean | undefined>(() =>
-    persistedMemberExpansion.get(expandKey),
+  const getMemberExpansion = useCallback(
+    () => persistedMemberExpansion.get(expandKey),
+    [expandKey],
+  );
+  const membersExpanded = useSyncExternalStore(
+    subscribeMemberExpansion,
+    getMemberExpansion,
+    getMemberExpansion,
   );
   const setMembersExpanded = useCallback(
     (next: boolean) => {
-      persistedMemberExpansion.set(expandKey, next);
-      setMembersExpandedState(next);
+      setPersistedMemberExpansion(expandKey, next);
     },
     [expandKey],
   );
@@ -109,6 +154,14 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
     [sessionStatus],
   );
   const getSessionStatus = useCallback(() => sessionStatus.getSnapshot(), [sessionStatus]);
+  const subscribeWorkspaces = useCallback(
+    (fn: () => void) => (workspacesList ? workspacesList.subscribe(fn) : NOOP_SUBSCRIBE()),
+    [workspacesList],
+  );
+  const getWorkspaces = useCallback(
+    () => (workspacesList ? workspacesList.getSnapshot() : EMPTY_WORKSPACES),
+    [workspacesList],
+  );
   const subscribeStore = useCallback(
     (fn: () => void) => groupStore.store.subscribe(fn),
     [groupStore],
@@ -124,11 +177,15 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
 
   const list = useSyncExternalStore(subscribeSessionsList, getSessionsList);
   const statuses = useSyncExternalStore(subscribeSessionStatus, getSessionStatus);
+  const workspaces = useSyncExternalStore(subscribeWorkspaces, getWorkspaces, getWorkspaces);
   const lastReadSeq = useSyncExternalStore(subscribeStore, getLastReadSeq);
   const openThread = useSyncExternalStore(subscribeStore, getOpenThread);
   const activity = deriveRoomActivity(room, list, statuses);
   const members = visibleRoomMembers(room);
-  const mixedRemoteHosts = roomRemoteHostSummaries(room);
+  const mixedRemoteHosts = roomRemoteHostSummaries(room, workspacesList ? workspaces : undefined);
+  const remotePeerOffline =
+    room.remote !== undefined &&
+    isRemoteGroupPeerOffline(room, workspacesList ? workspaces : undefined);
   const defaultExpanded =
     (placement === "section" || placement === "project") && (selected || openThread !== null);
   const expanded = members.length > 0 && (membersExpanded ?? defaultExpanded);
@@ -138,7 +195,9 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
       const id = SessionId(member.threadId);
       if (list.byId[id] || requestedSummaries.current.has(id)) continue;
       requestedSummaries.current.add(id);
-      void loadSessionSummary(id).catch(() => undefined);
+      void loadSessionSummary(id).catch(() => {
+        requestedSummaries.current.delete(id);
+      });
     }
   }, [expanded, list, loadSessionSummary, room]);
   const delegated = expanded ? deriveRoomDelegatedThreads(room, list, statuses).items : [];
@@ -183,8 +242,13 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
     groupStore.openRoom(room.roomId);
   };
 
-  const togglePin = (): void => {
+  const closeMenu = (): void => {
     setMenuOpen(false);
+    setContextPoint(null);
+  };
+
+  const togglePin = (): void => {
+    closeMenu();
     void groupStore
       .updateRoom({ roomId: room.roomId, pinned: !room.pinned })
       .catch(() => undefined);
@@ -194,6 +258,11 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
     phoneSidebar?.close();
     groupStore.jumpToMemberThread(room.roomId, threadId);
   };
+
+  const newSessionTooltip =
+    remotePeerOffline && room.remote !== undefined
+      ? t("header.newSessionRemoteOffline", { host: room.remote.displayName })
+      : t("row.newSession");
 
   return (
     <>
@@ -213,6 +282,7 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
         onClick={openRoom}
         onContextMenu={(event) => {
           event.preventDefault();
+          setContextPoint(new DOMRect(event.clientX, event.clientY, 0, 0));
           setMenuOpen(true);
         }}
         onKeyDown={(event) => {
@@ -220,12 +290,16 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
             openRoom();
-          } else if (
-            members.length > 0 &&
-            (event.key === "ArrowRight" || event.key === "ArrowLeft")
-          ) {
+          } else if (event.key === "ArrowRight" && members.length > 0 && !expanded) {
             event.preventDefault();
-            setMembersExpanded(event.key === "ArrowRight");
+            setMembersExpanded(true);
+          } else if (event.key === "ArrowLeft" && members.length > 0 && expanded) {
+            event.preventDefault();
+            setMembersExpanded(false);
+          } else if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+            event.preventDefault();
+            setContextPoint(null);
+            setMenuOpen(true);
           }
         }}
       >
@@ -247,7 +321,7 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
           </Button>
         )}
         <span className={css.avatarSlot}>
-          <GroupAvatarStack members={room.members} size="xs" />
+          <GroupAvatarStack members={room.members} size="xs" maxVisible={2} />
         </span>
         <span
           className={css.title}
@@ -271,21 +345,7 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
             <span className={css.remoteHostName}>{room.remote.displayName}</span>
           </span>
         )}
-        {showHost && room.remote === undefined && mixedRemoteHosts.length === 1 && (
-          <span
-            className={css.remoteHostBadge}
-            data-color={resolveRemotePeerColor(
-              mixedRemoteHosts[0]!.hostId!,
-              mixedRemoteHosts[0]!.color,
-            )}
-            data-group-sidebar-mixed-hosts="1"
-            title={mixedRemoteHosts[0]!.displayName}
-          >
-            <span className={css.remoteHostDot} aria-hidden="true" />
-            <span className={css.remoteHostName}>{mixedRemoteHosts[0]!.displayName}</span>
-          </span>
-        )}
-        {showHost && room.remote === undefined && mixedRemoteHosts.length > 1 && (
+        {showHost && room.remote === undefined && mixedRemoteHosts.length > 0 && (
           <span
             className={css.mixedHostBadge}
             data-group-sidebar-mixed-hosts={String(mixedRemoteHosts.length)}
@@ -325,15 +385,17 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
               <span className={css.memberCount}>{timeText ?? String(activity.activeCount)}</span>
             </span>
           )}
-          {room.remote === undefined && startGroupConversation !== undefined && (
-            <Tooltip label={t("row.newSession")} side="bottom" align="end" delayMs={400}>
+          {startGroupConversation !== undefined && (
+            <Tooltip label={newSessionTooltip} side="bottom" align="end" delayMs={400}>
               <button
                 type="button"
                 className={css.menuTrigger}
                 aria-label={t("row.newSessionAria", { title: room.title })}
+                disabled={remotePeerOffline}
                 data-group-new-session={room.roomId}
                 onClick={(event) => {
                   event.stopPropagation();
+                  if (remotePeerOffline) return;
                   phoneSidebar?.close();
                   startGroupConversation(room);
                 }}
@@ -342,29 +404,14 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
               </button>
             </Tooltip>
           )}
-          {room.remote === undefined && (
-            <Tooltip label={t("row.addMember")} side="bottom" align="end" delayMs={400}>
-              <button
-                type="button"
-                className={clsx(css.menuTrigger, css.desktopOnlyTrigger)}
-                aria-label={t("row.addMember")}
-                data-group-add-member={room.roomId}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  phoneSidebar?.close();
-                  groupStore.openAddMemberModal(room.roomId);
-                }}
-              >
-                <IconPlusOutlineRegular size={14} />
-              </button>
-            </Tooltip>
-          )}
           <Menu
             open={menuOpen}
-            onClose={() => setMenuOpen(false)}
+            onClose={closeMenu}
             align="end"
             dense
             portal
+            autoFocus
+            getAnchorRect={contextPoint === null ? undefined : () => contextPoint}
             anchor={
               <button
                 type="button"
@@ -373,6 +420,7 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
                 aria-expanded={menuOpen}
                 onClick={(event) => {
                   event.stopPropagation();
+                  setContextPoint(null);
                   setMenuOpen((prev) => !prev);
                 }}
               >
@@ -380,11 +428,13 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
               </button>
             }
           >
-            {room.remote === undefined && startGroupConversation !== undefined && (
+            {startGroupConversation !== undefined && (
               <MenuItemButton
                 icon={<IconNewChatOutlineRegular size={14} />}
+                disabled={remotePeerOffline}
                 onSelect={() => {
-                  setMenuOpen(false);
+                  closeMenu();
+                  if (remotePeerOffline) return;
                   phoneSidebar?.close();
                   startGroupConversation(room);
                 }}
@@ -392,18 +442,18 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
                 {t("row.newSession")}
               </MenuItemButton>
             )}
-            {room.remote === undefined && (
-              <MenuItemButton
-                icon={<IconPlusOutlineRegular size={14} />}
-                onSelect={() => {
-                  setMenuOpen(false);
-                  phoneSidebar?.close();
-                  groupStore.openAddMemberModal(room.roomId);
-                }}
-              >
-                {t("row.addMember")}
-              </MenuItemButton>
-            )}
+            <MenuItemButton
+              icon={<IconPlusOutlineRegular size={14} />}
+              disabled={remotePeerOffline}
+              onSelect={() => {
+                closeMenu();
+                if (remotePeerOffline) return;
+                phoneSidebar?.close();
+                groupStore.openAddMemberModal(room.roomId);
+              }}
+            >
+              {t("row.addMember")}
+            </MenuItemButton>
             <MenuItemButton
               icon={
                 room.pinned ? <IconPinFillRegular size={14} /> : <IconPinOutlineRegular size={14} />
@@ -415,7 +465,7 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
             <MenuItemButton
               icon={<IconEditOutlineRegular size={14} />}
               onSelect={() => {
-                setMenuOpen(false);
+                closeMenu();
                 groupStore.openRenameModal(room.roomId);
               }}
             >
@@ -426,7 +476,7 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
               danger
               icon={<IconTrashOutlineRegular size={14} />}
               onSelect={() => {
-                setMenuOpen(false);
+                closeMenu();
                 groupStore.openDeleteModal(room.roomId);
               }}
             >
@@ -443,7 +493,15 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
           data-group-member-threads={room.roomId}
         >
           {members.map((member) => {
-            const hostLabel = room.remote?.displayName;
+            const mixedMemberHost =
+              room.remote === undefined
+                ? resolveMemberHost(member, room, workspacesList ? workspaces : undefined)
+                : undefined;
+            const visibleMemberHost =
+              mixedMemberHost !== undefined && mixedMemberHost.isRemote
+                ? mixedMemberHost
+                : undefined;
+            const tooltipHostLabel = visibleMemberHost?.displayName ?? room.remote?.displayName;
             const summary = list.byId[SessionId(member.threadId)];
             const title = summary?.displayTitle?.trim();
             const agentLabels = [member.displayName, member.roleSnapshot?.name, member.harnessId];
@@ -461,25 +519,46 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
               runtime === "running" ||
               runtime === "needs-you";
             const statusLabel = t(`member.status.${status}`);
+            const memberSelected = isCurrentThread(member.threadId);
             return (
               <div key={member.memberId}>
                 {showConversation && (
-                  <button
-                    type="button"
-                    className={clsx(
-                      css.memberThread,
-                      isCurrentThread(member.threadId) && css.memberThreadSelected,
-                    )}
-                    title={[name, member.displayName, hostLabel, statusLabel]
+                  <div
+                    role="treeitem"
+                    tabIndex={-1}
+                    data-row-key={`${rowKey}:member:${member.memberId}`}
+                    data-group-parent-row={rowKey}
+                    aria-selected={memberSelected}
+                    aria-current={memberSelected ? "page" : undefined}
+                    className={clsx(css.memberThread, memberSelected && css.memberThreadSelected)}
+                    title={[name, member.displayName, tooltipHostLabel, statusLabel]
                       .filter(Boolean)
                       .join(" · ")}
-                    aria-current={isCurrentThread(member.threadId) ? "page" : undefined}
                     data-group-member-thread={member.threadId}
                     onClick={() => openMemberThread(member.threadId)}
+                    onKeyDown={(event) => {
+                      if (event.target !== event.currentTarget) return;
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        openMemberThread(member.threadId);
+                      }
+                    }}
                   >
                     <MemberAvatar member={member} size={16} />
                     <span className={css.title}>{name}</span>
-                    {hostLabel && <span className={css.memberThreadHost}>{hostLabel}</span>}
+                    {visibleMemberHost !== undefined && (
+                      <span
+                        className={css.memberThreadHost}
+                        data-color={resolveRemotePeerColor(
+                          visibleMemberHost.hostId!,
+                          visibleMemberHost.color,
+                        )}
+                        title={visibleMemberHost.displayName}
+                      >
+                        <span className={css.memberThreadHostDot} aria-hidden="true" />
+                        <span className={css.remoteHostName}>{visibleMemberHost.displayName}</span>
+                      </span>
+                    )}
                     {status !== "idle" && (
                       <StateDot
                         state={
@@ -492,30 +571,43 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
                         aria-label={statusLabel}
                       />
                     )}
-                  </button>
+                  </div>
                 )}
                 {delegated
                   .filter((item) => item.memberId === member.memberId)
-                  .map((item) => (
-                    <button
-                      key={item.threadId}
-                      type="button"
-                      className={clsx(
-                        css.memberThread,
-                        css.delegatedMemberThread,
-                        isCurrentThread(item.threadId) && css.memberThreadSelected,
-                      )}
-                      title={item.title}
-                      aria-current={isCurrentThread(item.threadId) ? "page" : undefined}
-                      data-group-delegated-thread={item.threadId}
-                      onClick={() => openMemberThread(item.threadId)}
-                    >
-                      <span className={css.title}>{item.title}</span>
-                      {hostLabel && <span className={css.memberThreadHost}>{hostLabel}</span>}
-                      {item.status === "running" && <StateDot state="ongoing" />}
-                      {item.status === "needsYou" && <StateDot state="warning" />}
-                    </button>
-                  ))}
+                  .map((item) => {
+                    const delegatedSelected = isCurrentThread(item.threadId);
+                    return (
+                      <div
+                        key={item.threadId}
+                        role="treeitem"
+                        tabIndex={-1}
+                        data-row-key={`${rowKey}:delegated:${item.threadId}`}
+                        data-group-parent-row={rowKey}
+                        aria-selected={delegatedSelected}
+                        aria-current={delegatedSelected ? "page" : undefined}
+                        className={clsx(
+                          css.memberThread,
+                          css.delegatedMemberThread,
+                          delegatedSelected && css.memberThreadSelected,
+                        )}
+                        title={[item.title, tooltipHostLabel].filter(Boolean).join(" · ")}
+                        data-group-delegated-thread={item.threadId}
+                        onClick={() => openMemberThread(item.threadId)}
+                        onKeyDown={(event) => {
+                          if (event.target !== event.currentTarget) return;
+                          if (event.key === "Enter" || event.key === " ") {
+                            event.preventDefault();
+                            openMemberThread(item.threadId);
+                          }
+                        }}
+                      >
+                        <span className={css.title}>{item.title}</span>
+                        {item.status === "running" && <StateDot state="ongoing" />}
+                        {item.status === "needsYou" && <StateDot state="warning" />}
+                      </div>
+                    );
+                  })}
               </div>
             );
           })}
@@ -534,6 +626,7 @@ export const GroupSidebarRowSlot = memo(function GroupSidebarRowSlot({
   groupStore,
   sessionsList,
   sessionStatus,
+  workspacesList,
   loadSessionSummary,
   startGroupConversation,
   groupPanelId,
@@ -562,6 +655,7 @@ export const GroupSidebarRowSlot = memo(function GroupSidebarRowSlot({
       groupStore={groupStore}
       sessionsList={sessionsList}
       sessionStatus={sessionStatus}
+      workspacesList={workspacesList}
       loadSessionSummary={loadSessionSummary}
       startGroupConversation={startGroupConversation}
       groupPanelId={groupPanelId}

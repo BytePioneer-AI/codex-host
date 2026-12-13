@@ -10,12 +10,16 @@ import {
 import type { AgentRole, GroupCreateMemberInput, GroupRoom } from "@codexhost/shared-contracts";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
-import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
+import type {
+  WorkspaceId,
+  WorkspaceSnapshot,
+} from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { HostObservable, PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import { Button, Modal, Toast } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
 import { AddSessionToGroupModal } from "./AddSessionToGroupModal.tsx";
 import { GroupEditorModal } from "./GroupEditorModal.tsx";
+import { StartGroupSessionModal } from "./StartGroupSessionModal.tsx";
 import { useImeGuard } from "./ime-guard.ts";
 import { getRoomMemberConfigCache } from "./member-config-cache.ts";
 import type { GroupStore, GroupStoreState } from "./store.ts";
@@ -23,7 +27,9 @@ import type { GroupStore, GroupStoreState } from "./store.ts";
 interface GroupOverlaySnapshot {
   readonly createModalOpen: boolean;
   readonly createModalDefaultCwd: string | null;
+  readonly createModalHostId: string | null;
   readonly createModalInitialSessionId: SessionId | null;
+  readonly startConversationRoom: GroupRoom | undefined;
   readonly addMemberRoom: GroupRoom | undefined;
   readonly addSessionToGroupId: SessionId | null;
   readonly renameRoom: GroupRoom | undefined;
@@ -48,6 +54,9 @@ export interface GroupOverlaysFace {
     | undefined;
   readonly loadSessionSummary?: ((sessionId: SessionId) => Promise<void>) | undefined;
   readonly loadMoreSessions?: (() => Promise<void>) | undefined;
+  readonly startGroupConversationInWorkspace?:
+    ((roomId: string, workspaceId: WorkspaceId | null) => void) | undefined;
+  readonly registerWorkspaceForGroup?: ((room: GroupRoom) => Promise<WorkspaceId>) | undefined;
 }
 
 export function GroupOverlays({
@@ -60,6 +69,8 @@ export function GroupOverlays({
   searchSessions,
   loadSessionSummary,
   loadMoreSessions,
+  startGroupConversationInWorkspace,
+  registerWorkspaceForGroup,
   t,
 }: GroupOverlaysFace & PropsLocale<"codexhostGroups">): ReactNode {
   const subscribeGroupStore = useCallback(
@@ -69,6 +80,10 @@ export function GroupOverlays({
   const overlaySnapshotRef = useRef<GroupOverlaySnapshot | null>(null);
   const getOverlaySnapshot = useCallback((): GroupOverlaySnapshot => {
     const raw = groupStore.store.getSnapshot();
+    const startConversationRoom =
+      raw.startConversationRoomId === null
+        ? undefined
+        : raw.rooms.find((r) => r.roomId === raw.startConversationRoomId);
     const addMemberRoom =
       raw.addMemberRoomId === null
         ? undefined
@@ -82,7 +97,9 @@ export function GroupOverlays({
       prev !== null &&
       prev.createModalOpen === raw.createModalOpen &&
       prev.createModalDefaultCwd === raw.createModalDefaultCwd &&
+      prev.createModalHostId === raw.createModalHostId &&
       prev.createModalInitialSessionId === raw.createModalInitialSessionId &&
+      prev.startConversationRoom === startConversationRoom &&
       prev.addMemberRoom === addMemberRoom &&
       prev.addSessionToGroupId === raw.addSessionToGroupId &&
       prev.renameRoom === renameRoom &&
@@ -95,7 +112,9 @@ export function GroupOverlays({
     const next: GroupOverlaySnapshot = {
       createModalOpen: raw.createModalOpen,
       createModalDefaultCwd: raw.createModalDefaultCwd,
+      createModalHostId: raw.createModalHostId,
       createModalInitialSessionId: raw.createModalInitialSessionId,
+      startConversationRoom,
       addMemberRoom,
       addSessionToGroupId: raw.addSessionToGroupId,
       renameRoom,
@@ -108,7 +127,7 @@ export function GroupOverlays({
   }, [groupStore]);
 
   const state = useSyncExternalStore(subscribeGroupStore, getOverlaySnapshot, getOverlaySnapshot);
-  const { addMemberRoom, renameRoom, deleteRoom } = state;
+  const { startConversationRoom, addMemberRoom, renameRoom, deleteRoom } = state;
 
   const [renameDraft, setRenameDraft] = useState("");
   const [renaming, setRenaming] = useState(false);
@@ -200,6 +219,7 @@ export function GroupOverlays({
         open={state.createModalOpen}
         mode="create"
         initialDefaultCwd={state.createModalDefaultCwd ?? undefined}
+        initialHostId={state.createModalHostId ?? undefined}
         initialSessionId={state.createModalInitialSessionId ?? undefined}
         rolesStore={rolesStore}
         loadRoles={loadRoles}
@@ -213,6 +233,17 @@ export function GroupOverlays({
         onClose={() => groupStore.closeCreateModal()}
         t={t}
       />
+
+      {startGroupConversationInWorkspace !== undefined && (
+        <StartGroupSessionModal
+          room={startConversationRoom}
+          workspacesList={workspacesList}
+          onStartInWorkspace={startGroupConversationInWorkspace}
+          onRegisterWorkspace={registerWorkspaceForGroup}
+          onClose={() => groupStore.closeStartConversationModal()}
+          t={t}
+        />
+      )}
 
       <GroupEditorModal
         open={addMemberRoom !== undefined}
@@ -235,6 +266,7 @@ export function GroupOverlays({
         sessionId={state.addSessionToGroupId}
         groupStore={groupStore}
         sessionsList={sessionsList}
+        workspacesList={workspacesList}
         onClose={() => groupStore.closeAddSessionToGroupModal()}
         t={t}
       />

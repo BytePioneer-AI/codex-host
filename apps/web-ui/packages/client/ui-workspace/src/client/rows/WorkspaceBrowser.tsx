@@ -1339,6 +1339,7 @@ function SessionTree({
             sessionLimits[group.key] ?? GROUP_INITIAL_ROWS,
             current,
             revealSessionId,
+            { hiddenMemberIds: hiddenGroupMemberIds },
           )
         : null;
     const visible = recentWindow === null ? sessionWindow(group) : null;
@@ -1654,17 +1655,24 @@ function SessionTree({
                 : undefined
             }
             actions={
-              localWorkspace
+              localWorkspace ||
+              (workspaceId !== undefined &&
+                group.remote !== undefined &&
+                !isRemoteFallbackWorkspace(group) &&
+                group.remote.state === "connected")
                 ? {
                     ...(createProjectGroup !== undefined && group.cwd
                       ? {
                           newGroup: () => {
                             phoneSidebar?.close();
-                            createProjectGroup(group.cwd!);
+                            createProjectGroup({
+                              cwd: group.cwd!,
+                              ...(group.remote ? { hostId: group.remote.hostId } : {}),
+                            });
                           },
                         }
                       : {}),
-                    ...(canMoveToSection
+                    ...(localWorkspace && canMoveToSection
                       ? { moveToSection: () => setSectionMoveId(workspaceId) }
                       : {}),
                     rename: () => onRenameRequest(workspaceId, group.label),
@@ -1751,7 +1759,7 @@ function SessionTree({
                       roomId: room.roomId,
                       rowKey: `project-group:${group.key}:${room.roomId}`,
                       placement: "project",
-                      showHost: !singleRemoteHostScoped,
+                      showHost: !group.remote && !singleRemoteHostScoped,
                     })}
                   </div>
                 ))}
@@ -1942,7 +1950,13 @@ function SessionTree({
             rowKey: `section:${GROUPS_SECTION_KEY}`,
             roomIds: projectGroupRooms.unassigned.map((room) => room.roomId),
             showHost: !singleRemoteHostScoped,
-            allowCreate: !singleRemoteHostScoped,
+            allowCreate:
+              !singleRemoteHostScoped ||
+              (scopedRemoteHostIds?.length === 1 &&
+                workspaces.some(
+                  (ws) =>
+                    ws.remote?.hostId === scopedRemoteHostIds[0] && ws.remote.state === "connected",
+                )),
             scopedRemoteHostIds,
           })}
         <NativeSections
@@ -2446,7 +2460,15 @@ function FlatList({
             rowKey: `section:${GROUPS_SECTION_KEY}`,
             roomIds: recentGroupRooms.map((room) => room.roomId),
             showHost: !singleRemoteHostScoped,
-            allowCreate: !singleRemoteHostScoped,
+            allowCreate:
+              !singleRemoteHostScoped ||
+              (scopedRemoteHostIds?.length === 1 &&
+                recentGroupRooms.some(
+                  (room) =>
+                    room.remote?.hostId === scopedRemoteHostIds[0] &&
+                    room.remote.state !== "disconnected" &&
+                    room.remote.state !== "offline",
+                )),
             scopedRemoteHostIds,
           })}
         <NativeSections
@@ -3826,10 +3848,20 @@ function WorkspaceBrowserContent({
   // Self is excluded by identity, not by title: the draft is seeded with the
   // localized label, which for an automatically titled Workspace equals its
   // own displayed title without being a conflict with itself.
+  const renameTargetHostId =
+    renameTarget === null
+      ? undefined
+      : (workspaces.find((w) => w.workspaceId === renameTarget.workspaceId)?.remote?.hostId ??
+        "local");
   const renameDuplicate =
     renameTarget !== null &&
     renameTrimmed !== "" &&
-    workspaces.some((w) => w.workspaceId !== renameTarget.workspaceId && w.title === renameTrimmed);
+    workspaces.some(
+      (w) =>
+        w.workspaceId !== renameTarget.workspaceId &&
+        (w.remote?.hostId ?? "local") === renameTargetHostId &&
+        w.title === renameTrimmed,
+    );
   const renameBlocked =
     renaming ||
     renameTrimmed === "" ||

@@ -783,3 +783,69 @@ it("preserves an explicit Harness/Model switch on a draft without a Role, while 
   assert.deepEqual(h.createdOpts.at(-1), { workspaceId: h.ws1 });
   assert.equal(h.selectModelCalls.length, 1);
 });
+
+it("carries group draft binding across workspace switches without explicit model selection, scopes onPlainSessionStart, and keeps startSession(null) strictly projectless", async () => {
+  const initialDraft = SessionId("draft-group-initial");
+  const switchedDraft = SessionId("draft-group-switched");
+  const plainDraft = SessionId("draft-plain-other");
+  const h = createHarness();
+  const switches: Array<{ from: SessionId; to: SessionId; ws: WorkspaceId | null | undefined }> =
+    [];
+  const plainStarts: SessionId[] = [];
+
+  h.service.setGroupSidebarSource(
+    createSnapshotStore([]),
+    createSnapshotStore({ loading: false, listError: false, failedHostIds: [] }),
+    () => {},
+    {
+      onDraftSwitched: (from, to, ws) => {
+        switches.push({ from, to, ws });
+      },
+      onPlainSessionStart: (sessionId) => {
+        plainStarts.push(sessionId);
+      },
+    },
+  );
+
+  h.listStore.update((draft) => {
+    draft.ids = [initialDraft, ...draft.ids];
+    draft.byId[initialDraft] = {
+      id: initialDraft,
+      displayTitle: "Group Draft",
+      running: false,
+      blank: true,
+      updatedAt: 10,
+      retainedBy: {},
+    };
+  });
+  // No explicit model/role selection on initialDraft (`draftSelectionExplicit: false`).
+  h.projectionValues.set(initialDraft, {
+    draftRoleSlug: null,
+    draftSelectionExplicit: false,
+  });
+
+  h.service.openSession(initialDraft);
+  const createdSwitch = deferred<SessionId>();
+  h.createQueue.push(createdSwitch);
+  const switchOp = h.service.openWorkspace(h.ws1);
+  createdSwitch.resolve(switchedDraft);
+  await switchOp;
+  assert.deepEqual(switches, [{ from: initialDraft, to: switchedDraft, ws: h.ws1 }]);
+
+  // Plain startSession reports only the created/reused draft sessionId.
+  const createdPlain = deferred<SessionId>();
+  h.createQueue.push(createdPlain);
+  h.service.startSession(h.ws1);
+  createdPlain.resolve(plainDraft);
+  await new Promise<void>((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(plainStarts, [plainDraft]);
+
+  // Explicit `null` never silently falls back to an existing workspace when projectless is disabled.
+  h.workspacesStore.update((draft) => {
+    draft.canStartProjectless = false;
+  });
+  const countBefore = h.createdOpts.length;
+  h.service.startSession(null);
+  await new Promise<void>((resolve) => setTimeout(resolve, 10));
+  assert.equal(h.createdOpts.length, countBefore);
+});

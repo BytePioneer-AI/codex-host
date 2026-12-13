@@ -37,6 +37,7 @@ export function GroupSidebarSection({
   groupStore,
   sessionsList,
   sessionStatus,
+  workspacesList,
   loadSessionSummary,
   startGroupConversation,
   groupPanelId,
@@ -69,9 +70,14 @@ export function GroupSidebarSection({
   const hasRemoteListFailure = state.listStatus !== "error" && scopedFailedHostIds.length > 0;
   const showHeadingRetry = state.listStatus === "error" || hasRemoteListFailure;
 
+  const singleScopedRemoteHostId =
+    !showHost && scopedRemoteHostIds?.length === 1 ? scopedRemoteHostIds[0] : undefined;
+
   const handleOpenCreate = (): void => {
     phoneSidebar?.close();
-    groupStore.openCreateModal();
+    groupStore.openCreateModal(
+      singleScopedRemoteHostId !== undefined ? { hostId: singleScopedRemoteHostId } : undefined,
+    );
   };
 
   const handleRetryList = (): void => {
@@ -219,6 +225,7 @@ export function GroupSidebarSection({
               groupStore={groupStore}
               sessionsList={sessionsList}
               sessionStatus={sessionStatus}
+              workspacesList={workspacesList}
               loadSessionSummary={loadSessionSummary}
               startGroupConversation={startGroupConversation}
               groupPanelId={groupPanelId}

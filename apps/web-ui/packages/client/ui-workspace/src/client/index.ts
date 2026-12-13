@@ -756,7 +756,7 @@ export function apply(ctx: Context): void {
     dismissForkError: shortcutControls.dismissForkError,
     setThreadTreeCollapseStyle: (style) =>
       workspacePreferences.set("threadTreeCollapseStyle", style),
-    createProjectGroup: (cwd) => uiWorkspace.createProjectGroup(cwd),
+    createProjectGroup: (target) => uiWorkspace.createProjectGroup(target),
     hooks: {
       workspacePreferences,
       directoryFlow: browserFlowSource,

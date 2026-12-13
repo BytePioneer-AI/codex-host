@@ -77,6 +77,11 @@ export function navigateSidebar(event: KeyboardEvent<HTMLDivElement>): void {
     case "ArrowLeft": {
       if (groupRow && row.getAttribute("aria-expanded") === "true") fold();
       else {
+        const groupParentRow = row.dataset.groupParentRow;
+        if (groupParentRow !== undefined) {
+          next = rows.find((candidate) => candidate.dataset.rowKey === groupParentRow);
+          break;
+        }
         const parent = row.dataset.threadParent;
         if (parent !== undefined) {
           // A tree's rows share one key prefix: `recent:`, `session:` or `linked:<group>:`.

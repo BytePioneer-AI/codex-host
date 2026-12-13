@@ -133,17 +133,26 @@ export function fileMediaUrl(base: string, path: string): string | undefined {
 /** Key for exact workspace matching across POSIX and Windows paths. */
 export function normalizeWorkspacePathKey(raw: string | undefined): string | null {
   if (typeof raw !== "string") return null;
+  if (!raw.trim()) return null;
   const trimmed = raw.trim();
-  if (!trimmed) return null;
+  const isUnc = trimmed.startsWith("\\\\");
   const isWin =
+    isUnc ||
     /^[A-Za-z]:(?:[\\/]|$)/u.test(trimmed) ||
-    trimmed.startsWith("\\\\") ||
-    (trimmed.includes("\\") && !trimmed.startsWith("/"));
+    (trimmed.includes("\\") && !raw.startsWith("/"));
   if (isWin) {
+    if (isUnc) {
+      const body = trimmed
+        .slice(2)
+        .replace(/\//gu, "\\")
+        .replace(/\\+/gu, "\\")
+        .replace(/\\+$/u, "");
+      return body ? `\\\\${body.toLowerCase()}` : null;
+    }
     const slashes = trimmed.replace(/\//gu, "\\").replace(/\\+/gu, "\\");
     if (/^[A-Za-z]:\\?$/u.test(slashes)) return `${slashes[0]!.toLowerCase()}:\\`;
     return slashes.replace(/\\+$/u, "").toLowerCase();
   }
-  const collapsed = trimmed.replace(/\/+/gu, "/");
+  const collapsed = raw.replace(/\/+/gu, "/");
   return collapsed === "/" ? "/" : collapsed.replace(/\/+$/u, "");
 }

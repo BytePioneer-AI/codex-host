@@ -1594,9 +1594,7 @@ export function GroupChatPage({
             onReconnectPeer={reconnectPeer}
             remotePeerOffline={remotePeerOffline}
             onStartConversation={
-              room.remote === undefined && startGroupConversation !== undefined
-                ? () => startGroupConversation(room)
-                : undefined
+              startGroupConversation !== undefined ? () => startGroupConversation(room) : undefined
             }
             onOpenAddMember={handleOpenAddMember}
             loadModelCatalog={loadModelCatalog}

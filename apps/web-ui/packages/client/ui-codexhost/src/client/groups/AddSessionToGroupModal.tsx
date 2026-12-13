@@ -19,52 +19,63 @@ import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { HostObservable, PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   Button,
+  IconUsersOutlineRegular,
   MenuItemButton,
   Modal,
   SelectField,
   Switch,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { normalizeWorkspacePathKey, workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
-import { remoteSessionHostIdOf } from "./derive.ts";
+import { isRemoteGroupPeerOffline, remoteSessionHostIdOf } from "./derive.ts";
 import { useImeGuard } from "./ime-guard.ts";
 import { getRoomMemberConfigCache } from "./member-config-cache.ts";
 import type { GroupStore } from "./store.ts";
 import css from "./AddSessionToGroupModal.module.css";
 
-function GroupUsersIcon({ size = 15 }: { size?: number }): ReactNode {
-  return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <circle cx="6" cy="5.5" r="2.2" stroke="currentColor" strokeWidth="1.3" />
-      <path
-        d="M2.2 12.6c.4-1.9 1.9-3.1 3.8-3.1s3.4 1.2 3.8 3.1"
-        stroke="currentColor"
-        strokeWidth="1.3"
-        strokeLinecap="round"
-      />
-      <circle cx="11.2" cy="6.2" r="1.7" stroke="currentColor" strokeWidth="1.25" />
-      <path
-        d="M10.4 9.7c1.6.15 2.8 1.15 3.3 2.8"
-        stroke="currentColor"
-        strokeWidth="1.25"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
+function isRemoteHostOnlineInWorkspaces(
+  hostId: string,
+  workspaces?: Pick<WorkspaceSnapshot, "items"> | undefined,
+): boolean {
+  if (workspaces === undefined) return true;
+  const hostWorkspaces = workspaces.items.filter((item) => item.remote?.hostId === hostId);
+  if (hostWorkspaces.length === 0) return true;
+  return hostWorkspaces.some((item) => item.remote?.state === "connected");
 }
 
-function eligibleRoomsForSession(
+export function eligibleRoomsForSession(
   rooms: readonly GroupRoom[],
   sessionId: SessionId,
   sessionCwd: string | undefined,
+  sessionHostId?: string | undefined,
+  workspaces?: Pick<WorkspaceSnapshot, "items"> | undefined,
 ): GroupRoom[] {
   const normalizedSessionCwd = normalizeWorkspacePathKey(sessionCwd);
+  const remoteHostOnline =
+    sessionHostId === undefined ? true : isRemoteHostOnlineInWorkspaces(sessionHostId, workspaces);
   const candidates = rooms.filter((room) => {
-    if (room.remote !== undefined) return false;
-    return !room.members.some(
-      (member) => member.status !== "removed" && member.threadId === String(sessionId),
-    );
+    if (
+      room.members.some(
+        (member) => member.status !== "removed" && member.threadId === String(sessionId),
+      )
+    ) {
+      return false;
+    }
+    if (sessionHostId === undefined) {
+      return room.remote === undefined;
+    }
+    if (!remoteHostOnline) return false;
+    if (room.remote !== undefined) {
+      return room.remote.hostId === sessionHostId && !isRemoteGroupPeerOffline(room, workspaces);
+    }
+    // Local rooms accept remote peer sessions as cross-host mixed members.
+    return true;
   });
   return candidates.sort((left, right) => {
+    if (sessionHostId !== undefined) {
+      const leftSameHost = left.remote?.hostId === sessionHostId;
+      const rightSameHost = right.remote?.hostId === sessionHostId;
+      if (leftSameHost !== rightSameHost) return leftSameHost ? -1 : 1;
+    }
     const leftSameCwd =
       normalizedSessionCwd !== null &&
       left.projectlessWorkspace === undefined &&
@@ -122,15 +133,19 @@ export function AddSessionToGroupMenuItem({
   if (workspaces.archivedSessionIds.includes(sessionId)) return null;
   const summary = sessions.byId[sessionId];
   if (!summary || summary.blank || summary.origin === "subagent") return null;
-  const isRemote =
-    (summary.projectionValues?.remoteHost?.hostId ?? remoteSessionHostIdOf(sid)) !== undefined;
-  if (isRemote) return null;
-  const eligible = eligibleRoomsForSession(meta.rooms, sessionId, summary.cwd);
+  const sessionHostId = summary.projectionValues?.remoteHost?.hostId ?? remoteSessionHostIdOf(sid);
+  const eligible = eligibleRoomsForSession(
+    meta.rooms,
+    sessionId,
+    summary.cwd,
+    sessionHostId,
+    workspaces,
+  );
   if (eligible.length === 0) return null;
 
   return (
     <MenuItemButton
-      icon={<GroupUsersIcon size={15} />}
+      icon={<IconUsersOutlineRegular size={15} />}
       onSelect={() => {
         setMenuOpen(false);
         groupStore.openAddSessionToGroupModal(sessionId);
@@ -179,16 +194,18 @@ export function CreateGroupFromSessionMenuItem({
   if (workspaces.archivedSessionIds.includes(sessionId)) return null;
   const summary = sessions.byId[sessionId];
   if (!summary || summary.blank || summary.origin === "subagent") return null;
-  const isRemote =
-    (summary.projectionValues?.remoteHost?.hostId ?? remoteSessionHostIdOf(sid)) !== undefined;
-  if (isRemote) return null;
+  const sessionHostId = summary.projectionValues?.remoteHost?.hostId ?? remoteSessionHostIdOf(sid);
+  if (sessionHostId !== undefined && !isRemoteHostOnlineInWorkspaces(sessionHostId, workspaces)) {
+    return null;
+  }
 
   return (
     <MenuItemButton
-      icon={<GroupUsersIcon size={15} />}
+      icon={<IconUsersOutlineRegular size={15} />}
       onSelect={() => {
         setMenuOpen(false);
         groupStore.openCreateModal({
+          ...(sessionHostId !== undefined ? { hostId: sessionHostId } : {}),
           ...(summary.cwd ? { defaultCwd: summary.cwd } : {}),
           initialSessionId: sessionId,
         });
@@ -203,6 +220,7 @@ export interface AddSessionToGroupModalProps extends PropsLocale<"codexhostGroup
   readonly sessionId: SessionId | null;
   readonly groupStore: GroupStore;
   readonly sessionsList: HostObservable<SessionListState>;
+  readonly workspacesList?: HostObservable<WorkspaceSnapshot> | undefined;
   readonly onClose: () => void;
 }
 
@@ -210,6 +228,7 @@ export function AddSessionToGroupModal({
   sessionId,
   groupStore,
   sessionsList,
+  workspacesList,
   onClose,
   t,
 }: AddSessionToGroupModalProps): ReactNode {
@@ -220,16 +239,21 @@ export function AddSessionToGroupModal({
       sessionId={sessionId}
       groupStore={groupStore}
       sessionsList={sessionsList}
+      workspacesList={workspacesList}
       onClose={onClose}
       t={t}
     />
   );
 }
 
+const NOOP_SUBSCRIBE = () => () => {};
+const EMPTY_WORKSPACES: Pick<WorkspaceSnapshot, "items"> = { items: [] };
+
 function AddSessionToGroupModalBody({
   sessionId,
   groupStore,
   sessionsList,
+  workspacesList,
   onClose,
   t,
 }: Omit<AddSessionToGroupModalProps, "sessionId"> & { readonly sessionId: SessionId }): ReactNode {
@@ -243,13 +267,31 @@ function AddSessionToGroupModalBody({
     [sessionsList],
   );
   const getSessions = useCallback(() => sessionsList.getSnapshot(), [sessionsList]);
+  const subscribeWorkspaces = useCallback(
+    (fn: () => void) => (workspacesList ? workspacesList.subscribe(fn) : NOOP_SUBSCRIBE()),
+    [workspacesList],
+  );
+  const getWorkspaces = useCallback(
+    () => (workspacesList ? workspacesList.getSnapshot() : EMPTY_WORKSPACES),
+    [workspacesList],
+  );
 
   const meta = useSyncExternalStore(subscribeMeta, getMeta, getMeta);
   const sessions = useSyncExternalStore(subscribeSessions, getSessions, getSessions);
+  const workspaces = useSyncExternalStore(subscribeWorkspaces, getWorkspaces, getWorkspaces);
   const summary = sessions.byId[sessionId];
+  const sessionHostId =
+    summary?.projectionValues?.remoteHost?.hostId ?? remoteSessionHostIdOf(String(sessionId));
   const eligibleRooms = useMemo(
-    () => eligibleRoomsForSession(meta.rooms, sessionId, summary?.cwd),
-    [meta.rooms, sessionId, summary?.cwd],
+    () =>
+      eligibleRoomsForSession(
+        meta.rooms,
+        sessionId,
+        summary?.cwd,
+        sessionHostId,
+        workspacesList ? workspaces : undefined,
+      ),
+    [meta.rooms, sessionId, summary?.cwd, sessionHostId, workspacesList, workspaces],
   );
 
   const defaultDisplayName = useMemo(() => {
@@ -281,15 +323,33 @@ function AddSessionToGroupModalBody({
   const targetRoom = eligibleRooms.find((room) => room.roomId === selectedRoomId);
   const roomOptions = useMemo(
     () =>
-      eligibleRooms.map((room) => ({
-        value: room.roomId,
-        label: room.title,
-        description:
+      eligibleRooms.map((room) => {
+        const wsLabel =
           room.projectlessWorkspace === undefined && room.defaultCwd
             ? workspaceTitleOf(room.defaultCwd) || room.defaultCwd
-            : undefined,
-      })),
-    [eligibleRooms],
+            : undefined;
+        let description: string | undefined;
+        if (room.remote !== undefined) {
+          description = wsLabel
+            ? t("addToGroup.remoteRoomDesc", {
+                host: room.remote.displayName,
+                workspace: wsLabel,
+              })
+            : room.remote.displayName;
+        } else if (sessionHostId !== undefined) {
+          description = wsLabel
+            ? t("addToGroup.localMixedRoomDesc", { workspace: wsLabel })
+            : t("addToGroup.localMixedRoomOnly");
+        } else {
+          description = wsLabel;
+        }
+        return {
+          value: room.roomId,
+          label: room.title,
+          description,
+        };
+      }),
+    [eligibleRooms, sessionHostId, t],
   );
 
   const canSubmit = !submitting && targetRoom !== undefined;

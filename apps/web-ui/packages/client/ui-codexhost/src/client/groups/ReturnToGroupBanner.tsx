@@ -2,7 +2,11 @@
 import { useCallback, useSyncExternalStore, type ReactNode } from "react";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { HostObservable, PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
-import { IconCloseOutlineRegular } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  IconCloseOutlineRegular,
+  IconRefreshOutlineRegular,
+  IconWarningOutlineRegular,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import { resolveThreadGroupOrigin } from "./derive.ts";
 import { GroupAvatarStack } from "./GroupAvatarStack.tsx";
 import type { GroupStore } from "./store.ts";
@@ -19,12 +23,14 @@ const EMPTY_SESSION_LIST: SessionListState = {
 export interface ReturnToGroupBannerFace {
   readonly groupStore: GroupStore;
   readonly sessionsList?: HostObservable<SessionListState> | undefined;
+  readonly retryFailedJoin?: ((threadId: string) => Promise<void>) | undefined;
 }
 
 export function ReturnToGroupBanner({
   sessionId,
   groupStore,
   sessionsList,
+  retryFailedJoin,
   t,
 }: PropsRuntime<"conversation.header.notice"> &
   ReturnToGroupBannerFace &
@@ -48,8 +54,10 @@ export function ReturnToGroupBanner({
 
   if (sessionId === undefined) return null;
 
-  if (state.pendingDraftRoom?.draftId === sessionId) {
-    const pendingRoom = state.rooms.find((r) => r.roomId === state.pendingDraftRoom?.roomId);
+  const sid = String(sessionId);
+  const pendingRoomId = state.pendingDraftRooms[sid];
+  if (pendingRoomId !== undefined) {
+    const pendingRoom = state.rooms.find((r) => r.roomId === pendingRoomId);
     if (pendingRoom !== undefined) {
       const pendingLabel = t("returnBanner.pendingJoin", { title: pendingRoom.title });
       return (
@@ -75,6 +83,56 @@ export function ReturnToGroupBanner({
         </div>
       );
     }
+  }
+
+  const failedJoin = state.failedDraftJoins[sid];
+  if (failedJoin !== undefined) {
+    const failedRoom = state.rooms.find((r) => r.roomId === failedJoin.roomId);
+    const roomTitle = failedRoom?.title || failedJoin.roomTitle;
+    const failedLabel = roomTitle
+      ? t("returnBanner.failedJoin", { title: roomTitle })
+      : t("returnBanner.failedJoinUnknown");
+    return (
+      <div
+        className={`${css.banner} ${css.bannerError}`}
+        role="alert"
+        data-failed-group-join={failedJoin.roomId}
+      >
+        <div className={css.errorInfo} title={failedJoin.errorMessage}>
+          <IconWarningOutlineRegular size={14} className={css.errorIcon} />
+          <span className={css.errorText}>
+            <span className={css.label}>{failedLabel}</span>
+            {failedJoin.errorMessage && (
+              <span className={css.errorDetail}>{failedJoin.errorMessage}</span>
+            )}
+          </span>
+        </div>
+        <div className={css.actions}>
+          {retryFailedJoin !== undefined && (
+            <button
+              type="button"
+              className={css.retryButton}
+              disabled={failedJoin.retrying}
+              data-failed-group-join-retry=""
+              onClick={() => {
+                void retryFailedJoin(sid);
+              }}
+            >
+              <IconRefreshOutlineRegular size={12} />
+              <span>{failedJoin.retrying ? t("returnBanner.retryingJoin") : t("retry")}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className={css.dismiss}
+            aria-label={t("returnBanner.dismiss")}
+            onClick={() => groupStore.clearFailedDraftJoin(sid)}
+          >
+            <IconCloseOutlineRegular size={12} />
+          </button>
+        </div>
+      </div>
+    );
   }
 
   const preferredRoomId =

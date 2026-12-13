@@ -150,6 +150,9 @@ interface GroupRoomHostOptions extends GroupMemberThreads {
   transientRetryDelaysMs?: readonly number[];
   memberConfig?: GroupMemberConfigAccess | undefined;
   memberUsage?: GroupMemberUsageAccess | undefined;
+  /** Releases a local member's never-started draft Thread (no Native Session identity, no
+   * Turns) when it leaves the roster; resolves false when the Thread must be kept. */
+  discardUnstartedThread?(threadId: HostThreadId): Promise<boolean>;
   changed(roomId: string): void;
   onTurnNotification?(event: {
     readonly threadId: string;
@@ -317,10 +320,17 @@ export function sanitizeGroupFailureReason(
 function replaceSeatThread(
   member: GroupMember,
   target: Pick<GroupMember, "threadId" | "harnessId">,
+  options: { readonly createdByRoom?: boolean | undefined } = {},
 ): void {
   member.formerThreadIds = formerThreadIdsAfterRebind(member, target.threadId);
   member.threadId = target.threadId;
   member.harnessId = target.harnessId;
+  // The reclaim marker follows the seat's current Thread: a Thread the room did not create
+  // (handoff target, user draft) is never a release candidate on member removal.
+  if (options.createdByRoom !== undefined) {
+    if (options.createdByRoom) member.threadCreatedByRoom = true;
+    else delete member.threadCreatedByRoom;
+  }
   member.lastRosterVersion = 0;
   member.lastMemoryVersion = 0;
 }
@@ -1820,6 +1830,19 @@ export class GroupRoomHost {
         this.#excludeUnresolvedCompaction(roomId, key);
         if (member.hostId !== undefined) {
           this.#releaseRemoteFlight(key, roomId);
+        } else if (
+          this.options.discardUnstartedThread &&
+          // Only a Thread this room created itself is a release candidate; a member added from
+          // an existing (possibly user-created) draft keeps its Thread. Rooms written before the
+          // flag have no marker and keep their Threads.
+          member.threadCreatedByRoom === true &&
+          !(await this.#threadStillBoundElsewhere(key))
+        ) {
+          // A member that never ran leaves a draft Thread behind; releasing it here keeps a
+          // removed seat from leaving an empty Thread.
+          await this.options
+            .discardUnstartedThread(member.threadId)
+            .catch((error: unknown) => this.options.diagnose(error));
         }
       }
       if (member.status !== "active") {
@@ -2132,7 +2155,7 @@ export class GroupRoomHost {
                 }
               }
             }
-            replaceSeatThread(member, input.targetThread);
+            replaceSeatThread(member, input.targetThread, { createdByRoom: false });
             member.lastDeliveredSeq = nextDeliveredSeq;
             room.rosterVersion++;
             validateGroupRoster(room);
@@ -2268,6 +2291,8 @@ export class GroupRoomHost {
         {
           ...(input.redeliverFrom !== undefined ? { redeliverFrom: input.redeliverFrom } : {}),
           ...(input.note !== undefined ? { note: input.note } : {}),
+          // A caller-chosen existing Thread was not created by the room.
+          createdByRoom: false,
         },
       );
     });
@@ -2296,13 +2321,15 @@ export class GroupRoomHost {
       readonly preserveSidebarVisibility?: boolean;
       readonly redeliverFrom?: number;
       readonly note?: string;
+      /** Whether the room created the target Thread; drives the reclaim marker. */
+      readonly createdByRoom?: boolean;
     },
   ): Promise<GroupsRebindMemberResult> {
     const { roomId } = room;
     const previousThreadId = member.threadId;
     const previousKey = memberThreadKey(member);
     const previousHostId = member.hostId;
-    replaceSeatThread(member, target);
+    replaceSeatThread(member, target, { createdByRoom: options.createdByRoom });
     if (previousHostId !== target.hostId) {
       delete member.formerThreadIds;
       if (target.roleSnapshot !== undefined) {
@@ -2473,7 +2500,12 @@ export class GroupRoomHost {
               ...(member.hostId !== undefined ? { hostId: member.hostId } : {}),
               ...(nextCwd !== undefined ? { cwd: nextCwd } : {}),
             },
-            { keepCursor: true, preserveSidebarVisibility: true },
+            {
+              keepCursor: true,
+              preserveSidebarVisibility: true,
+              // The replacement Thread exists because the room created it for this seat.
+              createdByRoom: true,
+            },
           );
           return { room: saved, member: seat, previousThreadId };
         } catch (error) {
@@ -3630,6 +3662,26 @@ export class GroupRoomHost {
       this.#drainEarlyTurnNotifications(threadKey, flight.early);
       this.threadIdle(threadKey);
     }
+  }
+
+  /**
+   * Authoritative cross-room binding check: reads every persisted room, so a Thread still
+   * bound by another room's active member stays kept even when that room lives in a shared
+   * MappingStore behind a different GroupRoomHost instance. A read failure keeps the Thread.
+   */
+  async #threadStillBoundElsewhere(threadKey: string): Promise<boolean> {
+    let rooms: GroupRoom[];
+    try {
+      rooms = await this.options.store.listGroupRooms();
+    } catch (error) {
+      this.options.diagnose(error);
+      return true;
+    }
+    return rooms.some((room) =>
+      room.members.some(
+        (member) => member.status !== "removed" && memberThreadKey(member) === threadKey,
+      ),
+    );
   }
 
   #releaseRemoteRoomFlights(roomId: string): void {

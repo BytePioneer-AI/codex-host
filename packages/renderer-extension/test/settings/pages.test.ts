@@ -42,10 +42,7 @@ import {
   CODEXHOST_RELEASES_LATEST_URL,
   createDefaultRendererSettingsPages,
 } from "../../src/settings/pages.js";
-import type {
-  RendererConnectionDiagnostics,
-  RendererConnectionSnapshot,
-} from "../../src/settings/pages.js";
+import type { RendererConnectionDiagnostics } from "../../src/settings/pages.js";
 
 import { pluginDescriptor } from "../../../../tests/fixtures/harness-plugin-descriptors.js";
 import { createAgentGroupPreferenceStore } from "../../src/agent-group-preference.js";
@@ -2673,6 +2670,52 @@ describe("Renderer Updates page", () => {
     cleanup?.();
     scope.dispose();
   });
+
+  it.each(["npm", "windows-installer"] as const)(
+    "distinguishes Windows %s installation update source and download target",
+    async (installation) => {
+      const client = {
+        checkUpdate: vi.fn(async () => ({ ...updateCheck(), installation })),
+        startUpdate: vi.fn(),
+        readUpdateStatus: vi.fn(async () => ({ status: null })),
+      };
+      const page = createDefaultRendererSettingsPages(
+        rendererSettingsMessages("en"),
+        () => client,
+      ).find(({ id }) => id === "updates");
+      if (!page) throw new Error("Updates page is not registered");
+
+      const document = new FakeDocument("Win32");
+      const content = document.createElement("main");
+      const scope = new RendererSettingsPageScope();
+      const cleanup = page.mount({
+        content: content as unknown as HTMLElement,
+        signal: scope.signal,
+        runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
+      });
+
+      await vi.waitFor(() => {
+        const update = descendants(elementWithClass(content, "settings-update-panel")).find(
+          ({ tagName }) => tagName === "button",
+        );
+        expect(update).toBeDefined();
+      });
+      if (installation === "npm") {
+        expect(visibleText(content)).toContain("npm install -g @codexhost/cli@latest");
+      } else {
+        const link = descendants(content).find(
+          ({ tagName, href }) =>
+            tagName === "a" &&
+            href ===
+              "https://github.com/BytePioneer-AI/codex-host/releases/download/v1.2.3/codexhost-1.2.3-windows-x64.exe",
+        );
+        expect(link).toMatchObject({ target: "_blank", rel: "noopener noreferrer" });
+      }
+
+      cleanup?.();
+      scope.dispose();
+    },
+  );
 
   it("offers no update until the npm registry has synced the release", async () => {
     const client = {

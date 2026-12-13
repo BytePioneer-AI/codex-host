@@ -1,4 +1,4 @@
-import type { PDFPageProxy, PageViewport } from "pdfjs-dist";
+import type { PDFPageProxy } from "pdfjs-dist";
 import { describe, expect, it, vi } from "vitest";
 import {
   MAX_PDF_PAGE_RASTER_PIXELS,

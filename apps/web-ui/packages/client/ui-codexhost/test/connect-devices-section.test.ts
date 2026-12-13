@@ -1,11 +1,25 @@
-import { describe, expect, it } from "vitest";
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { RelayControl } from "../src/client/RelayControl.tsx";
 import {
   buildRelayV2AccessLink,
   decodeCompactRelayV2Fragment,
   encodeCompactRelayV2Fragment,
   formatRelayV2LinkDisplay,
   parseRelayV2AccessLink,
+  parseRelayV2Input,
 } from "../src/client/relay-v2-link.ts";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+function setInputValue(input: HTMLInputElement, value: string): void {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  setter?.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+}
 
 describe("relay-v2-link encoding, decoding, and display formatting", () => {
   it("hides internal official relay domains while keeping custom hosts for Self-Hosted Relay", () => {
@@ -90,5 +104,92 @@ describe("relay-v2-link encoding, decoding, and display formatting", () => {
     });
     expect(fallbackLink).toContain("#v=2&");
     expect(parseRelayV2AccessLink(fallbackLink)?.key).toBe("short-fixture-key");
+  });
+
+  it("parses self-hosted Relay v2 pairing inputs including URL, accessKey, and SPKI pin", () => {
+    const pin = "A".repeat(43);
+    expect(
+      parseRelayV2Input(`https://203.0.113.10:18443#accessKey=chrv2_secret123&pin=${pin}`),
+    ).toEqual({
+      relayUrl: "https://203.0.113.10:18443",
+      accessKey: "chrv2_secret123",
+      pin,
+      parsedFromFragment: true,
+    });
+    expect(parseRelayV2Input("https://relay.example.com")).toEqual({
+      relayUrl: "https://relay.example.com",
+      parsedFromFragment: false,
+    });
+    expect(parseRelayV2Input("not-a-url")).toBeNull();
+  });
+});
+
+describe("Self-hosted Relay v2 pairing submission contract", () => {
+  let root: Root | undefined;
+  let container: HTMLDivElement | undefined;
+
+  afterEach(() => {
+    if (root !== undefined) {
+      act(() => {
+        root!.unmount();
+      });
+      root = undefined;
+    }
+    container?.remove();
+    container = undefined;
+    vi.restoreAllMocks();
+  });
+
+  it("submits protocol v2 with extracted relayUrl, accessKey, and SPKI pin from a pasted pairing link", async () => {
+    const onChange = vi.fn();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    act(() => {
+      root!.render(
+        createElement(RelayControl, {
+          kind: "self-hosted",
+          protocol: "v2",
+          onProtocolChange: () => {},
+          busy: false,
+          onChange,
+          onRefresh: () => {},
+          relay: {
+            state: { status: "off" },
+            enabled: false,
+            kind: "self-hosted",
+            protocol: "v2",
+            officialHost: "relay.chost.dev",
+            v2OfficialUrl: "https://ws.chost.dev",
+            v2OfficialWebEntryUrl: "https://app.chost.dev",
+          },
+          t: ((key: string) => key) as Parameters<typeof RelayControl>[0]["t"],
+        }),
+      );
+    });
+
+    const setup = container.querySelector("[data-self-relay-v2-setup]");
+    expect(setup).not.toBeNull();
+    const linkInput = setup!.querySelector("input") as HTMLInputElement;
+    const pin = "A".repeat(43);
+
+    act(() => {
+      setInputValue(linkInput, `https://203.0.113.10:18443#accessKey=chrv2_secret123&pin=${pin}`);
+    });
+
+    const form = setup!.closest("form")!;
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
+
+    expect(onChange).toHaveBeenCalledWith(true, {
+      kind: "self-hosted",
+      protocol: "v2",
+      relayUrl: "https://203.0.113.10:18443",
+      accessKey: "chrv2_secret123",
+      pin,
+    });
   });
 });

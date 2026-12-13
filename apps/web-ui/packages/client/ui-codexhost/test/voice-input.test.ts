@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { InputActions } from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type { GroupRoom, VoiceTranscribeResult } from "@codexhost/shared-contracts";
-import { voiceApi } from "../src/client/api.ts";
 import { spliceMentionDraft } from "../src/client/groups/GroupComposer.tsx";
 import { serializeMentionDraft, type MentionDraft } from "../src/client/groups/reply-target.ts";
 import {

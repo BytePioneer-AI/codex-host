@@ -15,6 +15,7 @@ const include = [
   "apps/web-ui/packages/api/session-controller/test/session-open-error.test.ts",
   "apps/web-ui/packages/api/workspace-controller/test/thread-sections.test.ts",
   "apps/web-ui/packages/client/connection/test/*.test.ts",
+  "apps/web-ui/packages/client/ui-attachment/test/*.test.ts",
   "apps/web-ui/packages/client/ui-chat/test/*.test.ts",
   "apps/web-ui/packages/client/ui-codexhost/test/*.test.ts",
   "apps/web-ui/packages/client/ui-conversation/test/*.test.ts",

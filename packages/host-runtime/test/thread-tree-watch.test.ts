@@ -253,6 +253,27 @@ it("exposes handoffs and updatedAtMs on demand via readSnapshot and bounds hando
           historyMode: "paginated",
         },
       ],
+      listHandoffLinks: async () => [
+        {
+          kind: "handoff",
+          sourceThreadId: targetId,
+          targetThreadId: hostThreadIdSchema.parse("plugin-target"),
+          provider: "test-baton",
+          createdAtMs: handoffCreatedAtMs + 1,
+        },
+        {
+          kind: "return",
+          sourceThreadId: targetId,
+          targetThreadId: sourceId,
+          createdAtMs: handoffCreatedAtMs + 2,
+        },
+        {
+          kind: "return",
+          sourceThreadId: hostThreadIdSchema.parse("plugin-target"),
+          targetThreadId: sourceId,
+          createdAtMs: handoffCreatedAtMs + 2,
+        },
+      ],
       listThreadHandoffs: async () => [
         {
           targetThreadId: targetId,
@@ -291,7 +312,19 @@ it("exposes handoffs and updatedAtMs on demand via readSnapshot and bounds hando
     const snapshot = threadTreeSnapshotSchema.parse(await watch.readSnapshot());
     expect(snapshot.handoffs).toEqual({
       [targetId]: { sourceThreadId: sourceId, createdAtMs: handoffCreatedAtMs },
+      "plugin-target": { sourceThreadId: targetId, createdAtMs: handoffCreatedAtMs + 1 },
     });
+    expect(snapshot.handoffReturns).toEqual({
+      [sourceId]: { sourceThreadId: "plugin-target", createdAtMs: handoffCreatedAtMs + 2 },
+    });
+    for (const missingEdge of [
+      { absent: { sourceThreadId: targetId, createdAtMs: 1 } },
+      { [targetId]: { sourceThreadId: "absent", createdAtMs: 1 } },
+    ]) {
+      expect(
+        threadTreeSnapshotSchema.safeParse({ ...snapshot, handoffReturns: missingEdge }).success,
+      ).toBe(false);
+    }
     expect(snapshot.nodes[sourceId]).toEqual({
       harnessId: codex,
       title: "Original Codex thread",

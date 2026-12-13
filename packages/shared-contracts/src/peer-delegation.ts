@@ -33,6 +33,32 @@ export type PeerWatchNudgeParams = z.infer<typeof peerWatchNudgeParamsSchema>;
 /** Local loopback bridge route exposed by Web server for Host Runtime mixed group member operations. */
 export const PEER_GROUP_MEMBER_BRIDGE_ROUTE = "/v1/peer/group-member";
 
+/** Internal marker from the receiving Web server to its Host. It can only restrict injection. */
+export const PEER_INPUT_ORIGIN_PARAM = "codexhostPeerInput";
+
+const groupWakeUuid = z.uuidv4();
+export function isPeerGroupWakeId(value: unknown): boolean {
+  return (
+    typeof value === "string" &&
+    value.startsWith("group-wake:") &&
+    groupWakeUuid.safeParse(value.slice("group-wake:".length)).success
+  );
+}
+
+/** Only a definite pre-dispatch rejection authorizes retrying a claimed group wake. */
+export function confirmedBusyTurnRejection(value: unknown) {
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    "code" in value &&
+    value.code === "THREAD_BUSY" &&
+    "notStarted" in value &&
+    value.notStarted === true
+  )
+    return { code: "THREAD_BUSY", notStarted: true } as const;
+  return undefined;
+}
+
 export const PEER_GROUP_MEMBER_OPERATIONS = [
   "hostStatus",
   "getRole",

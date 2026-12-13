@@ -1,11 +1,19 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { randomBytes, randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { Readable } from "node:stream";
 import { join } from "node:path";
+import { setImmediate as nextTick } from "node:timers/promises";
 import { it, type TestContext } from "node:test";
 import {
   THREAD_HANDOFF_CAPABILITIES_METHOD,
   THREAD_HANDOFF_METHOD,
+  THREAD_HANDOFF_CHAIN_METHOD,
+  THREAD_HANDOFF_RETURN_METHOD,
+  THREAD_HANDOFF_RETURN_PREVIEW_METHOD,
+  WEB_HANDOFF_STATE_PROJECTION,
   WEB_HANDOFF_PROJECTION,
   harnessIdSchema,
   hostThreadIdSchema,
@@ -14,9 +22,14 @@ import {
   type ThreadHandoffMetadata,
   type ThreadHandoffReboundGroup,
   type ThreadHandoffResult,
+  type WebHandoffState,
 } from "@codexhost/shared-contracts";
-import type { ChHostClient } from "../src/ch-host-client.ts";
+import { createChHostClient, type ChHostClient } from "../src/ch-host-client.ts";
 import { ChSessions } from "../src/ch-sessions.ts";
+import { serveChClientGateway } from "../src/ch-client-gateway.ts";
+import { servePeerAttachments } from "../src/peer-attachments-http.ts";
+import { WebFiles } from "../src/web-files.ts";
+import { WebImages } from "../src/web-images.ts";
 import { ChThreadHistory } from "../src/ch-thread-history.ts";
 import { handoffChThread } from "../src/ch-thread-handoff.ts";
 import type { WireEvent } from "../src/session-log.ts";
@@ -31,6 +44,7 @@ import {
 } from "../src/transport.ts";
 import { Workspaces } from "../src/workspaces.ts";
 import { FakeChHost } from "./support/ch-host.ts";
+import { FakeChChannel } from "./support/ch-channel.ts";
 import { defined } from "./support/defined.ts";
 
 function sampleMetadata(
@@ -73,10 +87,14 @@ const watchResults = {
   ],
 } satisfies Pick<ThreadHandoffResult, "reboundWatches" | "inFlightWatches" | "watchRebindFailures">;
 
-function fixture(t: TestContext, count = 6, watchCapability?: () => unknown) {
+function fixture(
+  t: TestContext,
+  count = 6,
+  watchCapability?: () => unknown,
+  host: FakeChHost = new FakeChHost(),
+) {
   const root = mkdtempSync(join(tmpdir(), "ch-handoff-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const host = new FakeChHost();
   const handoffs = new Map<string, ThreadHandoffMetadata>();
   const source = host.add("source", join(root, "workspace"));
   const initial = defined(source.turns[0]);
@@ -348,6 +366,60 @@ it("stops before handoff when capability discovery fails", async (t) => {
   assert.ok(!host.requests.some((r) => r.method === THREAD_HANDOFF_METHOD));
 });
 
+it("negotiates handback watch moves for preview and commit and preserves the Host outcomes", async (t) => {
+  let capable = false;
+  const { host, makeSessions } = fixture(t, 1, () => ({ watchRebindV1: capable }));
+  const { rpc, call } = makeSessions();
+  const pair = { sourceThreadId: "successor", targetThreadId: "original" };
+  const handoffReturn = {
+    sourceThreadId: pair.sourceThreadId,
+    sourceHarnessId: "fake",
+    targetHarnessId: "codex",
+    includedTurns: 1,
+    omittedTurns: 0,
+    preview: "Release notes reviewed.",
+    createdAtMs: 80,
+  };
+  const nativeRequest = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>) => {
+    if (method !== THREAD_HANDOFF_RETURN_PREVIEW_METHOD && method !== THREAD_HANDOFF_RETURN_METHOD)
+      return nativeRequest<T>(method, params);
+    host.requests.push({ method, params });
+    if (!capable && "rebindWatches" in params) throw new Error("Unknown handback option.");
+    if (method === THREAD_HANDOFF_RETURN_PREVIEW_METHOD)
+      return { handoffReturn, legCount: 1, canRebindGroupMembers: false } as T;
+    return {
+      threadId: pair.targetThreadId,
+      handoffReturn,
+      ...(params.rebindWatches === true && watchResults),
+    } as T;
+  };
+  for (const [name, method] of [
+    ["session/handbackPreview", THREAD_HANDOFF_RETURN_PREVIEW_METHOD],
+    ["session/handback", THREAD_HANDOFF_RETURN_METHOD],
+  ] as const) {
+    capable = false;
+    const refused = await rpc.dispatch(name, {
+      args: { request: { ...pair, rebindWatches: true } },
+    });
+    assert.equal(refused.ok, false);
+    assert.match(refused.error.message, /does not support watch rebinding/i);
+    assert.ok(!host.requests.some((request) => request.method === method));
+    await call(name, { ...pair, rebindWatches: false });
+    assert.deepEqual(host.requests.at(-1), { method, params: pair });
+    capable = true;
+    const result = await call(name, { ...pair, rebindWatches: true });
+    assert.deepEqual(host.requests.at(-2), {
+      method: THREAD_HANDOFF_CAPABILITIES_METHOD,
+      params: { sourceThreadId: pair.sourceThreadId },
+    });
+    assert.deepEqual(host.requests.at(-1), { method, params: { ...pair, rebindWatches: true } });
+    if (method === THREAD_HANDOFF_RETURN_METHOD)
+      assert.deepEqual(result, { threadId: pair.targetThreadId, handoffReturn, ...watchResults });
+    host.requests.length = 0;
+  }
+});
+
 it("exposes codexhostHandoff projection immediately and after a fresh server reload", async (t) => {
   const { handoffs, source, makeSessions } = fixture(t, 2);
   const first = makeSessions();
@@ -503,4 +575,267 @@ it("rejects drafts, invalid params, empty histories, and retired views without c
     host2.requests.some((r) => r.method === THREAD_HANDOFF_METHOD),
     false,
   );
+});
+
+it(
+  "recovers a followed realtime handoff after transient chain and inspection errors",
+  { timeout: 5000 },
+  async (t) => {
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    const { host, source: original, makeSessions } = fixture(t, 1, undefined, new FakeChChannel());
+    const relay = host.add("relay", original.cwd, "Release notes");
+    const metadata = {
+      sourceThreadId: relay.id,
+      sourceHarnessId: "fake",
+      targetHarnessId: "fake",
+      includedTurns: 1,
+      omittedTurns: 0,
+      preview: "The draft is ready.",
+      createdAtMs: 80,
+    };
+    const request = host.request.bind(host);
+    let returned = false;
+    let failing: string | undefined = THREAD_HANDOFF_CHAIN_METHOD;
+    host.request = async <T>(method: string, params: Record<string, unknown>) => {
+      if (
+        method === failing &&
+        (method === THREAD_HANDOFF_CHAIN_METHOD || params.threadId === relay.id)
+      ) {
+        throw new Error("Host reconnecting");
+      }
+      if (method === THREAD_HANDOFF_CHAIN_METHOD)
+        return {
+          headThreadId: returned ? original.id : relay.id,
+          threads: [{ threadId: original.id }, { threadId: relay.id }],
+          links: [
+            {
+              kind: "handoff",
+              sourceThreadId: original.id,
+              targetThreadId: relay.id,
+              provider: "example-plugin",
+              createdAtMs: 50,
+            },
+            ...(returned
+              ? [
+                  {
+                    kind: "return",
+                    sourceThreadId: relay.id,
+                    targetThreadId: original.id,
+                    createdAtMs: 80,
+                  },
+                ]
+              : []),
+          ],
+        } as T;
+      if (method === THREAD_HANDOFF_RETURN_PREVIEW_METHOD)
+        return {
+          handoffReturn: metadata,
+          legCount: 1,
+          lastTurnId: "latest",
+          canRebindGroupMembers: false,
+        } as T;
+      if (method === THREAD_HANDOFF_RETURN_METHOD) {
+        if (params.lastTurnId !== "latest") throw new Error("The selected Turn changed.");
+        returned = true;
+        return { threadId: original.id, handoffReturn: metadata } as T;
+      }
+      const value = await request<T>(method, params);
+      return method === "codexhost/thread/inspect" && returned && params.threadId === original.id
+        ? { ...value, handoffReturn: metadata }
+        : value;
+    };
+    const { handlers, call, rpc } = makeSessions();
+    const shown: WebHandoffState[] = [];
+    const applied = Promise.withResolvers<WebHandoffState>();
+    const cleanup: Array<() => void> = [];
+    t.after(() => {
+      for (const close of cleanup) close();
+    });
+    const sink: StreamSink = {
+      id: "handback-view",
+      closed: false,
+      end() {},
+      fail() {},
+      onClose: (listener) => {
+        cleanup.push(listener);
+      },
+      push: (raw) => {
+        const event = raw as { type: string; key?: string; value?: WebHandoffState };
+        if (
+          event.type !== "projection" ||
+          event.key !== WEB_HANDOFF_STATE_PROJECTION ||
+          !event.value
+        )
+          return;
+        if (event.value.head) shown.push(event.value);
+        if (event.value.received) applied.resolve(event.value);
+      },
+    };
+    await defined(handlers.get("session/follow"))(
+      { request: { address: { sessionId: original.id } } },
+      sink,
+    );
+    await nextTick();
+    assert.equal(shown.length, 0);
+    failing = "codexhost/thread/inspect";
+    t.mock.timers.tick(10_000);
+    await nextTick();
+    assert.equal(shown.length, 0);
+    failing = undefined;
+    t.mock.timers.tick(10_000);
+    await nextTick();
+    assert.equal(shown.at(-1)?.head?.title, relay.name);
+    const pair = { sourceThreadId: relay.id, targetThreadId: original.id };
+    const preview = await call<{ lastTurnId: string }>("session/handbackPreview", pair);
+    assert.equal(returned, false);
+    const stale = await rpc.dispatch("session/handback", {
+      args: { request: { ...pair, lastTurnId: "stale" } },
+    });
+    assert.equal(stale.ok, false);
+    assert.equal(stale.error.message, "The selected Turn changed.");
+    assert.equal(returned, false);
+    await call("session/handback", { ...pair, lastTurnId: preview.lastTurnId });
+    assert.deepEqual(await applied.promise, { received: metadata });
+  },
+);
+
+async function peerInputRequest(
+  url: string,
+  body: unknown,
+  origin: string | undefined,
+  serve: (request: IncomingMessage, response: ServerResponse) => Promise<void>,
+) {
+  const request = Object.assign(Readable.from([Buffer.from(JSON.stringify(body))]), {
+    method: "POST",
+    url,
+    headers: origin ? { "x-codexhost-peer-input": origin } : {},
+  });
+  let payload = "";
+  const response = {
+    writeHead() {
+      return this;
+    },
+    end(data: Buffer) {
+      payload = data.toString();
+    },
+  };
+  await serve(request as unknown as IncomingMessage, response as unknown as ServerResponse);
+  return JSON.parse(payload);
+}
+
+it("classifies both Peer input routes at the receiver and preserves direct private prompts", async (t) => {
+  const host = new FakeChChannel();
+  const source = fixture(t, 1, undefined, host);
+  const { sessions, rpc } = source.makeSessions();
+  const data = new DataDir(source.root);
+  const images = new WebImages(data);
+  const files = new WebFiles(data, images);
+  const content = [{ type: "text", text: "review" }];
+  const wake = "group-wake:3b88a3f9-f26a-4034-8874-50b144dce982";
+  for (const [origin, id, expected] of [
+    ["group", "opaque", "group"],
+    [undefined, wake, "group"],
+    [undefined, "group-wake:invalid", "unknown"],
+    ["private", wake, "group"],
+    ["private", "direct", undefined],
+  ] as const) {
+    await peerInputRequest(
+      "/api/ch/v1/rpc",
+      {
+        method: "turn/start",
+        params: {
+          threadId: source.source.id,
+          input: content,
+          clientUserMessageId: id,
+          codexhostPeerInput: "private",
+        },
+      },
+      origin,
+      (req, res) => serveChClientGateway(host, req, res),
+    );
+    assert.equal(
+      host.requests.findLast((r) => r.method === "turn/start")?.params.codexhostPeerInput,
+      expected,
+    );
+    const reply = await peerInputRequest(
+      "/api/peer/v1/prompt",
+      { threadId: source.source.id, content, requestId: id },
+      origin,
+      (req, res) => servePeerAttachments(req, res, "prompt", { sessions, rpc, files, images }),
+    );
+    assert.equal(reply.ok, true);
+    assert.equal(
+      host.requests.findLast((r) => r.method === "turn/start")?.params.codexhostPeerInput,
+      expected,
+    );
+  }
+  await rpc.dispatch("session/prompt", {
+    args: { request: { sessionId: source.source.id, content } },
+  });
+  assert.equal(
+    host.requests.findLast((r) => r.method === "turn/start")?.params.codexhostPeerInput,
+    undefined,
+  );
+});
+
+it("forwards confirmed busy and published handback receipts only for the matching public RPC", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "peer-busy-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const epoch = randomUUID();
+  writeFileSync(
+    join(directory, `host-${process.pid}.json`),
+    JSON.stringify({
+      version: 1,
+      pid: process.pid,
+      port: 9000,
+      token: randomBytes(32).toString("hex"),
+      startedAt: Date.now(),
+      epoch,
+      owner: "service",
+    }),
+    { mode: 0o600 },
+  );
+  const proof = { code: "THREAD_BUSY", notStarted: true };
+  let data: unknown = { ...proof, internal: "private" };
+  t.mock.method(globalThis, "fetch", async (input: string | URL) => {
+    if (new URL(input).pathname === "/v1/events") {
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            const frame = {
+              type: "hello",
+              version: 1,
+              cursor: { epoch, sequence: 0 },
+              reset: true,
+            };
+            controller.enqueue(new TextEncoder().encode(JSON.stringify(frame) + "\n"));
+          },
+        }),
+      );
+    }
+    return Response.json({ error: { code: -32072, message: "Original message", data } });
+  });
+  const host = await createChHostClient({ directory });
+  t.after(() => host.close());
+  const submit = (method = "turn/start") =>
+    peerInputRequest(
+      "/api/ch/v1/rpc",
+      {
+        method,
+        params: { threadId: "worker", input: [] },
+      },
+      "group",
+      (req, res) => serveChClientGateway(host, req, res),
+    );
+  assert.deepEqual((await submit()).error, {
+    code: -32072,
+    message: "Original message",
+    data: proof,
+  });
+  data = { code: "THREAD_BUSY", notStarted: false };
+  assert.deepEqual((await submit()).error, { code: -32072, message: "Original message" });
+  const published = { code: "DELEGATION_FAILED", published: true, retryable: true };
+  data = { ...published, diagnostic: "internal detail" };
+  assert.deepEqual((await submit(THREAD_HANDOFF_RETURN_METHOD)).error.data, published);
+  assert.equal((await submit()).error.data, undefined);
 });

@@ -1,5 +1,8 @@
 import { memo, useId, useState } from "react";
-import type { ThreadHandoffMetadata } from "@codexhost/shared-contracts";
+import type {
+  ThreadHandoffMetadata,
+  ThreadHandoffReturnMetadata,
+} from "@codexhost/shared-contracts";
 import { IconChevronDownOutlineRegular } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ChatViewSlotProps } from "../contract/slots.ts";
 import {
@@ -10,7 +13,7 @@ import {
 import css from "./HandoffDivider.module.css";
 
 export interface HandoffDividerProps {
-  readonly handoff: ThreadHandoffMetadata;
+  readonly handoff: ThreadHandoffMetadata | ThreadHandoffReturnMetadata;
   readonly hostId?: string | undefined;
   readonly onOpenSource: (sourceThreadId: string) => void;
   readonly t: ChatViewSlotProps["t"];
@@ -29,21 +32,28 @@ export const HandoffDivider = memo(function HandoffDivider({
 }: HandoffDividerProps) {
   const [expanded, setExpanded] = useState(false);
   const panelId = useId();
+  const isReturn = "includedTurns" in handoff;
+  const title = t(isReturn ? "handback.divider" : "handoff.divider.label");
+  const sourceLabel = isReturn ? handoff.sourceHarnessId : handoff.sourceHarnessLabel;
+  const targetLabel = isReturn ? handoff.targetHarnessId : handoff.targetHarnessLabel;
   const source = formatHandoffEndpointLabel({
     harnessId: handoff.sourceHarnessId,
-    harnessLabel: handoff.sourceHarnessLabel,
+    harnessLabel: sourceLabel,
     model: handoff.sourceModel,
   });
   const target = formatHandoffEndpointLabel({
     harnessId: handoff.targetHarnessId,
-    harnessLabel: handoff.targetHarnessLabel,
+    harnessLabel: targetLabel,
     model: handoff.targetModel,
   });
-  const includedCount = handoff.includedTurnNumbers.length;
-  const turnSummary =
-    handoff.omittedTurns > 0
+  const turnSummary = isReturn
+    ? t("handback.dividerTurns", { count: handoff.includedTurns }) +
+      (handoff.omittedTurns > 0
+        ? ` · ${t("handback.omitted", { count: handoff.omittedTurns })}`
+        : "")
+    : handoff.omittedTurns > 0
       ? t("handoff.divider.turnsPartial", {
-          included: includedCount,
+          included: handoff.includedTurnNumbers.length,
           total: handoff.totalTurns,
           omitted: handoff.omittedTurns,
           boundary: handoff.boundaryTurnNumber,
@@ -59,7 +69,7 @@ export const HandoffDivider = memo(function HandoffDivider({
   const preview = handoff.preview.trim();
 
   return (
-    <section className={css.root} data-handoff-divider="" aria-label={t("handoff.divider.label")}>
+    <section className={css.root} data-handoff-divider="" aria-label={title}>
       <div className={css.dividerBar}>
         <span className={css.line} aria-hidden="true" />
         <button
@@ -67,20 +77,22 @@ export const HandoffDivider = memo(function HandoffDivider({
           className={css.trigger}
           aria-expanded={expanded}
           aria-controls={panelId}
-          aria-label={expanded ? t("handoff.divider.collapse") : t("handoff.divider.expand")}
+          aria-label={
+            isReturn ? title : t(expanded ? "handoff.divider.collapse" : "handoff.divider.expand")
+          }
           onClick={() => {
             setExpanded((value) => !value);
           }}
         >
           <span className={css.titleGroup}>
             <HandoffSwapIcon size={14} className={css.swapIcon} />
-            <span>{t("handoff.divider.label")}</span>
+            <span>{title}</span>
           </span>
           <span className={css.endpoints}>
             <span className={css.endpoint} title={source.title}>
               <HandoffHarnessIcon
                 harnessId={handoff.sourceHarnessId}
-                label={handoff.sourceHarnessLabel ?? handoff.sourceHarnessId}
+                label={sourceLabel ?? handoff.sourceHarnessId}
                 hostId={hostId}
                 size={15}
               />
@@ -92,7 +104,7 @@ export const HandoffDivider = memo(function HandoffDivider({
             <span className={css.endpoint} title={target.title}>
               <HandoffHarnessIcon
                 harnessId={handoff.targetHarnessId}
-                label={handoff.targetHarnessLabel ?? handoff.targetHarnessId}
+                label={targetLabel ?? handoff.targetHarnessId}
                 hostId={hostId}
                 size={15}
               />

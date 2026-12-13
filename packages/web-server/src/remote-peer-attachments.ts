@@ -25,6 +25,7 @@ import {
   readPeerImageBytes,
   servePeerImageBody,
 } from "./peer-image-http.ts";
+import { PEER_INPUT_HEADER, type PeerInputOrigin } from "./peer-input.ts";
 import { readPeerJson } from "./peer-request-error.ts";
 import { RpcError } from "./transport.ts";
 import { WEB_FILE_ATTACHMENT_PREFIX, type WebFileRef } from "./web-files.ts";
@@ -310,6 +311,7 @@ export class RemotePeerAttachments {
   async prompt(
     peer: PeerAttachmentEndpoint | undefined,
     params: c.RemotePeerPromptParams,
+    inputOrigin?: PeerInputOrigin,
   ): Promise<{ accepted: true; turnId?: string | undefined }> {
     const activePeer = this.requireSupported(peer);
     const rawContent = (params as { content?: unknown }).content;
@@ -335,6 +337,7 @@ export class RemotePeerAttachments {
     const response = await peerFetch(activePeer.record, "/api/peer/v1/prompt", {
       method: "POST",
       body: validated.data,
+      ...(inputOrigin && { headers: { [PEER_INPUT_HEADER]: inputOrigin } }),
       timeoutMs: this.requestTimeoutMs,
       ...activePeer.outboundFetchOptions?.(),
     });

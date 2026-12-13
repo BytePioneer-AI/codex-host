@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { jsonBody, writeJson } from "./delegation-control-server.js";
+import { handoffRoutes } from "./delegation-handoff.js";
 import { DEFAULT_WATCH_TIMEOUT_MS, DelegationControlError } from "./delegation-types.js";
 import { parseThreadReferenceInput } from "./remote-peer-delegation.js";
 import type {
@@ -26,6 +27,11 @@ const string = (description: string) => ({ type: "string", description });
 const integer = (description: string) => ({ type: "integer", minimum: 0, description });
 const thread = string("Thread id, codex://threads/<id>, or thread://<id>?hostId=<encoded-host-id>");
 const hostIdProp = string("Optional remote peer Host id (remote-peer:<id>) from host_list");
+const localHandoffThreads = {
+  sourceThreadId: string("Local Thread handing over its work"),
+  targetThreadId: string("Local Thread receiving the work"),
+};
+const handoffProvider = string("Plugin id that registered this handoff");
 
 function text(args: Arguments, name: string, required = false): string | undefined {
   const value = args[name];
@@ -351,6 +357,70 @@ const TOOLS: Tool[] = [
         message: text(args, "message", true),
         ...pick(args, ["interrupt", "steer", "mailbox", "watch", "watchTimeoutMs"]),
       },
+    }),
+  },
+  {
+    name: "thread_handback",
+    description:
+      "Return progress to an earlier idle Thread in the same local handoff chain. It receives context and becomes the head without starting a Turn.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...localHandoffThreads,
+        lastTurnId: string(
+          "Expected last Turn in the source Thread, including an interrupted or failed Turn",
+        ),
+        rebindGroupMembers: {
+          type: "boolean",
+          description: "Restore the target Thread's original group seats",
+        },
+        rebindWatches: {
+          type: "boolean",
+          description:
+            "Move active subscriptions to the target (default false). Notifications already being sent stay with the source.",
+        },
+      },
+      required: ["sourceThreadId", "targetThreadId"],
+    },
+    call: (args) => ({ route: handoffRoutes.handback, body: args }),
+  },
+  {
+    name: "thread_handoff_link",
+    description:
+      "Register an existing handoff between local Threads on behalf of a plugin. Repeating the same pair preserves the original record.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...localHandoffThreads,
+        provider: handoffProvider,
+        createdAtMs: integer("Time of the handoff in Unix milliseconds"),
+      },
+      required: ["sourceThreadId", "targetThreadId", "provider"],
+    },
+    call: (args) => ({ route: handoffRoutes.link, body: args }),
+  },
+  {
+    name: "thread_handoff_unlink",
+    description: "Remove a local handoff registered by the specified plugin.",
+    inputSchema: {
+      type: "object",
+      properties: { targetThreadId: localHandoffThreads.targetThreadId, provider: handoffProvider },
+      required: ["targetThreadId", "provider"],
+    },
+    call: (args) => ({ route: handoffRoutes.unlink, body: args }),
+  },
+  {
+    name: "thread_handoff_chain",
+    description:
+      "Read the chain head, member Threads and handoff or return links for a local Thread.",
+    inputSchema: {
+      type: "object",
+      properties: { thread: string("Local Thread id or link") },
+      required: ["thread"],
+    },
+    call: ({ thread, ...rest }) => ({
+      route: handoffRoutes.chain,
+      body: { ...rest, threadId: thread },
     }),
   },
   {

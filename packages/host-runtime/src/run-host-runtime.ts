@@ -14,6 +14,7 @@ import {
   defaultDelegationWatchSetDirectory,
 } from "./delegation-watch-set-store.js";
 import { AppServerHost, officialEnvironment } from "./app-server-host.js";
+import type { HostThreadId } from "@codexhost/shared-contracts";
 import { prepareLocalCodex } from "./native-account-host.js";
 import { SingleNativeCodexAccount } from "./account/codex-account-control.js";
 import { OfficialRuntimeScope } from "./codex-runtime/official-runtime-scope.js";
@@ -484,6 +485,7 @@ export async function runHostRuntime(input: {
             diagnosticOutput: process.stderr,
           });
           const shared = {
+            handoffNotifications: registry.handoffNotifications.bind(registry),
             officialRuntimeScope: official.officialRuntimeScope,
             codexRuntimeControl: official.codexRuntimeControl,
             accountControl: official.accountControl,
@@ -558,6 +560,7 @@ export async function runHostRuntime(input: {
           try {
             await mappingStore.initialize();
             const common = {
+              handoffObservers: new Set<(id: HostThreadId) => void>(),
               watchRebindRegistry: registry,
               harnessEnablementWritable: false,
               stockCodexPath,
@@ -707,6 +710,8 @@ export async function runHostRuntime(input: {
           closeMappingStoreOnExit: false,
           officialRuntimeScope,
           accountControl,
+          watchRebindRegistry: registry,
+          handoffNotifications: registry.handoffNotifications.bind(registry),
           onDelegationApi: (api) => {
             sharedDelegation = api;
             return registry.register(api, { harnessCatalog: true });

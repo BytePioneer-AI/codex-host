@@ -22,7 +22,6 @@ import {
   GROUPS_REMOVE_MEMBER_METHOD,
   GROUPS_RESET_MEMBER_METHOD,
   GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
-  GROUP_MEMBER_MENTION_ALL_TARGET,
   REMOTE_PEERS_METHODS,
   decodeHarnessPluginRoute,
   formatGroupMemberMentionLink,
@@ -75,9 +74,14 @@ interface MockPeerNode {
   readonly url: string;
   readonly token: string;
   readonly threads: Map<string, MockPeerThread>;
-  readonly rpcLog: Array<{ method: string; params: Record<string, unknown> }>;
+  readonly rpcLog: Array<{
+    method: string;
+    params: Record<string, unknown>;
+    peerInput: string | string[] | undefined;
+  }>;
   online: boolean;
   remoteRooms: GroupRoom[];
+  rejectNextWakeForHandback?: boolean;
   completeNextTurnWith?: (thread: MockPeerThread, turnId: string, prompt: string) => string | null;
   close: () => Promise<void>;
 }
@@ -110,7 +114,7 @@ async function startMockPeerNode(options: {
       turns: [],
     });
   }
-  const rpcLog: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const rpcLog: MockPeerNode["rpcLog"] = [];
   const openEventStreams = new Set<ServerResponse>();
   let createdSeq = 0;
   let turnSeq = 0;
@@ -261,7 +265,7 @@ async function startMockPeerNode(options: {
       const body = await readJsonBody(req);
       const method = String(body.method ?? "");
       const params = (body.params ?? {}) as Record<string, unknown>;
-      rpcLog.push({ method, params });
+      rpcLog.push({ method, params, peerInput: req.headers["x-codexhost-peer-input"] });
 
       const replyOk = (result: unknown) => {
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ result }));
@@ -410,6 +414,19 @@ async function startMockPeerNode(options: {
         const thread = threads.get(threadId);
         if (!thread || thread.deleted) {
           replyErr(-32004, "Thread not found");
+          return;
+        }
+        if (node.rejectNextWakeForHandback) {
+          node.rejectNextWakeForHandback = false;
+          res.writeHead(409, { "content-type": "application/json" }).end(
+            JSON.stringify({
+              error: {
+                code: -32072,
+                message: "Thread handback is in progress.",
+                data: { code: "THREAD_BUSY", notStarted: true },
+              },
+            }),
+          );
           return;
         }
         const clientUserMessageId =
@@ -581,7 +598,6 @@ it("runs real multi-host loopback HTTP mixed group chat across Hub A + modern Pe
   const localTurns: Array<{ threadId: string; turnId: string; context: string }> = [];
   let localTurnSeq = 0;
 
-  let groupHost!: GroupRoomHost;
   const coordinator = new RemoteGroupMemberCoordinator({
     bridge: createRemoteGroupMemberBridge(bridgeEnv),
     callbacks: {
@@ -598,7 +614,7 @@ it("runs real multi-host loopback HTTP mixed group chat across Hub A + modern Pe
   });
   t.after(() => coordinator.close());
 
-  groupHost = new GroupRoomHost({
+  const groupHost: GroupRoomHost = new GroupRoomHost({
     store: mappingStore,
     getRole: async () => null,
     getThread: async (threadId) => {
@@ -810,6 +826,47 @@ it("runs real multi-host loopback HTTP mixed group chat across Hub A + modern Pe
   assert.equal(legacyReply?.senderHostId, peerBHostId);
   assert.equal(localReply?.content, "Reply from Local Host!");
   assert.equal(localReply?.senderThreadId, SHARED_RAW_ID);
+
+  await t.test(
+    "requeues a peer wake rejected by a handback reservation before the Turn starts",
+    async () => {
+      peerA.rejectNextWakeForHandback = true;
+      const answer = "Ready after handback.";
+      peerA.completeNextTurnWith = () => answer;
+      await callWebRpc(GROUPS_POST_MESSAGE_METHOD, {
+        roomId: room.roomId,
+        content: formatGroupMemberMentionLink("Studio Antigravity", studioNewMember.memberId),
+      });
+      const appended = async () =>
+        (
+          await callWebRpc<{ messages: GroupMessage[] }>(GROUPS_READ_MESSAGES_METHOD, {
+            roomId: room.roomId,
+          })
+        ).messages.slice(messages.length);
+      await waitFor(async () =>
+        (await appended()).some(
+          (message) => message.senderType === "system" || message.content === answer,
+        ),
+      );
+      assert.equal(peerA.rejectNextWakeForHandback, false);
+      const outcomes = (await appended()).filter((message) => message.senderType !== "user");
+      assert.deepEqual(
+        outcomes.map((message) => message.content),
+        [answer],
+      );
+    },
+  );
+
+  await t.test("identifies group wakes on the wire without changing legacy Peer JSON", () => {
+    for (const peer of [peerA, peerB]) {
+      const starts = peer.rpcLog.filter(({ method }) => method === "turn/start");
+      assert.ok(starts.length > 0);
+      for (const { params, peerInput } of starts) {
+        assert.equal(peerInput, "group");
+        assert.deepEqual(Object.keys(params).sort(), ["clientUserMessageId", "input", "threadId"]);
+      }
+    }
+  });
 
   // 8. Verify existing remote-owned room on Peer A coexists cleanly with local mixed room in `groups/list`.
   const remoteNativeRoomId = "99999999-9999-4999-8999-999999999999";

@@ -6,6 +6,7 @@ import {
   type HarnessPluginDescriptor,
   type HostThreadId,
   type ThreadHandoffMetadata,
+  type ThreadHandoffReturnMetadata,
 } from "@codexhost/shared-contracts";
 
 import { createRendererAgentIcon, rendererAgentLabel } from "./renderer-agent-icon.js";
@@ -21,11 +22,12 @@ const STYLE_ATTRIBUTE = "data-codexhost-handoff-style";
 export const HANDOFF_POPOVER_WIDTH = 316;
 export const HANDOFF_CONTROL_ATTRIBUTE = "data-codexhost-handoff-control";
 export const HANDOFF_DIVIDER_ATTRIBUTE = "data-codexhost-handoff-divider";
+export const HANDOFF_RETURN_ATTRIBUTE = "data-codexhost-handback";
 export const HANDOFF_POPOVER_ATTRIBUTE = "data-codexhost-handoff-popover";
 
 export interface HandoffDividerRenderOptions {
   ownerDocument: Document;
-  handoff: ThreadHandoffMetadata;
+  handoff: ThreadHandoffMetadata | ThreadHandoffReturnMetadata;
   plugins?: readonly HarnessPluginDescriptor[];
   locale: RendererSettingsLocale;
   initiallyExpanded?: boolean;
@@ -75,7 +77,7 @@ export function createSwapIcon(ownerDocument: Document, size = 14): SVGSVGElemen
   return svg;
 }
 
-function createChevronIcon(ownerDocument: Document): SVGSVGElement {
+export function createChevronIcon(ownerDocument: Document): SVGSVGElement {
   const svg = ownerDocument.createElementNS(SVG_NS, "svg");
   svg.setAttribute("viewBox", "0 0 16 16");
   svg.setAttribute("width", "12");
@@ -177,6 +179,9 @@ export function ensureRendererHandoffStyle(ownerDocument: Document): void {
     .codexhost-handoff-divider-button:hover,
     .codexhost-handoff-divider-button[aria-expanded="true"] {
       background: light-dark(rgba(15, 23, 42, 0.045), rgba(255, 255, 255, 0.07));
+    }
+    summary.codexhost-handoff-divider-button::-webkit-details-marker {
+      display: none;
     }
     .codexhost-handoff-divider-button:focus-visible {
       outline: 2px solid light-dark(#3b82f6, #60a5fa);
@@ -465,6 +470,23 @@ export function ensureRendererHandoffStyle(ownerDocument: Document): void {
       opacity: 0.9;
       background: light-dark(#18181b, #ececec);
     }
+    .codexhost-handback-banner {
+      display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+      font: inherit; font-size: 13px; min-width: 0;
+    }
+    .codexhost-handback-banner > span { flex: 1 1 180px; overflow-wrap: anywhere; }
+    .codexhost-handback-dialog {
+      box-sizing: border-box; width: min(520px, 90vw); max-height: 80vh; overflow: auto;
+      margin: auto; padding: 18px; border-radius: 12px;
+    }
+    .codexhost-handback-dialog > strong { display: block; font-size: 15px; }
+    .codexhost-handback-dialog > p[role="status"] { margin: 8px 0; font-size: 13px; }
+    .codexhost-handback-dialog > label:not([hidden]) {
+      display: flex; align-items: center; gap: 6px; margin-top: 12px; font-size: 13px;
+    }
+    .codexhost-handback-dialog input { accent-color: currentColor; }
+    .codexhost-handback-dialog::backdrop { background: rgba(0, 0, 0, 0.35); }
+    .codexhost-handback-dialog .codexhost-handoff-preview { max-height: 38vh; }
     .codexhost-handoff-btn:disabled {
       opacity: 0.55;
       cursor: not-allowed;
@@ -477,13 +499,15 @@ export function createHandoffDividerElement(options: HandoffDividerRenderOptions
   const { ownerDocument, handoff, plugins = [], locale, onOpenSourceThread } = options;
   ensureRendererHandoffStyle(ownerDocument);
   const messages = rendererHarnessMessages(locale);
+  const forward = "includedTurnNumbers" in handoff ? handoff : undefined;
+  const titleText = forward ? messages.handoffTitle : messages.handbackTitle;
   const pluginById = new Map(plugins.map((plugin) => [plugin.id, plugin]));
   const sourcePlugin = pluginById.get(handoff.sourceHarnessId);
   const targetPlugin = pluginById.get(handoff.targetHarnessId);
 
   const root = ownerDocument.createElement("section");
   root.setAttribute(HANDOFF_DIVIDER_ATTRIBUTE, handoff.sourceThreadId);
-  root.setAttribute("aria-label", messages.handoffTitle);
+  root.setAttribute("aria-label", titleText);
 
   const row = ownerDocument.createElement("div");
   row.className = "codexhost-handoff-divider-row";
@@ -500,7 +524,7 @@ export function createHandoffDividerElement(options: HandoffDividerRenderOptions
 
   const title = ownerDocument.createElement("span");
   title.className = "codexhost-handoff-divider-title";
-  title.textContent = messages.handoffTitle;
+  title.textContent = titleText;
 
   const source = ownerDocument.createElement("span");
   source.className = "codexhost-handoff-endpoint codexhost-handoff-endpoint--source";
@@ -508,7 +532,7 @@ export function createHandoffDividerElement(options: HandoffDividerRenderOptions
   sourceText.className = "codexhost-handoff-endpoint-text";
   sourceText.textContent = formatEndpointLabel(
     handoff.sourceHarnessId,
-    handoff.sourceHarnessLabel,
+    forward?.sourceHarnessLabel,
     handoff.sourceModel,
     sourcePlugin,
   );
@@ -528,7 +552,7 @@ export function createHandoffDividerElement(options: HandoffDividerRenderOptions
   targetText.className = "codexhost-handoff-endpoint-text";
   targetText.textContent = formatEndpointLabel(
     handoff.targetHarnessId,
-    handoff.targetHarnessLabel,
+    forward?.targetHarnessLabel,
     handoff.targetModel,
     targetPlugin,
   );
@@ -562,12 +586,15 @@ export function createHandoffDividerElement(options: HandoffDividerRenderOptions
 
   const turnsSummary = ownerDocument.createElement("span");
   turnsSummary.className = "codexhost-handoff-turns-summary";
-  turnsSummary.textContent = formatRendererHandoffTurnsSummary(locale, {
-    includedCount: handoff.includedTurnNumbers.length,
-    totalTurns: handoff.totalTurns,
-    omittedTurns: handoff.omittedTurns,
-    boundaryTurnNumber: handoff.boundaryTurnNumber,
-  });
+  turnsSummary.textContent =
+    "includedTurns" in handoff
+      ? messages.handbackTurns(handoff.includedTurns, handoff.omittedTurns)
+      : formatRendererHandoffTurnsSummary(locale, {
+          includedCount: handoff.includedTurnNumbers.length,
+          totalTurns: handoff.totalTurns,
+          omittedTurns: handoff.omittedTurns,
+          boundaryTurnNumber: handoff.boundaryTurnNumber,
+        });
 
   const sourceBtn = ownerDocument.createElement("button");
   sourceBtn.type = "button";

@@ -38,6 +38,7 @@ import {
   routeGroupCliRequest,
 } from "./group-cli.js";
 import { readThreadResultFile } from "./thread-result-file.js";
+import { handoffRoutes, routeHandoff } from "./delegation-handoff.js";
 import { validateReadOptions } from "./delegation-snapshot.js";
 import { startWithDelegationWorktree } from "./delegation-worktree.js";
 import { clientOrigin } from "./external-client-origin.js";
@@ -277,6 +278,11 @@ export async function routeDelegationRequest(
   callerAuth?: DelegationCallerAuthContext,
 ): Promise<unknown> {
   switch (route) {
+    case handoffRoutes.handback:
+    case handoffRoutes.link:
+    case handoffRoutes.unlink:
+    case handoffRoutes.chain:
+      return routeHandoff(handlers.api.handoffs, route, body);
     case GROUP_CLI_LIST:
     case GROUP_CLI_READ:
     case GROUP_CLI_POST:

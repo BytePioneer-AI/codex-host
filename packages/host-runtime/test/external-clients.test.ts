@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { runDelegationCli } from "../src/delegation-cli.js";
 import { routeDelegationRequest } from "../src/delegation-control-server.js";
-import type { DelegationControlApi } from "../src/delegation-types.js";
+import { DelegationControlError, type DelegationControlApi } from "../src/delegation-types.js";
 import {
   externalClientDescriptorPath,
   startExternalClientServer,
@@ -352,6 +352,12 @@ describe("external clients", () => {
     for (const [path_, body] of [
       ["/v1/delegate/start", { harnessId: "pi", cwd: "/work", task: "go" }],
       ["/v1/thread/send", { threadId: "t", input: [{ type: "text", text: "more" }] }],
+      ["/v1/thread/handoff/return", { sourceThreadId: "work", targetThreadId: "origin" }],
+      [
+        "/v1/thread/handoff/link",
+        { sourceThreadId: "origin", targetThreadId: "work", provider: "relay" },
+      ],
+      ["/v1/thread/handoff/unlink", { targetThreadId: "work", provider: "relay" }],
       ["/v1/thread/answer", { threadId: "t", interactionId: "i", answers: {} }],
       ["/v1/thread/export", { threadId: "t" }],
       ["/v1/thread/cancel", { threadId: "t" }],
@@ -374,6 +380,47 @@ describe("external clients", () => {
       ["/v1/thread/watches", {}],
     ] as const)
       await expect(route(reader, path_, { ...body })).resolves.toEqual({});
+  });
+
+  it("routes local handoffs and rejects remote references without dropping their host", async () => {
+    const handoffs = {
+      chain: async ({ threadId }: { threadId: string }) => ({
+        headThreadId: threadId,
+        threads: [{ threadId }],
+        links: [],
+      }),
+      link: async () => ({}),
+      unlink: async () => ({}),
+      handback: async () => {
+        throw new DelegationControlError("THREAD_BUSY", "Target Thread is busy");
+      },
+    };
+    const route = externalClientRouter({ api: { handoffs } as unknown as DelegationControlApi });
+    const read = { client: "reader", scope: "read" } as Parameters<typeof route>[0];
+    const dispatch = { ...read, scope: "dispatch" } as Parameters<typeof route>[0];
+    await expect(
+      route(read, "/v1/thread/handoff/chain", { threadId: "codex://threads/origin" }),
+    ).resolves.toEqual({ headThreadId: "origin", threads: [{ threadId: "origin" }], links: [] });
+    const pair = { sourceThreadId: "origin", targetThreadId: "work" };
+    await expect(
+      route(dispatch, "/v1/thread/handoff/link", { ...pair, provider: "relay" }),
+    ).resolves.toEqual({});
+    await expect(
+      route(dispatch, "/v1/thread/handoff/unlink", { targetThreadId: "work", provider: "relay" }),
+    ).resolves.toEqual({});
+    await expect(route(dispatch, "/v1/thread/handoff/link", pair)).rejects.toMatchObject({
+      code: "INVALID_ARGUMENT",
+    });
+    await expect(route(dispatch, "/v1/thread/handoff/return", pair)).rejects.toMatchObject({
+      code: "THREAD_BUSY",
+      message: "Target Thread is busy",
+    });
+    await expect(
+      route(dispatch, "/v1/thread/handoff/return", {
+        ...pair,
+        sourceThreadId: "thread://origin?hostId=remote-peer%3Aelsewhere",
+      }),
+    ).rejects.toMatchObject({ code: "UNSUPPORTED" });
   });
 
   it("lets a read client observe Accounts but not recycle idle Sessions", async () => {

@@ -19,6 +19,7 @@ import {
 } from "./peer-image-http.ts";
 import { RpcError, type RpcRegistry } from "./transport.ts";
 import { PEER_PROMPT_INCLUDE_TURN_ID } from "./ch-sessions.ts";
+import { PEER_INPUT_HEADER, peerInputParams } from "./peer-input.ts";
 import type { WebFiles } from "./web-files.ts";
 import { inspectImage, WEB_IMAGE_LIMITS, type WebImages } from "./web-images.ts";
 
@@ -469,6 +470,7 @@ async function handlePrompt(
       ...(mode !== undefined ? { mode } : {}),
       ...(expectedTurnId !== undefined ? { expectedTurnId } : {}),
       content,
+      ...peerInputParams(request.headers[PEER_INPUT_HEADER], requestId),
     },
   };
   Object.defineProperty(promptArgs, PEER_PROMPT_INCLUDE_TURN_ID, {

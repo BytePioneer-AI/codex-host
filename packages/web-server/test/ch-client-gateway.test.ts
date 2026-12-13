@@ -278,7 +278,7 @@ it(
     assert.equal(hello.type, "hello");
     const reply = await fetch(`${origin}/api/ch/v1/rpc`, {
       method: "POST",
-      headers,
+      headers: { ...headers, "x-codexhost-peer-input": "private" },
       body: JSON.stringify({
         method: "turn/start",
         params: {
@@ -289,6 +289,12 @@ it(
       }),
     });
     assert.equal(reply.status, 200);
+    assert.equal(
+      host.requests.findLast((request) => request.method === "turn/start")?.params
+        .codexhostPeerInput,
+      undefined,
+      "the authenticated App private message is eligible for its pending handback context",
+    );
     const event = await next();
     assert.equal(event.type, "changed");
     assert.equal(event.cursor.epoch, hello.cursor.epoch);

@@ -131,6 +131,7 @@ describe("delegation watch handoff", () => {
       await vi.advanceTimersByTimeAsync(100);
       await sending.promise;
       const handoff = await service.beginWatchRebind("old");
+      expect(await service.previewWatchRebind("old")).toEqual(handoff.items);
       expect(
         handoff.items.map(({ id, ...item }) => [id, "outcome" in item ? item.outcome : undefined]),
       ).toEqual([
@@ -142,6 +143,10 @@ describe("delegation watch handoff", () => {
       completeSend.resolve();
       await vi.advanceTimersByTimeAsync(0);
       expect(store.records.has(flight.id)).toBe(false);
+      expect(handoff.inFlightWatches).toMatchObject([{ id: flight.id }]);
+      const cut = handoff.snapshotForReturn();
+      expect(cut.watchIds).toContain(flight.id);
+      expect(cut.inFlightWatches).toEqual(handoff.inFlightWatches);
       const result = await handoff.apply("new");
       expect(result.watchRebindFailures).toEqual([]);
       expect(result.inFlightWatches).toEqual([
@@ -212,6 +217,181 @@ describe("delegation watch handoff", () => {
     }
   });
 
+  it("reports incompatible subscriptions at an existing receiver without losing either identity", async () => {
+    const oldChild = record("from-source", { threadId: "child" });
+    const currentChild = record("at-target", { threadId: "child", notifyThreadId: "new" });
+    const store = memoryStore([
+      oldChild,
+      currentChild,
+      record("self", { threadId: "new" }),
+      mailbox("self-promise", "new", true),
+      mailbox("matching-promise", "child", true),
+      pending("pending-source", { threadId: "pending-child", turnId: "completed-turn" }),
+      pending("pending-target", {
+        threadId: "pending-child",
+        turnId: "completed-turn",
+        notifyThreadId: "new",
+      }),
+      record("movable"),
+    ]);
+    const service = new DelegationWatchService(runtime(), { store });
+    const set = (notifyThreadId: string, member: string, requestId?: string) =>
+      service.watchAll(
+        watchSetRecord({
+          notifyThreadId,
+          members: [{ threadId: member }],
+          ...(requestId ? { requestId } : {}),
+        }),
+      );
+    try {
+      const self = await set("old", "new");
+      const occupied = await set("new", "new-child", "review");
+      const collision = await set("old", "old-child", "review");
+      const independent = await set("old", "new-child");
+      const source = await service.beginWatchRebind("old");
+      const target = await service.beginWatchRebind("new");
+      try {
+        const result = await source.apply("new");
+        expect(result.watchRebindFailures.map((w) => [w.id, w.code])).toEqual([
+          [oldChild.id, "CONFLICT"],
+          ["self", "CONFLICT"],
+          ["self-promise", "CONFLICT"],
+          ["matching-promise", "CONFLICT"],
+          ["pending-source", "CONFLICT"],
+          [self.watchSetId, "CONFLICT"],
+          [collision.watchSetId, "CONFLICT"],
+        ]);
+        expect(result.reboundWatches.map((w) => w.id)).toEqual(["movable", independent.watchSetId]);
+        expect(store.records.get(oldChild.id)).toEqual(oldChild);
+        expect(store.records.get(currentChild.id)).toEqual(currentChild);
+        expect(store.records.get("self-promise")?.watchAfterDelivery?.notifyThreadId).toBe("old");
+        expect(store.records.get("matching-promise")?.watchAfterDelivery?.notifyThreadId).toBe(
+          "old",
+        );
+        expect((await service.watches("new")).watchSets?.map((w) => w.watchSetId)).toEqual([
+          occupied.watchSetId,
+          independent.watchSetId,
+        ]);
+        expect((await service.watches("old")).watchSets?.map((w) => w.watchSetId)).toEqual([
+          self.watchSetId,
+          collision.watchSetId,
+        ]);
+      } finally {
+        target.release();
+        source.release();
+      }
+    } finally {
+      service.close();
+    }
+  });
+
+  it.each(["watch", "watchAfterDelivery"])(
+    "retains a %s when the target already owns an independent mailbox promise",
+    async (kind) => {
+      const candidate =
+        kind === "watch"
+          ? record("source-id", { threadId: "child", timeoutMs: 3000 })
+          : mailbox("source-id", "child", true);
+      const targetMail = {
+        ...mailbox("target-mail", "child"),
+        watchAfterDelivery: { notifyThreadId: "new", timeoutMs: 60_000 },
+      };
+      const relatedPromise = mailbox("moving-mail", "other-child", true);
+      const relatedWatch = record("moving-watch", { threadId: "other-child" });
+      const store = memoryStore([candidate, targetMail, relatedPromise, relatedWatch]);
+      const service = new DelegationWatchService(runtime(), { store });
+      try {
+        const guard = await service.beginWatchRebind("old");
+        const result = await guard.apply("new");
+        guard.release();
+        expect(result.watchRebindFailures).toMatchObject([{ id: candidate.id, code: "CONFLICT" }]);
+        expect(result.reboundWatches.map(({ id }) => id)).toEqual([
+          relatedPromise.id,
+          relatedWatch.id,
+        ]);
+        expect(store.records.get(candidate.id)).toEqual(candidate);
+        expect(store.records.get(targetMail.id)).toEqual(targetMail);
+        expect(store.records.get(relatedPromise.id)).toEqual({
+          ...relatedPromise,
+          watchAfterDelivery: { ...relatedPromise.watchAfterDelivery, notifyThreadId: "new" },
+        });
+      } finally {
+        service.close();
+      }
+    },
+  );
+
+  it("reports a consumed watch without resending it when replaying the recorded IDs", async () => {
+    const store = memoryStore([record("first"), record("second"), pending("consumed")]);
+    const api = runtime();
+    let service = new DelegationWatchService(api, { store, pollIntervalMs: 100 });
+    try {
+      const first = await service.beginWatchRebind("old");
+      const ids = first.watchIds;
+      expect(ids).toEqual(["first", "second", "consumed"]);
+      await first.apply("new", ["first", "consumed"]);
+      first.release();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(api.send.mock.calls.map(([input]) => input.threadId)).toEqual(["new"]);
+      expect(store.records.has("consumed")).toBe(false);
+      service.close();
+
+      service = new DelegationWatchService(api, { store, pollIntervalMs: 100 });
+      await service.watch({ threadId: "later", notifyThreadId: "old", timeoutMs: 5000 });
+      const retry = await service.beginWatchRebind("old");
+      const result = await retry.apply("new", ids);
+      retry.release();
+      expect(result.reboundWatches.map(({ id }) => id).sort()).toEqual(["first", "second"]);
+      expect(result.watchRebindFailures).toMatchObject([
+        {
+          id: "consumed",
+          provider: "thread-watch",
+          code: "OUTCOME_UNKNOWN",
+          message: expect.stringMatching(/could not verify/i),
+        },
+      ]);
+      expect((await service.watches()).watches.filter((w) => w.threadId === "later")).toMatchObject(
+        [{ notifyThreadId: "old" }],
+      );
+      await vi.advanceTimersByTimeAsync(100);
+      expect(store.records.has("consumed")).toBe(false);
+      expect(api.send.mock.calls.map(([input]) => input.threadId)).toEqual(["new"]);
+    } finally {
+      service.close();
+    }
+  });
+
+  it("stops a recovered watch move when the chain changes before publication", async () => {
+    const backing = memoryStore([record("first"), record("second"), record("third")]);
+    let current = true;
+    const service = new DelegationWatchService(runtime(), {
+      store: {
+        ...backing,
+        async save(record, beforePublish) {
+          if (record.id === "second" && record.notifyThreadId === "new") current = false;
+          beforePublish?.();
+          await backing.save(record);
+        },
+      },
+    });
+    try {
+      const hold = await service.beginWatchRebind("old");
+      await expect(
+        hold.apply("new", hold.watchIds, () => {
+          if (!current) throw new Error("chain changed");
+        }),
+      ).rejects.toThrow("chain changed");
+      expect([...backing.records.values()].map((record) => record.notifyThreadId)).toEqual([
+        "new",
+        "old",
+        "old",
+      ]);
+      hold.release();
+    } finally {
+      service.close();
+    }
+  });
+
   it("migrates a notification while the pre-send checkpoint is pending", async () => {
     const store = memoryStore([pending("child", { turnId: "child-turn" })]);
     const api = runtime();
@@ -223,11 +403,19 @@ describe("delegation watch handoff", () => {
       await vi.advanceTimersByTimeAsync(100);
       expect(api.send).not.toHaveBeenCalled();
       const hold = await service.beginWatchRebind("old");
-      await expect(service.beginWatchRebind("old")).rejects.toThrow(/busy/);
+      await expect(service.beginWatchRebind("old")).rejects.toMatchObject({
+        code: "THREAD_BUSY",
+        message: expect.stringMatching(/busy/i),
+      });
       gate.resolve();
       await vi.advanceTimersByTimeAsync(100);
       expect(api.send).not.toHaveBeenCalled();
       await service.watch({ threadId: "late-child", notifyThreadId: "old", timeoutMs: 5000 });
+      expect(hold.watchIds).toEqual(["child"]);
+      expect(hold.snapshotForReturn()).toEqual({
+        watchIds: [...store.records.keys()],
+        inFlightWatches: [],
+      });
       await expect(hold.apply("new")).resolves.toMatchObject({
         reboundWatches: [{ threadId: "child" }, { threadId: "late-child" }],
       });
@@ -709,12 +897,14 @@ describe("delegation watch handoff", () => {
       },
       remove: (id: string) => files.remove(id),
     };
-    let service = new DelegationWatchService(api, { store, setStore });
+    const diagnose = vi.fn();
+    let service = new DelegationWatchService(api, { store, setStore, diagnose });
     try {
       await service.watchAll(first);
       await service.watchAll(second);
       const hold = await service.beginWatchRebind("old");
       const result = await hold.apply("new");
+      expect(diagnose).toHaveBeenCalledWith(expect.objectContaining({ message: "disk full" }));
       expect(result.watchRebindFailures).toEqual([
         {
           provider: "thread-watch",
@@ -837,62 +1027,71 @@ describe("delegation watch handoff", () => {
     }
   });
 
-  it("skips publishing a watch-all set that expires while rebind persistence is paused", async () => {
-    const api = runtime();
-    const records = new Map<string, PersistedWatchSet>();
-    const saveStarted = Promise.withResolvers<void>();
-    const releaseSave = Promise.withResolvers<void>();
-    const setStore = {
-      adopt: async () => [],
-      save: async (r: PersistedWatchSet, beforePublish?: () => void) => {
-        if (r.notifyThreadId === "new") {
-          saveStarted.resolve();
-          await releaseSave.promise;
-        }
-        beforePublish?.();
-        records.set(r.watchSetId, structuredClone(r));
-      },
-      remove: async (id: string) => {
-        records.delete(id);
-      },
-    };
-    const service = new DelegationWatchService(api, { setStore, pollIntervalMs: 100 });
-    const set = watchSetRecord({ notifyThreadId: "old", members: [{ threadId: "a" }] });
-    try {
-      await service.watchAll(set);
-      const gate = Promise.withResolvers<void>();
-      const blocking = service.holdNotifications("old", () => gate.promise);
-      api.completed.add("a");
-      service.nudge();
-      await vi.advanceTimersByTimeAsync(2);
+  it.each(["before", "after"] as const)(
+    "retains the committed watch-all owner when the delivery window ends %s publication",
+    async (when) => {
+      const api = runtime();
+      const records = new Map<string, PersistedWatchSet>();
+      const saveStarted = Promise.withResolvers<void>();
+      const releaseSave = Promise.withResolvers<void>();
+      const setStore = {
+        adopt: async () => [],
+        save: async (r: PersistedWatchSet, beforePublish?: () => void) => {
+          async function pause() {
+            saveStarted.resolve();
+            await releaseSave.promise;
+          }
+          if (r.notifyThreadId === "new" && when === "before") await pause();
+          beforePublish?.();
+          records.set(r.watchSetId, structuredClone(r));
+          if (r.notifyThreadId === "new" && when === "after") await pause();
+        },
+        remove: async (id: string) => {
+          records.delete(id);
+        },
+      };
+      const service = new DelegationWatchService(api, { setStore, pollIntervalMs: 100 });
+      const set = watchSetRecord({ notifyThreadId: "old", members: [{ threadId: "a" }] });
+      try {
+        await service.watchAll(set);
+        const gate = Promise.withResolvers<void>();
+        const blocking = service.holdNotifications("old", () => gate.promise);
+        api.completed.add("a");
+        service.nudge();
+        await vi.advanceTimersByTimeAsync(2);
 
-      const hold = await service.beginWatchRebind("old");
-      gate.resolve();
-      await blocking;
-      const applying = hold.apply("new");
-      await saveStarted.promise;
+        const hold = await service.beginWatchRebind("old");
+        gate.resolve();
+        await blocking;
+        const applying = hold.apply("new");
+        await saveStarted.promise;
 
-      const deadline = records.get(set.watchSetId)?.deliveryDeadline;
-      expect(deadline).toBeDefined();
-      vi.setSystemTime(deadline!);
-      releaseSave.resolve();
-      const result = await applying;
-      expect(result).toEqual({
-        reboundWatches: [],
-        inFlightWatches: [],
-        watchRebindFailures: [],
-      });
-      expect(records.get(set.watchSetId)).toMatchObject({ notifyThreadId: "old" });
-      expect(
-        await service.getWatchSetSnapshot({ notifyThreadId: "old", watchSetId: set.watchSetId }),
-      ).toMatchObject({ notifyThreadId: "old" });
-      await expect(
-        service.getWatchSetSnapshot({ notifyThreadId: "new", watchSetId: set.watchSetId }),
-      ).rejects.toMatchObject({ code: "FORBIDDEN" });
-      hold.release();
-    } finally {
-      releaseSave.resolve();
-      service.close();
-    }
-  });
+        const deadline = records.get(set.watchSetId)?.deliveryDeadline;
+        expect(deadline).toBeDefined();
+        vi.setSystemTime(deadline!);
+        releaseSave.resolve();
+        const result = await applying;
+        expect(result.inFlightWatches).toEqual([]);
+        expect(result.watchRebindFailures).toEqual([]);
+        expect(result.reboundWatches.map(({ id }) => id)).toEqual(
+          when === "after" ? [set.watchSetId] : [],
+        );
+        const owner = when === "after" ? "new" : "old";
+        expect(records.get(set.watchSetId)?.notifyThreadId).toBe(owner);
+        expect(
+          await service.getWatchSetSnapshot({ notifyThreadId: owner, watchSetId: set.watchSetId }),
+        ).toMatchObject({ notifyThreadId: owner });
+        await expect(
+          service.getWatchSetSnapshot({
+            notifyThreadId: when === "after" ? "old" : "new",
+            watchSetId: set.watchSetId,
+          }),
+        ).rejects.toMatchObject({ code: "FORBIDDEN" });
+        hold.release();
+      } finally {
+        releaseSave.resolve();
+        service.close();
+      }
+    },
+  );
 });

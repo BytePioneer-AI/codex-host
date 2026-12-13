@@ -293,7 +293,12 @@ function isTransientRemoteTransportError(error: unknown): boolean {
 }
 
 function preserveUnknownTurnOutcome(error: unknown): never {
-  if (isTransientRemoteTransportError(error)) {
+  if (error instanceof RpcError && c.confirmedBusyTurnRejection(error.details)) {
+    throw new BridgeError("THREAD_BUSY", error.message, { notStarted: true });
+  }
+  const hostCode =
+    error instanceof RpcError && "hostCode" in error.details ? error.details.hostCode : undefined;
+  if (isTransientRemoteTransportError(error) || hostCode === -32093 || hostCode === -32094) {
     throw new BridgeError(
       "RUNTIME_UNREACHABLE",
       "Remote peer disconnected before confirming the Turn.",
@@ -1142,11 +1147,15 @@ export async function handlePeerGroupMemberBridgeRequest(
           }
           throwIfBridgeAborted(deps.signal);
           const promptResult = await deps.peerAttachments
-            .prompt(client, {
-              threadId,
-              requestId: clientUserMessageId,
-              content: [{ type: "text", text: translatedContext }, ...uploadedFiles],
-            })
+            .prompt(
+              client,
+              {
+                threadId,
+                requestId: clientUserMessageId,
+                content: [{ type: "text", text: translatedContext }, ...uploadedFiles],
+              },
+              "group",
+            )
             .catch(preserveUnknownTurnOutcome);
           if (typeof promptResult.turnId === "string" && promptResult.turnId.length > 0) {
             return { ok: true, value: { turnId: promptResult.turnId } };
@@ -1159,11 +1168,15 @@ export async function handlePeerGroupMemberBridgeRequest(
 
         throwIfBridgeAborted(deps.signal);
         const startedRaw = await peerHost
-          .request("turn/start", {
-            threadId,
-            input: [{ type: "text", text: translatedContext, text_elements: [] }],
-            clientUserMessageId,
-          })
+          .request(
+            "turn/start",
+            {
+              threadId,
+              input: [{ type: "text", text: translatedContext, text_elements: [] }],
+              clientUserMessageId,
+            },
+            { inputOrigin: "group" },
+          )
           .catch(preserveUnknownTurnOutcome);
         let turnId: string | undefined;
         if (isPlainRecord(startedRaw)) {

@@ -218,7 +218,12 @@ export class GroupRooms {
     const canonical = JSON.parse(serialized) as GroupRoom;
     const file = this.roomFile(canonical.roomId);
     const written = await atomicWrite(file, serialized);
-    const sig = await statSignature(file);
+    const sig = await statSignature(file).catch((error: unknown) => {
+      this.diagnose?.(
+        `Could not refresh the cache for saved group room ${canonical.roomId}: ${String(error)}`,
+      );
+      return null;
+    });
     if (
       sig !== null &&
       sig.ino !== 0n &&

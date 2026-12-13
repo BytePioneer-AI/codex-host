@@ -100,6 +100,7 @@ describe("delegation CLI", () => {
     ["harness", "inspect", "--help"],
     ["delegate", "start", "--help"],
     ["thread", "send", "--help"],
+    ["thread", "handback", "--help"],
     ["thread", "cancel", "--help"],
     ["thread", "read", "--help"],
     ["thread", "wait", "--help"],
@@ -127,6 +128,44 @@ describe("delegation CLI", () => {
       expect(text).toContain("delegate start --watch false");
     }
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("hands progress back to an existing local Thread with the selected concurrency guard", async () => {
+    const result = {
+      threadId: "origin",
+      handoffReturn: { sourceThreadId: "work", includedTurns: 2, omittedTurns: 1 },
+    };
+    const cli = await runCli(
+      [
+        "thread",
+        "handback",
+        "thread://work",
+        "--to",
+        "codex://threads/origin",
+        "--last-turn-id",
+        "finished",
+        "--rebind-group-members",
+        "--format",
+        "compact",
+      ],
+      result,
+    );
+    expect(cli).toMatchObject({
+      code: 0,
+      route: "/v1/thread/handoff/return",
+      body: {
+        sourceThreadId: "work",
+        targetThreadId: "origin",
+        lastTurnId: "finished",
+        rebindGroupMembers: true,
+      },
+    });
+    expect(JSON.parse(cli.stdout)).toEqual({
+      thread: "codex://threads/origin",
+      source: "codex://threads/work",
+      includedTurns: 2,
+      omittedTurns: 1,
+    });
   });
 
   it("discovers Harnesses without reading a Model catalog", async () => {

@@ -26,7 +26,10 @@ export function handoffUnavailable(sessionId: string, message: string): never {
   throw new RpcError("session/handoff-unavailable", message, { sessionId });
 }
 
-async function supportsWatchRebind(host: ChHostClient, sourceThreadId: string): Promise<boolean> {
+export async function supportsWatchRebind(
+  host: ChHostClient,
+  sourceThreadId: string,
+): Promise<boolean> {
   try {
     const raw = await host.request(THREAD_HANDOFF_CAPABILITIES_METHOD, { sourceThreadId });
     return threadHandoffCapabilitiesResultSchema.parse(raw).watchRebindV1;

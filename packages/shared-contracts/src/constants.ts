@@ -1,5 +1,6 @@
 export * from "./version.js";
 export * from "./web-constants.js";
+export * from "./handoff-return.js";
 export * from "./response-annotation.js";
 export * from "./delegation-mention.js";
 export * from "./skill-reference.js";

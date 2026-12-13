@@ -59,6 +59,22 @@ export class OwnedRecordFileStore<T> {
     return adopted;
   }
 
+  /** Reads the canonical record without changing its Runtime owner. */
+  async read(id: string): Promise<T | undefined> {
+    if (!id || path.basename(id) !== id) throw new Error("Invalid record identifier");
+    const canonical = this.#recordPath(id);
+    let text: string;
+    try {
+      text = await readFile(canonical, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw error;
+    }
+    const file = this.#decode(text, canonical);
+    if (!file) throw new Error("Unsupported record version");
+    return file.record;
+  }
+
   async save(watch: T, beforePublish?: () => void): Promise<void> {
     await mkdir(this.directory, { recursive: true, mode: 0o700 });
     const target = this.#recordPath(this.id(watch));
@@ -97,26 +113,15 @@ export class OwnedRecordFileStore<T> {
     const release = await this.#lock(canonical);
     try {
       const text = await readFile(source, "utf8");
-      let record: T;
-      let owner: Owner;
+      let file: { record: T; owner: Owner } | undefined;
       try {
-        const value = JSON.parse(text);
-        if (typeof value?.formatVersion === "number" && value.formatVersion > 1) return;
-        owner = value?.owner;
-        if (
-          value?.formatVersion !== 1 ||
-          !Number.isSafeInteger(owner?.pid) ||
-          owner.pid <= 0 ||
-          !Number.isFinite(owner.boot)
-        )
-          throw new Error("Invalid record owner or version");
-        record = this.parse(value[this.field]);
-        if (this.#recordPath(this.id(record)) !== canonical)
-          throw new Error("Record identifier does not match record name");
+        file = this.#decode(text, canonical);
+        if (!file) return;
       } catch (error) {
         await rename(source, source + "." + Date.now() + ".invalid");
         throw error;
       }
+      const { record, owner } = file;
       if (source === canonical && ownerAlive(owner, this.#owner)) return;
       if (source !== canonical) {
         // Legacy orphan claims must never overwrite a newer canonical record.
@@ -136,6 +141,24 @@ export class OwnedRecordFileStore<T> {
     } finally {
       await release();
     }
+  }
+
+  #decode(text: string, canonical: string): { record: T; owner: Owner } | undefined {
+    const value = JSON.parse(text);
+    if (typeof value?.formatVersion === "number" && value.formatVersion > 1) return;
+    const owner = value?.owner as Owner | undefined;
+    if (
+      value?.formatVersion !== 1 ||
+      !owner ||
+      !Number.isSafeInteger(owner.pid) ||
+      owner.pid <= 0 ||
+      !Number.isFinite(owner.boot)
+    )
+      throw new Error("Invalid record owner or version");
+    const record = this.parse(value[this.field]);
+    if (this.#recordPath(this.id(record)) !== canonical)
+      throw new Error("Record identifier does not match record name");
+    return { record, owner };
   }
 
   #lock(canonical: string) {

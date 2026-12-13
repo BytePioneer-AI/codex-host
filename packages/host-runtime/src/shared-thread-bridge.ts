@@ -3,6 +3,7 @@ import path from "node:path";
 import { homedir } from "node:os";
 import type { JsonObject, JsonRpcRequest } from "@codexhost/protocol-core";
 import { classifyCreateRequestRoute } from "./app-server-host.js";
+import { returnMethods } from "./thread-handoff-return.js";
 import {
   threadOwnershipListResultSchema,
   type ThreadOwnership,
@@ -18,6 +19,9 @@ import {
   SKILLS_LIST_METHOD,
   THREAD_HANDOFF_CAPABILITIES_METHOD,
   THREAD_HANDOFF_METHOD,
+  THREAD_HANDOFF_RETURN_METHOD,
+  THREAD_HANDOFF_LINK_METHOD,
+  THREAD_HANDOFF_UNLINK_METHOD,
   RELATED_THREADS_HOST_READ_METHOD,
   THREAD_QUESTIONS_PENDING_METHOD,
   threadQuestionsPendingResultSchema,
@@ -88,7 +92,27 @@ const LIST_CHANGING_METHODS = new Set([
   "thread/start",
   "thread/unarchive",
   THREAD_HANDOFF_METHOD,
+  THREAD_HANDOFF_RETURN_METHOD,
+  THREAD_HANDOFF_LINK_METHOD,
+  THREAD_HANDOFF_UNLINK_METHOD,
 ]);
+
+function routingThreadIds(method: string, params: JsonObject): string[] {
+  if (typeof params.threadId === "string") return [params.threadId];
+  if (returnMethods.some((value) => value === method)) {
+    return [params.sourceThreadId, params.targetThreadId].filter(
+      (id): id is string => typeof id === "string",
+    );
+  }
+  if (
+    (method === THREAD_HANDOFF_METHOD || method === THREAD_HANDOFF_CAPABILITIES_METHOD) &&
+    typeof params.sourceThreadId === "string"
+  )
+    return [params.sourceThreadId];
+  if (method === RELATED_THREADS_HOST_READ_METHOD && typeof params.childId === "string")
+    return [params.childId];
+  return [];
+}
 
 /** A GUI keeps its native Codex connection and forwards only shared external Threads. */
 export class SharedThreadBridge {
@@ -478,6 +502,7 @@ export class SharedThreadBridge {
         THREAD_HANDOFF_METHOD,
         THREAD_HANDOFF_CAPABILITIES_METHOD,
         THREAD_QUESTIONS_PENDING_METHOD,
+        ...returnMethods,
       ].some((value) => value === method)
     );
   }
@@ -539,20 +564,11 @@ export class SharedThreadBridge {
       (create !== null && create.selectedHarness !== "codex") ||
       (this.options.delegateCreates && request.method.startsWith("codexhost/harness/")) ||
       this.handlesControl(request.method);
-    const routedThreadId =
-      typeof params.threadId === "string"
-        ? params.threadId
-        : request.method === RELATED_THREADS_HOST_READ_METHOD && typeof params.childId === "string"
-          ? params.childId
-          : (request.method === THREAD_HANDOFF_METHOD ||
-                request.method === THREAD_HANDOFF_CAPABILITIES_METHOD) &&
-              typeof params.sourceThreadId === "string"
-            ? params.sourceThreadId
-            : null;
-    if (!shared && routedThreadId !== null) {
-      shared =
-        this.#known.has(routedThreadId) ||
-        (await this.ownership([routedThreadId])).has(routedThreadId);
+    if (!shared) {
+      const ids = routingThreadIds(request.method, params);
+      if (ids.length > 0) {
+        shared = ids.some((id) => this.#known.has(id)) || (await this.ownership(ids)).size > 0;
+      }
     }
     if (!shared) return null;
     const peer = await this.#connect();

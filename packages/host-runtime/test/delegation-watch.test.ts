@@ -601,6 +601,12 @@ describe("DelegationWatchService", () => {
     await expect(service.mail({ threadId: "coord", message: "overflow" })).rejects.toMatchObject({
       code: "MAILBOX_FULL",
     });
+    await service.handoffNotifications("coord", "current");
+    expect(
+      (await service.watches()).watches.some(({ message }) =>
+        message?.includes("thread://current"),
+      ),
+    ).toBe(true);
     // Another recipient has its own mailbox quota.
     fake.sendFailures.push(busy());
     await expect(service.mail({ threadId: "other", message: "ok" })).resolves.toMatchObject({
@@ -618,6 +624,7 @@ describe("DelegationWatchService", () => {
   it("rejects mailbox writes that would exceed the per-recipient UTF-8 byte limit", async () => {
     const fake = runtime({ coord: { status: "running" } });
     const service = new DelegationWatchService(fake, { pollIntervalMs: POLL_MS });
+    await service.handoffNotifications("coord", "current");
     fake.sendFailures.push(busy());
     // Multi-byte UTF-8 characters count by encoded byte length, not UTF-16 code units.
     const filler = "你".repeat(Math.floor(MAX_MAILBOX_BYTES_PER_THREAD / 3) - 1);
@@ -628,8 +635,8 @@ describe("DelegationWatchService", () => {
       code: "MAILBOX_FULL",
     });
     const { watches } = await service.watches();
-    expect(watches).toHaveLength(1);
-    expect(watches[0]?.message).toBe(filler);
+    expect(watches).toHaveLength(2);
+    expect(watches.some(({ message }) => message === filler)).toBe(true);
   });
 
   it("marks expired pending deliveries undeliverable before sending", async () => {

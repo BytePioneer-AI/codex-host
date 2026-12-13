@@ -68,6 +68,8 @@ import type {
   ThreadHandoffGroupRebindFailure,
   ThreadHandoffMetadata,
   ThreadHandoffReboundGroup,
+  ThreadHandoffReturnPreviewResult,
+  ThreadHandoffReturnResult,
   UpdateCheckResult,
   VoiceConfigSnapshot,
   VoiceConfigUpdateParams,
@@ -81,6 +83,7 @@ import type {
   WebThreadMarkdownResult,
 } from "@codexhost/shared-contracts";
 
+import type { ChatHandbackRequest } from "@deepseek-ai/dsh-client-ui-chat/client";
 import type { RestoredQueuedMessage } from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type { DesktopScreenshotProgress } from "./desktop-screenshot.ts";
 import { compactRelaySettings, type WebRelaySetSettings } from "./relay-v2-link.ts";
@@ -674,6 +677,10 @@ export const sentMessageEditApi = {
 
 /** Cross-Harness context handoff: creates a new target Thread with packaged context. */
 export const handoffApi = {
+  previewReturn: (request: ChatHandbackRequest) =>
+    call<ThreadHandoffReturnPreviewResult>("session/handbackPreview", { request }),
+  handback: (request: ChatHandbackRequest) =>
+    call<ThreadHandoffReturnResult>("session/handback", { request }),
   handoff: (request: {
     sessionId: string;
     atSeq?: number;

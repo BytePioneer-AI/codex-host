@@ -1,11 +1,10 @@
-import { execFile } from "node:child_process";
+import { gitOutput } from "./git-output.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open, readFile, readdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { setTimeout as sleep } from "node:timers/promises";
-import { promisify } from "node:util";
 import { z } from "zod";
 import type { JsonObject } from "@codexhost/protocol-core";
 import {
@@ -50,8 +49,6 @@ import {
   type PersistedPeerStartRecord,
   type WorktreeOwnerClaimResult,
 } from "./peer-start-idempotency-store.js";
-
-const execFileAsync = promisify(execFile);
 
 const BRIDGE_ROUTE = "/v1/peer/delegation";
 const DEFAULT_BRIDGE_TIMEOUT_MS = 65_000;
@@ -704,19 +701,6 @@ function peerStartConfigHash(input: {
       }),
     )
     .digest("hex");
-}
-
-async function gitOutput(cwd: string, args: string[]): Promise<string | undefined> {
-  try {
-    const { stdout } = await execFileAsync(
-      "git",
-      ["--no-optional-locks", "-c", "core.fsmonitor=false", "-C", cwd, ...args],
-      { timeout: 10_000, maxBuffer: 262_144, windowsHide: true },
-    );
-    return stdout.trim();
-  } catch {
-    return undefined;
-  }
 }
 
 async function pathExists(filePath: string): Promise<boolean> {

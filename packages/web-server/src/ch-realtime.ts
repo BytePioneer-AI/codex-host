@@ -91,6 +91,7 @@ export class ChRealtime {
       usage: (id: string) => void;
       catalog: (reason: "hello" | "changed", requireSections: boolean) => Promise<void>;
       catalogInvalidated?: () => void;
+      treeChanged?: () => void;
       sections?: () => Promise<void>;
       harnessInspection?: () => void;
       archived?: (id: string, archived: boolean) => void;
@@ -241,6 +242,7 @@ export class ChRealtime {
         return;
       }
       if (event.method === "thread/closed") return;
+      if (event.method === "codexhost/thread/tree/changed") this.callbacks.treeChanged?.();
       if (event.method === "thread/archived" || event.method === "thread/unarchived")
         this.callbacks.archived?.(event.threadId, event.method === "thread/archived");
       if (event.method === "thread/deleted") {

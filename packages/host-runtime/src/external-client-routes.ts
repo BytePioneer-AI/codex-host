@@ -1,4 +1,5 @@
 import { routeDelegationRequest } from "./delegation-control-server.js";
+import { handoffRoutes } from "./delegation-handoff.js";
 import {
   DEFAULT_LIST_LIMIT,
   DEFAULT_LIST_SORT,
@@ -52,6 +53,7 @@ const READ_ROUTES = new Set([
   "/v1/harness/inspect",
   "/v1/harness/accounts",
   "/v1/thread/read",
+  handoffRoutes.chain,
   GROUP_CLI_LIST,
   GROUP_CLI_READ,
   GROUP_CLI_MEMORY_READ,

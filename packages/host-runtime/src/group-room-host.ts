@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
-import type { MappingStore } from "@codexhost/mapping-store";
+import type { HandoffReturnSeat, MappingStore } from "@codexhost/mapping-store";
 import {
   DEFAULT_GROUP_MAX_AGENT_HOPS,
   GROUP_MEMORY_MAX_BYTES,
@@ -86,6 +86,8 @@ import { GroupWakeSuperseded } from "./group-native-turns.js";
 import type { GroupTurnFinalResult } from "./group-turn-text.js";
 import {
   planGroupMember,
+  groupHandoffSeats,
+  handoffSeatHost,
   validateGroupRoster,
   type GroupMemberThreads,
   type NewGroupThread,
@@ -119,6 +121,7 @@ interface GroupRoomHostOptions extends GroupMemberThreads {
     context: string,
     claimWake: () => boolean,
     imagePaths?: readonly string[],
+    handbackInjection?: number,
   ): Promise<string | null>;
   startRemoteTurn?(input: {
     hostId: RemotePeerHostId;
@@ -306,6 +309,8 @@ function replaceSeatThread(
   member.formerThreadIds = formerThreadIdsAfterRebind(member, target.threadId);
   member.threadId = target.threadId;
   member.harnessId = target.harnessId;
+  delete member.handbackInjection;
+  delete member.handbackOperationId;
   member.lastRosterVersion = 0;
   member.lastMemoryVersion = 0;
 }
@@ -896,7 +901,7 @@ export class GroupRoomHost {
     return { ...room, pendingWakes };
   }
 
-  async #save(room: GroupRoom): Promise<GroupRoom> {
+  async #save(room: GroupRoom, beforePublish?: () => void): Promise<GroupRoom> {
     room.updatedAt = now();
     const cleanMembers = room.members.some((member) => member.remote !== undefined)
       ? room.members.map((member) => {
@@ -908,7 +913,7 @@ export class GroupRoomHost {
     const { pendingWakes: _omitted, ...cleanRoom } = room;
     const toPersist: GroupRoom =
       cleanMembers === room.members ? cleanRoom : { ...cleanRoom, members: cleanMembers };
-    const saved = await this.options.store.saveGroupRoom(toPersist);
+    const saved = await this.options.store.saveGroupRoom(toPersist, beforePublish);
     this.#roomIndexRevisions.set(saved.roomId, ++this.#nextRoomIndexRevision);
     this.#syncRoomMembershipIndex(saved);
     this.#pendingNotifyRooms.delete(room.roomId);
@@ -1806,25 +1811,36 @@ export class GroupRoomHost {
   }
 
   /**
-   * Rebind every non-removed group member seat currently pointing at `sourceThreadId`
-   * to the freshly handed-off `targetThread`, preserving seat identity, sidebar visibility,
-   * unread message cursor, and queued wakes while returning per-room failures explicitly.
+   * Move local seats on handoff or handback, preserving seat identity, sidebar visibility,
+   * the unread message cursor and queued wakes. Handback requires a former binding to the target.
    */
   async rebindThreadsForHandoff(input: {
     sourceThreadId: HostThreadId;
-    targetThread: { threadId: HostThreadId; harnessId: HarnessId };
+    targetThread: { threadId: HostThreadId; harnessId: HarnessId; cwd?: string | undefined };
+    returnToFormerSeat?: boolean;
+    returnSeats?: readonly HandoffReturnSeat[];
+    handbackOperationId?: string;
+    beforePublish?: () => void;
+    handbackInjection?: number;
     expectedGroupMember?: ThreadHandoffExpectedGroupMember | undefined;
   }): Promise<{
     reboundGroups: ThreadHandoffReboundGroup[];
     failures: ThreadHandoffGroupRebindFailure[];
+    unfinished?: { error: unknown };
   }> {
+    if (this.#closed && input.handbackOperationId)
+      throw new DelegationControlError(
+        "RUNTIME_UNREACHABLE",
+        "Group seat finalization was interrupted.",
+      );
     if (this.#closed || input.sourceThreadId === input.targetThread.threadId) {
       return { reboundGroups: [], failures: [] };
     }
     let rooms: GroupRoom[];
     try {
-      rooms = await this.options.store.listGroupRooms();
+      rooms = input.returnSeats ? [] : await this.options.store.listGroupRooms();
     } catch (error) {
+      if (input.handbackOperationId) throw error;
       this.options.diagnose(error);
       return {
         reboundGroups: [],
@@ -1845,45 +1861,26 @@ export class GroupRoomHost {
       };
     }
     const expected = input.expectedGroupMember;
-    const matchingRooms: Array<{
-      roomId: string;
-      roomTitle: string;
-      memberId: string;
-      displayName: string;
-    }> = [];
-    for (const room of rooms) {
-      const member =
-        expected?.roomId === room.roomId
-          ? room.members.find(
-              (m) =>
-                m.status !== "removed" &&
-                m.hostId === undefined &&
-                m.memberId === expected.memberId &&
-                m.threadId === input.sourceThreadId,
-            )
-          : room.members.find(
-              (m) =>
-                m.status !== "removed" &&
-                m.hostId === undefined &&
-                m.threadId === input.sourceThreadId,
-            );
-      if (member) {
-        matchingRooms.push({
-          roomId: room.roomId,
-          roomTitle: room.title,
-          memberId: member.memberId,
-          displayName: member.displayName,
-        });
-      }
-    }
-    const reboundGroups: ThreadHandoffReboundGroup[] = [];
-    const failures: ThreadHandoffGroupRebindFailure[] = [];
-    if (
-      expected !== undefined &&
-      !matchingRooms.some(
-        (candidate) =>
-          candidate.roomId === expected.roomId && candidate.memberId === expected.memberId,
+    const seatHost = (member: GroupMember) =>
+      handoffSeatHost(
+        member,
+        input.sourceThreadId,
+        input.returnToFormerSeat ? input.targetThread.threadId : undefined,
+      );
+    const seats = (
+      input.returnSeats ??
+      groupHandoffSeats(
+        rooms,
+        input.sourceThreadId,
+        input.returnToFormerSeat ? input.targetThread.threadId : undefined,
       )
+    ).filter((seat) => expected?.roomId !== seat.roomId || seat.memberId === expected.memberId);
+    const failures: ThreadHandoffGroupRebindFailure[] = [];
+    const reboundGroups: ThreadHandoffReboundGroup[] = [];
+    let unfinished: { error: unknown } | undefined;
+    if (
+      expected &&
+      !seats.some((seat) => seat.roomId === expected.roomId && seat.memberId === expected.memberId)
     ) {
       const expectedRoom = rooms.find((room) => room.roomId === expected.roomId);
       const expectedMember = expectedRoom?.members.find((m) => m.memberId === expected.memberId);
@@ -1892,65 +1889,62 @@ export class GroupRoomHost {
         ...(expectedRoom ? { roomTitle: expectedRoom.title } : {}),
         memberId: expected.memberId,
         ...(expectedMember ? { displayName: expectedMember.displayName } : {}),
+        code: "SEAT_CHANGED",
         message:
           "Group member seat changed during handoff; target session was created without updating the seat.",
       });
     }
-    for (const candidate of matchingRooms) {
+    for (const { remote, rosterVersion, ...candidate } of seats) {
+      if (this.#closed && input.handbackOperationId)
+        throw new DelegationControlError(
+          "RUNTIME_UNREACHABLE",
+          "Group seat finalization was interrupted.",
+        );
       if (this.#closed) break;
+      if (remote) {
+        failures.push({
+          ...candidate,
+          code: "REMOTE_MEMBER",
+          message:
+            "This seat is bound to a remote member. Rebind it manually on the group's coordinating Host.",
+        });
+        continue;
+      }
       try {
         const outcome = await this.#lock(
           candidate.roomId,
           async (): Promise<
             | { ok: true; entry: ThreadHandoffReboundGroup }
-            | { ok: false; failure?: ThreadHandoffGroupRebindFailure }
+            | { ok: false; failure: ThreadHandoffGroupRebindFailure }
           > => {
             const room = await this.options.store.getGroupRoom(candidate.roomId);
-            if (!room) {
-              if (expected?.roomId === candidate.roomId) {
-                return {
-                  ok: false,
-                  failure: {
-                    roomId: candidate.roomId,
-                    roomTitle: candidate.roomTitle,
-                    memberId: candidate.memberId,
-                    displayName: candidate.displayName,
-                    message: "Group room no longer exists.",
-                  },
-                };
-              }
-              return { ok: false };
+            input.beforePublish?.();
+            const member = room?.members.find((m) => m.memberId === candidate.memberId);
+            if (
+              input.handbackOperationId &&
+              member?.handbackOperationId === input.handbackOperationId &&
+              member.status !== "removed" &&
+              member.hostId === undefined &&
+              member.threadId === input.targetThread.threadId
+            ) {
+              return { ok: true, entry: candidate };
             }
-            const isExpectedRoom = expected?.roomId === room.roomId;
-            const member = isExpectedRoom
-              ? room.members.find(
-                  (m) =>
-                    m.status !== "removed" &&
-                    m.hostId === undefined &&
-                    m.memberId === expected.memberId &&
-                    m.threadId === input.sourceThreadId,
-                )
-              : room.members.find(
-                  (m) =>
-                    m.status !== "removed" &&
-                    m.hostId === undefined &&
-                    m.threadId === input.sourceThreadId,
-                );
-            if (!member) {
-              if (isExpectedRoom && expected.memberId === candidate.memberId) {
-                return {
-                  ok: false,
-                  failure: {
-                    roomId: room.roomId,
-                    roomTitle: room.title,
-                    memberId: candidate.memberId,
-                    displayName: candidate.displayName,
-                    message:
-                      "Group member seat changed during handoff; target session was created without updating the seat.",
-                  },
-                };
-              }
-              return { ok: false };
+            if (
+              !room ||
+              !member ||
+              seatHost(member) !== "local" ||
+              (input.returnSeats && room.rosterVersion !== rosterVersion)
+            ) {
+              return {
+                ok: false,
+                failure: {
+                  ...candidate,
+                  code: room ? "SEAT_CHANGED" : "ROOM_NOT_FOUND",
+                  message: room
+                    ? "Group member seat changed before it could be rebound."
+                    : "Group room no longer exists.",
+                },
+              };
             }
             if (
               room.members.some(
@@ -1967,6 +1961,7 @@ export class GroupRoomHost {
                   roomTitle: room.title,
                   memberId: member.memberId,
                   displayName: member.displayName,
+                  code: "TARGET_ALREADY_MEMBER",
                   message: "Target Thread is already a member of this room.",
                 },
               };
@@ -2001,10 +1996,17 @@ export class GroupRoomHost {
               }
             }
             replaceSeatThread(member, input.targetThread);
+            if (input.returnToFormerSeat) {
+              if (input.handbackOperationId) member.handbackOperationId = input.handbackOperationId;
+              if (input.targetThread.cwd?.trim()) member.cwd = input.targetThread.cwd;
+              else delete member.cwd;
+              if (input.handbackInjection !== undefined)
+                member.handbackInjection = input.handbackInjection;
+            }
             member.lastDeliveredSeq = nextDeliveredSeq;
             room.rosterVersion++;
             validateGroupRoster(room);
-            const saved = await this.#save(room);
+            const saved = await this.#save(room, input.beforePublish);
             this.#bumpMemberBindingGeneration(saved.roomId, member.memberId);
             this.#invalidateStickyForRoomMember(saved.roomId, member.memberId, previousThreadId);
             this.#compactedRoomThreads.delete(roomThreadKey(saved.roomId, previousThreadId));
@@ -2042,10 +2044,20 @@ export class GroupRoomHost {
         );
         if (outcome.ok) {
           reboundGroups.push(outcome.entry);
-        } else if (outcome.failure) {
+        } else {
           failures.push(outcome.failure);
         }
       } catch (error) {
+        // Leave failed writes pending, but complete other rooms under the same operation ID.
+        if (
+          input.handbackOperationId &&
+          !(error instanceof DelegationControlError && error.code === "INVALID_ARGUMENT")
+        ) {
+          if (this.#closed) throw error;
+          input.beforePublish?.();
+          unfinished ??= { error };
+          continue;
+        }
         this.options.diagnose(error);
         failures.push({
           roomId: candidate.roomId,
@@ -2059,7 +2071,7 @@ export class GroupRoomHost {
         });
       }
     }
-    return { reboundGroups, failures };
+    return { reboundGroups, failures, ...(unfinished ? { unfinished } : {}) };
   }
 
   #seatMember(
@@ -3192,6 +3204,7 @@ export class GroupRoomHost {
             prepared.context,
             claimWake,
             prepared.imagePaths,
+            prepared.member.handbackInjection,
           );
         }
         if (!turnId) continue;

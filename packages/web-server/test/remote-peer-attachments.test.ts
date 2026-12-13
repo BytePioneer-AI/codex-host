@@ -715,3 +715,23 @@ it("overwrites uppercase Authorization header in peerFetch, maps JSON 404/401/40
     await res.arrayBuffer();
   }
 });
+
+it("sends the input origin for group attachments without changing the legacy prompt body", async (t) => {
+  const peer = makePeer("https://peer.example");
+  const attachments = new RemotePeerAttachments();
+  const body = {
+    threadId: "worker",
+    requestId: "group-wake:8cbf010a-f399-4084-beac-2d49089a972e",
+    content: [{ type: "file" as const, receiptId: "example-file" }],
+  };
+  const headers: Array<string | null> = [];
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+    assert.deepEqual(JSON.parse(String(init.body)), body);
+    headers.push(new Headers(init.headers).get("x-codexhost-peer-input"));
+    return Response.json({ ok: true, value: { accepted: true } });
+  });
+  for (const inputOrigin of ["group", "private"] as const) {
+    await attachments.prompt(peer, body, inputOrigin);
+  }
+  assert.deepEqual(headers, ["group", "private"]);
+});

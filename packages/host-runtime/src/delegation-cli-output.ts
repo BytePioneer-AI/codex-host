@@ -3,6 +3,7 @@ import type {
   HarnessAccountInspectResult,
   HarnessModelRef,
   SessionsRecycleResult,
+  ThreadHandoffReturnResult,
 } from "@codexhost/shared-contracts";
 
 import type { DelegationCliCommand } from "./delegation-cli-help.js";
@@ -220,6 +221,28 @@ export function compactDelegationOutput(
           ? { thinking: effective.effectiveThinkingOptionId }
           : {}),
         ...watchOutput(result.watch),
+      };
+    }
+    case "thread handback": {
+      const {
+        threadId,
+        handoffReturn,
+        reboundGroups,
+        groupRebindFailures,
+        reboundWatches,
+        inFlightWatches,
+        watchRebindFailures,
+      } = body as ThreadHandoffReturnResult;
+      return {
+        thread: threadLink(threadId),
+        source: threadLink(handoffReturn.sourceThreadId),
+        includedTurns: handoffReturn.includedTurns,
+        omittedTurns: handoffReturn.omittedTurns,
+        ...(reboundGroups ? { reboundGroups } : {}),
+        ...(groupRebindFailures ? { groupRebindFailures } : {}),
+        ...(reboundWatches ? { reboundWatches } : {}),
+        ...(inFlightWatches ? { inFlightWatches } : {}),
+        ...(watchRebindFailures ? { watchRebindFailures } : {}),
       };
     }
     case "thread send": {

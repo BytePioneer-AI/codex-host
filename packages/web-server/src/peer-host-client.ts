@@ -4,7 +4,8 @@ import { z } from "zod";
 import type { HostClientUpdate } from "@codexhost/desktop-control";
 import { setTimeout as sleep } from "node:timers/promises";
 import { aborted } from "node:util";
-import type { PeerChTransport } from "./peer-ch-host-client.ts";
+import type { PeerChRequestOptions, PeerChTransport } from "./peer-ch-host-client.ts";
+import { PEER_INPUT_HEADER, peerInputMethods, type PeerInputOrigin } from "./peer-input.ts";
 import {
   classifyPeerTransport,
   isRelayV2PeerRecord,
@@ -188,17 +189,7 @@ export async function peerFetch(
       return res;
     const failure = await res
       .json()
-      .then((payload: unknown) => {
-        if (!payload || typeof payload !== "object" || !("error" in payload)) return undefined;
-        const err = payload.error;
-        if (typeof err === "string") return { message: err };
-        if (err && typeof err === "object" && "message" in err && typeof err.message === "string")
-          return {
-            message: err.message,
-            code: "code" in err && typeof err.code === "number" ? err.code : undefined,
-          };
-        return undefined;
-      })
+      .then(parsePeerErrorPayload)
       .catch((error: unknown) => {
         if (error instanceof SyntaxError) return undefined;
         throw error;
@@ -215,6 +206,7 @@ export async function peerFetch(
       {
         httpStatus: res.status,
         ...(failure?.code === undefined ? {} : { hostCode: failure.code }),
+        ...failure?.data,
       },
     );
   } catch (err) {
@@ -227,13 +219,21 @@ export async function peerFetch(
 
 const MAX_PROBE_RESPONSE_BYTES = 8 * 1024 * 1024;
 
-function parsePeerErrorPayload(payload: unknown): { message: string; code?: number } | undefined {
+function parsePeerErrorPayload(payload: unknown):
+  | {
+      message: string;
+      code?: number;
+      data?: NonNullable<ReturnType<typeof c.confirmedBusyTurnRejection>>;
+    }
+  | undefined {
   if (!payload || typeof payload !== "object" || !("error" in payload)) return undefined;
   const err = payload.error;
   if (typeof err === "string") return { message: err };
   if (err && typeof err === "object" && "message" in err && typeof err.message === "string") {
     const code = "code" in err && typeof err.code === "number" ? err.code : undefined;
+    const data = c.confirmedBusyTurnRejection("data" in err ? err.data : undefined);
     return {
+      ...(data && { data }),
       message: err.message,
       ...(code === undefined ? {} : { code }),
     };
@@ -647,7 +647,7 @@ export class PeerHostClient {
   async post<T>(
     route: "rpc" | "snapshot" | "respond",
     body: object,
-    options?: { timeoutMs?: number },
+    options?: PeerChRequestOptions,
   ): Promise<T> {
     if (!this.isHttpReady) {
       throw new RpcError("remote/offline", "Remote peer is not connected");
@@ -658,6 +658,7 @@ export class PeerHostClient {
       body,
       undefined,
       options?.timeoutMs,
+      options?.inputOrigin,
     );
     const payload = await readPeerJson(
       res,
@@ -679,7 +680,7 @@ export class PeerHostClient {
       post: <T>(
         route: "rpc" | "snapshot" | "respond",
         body: object,
-        options?: { timeoutMs?: number },
+        options?: PeerChRequestOptions,
       ) => this.post<T>(route, body, options),
       subscribe: (listener: (update: HostClientUpdate) => void) => this.subscribe(listener),
       manifest: () => this.manifest,
@@ -717,9 +718,11 @@ export class PeerHostClient {
     body?: unknown,
     streamSignal?: AbortSignal,
     timeoutMs?: number,
+    inputOrigin?: PeerInputOrigin,
   ) {
     return peerFetch(this.record, path, {
       method,
+      ...(inputOrigin && { headers: { [PEER_INPUT_HEADER]: inputOrigin } }),
       ...(body === undefined ? {} : { body: body as BodyInit | object }),
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
       ...(streamSignal
@@ -1367,7 +1370,11 @@ export class PeerHostClient {
     const post = <T = unknown>(route: "rpc" | "snapshot" | "respond", input: object) =>
       this.post<T>(route, input);
     const rpc = (method: string, params: object) =>
-      post<Record<string, unknown>>("rpc", { method, params });
+      this.post<Record<string, unknown>>(
+        "rpc",
+        { method, params },
+        peerInputMethods.has(method) ? { inputOrigin: "private" } : undefined,
+      );
     const threadId = "threadId" in op ? op.threadId : "";
     const base = { threadId };
     switch (op.kind) {

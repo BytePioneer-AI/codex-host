@@ -8,6 +8,7 @@ import {
   type ThreadHandoffMetadata,
 } from "@codexhost/shared-contracts";
 
+import { watchRendererHandoffReturn } from "./renderer-handoff-return.js";
 import { readCodexLocaleSettings } from "./codex-locale-adapter.js";
 import { rendererAgentLabel } from "./renderer-agent-icon.js";
 import {
@@ -26,6 +27,7 @@ import {
   HANDOFF_CONTROL_ATTRIBUTE,
   HANDOFF_DIVIDER_ATTRIBUTE,
   HANDOFF_POPOVER_ATTRIBUTE,
+  HANDOFF_RETURN_ATTRIBUTE,
   HANDOFF_POPOVER_WIDTH,
   renderHandoffPopoverContent,
 } from "./renderer-handoff-view.js";
@@ -82,6 +84,7 @@ function isOwnHandoffNode(node: Node): boolean {
     node instanceof Element &&
     (node.hasAttribute(HANDOFF_DIVIDER_ATTRIBUTE) ||
       node.hasAttribute(HANDOFF_POPOVER_ATTRIBUTE) ||
+      node.hasAttribute(HANDOFF_RETURN_ATTRIBUTE) ||
       node.hasAttribute(HANDOFF_CONTROL_ATTRIBUTE))
   );
 }
@@ -282,6 +285,8 @@ export function installRendererHandoffControl(
   let activeComposer: Element | null = null;
   let activeThreadId: HostThreadId | null = null;
   let activeHostId: string | null = null;
+  let handback: ReturnType<typeof watchRendererHandoffReturn> | undefined;
+  let handbackClient: RendererModelClient | null = null;
 
   let triggerRoot: HTMLElement | null = null;
   let triggerButton: HTMLButtonElement | null = null;
@@ -826,6 +831,9 @@ export function installRendererHandoffControl(
     if (disposed) return;
     const active = findActiveConversationComposer(ownerDocument, ownerWindow, resolveThreadId);
     if (!active) {
+      handback?.dispose();
+      handback = undefined;
+      handbackClient = null;
       activeComposer = null;
       activeThreadId = null;
       activeHostId = null;
@@ -845,6 +853,26 @@ export function installRendererHandoffControl(
       unmountDivider();
     }
 
+    const client = clientForHost(hostId);
+    if (threadChanged || client !== handbackClient) {
+      handback?.dispose();
+      handbackClient = client;
+      handback = client?.readHandoffChain
+        ? watchRendererHandoffReturn({
+            document: ownerDocument,
+            client,
+            threadId: active.threadId,
+            getLocale: currentLocale,
+            plugins: () => pluginsForHost(hostId),
+            openThread: (id) => {
+              void openThread(id, hostId ? { hostId } : undefined).catch((error) =>
+                options.reportError?.(error),
+              );
+            },
+          })
+        : undefined;
+    }
+    handback?.mount(active.composer);
     ensureTriggerMounted(active.composer);
     ensureThreadInspected(active.threadId, hostId);
     syncDivider();
@@ -881,6 +909,7 @@ export function installRendererHandoffControl(
           triggerButton.title = messages.handoffAction;
         }
         if (popoverState) renderPopover();
+        if (activeComposer) handback?.mount(activeComposer);
         syncDivider();
       })
       .catch(() => undefined);
@@ -926,6 +955,7 @@ export function installRendererHandoffControl(
     if (
       target.closest(`[${HANDOFF_DIVIDER_ATTRIBUTE}]`) ||
       target.closest(`[${HANDOFF_POPOVER_ATTRIBUTE}]`) ||
+      target.closest(`[${HANDOFF_RETURN_ATTRIBUTE}]`) ||
       target.closest(`[${HANDOFF_CONTROL_ATTRIBUTE}]`)
     ) {
       return false;
@@ -1019,6 +1049,7 @@ export function installRendererHandoffControl(
     dispose() {
       if (disposed) return;
       disposed = true;
+      handback?.dispose();
       observer?.disconnect();
       if (frameId !== null && typeof ownerWindow.cancelAnimationFrame === "function") {
         ownerWindow.cancelAnimationFrame(frameId);

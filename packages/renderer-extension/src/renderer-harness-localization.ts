@@ -2,6 +2,8 @@ import {
   localizeHarnessPresentation,
   type HarnessCommandDescriptor,
   type HarnessPermissionMode,
+  type ThreadHandoffReturnErrorCode,
+  type HandoffReturnIssue,
 } from "@codexhost/shared-contracts";
 
 import type { RendererSettingsLocale } from "./settings/localization.js";
@@ -39,6 +41,24 @@ export interface RendererHarnessMessages {
   readonly handoffOpenSourceThread: string;
   readonly handoffPreviewLabel: string;
   readonly handoffFailed: string;
+  readonly handbackTitle: string;
+  readonly handbackAction: string;
+  readonly handbackConfirm: string;
+  readonly handbackOpen: string;
+  readonly handbackUntitled: string;
+  readonly handbackLoading: string;
+  readonly handbackRetry: string;
+  readonly handbackErrors: Readonly<Record<ThreadHandoffReturnErrorCode | "unknown", string>>;
+  readonly handbackIssueReasons: Readonly<Record<HandoffReturnIssue, string>>;
+  readonly handbackPublished: string;
+  readonly handbackResume: string;
+  readonly handbackDismiss: string;
+  readonly handbackRebind: string;
+  readonly handbackRebindWatches: string;
+  readonly handbackWatchResult: (moved: number, inFlight: number, failed: number) => string;
+  readonly handbackBanner: (title: string, agent: string) => string;
+  readonly handbackSent: (title: string) => string;
+  readonly handbackTurns: (included: number, omitted: number, legs?: number) => string;
 }
 
 const ENGLISH_HARNESS_MESSAGES: RendererHarnessMessages = Object.freeze({
@@ -76,6 +96,56 @@ const ENGLISH_HARNESS_MESSAGES: RendererHarnessMessages = Object.freeze({
   handoffOpenSourceThread: "Open source thread",
   handoffPreviewLabel: "Context preview",
   handoffFailed: "Context handoff failed",
+  handbackTitle: "Context returned",
+  handbackAction: "Return to this conversation",
+  handbackConfirm: "Confirm return",
+  handbackOpen: "Open",
+  handbackUntitled: "Untitled conversation",
+  handbackLoading: "Loading preview…",
+  handbackRetry: "Retry",
+  handbackErrors: {
+    CONFLICT: "The conversation changed. Refresh the preview before confirming.",
+    THREAD_BUSY: "The conversation is busy. Try again shortly.",
+    RUNTIME_UNREACHABLE:
+      "The data needed for handback is temporarily unavailable. Try again shortly.",
+    THREAD_NOT_FOUND: "A conversation could not be found. Reopen the conversation.",
+    INVALID_ARGUMENT:
+      "The current conversation or selected range cannot be handed back. Refresh the preview.",
+    UNSUPPORTED: "This Host or agent does not support this handback.",
+    unknown: "Unable to confirm the handback status. Try again.",
+  },
+  handbackRebind: "Restore group member seats",
+  handbackRebindWatches: "Also move running child-task notifications here",
+  handbackWatchResult: (moved: number, inFlight: number, failed: number) =>
+    `Notifications moved: ${moved} · In flight: ${inFlight} · Failed: ${failed}`,
+  handbackPublished:
+    "The context was handed back. Notification or group updates are still pending.",
+  handbackResume: "Finish handback",
+  handbackDismiss: "Dismiss",
+  handbackIssueReasons: {
+    inFlight: "Delivery has started. The source conversation is still the recipient.",
+    watchConflict: "This subscription conflicts with one on the target conversation.",
+    watchUnknown: "The Host could not confirm whether this notification moved.",
+    watchFailed:
+      "This notification could not be moved. Check the source conversation’s subscriptions.",
+    seatFailed: "This seat could not be restored. Check the group members.",
+    seatRemote:
+      "This seat belongs to a remote member. Restore it manually on the group’s coordinating Host.",
+    seatChanged: "The group members or seat binding changed. Check the current seats.",
+    roomMissing: "This group no longer exists.",
+    alreadyMember: "The target conversation already holds another seat in this group.",
+  },
+  handbackBanner: (title: string, agent: string) =>
+    `This work was handed off to “${title}”${agent ? ` (${agent})` : ""}`,
+  handbackSent: (title: string) => `Returned to “${title}”`,
+  handbackTurns: (included: number, omitted: number, legs?: number) =>
+    [
+      legs === undefined ? "" : `${legs} ${legs === 1 ? "leg" : "legs"}`,
+      `${included} ${included === 1 ? "turn" : "turns"}`,
+      omitted ? `${omitted} omitted` : "",
+    ]
+      .filter(Boolean)
+      .join(" · "),
 });
 
 const CHINESE_HARNESS_MESSAGES: RendererHarnessMessages = Object.freeze({
@@ -112,6 +182,47 @@ const CHINESE_HARNESS_MESSAGES: RendererHarnessMessages = Object.freeze({
   handoffOpenSourceThread: "跳回源会话",
   handoffPreviewLabel: "交接上下文预览",
   handoffFailed: "上下文交接失败",
+  handbackTitle: "上下文交回",
+  handbackAction: "交回此对话",
+  handbackConfirm: "确认交回",
+  handbackOpen: "打开",
+  handbackUntitled: "未命名对话",
+  handbackLoading: "正在读取预览…",
+  handbackRetry: "重试",
+  handbackErrors: {
+    CONFLICT: "对话进展已变化，请重新读取预览后再确认。",
+    THREAD_BUSY: "对话正在处理其他操作，请稍后重试。",
+    RUNTIME_UNREACHABLE: "交回所需的数据暂时不可用，请稍后重试。",
+    THREAD_NOT_FOUND: "找不到要交回的对话，请重新打开会话。",
+    INVALID_ARGUMENT: "当前对话或所选范围无法交回，请重新查看预览。",
+    UNSUPPORTED: "当前宿主或智能体不支持这项交回操作。",
+    unknown: "暂时无法确认交回状态，请重试。",
+  },
+  handbackRebind: "同步换回群聊成员座位",
+  handbackRebindWatches: "同时把仍在运行的子任务通知转给此对话",
+  handbackWatchResult: (moved: number, inFlight: number, failed: number) =>
+    `子任务通知已转移 ${moved} 项，投递中 ${inFlight} 项，失败 ${failed} 项。`,
+  handbackPublished: "上下文已交回，通知或群聊更新尚未完成。",
+  handbackResume: "继续收尾",
+  handbackDismiss: "关闭",
+  handbackIssueReasons: {
+    inFlight: "通知已开始投递，收件人仍是来源对话。",
+    watchConflict: "这项订阅与目标对话的订阅冲突。",
+    watchUnknown: "宿主未能确认这项通知是否已转移。",
+    watchFailed: "未能转移这项通知，请检查来源对话的订阅。",
+    seatFailed: "未能换回这个席位，请核对群聊成员。",
+    seatRemote: "这是远程成员的席位，请在该群聊的协调宿主上手动换回。",
+    seatChanged: "群成员或席位绑定已变更，请核对当前席位。",
+    roomMissing: "这个群聊已不存在。",
+    alreadyMember: "目标对话已占用该群聊的另一个席位。",
+  },
+  handbackBanner: (title: string, agent: string) =>
+    `这段工作已交接给「${title}」${agent ? `（${agent}）` : ""}`,
+  handbackSent: (title: string) => `已交回「${title}」`,
+  handbackTurns: (included: number, omitted: number, legs?: number) =>
+    [legs === undefined ? "" : `${legs} 棒`, `${included} 轮`, omitted ? `省略 ${omitted} 轮` : ""]
+      .filter(Boolean)
+      .join(" · "),
 });
 
 export function rendererHarnessMessages(locale: RendererSettingsLocale): RendererHarnessMessages {

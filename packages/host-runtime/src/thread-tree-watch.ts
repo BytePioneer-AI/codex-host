@@ -33,6 +33,7 @@ const OFFICIAL_RETRY_BASE_MS = 5_000;
 const OFFICIAL_RETRY_MAX_MS = 300_000;
 
 export interface ThreadTreeHandoffEdgeInput {
+  readonly kind?: "handoff" | "return";
   readonly targetThreadId: string;
   readonly handoff: {
     readonly sourceThreadId: string;
@@ -48,7 +49,8 @@ export function limitTreeEdges(
   const ids = new Set<string>();
   const edges: Array<[string, string]> = [];
   const boundedDelegations: Array<[string, ThreadTreeDelegation]> = [];
-  const boundedHandoffs: Array<[string, { sourceThreadId: string; createdAtMs: number }]> = [];
+  const boundedHandoffs = new Map<string, ThreadTreeHandoffEdgeInput["handoff"]>();
+  const boundedReturns = new Map<string, ThreadTreeHandoffEdgeInput["handoff"]>();
   let truncated = false;
   const parentEntries = Object.entries(parents);
   const delegationTime = (id: string) =>
@@ -78,37 +80,41 @@ export function limitTreeEdges(
       boundedDelegations.push([child, { createdAtMs }]);
     }
   }
-  const sortedHandoffs = [...handoffs].sort(
-    (left, right) =>
-      right.handoff.createdAtMs - left.handoff.createdAtMs ||
-      String(left.targetThreadId).localeCompare(String(right.targetThreadId)),
-  );
-  const seenTargets = new Set<string>();
+  // Reverse insertion order first: if a target received two returns in one millisecond,
+  // the most recently registered return is the one projected in the tree.
+  const sortedHandoffs = [...handoffs]
+    .reverse()
+    .sort(
+      (left, right) =>
+        right.handoff.createdAtMs - left.handoff.createdAtMs ||
+        String(left.targetThreadId).localeCompare(String(right.targetThreadId)),
+    );
+  const seen = { handoff: new Set<string>(), return: new Set<string>() };
   for (const entry of sortedHandoffs) {
     const target = String(entry.targetThreadId);
     const source = String(entry.handoff.sourceThreadId);
+    const seenTargets = seen[entry.kind ?? "handoff"];
     if (!target || !source || target === source || seenTargets.has(target)) continue;
+    seenTargets.add(target);
     const added = Number(!ids.has(target)) + Number(!ids.has(source));
     if (ids.size + added > THREAD_TREE_MAX_NODES) {
       truncated = true;
       continue;
     }
-    seenTargets.add(target);
     ids.add(target);
     ids.add(source);
-    boundedHandoffs.push([
-      target,
-      {
-        sourceThreadId: source,
-        createdAtMs: Math.max(0, Math.trunc(entry.handoff.createdAtMs)),
-      },
-    ]);
+    const destination = entry.kind === "return" ? boundedReturns : boundedHandoffs;
+    destination.set(target, {
+      sourceThreadId: source,
+      createdAtMs: Math.max(0, Math.trunc(entry.handoff.createdAtMs)),
+    });
   }
   return {
     ids,
     parents: Object.fromEntries(edges),
     delegations: Object.fromEntries(boundedDelegations),
     handoffs: Object.fromEntries(boundedHandoffs),
+    handoffReturns: Object.fromEntries(boundedReturns),
     truncated,
   };
 }
@@ -291,7 +297,7 @@ export class ThreadTreeWatch {
       codexHome: string;
       tree: Pick<ThreadTree, "readWithDelegations">;
       repository: Pick<ExternalThreadRepository, "listSummaries"> &
-        Partial<Pick<ExternalThreadRepository, "listThreadHandoffs">>;
+        Partial<Pick<ExternalThreadRepository, "listThreadHandoffs" | "listHandoffLinks">>;
       events: ClientChannelEvents;
       shared?: SharedThreadBridge | undefined;
       externalOnly?: boolean | undefined;
@@ -565,11 +571,12 @@ export class ThreadTreeWatch {
       );
     }
     const structureEpoch = this.#structureEpoch;
-    const [{ parents: rawParents, delegations: rawDelegations }, records, storedHandoffs] =
+    const [{ parents: rawParents, delegations: rawDelegations }, records, storedHandoffs, links] =
       await Promise.all([
         this.options.tree.readWithDelegations(),
         this.options.repository.listSummaries(),
-        this.options.repository.listThreadHandoffs?.() ?? Promise.resolve([]),
+        this.options.repository.listThreadHandoffs?.() ?? [],
+        this.options.repository.listHandoffLinks?.() ?? [],
       ]);
     const external = new Map(records.map((record) => [String(record.hostThreadId), record]));
     const projectEdges = () =>
@@ -598,17 +605,23 @@ export class ThreadTreeWatch {
         !isDeletedExternalEndpoint(target, entry.handoff.targetHarnessId)
       );
     });
-    if (this.#owner?.handoffs) {
-      const seen = new Set(handoffRecords.map((entry) => String(entry.targetThreadId)));
-      for (const [target, info] of Object.entries(this.#owner.handoffs)) {
-        if (seen.has(target)) continue;
-        handoffRecords.push({
-          targetThreadId: target,
-          handoff: {
-            sourceThreadId: String(info.sourceThreadId),
-            createdAtMs: info.createdAtMs,
-          },
-        });
+    for (const link of links) {
+      if (link.kind === "handoff" && !link.provider) continue; // Native records above also carry Harness IDs.
+      handoffRecords.push({ kind: link.kind, targetThreadId: link.targetThreadId, handoff: link });
+    }
+    for (const [kind, owned] of [
+      ["handoff", this.#owner?.handoffs],
+      ["return", this.#owner?.handoffReturns],
+    ] as const) {
+      if (!owned) continue;
+      const local = new Set(
+        handoffRecords
+          .filter((entry) => (entry.kind ?? "handoff") === kind)
+          .map((entry) => entry.targetThreadId),
+      );
+      for (const [targetThreadId, handoff] of Object.entries(owned)) {
+        if (kind === "return" || !local.has(targetThreadId))
+          handoffRecords.push({ kind, targetThreadId, handoff });
       }
     }
     let bounded = limitTreeEdges(
@@ -737,6 +750,7 @@ export class ThreadTreeWatch {
       parents: bounded.parents,
       ...(Object.keys(bounded.delegations).length ? { delegations: bounded.delegations } : {}),
       handoffs: bounded.handoffs,
+      handoffReturns: bounded.handoffReturns,
       nodes,
       truncated: bounded.truncated,
     };

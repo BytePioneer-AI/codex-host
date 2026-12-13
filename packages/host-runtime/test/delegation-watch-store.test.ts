@@ -75,14 +75,19 @@ describe("FileDelegationWatchStore", () => {
   });
 
   it("leaves records of a running Runtime alone", async () => {
-    await new FileDelegationWatchStore(directory).save(watch("mine"));
-    await expect(new FileDelegationWatchStore(directory).adopt()).resolves.toEqual([]);
+    const other = new FileDelegationWatchStore(directory);
+    const marker = watch("mine", { state: "undeliverable", handoffNoticeRetry: "refused" });
+    await new FileDelegationWatchStore(directory).save(marker);
+    await expect(other.adopt()).resolves.toEqual([]);
+    await expect(other.read("mine")).resolves.toEqual(marker);
+    await expect(other.adopt()).resolves.toEqual([]);
     expect(await readdir(directory)).toEqual(["mine.json"]);
   });
 
   it.each([
     { title: "审查最近PR · 委派" },
     {},
+    { state: "undeliverable" as const, handoffNoticeRetry: "rejected-return" },
     {
       state: "pendingDelivery" as const,
       message: "合入了\n第二行",

@@ -4,6 +4,7 @@ import { mergeThreadListPages, listSortSeconds } from "./delegation-thread-list-
 import { jsonValueSchema } from "@codexhost/shared-contracts";
 import type { JsonObject } from "@codexhost/protocol-core";
 import type { SharedThreadBridge } from "./shared-thread-bridge.js";
+import { handoffRoutes, routeHandoff, type DelegationHandoffApi } from "./delegation-handoff.js";
 import {
   DelegationControlError,
   type DelegationControlApi,
@@ -19,6 +20,10 @@ const operations = [
   "listHarnessAccounts",
   "start",
   "send",
+  "handback",
+  "link",
+  "unlink",
+  "chain",
   "cancel",
   "read",
   "exportThread",
@@ -33,7 +38,9 @@ type SharedDelegationLookupApi = {
   delegationParent(input: { threadId: string }): Promise<string | null>;
   findDelegationByRequest(input: { requestId: string }): Promise<PersistedDelegationLookup | null>;
 };
-type OperationApi = Required<DelegationControlApi> & SharedDelegationLookupApi;
+type OperationApi = Required<DelegationControlApi> &
+  DelegationHandoffApi &
+  SharedDelegationLookupApi;
 
 /** The SSH catalog is a proxy; legacy records still use its local coordinator. */
 export function sharedDelegationRegistration(
@@ -165,6 +172,12 @@ export function sharedDelegationRegistration(
       }
     },
     send: (input) => thread("send", input),
+    handoffs: {
+      handback: (input) => call("handback", input),
+      link: (input) => call("link", input),
+      unlink: (input) => call("unlink", input),
+      chain: (input) => call("chain", input),
+    },
     cancel: (input) => thread("cancel", input),
     delegationParent: async (threadId) => {
       const localParent = await local.delegationParent?.(threadId);
@@ -196,6 +209,15 @@ export async function dispatchSharedDelegation(
   }
   try {
     const operation = params.operation as Operation;
+    if (
+      operation === "handback" ||
+      operation === "link" ||
+      operation === "unlink" ||
+      operation === "chain"
+    ) {
+      const value = await routeHandoff(api.handoffs, handoffRoutes[operation], params.input);
+      return { value: jsonValueSchema.parse(value) };
+    }
     if (operation === "delegationParent") {
       const threadId = (params.input as { threadId?: unknown }).threadId;
       if (typeof threadId !== "string" || !threadId)

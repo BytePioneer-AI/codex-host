@@ -275,6 +275,32 @@ it("exports a shared Thread through its same-Host owner instead of the legacy co
   });
 });
 
+it("registers a plugin handoff on the shared owner and reads it from the local CLI registry", async () => {
+  const { registry, sharedApi, sharedParent, ssh, store } = await setup();
+  const child = await sharedApi.start({
+    harnessId: "pi",
+    parentThreadId: sharedParent,
+    task: "Continue the review",
+  });
+  const sourceThreadId = hostThreadIdSchema.parse(sharedParent);
+  const targetThreadId = hostThreadIdSchema.parse(child.threadId);
+  const link = { sourceThreadId, targetThreadId, provider: "example-plugin", createdAtMs: 10 };
+  const api = registry.handoffs!;
+  await api.link(link);
+  expect(await store.listHandoffLinks()).toEqual([{ kind: "handoff", ...link }]);
+  expect(await ssh.mappingStore.listHandoffLinks()).toEqual([]);
+  await expect(api.chain({ threadId: sourceThreadId })).resolves.toMatchObject({
+    headThreadId: targetThreadId,
+    links: [{ kind: "handoff", ...link }],
+  });
+  await api.unlink({ targetThreadId, provider: link.provider });
+  await expect(api.chain({ threadId: sourceThreadId })).resolves.toEqual({
+    headThreadId: sourceThreadId,
+    threads: [{ threadId: sourceThreadId }],
+    links: [],
+  });
+});
+
 it("continues a shared child list through the Registry and rejects other cursor sources", async () => {
   const { registry, sharedApi, sshApi, sharedParent, legacyParent } = await setup();
   const children = await Promise.all(

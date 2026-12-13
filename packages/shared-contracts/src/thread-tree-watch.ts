@@ -35,6 +35,7 @@ export const threadTreeSnapshotSchema = z
     parents: z.record(hostThreadIdSchema, hostThreadIdSchema),
     delegations: z.record(hostThreadIdSchema, threadTreeDelegationSchema).optional(),
     handoffs: z.record(hostThreadIdSchema, threadTreeHandoffSchema).optional(),
+    handoffReturns: z.record(hostThreadIdSchema, threadTreeHandoffSchema).optional(),
     nodes: z.record(hostThreadIdSchema, threadTreeNodeSchema),
     truncated: z.boolean(),
   })
@@ -43,13 +44,15 @@ export const threadTreeSnapshotSchema = z
     "Too many Thread tree nodes",
   )
   .refine(
-    ({ parents, handoffs, nodes }) =>
+    ({ parents, handoffs, handoffReturns, nodes }) =>
       Object.entries(parents).every(
         ([child, parent]) => Object.hasOwn(nodes, child) && Object.hasOwn(nodes, parent),
       ) &&
-      Object.entries(handoffs ?? {}).every(
-        ([target, { sourceThreadId }]) =>
-          Object.hasOwn(nodes, target) && Object.hasOwn(nodes, sourceThreadId),
+      [handoffs, handoffReturns].every((edges) =>
+        Object.entries(edges ?? {}).every(
+          ([target, { sourceThreadId }]) =>
+            Object.hasOwn(nodes, target) && Object.hasOwn(nodes, sourceThreadId),
+        ),
       ),
     "Missing Thread tree node",
   )

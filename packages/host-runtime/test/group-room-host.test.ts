@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -34,6 +35,8 @@ import {
   LEGACY_MAX_GROUP_AGENT_HOPS,
   ROLES_SAVE_METHOD,
   THREAD_HANDOFF_METHOD,
+  THREAD_HANDOFF_RETURN_METHOD,
+  THREAD_HANDOFF_RETURN_PREVIEW_METHOD,
   clientWorkspaceSnapshotSchema,
   formatGroupMemberMentionLink,
   groupsAddMemberResultSchema,
@@ -59,9 +62,11 @@ import {
   hostItemIdSchema,
   hostThreadIdSchema,
   hostTurnIdSchema,
+  remotePeerHostIdSchema,
   resolveGroupMaxAgentHops,
   rolesSaveResultSchema,
   threadHandoffResultSchema,
+  threadHandoffReturnResultSchema,
   type ClientChannelEvent,
   type JsonObject,
 } from "@codexhost/shared-contracts";
@@ -90,6 +95,7 @@ import {
 } from "../src/group-turn-text.js";
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import {
+  completePiTurn,
   createFixture,
   messageParams,
   readJsonLine,
@@ -4479,6 +4485,69 @@ it("auto-rebinds group members on cross-harness handoff, delivers role + handoff
   expect((await fixture.mappingStore.getThread(handedOff.threadId))?.pendingInjectedText).toEqual([
     "PRIVATE 1:1 SECRET",
   ]);
+
+  const elsewhere = groupsCreateResultSchema.parse(
+    await call(GROUPS_CREATE_METHOD, {
+      title: "Other Room",
+      defaultCwd: "/synthetic",
+      members: [
+        { kind: "existing", threadId: worker.threadId, displayName: "Original" },
+        { kind: "existing", threadId: handedOff.threadId, displayName: "Relay" },
+      ],
+    }),
+  ).room;
+  const privateBefore = "Private note queued before return";
+  const privateAfter = "Private note queued after return";
+  await fixture.mappingStore.appendPendingInjectedText(worker.threadId, [privateBefore]);
+  const returned = threadHandoffReturnResultSchema.parse(
+    await call(THREAD_HANDOFF_RETURN_METHOD, {
+      sourceThreadId: handedOff.threadId,
+      targetThreadId: worker.threadId,
+      rebindGroupMembers: true,
+    }),
+  );
+  expect(returned.reboundGroups).toMatchObject([
+    { roomId: room.roomId, memberId: worker.memberId },
+  ]);
+  expect(returned.groupRebindFailures).toBeUndefined();
+  const otherSeats = groupsGetResultSchema.parse(
+    await call(GROUPS_GET_METHOD, { roomId: elsewhere.roomId }),
+  ).room!.members;
+  expect(otherSeats.map((member) => member.threadId)).toEqual([
+    worker.threadId,
+    handedOff.threadId,
+  ]);
+  await fixture.mappingStore.appendPendingInjectedText(worker.threadId, [privateAfter]);
+  const wakeOriginal = async (roomId: string, name: string, memberId: string) => {
+    await post(roomId, `${formatGroupMemberMentionLink(name, memberId)} continue`);
+    const turn = await started(worker.threadId);
+    const session = piAdapter.sessions[0]!;
+    session.appendText("Reviewed");
+    session.succeedTurn();
+    await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turn));
+    await vi.waitFor(async () => expect((await read(roomId)).at(-1)?.content).toBe("Reviewed"));
+    const history = await session.readSnapshot();
+    if (!history.ok) throw new Error(history.error.message);
+    return history.value.turns.at(-1)?.input[0]?.text ?? "";
+  };
+  const otherInput = await wakeOriginal(elsewhere.roomId, "Original", otherSeats[0]!.memberId);
+  expect(otherInput).not.toContain(returned.handoffReturn.preview);
+  expect(otherInput).not.toContain(privateBefore);
+  expect(otherInput).not.toContain(privateAfter);
+  const authorized = await wakeOriginal(room.roomId, "WorkerW", worker.memberId);
+  expect(authorized).toContain(returned.handoffReturn.preview);
+  expect(authorized).not.toContain(privateBefore);
+  expect(authorized).not.toContain(privateAfter);
+  expect((await fixture.mappingStore.getThread(worker.threadId))?.pendingInjectedText).toEqual([
+    privateBefore,
+    privateAfter,
+  ]);
+  await fixture.mappingStore.appendPendingInjectedText(worker.threadId, [
+    returned.handoffReturn.preview,
+  ]);
+  expect(await wakeOriginal(room.roomId, "WorkerW", worker.memberId)).not.toContain(
+    returned.handoffReturn.preview,
+  );
 });
 
 it("auto-rebinds a group member handed off to official Codex and lets the Codex seat reply in the group", async () => {
@@ -4858,6 +4927,142 @@ it("reports explicit groupRebindFailures while preserving the created target Thr
   expect(blankHandedOff.groupRebindFailures?.[0]?.message.trim().length).toBeGreaterThan(0);
 });
 
+it.each([true, false])(
+  "previews and rebinds only local former seats when peers share Thread IDs (local seat: %s)",
+  async (hasLocalSeat) => {
+    const { fixture, call, create } = await setup();
+    const original = hostThreadIdSchema.parse(
+      await startExternalThread(fixture, "codexhost/pi-native", 1, { cwd: "/original-workspace" }),
+    );
+    const successor = hostThreadIdSchema.parse(
+      await startExternalThread(fixture, "codexhost/pi-native", 2, { cwd: "/successor-workspace" }),
+    );
+    await fixture.mappingStore.linkThreadHandoff({
+      sourceThreadId: original,
+      targetThreadId: successor,
+      createdAtMs: 1,
+      provider: "example-plugin",
+    });
+    await completePiTurn(fixture, successor, 3, 1);
+    const room = await create([{ kind: "existing", threadId: successor, displayName: "Local" }]);
+    const local = { ...room.members[0]!, formerThreadIds: [original], cwd: "/successor-workspace" };
+    const remote = {
+      ...local,
+      memberId: randomUUID(),
+      displayName: "Remote",
+      handle: "remote",
+      hostId: remotePeerHostIdSchema.parse("remote-peer:example"),
+    };
+    const other = {
+      ...remote,
+      memberId: randomUUID(),
+      displayName: "Other",
+      handle: "other",
+      threadId: original,
+      formerThreadIds: [],
+    };
+    await fixture.mappingStore.saveGroupRoom({
+      ...room,
+      members: [remote, other, ...(hasLocalSeat ? [local] : [])],
+    });
+    const params = { sourceThreadId: successor, targetThreadId: original };
+    expect.soft(await call(THREAD_HANDOFF_RETURN_PREVIEW_METHOD, params)).toMatchObject({
+      canRebindGroupMembers: hasLocalSeat,
+    });
+    const result = threadHandoffReturnResultSchema.parse(
+      await call(THREAD_HANDOFF_RETURN_METHOD, { ...params, rebindGroupMembers: true }),
+    );
+    expect(result.reboundGroups?.map((group) => group.memberId) ?? []).toEqual(
+      hasLocalSeat ? [local.memberId] : [],
+    );
+    expect.soft(result.groupRebindFailures).toEqual([
+      expect.objectContaining({
+        roomId: room.roomId,
+        memberId: remote.memberId,
+        code: "REMOTE_MEMBER",
+        message: expect.stringMatching(/remote/i),
+      }),
+    ]);
+    const saved = (await fixture.mappingStore.getGroupRoom(room.roomId))!.members;
+    expect(saved.slice(0, 2)).toEqual([remote, other]);
+    if (hasLocalSeat)
+      expect(saved[2]).toMatchObject({
+        memberId: local.memberId,
+        threadId: original,
+        cwd: "/original-workspace",
+        formerThreadIds: [successor],
+        handbackInjection: expect.any(Number),
+      });
+  },
+);
+
+it.each(["local", "peer"])(
+  "reports a selected handback seat that was manually rebound to a %s Thread before its room lock",
+  async (destination) => {
+    const { fixture, create } = await setup();
+    const room = await create([{ kind: "harness", harnessId: "pi", displayName: "Reader" }]);
+    const seat = room.members[0]!;
+    const source = hostThreadIdSchema.parse("successor");
+    const alternate = hostThreadIdSchema.parse("manual-choice");
+    const harnessId = harnessIdSchema.parse("pi");
+    const roomLocks = new Map<string, Promise<unknown>>();
+    const host = new GroupRoomHost({
+      store: fixture.mappingStore,
+      roomLocks,
+      getRole: async () => null,
+      getThread: async (threadId) => ({ threadId, harnessId }),
+      getRemoteThread: async (_hostId, threadId) => ({ threadId, harnessId }),
+      createThread: async () => {
+        throw new Error("Unexpected thread creation");
+      },
+      startTurn: async () => null,
+      activeTurn: () => null,
+      changed: () => {},
+      diagnose: () => {},
+    });
+    try {
+      const binding = { roomId: room.roomId, memberId: seat.memberId };
+      await host.rebindMember({ ...binding, threadId: source });
+      const held = Promise.withResolvers<void>();
+      roomLocks.set(room.roomId, held.promise);
+      const manual = host.rebindMember(
+        destination === "local"
+          ? { ...binding, threadId: alternate }
+          : {
+              ...binding,
+              threadId: source,
+              hostId: remotePeerHostIdSchema.parse("remote-peer:example"),
+            },
+      );
+      const manualLock = roomLocks.get(room.roomId);
+      const handback = host.rebindThreadsForHandoff({
+        sourceThreadId: source,
+        targetThread: { threadId: seat.threadId, harnessId },
+        returnToFormerSeat: true,
+        handbackInjection: 7,
+      });
+      try {
+        await vi.waitFor(() => expect(roomLocks.get(room.roomId)).not.toBe(manualLock));
+      } finally {
+        held.resolve();
+      }
+      await manual;
+      const result = await handback;
+      expect(result).toMatchObject({
+        reboundGroups: [],
+        failures: [
+          { ...binding, code: "SEAT_CHANGED", message: expect.stringMatching(/seat changed/i) },
+        ],
+      });
+      const saved = (await host.get({ roomId: room.roomId })).room?.members[0];
+      expect(saved?.threadId).toBe(destination === "local" ? alternate : source);
+      expect(saved?.handbackInjection).toBeUndefined();
+    } finally {
+      host.close();
+    }
+  },
+);
+
 it("does not rebind a replacement seat in expectedGroupMember's room and pauses source wakes during handoff guard", async () => {
   const { fixture, create } = await setup();
   const roomA = await create(
@@ -4966,6 +5171,7 @@ it("does not rebind a replacement seat in expectedGroupMember's room and pauses 
     expect(outcome.failures[0]).toMatchObject({
       roomId: roomA.roomId,
       memberId: seatA1.memberId,
+      code: "SEAT_CHANGED",
     });
 
     const latestRoomA = (await host.get({ roomId: roomA.roomId })).room!;

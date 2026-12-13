@@ -64,3 +64,24 @@ export function createRendererRequestSender(
     }
   };
 }
+
+/** One pending retry per live reader, with a capped delay during a prolonged disconnect. */
+export function createRendererReadRetry() {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let delay = 1_000;
+  return {
+    schedule(read: () => void) {
+      if (timer !== undefined) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        read();
+      }, delay);
+      delay = Math.min(30_000, delay * 2);
+    },
+    reset() {
+      clearTimeout(timer);
+      timer = undefined;
+      delay = 1_000;
+    },
+  };
+}

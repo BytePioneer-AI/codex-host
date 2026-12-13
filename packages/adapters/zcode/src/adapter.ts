@@ -1,3 +1,4 @@
+import { ZcodeAccountQuota } from "./account-quota.js";
 import { createZcodeUsageStatistics } from "./usage-statistics.js";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -89,8 +90,25 @@ export class ZcodeAdapter implements HarnessAdapter {
   #verifier: ZcodeVerifier | undefined;
   #prewarmed = false;
   readonly usageStatistics: ReturnType<typeof createZcodeUsageStatistics>;
+  readonly #accountQuota: ZcodeAccountQuota;
   constructor(readonly options: ZcodeAdapterOptions = {}) {
     this.usageStatistics = createZcodeUsageStatistics(options.environment ?? process.env);
+    this.#accountQuota = new ZcodeAccountQuota({
+      environment: options.environment ?? process.env,
+      ...(options.app ? { app: options.app } : {}),
+    });
+  }
+  inspectAccounts() {
+    return this.#closed ? Promise.resolve([]) : this.#accountQuota.inspectAccounts();
+  }
+  async inspectAccount() {
+    return (await this.inspectAccounts())[0] ?? null;
+  }
+  credits() {
+    return this.#closed ? null : this.#accountQuota.credits();
+  }
+  refreshCredits() {
+    return this.#closed ? Promise.resolve(null) : this.#accountQuota.refreshCredits();
   }
   #sharedVerifier = (appVersion: string) =>
     (this.#verifier ??= (this.options.createVerifier ?? createZcodeVerifier)({
@@ -367,6 +385,7 @@ export class ZcodeAdapter implements HarnessAdapter {
   }
   async close() {
     this.#closed = true;
+    this.#accountQuota.close();
     this.#inspectedModels.clear();
     await Promise.all([...this.#sessions].map((session) => session.close()));
     await Promise.all([...this.#transports].map((transport) => transport.close()));

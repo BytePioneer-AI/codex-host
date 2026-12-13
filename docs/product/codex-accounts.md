@@ -40,7 +40,7 @@ ChatGPT 登录的 Codex 订阅额度耗尽时，Desktop 在 Renderer 中用两�
 
 ## 其他 Harness 的只读账号额度
 
-统一列表中展示 Grok Build、agy（Antigravity）、Claude Code、Cursor、Devin、Kimi Code、Qoder、DeepSeek Harness（DSH）和 Pi 当前原生认证可读取的真实额度或预付费余额。导入 Pi 的入口位于账号信息下方，不单独占列；原生管理边界保留在账号信息的说明中。这不是多账号管理：不提供添加、删除、切换、设为默认或重置卡操作，也不修改 Codex 当前账号。搜索和已用/剩余切换作用于所有行，刷新按钮重新查询两类额度。各 Harness 独立并行查询，任一有效结果返回后立即显示，不等待其他 Harness；全局刷新期间同样逐项恢复。
+统一列表中展示 Grok Build、agy（Antigravity）、Claude Code、Cursor、Devin、Kimi Code、Qoder、DeepSeek Harness（DSH）、ZCode 和 Pi 当前原生认证可读取的真实额度或预付费余额。导入 Pi 的入口位于账号信息下方，不单独占列；原生管理边界保留在账号信息的说明中。这不是多账号管理：不提供添加、删除、切换、设为默认或重置卡操作，也不修改 Codex 当前账号。搜索和已用/剩余切换作用于所有行，刷新按钮重新查询两类额度。各 Harness 独立并行查询，任一有效结果返回后立即显示，不等待其他 Harness；全局刷新期间同样逐项恢复。
 
 - 仅在返回有效额度窗口或预付费余额时显示账号。API Key 或第三方 Provider 不自动代表存在套餐额度；未登录、无可用数据或查询失败时不显示占位行。Host 按 Harness 缓存完成的账号检查结果 15 秒，关闭后立即重开设置页可复用该短期结果；工具栏「刷新额度」显式绕过缓存，刷新后不复用上一份账号额度，避免退出或改变认证后展示旧账号。缓存被强制刷新后（工具栏「刷新额度」，或 CLI 的 `codexhost harness account list --refresh` / `codexhost harness recycle --refresh-account`），Host 向已连接的 Desktop 与 Web 发送 `codexhost/harness/accounts/changed`；已打开的账号页静默补拉一次：不清空已展示的列表、不显示刷新态、请求不传 `refresh: true`，也不允许刷新原生凭据；整个读取失败时保留已展示的列表，单个 Harness 检查失败时沿用既有规则移除该 Harness 的行，不展示过期身份。普通读取（复用缓存或缓存过期后的静默重查）不发通知，因此通知不会引发下一次强制探测；关闭设置页后不再补拉。
 - 左侧展示各 Harness/供应商的产品 Logo；主标题优先显示邮箱或可识别名称，Harness 名称和套餐作为次级信息。没有账号身份时以 Harness 名称为主标题，不重复名称或显示「当前登录账号」，不会猜测邮箱。邮箱按列宽省略，悬停可查看完整身份。不记录或展示账号快照更新时间；原型中的示例套餐不作为真实数据来源。预付费余额没有套餐上限或重置时间，因此只显示 Provider 返回的金额和币种，不编造百分比。
@@ -51,6 +51,7 @@ ChatGPT 登录的 Codex 订阅额度耗尽时，Desktop 在 Renderer 中用两�
 - agy 执行原生 `usage --output-format stream-json`（CLI 1.5.22+），由 CLI 静默认证并展示实际模型组与窗口。认证或网络失败、旧版 CLI 不支持该子命令时，额度读取失败并沿用缓存与退避规则，不回退到可能打开浏览器授权页的 `--print=/usage`；登录仍由用户在原生 CLI 中发起。当前该输出不提供账号邮箱或套餐，以 Harness 名称为主标题。agy Thread 的输入框额度以当前模型所属的模型组为主额度（模型 ID 首段如 `claude`、`gpt`、`gemini` 出现在组名中即归属该组），其他组作为附属窗口保留；切换模型后立即更新，无匹配组时回退到账号级排序。
 - Claude Code 使用 Agent SDK 0.3.220 的 `usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET()` 主动查询，并通过 `accountInfo()` 读取身份。仅投影 `rate_limits_available` 为真且有效的套餐窗口，包括原生返回的模型独立窗口；不将 session Token、会话花费或额外用量金额混为额度百分比。当前不展示 `extra_usage` 金额。旧 SDK/CLI 不支持该实验性操作时不展示。
 - Claude Code 配置了非官方 HTTP(S) `ANTHROPIC_BASE_URL` 与 `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY`（读取进程环境及 `$CLAUDE_CONFIG_DIR/settings.json` 的 `env`，`settings.json` 优先）时，会向该站点自己的 origin 发起只读查询（不向官方 Anthropic 域名发送，也不跟随重定向）：供应商主机为 `open.bigmodel.cn` 或 `api.z.ai`（智谱）时改查该站点自己的 `GET /api/monitor/usage/quota/limit`（`Authorization` 使用原始 Key 不带 Bearer，投影 Coding Plan 的 5 小时窗口与周窗口、月度工具调用次数；`success: false` 或无有效窗口视为空），并跳过座位与 Key 配额端点；其余站点优先读取 `GET /quota-api/seats`（`object: "key_seats"`，最多投影八个绑定号及其 5 小时/7 天/模型独立窗口），无绑定号或接口不可用时回退到 `GET /v1/me/quota`（`object: "api_key_quota"`，仅在存在明确正数美元上限时投影窗口百分比或剩余美元余额，不限额、已过期或响应格式不符时不展示）。命中自定义 Provider 额度时直接返回，不再额外启动短命 Claude CLI 进程；对话框额度胶囊同步复用同一缓存，最多每 60 秒按需刷新一次。超时、网络/流断连、HTTP 408/429/5xx 等瞬态失败不会锁死冷启动种子，也不会触发原生 SDK 回退，而是按退避间隔（15s → 30s → 60s）自动重试；仅在站点与凭据身份未变时保留对话框已有额度/余额缓存，若配置已切换为其他站点或凭据则先清空旧账号缓存再退避；设置页显式查询遇到瞬态失败仍返回空列表，不展示过期账号行。未配置自定义站点，或确认返回空额度／非瞬态错误（如 401/404、不限额或已过期）时，按既有规则清空旧缓存（冷启动与显式检查时回退到原生 SDK 查询，后台定时刷新继续按 60 秒间隔重查）。
+- ZCode 同时报告 Start Plan 与当前个人 Coding Plan 两种原生用量，各为一行。Start Plan 复用权益判定的余额接口，按每条授予的已用 / 总 Token 数展示窗口（最紧缺的在前）；一次性授予的截止时间不是周期重置，不显示重置倒计时。个人 Coding Plan 只在 Desktop 当前选择为该家族个人套餐时，用其旧版 API Key 或项目令牌向该家族业务域名的配额接口查询 5 小时池、周池与月度工具调用，响应后复核账号身份；`enc:v2:os:` 凭据只复用本 Host 进程已缓存的系统密钥，不主动弹钥匙串。设置页新鲜查询与对话框额度胶囊（60 秒冷却缓存）复用同一编排，不发起模型 Turn，不写回凭据。细节见 [ZCode Adapter](../harnesses/zcode/zcode-harness-integration.md#账号用量显示)。
 - 查询不需要已有 Thread，不发起 Model Turn；Claude SDK 检查使用空输入流、无工具且不持久化 Session，并在成功、失败、超时后关闭检查进程。Broker 路径转发同一个只读能力。
 
 公共数据链路是 `HarnessAdapter.inspectAccount()` / `inspectAccounts()` → `codexhost/harness/accounts/sources` / `codexhost/harness/accounts/inspect` → 设置页；旧 Host 仍可回退到聚合的 `codexhost/harness/accounts/list`。`inspectAccounts()` 只用于一个 Harness 同时报告多个 Billing Source，兼容字段 `account` 始终保留第一项。渐进式与聚合路由共享同一份按 Harness 的 15 秒缓存和在途请求；允许与禁止刷新凭据的读取分别缓存，禁止方可以读到允许方强制刷新后的快照，反之不成立。账号快照只有可展示身份、套餐、额度或余额，无凭据、原生路径或原始 SDK 对象；Host 不直接依赖具体 Adapter。仅查询当前 Host 已加载插件，单插件失败或超时不会阻断其他账号的返回与展示。
@@ -101,6 +102,7 @@ SSH 维持远端原生单账号，不传输本地凭据。
 - `packages/renderer-extension/src/settings/account-privacy.ts`：邮箱中间位遮挡。
 - `packages/renderer-extension/src/settings/accounts-usage.ts`：额度窗口分列、额外具名额度和重置卡详情。
 - `packages/renderer-extension/src/settings/accounts-reset-time.ts`：紧凑重置时间与页面本地倒计时。
+- `packages/adapters/zcode/src/account-quota.ts`：ZCode Start Plan 与个人 Coding Plan 的只读账号用量查询、合并与缓存。
 - `packages/renderer-extension/src/settings/harness-accounts.ts`：其他 Harness 只读账号查询状态。
 - `packages/host-runtime/src/harness-accounts.ts`：公共只读账号聚合与校验。
 - `packages/shared-contracts/src/harness-accounts.ts`：浏览器安全的只读快照与请求契约。

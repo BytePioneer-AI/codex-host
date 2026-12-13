@@ -5,6 +5,7 @@ import {
 } from "@codexhost/harness-adapter";
 import { createPiUsageStatistics } from "./pi-usage-statistics.js";
 import { fetchPiAccounts } from "./account-balance.js";
+import { createPiAuthCapability } from "./pi-auth.js";
 import { createPiCredentialImports } from "./pi-credential-imports.js";
 import { PI_FAST_COMMAND, supportsPiFastModel } from "./pi-fast-mode.js";
 import { persistEmptyPiSession, readPiEmptySessionConfiguration } from "./pi-empty-session.js";
@@ -16,6 +17,7 @@ import {
   HarnessOutputChannel,
   validateHostQuestionResponse,
   type HarnessAdapter,
+  type HarnessAuthCapability,
   type HarnessCredentialImports,
   type HarnessCommandAccepted,
   type HarnessCommandCapability,
@@ -2543,6 +2545,7 @@ export class PiAdapter implements HarnessAdapter {
     },
   };
   readonly usageStatistics: ReturnType<typeof createPiUsageStatistics>;
+  readonly auth: HarnessAuthCapability;
   readonly sessionImport = Object.freeze({
     listCandidates: async () => {
       const result = await this.#importScope.read((signal) => this.#importIndex.list(signal));
@@ -2578,10 +2581,14 @@ export class PiAdapter implements HarnessAdapter {
     },
   ) {
     const imports = createPiCredentialImports(options);
-    const updateCatalog = async (operation: Promise<void>): Promise<void> => {
-      await operation;
+    const invalidateInspection = (): void => {
       this.#inspectionCache.clear();
       this.#inspectionInFlight.clear();
+      this.#thinkingSelectionSupported = null;
+    };
+    const updateCatalog = async (operation: Promise<void>): Promise<void> => {
+      await operation;
+      invalidateInspection();
     };
     this.credentialImports = {
       providers: imports.providers,
@@ -2591,6 +2598,12 @@ export class PiAdapter implements HarnessAdapter {
       reimport: (name, credential) => updateCatalog(imports.reimport(name, credential)),
       remove: (name) => updateCatalog(imports.remove(name)),
     };
+    this.auth = createPiAuthCapability({
+      ...(options.command ? { command: options.command } : {}),
+      ...(options.environment ? { environment: options.environment } : {}),
+      credentialImports: this.credentialImports,
+      onMutated: invalidateInspection,
+    });
     this.#createTransport = dependencies.createTransport;
     this.#environment = options.environment ?? process.env;
     this.#importIndex = new PiSessionImportIndex({ ...process.env, ...options.environment });
@@ -2622,15 +2635,15 @@ export class PiAdapter implements HarnessAdapter {
       };
     }
     const cwd = resolvePiInspectCwd(input.cwd);
-    const inFlight = this.#inspectionInFlight.get(cwd);
     if (input.refresh) {
       this.#inspectionCache.clear();
       this.#inspectionInFlight.clear();
-      if (inFlight) this.#inspectionInFlight.set(cwd, inFlight);
+    } else {
+      const inFlight = this.#inspectionInFlight.get(cwd);
+      if (inFlight) return inFlight;
+      const cached = this.#inspectionCache.get(cwd);
+      if (cached) return cached;
     }
-    if (inFlight) return inFlight;
-    const cached = this.#inspectionCache.get(cwd);
-    if (cached) return cached;
 
     const inspection = this.#inspectCwd(cwd).then((result) => {
       if (result.status === "ready" && this.#inspectionInFlight.get(cwd) === inspection) {
@@ -3090,6 +3103,7 @@ export class PiAdapter implements HarnessAdapter {
   close(): Promise<void> {
     if (!this.#closePromise) {
       this.#closePromise = Promise.all([
+        Promise.resolve(this.auth.dispose?.()),
         this.#importScope.close(),
         ...[...this.#inspections].map((transport) => transport.close()),
         ...[...this.#sessions].map((session) => session.close()),

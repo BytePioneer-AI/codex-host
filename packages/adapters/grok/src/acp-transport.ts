@@ -417,8 +417,10 @@ function transportEvent(
 
 export function grokHomeDir(options: Pick<GrokAcpTransportOptions, "environment">): string {
   const environment = { ...process.env, ...options.environment };
-  const home = environment.HOME ?? environment.USERPROFILE ?? os.homedir();
-  return environment.GROK_HOME ?? path.join(home, ".grok");
+  const explicit = environment.GROK_HOME?.trim();
+  if (explicit) return explicit;
+  const home = environment.HOME?.trim() || environment.USERPROFILE?.trim() || os.homedir();
+  return path.join(home, ".grok");
 }
 
 export function grokNativeSessionDirectory(
@@ -841,15 +843,19 @@ export class GrokAcpTransport {
       environment: this.#options.environment ?? process.env,
     });
     const invocation = grokInvocation(executable, process.platform, this.#startupModelId);
+    const mergedEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      ...this.#options.environment,
+      RUST_LOG: grokPermissionLogFilter(
+        this.#options.environment?.RUST_LOG ?? process.env.RUST_LOG,
+      ),
+    };
+    for (const [key, value] of Object.entries(mergedEnv)) {
+      if (value === undefined) delete mergedEnv[key];
+    }
     const child = spawn(invocation.command, invocation.arguments, {
       cwd: this.#options.cwd,
-      env: {
-        ...process.env,
-        ...this.#options.environment,
-        RUST_LOG: grokPermissionLogFilter(
-          this.#options.environment?.RUST_LOG ?? process.env.RUST_LOG,
-        ),
-      },
+      env: mergedEnv,
       detached: process.platform !== "win32",
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,

@@ -62,6 +62,9 @@ export default defineConfig({
   root,
   test: {
     environment: "node",
+    // Allow explicit `?raw` CSS text imports (e.g. renderer-extension stylesheet regression tests)
+    // without enabling full CSS/PostCSS processing for regular `.css` imports.
+    css: { include: [/[?&]raw(?:&|$)/u] },
     include: vitestInclude,
     // Imported DSH packages expose their TypeScript sources; Vite must transform
     // them instead of handing them to Node's native loader.

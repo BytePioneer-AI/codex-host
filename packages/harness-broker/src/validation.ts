@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import {
+  harnessAuthParamsSchema,
   harnessConfigurationStateSchema,
   harnessSessionImportCandidateSchema,
   harnessSessionImportIdSchema,
@@ -91,6 +92,8 @@ export const brokerInspectInputSchema = z
     purpose: z.literal("availability").optional(),
   })
   .strict();
+
+export const brokerAuthHandleParamsSchema = harnessAuthParamsSchema;
 
 export const brokerNormalizeStoredModelRefSchema = z.strictObject({
   ref: harnessModelRefSchema,
@@ -237,6 +240,8 @@ export const harnessErrorSchema = z
       "notInstalled",
       "unavailable",
       "authenticationRequired",
+      "configurationRequired",
+      "credentialAccessRequired",
       "rateLimited",
       "quotaExhausted",
       "sessionNotFound",

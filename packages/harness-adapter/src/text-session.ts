@@ -1,4 +1,5 @@
 import type { HarnessUsageStatisticsCapability } from "./usage-statistics.js";
+import type { HarnessAuthCapability } from "./auth.js";
 import type {
   HarnessAccountSnapshot,
   AccountBalanceSnapshot,
@@ -30,6 +31,8 @@ import type { HarnessSessionUsageCapability } from "./session-usage.js";
 import type { HarnessCredentialExport, HarnessCredentialImports } from "./credential-imports.js";
 
 export type {
+  HarnessAuthParams,
+  HarnessAuthStatus,
   HarnessInspection,
   HarnessModel,
   HarnessModelCatalog,
@@ -783,6 +786,8 @@ export interface ReadThreadSnapshotInput {
   environment?: Record<string, string | undefined>;
 }
 
+export type { HarnessAuthCapability } from "./auth.js";
+
 export interface HarnessAdapter {
   /** Native CLI version checks and explicit updates. Never updates the Host plugin,
    * starts a model Turn, or restarts existing Sessions. Commands are Adapter-owned.
@@ -795,6 +800,7 @@ export interface HarnessAdapter {
   install?(): Promise<void>;
   readonly credentialExport?: HarnessCredentialExport;
   readonly credentialImports?: HarnessCredentialImports;
+  readonly auth?: HarnessAuthCapability;
   readonly harnessId: HarnessId;
   /**
    * Budget the Host grants one `purpose: "availability"` probe of this Harness.

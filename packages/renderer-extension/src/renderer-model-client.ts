@@ -266,10 +266,16 @@ import {
   credentialImportsParamsSchema,
   credentialImportsResultSchema,
   HARNESS_ACCOUNTS_CHANGED_METHOD,
+  HARNESS_AUTH_METHOD,
+  HARNESS_AUTH_MUTATION_TIMEOUT_MS,
   harnessAccountsChangedSchema,
+  harnessAuthParamsSchema,
+  harnessAuthStatusSchema,
   type CredentialImportsRequest,
   type CredentialImportsResult,
   type HarnessAccountsChanged,
+  type HarnessAuthParams,
+  type HarnessAuthStatus,
 } from "@codexhost/shared-contracts";
 
 export { HARNESS_ACCOUNTS_CHANGED_METHOD };
@@ -504,6 +510,7 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
     request: CredentialImportsRequest,
     targetHarnessId?: string,
   ): Promise<CredentialImportsResult>;
+  harnessAuth?(params: HarnessAuthParams): Promise<HarnessAuthStatus>;
   listCodexAccounts(): Promise<CodexAccountListResult>;
   refreshCodexAccounts(): Promise<CodexAccountListResult>;
   subscribeCodexAccounts?(listener: (state: CodexAccountChanged) => void): () => void;
@@ -1420,6 +1427,20 @@ export function createRendererModelClient(
           credentialImportsParamsSchema.parse({ request, targetHarnessId }),
         ),
       );
+    },
+    async harnessAuth(params: HarnessAuthParams): Promise<HarnessAuthStatus> {
+      const parsed = harnessAuthParamsSchema.parse(params);
+      const isReadOnly =
+        parsed.action === "status" ||
+        parsed.action === "loginStatus" ||
+        parsed.action === "loginCancel";
+      const result = isReadOnly
+        ? await manager.sendRequest(HARNESS_AUTH_METHOD, parsed)
+        : await manager.sendRequest(HARNESS_AUTH_METHOD, parsed, {
+            priority: "interactive",
+            timeoutMs: HARNESS_AUTH_MUTATION_TIMEOUT_MS,
+          });
+      return harnessAuthStatusSchema.parse(result);
     },
     async listHarnessAccounts(
       input: HarnessAccountListParams = {},

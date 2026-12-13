@@ -12,11 +12,16 @@ export const HARNESS_BROKER_SESSION_IMPORT_PAGE_SIZE = 100;
 export const HARNESS_BROKER_IDLE_TIMEOUT_MS = 60 * 60 * 1000;
 /** Error code for a request the broker refused unprocessed because it is exiting. */
 export const HARNESS_BROKER_RETIRING_ERROR_CODE = "brokerRetiring";
+/** Error code when an external native client conflicts with a live credential swap. */
+export const HARNESS_BROKER_EXTERNAL_CLIENT_CONFLICT_ERROR_CODE = "externalClientConflict";
 
 export const harnessBrokerMethodSchema = z.enum([
   "adapter.inspect",
   "adapter.normalizeStoredModelRef",
   "adapter.inspectAccount",
+  "adapter.inspectAccounts",
+  "adapter.auth.handle",
+  "adapter.auth.preflightMutation",
   "adapter.credits",
   "adapter.open",
   "adapter.sessionImport.list",

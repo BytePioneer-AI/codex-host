@@ -692,6 +692,65 @@ export class ExternalThreadRuntime {
     });
   }
 
+  /**
+   * Interrupt any running Turns and detach all loaded Sessions for one external Harness so an
+   * account switch or active sign-out takes effect immediately without leaving old CLI processes
+   * pinned to prior credentials. Persisted Thread records remain intact for transparent resume.
+   */
+  async interruptAndReleaseHarnessSessions(
+    harnessId: ExternalHarnessId,
+    onInterruptTurn?: (threadId: StoredThreadRecordV1["hostThreadId"], turnId: HostTurnId) => void,
+  ): Promise<{ readonly interruptedTurnCount: number; readonly releasedSessionCount: number }> {
+    const targets = [...this.#threads.values()].filter((thread) => thread.harnessId === harnessId);
+    if (targets.length === 0) {
+      return { interruptedTurnCount: 0, releasedSessionCount: 0 };
+    }
+    let interruptedTurnCount = 0;
+    let releasedSessionCount = 0;
+    const cancelGraceMs = 1_500;
+    const results = await Promise.allSettled(
+      targets.map(async (thread) => {
+        const activeTurnId = thread.activeTurnId;
+        if (activeTurnId !== null) {
+          interruptedTurnCount += 1;
+          onInterruptTurn?.(thread.id, activeTurnId);
+          let cancelTimer: NodeJS.Timeout | undefined;
+          await Promise.race([
+            thread.session
+              .execute({ type: "turn.cancel", turnId: activeTurnId })
+              .catch(() => undefined),
+            new Promise<void>((resolve) => {
+              cancelTimer = setTimeout(resolve, cancelGraceMs);
+              cancelTimer.unref?.();
+            }),
+          ]);
+          if (cancelTimer) clearTimeout(cancelTimer);
+        } else if (thread.running) {
+          interruptedTurnCount += 1;
+        }
+        await this.#withLifecycle(thread.id, async () => {
+          if (this.#threads.get(thread.id) !== thread) return;
+          thread.sessionUnavailable = true;
+          await this.#lifecycle.release(thread.id, thread.session, thread.outputTask);
+          if (this.#threads.get(thread.id) !== thread) return;
+          await this.#retireSubagents(thread).catch(() => undefined);
+          this.#detach(thread.id);
+          releasedSessionCount += 1;
+        });
+      }),
+    );
+    const rejected = results.filter(
+      (result): result is PromiseRejectedResult => result.status === "rejected",
+    );
+    if (rejected.length > 0) {
+      const releaseFailure = rejected.find(
+        (result) => result.reason instanceof ExternalSessionReleaseError,
+      );
+      throw releaseFailure?.reason ?? rejected[0]!.reason;
+    }
+    return { interruptedTurnCount, releasedSessionCount };
+  }
+
   close(): void {
     this.#closed = true;
     this.#cancelAllUsageSnapshotFlushes();

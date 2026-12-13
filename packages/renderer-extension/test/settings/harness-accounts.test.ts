@@ -211,12 +211,12 @@ describe("Harness Account silent re-read", () => {
       const manual = host.hold("sources");
       const sent = host.requests.length;
       const refreshing = accounts.refresh(true);
-      expect(rows(accounts)).toEqual([]);
+      expect(rows(accounts)).toEqual(["pi:cached", "sample-agent:cached"]);
       expect(accounts.refreshing).toBe(true);
 
       host.release(silent, "stale");
       await reading;
-      expect(rows(accounts)).toEqual([]);
+      expect(rows(accounts)).toEqual(["pi:cached", "sample-agent:cached"]);
       expect(host.requests).toHaveLength(sent + 1);
 
       host.release(manual, "probed");
@@ -271,7 +271,7 @@ describe("Harness Account silent re-read", () => {
 
     expect(changed).not.toHaveBeenCalled();
     expect(host.requests).toHaveLength(sent);
-    expect(rows(accounts)).toEqual([]);
+    expect(rows(accounts)).toEqual(["pi:cached", "sample-agent:cached"]);
     expect(accounts.refreshing).toBe(false);
   });
 });

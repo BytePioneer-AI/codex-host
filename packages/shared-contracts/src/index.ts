@@ -639,8 +639,10 @@ export {
 } from "./thread-title.js";
 
 export {
+  persistedThreadUsageValuesSchema,
   usageMeasurementsSchema,
   mergeUsageOutputTimings,
+  type PersistedThreadUsageValues,
   type UsageMeasurementsSnapshot,
   type UsageOutputTiming,
 } from "./thread-usage.js";

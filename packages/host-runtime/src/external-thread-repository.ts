@@ -1,4 +1,8 @@
-import type { ThreadHandoffMetadata, UsageMeasurementsSnapshot } from "@codexhost/shared-contracts";
+import type {
+  PersistedThreadUsageValues,
+  ThreadHandoffMetadata,
+  UsageMeasurementsSnapshot,
+} from "@codexhost/shared-contracts";
 import { createHash, randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
@@ -99,6 +103,15 @@ export interface ExternalThreadStore extends GroupRoomStore {
     hostThreadId: HostThreadId,
     expectedNativeSessionRef: NativeSessionRef,
     values: UsageMeasurementsSnapshot,
+  ): Promise<StoredThreadRecordV1>;
+  saveUsageSnapshot?(
+    hostThreadId: HostThreadId,
+    expectedNativeSessionRef: NativeSessionRef,
+    values: PersistedThreadUsageValues | null,
+    expectedBoundary?: {
+      readonly turnCount?: number;
+      readonly lastHostTurnId?: HostTurnId;
+    },
   ): Promise<StoredThreadRecordV1>;
   saveTurnTimes?(
     hostThreadId: HostThreadId,
@@ -612,6 +625,18 @@ export class ExternalThreadRepository {
     return this.store.saveUsageMeasurements(record.hostThreadId, record.nativeSessionRef, values);
   }
 
+  async saveUsageSnapshot(
+    record: StoredThreadRecordV1,
+    values: PersistedThreadUsageValues | null,
+  ): Promise<StoredThreadRecordV1> {
+    if (!record.nativeSessionRef || !this.store.saveUsageSnapshot) return record;
+    const lastHostTurnId = record.turnMappings.at(-1)?.hostTurnId;
+    return this.store.saveUsageSnapshot(record.hostThreadId, record.nativeSessionRef, values, {
+      turnCount: record.turnMappings.length,
+      ...(lastHostTurnId ? { lastHostTurnId } : {}),
+    });
+  }
+
   async persistTurn(
     record: StoredThreadRecordV1,
     hostTurnId: StoredTurnMappingV1["hostTurnId"],
@@ -621,6 +646,7 @@ export class ExternalThreadRepository {
     options?: {
       liveOutcome?: StoredTurnMappingV1["liveOutcome"];
       usageMeasurements?: UsageMeasurementsSnapshot;
+      usageSnapshot?: PersistedThreadUsageValues | null;
       metadataPatch?: ThreadMetadataPatch;
     },
   ): Promise<StoredThreadRecordV1> {
@@ -646,12 +672,20 @@ export class ExternalThreadRepository {
           values: options.usageMeasurements,
         }
       : undefined;
+    const usageSnapshot =
+      options?.usageSnapshot !== undefined
+        ? {
+            expectedNativeSessionRef: record.nativeSessionRef,
+            values: options.usageSnapshot,
+          }
+        : undefined;
     const metadataPatch = options?.metadataPatch;
     const batch: UpsertTurnMappingsMetadataBatch | undefined =
-      turnTimes || usageMeasurements || metadataPatch
+      turnTimes || usageMeasurements || usageSnapshot || metadataPatch
         ? {
             ...(turnTimes ? { turnTimes } : {}),
             ...(usageMeasurements ? { usageMeasurements } : {}),
+            ...(usageSnapshot ? { usageSnapshot } : {}),
             ...(metadataPatch ? { metadataPatch } : {}),
             onMetadataError: (error) => this.diagnose?.(error),
           }

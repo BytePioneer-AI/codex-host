@@ -81,6 +81,9 @@ export const RELEASE_ANNOUNCEMENT_ACKNOWLEDGE_METHOD = "codexhost/announcement/a
 export const VOICE_CONFIG_GET_METHOD = "codexhost/voice/config/get";
 export const VOICE_CONFIG_SET_METHOD = "codexhost/voice/config/set";
 
+export const PROJECTLESS_WORKSPACE_GET_METHOD = "codexhost/projectless-workspace/get";
+export const PROJECTLESS_WORKSPACE_SET_METHOD = "codexhost/projectless-workspace/set";
+
 export const EXTENSION_AUTO_STAR_GET_METHOD = "codexhost/githubStar/extensions/get";
 export const EXTENSION_AUTO_STAR_SET_METHOD = "codexhost/githubStar/extensions/set";
 export const EXTENSION_STAR_BACKFILL_GET_METHOD = "codexhost/githubStar/extensions/backfill/get";

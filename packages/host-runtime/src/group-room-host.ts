@@ -1377,7 +1377,7 @@ export class GroupRoomHost {
       const prompt = input.title?.trim() || "group-chat";
       const allocated = this.options.allocateDefaultCwd
         ? await this.options.allocateDefaultCwd(prompt)
-        : await allocateProjectlessWorkspace(process.env, prompt);
+        : await allocateProjectlessWorkspace(this.options.environment ?? process.env, prompt);
       room.defaultCwd = allocated.cwd;
       room.projectlessWorkspace = {
         workspaceRoot: allocated.workspaceRoot,

@@ -97,7 +97,7 @@ POST 使用 JSON，正文上限 128 MiB（`CLIENT_REQUEST_LIMIT_BYTES`，与桌�
 
 client channel 透传既有的 `thread/revert {threadId, beforeTurnId}`。它与 GUI 共用分页历史回退路由；请求携带 canonical Turn ID，过期边界或活动 Turn 由 Host 拒绝。Web 编辑只对当前 Thread 声明 `history.rollbackLastTurn` 的最后一轮开放，回退确认后再通过 `turn/start` 重跑；这两个操作不构成新的原子编辑契约，结果未知不重试。详见[独立 Web 的已发送消息编辑](../product/standalone-web.md#编辑已发送消息)。
 
-本地 `thread/start` 可传 `{model, projectlessWorkspace: {prompt?}}` 明确不选项目，由执行 Host 在创建时独占分配默认 `~/Documents/Codex/<日期>/<名称>/`；不能同时传 cwd 或 ephemeral，客户端不能指定生成根目录。cwd 是会话目录，`outputs/`、`work/` 只是其子目录。外部 Harness 将路径/无项目事实写入现有 Mapping Store metadata sidecar 后发布 Thread，官方 Thread 由官方协议保存；普通选中目录仍传 cwd，真实 Harness 的执行与权限能力不改变。Web 在首次发送前仅持有无 cwd 草稿，不自行分配目录、不注册生成目录为项目；不读取或修改 Electron 私有根目录设置。创建结果未知不重发，也不自动删除可能已被 Native Session 引用的路径。详细目录/侧栏行为见[独立 Web](../product/standalone-web.md#新会话与无工作区目录)。
+本地 `thread/start` 可传 `{model, projectlessWorkspace: {prompt?}}` 明确不选项目，由执行 Host 在创建时独占分配目录；不能同时传 cwd 或 ephemeral，创建请求本身不能指定生成根目录。未保存自定义设置时，根目录仍为 `~/Documents/Codex`，其下使用 `<日期>/<名称>/`；Web 可通过 `codexhost/projectless-workspace/get|set` 读取或修改 Host 设置，恢复默认时提交 `root: null`，偏好文件位于 Host 数据目录。设置只影响之后的无项目会话，不迁移既有 Thread、历史或产物。cwd 是会话目录，`outputs/`、`work/` 只是其子目录。外部 Harness 将路径/无项目事实写入现有 Mapping Store metadata sidecar 后发布 Thread，官方 Thread 由官方协议保存；普通选中目录仍传 cwd，真实 Harness 的执行与权限能力不改变。Web 在首次发送前仅持有无 cwd 草稿，不自行分配目录、不注册生成目录为项目；不读取或修改 Electron 私有根目录设置。创建结果未知不重发，也不自动删除可能已被 Native Session 引用的路径。详细目录/侧栏行为见[独立 Web](../product/standalone-web.md#新会话与无工作区目录)。
 
 通知是 `application/x-ndjson`，空行是心跳，不是事件。慢消费者超过有界写缓冲时断开，不能阻塞 GUI。Node 通道断线重新发现描述文件；网关在底层 Host 离线时结束 App 的通知流，App 可携带游标重新连接。Node 的在途请求随所属事件连接中止，写入结果可能已经生效，因此重连时不会自动重发。
 

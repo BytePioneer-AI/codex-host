@@ -3,7 +3,8 @@
  * preference ledger and group rows by domain so each page stays focused and
  * scannable.
  */
-import { useId } from "react";
+import { useId, useState } from "react";
+import { DisclosureRow, IconSlidersTwoOutlineRegular } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
   HostObservable,
   InjectFace,
@@ -60,9 +61,12 @@ const APPEARANCE_GROUPS: readonly PreferenceGroupSpec[] = [
   },
 ];
 
+const GENERAL_ADVANCED_ITEMS = ["codexhost.projectless-workspace-root"] as const;
+
 const KNOWN_ITEMS = new Set([
   ...GENERAL_GROUPS.flatMap((group) => group.items),
   ...APPEARANCE_GROUPS.flatMap((group) => group.items),
+  ...GENERAL_ADVANCED_ITEMS,
   "current-version",
 ]);
 
@@ -81,6 +85,7 @@ function GroupedPreferencesSection({
   descriptionKey,
   groups,
   includeUnknown,
+  advancedItems = [],
   t,
   useItems,
 }: {
@@ -88,10 +93,12 @@ function GroupedPreferencesSection({
   descriptionKey: SettingsKey;
   groups: readonly PreferenceGroupSpec[];
   includeUnknown: boolean;
+  advancedItems?: readonly string[];
   t: GeneralSectionComponentProps["t"];
   useItems: GeneralSectionComponentProps["useItems"];
 }) {
   const headingId = useId();
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const renderItem = useRenderGeneralItem();
   const items = useItems((value) => value);
   const resolvedGroups = groups.map((group) => ({
@@ -104,6 +111,7 @@ function GroupedPreferencesSection({
       items: items.filter((id) => !KNOWN_ITEMS.has(id)),
     });
   }
+  const resolvedAdvancedItems = items.filter((id) => advancedItems.includes(id));
 
   return (
     <div className={css.section}>
@@ -131,6 +139,28 @@ function GroupedPreferencesSection({
             </div>
           </section>
         ))}
+      {resolvedAdvancedItems.length > 0 && (
+        <section className={css.advanced} aria-label={t("general.advanced")}>
+          <DisclosureRow
+            icon={<IconSlidersTwoOutlineRegular />}
+            title={t("general.advanced")}
+            open={advancedOpen}
+            expandable
+            expandOnRowClick
+            rowClassName={css.advancedRow}
+            titleClassName={css.advancedTitle}
+            onToggle={() => setAdvancedOpen((value) => !value)}
+          >
+            <div className={css.card}>
+              {resolvedAdvancedItems.map((id) => (
+                <div className={css.item} key={id}>
+                  {renderItem(id)}
+                </div>
+              ))}
+            </div>
+          </DisclosureRow>
+        </section>
+      )}
     </div>
   );
 }
@@ -147,6 +177,7 @@ export function GeneralSection({ t, useItems }: GeneralSectionComponentProps) {
       descriptionKey="general.description"
       groups={GENERAL_GROUPS}
       includeUnknown
+      advancedItems={GENERAL_ADVANCED_ITEMS}
       t={t}
       useItems={useItems}
     />

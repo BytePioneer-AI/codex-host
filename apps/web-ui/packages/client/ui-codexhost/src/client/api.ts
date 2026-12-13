@@ -14,6 +14,8 @@ import {
   GITHUB_STAR_PROMPT_ACTION_METHOD,
   GITHUB_STAR_PROMPT_GET_METHOD,
   HARNESS_INSTALLATION_METHOD,
+  PROJECTLESS_WORKSPACE_GET_METHOD,
+  PROJECTLESS_WORKSPACE_SET_METHOD,
   RELEASE_ANNOUNCEMENT_ACKNOWLEDGE_METHOD,
   RELEASE_ANNOUNCEMENT_GET_METHOD,
   VOICE_CONFIG_GET_METHOD,
@@ -40,6 +42,7 @@ import type {
   HarnessSessionImportSourcesResult,
   HarnessSessionListParams,
   HarnessSessionListResult,
+  ProjectlessWorkspaceSettings,
   ReleaseAnnouncementGetParams,
   ReleaseAnnouncementGetResult,
   RelayMigrateToV2Params,
@@ -196,6 +199,23 @@ export const githubStarApi = {
       { action },
       signal,
       "GitHub Star prompt action failed",
+    ),
+};
+
+export const projectlessWorkspaceApi = {
+  get: async (signal: AbortSignal): Promise<ProjectlessWorkspaceSettings> =>
+    callHostRpc<ProjectlessWorkspaceSettings>(
+      PROJECTLESS_WORKSPACE_GET_METHOD,
+      {},
+      signal,
+      "Projectless workspace settings failed",
+    ),
+  set: async (root: string | null, signal: AbortSignal): Promise<ProjectlessWorkspaceSettings> =>
+    callHostRpc<ProjectlessWorkspaceSettings>(
+      PROJECTLESS_WORKSPACE_SET_METHOD,
+      { root },
+      signal,
+      "Projectless workspace setting could not be saved",
     ),
 };
 

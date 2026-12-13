@@ -22,6 +22,7 @@ export * from "./peer-delegation.js";
 export * from "./credential-imports.js";
 export * from "./harness-display-settings.js";
 export * from "./harness-preferences.js";
+export * from "./projectless-workspace.js";
 export {
   localizeHarnessPresentation,
   localizeHarnessText,

@@ -1132,7 +1132,13 @@ export function externalThreadValue(input: {
       : null,
     // A Side Chat forked before its source completed a Turn has no fork boundary Turn.
     forkedFromId: record.forkSource?.hostThreadId ?? record.attachedToThreadId ?? null,
-    ...(record.attachedToThreadId ? { attachedToThreadId: record.attachedToThreadId } : {}),
+    // An ephemeral Side Chat keeps its attached source in the persisted record for
+    // related-thread verification, but on the wire it is a plain fork (forkedFromId
+    // only), like an ephemeral fork with history: a wire attachedToThreadId would
+    // suppress its started-Thread announcement.
+    ...(record.attachedToThreadId && !record.ephemeral
+      ? { attachedToThreadId: record.attachedToThreadId }
+      : {}),
     ...(record.importSourceRef &&
     record.nativeSessionRef &&
     record.importSourceRef.nativeSessionId !== record.nativeSessionRef.nativeSessionId

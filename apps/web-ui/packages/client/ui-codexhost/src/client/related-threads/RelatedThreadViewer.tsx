@@ -3,6 +3,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -17,6 +18,7 @@ import type {
 import {
   IconAgentPresetOutlineRegular,
   IconNewChatOutlineRegular,
+  observeComposition,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRenderSlots, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type { MessageImageLoader } from "@deepseek-ai/dsh-client-ui-conversation/client";
@@ -421,21 +423,29 @@ function RelatedThreadListView({
 
   const [creatingSideChat, setCreatingSideChat] = useState<"persistent" | "ephemeral" | null>(null);
   const [sideChatCreateError, setSideChatCreateError] = useState(false);
+  const sessionIdRef = useRef(sessionId);
+  useEffect(() => {
+    sessionIdRef.current = sessionId;
+  }, [sessionId]);
   const createSideChatForParent = async (ephemeral: boolean) => {
     if (creatingSideChat) return;
+    const parentSessionId = sessionId;
     setCreatingSideChat(ephemeral ? "ephemeral" : "persistent");
     setSideChatCreateError(false);
     try {
       const created = await createSideChat({
         hostId: "local",
-        parentId: sessionId,
+        parentId: parentSessionId,
         kind: "sidechat",
         ...(ephemeral ? { ephemeral: true } : {}),
       });
-      store.refreshCatalog(sessionId, "sidechat");
+      // The user may have switched conversations while creation was in flight;
+      // navigating would open the stale parent's Side Chat under the new one.
+      if (sessionIdRef.current !== parentSessionId) return;
+      store.refreshCatalog(parentSessionId, "sidechat");
       onSelect(created.target);
     } catch {
-      setSideChatCreateError(true);
+      if (sessionIdRef.current === parentSessionId) setSideChatCreateError(true);
     } finally {
       setCreatingSideChat(null);
     }
@@ -721,6 +731,17 @@ function RelatedThreadDetailView({
   const [sideChatDraft, setSideChatDraft] = useState("");
   const [sideChatSending, setSideChatSending] = useState(false);
   const [sideChatSendError, setSideChatSendError] = useState(false);
+  // WKWebView/Safari can report the composition-closing Enter with
+  // isComposing=false; observeComposition also guards that late keydown.
+  const compositionRef = useRef<ReturnType<typeof observeComposition> | null>(null);
+  useEffect(() => {
+    const observer = observeComposition(document);
+    compositionRef.current = observer;
+    return () => {
+      observer.dispose();
+      if (compositionRef.current === observer) compositionRef.current = null;
+    };
+  }, []);
   const sendSideChatMessage = async () => {
     const text = sideChatDraft.trim();
     if (!text || sideChatSending) return;
@@ -919,7 +940,11 @@ function RelatedThreadDetailView({
                 setSideChatSendError(false);
               }}
               onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                if (
+                  event.key === "Enter" &&
+                  !event.shiftKey &&
+                  compositionRef.current?.guards(event.nativeEvent) !== true
+                ) {
                   event.preventDefault();
                   void sendSideChatMessage();
                 }
@@ -968,10 +993,11 @@ export function RelatedThreadViewer({
     >
       {!isEligibleLocalParent(sessionId) ? (
         <div className={css.emptyState}>{t("list.unsupported")}</div>
-      ) :       effectiveTarget ? (
+      ) : effectiveTarget ? (
         <RelatedThreadDetailView
+          // Remount per Side Chat so draft/send/error state never leaks across targets.
+          key={`${effectiveTarget.kind}:${effectiveTarget.childId}`}
           target={effectiveTarget}
-          key={effectiveTarget.kind}:${effectiveTarget.childId}
           store={store}
           renderSlot={renderSlot}
           onBack={() => navigate({ mode: "list" })}

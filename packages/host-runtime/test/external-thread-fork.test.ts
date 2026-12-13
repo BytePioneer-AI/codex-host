@@ -486,4 +486,40 @@ describe("External Fork with pendingIdentityTurns", () => {
       await tailFixture.close();
     }
   });
+
+  it("persists the source relation when an ephemeral or attached Side Chat forks before any completed Turn", async () => {
+    const ephemeralFixture = await createForkFixture(0);
+    const attachedFixture = await createForkFixture(0);
+    try {
+      const ephemeral = await ephemeralFixture.fork({ ephemeral: true });
+      expect(ephemeral.ok).toBe(true);
+      if (!ephemeral.ok) throw new Error("Ephemeral no-history fork failed");
+      // Related-thread verification matches ephemeral Side Chats by attachedToThreadId
+      // or forkSource.hostThreadId; with no completed Turn there is no boundary Turn
+      // to record, so the persisted relation must be the attached source with a
+      // known zero inherited boundary.
+      expect(ephemeral.derived.record).toMatchObject({
+        ephemeral: true,
+        attachedToThreadId: "source",
+        inheritedTurnCount: 0,
+      });
+      expect(ephemeral.derived.record.forkSource).toBeUndefined();
+      // On the wire an ephemeral fork is a plain fork: forkedFromId names the
+      // source, and no attachedToThreadId suppresses its started announcement.
+      expect(ephemeral.thread).toMatchObject({ forkedFromId: "source" });
+      expect(ephemeral.thread.attachedToThreadId).toBeUndefined();
+
+      const attached = await attachedFixture.fork({ attachToSource: true });
+      expect(attached.ok).toBe(true);
+      if (!attached.ok) throw new Error("Attached no-history fork failed");
+      expect(attached.derived.record).toMatchObject({
+        ephemeral: false,
+        attachedToThreadId: "source",
+        inheritedTurnCount: 0,
+      });
+    } finally {
+      await ephemeralFixture.close();
+      await attachedFixture.close();
+    }
+  });
 });

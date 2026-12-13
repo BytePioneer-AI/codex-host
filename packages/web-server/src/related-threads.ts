@@ -84,6 +84,9 @@ import {
 const REMOTE_SESSION_PREFIX = "web-remote:";
 const DEFAULT_LIST_LIMIT = 20;
 const DEFAULT_READ_LIMIT = 10;
+/** Bounds for enumerating an ephemeral Side Chat's inherited Turns at creation time. */
+const INHERITED_ENUMERATION_PAGE_LIMIT = 50;
+const MAX_INHERITED_ENUMERATION_PAGES = 100;
 const MAX_VERIFY_PAGES = 3;
 const DEFAULT_DEBOUNCE_MS = 100;
 const FOLLOW_RETRY_MS = 1_000;
@@ -1227,6 +1230,101 @@ export class RelatedThreadsService {
   }
 
   /**
+   * Collect every Turn ID the new ephemeral Side Chat inherited at fork time.
+   *
+   * The fork response is only one source: paginated official Threads no longer
+   * backfill the full history into `thread.turns`, so trusting the response alone
+   * leaks older parent Turns into the Side Chat view. Enumerate the child's own
+   * history instead (it contains exactly the inherited Turns before any prompt is
+   * sent) and union it with whatever the response carried. Fails closed when the
+   * inherited boundary cannot be enumerated completely.
+   */
+  private async collectInheritedTurnIds(input: {
+    parentId: string;
+    childId: string;
+    childThread: ChThread;
+    childOwner: ThreadOwnership;
+    responseTurnIds: ReadonlySet<string>;
+    requestEpoch: string | null;
+  }): Promise<Set<string>> {
+    const { parentId, childId, childThread, childOwner, requestEpoch } = input;
+    const inheritedTurnIds = new Set(input.responseTurnIds);
+    const unboundable = (): RpcError =>
+      new RpcError(
+        "related-thread/create-unavailable",
+        "Inherited Side Chat history could not be bounded. Do not retry automatically.",
+        { parentId, childId },
+      );
+    const collect = (turns: readonly unknown[]): void => {
+      for (const turn of turns) {
+        if (isRecord(turn) && typeof turn.id === "string" && turn.id) inheritedTurnIds.add(turn.id);
+      }
+    };
+
+    if (childOwner.owner === "external") {
+      let cursor: string | null = null;
+      for (let page = 0; page < MAX_INHERITED_ENUMERATION_PAGES; page += 1) {
+        const raw: unknown = await this.host.request(RELATED_THREADS_HOST_READ_METHOD, {
+          mode: "readHistory",
+          parentId,
+          childId,
+          kind: "sidechat",
+          limit: INHERITED_ENUMERATION_PAGE_LIMIT,
+          ...(cursor ? { cursor } : {}),
+        });
+        this.assertEpochUnchanged(requestEpoch, "bounding inherited Side Chat history");
+        const parsed = relatedThreadHostReadResultSchema.safeParse(raw);
+        if (!parsed.success || parsed.data.mode !== "readHistory") throw unboundable();
+        const scoped = parsed.data;
+        if (!scoped.bodyAvailable) {
+          // Cold/no-history ephemeral forks carry no Turns to bound; the fork
+          // response above already holds whatever history the Host returned.
+          return inheritedTurnIds;
+        }
+        collect(scoped.data);
+        const { nextCursor } = scoped;
+        if (nextCursor === null) return inheritedTurnIds;
+        if (typeof nextCursor !== "string" || !nextCursor.length) throw unboundable();
+        if (nextCursor === cursor) throw unboundable();
+        cursor = nextCursor;
+      }
+      throw unboundable();
+    }
+
+    if (childThread.historyMode === "legacy") {
+      const full = await this.host.request<{ thread?: ChThread }>("thread/read", {
+        threadId: childId,
+        includeTurns: true,
+      });
+      this.assertEpochUnchanged(requestEpoch, "bounding inherited Side Chat history");
+      if (!full.thread || full.thread.id !== childId) throw unboundable();
+      collect(full.thread.turns ?? []);
+      return inheritedTurnIds;
+    }
+
+    let cursor: string | null = null;
+    for (let page = 0; page < MAX_INHERITED_ENUMERATION_PAGES; page += 1) {
+      const pageResult: { data?: unknown[]; nextCursor?: string | null } = await this.host.request(
+        "thread/turns/list",
+        {
+          threadId: childId,
+          cursor,
+          limit: INHERITED_ENUMERATION_PAGE_LIMIT,
+          sortDirection: "desc",
+          itemsView: "full",
+        },
+      );
+      this.assertEpochUnchanged(requestEpoch, "bounding inherited Side Chat history");
+      collect(pageResult.data ?? []);
+      const nextCursor = typeof pageResult.nextCursor === "string" ? pageResult.nextCursor : null;
+      if (nextCursor === null) return inheritedTurnIds;
+      if (nextCursor === cursor) throw unboundable();
+      cursor = nextCursor;
+    }
+    throw unboundable();
+  }
+
+  /**
    * Create a Side Chat by forking the visible parent: persistent chats attach to the
    * source (`attachToSource`), temporary ones are ephemeral. Both go through the same
    * Host `thread/fork` protocol Desktop uses (official passthrough or external owner),
@@ -1299,10 +1397,20 @@ export class RelatedThreadsService {
     }
 
     if (ephemeral) {
+      // Bound the inherited boundary from the child's own enumerated history, not
+      // only the fork response (which may not carry the full parent history).
+      const boundedInheritedTurnIds = await this.collectInheritedTurnIds({
+        parentId,
+        childId,
+        childThread,
+        childOwner,
+        responseTurnIds: inheritedTurnIds,
+        requestEpoch,
+      });
       this.sessionSideChats.set(childId, {
         parentId,
         epoch: requestEpoch,
-        inheritedTurnIds,
+        inheritedTurnIds: boundedInheritedTurnIds,
       });
     }
     this.knownChildren.set(childId, { parentId, kind: "sidechat" });
@@ -1674,9 +1782,17 @@ export class RelatedThreadsService {
     const sessionSideChat = kind === "sidechat" ? this.sessionSideChats.get(childId) : undefined;
     const rawTurns = history.turns;
     let filteredTurns = rawTurns;
+    let reachesInheritedBoundary = false;
     if (sessionSideChat && sessionSideChat.parentId === parentId) {
       filteredTurns = rawTurns.filter((turn) => !sessionSideChat.inheritedTurnIds.has(turn.id));
+      // Inherited Turns are a chronological prefix of the forked history, so once a
+      // page contains any of them every older Turn is inherited too: paging further
+      // would only surface empty pages behind a ghost "load older" button.
+      reachesInheritedBoundary = rawTurns.some((turn) =>
+        sessionSideChat.inheritedTurnIds.has(turn.id),
+      );
     }
+    const boundedNextCursor = reachesInheritedBoundary ? null : nextCursor;
     return {
       hostId,
       parentId,
@@ -1685,8 +1801,8 @@ export class RelatedThreadsService {
       epoch: requestEpoch,
       summary,
       turns: filteredTurns,
-      nextCursor,
-      hasOlder: nextCursor !== null && filteredTurns.length > 0,
+      nextCursor: boundedNextCursor,
+      hasOlder: boundedNextCursor !== null,
       liveSupported,
       ...(history.bodyUnavailableReason
         ? { bodyUnavailableReason: history.bodyUnavailableReason }

@@ -112,6 +112,8 @@ function createMockHost(options?: {
   onHostRead?: (params: Record<string, unknown>) => unknown;
   /** Allow thread/fork + thread/inject_items + turn/start writes for Side Chat creation tests. */
   sideChatWrites?: boolean;
+  /** Cap the Turns carried by the thread/fork response, simulating a paginated fork that does not backfill full history. */
+  forkResponseTurnsLimit?: number;
 }) {
   const threads = new Map<string, MockHostThread>();
   const requests: Array<{ method: string; params: Record<string, unknown> }> = [];
@@ -180,7 +182,11 @@ function createMockHost(options?: {
           // carries inherited Turns, which the Web facade filters by captured IDs.
           turns: ephemeral && parent.owner === "external" ? inherited : [],
         });
-        return { thread: { ...row, turns: inherited } } as T;
+        const responseTurns =
+          options?.forkResponseTurnsLimit !== undefined
+            ? inherited.slice(0, options.forkResponseTurnsLimit)
+            : inherited;
+        return { thread: { ...row, turns: responseTurns } } as T;
       }
       if (options?.sideChatWrites && method === "thread/inject_items") {
         return {} as T;
@@ -2583,4 +2589,78 @@ it("creates and prompts persistent and ephemeral Side Chats without touching the
   });
   assert.equal(wrongParent.ok, false);
   assert.equal(mock.requests.filter((r) => r.method === "turn/start").length, beforeTurnStarts);
+});
+
+it("ephemeral Side Chat reads stop at the inherited boundary and never leak parent Turns past a truncated fork response", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-sidechat-boundary-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  // The fork response carries only the oldest 3 inherited Turns (paginated forks do
+  // not backfill full history); creation must bound the rest from the child's history.
+  const mock = createMockHost({ sideChatWrites: true, forkResponseTurnsLimit: 3 });
+  const parentTurns = Array.from({ length: 12 }, (_, index) =>
+    makeTurn(`ext-parent-t${index + 1}`, "Parent question", "Parent answer"),
+  );
+  const extParent = mock.add("parent-ext-many", root, {
+    owner: "external",
+    harnessId: "claude-code",
+    name: "External Parent",
+    turns: parentTurns,
+  });
+
+  const rpc = new RpcRegistry();
+  const streams = new CapturingStreams();
+  const related = new RelatedThreadsService({ host: mock.host, debounceMs: 1 });
+  related.register(rpc, streams);
+  t.after(() => related.close());
+
+  const created = await rpc.dispatch(RELATED_THREADS_CREATE_METHOD, {
+    args: { hostId: "local", parentId: "parent-ext-many", kind: "sidechat", ephemeral: true },
+  });
+  assert.equal(created.ok, true);
+  const childId = (created.value as { target: { childId: string } }).target.childId;
+
+  // Empty ephemeral Side Chat: the newest page is inherited-only, so there is no
+  // older own Turn to load and no cursor into the inherited prefix.
+  const emptyRead = await rpc.dispatch(RELATED_THREADS_READ_METHOD, {
+    args: { hostId: "local", parentId: "parent-ext-many", childId, kind: "sidechat" },
+  });
+  assert.equal(emptyRead.ok, true);
+  const emptyVal = emptyRead.value as RelatedThreadReadResponse;
+  assert.deepEqual(emptyVal.turns, []);
+  assert.equal(emptyVal.hasOlder, false);
+  assert.equal(emptyVal.nextCursor, null);
+
+  const prompted = await rpc.dispatch(RELATED_THREADS_PROMPT_METHOD, {
+    args: {
+      hostId: "local",
+      parentId: "parent-ext-many",
+      childId,
+      kind: "sidechat",
+      text: "Temporary question",
+    },
+  });
+  assert.equal(prompted.ok, true);
+  assert.equal(extParent.turns.length, 12);
+
+  // First own Turn plus a page tail of inherited Turns: only the own Turn survives,
+  // and paging stops at the boundary instead of walking the inherited prefix.
+  for (const limit of [undefined, 5] as const) {
+    const read = await rpc.dispatch(RELATED_THREADS_READ_METHOD, {
+      args: {
+        hostId: "local",
+        parentId: "parent-ext-many",
+        childId,
+        kind: "sidechat",
+        ...(limit !== undefined ? { limit } : {}),
+      },
+    });
+    assert.equal(read.ok, true);
+    const readVal = read.value as RelatedThreadReadResponse;
+    assert.deepEqual(
+      readVal.turns.map((turn) => turn.id),
+      ["side-turn-13"],
+    );
+    assert.equal(readVal.hasOlder, false);
+    assert.equal(readVal.nextCursor, null);
+  }
 });

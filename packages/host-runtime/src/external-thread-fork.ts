@@ -341,8 +341,12 @@ async function forkWithoutHistory(input: {
         transportModelId: source.transportModelId,
         ephemeral: fork.ephemeral ?? source.record.ephemeral,
         historyMode: source.record.historyMode,
-        forkSource: { hostThreadId: source.id },
-        ...(fork.attachToSource ? { attachedToThreadId: source.id, inheritedTurnCount: 0 } : {}),
+        // No completed Turn exists to name as forkSource.hostTurnId. The explicit
+        // attached relation with a zero inherited boundary is what lets related-thread
+        // verification match this Side Chat to its source (attached persistent chats
+        // and session-local ephemeral chats alike).
+        attachedToThreadId: source.id,
+        inheritedTurnCount: 0,
       }),
     );
   } catch {

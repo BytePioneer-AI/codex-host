@@ -379,6 +379,7 @@ export class MappingStore {
   #summariesSnapshot: StoredThreadSummaryV1[] | null = null;
   readonly #hasTurnMappings = new Set<HostThreadId>();
   readonly #turnMappingsCache = new Map<HostThreadId, StoredTurnMappingV1[]>();
+  readonly #pendingRoleInstructions = new Map<string, string>();
   readonly #officialRoleSnapshots = new Map<string, ThreadRoleSnapshot>();
   readonly #delegations = new Map<HostThreadId, StoredDelegationRecordV1>();
   #delegationsSnapshot: StoredDelegationRecordV1[] | null = null;
@@ -575,6 +576,7 @@ export class MappingStore {
         this.#supersededSessions = [];
       }
       await this.#loadOfficialRoleSnapshots();
+      await this.#loadPendingRoleInstructions();
       this.#initialized = true;
     } catch (error) {
       // A retry on this instance must reload from disk, not reuse a partial load.
@@ -583,6 +585,7 @@ export class MappingStore {
       this.#hasTurnMappings.clear();
       this.#turnMappingsCache.clear();
       this.#officialRoleSnapshots.clear();
+      this.#pendingRoleInstructions.clear();
       this.#delegations.clear();
       this.#delegationsSnapshot = null;
       this.#sectionPlacements = [];
@@ -1500,7 +1503,50 @@ export class MappingStore {
     return result;
   }
 
-  // Official Codex owns its Thread records, so only their Role identity lives here.
+  // Private, short-lived text. Never include it in the public Role identity or room records.
+  #pendingRoleDirectory(): string {
+    return path.join(this.#directory, "pending-official-role-instructions");
+  }
+
+  async #loadPendingRoleInstructions(): Promise<void> {
+    const directory = this.#pendingRoleDirectory();
+    const entries = await readdir(directory).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    });
+    const reads = readStartupBatches(
+      entries.filter((entry) => entry.endsWith(".txt")),
+      async (entry) => {
+        const instructions = await readFile(path.join(directory, entry), "utf8");
+        return { entry, instructions };
+      },
+    );
+    for await (const { entry, instructions } of reads)
+      this.#pendingRoleInstructions.set(entry, instructions);
+  }
+
+  getPendingRoleInstructions(threadId: string): string | undefined {
+    this.#requireInitialized();
+    return this.#pendingRoleInstructions.get(`${encodeURIComponent(threadId)}.txt`);
+  }
+
+  async savePendingRoleInstructions(threadId: string, text: string): Promise<void> {
+    this.#requireInitialized();
+    const entry = `${encodeURIComponent(threadId)}.txt`;
+    const directory = this.#pendingRoleDirectory();
+    await mkdir(directory, { recursive: true });
+    await createLockFile(path.join(directory, entry), text);
+    this.#pendingRoleInstructions.set(entry, text);
+  }
+
+  async removePendingRoleInstructions(threadId: string): Promise<void> {
+    this.#requireInitialized();
+    const entry = `${encodeURIComponent(threadId)}.txt`;
+    if (!this.#pendingRoleInstructions.has(entry)) return;
+    await rm(path.join(this.#pendingRoleDirectory(), entry), { force: true });
+    this.#pendingRoleInstructions.delete(entry);
+  }
+
   #officialRoleSnapshotPath(threadId: string): string {
     return path.join(
       this.#directory,
@@ -1556,6 +1602,7 @@ export class MappingStore {
 
   async removeOfficialRoleSnapshot(threadId: string): Promise<void> {
     this.#requireInitialized();
+    await this.removePendingRoleInstructions(threadId);
     this.#officialRoleSnapshots.delete(threadId);
     await rm(this.#officialRoleSnapshotPath(threadId), { force: true });
   }

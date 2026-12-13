@@ -293,6 +293,16 @@ function isTransientRemoteTransportError(error: unknown): boolean {
 }
 
 function preserveUnknownTurnOutcome(error: unknown): never {
+  if (error instanceof RpcError && "hostCode" in error.details) {
+    const { hostCode } = error.details;
+    if (hostCode === c.PEER_GROUP_ROLE_CONFLICT || hostCode === c.PEER_GROUP_ROLE_CHECK_FAILED) {
+      throw new BridgeError(
+        hostCode === c.PEER_GROUP_ROLE_CONFLICT ? "CONFLICT" : "DELEGATION_FAILED",
+        error.message,
+        { notStarted: true },
+      );
+    }
+  }
   if (isTransientRemoteTransportError(error)) {
     throw new BridgeError(
       "RUNTIME_UNREACHABLE",

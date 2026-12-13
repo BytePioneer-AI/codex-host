@@ -33,6 +33,7 @@ import type { GroupTurnCompletionDetails } from "./group-room-host.js";
 import type { GroupTurnFinalResult } from "./group-turn-text.js";
 import { readPeerDelegationBridges } from "./remote-peer-delegation.js";
 
+export const GROUP_WAKE_MESSAGE_PREFIX = "group-wake:";
 const DEFAULT_BRIDGE_TIMEOUT_MS = 60_000;
 const HOST_PROBE_TIMEOUT_MS = 5_000;
 const DEFAULT_POLL_DELAYS_MS = [300, 500, 1_000, 1_500, 2_000] as const;
@@ -875,7 +876,7 @@ export class RemoteGroupMemberCoordinator {
   }): Promise<string | null> {
     const threadKey = this.trackMember(input.hostId, input.threadId);
     const memberGeneration = this.#members.get(threadKey)!.generation;
-    const clientUserMessageId = `group-wake:${randomUUID()}`;
+    const clientUserMessageId = `${GROUP_WAKE_MESSAGE_PREFIX}${randomUUID()}`;
 
     // Pre-flight check on the remote Peer before crossing the claim boundary so offline/busy/missing
     // states never fall back locally or falsely consume wakes.

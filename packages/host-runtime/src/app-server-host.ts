@@ -38,7 +38,7 @@ import type { OfficialCodexRuntimeControl } from "./native-account-host.js";
 import type { RuntimeMaintenance } from "./runtime-maintenance.js";
 import { readThreadCatalog } from "./thread-catalog.js";
 import { readOfficialImportTimes, type OfficialImportTimes } from "./official-import-duplicates.js";
-import { isOfficialThreadMissing } from "./official-thread-read.js";
+import { hasCompletedOfficialTurn, isOfficialThreadMissing } from "./official-thread-read.js";
 import { confirmNativeThreadArchived } from "./native-thread-archive-confirm.js";
 import { recoverZeroTurnOfficialHandoffArchive } from "./native-handoff-zero-turn-archive.js";
 import {
@@ -107,6 +107,8 @@ import { listNativeProjects } from "./native-project-list.js";
 import { isModelPriceOverridesMethod } from "./model-price-overrides-file.js";
 import {
   GROUPS_CHANGED_EVENT,
+  PEER_GROUP_ROLE_CHECK_FAILED,
+  PEER_GROUP_ROLE_CONFLICT,
   HARNESS_ACCOUNTS_CHANGED_METHOD,
   HARNESS_DISPLAY_CHANGED_METHOD,
   HARNESS_INSPECTION_CHANGED_METHOD,
@@ -136,6 +138,7 @@ import { isRoleMethod } from "./roles-host.js";
 import { githubStarPrompt } from "./github-star-prompt.js";
 import { GroupRoomHost, extractGroupTurnCompletion } from "./group-room-host.js";
 import {
+  GROUP_WAKE_MESSAGE_PREFIX,
   RemoteGroupMemberCoordinator,
   createRemoteGroupMemberBridge,
   type RemoteGroupMemberBridge,
@@ -1310,6 +1313,7 @@ export class AppServerHost {
   readonly #groups: GroupRoomHost;
   readonly #remoteGroupMembers: RemoteGroupMemberCoordinator;
   readonly #unsubscribeGroupTurns: () => void;
+  #unsubscribeRoleLookup?: () => void;
   #pendingDesktopApprovals = new Map<HostApprovalRequestId, PendingDesktopApproval>();
   // Shared multi-select cards retain the upstream Host-value reply protocol.
   #pendingDesktopQuestions = new Map<HostQuestionRequestId, PendingDesktopQuestion>();
@@ -1970,8 +1974,10 @@ export class AppServerHost {
       getRemoteThread: (hostId, id) => this.#remoteGroupMembers.getThread(hostId, id),
       createRemoteThread: (input) =>
         maintenanceOperation(() => this.#remoteGroupMembers.createThread(input)),
-      startTurn: (id, context, claimWake, imagePaths) =>
-        maintenanceOperation(() => this.#startGroupTurn(id, context, claimWake, imagePaths)),
+      startTurn: (id, context, claimWake, imagePaths, firstWake) =>
+        maintenanceOperation(() =>
+          this.#startGroupTurn(id, context, claimWake, imagePaths, firstWake),
+        ),
       startRemoteTurn: (input) =>
         maintenanceOperation(() => this.#remoteGroupMembers.startTurn(input)),
       inspectRemoteCwd: (hostId, cwd) => this.#remoteGroupMembers.inspectCwd(hostId, cwd),
@@ -2466,6 +2472,7 @@ export class AppServerHost {
     this.#remoteGroupMembers.close();
     this.#groups.close();
     this.#unsubscribeGroupTurns();
+    this.#unsubscribeRoleLookup?.();
     this.#nativeAccountObserver?.close();
     if (this.#ownsOfficialRuntimeScope) await this.#officialRuntimeScope.close();
     await this.#officialRuntime.close();
@@ -2671,6 +2678,9 @@ export class AppServerHost {
         this.#options.externalOnly ||
         this.#options.sharedThreads?.options.delegateCreates !== true
       ) {
+        this.#unsubscribeRoleLookup = this.#officialRuntimeScope.owner.registerPendingRoleStore(
+          this.#repository,
+        );
         const apply = async () => {
           const snapshot = await this.#preferences.get();
           this.#applyHarnessPreferences(snapshot);
@@ -2797,6 +2807,7 @@ export class AppServerHost {
       this.#remoteGroupMembers.close();
       this.#groups.close();
       this.#unsubscribeGroupTurns();
+      this.#unsubscribeRoleLookup?.();
       clearTimeout(this.#sectionReconcileTimer);
       this.#skills?.dispose();
       this.#unwatchRoles?.();
@@ -4416,6 +4427,22 @@ export class AppServerHost {
           typeof params.turnId === "string" ? params.turnId : undefined,
         );
       }
+      if (
+        method === "turn/start" &&
+        typeof params.threadId === "string" &&
+        typeof params.clientUserMessageId === "string" &&
+        params.clientUserMessageId.startsWith(GROUP_WAKE_MESSAGE_PREFIX)
+      ) {
+        try {
+          await this.#verifyGroupRole(params.threadId);
+        } catch (error) {
+          const code =
+            error instanceof DelegationControlError && error.code === "CONFLICT"
+              ? PEER_GROUP_ROLE_CONFLICT
+              : PEER_GROUP_ROLE_CHECK_FAILED;
+          return { error: { code, message: errorMessage(error) } };
+        }
+      }
       const rewritten = await this.#rewriteOfficialDelegationParams(method, params);
       const response = await this.#requestOfficial(method, rewritten ?? params, false);
       if (isRecord(response.error)) {
@@ -5001,10 +5028,15 @@ export class AppServerHost {
       threadId = await createOfficialGroupThread(
         (method, params) => this.#requestOfficial(method, params),
         input,
-      );
-      if (role) await this.#repository.saveOfficialRoleSnapshot(threadId, roleSnapshot(role));
-      await this.#requestOfficial("thread/name/set", { threadId, name: title }).catch((error) =>
-        this.#diagnose(error),
+        async (id, snapshot, instructions) => {
+          await this.#repository.savePendingRoleInstructions(id, instructions);
+          try {
+            await this.#repository.saveOfficialRoleSnapshot(id, snapshot);
+          } catch (error) {
+            await this.#repository.removePendingRoleInstructions(id);
+            throw error;
+          }
+        },
       );
     } else {
       if (input.permissionModeId) {
@@ -5065,11 +5097,33 @@ export class AppServerHost {
     return { threadId };
   }
 
+  async #verifyGroupRole(threadId: string): Promise<void> {
+    // Seat identity can survive a reset or rebind to a plain Thread.
+    if (
+      this.#repository.getPendingRoleInstructions(threadId) !== undefined ||
+      !(await this.#repository.getOfficialRoleSnapshot(threadId)) ||
+      // A successful handoff injects native context before recording the target, even with zero Turns.
+      (await this.#repository.getThreadHandoff(threadId))
+    )
+      return;
+    if (
+      !(await hasCompletedOfficialTurn(
+        (method, params) => this.#requestOfficial(method, params),
+        threadId,
+      ))
+    )
+      throw new DelegationControlError(
+        "CONFLICT",
+        "Original Role instructions are unavailable for this Thread. Reset the member to start with a new Role.",
+      );
+  }
+
   async #startGroupTurn(
     threadId: string,
     context: string,
     claimWake: () => boolean,
     imagePaths?: readonly string[],
+    firstWake = false,
   ): Promise<string | null> {
     const beforeSend = () => {
       if (!claimWake()) throw new GroupWakeSuperseded();
@@ -5078,8 +5132,9 @@ export class AppServerHost {
       const location = await this.#locateExternalThread(threadId);
       if (location.kind === "official") {
         const owner = this.#officialRuntimeScope.owner;
-        const start = () =>
-          startOfficialGroupTurn({
+        const start = async () => {
+          if (firstWake) await this.#verifyGroupRole(threadId);
+          return startOfficialGroupTurn({
             threadId,
             context,
             imagePaths,
@@ -5090,6 +5145,7 @@ export class AppServerHost {
             isBusy: () =>
               owner.hasPendingTurnStart(threadId) || this.#hasLiveActiveOfficialTurn(threadId),
           });
+        };
         return await (this.#nativeIdleRelease
           ? this.#nativeIdleRelease.runOperation(threadId, start, { waitForUnsubscribe: true })
           : start());

@@ -1,5 +1,10 @@
+import { isDeepStrictEqual } from "node:util";
 import type { JsonObject } from "@codexhost/protocol-core";
-import { hostThreadIdSchema, parseRoleModelRef } from "@codexhost/shared-contracts";
+import {
+  hostThreadIdSchema,
+  parseRoleModelRef,
+  type ThreadRoleSnapshot,
+} from "@codexhost/shared-contracts";
 import {
   CODEX_APPROVE_FOR_ME_MODE,
   codexApproveForMeSettings,
@@ -15,7 +20,7 @@ import {
 } from "./group-turn-text.js";
 import { officialCodexModelSelection } from "./official-codex-model-ref.js";
 import { isOfficialThreadMissing } from "./official-thread-read.js";
-import { roleInstructions } from "./role-threads.js";
+import { roleInstructions, roleSnapshot } from "./role-threads.js";
 
 export class GroupWakeSuperseded extends Error {}
 
@@ -54,13 +59,18 @@ function result(reply: JsonObject, options?: { readonly notStarted?: boolean }):
   );
 }
 
-export async function createOfficialGroupThread(request: Request, input: NewGroupThread) {
+export async function createOfficialGroupThread(
+  request: Request,
+  input: NewGroupThread,
+  saveRole: (threadId: string, snapshot: ThreadRoleSnapshot, instructions: string) => Promise<void>,
+) {
   const permissionSettings =
     input.permissionModeId === CODEX_APPROVE_FOR_ME_MODE
       ? codexApproveForMeSettings
       : input.permissionModeId
         ? { permissions: input.permissionModeId }
         : {};
+  const instructions = input.role && roleInstructions(input.role);
   const created = result(
     await request("thread/start", {
       cwd: input.cwd,
@@ -69,15 +79,47 @@ export async function createOfficialGroupThread(request: Request, input: NewGrou
       ...(input.thinkingOptionId
         ? { config: { model_reasoning_effort: input.thinkingOptionId } }
         : {}),
-      ...(input.role ? { developerInstructions: roleInstructions(input.role) } : {}),
+      ...(instructions ? { developerInstructions: instructions } : {}),
       ephemeral: false,
       historyMode: "paginated",
     }),
   );
   const { thread } = created;
   const threadId = hostThreadIdSchema.parse(object(thread) ? thread.id : undefined);
-  if (input.permissionModeId && !nativePermissionSettingsMatch(permissionSettings, created)) {
-    const message = "Codex did not confirm the selected Permission Mode on the new Thread";
+  try {
+    if (input.permissionModeId && !nativePermissionSettingsMatch(permissionSettings, created))
+      throw new Error("Codex did not confirm the selected Permission Mode on the new Thread");
+    result(await request("thread/name/set", { threadId, name: input.title }));
+    if (input.role || input.model || input.thinkingOptionId || input.permissionModeId) {
+      // Naming materializes the rollout. An explicit setting then records the entire native
+      // configuration, so subsequent user changes (including downgrades) always win.
+      if (typeof created.model !== "string") throw new Error("Missing native group member Model");
+      result(await request("thread/settings/update", { threadId, model: created.model }));
+      // The empty update reply only acknowledges submission. A serialized resume reads it back.
+      const confirmed = result(await request("thread/resume", { threadId, excludeTurns: true }));
+      if (
+        !object(confirmed.thread) ||
+        confirmed.thread.id !== threadId ||
+        ![
+          "model",
+          "modelProvider",
+          "serviceTier",
+          "reasoningEffort",
+          "cwd",
+          "runtimeWorkspaceRoots",
+          "activePermissionProfile",
+          "sandbox",
+          "approvalPolicy",
+          "approvalsReviewer",
+        ].every((key) => isDeepStrictEqual(created[key] ?? null, confirmed[key] ?? null))
+      )
+        throw new Error("Codex did not confirm the new group member Thread settings");
+    }
+    if (input.role && instructions)
+      await saveRole(threadId, roleSnapshot(input.role), instructions);
+    return threadId;
+  } catch (failure) {
+    const message = errorMessage(failure);
     try {
       result(await request("thread/delete", { threadId }));
     } catch (error) {
@@ -90,7 +132,6 @@ export async function createOfficialGroupThread(request: Request, input: NewGrou
     }
     throw new DelegationControlError("DELEGATION_FAILED", message);
   }
-  return threadId;
 }
 
 export async function startOfficialGroupTurn(input: {

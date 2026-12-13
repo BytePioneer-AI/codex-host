@@ -145,6 +145,7 @@ interface ActiveInteraction {
 
 interface ActiveTurn {
   command: TurnStartCommand;
+  manualCompaction: boolean;
   agent: HostAgentMessageItem | null;
   reasoning: HostReasoningItem | null;
   compaction: HostContextCompactionItem | null;
@@ -494,6 +495,7 @@ class QwenCodeHarnessSession implements HarnessSession {
       : null;
     const active: ActiveTurn = {
       command,
+      manualCompaction,
       agent: null,
       reasoning: null,
       compaction,
@@ -930,26 +932,34 @@ class QwenCodeHarnessSession implements HarnessSession {
       });
     }
     this.#active = null;
-    const nativeTurnRef: NativeTurnRef = {
-      harnessId: this.harnessId,
-      nativeSessionId: this.#transport.sessionId,
-      nativeTurnKey: qwenCodeTurnKey(this.#nextTurnOrdinal),
-      formatVersion: 1,
-    };
-    this.#nextTurnOrdinal += 1;
-    const turn: HostTurnSnapshot = {
-      nativeTurnRef,
-      input: active.command.input,
-      items: active.completedItems,
-      outcome,
-    };
-    this.#snapshot.turns = [...this.#snapshot.turns, turn];
-    this.#event({
-      type: "turn.completed",
-      turnId: active.command.turnId,
-      nativeTurnRef,
-      outcome,
-    });
+    if (active.manualCompaction) {
+      this.#event({
+        type: "turn.completed",
+        turnId: active.command.turnId,
+        outcome,
+      });
+    } else {
+      const nativeTurnRef: NativeTurnRef = {
+        harnessId: this.harnessId,
+        nativeSessionId: this.#transport.sessionId,
+        nativeTurnKey: qwenCodeTurnKey(this.#nextTurnOrdinal),
+        formatVersion: 1,
+      };
+      this.#nextTurnOrdinal += 1;
+      const turn: HostTurnSnapshot = {
+        nativeTurnRef,
+        input: active.command.input,
+        items: active.completedItems,
+        outcome,
+      };
+      this.#snapshot.turns = [...this.#snapshot.turns, turn];
+      this.#event({
+        type: "turn.completed",
+        turnId: active.command.turnId,
+        nativeTurnRef,
+        outcome,
+      });
+    }
     active.resolveCompletion();
   }
 

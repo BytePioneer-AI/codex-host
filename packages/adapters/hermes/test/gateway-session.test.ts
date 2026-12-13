@@ -669,11 +669,14 @@ describe("Hermes gateway native turn projection", () => {
       }
       if (method === "session.stats") {
         return {
-          context_used: 28_000,
-          context_max: 200_000,
-          context_percent: 14,
-          input: 180_000,
-          output: 12_000,
+          context_tokens: 28_000,
+          context_length: 200_000,
+          input_tokens: 180_000,
+          output_tokens: 12_000,
+          reasoning_tokens: 1_500,
+          total_tokens: 192_000,
+          prompt_tokens: 180_000,
+          cache_read_tokens: 90_000,
         };
       }
       return request(method, params);
@@ -711,9 +714,14 @@ describe("Hermes gateway native turn projection", () => {
     ).toMatchObject({ event: { snapshot: { outcome: { status: "succeeded" } } } });
     const usage = await f.bridge.readUsage();
     expect(usage).toMatchObject({
+      inputTokens: 180_000,
+      outputTokens: 12_000,
+      reasoningOutputTokens: 1_500,
+      totalTokens: 192_000,
       contextUsedTokens: 28_000,
       contextWindowTokens: 200_000,
       contextUsagePercent: 14,
+      cacheHitRatePercent: 50,
     });
     await s.close();
   });

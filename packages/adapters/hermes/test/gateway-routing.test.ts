@@ -370,6 +370,7 @@ describe("Hermes Gateway-only chat routing", () => {
         expect(request.mock.calls.map(([rpc]) => rpc)).toEqual([
           method,
           "config.get",
+          "session.stats",
           "session.usage",
         ]);
       } finally {

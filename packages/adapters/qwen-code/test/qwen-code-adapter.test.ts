@@ -702,6 +702,14 @@ describe("QwenCodeAdapter", () => {
           o.event?.snapshot?.item.type === "contextCompaction",
       ),
     ).toHaveLength(1);
+    const completedTurn = outputs.find(
+      (o) => o.kind === "event" && o.event?.type === "turn.completed",
+    );
+    expect(completedTurn?.event).not.toHaveProperty("nativeTurnRef");
+    const snapshot = await session.readSnapshot();
+    expect(snapshot.ok).toBe(true);
+    if (!snapshot.ok) throw new Error("readSnapshot failed");
+    expect(snapshot.value.turns).toEqual([]);
     expect(
       await session.commands?.execute({
         turnId: hostTurnIdSchema.parse("bad"),

@@ -3116,64 +3116,84 @@ describe("OMP Adapter Subagents", () => {
     await recoveryAdapter.close();
   });
 
-  it("projects OMP tool approval requests and returns the selected native option", async () => {
-    const transport = new FakeOmpTransport();
-    transport.autoCompleteTurn = false;
-    const adapter = new OmpAdapter({}, { createTransport: () => transport });
-    const opened = await adapter.open({ kind: "create", cwd: "/synthetic" });
-    expect(opened.ok).toBe(true);
-    if (!opened.ok) return;
-    const iterator = opened.value.outputs[Symbol.asyncIterator]();
-    await opened.value.execute({
-      type: "turn.start",
-      turnId: "turn-approval" as HostTurnId,
-      input: [{ type: "text", text: "write" }],
-    });
-    const started = await nextEvent(iterator);
-    if (started.type === "session.state.changed") await nextEvent(iterator);
-    await nextEvent(iterator);
+  it.each([
+    { options: ["Approve", "Deny"], actionId: "allow-once", expected: "Approve" },
+    {
+      approval: true,
+      options: ["Approve", "Approve edits for this session", "Deny"],
+      actionId: "session-1",
+      expected: "Approve edits for this session",
+    },
+    {
+      approval: true,
+      options: ["Approve", "Always Approve", "Approve Once", "Deny"],
+      actionId: "allow-once",
+      expected: "Approve Once",
+    },
+  ])(
+    "returns the exact native approval for $options",
+    async ({ options, actionId, expected, ...flags }) => {
+      const transport = new FakeOmpTransport();
+      transport.autoCompleteTurn = false;
+      const adapter = new OmpAdapter({}, { createTransport: () => transport });
+      const opened = await adapter.open({ kind: "create", cwd: "/synthetic" });
+      expect(opened.ok).toBe(true);
+      if (!opened.ok) return;
+      const iterator = opened.value.outputs[Symbol.asyncIterator]();
+      await opened.value.execute({
+        type: "turn.start",
+        turnId: "turn-approval" as HostTurnId,
+        input: [{ type: "text", text: "write" }],
+      });
+      const started = await nextEvent(iterator);
+      if (started.type === "session.state.changed") await nextEvent(iterator);
+      await nextEvent(iterator);
 
-    transport.event({
-      type: "interaction.requested",
-      request: {
+      transport.event({
+        type: "interaction.requested",
+        request: {
+          requestId: "approval-1",
+          method: "select",
+          title: "Approve write?",
+          options,
+          ...flags,
+        },
+      });
+      const output = await nextOutput(iterator);
+      if (output.kind !== "interaction" || output.interaction.type !== "approval")
+        throw new Error("Missing approval");
+      expect(output.interaction.title).toBe("Approve write?");
+      expect(output.interaction.actions.map((action) => action.label)).toEqual(options);
+      expect(output.interaction.actions).toContainEqual({
+        id: "deny",
+        label: "Deny",
+        effect: "deny",
+      });
+      expect(output.interaction.actions.find((action) => action.id === actionId)?.effect).toBe(
+        actionId === "allow-once" ? "allowOnce" : "allowForSession",
+      );
+      await expect(
+        opened.value.execute({
+          type: "interaction.respond",
+          interactionId: output.interaction.interactionId,
+          response: { type: "approval", actionId },
+        }),
+      ).resolves.toEqual({ ok: true, value: { accepted: true } });
+      expect(transport.respondToInteraction).toHaveBeenCalledWith({
         requestId: "approval-1",
-        method: "select",
-        title: "Approve write?",
-        options: ["Approve", "Deny"],
-      },
-    });
-    const output = await nextOutput(iterator);
-    expect(output.kind).toBe("interaction");
-    if (output.kind !== "interaction") return;
-    expect(output.interaction).toMatchObject({
-      type: "approval",
-      title: "Approve write?",
-      actions: [
-        { id: "allow-once", label: "Approve", effect: "allowOnce" },
-        { id: "deny", label: "Deny", effect: "deny" },
-      ],
-    });
-    await expect(
-      opened.value.execute({
-        type: "interaction.respond",
+        value: expected,
+      });
+      expect(await nextEvent(iterator)).toMatchObject({
+        type: "interaction.closed",
         interactionId: output.interaction.interactionId,
-        response: { type: "approval", actionId: "allow-once" },
-      }),
-    ).resolves.toEqual({ ok: true, value: { accepted: true } });
-    expect(transport.respondToInteraction).toHaveBeenCalledWith({
-      requestId: "approval-1",
-      value: "Approve",
-    });
-    expect(await nextEvent(iterator)).toMatchObject({
-      type: "interaction.closed",
-      interactionId: output.interaction.interactionId,
-      reason: "responded",
-    });
+        reason: "responded",
+      });
 
-    transport.succeed("changed");
-    await opened.value.close();
-    await adapter.close();
-  });
+      transport.succeed("changed");
+      await opened.value.close();
+      await adapter.close();
+    },
+  );
 
   it("projects native questions with descriptions and validates answers before responding", async () => {
     const transport = new FakeOmpTransport();

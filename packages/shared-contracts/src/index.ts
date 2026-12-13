@@ -3,6 +3,7 @@ export * from "./state-vector.js";
 export * from "./native-codex-goal.js";
 export * from "./thread-catalog.js";
 export * from "./related-threads.js";
+export * from "./watch-sets.js";
 export * from "./thread-tree-watch.js";
 export * from "./desktop-extensions.js";
 export * from "./web-native-extensions.js";
@@ -21,6 +22,7 @@ export * from "./peer-delegation.js";
 export * from "./credential-imports.js";
 export * from "./harness-display-settings.js";
 export * from "./harness-preferences.js";
+export * from "./projectless-workspace.js";
 export {
   localizeHarnessPresentation,
   localizeHarnessText,
@@ -57,6 +59,7 @@ export {
   ROLE_CATALOG_ASSET_BASE_URLS,
   ROLE_CATALOG_ASSET_MIRROR_BASE_URL,
   ROLE_CATALOG_MIRROR_URL,
+  ROLE_CATALOG_MIRROR_URLS,
   ROLE_CATALOG_STATS_URL,
   ROLE_CATALOG_SUBMIT_URL,
   ROLE_CATALOG_URL,
@@ -106,6 +109,8 @@ export {
   GROUPS_GET_METHOD,
   GROUPS_INSPECT_CWD_METHOD,
   GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
+  GROUPS_INSPECT_USAGE_METHOD,
+  GROUPS_COMPACT_MEMBER_METHOD,
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MEMORY_METHOD,
@@ -571,10 +576,18 @@ export { desktopImageAttachmentPaths } from "./desktop-attachments.js";
 export {
   THREAD_WATCH_NOTICE_HEADER,
   THREAD_WATCH_NOTICE_OUTCOMES,
+  THREAD_WATCH_SET_MEMBER_OUTCOMES,
+  THREAD_WATCH_SET_REASONS,
   formatThreadWatchNotice,
   parseThreadWatchNotice,
+  parseThreadWatchNoticeSections,
+  type ParsedThreadWatchNoticeSection,
   type ThreadWatchNoticeEntry,
   type ThreadWatchNoticeOutcome,
+  type ThreadWatchSetMemberOutcome,
+  type ThreadWatchSetNoticeEntry,
+  type ThreadWatchSetReason,
+  type ThreadWatchSetSummary,
 } from "./thread-watch-notice.js";
 
 export {

@@ -28,6 +28,34 @@
   margin-top: 24px;
 }
 
+.advanced {
+  margin-top: 24px;
+}
+
+.advancedRow {
+  height: 36px;
+  padding: 0 2px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.advancedRow:hover {
+  color: var(--dsw-alias-label-primary);
+}
+
+.advancedTitle {
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+@media (pointer: coarse) {
+  .advancedRow {
+    height: auto;
+    min-height: 44px;
+  }
+}
+
 .groupTitle {
   margin: 0 0 10px;
   color: var(--dsw-alias-label-primary);
@@ -76,6 +104,14 @@
 
   .group + .group {
     margin-top: 20px;
+  }
+
+  .advanced {
+    margin-top: 20px;
+  }
+
+  .advancedRow {
+    padding: 0 12px;
   }
 
   .groupTitle {

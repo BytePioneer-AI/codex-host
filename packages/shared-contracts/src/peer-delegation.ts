@@ -33,6 +33,10 @@ export type PeerWatchNudgeParams = z.infer<typeof peerWatchNudgeParamsSchema>;
 /** Local loopback bridge route exposed by Web server for Host Runtime mixed group member operations. */
 export const PEER_GROUP_MEMBER_BRIDGE_ROUTE = "/v1/peer/group-member";
 
+/** Execution Host rejected a peer group wake before submitting turn/start. */
+export const PEER_GROUP_ROLE_CONFLICT = -32088;
+export const PEER_GROUP_ROLE_CHECK_FAILED = -32089;
+
 export const PEER_GROUP_MEMBER_OPERATIONS = [
   "hostStatus",
   "getRole",
@@ -41,6 +45,8 @@ export const PEER_GROUP_MEMBER_OPERATIONS = [
   "inspectCwd",
   "inspectMemberConfig",
   "updateMemberConfig",
+  "inspectMemberUsage",
+  "compactMember",
   "readTurnState",
   "startTurn",
 ] as const;

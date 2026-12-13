@@ -25,14 +25,27 @@ function childFixture() {
   const kill = vi.spyOn(process, "kill").mockImplementation(() => true);
   const transport = new HermesGatewayTransport("/verified/python", process.cwd(), {}, 50);
   const frame = (value: unknown) => child.stdout.write(JSON.stringify(value) + "\n");
-  return { child, transport, kill, frame };
+  const handlers = new Map<string, (id: string) => void>();
+  let buffer = "";
+  child.stdin.on("data", (chunk: Buffer) => {
+    buffer += chunk.toString();
+    const lines = buffer.split("\n");
+    buffer = lines.pop() ?? "";
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const parsed = JSON.parse(line) as { id?: string; method?: string };
+      if (parsed.id && parsed.method) handlers.get(parsed.method)?.(parsed.id);
+    }
+  });
+  const onRpc = (method: string, handler: (id: string) => void) => handlers.set(method, handler);
+  return { child, transport, kill, frame, onRpc };
 }
 afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
 describe("Hermes gateway runtime selection", () => {
-  function respondingProcess(exclusive: boolean) {
+  function respondingProcess(exclusive: boolean, describeResult?: Record<string, unknown> | null) {
     processMocks.spawn.mockImplementation(() => {
       const child = Object.assign(new EventEmitter(), {
         stdin: new PassThrough(),
@@ -42,14 +55,41 @@ describe("Hermes gateway runtime selection", () => {
         signalCode: null,
       });
       child.stdin.on("finish", () => child.emit("close", 0));
-      queueMicrotask(() =>
-        child.stdout.write(
-          JSON.stringify({
-            id: "codexhost-1",
-            result: { per_session_exclusive_submit: exclusive },
-          }) + "\n",
-        ),
-      );
+      let buffer = "";
+      child.stdin.on("data", (chunk: Buffer) => {
+        buffer += chunk.toString();
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? "";
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          const frame = JSON.parse(line) as { id?: string; method?: string };
+          if (frame.method === "gateway.capabilities") {
+            child.stdout.write(
+              JSON.stringify({
+                id: frame.id,
+                result: { per_session_exclusive_submit: exclusive },
+              }) + "\n",
+            );
+          } else if (frame.method === "runtime.describe") {
+            child.stdout.write(
+              JSON.stringify(
+                describeResult === null
+                  ? { id: frame.id, error: { code: -32601, message: "Method not found" } }
+                  : {
+                      id: frame.id,
+                      result: describeResult ?? {
+                        capabilities: ["session-client-v1"],
+                        session_create: {
+                          sources: ["acp", "cli", "gui", "oneshot", "tool", "tui"],
+                          parameters: ["client", "cwd", "model", "provider", "reasoning", "source"],
+                        },
+                      },
+                    },
+              ) + "\n",
+            );
+          }
+        }
+      });
       return child;
     });
   }
@@ -125,6 +165,9 @@ describe("Hermes gateway process ownership", () => {
   it("handles EPIPE and terminates an unresponsive owned process tree", async () => {
     vi.useFakeTimers();
     const f = childFixture();
+    f.onRpc("runtime.describe", (id) =>
+      f.frame({ id, error: { code: -32601, message: "Method not found" } }),
+    );
     const started = f.transport.start();
     f.frame({ id: "codexhost-1", result: { per_session_exclusive_submit: true } });
     await started;
@@ -146,6 +189,9 @@ describe("Hermes gateway process ownership", () => {
   });
   it("caches initialization failure before the caller starts waiting", async () => {
     const f = childFixture();
+    f.onRpc("runtime.describe", (id) =>
+      f.frame({ id, error: { code: -32601, message: "Method not found" } }),
+    );
     const started = f.transport.start();
     f.frame({ id: "codexhost-1", result: { per_session_exclusive_submit: true } });
     await started;
@@ -163,6 +209,9 @@ describe("Hermes gateway process ownership", () => {
   it("keeps read-only query deadlines nonfatal while still dropping late replies", async () => {
     vi.useFakeTimers();
     const f = childFixture();
+    f.onRpc("runtime.describe", (id) =>
+      f.frame({ id, error: { code: -32601, message: "Method not found" } }),
+    );
     const started = f.transport.start();
     f.frame({ id: "codexhost-1", result: { per_session_exclusive_submit: true } });
     await started;
@@ -172,11 +221,68 @@ describe("Hermes gateway process ownership", () => {
     const rejected = expect(reading).rejects.toThrow("timed out");
     await vi.advanceTimersByTimeAsync(50);
     await rejected;
-    f.frame({ id: "codexhost-2", result: { input: 900 } });
+    f.frame({ id: "codexhost-3", result: { input: 900 } });
     expect(fault).not.toHaveBeenCalled();
     const submitting = f.transport.request("prompt.submit", { session_id: "s", text: "go" });
-    f.frame({ id: "codexhost-3", result: { status: "streaming" } });
+    f.frame({ id: "codexhost-4", result: { status: "streaming" } });
     await expect(submitting).resolves.toEqual({ status: "streaming" });
+    f.child.exitCode = 0;
+    f.child.emit("close", 0);
+    await f.transport.close();
+  });
+
+  it("parses runtime.describe session_create capabilities during startup", async () => {
+    const f = childFixture();
+    f.onRpc("runtime.describe", (id) =>
+      f.frame({
+        id,
+        result: {
+          capabilities: ["durable-sessions-v1", "session-client-v1"],
+          session_create: {
+            sources: ["acp", "cli", "gui", "tui"],
+            parameters: ["client", "cwd", "model", "source"],
+          },
+        },
+      }),
+    );
+    const started = f.transport.start();
+    f.frame({ id: "codexhost-1", result: { per_session_exclusive_submit: true } });
+    await started;
+    expect([...f.transport.sessionCreateSupport.sources]).toEqual(["acp", "cli", "gui", "tui"]);
+    expect([...f.transport.sessionCreateSupport.parameters]).toEqual([
+      "client",
+      "cwd",
+      "model",
+      "source",
+    ]);
+    expect(f.transport.sessionCreateSupport.capabilities.has("session-client-v1")).toBe(true);
+    f.child.exitCode = 0;
+    f.child.emit("close", 0);
+    await f.transport.close();
+  });
+
+  it("degrades cleanly when an older gateway omits or times out runtime.describe", async () => {
+    vi.useFakeTimers();
+    const f = childFixture();
+    const fault = vi.fn();
+    f.transport.onFault = fault;
+    let onDescribe!: () => void;
+    const describeRequested = new Promise<void>((resolve) => {
+      onDescribe = resolve;
+    });
+    f.onRpc("runtime.describe", () => onDescribe());
+    const started = f.transport.start();
+    f.frame({ id: "codexhost-1", result: { per_session_exclusive_submit: true } });
+    await describeRequested;
+    await vi.advanceTimersByTimeAsync(50);
+    await started;
+    expect(fault).not.toHaveBeenCalled();
+    expect(f.transport.closed).toBe(false);
+    expect(f.transport.sessionCreateSupport.sources.size).toBe(0);
+    expect(f.transport.sessionCreateSupport.parameters.size).toBe(0);
+    const created = f.transport.request("session.create", { cwd: "/workspace" });
+    f.frame({ id: "codexhost-3", result: { session_id: "r", stored_session_id: "s" } });
+    await expect(created).resolves.toEqual({ session_id: "r", stored_session_id: "s" });
     f.child.exitCode = 0;
     f.child.emit("close", 0);
     await f.transport.close();

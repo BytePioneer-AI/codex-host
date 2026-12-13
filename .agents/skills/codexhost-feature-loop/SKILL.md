@@ -16,7 +16,17 @@ description: 运行 codexhost 需求推进 Loop：主对话先跑 0-token 预检
 | **PR 权责** | 独立 L3 交叉审查（含强制 Scope Fidelity 检查）并按规则合入 | 只负责提正式 PR 关联 Issue 与响应打回返修，**绝不自己合 PR** |
 | **Issue 权责** | 分诊新 Issue、给用户同意的需求打 `状态:欢迎认领` / `help wanted`；跳过 `状态:进行中` | 只消费已同意且无人认领的需求池；开工前静默打 `状态:进行中` + Assign |
 
-- **子会话派发铁律**：全部调研、编码、实测、返修子会话**一律通过 CodexHost CLI 委派**（优先 `$CODEXHOST_CLI_PATH`，回退 `PATH` 上的 `codexhost`；执行 `delegate start --harness <antigravity|codex> --watch true --task-name "<简短名>" --format compact --task-file - <<'EOF' ... EOF`，并用 `thread read <thread> --format compact` 读取结果），**不要使用原生 `invoke_subagent`**；绝不打印 `CODEXHOST_RUNTIME_*`。
+- **子会话派发铁律**：全部调研、编码、实测、返修子会话**一律通过 CodexHost CLI 委派**（优先 `$CODEXHOST_CLI_PATH`，回退 `PATH` 上的 `codexhost`；执行 `delegate start (--harness <antigravity|codex> | --role <slug>) --watch true --task-name "<简短名>" --format compact --task-file - <<'EOF' ... EOF`，并用 `thread read <thread> --format compact` 读取结果），**不要使用原生 `invoke_subagent`**；绝不打印 `CODEXHOST_RUNTIME_*`。
+- **子会话选型与省额度分层路由**（默认优先原生 Harness，按需精准使用 Role；前期只读探查优先用低成本模型，正式动手编码恢复默认强模型；本机未安装对应 Role 或指定模型不可用时自动回退默认）：
+
+| 场景 | 执行方式 | 说明 |
+| --- | --- | --- |
+| 前期只读探查 / Top 3–5 需求预研 / 问题排查 | `--harness antigravity --model gemini-4-hydrogen` | 轻量低成本模型做代码现状探查、判重与根因分析，节省高阶额度，不挂 Role。 |
+| 常规 UI / 交互 / 全栈实现与隔离截图 | `--harness antigravity`（默认强模型） | 正式动手编码不降级模型；严格贴合 `DESIGN.md` 与宿主现有风格克制落地，不挂 Role。 |
+| 底层引擎 / 协议 / Broker / Adapter / 并发 / 性能 / Rust | `--role core-engineer`（默认强模型；重度 Rust/协议可加 `--harness codex`） | 聚焦核心逻辑、最小必要抽象与聚焦单测，天然契合反过度实现约束。 |
+| 高风险改动提 PR 前自检排雷（公共契约 / Rust / 安全边界） | `--role reviewer`（按需） | Codex 只读高信噪比查 P0–P3 真缺陷；常规小/中改动无需叠审（交由 Repo Loop L3 独立审查）。 |
+
+  - **不派发的角色**：`frontend-designer` 倾向强视觉实验，常规 UI 改动不派（仅在用户明确批准从零做全新独立页面视觉探索时才考虑并硬约束服从 `DESIGN.md`）；`orchestra-research`（纯外部联网/社媒检索）常规需求推进不使用；`lead` / `loop` / `feature-loop` 为主控角色，严禁套娃派发。
 - **低频定时建议**：若需常驻定时推进，使用低频 daemon cron（推荐 `0 10,16 * * *`，`IsDaemon: true`），严禁使用非 daemon 一次性定时器阻塞回合；外部调度器可先跑 `node tools/feature-loop-preflight.mjs --exit-code`（无工作返回码 `2`）。
 - **禁碰对象与环境安全**：严禁触碰主工作区未提交改动；严禁碰 Issue `#43`、`#1816` 或 `暂缓` 标签项；严禁运行 `npm start` / `npm stop` 干扰 `~/.codexhost` 与 `4400` 端口；隔离启动 `codexhost launch` 必须设置 `CODEXHOST_WEB_SERVICE=0`。
 
@@ -37,7 +47,7 @@ node tools/feature-loop-preflight.mjs
 
 ## 2. Top 3–5 轻量可行性预研（委派只读子会话）
 
-从 `candidates` 顶部挑 **3–5 条**（避免一次刷屏太多），委派 1 个干净的只读调研子会话（大需求可单独 1 个），先读根目录 [LESSONS.md](../../../LESSONS.md) 与 [AGENTS.md](../../../AGENTS.md)，对每条输出：
+从 `candidates` 顶部挑 **3–5 条**（避免一次刷屏太多），委派 1 个干净的只读调研子会话（大需求可单独 1 个；按第 0 节省额度分层优先使用 `--harness antigravity --model gemini-4-hydrogen`），先读根目录 [LESSONS.md](../../../LESSONS.md) 与 [AGENTS.md](../../../AGENTS.md)，对每条输出：
 1. **防白做工核对**：先对照最新 `origin/main` 确认核心能力是否已被顺手实现；若已实现，直接标注 `already_done` 与证据 PR/commit，不再提开发方案。
 2. **可行性评级**：
    - 🟢 **A 级（推荐直接做）**：边界清晰、符合现有架构与 `DESIGN.md`、改动克制、可在本地跑单测或隔离实测截图。
@@ -46,20 +56,26 @@ node tools/feature-loop-preflight.mjs
 3. **落地方案草案（严格控制范围）**：
    - **大概做成什么样**：2–3 句大白话描述用户可见行为。
    - **明确不做（Non-Goals）**：列出 2–4 条最容易顺手膨胀的边界（如“不新增设置项/不改存储协议/不顺手重构无关组件”）。
-   - **预计改动面与工种**：小/中/大、是否涉及 UI/Rust/公共契约，建议由哪个 Harness 实现（UI/全栈/隔离截图优先 `antigravity`，重度后端/协议/Rust 可选 `codex` 或 `antigravity`）。
+   - **预计改动面与执行人**：小/中/大、是否涉及 UI/Rust/公共契约，按第 0 节「子会话选型路由」标注建议的 Harness 或 Role。
 
-## 3. 向用户呈报提案并锁定「Approved Scope」
+## 3. 两档分层自治：直通自动做 vs 呈报拍板
 
-用极简编号卡片向用户呈报这 3–5 条（不堆源码文件名、函数名或底层流水账）：
+按维护者是否已在 Issue/对话中明确定死范围，以及改动风险分两档推进：
+
+- **🟢 档（直通自动做，免打断拍板）**：必须同时满足 ① 维护者（`iruriQ` / `BytePioneer-AI`）已在 Issue 讨论或对话中**明确定死范围与做法**（无 A/B 产品方向分歧）；② 属于单义 Bugfix 或 A 级小/中改动，不涉及重度 UI 视觉改版或大公共契约重构；③ 无社区认领/撞车且尚未实现。
+  - 满足全部条件时，直接以维护者明确写定的边界作为 `Approved Scope & Non-Goals` 写入台账（`--status approved`）并进入第 4 节静默认领与开发，经反过度实现验货（高风险加 `--role reviewer`）后提正式 PR 交棒 Repo Loop；**仅在提 PR 时附 2 行极简卡片（做了什么 / 没做什么 / PR 链接与截图路径）通知用户**，用户在合入前随时可叫停。
+- **🟡 档（必须先发卡片等用户拍板）**：存在 A/B 方案取舍、明显改变 UI 形态或新增交互入口、涉及公共契约/跨端大重构、仅提痛点未定死做法、或存在过时/撞车疑虑的条目，**未经用户明确同意，绝不认领、绝不开工**。
+
+向用户呈报提案时，**每条都必须直给明确推荐方向 + 一句话理由**，用极简编号卡片呈现（不堆源码文件名、函数名或底层流水账）：
 
 ```text
-1. #1959（简短中文标题）· 🟢 A 级推荐 · 小改动（Web UI）
+1. #1959（简短中文标题）· 🟡 需拍板 · 小改动（Web UI）
+   - 明确推荐：方案 A（一句话理由）
    - 大概做成什么样：……
    - 明确不做：……
    - 验收方式：单测 + 隔离环境桌面/手机亮暗色截图
 ```
 
-- **未经用户明确同意，绝不开工**。
 - 收到用户批复后立即记账：
   - **同意做的**：把商定好的具体效果和 `Non-Goals` 固化进台账（后续作为验货与独立审稿的唯一准绳）：
     ```sh
@@ -82,7 +98,7 @@ node tools/feature-loop-preflight.mjs
    - 基于最新 `origin/main` 建分支与目录：`git worktree add -b feat/issue-<n>-<slug> /tmp/feat-issue-<n>-<slug> origin/main`；
    - 用 APFS 克隆隔离三处 `node_modules`（严禁直接 symlink 根 `node_modules`）：根 `node_modules`、`packages/host-runtime/node_modules`、`apps/web-ui/node_modules`（如有），并按 `codexhost-repo-loop` 规范确保 workspace 软链指向当前 worktree；
    - 涉及 Rust 时分配独立 `CARGO_TARGET_DIR=/tmp/codexhost-feat-target-<n>` 与 `RUSTUP_TOOLCHAIN=1.97.1`。
-3. **委派开发子会话**（`$CODEXHOST_CLI_PATH delegate start --harness <antigravity|codex> --watch true`）：
+3. **委派开发子会话**（按第 0 节「子会话选型路由」选择 `--harness` 或 `--role`：`$CODEXHOST_CLI_PATH delegate start ... --watch true`）：
    - 提示词必须显式写入：
      - Issue 编号、背景与用户批准的 **`Approved Scope`** 与 **`Non-Goals`**（强调严禁过度实现、严禁擅自加新开关/配置/顺手重构无关代码）；
      - 必读 `AGENTS.md`、`LESSONS.md`，涉及 UI 必读 `DESIGN.md` 与 `codexhost-isolated-testing`；

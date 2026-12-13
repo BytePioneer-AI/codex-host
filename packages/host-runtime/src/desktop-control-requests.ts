@@ -67,6 +67,10 @@ import {
   LOADED_SESSIONS_METHOD,
   PRODUCT_TELEMETRY_GET_METHOD,
   PRODUCT_TELEMETRY_SET_METHOD,
+  PROJECTLESS_WORKSPACE_GET_METHOD,
+  PROJECTLESS_WORKSPACE_SET_METHOD,
+  projectlessWorkspaceGetSchema,
+  projectlessWorkspaceSetSchema,
   RELEASE_ANNOUNCEMENT_GET_METHOD,
   RELEASE_ANNOUNCEMENT_ACKNOWLEDGE_METHOD,
   SESSIONS_RECYCLE_METHOD,
@@ -90,6 +94,7 @@ import { extensionGitHubStars } from "./extension-github-stars.js";
 import { githubStar } from "./github-star.js";
 import { githubStarPrompt } from "./github-star-prompt.js";
 import { codexhostDataDirectory } from "./external-clients.js";
+import { ProjectlessWorkspaceSettingsStore } from "./projectless-workspace.js";
 import { isGroupMethod } from "./group-room-requests.js";
 import type { RoleCatalogService } from "./role-catalog.js";
 import type { RoleStore } from "./role-store.js";
@@ -389,6 +394,32 @@ export class DesktopControlRequests {
         await this.#host.writeJson(
           rpcError(request, -32000, "Could not save or read Harness display settings"),
         );
+      }
+      return true;
+    }
+    if (
+      request.method === PROJECTLESS_WORKSPACE_GET_METHOD ||
+      request.method === PROJECTLESS_WORKSPACE_SET_METHOD
+    ) {
+      const parsed =
+        request.method === PROJECTLESS_WORKSPACE_SET_METHOD
+          ? projectlessWorkspaceSetSchema.safeParse(request.params ?? {})
+          : projectlessWorkspaceGetSchema.safeParse(request.params ?? {});
+      if (!parsed.success) {
+        await this.#host.writeJson(
+          rpcError(request, -32602, "Invalid projectless workspace settings"),
+        );
+        return true;
+      }
+      try {
+        const store = new ProjectlessWorkspaceSettingsStore(this.#host.environment);
+        const result =
+          request.method === PROJECTLESS_WORKSPACE_SET_METHOD
+            ? await store.set(projectlessWorkspaceSetSchema.parse(parsed.data).root)
+            : await store.get();
+        await this.#host.writeJson(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
+      } catch (error) {
+        await this.#host.writeJson(rpcError(request, -32000, errorMessage(error)));
       }
       return true;
     }

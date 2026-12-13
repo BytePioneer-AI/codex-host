@@ -12,7 +12,12 @@ import {
 } from "react";
 import clsx from "clsx";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
-import type { GroupMember, GroupRoom, GroupsResetMembersResult } from "@codexhost/shared-contracts";
+import type {
+  GroupMember,
+  GroupMemberUsageSnapshot,
+  GroupRoom,
+  GroupsResetMembersResult,
+} from "@codexhost/shared-contracts";
 import type { ModelCatalog } from "@deepseek-ai/dsh-api-remotes/client";
 import type { SessionId, SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
@@ -50,6 +55,15 @@ import {
 } from "./derive.ts";
 import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { GroupSubsessionsMenu } from "./GroupSubsessionsMenu.tsx";
+import { CompactContextIcon, GroupUsagePopover } from "./GroupUsagePopover.tsx";
+import { groupsApi } from "./api.ts";
+import {
+  formatGroupPercent,
+  formatGroupUsd,
+  resolveContextTone,
+  resolveMemberContextPercent,
+  summarizeGroupUsage,
+} from "./usage-summary.ts";
 import {
   GroupMemberHandoffModal,
   type GroupMemberHandoffSubmitInput,
@@ -243,6 +257,20 @@ export const GroupChatHeader = memo(function GroupChatHeader({
     readonly memberId: string;
   } | null>(null);
   const [jumpHint, setJumpHint] = useState<string | null>(null);
+  const [usageSnapshotsByMemberId, setUsageSnapshotsByMemberId] = useState<
+    ReadonlyMap<string, GroupMemberUsageSnapshot>
+  >(() => new Map());
+  const [usageLoading, setUsageLoading] = useState(false);
+  const [usageError, setUsageError] = useState<string | null>(null);
+  const [compactingMemberIds, setCompactingMemberIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [memberCompactErrors, setMemberCompactErrors] = useState<ReadonlyMap<string, string>>(
+    () => new Map(),
+  );
+  const usageReqSeqRef = useRef(0);
+  const compactingRef = useRef<Set<string>>(new Set());
+  const prevRunningSignatureRef = useRef<string>("");
   const prevRoomIdRef = useRef(room.roomId);
   const translateRef = useRef(t);
   translateRef.current = t;
@@ -285,6 +313,14 @@ export const GroupChatHeader = memo(function GroupChatHeader({
     setResetAllRoomId(null);
     setResetAllError(null);
     setResetAllResult(null);
+    usageReqSeqRef.current += 1;
+    setUsageSnapshotsByMemberId(new Map());
+    setUsageError(null);
+    setUsageLoading(false);
+    compactingRef.current.clear();
+    setCompactingMemberIds(new Set());
+    setMemberCompactErrors(new Map());
+    prevRunningSignatureRef.current = "";
   }, [room.roomId]);
 
   useEffect(() => {
@@ -320,6 +356,118 @@ export const GroupChatHeader = memo(function GroupChatHeader({
     (room.remote === undefined || room.remote.filePreview === true);
 
   const members = visibleRoomMembers(room);
+  const runningMemberIds = useMemo(() => {
+    const running = new Set<string>();
+    for (const member of members) {
+      const runtime = deriveMemberRuntimeStatus(member, sessionList, sessionStatuses);
+      if (runtime.status === "running" || runtime.status === "needs-you") {
+        running.add(member.memberId);
+      }
+    }
+    return running;
+  }, [members, sessionList, sessionStatuses]);
+
+  const refreshUsage = useCallback((): void => {
+    const targetRoomId = room.roomId;
+    const seq = ++usageReqSeqRef.current;
+    setUsageLoading(true);
+    void groupsApi
+      .inspectUsage({ roomId: targetRoomId })
+      .then((res) => {
+        if (usageReqSeqRef.current !== seq || activeRoomIdRef.current !== targetRoomId) return;
+        const next = new Map<string, GroupMemberUsageSnapshot>();
+        for (const entry of res.members) {
+          next.set(entry.memberId, entry);
+        }
+        setUsageSnapshotsByMemberId(next);
+        setUsageError(null);
+      })
+      .catch((err: unknown) => {
+        if (usageReqSeqRef.current !== seq || activeRoomIdRef.current !== targetRoomId) return;
+        const message = err instanceof Error ? err.message : String(err);
+        setUsageError(message);
+      })
+      .finally(() => {
+        if (usageReqSeqRef.current === seq && activeRoomIdRef.current === targetRoomId) {
+          setUsageLoading(false);
+        }
+      });
+  }, [room.roomId]);
+
+  const memberIdentitySignature = members.map((m) => `${m.memberId}:${m.threadId}`).join("|");
+  useEffect(() => {
+    refreshUsage();
+  }, [refreshUsage, memberIdentitySignature]);
+
+  useEffect(() => {
+    if (room.lastSeq === 0) return;
+    const timer = window.setTimeout(() => {
+      refreshUsage();
+    }, 700);
+    return () => window.clearTimeout(timer);
+  }, [room.roomId, room.lastSeq, refreshUsage]);
+
+  const runningSignature = [...runningMemberIds].sort().join(",");
+  useEffect(() => {
+    const prev = prevRunningSignatureRef.current;
+    prevRunningSignatureRef.current = runningSignature;
+    if (!prev) return;
+    const prevIds = prev.split(",").filter(Boolean);
+    const anySettled = prevIds.some((id) => !runningMemberIds.has(id));
+    if (!anySettled) return;
+    const timer = window.setTimeout(() => {
+      refreshUsage();
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [runningSignature, runningMemberIds, refreshUsage]);
+
+  const usageSummary = useMemo(
+    () => summarizeGroupUsage(members, usageSnapshotsByMemberId),
+    [members, usageSnapshotsByMemberId],
+  );
+
+  const handleCompactMember = useCallback(
+    (member: GroupMember): void => {
+      const targetRoomId = room.roomId;
+      if (compactingRef.current.has(member.memberId)) return;
+      compactingRef.current.add(member.memberId);
+      setCompactingMemberIds(new Set(compactingRef.current));
+      setMemberCompactErrors((prev) => {
+        if (!prev.has(member.memberId)) return prev;
+        const next = new Map(prev);
+        next.delete(member.memberId);
+        return next;
+      });
+      void groupsApi
+        .compactMember({ roomId: targetRoomId, memberId: member.memberId })
+        .then(() => {
+          if (activeRoomIdRef.current !== targetRoomId) return;
+          setJumpHint(translateRef.current("usage.compactStarted", { name: member.displayName }));
+          refreshUsage();
+        })
+        .catch((err: unknown) => {
+          if (activeRoomIdRef.current !== targetRoomId) return;
+          const message = err instanceof Error ? err.message : String(err);
+          setMemberCompactErrors((prev) => {
+            const next = new Map(prev);
+            next.set(member.memberId, message);
+            return next;
+          });
+          setJumpHint(
+            translateRef.current("usage.compactFailed", {
+              name: member.displayName,
+              message,
+            }),
+          );
+        })
+        .finally(() => {
+          if (activeRoomIdRef.current !== targetRoomId) return;
+          compactingRef.current.delete(member.memberId);
+          setCompactingMemberIds(new Set(compactingRef.current));
+        });
+    },
+    [room.roomId, refreshUsage],
+  );
   const mixedRemoteHosts = useMemo(
     () => roomRemoteHostSummaries(room, workspacesSnapshot, peersByHostId),
     [room, workspacesSnapshot, peersByHostId],
@@ -654,6 +802,25 @@ export const GroupChatHeader = memo(function GroupChatHeader({
         </div>
 
         <div className={css.headerActions}>
+          <GroupUsagePopover
+            room={room}
+            members={members}
+            snapshotsByMemberId={usageSnapshotsByMemberId}
+            summary={usageSummary}
+            loading={usageLoading}
+            error={usageError}
+            compactingMemberIds={compactingMemberIds}
+            memberCompactErrors={memberCompactErrors}
+            runningMemberIds={runningMemberIds}
+            workspacesSnapshot={workspacesSnapshot}
+            peersByHostId={peersByHostId}
+            harnessLabelOf={harnessLabelOf}
+            onRefresh={refreshUsage}
+            onCompactMember={handleCompactMember}
+            onJumpMemberThread={handleJumpMemberThread}
+            t={t}
+          />
+
           <GroupSubsessionsMenu
             roomId={room.roomId}
             summary={delegatedThreads}
@@ -938,6 +1105,26 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                   }`
                 : "";
             const isFiltered = selectedSenderIds.has(member.memberId);
+            const usageSnapshot = usageSnapshotsByMemberId.get(member.memberId);
+            const memberContextPct = resolveMemberContextPercent(usageSnapshot?.usage);
+            const memberContextTone = resolveContextTone(memberContextPct);
+            const memberCostTooltipSuffix =
+              usageSnapshot?.usage?.totalCostUsd !== undefined
+                ? ` · ${formatGroupUsd(
+                    usageSnapshot.usage.totalCostUsd,
+                    Boolean(usageSnapshot.usage.unpricedModels?.length),
+                  )}`
+                : "";
+            const memberContextTooltipSuffix =
+              memberContextPct !== undefined
+                ? ` · ${t("usage.contextShort")} ${formatGroupPercent(memberContextPct)}`
+                : "";
+            const memberCompactDisabled =
+              memberOffline ||
+              runningMemberIds.has(member.memberId) ||
+              usageSnapshot?.running === true ||
+              usageSnapshot?.compactSupported === false ||
+              compactingMemberIds.has(member.memberId);
 
             return (
               <div
@@ -959,8 +1146,9 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                 <Tooltip
                   label={`${t(pendingRemote ? "member.jumpPendingTooltip" : "member.jumpTooltip", {
                     name: member.displayName,
-                  })} · ${statusLabel}${offlineTooltipSuffix}${pendingWakeTooltipSuffix}${subsessionTooltipSuffix}`}
+                  })} · ${statusLabel}${memberContextTooltipSuffix}${memberCostTooltipSuffix}${offlineTooltipSuffix}${pendingWakeTooltipSuffix}${subsessionTooltipSuffix}`}
                   side="bottom"
+                  portal
                 >
                   <button
                     type="button"
@@ -1018,11 +1206,25 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                         {t("member.pendingWakeBadge")}
                       </span>
                     )}
-                    {!memberOffline && (
+                    {memberContextPct !== undefined && (
+                      <span
+                        className={clsx(
+                          css.memberContextPct,
+                          memberContextTone === "warn" && css.memberContextPctWarn,
+                          memberContextTone === "critical" && css.memberContextPctCritical,
+                        )}
+                        data-group-member-context={member.memberId}
+                      >
+                        {formatGroupPercent(memberContextPct)}
+                      </span>
+                    )}
+                    {!memberOffline && runtime.status !== "idle" && (
                       <span className={clsx(css.statusDot, statusClass)} aria-label={statusLabel} />
                     )}
                   </button>
                 </Tooltip>
+
+                <span className={css.memberPillDivider} aria-hidden="true" />
 
                 <Menu
                   open={openMemberMenuId === member.memberId}
@@ -1133,6 +1335,18 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                       {t("member.handoff")}
                     </MenuItemButton>
                   )}
+                  <MenuItemButton
+                    icon={<CompactContextIcon size={13} />}
+                    disabled={memberCompactDisabled}
+                    onSelect={() => {
+                      setOpenMemberMenuId(null);
+                      handleCompactMember(member);
+                    }}
+                  >
+                    {compactingMemberIds.has(member.memberId)
+                      ? t("usage.compacting")
+                      : t("member.compact")}
+                  </MenuItemButton>
                   <MenuItemButton
                     icon={<IconRefreshOutlineRegular size={13} />}
                     disabled={memberResetDisabled}

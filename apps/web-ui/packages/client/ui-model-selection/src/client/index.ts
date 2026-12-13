@@ -386,7 +386,7 @@ export function apply(ctx: ClientContext): void {
                   });
               },
               ...(available && !isRemote
-                ? { refreshModels: (harnessId) => models.refreshModels(harnessId) }
+                ? { refreshModels: (harnessId) => models.refreshModels(harnessId, sessionId) }
                 : {}),
               select: (selection: ModelSelection, roleSlug?: string | null) =>
                 available ? directory.select(selection, roleSlug) : Promise.resolve(undefined),

@@ -20,13 +20,14 @@ import {
   type WebTurnFileSummary,
 } from "@codexhost/shared-contracts";
 import { externalImportHistoryItems } from "./ch-external-import-history.ts";
+import { nativeBrowserCommentary } from "./native-browser-commentary.ts";
 import { nativeHeartbeatText } from "./native-heartbeat.ts";
 import {
   normalizeCollabAgentToolCall,
   normalizeNativeSubAgentSpawn,
 } from "./collab-tool-normalize.ts";
 import { conversationItems } from "./ch-file-operations.ts";
-import { SessionLog, type ProjectionListener } from "./session-log.ts";
+import { SessionLog, type ProjectionListener, type WireEvent } from "./session-log.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
 import { threadRecencyMs } from "./ch-thread-time.ts";
 import { summarizeTurnDiffs, type SummarizableFileDiff } from "./ch-turn-changes.ts";
@@ -412,6 +413,15 @@ function outcome(turn: ChTurn): TurnOutcomeShape {
       : { status: "succeeded" };
 }
 
+function isEligibleHandoffTurnEnd(event: WireEvent): boolean {
+  if (event.type !== "turn/end") return false;
+  const kind = (event.data as { reason?: { kind?: unknown } } | undefined)?.reason?.kind;
+  return kind === "completed" || kind === "unknown";
+}
+
+export type ChHandoffTurnBoundary =
+  { kind: "turn"; lastTurnId: string } | { kind: "deferToHost" } | { kind: "unavailable" };
+
 export type ChItemDeltaEvent = Extract<ClientChannelEvent, { type: "item-delta" }>;
 
 const DEFAULT_DELTA_COALESCE_MS = 16;
@@ -631,7 +641,7 @@ export class ChThreadView {
     onProjection: ProjectionListener,
     private turnStart = 0,
     sequenceStart = 0,
-    hasEarlier: () => boolean = () => false,
+    private readonly hasEarlier: () => boolean = () => false,
     protected readonly projectInput: (content: unknown[]) => unknown[] = (content) => content,
     private readonly projectImage: (path: string, projectionKey: string) => unknown = () =>
       undefined,
@@ -741,6 +751,22 @@ export class ChThreadView {
     return this.turnIdForRenderTurn(turn);
   }
 
+  /** Resolve a handoff boundary from the current view; omit lastTurnId when earlier pages may hold an eligible Turn. */
+  handoffTurnBoundary(atSeq?: number): ChHandoffTurnBoundary {
+    this.ensureCurrent();
+    if (atSeq !== undefined) {
+      const lastTurnId = this.forkTurnId(atSeq);
+      return lastTurnId ? { kind: "turn", lastTurnId } : { kind: "unavailable" };
+    }
+    for (let index = this.log.events.length - 1; index >= 0; index -= 1) {
+      const event = this.log.events[index];
+      if (!event || !isEligibleHandoffTurnEnd(event)) continue;
+      const lastTurnId = this.turnIdForRenderTurn((event.data as { turn: number }).turn);
+      if (lastTurnId) return { kind: "turn", lastTurnId };
+    }
+    return this.hasEarlier() ? { kind: "deferToHost" } : { kind: "unavailable" };
+  }
+
   /** Exact user/message coordinate of the settled native tail, never a Web Turn number. */
   editableMessage(): { seq: number; turnId: string; input: unknown[] } | undefined {
     this.ensureCurrent();
@@ -827,10 +853,13 @@ export class ChThreadView {
         this.flushPendingDeltas();
         return false;
       }
+      // Reconcile possible native directives from a snapshot before publishing any prefix.
+      const startsCommentary = existing.phase === "commentary" && event.offset === 0;
+      const mayHaveHeartbeat = existing.phase == null || existing.phase === "final_answer";
       if (
         this.harnessId === "codex" &&
-        (existing.phase == null || existing.phase === "final_answer") &&
-        event.delta.includes("<")
+        ((startsCommentary && event.delta.startsWith(":")) ||
+          (mayHaveHeartbeat && event.delta.includes("<")))
       ) {
         this.flushPendingDeltas();
         return false;
@@ -1158,11 +1187,20 @@ export class ChThreadView {
   private displayItems(turn: ChTurn): ChItem[] {
     const items = conversationItems(turn);
     if (this.harnessId !== "codex") return items;
-    return externalImportHistoryItems(turn, items).map((item) => {
-      if (item.type !== "agentMessage" || (item.phase != null && item.phase !== "final_answer"))
-        return item;
+    return externalImportHistoryItems(turn, items).map((item, index, visible) => {
+      if (item.type !== "agentMessage") return item;
       const original = String(item.codexhostNativeText ?? item.text ?? "");
-      const text = nativeHeartbeatText(original, finished(turn.status));
+      let text: string;
+      if (item.phase === "commentary") {
+        // Native messages can lack a status. A following item also closes the commentary.
+        const settled =
+          finished(turn.status) ||
+          index < visible.length - 1 ||
+          (typeof item.status === "string" && finished(item.status));
+        text = nativeBrowserCommentary(original, settled);
+      } else if (item.phase == null || item.phase === "final_answer") {
+        text = nativeHeartbeatText(original, finished(turn.status));
+      } else return item;
       return text === original ? item : { ...item, text, codexhostNativeText: text };
     });
   }

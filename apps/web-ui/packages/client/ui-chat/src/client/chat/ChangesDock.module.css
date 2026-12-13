@@ -23,8 +23,8 @@
   border: 1px solid var(--dsw-alias-border-l1);
   border-radius: inherit;
   corner-shape: round;
-  background: transparent;
-  color: var(--dsw-alias-label-tertiary);
+  background: var(--dsw-alias-button-floating-fill);
+  color: var(--dsw-alias-label-secondary);
   font-size: calc(var(--dsh-content-font-size-secondary, 13px) + 2px);
   line-height: 20px;
   white-space: nowrap;

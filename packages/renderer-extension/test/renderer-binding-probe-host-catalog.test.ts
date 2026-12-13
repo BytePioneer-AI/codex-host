@@ -21,6 +21,7 @@ import {
   THREAD_USAGE_UPDATED_METHOD,
 } from "../src/renderer-model-client.js";
 import {
+  canRetryRendererModelCatalog,
   isRendererModelPickerDisabled,
   rendererModelSelectionFailed,
   type RendererModelControlView,
@@ -3840,6 +3841,476 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
           onOpen: expect.any(Function),
         }),
       );
+    } finally {
+      probe.dispose();
+    }
+  });
+
+  it("keeps a locked external Thread selectable via its native session catalog when global inspectHarness fails without marking global availability ready", async () => {
+    installFakeBrowser();
+    const modelA = harnessModelRefSchema.parse({ id: "gemini-3.1-pro" });
+    const modelB = harnessModelRefSchema.parse({ id: "claude-opus-4-6" });
+    const modelC = harnessModelRefSchema.parse({ id: "gemini-4-neon" });
+    const high = harnessThinkingOptionIdSchema.parse("high");
+    const initialSessionCatalog: HarnessModelCatalog = {
+      models: [
+        { ref: modelA, label: "Gemini 3.1 Pro", supportedThinkingOptionIds: [high] },
+        { ref: modelB, label: "Claude Opus 4.6", supportedThinkingOptionIds: [high] },
+      ],
+      defaultModel: modelA,
+      thinkingOptions: [{ id: high, label: "High" }],
+      defaultThinkingOptionId: high,
+    };
+    const refreshedSessionCatalog: HarnessModelCatalog = {
+      ...initialSessionCatalog,
+      models: [
+        ...initialSessionCatalog.models,
+        { ref: modelC, label: "Gemini 4 Neon", supportedThinkingOptionIds: [high] },
+      ],
+    };
+    let currentCatalog = initialSessionCatalog;
+    let currentModel = modelA;
+    const eligibilityError = {
+      code: "unavailable" as const,
+      message: "Eligibility check failed: not currently available in your location",
+      retryable: true,
+    };
+    const localClient = {
+      listHarnessPlugins: vi.fn(async () => ({
+        plugins: [
+          harnessPluginDescriptorSchema.parse({
+            id: "antigravity",
+            name: "Antigravity CLI",
+            version: "1.0.0",
+          }),
+        ],
+      })),
+      inspectHarness: vi.fn(async () => ({
+        status: "unavailable" as const,
+        error: eligibilityError,
+      })),
+      inspectThread: vi.fn(async () => ({
+        owner: "external" as const,
+        locked: true as const,
+        harnessId: harnessIdSchema.parse("antigravity"),
+        transportModelId: "codexhost/antigravity-native",
+        effectiveModel: currentModel,
+        effectiveThinkingOptionId: high,
+        availableThinkingOptions: [{ id: high, label: "High" }],
+        catalog: currentCatalog,
+        history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: true },
+      })),
+      inspectThreadCommands: vi.fn(async () => ({ commands: [] })),
+      selectThreadModel: vi.fn(async ({ model }: { threadId: string; model: typeof modelB }) => {
+        currentModel = model;
+        return {
+          effectiveModel: model,
+          effectiveThinkingOptionId: high,
+          availableThinkingOptions: [{ id: high, label: "High" }],
+        };
+      }),
+      inspectThreadUsage: vi.fn(async () => ({ threadId: "thread-a", usage: null })),
+      subscribeThreadUsage: () => () => undefined,
+      sendDesktopSurfaceRequest: vi.fn(async () => ({ roles: [] })),
+    };
+
+    const { installRendererBindingProbe } = await import("../src/renderer-binding-probe.js");
+    const probe = installRendererBindingProbe({
+      enabledAgents: ["codex", "antigravity"],
+      defaultAgent: "codex",
+    });
+    probe.setAdapter(
+      { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+      undefined,
+      () => true,
+      {
+        ...localClient,
+        currentHostId: () => "local",
+        knownHostIds: () => ["local"],
+        clientForHost: () => localClient,
+      } as never,
+    );
+
+    try {
+      await vi.waitFor(() => {
+        const last = testState.renderedModelViews.at(-1);
+        expect(last?.status).toBe("ready");
+        expect(last?.catalog?.models.map((m) => m.ref.id)).toEqual([
+          "gemini-3.1-pro",
+          "claude-opus-4-6",
+        ]);
+      });
+      // Wait for background availability to settle as unavailable and confirm the locked Thread stays ready without blocking send.
+      await vi.waitFor(() => {
+        expect(probe.status().availability.antigravity).toBe("unavailable");
+      });
+      expect(testState.renderedModelViews.at(-1)?.status).toBe("ready");
+      expect(testState.renderedPermissionMode?.status).toBe("unsupported");
+
+      // Switching model goes through native selectThreadModel and confirms the new model.
+      assert(testState.selectModel);
+      testState.selectModel(harnessModelRefKey(modelB));
+      await vi.waitFor(() => {
+        const last = testState.renderedModelViews.at(-1);
+        expect(last?.status).toBe("ready");
+        expect(last?.selected?.id).toBe("claude-opus-4-6");
+      });
+      expect(localClient.selectThreadModel).toHaveBeenCalledWith({
+        threadId: "thread-a",
+        model: modelB,
+      });
+
+      // Refreshing models on the locked Thread updates from native session catalog even when global inspectHarness still fails.
+      currentCatalog = refreshedSessionCatalog;
+      assert(testState.refreshModels);
+      testState.refreshModels();
+      await vi.waitFor(() => {
+        const last = testState.renderedModelViews.at(-1);
+        expect(last?.status).toBe("ready");
+        expect(last?.catalog?.models.map((m) => m.ref.id)).toEqual([
+          "gemini-3.1-pro",
+          "claude-opus-4-6",
+          "gemini-4-neon",
+        ]);
+      });
+      expect(probe.status().availability.antigravity).toBe("unavailable");
+    } finally {
+      probe.dispose();
+    }
+  });
+
+  it("keeps an error and allows retry when a locked external Thread has an empty session catalog while global inspectHarness fails, then recovers on retry", async () => {
+    installFakeBrowser();
+    const modelA = harnessModelRefSchema.parse({ id: "gemini-3.1-pro" });
+    const modelB = harnessModelRefSchema.parse({ id: "claude-opus-4-6" });
+    let threadCatalog: HarnessModelCatalog = { models: [], thinkingOptions: [] };
+    const localClient = {
+      listHarnessPlugins: vi.fn(async () => ({
+        plugins: [
+          harnessPluginDescriptorSchema.parse({
+            id: "antigravity",
+            name: "Antigravity CLI",
+            version: "1.0.0",
+          }),
+        ],
+      })),
+      inspectHarness: vi.fn(async () => ({
+        status: "unavailable" as const,
+        error: {
+          code: "unavailable" as const,
+          message: "Eligibility check failed",
+          retryable: true,
+        },
+      })),
+      inspectThread: vi.fn(async () => ({
+        owner: "external" as const,
+        locked: true as const,
+        harnessId: harnessIdSchema.parse("antigravity"),
+        transportModelId: "codexhost/antigravity-native",
+        effectiveModel: modelA,
+        catalog: threadCatalog,
+        history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: true },
+      })),
+      inspectThreadCommands: vi.fn(async () => ({ commands: [] })),
+      inspectThreadUsage: vi.fn(async () => ({ threadId: "thread-a", usage: null })),
+      subscribeThreadUsage: () => () => undefined,
+      sendDesktopSurfaceRequest: vi.fn(async () => ({ roles: [] })),
+    };
+
+    const { installRendererBindingProbe } = await import("../src/renderer-binding-probe.js");
+    const probe = installRendererBindingProbe({
+      enabledAgents: ["codex", "antigravity"],
+      defaultAgent: "codex",
+    });
+    probe.setAdapter(
+      { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+      undefined,
+      () => true,
+      {
+        ...localClient,
+        currentHostId: () => "local",
+        knownHostIds: () => ["local"],
+        clientForHost: () => localClient,
+      } as never,
+    );
+
+    try {
+      await vi.waitFor(() => {
+        const last = testState.renderedModelViews.at(-1);
+        expect(last?.status).toBe("error");
+        expect(last?.catalog).toBeUndefined();
+      });
+      await vi.waitFor(() => {
+        expect(probe.status().availability.antigravity).toBe("unavailable");
+      });
+
+      // After the native session reconnects and returns models, Retry recovers the Thread without marking global availability ready.
+      threadCatalog = {
+        models: [
+          { ref: modelA, label: "Gemini 3.1 Pro" },
+          { ref: modelB, label: "Claude Opus 4.6" },
+        ],
+        defaultModel: modelA,
+        thinkingOptions: [],
+      };
+      assert(testState.refreshModels);
+      testState.refreshModels();
+      await vi.waitFor(() => {
+        const last = testState.renderedModelViews.at(-1);
+        expect(last?.status).toBe("ready");
+        expect(last?.catalog?.models.map((m) => m.ref.id)).toEqual([
+          "gemini-3.1-pro",
+          "claude-opus-4-6",
+        ]);
+      });
+      expect(probe.status().availability.antigravity).toBe("unavailable");
+    } finally {
+      probe.dispose();
+    }
+  });
+
+  it("does not abort an in-flight selectThreadModel on a locked Thread using session catalog when background availability retry returns unavailable", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      installFakeBrowser();
+      const modelA = harnessModelRefSchema.parse({ id: "gemini-3.1-pro" });
+      const modelB = harnessModelRefSchema.parse({ id: "claude-opus-4-6" });
+      const high = harnessThinkingOptionIdSchema.parse("high");
+      const sessionCatalog: HarnessModelCatalog = {
+        models: [
+          { ref: modelA, label: "Gemini 3.1 Pro", supportedThinkingOptionIds: [high] },
+          { ref: modelB, label: "Claude Opus 4.6", supportedThinkingOptionIds: [high] },
+        ],
+        defaultModel: modelA,
+        thinkingOptions: [{ id: high, label: "High" }],
+        defaultThinkingOptionId: high,
+      };
+      let currentModel = modelA;
+      let resolveSelection:
+        | ((value: {
+            effectiveModel: typeof modelB;
+            effectiveThinkingOptionId: typeof high;
+            availableThinkingOptions: Array<{ id: typeof high; label: string }>;
+          }) => void)
+        | undefined;
+      const localClient = {
+        listHarnessPlugins: vi.fn(async () => ({
+          plugins: [
+            harnessPluginDescriptorSchema.parse({
+              id: "antigravity",
+              name: "Antigravity CLI",
+              version: "1.0.0",
+            }),
+          ],
+        })),
+        inspectHarness: vi.fn(async () => ({
+          status: "unavailable" as const,
+          error: {
+            code: "unavailable" as const,
+            message: "Eligibility check failed",
+            retryable: true,
+          },
+        })),
+        inspectThread: vi.fn(async () => ({
+          owner: "external" as const,
+          locked: true as const,
+          harnessId: harnessIdSchema.parse("antigravity"),
+          transportModelId: "codexhost/antigravity-native",
+          effectiveModel: currentModel,
+          effectiveThinkingOptionId: high,
+          availableThinkingOptions: [{ id: high, label: "High" }],
+          catalog: sessionCatalog,
+          history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: true },
+        })),
+        inspectThreadCommands: vi.fn(async () => ({ commands: [] })),
+        selectThreadModel: vi.fn(
+          ({ model }: { threadId: string; model: typeof modelB }) =>
+            new Promise<{
+              effectiveModel: typeof modelB;
+              effectiveThinkingOptionId: typeof high;
+              availableThinkingOptions: Array<{ id: typeof high; label: string }>;
+            }>((resolve) => {
+              resolveSelection = (result) => {
+                currentModel = model;
+                resolve(result);
+              };
+            }),
+        ),
+        inspectThreadUsage: vi.fn(async () => ({ threadId: "thread-a", usage: null })),
+        subscribeThreadUsage: () => () => undefined,
+        sendDesktopSurfaceRequest: vi.fn(async () => ({ roles: [] })),
+      };
+
+      const { installRendererBindingProbe } = await import("../src/renderer-binding-probe.js");
+      const probe = installRendererBindingProbe({
+        enabledAgents: ["codex", "antigravity"],
+        defaultAgent: "codex",
+      });
+      probe.setAdapter(
+        { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+        undefined,
+        () => true,
+        {
+          ...localClient,
+          currentHostId: () => "local",
+          knownHostIds: () => ["local"],
+          clientForHost: () => localClient,
+        } as never,
+      );
+
+      try {
+        await vi.waitFor(() => {
+          const last = testState.renderedModelViews.at(-1);
+          expect(last?.status).toBe("ready");
+          expect(last?.selected?.id).toBe("gemini-3.1-pro");
+          expect(probe.status().availability.antigravity).toBe("unavailable");
+        });
+
+        // Start switching model and leave selectThreadModel in flight.
+        assert(testState.selectModel);
+        testState.selectModel(harnessModelRefKey(modelB));
+        expect(testState.renderedModelViews.at(-1)?.status).toBe("selecting");
+        const availabilityCallsBefore = localClient.inspectHarness.mock.calls.length;
+
+        // Fire the scheduled background availability retry while selectThreadModel is still pending.
+        await vi.advanceTimersByTimeAsync(500);
+        await vi.waitFor(() => {
+          expect(localClient.inspectHarness.mock.calls.length).toBeGreaterThan(
+            availabilityCallsBefore,
+          );
+        });
+        expect(testState.renderedModelViews.at(-1)?.status).toBe("selecting");
+
+        // Resolve selectThreadModel and ensure the confirmed selection is not dropped as stale.
+        assert(resolveSelection);
+        resolveSelection({
+          effectiveModel: modelB,
+          effectiveThinkingOptionId: high,
+          availableThinkingOptions: [{ id: high, label: "High" }],
+        });
+        await vi.waitFor(() => {
+          const last = testState.renderedModelViews.at(-1);
+          expect(last?.status).toBe("ready");
+          expect(last?.selected?.id).toBe("claude-opus-4-6");
+        });
+      } finally {
+        probe.dispose();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("transitions a locked Thread to a retryable error view when refresh returns an empty session catalog and global inspectHarness also fails", async () => {
+    installFakeBrowser();
+    const modelA = harnessModelRefSchema.parse({ id: "gemini-3.1-pro" });
+    const modelB = harnessModelRefSchema.parse({ id: "claude-opus-4-6" });
+    const modelC = harnessModelRefSchema.parse({ id: "gemini-4-neon" });
+    const initialSessionCatalog: HarnessModelCatalog = {
+      models: [
+        { ref: modelA, label: "Gemini 3.1 Pro" },
+        { ref: modelB, label: "Claude Opus 4.6" },
+      ],
+      defaultModel: modelA,
+      thinkingOptions: [],
+    };
+    const recoveredSessionCatalog: HarnessModelCatalog = {
+      models: [
+        { ref: modelA, label: "Gemini 3.1 Pro" },
+        { ref: modelC, label: "Gemini 4 Neon" },
+      ],
+      defaultModel: modelA,
+      thinkingOptions: [],
+    };
+    let currentCatalog: HarnessModelCatalog = initialSessionCatalog;
+    const localClient = {
+      listHarnessPlugins: vi.fn(async () => ({
+        plugins: [
+          harnessPluginDescriptorSchema.parse({
+            id: "antigravity",
+            name: "Antigravity CLI",
+            version: "1.0.0",
+          }),
+        ],
+      })),
+      inspectHarness: vi.fn(async () => ({
+        status: "unavailable" as const,
+        error: {
+          code: "unavailable" as const,
+          message: "Eligibility check failed",
+          retryable: true,
+        },
+      })),
+      inspectThread: vi.fn(async () => ({
+        owner: "external" as const,
+        locked: true as const,
+        harnessId: harnessIdSchema.parse("antigravity"),
+        transportModelId: "codexhost/antigravity-native",
+        effectiveModel: modelA,
+        catalog: currentCatalog,
+        history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: true },
+      })),
+      inspectThreadCommands: vi.fn(async () => ({ commands: [] })),
+      inspectThreadUsage: vi.fn(async () => ({ threadId: "thread-a", usage: null })),
+      subscribeThreadUsage: () => () => undefined,
+      sendDesktopSurfaceRequest: vi.fn(async () => ({ roles: [] })),
+    };
+
+    const { installRendererBindingProbe } = await import("../src/renderer-binding-probe.js");
+    const probe = installRendererBindingProbe({
+      enabledAgents: ["codex", "antigravity"],
+      defaultAgent: "codex",
+    });
+    probe.setAdapter(
+      { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+      undefined,
+      () => true,
+      {
+        ...localClient,
+        currentHostId: () => "local",
+        knownHostIds: () => ["local"],
+        clientForHost: () => localClient,
+      } as never,
+    );
+
+    try {
+      await vi.waitFor(() => {
+        const last = testState.renderedModelViews.at(-1);
+        expect(last?.status).toBe("ready");
+        expect(last?.catalog?.models.map((m) => m.ref.id)).toEqual([
+          "gemini-3.1-pro",
+          "claude-opus-4-6",
+        ]);
+        expect(probe.status().availability.antigravity).toBe("unavailable");
+      });
+
+      // Refresh returns an empty session catalog while global inspectHarness still fails.
+      currentCatalog = { models: [], thinkingOptions: [] };
+      assert(testState.refreshModels);
+      testState.refreshModels();
+      await vi.waitFor(() => {
+        const last = testState.renderedModelViews.at(-1);
+        expect(last?.refreshing).not.toBe(true);
+        expect(last?.status).toBe("error");
+      });
+      const failedView = testState.renderedModelViews.at(-1);
+      assert(failedView);
+      expect(failedView.catalog).toBeUndefined();
+      expect(failedView.error).toBe("Eligibility check failed");
+      expect(canRetryRendererModelCatalog(failedView)).toBe(true);
+
+      // Retrying once the native session catalog recovers restores the ready catalog.
+      currentCatalog = recoveredSessionCatalog;
+      testState.refreshModels();
+      await vi.waitFor(() => {
+        const last = testState.renderedModelViews.at(-1);
+        expect(last?.status).toBe("ready");
+        expect(last?.catalog?.models.map((m) => m.ref.id)).toEqual([
+          "gemini-3.1-pro",
+          "gemini-4-neon",
+        ]);
+      });
+      expect(probe.status().availability.antigravity).toBe("unavailable");
     } finally {
       probe.dispose();
     }

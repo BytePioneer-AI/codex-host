@@ -77,3 +77,8 @@ export {
 } from "./plugin-files.js";
 
 export { HarnessEnablementStore } from "./harness-enablement.js";
+export {
+  raceVersionedCatalog,
+  type VersionedCatalogRaceOptions,
+  type VersionedCatalogRaceResult,
+} from "./versioned-catalog-race.js";

@@ -44,9 +44,9 @@ function applyGroupPageWidths(target: HTMLElement, column: number): void {
 }
 
 /** Seed cached width CSS variables on mount so remounted Group Chat avoids a second layout pass. */
-export function applyInitialGroupPageWidths(page: HTMLElement | null): void {
-  if (page === null || lastObservedColumnWidth === null) return;
-  applyGroupPageWidths(page, lastObservedColumnWidth);
+export function applyInitialGroupPageWidths(widthHost: HTMLElement | null): void {
+  if (widthHost === null || lastObservedColumnWidth === null) return;
+  applyGroupPageWidths(widthHost, lastObservedColumnWidth);
 }
 
 function readWidthPreference(): number | null {
@@ -179,9 +179,14 @@ function WidthHandle(props: {
 export interface GroupWidthControlsProps {
   readonly container?: HTMLDivElement | null | undefined;
   readonly containerRef?: RefObject<HTMLDivElement | null> | undefined;
+  readonly widthHostRef?: RefObject<HTMLDivElement | null> | undefined;
 }
 
-export function GroupWidthControls({ container, containerRef }: GroupWidthControlsProps) {
+export function GroupWidthControls({
+  container,
+  containerRef,
+  widthHostRef,
+}: GroupWidthControlsProps) {
   const probeRef = useRef<HTMLSpanElement | null>(null);
   const resolveContainer = useCallback((): HTMLDivElement | null => {
     if (container !== null && container !== undefined) return container;
@@ -192,10 +197,23 @@ export function GroupWidthControls({ container, containerRef }: GroupWidthContro
     return parent instanceof HTMLDivElement ? parent : null;
   }, [container, containerRef]);
 
-  const publishWidths = useCallback((el: HTMLDivElement, column = el.offsetWidth): void => {
-    if (column <= 0) return;
-    applyGroupPageWidths(el.parentElement ?? el, column);
-  }, []);
+  const resolveWidthHost = useCallback(
+    (el: HTMLDivElement): HTMLElement => {
+      if (widthHostRef?.current !== null && widthHostRef?.current !== undefined) {
+        return widthHostRef.current;
+      }
+      return el.closest<HTMLElement>("[data-group-width-host]") ?? el.parentElement ?? el;
+    },
+    [widthHostRef],
+  );
+
+  const publishWidths = useCallback(
+    (el: HTMLDivElement, column = el.offsetWidth): void => {
+      if (column <= 0) return;
+      applyGroupPageWidths(resolveWidthHost(el), column);
+    },
+    [resolveWidthHost],
+  );
 
   useLayoutEffect(() => {
     const el = resolveContainer();
@@ -234,13 +252,13 @@ export function GroupWidthControls({ container, containerRef }: GroupWidthContro
     (width: number): void => {
       const el = resolveContainer();
       if (el === null) return;
-      const target = el.parentElement ?? el;
+      const target = resolveWidthHost(el);
       const nextUser = `${resolveGroupContentWidth(el.offsetWidth, width)}px`;
       if (target.style.getPropertyValue("--dsh-chat-user-width") !== nextUser) {
         target.style.setProperty("--dsh-chat-user-width", nextUser);
       }
     },
-    [resolveContainer],
+    [resolveContainer, resolveWidthHost],
   );
 
   const onCommit = useCallback(

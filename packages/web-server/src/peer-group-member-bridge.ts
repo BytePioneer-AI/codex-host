@@ -293,6 +293,16 @@ function isTransientRemoteTransportError(error: unknown): boolean {
 }
 
 function preserveUnknownTurnOutcome(error: unknown): never {
+  if (error instanceof RpcError && "hostCode" in error.details) {
+    const { hostCode } = error.details;
+    if (hostCode === c.PEER_GROUP_ROLE_CONFLICT || hostCode === c.PEER_GROUP_ROLE_CHECK_FAILED) {
+      throw new BridgeError(
+        hostCode === c.PEER_GROUP_ROLE_CONFLICT ? "CONFLICT" : "DELEGATION_FAILED",
+        error.message,
+        { notStarted: true },
+      );
+    }
+  }
   if (isTransientRemoteTransportError(error)) {
     throw new BridgeError(
       "RUNTIME_UNREACHABLE",
@@ -895,6 +905,109 @@ export async function handlePeerGroupMemberBridgeRequest(
           ok: true,
           value: c.harnessConfigurationStateSchema.parse(raw) as unknown as c.JsonValue,
         };
+      }
+
+      case "inspectMemberUsage": {
+        const { peerHost } = requireReadyPeer(deps, hostId);
+        const threadId = parseOptionalString(input.threadId);
+        if (!threadId) throw new BridgeError("INVALID_ARGUMENT", "threadId is required");
+        const harnessId = parseOptionalString(input.harnessId);
+        const [usageResult, commandsResult] = await Promise.allSettled([
+          peerHost.request("codexhost/thread/usage/inspect", { threadId }),
+          harnessId === "codex"
+            ? Promise.resolve(null)
+            : peerHost.request("codexhost/thread/commands/inspect", { threadId }),
+        ]);
+        if (usageResult.status === "rejected") {
+          const reason = sanitizeBridgeMessage(
+            usageResult.reason instanceof Error
+              ? usageResult.reason.message
+              : String(usageResult.reason),
+            "Unable to inspect remote member usage",
+          );
+          return { ok: true, value: { usage: null, error: reason } };
+        }
+        const inspectedUsage = c.threadUsageInspectionSchema.parse(usageResult.value);
+        let compactSupported: boolean | undefined;
+        if (harnessId === "codex") {
+          compactSupported = true;
+        } else if (commandsResult.status === "fulfilled" && commandsResult.value !== null) {
+          const parsedCatalog = c.harnessCommandCatalogSchema.safeParse(commandsResult.value);
+          if (parsedCatalog.success) {
+            const hasCompact = parsedCatalog.data.commands.some(
+              (command) => command.invocation === "/compact" || command.invocation === "/compress",
+            );
+            if (hasCompact) {
+              compactSupported = true;
+            } else if (parsedCatalog.data.source !== "static") {
+              compactSupported = false;
+            }
+          }
+        }
+        return {
+          ok: true,
+          value: {
+            usage: inspectedUsage.usage as unknown as c.JsonValue,
+            ...(compactSupported !== undefined ? { compactSupported } : {}),
+          },
+        };
+      }
+
+      case "compactMember": {
+        const { peerHost } = requireReadyPeer(deps, hostId);
+        const threadId = parseOptionalString(input.threadId);
+        if (!threadId) throw new BridgeError("INVALID_ARGUMENT", "threadId is required");
+        const harnessId = parseOptionalString(input.harnessId);
+        let commandId: string | undefined = harnessId === "codex" ? "compact" : undefined;
+        if (commandId === undefined) {
+          const rawCatalog = await peerHost.request("codexhost/thread/commands/inspect", {
+            threadId,
+          });
+          const catalog = c.harnessCommandCatalogSchema.safeParse(rawCatalog);
+          commandId = catalog.success
+            ? catalog.data.commands.find(
+                (command) =>
+                  command.invocation === "/compact" || command.invocation === "/compress",
+              )?.id
+            : undefined;
+          if (!commandId) {
+            throw new BridgeError(
+              "UNSUPPORTED",
+              "This Harness does not support context compaction.",
+            );
+          }
+        }
+        try {
+          const raw = await peerHost.request("codexhost/thread/command/execute", {
+            threadId,
+            commandId,
+          });
+          const parsed = c.threadCommandExecuteResultSchema.parse(raw);
+          return {
+            ok: true,
+            value: {
+              accepted: parsed.accepted,
+              ...(parsed.turnId !== undefined ? { turnId: parsed.turnId } : {}),
+            },
+          };
+        } catch (error) {
+          if (isBusyRpcError(error)) {
+            throw new BridgeError(
+              "THREAD_BUSY",
+              sanitizeBridgeMessage(
+                error instanceof Error ? error.message : String(error),
+                "Remote member Thread is busy.",
+              ),
+            );
+          }
+          if (isUnsupportedRpcError(error)) {
+            throw new BridgeError(
+              "UNSUPPORTED",
+              "This Harness does not support context compaction.",
+            );
+          }
+          throw error;
+        }
       }
 
       case "readTurnState": {

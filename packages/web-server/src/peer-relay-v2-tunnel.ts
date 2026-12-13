@@ -311,7 +311,9 @@ export class PeerRelayV2Tunnel {
         clearTimeout(timer);
         ws.off("message", onMessage);
         ws.off("close", onClose);
-        ws.off("error", onError);
+        // onError stays attached: ws.terminate() reports a CONNECTING socket's
+        // failure as an "error" event on the next tick, and an unhandled one
+        // crashes the process. It is a no-op once settled.
       };
 
       const fail = (err: Error) => {

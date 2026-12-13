@@ -2463,25 +2463,34 @@ export class ChSessions {
           !(error instanceof RpcError) ||
           error.code !== "host/rejected" ||
           !("hostCode" in error.details) ||
-          error.details.hostCode !== -32600 ||
-          error.message !== `no rollout found for thread id ${id}`
+          error.details.hostCode !== -32600
         )
           throw error;
-        // Drain older catalog merges before the final, native-only confirmation.
-        await this.refreshing?.catch(() => undefined);
-        if (this.archiveOperations.get(id) !== operation) throw error;
-        const confirmation = await this.host
-          .request(THREAD_ARCHIVE_CONFIRM_METHOD, { threadId: id })
-          .then((value) => threadArchiveConfirmResultSchema.safeParse(value))
-          .catch(() => undefined);
-        if (
-          !confirmation?.success ||
-          !confirmation.data.confirmed ||
-          this.archiveOperations.get(id) !== operation
-        )
-          throw error;
+        if (error.message === `no rollout found for thread id ${id}`) {
+          // Drain older catalog merges before the final, native-only confirmation.
+          await this.refreshing?.catch(() => undefined);
+          if (this.archiveOperations.get(id) !== operation) throw error;
+          const confirmation = await this.host
+            .request(THREAD_ARCHIVE_CONFIRM_METHOD, { threadId: id })
+            .then((value) => threadArchiveConfirmResultSchema.safeParse(value))
+            .catch(() => undefined);
+          if (
+            !confirmation?.success ||
+            !confirmation.data.confirmed ||
+            this.archiveOperations.get(id) !== operation
+          )
+            throw error;
+          this.updateArchive(id, true);
+          return "archived";
+        }
+        if (error.message !== `thread not loaded: ${id}`) throw error;
+        // The Host owns this Thread but cannot load it, so the row may be stale. Archive
+        // counts as "nothing to archive" only when read-only probes agree the Thread is
+        // gone; a Thread the catalog still lists keeps surfacing the rejection.
+        if (!(await this.confirmedVanishedRow(id, operation))) throw error;
+        this.forgetDeleted(id);
         this.updateArchive(id, true);
-        return "archived";
+        return "deleted";
       }
       if (
         archived &&
@@ -2503,6 +2512,38 @@ export class ChSessions {
       return archived && !this.threads.hasHarness(id) ? "deleted" : "superseded";
     } finally {
       if (this.archiveOperations.get(id) === operation) this.archiveOperations.delete(id);
+    }
+  }
+
+  /**
+   * Read-only absence check for a `thread not loaded` archive rejection: the Host must reject
+   * the read with that same shape and the current catalog must omit the Thread before a stale
+   * row may be forgotten. A successful read or any other failure keeps the row.
+   */
+  private async confirmedVanishedRow(id: string, operation: symbol): Promise<boolean> {
+    const absent = await this.host
+      .request("thread/read", { threadId: id, includeTurns: false })
+      .then(
+        () => false,
+        (error: unknown) =>
+          error instanceof RpcError &&
+          error.code === "host/rejected" &&
+          "hostCode" in error.details &&
+          error.details.hostCode === -32600 &&
+          error.message === `thread not loaded: ${id}`,
+      );
+    if (!absent || this.archiveOperations.get(id) !== operation) return false;
+    try {
+      const { page } = await readSessionPage(
+        this.host,
+        new SessionListTiming(),
+        true,
+        undefined,
+        async () => [],
+      );
+      return !page.threads.some((row) => row.id === id);
+    } catch {
+      return false;
     }
   }
 

@@ -66,6 +66,7 @@ import {
   type JsonObject,
 } from "@codexhost/shared-contracts";
 import { afterEach, expect, it, vi } from "vitest";
+import type { HarnessOutput } from "@codexhost/harness-adapter";
 import { DelegationControlError } from "../src/delegation-types.js";
 import {
   delegationWorktreeTarget,
@@ -357,6 +358,76 @@ it("serves mixed member CRUD over the client channel and preserves underlying Th
   });
   expect(await fixture.mappingStore.getThread(pi!.threadId)).toMatchObject({ archived: false });
   expect(events).toContainEqual(expect.objectContaining({ type: "groups-changed", roomId }));
+});
+
+it("releases a never-run member draft on removal and keeps member Threads that have run", async () => {
+  const adapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+  // Model an Adapter that reports its identity only on the first submitted Turn.
+  const open = adapter.open.bind(adapter);
+  vi.spyOn(adapter, "open").mockImplementation(async (input) => {
+    const result = await open(input);
+    if (result.ok) {
+      const state = result.value.initialState;
+      Object.defineProperty(result.value, "initialState", {
+        value: { ...state, nativeRef: undefined },
+      });
+      const outputs = result.value.outputs;
+      Object.defineProperty(result.value, "outputs", {
+        value: (async function* (): AsyncGenerator<HarnessOutput> {
+          for await (const output of outputs) {
+            if (output.kind === "event" && output.event.type === "turn.started")
+              yield { kind: "event", event: { type: "session.state.changed", state } };
+            yield output;
+          }
+        })(),
+      });
+    }
+    return result;
+  });
+  const { fixture, call, create, post, started, answer } = await setup({
+    externalAdapters: new Map([["pi", adapter]]),
+  });
+  const {
+    roomId,
+    members: [ran, draft],
+  } = await create([
+    { kind: "harness", harnessId: "pi" },
+    { kind: "harness", harnessId: "pi" },
+  ]);
+  expect(await fixture.mappingStore.getThread(draft!.threadId)).toMatchObject({
+    state: "creating",
+    turnMappings: [],
+  });
+  await post(roomId, `${formatGroupMemberMentionLink("pi", ran!.memberId)} Run the first member`);
+  await answer(await started(ran!.threadId), 0, "Ran");
+  expect(await fixture.mappingStore.getThread(ran!.threadId)).toMatchObject({ state: "ready" });
+  // The same draft Thread also sits in another room; that room keeps it bound.
+  const second = await create([{ kind: "existing", threadId: draft!.threadId }]);
+  await call(GROUPS_REMOVE_MEMBER_METHOD, { roomId, memberId: draft!.memberId });
+  expect(await fixture.mappingStore.getThread(draft!.threadId)).toMatchObject({
+    state: "creating",
+  });
+  expect(fixture.collector.messages).not.toContainEqual(
+    expect.objectContaining({
+      method: "thread/deleted",
+      params: expect.objectContaining({ threadId: draft!.threadId }),
+    }),
+  );
+  await call(GROUPS_REMOVE_MEMBER_METHOD, {
+    roomId: second.roomId,
+    memberId: groupsGetResultSchema
+      .parse(await call(GROUPS_GET_METHOD, { roomId: second.roomId }))
+      .room!.members.find((m) => m.threadId === draft!.threadId)!.memberId,
+  });
+  expect(await fixture.mappingStore.getThread(draft!.threadId)).toBeNull();
+  expect(fixture.collector.messages).toContainEqual(
+    expect.objectContaining({
+      method: "thread/deleted",
+      params: expect.objectContaining({ threadId: draft!.threadId }),
+    }),
+  );
+  await call(GROUPS_REMOVE_MEMBER_METHOD, { roomId, memberId: ran!.memberId });
+  expect(await fixture.mappingStore.getThread(ran!.threadId)).toMatchObject({ archived: false });
 });
 
 it("keeps the pinned reply default between messages, explicit mentions, and mute changes", async () => {

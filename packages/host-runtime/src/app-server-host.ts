@@ -1971,6 +1971,8 @@ export class AppServerHost {
       getRole: (slug) => this.#roles.get(slug),
       getThread: (id) => this.#getGroupThread(id),
       createThread: (input) => maintenanceOperation(() => this.#createGroupThread(input)),
+      discardUnstartedThread: (id) =>
+        maintenanceOperation(() => this.#discardUnstartedExternalDraft(id)),
       getRemoteRole: (hostId, slug) => this.#remoteGroupMembers.getRole(hostId, slug),
       getRemoteThread: (hostId, id) => this.#remoteGroupMembers.getThread(hostId, id),
       createRemoteThread: (input) =>
@@ -4688,6 +4690,43 @@ export class AppServerHost {
         this.#routeObservationTracker.forgetThread(thread.id);
       },
     });
+  }
+
+  /**
+   * Releases a never-started draft Thread (no Native Session identity, no Turns) when the
+   * owner leaves, e.g. a removed Group member. Threads that have run keep their record.
+   */
+  async #discardUnstartedExternalDraft(threadId: HostThreadId): Promise<boolean> {
+    const record = await this.#repository.find(threadId);
+    if (
+      !record ||
+      record.state !== "creating" ||
+      record.nativeSessionRef ||
+      record.importSourceRef ||
+      record.subagent ||
+      record.ephemeral ||
+      record.archived ||
+      (record.pendingInjectedText?.length ?? 0) > 0
+    )
+      return false;
+    const live = this.#externalRuntime.get(threadId);
+    if (live && (this.#externalThreadBusy(live) || live.session.hasBackgroundWork?.() === true))
+      return false;
+    if (this.#externalQueue.has(threadId)) return false;
+    try {
+      await this.#externalRuntime.deleteThread(threadId);
+    } catch (error) {
+      this.#diagnose(error);
+      return false;
+    }
+    this.#externalPrewarms.forget(threadId);
+    this.#routeObservationTracker.forgetThread(threadId);
+    this.#queuedTurnStarts.delete(threadId);
+    await this.#writer
+      .json({ method: "thread/deleted", params: { threadId } })
+      .catch((error: unknown) => this.#diagnose(error));
+    this.clientEvents.changed(threadId, "thread/deleted");
+    return true;
   }
 
   /** The live owners behind the explicit recycle and the read-only Account snapshot list. */

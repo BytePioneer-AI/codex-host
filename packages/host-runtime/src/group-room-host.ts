@@ -139,6 +139,9 @@ interface GroupRoomHostOptions extends GroupMemberThreads {
   busyRetryDelaysMs?: readonly number[];
   transientRetryDelaysMs?: readonly number[];
   memberConfig?: GroupMemberConfigAccess | undefined;
+  /** Releases a local member's never-started draft Thread (no Native Session identity, no
+   * Turns) when it leaves the roster; resolves false when the Thread must be kept. */
+  discardUnstartedThread?(threadId: HostThreadId): Promise<boolean>;
   changed(roomId: string): void;
   onTurnNotification?(event: {
     readonly threadId: string;
@@ -1688,6 +1691,17 @@ export class GroupRoomHost {
         this.#excludeUnresolvedCompaction(roomId, key);
         if (member.hostId !== undefined) {
           this.#releaseRemoteFlight(key, roomId);
+        } else if (
+          this.options.discardUnstartedThread &&
+          // `#save` already dropped this room from the membership index; another room still
+          // holding an active member on this Thread keeps it bound there.
+          (this.#memberRoomsByThread.get(key)?.size ?? 0) === 0
+        ) {
+          // A member that never ran leaves a draft Thread behind; releasing it here keeps a
+          // removed seat from leaving an empty Thread.
+          await this.options
+            .discardUnstartedThread(member.threadId)
+            .catch((error: unknown) => this.options.diagnose(error));
         }
       }
       if (member.status !== "active") {

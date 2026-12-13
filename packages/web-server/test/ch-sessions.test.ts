@@ -3183,6 +3183,122 @@ it("projects native archive confirmation through the legacy Desktop transport", 
   assert.equal(host.requests.filter((r) => r.method === THREAD_ARCHIVE_CONFIRM_METHOD).length, 1);
 });
 
+it("forgets a native row the Host cannot load when archiving reports it absent", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-vanished-archive-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = nativeCodex(new FakeChHost());
+  const id = "native-vanished-archive";
+  host.add(id, root).modelProvider = "openai";
+  const debuggerServer = await startFakeChDebugger(host);
+  t.after(() => debuggerServer.close());
+  const client = new DesktopChHostClient(debuggerServer.endpoint);
+  const workspaces = new Workspaces(new DataDir(root), root, true);
+  const sessions = new ChSessions(client, workspaces, new EventHub(root));
+  t.after(() => sessions.close());
+  const rpc = new RpcRegistry();
+  sessions.register(rpc, new StreamRegistry());
+  assert.ok((await rpc.dispatch("session/list", { args: {} })).ok);
+  // The row was listed, but the Host no longer knows the Thread at all.
+  host.threads.delete(id);
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if ((method === "thread/archive" || method === "thread/read") && params.threadId === id)
+      throw Object.assign(new Error(`thread not loaded: ${params.threadId}`), { code: -32600 });
+    return request<T>(method, params);
+  };
+  assert.deepEqual(
+    await rpc.dispatch("workspace/archiveSession", {
+      args: { request: { sessionId: id } },
+    }),
+    { ok: true, value: { archivedSessionIds: [id] } },
+  );
+  assert.ok(!host.requests.some(({ method }) => method === THREAD_ARCHIVE_CONFIRM_METHOD));
+  const list = await rpc.dispatch("session/list", { args: {} });
+  assert.ok(list.ok);
+  assert.ok(
+    !(list.value as { items: Array<{ sessionId: string }> }).items.some(
+      (row) => row.sessionId === id,
+    ),
+  );
+});
+
+it("keeps surfacing the archive rejection while an unloadable Thread is still catalogued", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-unloadable-archive-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = nativeCodex(new FakeChHost());
+  const id = "native-unloadable-archive";
+  host.add(id, root).modelProvider = "openai";
+  const debuggerServer = await startFakeChDebugger(host);
+  t.after(() => debuggerServer.close());
+  const client = new DesktopChHostClient(debuggerServer.endpoint);
+  const workspaces = new Workspaces(new DataDir(root), root, true);
+  const sessions = new ChSessions(client, workspaces, new EventHub(root));
+  t.after(() => sessions.close());
+  const rpc = new RpcRegistry();
+  sessions.register(rpc, new StreamRegistry());
+  assert.ok((await rpc.dispatch("session/list", { args: {} })).ok);
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if ((method === "thread/archive" || method === "thread/read") && params.threadId === id)
+      throw Object.assign(new Error(`thread not loaded: ${params.threadId}`), { code: -32600 });
+    return request<T>(method, params);
+  };
+  const result = await rpc.dispatch("workspace/archiveSession", {
+    args: { request: { sessionId: id } },
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.ok ? undefined : result.error.message, `thread not loaded: ${id}`);
+  assert.equal(workspaces.isArchived(id), false);
+  const list = await rpc.dispatch("session/list", { args: {} });
+  assert.ok(list.ok);
+  assert.ok(
+    (list.value as { items: Array<{ sessionId: string }> }).items.some(
+      (row) => row.sessionId === id,
+    ),
+  );
+});
+
+it("keeps the row when the absence probe fails with an unrelated error", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-probe-error-archive-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = nativeCodex(new FakeChHost());
+  const id = "native-probe-error-archive";
+  host.add(id, root).modelProvider = "openai";
+  const debuggerServer = await startFakeChDebugger(host);
+  t.after(() => debuggerServer.close());
+  const client = new DesktopChHostClient(debuggerServer.endpoint);
+  const workspaces = new Workspaces(new DataDir(root), root, true);
+  const events = new EventHub(root);
+  const removed: unknown[] = [];
+  const emit = events.emit.bind(events);
+  events.emit = (event: string, ...args: unknown[]): void => {
+    if (event === "api-session/removed") removed.push(args[0]);
+    emit(event, ...args);
+  };
+  const sessions = new ChSessions(client, workspaces, events);
+  t.after(() => sessions.close());
+  const rpc = new RpcRegistry();
+  sessions.register(rpc, new StreamRegistry());
+  assert.ok((await rpc.dispatch("session/list", { args: {} })).ok);
+  host.threads.delete(id);
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "thread/archive" && params.threadId === id)
+      throw Object.assign(new Error(`thread not loaded: ${params.threadId}`), { code: -32600 });
+    // The probe read fails transiently, not with the absence shape.
+    if (method === "thread/read" && params.threadId === id) throw new Error("Host offline");
+    return request<T>(method, params);
+  };
+  const result = await rpc.dispatch("workspace/archiveSession", {
+    args: { request: { sessionId: id } },
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.ok ? undefined : result.error.message, `thread not loaded: ${id}`);
+  assert.equal(workspaces.isArchived(id), false);
+  assert.ok(!host.requests.some(({ method }) => method === THREAD_ARCHIVE_CONFIRM_METHOD));
+  assert.deepEqual(removed, []);
+});
+
 it("keeps a Thread created during an in-flight catalog read for its first history read", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "ch-first-history-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

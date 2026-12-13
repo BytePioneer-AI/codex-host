@@ -65,7 +65,6 @@ export interface RaceReleaseDiscoveryOptions<T> {
 export interface RaceReleaseDiscoveryResult<T> {
   readonly value: T;
   readonly source: "github" | "cnb";
-  readonly githubError?: unknown;
 }
 
 export interface LatestReleaseFetchOptions {
@@ -269,17 +268,12 @@ function createTimeoutError(timeoutMs: number): Error {
   return new DOMException(`Release discovery timed out after ${timeoutMs}ms`, "TimeoutError");
 }
 
-function errorSummary(error: unknown): string {
-  return (error instanceof Error ? error.message : String(error)).slice(0, 500);
-}
-
 /**
  * Symmetrically races GitHub and CNB release discovery:
  * - Whichever source succeeds first, waits up to `freshnessWaitMs` for the other source
  *   to settle so `check()` and `start()` converge to the highest SemVer across both sources
  *   (breaking ties in favor of GitHub).
- * - Failure or timeout of either source falls back seamlessly to the other, recording
- *   `githubError` whenever the returned candidate came solely from CNB.
+ * - Failure or timeout of either source falls back seamlessly to the other.
  * - Distinguishes overall `timeoutMs` (and `TimeoutError` signals) from user cancellation:
  *   an already-received valid candidate is returned if the deadline expires while waiting
  *   for the second source, whereas user cancellation always rejects immediately.
@@ -389,7 +383,6 @@ export async function raceReleaseDiscoveryDetailed<T>(
         return {
           value: otherOutcome.value,
           source: otherSource,
-          ...(first.source === "github" ? { githubError: first.outcome.error } : {}),
         };
       }
       if (isUserAborted()) {
@@ -407,14 +400,6 @@ export async function raceReleaseDiscoveryDetailed<T>(
       return {
         value: firstValue,
         source: first.source,
-        ...(first.source === "cnb"
-          ? {
-              githubError:
-                deadlineError ??
-                (options.signal?.aborted ? options.signal.reason : undefined) ??
-                createTimeoutError(freshnessWaitMs),
-            }
-          : {}),
       };
     }
 
@@ -479,7 +464,6 @@ export async function raceReleaseDiscoveryDetailed<T>(
       return {
         value: firstValue,
         source: first.source,
-        ...(first.source === "cnb" ? { githubError: timeoutErr } : {}),
       };
     }
 
@@ -496,7 +480,6 @@ export async function raceReleaseDiscoveryDetailed<T>(
     return {
       value: firstValue,
       source: first.source,
-      ...(first.source === "cnb" ? { githubError: waitSecond.outcome.error } : {}),
     };
   } finally {
     cleanup();
@@ -584,8 +567,5 @@ export async function fetchLatestRelease(
   return Object.freeze({
     ...enriched,
     discoverySource: result.source,
-    ...(result.githubError !== undefined
-      ? { githubDiscoveryError: errorSummary(result.githubError) }
-      : {}),
   });
 }

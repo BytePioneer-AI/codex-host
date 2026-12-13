@@ -180,9 +180,9 @@ export function createHostUpdateCoordinator(
   };
 
   /**
-   * The stable version the npm registry advertises, when GitHub Release version
-   * discovery is unavailable (e.g. anonymous API rate limiting). Only npm
-   * installations can proceed without the Release; native ones still need it.
+   * The stable version the npm registry advertises, when both formal release
+   * discovery sources (GitHub and CNB) are unavailable. Only npm installations
+   * can proceed without a formal Release; native ones still need it.
    */
   const npmFallbackRelease = async (
     context: InstalledUpdateContext,
@@ -197,34 +197,14 @@ export function createHostUpdateCoordinator(
     return fallback;
   };
 
-  /**
-   * For npm installations, when GitHub failed/timed out and a lagging CNB mirror reports
-   * a version <= the installed version, still consult the npm registry so a newer npm
-   * release is not masked by CNB lag.
-   */
-  const resolveReleaseForContext = async (
+  const resolveReleaseForContext = (
     context: InstalledUpdateContext,
     baselineVersion: string,
     signal?: AbortSignal,
-  ): Promise<CodexhostLatestRelease> => {
-    const release = await fetchLatest(baselineVersion, signal).catch((error) =>
+  ): Promise<CodexhostLatestRelease> =>
+    fetchLatest(baselineVersion, signal).catch((error) =>
       npmFallbackRelease(context, error, signal),
     );
-    if (
-      signal?.aborted ||
-      context.installation.kind !== "npm" ||
-      !release.githubDiscoveryError ||
-      compareSemanticVersions(context.metadata.version, release.version) < 0
-    ) {
-      return release;
-    }
-    const npm = context.installation.options;
-    const fallback = await fetchLatestNpmRelease(npm.nodePath, npm.npmCliPath).catch(() => null);
-    if (fallback && compareSemanticVersions(release.version, fallback.version) < 0) {
-      return fallback;
-    }
-    return release;
-  };
 
   let candidate: CodexhostLatestRelease | null = null;
   let currentStatusPath: string | null = null;

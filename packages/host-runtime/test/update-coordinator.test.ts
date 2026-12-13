@@ -388,7 +388,7 @@ describe("Host update coordinator", () => {
     });
   });
 
-  it("still falls back to the npm registry when GitHub fails and a lagging CNB mirror returns installed version", async () => {
+  it("does not fall back to npm dist-tags.latest when CNB returns a formal release equal to the installed version", async () => {
     const fixture = await npmFixture();
     discovery.cli.mockResolvedValue(null);
     discovery.http.mockRejectedValue(
@@ -402,21 +402,39 @@ describe("Host update coordinator", () => {
         stderr: "",
       })),
     );
-    const coordinator = createHostUpdateCoordinator({
-      ...fixture,
-      platform: "darwin",
-      architecture: "arm64",
-    });
-    const result = await coordinator.check();
-    expect(updateCheckResultSchema.parse(result)).toMatchObject({
-      currentVersion: "1.2.2",
-      installation: "npm",
-      latestVersion: "1.3.0",
-      updateAvailable: true,
-      installationAvailable: true,
-      error: null,
-    });
-    expect(npmRegistry.latest).toHaveBeenCalledOnce();
+    try {
+      const coordinator = createHostUpdateCoordinator({
+        ...fixture,
+        platform: "darwin",
+        architecture: "arm64",
+      });
+      const result = await coordinator.check();
+      expect(updateCheckResultSchema.parse(result)).toMatchObject({
+        currentVersion: "1.2.2",
+        installation: "npm",
+        latestVersion: "1.2.2",
+        updateAvailable: false,
+        installationAvailable: false,
+        error: null,
+      });
+      expect(npmRegistry.latest).not.toHaveBeenCalled();
+
+      // When BOTH GitHub and CNB fail, npm fallback still resolves the release.
+      discovery.cnb.mockRejectedValueOnce(new Error("CNB unavailable"));
+      const fallbackResult = await coordinator.check();
+      expect(updateCheckResultSchema.parse(fallbackResult)).toMatchObject({
+        currentVersion: "1.2.2",
+        installation: "npm",
+        latestVersion: "1.3.0",
+        updateAvailable: true,
+        installationAvailable: true,
+        error: null,
+      });
+      expect(npmRegistry.latest).toHaveBeenCalledOnce();
+    } finally {
+      npmRegistry.latest.mockReset();
+      npmRegistry.latest.mockResolvedValue(null);
+    }
   });
 
   it("does not fall back to the npm registry for native installations", async () => {

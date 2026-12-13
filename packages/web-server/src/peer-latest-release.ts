@@ -9,7 +9,7 @@ import {
   CODEXHOST_LATEST_RELEASE_URL,
   compareSemanticVersions,
   fetchLatestCnbRelease,
-  raceReleaseDiscoveryDetailed,
+  raceReleaseDiscovery,
 } from "@codexhost/update-manager";
 
 const DEFAULT_TTL_MS = 10 * 60_000;
@@ -133,6 +133,18 @@ export class PeerLatestReleaseCache {
     let resolved: string | null = null;
     let succeeded = false;
 
+    const acceptConfirmedCandidate = (candidate: string): void => {
+      if (
+        this.confirmedVersion !== null &&
+        compareSemanticVersions(candidate, this.confirmedVersion) < 0
+      ) {
+        return;
+      }
+      resolved = candidate;
+      this.confirmedVersion = candidate;
+      succeeded = true;
+    };
+
     // 1. Primary source: reuse local Host Runtime's update check (shares gh auth, ETag, npm fallback).
     if (this.options.checkLocalUpdate) {
       try {
@@ -146,9 +158,7 @@ export class PeerLatestReleaseCache {
           }
           const latest = normalizeStableVersion(local.latestVersion);
           if (latest !== null) {
-            resolved = latest;
-            this.confirmedVersion = latest;
-            succeeded = true;
+            acceptConfirmedCandidate(latest);
           }
         }
       } catch {
@@ -161,15 +171,7 @@ export class PeerLatestReleaseCache {
       try {
         const fetched = await this.fetchRemoteLatestVersion();
         if (fetched !== null) {
-          const isStaleCnbDowngrade =
-            fetched.source === "cnb" &&
-            this.confirmedVersion !== null &&
-            compareSemanticVersions(fetched.value, this.confirmedVersion) < 0;
-          if (!isStaleCnbDowngrade) {
-            resolved = fetched.value;
-            this.confirmedVersion = fetched.value;
-            succeeded = true;
-          }
+          acceptConfirmedCandidate(fetched);
         }
       } catch {
         // Fall through to local installed version lower bound.
@@ -194,13 +196,10 @@ export class PeerLatestReleaseCache {
     return this.cachedVersion;
   }
 
-  private async fetchRemoteLatestVersion(): Promise<{
-    value: string;
-    source: "github" | "cnb";
-  } | null> {
+  private async fetchRemoteLatestVersion(): Promise<string | null> {
     const fetchImpl = this.options.fetchImpl ?? fetch;
     try {
-      const result = await raceReleaseDiscoveryDetailed<string>({
+      return await raceReleaseDiscovery<string>({
         timeoutMs: DEFAULT_FETCH_TIMEOUT_MS,
         freshnessWaitMs: this.options.freshnessWaitMs ?? DEFAULT_CNB_FRESHNESS_WAIT_MS,
         getVersion: (version) => version,
@@ -220,7 +219,6 @@ export class PeerLatestReleaseCache {
           return version;
         },
       });
-      return { value: result.value, source: result.source };
     } catch {
       return null;
     }

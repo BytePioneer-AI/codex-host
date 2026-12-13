@@ -303,8 +303,9 @@ describe("console updates", () => {
     expect(started.status).toMatchObject({ version: "1.2.0", installation: "npm" });
   });
 
-  it("still falls back to the npm registry when GitHub fails and lagging CNB returns installed version", async () => {
+  it("does not fall back to npm dist-tags.latest when CNB returns a formal release equal to the installed version", async () => {
     const { target, environment } = await npmLayout();
+    npmRegistry.latest.mockClear();
     discovery.cli.mockResolvedValue(null);
     discovery.http.mockRejectedValueOnce(
       new Error("GitHub latest Release request failed with HTTP 403"),
@@ -313,7 +314,7 @@ describe("console updates", () => {
       version: "1.0.0",
       tagName: "v1.0.0",
       publishedAt: "2026-12-13T00:00:00.000Z",
-      releaseNotes: "Lagging CNB 1.0.0",
+      releaseNotes: "Formal CNB 1.0.0",
       releaseNotesUrl: "https://github.com/BytePioneer-AI/codex-host/releases/tag/v1.0.0",
       assets: [],
     });
@@ -333,11 +334,28 @@ describe("console updates", () => {
     expect(updateCheckResultSchema.parse(result)).toMatchObject({
       currentVersion: "1.0.0",
       installation: "npm",
+      latestVersion: "1.0.0",
+      updateAvailable: false,
+      installationAvailable: false,
+      error: null,
+    });
+    expect(npmRegistry.latest).not.toHaveBeenCalled();
+
+    // When BOTH GitHub and CNB fail, npm fallback still resolves the release.
+    discovery.http.mockRejectedValueOnce(
+      new Error("GitHub latest Release request failed with HTTP 403"),
+    );
+    discovery.cnb.mockRejectedValueOnce(new Error("CNB unavailable"));
+    const fallbackResult = await updates.check(target);
+    expect(updateCheckResultSchema.parse(fallbackResult)).toMatchObject({
+      currentVersion: "1.0.0",
+      installation: "npm",
       latestVersion: "1.1.0",
       updateAvailable: true,
       installationAvailable: true,
       error: null,
     });
+    expect(npmRegistry.latest).toHaveBeenCalledOnce();
   });
 
   it("falls back to the npm registry when GitHub Release discovery fails", async () => {

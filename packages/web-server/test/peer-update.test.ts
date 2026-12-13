@@ -336,6 +336,135 @@ it("caches latest formal release across callers, reuses local update check, and 
   currentTime += 6_000;
   assert.equal(await monotonicCache.resolve(), "0.46.0");
   assert.equal(monotonicAttempts, 3);
+
+  // 6. Monotonicity (local check): once confirmed at 0.46.0, a later lagging local check (0.45.0)
+  //    must not downgrade confirmedVersion/cachedVersion and must retry after failureTtlMs.
+  let localReportedLatest = "0.46.0";
+  let localMonotonicCalls = 0;
+  let localMonotonicNotifications = 0;
+  const localMonotonicCache = new PeerLatestReleaseCache({
+    now: () => currentTime,
+    ttlMs: 60_000,
+    failureTtlMs: 5_000,
+    disableGitHubFallback: true,
+    onUpdated: () => {
+      localMonotonicNotifications += 1;
+    },
+    checkLocalUpdate: async () => {
+      localMonotonicCalls += 1;
+      return {
+        currentVersion: "0.45.0",
+        installation: "npm",
+        latestVersion: localReportedLatest,
+        updateAvailable: localReportedLatest !== "0.45.0",
+        installationAvailable: localReportedLatest !== "0.45.0",
+        releaseNotes: null,
+        releaseNotesUrl: null,
+        status: null,
+        error: null,
+      };
+    },
+  });
+
+  assert.equal(await localMonotonicCache.resolve(), "0.46.0");
+  assert.equal(localMonotonicCalls, 1);
+  assert.equal(localMonotonicNotifications, 1);
+
+  localReportedLatest = "0.45.0";
+  currentTime += 65_000;
+  assert.equal(await localMonotonicCache.resolve(), "0.46.0");
+  assert.equal(localMonotonicCalls, 2);
+  assert.equal(localMonotonicNotifications, 1);
+
+  // Rejected downgrade records lastSucceeded = false, so retrying after failureTtlMs calls local check again.
+  currentTime += 6_000;
+  assert.equal(await localMonotonicCache.resolve(), "0.46.0");
+  assert.equal(localMonotonicCalls, 3);
+  assert.equal(localMonotonicNotifications, 1);
+
+  // 7. Monotonicity (GitHub 304): when GitHub cached 0.45.0 ETag while CNB won with 0.46.0,
+  //    a later CNB failure + GitHub 304 must not downgrade cache and must retry after failureTtlMs.
+  let cnbAvailable = true;
+  let github304Attempts = 0;
+  let github304Notifications = 0;
+  let githubUpgraded = false;
+  const github304Cache = new PeerLatestReleaseCache({
+    now: () => currentTime,
+    ttlMs: 60_000,
+    failureTtlMs: 5_000,
+    freshnessWaitMs: 200,
+    onUpdated: () => {
+      github304Notifications += 1;
+    },
+    fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("api.github.com")) {
+        github304Attempts += 1;
+        const headers = new Headers(init?.headers);
+        if (githubUpgraded) {
+          return new Response(
+            JSON.stringify({
+              draft: false,
+              prerelease: false,
+              tag_name: "v0.46.0",
+            }),
+            { status: 200, headers: { etag: '"etag-v0.46.0"' } },
+          );
+        }
+        if (headers.get("if-none-match") === '"etag-v0.45.0"') {
+          return new Response(null, { status: 304, headers: { etag: '"etag-v0.45.0"' } });
+        }
+        return new Response(
+          JSON.stringify({
+            draft: false,
+            prerelease: false,
+            tag_name: "v0.45.0",
+          }),
+          { status: 200, headers: { etag: '"etag-v0.45.0"' } },
+        );
+      }
+      if (!cnbAvailable) {
+        throw new Error("CNB unavailable");
+      }
+      return new Response(
+        JSON.stringify({
+          schemaVersion: 1,
+          tagName: "v0.46.0",
+          version: "0.46.0",
+          name: "codexhost 0.46.0",
+          body: "CNB 0.46.0",
+          publishedAt: "2026-12-13T00:00:00.000Z",
+          prerelease: false,
+          assets: [],
+        }),
+        { status: 200 },
+      );
+    }) as typeof fetch,
+  });
+
+  // First refresh: GitHub returns 200 v0.45.0 (cached in ETag) while CNB returns v0.46.0 -> confirms 0.46.0.
+  assert.equal(await github304Cache.resolve(), "0.46.0");
+  assert.equal(github304Attempts, 1);
+  assert.equal(github304Notifications, 1);
+
+  // Second refresh: CNB fails and GitHub returns 304 (delivering cached 0.45.0) -> must keep 0.46.0.
+  cnbAvailable = false;
+  currentTime += 65_000;
+  assert.equal(await github304Cache.resolve(), "0.46.0");
+  assert.equal(github304Attempts, 2);
+  assert.equal(github304Notifications, 1);
+
+  // Third refresh after failureTtlMs (not full ttlMs) retries GitHub and recovers once GitHub serves 0.46.0.
+  githubUpgraded = true;
+  currentTime += 6_000;
+  assert.equal(await github304Cache.resolve(), "0.46.0");
+  assert.equal(github304Attempts, 3);
+  assert.equal(github304Notifications, 1);
+
+  // Now that refresh succeeded, another call after failureTtlMs (within ttlMs) uses cache without fetching.
+  currentTime += 6_000;
+  assert.equal(await github304Cache.resolve(), "0.46.0");
+  assert.equal(github304Attempts, 3);
 });
 
 it("enforces strict validation, active-task protection, and idempotency on /api/peer/v1/update", async (t) => {

@@ -155,15 +155,17 @@ export function createConsoleUpdates(options: CreateConsoleUpdatesOptions): Cons
   };
 
   /**
-   * The stable version the npm registry advertises, when GitHub Release version
-   * discovery is unavailable (e.g. anonymous API rate limiting). Only npm
-   * installations can proceed without the Release; native ones still need it.
+   * The stable version the npm registry advertises, when both formal release
+   * discovery sources (GitHub and CNB) are unavailable. Only npm installations
+   * can proceed without a formal Release; native ones still need it.
    */
   const npmFallbackRelease = async (
     metadata: DistributionMetadata,
     target: ConsoleUpdateTarget,
     error: unknown,
+    signal?: AbortSignal,
   ): Promise<CodexhostLatestRelease> => {
+    if (signal?.aborted) throw error;
     if (!metadata || installationKind(metadata) !== "npm") throw error;
     const npm = await resolveConsoleNpmPaths(target);
     const fallback = await fetchLatestNpmRelease(npm.nodePath, npm.npmCliPath);
@@ -171,34 +173,15 @@ export function createConsoleUpdates(options: CreateConsoleUpdatesOptions): Cons
     return fallback;
   };
 
-  const resolveReleaseForTarget = async (
+  const resolveReleaseForTarget = (
     metadata: DistributionMetadata,
     target: ConsoleUpdateTarget,
     baselineVersion: string,
     signal?: AbortSignal,
-  ): Promise<CodexhostLatestRelease> => {
-    const release = await fetchLatest(baselineVersion, signal).catch((error) =>
-      npmFallbackRelease(metadata, target, error),
+  ): Promise<CodexhostLatestRelease> =>
+    fetchLatest(baselineVersion, signal).catch((error) =>
+      npmFallbackRelease(metadata, target, error, signal),
     );
-    if (
-      signal?.aborted ||
-      installationKind(metadata) !== "npm" ||
-      !release.githubDiscoveryError ||
-      compareSemanticVersions(metadata.version, release.version) < 0
-    ) {
-      return release;
-    }
-    try {
-      const npm = await resolveConsoleNpmPaths(target);
-      const fallback = await fetchLatestNpmRelease(npm.nodePath, npm.npmCliPath);
-      if (fallback && compareSemanticVersions(release.version, fallback.version) < 0) {
-        return fallback;
-      }
-    } catch {
-      // Keep the discovered CNB release if npm fallback is unavailable.
-    }
-    return release;
-  };
 
   let currentStatusPath: string | null = null;
 

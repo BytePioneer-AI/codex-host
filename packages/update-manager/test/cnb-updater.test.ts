@@ -275,7 +275,6 @@ describe("CNB manifest parsing and dual-source version discovery", () => {
     });
     expect(release.version).toBe("1.3.0");
     expect(release.discoverySource).toBe("github");
-    expect(release.githubDiscoveryError).toBeUndefined();
     expect(release.assets[0]?.alternateDownloadUrls).toEqual([
       "https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
     ]);
@@ -303,7 +302,6 @@ describe("CNB manifest parsing and dual-source version discovery", () => {
     });
     expect(release.version).toBe("1.3.0");
     expect(release.discoverySource).toBe("cnb");
-    expect(release.githubDiscoveryError).toBeUndefined();
     expect(release.assets[0]?.downloadUrl).toBe(
       "https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
     );
@@ -338,7 +336,6 @@ describe("CNB manifest parsing and dual-source version discovery", () => {
     expect(githubAborted).toBe(true);
     expect(release.version).toBe("1.3.0");
     expect(release.discoverySource).toBe("cnb");
-    expect(release.githubDiscoveryError).toBeTruthy();
     expect(release.assets[0]?.downloadUrl).toBe(
       "https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
     );
@@ -369,7 +366,6 @@ describe("CNB manifest parsing and dual-source version discovery", () => {
     });
     expect(timedRelease.version).toBe("1.3.0");
     expect(timedRelease.discoverySource).toBe("cnb");
-    expect(timedRelease.githubDiscoveryError).toBeTruthy();
 
     // Caller-initiated AbortController abort during the wait MUST reject instead of returning CNB.
     const userAbort = new AbortController();

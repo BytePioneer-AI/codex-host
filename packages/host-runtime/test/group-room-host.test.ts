@@ -390,8 +390,9 @@ it("releases a never-run room draft on removal and keeps standalone, failed, and
   });
   const {
     roomId,
-    members: [ran, draft, failed, draft2],
+    members: [ran, draft, failed, draft2, draft3],
   } = await create([
+    { kind: "harness", harnessId: "pi" },
     { kind: "harness", harnessId: "pi" },
     { kind: "harness", harnessId: "pi" },
     { kind: "harness", harnessId: "pi" },
@@ -442,8 +443,18 @@ it("releases a never-run room draft on removal and keeps standalone, failed, and
     state: "creating",
   });
 
-  // The same draft Thread also sits in another room; that room keeps it bound.
+  // The room-owning member is removed while the same draft Thread also sits in another
+  // room: the cross-room binding check runs and that room keeps it bound.
   const second = await create([{ kind: "existing", threadId: draft2!.threadId }]);
+  await call(GROUPS_REMOVE_MEMBER_METHOD, {
+    roomId,
+    memberId: await removed({ roomId }, draft2!.threadId),
+  });
+  expect(await fixture.mappingStore.getThread(draft2!.threadId)).toMatchObject({
+    state: "creating",
+  });
+  // The second room added the draft as an existing Thread (no reclaim marker), so its
+  // removal short-circuits before the cross-room check and keeps the Thread regardless.
   await call(GROUPS_REMOVE_MEMBER_METHOD, {
     roomId: second.roomId,
     memberId: await removed(second, draft2!.threadId),
@@ -460,16 +471,45 @@ it("releases a never-run room draft on removal and keeps standalone, failed, and
   expect(await fixture.mappingStore.getThread(draft!.threadId)).toMatchObject({
     state: "creating",
   });
-  await call(GROUPS_REMOVE_MEMBER_METHOD, { roomId, memberId: draft2!.memberId });
-  expect(await fixture.mappingStore.getThread(draft2!.threadId)).toBeNull();
+  await call(GROUPS_REMOVE_MEMBER_METHOD, { roomId, memberId: draft3!.memberId });
+  expect(await fixture.mappingStore.getThread(draft3!.threadId)).toBeNull();
   expect(fixture.collector.messages).toContainEqual(
     expect.objectContaining({
       method: "thread/deleted",
-      params: expect.objectContaining({ threadId: draft2!.threadId }),
+      params: expect.objectContaining({ threadId: draft3!.threadId }),
     }),
   );
   await call(GROUPS_REMOVE_MEMBER_METHOD, { roomId, memberId: ran!.memberId });
   expect(await fixture.mappingStore.getThread(ran!.threadId)).toMatchObject({ archived: false });
+});
+
+it("keeps a rebound independent draft when a room-created member is removed", async () => {
+  const { fixture, call, create } = await setup({});
+  const {
+    roomId,
+    members: [roomCreated],
+  } = await create([{ kind: "harness", harnessId: "pi" }]);
+  const memberOf = async (
+    threadId: string,
+  ): Promise<{ memberId: string; threadCreatedByRoom?: boolean }> =>
+    groupsGetResultSchema
+      .parse(await call(GROUPS_GET_METHOD, { roomId }))
+      .room!.members.find((member) => member.threadId === threadId)!;
+  // A room-created seat starts with the reclaim marker.
+  expect((await memberOf(roomCreated!.threadId)).threadCreatedByRoom).toBe(true);
+  // An independent user draft the room never created.
+  const standalone = await startExternalThread(fixture, "codexhost/pi-native", 81);
+  const standaloneId = hostThreadIdSchema.parse(standalone);
+  const memberId = (await memberOf(roomCreated!.threadId)).memberId;
+  await call(GROUPS_REBIND_MEMBER_METHOD, { roomId, memberId, threadId: standalone });
+  // The marker follows the seat's binding: a user draft is never a room reclaim candidate.
+  expect((await memberOf(standaloneId)).threadCreatedByRoom).toBeUndefined();
+  await call(GROUPS_REMOVE_MEMBER_METHOD, { roomId, memberId });
+  // Removal therefore keeps the user's draft (rebinding itself moves the record out of its
+  // creating state, and removal must not delete it).
+  expect(await fixture.mappingStore.getThread(standaloneId)).toMatchObject({
+    state: "ready",
+  });
 });
 
 it("keeps the pinned reply default between messages, explicit mentions, and mute changes", async () => {

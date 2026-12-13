@@ -275,7 +275,7 @@ export function createDesktopStores(
   };
   populateHarnessIconMap(pluginIconsByHarness, adapter.getHarnessIcons?.() ?? []);
   setHarnessIconSourceResolver((harnessId) => {
-    const entry = catalogIconsByHarness.get(harnessId) ?? pluginIconsByHarness.get(harnessId);
+    const entry = pluginIconsByHarness.get(harnessId) ?? catalogIconsByHarness.get(harnessId);
     if (entry !== undefined) {
       return {
         src: entry.iconDataUrl ?? "",

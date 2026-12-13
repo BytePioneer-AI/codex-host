@@ -308,6 +308,43 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
     }
   });
 
+  it("prefers a later plugin icon over a retained catalog icon and keeps catalog-only icons readable", async () => {
+    vi.stubGlobal("__DESKTOP_CODEX_ICON_DATA_URL__", "");
+    vi.stubGlobal("__DESKTOP_BUILTIN_ROLE_AVATARS__", {});
+
+    const { adapter, listeners } = makeAdapter();
+    let currentIcons: DesktopHarnessIcon[] = [];
+    const iconListeners = new Set<() => void>();
+    adapter.getHarnessIcons = () => currentIcons;
+    adapter.subscribeHarnessIcons = (listener) => {
+      iconListeners.add(listener);
+      return () => iconListeners.delete(listener);
+    };
+    const stores = createDesktopStores(adapter, { enablePolling: false });
+    try {
+      const release = stores.retainHarnessCatalog();
+      [...listeners][0]!.onRequest(
+        Promise.resolve([
+          { id: "harness-a", name: "A", installed: true, iconDataUrl: "data:image/png;base64,A" },
+          { id: "harness-c", name: "C", installed: true, iconDataUrl: "data:image/png;base64,C" },
+        ] as readonly DesktopHarnessOption[]),
+      );
+      await vi.waitFor(() => {
+        expect(harnessIconSources("harness-a").src).toBe("data:image/png;base64,A");
+      });
+      release();
+      expect(listeners.size).toBe(0);
+
+      currentIcons = [{ id: "harness-a", iconDataUrl: "data:image/png;base64,B" }];
+      for (const listener of iconListeners) listener();
+
+      expect(harnessIconSources("harness-a").src).toBe("data:image/png;base64,B");
+      expect(harnessIconSources("harness-c").src).toBe("data:image/png;base64,C");
+    } finally {
+      stores.dispose();
+    }
+  });
+
   it("publishes plugin Harness icons and vector presentation to sidebar stores without retaining the catalog", () => {
     vi.stubGlobal("__DESKTOP_CODEX_ICON_DATA_URL__", "data:image/png;base64,CODEX");
     vi.stubGlobal("__DESKTOP_BUILTIN_ROLE_AVATARS__", {});

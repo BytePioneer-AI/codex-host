@@ -116,13 +116,16 @@ export function deriveActiveMemberRoomId(
     }
   }
   const lineage =
-    roomIdsByMemberThreadId.has(activeThreadId) || sessionList === undefined
+    sessionList === undefined
       ? [activeThreadId]
       : [activeThreadId, ...findAncestorMemberThreadIds(activeThreadId, sessionList)];
+  const roomIdsOf = (threadId: string) => roomIdsByMemberThreadId.get(threadId) ?? [];
+  // The group the Thread was opened from wins even when a nearer Thread belongs to another group.
+  if (returnRoomId !== null && lineage.some((id) => roomIdsOf(id).includes(returnRoomId)))
+    return returnRoomId;
   for (const threadId of lineage) {
-    const holdingRoomIds = roomIdsByMemberThreadId.get(threadId);
-    if (holdingRoomIds === undefined) continue;
-    return holdingRoomIds.find((roomId) => roomId === returnRoomId) ?? holdingRoomIds[0]!;
+    const holdingRoomId = roomIdsOf(threadId)[0];
+    if (holdingRoomId !== undefined) return holdingRoomId;
   }
   return null;
 }

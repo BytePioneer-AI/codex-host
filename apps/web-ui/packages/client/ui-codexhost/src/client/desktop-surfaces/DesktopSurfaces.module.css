@@ -306,7 +306,7 @@
 }
 
 .sidebarDelegatedToggle:hover {
-  background: rgba(127, 127, 127, 0.1);
+  background: var(--dsw-alias-interactive-bg-hover);
 }
 
 .sidebarDelegatedToggle:focus-visible {

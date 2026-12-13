@@ -238,6 +238,19 @@ describe("desktop sidebar group member tree", () => {
     expect(deriveActiveMemberRoomId(rooms, "t-delegated", "room-c", sessionList)).toBe("room-c");
   });
 
+  it("highlights the source group of a delegated Thread that is also a direct member elsewhere", () => {
+    const rooms = [
+      makeRoom("room-a", [{ memberId: "a1", threadId: "t-a" }]),
+      makeRoom("room-b", [{ memberId: "b1", threadId: "t-delegated" }]),
+    ];
+    const sessionList = makeSessionList({ "t-a": null, "t-delegated": "t-a" });
+    // Opened from room-a's delegated Tree; room-b lists the same Thread as a direct member.
+    expect(deriveActiveMemberRoomId(rooms, "t-delegated", "room-a", sessionList)).toBe("room-a");
+    // Without a source group the direct seat still wins over the delegating group.
+    expect(deriveActiveMemberRoomId(rooms, "t-delegated", null, sessionList)).toBe("room-b");
+    expect(deriveActiveMemberRoomId(rooms, "t-delegated", "room-gone", sessionList)).toBe("room-b");
+  });
+
   it("opens a member Thread with its source group as the return target, not the active room", async () => {
     vi.stubGlobal("__DESKTOP_CODEX_ICON_DATA_URL__", "");
     vi.stubGlobal("__DESKTOP_BUILTIN_ROLE_AVATARS__", {});

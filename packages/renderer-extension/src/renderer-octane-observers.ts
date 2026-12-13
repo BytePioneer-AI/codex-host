@@ -11,7 +11,7 @@ export function octaneObserversOf(handle: { subs?: unknown }): OctaneObserver[] 
   const observers: OctaneObserver[] = [];
   const seen = new Set<unknown>();
   let link: unknown = handle.subs;
-  while (record(link) && !seen.has(link) && seen.size < 128) {
+  while (record(link) && !seen.has(link) && observers.length < 128) {
     seen.add(link);
     const sub = link.sub;
     if (record(sub) && sub.node === handle && typeof sub.notify === "function") {

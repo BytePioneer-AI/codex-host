@@ -961,6 +961,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                     name: member.displayName,
                   })} · ${statusLabel}${offlineTooltipSuffix}${pendingWakeTooltipSuffix}${subsessionTooltipSuffix}`}
                   side="bottom"
+                  portal
                 >
                   <button
                     type="button"

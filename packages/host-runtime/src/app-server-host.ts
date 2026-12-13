@@ -3650,6 +3650,16 @@ export class AppServerHost {
                 turnId,
                 issuedAtMs !== undefined ? { issuedAtMs } : undefined,
               );
+        if (outcome.status === "unsupported") {
+          await this.#writer.json(
+            rpcError(request, -32601, "Method is unavailable on the shared Thread service"),
+          );
+          return;
+        }
+        if (outcome.status === "disconnected") {
+          await this.#writer.json(rpcError(request, -32090, "Shared Thread Host is disconnected"));
+          return;
+        }
         if (outcome.status === "failed") {
           await this.#writer.json(rpcError(request, -32090, errorMessage(outcome.error)));
           return;

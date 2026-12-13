@@ -2189,9 +2189,8 @@ it("suppresses steered group Flights, blocks postFromCli during steered turns, i
       closed: latePeerEnded.promise,
       close: () => latePeerEnded.resolve(undefined),
     });
-    // Drain microtasks to verify the late connect resolution never sends a stale group notification.
-    await Promise.resolve();
-    await Promise.resolve();
+    // Drain the macrotask queue so sendOnce settles past #connect() before asserting no late send.
+    await new Promise((resolve) => setImmediate(resolve));
     expect(latePeerRequest).not.toHaveBeenCalledWith(
       SHARED_GROUP_DIRECT_INPUT_METHOD,
       expect.anything(),
@@ -2280,28 +2279,35 @@ it("forwards SHARED_GROUP_* notifications through a chained externalOnly delegat
   const store = new MappingStore({ directory });
   const owner = new SharedThreadOwner();
   const upstreamForwarded: Array<{ method: string; params: JsonObject }> = [];
-  let failUpstream = false;
-  const upstreamEnded = Promise.withResolvers<undefined>();
+  let upstreamMode: "ok" | "failed" | "unsupported" | "disconnected" = "ok";
+  let upstreamEnded = Promise.withResolvers<undefined>();
 
   const upstreamBridge = new SharedThreadBridge({
-    connect: async () => ({
-      request: async (method, params) => {
-        if (
-          method === SHARED_GROUP_DIRECT_INPUT_METHOD ||
-          method === SHARED_GROUP_TURN_INTERRUPTED_METHOD
-        ) {
-          upstreamForwarded.push({ method, params });
-          if (failUpstream) {
-            return { error: { code: -32090, message: "Upstream unavailable" } };
+    connect: async () => {
+      if (upstreamMode === "disconnected") return null;
+      upstreamEnded = Promise.withResolvers<undefined>();
+      return {
+        request: async (method, params) => {
+          if (
+            method === SHARED_GROUP_DIRECT_INPUT_METHOD ||
+            method === SHARED_GROUP_TURN_INTERRUPTED_METHOD
+          ) {
+            upstreamForwarded.push({ method, params });
+            if (upstreamMode === "failed") {
+              return { error: { code: -32090, message: "Upstream unavailable" } };
+            }
+            if (upstreamMode === "unsupported") {
+              return { error: { code: -32601, message: "Legacy upstream unsupported" } };
+            }
           }
-        }
-        return { result: {} };
-      },
-      respond: async () => undefined,
-      subscribe: () => () => undefined,
-      closed: upstreamEnded.promise,
-      close: () => upstreamEnded.resolve(undefined),
-    }),
+          return { result: {} };
+        },
+        respond: async () => undefined,
+        subscribe: () => () => undefined,
+        closed: upstreamEnded.promise,
+        close: () => upstreamEnded.resolve(undefined),
+      };
+    },
     delegateCreates: true,
     diagnose: () => undefined,
   });
@@ -2361,12 +2367,33 @@ it("forwards SHARED_GROUP_* notifications through a chained externalOnly delegat
       },
     ]);
 
-    failUpstream = true;
+    upstreamMode = "failed";
     const failedReply = await downstreamPeer.request(SHARED_GROUP_DIRECT_INPUT_METHOD, {
       threadId: "thread-chained-1",
       issuedAtMs: 43_000,
     });
     expect(failedReply.error).toMatchObject({ code: -32090 });
+
+    upstreamMode = "unsupported";
+    const unsupportedReply = await downstreamPeer.request(SHARED_GROUP_DIRECT_INPUT_METHOD, {
+      threadId: "thread-chained-1",
+      issuedAtMs: 43_100,
+    });
+    expect(unsupportedReply.error).toMatchObject({ code: -32601 });
+
+    // Disconnect upstream peer so the intermediate bridge resolves connect() -> null ("disconnected").
+    upstreamMode = "disconnected";
+    upstreamEnded.resolve(undefined);
+    await new Promise((resolve) => setImmediate(resolve));
+    const disconnectedReply = await downstreamPeer.request(SHARED_GROUP_TURN_INTERRUPTED_METHOD, {
+      threadId: "thread-chained-1",
+      issuedAtMs: 43_200,
+      turnId: "turn-chained-2",
+    });
+    expect(disconnectedReply.error).toMatchObject({
+      code: -32090,
+      message: "Shared Thread Host is disconnected",
+    });
   } finally {
     downstreamPeer.close();
     proxyHost.close();
@@ -2409,15 +2436,15 @@ it("handles GroupRoomHost clock rollback, busy startTurn failure, matching-turnI
       threadId: hostThreadIdSchema.parse(`thread-timing-${++seqTurn}-${harnessId}`),
     }),
     startTurn: async (threadId, context, claimWake) => {
-      if (throwBusyOnce) {
-        throwBusyOnce = false;
-        throw new DelegationControlError("THREAD_BUSY", "Busy");
-      }
       if (startTurnGate) {
         const gate = startTurnGate.promise;
         startTurnEntered?.();
         startTurnEntered = null;
         await gate;
+      }
+      if (throwBusyOnce) {
+        throwBusyOnce = false;
+        throw new DelegationControlError("THREAD_BUSY", "Busy");
       }
       if (!claimWake()) return null;
       const turnId = `turn-timing-${++seqTurn}`;
@@ -2603,6 +2630,169 @@ it("handles GroupRoomHost clock rollback, busy startTurn failure, matching-turnI
         }),
       ),
     );
+
+    // 6. While a new flight is pending (flight.turnId === undefined):
+    //    - A mismatched explicit turnId steer must NOT steer the new flight.
+    //    - A delayed turnless steer with issuedAtMs < flight.startedWallMs must NOT steer the new flight.
+    //    - A detached DM thread must NOT bypass postFromCli guard during the pre-turnId window.
+    currentNowMs = 7_000;
+    host.clearStickyReply(alpha!.threadId, { issuedAtMs: 6_500 });
+    startTurnGate = Promise.withResolvers<void>();
+    const entered3 = Promise.withResolvers<void>();
+    startTurnEntered = () => entered3.resolve();
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", alpha!.memberId)} pending flight guard`,
+    });
+    await entered3.promise;
+    // Pre-turnId flight must not let a DM-detached thread bypass postFromCli.
+    await expect(
+      host.postFromCli(
+        { roomId: room.roomId, content: "Must stay blocked before turnId is assigned" },
+        [],
+        alpha!.threadId,
+      ),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    // Mismatched explicit turnId steer and delayed turnless steer (issuedAtMs < startedWallMs=7_000)
+    // must NOT steer the pending flight once startTurn resolves with the new turnId.
+    host.clearStickyReply(alpha!.threadId, {
+      issuedAtMs: 7_000,
+      steerActiveTurn: true,
+      turnId: "stale-turn-from-other-tab",
+    });
+    host.clearStickyReply(alpha!.threadId, {
+      issuedAtMs: 6_800,
+      steerActiveTurn: true,
+    });
+    startTurnGate.resolve();
+    startTurnGate = null;
+    await vi.waitFor(() => expect(delivered).toHaveLength(7));
+    const confirmedFlightTurn = delivered[6]!;
+    await new Promise((resolve) => setImmediate(resolve));
+    activeTurns.delete(alpha!.threadId);
+    host.turnCompleted(
+      alpha!.threadId,
+      confirmedFlightTurn.turnId,
+      () => "Fresh group reply after ignored pending steers",
+    );
+    await vi.waitFor(async () =>
+      expect(
+        (await host.read({ roomId: room.roomId })).messages.map((message) => message.content),
+      ).toContain("Fresh group reply after ignored pending steers"),
+    );
+    // Sticky was bound by #drain (not skipped), so a follow-up turn is still classified as pending sticky.
+    expect(host.classifyTurnNotification(alpha!.threadId, "sticky-after-ignored-steers")).toEqual({
+      kind: "pending",
+    });
+
+    // 6b. Once a group flight has a confirmed turnId, postFromCli still succeeds even after a non-steer DM detach.
+    currentNowMs = 7_500;
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", alpha!.memberId)} confirmed flight cli post`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(8));
+    const confirmedCliTurn = delivered[7]!;
+    await new Promise((resolve) => setImmediate(resolve));
+    host.clearStickyReply(alpha!.threadId, { issuedAtMs: 7_600 });
+    await host.postFromCli(
+      { roomId: room.roomId, content: "Legitimate CLI post during confirmed flight" },
+      [],
+      alpha!.threadId,
+    );
+    activeTurns.delete(alpha!.threadId);
+    host.turnCompleted(alpha!.threadId, confirmedCliTurn.turnId, () => "Already posted via CLI");
+    await vi.waitFor(async () =>
+      expect(
+        (await host.read({ roomId: room.roomId })).messages.map((message) => message.content),
+      ).toContain("Legitimate CLI post during confirmed flight"),
+    );
+
+    // 7. A deferred explicit turnId steer arriving before startTurn resolves DOES steer once matching turnId lands.
+    currentNowMs = 8_000;
+    startTurnGate = Promise.withResolvers<void>();
+    const entered4 = Promise.withResolvers<void>();
+    startTurnEntered = () => entered4.resolve();
+    const expectedDeferredTurnId = `turn-timing-${seqTurn + 1}`;
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", alpha!.memberId)} deferred exact steer`,
+    });
+    await entered4.promise;
+    host.clearStickyReply(alpha!.threadId, {
+      issuedAtMs: 7_500,
+      steerActiveTurn: true,
+      turnId: expectedDeferredTurnId,
+    });
+    startTurnGate.resolve();
+    startTurnGate = null;
+    await vi.waitFor(() => expect(delivered).toHaveLength(9));
+    const deferredSteeredTurn = delivered[8]!;
+    expect(deferredSteeredTurn.turnId).toBe(expectedDeferredTurnId);
+    await new Promise((resolve) => setImmediate(resolve));
+    await expect(
+      host.postFromCli(
+        { roomId: room.roomId, content: "Blocked by deferred exact steer" },
+        [],
+        alpha!.threadId,
+      ),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    activeTurns.delete(alpha!.threadId);
+    host.turnCompleted(
+      alpha!.threadId,
+      deferredSteeredTurn.turnId,
+      () => "Deferred exact steer reply stays private",
+    );
+    await vi.waitFor(() =>
+      expect(notifications).toContainEqual(
+        expect.objectContaining({
+          threadId: alpha!.threadId,
+          turnId: deferredSteeredTurn.turnId,
+          roomId: room.roomId,
+          silent: true,
+        }),
+      ),
+    );
+    expect(host.classifyTurnNotification(alpha!.threadId, "post-deferred-steer")).toEqual({
+      kind: "none",
+    });
+
+    // 8. A delayed turnless steer during a pending flight that fails with THREAD_BUSY still detaches sticky.
+    currentNowMs = 9_000;
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", alpha!.memberId)} rebind before busy`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(10));
+    activeTurns.delete(alpha!.threadId);
+    host.turnCompleted(alpha!.threadId, delivered[9]!.turnId, () => "Rebound sticky at 9000");
+    await vi.waitFor(async () =>
+      expect(
+        (await host.read({ roomId: room.roomId })).messages.map((message) => message.content),
+      ).toContain("Rebound sticky at 9000"),
+    );
+
+    currentNowMs = 10_000;
+    startTurnGate = Promise.withResolvers<void>();
+    const entered5 = Promise.withResolvers<void>();
+    startTurnEntered = () => entered5.resolve();
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", alpha!.memberId)} pending then busy`,
+    });
+    await entered5.promise;
+    // Delayed turnless steer (9_500 >= lastWakeAtMs 9_000, but < pending startedWallMs 10_000).
+    host.clearStickyReply(alpha!.threadId, {
+      issuedAtMs: 9_500,
+      steerActiveTurn: true,
+    });
+    throwBusyOnce = true;
+    startTurnGate.resolve();
+    startTurnGate = null;
+    await vi.waitFor(() => expect(throwBusyOnce).toBe(false));
+    expect(host.classifyTurnNotification(alpha!.threadId, "dm-after-pending-busy")).toEqual({
+      kind: "none",
+    });
   } finally {
     startTurnGate?.resolve();
     host.close();

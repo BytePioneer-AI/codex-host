@@ -190,6 +190,7 @@ interface Flight {
   turnId?: string;
   interrupted?: boolean;
   steered?: boolean;
+  pendingSteerTurnIds?: Set<string>;
   early: Map<string, EarlyTurnCompletion>;
   completing?: boolean;
   cliAppended?: boolean;
@@ -533,6 +534,13 @@ export class GroupRoomHost {
     return target;
   }
 
+  #detachStickyState(threadId: string): void {
+    this.#stickyReplies.delete(threadId);
+    this.#clearCliPostedWithoutTurnForThread(threadId);
+    this.#recordBoundedSet(this.#detachedStickyThreads, threadId, MAX_DETACHED_STICKY_THREADS);
+    this.#recordBoundedSet(this.#directInputDetachedThreads, threadId, MAX_DETACHED_STICKY_THREADS);
+  }
+
   /** Detach a Thread from sticky group auto-reply (e.g. when a direct 1:1 turn starts). */
   clearStickyReply(
     threadId: string,
@@ -551,20 +559,26 @@ export class GroupRoomHost {
     if (options?.issuedAtMs !== undefined && !matchesActiveSteerTurn) {
       const lastWakeAtMs = this.#lastGroupWakeAtMs.get(threadId);
       if (lastWakeAtMs !== undefined && lastWakeAtMs > options.issuedAtMs) {
+        if (
+          options.steerActiveTurn &&
+          options.turnId !== undefined &&
+          flight &&
+          flight.turnId === undefined
+        ) {
+          (flight.pendingSteerTurnIds ??= new Set()).add(options.turnId);
+        }
         return;
       }
     }
-    this.#stickyReplies.delete(threadId);
-    this.#clearCliPostedWithoutTurnForThread(threadId);
-    this.#recordBoundedSet(this.#detachedStickyThreads, threadId, MAX_DETACHED_STICKY_THREADS);
-    this.#recordBoundedSet(this.#directInputDetachedThreads, threadId, MAX_DETACHED_STICKY_THREADS);
-    if (options?.steerActiveTurn) {
-      if (
-        flight &&
-        (options.turnId === undefined ||
-          flight.turnId === undefined ||
-          flight.turnId === options.turnId)
-      ) {
+    this.#detachStickyState(threadId);
+    if (options?.steerActiveTurn && flight) {
+      if (flight.turnId !== undefined) {
+        if (options.turnId === undefined || flight.turnId === options.turnId) {
+          flight.steered = true;
+        }
+      } else if (options.turnId !== undefined) {
+        (flight.pendingSteerTurnIds ??= new Set()).add(options.turnId);
+      } else if (options.issuedAtMs === undefined || options.issuedAtMs >= flight.startedWallMs) {
         flight.steered = true;
       }
     }
@@ -2620,6 +2634,7 @@ export class GroupRoomHost {
       const flight = threadKey !== undefined ? this.#flights.get(threadKey) : undefined;
       const hasActiveRoomFlight =
         flight !== undefined &&
+        flight.turnId !== undefined &&
         !flight.completing &&
         !flight.steered &&
         flight.wake.roomId === room.roomId;
@@ -3340,6 +3355,11 @@ export class GroupRoomHost {
         }
         this.#clearRetry(threadId, true);
         flight.turnId = turnId;
+        if (flight.pendingSteerTurnIds?.has(turnId)) {
+          flight.steered = true;
+          this.#detachStickyState(threadId);
+        }
+        delete flight.pendingSteerTurnIds;
         if (
           prepared.member.hostId === undefined &&
           !this.#closed &&

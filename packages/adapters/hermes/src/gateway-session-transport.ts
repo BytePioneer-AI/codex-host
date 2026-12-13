@@ -528,6 +528,10 @@ export class HermesGatewaySessionTransport implements HermesSessionTransport {
         }
         active.resolve({
           stopReason: "end_turn",
+          ...(!focus &&
+            compact.status !== "preview" && {
+              compressionStatus: isAborted ? "failed" : isCompressed ? "committed" : "noop",
+            }),
           compactionOutcome: isAborted
             ? {
                 status: "failed",

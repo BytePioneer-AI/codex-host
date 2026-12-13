@@ -390,7 +390,11 @@ const snapshotItemSchema = z.discriminatedUnion("type", [
   }),
   z.strictObject({ ...itemBase, type: z.literal("userMessage"), input: z.array(textInputSchema) }),
   z.strictObject({ ...itemBase, type: z.literal("reasoning"), text: z.string() }),
-  z.strictObject({ ...itemBase, type: z.literal("contextCompaction") }),
+  z.strictObject({
+    ...itemBase,
+    type: z.literal("contextCompaction"),
+    hermesCompression: z.enum(["committed", "noop", "failed"]).optional(),
+  }),
   z.strictObject({
     ...itemBase,
     type: z.literal("commandExecution"),

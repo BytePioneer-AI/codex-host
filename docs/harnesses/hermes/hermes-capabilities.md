@@ -40,6 +40,8 @@ Gateway 保留 `/help`、`/tools`、`/context`、`/version`（原生 `slash.exec
 
 因此自动阶段以 `commentary` 状态消息展示开始、原生提示与阶段结束，明确说明提交结果未知，不生成暗示成功的 `contextCompaction` Item，也不依据文本、Token 下降或聊天成功推断压缩成功。Turn 结束、失败、取消或关闭时收尾未确认的观察消息，保留原生 Turn 结果；这些消息不是最终回答，不写入原生历史。当前 Gateway 没有可靠的自动压缩提交成功／失败／取消结果接口；闲置阶段不合成 Host Turn，尚无完整自动压缩生命周期或标准 Summarizing 控件对齐。
 
+Web 中，不带参数的 `/compress` 将请求和系统结果成对展示。只有 Hermes 确认提交才显示「已写入历史」；no-op 显示「无需压缩」，没有明确终态则显示「结果未确认」。反馈沿用 Host 当前持有的命令结果，不会写入原生聊天历史，也不会重执行命令。带参数的命令（包括原生预览）保持原有展示。
+
 `/model` 使用专门的确认配置接口；`/reset`、原地 undo/rewind、queue/steer 不作为命令暴露，避免破坏 Host 历史或绕过排他 Turn。
 
 ## 精确 Fork 与修订上一条

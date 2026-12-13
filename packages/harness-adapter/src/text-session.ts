@@ -364,6 +364,8 @@ export interface HostReasoningItem {
 export interface HostContextCompactionItem {
   type: "contextCompaction";
   itemId: HostItemId;
+  /** Explicit native result of Hermes manual compression, when known. */
+  hermesCompression?: "committed" | "noop" | "failed";
 }
 
 export interface HostCommandExecutionItem {

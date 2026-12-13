@@ -951,6 +951,23 @@ describe("Codex UI projector", () => {
     );
   });
 
+  it("keeps a Hermes compression receipt in the client snapshot, not on the Desktop wire", () => {
+    const value = projector();
+    const item = { type: "contextCompaction" as const, itemId: itemId("hermes-compress") };
+    value.project({ type: "turn.started", turnId });
+    value.project({ type: "item.started", turnId, item });
+    const { messages } = value.project({
+      type: "item.completed",
+      turnId,
+      snapshot: {
+        item: { ...item, hermesCompression: "committed" },
+        outcome: { status: "succeeded" },
+      },
+    });
+    expect(value.snapshotTurn().items).toMatchObject([{ hermesCompression: "committed" }]);
+    expect(JSON.stringify(messages)).not.toContain("hermesCompression");
+  });
+
   it("projects native context compaction before the continued Agent reply", () => {
     const value = projector();
     const compactionId = itemId("compaction-1");

@@ -1,0 +1,77 @@
+.pair {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding-block: 8px;
+}
+
+.result {
+  justify-self: start;
+  min-width: 0;
+  max-width: min(100%, 32rem);
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.content {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.label,
+.elapsed,
+.detail {
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: 1.5;
+}
+
+.title {
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.elapsed {
+  font-variant-numeric: tabular-nums;
+}
+
+.disclosure {
+  padding: 0;
+}
+
+.disclosure > summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 10px 16px;
+  border-radius: inherit;
+  list-style: none;
+  cursor: pointer;
+}
+
+.disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.disclosure > summary:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+.chevron {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.disclosure[open] .chevron {
+  transform: rotate(180deg);
+}
+
+.detail {
+  margin-inline: 16px;
+  padding-block: 8px 10px;
+  border-top: 1px solid var(--dsw-alias-border-l1);
+  white-space: pre-wrap;
+}

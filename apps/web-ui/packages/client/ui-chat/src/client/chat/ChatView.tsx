@@ -118,6 +118,11 @@ function observedInputs(
   let lastInputTurn: number | undefined;
   for (const key of order) {
     const node = nodes.get(key);
+    if (node?.kind === "command") {
+      const data = node.data as { readonly requestId?: string };
+      if (data.requestId !== undefined) observed.add(data.requestId);
+      continue;
+    }
     if (
       node === undefined ||
       (node.kind !== "user" && node.kind !== "steering" && node.kind !== "turn-trigger")

@@ -72,7 +72,7 @@ export interface CommandDescriptor {
  * surface dispatching a human-typed line, so the sole variant is `user`.
  */
 export interface CommandSourceMap {
-  user: { kind: "user" };
+  user: { kind: "user"; rpcId?: string };
 }
 
 /** The union over {@link CommandSourceMap} — who issued a command line. */
@@ -102,7 +102,13 @@ declare module "@deepseek-ai/dsh-session/types" {
      * a line. `args` is absent when the definition sets `recordInput: false`
      * because an authoritative domain event owns the input payload.
      */
-    "command/run": { commandId: CommandId; name: string; args?: string; source: CommandSource };
+    "command/run": {
+      commandId: CommandId;
+      name: string;
+      args?: string;
+      source: CommandSource;
+      hermesCompression?: true;
+    };
     /**
      * The paired command settled. `kind`/`text` carry the handler's verbatim
      * outcome (a thrown/aborted handler settles as `kind: 'error'` with the
@@ -113,6 +119,10 @@ declare module "@deepseek-ai/dsh-session/types" {
       commandId: CommandId;
       kind: "success" | "error";
       text?: string;
+      hermesCompression?: {
+        status: "committed" | "noop" | "failed" | "unconfirmed";
+        durationMs?: number;
+      };
       sourceEventSeq?: import("@deepseek-ai/dsh-session/types").SessionSeq;
     };
   }

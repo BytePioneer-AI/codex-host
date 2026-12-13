@@ -102,6 +102,7 @@ export interface HermesPromptResponse {
   finalAnswerText?: string;
   usage?: HostUsage;
   compactionOutcome?: HostItemOutcome;
+  compressionStatus?: import("@codexhost/harness-adapter").HostContextCompactionItem["hermesCompression"];
 }
 export interface HermesSessionTransport {
   onFault: (error: HermesTransportError) => void;

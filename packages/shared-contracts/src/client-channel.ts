@@ -706,6 +706,8 @@ export const clientThreadSnapshotSchema = z.object({
   command: z
     .object({
       name: z.string().min(1),
+      presentation: z.literal("hermesCompression").optional().catch(undefined),
+      clientUserMessageId: z.string().min(1).optional(),
       turn: clientTurnSchema,
       /** First ordinary Turn started after this command; its retained result is not a new event. */
       subsequentTurnId: z.string().min(1).optional(),

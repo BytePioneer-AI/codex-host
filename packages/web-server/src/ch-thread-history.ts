@@ -87,7 +87,7 @@ export class ChThreadHistory extends ChThreadView {
     this.overrideThreadIdentity = options?.hostThreadId !== undefined;
     this.viewId = thread.id;
     this.viewCwd = thread.cwd;
-    this.commands = new ChCommandPresentation(this.log);
+    this.commands = new ChCommandPresentation(this.log, harnessId);
   }
 
   get isLoaded(): boolean {
@@ -359,7 +359,7 @@ export class ChThreadHistory extends ChThreadView {
           },
         };
       }
-      this.commands.update(snapshot?.command, this.thread.turns);
+      this.commands.update(snapshot?.command, this.thread.turns, snapshot !== undefined);
       this.lastHeadReadAt = Date.now();
     })().finally(() => {
       if (this.refreshing === run) this.refreshing = undefined;

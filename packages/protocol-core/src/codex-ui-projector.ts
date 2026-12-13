@@ -1152,6 +1152,8 @@ export class CodexTurnProjector {
           // Desktop's compaction wire Item has no status; snapshot clients need
           // its own outcome even while the containing Turn continues.
           if (projected.item.type === "contextCompaction") {
+            if (projected.item.hermesCompression !== undefined)
+              item.hermesCompression = projected.item.hermesCompression;
             item.status =
               projected.outcome?.status === "cancelled"
                 ? "interrupted"

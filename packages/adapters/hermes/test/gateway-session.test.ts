@@ -594,6 +594,42 @@ describe("Hermes gateway native turn projection", () => {
       ),
     ).rejects.toThrow("unavailable");
   });
+  it.each([
+    [{ status: "preview", lines: ["Preview only"] }, undefined, "cancelled"],
+    [{ status: "noop", message: "Nothing to compress" }, "noop", "cancelled"],
+    [{ status: "compressed" }, "committed", "succeeded"],
+    [{ status: "aborted", summary: { aborted: true } }, "failed", "failed"],
+    [{ status: "unrecognized" }, undefined, "failed"],
+  ] as const)("preserves the manual compression receipt for %j", async (reply, status, outcome) => {
+    const f = fixture();
+    const request = f.request.getMockImplementation()!;
+    f.request.mockImplementation(async (method, ...args) =>
+      method === "session.mutate" && args[0]?.operation === "compress"
+        ? reply
+        : request(method, ...args),
+    );
+    const session = makeSession(f);
+    try {
+      const outputs = outputsUntilComplete(session);
+      await session.commands.execute({
+        turnId: hostTurnIdSchema.parse("manual-compression"),
+        commandId: "hermes.compress",
+      });
+      const receipt = (await outputs).find(
+        (o) =>
+          o.kind === "event" &&
+          o.event.type === "item.completed" &&
+          o.event.snapshot.item.type === "contextCompaction",
+      );
+      expect(receipt).toMatchObject({ event: { snapshot: { outcome: { status: outcome } } } });
+      if (status === undefined)
+        expect(receipt).not.toHaveProperty("event.snapshot.item.hermesCompression");
+      else expect(receipt).toHaveProperty("event.snapshot.item.hermesCompression", status);
+    } finally {
+      await session.close();
+    }
+  });
+
   it("reports native summary-generation abort as failed compression, not user cancellation", async () => {
     const f = fixture();
     const request = f.request.getMockImplementation();

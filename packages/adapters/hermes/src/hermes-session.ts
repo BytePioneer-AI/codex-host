@@ -136,6 +136,7 @@ class ActiveTurn {
     this.#emittedTerminalItemIds.add(snapshot.item.itemId);
   }
   nativeCompactionOutcome: HostItemOutcome | undefined;
+  compressionStatus: HostContextCompactionItem["hermesCompression"];
   nativeTurnSnapshot: HostTurnSnapshot | undefined;
   #currentText: {
     kind: "reasoning" | "agentMessage";
@@ -306,7 +307,11 @@ class ActiveTurn {
               "Hermes Gateway did not return a compression outcome",
             ),
           });
-    this.#finishedItems.push({ item: this.compactionItem, outcome: itemOutcome });
+    const item =
+      this.compressionStatus === undefined
+        ? this.compactionItem
+        : { ...this.compactionItem, hermesCompression: this.compressionStatus };
+    this.#finishedItems.push({ item, outcome: itemOutcome });
     return itemOutcome;
   }
 
@@ -693,6 +698,7 @@ export class HermesSession implements HarnessSession {
     }
 
     active.nativeCompactionOutcome = promptResponse?.compactionOutcome;
+    active.compressionStatus = promptResponse?.compressionStatus;
     if (active.persistsHistory && this.#transport.readNativeSnapshot) {
       try {
         const latest = (await this.#transport.readNativeSnapshot()).turns.at(-1);

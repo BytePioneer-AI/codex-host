@@ -233,6 +233,8 @@ export interface CommandNode {
   time: number;
   /** Pairing id minted by the host executor. */
   commandId: CommandId;
+  hermesCompression?: true;
+  requestId?: string;
   /** Command name (run payload's structured field); null when the run fell outside the window. */
   name: string | null;
   /**
@@ -244,6 +246,10 @@ export interface CommandNode {
   outcome: {
     kind: "success" | "error";
     text?: string;
+    hermesCompression?: {
+      status: "committed" | "noop" | "failed" | "unconfirmed";
+      durationMs?: number;
+    };
     /** Earlier authoritative domain event for a richer client-computed presentation. */
     sourceEventSeq?: number;
   } | null;

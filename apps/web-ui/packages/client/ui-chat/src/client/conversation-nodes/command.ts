@@ -47,6 +47,8 @@ function commandFromRun(match: ConversationMatch): CommandNode {
     commandId: data.commandId,
     name: data.name,
     args: data.args ?? null,
+    ...(data.hermesCompression === true ? { hermesCompression: true } : {}),
+    ...(typeof data.source.rpcId === "string" ? { requestId: data.source.rpcId } : {}),
     outcome: null,
   };
 }
@@ -68,9 +70,14 @@ function commandFromDone(match: ConversationMatch, previous?: CommandNode): Comm
     commandId: data.commandId,
     name: previous?.name ?? null,
     args: previous?.args ?? null,
+    ...(previous?.hermesCompression === true ? { hermesCompression: true } : {}),
+    ...(previous?.requestId === undefined ? {} : { requestId: previous.requestId }),
     outcome: {
       kind: data.kind,
       ...(data.text === undefined ? {} : { text: data.text }),
+      ...(data.hermesCompression === undefined
+        ? {}
+        : { hermesCompression: data.hermesCompression }),
       ...(sourceEventSeq === undefined ? {} : { sourceEventSeq }),
     },
   };

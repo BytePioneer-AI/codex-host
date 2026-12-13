@@ -7,7 +7,7 @@ import {
   type ResponseAnnotation,
 } from "@codexhost/shared-contracts/annotations";
 import { parseGroupContextMessage } from "@codexhost/shared-contracts/group-chat";
-import { parseThreadWatchNotice } from "@codexhost/shared-contracts/constants";
+import { parseThreadWatchNoticeSections } from "@codexhost/shared-contracts/constants";
 import { ResponseAnnotationChip } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ResponseAnnotationLabels } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
@@ -319,7 +319,7 @@ function UserStyleBubble({
   const compactImages = attachments.length > 1;
   const truncated = (total: number): string => t("json.truncated", { total });
   const showBubble = text !== "" || rest.length > 0;
-  const notice = parseThreadWatchNotice(text);
+  const notice = parseThreadWatchNoticeSections(text);
   const groupContext = notice ? null : parseGroupContextMessage(text);
   const canCollapse = !notice && !groupContext && !editor && showBubble;
   const collapse = useUserBubbleCollapse(canCollapse, `${text}\0${String(rest.length)}`);
@@ -373,7 +373,7 @@ function UserStyleBubble({
                   if (event.detail >= 2) clampMultiClickSelection(event.currentTarget);
                 }}
               >
-                <ThreadWatchNotice entries={notice} links={links} sessionId={sessionId} t={t} />
+                <ThreadWatchNotice sections={notice} links={links} sessionId={sessionId} t={t} />
                 {rest.map((block, i) => (
                   <JsonBlock
                     key={i}

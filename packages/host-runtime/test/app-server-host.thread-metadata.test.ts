@@ -24,6 +24,7 @@ import {
   createFixture,
   method,
   requestId,
+  startExternalThread,
   startPiThread,
   startPiTurn,
   turnEvent,
@@ -76,6 +77,38 @@ async function listIds(fixture: Fixture, id: number, params: JsonObject): Promis
   const response = await fixture.collector.waitFor((message) => requestId(message, id));
   return ((response.result as JsonObject).data as JsonObject[]).map((row) => row.id as string);
 }
+
+it.each(["claude-code", "antigravity"] as const)(
+  "replays a live %s success when native history omits the outcome",
+  async (harnessId) => {
+    const adapter = new FakeHarnessAdapter(harnessIdSchema.parse(harnessId));
+    const fixture = createFixture({ externalAdapters: new Map([[harnessId, adapter]]) });
+    try {
+      const threadId = await startExternalThread(fixture, `codexhost/${harnessId}-native`);
+      const turnId = await startPiTurn(fixture, threadId);
+      const session = adapter.sessions[0]!;
+      session.appendText("answer");
+      session.succeedTurn();
+      const snapshot = session.persistedSnapshot();
+      snapshot.turns[0]!.outcome = { status: "unknown", reason: "No native terminal outcome" };
+      vi.spyOn(session, "readSnapshot").mockResolvedValue({ ok: true, value: snapshot });
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
+
+      writeRequest(fixture.desktopInput, {
+        id: 3,
+        method: "thread/read",
+        params: { threadId, includeTurns: true },
+      });
+      const read = await fixture.collector.waitFor((message) => requestId(message, 3));
+      expect(read).toMatchObject({
+        result: { thread: { turns: [{ id: turnId, status: "completed" }] } },
+      });
+      expect(read).not.toHaveProperty("result.thread.turns.0.codexhostTurnOutcome");
+    } finally {
+      await stopFixture(fixture);
+    }
+  },
+);
 
 describe("External Thread failed history", () => {
   it.each(["refresh", "write failure", "reopen", "unavailable"])(

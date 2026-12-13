@@ -2,7 +2,7 @@
  * clean flat base surface, native user bubble, open typography-first Agent replies,
  * native rounded composer card with circular send button, and mobile-safe layout. */
 
-/* Register width-axis inputs without inheritance on .page so sidebar transitions
+/* Register width-axis inputs without inheritance on .pageMain so sidebar transitions
  * updating them every frame do not restyle every message node below. */
 @property --dsh-conversation-column-width {
   syntax: "<length>";
@@ -29,14 +29,6 @@
   min-height: 0;
   overflow: hidden;
   background: var(--dsw-alias-bg-base);
-  /* Match main ConversationRoot width axis so Group Chat widens/narrows identically. */
-  --dsh-chat-content-width-resolved: var(
-    --dsh-chat-user-width,
-    clamp(680px, calc(var(--dsh-conversation-column-width) * 0.64), 920px)
-  );
-  --dsh-chat-content-width: var(--dsh-chat-content-width-resolved);
-  --dsh-composer-card-max-width: calc(var(--dsh-chat-content-width) + 32px);
-  --dsh-composer-side-clearance: 16px;
 }
 
 .pageSplit {
@@ -56,6 +48,14 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+  /* Match main ConversationRoot width axis so Group Chat widens/narrows identically. */
+  --dsh-chat-content-width-resolved: var(
+    --dsh-chat-user-width,
+    clamp(680px, calc(var(--dsh-conversation-column-width) * 0.64), 920px)
+  );
+  --dsh-chat-content-width: var(--dsh-chat-content-width-resolved);
+  --dsh-composer-card-max-width: calc(var(--dsh-chat-content-width) + 32px);
+  --dsh-composer-side-clearance: 16px;
 }
 
 .pageBody {
@@ -123,6 +123,7 @@
 
 .widthHandle[data-dragging] {
   z-index: 8;
+  transition: none;
 }
 
 @media (max-width: 767px), (pointer: coarse) {
@@ -2991,7 +2992,7 @@
 /* ==================== Mobile 390x844 Safe Layout ==================== */
 
 @media (max-width: 720px) {
-  .page {
+  .pageMain {
     --dsh-chat-content-width: 100%;
     --dsh-composer-card-max-width: 100%;
   }

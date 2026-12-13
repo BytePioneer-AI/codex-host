@@ -131,6 +131,9 @@ describe("DeepSeek Harness Modern Session list", () => {
           projections: { kind: "cached", asOfSeq: -1, values: { title: { text: "not a title" } } },
         }),
         row({ sessionId: "subagent", origin: "subagent" }),
+        // DSH 0.3.0 keeps side conversations out of its own Session list, unlike rewind children.
+        row({ sessionId: "side", origin: "side", parentSessionId: "titled" }),
+        row({ sessionId: "rewind", origin: "rewind", parentSessionId: "archived", updatedAt: 20 }),
         row({ sessionId: "blank", blank: true }),
         missingCwd,
         row({ sessionId: "relative-cwd", cwd: "relative/workspace" }),
@@ -158,6 +161,13 @@ describe("DeepSeek Harness Modern Session list", () => {
         nativeSessionId: "invalid-title",
         title: null,
         updatedAt: 30,
+        cwd,
+        running: false,
+      },
+      {
+        nativeSessionId: "rewind",
+        title: null,
+        updatedAt: 20,
         cwd,
         running: false,
       },

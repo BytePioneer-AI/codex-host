@@ -409,6 +409,7 @@ describe("OpenCode v2 Session lifecycle", () => {
     const title = "Explain the host protocol";
     f.client.session.get.mockResolvedValue({ ...info, title: placeholder });
     await f.start();
+    expect(f.session.capabilities.nativeAutoTitle).toBe(true);
     expect((await f.turn()).ok).toBe(true);
     if (when === "at completion") f.client.session.get.mockResolvedValue({ ...info, title });
     f.messages.push(assistant("Done."), idle());

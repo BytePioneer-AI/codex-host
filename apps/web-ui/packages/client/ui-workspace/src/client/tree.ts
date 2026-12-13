@@ -23,6 +23,7 @@ import { buildThreadTree, pruneThreadTree, type ThreadTreeInfo } from "./thread-
 /** Only the shared external catalog advertises this capability; absence is unsupported. */
 declare module "@deepseek-ai/dsh-session-projection/types" {
   interface SessionProjectionMap {
+    codexhostHandoffTarget?: SessionId | null;
     threadReference: { hostId: string; threadId?: string } | null;
     threadTreeParent: string | null;
     threadTreeDescendantCount?: number | null;
@@ -777,12 +778,39 @@ export function deriveThreadForest(
   const pinned = new Set(rowState.pinnedSessionIds);
   const includeServerDescendantCount = rowState.archivedFilter !== "only";
   const childrenByParent = delegatedChildrenByParent(list);
-  const rows = visibleSessionIds(
-    list,
-    rowState.archivedSessionIds,
-    rowState.archivedFilter,
-  ).flatMap((id) => {
+  const visibleIds = visibleSessionIds(list, rowState.archivedSessionIds, rowState.archivedFilter);
+  const visibleIdSet = new Set(visibleIds);
+  const rows = visibleIds.flatMap((id) => {
     const summary = list.byId[id];
+    const continuation = summary?.projectionValues?.codexhostHandoffTarget;
+    const status = statuses.get(id);
+    const hasLoadedVisibleChild =
+      childrenByParent
+        .get(id)
+        ?.some(
+          (child) => visibleIdSet.has(child.id) && !rowState.sectionedSessionIds?.has(child.id),
+        ) === true;
+    const rawServerCount = summary?.projectionValues?.threadTreeDescendantCount;
+    const hasServerDescendant =
+      includeServerDescendantCount &&
+      typeof rawServerCount === "number" &&
+      Number.isFinite(rawServerCount) &&
+      rawServerCount > 0;
+    if (
+      continuation &&
+      continuation !== id &&
+      list.byId[continuation] &&
+      !archived.has(continuation) &&
+      !archived.has(id) &&
+      !pinned.has(id) &&
+      !(status?.running ?? summary?.running) &&
+      runningChildCount(list, id, statuses) === 0 &&
+      status?.pendingInteraction === undefined &&
+      !hasLoadedVisibleChild &&
+      !hasServerDescendant
+    ) {
+      return [];
+    }
     return summary === undefined
       ? []
       : [

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { mapClaudeSnapshot, mapClaudeSubagentSnapshot } from "../src/claude-history.js";
+import { queuedCommand } from "./fixtures/claude-queued-command.js";
 
 const sessionId = "claude-session";
 
@@ -283,10 +284,7 @@ describe("Claude history mapping", () => {
               outcome: { status: "succeeded" },
             },
           ],
-          outcome: {
-            status: "unknown",
-            reason: "Claude history does not include complete Result terminal evidence",
-          },
+          outcome: { status: "succeeded" },
         },
         {
           nativeTurnRef: {
@@ -312,10 +310,7 @@ describe("Claude history mapping", () => {
               outcome: { status: "succeeded" },
             },
           ],
-          outcome: {
-            status: "unknown",
-            reason: "Claude history does not include complete Result terminal evidence",
-          },
+          outcome: { status: "succeeded" },
         },
       ],
     });
@@ -824,6 +819,77 @@ describe("Claude history mapping", () => {
           outcome: { status: "unknown" },
         },
       ],
+    });
+  });
+
+  it.each([{ stopReason: "end_turn" }, { stopReason: "stop_sequence" }])(
+    "restores a Turn completed with a terminal $stopReason stop reason as succeeded with native timing",
+    ({ stopReason }) => {
+      const snapshot = mapClaudeSnapshot(
+        [
+          {
+            ...message("user", "user-1", "summarize the report"),
+            timestamp: "2026-12-12T08:00:00.000Z",
+          },
+          {
+            ...message("assistant", "assistant-1", [{ type: "text", text: "summary" }], stopReason),
+            timestamp: "2026-12-12T08:01:30.000Z",
+          },
+        ],
+        sessionId,
+      );
+      expect(snapshot.turns[0]).toMatchObject({
+        outcome: { status: "succeeded" },
+        startedAtMs: Date.parse("2026-12-12T08:00:00.000Z"),
+        completedAtMs: Date.parse("2026-12-12T08:01:30.000Z"),
+      });
+    },
+  );
+
+  it.each([
+    {
+      label: "a Turn with pending steering after the final assistant",
+      history: [
+        message("user", "user-1", "first"),
+        message("assistant", "assistant-1", [{ type: "text", text: "answer" }], "end_turn"),
+        queuedCommand("queued-1", "queued-source-1", "continue", sessionId),
+      ],
+    },
+    {
+      label: "a Turn that ends on a root tool result",
+      history: [
+        message("user", "user-1", "inspect"),
+        message(
+          "assistant",
+          "assistant-1",
+          [{ type: "tool_use", id: "tool-1", name: "Read", input: { path: "a.txt" } }],
+          "tool_use",
+        ),
+        message("user", "tool-result-1", [
+          { type: "tool_result", tool_use_id: "tool-1", content: "file text" },
+        ]),
+      ],
+    },
+    {
+      label: "a reply truncated by max_tokens",
+      history: [
+        message("user", "user-1", "write"),
+        message("assistant", "assistant-1", [{ type: "text", text: "partial" }], "max_tokens"),
+      ],
+    },
+    {
+      label: "a Turn with only nested Assistants",
+      history: [
+        message("user", "user-1", "first"),
+        {
+          ...message("assistant", "nested-1", [{ type: "text", text: "child reply" }], "end_turn"),
+          parent_tool_use_id: "agent-call",
+        },
+      ],
+    },
+  ])("keeps $label without terminal evidence as unknown", ({ history }) => {
+    expect(mapClaudeSnapshot(history, sessionId).turns[0]).toMatchObject({
+      outcome: { status: "unknown" },
     });
   });
 

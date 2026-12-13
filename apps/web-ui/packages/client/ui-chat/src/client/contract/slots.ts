@@ -5,6 +5,7 @@ import type {
   ResponseAnnotation,
   ThreadHandoffExpectedGroupMember,
   ThreadHandoffGroupRebindFailure,
+  ThreadHandoffHistoryPage,
   ThreadHandoffMetadata,
   ThreadHandoffReboundGroup,
 } from "@codexhost/shared-contracts";
@@ -42,6 +43,7 @@ import type {
   MarkdownLinkResolver,
   DiffHunk,
 } from "@deepseek-ai/dsh-client-ui-primitives";
+import type { WorkspaceFileChangeEvidence } from "@deepseek-ai/dsh-api-workspace-files/client";
 import type {} from "@deepseek-ai/dsh-client-ui-layout/client";
 import type { createChatStore } from "../stores.ts";
 import type { ChatKey } from "../locale.ts";
@@ -76,6 +78,8 @@ export type UsePresentation = SnapshotSelectorHook<ChatPresentationPolicy>;
 export interface OpenFileOptions {
   /** 1-based line to reveal; absent = the file's beginning. */
   readonly line?: number;
+  /** Original Chat-card diff evidence to expose beside the file in Sidebar. */
+  readonly change?: WorkspaceFileChangeEvidence;
   /** Hand the original file to the Host operating system's default application. */
   readonly external?: boolean;
   /** Reveal the original file's containing folder on the Host desktop. */
@@ -288,6 +292,7 @@ declare module "@deepseek-ai/cordis" {
     };
     chatHandoff: {
       handoff(request: ChatHandoffRequest): Promise<ChatHandoffResult>;
+      history?(sessionId: string, beforeTurn?: number): Promise<ThreadHandoffHistoryPage>;
       groupMemberships?(sessionId: string): ChatHandoffGroupBindingsState;
       loadGroupMemberships?(sessionId: string): Promise<readonly ChatHandoffGroupBinding[]>;
       onHandoffCompleted?(sourceSessionId: string, result: ChatHandoffResult): void;
@@ -446,6 +451,8 @@ export interface ChatViewInjected {
   forkAt?: ((seq: number) => Promise<void>) | undefined;
   openSession: (sessionId: string) => void;
   handoff?: ((input: ChatHandoffInput) => Promise<void>) | undefined;
+  handoffHistory?:
+    ((sessionId: string, beforeTurn?: number) => Promise<ThreadHandoffHistoryPage>) | undefined;
   handoffGroupBindings?: (() => ChatHandoffGroupBindingsState) | undefined;
   loadHandoffGroupBindings?: (() => Promise<readonly ChatHandoffGroupBinding[]>) | undefined;
   clearHandoffRequest: (seq: number) => void;

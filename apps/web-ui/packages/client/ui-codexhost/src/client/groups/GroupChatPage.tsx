@@ -340,6 +340,7 @@ export function GroupChatPage({
   const stoppingRequestSeqRef = useRef<Map<string, number>>(new Map());
   const mountedRoomIdRef = useRef<string | null>(null);
   const [pageMainEl, setPageMainEl] = useState<HTMLDivElement | null>(null);
+  const pageMainRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const [islandLayout, setIslandLayout] = useState<SummaryIslandLayout>({
     visible: false,
@@ -360,8 +361,10 @@ export function GroupChatPage({
     summaryIslandPreferenceStore.getSnapshot,
     summaryIslandPreferenceStore.getSnapshot,
   );
-  const pageRef = useCallback((el: HTMLDivElement | null): void => {
+  const handlePageMainRef = useCallback((el: HTMLDivElement | null): void => {
+    pageMainRef.current = el;
     applyInitialGroupPageWidths(el);
+    setPageMainEl(el);
   }, []);
 
   const activeRoomId = state.activeRoomId ?? state.rooms[0]?.roomId ?? null;
@@ -704,20 +707,19 @@ export function GroupChatPage({
 
   useEffect(() => {
     if (pageMainEl === null) return;
-    const pageRoot = pageMainEl.closest<HTMLElement>("[data-group-chat-page]");
     const measure = (): void => {
       const userWidthRaw = pageMainEl.style.getPropertyValue("--dsh-chat-user-width").trim();
       const parsedUserWidth = Number.parseFloat(userWidthRaw);
       let chatWidth: number | undefined;
       if (Number.isFinite(parsedUserWidth) && parsedUserWidth > 0) {
         chatWidth = parsedUserWidth;
-      } else if (pageRoot !== null) {
-        const rootColumnRaw = pageRoot.style
+      } else {
+        const columnRaw = pageMainEl.style
           .getPropertyValue("--dsh-conversation-column-width")
           .trim();
-        const rootColumn = Number.parseFloat(rootColumnRaw);
-        if (Number.isFinite(rootColumn) && rootColumn > 0) {
-          const rawChatWidth = getComputedStyle(pageRoot)
+        const column = Number.parseFloat(columnRaw);
+        if (Number.isFinite(column) && column > 0) {
+          const rawChatWidth = getComputedStyle(pageMainEl)
             .getPropertyValue("--dsh-chat-content-width")
             .trim();
           const parsedChatWidth = Number.parseFloat(rawChatWidth);
@@ -743,9 +745,6 @@ export function GroupChatPage({
     if (typeof MutationObserver !== "undefined") {
       mutationObserver = new MutationObserver(measure);
       mutationObserver.observe(pageMainEl, { attributes: true, attributeFilter: ["style"] });
-      if (pageRoot !== null) {
-        mutationObserver.observe(pageRoot, { attributes: true, attributeFilter: ["style"] });
-      }
     }
     if (typeof ResizeObserver === "undefined") {
       window.addEventListener("resize", measure);
@@ -1578,9 +1577,9 @@ export function GroupChatPage({
   const effectiveMemoryMaxBytes = resolveGroupMemoryMaxBytes(room);
 
   return (
-    <div ref={pageRef} className={css.page} data-group-chat-page={room.roomId}>
+    <div className={css.page} data-group-chat-page={room.roomId}>
       <div className={css.pageSplit}>
-        <div ref={setPageMainEl} className={css.pageMain}>
+        <div ref={handlePageMainRef} className={css.pageMain} data-group-width-host="true">
           <GroupChatHeader
             room={room}
             sessionList={sessionList}
@@ -1667,7 +1666,7 @@ export function GroupChatPage({
           )}
 
           <div ref={bodyRef} className={css.pageBody} style={pageBodyStyle}>
-            <GroupWidthControls containerRef={bodyRef} />
+            <GroupWidthControls containerRef={bodyRef} widthHostRef={pageMainRef} />
             {state.roomError !== null && messages.length === 0 ? (
               <div className={css.centerState} role="alert">
                 <IconWarningOutlineRegular size={18} />

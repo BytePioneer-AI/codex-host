@@ -1,11 +1,15 @@
 /** Cross-Harness context handoff: Host owns extraction, creation, injection, and persistence. */
 import {
   THREAD_HANDOFF_CAPABILITIES_METHOD,
+  THREAD_HANDOFF_HISTORY_METHOD,
   THREAD_HANDOFF_METHOD,
   threadHandoffCapabilitiesResultSchema,
+  threadHandoffHistoryPageSchema,
+  threadHandoffHistoryParamsSchema,
   threadHandoffParamsSchema,
   threadHandoffResultSchema,
   type ThreadHandoffExpectedGroupMember,
+  type ThreadHandoffHistoryPage,
   type ThreadHandoffResult,
 } from "@codexhost/shared-contracts";
 import type { ChHostClient } from "./ch-host-client.ts";
@@ -26,6 +30,20 @@ export function handoffUnavailable(sessionId: string, message: string): never {
   throw new RpcError("session/handoff-unavailable", message, { sessionId });
 }
 
+/** Read only the source message Turns that preceded the stored handoff point. */
+export async function readHandoffHistory(
+  host: ChHostClient,
+  targetThreadId: string,
+  beforeTurn: unknown,
+): Promise<ThreadHandoffHistoryPage> {
+  const params = threadHandoffHistoryParamsSchema.safeParse({ targetThreadId, beforeTurn });
+  if (!params.success)
+    throw new RpcError("session/handoff-invalid", "Invalid handoff history request.");
+  return threadHandoffHistoryPageSchema.parse(
+    await host.request(THREAD_HANDOFF_HISTORY_METHOD, params.data),
+  );
+}
+
 async function supportsWatchRebind(host: ChHostClient, sourceThreadId: string): Promise<boolean> {
   try {
     const raw = await host.request(THREAD_HANDOFF_CAPABILITIES_METHOD, { sourceThreadId });
@@ -43,8 +61,8 @@ export async function handoffChThread(
 ): Promise<Omit<ThreadHandoffResult, "threadId"> & { sessionId: string }> {
   const threadId = view.thread.id;
   // Resolve boundary from the current view so a retired window cannot hand off a stale cut.
-  const lastTurnId = view.forkTurnId(input.atSeq);
-  if (!lastTurnId) {
+  const boundary = view.handoffTurnBoundary(input.atSeq);
+  if (boundary.kind === "unavailable") {
     return handoffUnavailable(
       threadId,
       "No completed Turn exists at this handoff point. Reopen the conversation.",
@@ -52,7 +70,7 @@ export async function handoffChThread(
   }
   const params = threadHandoffParamsSchema.safeParse({
     sourceThreadId: threadId,
-    lastTurnId,
+    ...(boundary.kind === "turn" ? { lastTurnId: boundary.lastTurnId } : {}),
     targetHarnessId: input.targetHarnessId,
     ...(input.rebindWatches !== undefined ? { rebindWatches: input.rebindWatches } : {}),
     ...(input.targetModel !== undefined ? { targetModel: input.targetModel } : {}),

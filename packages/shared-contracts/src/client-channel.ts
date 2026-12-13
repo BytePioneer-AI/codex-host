@@ -46,8 +46,10 @@ import {
   GROUPS_UPDATE_METHOD,
 } from "./group-chat.js";
 import { THREAD_ARCHIVE_CONFIRM_METHOD } from "./thread-archive-confirm.js";
+import { threadTreeHandoffSchema } from "./thread-tree-watch.js";
 import {
   THREAD_HANDOFF_CAPABILITIES_METHOD,
+  THREAD_HANDOFF_HISTORY_METHOD,
   THREAD_HANDOFF_METHOD,
   threadHandoffMetadataSchema,
 } from "./thread-handoff.js";
@@ -236,6 +238,7 @@ export const CLIENT_CHANNEL_METHODS = [
   "codexhost/thread/fork",
   THREAD_HANDOFF_CAPABILITIES_METHOD,
   THREAD_HANDOFF_METHOD,
+  THREAD_HANDOFF_HISTORY_METHOD,
   "codexhost/harness/session-import/sources",
   "codexhost/harness/session-import/list",
   "codexhost/harness/session-import/import",
@@ -313,10 +316,13 @@ export const clientThreadPinParamsSchema = z
   .strict();
 
 /** Delegation parents for the sidebar tree; independent of native Subagent ownership. */
-export const clientThreadTreeReadParamsSchema = z.object({}).strict();
+export const clientThreadTreeReadParamsSchema = z.strictObject({
+  includeHandoffs: z.literal(true).optional(),
+});
 export const clientThreadTreeSchema = z
   .object({
     parents: z.record(z.string().min(1), z.string().min(1)),
+    handoffs: z.record(z.string().min(1), threadTreeHandoffSchema).optional(),
   })
   .strict();
 export type ClientThreadTree = z.infer<typeof clientThreadTreeSchema>;
@@ -660,7 +666,7 @@ const clientKnownTurnSchema = z.object({
   id: z.string().min(1).max(512),
   fingerprint: z.string().min(1).max(128),
 });
-/** `POST /v1/snapshot` body. Both options are optional; without them the reply
+/** `POST /v1/snapshot` body. Options are optional; without them the reply
  * is the unchanged v1 snapshot. */
 export const clientSnapshotRequestSchema = z.object({
   threadId: z.string().min(1),
@@ -669,6 +675,10 @@ export const clientSnapshotRequestSchema = z.object({
   knownTurns: z.array(clientKnownTurnSchema).max(64).optional(),
   /** Shorten long tool output in settled Items of completed Turns. */
   truncateToolOutput: z.boolean().optional(),
+  /** Client history view is synchronizing its Turn boundaries from this snapshot,
+   * unlocking Host-side unread steer protection for returned settled Turns. Background
+   * observer snapshots (notifications, interaction/group sync) omit this flag. */
+  acknowledgeHistory: z.boolean().optional(),
 });
 export type ClientSnapshotRequest = z.infer<typeof clientSnapshotRequestSchema>;
 export type ClientSnapshotOptions = Omit<ClientSnapshotRequest, "threadId">;
@@ -742,6 +752,8 @@ export type ClientFileOperation = NonNullable<
 export const clientChannelDescriptorSchema = z.object({
   version: z.literal(CLIENT_CHANNEL_VERSION),
   owner: z.literal("service").optional(),
+  /** Canonical home of the native relay, recorded only in the private local descriptor. */
+  nativeCodexHome: z.string().min(1).optional(),
   pid: z.number().int().positive(),
   port: z.number().int().min(1).max(65535),
   token: z.string().regex(/^[0-9a-f]{64}$/u),

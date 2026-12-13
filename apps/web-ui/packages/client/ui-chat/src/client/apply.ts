@@ -264,17 +264,7 @@ export function apply(ctx: Context): void {
             !isRemoteSession &&
             ctx.sessions.subagentAddress(sessionId) === undefined;
           const openSessionById = (targetSessionId: string): void => {
-            const id = targetSessionId as SessionId;
-            if (ctx.sessions.list.getSnapshot().byId[id] !== undefined) {
-              ctx.uiWorkspace.openSession(id);
-              return;
-            }
-            void ctx.sessions
-              .loadSummary(id)
-              .catch(() => undefined)
-              .finally(() => {
-                ctx.uiWorkspace.openSession(id);
-              });
+            ctx.uiWorkspace.openSession(targetSessionId as SessionId, undefined, true);
           };
           return {
             connection: ctx.get("connection") as ConnectionHandle,
@@ -314,6 +304,7 @@ export function apply(ctx: Context): void {
                 cwd,
                 path,
                 options?.line,
+                options?.change,
               );
             },
             openSkill: (name) => {
@@ -388,6 +379,7 @@ export function apply(ctx: Context): void {
                 }
               : undefined,
             openSession: openSessionById,
+            handoffHistory: isRemoteSession ? undefined : chatHandoff?.history,
             clearHandoffRequest: (seq) => {
               if (handoffRequest.getSnapshot()?.seq === seq) handoffRequest.set(null);
             },
@@ -427,10 +419,11 @@ export function apply(ctx: Context): void {
                   });
                   chatHandoff.onHandoffCompleted?.(sessionId, result);
                   const targetId = result.sessionId as SessionId;
-                  if (ctx.sessions.list.getSnapshot().byId[targetId] === undefined) {
-                    await ctx.sessions.loadSummary(targetId).catch(() => undefined);
+                  if (ctx.uiWorkspace.continueSession !== undefined) {
+                    await ctx.uiWorkspace.continueSession(sessionId, targetId);
+                  } else {
+                    ctx.uiWorkspace.openSession(targetId);
                   }
-                  ctx.uiWorkspace.openSession(targetId);
                 }
               : undefined,
           };

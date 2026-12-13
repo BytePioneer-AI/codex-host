@@ -250,6 +250,45 @@ function approvalQuestion(overrides: Readonly<Record<string, unknown>> = {}) {
   };
 }
 
+/** DSH 0.3.0 replaces `always` with a pair of saved decisions. */
+function rememberedApprovalQuestion(
+  remember: unknown = { approve: "Always allow", reject: "Always deny" },
+) {
+  const { always: _always, ...intent } = approvalQuestion().intent;
+  return approvalQuestion({
+    options: ["Allow once", "Deny", "Always allow", "Always deny"].map((label) => ({ label })),
+    intent: { ...intent, remember },
+  });
+}
+
+it("delivers a DSH 0.3.0 approval intent with its saved decisions", async () => {
+  const feed = new EventFeed();
+  const gateway = await startGateway(new FakeRemote(feed), feed);
+  const sink = sinkProbe();
+  const detach = gateway.attach("session-1", sink);
+  feed.push({
+    ...question("question-approval"),
+    request: { questions: [rememberedApprovalQuestion()] },
+  });
+  await vi.waitFor(() => expect(sink.deliveries).toHaveLength(1));
+  expect(sink.deliveries[0]?.request).toMatchObject({
+    questions: [
+      {
+        options: [
+          { label: "Allow once" },
+          { label: "Deny" },
+          { label: "Always allow" },
+          { label: "Always deny" },
+        ],
+        intent: { remember: { approve: "Always allow", reject: "Always deny" } },
+      },
+    ],
+  });
+  expect(sink.faults).toEqual([]);
+  await detach();
+  await gateway.close();
+});
+
 it("delivers a DSH 0.2.2 approval intent as fixed actions", async () => {
   const feed = new EventFeed();
   const remote = new FakeRemote(feed);
@@ -302,6 +341,8 @@ it("rejects approval intents that DSH itself would refuse", async () => {
       questions: [approvalQuestion({ intent: { ...intent, display: { question: { zh: "?" } } } })],
     },
     { questions: [approvalQuestion({ intent: { ...intent, callId: "call-1" } })] },
+    { questions: [rememberedApprovalQuestion({ approve: "Always allow" })] },
+    { questions: [rememberedApprovalQuestion({ approve: "Always allow", reject: "Ask" })] },
     { questions: [approvalQuestion(), approvalQuestion({ id: "second" })] },
     { questions: [approvalQuestion()], wait: { callId: "call-1" } },
   ];

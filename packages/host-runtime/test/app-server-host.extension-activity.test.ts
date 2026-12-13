@@ -384,3 +384,33 @@ it("seeds official Codex turns started on another client sharing OfficialRuntime
     await scope.owner.stop();
   }
 });
+
+it("forwards official read-state changes to local activity and Desktop exactly once", async () => {
+  const fixture = createFixture();
+  const threadId = "local-read-state-thread";
+  const changed: Array<{ threadId: string; method: string }> = [];
+  const unsubscribe = fixture.host.clientEvents.subscribe((event) => {
+    if (event.type === "changed") changed.push(event);
+  });
+  try {
+    await fixture.ready;
+    writeRequest(fixture.official.stdout, {
+      method: "thread/readState/changed",
+      params: { threadId },
+    });
+    await fixture.collector.waitFor(
+      (message) =>
+        message.method === "thread/readState/changed" &&
+        (message.params as { threadId?: string } | undefined)?.threadId === threadId,
+    );
+    await vi.waitFor(() => expect(changed).toHaveLength(1));
+    expect(changed[0]).toMatchObject({
+      type: "changed",
+      threadId,
+      method: "thread/readState/changed",
+    });
+  } finally {
+    unsubscribe();
+    await stopFixture(fixture);
+  }
+});

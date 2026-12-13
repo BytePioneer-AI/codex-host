@@ -2588,3 +2588,33 @@ it("encodes and decodes Tier 1C compact #2.<64c> links across official, self-hos
   // 7) Direct bare fragment decode rejects malformed 2. payloads.
   assert.throws(() => decodeCompactRelayV2Fragment("2.too-short"), /Invalid compact/);
 });
+
+it("keeps the Relay v2 client alive when a handshake times out against a silent endpoint", async (t) => {
+  // A TCP peer that accepts the connection but never answers the HTTP upgrade
+  // leaves the outbound socket CONNECTING until the handshake timeout fires.
+  const silent = createServer((socket) => {
+    socket.on("data", () => undefined);
+    socket.on("error", () => undefined);
+  });
+  await new Promise((resolve) => silent.listen(0, "127.0.0.1", resolve));
+  t.after(() => silent.close());
+  const address = silent.address();
+  assert.ok(address && typeof address === "object");
+  const port = address.port;
+
+  const tunnel = new PeerRelayV2Tunnel({
+    relayUrl: `ws://127.0.0.1:${String(port)}`,
+    hostId: randomUUID(),
+    token: randomBytes(24).toString("hex"),
+    allowLoopback: true,
+    handshakeTimeoutMs: 50,
+  });
+  t.after(() => tunnel.close());
+
+  await assert.rejects(() => tunnel.ensureConnected(), /Relay v2 handshake timed out/);
+  // The terminate() of the CONNECTING socket reports its failure as an "error"
+  // event on the next tick; drain two ticks so an unhandled error would crash
+  // this test process instead of passing silently.
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+});

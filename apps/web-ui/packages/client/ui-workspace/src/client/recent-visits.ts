@@ -8,7 +8,7 @@ import type { IWorkspaces } from "@deepseek-ai/dsh-api-workspace-controller/clie
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
-import { RecentVisitCache, type RecentVisit } from "./recent-visit-cache.ts";
+import { RecentVisitCache, replaceRecentVisit, type RecentVisit } from "./recent-visit-cache.ts";
 import { delegatedChildrenByParent, sessionActivity } from "./tree.ts";
 
 export type { RecentVisit } from "./recent-visit-cache.ts";
@@ -101,6 +101,28 @@ export class RecentVisits {
     this.current = undefined;
     this.awaitingFormalSession = false;
     this.reconcile(departed === undefined ? [] : [departed]);
+  }
+
+  /** Continue in the existing tab position after the Host confirms a new native Thread. */
+  replace(sourceId: SessionId, targetId: SessionId): void {
+    const now = Date.now();
+    const visit: RecentVisit = { sessionId: targetId, target: targetId, lastVisitedAt: now };
+    if (!this.formal(visit)) {
+      this.close(sourceId);
+      this.visit(targetId, targetId);
+      return;
+    }
+    const departed =
+      this.current?.sessionId !== sourceId && this.current?.sessionId !== targetId
+        ? this.depart(now)
+        : undefined;
+    if (departed !== undefined) this.remember(departed);
+    const replacement = { sourceId, visit };
+    this.current = visit;
+    this.awaitingFormalSession = false;
+    this.records = replaceRecentVisit(this.records, replacement);
+    this.cache.update(departed === undefined ? [] : [departed], undefined, replacement);
+    this.publish();
   }
 
   private depart(now: number): RecentVisit | undefined {

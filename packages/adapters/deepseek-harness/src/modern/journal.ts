@@ -1,6 +1,7 @@
 import {
   ModernJournalError,
   type ModernJournalErrorCode,
+  type ModernSessionOrigin,
   assertJsonValue,
   hasExactKeys,
   isRecord,
@@ -44,7 +45,7 @@ export interface ModernJournalHeader {
   readonly cwd?: string;
   readonly parentSession?: string;
   readonly isSeeded?: boolean;
-  readonly origin?: "subagent";
+  readonly origin?: ModernSessionOrigin;
   readonly delegationDepth?: number;
   readonly agentPreset?: string;
 }
@@ -104,6 +105,8 @@ export interface ModernJournalOpenRequest {
   readonly sessionId: string;
   /** Exact cwd expected from the durable Session header; undefined requires field absence. */
   readonly cwd?: string;
+  /** Resolved spelling of `cwd`, which DSH 0.3.0 records instead of the requested one. */
+  readonly canonicalCwd?: string;
 }
 
 export interface ModernJournalOptions {

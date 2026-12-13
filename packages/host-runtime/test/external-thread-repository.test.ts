@@ -322,7 +322,11 @@ describe("ExternalThreadRepository", () => {
       });
       expect(aligned.record.turnMappings[0]).toEqual(anchor);
       expect(aligned.record.turnMappings[1]?.hostTurnId).not.toBe(pending);
-      expect(aligned.record.turnMappings[2]).toEqual(mapping(pending, "user-native-turn"));
+      expect(aligned.turns[1]?.codexhostTurnOutcome).toEqual(snapshot.turns[1]?.outcome);
+      expect(aligned.record.turnMappings[2]).toEqual({
+        ...mapping(pending, "user-native-turn"),
+        liveOutcome: "succeeded",
+      });
       expect(aligned.record.turnTimes?.[pending]).toEqual(timing);
       expect(aligned.turns[2]).toMatchObject({ id: pending, startedAt: 2, completedAt: 3 });
     } finally {
@@ -424,22 +428,43 @@ describe("ExternalThreadRepository", () => {
       ephemeral: false,
       historyMode: "legacy",
     });
-    const originalMappings = [mapping("host-a", "native-a"), mapping("host-d", "native-d")];
+    const turnA = mapping("host-a", "native-a");
+    const turnD = mapping("host-d", "native-d");
     const original = await firstStore.commitReady({
       hostThreadId,
       nativeSessionRef,
-      turnMappings: originalMappings,
+      turnMappings: [turnA, turnD],
     });
+    const timing = { startedAtMs: 1_000, completedAtMs: 4_000 };
+    const succeeded = await firstRepository.persistTurn(
+      original,
+      turnA.hostTurnId,
+      turnA.nativeTurnRef,
+      undefined,
+      timing,
+      { liveOutcome: "succeeded" },
+    );
+    const cancelled = await firstRepository.persistTurn(
+      succeeded,
+      turnD.hostTurnId,
+      turnD.nativeTurnRef,
+      undefined,
+      timing,
+      { liveOutcome: "cancelled" },
+    );
     const snapshot: HostThreadSnapshot = {
-      turns: ["native-a", "native-b", "native-c", "native-d"].map(snapshotTurn),
+      turns: ["native-a", "native-b", "native-c", "native-d"].map((key) => ({
+        ...snapshotTurn(key),
+        ...timing,
+      })),
     };
 
-    const first = await firstRepository.alignSnapshot(original, snapshot);
+    const first = await firstRepository.alignSnapshot(cancelled, snapshot);
     expect(
       first.record.turnMappings.map(({ nativeTurnRef }) => nativeTurnRef.nativeTurnKey),
     ).toEqual(["native-a", "native-b", "native-c", "native-d"]);
-    expect(first.record.turnMappings[0]?.hostTurnId).toBe(originalMappings[0]?.hostTurnId);
-    expect(first.record.turnMappings[3]?.hostTurnId).toBe(originalMappings[1]?.hostTurnId);
+    expect(first.record.turnMappings[0]?.hostTurnId).toBe(turnA.hostTurnId);
+    expect(first.record.turnMappings[3]?.hostTurnId).toBe(turnD.hostTurnId);
     await firstRepository.close();
 
     const secondStore = new MappingStore({ directory, instanceId: "second" });
@@ -454,6 +479,19 @@ describe("ExternalThreadRepository", () => {
     expect(repeated.turns.map((turn) => turn.id)).toEqual(
       first.record.turnMappings.map(({ hostTurnId }) => hostTurnId),
     );
+    expect(repeated.turns[0]).toMatchObject({ status: "completed", durationMs: 3_000 });
+    expect(repeated.turns[0]).not.toHaveProperty("codexhostTurnOutcome");
+    expect(repeated.turns[1]?.codexhostTurnOutcome).toEqual(snapshot.turns[1]?.outcome);
+    expect(repeated.turns[3]?.status).toBe("interrupted");
+
+    snapshot.turns[0]!.outcome = { status: "cancelled" };
+    snapshot.turns[3]!.outcome = {
+      status: "failed",
+      error: { code: "nativeFailure", message: "fixture failure", retryable: false },
+    };
+    const explicit = await secondRepository.projectStoredSnapshot(restored, snapshot);
+    expect(explicit?.turns[0]?.status).toBe("interrupted");
+    expect(explicit?.turns[3]?.status).toBe("failed");
     await secondRepository.close();
   });
 

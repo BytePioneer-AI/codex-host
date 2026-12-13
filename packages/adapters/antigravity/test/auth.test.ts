@@ -10,6 +10,7 @@ import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import { startHarnessBrokerServer } from "@codexhost/harness-broker";
 import { harnessAuthStatusSchema, harnessIdSchema } from "@codexhost/shared-contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { formatAntigravityTierPlan } from "../src/quota.js";
 
 import {
   ANTIGRAVITY_KEYRING_ACCOUNT,
@@ -364,16 +365,51 @@ describe("AntigravityAuthController 6-step switch & zero-PTY login", () => {
     expect(closeIdleSessions).not.toHaveBeenCalled();
     hasActiveTurn = false;
 
-    // Guard 2: Active non-empty external WAL blocks switch
+    // Guard 2: Active non-empty external WAL blocks switch with conflict code -32089,
+    // while force: true explicitly overrides it.
     const walDir = path.join(home, ".gemini", "antigravity", "conversations");
     await mkdir(walDir, { recursive: true });
     const walPath = path.join(walDir, "external.db-wal");
     await writeFile(walPath, Buffer.from("wal-bytes"));
     await expect(
       controller.handle({ harnessId: agyId, action: "switchAccount", accountId: slotBId }),
-    ).rejects.toThrow(/actively writing/iu);
+    ).rejects.toMatchObject({
+      code: -32089,
+      message: expect.stringMatching(/actively writing/iu),
+    });
     expect(closeIdleSessions).not.toHaveBeenCalled();
+
+    // Own recently-closed session WAL is ignored when listed via ownNativeSessionIds.
+    const ownController = new AntigravityAuthController({
+      environment: { HOME: home },
+      authSlotsDir: slotsDir,
+      hasActiveTurn: () => false,
+      closeIdleSessions: async () => undefined,
+      ownNativeSessionIds: () => ["external"],
+      onAuthChanged: () => undefined,
+      dependencies: {
+        storage: { platform: "darwin", homeDirectory: home, runCommand: keyring.runner },
+        resolveExecutable: () => "/fake/agy",
+      },
+    });
+    const ownSwitched = await ownController.handle({
+      harnessId: agyId,
+      action: "switchAccount",
+      accountId: slotBId,
+    });
+    expect(ownSwitched.activeAccountId).toBe(slotBId);
+    // Switch back to A via force: true while external WAL is still active on original controller.
+    const forcedBack = await controller.handle({
+      harnessId: agyId,
+      action: "switchAccount",
+      accountId: slotAId,
+      force: true,
+    });
+    expect(forcedBack.activeAccountId).toBe(slotAId);
+    await ownController.dispose();
     await rm(walPath, { force: true });
+    onAuthChanged.mockClear();
+    closeIdleSessions.mockClear();
 
     // Guard 5: Readback mismatch immediately rolls back live Keyring to Account A!
     keyring.tamperReadAfterNextLiveWrite = () =>
@@ -548,6 +584,17 @@ describe("AntigravityAuthController 6-step switch & zero-PTY login", () => {
     };
     keyring.items.set(unifiedLiveKey, encodeGoKeyringBase64(payloadA));
 
+    const inspectSlotQuota = vi.fn(async (payload: { id_token_email?: string }) => ({
+      credits: {
+        label: "Gemini Models · 5-hour window",
+        usedPercent: payload.id_token_email === "unified-b@example.com" ? 25 : 0,
+        periodType: "five_hour" as const,
+      },
+      observedAt: "2026-12-12T16:30:00.000Z",
+      plan:
+        payload.id_token_email === "unified-b@example.com" ? "Google AI Pro" : "Google AI Ultra",
+    }));
+
     const controller = new AntigravityAuthController({
       environment: { HOME: home },
       authSlotsDir: slotsDir,
@@ -557,6 +604,7 @@ describe("AntigravityAuthController 6-step switch & zero-PTY login", () => {
       dependencies: {
         storage: { platform: "darwin", homeDirectory: home, runCommand: keyring.runner },
         resolveExecutable: () => "/fake/agy",
+        inspectSlotQuota,
         initialUrlWaitMs: 500,
         submitSettleWaitMs: 500,
         spawnLoginProcess: (_exec, args) => {
@@ -602,12 +650,52 @@ describe("AntigravityAuthController 6-step switch & zero-PTY login", () => {
       input: "code-b",
     });
     expect(afterAdd.accounts).toHaveLength(2);
-    // addAsNewSlot keeps Account A active and restores A to the live Keyring
+    // addAsNewSlot keeps Account A active, restores A to live Keyring, and captures standby B's structured quota snapshot
     expect(afterAdd.activeAccountId).toBe(slotAId);
     expect(afterAdd.accounts.find((a) => a.active)?.email).toBe("unified-a@example.com");
+    const slotB = afterAdd.accounts.find((a) => a.email === "unified-b@example.com")!;
+    expect(slotB.cachedCredits?.usedPercent).toBe(25);
+    expect(slotB.cachedQuotaUpdatedAt).toBe("2026-12-12T16:30:00.000Z");
+    expect(slotB.plan).toBe("Google AI Pro");
+    expect(formatAntigravityTierPlan({ id: "g1-ultra-tier", name: "Google AI Ultra" })).toBe(
+      "Ultra 20x",
+    );
+    expect(formatAntigravityTierPlan({ id: "g1-ultra-lite-tier", name: "Google AI Ultra" })).toBe(
+      "Ultra 5x",
+    );
+    expect(formatAntigravityTierPlan({ id: "g1-pro-tier", name: "Google AI Pro" })).toBe("AI Pro");
+    expect(formatAntigravityTierPlan({ id: "g1-plus-tier", name: "Google AI Plus" })).toBe(
+      "AI Plus",
+    );
+    expect(formatAntigravityTierPlan({ id: "custom-tier", name: "Custom Tier" })).toBe(
+      "Custom Tier",
+    );
     expect(decodeAntigravityKeyringPayload(keyring.items.get(unifiedLiveKey)!)).toEqual(payloadA);
 
-    const slotBId = afterAdd.accounts.find((a) => a.email === "unified-b@example.com")!.id;
+    // Batch refresh skips slots listed in skipAccountIds (paused quota probing).
+    inspectSlotQuota.mockClear();
+    await controller.handle({
+      harnessId: agyId,
+      action: "status",
+      refresh: true,
+      skipAccountIds: [slotB.id],
+    });
+    expect(inspectSlotQuota).not.toHaveBeenCalled();
+
+    // Explicit per-slot refresh updates standby slot without touching live Keyring
+    const refreshedStandby = await controller.handle({
+      harnessId: agyId,
+      action: "status",
+      refresh: true,
+      accountId: slotB.id,
+    });
+    expect(inspectSlotQuota).toHaveBeenCalledTimes(1);
+    expect(
+      refreshedStandby.accounts.find((a) => a.id === slotB.id)?.cachedCredits?.usedPercent,
+    ).toBe(25);
+    expect(decodeAntigravityKeyringPayload(keyring.items.get(unifiedLiveKey)!)).toEqual(payloadA);
+
+    const slotBId = slotB.id;
     const switchedToB = await controller.handle({
       harnessId: agyId,
       action: "switchAccount",

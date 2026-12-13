@@ -376,6 +376,7 @@ async function atomicWriteFile0600(
 export async function detectActiveExternalAntigravityWriters(
   homeDirectory: string,
   nowMs: number = Date.now(),
+  excludeSessionIds?: ReadonlySet<string>,
 ): Promise<ActiveExternalWalWriter[]> {
   const dirs = [
     path.join(homeDirectory, ".gemini", "antigravity", "conversations"),
@@ -392,6 +393,8 @@ export async function detectActiveExternalAntigravityWriters(
     }
     for (const name of entries) {
       if (!name.endsWith(".db-wal")) continue;
+      const sessionId = name.slice(0, -".db-wal".length);
+      if (excludeSessionIds?.has(sessionId)) continue;
       const fullPath = path.join(directory, name);
       try {
         const info = await stat(fullPath);
@@ -490,8 +493,14 @@ export class AntigravityAuthStorage {
     return ANTIGRAVITY_KEYRING_ACCOUNT;
   }
 
-  async detectActiveExternalWriters(): Promise<ActiveExternalWalWriter[]> {
-    return detectActiveExternalAntigravityWriters(this.#homeDirectory, this.#now());
+  async detectActiveExternalWriters(
+    excludeSessionIds?: ReadonlySet<string>,
+  ): Promise<ActiveExternalWalWriter[]> {
+    return detectActiveExternalAntigravityWriters(
+      this.#homeDirectory,
+      this.#now(),
+      excludeSessionIds,
+    );
   }
 
   async #linuxUsesSecretTool(): Promise<boolean> {

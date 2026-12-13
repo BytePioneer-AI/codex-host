@@ -13,7 +13,11 @@ import type {
   OfficialAppServerExit,
 } from "../official-app-server-connection.js";
 import { hasCompletedOfficialTurn } from "../official-thread-read.js";
-import { OfficialStartupError, officialStartupReason } from "../official-process-lifecycle.js";
+import {
+  OfficialStartupError,
+  officialStartupReason,
+  type StartupReason,
+} from "../official-process-lifecycle.js";
 import { CodexRuntime, type CodexRuntimeOutput } from "./codex-runtime.js";
 import { canInheritOfficialForkModel } from "./native-thread-controls.js";
 import { OfficialAdmissionError, type OfficialWorkGate } from "./official-work-gate.js";
@@ -125,6 +129,7 @@ export class OfficialRuntimeOwner {
   #phase: "stopped" | "starting" | "running" | "stopping" | "unavailable" = "stopped";
   #starting: Promise<void> | undefined;
   #stopping: Promise<void> | undefined;
+  #lastStartupFailureReason: StartupReason | undefined;
 
   constructor(input: OfficialRuntimeOwnerOptions) {
     this.#factory = input.createBackend;
@@ -242,11 +247,10 @@ export class OfficialRuntimeOwner {
       backend = this.#factory();
     } catch (error) {
       this.#phase = "stopped";
+      const reason = officialStartupReason(error);
+      this.#logStartupFailure(reason);
       return Promise.reject(
-        new OfficialAdmissionError(
-          "unavailable",
-          new OfficialStartupError(officialStartupReason(error)),
-        ),
+        new OfficialAdmissionError("unavailable", new OfficialStartupError(reason)),
       );
     }
     this.#backend = backend;
@@ -283,9 +287,15 @@ export class OfficialRuntimeOwner {
           throw new OfficialAdmissionError("unavailable");
         this.#phase = "running";
         this.#hasStartedSuccessfully = true;
+        this.#lastStartupFailureReason = undefined;
       } catch (error) {
         this.#unavailable();
-        throw new OfficialAdmissionError("unavailable", error);
+        const reason = officialStartupReason(error);
+        this.#logStartupFailure(reason);
+        throw new OfficialAdmissionError(
+          "unavailable",
+          error instanceof OfficialStartupError ? error : new OfficialStartupError(reason),
+        );
       }
     })();
     this.#starting = starting;
@@ -433,7 +443,7 @@ export class OfficialRuntimeOwner {
     const pending = (async () => {
       const runtime = await this.#connection(client);
       const response = await runtime.request("initialize", client.initialization ?? params);
-      if (response.error) throw new Error("Official client initialization failed");
+      if (response.error) throw new OfficialStartupError("protocol initialization failed");
       await runtime.send({ method: "initialized" });
       if (client.runtime !== runtime || runtime.generation !== this.#generation)
         throw new OfficialAdmissionError("unavailable");
@@ -585,6 +595,12 @@ export class OfficialRuntimeOwner {
       finish();
       throw error;
     }
+  }
+
+  #logStartupFailure(reason: StartupReason): void {
+    if (this.#lastStartupFailureReason === reason) return;
+    this.#lastStartupFailureReason = reason;
+    this.#diagnosticOutput.write(`codexhost: official Codex failed to start (${reason})\n`);
   }
 
   #checkMethod(method: string): void {

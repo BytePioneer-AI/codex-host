@@ -35,7 +35,9 @@ export type {
   StoredTurnTimingV1,
   ThreadMetadataPatch,
 } from "./records.js";
-export { storedSectionPlacementV1Schema } from "./section-placements.js";
+export { storedSectionDefinitionsFileV1Schema } from "./section-definitions.js";
+export type { SectionDefinitionPatch } from "./section-definitions.js";
+export { storedSectionPlacementV1Schema, storedThreadSectionSchema } from "./section-placements.js";
 export { storedThreadHandoffV1Schema } from "./thread-handoffs.js";
 export { SUPERSEDED_SESSIONS_MAX } from "./superseded-sessions.js";
 export type { StoredSupersededSessionV1 } from "./superseded-sessions.js";

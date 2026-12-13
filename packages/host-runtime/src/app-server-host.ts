@@ -441,6 +441,7 @@ import {
   wasOfficialStatusProbeHistorySkipped,
 } from "./codex-runtime/official-runtime-scope.js";
 import { OfficialAdmissionError } from "./codex-runtime/official-work-gate.js";
+import { OfficialStartupError, officialStartupReason } from "./official-process-lifecycle.js";
 import type { HostUpdateCoordinator } from "./update-coordinator.js";
 import type { HostReleaseAnnouncement } from "./release-announcement.js";
 import {
@@ -456,6 +457,39 @@ const CONSOLE_REQUEST_TIMEOUT_MS = 120_000;
 const SECTION_RECONCILE_RETRY_MS = 100;
 const SECTION_RECONCILE_MAX_RETRY_MS = 30_000;
 type SectionMutation = keyof typeof CLIENT_THREAD_SECTION_MUTATIONS;
+
+function isOfficialRuntimeUnavailableError(error: unknown): boolean {
+  return (
+    (error instanceof OfficialAdmissionError && error.code === "unavailable") ||
+    error instanceof OfficialStartupError ||
+    (error instanceof Error && error.message === "Official Codex is unavailable")
+  );
+}
+
+function formatDiagnosticError(error: unknown): string {
+  if (error instanceof OfficialAdmissionError) {
+    return error.cause === undefined
+      ? error.message
+      : `${error.message} (${officialStartupReason(error.cause)})`;
+  }
+  if (error instanceof OfficialStartupError) {
+    return error.reason;
+  }
+  return errorMessage(error);
+}
+
+function parseOptionalSectionAppearance(
+  value: unknown,
+): { ok: true; value: StoredThreadSection["appearance"] | undefined } | { ok: false } {
+  if (value === undefined) return { ok: true, value: undefined };
+  if (value === null) return { ok: true, value: null };
+  if (!isRecord(value)) return { ok: false };
+  const icon = value.icon ?? null;
+  const color = value.color ?? null;
+  if ((icon !== null && typeof icon !== "string") || (color !== null && typeof color !== "string"))
+    return { ok: false };
+  return { ok: true, value: { icon, color } };
+}
 
 type LocalThreadCatalog = {
   records: StoredThreadSummaryV1[];
@@ -1375,6 +1409,7 @@ export class AppServerHost {
   #sectionReconcileTimer: NodeJS.Timeout | undefined;
   #sectionReconcileDelay = SECTION_RECONCILE_RETRY_MS;
   readonly #sectionDefinitions = new SectionDefinitions(PINNED_THREAD_SECTION_ID);
+  #lastOfficialSectionsUnavailableReason: string | undefined;
   /** A native move may have committed before its external anchors reached disk. */
   readonly #pendingSectionMoves = new Map<
     string,
@@ -1466,8 +1501,11 @@ export class AppServerHost {
       new OfficialRuntimeScope({
         diagnosticOutput: this.#options.diagnosticOutput,
         permanentHome,
-        createBackend: () =>
-          createOwnedConnectionBackend(() =>
+        createBackend: () => {
+          if (!options.createOfficialConnection && !this.#options.stockCodexPath) {
+            throw new OfficialStartupError("no compatible Codex executable found");
+          }
+          return createOwnedConnectionBackend(() =>
             options.createOfficialConnection
               ? options.createOfficialConnection()
               : spawnOfficialAppServerConnection({
@@ -1484,7 +1522,8 @@ export class AppServerHost {
                     ? {}
                     : { closeTimeoutMs: this.#options.officialCloseTimeoutMs }),
                 }),
-          ),
+          );
+        },
       });
     this.#asyncQuestions = this.#officialRuntimeScope.asyncQuestions;
     this.#codexEngine =
@@ -2734,7 +2773,7 @@ export class AppServerHost {
       if (!this.#options.externalOnly && !this.#options.listenerOwnsOfficialStartup)
         await this.#officialRuntime.initialize();
     } catch (error) {
-      this.#diagnose(`Official app-server connection failed: ${errorMessage(error)}`);
+      this.#diagnose(`Official app-server connection failed: ${formatDiagnosticError(error)}`);
       // Keep the Desktop client attached for Host initialization and later recovery.
       if (this.#ownsOfficialRuntimeScope) {
         await this.#officialRuntimeScope.owner
@@ -3910,22 +3949,28 @@ export class AppServerHost {
         try {
           const requestOfficial = (method: string, params: JsonObject) =>
             this.#requestOfficial(method, params);
-          const definitions = await this.#runSectionOperation(async () => {
-            const definitions = await this.#readSectionDefinitions();
-            this.#sectionDefinitions.replace(definitions);
-            return definitions;
-          });
+          const { definitions, officialAvailable, officialSectionIds } =
+            await this.#runSectionOperation(async () => {
+              const available = await this.#readAvailableSectionDefinitions();
+              if (available.officialAvailable) {
+                this.#sectionDefinitions.replace(available.definitions);
+              }
+              return available;
+            });
           const params = isRecord(request.params) ? request.params : {};
           const supportsSections = params[THREAD_SECTION_CAPABILITY] === true;
           const requireComplete = params.requireComplete === true;
           const capability = supportsSections ? { [THREAD_SECTION_CAPABILITY]: true } : {};
+          const officialStatus = officialAvailable ? {} : { officialUnavailable: true as const };
           const sections = [...definitions.values()]
             .filter((section) => section.id !== PINNED_THREAD_SECTION_ID)
             .map((section) =>
               supportsSections ? section : { id: section.id, name: section.name },
             );
           if (sections.length === 0) {
-            await this.#writer.json(rpcEnvelope(request, { result: { ...capability, sections } }));
+            await this.#writer.json(
+              rpcEnvelope(request, { result: { ...capability, ...officialStatus, sections } }),
+            );
             return;
           }
           const query = decodeThreadListRequest({
@@ -3939,7 +3984,7 @@ export class AppServerHost {
               this.#sectionThreadCatalog(
                 query,
                 requireComplete ? "complete" : "native-fallback",
-                definitions,
+                officialAvailable ? definitions : "official-unavailable",
               ),
               this.#repository.listOfficialRoleSnapshots(),
             ],
@@ -3952,20 +3997,23 @@ export class AppServerHost {
           }
           const sectionRows = await Promise.all(
             sections.map(async (section) => {
-              const officialRows = this.#attachOfficialRoleSnapshots(
-                await listAllOfficialRows(
-                  requestOfficial,
-                  {
-                    sectionId: section.id,
-                    sortDirection: "asc",
-                    sortKey: "section_position",
-                    modelProviders: [],
-                    useStateDbOnly: true,
-                  },
-                  true,
-                ),
-                officialRoleSnapshots,
-              );
+              const officialRows =
+                officialAvailable && officialSectionIds.has(section.id)
+                  ? this.#attachOfficialRoleSnapshots(
+                      await listAllOfficialRows(
+                        requestOfficial,
+                        {
+                          sectionId: section.id,
+                          sortDirection: "asc",
+                          sortKey: "section_position",
+                          modelProviders: [],
+                          useStateDbOnly: true,
+                        },
+                        true,
+                      ),
+                      officialRoleSnapshots,
+                    )
+                  : [];
               const inSection = placementsBySection.get(section.id);
               if (!inSection) return { ...section, threads: officialRows };
               const rows = new Map(officialRows.map((row) => [String(row.id), row]));
@@ -3982,6 +4030,7 @@ export class AppServerHost {
             rpcEnvelope(request, {
               result: {
                 ...capability,
+                ...officialStatus,
                 ...(supportsSections && !complete ? { complete } : {}),
                 sections: sectionRows,
               },
@@ -6826,7 +6875,7 @@ export class AppServerHost {
   async #sectionThreadCatalog(
     query: DecodedThreadListRequest,
     mode: "complete" | "native-fallback" | "best-effort",
-    definitions?: ReadonlyMap<string, StoredThreadSection>,
+    definitions?: ReadonlyMap<string, StoredThreadSection> | "official-unavailable",
   ): Promise<{
     placements: StoredSectionPlacementV1[];
     externalRows: Map<string, JsonObject>;
@@ -6917,7 +6966,7 @@ export class AppServerHost {
     return next;
   }
 
-  async #readSectionDefinitions(): Promise<Map<string, StoredThreadSection>> {
+  async #readOfficialSectionDefinitions(): Promise<Map<string, StoredThreadSection>> {
     let generation: number | undefined;
     const definitions = new Map<string, StoredThreadSection>();
     const owner = this.#officialRuntimeScope.owner;
@@ -6932,12 +6981,71 @@ export class AppServerHost {
     return definitions;
   }
 
+  async #readSectionDefinitions(): Promise<Map<string, StoredThreadSection>> {
+    const [definitions, localDefinitions] = await Promise.all([
+      this.#readOfficialSectionDefinitions(),
+      this.#repository.listSectionDefinitions(),
+    ]);
+    for (const section of localDefinitions) {
+      if (section.id !== PINNED_THREAD_SECTION_ID && !definitions.has(section.id)) {
+        definitions.set(section.id, section);
+      }
+    }
+    return definitions;
+  }
+
+  async #readAvailableSectionDefinitions(): Promise<{
+    definitions: Map<string, StoredThreadSection>;
+    officialAvailable: boolean;
+    officialSectionIds: Set<string>;
+    localSectionIds: Set<string>;
+  }> {
+    const localDefinitions = await this.#repository.listSectionDefinitions();
+    const localSectionIds = new Set<string>(
+      localDefinitions
+        .filter((section) => section.id !== PINNED_THREAD_SECTION_ID)
+        .map((section) => section.id),
+    );
+    try {
+      const officialDefinitions = await this.#readOfficialSectionDefinitions();
+      this.#lastOfficialSectionsUnavailableReason = undefined;
+      const officialSectionIds = new Set<string>(officialDefinitions.keys());
+      const definitions = new Map<string, StoredThreadSection>(officialDefinitions);
+      for (const section of localDefinitions) {
+        if (section.id !== PINNED_THREAD_SECTION_ID && !definitions.has(section.id)) {
+          definitions.set(section.id, section);
+        }
+      }
+      return { definitions, officialAvailable: true, officialSectionIds, localSectionIds };
+    } catch (error) {
+      if (!isOfficialRuntimeUnavailableError(error)) throw error;
+      const reason = officialStartupReason(error);
+      if (this.#lastOfficialSectionsUnavailableReason !== reason) {
+        this.#lastOfficialSectionsUnavailableReason = reason;
+        this.#diagnose(error);
+      }
+      const definitions = new Map<string, StoredThreadSection>();
+      for (const section of localDefinitions) {
+        if (section.id !== PINNED_THREAD_SECTION_ID) definitions.set(section.id, section);
+      }
+      return {
+        definitions,
+        officialAvailable: false,
+        officialSectionIds: new Set<string>(),
+        localSectionIds,
+      };
+    }
+  }
+
   async #projectSectionPlacements(
     placements: StoredSectionPlacementV1[],
-    definitions?: ReadonlyMap<string, StoredThreadSection>,
+    definitions?: ReadonlyMap<string, StoredThreadSection> | "official-unavailable",
   ): Promise<StoredSectionPlacementV1[]> {
     if (!placements.some(({ section }) => section.id !== PINNED_THREAD_SECTION_ID))
       return placements;
+    if (definitions === "official-unavailable") {
+      return this.#sectionDefinitions.project(placements);
+    }
     if (!definitions) {
       try {
         definitions = await this.#readSectionDefinitions();
@@ -7020,8 +7128,18 @@ export class AppServerHost {
       if (!placements && confirmed)
         this.#sectionDefinitions.confirm(confirmed.id, confirmed.section);
       if (placements) projected ??= this.#sectionDefinitions.project(placements);
-      pending =
-        !placements || placements.some(({ section }) => section.id !== PINNED_THREAD_SECTION_ID);
+      if (officialStartupReason(error) === "no compatible Codex executable found") {
+        pending = false;
+      } else {
+        const localIds = new Set(
+          (await this.#repository.listSectionDefinitions().catch(() => [])).map(({ id }) => id),
+        );
+        pending =
+          !placements ||
+          placements.some(
+            ({ section }) => section.id !== PINNED_THREAD_SECTION_ID && !localIds.has(section.id),
+          );
+      }
       return pending;
     } finally {
       if (!readOnly) this.#updateSectionReconcileRetry(pending);
@@ -7069,10 +7187,88 @@ export class AppServerHost {
     }
 
     await this.#runSectionOperation(async () => {
+      const replyConfirmedLocal = async (
+        sectionId: string,
+        section: StoredThreadSection | null,
+      ): Promise<void> => {
+        this.#sectionDefinitions.confirm(sectionId, section);
+        await this.#publishSectionsChanged();
+        const syncPending = shared ? await this.#refreshSharedSectionPlacements(shared) : false;
+        const result: ClientThreadSectionMutationResult = {
+          status: "confirmed",
+          sectionId,
+          section,
+          syncPending,
+        };
+        const nativeResult: JsonObject = section === null ? {} : { section };
+        await this.#writer.json(rpcEnvelope(request, { result: native ? nativeResult : result }));
+      };
+
+      const paramRecord = params as JsonObject;
+      if (!native && operation === "update" && typeof raw.sectionId === "string" && raw.sectionId) {
+        const existingLocal = (await this.#repository.listSectionDefinitions()).find(
+          (entry) => entry.id === raw.sectionId,
+        );
+        if (existingLocal) {
+          const nextName = typeof paramRecord.name === "string" ? paramRecord.name.trim() : "";
+          const appearance = parseOptionalSectionAppearance(
+            Object.hasOwn(paramRecord, "appearance") ? paramRecord.appearance : undefined,
+          );
+          if (!nextName || !appearance.ok) {
+            await this.#writer.json(
+              rpcError(request, -32602, "Invalid custom Thread section change"),
+            );
+            return;
+          }
+          const updated = await this.#repository.updateSectionDefinition(existingLocal.id, {
+            name: nextName,
+            ...(appearance.value !== undefined ? { appearance: appearance.value } : {}),
+          });
+          if (updated) {
+            await replyConfirmedLocal(updated.id, updated);
+            return;
+          }
+        }
+      }
+
+      if (!native && operation === "delete" && typeof raw.sectionId === "string" && raw.sectionId) {
+        if (await this.#repository.deleteSectionDefinition(raw.sectionId)) {
+          await replyConfirmedLocal(raw.sectionId, null);
+          return;
+        }
+      }
+
       let reply: JsonObject | undefined;
+      let sentToOfficial = false;
       try {
-        reply = await this.#requestOfficial(`threadSection/${operation}`, params);
+        reply = await this.#requestOfficial(`threadSection/${operation}`, params, true, () => {
+          sentToOfficial = true;
+        });
       } catch (error) {
+        if (
+          !native &&
+          operation === "create" &&
+          !sentToOfficial &&
+          isOfficialRuntimeUnavailableError(error)
+        ) {
+          const nextName = typeof paramRecord.name === "string" ? paramRecord.name.trim() : "";
+          const appearance = parseOptionalSectionAppearance(
+            Object.hasOwn(paramRecord, "appearance") ? paramRecord.appearance : undefined,
+          );
+          if (!nextName || !appearance.ok) {
+            await this.#writer.json(
+              rpcError(request, -32602, "Invalid custom Thread section change"),
+            );
+            return;
+          }
+          const created = await this.#repository.createSectionDefinition({
+            id: randomUUID(),
+            name: nextName,
+            appearance: appearance.value ?? null,
+          });
+          await replyConfirmedLocal(created.id, created);
+          return;
+        }
         this.#diagnose(error);
       }
       if (
@@ -7222,6 +7418,8 @@ export class AppServerHost {
       let placements: StoredSectionPlacementV1[] | undefined;
       let destination: StoredThreadSection | undefined;
       let currentSectionId: string | null;
+      let skipOfficialOrder: ((sectionId: string) => boolean) | undefined;
+      let preserveSourceAnchors = false;
       if (movingExternal) {
         const { record } = location;
         placements = await this.#repository.listSectionPlacements();
@@ -7239,8 +7437,18 @@ export class AppServerHost {
           return;
         }
         if (placement || sectionId !== null) {
-          const definitions = await this.#readSectionDefinitions();
-          if (placement && this.#sectionDefinitions.project([placement], definitions).length === 0)
+          const { definitions, officialAvailable, officialSectionIds, localSectionIds } =
+            await this.#readAvailableSectionDefinitions();
+          skipOfficialOrder = (id) => !officialAvailable || !officialSectionIds.has(id);
+          preserveSourceAnchors =
+            !officialAvailable &&
+            currentSectionId !== null &&
+            !localSectionIds.has(currentSectionId);
+          if (
+            placement &&
+            officialAvailable &&
+            this.#sectionDefinitions.project([placement], definitions).length === 0
+          )
             currentSectionId = null;
           if (sectionId !== null) {
             destination = definitions.get(sectionId);
@@ -7251,7 +7459,19 @@ export class AppServerHost {
           }
         }
       } else {
-        const current = remote ?? (await this.#requestOfficial("thread/read", readParams));
+        let current: JsonObject;
+        try {
+          current = remote ?? (await this.#requestOfficial("thread/read", readParams));
+        } catch (error) {
+          if (isOfficialRuntimeUnavailableError(error)) {
+            this.#diagnose(error);
+            await this.#writer.json(
+              rpcError(request, -32081, "Native Thread sections are unavailable"),
+            );
+            return;
+          }
+          throw error;
+        }
         const thread = (current.result as JsonObject | undefined)?.thread;
         if (
           !isRecord(thread) ||
@@ -7339,7 +7559,7 @@ export class AppServerHost {
         return;
       }
       if (!movingExternal && sectionId !== null) {
-        destination = (await this.#readSectionDefinitions()).get(sectionId);
+        destination = (await this.#readOfficialSectionDefinitions()).get(sectionId);
         if (!destination) {
           await this.#writer.json(rpcError(request, -32602, "Thread section does not exist"));
           return;
@@ -7349,7 +7569,14 @@ export class AppServerHost {
       await this.#moveThreadSection(
         request,
         { threadId, sectionId, beforeThreadId: beforeThreadId ?? null },
-        { currentSectionId, placements, movingExternal, ...(destination ? { destination } : {}) },
+        {
+          currentSectionId,
+          placements,
+          movingExternal,
+          ...(destination ? { destination } : {}),
+          ...(skipOfficialOrder ? { skipOfficialOrder } : {}),
+          ...(preserveSourceAnchors ? { preserveSourceAnchors: true } : {}),
+        },
       );
     });
   }
@@ -7362,6 +7589,8 @@ export class AppServerHost {
       placements: StoredSectionPlacementV1[];
       movingExternal: boolean;
       destination?: StoredThreadSection;
+      skipOfficialOrder?: (sectionId: string) => boolean;
+      preserveSourceAnchors?: boolean;
     },
   ): Promise<void> {
     try {
@@ -7371,16 +7600,33 @@ export class AppServerHost {
         if (await this.#writeResolutionError(request, location)) return;
         movingExternal = location.kind === "external";
       }
-      const [records, placements] = await Promise.all([
+      const [records, placements, localDefinitionsList] = await Promise.all([
         this.#repository.listSummaries(),
         custom?.placements ?? this.#repository.listSectionPlacements(),
+        !custom && movingExternal
+          ? this.#repository.listSectionDefinitions()
+          : Promise.resolve<StoredThreadSection[]>([]),
       ]);
+      const localDefinitions =
+        localDefinitionsList.length > 0
+          ? new Map(localDefinitionsList.map((section) => [section.id, section]))
+          : undefined;
+      const skipOfficialOrder =
+        custom?.skipOfficialOrder ??
+        (movingExternal
+          ? (sectionId: string) =>
+              (localDefinitions?.has(sectionId) ?? false) ||
+              this.#officialRuntimeScope.gate.phase !== "ready"
+          : undefined);
       const outcome = await moveThreadSection({
         move,
         ...(custom ? { custom } : {}),
         movingExternal,
         externalThreadIds: new Set(records.map((record) => record.hostThreadId)),
         placements,
+        ...(localDefinitions ? { localDefinitions } : {}),
+        ...(skipOfficialOrder ? { skipOfficialOrder } : {}),
+        ...(custom?.preserveSourceAnchors ? { preserveSourceAnchors: true } : {}),
         requestOfficial: (method, params) => this.#requestOfficial(method, params),
         savePlacements: async (next) => {
           await this.#repository.replaceSectionPlacements(next);
@@ -13505,6 +13751,8 @@ export class AppServerHost {
   }
 
   #diagnose(error: unknown): void {
-    this.#options.diagnosticOutput.write(`codexhost Host Runtime: ${errorMessage(error)}\n`);
+    this.#options.diagnosticOutput.write(
+      `codexhost Host Runtime: ${formatDiagnosticError(error)}\n`,
+    );
   }
 }

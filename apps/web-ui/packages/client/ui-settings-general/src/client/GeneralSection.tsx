@@ -47,7 +47,7 @@ const APPEARANCE_GROUPS: readonly PreferenceGroupSpec[] = [
   },
   {
     title: "appearance.typographyAndZoom",
-    items: ["font-size", "ui-font", "code-font", "codexhost.shell-zoom"],
+    items: ["font-size", "fonts", "codexhost.shell-zoom"],
   },
   {
     title: "appearance.sidebarAndSessions",

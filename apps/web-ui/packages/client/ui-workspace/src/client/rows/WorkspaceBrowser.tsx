@@ -935,10 +935,7 @@ function SessionTree({
         moveWorkspaceToSection && nativeSections.length > 0
           ? allWorkspaces
               .filter(
-                (workspace) =>
-                  workspace.projectId &&
-                  !workspace.remote &&
-                  !pinnedWorkspaces.has(workspace.workspaceId),
+                (workspace) => !workspace.remote && !pinnedWorkspaces.has(workspace.workspaceId),
               )
               .map((workspace) => workspace.workspaceId)
           : [],

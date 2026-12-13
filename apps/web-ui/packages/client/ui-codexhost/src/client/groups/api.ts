@@ -13,6 +13,8 @@ import {
   GROUPS_GET_METHOD,
   GROUPS_INSPECT_CWD_METHOD,
   GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
+  GROUPS_INSPECT_USAGE_METHOD,
+  GROUPS_COMPACT_MEMBER_METHOD,
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MEMORY_METHOD,
@@ -37,6 +39,8 @@ import type {
   GroupsAddMemberResult,
   GroupsCancelWakeParams,
   GroupsCancelWakeResult,
+  GroupsCompactMemberParams,
+  GroupsCompactMemberResult,
   GroupsCreateParams,
   GroupsCreateResult,
   GroupsDeleteParams,
@@ -47,6 +51,8 @@ import type {
   GroupsInspectCwdResult,
   GroupsInspectMemberConfigParams,
   GroupsInspectMemberConfigResult,
+  GroupsInspectUsageParams,
+  GroupsInspectUsageResult,
   GroupsListParams,
   GroupsListResult,
   GroupsPostMessageParams,
@@ -445,6 +451,16 @@ export const groupsApi = {
       params,
       READ_CALL_OPTIONS,
     );
+  },
+  inspectUsage(params: GroupsInspectUsageParams): Promise<GroupsInspectUsageResult> {
+    return groupCall<GroupsInspectUsageResult>(
+      GROUPS_INSPECT_USAGE_METHOD,
+      params,
+      READ_CALL_OPTIONS,
+    );
+  },
+  compactMember(params: GroupsCompactMemberParams): Promise<GroupsCompactMemberResult> {
+    return groupCall<GroupsCompactMemberResult>(GROUPS_COMPACT_MEMBER_METHOD, params);
   },
   async searchSessions(
     query: string,

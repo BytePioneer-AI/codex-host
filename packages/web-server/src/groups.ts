@@ -7,6 +7,8 @@ import {
   GROUPS_GET_METHOD,
   GROUPS_INSPECT_CWD_METHOD,
   GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
+  GROUPS_INSPECT_USAGE_METHOD,
+  GROUPS_COMPACT_MEMBER_METHOD,
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MEMORY_METHOD,
@@ -34,6 +36,10 @@ import {
   groupsInspectCwdResultSchema,
   groupsInspectMemberConfigParamsSchema,
   groupsInspectMemberConfigResultSchema,
+  groupsInspectUsageParamsSchema,
+  groupsInspectUsageResultSchema,
+  groupsCompactMemberParamsSchema,
+  groupsCompactMemberResultSchema,
   groupsListParamsSchema,
   groupsListResultSchema,
   groupsPostMessageParamsSchema,
@@ -60,15 +66,19 @@ import {
   groupsUpdateMemoryResultSchema,
   groupsUpdateParamsSchema,
   groupsUpdateResultSchema,
+  harnessCommandCatalogSchema,
   harnessConfigurationStateSchema,
   harnessInspectionSchema,
   hostThreadIdSchema,
   remotePeerHostIdSchema,
   sameHarnessModelRef,
+  threadCommandExecuteResultSchema,
   threadInspectionSchema,
+  threadUsageInspectionSchema,
   type GroupCreateMemberInput,
   type GroupMember,
   type GroupMemberConfigSnapshot,
+  type GroupMemberUsageSnapshot,
   type GroupMemberRemoteHost,
   type GroupMessage,
   type GroupRoom,
@@ -209,6 +219,18 @@ function projectRemoteMemberConfigSnapshot(
   snapshot: GroupMemberConfigSnapshot,
   remote?: GroupMemberRemoteHost,
 ): GroupMemberConfigSnapshot {
+  return {
+    ...snapshot,
+    threadId: projectRemoteOwnedThreadId(hostId, snapshot.hostId, snapshot.threadId),
+    ...(remote !== undefined ? { remote } : {}),
+  };
+}
+
+function projectRemoteMemberUsageSnapshot(
+  hostId: string,
+  snapshot: GroupMemberUsageSnapshot,
+  remote?: GroupMemberRemoteHost,
+): GroupMemberUsageSnapshot {
   return {
     ...snapshot,
     threadId: projectRemoteOwnedThreadId(hostId, snapshot.hostId, snapshot.threadId),
@@ -1455,6 +1477,184 @@ export class WebGroups {
           memberId: member.memberId,
           threadId: member.threadId,
           configuration,
+        });
+      }
+      if (peer === undefined) {
+        if (result.hostId === undefined) return result;
+        return {
+          ...result,
+          threadId: hostThreadIdSchema.parse(remoteSessionId(result.hostId, result.threadId)),
+        };
+      }
+      return {
+        ...result,
+        roomId: parsed.roomId,
+        threadId: projectRemoteOwnedThreadId(peer.hostId, result.hostId, result.threadId),
+      };
+    });
+
+    rpc.register(GROUPS_INSPECT_USAGE_METHOD, async (args) => {
+      const parsed = parseOrThrow(groupsInspectUsageParamsSchema, args);
+      const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      const targetHost = peer?.host ?? this.host;
+      let result: z.infer<typeof groupsInspectUsageResultSchema>;
+      try {
+        const raw = await targetHost.request(GROUPS_INSPECT_USAGE_METHOD, {
+          roomId: nativeRoomId,
+          ...(parsed.memberId !== undefined ? { memberId: parsed.memberId } : {}),
+        });
+        result = groupsInspectUsageResultSchema.parse(raw);
+      } catch (error) {
+        if (!isUnsupportedGroupMethodError(error)) throw error;
+        const loaded = groupsGetResultSchema.parse(
+          await targetHost.request(GROUPS_GET_METHOD, { roomId: nativeRoomId, limit: 1 }),
+        );
+        if (loaded.room === null) {
+          throw new RpcError("groups/not-found", "Group room not found.");
+        }
+        const activeMembers = loaded.room.members.filter((member) => member.status !== "removed");
+        const targets =
+          parsed.memberId !== undefined
+            ? activeMembers.filter((member) => member.memberId === parsed.memberId)
+            : activeMembers;
+        if (parsed.memberId !== undefined && targets.length === 0) {
+          throw new RpcError("groups/not-found", "Group member not found.");
+        }
+        const members = await Promise.all(
+          targets.map(async (member): Promise<GroupMemberUsageSnapshot> => {
+            const [usageResult, commandsResult] = await Promise.allSettled([
+              targetHost.request("codexhost/thread/usage/inspect", { threadId: member.threadId }),
+              member.harnessId === "codex"
+                ? Promise.resolve(null)
+                : targetHost.request("codexhost/thread/commands/inspect", {
+                    threadId: member.threadId,
+                  }),
+            ]);
+            if (usageResult.status === "rejected") {
+              return {
+                memberId: member.memberId,
+                threadId: member.threadId,
+                ...(member.hostId !== undefined ? { hostId: member.hostId } : {}),
+                harnessId: member.harnessId,
+                usage: null,
+                error:
+                  usageResult.reason instanceof Error
+                    ? usageResult.reason.message
+                    : String(usageResult.reason),
+              };
+            }
+            const inspectedUsage = threadUsageInspectionSchema.parse(usageResult.value);
+            let compactSupported: boolean | undefined;
+            if (member.harnessId === "codex") {
+              compactSupported = true;
+            } else if (commandsResult.status === "fulfilled" && commandsResult.value !== null) {
+              const catalog = harnessCommandCatalogSchema.safeParse(commandsResult.value);
+              if (catalog.success) {
+                const hasCompact = catalog.data.commands.some(
+                  (command) =>
+                    command.invocation === "/compact" || command.invocation === "/compress",
+                );
+                if (hasCompact) {
+                  compactSupported = true;
+                } else if (catalog.data.source !== "static") {
+                  compactSupported = false;
+                }
+              }
+            }
+            return {
+              memberId: member.memberId,
+              threadId: member.threadId,
+              ...(member.hostId !== undefined ? { hostId: member.hostId } : {}),
+              harnessId: member.harnessId,
+              usage: inspectedUsage.usage,
+              ...(compactSupported !== undefined ? { compactSupported } : {}),
+            };
+          }),
+        );
+        result = groupsInspectUsageResultSchema.parse({ roomId: nativeRoomId, members });
+      }
+      if (peer === undefined) {
+        return {
+          ...result,
+          members: result.members.map((snapshot) =>
+            snapshot.hostId === undefined
+              ? snapshot
+              : {
+                  ...snapshot,
+                  threadId: hostThreadIdSchema.parse(
+                    remoteSessionId(snapshot.hostId, snapshot.threadId),
+                  ),
+                  remote: this.resolveMemberHostMeta(snapshot.hostId),
+                },
+          ),
+        };
+      }
+      return {
+        roomId: parsed.roomId,
+        members: result.members.map((snapshot) =>
+          projectRemoteMemberUsageSnapshot(peer.hostId, snapshot),
+        ),
+      };
+    });
+
+    rpc.register(GROUPS_COMPACT_MEMBER_METHOD, async (args) => {
+      const parsed = parseOrThrow(groupsCompactMemberParamsSchema, args);
+      const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      const targetHost = peer?.host ?? this.host;
+      let result: z.infer<typeof groupsCompactMemberResultSchema>;
+      try {
+        const raw = await targetHost.request(GROUPS_COMPACT_MEMBER_METHOD, {
+          roomId: nativeRoomId,
+          memberId: parsed.memberId,
+        });
+        result = groupsCompactMemberResultSchema.parse(raw);
+      } catch (error) {
+        if (!isUnsupportedGroupMethodError(error)) throw error;
+        const loaded = groupsGetResultSchema.parse(
+          await targetHost.request(GROUPS_GET_METHOD, { roomId: nativeRoomId, limit: 1 }),
+        );
+        if (loaded.room === null) {
+          throw new RpcError("groups/not-found", "Group room not found.");
+        }
+        const member = loaded.room.members.find(
+          (entry) => entry.memberId === parsed.memberId && entry.status !== "removed",
+        );
+        if (!member) {
+          throw new RpcError("groups/not-found", "Group member not found.");
+        }
+        let commandId: string | undefined = member.harnessId === "codex" ? "compact" : undefined;
+        if (commandId === undefined) {
+          const catalog = harnessCommandCatalogSchema.safeParse(
+            await targetHost.request("codexhost/thread/commands/inspect", {
+              threadId: member.threadId,
+            }),
+          );
+          commandId = catalog.success
+            ? catalog.data.commands.find(
+                (command) =>
+                  command.invocation === "/compact" || command.invocation === "/compress",
+              )?.id
+            : undefined;
+          if (!commandId) {
+            throw new RpcError(
+              "groups/unsupported",
+              "This Harness does not support context compaction.",
+            );
+          }
+        }
+        const execResult = threadCommandExecuteResultSchema.parse(
+          await targetHost.request("codexhost/thread/command/execute", {
+            threadId: member.threadId,
+            commandId,
+          }),
+        );
+        result = groupsCompactMemberResultSchema.parse({
+          roomId: nativeRoomId,
+          memberId: member.memberId,
+          threadId: member.threadId,
+          ...(member.hostId !== undefined ? { hostId: member.hostId } : {}),
+          accepted: execResult.accepted,
+          ...(execResult.turnId !== undefined ? { turnId: execResult.turnId } : {}),
         });
       }
       if (peer === undefined) {

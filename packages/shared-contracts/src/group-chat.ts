@@ -29,6 +29,7 @@ import {
   hostThreadIdSchema,
   remotePeerHostIdSchema,
 } from "./ids.js";
+import { threadUsageSnapshotSchema } from "./thread-usage.js";
 
 export {
   DEFAULT_GROUP_MAX_AGENT_HOPS,
@@ -54,6 +55,8 @@ export {
   GROUPS_GET_METHOD,
   GROUPS_INSPECT_CWD_METHOD,
   GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
+  GROUPS_INSPECT_USAGE_METHOD,
+  GROUPS_COMPACT_MEMBER_METHOD,
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MEMORY_METHOD,
@@ -639,6 +642,35 @@ export const groupsUpdateMemberConfigResultSchema = z.object({
   hostId: remotePeerHostIdSchema.optional(),
   configuration: harnessConfigurationStateSchema,
 });
+export const groupMemberUsageSnapshotSchema = z.object({
+  memberId: groupMemberIdSchema,
+  threadId: hostThreadIdSchema,
+  hostId: remotePeerHostIdSchema.optional(),
+  remote: groupMemberRemoteHostSchema.optional(),
+  harnessId: harnessIdSchema,
+  usage: threadUsageSnapshotSchema.nullable(),
+  compactSupported: z.boolean().optional(),
+  running: z.boolean().optional(),
+  error: z.string().optional(),
+});
+export const groupsInspectUsageParamsSchema = z.strictObject({
+  ...roomIdentity,
+  memberId: groupMemberIdSchema.optional(),
+});
+export const groupsInspectUsageResultSchema = z.object({
+  ...roomIdentity,
+  members: z.array(groupMemberUsageSnapshotSchema),
+});
+export const groupsCompactMemberParamsSchema = z.strictObject({
+  ...memberIdentity,
+});
+export const groupsCompactMemberResultSchema = z.object({
+  ...memberIdentity,
+  threadId: hostThreadIdSchema,
+  hostId: remotePeerHostIdSchema.optional(),
+  accepted: z.boolean(),
+  turnId: z.string().min(1).optional(),
+});
 
 export type GroupRoomId = z.infer<typeof groupRoomIdSchema>;
 export type GroupMemberId = z.infer<typeof groupMemberIdSchema>;
@@ -732,3 +764,8 @@ export type GroupsInspectMemberConfigParams = z.infer<typeof groupsInspectMember
 export type GroupsInspectMemberConfigResult = z.infer<typeof groupsInspectMemberConfigResultSchema>;
 export type GroupsUpdateMemberConfigParams = z.infer<typeof groupsUpdateMemberConfigParamsSchema>;
 export type GroupsUpdateMemberConfigResult = z.infer<typeof groupsUpdateMemberConfigResultSchema>;
+export type GroupMemberUsageSnapshot = z.infer<typeof groupMemberUsageSnapshotSchema>;
+export type GroupsInspectUsageParams = z.infer<typeof groupsInspectUsageParamsSchema>;
+export type GroupsInspectUsageResult = z.infer<typeof groupsInspectUsageResultSchema>;
+export type GroupsCompactMemberParams = z.infer<typeof groupsCompactMemberParamsSchema>;
+export type GroupsCompactMemberResult = z.infer<typeof groupsCompactMemberResultSchema>;

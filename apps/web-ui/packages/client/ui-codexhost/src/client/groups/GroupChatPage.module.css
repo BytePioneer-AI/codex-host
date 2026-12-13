@@ -154,8 +154,9 @@
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 10px 24px 6px 20px;
+  gap: 7px;
+  padding: 10px 24px 8px 20px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l1);
   background: var(--dsw-alias-bg-base);
   z-index: 4;
 }
@@ -534,10 +535,11 @@
   flex: none;
   display: inline-flex;
   align-items: center;
-  height: 22px;
+  height: 26px;
   border-radius: 999px;
-  border: 0.5px solid transparent;
-  background: transparent;
+  corner-shape: round;
+  border: 0.5px solid var(--dsw-alias-border-l2-darkmode-thin);
+  background: var(--dsw-alias-bg-layer-2);
   box-sizing: border-box;
   transition:
     background-color 140ms ease,
@@ -613,13 +615,13 @@
   align-items: center;
   justify-content: center;
   gap: 4px;
-  min-width: 22px;
+  min-width: 26px;
   height: 100%;
-  padding: 0 5px;
+  padding: 0 7px;
   border: 0;
   border-radius: 999px;
   background: transparent;
-  color: var(--dsw-alias-label-tertiary);
+  color: var(--dsw-alias-label-secondary);
   font-family: inherit;
   font-size: 11.5px;
   font-weight: 600;
@@ -697,7 +699,7 @@
 .memberStripDivider {
   flex: none;
   width: 1px;
-  height: 12px;
+  height: 14px;
   background: var(--dsw-alias-border-l1);
 }
 
@@ -709,8 +711,10 @@
   gap: 6px;
   overflow-x: auto;
   scrollbar-width: none;
-  padding: 2px 0 4px;
+  padding: 2px 14px 2px 0;
   -webkit-overflow-scrolling: touch;
+  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 14px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 14px), transparent 100%);
 }
 
 .memberStrip::-webkit-scrollbar {
@@ -720,13 +724,15 @@
 .memberPill {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  height: 22px;
-  padding: 0 3px 0 4px;
+  gap: 0;
+  height: 26px;
+  padding: 0 2px 0 4px;
   border-radius: 999px;
-  border: 0.5px solid var(--dsw-alias-border-l1);
+  corner-shape: round;
+  border: 0.5px solid var(--dsw-alias-border-l2-darkmode-thin);
   background: var(--dsw-alias-bg-layer-2);
   flex: none;
+  box-sizing: border-box;
   transition:
     background-color 140ms ease,
     border-color 140ms ease,
@@ -826,17 +832,20 @@
 }
 
 .memberPillJump {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   height: 100%;
-  padding: 0 4px 0 1px;
+  padding: 0 6px 0 2px;
   border: 0;
   background: transparent;
   color: var(--dsw-alias-label-primary);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
   cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .memberPillJump:focus-visible {
@@ -964,6 +973,24 @@
   white-space: nowrap;
 }
 
+.memberContextPct {
+  font-size: 10.5px;
+  font-weight: 550;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  flex: none;
+}
+
+.memberContextPctWarn {
+  color: var(--dsw-alias-state-warn-primary);
+}
+
+.memberContextPctCritical {
+  color: var(--dsw-alias-state-error-primary);
+}
+
 @keyframes group-status-pulse {
   0%,
   100% {
@@ -974,18 +1001,31 @@
   }
 }
 
+.memberPillDivider {
+  flex: none;
+  width: 0.5px;
+  height: 11px;
+  background: var(--dsw-alias-border-l2-darkmode-thin);
+  opacity: 0.85;
+}
+
 .memberPillMenuBtn {
+  position: relative;
+  flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
+  margin-left: 1px;
   padding: 0;
   border: 0;
   border-radius: 999px;
   background: transparent;
   color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
   transition:
     background-color 120ms ease,
     color 120ms ease;
@@ -997,18 +1037,44 @@
 }
 
 @media (pointer: coarse) {
+  .memberFilterGroup {
+    height: 28px;
+  }
+
+  .memberStrip {
+    padding: 8px 16px 8px 0;
+    margin-block: -6px;
+  }
+
   .memberPill {
-    height: 44px;
+    height: 28px;
+    padding: 0 2px 0 4px;
   }
 
   .memberPillJump {
     min-width: 44px;
-    min-height: 44px;
+    min-height: 28px;
+    padding: 0 7px 0 2px;
+    font-size: 12.5px;
+  }
+
+  .memberPillJump::after {
+    content: "";
+    position: absolute;
+    inset-block: -8px;
+    inset-inline: 0;
   }
 
   .memberPillMenuBtn {
-    width: 44px;
-    height: 44px;
+    width: 24px;
+    height: 24px;
+  }
+
+  .memberPillMenuBtn::after {
+    content: "";
+    position: absolute;
+    inset-block: -10px;
+    inset-inline: -6px -14px;
   }
 }
 
@@ -2998,7 +3064,11 @@
   }
 
   .header {
-    padding: calc(10px + env(safe-area-inset-top)) 12px 6px;
+    padding: calc(10px + env(safe-area-inset-top)) 12px 8px;
+  }
+
+  .memberPillName {
+    max-width: 116px;
   }
 
   .headerRow1 {
@@ -3135,19 +3205,25 @@
 
 @media (pointer: coarse) {
   .memberFilterBtn {
-    min-width: 30px;
+    min-width: 28px;
   }
 
   .memberFilterClearBtn {
     width: 26px;
   }
 
-  .memberFilterBtn::after,
+  .memberFilterBtn::after {
+    content: "";
+    position: absolute;
+    inset-block: -8px;
+    inset-inline: -8px;
+  }
+
   .memberFilterClearBtn::after {
     content: "";
     position: absolute;
-    inset-block: -11px;
-    inset-inline: -4px;
+    inset-block: -8px;
+    inset-inline: -4px -8px;
   }
 
   .filterMenu [role="menuitem"],

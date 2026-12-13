@@ -14,6 +14,89 @@
   line-height: 20px;
 }
 
+.cardWatchSet {
+  min-width: min(420px, calc(100vw - 48px));
+  max-width: min(560px, 100%);
+}
+
+.body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.section {
+  min-width: 0;
+}
+
+.section + .section {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--dsw-alias-border-l2);
+}
+
+.summaryRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--dsw-alias-border-l2);
+}
+
+.summaryHeading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+
+.summaryLabel {
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+}
+
+.summaryDot {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.summaryReason {
+  font-weight: 500;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.summaryReason[data-reason="allCompleted"] {
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.summaryReason[data-reason="memberFailed"],
+.summaryReason[data-reason="memberNotFound"] {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.summaryReason[data-reason="watchTimedOut"],
+.summaryReason[data-reason="memberTimedOut"],
+.summaryReason[data-reason="memberInterrupted"],
+.summaryReason[data-reason="memberNeedsInput"],
+.summaryReason[data-reason="memberUnreadable"] {
+  color: var(--dsw-alias-state-warn-label);
+}
+
+.summaryReason[data-reason="memberCancelled"] {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.summaryCount {
+  flex-shrink: 0;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
 .list {
   min-width: 0;
   margin: 0;
@@ -22,7 +105,7 @@
 }
 
 .entry + .entry {
-  margin-top: 10px;
+  margin-top: 8px;
 }
 
 .line {
@@ -44,7 +127,10 @@
 
 .title,
 .titleLink {
+  flex: 0 1 auto;
   min-width: 0;
+  margin-right: auto;
+  padding-right: 8px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -75,8 +161,26 @@
   color: var(--dsw-alias-state-success-primary);
 }
 
-.outcome[data-outcome="failed"] {
+.outcome[data-outcome="failed"],
+.outcome[data-outcome="notFound"] {
   color: var(--dsw-alias-state-error-primary);
+}
+
+.outcome[data-outcome="needsInput"],
+.outcome[data-outcome="timedOut"],
+.outcome[data-outcome="interrupted"],
+.outcome[data-outcome="unreadable"] {
+  color: var(--dsw-alias-state-warn-label);
+}
+
+.outcome[data-outcome="running"] {
+  color: var(--dsw-alias-label-secondary);
+  font-weight: 500;
+}
+
+.outcome[data-outcome="pending"],
+.outcome[data-outcome="cancelled"] {
+  color: var(--dsw-alias-label-tertiary);
 }
 
 .open a {
@@ -100,6 +204,17 @@
 }
 
 @media (max-width: 480px) {
+  .cardWatchSet {
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .summaryRow {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
   .line {
     flex-wrap: wrap;
   }
@@ -107,6 +222,8 @@
   .title,
   .titleLink {
     flex: 1 1 calc(100% - 52px);
+    margin-right: 0;
+    padding-right: 0;
   }
 
   .outcome {

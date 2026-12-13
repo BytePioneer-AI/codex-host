@@ -907,4 +907,130 @@ describe("KiroAdapter auth capability", () => {
       await adapter.close();
     }
   });
+
+  it("preflightMutation checks external WAL without closing sessions, avoids false positives while own sessions are open, and honors force", async () => {
+    const root = await makeTempDir();
+    const slotsDir = path.join(root, "auth-slots");
+    const sqliteFile = path.join(root, "xdg", "kiro-cli", "data.sqlite3");
+    await mkdir(path.dirname(sqliteFile), { recursive: true });
+    await writeFile(sqliteFile, Buffer.from("SQLITE-A"));
+
+    const closeSpy = vi.fn(async () => undefined);
+    const adapter = new KiroAdapter(
+      {
+        environment: { HOME: root, XDG_DATA_HOME: path.join(root, "xdg"), PATH: "" },
+        authSlotsDir: slotsDir,
+        authDependencies: {
+          platform: "linux",
+          sqlitePath: () => sqliteFile,
+          resolveKiroCommand: () => "/usr/local/bin/kiro-cli",
+          runCommand: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+        },
+      },
+      {
+        createTransport: (): KiroAcpTransportLike => ({
+          sessionId: "kiro-preflight-sess",
+          inspect: async () => ({}),
+          open: async () => ({ sessionId: "kiro-preflight-sess", configOptions: [] }),
+          setConfigOption: async () => ({}),
+          runTurn: async () => ({ stopReason: "end_turn" }),
+          cancel: async () => undefined,
+          compact: async () => ({}),
+          sendExtensionRequest: async () => ({}),
+          close: closeSpy,
+        }),
+      },
+    );
+
+    try {
+      // Seed an API-key slot (active) and a preserved SQLite slot (standby).
+      const afterApiKey = await adapter.auth.handle({
+        harnessId: "kiro-cli",
+        action: "loginStart",
+        methodId: "kiro-api-key",
+        secrets: { apiKey: "ksk_preflight_key" },
+      });
+      const apiKeySlotId = afterApiKey.activeAccountId!;
+      const sqliteSlotId = afterApiKey.accounts.find((a) => a.authKind === "device-code")!.id;
+
+      // With NO open CodexHost sessions, active external WAL rejects switchAccount with -32089
+      // while force: true and API-key logout (which never touches SQLite) pass.
+      await writeFile(`${sqliteFile}-wal`, Buffer.from("EXTERNAL-KIRO-WAL"));
+      await expect(
+        adapter.auth.preflightMutation({
+          harnessId: "kiro-cli",
+          action: "switchAccount",
+          accountId: sqliteSlotId,
+        }),
+      ).rejects.toMatchObject({ code: -32089 });
+      await expect(
+        adapter.auth.preflightMutation({
+          harnessId: "kiro-cli",
+          action: "switchAccount",
+          accountId: sqliteSlotId,
+          force: true,
+        }),
+      ).resolves.toBeUndefined();
+      await expect(
+        adapter.auth.preflightMutation({ harnessId: "kiro-cli", action: "logout" }),
+      ).resolves.toBeUndefined();
+
+      // Switch to SQLite slot (with force), then verify logout without open sessions hits -32089.
+      await adapter.auth.handle({
+        harnessId: "kiro-cli",
+        action: "switchAccount",
+        accountId: sqliteSlotId,
+        force: true,
+      });
+      await writeFile(`${sqliteFile}-wal`, Buffer.from("EXTERNAL-KIRO-WAL-2"));
+      await expect(
+        adapter.auth.preflightMutation({ harnessId: "kiro-cli", action: "logout" }),
+      ).rejects.toMatchObject({ code: -32089 });
+      await expect(
+        adapter.auth.preflightMutation({ harnessId: "kiro-cli", action: "logout", force: true }),
+      ).resolves.toBeUndefined();
+
+      // While a CodexHost Kiro session is open, shared data.sqlite3-wal may belong to our own
+      // session; preflightMutation must NOT false-positive reject or close the open session,
+      // yet still rejects missing target slots before interrupting turns.
+      const opened = await adapter.open({ kind: "create", cwd: root });
+      expect(opened.ok).toBe(true);
+      await expect(
+        adapter.auth.preflightMutation({
+          harnessId: "kiro-cli",
+          action: "switchAccount",
+          accountId: apiKeySlotId,
+        }),
+      ).resolves.toBeUndefined();
+      await expect(
+        adapter.auth.preflightMutation({ harnessId: "kiro-cli", action: "logout" }),
+      ).resolves.toBeUndefined();
+      await expect(
+        adapter.auth.preflightMutation({
+          harnessId: "kiro-cli",
+          action: "switchAccount",
+          accountId: "missing-slot",
+        }),
+      ).rejects.toThrow(/does not exist/i);
+      expect(closeSpy).not.toHaveBeenCalled();
+
+      // Symlinked WAL is always rejected even while an own session is open or force is set.
+      if (process.platform !== "win32") {
+        await rm(`${sqliteFile}-wal`, { force: true });
+        const victim = path.join(root, "wal-victim.txt");
+        await writeFile(victim, "x");
+        await symlink(victim, `${sqliteFile}-wal`);
+        await expect(
+          adapter.auth.preflightMutation({
+            harnessId: "kiro-cli",
+            action: "switchAccount",
+            accountId: apiKeySlotId,
+            force: true,
+          }),
+        ).rejects.toThrow(/symlinked/i);
+      }
+    } finally {
+      await adapter.close();
+    }
+  });
 });

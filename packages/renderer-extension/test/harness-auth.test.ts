@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   HARNESS_AUTH_METHOD,
@@ -9,6 +7,8 @@ import {
   type HarnessAuthStatus,
   type HarnessId,
 } from "@codexhost/shared-contracts";
+
+import accountsCss from "../src/settings/accounts.css?raw";
 
 import { createRendererModelClient } from "../src/renderer-model-client.js";
 import { createAccountsSettingsPage } from "../src/settings/accounts-page.js";
@@ -2117,7 +2117,6 @@ describe("Harness Auth client bridge and unified UI", () => {
   });
 
   it("keeps multi-account slot quota probe controls accessible at <= 680px container widths", async () => {
-    const accountsCss = readFileSync(resolve(__dirname, "../src/settings/accounts.css"), "utf8");
     const narrowBlockMatch = accountsCss.match(
       /@container\s*\(max-width:\s*680px\)\s*\{([\s\S]*?)\n\}/u,
     );

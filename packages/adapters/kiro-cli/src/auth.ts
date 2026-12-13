@@ -170,6 +170,7 @@ export interface KiroAuthOptions {
   command?: string | undefined;
   authSlotsDir?: string | undefined;
   hasActiveTurn?: (() => boolean) | undefined;
+  hasOpenSessions?: (() => boolean) | undefined;
   closeIdleSessions?: (() => Promise<void>) | undefined;
   onAuthChanged: () => void;
   dependencies?: KiroAuthDependencies | undefined;
@@ -620,6 +621,7 @@ export class KiroAuthController implements HarnessAuthCapability {
   readonly #command: string | undefined;
   readonly #store: AuthSlotStore | undefined;
   readonly #hasActiveTurn: () => boolean;
+  readonly #hasOpenSessions: () => boolean;
   readonly #closeIdleSessions: () => Promise<void>;
   readonly #onAuthChanged: () => void;
   readonly #platform: NodeJS.Platform;
@@ -640,6 +642,7 @@ export class KiroAuthController implements HarnessAuthCapability {
     this.#baseEnvironment = { ...options.baseEnvironment };
     this.#command = options.command;
     this.#hasActiveTurn = options.hasActiveTurn ?? (() => false);
+    this.#hasOpenSessions = options.hasOpenSessions ?? (() => this.#hasActiveTurn());
     this.#closeIdleSessions = options.closeIdleSessions ?? (async () => undefined);
     this.#onAuthChanged = options.onAuthChanged;
     this.#platform = options.dependencies?.platform ?? process.platform;
@@ -727,6 +730,46 @@ export class KiroAuthController implements HarnessAuthCapability {
     }
   }
 
+  async preflightMutation(params: HarnessAuthParams): Promise<void> {
+    if (this.#disposed) {
+      throw new Error("Kiro auth capability is disposed");
+    }
+    await this.ensureEnvironmentLoaded();
+    const sqliteFile = this.#sqlitePath(this.effectiveEnvironment());
+    // All kiro-cli processes share a single data.sqlite3-wal file. While CodexHost holds open
+    // Kiro sessions (which preflight must not close), a recent non-empty WAL may belong to our
+    // own session; defer the active-WAL check to #assertSafeToMutateSqlite after closing sessions.
+    const allowActiveWal = this.#hasOpenSessions();
+
+    if (params.action === "switchAccount") {
+      if (!this.#store) {
+        throw new Error("Auth slot storage is unavailable on this Host");
+      }
+      const index = await this.#store.readIndex();
+      if (!index.slots.some((entry) => entry.id === params.accountId)) {
+        throw new Error(`Kiro account slot '${params.accountId}' does not exist`);
+      }
+      if (index.activeSlotId === params.accountId) {
+        return;
+      }
+      await this.#assertWalSafe(sqliteFile, { force: params.force === true, allowActiveWal });
+      return;
+    }
+
+    if (params.action === "logout" && !params.accountId) {
+      if (this.#store) {
+        const index = await this.#store.readIndex();
+        const activeSlot = index.activeSlotId
+          ? index.slots.find((entry) => entry.id === index.activeSlotId)
+          : undefined;
+        if (activeSlot?.authKind === "api-key") {
+          return;
+        }
+      }
+      await this.#assertWalSafe(sqliteFile, { force: params.force === true, allowActiveWal });
+    }
+  }
+
   async dispose(): Promise<void> {
     this.#disposed = true;
     const active = this.#activeLogin;
@@ -741,23 +784,17 @@ export class KiroAuthController implements HarnessAuthCapability {
     }
   }
 
-  async #assertSafeToMutateSqlite(
+  async #assertWalSafe(
     sqliteFile: string,
-    options?: { readonly force?: boolean },
+    options?: { readonly force?: boolean; readonly allowActiveWal?: boolean },
   ): Promise<void> {
-    if (!options?.force && this.#hasActiveTurn()) {
-      throw new Error(
-        "Cannot switch or modify Kiro account while a Turn is running; wait for active Turns to finish.",
-      );
-    }
-    await this.#closeIdleSessions();
     const walPath = `${sqliteFile}-wal`;
     try {
       const info = await lstat(walPath);
       if (info.isSymbolicLink()) {
         throw new Error(`Refusing symlinked Kiro SQLite WAL file: ${path.basename(walPath)}`);
       }
-      if (!options?.force && info.isFile() && info.size > 0) {
+      if (!options?.force && !options?.allowActiveWal && info.isFile() && info.size > 0) {
         const ageMs = this.#now().getTime() - info.mtimeMs;
         if (ageMs <= EXTERNAL_WAL_ACTIVE_WINDOW_MS) {
           throw new KiroExternalClientConflictError();
@@ -768,6 +805,19 @@ export class KiroAuthController implements HarnessAuthCapability {
         throw error;
       }
     }
+  }
+
+  async #assertSafeToMutateSqlite(
+    sqliteFile: string,
+    options?: { readonly force?: boolean },
+  ): Promise<void> {
+    if (!options?.force && this.#hasActiveTurn()) {
+      throw new Error(
+        "Cannot switch or modify Kiro account while a Turn is running; wait for active Turns to finish.",
+      );
+    }
+    await this.#closeIdleSessions();
+    await this.#assertWalSafe(sqliteFile, options);
   }
 
   async #syncActiveSlotEnv(): Promise<void> {

@@ -7,8 +7,8 @@ import {
   fetchInstallationText,
   runInstallationCommand,
 } from "@codexhost/harness-discovery";
-import type { HermesSolsticeInstallProgress } from "@codexhost/shared-contracts";
 import { resolveHermesExecutable } from "./command.js";
+import type { HermesSolsticeInstallProgress } from "./solstice.js";
 
 let activeInstallProgress: HermesSolsticeInstallProgress | undefined;
 

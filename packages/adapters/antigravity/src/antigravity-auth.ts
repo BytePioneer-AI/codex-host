@@ -534,6 +534,31 @@ export class AntigravityAuthController implements HarnessAuthCapability {
     }
   }
 
+  async preflightMutation(params: HarnessAuthParams): Promise<void> {
+    if (params.harnessId !== antigravityHarnessId) {
+      throw new Error(`Antigravity AuthController cannot handle harness '${params.harnessId}'`);
+    }
+    if (this.#disposed) {
+      throw new Error("Antigravity auth controller is disposed");
+    }
+    if (params.action === "switchAccount") {
+      this.#assertNoEnvOverrides();
+      const index = await this.#slotStore.readIndex();
+      if (!index.slots.some((slot) => slot.id === params.accountId)) {
+        throw new Error(`Antigravity account slot '${params.accountId}' does not exist`);
+      }
+      if (index.activeSlotId === params.accountId) {
+        return;
+      }
+      await this.#assertNoExternalWriters({ force: params.force === true });
+      return;
+    }
+    if (params.action === "logout" && !params.accountId) {
+      this.#assertNoEnvOverrides();
+      await this.#assertNoExternalWriters({ force: params.force === true });
+    }
+  }
+
   async dispose(): Promise<void> {
     this.#disposed = true;
     const active = this.#activeLogin;
@@ -564,6 +589,15 @@ export class AntigravityAuthController implements HarnessAuthCapability {
     }
   }
 
+  async #assertNoExternalWriters(options?: { readonly force?: boolean }): Promise<void> {
+    if (options?.force) return;
+    const ownIds = new Set(this.#ownNativeSessionIds());
+    const externalWriters = await this.#storage.detectActiveExternalWriters(ownIds);
+    if (externalWriters.length > 0) {
+      throw new AntigravityExternalWriterActiveError();
+    }
+  }
+
   async #assertSafeToMutateKeyring(options?: { readonly force?: boolean }): Promise<void> {
     // Step 1: Reject if any Antigravity Session still has an active Turn (unless force-overridden).
     if (!options?.force && this.#hasActiveTurn()) {
@@ -573,13 +607,7 @@ export class AntigravityAuthController implements HarnessAuthCapability {
     }
     // Step 2: Reject if an external Antigravity IDE/CLI process (excluding our own Adapter sessions)
     // has an active non-empty WAL, unless the user explicitly confirmed a forced switch.
-    if (!options?.force) {
-      const ownIds = new Set(this.#ownNativeSessionIds());
-      const externalWriters = await this.#storage.detectActiveExternalWriters(ownIds);
-      if (externalWriters.length > 0) {
-        throw new AntigravityExternalWriterActiveError();
-      }
-    }
+    await this.#assertNoExternalWriters(options);
     // Step 3: Close all remaining Adapter-owned `agy acp` child processes so none can refresh and
     // overwrite Keyring after the swap.
     await this.#closeIdleSessions();

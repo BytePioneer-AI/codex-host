@@ -258,6 +258,7 @@ export class KiroAdapter implements HarnessAdapter {
       authSlotsDir: options.authSlotsDir,
       dependencies: options.authDependencies,
       hasActiveTurn: () => [...this.#sessions].some((session) => session.hasActiveTurn),
+      hasOpenSessions: () => this.#sessions.size > 0,
       closeIdleSessions: async () => {
         const sessions = [...this.#sessions];
         await Promise.all(sessions.map((session) => session.close()));

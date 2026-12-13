@@ -5,16 +5,52 @@ import path from "node:path";
 import { promisify } from "node:util";
 
 import { commandInvocation } from "@codexhost/harness-discovery";
-import {
-  hermesSolsticeStatusSchema,
-  type HermesSolsticeModel,
-  type HermesSolsticeStatus,
-} from "@codexhost/shared-contracts";
 
 import { HermesExecutableError, resolveHermesExecutable } from "./command.js";
 import { inventoryPythonCandidates, venvPythonFromShim } from "./hermes-inventory.js";
 import { nativeHermesPythonCommand } from "./hermes-runtime.js";
 import { getHermesInstallProgress } from "./installation.js";
+
+export type HermesSolsticePhase =
+  | "hermes-not-installed"
+  | "hermes-upgrade-required"
+  | "plugin-not-installed"
+  | "login-required"
+  | "ready"
+  | "unavailable";
+
+export interface HermesSolsticeModel {
+  id: string;
+  label: string;
+}
+
+export interface HermesSolsticeActiveLogin {
+  state: "starting" | "waiting" | "succeeded" | "failed";
+  authUrl?: string;
+  canSubmitCallback?: boolean;
+  error?: string;
+}
+
+export interface HermesSolsticeInstallProgress {
+  action: "install" | "update";
+  stage?: "checking" | "cloning" | "installing" | "finalizing";
+}
+
+/** Read-only status and setup progress for Hermes's official Google AI Ultra Gemini quota plugin. */
+export interface HermesSolsticeStatus {
+  phase: HermesSolsticePhase;
+  hermesVersion?: string;
+  pluginInstalled: boolean;
+  pluginVersion?: string;
+  authenticated: boolean;
+  accountLabel?: string;
+  models: HermesSolsticeModel[];
+  activeInstallation?: "install" | "update";
+  installProgress?: HermesSolsticeInstallProgress;
+  activeLogin?: HermesSolsticeActiveLogin;
+  authUrl?: string;
+  error?: string;
+}
 
 const execFileAsync = promisify(execFile);
 
@@ -390,13 +426,13 @@ export async function inspectHermesSolsticeStatus(
     });
   } catch (error) {
     if (error instanceof HermesExecutableError) {
-      return hermesSolsticeStatusSchema.parse({
+      return {
         phase: "hermes-not-installed",
         pluginInstalled: false,
         authenticated: false,
         models: [],
         ...(installProgress ? { activeInstallation: installProgress.action, installProgress } : {}),
-      });
+      };
     }
     throw error;
   }
@@ -430,7 +466,7 @@ export async function inspectHermesSolsticeStatus(
     authenticated,
   });
 
-  return hermesSolsticeStatusSchema.parse({
+  return {
     phase,
     ...(hermesVersion ? { hermesVersion } : {}),
     pluginInstalled,
@@ -439,5 +475,5 @@ export async function inspectHermesSolsticeStatus(
     ...(accountLabel ? { accountLabel } : {}),
     models,
     ...(installProgress ? { activeInstallation: installProgress.action, installProgress } : {}),
-  });
+  };
 }

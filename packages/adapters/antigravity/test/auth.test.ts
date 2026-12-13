@@ -1123,4 +1123,128 @@ describe("AntigravityAuthController 6-step switch & zero-PTY login", () => {
     }
     expect(alive).toBe(false);
   });
+
+  it("preflightMutation rejects external WAL conflicts (-32089) without closing sessions or mutating Keyring, ignores own sessions, and allows force", async () => {
+    const home = await makeTempDir("cx-agy-preflight-");
+    const slotsDir = await makeTempDir("cx-agy-preflight-slots-");
+    const keyring = createMockMacKeyring();
+
+    const payloadA: AntigravityOAuthTokenPayload = {
+      id_token_email: "alice@example.com",
+      token: { access_token: "acc-a", refresh_token: "ref-a" },
+    };
+    const payloadB: AntigravityOAuthTokenPayload = {
+      id_token_email: "bob@example.com",
+      token: { access_token: "acc-b", refresh_token: "ref-b" },
+    };
+    const liveKey = `${ANTIGRAVITY_KEYRING_SERVICE}\0${ANTIGRAVITY_KEYRING_ACCOUNT}`;
+    keyring.items.set(liveKey, encodeGoKeyringBase64(payloadA));
+
+    let ownIds: string[] = ["own-session-1"];
+    const closeIdleSessions = vi.fn(async () => undefined);
+    const onAuthChanged = vi.fn();
+
+    const controller = new AntigravityAuthController({
+      environment: { HOME: home },
+      authSlotsDir: slotsDir,
+      hasActiveTurn: () => true,
+      closeIdleSessions,
+      ownNativeSessionIds: () => ownIds,
+      onAuthChanged,
+      dependencies: {
+        storage: { platform: "darwin", homeDirectory: home, runCommand: keyring.runner },
+        resolveExecutable: () => "/fake/agy",
+      },
+    });
+
+    try {
+      // Seed slots A (active) and B (standby).
+      const statusA = await controller.handle({ harnessId: agyId, action: "status" });
+      const slotAId = statusA.accounts[0]!.id;
+      keyring.items.set(liveKey, encodeGoKeyringBase64(payloadB));
+      const statusB = await controller.handle({ harnessId: agyId, action: "status" });
+      const slotBId = statusB.accounts.find((a) => a.email === "bob@example.com")!.id;
+      keyring.items.set(
+        `${antigravitySlotKeychainService(slotBId)}\0${ANTIGRAVITY_KEYRING_ACCOUNT}`,
+        encodeGoKeyringBase64(payloadB),
+      );
+      keyring.items.set(liveKey, encodeGoKeyringBase64(payloadA));
+      await controller.handle({ harnessId: agyId, action: "status" });
+
+      const walDir = path.join(home, ".gemini", "antigravity", "conversations");
+      await mkdir(walDir, { recursive: true });
+      const ownWal = path.join(walDir, "own-session-1.db-wal");
+      await writeFile(ownWal, Buffer.from("own-active-turn-wal"));
+
+      // Own session's active WAL + active turn must NOT trip preflightMutation.
+      await expect(
+        controller.preflightMutation({
+          harnessId: agyId,
+          action: "switchAccount",
+          accountId: slotBId,
+        }),
+      ).resolves.toBeUndefined();
+      await expect(
+        controller.preflightMutation({ harnessId: agyId, action: "logout" }),
+      ).resolves.toBeUndefined();
+
+      // External client WAL rejects switchAccount & logout (without accountId) with -32089.
+      const externalWal = path.join(walDir, "external-client.db-wal");
+      await writeFile(externalWal, Buffer.from("external-wal-frame"));
+      await expect(
+        controller.preflightMutation({
+          harnessId: agyId,
+          action: "switchAccount",
+          accountId: slotBId,
+        }),
+      ).rejects.toMatchObject({ code: -32089 });
+      await expect(
+        controller.preflightMutation({ harnessId: agyId, action: "logout" }),
+      ).rejects.toMatchObject({ code: -32089 });
+
+      // force: true overrides external WAL conflict; standby slot logout & no-op switch are allowed.
+      await expect(
+        controller.preflightMutation({
+          harnessId: agyId,
+          action: "switchAccount",
+          accountId: slotBId,
+          force: true,
+        }),
+      ).resolves.toBeUndefined();
+      await expect(
+        controller.preflightMutation({ harnessId: agyId, action: "logout", force: true }),
+      ).resolves.toBeUndefined();
+      await expect(
+        controller.preflightMutation({
+          harnessId: agyId,
+          action: "logout",
+          accountId: slotBId,
+        }),
+      ).resolves.toBeUndefined();
+      await expect(
+        controller.preflightMutation({
+          harnessId: agyId,
+          action: "switchAccount",
+          accountId: slotAId,
+        }),
+      ).resolves.toBeUndefined();
+
+      // Missing target slot rejects before turning down active turns.
+      ownIds = ["own-session-1", "external-client"];
+      await expect(
+        controller.preflightMutation({
+          harnessId: agyId,
+          action: "switchAccount",
+          accountId: "nonexistent-slot",
+        }),
+      ).rejects.toThrow(/does not exist/i);
+
+      // Preflight never closes sessions, writes Keyring, or triggers auth change notifications.
+      expect(closeIdleSessions).not.toHaveBeenCalled();
+      expect(onAuthChanged).not.toHaveBeenCalled();
+      expect(keyring.writeCalls).toHaveLength(0);
+    } finally {
+      await controller.dispose();
+    }
+  });
 });

@@ -6,7 +6,7 @@ import { PassThrough } from "node:stream";
 import type { ChildProcess } from "node:child_process";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { harnessIdSchema, type HermesSolsticeStatus } from "@codexhost/shared-contracts";
+import { harnessIdSchema } from "@codexhost/shared-contracts";
 
 import {
   createHermesAuthCapability,
@@ -16,6 +16,7 @@ import {
 import { GatewayTransportPool } from "../src/gateway-transport-pool.js";
 import type { HermesGatewayTransport } from "../src/gateway-transport.js";
 import { HermesAdapter } from "../src/hermes-adapter.js";
+import type { HermesSolsticeStatus } from "../src/solstice.js";
 
 const harnessId = harnessIdSchema.parse("hermes");
 const tempDirs: string[] = [];

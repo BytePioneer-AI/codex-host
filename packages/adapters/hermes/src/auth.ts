@@ -17,7 +17,6 @@ import {
   type HarnessAuthMethod,
   type HarnessAuthParams,
   type HarnessAuthStatus,
-  type HermesSolsticeStatus,
 } from "@codexhost/shared-contracts";
 
 import { HermesExecutableError, resolveHermesExecutable } from "./command.js";
@@ -30,6 +29,7 @@ import {
   hermesHomeDirectory,
   inspectHermesSolsticeStatus,
   isHermesVersionSupportedForGoogleUltra,
+  type HermesSolsticeStatus,
 } from "./solstice.js";
 
 const execFileAsync = promisify(execFile);

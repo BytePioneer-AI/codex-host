@@ -416,6 +416,7 @@ export function mountHarnessAuthPanel(
     }
     const epoch = stateEpoch;
     const prevFingerprint = authFingerprint(status);
+    const wasPending = isLoginPending(status?.activeLogin);
     try {
       const next = await client.harnessAuth({
         harnessId,
@@ -426,16 +427,17 @@ export function mountHarnessAuthPanel(
       applyStatus(next);
       transientError = extractStatusError(next);
       const completed = isLoginCompleted(next, prevFingerprint);
+      const pendingSettled = wasPending && !isLoginPending(next.activeLogin);
       if (completed) {
         cache.addingAccount = false;
         cache.addAsNewSlot = false;
       }
       render();
-      if (completed) {
+      if (completed || pendingSettled) {
         options.onAuthChanged?.(next);
-        if (next.authenticated && !disposed && !signal.aborted) {
-          options.onLoginSuccess?.(next);
-        }
+      }
+      if (completed && next.authenticated && !disposed && !signal.aborted) {
+        options.onLoginSuccess?.(next);
       }
       schedulePollIfNeeded();
     } catch (error) {
@@ -463,6 +465,7 @@ export function mountHarnessAuthPanel(
     transientError = null;
     confirmRemoveAccountId = null;
     const prevFingerprint = authFingerprint(status);
+    const wasPending = isLoginPending(status?.activeLogin);
     render();
     try {
       const next = await client.harnessAuth(params);
@@ -477,6 +480,7 @@ export function mountHarnessAuthPanel(
       const changed =
         opts.notifyOnComplete === true ||
         next.activeLogin?.state === "succeeded" ||
+        (wasPending && !isLoginPending(next.activeLogin)) ||
         authFingerprint(next) !== prevFingerprint;
       if (changed && !isLoginPending(next.activeLogin)) {
         options.onAuthChanged?.(next);
@@ -522,6 +526,7 @@ export function mountHarnessAuthPanel(
     const prevError = transientError;
     const prevFingerprint = authFingerprint(status);
     const prevStatusFingerprint = statusRenderFingerprint(status);
+    const wasPending = isLoginPending(status?.activeLogin);
     const preserveFormOnStart = status !== null && prevError === null && hasActiveSecretFormInput();
     transientError = null;
     if (preserveFormOnStart) {
@@ -534,9 +539,7 @@ export function mountHarnessAuthPanel(
     let notifyLoginSuccess: HarnessAuthStatus | null = null;
     try {
       const activeLoginId =
-        !force && isLoginPending(status?.activeLogin)
-          ? (cache.activeLoginId ?? status?.activeLogin?.loginId ?? null)
-          : null;
+        !force && wasPending ? (cache.activeLoginId ?? status?.activeLogin?.loginId ?? null) : null;
       const next = activeLoginId
         ? await client.harnessAuth({ harnessId, action: "loginStatus", loginId: activeLoginId })
         : await client.harnessAuth({
@@ -548,6 +551,7 @@ export function mountHarnessAuthPanel(
       applyStatus(next);
       transientError = extractStatusError(next);
       const completed = Boolean(activeLoginId) && isLoginCompleted(next, prevFingerprint);
+      const pendingSettled = wasPending && !isLoginPending(next.activeLogin);
       if (completed) {
         cache.addingAccount = false;
         cache.addAsNewSlot = false;
@@ -561,8 +565,8 @@ export function mountHarnessAuthPanel(
         notifyAuthChanged = next;
         if (next.authenticated) notifyLoginSuccess = next;
       } else if (
-        force &&
-        (next.mode === "external-app" || authFingerprint(next) !== prevFingerprint)
+        pendingSettled ||
+        (force && (next.mode === "external-app" || authFingerprint(next) !== prevFingerprint))
       ) {
         notifyAuthChanged = next;
       }

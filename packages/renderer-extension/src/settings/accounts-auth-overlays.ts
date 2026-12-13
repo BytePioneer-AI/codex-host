@@ -603,10 +603,29 @@ export function openAddAccountDialog(options: {
     activePanelController = null;
   };
 
+  const onEscapeKeyDown = (event: KeyboardEvent): void => {
+    if (closed || event.key !== "Escape" || isImeComposing(event) || event.defaultPrevented) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation?.();
+    close();
+  };
+
+  const onAbort = (): void => close();
+
+  const cleanupListeners = (): void => {
+    if (typeof document.removeEventListener === "function") {
+      document.removeEventListener("keydown", onEscapeKeyDown, true);
+    }
+    signal.removeEventListener("abort", onAbort);
+  };
+
   const close = (): void => {
     if (closed) return;
     closed = true;
     rerenderPickerList = null;
+    cleanupListeners();
     disposePanel();
     if (dialog.open) dialog.close();
     dialog.remove();
@@ -930,10 +949,18 @@ export function openAddAccountDialog(options: {
   dialog.addEventListener("click", (event) => {
     if (event.target === dialog) close();
   });
+  dialog.addEventListener("keydown", onEscapeKeyDown);
+  dialog.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    close();
+  });
   dialog.addEventListener("close", () => {
     if (!closed) close();
   });
-  signal.addEventListener("abort", () => close(), { once: true });
+  if (typeof document.addEventListener === "function") {
+    document.addEventListener("keydown", onEscapeKeyDown, true);
+  }
+  signal.addEventListener("abort", onAbort, { once: true });
 
   const updateCandidates = (nextCandidates: readonly AccountsAuthPickerCandidate[]): void => {
     if (closed) return;

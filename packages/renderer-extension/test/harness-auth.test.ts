@@ -2076,6 +2076,7 @@ describe("Harness Auth client bridge and unified UI", () => {
     c2.abort();
 
     // Case 3: Resumed login fails with activeLogin.error only (no top-level status.error).
+    // Notifies onAuthChanged so parent state clears any pending-login banner, without calling onLoginSuccess.
     writeHarnessAuthCachedStatus(doc, "local", "grok" as HarnessId, pendingStatus("resume-fail"));
     const onAuthChanged3 = vi.fn();
     const onLoginSuccess3 = vi.fn();
@@ -2108,7 +2109,12 @@ describe("Harness Auth client bridge and unified UI", () => {
     );
     root.append(p3.element);
     await p3.refresh(false);
-    expect(onAuthChanged3).not.toHaveBeenCalled();
+    expect(onAuthChanged3).toHaveBeenCalledTimes(1);
+    expect(onAuthChanged3).toHaveBeenCalledWith(
+      expect.objectContaining({
+        activeLogin: expect.objectContaining({ state: "failed" }),
+      }),
+    );
     expect(onLoginSuccess3).not.toHaveBeenCalled();
     expect(p3.element.querySelector('[role="alert"]')?.textContent).toBe(
       "Browser sign-in was denied",
@@ -2427,6 +2433,281 @@ describe("Harness Auth client bridge and unified UI", () => {
         ?.activeAccountId,
     ).toBe("ag-3");
 
+    clearAccountsPageSnapshot(document);
+    clearPausedAccountProbes(document);
+    cleanup?.();
+    controller.abort();
+  });
+
+  it("stops Escape propagation in nested Add Account dialog so outer Web Settings modal stays open", async () => {
+    clearAccountsPageSnapshot(document);
+    clearPausedAccountProbes(document);
+
+    const doc = makeDoc("nested-dialog-escape");
+    const content = doc.createElement("div");
+    doc.body.append(content);
+    const controller = new AbortController();
+
+    const outerEscapeListener = vi.fn((event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+    });
+    const outerHandledEscape = vi.fn();
+    const onOuterDocKeyDown = (event: KeyboardEvent): void => {
+      outerEscapeListener(event);
+      if (event.key === "Escape" && !event.defaultPrevented) {
+        outerHandledEscape();
+      }
+    };
+    doc.addEventListener("keydown", onOuterDocKeyDown);
+
+    const harnessAuth = vi.fn(async (): Promise<HarnessAuthStatus> => ({
+      harnessId: "claude-code" as HarnessId,
+      mode: "single-slot",
+      authenticated: false,
+      accounts: [],
+      methods: [{ id: "oauth", label: "Claude OAuth", primitive: "browser-oauth" }],
+    }));
+
+    const page = createAccountsSettingsPage(
+      rendererSettingsMessages("en"),
+      () => ({
+        listCodexAccounts: async () => ({
+          version: 2 as const,
+          accounts: [],
+          currentAccountId: null,
+          phase: "ready" as const,
+          revision: 1,
+          instanceId: "host-1",
+        }),
+        listHarnessAccounts: async () => ({ accounts: [] }),
+        harnessAuth,
+      }),
+      () => ({
+        snapshot: () => ({
+          adapter: { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+          hosts: [
+            {
+              hostId: "local",
+              active: true,
+              agents: [{ agent: "claude-code", availability: "ready" as const, error: null }],
+            },
+          ],
+        }),
+        refresh: async () => undefined,
+        subscribe: () => () => undefined,
+      }),
+    );
+
+    const cleanup = page.mount({
+      content,
+      signal: controller.signal,
+      runLatest: async (task, handlers) => {
+        try {
+          handlers.success(await task());
+        } catch (error) {
+          handlers.failure(error);
+        }
+      },
+    });
+
+    await vi.waitFor(() => {
+      const addBtn = content.querySelector<HTMLButtonElement>(
+        '[data-accounts-action="add-account"]',
+      );
+      expect(addBtn && !addBtn.hidden).toBe(true);
+    });
+
+    // 1. Picker step: pressing Escape in search input closes only the inner dialog.
+    const addBtn = content.querySelector<HTMLButtonElement>('[data-accounts-action="add-account"]');
+    addBtn!.click();
+    const pickerDialog = content.querySelector<HTMLDialogElement>(
+      'dialog[data-accounts-add-dialog="true"]',
+    );
+    expect(pickerDialog).toBeTruthy();
+    const searchInput = pickerDialog!.querySelector<HTMLInputElement>("input.accounts-cmd__input");
+    expect(searchInput).toBeTruthy();
+
+    const firstEscape = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    });
+    searchInput!.dispatchEvent(firstEscape);
+    expect(firstEscape.defaultPrevented).toBe(true);
+    expect(content.querySelector('dialog[data-accounts-add-dialog="true"]')).toBeNull();
+    expect(outerHandledEscape).not.toHaveBeenCalled();
+
+    // 2. Pressing Escape again once the nested dialog is gone reaches the outer modal listener.
+    const secondEscape = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    });
+    doc.body.dispatchEvent(secondEscape);
+    expect(outerHandledEscape).toHaveBeenCalledTimes(1);
+
+    // 3. Auth step: pressing Escape even when focus falls to document.body closes only the inner dialog.
+    addBtn!.click();
+    const row = content.querySelector<HTMLButtonElement>(
+      '[data-accounts-picker-harness="claude-code"]',
+    );
+    expect(row).toBeTruthy();
+    row!.click();
+    expect(
+      content.querySelector(
+        'dialog[data-accounts-add-dialog="true"][data-accounts-dialog-step="auth"]',
+      ),
+    ).toBeTruthy();
+
+    const authEscape = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    });
+    doc.body.dispatchEvent(authEscape);
+    expect(authEscape.defaultPrevented).toBe(true);
+    expect(content.querySelector('dialog[data-accounts-add-dialog="true"]')).toBeNull();
+    expect(outerHandledEscape).toHaveBeenCalledTimes(1);
+
+    doc.removeEventListener("keydown", onOuterDocKeyDown);
+    clearAccountsPageSnapshot(document);
+    clearPausedAccountProbes(document);
+    cleanup?.();
+    controller.abort();
+  });
+
+  it("clears the active-login banner when a resumed pending login transitions to failed during polling", async () => {
+    vi.useFakeTimers();
+    clearAccountsPageSnapshot(document);
+    clearPausedAccountProbes(document);
+
+    const content = document.createElement("div");
+    document.body.append(content);
+    const controller = new AbortController();
+
+    const waitingStatus: HarnessAuthStatus = {
+      harnessId: "claude-code" as HarnessId,
+      mode: "single-slot",
+      authenticated: false,
+      accounts: [],
+      methods: [{ id: "oauth", label: "Claude OAuth", primitive: "browser-oauth" }],
+      activeLogin: {
+        loginId: "pending-login-1",
+        methodId: "oauth",
+        primitive: "browser-oauth",
+        state: "waiting",
+        verificationUri: "https://example.com/oauth",
+      },
+    };
+    const failedStatus: HarnessAuthStatus = {
+      harnessId: "claude-code" as HarnessId,
+      mode: "single-slot",
+      authenticated: false,
+      accounts: [],
+      methods: [{ id: "oauth", label: "Claude OAuth", primitive: "browser-oauth" }],
+      activeLogin: {
+        loginId: "pending-login-1",
+        methodId: "oauth",
+        primitive: "browser-oauth",
+        state: "failed",
+        error: "OAuth session expired",
+      },
+    };
+
+    let loginStatusCalls = 0;
+    const harnessAuth = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.action === "loginStatus") {
+        loginStatusCalls += 1;
+        return loginStatusCalls === 1 ? waitingStatus : failedStatus;
+      }
+      return waitingStatus;
+    });
+
+    const page = createAccountsSettingsPage(
+      rendererSettingsMessages("zh-CN"),
+      () => ({
+        listCodexAccounts: async () => ({
+          version: 2 as const,
+          accounts: [],
+          currentAccountId: null,
+          phase: "ready" as const,
+          revision: 1,
+          instanceId: "host-1",
+        }),
+        listHarnessAccounts: async () => ({ accounts: [] }),
+        harnessAuth,
+      }),
+      () => ({
+        snapshot: () => ({
+          adapter: { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+          hosts: [
+            {
+              hostId: "local",
+              active: true,
+              agents: [{ agent: "claude-code", availability: "ready" as const, error: null }],
+            },
+          ],
+        }),
+        refresh: async () => undefined,
+        subscribe: () => () => undefined,
+      }),
+    );
+
+    const cleanup = page.mount({
+      content,
+      signal: controller.signal,
+      runLatest: async (task, handlers) => {
+        try {
+          handlers.success(await task());
+        } catch (error) {
+          handlers.failure(error);
+        }
+      },
+    });
+
+    await flushMicrotasks();
+    await flushMicrotasks();
+
+    const banner = content.querySelector<HTMLElement>(".settings-account-login-banner");
+    expect(banner?.hidden).toBe(false);
+
+    // Click Continue to resume the pending login dialog.
+    const continueBtn = banner!.querySelector<HTMLButtonElement>(
+      ".settings-account-banner-btn--primary",
+    );
+    expect(continueBtn).toBeTruthy();
+    continueBtn!.click();
+    await flushMicrotasks();
+    await flushMicrotasks();
+
+    expect(loginStatusCalls).toBe(1);
+    const dialog = content.querySelector<HTMLDialogElement>(
+      'dialog[data-accounts-add-dialog="true"]',
+    );
+    expect(dialog).toBeTruthy();
+
+    // Advance timer so pollLoginStatus receives activeLogin.state === "failed".
+    await vi.advanceTimersByTimeAsync(1_500);
+    await flushMicrotasks();
+
+    expect(loginStatusCalls).toBe(2);
+    // Dialog remains open displaying the failure alert (onLoginSuccess was not called).
+    expect(content.querySelector('dialog[data-accounts-add-dialog="true"]')).toBe(dialog);
+    expect(dialog!.querySelector('[role="alert"]')?.textContent).toBe("OAuth session expired");
+
+    // Closing the dialog must NOT resurface the stale pending-login banner.
+    const closeBtn = dialog!.querySelector<HTMLButtonElement>(".accounts-cmd__close");
+    expect(closeBtn).toBeTruthy();
+    closeBtn!.click();
+
+    expect(content.querySelector('dialog[data-accounts-add-dialog="true"]')).toBeNull();
+    expect(banner?.hidden).toBe(true);
+    expect(
+      readHarnessAuthCachedStatus(document, "local", "claude-code" as HarnessId)?.activeLogin
+        ?.state,
+    ).toBe("failed");
+
+    content.remove();
     clearAccountsPageSnapshot(document);
     clearPausedAccountProbes(document);
     cleanup?.();

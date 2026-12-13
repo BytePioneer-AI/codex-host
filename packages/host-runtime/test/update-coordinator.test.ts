@@ -651,9 +651,13 @@ describe("Host update coordinator", () => {
       "request-v1.json",
     );
     await vi.waitFor(async () => expect(await readFile(requestPath, "utf8")).not.toEqual(""));
-    await expect(coordinator.status()).resolves.toMatchObject({
-      status: { phase: "prepared", version: "1.2.3", installation: "macos-dmg" },
-    });
+    await vi.waitFor(async () =>
+      expect((await coordinator.status()).status).toMatchObject({
+        phase: "prepared",
+        version: "1.2.3",
+        installation: "macos-dmg",
+      }),
+    );
     expect(spawnUpdater).not.toHaveBeenCalled();
   });
 

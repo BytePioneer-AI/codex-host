@@ -1391,6 +1391,13 @@ it("isolates catalog memory cache and monotonic baseline across distinct dataDir
   const fetchedB = await fetchHostExtensionCatalog({ dataDir: dirB });
   expect(fetchedB.cached).toBe(false);
   expect(fetchedB.extensions.map((item) => item.id)).toEqual(["older-fixture-ext"]);
+  const dirBCacheFile = path.join(dirB, "cache", "host-extension-catalog.v2.json");
+  await vi.waitFor(async () => {
+    const raw = JSON.parse(await readFile(dirBCacheFile, "utf8")) as {
+      extensions: Array<{ id: string }>;
+    };
+    expect(raw.extensions[0]?.id).toBe("older-fixture-ext");
+  });
 
   // Switching CODEXHOST_DESKTOP_EXTENSIONS_CATALOG_URL for the same dataDir also isolates cache & disk baseline.
   vi.stubEnv("CODEXHOST_DESKTOP_EXTENSIONS_CATALOG_URL", customCatalogUrl);
@@ -1398,4 +1405,10 @@ it("isolates catalog memory cache and monotonic baseline across distinct dataDir
   expect(fetchedCustom.cached).toBe(false);
   expect(fetchedCustom.catalogUrl).toBe(customCatalogUrl);
   expect(fetchedCustom.extensions.map((item) => item.id)).toEqual(["custom-ext"]);
+  await vi.waitFor(async () => {
+    const raw = JSON.parse(await readFile(dirACacheFile, "utf8")) as {
+      extensions: Array<{ id: string }>;
+    };
+    expect(raw.extensions[0]?.id).toBe("custom-ext");
+  });
 });

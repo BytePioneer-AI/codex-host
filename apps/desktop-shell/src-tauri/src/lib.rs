@@ -123,6 +123,7 @@ struct Shell {
     occlusion_observer: Mutex<Option<visibility::macos_occlusion::OcclusionObserverGuard>>,
     theme: Mutex<Option<Theme>>,
     visibility: Mutex<WindowVisibility>,
+    window_state: Arc<window_state::Store>,
     zoom: Arc<Mutex<ZoomController>>,
     zoom_op: tauri::async_runtime::Mutex<()>,
     zoom_persist: Arc<Mutex<Option<u16>>>,
@@ -531,11 +532,13 @@ pub(crate) fn set_visible(app: &AppHandle, visible: bool) {
             let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
             apply_macos_dock_icon();
         }
-        let _ = window.show();
+        let shown = window.show().is_ok();
         let _ = window.unminimize();
         let _ = window.set_focus();
+        app.state::<Shell>().window_state.set_shown(shown);
         sync_window_hidden_explicit(app, false);
     } else {
+        app.state::<Shell>().window_state.set_shown(false);
         let _ = window.hide();
         sync_window_hidden_explicit(app, true);
         #[cfg(target_os = "macos")]
@@ -644,7 +647,7 @@ fn create_main_window(app: &AppHandle, initial_path: &str) -> tauri::Result<()> 
         })
         .on_download(download::handler)
         .build()?;
-    window_state::restore(&window);
+    shell.window_state.restore(&window);
     context_menu::install(&window)?;
     // With Tauri's `unstable` multi-webview feature enabled, the initial
     // webview is built as a child webview and skips initial undecorated
@@ -908,7 +911,7 @@ async fn choose_surface(
     let remember = remember.unwrap_or(false);
     launcher_action(shell.launcher.clone(), move |launcher| {
         if matches!(surface, Surface::CodexDesktop) && !launcher.codex_installed()? {
-            return Err("Codex Desktop is not installed / 未安装官方 Codex Desktop".into());
+            return Err("Codex Desktop is not installed / æœªå®‰è£…å®˜æ–¹ Codex Desktop".into());
         }
         launcher.set_surface(surface, remember)?;
         if matches!(surface, Surface::CodexDesktop) {
@@ -1538,6 +1541,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             occlusion_observer: Mutex::new(None),
             theme: Mutex::new(None),
             visibility: Mutex::new(WindowVisibility::new(true)),
+            window_state: window_state::Store::load(&launcher.data_dir),
             zoom,
             zoom_op: tauri::async_runtime::Mutex::new(()),
             zoom_persist,
@@ -1609,7 +1613,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             match event {
                 WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
-                    window_state::save(window);
+                    let store = &window.state::<Shell>().window_state;
+                    store.capture(window);
+                    store.flush();
                     set_visible(window.app_handle(), false);
                 }
                 // Reconcile actual OS visibility/minimized state on resize or focus
@@ -1617,10 +1623,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 // report visible=true and minimized=false, so they stay unpaused.
                 WindowEvent::Resized(_) => {
                     refresh_window_hidden(window);
-                    window_state::save(window);
+                    window.state::<Shell>().window_state.capture(window);
                 }
                 WindowEvent::Moved(_) => {
-                    window_state::save(window);
+                    window.state::<Shell>().window_state.capture(window);
                 }
                 WindowEvent::Focused(true) => {
                     let visible = window.is_visible().unwrap_or(true);
@@ -1728,6 +1734,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     *shell.occlusion_observer.lock().unwrap() = None;
                 }
                 shell.sidebar_browser.close_all(app);
+                shell.window_state.flush();
                 // Flush any queued or in-flight zoom update before exiting (no-op if unchanged).
                 persist_latest_zoom(&shell.zoom, &shell.zoom_persist, &shell.launcher.data_dir);
                 persist_latest_notifications(

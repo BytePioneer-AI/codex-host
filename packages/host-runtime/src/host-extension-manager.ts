@@ -36,6 +36,7 @@ import {
   tryCompareExtensionVersions,
   type ExtensionActivitySnapshot,
   type ExtensionHarnessPresentation,
+  type ExtensionThreadUnreadSnapshot,
   type HostExtensionInstallSource,
   type HostExtensionListItem,
   type HostExtensionOperationStatus,
@@ -194,6 +195,10 @@ export class HostExtensionManager {
     private readonly diagnose: (message: string) => void = () => undefined,
     private readonly services: {
       readActivity?(): Promise<ExtensionActivitySnapshot>;
+      watchUnread?(
+        threadIds: readonly string[],
+        receive: (snapshot: ExtensionThreadUnreadSnapshot) => void,
+      ): () => void;
       releaseActivity?(): void;
       describeHarness?(id: string): Promise<ExtensionHarnessPresentation | null>;
       readThreadTree?(): Promise<ThreadTreeSnapshot>;
@@ -981,14 +986,25 @@ export class HostExtensionManager {
       const info = await stat(entry.directory, { bigint: true });
       if (this.#closing) return true;
       const readActivity = this.services.readActivity;
+      const watchUnread = this.services.watchUnread;
       const process = new ExtensionBackendProcess({
         diagnose: fail,
+        diagnoseRecoverable: (message) => this.diagnose(message),
         ...(readActivity
           ? {
               readActivity: async () => {
                 assertCurrent();
                 this.#activityConsumers.add(instance);
                 return readActivity();
+              },
+            }
+          : {}),
+        ...(watchUnread
+          ? {
+              watchUnread: (threadIds, receive) => {
+                assertCurrent();
+                this.#activityConsumers.add(instance);
+                return watchUnread(threadIds, receive);
               },
             }
           : {}),
@@ -1014,6 +1030,7 @@ export class HostExtensionManager {
         installation: `${info.dev}:${info.ino}`,
         desktopShell: this.services.desktopShell,
         hostDataDir: this.dataDir,
+        watchUnread: watchUnread !== undefined,
       });
       assertCurrent();
       instance.state = "running";

@@ -3035,13 +3035,16 @@ export class AntigravityAdapter implements HarnessAdapter {
   async inspectAccount(input?: InspectHarnessAccountInput) {
     const force = input?.refresh === true;
     const activeTurn = [...this.#sessions].some((session) => session.hasActiveTurn);
-    const activeProfile = await this.auth.readActiveSlotProfile();
-    const [quota, plan] = await Promise.all([
+    const [quota, activeProfile] = await Promise.all([
       this.#refreshQuota(force, force ? undefined : { activeTurn }),
-      this.#resolveActivePlan(force, activeProfile.plan),
+      this.auth.readActiveSlotProfile(),
     ]);
     const credits = quota ? projectAntigravityQuota(quota) : null;
     if (!credits) return null;
+    const plan = activeProfile.plan ?? this.#activePlan;
+    if (activeProfile.email && (force || !plan)) {
+      void this.#resolveActivePlan(force, activeProfile.plan).catch(() => undefined);
+    }
     const projectedCredits = {
       usedPercent: credits.usedPercent,
       periodType: credits.periodType,

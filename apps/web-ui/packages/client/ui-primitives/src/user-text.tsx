@@ -19,6 +19,10 @@
  */
 import type { ReactNode } from "react";
 import clsx from "clsx";
+import {
+  parseDelegationMentionFooter,
+  restoreDelegationMentionCarriers,
+} from "@codexhost/shared-contracts/mentions";
 import { ReferenceIconRegular } from "./ReferenceIcon.tsx";
 import { planUserTextRanges } from "./user-text-ranges.ts";
 import { MarkdownAnchor } from "./markdown/MarkdownAnchor.tsx";
@@ -53,19 +57,28 @@ export function projectUserText(
   references?: UserTextReferences,
   webLinks = false,
 ): ReactNode {
-  const ranges = planUserTextRanges(text, sessionLabels, slashNames, webLinks);
+  const sourceText = restoreDelegationMentionCarriers(text);
+  const ranges = planUserTextRanges(sourceText, sessionLabels, slashNames, webLinks);
+  const targets = sourceText === text ? undefined : parseDelegationMentionFooter(text)?.mentions;
   const parts: ReactNode[] = [];
   let cursor = 0;
   const pushPlain = (from: number, to: number): void => {
     parts.push(
       <span key={`t${from}`} className={css.plainRun}>
-        {text.slice(from, to)}
+        {sourceText.slice(from, to)}
       </span>,
     );
   };
   for (const range of ranges) {
     if (range.start < cursor) continue;
     const { start: tokenStart, end, label, kind } = range;
+    // An unresolved delegation label is literal text, not a file to open.
+    if (
+      kind === "plain" &&
+      label.startsWith("@") &&
+      targets?.some((target) => sourceText.startsWith(target.label, tokenStart + 1))
+    )
+      continue;
     if (tokenStart > cursor) pushPlain(cursor, tokenStart);
     if (kind === "web" && range.href !== undefined) {
       parts.push(
@@ -155,7 +168,7 @@ export function projectUserText(
     );
     cursor = end;
   }
-  if (parts.length === 0) return <span className={css.plainRun}>{text}</span>;
-  if (cursor < text.length) pushPlain(cursor, text.length);
+  if (parts.length === 0) return <span className={css.plainRun}>{sourceText}</span>;
+  if (cursor < sourceText.length) pushPlain(cursor, sourceText.length);
   return <>{parts}</>;
 }

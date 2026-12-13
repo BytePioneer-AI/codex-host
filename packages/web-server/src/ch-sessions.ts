@@ -1713,7 +1713,7 @@ export class ChSessions {
               inspection.capabilities.history.rollbackLastTurn &&
               !view.thread.parentThreadId &&
               view.thread.canAcceptDirectInput !== false &&
-              editedNativeInput(target.input, "")
+              editedNativeInput(target.input, "", target.turnId)
                 ? target.seq
                 : null,
           });

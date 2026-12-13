@@ -1,6 +1,12 @@
 /** Parsing native user input for presentation and retaining attachment envelopes during edits. */
 import { isAbsolute, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  restoreDelegationMentionCarriersForEdit,
+  restoreDelegationMentionParts,
+  splitAnnotatedMessage,
+} from "@codexhost/shared-contracts";
+import { IMPORTED_TURN } from "./ch-external-import-history.ts";
 
 export type NativeImageSource = { path: string } | { url: string };
 export interface NativeImage {
@@ -188,6 +194,15 @@ export function nativeUserInput(content: readonly unknown[]): NativeUserPart[] {
     structured.push(image);
     return [image];
   });
+  // Host appends one footer to the final text block, even if targets were in earlier blocks.
+  // These are presentation copies; preserve native input, attachments and their ordering.
+  const texts = parsed.filter((part) => part.type === "text");
+  if (texts.length > 1) {
+    const restored = restoreDelegationMentionParts(texts.map((part) => part.text));
+    texts.forEach((part, index) => {
+      part.text = restored[index] ?? part.text;
+    });
+  }
   if (!structured.length) return parsed;
   const metadata = parsed.filter(
     (part): part is NativeImage => part.type === "nativeImage" && !structured.includes(part),
@@ -262,17 +277,22 @@ export function nativeUserInput(content: readonly unknown[]): NativeUserPart[] {
 export function editedNativeInput(
   content: readonly unknown[],
   text: string,
+  turnId?: string,
 ): unknown[] | undefined {
   const parts = content as Array<Record<string, unknown>>;
   if (parts.some((part) => !part || typeof part !== "object")) return;
   const texts = parts.filter((part) => part.type === "text");
   if (texts.length > 1 || texts.some((part) => typeof part.text !== "string")) return;
   if (!texts.length) return [{ type: "text", text, text_elements: [] }, ...content];
+  const original = texts[0]!.text as string;
+  const request = envelope(original)?.request ?? original;
+  const body = splitAnnotatedMessage(request).body;
+  const restored = restoreDelegationMentionCarriersForEdit(body);
+  // Legacy imports publish plain @labels, so that editor never sees the actual target.
+  if (restored === null || (turnId && IMPORTED_TURN.test(turnId) && restored !== body)) return;
+  const prefix = original.slice(0, original.length - request.length);
   return parts.map((part) => {
     if (part.type !== "text") return part;
-    const original = part.text as string;
-    const files = envelope(original);
-    const prefix = files ? original.slice(0, original.length - files.request.length) : "";
     return { ...part, text: prefix + text, text_elements: [] };
   });
 }
@@ -378,5 +398,7 @@ export function editableQueuedInput(content: unknown): EditableQueuedInput | und
     });
   }
 
+  // Shared by the edit affordance and the final check before removing the queued item.
+  if (restoreDelegationMentionCarriersForEdit(splitAnnotatedMessage(text).body) === null) return;
   return { text, attachments };
 }

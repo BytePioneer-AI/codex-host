@@ -1,4 +1,5 @@
 import { basename, win32 } from "node:path";
+import { stripDelegationMentionFooter, stripDelegationMentions } from "@codexhost/shared-contracts";
 import { nativePreviewText } from "./native-user-input.ts";
 
 /**
@@ -15,8 +16,10 @@ export function threadListTitle(row: {
 }): string {
   const name = row.name?.trim();
   if (name) return name;
-  const preview = nativePreviewText(row.preview ?? "")
-    .replace(/\s+/gu, " ")
+  const preview = stripDelegationMentions(
+    stripDelegationMentionFooter(nativePreviewText(row.preview ?? "")),
+  )
+    .text.replace(/\s+/gu, " ")
     .trim();
   if (preview) {
     const characters = Array.from(preview);

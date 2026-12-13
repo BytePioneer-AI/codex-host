@@ -71,7 +71,9 @@ export function registerHarnessDiscovery(ctx: Context): void {
     );
   };
   const isDirectCommand = (command: HarnessCommandDescriptor) =>
-    command.argumentMode === "none" || command.invocation === "/compact";
+    command.argumentMode === "none" ||
+    command.invocation === "/compact" ||
+    command.invocation === "/compress";
   const supported = (id: SessionId) => {
     const row = ctx.sessions.list.getSnapshot().byId[id];
     if (!row || ctx.sessions.subagentAddress(id) !== undefined) return false;

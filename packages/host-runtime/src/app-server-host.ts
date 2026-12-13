@@ -8781,7 +8781,7 @@ export class AppServerHost {
       request,
       () =>
         this.#executeResolvedThreadCommand(request, resolution.thread, {
-          select: ({ invocation }) => invocation === "/compact",
+          select: ({ invocation }) => invocation === "/compact" || invocation === "/compress",
           missing: {
             code: -32076,
             message: `External Thread does not support ${request.method}`,
@@ -8880,7 +8880,8 @@ export class AppServerHost {
       );
     }
     const turnId = requestedTurnId ?? hostTurnIdSchema.parse(randomUUID());
-    const manualCompaction = descriptor.invocation === "/compact";
+    const manualCompaction =
+      descriptor.invocation === "/compact" || descriptor.invocation === "/compress";
     const argumentText = typeof arguments_?.text === "string" ? arguments_.text.trim() : "";
     const startedAtMs = Date.now();
     const projection: ProjectedTurn = {

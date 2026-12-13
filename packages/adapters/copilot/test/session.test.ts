@@ -58,6 +58,15 @@ function fixtureClient() {
       },
       usage: { getMetrics: vi.fn(async () => ({})) },
       tasks: { list: vi.fn(async () => ({ tasks: [] as Array<{ status: string }> })) },
+      history: {
+        compact: vi.fn(async () => ({
+          success: true,
+          tokensRemoved: 80_000,
+          messagesRemoved: 12,
+          contextWindow: { tokenLimit: 128_000, currentTokens: 24_000, messagesLength: 4 },
+        })),
+        abortManualCompaction: vi.fn(async () => ({ aborted: true })),
+      },
     },
   };
   return {
@@ -985,6 +994,105 @@ describe("Copilot public Session lifecycle (synthetic races)", () => {
     } finally {
       await session.close();
       vi.useRealTimers();
+    }
+  });
+
+  it("exposes /compact and runs native session.rpc.history.compact with context update and cancellation", async () => {
+    const adapter = new CopilotAdapter({});
+    expect(adapter.commandCatalog.commands).toMatchObject([
+      { id: "copilot.compact", invocation: "/compact", argumentMode: "text" },
+    ]);
+
+    const { session, outputs, consume } = open();
+    try {
+      const catalog = await session.commands.list();
+      expect(catalog).toMatchObject({
+        ok: true,
+        value: { commands: [{ id: "copilot.compact", invocation: "/compact" }] },
+      });
+
+      const compactTurn = hostTurnIdSchema.parse("copilot-compact-1");
+      client.native.rpc.history.compact.mockImplementationOnce(async () => {
+        emit(event("session.compaction_start", { trigger: "manual" }));
+        emit(event("session.compaction_complete", { success: true }));
+        return {
+          success: true,
+          tokensRemoved: 90_000,
+          messagesRemoved: 14,
+          contextWindow: { tokenLimit: 128_000, currentTokens: 22_000, messagesLength: 3 },
+        };
+      });
+      const started = await session.commands.execute({
+        turnId: compactTurn,
+        commandId: "copilot.compact",
+        arguments: { text: "keep architecture decisions" },
+      });
+      expect(started).toEqual({ ok: true, value: { turnId: compactTurn } });
+      await vi.waitFor(() => expect(terminal(outputs)).toHaveLength(1));
+
+      expect(client.native.rpc.history.compact).toHaveBeenCalledWith({
+        customInstructions: "keep architecture decisions",
+        trigger: "manual",
+      });
+      expect(terminal(outputs)[0]).toMatchObject({
+        turnId: compactTurn,
+        outcome: { status: "succeeded" },
+      });
+      expect(
+        outputs.filter(
+          (o) =>
+            o.kind === "event" &&
+            o.event.type === "item.completed" &&
+            o.event.snapshot.item.type === "contextCompaction",
+        ),
+      ).toHaveLength(1);
+      expect(
+        outputs.some(
+          (o) =>
+            o.kind === "event" &&
+            o.event.type === "session.usage.changed" &&
+            o.event.usage?.contextUsedTokens === 22_000 &&
+            o.event.usage?.contextWindowTokens === 128_000,
+        ),
+      ).toBe(true);
+
+      expect(
+        await session.commands.execute({
+          turnId: hostTurnIdSchema.parse("bad-cmd"),
+          commandId: "copilot.unknown",
+        }),
+      ).toMatchObject({ ok: false, error: { code: "unsupported" } });
+
+      const deferred = Promise.withResolvers<{
+        success: boolean;
+        tokensRemoved: number;
+        messagesRemoved: number;
+      }>();
+      client.native.rpc.history.compact.mockImplementationOnce(() => deferred.promise);
+      const cancelTurn = hostTurnIdSchema.parse("copilot-compact-2");
+      expect(
+        await session.commands.execute({ turnId: cancelTurn, commandId: "copilot.compact" }),
+      ).toEqual({ ok: true, value: { turnId: cancelTurn } });
+      expect(
+        await session.commands.execute({
+          turnId: hostTurnIdSchema.parse("busy-compact"),
+          commandId: "copilot.compact",
+        }),
+      ).toMatchObject({ ok: false, error: { code: "sessionBusy" } });
+      expect(await session.execute({ type: "turn.cancel", turnId: cancelTurn })).toEqual({
+        ok: true,
+        value: { cancellationRequested: true },
+      });
+      expect(client.native.rpc.history.abortManualCompaction).toHaveBeenCalledOnce();
+      deferred.resolve({ success: false, tokensRemoved: 0, messagesRemoved: 0 });
+      await vi.waitFor(() => expect(terminal(outputs)).toHaveLength(2));
+      expect(terminal(outputs)[1]).toMatchObject({
+        turnId: cancelTurn,
+        outcome: { status: "cancelled" },
+      });
+    } finally {
+      await session.close();
+      await consume;
     }
   });
 });

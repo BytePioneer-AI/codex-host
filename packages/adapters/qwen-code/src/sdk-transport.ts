@@ -59,7 +59,8 @@ export type QwenCodeTransportEvent =
       rawOutput?: unknown;
       status?: "completed" | "failed";
     }
-  | { type: "usage"; metadata: Record<string, unknown> };
+  | { type: "usage"; metadata: Record<string, unknown> }
+  | { type: "compaction.boundary"; preTokens?: number };
 
 export interface QwenCodePermissionRequest {
   toolName: string;
@@ -457,6 +458,19 @@ export class QwenCodeSdkTransport {
   #message(message: SDKMessage): void {
     if (isSDKSystemMessage(message)) {
       if (message.model) this.#modelId = message.model;
+      if (
+        this.#active &&
+        (message.subtype === "compact_boundary" || message.compact_metadata !== undefined)
+      ) {
+        const preTokens =
+          typeof message.compact_metadata?.pre_tokens === "number"
+            ? message.compact_metadata.pre_tokens
+            : undefined;
+        this.#active.onEvent({
+          type: "compaction.boundary",
+          ...(preTokens !== undefined ? { preTokens } : {}),
+        });
+      }
       return;
     }
     if (isSDKResultMessage(message)) {

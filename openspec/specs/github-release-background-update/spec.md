@@ -45,7 +45,7 @@ The update capability SHALL read strict packaged distribution metadata and resol
 - **THEN** automatic update SHALL fail before download or process shutdown
 
 ### Requirement: Installer preparation reports bounded download progress
-The Host and Update Manager SHALL persist a `downloading` status for installer artifacts with nonnegative `downloadedBytes` and a positive `totalBytes` derived from the verified GitHub asset size, and SHALL also report `npmDownload` progress when an interactive npm prefetch is active. Renderer SHALL be able to read that status and display progress while preparation is active. Download completion SHALL be followed by the existing size and SHA-256 verification before the operation becomes `prepared` and before the Launcher stops the managed Desktop.
+The Host and Update Manager SHALL persist a `downloading` status for installer artifacts with nonnegative `downloadedBytes` and a positive `totalBytes` derived from the selected asset's verified size, and SHALL also report `npmDownload` progress when an interactive npm prefetch is active. Renderer SHALL be able to read that status and display progress while preparation is active. Download completion SHALL be followed by the existing size and SHA-256 verification before the operation becomes `prepared` and before the Launcher stops the managed Desktop.
 
 #### Scenario: macOS DMG download is active
 - **WHEN** a verified macOS Release asset is being downloaded

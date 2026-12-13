@@ -298,6 +298,7 @@ async function downloadSingleCandidate(
   const attemptController = new AbortController();
   const unlink = linkAbortSignal(options.signal, attemptController);
   let file: Awaited<ReturnType<typeof open>> | null = null;
+  let createdDestination = false;
   let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
 
   try {
@@ -326,7 +327,13 @@ async function downloadSingleCandidate(
       );
     }
 
-    file = await open(destination, "wx", 0o600);
+    try {
+      file = await open(destination, "wx", 0o600);
+      createdDestination = true;
+    } catch (openError) {
+      await response.body.cancel().catch(() => undefined);
+      throw openError;
+    }
     reader = response.body.getReader();
     const hash = createHash("sha256");
     let bytes = 0;
@@ -384,7 +391,9 @@ async function downloadSingleCandidate(
       await file.close().catch(() => undefined);
       file = null;
     }
-    await rm(destination, { force: true }).catch(() => undefined);
+    if (createdDestination) {
+      await rm(destination, { force: true }).catch(() => undefined);
+    }
     throw error;
   } finally {
     unlink();
@@ -423,7 +432,15 @@ export async function downloadArtifact(
       });
     } catch (error) {
       lastError = error;
-      if (options.signal?.aborted) throw error;
+      if (
+        options.signal?.aborted ||
+        (typeof error === "object" &&
+          error !== null &&
+          "code" in error &&
+          (error as { code?: unknown }).code === "EEXIST")
+      ) {
+        throw error;
+      }
     }
   }
   throw lastError instanceof Error

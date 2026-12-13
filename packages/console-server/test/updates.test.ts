@@ -303,6 +303,43 @@ describe("console updates", () => {
     expect(started.status).toMatchObject({ version: "1.2.0", installation: "npm" });
   });
 
+  it("still falls back to the npm registry when GitHub fails and lagging CNB returns installed version", async () => {
+    const { target, environment } = await npmLayout();
+    discovery.cli.mockResolvedValue(null);
+    discovery.http.mockRejectedValueOnce(
+      new Error("GitHub latest Release request failed with HTTP 403"),
+    );
+    discovery.cnb.mockResolvedValueOnce({
+      version: "1.0.0",
+      tagName: "v1.0.0",
+      publishedAt: "2026-12-13T00:00:00.000Z",
+      releaseNotes: "Lagging CNB 1.0.0",
+      releaseNotesUrl: "https://github.com/BytePioneer-AI/codex-host/releases/tag/v1.0.0",
+      assets: [],
+    });
+    npmRegistry.latest.mockImplementationOnce((nodePath, npmCliPath) =>
+      npmRegistry.realLatest!(nodePath, npmCliPath, async () => ({
+        code: 0,
+        stdout: "1.1.0\n",
+        stderr: "",
+      })),
+    );
+    const updates = createConsoleUpdates({
+      onHandedOff: vi.fn(),
+      environment,
+      stateDirectory: path.join(root, "state"),
+    });
+    const result = await updates.check(target);
+    expect(updateCheckResultSchema.parse(result)).toMatchObject({
+      currentVersion: "1.0.0",
+      installation: "npm",
+      latestVersion: "1.1.0",
+      updateAvailable: true,
+      installationAvailable: true,
+      error: null,
+    });
+  });
+
   it("falls back to the npm registry when GitHub Release discovery fails", async () => {
     const { target, environment } = await npmLayout();
     npmRegistry.latest.mockImplementationOnce((nodePath, npmCliPath) =>

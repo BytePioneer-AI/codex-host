@@ -152,10 +152,9 @@ export function createHostUpdateCoordinator(
     signal?: AbortSignal,
   ): Promise<CodexhostLatestRelease> => {
     if (options.fetchLatest) return options.fetchLatest(signal);
-    const timeoutSignal = AbortSignal.timeout(15_000);
-    const requestSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
     return fetchLatestRelease({
-      signal: requestSignal,
+      timeoutMs: 15_000,
+      ...(signal ? { signal } : {}),
       ...(currentVersion ? { currentVersion } : {}),
       fetchGitHub: async (githubSignal) => {
         const authenticated = await fetchLatestGitHubReleaseWithGitHubCli({
@@ -196,6 +195,35 @@ export function createHostUpdateCoordinator(
     const fallback = await fetchLatestNpmRelease(npm.nodePath, npm.npmCliPath);
     if (!fallback) throw error;
     return fallback;
+  };
+
+  /**
+   * For npm installations, when GitHub failed/timed out and a lagging CNB mirror reports
+   * a version <= the installed version, still consult the npm registry so a newer npm
+   * release is not masked by CNB lag.
+   */
+  const resolveReleaseForContext = async (
+    context: InstalledUpdateContext,
+    baselineVersion: string,
+    signal?: AbortSignal,
+  ): Promise<CodexhostLatestRelease> => {
+    const release = await fetchLatest(baselineVersion, signal).catch((error) =>
+      npmFallbackRelease(context, error, signal),
+    );
+    if (
+      signal?.aborted ||
+      context.installation.kind !== "npm" ||
+      !release.githubDiscoveryError ||
+      compareSemanticVersions(context.metadata.version, release.version) < 0
+    ) {
+      return release;
+    }
+    const npm = context.installation.options;
+    const fallback = await fetchLatestNpmRelease(npm.nodePath, npm.npmCliPath).catch(() => null);
+    if (fallback && compareSemanticVersions(release.version, fallback.version) < 0) {
+      return fallback;
+    }
+    return release;
   };
 
   let candidate: CodexhostLatestRelease | null = null;
@@ -483,8 +511,10 @@ export function createHostUpdateCoordinator(
         if (await isUpdateOperationActive(context.common.stateDirectory)) {
           return;
         }
-        const release = await fetchLatest(context.metadata.version, backgroundAbort.signal).catch(
-          (error) => npmFallbackRelease(context, error, backgroundAbort.signal),
+        const release = await resolveReleaseForContext(
+          context,
+          context.metadata.version,
+          backgroundAbort.signal,
         );
         if (disposed) return;
         candidate = release;
@@ -598,9 +628,7 @@ export function createHostUpdateCoordinator(
       }
       const status = await latestStatus(context);
       try {
-        const release = await fetchLatest(context.metadata.version, signal).catch((error) =>
-          npmFallbackRelease(context, error, signal),
-        );
+        const release = await resolveReleaseForContext(context, context.metadata.version, signal);
         candidate = release;
         const updateAvailable =
           compareSemanticVersions(context.metadata.version, release.version) < 0;
@@ -677,8 +705,9 @@ export function createHostUpdateCoordinator(
       });
 
       try {
-        const release = await fetchLatest(candidate?.version ?? context.metadata.version).catch(
-          (error) => npmFallbackRelease(context, error),
+        const release = await resolveReleaseForContext(
+          context,
+          candidate?.version ?? context.metadata.version,
         );
         if (
           compareSemanticVersions(context.metadata.version, release.version) >= 0 ||

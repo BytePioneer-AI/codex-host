@@ -253,7 +253,66 @@ describe("CNB manifest parsing and dual-source version discovery", () => {
     ).toThrow("invalid");
   });
 
-  it("lets CNB win immediately when CNB returns a strictly newer version than currentVersion and aborts GitHub", async () => {
+  it("symmetrically waits within freshnessWaitMs when CNB responds first so check and start converge on the highest version", async () => {
+    const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url === CODEXHOST_CNB_LATEST_MANIFEST_URL) {
+        return new Response(JSON.stringify(cnbManifest({ tagName: "v1.2.5", version: "1.2.5" })), {
+          status: 200,
+        });
+      }
+      if (url === CODEXHOST_LATEST_RELEASE_URL) {
+        await new Promise((resolve) => setTimeout(resolve, 35));
+        return new Response(JSON.stringify(githubReleasePayload("1.3.0")), { status: 200 });
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    }) as unknown as typeof fetch;
+
+    const release = await fetchLatestRelease({
+      fetch: fetchImpl,
+      currentVersion: "1.2.0",
+      freshnessWaitMs: 400,
+    });
+    expect(release.version).toBe("1.3.0");
+    expect(release.discoverySource).toBe("github");
+    expect(release.githubDiscoveryError).toBeUndefined();
+    expect(release.assets[0]?.alternateDownloadUrls).toEqual([
+      "https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
+    ]);
+  });
+
+  it("symmetrically waits for CNB when GitHub responds first with an older version", async () => {
+    const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url === CODEXHOST_LATEST_RELEASE_URL) {
+        return new Response(JSON.stringify(githubReleasePayload("1.2.0")), { status: 200 });
+      }
+      if (url === CODEXHOST_CNB_LATEST_MANIFEST_URL) {
+        await new Promise((resolve) => setTimeout(resolve, 35));
+        return new Response(JSON.stringify(cnbManifest({ tagName: "v1.3.0", version: "1.3.0" })), {
+          status: 200,
+        });
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    }) as unknown as typeof fetch;
+
+    const release = await fetchLatestRelease({
+      fetch: fetchImpl,
+      currentVersion: "1.2.0",
+      freshnessWaitMs: 400,
+    });
+    expect(release.version).toBe("1.3.0");
+    expect(release.discoverySource).toBe("cnb");
+    expect(release.githubDiscoveryError).toBeUndefined();
+    expect(release.assets[0]?.downloadUrl).toBe(
+      "https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
+    );
+    expect(release.assets[0]?.alternateDownloadUrls).toEqual([
+      "https://github.com/BytePioneer-AI/codex-host/releases/download/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
+    ]);
+  });
+
+  it("returns CNB and aborts hanging GitHub once freshnessWaitMs elapses", async () => {
     let githubAborted = false;
     const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input);
@@ -271,21 +330,57 @@ describe("CNB manifest parsing and dual-source version discovery", () => {
       throw new Error(`unexpected URL: ${url}`);
     }) as unknown as typeof fetch;
 
-    const started = Date.now();
     const release = await fetchLatestRelease({
       fetch: fetchImpl,
       currentVersion: "1.2.0",
-      freshnessWaitMs: 5_000,
+      freshnessWaitMs: 60,
     });
-    expect(Date.now() - started).toBeLessThan(1_000);
     expect(githubAborted).toBe(true);
     expect(release.version).toBe("1.3.0");
+    expect(release.discoverySource).toBe("cnb");
+    expect(release.githubDiscoveryError).toBeTruthy();
     expect(release.assets[0]?.downloadUrl).toBe(
       "https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
     );
     expect(release.assets[0]?.alternateDownloadUrls).toEqual([
       "https://github.com/BytePioneer-AI/codex-host/releases/download/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
     ]);
+  });
+
+  it("preserves an already-received CNB candidate when overall timeoutMs fires, while still honoring user cancellation", async () => {
+    const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url === CODEXHOST_CNB_LATEST_MANIFEST_URL) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return new Response(JSON.stringify(cnbManifest()), { status: 200 });
+      }
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          reject(init.signal?.reason ?? new DOMException("Aborted", "AbortError"));
+        });
+      });
+    }) as unknown as typeof fetch;
+
+    // Overall timeoutMs (60ms) fires during the 500ms freshness window after CNB already resolved at 20ms.
+    const timedRelease = await fetchLatestRelease({
+      fetch: fetchImpl,
+      timeoutMs: 60,
+      freshnessWaitMs: 500,
+    });
+    expect(timedRelease.version).toBe("1.3.0");
+    expect(timedRelease.discoverySource).toBe("cnb");
+    expect(timedRelease.githubDiscoveryError).toBeTruthy();
+
+    // Caller-initiated AbortController abort during the wait MUST reject instead of returning CNB.
+    const userAbort = new AbortController();
+    setTimeout(() => userAbort.abort(), 50);
+    await expect(
+      fetchLatestRelease({
+        fetch: fetchImpl,
+        signal: userAbort.signal,
+        freshnessWaitMs: 500,
+      }),
+    ).rejects.toMatchObject({ name: "AbortError" });
   });
 
   it("waits for the GitHub freshness window when CNB returns a version equal to or older than currentVersion", async () => {
@@ -613,6 +708,37 @@ describe("concurrent speed-racing download and automatic fallback", () => {
     expect(attemptedHosts).toEqual(["github.com", "cnb.cool"]);
     expect(result).toEqual({ bytes: payload.length, finalUrl: cnbUrl });
     expect(await readFile(destination)).toEqual(payload);
+  });
+
+  it("preserves an existing destination file and does not fall back on EEXIST", async () => {
+    const root = await temporaryDirectory();
+    const destination = path.join(root, "already-exists.dmg");
+    const existingContent = Buffer.from("do-not-delete-me");
+    await writeFile(destination, existingContent);
+
+    const payload = Buffer.from("new-download-payload");
+    const fullDownloads: string[] = [];
+    const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const range = new Headers(init?.headers).get("range");
+      if (range === "bytes=0-0") {
+        return new Response(payload.subarray(0, 1), { status: 206 });
+      }
+      fullDownloads.push(url);
+      return new Response(payload, { status: 200 });
+    }) as unknown as typeof fetch;
+
+    await expect(
+      downloadArtifact(
+        { url: ghUrl, alternateUrls: [cnbUrl], sha256: sha256(payload), size: payload.length },
+        destination,
+        undefined,
+        { fetch: fetchImpl, probeTimeoutMs: 200, stallTimeoutMs: 200 },
+      ),
+    ).rejects.toMatchObject({ code: "EEXIST" });
+
+    expect(fullDownloads).toHaveLength(1);
+    expect(await readFile(destination)).toEqual(existingContent);
   });
 
   it("removes the temporary file when every candidate fails", async () => {

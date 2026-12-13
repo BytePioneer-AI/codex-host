@@ -52,16 +52,29 @@ export interface RaceReleaseDiscoveryOptions<T> {
   fetchGitHub: (signal: AbortSignal) => Promise<T>;
   fetchCnb?: (signal: AbortSignal) => Promise<T>;
   getVersion: (value: T) => string;
+  /** Retained for caller compatibility; symmetric discovery waits up to `freshnessWaitMs` for the second source. */
   currentVersion?: string | null;
+  /** Caller-initiated cancellation signal. Aborting this rejects immediately. */
   signal?: AbortSignal;
-  /** Wait window (ms) for GitHub when CNB responds first without a strictly newer version. */
+  /** Overall discovery deadline (ms). Reaching this deadline preserves an already-received valid candidate. */
+  timeoutMs?: number;
+  /** Wait window (ms) for the second source after the first succeeds (default 1500ms). */
   freshnessWaitMs?: number;
+}
+
+export interface RaceReleaseDiscoveryResult<T> {
+  readonly value: T;
+  readonly source: "github" | "cnb";
+  readonly githubError?: unknown;
 }
 
 export interface LatestReleaseFetchOptions {
   fetch?: typeof fetch;
+  /** Caller-initiated cancellation signal. */
   signal?: AbortSignal;
-  /** Current installed SemVer; enables immediate CNB win when CNB advertises a strictly newer version. */
+  /** Overall discovery deadline (ms); never discards an already-received valid candidate. */
+  timeoutMs?: number;
+  /** Current installed SemVer (retained for compatibility). */
   currentVersion?: string | null;
   /** Target GitHub repository (`owner/repo`). Non-official repos disable CNB unless `cnbMirror` is set. */
   githubRepo?: string;
@@ -74,7 +87,7 @@ export interface LatestReleaseFetchOptions {
   etag?: string | null;
   cachedRelease?: CodexhostLatestRelease | null;
   onEtag?(etag: string | null): void;
-  /** Maximum wait (ms) for GitHub when CNB responds first with a version <= currentVersion (default 1500ms). */
+  /** Wait window (ms) for the second source after the first succeeds (default 1500ms). */
   freshnessWaitMs?: number;
 }
 
@@ -243,30 +256,86 @@ function normalizeOptionalSemver(value: string | null | undefined): string | nul
   return SEMVER_PATTERN.test(trimmed) ? trimmed : null;
 }
 
+function isTimeoutReason(reason: unknown): boolean {
+  return (
+    typeof reason === "object" &&
+    reason !== null &&
+    "name" in reason &&
+    (reason as { name?: unknown }).name === "TimeoutError"
+  );
+}
+
+function createTimeoutError(timeoutMs: number): Error {
+  return new DOMException(`Release discovery timed out after ${timeoutMs}ms`, "TimeoutError");
+}
+
+function errorSummary(error: unknown): string {
+  return (error instanceof Error ? error.message : String(error)).slice(0, 500);
+}
+
 /**
- * Races GitHub and CNB release discovery with freshness protection:
- * - GitHub wins immediately when it resolves first.
- * - When CNB resolves first with a version strictly newer than `currentVersion`, CNB wins immediately.
- * - When CNB resolves first with a version <= `currentVersion` (or `currentVersion` is unknown),
- *   waits up to `freshnessWaitMs` for GitHub so a fresh release not yet mirrored to CNB is not missed.
- * - Failure of either source falls back seamlessly to the other.
+ * Symmetrically races GitHub and CNB release discovery:
+ * - Whichever source succeeds first, waits up to `freshnessWaitMs` for the other source
+ *   to settle so `check()` and `start()` converge to the highest SemVer across both sources
+ *   (breaking ties in favor of GitHub).
+ * - Failure or timeout of either source falls back seamlessly to the other, recording
+ *   `githubError` whenever the returned candidate came solely from CNB.
+ * - Distinguishes overall `timeoutMs` (and `TimeoutError` signals) from user cancellation:
+ *   an already-received valid candidate is returned if the deadline expires while waiting
+ *   for the second source, whereas user cancellation always rejects immediately.
  */
-export async function raceReleaseDiscovery<T>(options: RaceReleaseDiscoveryOptions<T>): Promise<T> {
+export async function raceReleaseDiscoveryDetailed<T>(
+  options: RaceReleaseDiscoveryOptions<T>,
+): Promise<RaceReleaseDiscoveryResult<T>> {
   options.signal?.throwIfAborted();
   const githubController = new AbortController();
   const unlinkGitHub = linkAbortSignal(options.signal, githubController);
+  const cnbController = options.fetchCnb ? new AbortController() : null;
+  const unlinkCnb = cnbController
+    ? linkAbortSignal(options.signal, cnbController)
+    : () => undefined;
 
-  if (!options.fetchCnb) {
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+  let deadlineError: Error | null = null;
+  const onDeadlineListeners: Array<() => void> = [];
+
+  if (options.timeoutMs !== undefined && Number.isFinite(options.timeoutMs)) {
+    const ms = Math.max(1, options.timeoutMs);
+    deadlineTimer = setTimeout(() => {
+      deadlineError = createTimeoutError(ms);
+      githubController.abort(deadlineError);
+      cnbController?.abort(deadlineError);
+      for (const listener of onDeadlineListeners.splice(0)) listener();
+    }, ms);
+    deadlineTimer.unref?.();
+  }
+
+  const isUserAborted = (): boolean =>
+    Boolean(options.signal?.aborted && !isTimeoutReason(options.signal.reason));
+
+  const isTimedOut = (): boolean =>
+    Boolean(
+      deadlineError !== null || (options.signal?.aborted && isTimeoutReason(options.signal.reason)),
+    );
+
+  const cleanupTimersAndLinks = (): void => {
+    if (deadlineTimer !== undefined) {
+      clearTimeout(deadlineTimer);
+      deadlineTimer = undefined;
+    }
+    unlinkGitHub();
+    unlinkCnb();
+  };
+
+  if (!options.fetchCnb || !cnbController) {
     try {
-      return await options.fetchGitHub(githubController.signal);
+      const value = await options.fetchGitHub(githubController.signal);
+      return { value, source: "github" };
     } finally {
-      unlinkGitHub();
+      cleanupTimersAndLinks();
     }
   }
 
-  const cnbController = new AbortController();
-  const unlinkCnb = linkAbortSignal(options.signal, cnbController);
-  const currentVersion = normalizeOptionalSemver(options.currentVersion);
   const freshnessWaitMs = Math.max(0, options.freshnessWaitMs ?? DEFAULT_FRESHNESS_WAIT_MS);
 
   type Outcome = { ok: true; value: T } | { ok: false; error: unknown };
@@ -287,8 +356,18 @@ export async function raceReleaseDiscovery<T>(options: RaceReleaseDiscoveryOptio
       clearTimeout(freshnessTimer);
       freshnessTimer = undefined;
     }
-    unlinkGitHub();
-    unlinkCnb();
+    cleanupTimersAndLinks();
+  };
+
+  const pickBest = (ghValue: T, cnbValue: T): RaceReleaseDiscoveryResult<T> => {
+    const ghVersion = normalizeOptionalSemver(options.getVersion(ghValue));
+    const cnbVersion = normalizeOptionalSemver(options.getVersion(cnbValue));
+    if (ghVersion !== null && cnbVersion !== null) {
+      return compareSemanticVersions(ghVersion, cnbVersion) >= 0
+        ? { value: ghValue, source: "github" }
+        : { value: cnbValue, source: "cnb" };
+    }
+    return { value: ghValue, source: "github" };
   };
 
   try {
@@ -297,76 +376,136 @@ export async function raceReleaseDiscovery<T>(options: RaceReleaseDiscoveryOptio
       cnbPromise.then((outcome) => ({ source: "cnb" as const, outcome })),
     ]);
 
-    if (first.source === "github") {
-      if (first.outcome.ok) {
-        cnbController.abort();
-        return first.outcome.value;
-      }
-      if (options.signal?.aborted) {
-        cnbController.abort();
-        throw first.outcome.error;
-      }
-      const cnbOutcome = await cnbPromise;
-      if (cnbOutcome.ok) return cnbOutcome.value;
-      throw first.outcome.error;
-    }
-
-    // CNB settled first.
     if (!first.outcome.ok) {
+      const otherController = first.source === "github" ? cnbController : githubController;
+      const otherPromise = first.source === "github" ? cnbPromise : githubPromise;
+      const otherSource = first.source === "github" ? ("cnb" as const) : ("github" as const);
+      if (isUserAborted()) {
+        otherController.abort(options.signal?.reason);
+        throw options.signal?.reason ?? first.outcome.error;
+      }
+      const otherOutcome = await otherPromise;
+      if (otherOutcome.ok) {
+        return {
+          value: otherOutcome.value,
+          source: otherSource,
+          ...(first.source === "github" ? { githubError: first.outcome.error } : {}),
+        };
+      }
+      if (isUserAborted()) {
+        throw options.signal?.reason ?? first.outcome.error;
+      }
+      throw first.source === "github" ? first.outcome.error : otherOutcome.error;
+    }
+
+    const firstValue = first.outcome.value;
+    const otherController = first.source === "github" ? cnbController : githubController;
+    const otherPromise = first.source === "github" ? cnbPromise : githubPromise;
+
+    if (freshnessWaitMs === 0 || isTimedOut()) {
+      otherController.abort();
+      return {
+        value: firstValue,
+        source: first.source,
+        ...(first.source === "cnb"
+          ? {
+              githubError:
+                deadlineError ??
+                (options.signal?.aborted ? options.signal.reason : undefined) ??
+                createTimeoutError(freshnessWaitMs),
+            }
+          : {}),
+      };
+    }
+
+    const waitSecond = await new Promise<
+      | { kind: "settled"; outcome: Outcome }
+      | { kind: "timeout" }
+      | { kind: "user-abort"; reason: unknown }
+    >((resolve) => {
+      let done = false;
+      const finish = (
+        result:
+          | { kind: "settled"; outcome: Outcome }
+          | { kind: "timeout" }
+          | { kind: "user-abort"; reason: unknown },
+      ): void => {
+        if (done) return;
+        done = true;
+        if (freshnessTimer !== undefined) {
+          clearTimeout(freshnessTimer);
+          freshnessTimer = undefined;
+        }
+        options.signal?.removeEventListener("abort", onSignalAbort);
+        resolve(result);
+      };
+
+      const onSignalAbort = (): void => {
+        if (isTimeoutReason(options.signal?.reason)) {
+          finish({ kind: "timeout" });
+        } else {
+          finish({ kind: "user-abort", reason: options.signal?.reason });
+        }
+      };
+
       if (options.signal?.aborted) {
-        githubController.abort();
-        throw first.outcome.error;
+        onSignalAbort();
+        return;
       }
-      const ghOutcome = await githubPromise;
-      if (ghOutcome.ok) return ghOutcome.value;
-      throw ghOutcome.error;
+      options.signal?.addEventListener("abort", onSignalAbort, { once: true });
+      onDeadlineListeners.push(() => finish({ kind: "timeout" }));
+
+      freshnessTimer = setTimeout(() => {
+        finish({ kind: "timeout" });
+      }, freshnessWaitMs);
+      freshnessTimer.unref?.();
+
+      void otherPromise.then((outcome) => {
+        finish({ kind: "settled", outcome });
+      });
+    });
+
+    if (waitSecond.kind === "user-abort") {
+      otherController.abort(waitSecond.reason);
+      throw waitSecond.reason ?? new DOMException("Aborted", "AbortError");
     }
 
-    const cnbValue = first.outcome.value;
-    const cnbVersion = normalizeOptionalSemver(options.getVersion(cnbValue));
-    if (
-      currentVersion !== null &&
-      cnbVersion !== null &&
-      compareSemanticVersions(currentVersion, cnbVersion) < 0
-    ) {
-      githubController.abort();
-      return cnbValue;
+    if (waitSecond.kind === "timeout") {
+      const timeoutErr =
+        deadlineError ??
+        (options.signal?.aborted ? options.signal.reason : undefined) ??
+        createTimeoutError(freshnessWaitMs);
+      otherController.abort(timeoutErr);
+      return {
+        value: firstValue,
+        source: first.source,
+        ...(first.source === "cnb" ? { githubError: timeoutErr } : {}),
+      };
     }
 
-    if (freshnessWaitMs === 0) {
-      githubController.abort();
-      return cnbValue;
+    if (waitSecond.outcome.ok) {
+      return first.source === "github"
+        ? pickBest(firstValue, waitSecond.outcome.value)
+        : pickBest(waitSecond.outcome.value, firstValue);
     }
 
-    const delayedGitHub = await Promise.race([
-      githubPromise.then((outcome) => ({ timedOut: false as const, outcome })),
-      new Promise<{ timedOut: true }>((resolve) => {
-        freshnessTimer = setTimeout(() => resolve({ timedOut: true }), freshnessWaitMs);
-        freshnessTimer.unref?.();
-      }),
-    ]);
-
-    if (delayedGitHub.timedOut) {
-      githubController.abort();
-      return cnbValue;
+    if (isUserAborted()) {
+      throw options.signal?.reason ?? waitSecond.outcome.error;
     }
 
-    if (delayedGitHub.outcome.ok) {
-      const ghValue = delayedGitHub.outcome.value;
-      const ghVersion = normalizeOptionalSemver(options.getVersion(ghValue));
-      if (ghVersion !== null && cnbVersion !== null) {
-        return compareSemanticVersions(ghVersion, cnbVersion) >= 0 ? ghValue : cnbValue;
-      }
-      return ghValue;
-    }
-
-    if (options.signal?.aborted) {
-      throw options.signal.reason ?? delayedGitHub.outcome.error;
-    }
-    return cnbValue;
+    return {
+      value: firstValue,
+      source: first.source,
+      ...(first.source === "cnb" ? { githubError: waitSecond.outcome.error } : {}),
+    };
   } finally {
     cleanup();
   }
+}
+
+export async function raceReleaseDiscovery<T>(options: RaceReleaseDiscoveryOptions<T>): Promise<T> {
+  const result = await raceReleaseDiscoveryDetailed(options);
+  return result.value;
 }
 
 export async function fetchLatestRelease(
@@ -403,10 +542,15 @@ export async function fetchLatestRelease(
   };
 
   if (!cnbEnabled || cnbRepo === null) {
-    return raceReleaseDiscovery({
+    const result = await raceReleaseDiscoveryDetailed({
       fetchGitHub,
       getVersion: (release) => release.version,
       ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    });
+    return Object.freeze({
+      ...result.value,
+      discoverySource: result.source,
     });
   }
 
@@ -426,14 +570,22 @@ export async function fetchLatestRelease(
     });
   };
 
-  const discovered = await raceReleaseDiscovery({
+  const result = await raceReleaseDiscoveryDetailed({
     fetchGitHub,
     fetchCnb,
     getVersion: (release) => release.version,
     ...(options.currentVersion !== undefined ? { currentVersion: options.currentVersion } : {}),
     ...(options.signal ? { signal: options.signal } : {}),
+    ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
     ...(options.freshnessWaitMs !== undefined ? { freshnessWaitMs: options.freshnessWaitMs } : {}),
   });
 
-  return attachMirrorDownloadCandidates(discovered, { githubRepo, cnbRepo });
+  const enriched = attachMirrorDownloadCandidates(result.value, { githubRepo, cnbRepo });
+  return Object.freeze({
+    ...enriched,
+    discoverySource: result.source,
+    ...(result.githubError !== undefined
+      ? { githubDiscoveryError: errorSummary(result.githubError) }
+      : {}),
+  });
 }

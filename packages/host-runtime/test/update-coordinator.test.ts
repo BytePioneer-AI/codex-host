@@ -357,6 +357,68 @@ describe("Host update coordinator", () => {
     });
   });
 
+  it("converges check() and start() symmetrically even when GitHub returns an older version faster than CNB", async () => {
+    const fixture = await npmFixture();
+    // Installed = 1.2.2, GitHub = 1.2.2 (faster), CNB = 1.3.0 (slightly slower).
+    discovery.cli.mockResolvedValue(null);
+    discovery.http.mockResolvedValueOnce(release("1.2.2")).mockResolvedValueOnce(release("1.2.2"));
+    const slowCnb = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      return release("1.3.0");
+    };
+    discovery.cnb.mockImplementationOnce(slowCnb).mockImplementationOnce(slowCnb);
+
+    const coordinator = createHostUpdateCoordinator({
+      ...fixture,
+      platform: "darwin",
+      architecture: "arm64",
+    });
+
+    await expect(coordinator.check()).resolves.toMatchObject({
+      currentVersion: "1.2.2",
+      latestVersion: "1.3.0",
+      updateAvailable: true,
+      installationAvailable: true,
+    });
+
+    const started = await coordinator.start();
+    expect(started.status).toMatchObject({
+      version: "1.3.0",
+      installation: "npm",
+    });
+  });
+
+  it("still falls back to the npm registry when GitHub fails and a lagging CNB mirror returns installed version", async () => {
+    const fixture = await npmFixture();
+    discovery.cli.mockResolvedValue(null);
+    discovery.http.mockRejectedValue(
+      new Error("GitHub latest Release request failed with HTTP 403"),
+    );
+    discovery.cnb.mockResolvedValueOnce(release("1.2.2"));
+    npmRegistry.latest.mockImplementationOnce((nodePath, npmCliPath) =>
+      npmRegistry.realLatest!(nodePath, npmCliPath, async () => ({
+        code: 0,
+        stdout: "1.3.0\n",
+        stderr: "",
+      })),
+    );
+    const coordinator = createHostUpdateCoordinator({
+      ...fixture,
+      platform: "darwin",
+      architecture: "arm64",
+    });
+    const result = await coordinator.check();
+    expect(updateCheckResultSchema.parse(result)).toMatchObject({
+      currentVersion: "1.2.2",
+      installation: "npm",
+      latestVersion: "1.3.0",
+      updateAvailable: true,
+      installationAvailable: true,
+      error: null,
+    });
+    expect(npmRegistry.latest).toHaveBeenCalledOnce();
+  });
+
   it("does not fall back to the npm registry for native installations", async () => {
     const fixture = await macFixture();
     discovery.cli.mockResolvedValue(null);

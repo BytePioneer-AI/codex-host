@@ -36,11 +36,13 @@ export {
   fetchLatestRelease,
   parseCnbReleaseManifest,
   raceReleaseDiscovery,
+  raceReleaseDiscoveryDetailed,
   type CnbMirrorOptions,
   type CnbReleaseFetchOptions,
   type CnbReleaseParseOptions,
   type LatestReleaseFetchOptions,
   type RaceReleaseDiscoveryOptions,
+  type RaceReleaseDiscoveryResult,
 } from "./cnb-release.js";
 export {
   UPDATE_RUNTIME_ENV,

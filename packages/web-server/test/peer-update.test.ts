@@ -279,6 +279,63 @@ it("caches latest formal release across callers, reuses local update check, and 
     }) as typeof fetch,
   });
   assert.equal(await freshnessCache.resolve(), "0.46.0");
+
+  // 5. Monotonicity: once confirmed at 0.46.0, a later lagging CNB (0.45.0) while GitHub fails must not downgrade cache
+  //    and must retry after failureTtlMs (not full ttlMs).
+  let allowGitHub = true;
+  let monotonicAttempts = 0;
+  let monotonicNotifications = 0;
+  const monotonicCache = new PeerLatestReleaseCache({
+    now: () => currentTime,
+    ttlMs: 60_000,
+    failureTtlMs: 5_000,
+    freshnessWaitMs: 50,
+    onUpdated: () => {
+      monotonicNotifications += 1;
+    },
+    fetchImpl: (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes("api.github.com")) {
+        monotonicAttempts += 1;
+        if (!allowGitHub) throw new Error("GitHub temporarily unavailable");
+        return new Response(
+          JSON.stringify({
+            draft: false,
+            prerelease: false,
+            tag_name: "v0.46.0",
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          schemaVersion: 1,
+          tagName: "v0.45.0",
+          version: "0.45.0",
+          name: "codexhost 0.45.0",
+          body: "Lagging CNB",
+          publishedAt: "2026-12-13T00:00:00.000Z",
+          prerelease: false,
+          assets: [],
+        }),
+        { status: 200 },
+      );
+    }) as typeof fetch,
+  });
+
+  assert.equal(await monotonicCache.resolve(), "0.46.0");
+  assert.equal(monotonicNotifications, 1);
+
+  allowGitHub = false;
+  currentTime += 65_000;
+  assert.equal(await monotonicCache.resolve(), "0.46.0");
+  assert.equal(monotonicNotifications, 1);
+  assert.equal(monotonicAttempts, 2);
+
+  // Because the stale CNB downgrade was not recorded as a successful refresh, advancing past failureTtlMs triggers retry.
+  currentTime += 6_000;
+  assert.equal(await monotonicCache.resolve(), "0.46.0");
+  assert.equal(monotonicAttempts, 3);
 });
 
 it("enforces strict validation, active-task protection, and idempotency on /api/peer/v1/update", async (t) => {

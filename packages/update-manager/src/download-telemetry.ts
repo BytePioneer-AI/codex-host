@@ -232,8 +232,7 @@ function defaultDataDirectory(environment: NodeJS.ProcessEnv): string {
   if (environment.CODEXHOST_DATA_DIR?.trim()) {
     return path.resolve(environment.CODEXHOST_DATA_DIR.trim());
   }
-  const home = environment.HOME?.trim() || environment.USERPROFILE?.trim() || os.homedir();
-  return path.join(home, ".codexhost");
+  return path.join(os.homedir(), ".codexhost");
 }
 
 async function isTelemetryDisabledByLocalFile(dataDirectory: string): Promise<boolean> {

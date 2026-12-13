@@ -61,6 +61,10 @@ export interface CodexhostLatestRelease {
   releaseNotes: string | null;
   releaseNotesUrl: string | null;
   assets: readonly CodexhostReleaseAsset[];
+  /** Discovery source that produced this release when fetched via dual-source racing. */
+  discoverySource?: "github" | "cnb";
+  /** Present when GitHub discovery failed or timed out and this release came solely from CNB. */
+  githubDiscoveryError?: string;
 }
 
 export interface CodexhostReleaseAsset {

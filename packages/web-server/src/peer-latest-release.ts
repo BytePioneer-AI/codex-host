@@ -7,8 +7,9 @@
 import * as c from "@codexhost/shared-contracts";
 import {
   CODEXHOST_LATEST_RELEASE_URL,
+  compareSemanticVersions,
   fetchLatestCnbRelease,
-  raceReleaseDiscovery,
+  raceReleaseDiscoveryDetailed,
 } from "@codexhost/update-manager";
 
 const DEFAULT_TTL_MS = 10 * 60_000;
@@ -48,6 +49,7 @@ export interface PeerLatestReleaseCacheOptions {
 
 export class PeerLatestReleaseCache {
   private cachedVersion: string | null = null;
+  private confirmedVersion: string | null = null;
   private localInstalledVersion: string | null = null;
   private lastResolvedAt = 0;
   private lastAttemptAt = 0;
@@ -145,6 +147,7 @@ export class PeerLatestReleaseCache {
           const latest = normalizeStableVersion(local.latestVersion);
           if (latest !== null) {
             resolved = latest;
+            this.confirmedVersion = latest;
             succeeded = true;
           }
         }
@@ -158,8 +161,15 @@ export class PeerLatestReleaseCache {
       try {
         const fetched = await this.fetchRemoteLatestVersion();
         if (fetched !== null) {
-          resolved = fetched;
-          succeeded = true;
+          const isStaleCnbDowngrade =
+            fetched.source === "cnb" &&
+            this.confirmedVersion !== null &&
+            compareSemanticVersions(fetched.value, this.confirmedVersion) < 0;
+          if (!isStaleCnbDowngrade) {
+            resolved = fetched.value;
+            this.confirmedVersion = fetched.value;
+            succeeded = true;
+          }
         }
       } catch {
         // Fall through to local installed version lower bound.
@@ -184,12 +194,14 @@ export class PeerLatestReleaseCache {
     return this.cachedVersion;
   }
 
-  private async fetchRemoteLatestVersion(): Promise<string | null> {
+  private async fetchRemoteLatestVersion(): Promise<{
+    value: string;
+    source: "github" | "cnb";
+  } | null> {
     const fetchImpl = this.options.fetchImpl ?? fetch;
-    const timeoutSignal = AbortSignal.timeout(DEFAULT_FETCH_TIMEOUT_MS);
     try {
-      return await raceReleaseDiscovery<string>({
-        signal: timeoutSignal,
+      const result = await raceReleaseDiscoveryDetailed<string>({
+        timeoutMs: DEFAULT_FETCH_TIMEOUT_MS,
         freshnessWaitMs: this.options.freshnessWaitMs ?? DEFAULT_CNB_FRESHNESS_WAIT_MS,
         getVersion: (version) => version,
         fetchGitHub: async (signal) => {
@@ -208,6 +220,7 @@ export class PeerLatestReleaseCache {
           return version;
         },
       });
+      return { value: result.value, source: result.source };
     } catch {
       return null;
     }

@@ -124,10 +124,9 @@ export function createConsoleUpdates(options: CreateConsoleUpdatesOptions): Cons
     signal?: AbortSignal,
   ): Promise<CodexhostLatestRelease> => {
     if (options.fetchLatest) return options.fetchLatest(signal);
-    const timeoutSignal = AbortSignal.timeout(15_000);
-    const requestSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
     return fetchLatestRelease({
-      signal: requestSignal,
+      timeoutMs: 15_000,
+      ...(signal ? { signal } : {}),
       ...(currentVersion ? { currentVersion } : {}),
       fetchGitHub: async (githubSignal) => {
         const authenticated = await fetchLatestGitHubReleaseWithGitHubCli({
@@ -170,6 +169,35 @@ export function createConsoleUpdates(options: CreateConsoleUpdatesOptions): Cons
     const fallback = await fetchLatestNpmRelease(npm.nodePath, npm.npmCliPath);
     if (!fallback) throw error;
     return fallback;
+  };
+
+  const resolveReleaseForTarget = async (
+    metadata: DistributionMetadata,
+    target: ConsoleUpdateTarget,
+    baselineVersion: string,
+    signal?: AbortSignal,
+  ): Promise<CodexhostLatestRelease> => {
+    const release = await fetchLatest(baselineVersion, signal).catch((error) =>
+      npmFallbackRelease(metadata, target, error),
+    );
+    if (
+      signal?.aborted ||
+      installationKind(metadata) !== "npm" ||
+      !release.githubDiscoveryError ||
+      compareSemanticVersions(metadata.version, release.version) < 0
+    ) {
+      return release;
+    }
+    try {
+      const npm = await resolveConsoleNpmPaths(target);
+      const fallback = await fetchLatestNpmRelease(npm.nodePath, npm.npmCliPath);
+      if (fallback && compareSemanticVersions(release.version, fallback.version) < 0) {
+        return fallback;
+      }
+    } catch {
+      // Keep the discovered CNB release if npm fallback is unavailable.
+    }
+    return release;
   };
 
   let currentStatusPath: string | null = null;
@@ -295,9 +323,7 @@ export function createConsoleUpdates(options: CreateConsoleUpdatesOptions): Cons
         await cleanupTerminalUpdateState(stateDirectory());
         await cleanupStagedUpdates(stateDirectory(), { currentVersion: metadata.version });
         status = await latestStatus();
-        const release = await fetchLatest(metadata.version, signal).catch((error) =>
-          npmFallbackRelease(metadata, target, error),
-        );
+        const release = await resolveReleaseForTarget(metadata, target, metadata.version, signal);
         candidate = release;
         const updateAvailable = compareSemanticVersions(metadata.version, release.version) < 0;
         const { available: installationAvailable, error } = updateAvailable
@@ -388,8 +414,10 @@ export function createConsoleUpdates(options: CreateConsoleUpdatesOptions): Cons
       }
       currentStatusPath = null;
       try {
-        const release = await fetchLatest(candidate?.version ?? metadata.version).catch((error) =>
-          npmFallbackRelease(metadata, target, error),
+        const release = await resolveReleaseForTarget(
+          metadata,
+          target,
+          candidate?.version ?? metadata.version,
         );
         if (
           compareSemanticVersions(metadata.version, release.version) >= 0 ||

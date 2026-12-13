@@ -1,0 +1,10 @@
+{
+  "identifier": "system-fonts",
+  "description": "On-demand read-only system font family enumeration for the main desktop shell window on the local loopback Web UI only.",
+  "webviews": ["main"],
+  "local": false,
+  "remote": {
+    "urls": ["http://127.0.0.1:*/*", "http://localhost:*/*"]
+  },
+  "permissions": ["allow-list-system-fonts"]
+}

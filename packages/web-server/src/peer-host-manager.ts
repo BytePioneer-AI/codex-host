@@ -20,7 +20,12 @@ import {
   type PeerRecord,
 } from "./peer-host-store.ts";
 import { PeerRelayV2Tunnel } from "./peer-relay-v2-tunnel.ts";
-import { parseRelayV2PeerLink } from "./remote-relay-v2/links.ts";
+import { OFFICIAL_RELAY_V2_WEB_ENTRY_URL, parseRelayV2PeerLink } from "./remote-relay-v2/links.ts";
+import {
+  fetchRelayV2Nodes,
+  findSiblingRelayV2Nodes,
+  type RelayV2DirectoryNode,
+} from "./remote-relay-v2/nodes.ts";
 import { PeerEndpointError } from "./peer-manifest.ts";
 import { sanitizePairingError, syncPeerMesh, type ResolvePeerSelfShare } from "./peer-pairing.ts";
 import { PendingSshPeerKeys } from "./peer-ssh-pending-keys.ts";
@@ -135,6 +140,10 @@ export class PeerHostManager {
   private clients = new Map<string, PeerHostClient>();
   private tunnels = new Map<string, SshTunnel>();
   private relayV2Tunnels = new Map<string, PeerRelayV2Tunnel>();
+  private relayV2NodesCache: { fetchedAt: number; nodes: readonly RelayV2DirectoryNode[] } = {
+    fetchedAt: 0,
+    nodes: [],
+  };
   private peerGenerations = new Map<string, number>();
   private reconnectInFlight = new Map<
     string,
@@ -316,6 +325,20 @@ export class PeerHostManager {
     return created;
   }
 
+  private async resolveRelayV2FallbackUrls(failedRelayUrl: string): Promise<readonly string[]> {
+    const now = Date.now();
+    if (
+      this.relayV2NodesCache.nodes.length === 0 ||
+      now - this.relayV2NodesCache.fetchedAt > 60_000
+    ) {
+      const fetched = await fetchRelayV2Nodes(OFFICIAL_RELAY_V2_WEB_ENTRY_URL);
+      if (fetched.length > 0) {
+        this.relayV2NodesCache = { fetchedAt: Date.now(), nodes: fetched };
+      }
+    }
+    return findSiblingRelayV2Nodes(failedRelayUrl, this.relayV2NodesCache.nodes);
+  }
+
   private createRelayV2Tunnel(record: PeerRecord): PeerRelayV2Tunnel {
     if (!record.relayV2) {
       throw new RpcError(
@@ -323,6 +346,8 @@ export class PeerHostManager {
         "Relay v2 peer is missing Relay v2 configuration",
       );
     }
+    const peerId = record.peerId;
+    const isPinnedSelfHosted = Boolean(record.relayV2.pin);
     return new PeerRelayV2Tunnel({
       relayUrl: record.relayV2.relayUrl,
       hostId: record.relayV2.hostId,
@@ -330,6 +355,27 @@ export class PeerHostManager {
       pin: record.relayV2.pin,
       allowLoopback: this.allowLoopback,
       dnsLookup: this.dnsLookup,
+      ...(!isPinnedSelfHosted
+        ? {
+            resolveFallbackRelayUrls: (failedUrl) => this.resolveRelayV2FallbackUrls(failedUrl),
+            onRelayUrlChanged: (nextRelayUrl) => {
+              const records = this.store.load();
+              const idx = records.findIndex((item) => item.peerId === peerId);
+              if (idx < 0) return;
+              const current = records[idx]!;
+              if (!current.relayV2 || current.relayV2.relayUrl === nextRelayUrl) return;
+              const nextRelayV2 = { ...current.relayV2, relayUrl: nextRelayUrl };
+              records[idx] = {
+                ...current,
+                relayV2: nextRelayV2,
+                origin: formatRelayV2PeerOrigin(nextRelayV2),
+                updatedAt: new Date().toISOString(),
+              };
+              this.store.save(records);
+              this.changed(peerId);
+            },
+          }
+        : {}),
     });
   }
 

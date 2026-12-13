@@ -5,6 +5,7 @@ import {
   webRelayPinSchema,
   webRelayProtocolSchema,
   webRelayUrlSchema,
+  webRelayV2NodeIdSchema,
 } from "@codexhost/shared-contracts";
 import type { DataDir } from "./store.ts";
 import { RequestTrust } from "./request-trust.ts";
@@ -29,6 +30,8 @@ const serviceSchema = z.object({
   relayV2AccessKey: z.string().max(1024).optional(),
   relayV2Pin: webRelayPinSchema.optional(),
   relayV2WebEntryUrl: webRelayUrlSchema.optional(),
+  relayV2NodeId: webRelayV2NodeIdSchema.optional(),
+  relayV2AllowCommunity: z.boolean().optional(),
   relayEnabled: z.boolean().default(false),
   relayRegistrations: z
     .record(

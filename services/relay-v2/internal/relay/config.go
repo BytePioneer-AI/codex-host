@@ -20,6 +20,7 @@ type Config struct {
 	Open              bool
 	PublicURL         string
 	CDNBaseURL        string
+	NodesFile         string
 	WebDir            string
 	EmbeddedWebFS     fs.FS
 	TLSCert           string

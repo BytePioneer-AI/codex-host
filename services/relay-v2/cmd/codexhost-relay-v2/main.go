@@ -82,6 +82,7 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 	fs.SetOutput(stderr)
 	bindCommonFlags(fs, &cfg)
 	fs.StringVar(&cfg.CDNBaseURL, "cdn-base-url", "", "optional versioned web-ui CDN base URL advertised in /v2/info")
+	fs.StringVar(&cfg.NodesFile, "nodes-file", "", "optional JSON node catalog file served at GET /v2/nodes.json")
 	fs.StringVar(&cfg.WebDir, "web-dir", "", "optional directory containing static web-shell assets")
 	fs.IntVar(&cfg.MaxConns, "max-conns", cfg.MaxConns, "maximum concurrent WebSocket connections")
 	fs.IntVar(&cfg.MaxClientsPerHost, "max-clients-per-host", cfg.MaxClientsPerHost, "maximum concurrent paired/pending clients per host")

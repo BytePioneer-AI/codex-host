@@ -53,6 +53,10 @@ export interface ConnectRelayV2Options {
   registered(info: RelayV2RegisteredInfo): void;
   stopped(reason: RelayV2StopReason): void;
   featuresUpdated?: ((features: readonly string[]) => void) | undefined;
+  quotaWarning?:
+    ((info: { retryAfterMs: number; reason?: string | undefined }) => void) | undefined;
+  attemptFailed?:
+    ((info: { consecutiveFailures: number; reason: RelayV2ConnectingReason }) => void) | undefined;
   heartbeatTimeoutMs?: number | undefined;
   maxActivePairs?: number | undefined;
   standbyPoolSize?: number | undefined;
@@ -107,6 +111,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
 
   let closed = false;
   let backoff = INITIAL_BACKOFF_MS;
+  let consecutiveFailures = 0;
   let retryTimer: NodeJS.Timeout | undefined;
   let disposeAttempt: (() => void) | undefined;
   let controlGeneration = 0;
@@ -568,6 +573,10 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
         options.stopped(stopReason);
         return;
       }
+      consecutiveFailures += 1;
+      const failReason: RelayV2ConnectingReason = draining ? "draining" : "unreachable";
+      options.attemptFailed?.({ consecutiveFailures, reason: failReason });
+      if (closed) return;
       if (draining) {
         scheduleReconnect("draining", drainDelayMs);
         return;
@@ -654,6 +663,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
       if (type === "registered" && challenged && !registered) {
         registered = true;
         backoff = INITIAL_BACKOFF_MS;
+        consecutiveFailures = 0;
         if (handshakeTimer !== undefined) {
           clearTimeout(handshakeTimer);
           handshakeTimer = undefined;
@@ -704,6 +714,17 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
         if (typeof pairToken === "string" && pairToken.length > 0 && pairToken.length <= 256) {
           openAcceptSocket(pairToken);
         }
+        return;
+      }
+
+      if (type === "quota_warning") {
+        const rawRetry = message.retryAfterMs;
+        const retryAfterMs =
+          typeof rawRetry === "number" && Number.isFinite(rawRetry) && rawRetry >= 0
+            ? rawRetry
+            : 60_000;
+        const reason = typeof message.reason === "string" ? message.reason : undefined;
+        options.quotaWarning?.({ retryAfterMs, ...(reason ? { reason } : {}) });
         return;
       }
 

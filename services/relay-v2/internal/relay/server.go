@@ -65,6 +65,7 @@ type Server struct {
 
 	stats      *StatsLedger
 	policy     *PolicyManager
+	nodes      *NodeCatalog
 	statusPath string
 	stopFlush  chan struct{}
 	flushDone  chan struct{}
@@ -149,6 +150,12 @@ func NewServer(cfg Config) (*Server, error) {
 		statusPath:     statusPath,
 		embeddedCache:  preloadEmbeddedAssets(cfg.EmbeddedWebFS),
 	}
+
+	nodesCatalog, err := NewNodeCatalog(cfg.NodesFile, cfg.Now, s.logOperationalError)
+	if err != nil {
+		return nil, err
+	}
+	s.nodes = nodesCatalog
 
 	if cfg.DataDir != "" {
 		s.stopFlush = make(chan struct{})
@@ -550,6 +557,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case p == "/v2/info":
 		s.handleInfo(w, r)
 		return
+	case p == "/v2/nodes.json":
+		s.handleNodes(w, r)
+		return
 	case p == "/v2/host":
 		s.handleHost(w, r)
 		return
@@ -625,10 +635,10 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 	resp := InfoResponse{
 		Protocol:          ProtocolVersion,
 		Version:           Version,
-		Features:          []string{"e2ee", "drain", "web-shell", "standby-pool", "compact-link"},
+		Features:          []string{"e2ee", "drain", "web-shell", "standby-pool", "compact-link", "multi-node"},
 		AccessKeyRequired: s.accessKeyRequired,
 		CDNBaseURL:        s.cfg.CDNBaseURL,
-		Regions:           []string{},
+		Regions:           s.nodes.Regions(),
 		QuotaDraining:     s.isMonthlyQuotaDraining(),
 		QuotaExceeded:     s.isMonthlyQuotaExceeded(),
 	}
@@ -637,6 +647,30 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	if r.Method == http.MethodGet {
 		_ = json.NewEncoder(w).Encode(resp)
+	}
+}
+
+func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
+	setCORSHeaders(w)
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	payload, etag, _ := s.nodes.Snapshot()
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=30")
+	w.Header().Set("ETag", etag)
+	if r.Header.Get("If-None-Match") == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodGet {
+		_, _ = w.Write(payload)
 	}
 }
 

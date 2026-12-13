@@ -15,6 +15,8 @@ export interface RelaySettings {
   relayV2AccessKey?: string | undefined;
   relayV2Pin?: string | undefined;
   relayV2WebEntryUrl?: string | undefined;
+  relayV2NodeId?: string | undefined;
+  relayV2AllowCommunity?: boolean | undefined;
 }
 
 /** Infer legacy files from the control address without changing their saved assignment. */

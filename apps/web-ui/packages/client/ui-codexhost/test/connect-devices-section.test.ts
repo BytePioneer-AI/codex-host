@@ -192,4 +192,119 @@ describe("Self-hosted Relay v2 pairing submission contract", () => {
       pin,
     });
   });
+
+  it("hides the official node selector for single-node catalogs and renders SelectField + community toggle for multi-node catalogs", async () => {
+    const onChange = vi.fn();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    const t = ((key: string, vars?: Record<string, unknown>) =>
+      vars ? `${key}:${JSON.stringify(vars)}` : key) as Parameters<typeof RelayControl>[0]["t"];
+
+    // Single-node catalog -> selector stays hidden to keep single-node UI minimal.
+    act(() => {
+      root!.render(
+        createElement(RelayControl, {
+          kind: "official",
+          protocol: "v2",
+          onProtocolChange: () => {},
+          busy: false,
+          onChange,
+          onRefresh: () => {},
+          relay: {
+            state: { status: "off" },
+            enabled: false,
+            kind: "official",
+            protocol: "v2",
+            officialHost: "relay.chost.dev",
+            v2OfficialUrl: "https://ws.chost.dev",
+            v2OfficialWebEntryUrl: "https://app.chost.dev",
+            v2Nodes: [{ id: "us-1", url: "https://ws.chost.dev", tier: "official", healthy: true }],
+          },
+          t,
+        }),
+      );
+    });
+    expect(container.querySelector("[data-relay-v2-nodes]")).toBeNull();
+
+    // Multi-node catalog (official + community) -> renders selector + community checkbox.
+    act(() => {
+      root!.render(
+        createElement(RelayControl, {
+          kind: "official",
+          protocol: "v2",
+          onProtocolChange: () => {},
+          busy: false,
+          onChange,
+          onRefresh: () => {},
+          relay: {
+            state: {
+              status: "connected",
+              protocol: "v2",
+              url: "https://app.chost.dev/#v=2&host=aaaaaaaaaaaaaaaaaaaaaaaaaa",
+              hostId: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+              relayUrl: "https://ws.chost.dev",
+              nodeId: "us-1",
+              nodeLabel: "US West",
+            },
+            enabled: true,
+            kind: "official",
+            protocol: "v2",
+            officialHost: "relay.chost.dev",
+            v2OfficialUrl: "https://ws.chost.dev",
+            v2OfficialWebEntryUrl: "https://app.chost.dev",
+            v2Nodes: [
+              {
+                id: "us-1",
+                url: "https://ws.chost.dev",
+                region: "us-west",
+                label: "US West",
+                tier: "official",
+                healthy: true,
+                rttMs: 148,
+              },
+              {
+                id: "hk-1",
+                url: "https://hk-1.n.chost.dev",
+                region: "hk",
+                label: "Hong Kong",
+                tier: "official",
+                healthy: true,
+                rttMs: 42,
+              },
+              {
+                id: "jp-c",
+                url: "https://jp-c.n.chost.dev",
+                region: "jp",
+                label: "Tokyo",
+                tier: "community",
+                healthy: true,
+                rttMs: 65,
+              },
+            ],
+          },
+          t,
+        }),
+      );
+    });
+
+    const nodeBlock = container.querySelector("[data-relay-v2-nodes]");
+    expect(nodeBlock).not.toBeNull();
+    expect(nodeBlock!.textContent).toContain("US West");
+    const checkbox = nodeBlock!.querySelector("input[type='checkbox']") as HTMLInputElement;
+    expect(checkbox).not.toBeNull();
+    expect(checkbox.checked).toBe(false);
+
+    await act(async () => {
+      checkbox.click();
+      await Promise.resolve();
+    });
+    expect(onChange).toHaveBeenCalledWith(true, {
+      kind: "official",
+      protocol: "v2",
+      nodeId: "auto",
+      allowCommunity: true,
+    });
+  });
 });

@@ -168,6 +168,8 @@ export interface WebRelaySetSettings {
   relayUrl?: string;
   accessKey?: string;
   pin?: string;
+  nodeId?: string;
+  allowCommunity?: boolean;
 }
 
 export function compactRelaySettings(settings?: WebRelaySetSettings): Record<string, unknown> {
@@ -456,8 +458,17 @@ export function buildRelayV2AccessLink(options: {
   const resolvedPin = existingParsed?.pin ?? existingParams.get("pin")?.trim() ?? pin?.trim();
   const resolvedName = existingParsed?.name ?? existingParams.get("name")?.trim() ?? name?.trim();
 
+  const entryIsOfficial = (() => {
+    try {
+      return new URL(normalizedBase).hostname.toLowerCase() === OFFICIAL_WEB_ENTRY_HOST;
+    } catch {
+      return false;
+    }
+  })();
   const useCompact =
-    compact ?? (resolvedRelayUrl !== undefined && isOfficialRelayV2Host(resolvedRelayUrl));
+    compact ??
+    (resolvedRelayUrl !== undefined &&
+      (isOfficialRelayV2Host(resolvedRelayUrl) || entryIsOfficial));
   if (useCompact && resolvedHostId && resolvedKey) {
     const compactFragment = encodeCompactRelayV2Fragment({
       webEntryUrl: baseRaw,

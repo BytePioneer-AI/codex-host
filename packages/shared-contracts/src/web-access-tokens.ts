@@ -71,6 +71,24 @@ export type WebRelayCertificate = z.infer<typeof webRelayCertificateSchema>;
 export const webRelayProtocolSchema = z.enum(["v1", "v2"]);
 export type WebRelayProtocol = z.infer<typeof webRelayProtocolSchema>;
 
+export const webRelayV2NodeTierSchema = z.enum(["official", "community"]);
+export type WebRelayV2NodeTier = z.infer<typeof webRelayV2NodeTierSchema>;
+
+export const webRelayV2NodeIdSchema = z
+  .string()
+  .regex(/^(?:auto|[a-z0-9][a-z0-9_-]{0,63})$/, "Invalid Relay v2 node ID");
+
+export const webRelayV2NodeSchema = z.object({
+  id: z.string().min(1).max(64),
+  url: z.string().min(1).max(1024),
+  region: z.string().max(64).optional(),
+  label: z.string().max(128).optional(),
+  tier: webRelayV2NodeTierSchema.optional(),
+  healthy: z.boolean().optional(),
+  rttMs: z.number().nonnegative().optional(),
+});
+export type WebRelayV2Node = z.infer<typeof webRelayV2NodeSchema>;
+
 export const webRelayStateSchema = z
   .discriminatedUnion("status", [
     z.object({
@@ -89,6 +107,8 @@ export const webRelayStateSchema = z
       url: z.string(),
       hostId: z.string().optional(),
       relayUrl: z.string().optional(),
+      nodeId: z.string().optional(),
+      nodeLabel: z.string().optional(),
       certificate: webRelayCertificateSchema.optional(),
     }),
     z.object({
@@ -180,6 +200,9 @@ export const webAccessStateSchema = z
         v2CustomUrl: z.string().optional(),
         v2CustomPin: z.string().optional(),
         v2AccessKeyConfigured: z.boolean().optional(),
+        v2NodeId: z.string().optional(),
+        v2AllowCommunity: z.boolean().optional(),
+        v2Nodes: z.array(webRelayV2NodeSchema).optional(),
         quotaUntil: z.string().optional(),
       })
       .strict()

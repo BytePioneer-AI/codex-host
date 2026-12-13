@@ -162,6 +162,7 @@ codexhost-relay-v2 link \
 - **访问保护**：默认自动生成并持久化 `chrv2_` 访问密钥（`/var/lib/codexhost-relay-v2/access-key`，`0600` 权限；Docker 部署位于 `/data/access-key`），未经授权的电脑无法注册；仅在完全内网或由外部网关控制准入时才使用 `--open`。
 - **单二进制升级**：重新执行第一步的 `curl` 命令替换 `/usr/local/bin/codexhost-relay-v2`，再运行 `systemctl restart codexhost-relay-v2` 即可，数据目录中的访问密钥和自签证书不受影响。
 - **静态前端与按版本 CDN**：二进制默认内置 E2EE 引导壳；可通过 `--cdn-base-url` 指定按电脑版本号托管的前端静态资源基址（找不到对应版本、未配置 CDN 或浏览器处于自签 No-SW 模式时，自动回退经加密隧道从电脑拉取），也可通过 `--web-dir` 覆盖内置目录。
+- **多节点目录与自动选路**：可通过 `--nodes-file <path>` 为入口节点挂载 JSON 节点目录（支持热加载、ETag 缓存与 CORS），由 `GET /v2/nodes.json` 下发并在 `/v2/info` 的 `regions` 中反映当前健康区域；未配置时返回空列表并保持单机行为。电脑端可按测速自动选择最优节点并在故障或 90% 软排空时切换，浏览器与跨机互联在原节点离线时按同级别安全边界自动寻回主机，无需重扫二维码。
 - **连接限额与流量/速率保护**：
   - `--max-conns`、`--max-clients-per-host`：限制总 WebSocket 连接数与单台电脑并发客户端数。
   - `--monthly-quota <size>`（如 `850GB`，默认 `0` 不限）与 `--billing-day <1..28>`（默认 `1`，按 UTC 计费周期起算日统计）：节点级计费周期转发流量保护，适合自建或社区捐赠节点匹配 VPS 账单日并防止超额计费。用量达到 **90%** 时进入软排空（`/v2/info` 返回 `"quotaDraining": true`，向在线主机控制通道发送 `quota_warning` 软排空通知并拒绝新 `/v2/connect/*` 隧道，存量隧道不受影响可平稳完成），达到 **100%** 硬上限后 `/v2/info` 返回 `"quotaExceeded": true` 并以 `4429`（`monthly_quota_exceeded`）关闭全部活动数据隧道；已用流量持久化在 `<data-dir>/stats.json`，重启不丢账，进入下个计费周期或调高配额后自动恢复。

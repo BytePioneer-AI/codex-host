@@ -1,12 +1,15 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
 import {
   Button,
+  Checkbox,
   IconCheckCircleOutlineRegular,
   IconCheckOutlineRegular,
   IconChevronRightOutlineRegular,
   IconCopyOutlineRegular,
   IconRightUpOutlineRegular,
   SegmentedControl,
+  SelectField,
+  type SelectFieldOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
@@ -112,6 +115,90 @@ export function RelayControl({
   const v2UrlHint = useId();
   const v2PinHint = useId();
   const v2ManualPanelId = useId();
+  const v2NodeSelectId = useId();
+
+  // Official Relay v2 multi-node selection
+  const [v2NodeId, setV2NodeId] = useState(relay.v2NodeId ?? "auto");
+  const [v2AllowCommunity, setV2AllowCommunity] = useState(relay.v2AllowCommunity === true);
+
+  useEffect(() => {
+    setV2NodeId(relay.v2NodeId ?? "auto");
+  }, [relay.v2NodeId]);
+
+  useEffect(() => {
+    setV2AllowCommunity(relay.v2AllowCommunity === true);
+  }, [relay.v2AllowCommunity]);
+
+  const directoryNodes = relay.v2Nodes ?? [];
+  const healthyDirectoryNodes = directoryNodes.filter((node) => node.healthy !== false);
+  const hasCommunityNodes = healthyDirectoryNodes.some((node) => node.tier === "community");
+  const visibleNodes = healthyDirectoryNodes.filter(
+    (node) => node.tier !== "community" || v2AllowCommunity,
+  );
+  const showOfficialNodeSelector =
+    official &&
+    isV2 &&
+    (healthyDirectoryNodes.length > 1 || hasCommunityNodes || relay.v2NodeId !== undefined);
+  const activeConnectedNodeLabel =
+    current && state.status === "connected"
+      ? (state.nodeLabel ??
+        healthyDirectoryNodes.find((n) => n.id === state.nodeId)?.label ??
+        state.nodeId)
+      : undefined;
+  const v2NodeOptions: SelectFieldOption<string>[] = [
+    {
+      value: "auto",
+      label: activeConnectedNodeLabel
+        ? t("connectDevices.relay.v2NodeAutoActive", { node: activeConnectedNodeLabel })
+        : t("connectDevices.relay.v2NodeAuto"),
+    },
+    ...visibleNodes.map((node) => {
+      const metaParts = [
+        node.region,
+        node.tier === "community" ? t("connectDevices.relay.v2NodeCommunityTag") : undefined,
+        node.rttMs !== undefined
+          ? t("connectDevices.relay.v2NodeRtt", { ms: Math.round(node.rttMs) })
+          : undefined,
+      ].filter((part): part is string => Boolean(part));
+      return {
+        value: node.id,
+        label: node.label ?? node.region ?? node.id,
+        ...(metaParts.length > 0 ? { description: metaParts.join(" · ") } : {}),
+      };
+    }),
+  ];
+  const effectiveV2NodeId = v2NodeOptions.some((option) => option.value === v2NodeId)
+    ? v2NodeId
+    : "auto";
+
+  const handleV2NodeChange = (nextNodeId: string): void => {
+    setV2NodeId(nextNodeId);
+    if (current && relay.enabled && official && isV2) {
+      onChange(true, {
+        kind: "official",
+        protocol: "v2",
+        nodeId: nextNodeId,
+        allowCommunity: v2AllowCommunity,
+      });
+    }
+  };
+
+  const handleV2AllowCommunityChange = (nextAllow: boolean): void => {
+    setV2AllowCommunity(nextAllow);
+    const nextNode =
+      !nextAllow && healthyDirectoryNodes.find((n) => n.id === v2NodeId)?.tier === "community"
+        ? "auto"
+        : v2NodeId;
+    if (nextNode !== v2NodeId) setV2NodeId(nextNode);
+    if (current && relay.enabled && official && isV2) {
+      onChange(true, {
+        kind: "official",
+        protocol: "v2",
+        nodeId: nextNode,
+        allowCommunity: nextAllow,
+      });
+    }
+  };
 
   useEffect(() => {
     if (installCmdCopied === "idle") return;
@@ -254,6 +341,33 @@ export function RelayControl({
         {paused && (
           <p className={css.meta}>{failure?.detail ?? t("connectDevices.relay.unreachable")}</p>
         )}
+        {showOfficialNodeSelector && (
+          <div className={css.v2NodeRow} data-relay-v2-nodes="">
+            <div className={css.v2NodeField}>
+              <label className={css.v2NodeLabel} htmlFor={v2NodeSelectId}>
+                {t("connectDevices.relay.v2NodeLabel")}
+              </label>
+              <SelectField
+                id={v2NodeSelectId}
+                size="sm"
+                value={effectiveV2NodeId}
+                options={v2NodeOptions}
+                disabled={busy || blocked}
+                showSelectedDescription={false}
+                className={css.v2NodeSelect}
+                onChange={handleV2NodeChange}
+              />
+            </div>
+            {hasCommunityNodes && (
+              <Checkbox
+                checked={v2AllowCommunity}
+                disabled={busy || blocked}
+                label={t("connectDevices.relay.v2NodeAllowCommunity")}
+                onChange={handleV2AllowCommunityChange}
+              />
+            )}
+          </div>
+        )}
         {state.status === "off" ? (
           <form
             className={css.connectionHelp}
@@ -261,7 +375,12 @@ export function RelayControl({
               event.preventDefault();
               if (isV2) {
                 if (official) {
-                  onChange(true, { kind: "official", protocol: "v2" });
+                  onChange(true, {
+                    kind: "official",
+                    protocol: "v2",
+                    ...(effectiveV2NodeId !== "auto" ? { nodeId: effectiveV2NodeId } : {}),
+                    ...(v2AllowCommunity ? { allowCommunity: true } : {}),
+                  });
                   return;
                 }
                 const resolvedUrl = parsedV2?.relayUrl ?? trimmedV2Url;

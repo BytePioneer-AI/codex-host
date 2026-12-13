@@ -174,6 +174,20 @@ export function buildRelayInfoUrl(relayUrl) {
   return parsed.toString();
 }
 
+/**
+ * Convert an entry/origin URL into the HTTP `/v2/nodes.json` directory URL.
+ */
+export function buildRelayNodesUrl(entryUrl) {
+  const parsed = new URL(entryUrl);
+  if (parsed.protocol === "wss:") parsed.protocol = "https:";
+  else if (parsed.protocol === "ws:") parsed.protocol = "http:";
+  const basePath = parsed.pathname.replace(/\/index\.html$/iu, "").replace(/\/+$/, "");
+  parsed.pathname = `${basePath}/v2/nodes.json`;
+  parsed.search = "";
+  parsed.hash = "";
+  return parsed.toString();
+}
+
 export class RelayV2MuxSession {
   constructor({
     relayUrl,
@@ -242,6 +256,21 @@ export class RelayV2MuxSession {
     if (!preserve) {
       this._failAllStreams(new Error("Reconnecting tunnel"));
     }
+    this._openSocket();
+  }
+
+  /**
+   * Switch an active session to another Relay v2 node URL (used by multi-node failover
+   * when the host has migrated to a sibling node without requiring a new QR scan).
+   */
+  switchRelayUrl(nextRelayUrl) {
+    if (this._closedByUser || !nextRelayUrl || nextRelayUrl === this.relayUrl) return;
+    this.relayUrl = nextRelayUrl;
+    this._reconnectAttempt = 0;
+    this._clearTimers();
+    this._clearResumeState();
+    this._teardownSocket({ preserveSession: false });
+    this._failAllStreams(new Error("Switching relay node"));
     this._openSocket();
   }
 

@@ -127,6 +127,9 @@ export interface PeerRelayV2TunnelOptions {
   readonly allowLoopback?: boolean | undefined;
   readonly dnsLookup?: PeerDnsLookup | undefined;
   readonly handshakeTimeoutMs?: number | undefined;
+  readonly resolveFallbackRelayUrls?:
+    ((failedRelayUrl: string) => Promise<readonly string[]>) | undefined;
+  readonly onRelayUrlChanged?: ((nextRelayUrl: string) => void) | undefined;
 }
 
 export class PeerRelayV2Tunnel {
@@ -134,6 +137,7 @@ export class PeerRelayV2Tunnel {
   private localWss: WebSocketServer | undefined;
   private listeningPromise: Promise<number> | undefined;
   private boundPort: number | undefined;
+  private activeRelayUrl: string;
   private ws: WebSocket | undefined;
   private cipher: RelayV2Cipher | undefined;
   private connectInFlight: Promise<void> | undefined;
@@ -147,7 +151,12 @@ export class PeerRelayV2Tunnel {
   private readonly handshakeTimeoutMs: number;
 
   constructor(private readonly options: PeerRelayV2TunnelOptions) {
+    this.activeRelayUrl = options.relayUrl;
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS;
+  }
+
+  get currentRelayUrl(): string {
+    return this.activeRelayUrl;
   }
 
   livePort(): number | undefined {
@@ -219,8 +228,8 @@ export class PeerRelayV2Tunnel {
     return port;
   }
 
-  private async validateRelayHostPolicy(): Promise<void> {
-    const httpUrl = parsePeerUrl(toHttpPolicyUrl(this.options.relayUrl).href, {
+  private async validateRelayHostPolicy(relayUrl = this.activeRelayUrl): Promise<void> {
+    const httpUrl = parsePeerUrl(toHttpPolicyUrl(relayUrl).href, {
       allowLoopback: this.options.allowLoopback === true,
     });
     await resolveAndValidatePeerHost(httpUrl, {
@@ -278,11 +287,41 @@ export class PeerRelayV2Tunnel {
   }
 
   private async dialAndHandshake(): Promise<void> {
-    await this.validateRelayHostPolicy();
+    try {
+      await this.dialSingleRelay(this.activeRelayUrl);
+      return;
+    } catch (primaryErr) {
+      if (this.closed || this.authRejected || !this.options.resolveFallbackRelayUrls) {
+        throw primaryErr;
+      }
+      let candidates: readonly string[];
+      try {
+        candidates = await this.options.resolveFallbackRelayUrls(this.activeRelayUrl);
+      } catch {
+        throw primaryErr;
+      }
+      for (const candidateUrl of candidates) {
+        if (this.closed || this.authRejected) break;
+        if (!candidateUrl || candidateUrl === this.activeRelayUrl) continue;
+        try {
+          await this.dialSingleRelay(candidateUrl);
+          this.activeRelayUrl = candidateUrl;
+          this.options.onRelayUrlChanged?.(candidateUrl);
+          return;
+        } catch {
+          if (this.authRejected) throw primaryErr;
+        }
+      }
+      throw primaryErr;
+    }
+  }
+
+  private async dialSingleRelay(relayUrl: string): Promise<void> {
+    await this.validateRelayHostPolicy(relayUrl);
     if (this.closed) throw new RpcError("remote/offline", "Relay v2 tunnel is closed");
 
     const connectUrl = buildRelayV2WsUrl(
-      this.options.relayUrl,
+      relayUrl,
       `/v2/connect/${encodeURIComponent(this.options.hostId)}`,
     );
     const ws = new WebSocket(

@@ -879,6 +879,7 @@ async function readNetworkAccess(options?: { forceRefresh?: boolean }) {
       url: tailscale.url,
     });
   }
+  void relay.refreshV2Nodes(options?.forceRefresh === true);
   return {
     tailscale,
     relay: relay.access,

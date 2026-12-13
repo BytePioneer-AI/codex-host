@@ -622,32 +622,14 @@ export class Workspaces {
     }
     this.publishWorkspaceChanges(before);
     this.publishPinnedWorkspaces();
-    this.reconcileNativeProjectSectionWorkspaceIds(projects, registeredNative);
+    this.reconcileNativeProjectSectionWorkspaceIds(registeredNative);
   }
 
-  private reconcileNativeProjectSectionWorkspaceIds(
-    projects: readonly { id: string; rootPaths: readonly string[] }[],
-    registeredNative: ReadonlySet<string>,
-  ): void {
-    const nativeByPath = new Map<string, string>();
-    for (const project of projects) {
-      const first = project.rootPaths[0];
-      if (first !== undefined && !nativeByPath.has(resolve(first))) {
-        nativeByPath.set(resolve(first), nativeProjectWorkspaceId(project.id));
-      }
-    }
-    for (const project of projects) {
-      for (const root of project.rootPaths) {
-        const resolved = resolve(root);
-        if (!nativeByPath.has(resolved)) {
-          nativeByPath.set(resolved, nativeProjectWorkspaceId(project.id));
-        }
-      }
-    }
+  private reconcileNativeProjectSectionWorkspaceIds(registeredNative: ReadonlySet<string>): void {
     const migratedIds = new Map<string, string>();
     for (const item of this.state.items) {
-      const matched = nativeByPath.get(resolve(item.path));
-      if (matched) migratedIds.set(item.workspaceId, matched);
+      const matched = this.byPath(item.path);
+      if (matched) migratedIds.set(item.workspaceId, matched.workspaceId);
     }
 
     const saved = this.state.projectSectionOverrides;

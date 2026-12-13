@@ -471,3 +471,75 @@ it("migrates matching non-native workspace section placement when switching to n
   const restoredFrames = await backToNonNative.follow();
   assert.deepEqual(restoredFrames[0]?.[1]?.workspaceIds, [wsBeta]);
 });
+
+it("follows native root ownership precedence when migrating a shared folder across multi-root and single-root projects", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "project-section-shared-root-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dirFoo = join(root, "foo");
+  const dirBar = join(root, "bar");
+  mkdirSync(dirFoo);
+  mkdirSync(dirBar);
+
+  // Place non-native local workspace for dirFoo into section "b".
+  const nonNative = new Workspaces(new DataDir(root), root);
+  const nonNativeRpc = new RpcRegistry();
+  nonNative.register(nonNativeRpc, new StreamRegistry());
+  const wsFoo = nonNative.create(dirFoo).workspace.workspaceId;
+  nonNative.setReferenceThreadSections(sections, [], {}, true, true);
+  assert.equal(
+    (
+      await nonNativeRpc.dispatch("workspace/moveWorkspaceToSection", {
+        args: { request: { workspaceId: wsFoo, sectionId: "b" } },
+      })
+    ).ok,
+    true,
+  );
+
+  // Multi-root project A ([foo, bar]) appears before single-root project B ([foo]).
+  // Authoritative root ownership (byPath / nativeProjectRootOwners) prefers single-root B for foo.
+  const nativeProjects = [
+    { id: "proj-multi", name: "Multi", rootPaths: [dirFoo, dirBar] },
+    { id: "proj-single", name: "Single", rootPaths: [dirFoo] },
+  ];
+  const nativeSingle = nativeProjectWorkspaceId("proj-single");
+  const nativeMulti = nativeProjectWorkspaceId("proj-multi");
+  const nativeMode = new Workspaces(new DataDir(root), root);
+  const nativeRpc = new RpcRegistry();
+  let follow!: StreamHandler;
+  class Streams extends StreamRegistry {
+    override register(name: string, callback: StreamHandler) {
+      super.register(name, callback);
+      if (name === "workspace/follow") follow = callback;
+    }
+  }
+  nativeMode.register(nativeRpc, new Streams());
+  nativeMode.syncNativeProjects(nativeProjects, new Map(), {}, new Map());
+  nativeMode.setReferenceThreadSections(sections, nativeProjects, {}, true, false);
+  const snapshots: ThreadSectionView[][] = [];
+  await follow(
+    {},
+    {
+      id: "fixture",
+      closed: false,
+      end() {},
+      onClose() {},
+      fail(code, message) {
+        throw new Error(code + " " + message);
+      },
+      push(frame) {
+        const msg = frame as {
+          value?: { threadSections: ThreadSectionView[] };
+          threadSections?: ThreadSectionView[];
+        };
+        const list = msg.value?.threadSections ?? msg.threadSections;
+        if (list) snapshots.push(list);
+      },
+    },
+  );
+  assert.equal(nativeMode.byPath(dirFoo)?.workspaceId, nativeSingle);
+  assert.deepEqual(snapshots[0]?.[1]?.workspaceIds, [nativeSingle]);
+  assert.equal(
+    snapshots[0]?.some((section) => section.workspaceIds?.includes(nativeMulti)),
+    false,
+  );
+});

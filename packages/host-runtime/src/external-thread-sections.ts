@@ -577,6 +577,7 @@ export async function moveThreadSection(input: {
   try {
     let currentSectionId: string | null;
     let destination: StoredThreadSection | null = null;
+    let destinationIsOfficial = false;
     if (custom) {
       currentSectionId = custom.currentSectionId;
       if (move.sectionId !== null)
@@ -586,10 +587,15 @@ export async function moveThreadSection(input: {
       currentSectionId =
         input.placements.find((placement) => placement.hostThreadId === move.threadId)?.section
           .id ?? null;
-      if (move.sectionId !== null)
-        destination =
-          input.localDefinitions?.get(move.sectionId) ??
-          (await findOfficialSection(requestOfficial, move.sectionId));
+      if (move.sectionId !== null) {
+        const local = input.localDefinitions?.get(move.sectionId);
+        if (local) {
+          destination = local;
+        } else {
+          destination = await findOfficialSection(requestOfficial, move.sectionId);
+          destinationIsOfficial = true;
+        }
+      }
     } else {
       const read = await requestOfficial("thread/read", { threadId: move.threadId });
       const error = officialError(read);
@@ -603,9 +609,13 @@ export async function moveThreadSection(input: {
     }
     const orders = new Map<string, string[]>();
     const nativeOrders = input.movingExternal ? null : new Map<string, string[]>();
+    const skippedOfficialOrder = new Set<string>();
     for (const sectionId of new Set([currentSectionId, move.sectionId])) {
       if (sectionId === null) continue;
-      const native = input.skipOfficialOrder?.(sectionId)
+      const mustReadOfficial = destinationIsOfficial && sectionId === move.sectionId;
+      const skip = !mustReadOfficial && (input.skipOfficialOrder?.(sectionId) ?? false);
+      if (skip) skippedOfficialOrder.add(sectionId);
+      const native = skip
         ? []
         : await officialSectionOrder({
             sectionId,
@@ -634,6 +644,12 @@ export async function moveThreadSection(input: {
         if ((order[index + 1] ?? null) === move.beforeThreadId) return { kind: "unchanged" };
       }
     }
+    const preserveSourceAnchors =
+      input.preserveSourceAnchors ??
+      (input.movingExternal &&
+        currentSectionId !== null &&
+        skippedOfficialOrder.has(currentSectionId) &&
+        !(input.localDefinitions?.has(currentSectionId) ?? false));
     const plan = planSectionMove({
       move,
       movingExternal: input.movingExternal,
@@ -641,7 +657,7 @@ export async function moveThreadSection(input: {
       destination,
       orders,
       placements: input.placements,
-      ...(input.preserveSourceAnchors ? { preserveSourceAnchors: true } : {}),
+      ...(preserveSourceAnchors ? { preserveSourceAnchors: true } : {}),
       isExternal,
       now: input.now,
     });

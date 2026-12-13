@@ -1961,6 +1961,56 @@ describe("External Thread sections through AppServerHost", () => {
     }
   });
 
+  it("reads official section order after native thread/section/move starts official Codex on demand", async () => {
+    const fixture = createFixture({ externalOnly: true });
+    serveOfficialSections(fixture, [], { Official: ["official-1", "official-2"] });
+    try {
+      await vi.waitFor(() => fixture.mappingStore.listSectionDefinitions());
+      // Official backend has not started yet on a cold externalOnly Host.
+      expect(fixture.spawnOfficial).not.toHaveBeenCalled();
+
+      writeRequest(fixture.desktopInput, {
+        id: 401,
+        method: "thread/start",
+        params: { model: "codexhost/pi-native", cwd: "/synthetic" },
+      });
+      const started = await fixture.collector.waitFor((message) => requestId(message, 401));
+      const externalId = String(((started.result as JsonObject).thread as JsonObject).id);
+      expect(fixture.spawnOfficial).not.toHaveBeenCalled();
+
+      // Native thread/section/move starts official Codex on demand via findOfficialSection
+      // and must read the live official member order so anchoring before official-2 succeeds.
+      await expect(
+        call(fixture, 402, "thread/section/move", {
+          threadId: externalId,
+          sectionId: "Official",
+          beforeThreadId: "official-2",
+        }),
+      ).resolves.toEqual({ id: 402, result: {} });
+      expect(fixture.spawnOfficial).toHaveBeenCalledOnce();
+
+      await expect(
+        sectionRpc(fixture, "list", { threadSectionsV1: true, requireComplete: true }),
+      ).resolves.toMatchObject({
+        result: {
+          threadSectionsV1: true,
+          sections: [
+            {
+              id: "Official",
+              threads: [
+                { id: "official-1" },
+                expect.objectContaining({ id: externalId }),
+                { id: "official-2" },
+              ],
+            },
+          ],
+        },
+      });
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
   it("merges official and local sections when official Codex is available and keeps official placements intact during outages", async () => {
     let fixture = createFixture();
     let native = serveOfficialSections(fixture, [], { Official: ["official-1"] });

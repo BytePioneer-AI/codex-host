@@ -7611,23 +7611,13 @@ export class AppServerHost {
         localDefinitionsList.length > 0
           ? new Map(localDefinitionsList.map((section) => [section.id, section]))
           : undefined;
-      const officialOffline = this.#officialRuntimeScope.gate.phase !== "ready";
       const skipOfficialOrder =
         custom?.skipOfficialOrder ??
-        (movingExternal && (localDefinitions || officialOffline)
-          ? (sectionId: string) => (localDefinitions?.has(sectionId) ?? false) || officialOffline
-          : undefined);
-      const currentPlacementSectionId =
-        custom?.currentSectionId ??
         (movingExternal
-          ? (placements.find((entry) => entry.hostThreadId === move.threadId)?.section.id ?? null)
-          : null);
-      const preserveSourceAnchors =
-        custom?.preserveSourceAnchors ??
-        (movingExternal &&
-          officialOffline &&
-          currentPlacementSectionId !== null &&
-          !(localDefinitions?.has(currentPlacementSectionId) ?? false));
+          ? (sectionId: string) =>
+              (localDefinitions?.has(sectionId) ?? false) ||
+              this.#officialRuntimeScope.gate.phase !== "ready"
+          : undefined);
       const outcome = await moveThreadSection({
         move,
         ...(custom ? { custom } : {}),
@@ -7636,7 +7626,7 @@ export class AppServerHost {
         placements,
         ...(localDefinitions ? { localDefinitions } : {}),
         ...(skipOfficialOrder ? { skipOfficialOrder } : {}),
-        ...(preserveSourceAnchors ? { preserveSourceAnchors: true } : {}),
+        ...(custom?.preserveSourceAnchors ? { preserveSourceAnchors: true } : {}),
         requestOfficial: (method, params) => this.#requestOfficial(method, params),
         savePlacements: async (next) => {
           await this.#repository.replaceSectionPlacements(next);

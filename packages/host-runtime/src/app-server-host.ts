@@ -332,6 +332,7 @@ import {
 import { firstUserMessagePreview } from "./external-thread-preview.js";
 import {
   ExternalThreadRuntime,
+  deriveExternalThreadUsage,
   persistedThreadUsage,
   type ExternalThread,
   type ExternalThreadColdRead,
@@ -1831,6 +1832,7 @@ export class AppServerHost {
       diagnose: (error) => this.#diagnose(error),
       subagentRunning: (threadId) => this.#subagentThreadStatuses.get(threadId) === "active",
       hasRunningDescendants: (threadId) => this.#hasRunningSubagents(threadId),
+      lookupModelPrices: () => this.#modelPrices.lookup(),
       idleRelease: {
         queue: this.#desktopRequests,
         onClosed: (thread) => this.#resolveThreadInteractions(thread),
@@ -2882,7 +2884,7 @@ export class AppServerHost {
       await Promise.allSettled(threads.map(({ session }) => session.close()));
       await Promise.allSettled(threads.map(({ outputTask }) => outputTask));
       await Promise.allSettled(
-        threads.map((thread) => this.#externalRuntime.persistUsageMeasurements(thread)),
+        threads.map((thread) => this.#externalRuntime.persistUsageTelemetry(thread)),
       );
       await this.#closeAdapters();
       await this.#externalRuntime.drain();
@@ -12723,7 +12725,7 @@ export class AppServerHost {
     }
     if (event.type === "session.usage.changed") {
       if (this.#externalRuntime.get(thread.id) !== thread) return;
-      thread.latestUsage = event.usage;
+      this.#externalRuntime.noteUsageChanged(thread, event.usage);
       if (event.usage === null) {
         thread.usageTurnId = null;
         await this.#writer.json({
@@ -12760,8 +12762,10 @@ export class AppServerHost {
         const changed = thread.usageMeter.recordRequest(event.request, thread.activeTurnId);
         // Replayed history is announced once by the following usage.history.
         if (!changed || event.request.historical === true) return;
+        this.#externalRuntime.scheduleUsageSnapshotFlush(thread);
       } else {
         thread.usageMeter.recordHistory(event.complete);
+        this.#externalRuntime.scheduleUsageSnapshotFlush(thread);
       }
       await this.#notifyThreadUsage(thread);
       return;
@@ -13679,7 +13683,7 @@ export class AppServerHost {
   /** Native snapshot plus Host-derived metering; metering faults never hide native fields. */
   async #threadUsage(thread: ExternalThread): Promise<HostUsage | null> {
     try {
-      const usage = thread.usageMeter.derive(thread.latestUsage, await this.#modelPrices.lookup());
+      const usage = deriveExternalThreadUsage(thread, await this.#modelPrices.lookup());
       // An unpriced model may have been listed since the price table was fetched.
       if (usage?.unpricedModels?.length) this.#modelPrices.missing();
       return usage;

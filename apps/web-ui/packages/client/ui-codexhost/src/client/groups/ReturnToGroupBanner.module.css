@@ -5,7 +5,7 @@
   position: relative;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 8px;
   padding: 6px 16px;
   border-bottom: 0.5px solid var(--dsw-alias-border-l1);
@@ -93,7 +93,7 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 0 1 auto;
 }
 
 .errorIcon {
@@ -165,8 +165,15 @@
   outline-offset: 1px;
 }
 
+@media (min-width: 960px) {
+  .banner {
+    padding-inline-end: 332px;
+  }
+}
+
 @media (max-width: 720px) {
   .banner {
+    justify-content: space-between;
     padding: 6px 12px;
   }
 

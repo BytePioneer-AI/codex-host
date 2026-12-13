@@ -174,6 +174,7 @@ import {
 } from "./role-threads.js";
 import { managedDelegationSkillReference } from "./delegation-skill.js";
 import { AccountRateLimits } from "./codex-runtime/account-rate-limits.js";
+import { readOfficialCodexLoginState } from "./codex-runtime/official-login-state.js";
 import { nativeQueuePauseReason } from "./native-queued-input.js";
 import { NativeAccountObserver } from "./native-account-observer.js";
 import { nativeThreadSupportsReferences } from "./native-thread-reference-capability.js";
@@ -5502,6 +5503,20 @@ export class AppServerHost {
       );
     }
     const result = isRecord(response.result) ? response.result : null;
+    const loginState = await readOfficialCodexLoginState(this.#officialRuntimeScope.permanentHome);
+    if (loginState === "notLoggedIn") {
+      return {
+        harnessId: input.harnessId,
+        inspection: {
+          status: "unavailable",
+          error: {
+            code: "notLoggedIn",
+            message: "Official Codex is not logged in. Run `codex login`, then try again.",
+            retryable: false,
+          },
+        },
+      };
+    }
     const data = result && Array.isArray(result.data) ? result.data : [];
     const thinkingById = new Map<ReturnType<typeof harnessThinkingOptionIdSchema.parse>, string>();
     const models = data.flatMap((candidate) => {

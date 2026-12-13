@@ -68,6 +68,17 @@ async function answerOfficialChildName(
   fixture.official.stdout.write(`${JSON.stringify({ id: request.id, result: {} })}\n`);
 }
 
+function seedLoggedInCodexHome(mappingStoreDirectory: string): void {
+  const codexHome = path.join(mappingStoreDirectory, ".codex");
+  mkdirSync(codexHome, { recursive: true });
+  writeFileSync(
+    path.join(codexHome, "auth.json"),
+    JSON.stringify({
+      tokens: { access_token: "access", refresh_token: "refresh", account_id: "account" },
+    }),
+  );
+}
+
 async function nativeSendFixture(): Promise<{
   fixture: ReturnType<typeof createFixture>;
   api: DelegationControlApi;
@@ -1306,6 +1317,8 @@ describe("AppServerHost HarnessAdapter projection", () => {
     await vi.waitFor(async () => expect(await fixture.mappingStore.listThreads()).toEqual([]));
     if (!delegationApi) throw new Error("Delegation API was not registered");
 
+    seedLoggedInCodexHome(fixture.mappingStoreDirectory);
+
     const inspection = delegationApi.inspect({ harnessId: "codex" });
     const modelList = await readJsonLine(fixture.official.stdin);
     expect(modelList).toMatchObject({ method: "model/list", params: {} });
@@ -1442,6 +1455,7 @@ describe("AppServerHost HarnessAdapter projection", () => {
     await vi.waitFor(async () => expect(await fixture.mappingStore.listThreads()).toEqual([]));
     if (!delegationApi) throw new Error("Delegation API was not registered");
 
+    seedLoggedInCodexHome(fixture.mappingStoreDirectory);
     const pending = delegationApi.start({
       harnessId: "codex",
       task: "review auth",
@@ -1495,6 +1509,38 @@ describe("AppServerHost HarnessAdapter projection", () => {
         effective: { effectiveModel: canonicalModel },
       },
     });
+    await stopFixture(fixture);
+  });
+
+  it("reports official Codex unavailable when auth.json is missing", async () => {
+    let delegationApi: DelegationControlApi | undefined;
+    const fixture = createFixture({
+      onDelegationApi: (api) => {
+        delegationApi = api;
+        return undefined;
+      },
+    });
+    await fixture.ready;
+    await vi.waitFor(async () => expect(await fixture.mappingStore.listThreads()).toEqual([]));
+    if (!delegationApi) throw new Error("Delegation API was not registered");
+
+    const inspection = delegationApi.inspect({ harnessId: "codex" });
+    const modelList = await readJsonLine(fixture.official.stdin);
+    expect(modelList).toMatchObject({ method: "model/list", params: {} });
+    fixture.official.stdout.write(
+      `${JSON.stringify({
+        id: modelList.id,
+        result: { data: [{ model: "gpt-5", displayName: "GPT-5" }] },
+      })}\n`,
+    );
+    await expect(inspection).resolves.toMatchObject({
+      harnessId: "codex",
+      inspection: {
+        status: "unavailable",
+        error: { code: "notLoggedIn", retryable: false },
+      },
+    });
+    await expect(readJsonLine(fixture.official.stdin)).rejects.toThrow();
     await stopFixture(fixture);
   });
 
@@ -2480,6 +2526,7 @@ describe("AppServerHost HarnessAdapter projection", () => {
 
   it("projects official Codex token Usage and account rate limits for inspection", async () => {
     const fixture = createFixture({ codexUsage: true });
+    seedLoggedInCodexHome(fixture.mappingStoreDirectory);
     fixture.official.stdin.on("data", (chunk: Buffer) => {
       for (const line of chunk.toString("utf8").split("\n")) {
         if (!line) continue;
@@ -2647,6 +2694,7 @@ describe("AppServerHost HarnessAdapter projection", () => {
         }),
       },
     });
+    seedLoggedInCodexHome(fixture.mappingStoreDirectory);
     fixture.official.stdout.write(
       `${JSON.stringify({
         method: "thread/tokenUsage/updated",

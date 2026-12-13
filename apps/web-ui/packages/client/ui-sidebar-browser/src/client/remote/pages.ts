@@ -16,11 +16,18 @@ export function createRemotePage(
   key: string,
   inputLabel: string,
   directSession: DirectSession,
+  sessionId?: string,
 ): BrowserPage {
   const presentation = new RemotePresentation((message) => {
     frame.send(message);
     if (message.type === "visible") directSession.setViewerVisible(frame, message.visible);
   }, inputLabel);
-  const frame = new RemoteFrame(options, key, presentation, directSession);
+  const frame = new RemoteFrame(
+    options,
+    key,
+    presentation,
+    directSession,
+    sessionId === undefined ? undefined : { sessionId },
+  );
   return { frame, presentation };
 }

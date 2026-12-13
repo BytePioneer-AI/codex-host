@@ -1,7 +1,7 @@
 import type { IncomingMessage } from "node:http";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { AppServerHost } from "./app-server-host.js";
+import { AppServerHost, type AppServerHostOptions } from "./app-server-host.js";
 import type { HostExtensionManager } from "./host-extension-manager.js";
 import { SharedThreadBridge } from "./shared-thread-bridge.js";
 import type { SharedThreadOwner } from "./shared-thread-owner.js";
@@ -17,11 +17,14 @@ import {
 import type { ModelPriceCatalog } from "./model-prices.js";
 import { RuntimeMaintenance } from "./runtime-maintenance.js";
 import { consoleEntrypoint, createHostConsoleOpener } from "./console-opener.js";
+import { createHostDesktopShellOpener } from "./desktop-shell-opener.js";
 import { createHostWebOpener } from "./web-opener.js";
 import type { HostUpdateCoordinator } from "./update-coordinator.js";
 import type { HostReleaseAnnouncement } from "./release-announcement.js";
 import type { HostProductTelemetry } from "./product-telemetry.js";
 import { isDesktopContextVariable, withoutDesktopContext } from "./desktop-context-environment.js";
+import type { HarnessAvailabilityCache } from "./availability-cache.js";
+import type { HarnessAccountInspectionCache } from "./harness-accounts.js";
 
 /** Runtime/control context is private to an authenticated Desktop connection. It
  * cannot change the service's data root, native account home or execution owner. */
@@ -72,12 +75,15 @@ export function sharedHostDesktop(
     stockCodex: string;
     official: PreparedLocalCodex;
     owner: SharedThreadOwner;
+    sharedExternalStoreOwner?: AppServerHostOptions["sharedExternalStoreOwner"];
     hostExtensions?: HostExtensionManager | undefined;
     store: ExternalThreadStore;
     prices: ModelPriceCatalog;
     updateCoordinator?: HostUpdateCoordinator;
     releaseAnnouncement?: HostReleaseAnnouncement;
     productTelemetry?: HostProductTelemetry;
+    availabilityCache?: HarnessAvailabilityCache;
+    accountInspections?: HarnessAccountInspectionCache;
     delegation(): DelegationControlRegistration | undefined;
     register(api: DelegationControlRegistration): (() => void) | undefined;
     connected: Set<AppServerHost>;
@@ -95,6 +101,7 @@ export function sharedHostDesktop(
   const entry = runtimePath ? consoleEntrypoint(runtimePath) : null;
   const delegation = options.delegation();
   const webOpener = createHostWebOpener(options.environment);
+  const desktopShellOpener = createHostDesktopShellOpener(options.environment);
   const createHost = () =>
     new AppServerHost({
       stockCodexPath: options.stockCodex,
@@ -105,6 +112,7 @@ export function sharedHostDesktop(
       desktopOutput: streams.output,
       diagnosticOutput: streams.diagnosticOutput,
       officialRuntimeScope: options.official.officialRuntimeScope,
+      codexRuntimeControl: options.official.codexRuntimeControl,
       accountControl: options.official.accountControl,
       mappingStore: options.store,
       closeMappingStoreOnExit: false,
@@ -115,6 +123,9 @@ export function sharedHostDesktop(
         ownsNativeSections: true,
         diagnose: (error) => streams.diagnosticOutput.write(`Shared Host: ${String(error)}\n`),
       }),
+      ...(options.sharedExternalStoreOwner
+        ? { sharedExternalStoreOwner: options.sharedExternalStoreOwner }
+        : {}),
       ...(delegation ? { sharedDelegation: delegation } : {}),
       ...installedHarnessPluginOptions(
         environment,
@@ -129,10 +140,13 @@ export function sharedHostDesktop(
       ...(options.releaseAnnouncement ? { releaseAnnouncement: options.releaseAnnouncement } : {}),
       ...(options.productTelemetry ? { productTelemetry: options.productTelemetry } : {}),
       ...(options.updateCoordinator ? { updateCoordinator: options.updateCoordinator } : {}),
+      ...(options.availabilityCache ? { availabilityCache: options.availabilityCache } : {}),
+      ...(options.accountInspections ? { accountInspections: options.accountInspections } : {}),
       ...(entry
         ? { consoleOpener: createHostConsoleOpener({ entrypoint: entry, environment }) }
         : {}),
       ...(webOpener ? { webOpener } : {}),
+      ...(desktopShellOpener ? { desktopShellOpener } : {}),
       onDelegationApi: options.register,
     });
   let host: AppServerHost | undefined;

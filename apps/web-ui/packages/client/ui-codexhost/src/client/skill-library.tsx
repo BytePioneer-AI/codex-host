@@ -8,11 +8,10 @@ import type {
 import { IconSkillOutlineRegular } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   formatSkillReference,
-  REMOTE_PEER_HOST_ID_PREFIX,
   SKILL_REFERENCE_SOURCE,
-  type LibrarySkill,
-  type SkillsListResult,
-} from "@codexhost/shared-contracts";
+} from "@codexhost/shared-contracts/skill-reference";
+import { REMOTE_PEER_HOST_ID_PREFIX } from "@codexhost/shared-contracts/remote-peers";
+import type { LibrarySkill, SkillsListResult } from "@codexhost/shared-contracts";
 import { skillLibraryApi } from "./api.ts";
 
 /** One memory snapshot per open menu; typing filters it without additional requests. */

@@ -278,10 +278,15 @@ describe("Cursor native ACP Session import", () => {
       id,
     ) {
       this.sessionId = id ?? "";
-      this.replay = item.turns.map((turn) => ({
-        sessionId: this.sessionId,
-        update: { sessionUpdate: "user_message_chunk", content: { type: "text", text: turn.text } },
-      }));
+      vi.spyOn(this, "replay", "get").mockReturnValue(
+        item.turns.map((turn) => ({
+          sessionId: this.sessionId,
+          update: {
+            sessionUpdate: "user_message_chunk",
+            content: { type: "text", text: turn.text },
+          },
+        })),
+      );
       return {
         sessionId: this.sessionId,
         configOptions: [

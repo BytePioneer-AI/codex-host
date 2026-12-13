@@ -49,20 +49,48 @@ export type GuideBodyProps = PropsRuntime<"sidebar.right.pane.tab"> &
 /** Entry count past which the guide drops the capsules' descriptions to stay light. */
 const MAX_DESCRIBED_ENTRIES = 4;
 
+function readGuideTitle(entry: SidebarRightGuideBox): string {
+  try {
+    const title = entry.title();
+    return typeof title === "string" && title.trim().length > 0 ? title : entry.kind;
+  } catch (error) {
+    console.error(
+      `[ui-sidebar-right] guide entry title failed (${entry.providerId}/${entry.id})`,
+      error,
+    );
+    return entry.kind;
+  }
+}
+
+function readGuideDescription(entry: SidebarRightGuideBox): string | undefined {
+  if (entry.description === undefined) return undefined;
+  try {
+    const description = entry.description();
+    return typeof description === "string" ? description : undefined;
+  } catch (error) {
+    console.error(
+      `[ui-sidebar-right] guide entry description failed (${entry.providerId}/${entry.id})`,
+      error,
+    );
+    return undefined;
+  }
+}
+
 /** One entry capsule: the contributing type's glyph and title, and its description while the guide is short. */
 function EntryBox({
   entry,
-  described,
+  title,
+  description,
   onPick,
   shortcut,
 }: {
   shortcut: ShortcutCatalogEntry | undefined;
   entry: SidebarRightGuideBox;
-  described: boolean;
+  title: string;
+  description: string | undefined;
   onPick: (entry: SidebarRightGuideBox) => void;
 }): ReactNode {
   const Icon = entry.icon ?? CubeGlyph;
-  const description = described ? entry.description?.() : undefined;
   return (
     <button
       type="button"
@@ -81,7 +109,7 @@ function EntryBox({
         />
       </span>
       <span className={css.entryText}>
-        <span className={css.entryTitle}>{entry.title()}</span>
+        <span className={css.entryTitle}>{title}</span>
         {description !== undefined && <span className={css.entryDescription}>{description}</span>}
       </span>
       {shortcut !== undefined && shortcut.keys.length > 0 && <ShortcutKeys keys={shortcut.keys} />}
@@ -118,7 +146,8 @@ export function GuideBody({
       <ShippedGuide>
         {entries.map((entry) => {
           const described = entries.length <= MAX_DESCRIBED_ENTRIES;
-          const description = described ? entry.description?.() : undefined;
+          const title = readGuideTitle(entry);
+          const description = described ? readGuideDescription(entry) : undefined;
           return (
             <div key={JSON.stringify([entry.providerId, entry.id])} className={css.entryCell}>
               {renderSlot(
@@ -126,7 +155,7 @@ export function GuideBody({
                 {
                   entryId: entry.id,
                   kind: entry.kind,
-                  title: entry.title(),
+                  title,
                   ...(description === undefined ? {} : { description }),
                 },
                 {
@@ -135,7 +164,8 @@ export function GuideBody({
                   fallback: (
                     <EntryBox
                       entry={entry}
-                      described={described}
+                      title={title}
+                      description={description}
                       shortcut={shortcuts.find((shortcut) => shortcut.id === entry.commandId)}
                       onPick={(selected) => {
                         tab.actions.openTab(selected.kind, { replaceTab: true });

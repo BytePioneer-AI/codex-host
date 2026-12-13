@@ -8,6 +8,8 @@ import { CONSOLE_REQUEST_HEADER } from "./request-guard.js";
 import { CONSOLE_PORT_ENV, consolePort, dataDirectory } from "./paths.js";
 import { CONSOLE_SERVICE } from "./server.js";
 
+const OPEN_BROWSER_TIMEOUT_MS = 10_000;
+
 export type ConsoleProbe =
   | { kind: "console"; appDirectory: string; pid: number; buildId: string | null }
   | { kind: "free" }
@@ -121,8 +123,18 @@ function openWithLauncher(launcherExecutable: string, url: string): Promise<bool
       stdio: ["pipe", "ignore", "ignore"],
       windowsHide: true,
     });
-    child.once("error", () => resolve(false));
-    child.once("exit", (code) => resolve(code === 0));
+    const finish = (opened: boolean): void => {
+      clearTimeout(deadline);
+      resolve(opened);
+    };
+    const stop = (): void => {
+      child.kill();
+      finish(false);
+    };
+    const deadline = setTimeout(stop, OPEN_BROWSER_TIMEOUT_MS);
+    child.once("error", () => finish(false));
+    child.once("exit", (code) => finish(code === 0));
+    child.stdin.once("error", stop);
     child.stdin.end(url);
   });
 }
@@ -172,7 +184,8 @@ export async function openConsole(options: OpenConsoleOptions): Promise<string> 
   const { port } = await ensureConsole(options);
   const url = consoleUrl(port);
   if (options.browser !== false && options.launcherExecutable) {
-    await openWithLauncher(options.launcherExecutable, url);
+    const opened = await openWithLauncher(options.launcherExecutable, url).catch(() => false);
+    if (!opened) throw new Error(`Could not open the default browser. Open ${url} manually.`);
   }
   return url;
 }

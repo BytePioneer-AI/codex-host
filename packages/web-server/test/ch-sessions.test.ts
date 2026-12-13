@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readdirSync, existsSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { it, type TestContext } from "node:test";
 import { setImmediate as immediate } from "node:timers/promises";
 import {
@@ -25,11 +25,11 @@ import {
   type StreamHandler,
 } from "../src/transport.ts";
 import { ChSessions } from "../src/ch-sessions.ts";
-import { DesktopChHostClient } from "../src/ch-host-client.ts";
+import { createChHostClient, DesktopChHostClient } from "../src/ch-host-client.ts";
 import { nativeProjectRootOwners, projectGroupRoot } from "../src/ch-project-groups.ts";
 import { nativeProjectCommands } from "../src/ch-project-commands.ts";
 import { peerEndpoint } from "../src/peer-manifest.ts";
-import { FakeChChannel } from "./support/ch-channel.ts";
+import { FakeChChannel, startFakeChChannel } from "./support/ch-channel.ts";
 import { FakeChHost, startFakeChDebugger } from "./support/ch-host.ts";
 import { nativeCodex } from "./support/native-codex.ts";
 
@@ -135,7 +135,28 @@ it("routes /goal only for supported local Codex Threads and keeps other Harness 
   assert.ok(!host.requests.some(({ method }) => method === "turn/start"));
 });
 
-function setupSectionRpc(t: TestContext, host: FakeChHost) {
+it("refreshes cached Harness inspection results on explicit Web RPC refresh", async (t) => {
+  const host = new FakeChHost();
+  const { root, rpc } = setupSectionRpc(t, host);
+  const method = "codexhost/harness/inspect";
+  const args = { cwd: root, harnessId: "fake" };
+  const first = await rpc.dispatch(method, { args });
+  assert.ok(first.ok);
+
+  host.inspection.permissionModes.modes.push({ id: "review", label: "Review" });
+  assert.ok(!JSON.stringify(first).includes('"review"'));
+  assert.deepEqual(await rpc.dispatch(method, { args }), first);
+  const refreshed = await rpc.dispatch(method, { args: { ...args, refresh: true } });
+  assert.ok(refreshed.ok);
+  assert.deepEqual(
+    (refreshed.value as { permissionModes: { modes: { id: string }[] } }).permissionModes.modes.map(
+      ({ id }) => id,
+    ),
+    ["ask", "auto", "review"],
+  );
+});
+
+function setupSectionRpc(t: TestContext, host: FakeChHost, { projectCommands = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "ch-section-rpc-"));
   const workspaces = new Workspaces(new DataDir(root), root);
   const events = new EventHub(root);
@@ -153,7 +174,18 @@ function setupSectionRpc(t: TestContext, host: FakeChHost) {
   }
   const rpc = new RpcRegistry();
   const streams = new WorkspaceStreams();
-  workspaces.register(rpc, streams);
+  workspaces.register(
+    rpc,
+    streams,
+    projectCommands
+      ? nativeProjectCommands(
+          host,
+          workspaces,
+          () => sessions.refreshProjects(),
+          (sessionId, projectId) => sessions.assignNativeProject(sessionId, projectId),
+        )
+      : undefined,
+  );
   sessions.register(rpc, streams);
   return {
     rpc,
@@ -454,6 +486,7 @@ it("preserves rejection and pending, and never retries a section write with unkn
   const ambiguous = [
     undefined,
     new RpcError("host/disconnected", "Lost CDP response"),
+    new RpcError("remote/offline", "Remote disconnected"),
     new RpcError("host/resync", "Obsolete reply", { hostCode: -32094 }),
     new RpcError("host/rejected", "CH connection lost", { hostCode: -32093 }),
   ];
@@ -625,6 +658,50 @@ it("preserves native project placements while switching to a legacy section proj
   assert.deepEqual(legacy.updates(), []);
 });
 
+for (const direction of ["native to fallback", "fallback to native"] as const) {
+  it(`keeps project definitions, assignments and section references together (${direction})`, async (t) => {
+    const host = new FakeChHost();
+    const { root, workspaces, list, subscribe } = setupSectionRpc(t, host);
+    const row = host.add("worktree-thread", join(root, "outside-worktree"), "Worktree", false);
+    const native = { id: "native", name: "Native", rootPaths: [join(root, "native")] };
+    const legacy = { id: "legacy", name: "Desktop", rootPaths: [join(root, "legacy")] };
+    const snapshot = (project: typeof native) => ({
+      projects: [project],
+      assignments: { [row.id]: project.id },
+      projectless: [],
+      pinnedProjects: [project.id],
+      sectionProjects: { research: ["obsolete", project.id] },
+    });
+    const nativeRead = { ...snapshot(native), nativeProjects: true as const };
+    const fallbackRead = { ...snapshot(legacy), nativeProjectsEmpty: true as const };
+    const toFallback = direction === "native to fallback";
+    const [first, second] = toFallback ? [nativeRead, fallbackRead] : [fallbackRead, nativeRead];
+    let reads = 0;
+    host.projects = async () => structuredClone(reads++ === 0 ? first : second);
+    const section = { id: "research", name: "Research" };
+    const request = host.request.bind(host);
+    host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> =>
+      method === "codexhost/thread/sections/list"
+        ? ({ sections: [{ ...section, threads: [{ id: row.id }] }] } as T)
+        : request<T>(method, params);
+
+    assert.ok((await list()).ok);
+    const workspace = workspaces.ownerOf(row.id);
+    const expected = toFallback ? legacy : native;
+    assert.ok(workspace);
+    assert.equal(workspace.path, expected.rootPaths[0]);
+    assert.equal(workspace.title, expected.name);
+    assert.deepEqual(
+      workspaces.list().map(({ path }) => path),
+      expected.rootPaths,
+    );
+    assert.deepEqual(workspaces.pinnedWorkspaceIds(), [workspace.workspaceId]);
+    assert.deepEqual((await subscribe({})).baseline.threadSections, [
+      { ...section, threadIds: [row.id], workspaceIds: [workspace.workspaceId] },
+    ]);
+  });
+}
+
 it("shares canonical CH identity and cwd without a Web index/history or physical mkdir", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "ch-web-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -706,15 +783,20 @@ it("shares canonical CH identity and cwd without a Web index/history or physical
   assert.deepEqual(readdirSync(root), ["workspaces.json"]);
 });
 
-it("uses the first prompt when Web's external Thread title generator returns null or fails", async (t) => {
-  for (const generation of ["null", "failure", "success", "renamed"] as const) {
+it("respects native titles, manual renames and prompt fallback on new external Threads", async (t) => {
+  for (const generation of ["null", "failure", "success", "renamed", "native"] as const) {
     await t.test(generation, async (t) => {
       const root = mkdtempSync(join(tmpdir(), "ch-first-title-"));
       const host = new FakeChHost();
       const title = Promise.withResolvers<string | null>();
       const request = host.request.bind(host);
       host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
-        if (method === "codexhost/thread/title/generate") return (await title.promise) as T;
+        if (method === "codexhost/thread/inspect" && generation === "native")
+          return { ...(await request<object>(method, params)), nativeAutoTitle: true } as T;
+        if (method === "codexhost/thread/title/generate") {
+          host.requests.push({ method, params });
+          return (await title.promise) as T;
+        }
         if (method === "thread/start") {
           const result = await request<{ thread: { id: string; name: string } }>(method, params);
           const row = host.threads.get(result.thread.id);
@@ -758,6 +840,14 @@ it("uses the first prompt when Web's external Thread title generator returns nul
       if (generation === "failure") title.reject(new Error("Native title unavailable"));
       else title.resolve(generation === "success" ? "Generated title" : null);
       await new Promise<void>((resolve) => setImmediate(resolve));
+      if (generation === "native") {
+        assert.equal(
+          host.requests.some((r) => r.method === "codexhost/thread/title/generate"),
+          false,
+        );
+        assert.equal(thread.name, "");
+        return;
+      }
       const expected =
         generation === "renamed"
           ? "My title"
@@ -1163,6 +1253,70 @@ it("rereads section placement after an archive notification invalidates the held
   ]);
 });
 
+it("starts a section-targeted draft's Thread in that section and refuses started drafts", async (t) => {
+  const host = new FakeChHost();
+  const { root, rpc, list } = setupSectionRpc(t, host);
+  const members: ReturnType<FakeChHost["add"]>[] = [];
+  const moves: unknown[] = [];
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/thread/sections/list")
+      return {
+        ...sectionFollowArgs,
+        sections: [{ id: "research", name: "Research", threads: members }],
+      } as T;
+    if (method === "codexhost/thread/sections/move") {
+      moves.push(params);
+      const thread = host.threads.get(String(params.threadId));
+      if (thread) members.push(thread);
+      return {} as T;
+    }
+    return request<T>(method, params);
+  };
+  assert.ok((await list()).ok);
+  const setDraftSection = (sessionId: string, sectionId: string | null) =>
+    rpc.dispatch("workspace/setDraftSection", { args: { request: { sessionId, sectionId } } });
+  const create = async () => {
+    const draft = await rpc.dispatch("session/create", { args: { request: { cwd: root } } });
+    assert.ok(draft.ok);
+    return (draft.value as { sessionId: string }).sessionId;
+  };
+  const prompt = async (sessionId: string) => {
+    const sent = await rpc.dispatch("session/prompt", {
+      args: {
+        request: {
+          sessionId,
+          requestId: sessionId,
+          content: [{ type: "text", text: "hello" }],
+          mode: "queue",
+        },
+      },
+    });
+    assert.ok(sent.ok, sent.ok ? undefined : sent.error.message);
+  };
+
+  const targeted = await create();
+  assert.equal((await setDraftSection(targeted, "missing")).ok, false);
+  assert.deepEqual(await setDraftSection(targeted, "research"), {
+    ok: true,
+    value: { sectionId: "research" },
+  });
+  await prompt(targeted);
+  for (let i = 0; i < 50 && moves.length === 0; i++) await immediate();
+  const started = members[0];
+  assert.ok(started && started.id !== targeted);
+  assert.deepEqual(moves, [{ threadId: started.id, sectionId: "research", beforeThreadId: null }]);
+  assert.equal((await setDraftSection(targeted, null)).ok, false);
+
+  // A cleared target starts the next Thread unsectioned.
+  const cleared = await create();
+  assert.ok((await setDraftSection(cleared, "research")).ok);
+  assert.ok((await setDraftSection(cleared, null)).ok);
+  await prompt(cleared);
+  for (let i = 0; i < 20; i++) await immediate();
+  assert.equal(moves.length, 1);
+});
+
 it("preserves omitted, null and precise section anchors and surfaces Host owner rejection", async (t) => {
   const host = new FakeChHost();
   const { root, workspaces, rpc, list, move, subscribe } = setupSectionRpc(t, host);
@@ -1464,10 +1618,14 @@ it("resolves an existing unbound draft summary without native reads, then follow
     [{ id: canonical, blank: false }],
   );
   assert.deepEqual(
-    host.requests.map((req) => ({ method: req.method, threadId: req.params.threadId })),
+    host.requests.map((req) => ({
+      method: req.method,
+      threadId: req.params.threadId,
+      ...(req.params.threadIds ? { threadIds: req.params.threadIds } : {}),
+    })),
     [
       { method: "codexhost/thread/tree/read", threadId: undefined },
-      { method: "codexhost/thread/inspect", threadId: canonical },
+      { method: "codexhost/thread/ownership/list", threadId: undefined, threadIds: [canonical] },
       { method: "thread/read", threadId: canonical },
     ],
   );
@@ -2062,6 +2220,171 @@ it("workspace mirror: keeps a deleted Desktop workspace out of Web until explici
   assert.equal(restored.ownerOf(thread.id)?.path, cwd);
 });
 
+it("reuses native projects and refuses duplicate or unchecked Desktop project paths", async (t) => {
+  const host = new FakeChHost();
+  const { root, workspaces, rpc } = setupSectionRpc(t, host, { projectCommands: true });
+  const a = join(root, "a");
+  const b = join(root, "b");
+  const fresh = join(root, "fresh");
+  for (const directory of [a, b, fresh]) mkdirSync(directory);
+  host.projectSnapshot.nativeProjects = true;
+  host.projectSnapshot.projects = [{ id: "native-a", name: "A", rootPaths: [a] }];
+  const legacy = {
+    projects: [
+      { id: "legacy-a", name: "A", rootPaths: [a] },
+      { id: "legacy-b", name: "B", rootPaths: [root, `${b}${sep}.${sep}`] },
+    ],
+    assignments: {},
+    projectless: [],
+    pinned: [],
+  };
+  const unavailable = new RpcError("host/rejected", "Desktop workspace metadata is unavailable");
+  let legacyReadError: RpcError | undefined;
+  const createRoots: unknown[] = [];
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/workspace/read") {
+      assert.deepEqual(params, {});
+      if (legacyReadError) throw legacyReadError;
+      return legacy as T;
+    }
+    if (method === "project/create") {
+      createRoots.push(params.roots);
+      const project = {
+        id: "native-new",
+        name: String(params.name),
+        rootPaths: (params.roots as Array<{ path: string }>).map(({ path }) => path),
+      };
+      host.projectSnapshot.projects.push(project);
+      return { project } as T;
+    }
+    return request<T>(method, params);
+  };
+  const create = (path: string) =>
+    rpc.dispatch("workspace/create", { args: { request: { path } } });
+
+  const conflict = await create(b);
+  assert.ok(!conflict.ok);
+  assert.equal(conflict.error.code, "workspace/legacy-project-conflict");
+  assert.deepEqual(conflict.error.details, { path: b });
+  assert.deepEqual(
+    workspaces.list().map(({ path }) => path),
+    [a],
+  );
+  assert.deepEqual(createRoots, []);
+
+  legacyReadError = unavailable;
+  assert.deepEqual(await create(a), {
+    ok: true,
+    value: { workspace: workspaces.byExactPath(a), created: false },
+  });
+  assert.deepEqual(await create(fresh), {
+    ok: false,
+    error: { code: unavailable.code, message: unavailable.message, details: {} },
+  });
+  assert.equal(workspaces.byExactPath(fresh), undefined);
+  assert.deepEqual(createRoots, []);
+
+  legacyReadError = undefined;
+  const created = await create(fresh);
+  const workspace = workspaces.byExactPath(fresh);
+  assert.equal(workspace?.projectId, "native-new");
+  assert.deepEqual(created, { ok: true, value: { workspace, created: true } });
+  assert.deepEqual(createRoots, [[{ path: fresh }]]);
+});
+
+it("advertises support for the read-only empty native catalog fallback to the shared Host", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "ch-workspace-capability-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const host = new FakeChChannel();
+  const channel = await startFakeChChannel(host, directory, "service");
+  t.after(() => channel.close());
+  const client = await createChHostClient({ directory });
+  t.after(() => client.close());
+
+  await client.projects(["thread"]);
+  assert.deepEqual(
+    host.requests.filter(({ method }) => method === "codexhost/workspace/read"),
+    [
+      {
+        method: "codexhost/workspace/read",
+        params: { threadIds: ["thread"], nativeProjects: true, allowEmptyNativeFallback: true },
+      },
+    ],
+  );
+});
+
+it("retains native rows when the catalog is unavailable and clears them after the last deletion", async (t) => {
+  const host = new FakeChHost();
+  const { root, workspaces, list, rpc, subscribe } = setupSectionRpc(t, host, {
+    projectCommands: true,
+  });
+  const path = join(root, "project");
+  const native = { id: "native", name: "Native", rootPaths: [path] };
+  const legacy = { id: "legacy", name: "Desktop", rootPaths: [path] };
+  const row = host.add("worktree-thread", join(root, "outside-worktree"), "Worktree", false);
+  const section = { id: "research", name: "Research" };
+  Object.assign(host.projectSnapshot, {
+    nativeProjects: true,
+    projects: [native],
+    assignments: { [row.id]: native.id },
+    projectless: [],
+    pinnedProjects: [native.id],
+    sectionProjects: { [section.id]: [native.id] },
+  });
+  const legacyRead = {
+    projects: [legacy],
+    assignments: { [row.id]: legacy.id },
+    projectless: [],
+    pinnedProjects: [legacy.id],
+    sectionProjects: { [section.id]: [legacy.id] },
+  };
+  let sectionThreads: Array<{ id: string }> = [];
+  const nativeProjects = host.projects.bind(host);
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/thread/sections/list") {
+      return { sections: [{ ...section, threads: sectionThreads }] } as T;
+    }
+    if (method === "project/delete") {
+      assert.deepEqual(params, { projectId: native.id });
+      sectionThreads = [{ id: row.id }];
+      host.projects = async () => ({ ...legacyRead, nativeProjectsEmpty: true });
+      return {} as T;
+    }
+    return request<T>(method, params);
+  };
+
+  assert.ok((await list()).ok);
+  const workspace = workspaces.ownerOf(row.id);
+  assert.ok(workspace);
+  assert.deepEqual(workspaces.pinnedWorkspaceIds(), [workspace.workspaceId]);
+  assert.deepEqual((await subscribe({})).baseline.threadSections, [
+    { ...section, threadIds: [], workspaceIds: [workspace.workspaceId] },
+  ]);
+
+  host.projects = async () => legacyRead;
+  assert.ok((await list()).ok);
+  assert.deepEqual(workspaces.list(), [workspace]);
+  assert.deepEqual(workspaces.pinnedWorkspaceIds(), [workspace.workspaceId]);
+  assert.equal(workspaces.ownerOf(row.id)?.workspaceId, workspace.workspaceId);
+
+  host.projects = nativeProjects;
+  assert.deepEqual(
+    await rpc.dispatch("workspace/delete", {
+      args: { request: { workspaceId: workspace.workspaceId } },
+    }),
+    { ok: true, value: { deleted: true } },
+  );
+  assert.deepEqual(workspaces.list(), []);
+  assert.deepEqual(workspaces.pinnedWorkspaceIds(), []);
+  assert.equal(workspaces.byExactPath(path), undefined);
+  assert.equal(workspaces.ownerOf(row.id), undefined);
+  assert.deepEqual((await subscribe({})).baseline.threadSections, [
+    { ...section, threadIds: [row.id] },
+  ]);
+});
+
 it("shares native project changes and keeps removed projects' sessions in the Web catalog", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "ch-native-project-sync-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -2070,7 +2393,7 @@ it("shares native project changes and keeps removed projects' sessions in the We
   const host = new FakeChHost();
   host.projectSnapshot.nativeProjects = true;
   host.projectSnapshot.projects = [
-    { id: "owned", name: "Desktop", rootPaths: [cwd, join(root, "second")] },
+    { id: "owned", name: "Desktop", rootPaths: [`${cwd}${sep}`, join(root, "second")] },
   ];
   const selected = host.add("selected", join(root, "worktree"), "Selected", false);
   selected.projectId = "owned";
@@ -2133,6 +2456,12 @@ it("shares native project changes and keeps removed projects' sessions in the We
   assert.equal(workspaces.list().length, 1, "Native multi-root projects use one row");
   const original = workspaces.ownerOf("selected");
   assert.ok(original);
+  const reopened = (await call("workspace/create", { path: cwd })) as {
+    workspace: { workspaceId: string };
+    created: boolean;
+  };
+  assert.equal(reopened.created, false);
+  assert.equal(reopened.workspace.workspaceId, original.workspaceId);
   assert.equal(workspaces.ownerOf("migrated")?.workspaceId, original.workspaceId);
   assert.equal(workspaces.ownerOf("rooted")?.workspaceId, original.workspaceId);
   assert.equal(workspaces.ownerOf("child-folder"), undefined);
@@ -2157,7 +2486,6 @@ it("shares native project changes and keeps removed projects' sessions in the We
     rpc,
     "test-epoch",
     "0.26.0",
-    [root],
   )) as { workspaceId: string };
   assert.equal(workspaces.get(peer.workspaceId)?.projectId, "created");
   assert.equal(workspaces.get(peer.workspaceId)?.title, "Remote project");

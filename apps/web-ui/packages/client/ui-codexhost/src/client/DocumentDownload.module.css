@@ -15,6 +15,10 @@
   border: none;
   border-radius: var(--dsw-radius-sm);
   cursor: pointer;
+  transition:
+    color 140ms ease,
+    background-color 140ms ease,
+    transform 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 .tool svg {
@@ -27,85 +31,70 @@
   cursor: default;
 }
 
+.toolActive {
+  color: var(--dsw-static-deepseek-400, #4d6bfe);
+}
+
+.toolDone {
+  color: var(--dsw-alias-state-success-primary, #16a34a);
+}
+
 @media (hover: hover) {
   .tool:hover:not(:disabled) {
     color: var(--dsw-alias-label-primary);
     background: var(--dsw-alias-interactive-bg-hover);
+  }
+
+  .toolActive:hover:not(:disabled) {
+    color: var(--dsw-static-deepseek-400, #4d6bfe);
+  }
+
+  .toolDone:hover:not(:disabled) {
+    color: var(--dsw-alias-state-success-primary, #16a34a);
   }
 }
 
 .tool:active:not(:disabled) {
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-interactive-bg-hover);
+  transform: scale(0.94);
 }
 
-.readyBar {
-  position: fixed;
-  left: 50%;
-  bottom: calc(20px + env(safe-area-inset-bottom, 0px));
-  z-index: 1100;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  max-width: calc(100vw - 32px);
-  padding: 10px 12px 10px 14px;
-  border-radius: var(--dsw-radius-lg);
-  background: var(--dsw-alias-toast-bg);
-  color: var(--dsw-alias-toast-label);
-  font-size: 14px;
-  line-height: 20px;
-  box-shadow: var(--dsw-shadow-lv3);
-  transform: translateX(-50%);
+.ring {
+  width: 16px;
+  height: 16px;
+  transform: rotate(-90deg);
 }
 
-.readyName {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.ringSpin {
+  animation: document-download-spin 900ms linear infinite;
 }
 
-.readyAction {
-  flex: none;
-  padding: 6px 12px;
-  border: none;
-  border-radius: 999px;
-  background: var(--dsw-static-deepseek-400);
-  color: #ffffff;
-  font: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  text-decoration: none;
-  white-space: nowrap;
-  cursor: pointer;
+.ringTrack {
+  fill: none;
+  stroke: currentColor;
+  stroke-opacity: 0.22;
+  stroke-width: 1.8;
 }
 
-.readyAction:active {
-  opacity: 0.8;
+.ringArc {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 140ms linear;
 }
 
-.readyClose {
-  flex: none;
+.ctaGroup {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: none;
-  border-radius: 999px;
-  background: transparent;
-  color: inherit;
-  opacity: 0.72;
-  cursor: pointer;
-}
-
-.readyClose:active {
-  opacity: 1;
+  gap: 8px;
 }
 
 /* Centered primary CTA in the unpreviewable file empty state. */
 .primaryCta {
+  position: relative;
+  overflow: hidden;
   box-sizing: border-box;
   display: inline-flex;
   align-items: center;
@@ -121,6 +110,7 @@
   font-size: 14px;
   font-weight: 500;
   line-height: 20px;
+  font-variant-numeric: tabular-nums;
   text-decoration: none;
   white-space: nowrap;
   cursor: pointer;
@@ -137,6 +127,26 @@
   height: 16px;
 }
 
+.primaryCtaDone {
+  background: var(--dsw-alias-state-success-primary, #16a34a);
+  color: #ffffff;
+}
+
+.ctaLabel {
+  font-variant-numeric: tabular-nums;
+}
+
+.ctaProgressBar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2.5px;
+  background: rgba(255, 255, 255, 0.6);
+  transform-origin: left center;
+  transition: transform 150ms linear;
+}
+
 .primaryCta:disabled {
   opacity: 0.65;
   cursor: default;
@@ -146,6 +156,10 @@
   .primaryCta:hover:not(:disabled) {
     background: var(--dsw-alias-button-primary-hover);
   }
+
+  .primaryCtaDone:hover:not(:disabled) {
+    background: var(--dsw-alias-state-success-primary, #16a34a);
+  }
 }
 
 .primaryCta:active:not(:disabled) {
@@ -153,39 +167,67 @@
   transform: scale(0.975);
 }
 
+.ctaCancel {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+.ctaCancel svg {
+  width: 15px;
+  height: 15px;
+}
+
+@media (hover: hover) {
+  .ctaCancel:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
 @media (pointer: coarse) {
   .primaryCta {
     min-height: 44px;
     padding: 0 24px;
   }
-}
 
-.spinner {
-  flex: none;
-  width: 15px;
-  height: 15px;
-  border: 2px solid currentColor;
-  border-right-color: transparent;
-  border-radius: 50%;
-  animation: document-download-spin 700ms linear infinite;
+  .ctaCancel {
+    width: 44px;
+    height: 44px;
+  }
 }
 
 @keyframes document-download-spin {
   to {
-    transform: rotate(360deg);
+    transform: rotate(270deg);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .primaryCta {
+  .tool,
+  .primaryCta,
+  .ringArc,
+  .ctaProgressBar {
     transition: none;
   }
 
+  .tool:active:not(:disabled),
   .primaryCta:active:not(:disabled) {
     transform: none;
   }
 
-  .spinner {
+  .ringSpin {
     animation: none;
   }
 }

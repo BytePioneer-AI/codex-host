@@ -11,6 +11,10 @@ function command(id: string, status = "completed"): ChItem {
   return { id, type: "commandExecution", command: `echo ${id}`, status, aggregatedOutput: id };
 }
 
+function agent(id: string, text: string, phase?: "final" | "final_answer"): ChItem {
+  return { id, type: "agentMessage", text, ...(phase ? { phase } : {}) };
+}
+
 function thread(items: ChItem[], status = "inProgress"): ChThread {
   return {
     id: "thread",
@@ -109,6 +113,80 @@ it("appends multiple steers without rebuilding and keeps an in-flight tool's res
   assert.equal(value.log.events.filter((event) => event.type === "tool/result").length, 2);
   const end = value.log.events.find((event) => event.type === "turn/end");
   assert.equal(typeof (end?.data as { finalAssistantStep?: number }).finalAssistantStep, "number");
+});
+
+it("publishes every final reply in order on turn/end and keeps the single-step field", () => {
+  const row = thread(
+    [
+      user("opening"),
+      agent("first", "First answer", "final_answer"),
+      command("between-first"),
+      user("steer"),
+      agent("second", "Second answer", "final_answer"),
+      command("between-second"),
+      agent("third", "Third answer", "final"),
+    ],
+    "completed",
+  );
+  const value = view(row);
+  const end = defined(value.log.events.find((event) => event.type === "turn/end"));
+  const data = end.data as {
+    finalAssistantStep: number;
+    finalAssistantSteps?: number[];
+  };
+  const finalSteps = value.log.events
+    .filter((event) => event.type === "assistant/message")
+    .map((event) => event.data as { step: number; message: { content: Array<{ text?: string }> } })
+    .filter(({ message }) =>
+      message.content.some((part) =>
+        ["First answer", "Second answer", "Third answer"].includes(part.text ?? ""),
+      ),
+    )
+    .map(({ step }) => step);
+  assert.deepEqual(finalSteps, [1, 2, 3]);
+  assert.deepEqual(data.finalAssistantSteps, finalSteps);
+  assert.equal(new Set(data.finalAssistantSteps).size, data.finalAssistantSteps?.length);
+  assert.equal(data.finalAssistantStep, finalSteps.at(-1));
+
+  const legacy = view(
+    thread([user("opening"), agent("only", "Only answer", "final_answer")], "completed"),
+  );
+  const legacyEnd = defined(legacy.log.events.find((event) => event.type === "turn/end"));
+  const legacyData = legacyEnd.data as {
+    finalAssistantStep: number;
+    finalAssistantSteps?: number[];
+  };
+  assert.equal(typeof legacyData.finalAssistantStep, "number");
+  assert.deepEqual(legacyData.finalAssistantSteps, [legacyData.finalAssistantStep]);
+});
+
+it("keeps the last unmarked reply of every steer segment on turn/end", () => {
+  // Converted history has no phases; each steer segment still ends in a reply, including the last.
+  const finalSteps = (replies: string[], firstPhase?: "final_answer") => {
+    const value = view(
+      thread(
+        [
+          user("opening"),
+          agent("first", replies[0]!, firstPhase),
+          user("steer"),
+          agent("second", replies[1]!),
+        ],
+        "completed",
+      ),
+    );
+    const end = defined(value.log.events.find((event) => event.type === "turn/end"));
+    const steps = value.log.events
+      .filter((event) => event.type === "assistant/message")
+      .map(
+        (event) => event.data as { step: number; message: { content: Array<{ text?: string }> } },
+      )
+      .filter(({ message }) => message.content.some((part) => replies.includes(part.text ?? "")))
+      .map(({ step }) => step);
+    assert.equal(steps.length, 2);
+    assert.deepEqual((end.data as { finalAssistantSteps?: number[] }).finalAssistantSteps, steps);
+  };
+  finalSteps(["First reply", "Second reply"]);
+  finalSteps(["First answer", "Second reply"], "final_answer");
 });
 
 it("preserves a steer first observed in the terminal snapshot", () => {

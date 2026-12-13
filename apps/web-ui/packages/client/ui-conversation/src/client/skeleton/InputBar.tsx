@@ -35,7 +35,7 @@ import type {} from "@deepseek-ai/dsh-goal/client";
 // wire types: apiproxy's sessions contract declares it, and client-runtime's
 // api-remotes import already places it in every client program.
 import type { Translate } from "@deepseek-ai/dsh-client-ui-slots";
-import type { ComposerBarProps } from "../contract/slots.ts";
+import type { ComposerBarProps, DroppedDirectories } from "../contract/slots.ts";
 import type { DraftAttachmentId, DraftResponseAnnotation } from "../contract/input.ts";
 import { DraftEditor } from "../input/editor/DraftEditor.tsx";
 import { registerComposerKeymap } from "../input/editor/keymap.ts";
@@ -53,7 +53,9 @@ import {
 import { resolveSubmitMode } from "../input/submission-policy.ts";
 import { attachmentErrorText, imageSizeText } from "../image-labels.ts";
 import { ContextMeter } from "./ContextMeter.tsx";
+import rootCss from "./ConversationRoot.module.css";
 import { observeControlRow, type ControlRowLayout } from "./control-row-layout.ts";
+import { shouldAutoFocusSplitPane, useSplitPaneContext } from "../split/context.ts";
 import css from "./InputBar.module.css";
 
 export type InputBarProps = ComposerBarProps;
@@ -67,16 +69,19 @@ export const InputBar = memo(function InputBar({
   inputActions,
   keyboard,
   pendingDraft,
+  registerFileIntake,
   addFiles,
   removeAttachment,
   resolveDraftAttachments,
   retryFileUpload,
   revealResponseAnnotation,
   toggleCommandMenu,
+  resumeInterruptedTurn,
   stop,
   t,
   renderSlot,
   usePendingDraftText,
+  usePendingResumes,
   useBusyEnter,
   useFileUploads,
   useNotices,
@@ -97,10 +102,42 @@ export const InputBar = memo(function InputBar({
   topBar,
   accessory,
 }: InputBarProps) {
-  const input = useInput((s) => s);
-  const pendingDraftText = usePendingDraftText((s) => s);
-  const responseAnnotations = input?.responseAnnotations ?? EMPTY_ANNOTATIONS;
-  const hoveredAnnotationId = input?.hoveredResponseAnnotationId;
+  const hasInput = useInput(() => true) === true;
+  const inputHasDraft = useInput((s) => s.draft !== "") ?? false;
+  const inputDraftBlank = useInput((s) => s.draft.trim() === "") ?? true;
+  const inputStartsWithSlash = useInput((s) => s.draft.trimStart().startsWith("/")) ?? false;
+  const inputPhase = useInput((s) => s.phase);
+  const inputAttachmentIds = useInput((s) => s.attachmentIds);
+  const responseAnnotations = useInput((s) => s.responseAnnotations) ?? EMPTY_ANNOTATIONS;
+  const hoveredAnnotationId = useInput((s) => s.hoveredResponseAnnotationId);
+  const primaryAction = useInput((s) => s.primaryAction);
+  const hasQueuedMessages = useInput((s) => s.queue.length > 0) ?? false;
+  const claimActive =
+    useInput(
+      (s) =>
+        (s.phase === "claimed" || s.phase === "submitting") &&
+        s.claim !== undefined &&
+        s.draft.startsWith(s.claim.token),
+    ) ?? false;
+  const rawHint =
+    useInput((s) =>
+      (s.phase === "claimed" || s.phase === "submitting") &&
+      s.claim !== undefined &&
+      s.claim.hint !== undefined &&
+      s.draft.startsWith(s.claim.token) &&
+      s.draft.slice(s.claim.token.length).trim() === ""
+        ? s.claim.hint
+        : null,
+    ) ?? null;
+  const claimCommandName =
+    useInput((s) =>
+      (s.phase === "claimed" || s.phase === "submitting") && s.claim !== undefined
+        ? s.claim.name
+        : "",
+    ) ?? "";
+  const pendingHasDraft = usePendingDraftText((s) => s !== "");
+  const pendingDraftBlank = usePendingDraftText((s) => s.trim() === "");
+  const pendingStartsWithSlash = usePendingDraftText((s) => s.trimStart().startsWith("/"));
   const annotationTrayLabels = useMemo<ResponseAnnotationTrayLabels>(
     () => ({
       regionAria: t("annotation.rail"),
@@ -157,20 +194,21 @@ export const InputBar = memo(function InputBar({
   const pendingCreating = pendingCreation && sessionCreation.state === "creating";
   const pendingFailed = pendingCreation && sessionCreation.state === "error";
   const pendingCreationToken = pendingCreation ? sessionCreation.token : undefined;
-  const live = input !== undefined && keyboard !== undefined && inputActions !== undefined;
-  const draft = pendingCreation ? pendingDraftText : (input?.draft ?? "");
-  const primaryAction = input?.primaryAction;
+  const live = hasInput && keyboard !== undefined && inputActions !== undefined;
+  const hasDraftText = pendingCreation ? pendingHasDraft : inputHasDraft;
+  const draftBlank = pendingCreation ? pendingDraftBlank : inputDraftBlank;
+  const startsWithSlash = pendingCreation ? pendingStartsWithSlash : inputStartsWithSlash;
   const editor = pendingCreation ? pendingDraft.editor : (keyboard?.editor ?? null);
   const attachments = useMemo(
     () =>
-      input === undefined || resolveDraftAttachments === undefined
+      inputAttachmentIds === undefined || resolveDraftAttachments === undefined
         ? []
-        : resolveDraftAttachments(input.attachmentIds),
-    [resolveDraftAttachments, input?.attachmentIds],
+        : resolveDraftAttachments(inputAttachmentIds),
+    [resolveDraftAttachments, inputAttachmentIds],
   );
   // Attached annotations are content on their own: the user may send only the
   // selections, and Desktop sends the same block with an empty request body.
-  const empty = draft.trim() === "" && attachments.length === 0 && responseAnnotations.length === 0;
+  const empty = draftBlank && attachments.length === 0 && responseAnnotations.length === 0;
   const uploads = useFileUploads((snapshot) => snapshot);
   const uploadsFailed = attachments.some(
     (attachment) => uploads[attachment.id]?.status === "error",
@@ -255,7 +293,7 @@ export const InputBar = memo(function InputBar({
   // the composer asking for the only thing it prevents. The other reasons to
   // be disabled do lock it — there is no session to choose a model for.
   const modelSeatLocked = pendingCreation || removed || inert || !live;
-  const machineBusy = input?.phase === "adjudicating" || input?.phase === "submitting";
+  const machineBusy = inputPhase === "adjudicating" || inputPhase === "submitting";
   // The no-workspace surface remains the resident DOM node but acts as the
   // existing picker trigger. Message controls stay locked until a Session
   // exists; the trigger itself is read-only rather than disabled so pointer
@@ -274,7 +312,7 @@ export const InputBar = memo(function InputBar({
     running &&
     steeringAvailable &&
     queueState?.previewOnly !== true &&
-    input.queue.length > 0;
+    hasQueuedMessages;
 
   const wasPendingCreation = useRef(pendingCreation);
   const preservePendingFocus = useRef(false);
@@ -289,11 +327,11 @@ export const InputBar = memo(function InputBar({
   }, [pendingCreation]);
 
   useEffect(() => {
-    if (input === undefined || inputActions === undefined) return;
-    if (attachments.length !== input.attachmentIds.length) {
+    if (inputAttachmentIds === undefined || inputActions === undefined) return;
+    if (attachments.length !== inputAttachmentIds.length) {
       inputActions.pruneAttachments(attachments.map((attachment) => attachment.id));
     }
-  }, [attachments, input?.attachmentIds, inputActions]);
+  }, [attachments, inputAttachmentIds, inputActions]);
 
   // Scroll the draft scrollport the minimum that brings the selection focus
   // into view — the browser's own behavior for typing, performed for the
@@ -307,8 +345,14 @@ export const InputBar = memo(function InputBar({
   // Phones and tablets require explicit composer focus. Desktop-mode iPads
   // share the Mac platform identifier, so touch support also identifies them.
   // Automatic desktop focus restores and reveals the draft selection without
-  // scrolling the conversation.
+  // scrolling the conversation, and only runs for the focused pane in split mode
+  // so sibling panes never steal keyboard input on mount or background load.
+  const split = useSplitPaneContext();
+  const splitFocusedRef = useRef(shouldAutoFocusSplitPane(split));
+  splitFocusedRef.current = shouldAutoFocusSplitPane(split);
+
   useEffect(() => {
+    if (!splitFocusedRef.current) return;
     if (pendingCreation) {
       if (editor !== null && shouldAutoFocusTextInput()) {
         focusDraftEditor(editor, revealSelection);
@@ -332,9 +376,9 @@ export const InputBar = memo(function InputBar({
   // not focus: send-clear, failed-send restore, and first-character transitions
   // must not steal focus from another control the user moved to.
   useEffect(() => {
-    if (locked || draft === "") return;
+    if (locked || !hasDraftText) return;
     revealSelection();
-  }, [draft !== ""]);
+  }, [hasDraftText]);
 
   // Wheel chaining on the draft scrollport, one lifetime (it is never
   // unmounted — the inert state renders the same element disabled). While the
@@ -418,14 +462,17 @@ export const InputBar = memo(function InputBar({
   // refused as a whole batch, announced immediately, and never enters the
   // rail. Only images have projected size/count limits. Ordinary files upload
   // verbatim as soon as they are picked, without size/count/total quotas.
+  // Shown Session, checked when asynchronous composer actions settle.
+  const shownSessionRef = useRef(sessionId);
+  shownSessionRef.current = sessionId;
   const intakeFiles = useCallback(
-    (files: readonly File[], directories?: ReadonlySet<File>): void => {
+    (files: readonly File[], directories?: DroppedDirectories): void => {
       if (subagent !== null || addFiles === undefined || files.length === 0) return;
       if (!attachmentsEnabled) {
         showToast(t("attachment.unavailable"));
         return;
       }
-      const rejected = ((): string | null => {
+      const rejected = ((): string | null | Promise<string | null | undefined> => {
         if (
           imagesOnly &&
           files.some(
@@ -455,13 +502,43 @@ export const InputBar = memo(function InputBar({
         }
         return addFiles(files, directories);
       })();
+      if (rejected instanceof Promise) {
+        // Folders located on the Host land later; report what they settle to,
+        // and refocus only if the Session they were dropped on is still shown.
+        const dropSession = sessionId;
+        void rejected.then(
+          (message) => {
+            // A Session shown since the drop is not told about another Session's folders.
+            // undefined: the draft was sent or replaced meanwhile; nothing landed.
+            if (message === undefined || shownSessionRef.current !== dropSession) return;
+            if (message !== null) showToast(message);
+            // In a split view, refocus only while this pane still holds focus.
+            else if (splitFocusedRef.current) setIntakeFocusSeq((seq) => seq + 1);
+          },
+          (error: unknown) => {
+            if (shownSessionRef.current !== dropSession) return;
+            showToast(error instanceof Error ? error.message : String(error));
+          },
+        );
+        return;
+      }
       if (rejected !== null) {
         showToast(rejected);
         return;
       }
       setIntakeFocusSeq((seq) => seq + 1);
     },
-    [subagent, addFiles, attachmentsEnabled, imagesOnly, attachments, imageLimits, showToast, t],
+    [
+      subagent,
+      addFiles,
+      attachmentsEnabled,
+      imagesOnly,
+      attachments,
+      imageLimits,
+      showToast,
+      t,
+      sessionId,
+    ],
   );
 
   const canAcceptDrop =
@@ -515,6 +592,23 @@ export const InputBar = memo(function InputBar({
   };
 
   useEffect(() => {
+    const card = cardRef.current;
+    if (card === null) return;
+    const occurrence =
+      card.closest("[data-conversation-content]")?.classList.contains(rootCss.embeddedBody) === true
+        ? "embedded"
+        : "main";
+    return registerFileIntake({
+      card,
+      occurrence,
+      accepts: () => gate.current.canAcceptDrop,
+      add: (files, directories) => {
+        gate.current.intakeFiles(files, directories);
+      },
+    });
+  }, [registerFileIntake]);
+
+  useEffect(() => {
     if (keyboard === undefined) return;
     return installDraftFilePicker(keyboard, gate, fileInputRef);
   }, [keyboard]);
@@ -526,6 +620,7 @@ export const InputBar = memo(function InputBar({
         arbitrate: () => "pass",
         space: () => false,
         dismissPopup: () => {},
+        recallHistory: () => false,
         canSubmit: () => false,
         submit: () => {},
         intakeFiles: () => {
@@ -580,26 +675,40 @@ export const InputBar = memo(function InputBar({
   // describes a delivery the click cannot or does not perform; every other
   // state keeps plain Send. A continuable child keeps Send primary and
   // exposes Stop independently.
+  const resumableTurnId = useProjection("codexhostResumableTurnId");
+  const resumePending = usePendingResumes((pending) =>
+    pending.some((entry) => entry.sessionId === sessionId && entry.turnId === resumableTurnId),
+  );
+  const primaryResumes =
+    primaryAction === undefined &&
+    !running &&
+    empty &&
+    !!resumableTurnId &&
+    !!resumeInterruptedTurn;
   const primaryStops =
     primaryAction === undefined && running && subagent === null && (empty || blocked !== undefined);
   // Disabled native buttons may omit mouseleave; their tooltip must close from state.
   const primaryDisabled = primaryStops
     ? stop === undefined
-    : (primaryAction === undefined ? empty : primaryAction.disabled) || disabled || machineBusy;
+    : (primaryAction === undefined ? empty && !primaryResumes : primaryAction.disabled) ||
+      disabled ||
+      machineBusy ||
+      (primaryResumes && resumePending);
   const interruptible = running && continuable;
   const primarySubmitMode = resolveSubmitMode(busyEnter, running, "enter", steeringAvailable);
-  const plainMessageDraft =
-    !empty && input?.phase === "plain" && !draft.trimStart().startsWith("/");
+  const plainMessageDraft = !empty && inputPhase === "plain" && !startsWithSlash;
   const primaryLabel = primaryStops
     ? t("input.stop")
-    : primaryAction === undefined &&
-        running &&
-        steeringAvailable &&
-        !disabled &&
-        !uploadsFailed &&
-        plainMessageDraft
-      ? t(primarySubmitMode === "steer" ? "input.send.steer" : "input.send.queue")
-      : t("input.send");
+    : primaryResumes
+      ? t("input.resume")
+      : primaryAction === undefined &&
+          running &&
+          steeringAvailable &&
+          !disabled &&
+          !uploadsFailed &&
+          plainMessageDraft
+        ? t(primarySubmitMode === "steer" ? "input.send.steer" : "input.send.queue")
+        : t("input.send");
   const dismissTouchDraftFocus = (): void => {
     if (!shouldAutoFocusTextInput()) blurDraftEditor(editor);
   };
@@ -610,6 +719,24 @@ export const InputBar = memo(function InputBar({
   const onPrimary = (): void => {
     if (primaryStops) {
       onStop();
+      return;
+    }
+    if (primaryResumes) {
+      if (!primaryDisabled) {
+        dismissTouchDraftFocus();
+        void resumeInterruptedTurn(resumableTurnId).catch((error: unknown) => {
+          console.warn("Could not resume interrupted task", error);
+          if (shownSessionRef.current !== sessionId) return;
+          const code = error instanceof Error && "code" in error ? error.code : undefined;
+          if (code === "session/turn-changed") {
+            showToast(t("error.resumeTurnChanged"));
+          } else if (code === "session/resume-invalid") {
+            showToast(t("error.resumeFailed"));
+          } else {
+            showToast(t("error.resumeUnconfirmed"));
+          }
+        });
+      }
       return;
     }
     if (uploadsFailed) {
@@ -633,20 +760,9 @@ export const InputBar = memo(function InputBar({
   // Claim ghost hint: rendered by CSS as generated content after the last
   // paragraph while the claim's args are blank (a hint implies a single-line
   // token draft). The translated per-command hint wins over the claim's own.
-  const claimActive =
-    (input?.phase === "claimed" || input?.phase === "submitting") &&
-    input.claim !== undefined &&
-    draft.startsWith(input.claim.token);
-  const rawHint =
-    claimActive &&
-    input.claim.hint !== undefined &&
-    draft.slice(input.claim.token.length).trim() === ""
-      ? input.claim.hint
-      : null;
   const hint = ((): string | null => {
     if (rawHint === null) return null;
-    const commandName = input?.claim?.name ?? "";
-    const hintKey = `hint.${commandName === "goal" && hasGoal ? "goal.active" : commandName}`;
+    const hintKey = `hint.${claimCommandName === "goal" && hasGoal ? "goal.active" : claimCommandName}`;
     // Dynamic lookup by claimed command name: unknown commands miss the
     // dictionary and keep the machine's own hint, so the call is wide.
     const translated = (t as Translate)(hintKey);
@@ -775,7 +891,7 @@ export const InputBar = memo(function InputBar({
               />
             </div>
           )}
-          {input === undefined || sessionId === undefined ? null : (
+          {!hasInput || sessionId === undefined ? null : (
             <div className={css.inlineNotices}>{renderSlot("conversation.input.notice", {})}</div>
           )}
           {renderSlot("conversation.input.attachments", {
@@ -809,14 +925,14 @@ export const InputBar = memo(function InputBar({
             editable={editable}
             editorDisabled={editorDisabled}
             preserveFocus={preservePendingFocus.current}
-            phase={pendingCreation ? "plain" : (input?.phase ?? "inert")}
+            phase={pendingCreation ? "plain" : (inputPhase ?? "inert")}
             placeholderText={placeholderText}
             ariaLabel={workspaceTrigger ? t("hero.chooseWorkspace") : placeholderText}
             workspaceTrigger={workspaceTrigger}
             workspacePickerOpen={workspacePickerOpen}
             onWorkspaceKeyDown={onWorkspaceKeyDown}
             hint={hint}
-            showPlaceholder={draft === "" && attachments.length === 0 && !claimActive}
+            showPlaceholder={!hasDraftText && attachments.length === 0 && !claimActive}
           />
           <div
             ref={rowRef}
@@ -828,12 +944,7 @@ export const InputBar = memo(function InputBar({
             <div className={css.controlScroll} data-toolbar-scroll>
               <div className={css.tools} hidden={activity} data-composer-tools>
                 <div className={css.addSeat} data-toolbar-fixed="start">
-                  <Tooltip
-                    portal={toolbarLayout.phone}
-                    label={commandMenuLabel}
-                    side="top"
-                    delayMs={500}
-                  >
+                  <Tooltip portal label={commandMenuLabel} side="top" delayMs={500}>
                     <button
                       type="button"
                       className={css.add}
@@ -865,13 +976,13 @@ export const InputBar = memo(function InputBar({
                     ? null
                     : renderSlot("conversation.input.plan", { locked })}
                 </div>
-                {input === undefined || sessionId === undefined
+                {!hasInput || sessionId === undefined
                   ? null
                   : renderSlot("conversation.input.left", {})}
               </div>
               <div className={clsx(css.trailing, activity && css.trailingActive)}>
                 <div className={css.standardControls} hidden={activity}>
-                  {input === undefined || sessionId === undefined
+                  {!hasInput || sessionId === undefined
                     ? null
                     : renderSlot("conversation.input.right", {
                         overflowActions: toolbarLayout.overflowActions,
@@ -905,7 +1016,7 @@ export const InputBar = memo(function InputBar({
                     renderSlot("conversation.input.model", { locked: modelSeatLocked })
                   )}
                 </div>
-                {input === undefined || sessionId === undefined ? null : (
+                {!hasInput || sessionId === undefined ? null : (
                   <div className={activity ? css.activityExpanded : css.activity}>
                     {renderSlot("conversation.input.activity", {
                       locked,
@@ -916,7 +1027,7 @@ export const InputBar = memo(function InputBar({
                 <div className={css.submitSeat} data-toolbar-fixed="end">
                   {interruptible && (
                     <Tooltip
-                      portal={toolbarLayout.phone}
+                      portal
                       label={t("input.stop")}
                       shortcutKeys={stopKeys}
                       side="top"
@@ -938,7 +1049,7 @@ export const InputBar = memo(function InputBar({
                     </Tooltip>
                   )}
                   <Tooltip
-                    portal={toolbarLayout.phone}
+                    portal
                     label={primaryStops ? t("input.stop") : primaryLabel}
                     shortcutKeys={primaryStops ? stopKeys : undefined}
                     side="top"
@@ -948,23 +1059,50 @@ export const InputBar = memo(function InputBar({
                     <button
                       type="button"
                       className={css.primary}
+                      data-primary-mode={primaryStops ? "stop" : primaryResumes ? "resume" : "send"}
                       aria-label={primaryLabel}
                       disabled={primaryDisabled}
                       onMouseDown={keepPrimaryFocus}
                       onClick={onPrimary}
                     >
-                      {primaryStops ? (
-                        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden>
-                          <rect x="3" y="3" width="10" height="10" rx="3" fill="currentColor" />
-                        </svg>
-                      ) : (
-                        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden>
+                      <span className={css.primaryGlyphStack} aria-hidden="true">
+                        <svg
+                          className={clsx(css.primaryGlyph, css.primaryGlyphSend)}
+                          viewBox="0 0 16 16"
+                          width="14"
+                          height="14"
+                          aria-hidden="true"
+                        >
                           <path
                             d="M8.3125 0.980183C8.66767 1.0531 8.97902 1.20418 9.2627 1.43233C9.48724 1.61297 9.73029 1.85793 9.97949 2.10714L14.707 6.83468L13.293 8.24874L9 3.95577V15.0417H7V3.95577L2.70703 8.24874L1.29297 6.83468L6.02051 2.10714C6.26971 1.85793 6.51277 1.61297 6.7373 1.43233C6.97662 1.23986 7.28445 1.04402 7.6875 0.980183C7.8973 0.947006 8.1031 0.95516 8.3125 0.980183Z"
                             fill="currentColor"
                           />
                         </svg>
-                      )}
+                        <svg
+                          className={clsx(css.primaryGlyph, css.primaryGlyphStop)}
+                          viewBox="0 0 16 16"
+                          width="14"
+                          height="14"
+                          aria-hidden="true"
+                        >
+                          <rect x="3" y="3" width="10" height="10" rx="3" fill="currentColor" />
+                        </svg>
+                        <svg
+                          className={clsx(css.primaryGlyph, css.primaryGlyphResume)}
+                          viewBox="0 0 16 16"
+                          width="14"
+                          height="14"
+                          aria-hidden="true"
+                        >
+                          <path
+                            d="M4.7 1.85a1 1 0 0 0-1.5.86v10.58a1 1 0 0 0 1.5.86l9.1-5.29a1 1 0 0 0 0-1.72z"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.6"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                      </span>
                     </button>
                   </Tooltip>
                 </div>
@@ -974,7 +1112,7 @@ export const InputBar = memo(function InputBar({
         </div>
       </div>
       <div className={css.dock} data-composer-dock data-cx-region="composer-dock">
-        {variant === "composer" && input !== undefined && sessionId !== undefined
+        {variant === "composer" && hasInput && sessionId !== undefined
           ? renderSlot("conversation.composer.dock", {})
           : null}
         {activity ? null : <ContextMeter useProjection={useProjection} t={t} />}

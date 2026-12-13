@@ -8,7 +8,7 @@ const MAX_RETIRED_IDS = 1_024;
 interface PendingRequest {
   resolve(value: JsonObject): void;
   reject(error: Error): void;
-  timeout: NodeJS.Timeout;
+  timeout?: NodeJS.Timeout;
 }
 
 function isRecord(value: unknown): value is JsonObject {
@@ -37,20 +37,21 @@ export class OfficialRequestBroker {
     return this.#pending.size;
   }
 
-  request(method: string, params: JsonObject): Promise<JsonObject> {
+  request(method: string, params: JsonObject, waitForReply = false): Promise<JsonObject> {
     const id = this.#nextId();
     if (!id.startsWith(INTERNAL_REQUEST_PREFIX) || this.#pending.has(id) || this.#retired.has(id)) {
       return Promise.reject(new Error("Official internal request ID is invalid or duplicated"));
     }
     return new Promise<JsonObject>((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        const pending = this.#pending.get(id);
-        if (!pending) return;
-        this.#pending.delete(id);
-        this.#retire(id);
-        pending.reject(new Error("Official internal request timed out"));
-      }, this.#timeoutMs);
-      this.#pending.set(id, { resolve, reject, timeout });
+      const pending: PendingRequest = { resolve, reject };
+      if (!waitForReply) {
+        pending.timeout = setTimeout(() => {
+          this.#pending.delete(id);
+          this.#retire(id);
+          reject(new Error("Official internal request timed out"));
+        }, this.#timeoutMs);
+      }
+      this.#pending.set(id, pending);
       void this.#send({ id, method, params }).catch((error: unknown) => {
         const pending = this.#pending.get(id);
         if (!pending) return;

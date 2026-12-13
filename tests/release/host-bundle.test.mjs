@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -7,6 +8,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
+  auditDesktopMcpClientMetafile,
   auditHostBundleMetafile,
   auditHostBundleSource,
   buildReleaseHostBundle,
@@ -68,6 +70,7 @@ async function runPackagedHost(host, directory, requests) {
     USERPROFILE: directory,
     CODEX_HOME: path.join(directory, ".codex"),
     CODEXHOST_DATA_DIR: path.join(directory, "data"),
+    CODEXHOST_DISABLE_DEFAULT_EXTENSIONS: "1",
     CODEXHOST_PLUGIN_DIRECTORY: path.join(directory, "user-plugins"),
     CODEXHOST_STOCK_CODEX_PATH: process.execPath,
     CODEXHOST_CLAUDE_COMMAND: path.join(directory, "missing-claude"),
@@ -164,6 +167,38 @@ describe("release Host and independent plugin Bundles", () => {
     }
   });
 
+  it("enforces zero third-party packages in the Desktop MCP client helper bundle", () => {
+    expect(
+      auditDesktopMcpClientMetafile({
+        inputs: {
+          "packages/host-runtime/src/desktop-mcp-client-main.ts": {},
+          "packages/host-runtime/src/desktop-mcp-client.ts": {},
+        },
+      }),
+    ).toMatchObject({ runtimePackages: [] });
+    expect(() =>
+      auditDesktopMcpClientMetafile({
+        inputs: {
+          "packages/host-runtime/src/desktop-mcp-client-main.ts": {},
+          "node_modules/@modelcontextprotocol/sdk/dist/esm/client/streamableHttp.js": {},
+        },
+      }),
+    ).toThrow("must not bundle third-party packages");
+    expect(() =>
+      auditDesktopMcpClientMetafile({
+        inputs: {
+          "packages/host-runtime/src/desktop-mcp-client-main.ts": {},
+          "packages/host-runtime/src/app-server-host.ts": {},
+        },
+      }),
+    ).toThrow("forbidden inputs");
+    expect(() =>
+      auditDesktopMcpClientMetafile({
+        inputs: { "packages/host-runtime/src/desktop-mcp-client.ts": {} },
+      }),
+    ).toThrow("missing required input");
+  });
+
   it("runs relocated release artifacts with the preinstalled set, an unknown plugin, and no plugins", async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-plugin-release-"));
     const app = path.join(directory, "build", "app");
@@ -181,11 +216,9 @@ describe("release Host and independent plugin Bundles", () => {
         "content-type",
         "cross-spawn",
         "diff",
-        "eventsource-parser",
         "graceful-fs",
         "isexe",
         "path-key",
-        "pkce-challenge",
         "proper-lockfile",
         "retry",
         "shebang-command",
@@ -196,10 +229,16 @@ describe("release Host and independent plugin Bundles", () => {
         "yaml",
         "zod",
       ]);
+      expect(hostAudit.desktopMcpClient.runtimePackages).toEqual([]);
+      const clientHelperSource = await readFile(path.join(app, "desktop-mcp-client.mjs"), "utf8");
+      expect(clientHelperSource).toContain("runDesktopMcpClient");
       const pluginAudits = await buildPreinstalledHarnessPlugins({
         repositoryRoot,
         outputDirectory: path.join(app, "plugins"),
       });
+      const sharedChunks = await readdir(path.join(app, "plugins", "_shared"));
+      expect(sharedChunks.length).toBeGreaterThan(0);
+      expect(sharedChunks.every((name) => /^[A-Za-z0-9._-]+\.mjs$/u.test(name))).toBe(true);
       const preinstalled = preinstalledHarnessPlugins();
       const expectedIds = preinstalled.configuration.enabled;
       // Desktop hides Web-only Harnesses; the client channel would still list them.
@@ -294,6 +333,131 @@ describe("release Host and independent plugin Bundles", () => {
       expect(coreOnly.lines.find(({ id }) => id === 2)).toMatchObject({
         result: { official: true },
       });
+
+      // Verify the relocated standalone Desktop MCP client helper bundle runs and rejects invalid args cleanly.
+      const runClient = (entryPath) =>
+        new Promise((resolve, reject) => {
+          const child = spawn(
+            process.execPath,
+            [
+              entryPath,
+              "--codexhost-desktop-mcp-client",
+              "https://127.0.0.1:1/mcp",
+              "Bearer synthetic",
+            ],
+            { stdio: ["pipe", "pipe", "pipe"] },
+          );
+          let stderr = "";
+          child.stderr.on("data", (chunk) => {
+            stderr += String(chunk);
+          });
+          child.on("error", reject);
+          child.on("close", (code) => resolve({ code, stderr }));
+          child.stdin.end();
+        });
+      const clientHelperRun = await runClient(path.join(relocated, "desktop-mcp-client.mjs"));
+      expect(clientHelperRun.code).toBe(1);
+      expect(clientHelperRun.stderr).toContain("loopback HTTP endpoint");
+
+      // Removing the sibling helper leaves host-runtime.mjs able to handle the fallback CLI mode directly.
+      await rm(path.join(relocated, "desktop-mcp-client.mjs"));
+      const fallbackClientRun = await runClient(path.join(relocated, "host-runtime.mjs"));
+      expect(fallbackClientRun.code).toBe(1);
+      expect(fallbackClientRun.stderr).toContain("loopback HTTP endpoint");
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 45_000);
+
+  it("starts an enabled Host extension backend from the packaged host-runtime bundle", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-ext-backend-release-"));
+    const repositoryRoot = path.resolve(import.meta.dirname, "../..");
+    const hostPath = path.join(directory, "app", "host-runtime.mjs");
+    try {
+      await buildReleaseHostBundle({
+        repositoryRoot,
+        outputPath: hostPath,
+      });
+
+      const extensionId = "synthetic-backend";
+      const activationId = "11111111-1111-4111-8111-111111111111";
+      const extensionsRoot = path.join(directory, "data", "host-extensions");
+      const extensionRoot = path.join(extensionsRoot, extensionId);
+      const generationDir = path.join(extensionRoot, activationId);
+      const backendDir = path.join(generationDir, "backend");
+      await mkdir(backendDir, { recursive: true, mode: 0o700 });
+
+      const manifestBytes = Buffer.from(
+        JSON.stringify({
+          manifestVersion: 2,
+          id: extensionId,
+          name: { en: "Synthetic Backend", "zh-CN": "Synthetic Backend" },
+          version: "1.0.0",
+          description: {
+            en: "Synthetic Host extension backend for release bundle verification",
+            "zh-CN": "Synthetic Host extension backend for release bundle verification",
+          },
+          backend: { apiVersion: 1, entry: "backend/index.mjs" },
+        }),
+      );
+      const backendBytes = Buffer.from(
+        'export function activate(ctx) {\n  ctx.handle("ping", () => ({ ok: true }));\n}\n',
+      );
+      const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+      const indexBytes = Buffer.from(
+        JSON.stringify([
+          ["backend/index.mjs", sha256(backendBytes)],
+          ["manifest.json", sha256(manifestBytes)],
+        ]),
+      );
+
+      await writeFile(path.join(generationDir, "manifest.json"), manifestBytes, { mode: 0o600 });
+      await writeFile(path.join(backendDir, "index.mjs"), backendBytes, { mode: 0o600 });
+      await writeFile(path.join(generationDir, ".host-extension-generation.json"), indexBytes, {
+        mode: 0o600,
+      });
+      await writeFile(
+        path.join(extensionRoot, "active.json"),
+        JSON.stringify({
+          activationId,
+          generation: activationId,
+          digest: sha256(indexBytes),
+          installedAt: "2026-01-01T00:00:00.000Z",
+        }),
+        { mode: 0o600 },
+      );
+      await writeFile(
+        path.join(extensionsRoot, "enabled.json"),
+        JSON.stringify({ revision: 1, enabled: [extensionId] }),
+        { mode: 0o600 },
+      );
+
+      const { lines, stderr } = await runPackagedHost(hostPath, directory, [
+        { id: 1, method: "codexhost/extensions/list", params: {} },
+        {
+          id: 2,
+          method: "codexhost/extensions/backend/invoke",
+          params: { id: extensionId, method: "ping" },
+        },
+      ]);
+
+      const listed = lines
+        .find(({ id }) => id === 1)
+        ?.result?.extensions?.find(({ id }) => id === extensionId);
+      expect(listed, stderr).toMatchObject({
+        id: extensionId,
+        state: "valid",
+        enabled: true,
+        backendState: "running",
+      });
+      expect(listed?.backendError, stderr).toBeUndefined();
+      expect(
+        lines.find(({ id }) => id === 2),
+        stderr,
+      ).toMatchObject({
+        result: { result: { ok: true } },
+      });
+      expect(stderr).not.toMatch(/Backend exited|ReferenceError/u);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

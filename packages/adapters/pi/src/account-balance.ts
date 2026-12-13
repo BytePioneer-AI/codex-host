@@ -63,6 +63,10 @@ export function projectSub2ApiUsage(
   return parsed.success ? parsed.data : null;
 }
 
+function trimmedString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
 function finiteAmount(value: unknown): number | null {
   const amount =
     typeof value === "number"
@@ -94,7 +98,11 @@ interface Sub2ApiProviderKey {
   readonly baseUrl: string;
 }
 
-function usageEndpoint(baseUrl: string): string | null {
+/** Zhipu origins expose a Coding Plan usage endpoint instead of sub2api wallets. */
+const BIGMODEL_QUOTA_PATH = "/api/monitor/usage/quota/limit";
+const BIGMODEL_HOSTS = new Set(["open.bigmodel.cn", "api.z.ai"]);
+
+function endpointAt(baseUrl: string, pathname: string): string | null {
   let url: URL;
   try {
     url = new URL(baseUrl);
@@ -104,10 +112,19 @@ function usageEndpoint(baseUrl: string): string | null {
   if ((url.protocol !== "https:" && url.protocol !== "http:") || !url.hostname) return null;
   url.username = "";
   url.password = "";
-  url.pathname = SUB2API_USAGE_PATH;
+  url.pathname = pathname;
   url.search = "";
   url.hash = "";
   return url.toString();
+}
+
+function usageEndpoint(baseUrl: string): string | null {
+  return endpointAt(baseUrl, SUB2API_USAGE_PATH);
+}
+
+function isBigModelProviderHost(baseUrl: string): boolean {
+  const url = new URL(baseUrl);
+  return BIGMODEL_HOSTS.has(url.hostname.toLowerCase().replace(/\.+$/u, ""));
 }
 
 async function configuredSub2ApiProviders(
@@ -123,13 +140,142 @@ async function configuredSub2ApiProviders(
       const provider = record(definition);
       const apiKey = typeof provider.apiKey === "string" ? provider.apiKey.trim() : "";
       const baseUrl = typeof provider.baseUrl === "string" ? provider.baseUrl.trim() : "";
-      if (!id.trim() || id.length > 128 || !apiKey || !usageEndpoint(baseUrl)) continue;
+      if (!id.trim() || id.length > 128 || !apiKey || !endpointAt(baseUrl, "/")) continue;
       found.push({ id, apiKey, baseUrl });
     }
     return found.sort((left, right) => left.id.localeCompare(right.id));
   } catch {
     return [];
   }
+}
+
+/**
+ * Project `GET /api/monitor/usage/quota/limit` (`data.limits[]`) for one Zhipu
+ * Provider. `percentage` is the used share of each window; windows are
+ * assembled in the fixed order 5-hour → 7-day → monthly tool calls regardless
+ * of the API's array order, so the 5-hour window always leads. Raw usage
+ * totals exist only for the tool-call limit.
+ */
+export function projectBigModelQuota(
+  payload: unknown,
+  providerId: string,
+): HarnessAccountSnapshot | null {
+  const envelope = record(payload);
+  if (envelope.success === false) return null;
+  const data = record(envelope.data);
+  if (!Array.isArray(data.limits)) return null;
+  const label = providerId.trim();
+  if (!label || label.length > 128) return null;
+  const plan = trimmedString(data.planName) ?? trimmedString(data.level);
+  const resetsAtOf = (entry: Record<string, unknown>): string | undefined => {
+    const timestamp = finiteAmount(entry.nextResetTime);
+    if (timestamp === null || timestamp <= 0) return undefined;
+    // Outside Date's time-value range getTime() is NaN, so this never throws.
+    const date = new Date(timestamp);
+    return Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
+  };
+  interface BigModelWindow {
+    product: string;
+    periodType: "five_hour" | "seven_day" | "monthly";
+    usagePercent: number;
+    scope?: { id: string; label: string; localizations: Record<string, { label: string }> };
+    used?: number;
+    limit?: number;
+    unit?: string;
+    resetsAt?: string;
+  }
+  let fiveHour: BigModelWindow | undefined;
+  let sevenDay: BigModelWindow | undefined;
+  let toolCalls: BigModelWindow | undefined;
+  for (const entry of data.limits) {
+    const limit = record(entry);
+    const percentage = finiteAmount(limit.percentage);
+    if (percentage === null || percentage > 100) continue;
+    const resetsAt = resetsAtOf(limit);
+    const tokenWindow =
+      limit.type === "TOKENS_LIMIT" || limit.type === "CREDIT_LIMIT" ? limit : undefined;
+    if (tokenWindow && limit.unit === 3) {
+      fiveHour ??= {
+        product: "5-hour window",
+        periodType: "five_hour",
+        usagePercent: percentage,
+        ...(resetsAt ? { resetsAt } : {}),
+      };
+    } else if (tokenWindow && limit.unit === 6) {
+      sevenDay ??= {
+        product: "7-day window",
+        periodType: "seven_day",
+        usagePercent: percentage,
+        ...(resetsAt ? { resetsAt } : {}),
+      };
+    } else if (limit.type === "TIME_LIMIT") {
+      const used = finiteAmount(limit.currentValue);
+      const limitTotal = finiteAmount(limit.usage);
+      toolCalls ??= {
+        product: "Monthly tool calls",
+        periodType: "monthly",
+        scope: {
+          id: "tool_calls",
+          label: "Tool calls",
+          localizations: { en: { label: "Tool calls" }, "zh-CN": { label: "工具调用" } },
+        },
+        usagePercent: percentage,
+        ...(used !== null ? { used } : {}),
+        ...(limitTotal !== null ? { limit: limitTotal } : {}),
+        unit: "calls",
+        ...(resetsAt ? { resetsAt } : {}),
+      };
+    }
+  }
+  const [primary, ...others] = [fiveHour, sevenDay, toolCalls].filter(
+    (window): window is BigModelWindow => window !== undefined,
+  );
+  if (!primary) return null;
+  const credits = {
+    usedPercent: primary.usagePercent,
+    periodType: primary.periodType,
+    ...(primary.scope ? { scope: primary.scope } : {}),
+    ...("used" in primary && primary.used !== undefined ? { used: primary.used } : {}),
+    ...("limit" in primary && primary.limit !== undefined ? { limit: primary.limit } : {}),
+    ...("unit" in primary && primary.unit ? { unit: primary.unit } : {}),
+    ...(primary.resetsAt ? { resetsAt: primary.resetsAt } : {}),
+    ...(others.length
+      ? {
+          productUsage: others.map((window) => ({
+            product: window.product,
+            periodType: window.periodType,
+            ...(window.scope ? { scope: window.scope } : {}),
+            ...(window.used !== undefined ? { used: window.used } : {}),
+            ...(window.limit !== undefined ? { limit: window.limit } : {}),
+            ...(window.unit ? { unit: window.unit } : {}),
+            usagePercent: window.usagePercent,
+            ...(window.resetsAt ? { resetsAt: window.resetsAt } : {}),
+          })),
+        }
+      : {}),
+  };
+  const parsed = harnessAccountSnapshotSchema.safeParse({
+    label,
+    ...(plan ? { plan: plan.slice(0, 128) } : {}),
+    credits,
+  });
+  return parsed.success ? parsed.data : null;
+}
+
+async function fetchBigModelQuota(
+  provider: Sub2ApiProviderKey,
+  fetchImpl: typeof fetch,
+  signal: AbortSignal,
+): Promise<HarnessAccountSnapshot | null> {
+  const endpoint = endpointAt(provider.baseUrl, BIGMODEL_QUOTA_PATH);
+  if (!endpoint) return null;
+  const response = await fetchImpl(endpoint, {
+    headers: { Authorization: provider.apiKey, Accept: "application/json" },
+    redirect: "error",
+    signal,
+  });
+  if (!response.ok) return null;
+  return projectBigModelQuota(await response.json(), provider.id);
 }
 
 async function fetchSub2ApiBalance(
@@ -170,8 +316,13 @@ export async function fetchPiAccounts(
     ]);
     const wallets = await Promise.all(
       providers
-        .filter((provider) => provider.apiKey.trim() && usageEndpoint(provider.baseUrl))
-        .map((provider) => fetchSub2ApiBalance(provider, fetchImpl, signal).catch(() => null)),
+        .filter((provider) => provider.apiKey.trim() && endpointAt(provider.baseUrl, "/"))
+        .map((provider) =>
+          (isBigModelProviderHost(provider.baseUrl)
+            ? fetchBigModelQuota(provider, fetchImpl, signal)
+            : fetchSub2ApiBalance(provider, fetchImpl, signal)
+          ).catch(() => null),
+        ),
     );
     return [...wallets, deepseek]
       .filter((account): account is HarnessAccountSnapshot => account !== null)

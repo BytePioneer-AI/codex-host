@@ -8,6 +8,7 @@ export interface TurnProcessSpec {
   readonly processStartSeq: number;
   readonly answerAnchorSeq: number | null;
   readonly answerStep: number | null;
+  readonly answerSteps: readonly number[];
   readonly inlineReasoning: boolean;
   /** Reply-bearing durable Assistant messages outside the final answer Step. */
   readonly messageCount: number;
@@ -46,6 +47,8 @@ export function sameTurnProcessSpec(left: TurnProcessSpec, right: TurnProcessSpe
     left.processStartSeq === right.processStartSeq &&
     left.answerAnchorSeq === right.answerAnchorSeq &&
     left.answerStep === right.answerStep &&
+    left.answerSteps.length === right.answerSteps.length &&
+    left.answerSteps.every((step, index) => step === right.answerSteps[index]) &&
     left.inlineReasoning === right.inlineReasoning &&
     left.messageCount === right.messageCount &&
     left.toolCallCount === right.toolCallCount &&
@@ -70,21 +73,4 @@ export function isSubagentDelegationTool(name: string): boolean {
  */
 export function isIndependentProcessTool(name: string): boolean {
   return name === "compact_context";
-}
-
-/**
- * Keep live, stopped, failed, and source-unconfirmed Turns open.
- * @param node - Node carrying the owning Turn.
- * @returns whether whole-Turn collapse is unavailable.
- */
-export function turnProcessAlwaysOpen(node: ChatNode | undefined): boolean {
-  const location = node?.location;
-  if (location?.kind !== "turn" && location?.kind !== "step") return false;
-  const reason = location.turn.end?.data.reason.kind;
-  return (
-    location.turn.status === "open" ||
-    location.turn.end?.data.finalAssistantStep === null ||
-    reason === "aborted" ||
-    reason === "error"
-  );
 }

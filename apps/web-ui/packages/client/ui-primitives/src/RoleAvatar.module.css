@@ -1,0 +1,45 @@
+.avatar {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  box-sizing: border-box;
+  overflow: hidden;
+  border-radius: 50%;
+  corner-shape: round;
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* Hairline ring drawn above the image so it stays crisp on any portrait. */
+.avatar::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  corner-shape: inherit;
+  box-shadow: inset 0 0 0 1px var(--role-avatar-ring, var(--dsw-alias-border-l2));
+  pointer-events: none;
+}
+
+.squircle {
+  border-radius: 28%;
+  corner-shape: var(--dsw-corner-shape);
+}
+
+.avatar img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.placeholder {
+  width: 46%;
+  height: 46%;
+  border-radius: 50%;
+  corner-shape: round;
+  background: currentColor;
+  opacity: 0.35;
+}

@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { ChThreadHistory } from "../src/ch-thread-history.ts";
-import { IDLE_VIEW_MS, WebThreadStates } from "../src/web-thread-state.ts";
+import {
+  IDLE_VIEW_MS,
+  MAX_RETIRED_VIEW_ORIGINS,
+  WebThreadStates,
+} from "../src/web-thread-state.ts";
 import { FakeChHost } from "./support/ch-host.ts";
 import { defined } from "./support/defined.ts";
 
@@ -108,4 +112,33 @@ it("forgets known Turns on every live view", () => {
   a.thread.turns = [{ id: "t", status: "completed", items: [], fingerprint: "f" }];
   states.forgetKnownTurns();
   assert.equal(a.thread.turns[0]?.fingerprint, undefined);
+});
+
+it("bounds retired-only viewOrigin entries with LRU eviction and preserves a monotonic floor", () => {
+  const states = new WebThreadStates();
+  const total = MAX_RETIRED_VIEW_ORIGINS + 32;
+  let evictedOrigin = 0;
+  for (let i = 0; i < total; i++) {
+    const id = `retired-${i}`;
+    const view = tracked(states, id);
+    if (i === 0) {
+      for (let seq = 0; seq < 60; seq++) {
+        view.log.setProjection(`k-${seq}`, seq);
+      }
+      evictedOrigin = view.log.lastSeq + 2;
+    }
+    const state = states.get(id)!;
+    delete state.reading;
+    delete state.harnessId;
+    states.discardView(id, view);
+  }
+  assert.equal(states.droppedViewIds().length, MAX_RETIRED_VIEW_ORIGINS);
+  assert.equal(states.get("retired-0"), undefined);
+  assert.ok(states.get(`retired-${total - 1}`)?.viewOrigin !== undefined);
+  assert.ok(evictedOrigin >= 62);
+  // Evicted threads and rebuilt journals never regress below the evicted watermark floor.
+  assert.ok((states.originFor("retired-0") ?? 0) >= evictedOrigin);
+  assert.ok((states.originFor("brand-new") ?? 0) >= evictedOrigin);
+  const droppedSeq = states.reserveDroppedProjectionSeq(`retired-${total - 1}`);
+  assert.ok(droppedSeq !== undefined && droppedSeq >= evictedOrigin - 1);
 });

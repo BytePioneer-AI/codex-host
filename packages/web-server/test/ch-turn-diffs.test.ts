@@ -192,12 +192,9 @@ it(
     t.after(() => rmSync(directory, { recursive: true, force: true }));
     const host = new FakeChChannel();
     host.add("official", directory);
-    const request = host.request.bind(host);
-    host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
-      if (method === "codexhost/thread/inspect" && params.threadId === "official")
-        return { owner: "codex", locked: true } as T;
-      return request<T>(method, params);
-    };
+    const ownership = host.threadOwnership.bind(host);
+    host.threadOwnership = (threadId) =>
+      threadId === "official" ? { threadId, owner: "codex" } : ownership(threadId);
     const channel = await startFakeChChannel(host, directory);
     t.after(() => channel.close());
     const debug = await startFakeChDebugger(host);

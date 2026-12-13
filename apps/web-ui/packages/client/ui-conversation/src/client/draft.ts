@@ -1,5 +1,4 @@
 /** Semantic draft snapshots shared by storage, programmatic input, and editor restoration. */
-import { z } from "zod";
 import type {
   DraftInput,
   DraftReference,
@@ -7,36 +6,49 @@ import type {
   Occurrence,
 } from "./contract/draft-editor.ts";
 
-const referenceSchema = z.object({
-  source: z.string(),
-  ref: z.string(),
-  offset: z.number().int().nonnegative(),
-  length: z.number().int().positive(),
-  label: z.string(),
-  appearance: z.enum(["session", "file", "folder", "skill"]).optional(),
-  clipboardText: z.string(),
-  invalid: z.boolean().optional(),
-});
+type ReferenceAppearance = NonNullable<DraftReference["appearance"]>;
 
-const snapshotSchema = z
-  .object({
-    text: z.string(),
-    references: z.array(referenceSchema),
-  })
-  .refine((draft) => {
-    let end = 0;
-    for (const reference of draft.references) {
-      if (reference.offset < end || reference.length !== reference.clipboardText.length)
-        return false;
-      end = reference.offset + reference.length;
-      if (
-        end > draft.text.length ||
-        draft.text.slice(reference.offset, end) !== reference.clipboardText
-      )
-        return false;
-    }
-    return true;
-  }, "Draft references must identify ordered, non-overlapping text spans");
+const VALID_APPEARANCES: ReadonlySet<unknown> = new Set<ReferenceAppearance>([
+  "session",
+  "file",
+  "folder",
+  "skill",
+]);
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseReference(value: unknown): DraftReference | undefined {
+  if (!isPlainRecord(value)) return undefined;
+  const { source, ref, offset, length, label, appearance, clipboardText, invalid } = value;
+  if (
+    typeof source !== "string" ||
+    typeof ref !== "string" ||
+    typeof offset !== "number" ||
+    !Number.isSafeInteger(offset) ||
+    offset < 0 ||
+    typeof length !== "number" ||
+    !Number.isSafeInteger(length) ||
+    length <= 0 ||
+    typeof label !== "string" ||
+    typeof clipboardText !== "string" ||
+    (appearance !== undefined && !VALID_APPEARANCES.has(appearance)) ||
+    (invalid !== undefined && typeof invalid !== "boolean")
+  ) {
+    return undefined;
+  }
+  return {
+    source,
+    ref,
+    offset,
+    length,
+    label,
+    clipboardText,
+    ...(appearance === undefined ? {} : { appearance: appearance as ReferenceAppearance }),
+    ...(invalid === undefined ? {} : { invalid }),
+  };
+}
 
 /**
  * Copy input into the semantic draft representation without editor runtime identities.
@@ -55,16 +67,26 @@ export function resolveDraftInput(input: DraftInput): DraftSnapshot {
  */
 export function parseStoredDraft(value: unknown): DraftSnapshot | undefined {
   if (typeof value === "string") return resolveDraftInput(value);
-  const parsed = snapshotSchema.safeParse(value);
-  if (!parsed.success) return undefined;
-  return {
-    text: parsed.data.text,
-    references: parsed.data.references.map(({ appearance, invalid, ...reference }) => ({
-      ...reference,
-      ...(appearance === undefined ? {} : { appearance }),
-      ...(invalid === undefined ? {} : { invalid }),
-    })),
-  };
+  if (!isPlainRecord(value)) return undefined;
+  const { text, references: rawReferences } = value;
+  if (typeof text !== "string" || !Array.isArray(rawReferences)) return undefined;
+
+  const references: DraftReference[] = [];
+  let end = 0;
+  for (const item of rawReferences) {
+    const reference = parseReference(item);
+    if (reference === undefined) return undefined;
+    if (reference.offset < end || reference.length !== reference.clipboardText.length) {
+      return undefined;
+    }
+    end = reference.offset + reference.length;
+    if (end > text.length || text.slice(reference.offset, end) !== reference.clipboardText) {
+      return undefined;
+    }
+    references.push(reference);
+  }
+
+  return { text, references };
 }
 
 /**

@@ -47,6 +47,7 @@ import {
   parseQoderCommandInvocation,
 } from "./qoder-slash-commands.js";
 import {
+  catalogModelForRef,
   harnessIdSchema,
   hostInteractionIdSchema,
   hostItemIdSchema,
@@ -218,6 +219,7 @@ export class QoderSession implements HarnessSession {
 
   #commandCatalog: HarnessCommandCatalog = QODER_FALLBACK_COMMAND_CATALOG;
   #state: HarnessSessionState;
+  #preferredThinkingOptionId: HarnessThinkingOptionId | undefined;
   #activeTurn: ActiveTurnState | null = null;
   #closed = false;
   #consumerLoopDone: Promise<void>;
@@ -251,26 +253,14 @@ export class QoderSession implements HarnessSession {
     const effectiveModel =
       options.model ?? options.catalog?.defaultModel ?? QODER_DEFAULT_MODEL_REF;
     const availableThinkingOptions = qoderAvailableThinkingOptions(options.catalog, effectiveModel);
-    let effectiveThinkingOptionId: HarnessThinkingOptionId | undefined;
-    if (options.thinkingOptionId) {
-      if (
-        !availableThinkingOptions ||
-        availableThinkingOptions.some((o) => o.id === options.thinkingOptionId)
-      ) {
-        effectiveThinkingOptionId = options.thinkingOptionId;
-      }
-    } else if (availableThinkingOptions && availableThinkingOptions.length > 0) {
-      if (
-        options.catalog?.defaultThinkingOptionId &&
-        availableThinkingOptions.some((o) => o.id === options.catalog?.defaultThinkingOptionId)
-      ) {
-        effectiveThinkingOptionId = options.catalog.defaultThinkingOptionId;
-      } else {
-        effectiveThinkingOptionId =
-          availableThinkingOptions.find((o) => o.id === "medium")?.id ??
-          availableThinkingOptions[0]?.id;
-      }
-    }
+    this.#preferredThinkingOptionId =
+      !availableThinkingOptions ||
+      availableThinkingOptions.some(({ id }) => id === options.thinkingOptionId)
+        ? options.thinkingOptionId
+        : undefined;
+    const effectiveThinkingOptionId =
+      this.#preferredThinkingOptionId ??
+      catalogModelForRef(options.catalog, effectiveModel)?.supportedThinkingOptionIds?.[0];
 
     this.capabilities = {
       configuration: {
@@ -1546,19 +1536,15 @@ export class QoderSession implements HarnessSession {
           ? qoderAvailableThinkingOptions(this.#catalog, command.model)
           : this.#state.availableThinkingOptions;
 
-        let effectiveThinkingOptionId = this.#state.effectiveThinkingOptionId;
-        if (availableThinkingOptions && availableThinkingOptions.length > 0) {
-          if (
-            !effectiveThinkingOptionId ||
-            !availableThinkingOptions.some((o) => o.id === effectiveThinkingOptionId)
-          ) {
-            effectiveThinkingOptionId =
-              availableThinkingOptions.find((o) => o.id === "medium")?.id ??
-              availableThinkingOptions[0]?.id;
-          }
-        } else {
-          effectiveThinkingOptionId = undefined;
-        }
+        const compatiblePreference = availableThinkingOptions?.some(
+          ({ id }) => id === this.#preferredThinkingOptionId,
+        )
+          ? this.#preferredThinkingOptionId
+          : undefined;
+        const effectiveThinkingOptionId =
+          compatiblePreference ??
+          catalogModelForRef(this.#catalog, command.model)?.supportedThinkingOptionIds?.[0] ??
+          availableThinkingOptions?.[0]?.id;
 
         if (typeof this.#query.request === "function") {
           try {
@@ -1588,6 +1574,7 @@ export class QoderSession implements HarnessSession {
           ...this.#state,
           effectiveModel: command.model,
         };
+        this.#preferredThinkingOptionId = compatiblePreference;
         if (effectiveThinkingOptionId) {
           nextState.effectiveThinkingOptionId = effectiveThinkingOptionId;
         } else {
@@ -1667,6 +1654,7 @@ export class QoderSession implements HarnessSession {
           }
         }
 
+        this.#preferredThinkingOptionId = thinkingOptionId;
         this.#state = {
           ...this.#state,
           effectiveThinkingOptionId: thinkingOptionId,

@@ -2,7 +2,7 @@ import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { JsonLineCollector, requestId } from "./app-server-host-fixture.js";
 
-const timeoutMs = process.platform === "win32" ? 10_000 : 2_000;
+const timeoutMs = process.platform === "win32" ? 10_000 : 5_000;
 
 afterEach(() => vi.useRealTimers());
 

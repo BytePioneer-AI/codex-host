@@ -342,7 +342,6 @@ it("confirms Host Runtime peerDelegation capability before advertising or servin
     rpc,
     events.epoch,
     "0.26.1",
-    [],
     { delegation: chHost.realtime?.peerDelegationSupported?.() === true },
   );
   assert.equal((manifest as { capabilities?: { delegation?: number } }).capabilities, undefined);
@@ -842,7 +841,9 @@ it("runs end-to-end dual-node loopback delegation (host list, start+worktree+ide
     }
   >();
   let nextSeq = 1;
+  const envB: NodeJS.ProcessEnv = { ...process.env, CODEXHOST_DATA_DIR: dataB };
   const registryB = new DelegationControlRegistry({
+    environment: envB,
     remotePeer: {
       listHosts: async () => ({ hosts: [] }),
       call: async () => {
@@ -1020,7 +1021,7 @@ it("runs end-to-end dual-node loopback delegation (host list, start+worktree+ide
       return;
     }
     if (url.pathname.startsWith("/api/peer/v1/")) {
-      void peerEndpoint(req.method ?? "GET", url, {}, wsB, rpcB, eventsB.epoch, "0.26.1", [repoB], {
+      void peerEndpoint(req.method ?? "GET", url, {}, wsB, rpcB, eventsB.epoch, "0.26.1", {
         delegation: chHostB.realtime?.peerDelegationSupported?.() === true,
       }).then((value) => {
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(value));
@@ -1052,6 +1053,7 @@ it("runs end-to-end dual-node loopback delegation (host list, start+worktree+ide
   const bridgeA = await startPeerDelegationBridge({ peerManager: managerA, dataDirectory: dataA });
   const envA: NodeJS.ProcessEnv = { ...process.env, CODEXHOST_DATA_DIR: dataA };
   const registryA = new DelegationControlRegistry({
+    environment: envA,
     remotePeer: createRemotePeerDelegationClient(envA),
     remoteWaitPollIntervalsMs: [20, 30],
   });
@@ -1060,6 +1062,7 @@ it("runs end-to-end dual-node loopback delegation (host list, start+worktree+ide
     token: controlTokenA,
     api: registryA,
     watchApi: registryA,
+    environment: envA,
   });
   const cliEnvA: NodeJS.ProcessEnv = {
     ...envA,
@@ -1427,7 +1430,7 @@ it("translates thread:// links across mutually paired A <-> B delegation start/s
         return;
       }
       if (url.pathname.startsWith("/api/peer/v1/")) {
-        void peerEndpoint(req.method ?? "GET", url, {}, ws, rpcWs, events.epoch, "0.26.1", [repo], {
+        void peerEndpoint(req.method ?? "GET", url, {}, ws, rpcWs, events.epoch, "0.26.1", {
           delegation: true,
           nodeId: manager.selfNodeId(),
           peerNodes: manager.peerNodes(),

@@ -12,6 +12,7 @@ import androidx.webkit.WebViewFeature
 import ai.bytepioneer.codexhost.android.core.Origin
 import ai.bytepioneer.codexhost.android.core.SingleProfileIsolation
 import ai.bytepioneer.codexhost.android.core.SingleProfileOwnerStore
+import ai.bytepioneer.codexhost.android.core.WebChromeThemeSyncScript
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.concurrent.Executor
@@ -40,12 +41,12 @@ internal object BrowserBoundary {
 
     fun installThemeSync(view: WebView, origin: Origin): Boolean {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return false
-        WebViewCompat.addDocumentStartJavaScript(view, WEBVIEW_THEME_SYNC_JS, setOf(origin.address))
+        WebViewCompat.addDocumentStartJavaScript(view, WebChromeThemeSyncScript.SCRIPT, setOf(origin.address))
         return true
     }
 
     fun injectThemeSyncFallback(view: WebView) {
-        view.evaluateJavascript(WEBVIEW_THEME_SYNC_JS, null)
+        view.evaluateJavascript(WebChromeThemeSyncScript.SCRIPT, null)
     }
 
     fun cookiesFor(id: String): CookieManager =
@@ -139,11 +140,11 @@ internal object BrowserBoundary {
         socket.localPort
     }
 
-    private fun rules(origin: Origin? = null): ProxyConfig = ProxyConfig.Builder()
+    private fun rules(origins: Collection<Origin> = emptyList()): ProxyConfig = ProxyConfig.Builder()
         .addProxyRule("http://127.0.0.1:$rejectPort")
         .removeImplicitRules()
         .apply {
-            if (origin != null) {
+            for (origin in origins.distinct()) {
                 val authority = "${origin.socketHost}:${origin.url.port}"
                 addBypassRule("${origin.url.scheme}://$authority")
                 addBypassRule("${if (origin.secure) "wss" else "ws"}://$authority")
@@ -160,9 +161,9 @@ internal object BrowserBoundary {
         initialized = true
     }
 
-    suspend fun allow(session: Any, origin: Origin, executor: Executor) {
+    suspend fun allow(session: Any, origins: Collection<Origin>, executor: Executor) {
         owner = session
-        applyRules(rules(origin), executor)
+        applyRules(rules(origins), executor)
     }
 
     private suspend fun applyRules(config: ProxyConfig, executor: Executor): Unit = suspendCancellableCoroutine { continuation ->
@@ -286,167 +287,6 @@ internal object BrowserBoundary {
                 }
               };
             }
-          }
-        })();
-    """.trimIndent()
-
-    // Mirror the live Web UI canvas background and dark/light state into the Android shell
-    // so edge-to-edge status and navigation bar insets match in-app dark mode and custom themes.
-    private val WEBVIEW_THEME_SYNC_JS = """
-        (function () {
-          if (window.__codexhostAndroidThemeSyncInstalled) return;
-          window.__codexhostAndroidThemeSyncInstalled = true;
-
-          var lastPayload = "";
-          var scheduled = false;
-
-          function isVisibleColor(color) {
-            if (!color) return false;
-            var trimmed = String(color).trim();
-            if (!trimmed || trimmed.toLowerCase() === "transparent") return false;
-            var match = trimmed.match(/^rgba?\(\s*[\d.]+%?(?:[\s,]+[\d.]+%?){2}(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/i);
-            if (!match || match[1] === undefined) return true;
-            var alpha = match[1].endsWith("%") ? parseFloat(match[1]) / 100 : parseFloat(match[1]);
-            return !isNaN(alpha) && alpha > 0;
-          }
-
-          function readMetaThemeColor() {
-            var head = document.head;
-            if (!head) return "";
-            var metas = head.querySelectorAll('meta[name="theme-color"]');
-            for (var i = 0; i < metas.length; i++) {
-              var meta = metas[i];
-              var media = meta.getAttribute("media");
-              if (media && typeof window.matchMedia === "function" && !window.matchMedia(media).matches) {
-                continue;
-              }
-              var content = (meta.getAttribute("content") || "").trim();
-              if (isVisibleColor(content)) return content;
-            }
-            return "";
-          }
-
-          function detectDark() {
-            var root = document.documentElement;
-            var body = document.body;
-            if (body && body.hasAttribute("data-ds-dark-theme")) return true;
-            var source = root && root.getAttribute("data-ds-theme-source");
-            if (source === "dark") return true;
-            if (source === "light") return false;
-            var dataTheme = root && root.getAttribute("data-theme");
-            if (dataTheme === "dark") return true;
-            if (dataTheme === "light") return false;
-            if (body && document.getElementById("root")) return false;
-            return !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
-          }
-
-          function readBackgroundColor() {
-            try {
-              var body = document.body;
-              if (body) {
-                var bodyBg = window.getComputedStyle(body).backgroundColor;
-                if (isVisibleColor(bodyBg)) return bodyBg;
-              }
-              var root = document.documentElement;
-              if (root) {
-                var rootBg = window.getComputedStyle(root).backgroundColor;
-                if (isVisibleColor(rootBg)) return rootBg;
-              }
-            } catch (_e) {}
-            return readMetaThemeColor();
-          }
-
-          function syncNow() {
-            scheduled = false;
-            var bridge = window.__codexhostAndroidHostSwitcher;
-            if (!bridge || typeof bridge.updateSystemBarsTheme !== "function") return;
-            var color = readBackgroundColor();
-            var dark = detectDark();
-            var key = color + "|" + (dark ? "1" : "0");
-            if (key === lastPayload) return;
-            lastPayload = key;
-            try {
-              bridge.updateSystemBarsTheme(color, dark);
-            } catch (_e) {
-              lastPayload = "";
-            }
-          }
-
-          function scheduleSync() {
-            if (scheduled) return;
-            scheduled = true;
-            if (typeof window.requestAnimationFrame === "function") {
-              window.requestAnimationFrame(syncNow);
-            } else {
-              window.setTimeout(syncNow, 16);
-            }
-          }
-
-          function attachObservers() {
-            var root = document.documentElement;
-            if (!root || typeof MutationObserver !== "function") {
-              scheduleSync();
-              return;
-            }
-            var observer = new MutationObserver(scheduleSync);
-            observer.observe(root, {
-              attributes: true,
-              attributeFilter: ["style", "class", "data-ds-theme-source", "data-theme"]
-            });
-            var observedBody = null;
-            var observedHead = null;
-            function observeBody() {
-              if (document.body && document.body !== observedBody) {
-                observedBody = document.body;
-                observer.observe(observedBody, {
-                  attributes: true,
-                  attributeFilter: ["style", "class", "data-ds-dark-theme"]
-                });
-              }
-            }
-            function observeHead() {
-              if (document.head && document.head !== observedHead) {
-                observedHead = document.head;
-                observer.observe(observedHead, {
-                  childList: true,
-                  subtree: true,
-                  characterData: true,
-                  attributes: true,
-                  attributeFilter: ["content", "media"]
-                });
-              }
-            }
-            observeHead();
-            observeBody();
-            if (!observedBody || !observedHead) {
-              var docObserver = new MutationObserver(function () {
-                observeHead();
-                observeBody();
-                if (observedHead && observedBody) docObserver.disconnect();
-                scheduleSync();
-              });
-              docObserver.observe(root, { childList: true });
-            }
-            document.addEventListener("load", function (event) {
-              var target = event && event.target;
-              if (target && target.tagName === "LINK") scheduleSync();
-            }, true);
-            if (typeof window.matchMedia === "function") {
-              var mq = window.matchMedia("(prefers-color-scheme: dark)");
-              if (typeof mq.addEventListener === "function") {
-                mq.addEventListener("change", scheduleSync);
-              } else if (typeof mq.addListener === "function") {
-                mq.addListener(scheduleSync);
-              }
-            }
-            window.addEventListener("load", scheduleSync, { once: true });
-            scheduleSync();
-          }
-
-          if (document.readyState === "loading") {
-            document.addEventListener("DOMContentLoaded", attachObservers, { once: true });
-          } else {
-            attachObservers();
           }
         })();
     """.trimIndent()

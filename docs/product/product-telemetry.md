@@ -13,7 +13,7 @@
 3. **物理上不可关联单个用户**：服务端每次只对对应日期和维度的计数器 `+1`，无法把任意两条请求关联到同一台机器或同一个人。
 4. **仅官方发行构建启用**：本地源码开发构建（`development`）与常见 CI 环境默认完全关闭（零出站请求）。
 
-## 完整上报字段清单（仅限以下 9 项）
+## 完整上报字段清单（仅限以下 10 项）
 
 所有请求在客户端发出前和服务端接收时均经过严格白名单校验（Zod `.strict()`）：
 
@@ -27,6 +27,7 @@
 | `surfaces` | 当天使用过的入口形态（`codex-desktop`、`web`、`web-desktop-shell`、`web-mobile`、`ssh-remote`、`cli`） | 否 |
 | `remoteAccess` | 当天实际发生已认证远程连接的通道类别（`official-relay`、`self-hosted-relay`、`tailscale-serve`、`tailscale-funnel`、`tailscale-ip`、`lan`、`custom-proxy`、`remote-peer`）；**不扫描未使用的本地配置，不上报任何域名或地址** | 否 |
 | `harnesses` | 当天发过消息的官方白名单 Harness ID；所有自定义或私有 Harness 统一折叠为 `custom` | 否 |
+| `starPromptEvents` | 侧边栏开源 Star 引导卡片的漏斗事件（`shown`、`clicked`、`starred-gh`、`opened-browser`、`dismissed`），本地终身去重、不含任何账号或仓库标识 | 否 |
 | `country` *(仅服务端)* | 仅在 `dailyActive: true` 时由 Cloudflare 边缘读取 2 位国家/地区码并累加计数；**绝不记录或存储客户端 IP 地址** | 否 |
 
 ## 绝不采集的内容

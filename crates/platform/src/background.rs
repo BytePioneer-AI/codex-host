@@ -105,6 +105,9 @@ pub fn detach_from_terminal() -> Result<(), PlatformError> {
 pub fn configure_detached_service_command(
     command: &mut std::process::Command,
 ) -> Result<(), PlatformError> {
+    command
+        .env_remove(super::CODEX_DESKTOP_MANAGED_ENV)
+        .env_remove(super::CODEX_SERVICE_OWNER_ENV);
     start_in_new_session(command);
     Ok(())
 }

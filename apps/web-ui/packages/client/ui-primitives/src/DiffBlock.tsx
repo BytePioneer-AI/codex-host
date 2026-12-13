@@ -22,6 +22,8 @@ export interface DiffHunk {
   oldText: string | null;
   /** Content after the change, including any shared context. */
   newText: string;
+  /** Full-diff line counts and UTF-8 bytes preserved when the inline diff text was truncated. */
+  stats?: { added: number; removed: number; bytes?: number } | undefined;
 }
 
 export interface DiffBlockProps {
@@ -97,6 +99,11 @@ export function diffTotals(diffs: DiffHunk[]): { added: number; removed: number 
   let added = 0;
   let removed = 0;
   for (const diff of diffs) {
+    if (diff.stats) {
+      added += diff.stats.added;
+      removed += diff.stats.removed;
+      continue;
+    }
     for (const hunk of localHunks(diff)) {
       for (const line of hunk.lines) {
         if (line.startsWith("+")) added++;

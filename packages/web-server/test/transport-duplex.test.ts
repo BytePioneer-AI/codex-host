@@ -2,7 +2,14 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { it, type TestContext } from "node:test";
 import { WebSocket, WebSocketServer } from "ws";
-import { RpcError, StreamRegistry, type StreamHandler } from "../src/transport.ts";
+import {
+  EventHub,
+  RpcError,
+  RpcRegistry,
+  StreamRegistry,
+  type StreamHandler,
+} from "../src/transport.ts";
+import { StateVectorTracker } from "../src/state-vector.ts";
 
 async function connect(t: TestContext, handler: StreamHandler) {
   const registry = new StreamRegistry();
@@ -159,4 +166,176 @@ it("rejects input after a half-close and releases pending reads on cancel, dupli
   await h.wait(() => h.frames.some((frame) => frame.streamId === "disconnected"));
   h.socket.close();
   await h.wait(() => ended.has("disconnected") && closed.has("disconnected"));
+});
+
+it("attaches monotonic stateVector to $events ready frames and tracks subsystem mutations", async (t) => {
+  const tracker = new StateVectorTracker();
+  const observed: Array<{ key: string; rev: number }> = [];
+  const unsubscribe = tracker.subscribe((snapshot, key) => {
+    observed.push({ key, rev: snapshot[key] });
+  });
+  t.after(() => unsubscribe());
+
+  const rpc = new RpcRegistry(tracker);
+  rpc.register("workspace/rename", () => ({ ok: true }));
+  rpc.register("session/list", () => ({ items: [] }));
+  rpc.register("settings/update", () => ({ saved: true }));
+
+  const events = new EventHub("/Users/test", tracker);
+  const registry = new StreamRegistry({ pingIntervalMs: 0 });
+  registry.register("$events", events.handler);
+
+  // Read-only RPC does not bump any revision; mutating RPCs and events bump their exact keys.
+  await rpc.dispatch("session/list", { args: {} });
+  assert.deepEqual(observed, []);
+  await rpc.dispatch("workspace/rename", { args: {} });
+  await rpc.dispatch("settings/update", { args: {} });
+  events.emit("api-session/added", { sessionId: "s1" });
+  const pending = events.invoke("user-questions/request", "s1", { prompt: "approve?" });
+  pending.cancel();
+  await pending.result.catch(() => undefined);
+
+  const server = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+  server.on("connection", (socket) => registry.attach(socket));
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(typeof address === "object" && address !== null);
+  const socket = new WebSocket(`ws://127.0.0.1:${address.port}`);
+  t.after(async () => {
+    registry.close();
+    socket.terminate();
+    for (const client of server.clients) client.terminate();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+  const frames: Array<{ type: string; streamId: string; value?: Record<string, unknown> }> = [];
+  socket.on("message", (data) => frames.push(JSON.parse(String(data))));
+  await once(socket, "open");
+  socket.send(
+    JSON.stringify({ type: "open", streamId: "ev-1", endpoint: "$events", payload: { args: {} } }),
+  );
+
+  const deadline = Date.now() + 5_000;
+  while (frames.length === 0) {
+    if (Date.now() > deadline) throw new Error("timed out waiting for $events ready frame");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  assert.equal(frames[0]?.value?.type, "ready");
+  assert.deepEqual(frames[0]?.value?.stateVector, {
+    catalogRev: 1,
+    workspaceRev: 1,
+    settingsRev: 1,
+    modelsRev: 0,
+    extensionsRev: 0,
+    groupsRev: 0,
+    permissionsRev: 2,
+  });
+});
+
+it("reclaims unresponsive ghost sockets via native WS ping/pong sweep and guards outbound bufferedAmount", async (t) => {
+  // 1. Native WS ping/pong sweep: a ghost socket that ignores pings is terminated & its streams close.
+  const sweepRegistry = new StreamRegistry({ pingIntervalMs: 30 });
+  const closedStreams = new Set<string>();
+  sweepRegistry.register("test/keepopen", (_args, sink) => {
+    sink.onClose(() => closedStreams.add(sink.id));
+    sink.push("hello");
+  });
+
+  const ghostListeners = new Map<string, Array<(...args: unknown[]) => void>>();
+  let ghostTerminated = false;
+  let ghostPingCount = 0;
+  const ghostSocket = {
+    OPEN: 1,
+    readyState: 1,
+    bufferedAmount: 0,
+    on(event: string, listener: (...args: unknown[]) => void) {
+      const list = ghostListeners.get(event) ?? [];
+      list.push(listener);
+      ghostListeners.set(event, list);
+    },
+    send() {},
+    ping() {
+      ghostPingCount += 1;
+      // Ghost socket intentionally never emits "pong".
+    },
+    terminate() {
+      ghostTerminated = true;
+      this.readyState = 3;
+      for (const listener of ghostListeners.get("close") ?? []) listener();
+    },
+    close() {
+      this.terminate();
+    },
+  };
+  t.after(() => sweepRegistry.close());
+  sweepRegistry.attach(ghostSocket as unknown as WebSocket);
+  for (const listener of ghostListeners.get("message") ?? []) {
+    listener(
+      JSON.stringify({
+        type: "open",
+        streamId: "ghost-stream",
+        endpoint: "test/keepopen",
+        payload: { args: {} },
+      }),
+    );
+  }
+
+  const deadline = Date.now() + 2_000;
+  while (!ghostTerminated) {
+    if (Date.now() > deadline) throw new Error("timed out waiting for ghost socket termination");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.ok(ghostPingCount >= 1);
+  assert.equal(closedStreams.has("ghost-stream"), true);
+
+  // 2. Outbound bufferedAmount backpressure guard terminates a stalled socket cleanly.
+  const bpRegistry = new StreamRegistry({ pingIntervalMs: 0, maxBufferedAmountBytes: 128 });
+  let bpTerminated = false;
+  let bpStreamClosed = false;
+  let bpSendCount = 0;
+  const bpListeners = new Map<string, Array<(...args: unknown[]) => void>>();
+  let capturedSink: { push(value: unknown): void } | undefined;
+  bpRegistry.register("test/burst", (_args, sink) => {
+    capturedSink = sink;
+    sink.onClose(() => {
+      bpStreamClosed = true;
+    });
+  });
+  const bpSocket = {
+    OPEN: 1,
+    readyState: 1,
+    bufferedAmount: 256,
+    on(event: string, listener: (...args: unknown[]) => void) {
+      const list = bpListeners.get(event) ?? [];
+      list.push(listener);
+      bpListeners.set(event, list);
+    },
+    send() {
+      bpSendCount += 1;
+    },
+    terminate() {
+      bpTerminated = true;
+      this.readyState = 3;
+      for (const listener of bpListeners.get("close") ?? []) listener();
+    },
+    close() {
+      this.terminate();
+    },
+  };
+  bpRegistry.attach(bpSocket as unknown as WebSocket);
+  for (const listener of bpListeners.get("message") ?? []) {
+    listener(
+      JSON.stringify({
+        type: "open",
+        streamId: "bp-stream",
+        endpoint: "test/burst",
+        payload: { args: {} },
+      }),
+    );
+  }
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.ok(capturedSink);
+  capturedSink.push("oversized-burst");
+  assert.equal(bpTerminated, true);
+  assert.equal(bpStreamClosed, true);
+  assert.equal(bpSendCount, 0);
 });

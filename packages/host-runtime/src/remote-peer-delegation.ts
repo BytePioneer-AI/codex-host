@@ -18,6 +18,7 @@ import {
   peerDelegationRequestSchema,
   peerDelegationResponseSchema,
   peerIdFromRemoteHostId,
+  roleSlugSchema,
   type PeerDelegationBridgeDescriptor,
   type PeerDelegationBridgeRequest,
   type PeerDelegationHostsResult,
@@ -60,6 +61,7 @@ const DEFAULT_REMOTE_WAIT_POLL_INTERVALS_MS = [250, 500, 1_000, 1_500, 2_000] as
 const VALID_ERROR_CODES: ReadonlySet<string> = new Set<DelegationControlErrorCode>([
   "INVALID_ARGUMENT",
   "HARNESS_NOT_FOUND",
+  "ROLE_NOT_FOUND",
   "THREAD_NOT_FOUND",
   "THREAD_BUSY",
   "PARENT_THREAD_AMBIGUOUS",
@@ -71,12 +73,15 @@ const VALID_ERROR_CODES: ReadonlySet<string> = new Set<DelegationControlErrorCod
   "UNAUTHORIZED",
   "CURSOR_EXPIRED",
   "QUESTION_NOT_PENDING",
+  "MAILBOX_FULL",
+  "CONFLICT",
   "INTERNAL_ERROR",
 ]);
 
 const CLIENT_SAFE_ERROR_MESSAGES: Readonly<Record<DelegationControlErrorCode, string>> = {
   INVALID_ARGUMENT: "Invalid peer delegation request",
   HARNESS_NOT_FOUND: "Requested Harness is unavailable on remote Peer",
+  ROLE_NOT_FOUND: "Requested Role was not found on remote Peer",
   THREAD_NOT_FOUND: "Thread was not found on remote Peer",
   THREAD_BUSY: "Thread is busy on remote Peer",
   PARENT_THREAD_AMBIGUOUS: "Remote Peer runtime session is ambiguous",
@@ -88,6 +93,8 @@ const CLIENT_SAFE_ERROR_MESSAGES: Readonly<Record<DelegationControlErrorCode, st
   UNAUTHORIZED: "Peer delegation request is unauthorized",
   CURSOR_EXPIRED: "Cursor expired on remote Peer",
   QUESTION_NOT_PENDING: "Question is no longer pending on remote Peer",
+  MAILBOX_FULL: "Mailbox is full on remote Peer",
+  CONFLICT: "Version conflict on remote Peer",
   INTERNAL_ERROR: "Peer delegation operation failed",
 };
 
@@ -674,6 +681,7 @@ export interface PeerStartIdempotency {
 function peerStartConfigHash(input: {
   parentThreadId: string;
   harnessId: unknown;
+  roleSlug?: string;
   task: unknown;
   cwd: string;
   worktree: unknown;
@@ -686,6 +694,7 @@ function peerStartConfigHash(input: {
       JSON.stringify({
         parentThreadId: input.parentThreadId,
         harnessId: input.harnessId ?? null,
+        ...(input.roleSlug ? { roleSlug: input.roleSlug } : {}),
         task: input.task ?? null,
         cwd: path.resolve(input.cwd),
         worktree: input.worktree ?? null,
@@ -874,6 +883,8 @@ export async function dispatchPeerDelegationRequest(
     onRemoteThreadStarted?: (threadId: string, hopCount: number) => void;
     diagnose?: (error: unknown) => void;
     idempotency?: PeerStartIdempotency;
+    roleHarness?: (slug: string, input: DelegationStartInput) => Promise<string | undefined>;
+    environment?: NodeJS.ProcessEnv;
   } = {},
 ): Promise<PeerDelegationResponse> {
   const parsed = peerDelegationRequestSchema.safeParse(rawParams);
@@ -933,6 +944,18 @@ export async function dispatchPeerDelegationRequest(
           );
         }
         const parentThreadId = peerOrigin(sourceId);
+        if (startRest.roleSlug !== undefined) {
+          const slug = roleSlugSchema.safeParse(startRest.roleSlug);
+          if (!slug.success)
+            throw new DelegationControlError("INVALID_ARGUMENT", "Role slug is invalid");
+          const harnessId = await options.roleHarness?.(slug.data, {
+            ...startRest,
+            parentThreadId,
+          } as DelegationStartInput);
+          if (!harnessId)
+            throw new DelegationControlError("ROLE_NOT_FOUND", `Role '${slug.data}' was not found`);
+          startRest.harnessId ??= harnessId;
+        }
         const requestId =
           typeof startRest.requestId === "string" && startRest.requestId.trim()
             ? startRest.requestId
@@ -940,6 +963,7 @@ export async function dispatchPeerDelegationRequest(
         const configHash = peerStartConfigHash({
           parentThreadId,
           harnessId: startRest.harnessId,
+          ...(typeof startRest.roleSlug === "string" ? { roleSlug: startRest.roleSlug } : {}),
           task: startRest.task,
           cwd: startRest.cwd,
           worktree,
@@ -1166,6 +1190,7 @@ export async function dispatchPeerDelegationRequest(
                   cwd: startRest.cwd as string,
                   branch: worktree as string | undefined,
                   base: rerunBaseSha ?? (base as string | undefined),
+                  environment: options.environment,
                 },
                 async (resolvedCwd) => {
                   const started = await api.start({

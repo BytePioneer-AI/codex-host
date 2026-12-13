@@ -1,4 +1,4 @@
-import type { CopilotSession } from "@github/copilot-sdk";
+import type { CopilotSession } from "@microsoft/copilot-sdk";
 import { parseHostUsage, type HostUsage } from "@codexhost/harness-adapter";
 import type { LiveUsage } from "./usage-telemetry.js";
 

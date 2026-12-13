@@ -13,6 +13,19 @@ import type {
   WorkspaceView,
 } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
+import {
+  LayoutController,
+  type PanelActions,
+  type PanelInfo,
+} from "@deepseek-ai/dsh-client-ui-layout/src/client/service.ts";
+import {
+  navigateRelatedLink,
+  waitForRelatedParent,
+} from "@deepseek-ai/dsh-client-ui-codexhost/src/client/related-threads/related-threads-deeplink.ts";
+import type {
+  SessionStatus,
+  SessionStatusSnapshot,
+} from "@deepseek-ai/dsh-client-ui-session/client";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { WorkspaceId } from "@deepseek-ai/dsh-workspace/types";
 import { UiWorkspaceService } from "../src/client/navigation.ts";
@@ -21,6 +34,7 @@ import {
   MAX_STOPPED_WARM_BYTES,
   MAX_STOPPED_WARM_SESSIONS,
   MAX_TOTAL_WARM_BYTES,
+  SPECULATIVE_WARM_TTL_MS,
   SessionKeepalive,
   WARM_SESSION_ASSEMBLY_OVERHEAD_FACTOR,
 } from "../src/client/session-keepalive.ts";
@@ -90,6 +104,8 @@ function createHarness(options: {
   canStartProjectless?: boolean;
   workspaceItems?: WorkspaceSnapshot["items"];
   initialSessions?: SessionListState["byId"];
+  initialStatuses?: ReadonlyMap<SessionId, SessionStatus>;
+  initialWorkspacesPhase?: WorkspaceSnapshot["phase"];
   initializeDefault?: (
     workspacesStore: ReturnType<typeof createSnapshotStore<WorkspaceSnapshot>>,
   ) => Promise<WorkspaceView>;
@@ -118,13 +134,12 @@ function createHarness(options: {
         updatedAt: "2026-01-01",
       },
     ],
-    phase: "ready",
+    phase: options.initialWorkspacesPhase ?? "ready",
     canStartProjectless: options.canStartProjectless ?? true,
     pinnedSessionIds: [],
     archivedSessionIds: [],
   });
 
-  let navController = new AbortController();
   const retainedMain: SessionId[] = [];
   const createdIds = [...(options.createdIds ?? [])];
   const createdCalls: Array<unknown> = [];
@@ -186,19 +201,13 @@ function createHarness(options: {
 
   const ctx = new Context();
   ctx.provide("remote" as never, { $on: () => () => {} } as never);
-  ctx.provide(
-    "layout" as never,
-    {
-      beginNavigation: () => {
-        navController.abort();
-        navController = new AbortController();
-        return navController.signal;
-      },
-      selectPanel: () => {
-        navController.abort();
-      },
-    } as never,
+  const statusStore = createSnapshotStore<SessionStatusSnapshot>(
+    new Map(options.initialStatuses ?? []),
   );
+  ctx.provide("uiSession", { sessionStatus: statusStore } as never);
+  const panel = createSnapshotStore<PanelInfo>({ activePanelId: null });
+  const actions = { selectPanel: (activePanelId) => panel.set({ activePanelId }) } as PanelActions;
+  ctx.provide("layout", new LayoutController(actions, () => true, panel));
   ctx.provide("locale" as never, { bind: () => (key: string) => key } as never);
 
   let initializeDefaultCalls = 0;
@@ -227,6 +236,7 @@ function createHarness(options: {
     storage,
     listStore,
     workspacesStore,
+    statusStore,
     retainedMain,
     createdCalls,
     loadSummaryCalls,
@@ -236,12 +246,169 @@ function createHarness(options: {
   };
 }
 
+it("keeps a newer main session when a cached related child verifies late, and opens an uninterrupted child only in its parent sidebar", async (t) => {
+  const home = SessionId("home"),
+    child = SessionId("child"),
+    parent = SessionId("parent"),
+    other = SessionId("other");
+  const summary = (id: SessionId) => ({
+    id,
+    displayTitle: id,
+    running: false,
+    blank: false,
+    updatedAt: 1,
+    retainedBy: {},
+  });
+  const h = createHarness({
+    savedSessionId: home,
+    initialSessions: {
+      [home]: summary(home),
+      [other]: summary(other),
+      [parent]: summary(parent),
+      [child]: { ...summary(child), origin: "subagent", parentId: parent },
+    },
+    loadSummary: async () => {},
+  });
+  await flushMicrotasks();
+  const gate = Promise.withResolvers<void>();
+  t.mock.method(globalThis, "fetch", async () => {
+    await gate.promise;
+    const target = { hostId: "local", parentId: parent, childId: child, kind: "subagent" };
+    return Response.json({
+      result: {
+        ok: true,
+        value: {
+          ...target,
+          epoch: "1",
+          summary: {
+            ...target,
+            title: "Child",
+            harnessId: "codex",
+            harnessName: "Codex",
+            status: "idle",
+            updatedAt: 1,
+          },
+          turns: [],
+          nextCursor: null,
+          hasOlder: false,
+          liveSupported: false,
+        },
+      },
+    });
+  });
+  const ready = createSnapshotStore<SessionId | undefined>(undefined);
+  const aside: string[] = [];
+  let settled: Promise<void> | undefined;
+  h.service.setRelatedThreadRedirect((target, signal) => {
+    assert.notEqual(target.kind, "unavailable");
+    if (target.kind === "unavailable") return;
+    settled = navigateRelatedLink(target, signal, {
+      openSession: () => assert.fail("a related child was opened in main"),
+      showUnavailable: () => assert.fail("unexpected related navigation notice"),
+      openRelated: (verified, navigation) => {
+        h.service.openSession(SessionId(verified.parentId), navigation);
+        waitForRelatedParent(
+          verified.parentId,
+          ready,
+          navigation,
+          () => {
+            aside.push(verified.childId);
+          },
+          () => assert.fail("parent sidebar timed out"),
+        );
+      },
+    });
+  });
+  h.service.openSession(child);
+  h.service.openSession(other);
+  gate.resolve();
+  await settled;
+  ready.set(parent);
+  assert.deepEqual(h.retainedMain, [home, other]);
+  assert.deepEqual(aside, []);
+  assert.ok(
+    !h.service.recentVisits.entries
+      .getSnapshot()
+      .some((x) => x.sessionId === child || x.sessionId === parent),
+  );
+
+  ready.set(undefined);
+  h.service.openSession(child);
+  await settled;
+  assert.deepEqual(h.retainedMain, [home, other, parent]);
+  assert.deepEqual(aside, []);
+  ready.set(parent);
+  assert.deepEqual(aside, [child]);
+  assert.ok(!h.service.recentVisits.entries.getSnapshot().some((x) => x.sessionId === child));
+});
+
 const recoveryCases = [
   ["session/not-found", "draft-expired", "Draft Session is no longer available."],
+  ["session/related-thread-hidden", "hidden-subagent", "Related thread is hidden"],
   ["remote/not-found", "web-remote:missing", "Remote Thread not found"],
   ["remote/identity-invalid", "web-remote:invalid", "Invalid remote Thread identity"],
   ["remote/offline", "web-remote:offline", "Remote peer is not connected"],
 ] as const;
+
+it("clears stale saved selection and notifies when startup hits an unavailable hidden related thread", async () => {
+  const hidden = SessionId("hidden-unavailable-subagent");
+  const freshDraft = SessionId("draft-after-hidden");
+  const redirects: Array<unknown> = [];
+  const h = createHarness({
+    savedSessionId: hidden,
+    createdIds: [freshDraft],
+    loadSummary: async () => {
+      throw remoteError("session/related-thread-hidden", "Related thread is hidden");
+    },
+  });
+  h.service.setRelatedThreadRedirect((target) => {
+    redirects.push(target);
+  });
+
+  await flushMicrotasks();
+
+  assert.deepEqual(h.retainedMain, [freshDraft]);
+  assert.equal(h.storage.get("dsh.sessions.current"), JSON.stringify({ sessionId: freshDraft }));
+  assert.deepEqual(redirects, [{ kind: "unavailable", childId: hidden }]);
+});
+
+for (const unavailable of [undefined, { message: "Host reconnecting" }]) {
+  it(`restores the fallback view when hidden relation verification is ${unavailable ? "temporarily offline" : "definitively unavailable"}`, async () => {
+    const hidden = SessionId("hidden-archived-parent-child");
+    const parent = SessionId("archived-parent");
+    const freshDraft = SessionId("draft-after-archived-parent");
+    const h = createHarness({
+      savedSessionId: hidden,
+      createdIds: [freshDraft],
+      loadSummary: async () => {
+        throw Object.assign(
+          remoteError("session/related-thread-hidden", "Related thread is hidden"),
+          {
+            details: {
+              relatedThread: {
+                hostId: "local",
+                parentId: parent,
+                childId: hidden,
+                kind: "subagent",
+              },
+            },
+          },
+        );
+      },
+    });
+    h.service.setRelatedThreadRedirect((_target, _signal, onUnavailable) => {
+      onUnavailable?.(unavailable);
+    });
+
+    await flushMicrotasks();
+
+    assert.deepEqual(h.retainedMain, [freshDraft]);
+    assert.equal(
+      h.storage.get("dsh.sessions.current"),
+      JSON.stringify({ sessionId: unavailable ? hidden : freshDraft }),
+    );
+  });
+}
 
 for (const [code, sessionId, message] of recoveryCases) {
   it(`falls back to a local draft when startup receives ${code}`, async () => {
@@ -693,12 +860,12 @@ function createKeepaliveHarness(options: {
   };
 }
 
-it("caps stopped warm sessions at 4 slots and applies the 3x assembly overhead factor to byte budgets", () => {
+it("caps stopped warm sessions at 4 slots and applies the calibrated 1.8x assembly overhead factor to byte budgets", () => {
   assert.equal(MAX_STOPPED_WARM_SESSIONS, 4);
   assert.equal(MAX_STOPPED_WARM_BYTES, 32 * 1024 * 1024);
   assert.equal(MAX_BACKGROUND_RUNNING_SESSIONS, 2);
   assert.equal(MAX_TOTAL_WARM_BYTES, 48 * 1024 * 1024);
-  assert.equal(WARM_SESSION_ASSEMBLY_OVERHEAD_FACTOR, 3);
+  assert.equal(WARM_SESSION_ASSEMBLY_OVERHEAD_FACTOR, 1.8);
 
   const ids = ["s1", "s2", "s3", "s4", "s5"].map((id) => SessionId(id));
   const slotHarness = createKeepaliveHarness({
@@ -713,33 +880,99 @@ it("caps stopped warm sessions at 4 slots and applies the 3x assembly overhead f
     slotHarness.stop();
   }
 
+  // Heavy ~15 MiB raw session (15 * 1.8 = 27 MiB <= 32 MiB) stays warm on switch-away.
+  const heavyId = SessionId("heavy-15mb");
+  const lightId = SessionId("light-1mb");
+  const heavyHarness = createKeepaliveHarness({
+    sessionIds: [heavyId, lightId],
+    bytesById: {
+      [heavyId]: 15 * 1024 * 1024,
+      [lightId]: 1 * 1024 * 1024,
+    },
+  });
+  try {
+    heavyHarness.openInMain(heavyId);
+    heavyHarness.openInMain(lightId);
+    assert.deepEqual(heavyHarness.warmIds(), [heavyId, lightId]);
+  } finally {
+    heavyHarness.releaseMain();
+    heavyHarness.stop();
+  }
+
   const [b1, b2, b3, b4] = ["b1", "b2", "b3", "b4"].map((id) => SessionId(id)) as [
     SessionId,
     SessionId,
     SessionId,
     SessionId,
   ];
-  // With default 3x assembly overhead: raw 12 -> 36 effective bytes, raw 4 -> 12 effective bytes.
+  // With default 1.8x assembly overhead: raw 12 -> 21.6 effective bytes, raw 4 -> 7.2 effective bytes.
   const byteHarness = createKeepaliveHarness({
     sessionIds: [b1, b2, b3, b4],
     bytesById: { [b1]: 12, [b2]: 12, [b3]: 12, [b4]: 4 },
-    maxStoppedBytes: 90,
+    maxStoppedBytes: 54,
   });
   try {
     byteHarness.openInMain(b1);
     byteHarness.openInMain(b2);
     assert.deepEqual(byteHarness.warmIds(), [b1, b2]);
 
-    // Adding b3 (effective 108 > 90) evicts oldest stopped session b1 while retaining b2 + b3.
+    // Adding b3 (effective 64.8 > 54) evicts oldest stopped session b1 while retaining b2 + b3.
     byteHarness.openInMain(b3);
     assert.deepEqual(byteHarness.warmIds(), [b2, b3]);
 
-    // Switching to small b4 fits within 90 (36 + 36 + 12 = 84) without further eviction.
+    // Switching to small b4 fits within 54 (21.6 + 21.6 + 7.2 = 50.4) without further eviction.
     byteHarness.openInMain(b4);
     assert.deepEqual(byteHarness.warmIds(), [b2, b3, b4]);
   } finally {
     byteHarness.releaseMain();
     byteHarness.stop();
+  }
+});
+
+it("enforces single-slot speculativeWarm, 2s TTL expiration, Tier-1 skip, and immediate drag cancellation", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const [active, coldA, coldB] = ["spec-active", "spec-a", "spec-b"].map((id) => SessionId(id)) as [
+    SessionId,
+    SessionId,
+    SessionId,
+  ];
+  const harness = createKeepaliveHarness({
+    sessionIds: [active, coldA, coldB],
+    bytesById: { [active]: 100, [coldA]: 100, [coldB]: 100 },
+  });
+  try {
+    assert.equal(SPECULATIVE_WARM_TTL_MS, 2_000);
+    harness.openInMain(active);
+    assert.deepEqual(harness.warmIds(), [active]);
+
+    // Speculative warm on already-warm active session does not retain a duplicate lease.
+    harness.keepalive.speculativeWarm(active);
+    assert.deepEqual(harness.warmIds(), [active]);
+
+    // Speculative warm on coldA retains it; hovering coldB immediately replaces coldA (single-slot).
+    harness.keepalive.speculativeWarm(coldA);
+    assert.deepEqual(harness.warmIds(), [active, coldA]);
+    harness.keepalive.speculativeWarm(coldB);
+    assert.deepEqual(harness.warmIds(), [active, coldB]);
+
+    // Drag start immediately cancels speculative warm without touching active mainView.
+    harness.keepalive.cancelSpeculativeWarm();
+    assert.deepEqual(harness.warmIds(), [active]);
+
+    // Unclicked speculative warm automatically releases after SPECULATIVE_WARM_TTL_MS (2s),
+    // including when refreshed on hover -> pointerdown for the same session.
+    harness.keepalive.speculativeWarm(coldA);
+    assert.deepEqual(harness.warmIds(), [active, coldA]);
+    t.mock.timers.tick(SPECULATIVE_WARM_TTL_MS - 1);
+    assert.deepEqual(harness.warmIds(), [active, coldA]);
+    harness.keepalive.speculativeWarm(coldA);
+    t.mock.timers.tick(SPECULATIVE_WARM_TTL_MS - 1);
+    assert.deepEqual(harness.warmIds(), [active, coldA]);
+    t.mock.timers.tick(2);
+    assert.deepEqual(harness.warmIds(), [active]);
+  } finally {
+    harness.releaseMain();
+    harness.stop();
   }
 });
 
@@ -790,14 +1023,14 @@ it("does not eagerly retain never-visited running sessions and bounds visited ba
     sessionIds: [sidebarPinned, run1, oldStopped, extraStopped, currentStopped],
     runningIds: [sidebarPinned, run1],
     bytesById: {
-      [sidebarPinned]: 10, // 30 effective
-      [run1]: 15, // 45 effective
-      [oldStopped]: 10, // 30 effective
-      [extraStopped]: 5, // 15 effective
-      [currentStopped]: 20, // 60 effective
+      [sidebarPinned]: 10, // 18 effective (1.8x)
+      [run1]: 15, // 27 effective (1.8x)
+      [oldStopped]: 10, // 18 effective (1.8x)
+      [extraStopped]: 5, // 9 effective (1.8x)
+      [currentStopped]: 20, // 36 effective (1.8x)
     },
-    maxStoppedBytes: 100,
-    maxTotalBytes: 90,
+    maxStoppedBytes: 60,
+    maxTotalBytes: 54,
   });
   let sidebarRef: SessionReference | undefined;
   try {
@@ -806,23 +1039,540 @@ it("does not eagerly retain never-visited running sessions and bounds visited ba
     byteHarness.openInMain(oldStopped);
     byteHarness.openInMain(run1);
     byteHarness.openInMain(extraStopped);
-    // oldStopped(30) + run1(45) + extraStopped(15) = 90 <= 90 -> all fit.
+    // oldStopped(18) + run1(27) + extraStopped(9) = 54 <= 54 -> all fit.
     assert.deepEqual(byteHarness.warmIds(), [run1, oldStopped, extraStopped]);
 
-    // Adding sidebarPinned(30) -> 120 > 90: non-protected stopped oldStopped(30) yields first,
-    // keeping background running run1(45) + extraStopped(15) + sidebarPinned(30) = 90 <= 90.
+    // Adding sidebarPinned(18) -> 72 > 54: non-protected stopped oldStopped(18) yields first,
+    // keeping background running run1(27) + extraStopped(9) + sidebarPinned(18) = 54 <= 54.
     byteHarness.openInMain(sidebarPinned);
     sidebarRef = byteHarness.retainExtra(sidebarPinned, "sidebarView");
     assert.deepEqual(byteHarness.warmIds(), [sidebarPinned, run1, extraStopped]);
 
-    // Phase 2: viewing currentStopped(60) -> 30 + 45 + 15 + 60 = 150 > 90:
-    // extraStopped(15) is evicted first (total 135 > 90), then background running run1(45) is
-    // evicted (total 90 <= 90); both protected views (sidebarPinned and currentStopped) remain.
+    // Phase 2: viewing currentStopped(36) -> 18 + 27 + 9 + 36 = 90 > 54:
+    // extraStopped(9) is evicted first (total 81 > 54), then oldest background running run1(27)
+    // is evicted (total 54 <= 54); sidebarPinned and active mainView currentStopped remain.
     byteHarness.openInMain(currentStopped);
     assert.deepEqual(byteHarness.warmIds(), [sidebarPinned, currentStopped]);
+
+    // Phase 3: sidebarView alone does NOT grant permanent immunity when budget tightens;
+    // increasing currentStopped to 25 (45 effective -> 18 + 45 = 63 > 54) evicts sidebarPinned
+    // while active mainView currentStopped stays protected.
+    byteHarness.setBytes(currentStopped, 25);
+    byteHarness.openInMain(currentStopped);
+    assert.deepEqual(byteHarness.warmIds(), [currentStopped]);
   } finally {
     sidebarRef?.release();
     byteHarness.releaseMain();
     byteHarness.stop();
   }
+});
+
+it("redirects re-opening a handed-off source session to its continuation target unless original is requested", async () => {
+  const source = SessionId("agy-source");
+  const successor = SessionId("codex-successor");
+  const summary = (id: SessionId, handoffTarget?: SessionId) => ({
+    id,
+    displayTitle: id,
+    running: false,
+    blank: false,
+    updatedAt: 1,
+    retainedBy: {},
+    ...(handoffTarget !== undefined
+      ? { projectionValues: { codexhostHandoffTarget: handoffTarget } }
+      : {}),
+  });
+
+  const h = createHarness({
+    savedSessionId: source,
+    initialSessions: {
+      [source]: summary(source, successor),
+      [successor]: summary(successor),
+    },
+    loadSummary: async () => {},
+  });
+  await flushMicrotasks();
+
+  // 1. Startup restoration of saved source session opens the successor directly.
+  assert.equal(h.retainedMain.at(-1), successor);
+
+  // 2. Opening the original source with `original = true` (HandoffDivider link) opens source itself.
+  h.service.openSession(source, undefined, true);
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), source);
+
+  // 3. Re-opening the source entry normally (sidebar / link) redirects back to the continuing successor
+  //    while keeping the explicitly opened source tab intact in the tab bar.
+  h.service.openSession(source);
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), successor);
+  assert.deepEqual(
+    h.service.recentVisits.entries.getSnapshot().map((entry) => entry.sessionId),
+    [successor, source],
+  );
+
+  // 4. Switching back to an explicitly opened source tab from the tab bar keeps source open.
+  h.service.openRecentTab(source);
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), source);
+
+  // 5. After closing the source tab (and with successor not in open tabs), stale tab clicks redirect.
+  h.service.closeSessionTab(source);
+  h.service.openRecentTab(source);
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), successor);
+
+  // 6. A handed-off source waiting on a pendingInteraction opens directly even when not running.
+  h.statusStore.set(
+    new Map([
+      [
+        source,
+        {
+          running: false,
+          completionUnread: false,
+          pendingInteraction: { kind: "question" },
+        },
+      ],
+    ]),
+  );
+  h.service.openSession(source);
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), source);
+});
+
+it("re-checks handoff continuation after async summary loads and restores source on transient startup target failure", async () => {
+  const source = SessionId("handoff-src");
+  const targetB = SessionId("handoff-b");
+  const targetC = SessionId("handoff-c");
+  const summary = (id: SessionId, handoffTarget?: SessionId) => ({
+    id,
+    displayTitle: id,
+    running: false,
+    blank: false,
+    updatedAt: 1,
+    retainedBy: {},
+    ...(handoffTarget !== undefined
+      ? { projectionValues: { codexhostHandoffTarget: handoffTarget } }
+      : {}),
+  });
+
+  // 1. Startup with confirmed source A and cold target B that fails transiently:
+  //    immediately restores A while preserving error + retryOpening() to switch to B once available.
+  let failB = true;
+  const startup = createHarness({
+    savedSessionId: source,
+    initialSessions: { [source]: summary(source, targetB) },
+    loadSummary: async (id, listStore) => {
+      if (id === targetB) {
+        if (failB) throw remoteError("host/rejected", "Shared Thread Host is disconnected");
+        listStore.update((draft) => {
+          draft.byId[targetB] = summary(targetB);
+          if (!draft.ids.includes(targetB)) draft.ids.push(targetB);
+        });
+      }
+    },
+  });
+  await flushMicrotasks();
+  assert.equal(startup.retainedMain.at(-1), source);
+  assert.deepEqual(
+    startup.service.recentVisits.entries.getSnapshot().map((entry) => entry.sessionId),
+    [source],
+  );
+  assert.equal(startup.service.opening.getSnapshot().state, "error");
+  assert.equal(
+    startup.service.opening.getSnapshot().state === "error"
+      ? startup.service.opening.getSnapshot().sessionId
+      : undefined,
+    targetB,
+  );
+
+  // Retrying once B becomes resolvable replaces A's tab with B and clears the opening banner.
+  failB = false;
+  startup.service.retryOpening();
+  await flushMicrotasks();
+  assert.equal(startup.retainedMain.at(-1), targetB);
+  assert.deepEqual(
+    startup.service.recentVisits.entries.getSnapshot().map((entry) => entry.sessionId),
+    [targetB],
+  );
+  assert.deepEqual(startup.service.opening.getSnapshot(), { state: "idle" });
+
+  // 1b. Retrying after A gained a pendingInteraction keeps A open and clears the opening banner.
+  let failB2 = true;
+  const startupInvalidated = createHarness({
+    savedSessionId: source,
+    initialSessions: { [source]: summary(source, targetB) },
+    loadSummary: async (id, listStore) => {
+      if (id === targetB) {
+        if (failB2) throw remoteError("host/rejected", "Shared Thread Host is disconnected");
+        listStore.update((draft) => {
+          draft.byId[targetB] = summary(targetB);
+          if (!draft.ids.includes(targetB)) draft.ids.push(targetB);
+        });
+      }
+    },
+  });
+  await flushMicrotasks();
+  assert.equal(startupInvalidated.retainedMain.at(-1), source);
+  assert.equal(startupInvalidated.service.opening.getSnapshot().state, "error");
+  startupInvalidated.statusStore.set(
+    new Map([
+      [
+        source,
+        {
+          running: false,
+          completionUnread: false,
+          pendingInteraction: { kind: "question" },
+        },
+      ],
+    ]),
+  );
+  failB2 = false;
+  startupInvalidated.service.retryOpening();
+  await flushMicrotasks();
+  assert.equal(startupInvalidated.retainedMain.at(-1), source);
+  assert.deepEqual(startupInvalidated.service.opening.getSnapshot(), { state: "idle" });
+
+  // 2. Async openSession(A) -> cold B:
+  //    - if A gains a pendingInteraction while B is loading, opens A instead of B;
+  //    - if A's continuation retargets B -> C while B is loading, follows to C.
+  const other = SessionId("other-session");
+  let resolveBLoad: (() => void) | undefined;
+  let bRetarget = false;
+  const raceOpen = createHarness({
+    savedSessionId: other,
+    initialSessions: {
+      [other]: summary(other),
+      [source]: summary(source, targetB),
+    },
+    loadSummary: async (id, listStore) => {
+      if (id === targetB) {
+        await new Promise<void>((resolve) => {
+          resolveBLoad = resolve;
+        });
+        listStore.update((draft) => {
+          draft.byId[targetB] = summary(targetB, bRetarget ? targetC : undefined);
+          if (bRetarget) draft.byId[source] = summary(source, targetC);
+          if (!draft.ids.includes(targetB)) draft.ids.push(targetB);
+        });
+      } else if (id === targetC) {
+        listStore.update((draft) => {
+          draft.byId[targetC] = summary(targetC);
+          if (!draft.ids.includes(targetC)) draft.ids.push(targetC);
+        });
+      }
+    },
+  });
+  await flushMicrotasks();
+  raceOpen.service.openSession(source);
+  await flushMicrotasks(2);
+  raceOpen.statusStore.set(
+    new Map([
+      [
+        source,
+        {
+          running: false,
+          completionUnread: false,
+          pendingInteraction: { kind: "question" },
+        },
+      ],
+    ]),
+  );
+  resolveBLoad?.();
+  await flushMicrotasks();
+  assert.equal(raceOpen.retainedMain.at(-1), source);
+
+  // Reset source to idle and drop targetB from cache to test B -> C retargeting during openSession(A).
+  raceOpen.statusStore.set(new Map());
+  raceOpen.listStore.update((draft) => {
+    delete draft.byId[targetB];
+    draft.ids = draft.ids.filter((id) => id !== targetB);
+  });
+  bRetarget = true;
+  raceOpen.service.openSession(source);
+  await flushMicrotasks(2);
+  resolveBLoad?.();
+  await flushMicrotasks();
+  assert.equal(raceOpen.retainedMain.at(-1), targetC);
+
+  // 3. Async startup continuation where target changes from B to C while loading B:
+  //    follows latest handoffContinuation(A) to C rather than committing stale B.
+  let resolveStartupB: (() => void) | undefined;
+  const retargeted = createHarness({
+    savedSessionId: source,
+    initialSessions: { [source]: summary(source, targetB) },
+    loadSummary: async (id, listStore) => {
+      if (id === targetB) {
+        await new Promise<void>((resolve) => {
+          resolveStartupB = resolve;
+        });
+        listStore.update((draft) => {
+          draft.byId[targetB] = summary(targetB, targetC);
+          draft.byId[source] = summary(source, targetC);
+          if (!draft.ids.includes(targetB)) draft.ids.push(targetB);
+        });
+      } else if (id === targetC) {
+        listStore.update((draft) => {
+          draft.byId[targetC] = summary(targetC);
+          if (!draft.ids.includes(targetC)) draft.ids.push(targetC);
+        });
+      }
+    },
+  });
+  await flushMicrotasks(2);
+  resolveStartupB?.();
+  await flushMicrotasks();
+  assert.equal(retargeted.retainedMain.at(-1), targetC);
+
+  // 4. Async startup continuation where B is archived while loading B:
+  //    re-checks handoffContinuation(A) and restores A instead of opening archived B.
+  let resolveArchivedB: (() => void) | undefined;
+  const archivedRace = createHarness({
+    savedSessionId: source,
+    initialSessions: { [source]: summary(source, targetB) },
+    loadSummary: async (id, listStore) => {
+      if (id === targetB) {
+        await new Promise<void>((resolve) => {
+          resolveArchivedB = resolve;
+        });
+        listStore.update((draft) => {
+          draft.byId[targetB] = summary(targetB);
+          if (!draft.ids.includes(targetB)) draft.ids.push(targetB);
+        });
+      }
+    },
+  });
+  await flushMicrotasks(2);
+  archivedRace.workspacesStore.update((draft) => {
+    draft.archivedSessionIds = [targetB];
+  });
+  resolveArchivedB?.();
+  await flushMicrotasks();
+  assert.equal(archivedRace.retainedMain.at(-1), source);
+
+  // 5. Ordinary (non-explicit) old source tab [A] is still replaced in-place by [B] on normal openSession(A).
+  const replaceOrdinary = createHarness({
+    savedSessionId: source,
+    initialSessions: {
+      [source]: summary(source),
+      [targetB]: summary(targetB),
+    },
+    loadSummary: async () => {},
+  });
+  await flushMicrotasks();
+  assert.deepEqual(
+    replaceOrdinary.service.recentVisits.entries.getSnapshot().map((entry) => entry.sessionId),
+    [source],
+  );
+  replaceOrdinary.listStore.update((draft) => {
+    draft.byId[source] = summary(source, targetB);
+  });
+  replaceOrdinary.service.openSession(source);
+  await flushMicrotasks();
+  assert.equal(replaceOrdinary.retainedMain.at(-1), targetB);
+  assert.deepEqual(
+    replaceOrdinary.service.recentVisits.entries.getSnapshot().map((entry) => entry.sessionId),
+    [targetB],
+  );
+
+  // 6. After page reload (empty in-memory explicitSourceTabs), tabs [B, A] present in recentVisits
+  //    keep A open when normal openSession(A) switches to B.
+  const postReload = createHarness({
+    savedSessionId: targetB,
+    initialSessions: {
+      [source]: summary(source, targetB),
+      [targetB]: summary(targetB),
+    },
+    loadSummary: async () => {},
+  });
+  await flushMicrotasks();
+  postReload.service.recentVisits.visit(source, source);
+  postReload.service.recentVisits.visit(targetB, targetB);
+  assert.deepEqual(
+    postReload.service.recentVisits.entries.getSnapshot().map((entry) => entry.sessionId),
+    [targetB, source],
+  );
+  postReload.service.openSession(source);
+  await flushMicrotasks();
+  assert.equal(postReload.retainedMain.at(-1), targetB);
+  assert.deepEqual(
+    postReload.service.recentVisits.entries.getSnapshot().map((entry) => entry.sessionId),
+    [targetB, source],
+  );
+
+  // 7. restoreSelection cold continuation branch also re-checks handoffContinuation(A) after awaiting loadSummary(B).
+  let resolveRestoreSelectionB: (() => void) | undefined;
+  const restoreSelectionRace = createHarness({
+    savedSessionId: source,
+    initialWorkspacesPhase: "loading",
+    initialSessions: {
+      [source]: { ...summary(source, targetB), blank: true },
+    },
+    loadSummary: async (id, listStore) => {
+      if (id === targetB) {
+        await new Promise<void>((resolve) => {
+          resolveRestoreSelectionB = resolve;
+        });
+        listStore.update((draft) => {
+          draft.byId[targetB] = summary(targetB);
+          if (!draft.ids.includes(targetB)) draft.ids.push(targetB);
+        });
+      }
+    },
+  });
+  await flushMicrotasks(2);
+  restoreSelectionRace.listStore.update((draft) => {
+    draft.byId[source] = summary(source, targetB);
+  });
+  restoreSelectionRace.workspacesStore.update((draft) => {
+    draft.phase = "ready";
+  });
+  await flushMicrotasks(2);
+  restoreSelectionRace.workspacesStore.update((draft) => {
+    draft.archivedSessionIds = [targetB];
+  });
+  resolveRestoreSelectionB?.();
+  await flushMicrotasks();
+  assert.equal(restoreSelectionRace.retainedMain.at(-1), source);
+
+  // 8. restoreSelection cold continuation transient failure restores A with retryable opening error,
+  //    then retries to B (or follows changed condition B -> C / invalidated pendingInteraction).
+  let failRestoreSelectionB = true;
+  const restoreSelectionRetry = createHarness({
+    savedSessionId: source,
+    initialWorkspacesPhase: "loading",
+    initialSessions: {
+      [source]: { ...summary(source, targetB), blank: true },
+    },
+    loadSummary: async (id, listStore) => {
+      if (id === targetB) {
+        if (failRestoreSelectionB) {
+          throw remoteError("host/rejected", "Shared Thread Host is disconnected");
+        }
+        listStore.update((draft) => {
+          draft.byId[targetB] = summary(targetB);
+          if (!draft.ids.includes(targetB)) draft.ids.push(targetB);
+        });
+      }
+    },
+  });
+  await flushMicrotasks(2);
+  restoreSelectionRetry.listStore.update((draft) => {
+    draft.byId[source] = summary(source, targetB);
+  });
+  restoreSelectionRetry.workspacesStore.update((draft) => {
+    draft.phase = "ready";
+  });
+  await flushMicrotasks();
+  assert.equal(restoreSelectionRetry.retainedMain.at(-1), source);
+  assert.deepEqual(
+    restoreSelectionRetry.service.recentVisits.entries
+      .getSnapshot()
+      .map((entry) => entry.sessionId),
+    [source],
+  );
+  assert.equal(restoreSelectionRetry.service.opening.getSnapshot().state, "error");
+  assert.equal(
+    restoreSelectionRetry.service.opening.getSnapshot().state === "error"
+      ? restoreSelectionRetry.service.opening.getSnapshot().sessionId
+      : undefined,
+    targetB,
+  );
+  failRestoreSelectionB = false;
+  restoreSelectionRetry.service.retryOpening();
+  await flushMicrotasks();
+  assert.equal(restoreSelectionRetry.retainedMain.at(-1), targetB);
+  assert.deepEqual(
+    restoreSelectionRetry.service.recentVisits.entries
+      .getSnapshot()
+      .map((entry) => entry.sessionId),
+    [targetB],
+  );
+  assert.deepEqual(restoreSelectionRetry.service.opening.getSnapshot(), { state: "idle" });
+
+  // 8b. restoreSelection retry after condition changes (A -> C retarget, or A gains pendingInteraction):
+  let failRestoreSelectionRetarget = true;
+  const restoreSelectionChanged = createHarness({
+    savedSessionId: source,
+    initialWorkspacesPhase: "loading",
+    initialSessions: {
+      [source]: { ...summary(source, targetB), blank: true },
+    },
+    loadSummary: async (id, listStore) => {
+      if (id === targetB && failRestoreSelectionRetarget) {
+        throw remoteError("host/rejected", "Shared Thread Host is disconnected");
+      }
+      if (id === targetC) {
+        listStore.update((draft) => {
+          draft.byId[targetC] = summary(targetC);
+          if (!draft.ids.includes(targetC)) draft.ids.push(targetC);
+        });
+      }
+    },
+  });
+  await flushMicrotasks(2);
+  restoreSelectionChanged.listStore.update((draft) => {
+    draft.byId[source] = summary(source, targetB);
+  });
+  restoreSelectionChanged.workspacesStore.update((draft) => {
+    draft.phase = "ready";
+  });
+  await flushMicrotasks();
+  assert.equal(restoreSelectionChanged.retainedMain.at(-1), source);
+  assert.equal(restoreSelectionChanged.service.opening.getSnapshot().state, "error");
+  failRestoreSelectionRetarget = false;
+  restoreSelectionChanged.listStore.update((draft) => {
+    draft.byId[source] = summary(source, targetC);
+  });
+  restoreSelectionChanged.service.retryOpening();
+  await flushMicrotasks();
+  assert.equal(restoreSelectionChanged.retainedMain.at(-1), targetC);
+  assert.deepEqual(restoreSelectionChanged.service.opening.getSnapshot(), { state: "idle" });
+
+  // 8c. restoreSelection retry after A gains pendingInteraction keeps A open and clears opening banner.
+  let failRestoreSelectionInvalidated = true;
+  const restoreSelectionInvalidated = createHarness({
+    savedSessionId: source,
+    initialWorkspacesPhase: "loading",
+    initialSessions: {
+      [source]: { ...summary(source, targetB), blank: true },
+    },
+    loadSummary: async (id, listStore) => {
+      if (id === targetB) {
+        if (failRestoreSelectionInvalidated) {
+          throw remoteError("host/rejected", "Shared Thread Host is disconnected");
+        }
+        listStore.update((draft) => {
+          draft.byId[targetB] = summary(targetB);
+          if (!draft.ids.includes(targetB)) draft.ids.push(targetB);
+        });
+      }
+    },
+  });
+  await flushMicrotasks(2);
+  restoreSelectionInvalidated.listStore.update((draft) => {
+    draft.byId[source] = summary(source, targetB);
+  });
+  restoreSelectionInvalidated.workspacesStore.update((draft) => {
+    draft.phase = "ready";
+  });
+  await flushMicrotasks();
+  assert.equal(restoreSelectionInvalidated.retainedMain.at(-1), source);
+  assert.equal(restoreSelectionInvalidated.service.opening.getSnapshot().state, "error");
+  failRestoreSelectionInvalidated = false;
+  restoreSelectionInvalidated.statusStore.set(
+    new Map([
+      [
+        source,
+        {
+          running: false,
+          completionUnread: false,
+          pendingInteraction: { kind: "question" },
+        },
+      ],
+    ]),
+  );
+  restoreSelectionInvalidated.service.retryOpening();
+  await flushMicrotasks();
+  assert.equal(restoreSelectionInvalidated.retainedMain.at(-1), source);
+  assert.deepEqual(restoreSelectionInvalidated.service.opening.getSnapshot(), { state: "idle" });
 });

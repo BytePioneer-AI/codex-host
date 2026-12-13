@@ -17,11 +17,13 @@ import {
   hostThreadIdSchema,
   threadHandoffMetadataSchema,
   threadHandoffResultSchema,
+  type AgentRole,
   type HarnessId,
   type HarnessModelRef,
   type HarnessThinkingOptionId,
   type ThreadHandoffParams,
   type ThreadHandoffResult,
+  type ThreadRoleSnapshot,
 } from "@codexhost/shared-contracts";
 
 import { threadDelegationEnvironment } from "./bearer-token.js";
@@ -38,7 +40,8 @@ import type {
   ExternalThreadRuntime,
 } from "./external-thread-runtime.js";
 import { officialCodexModelSelection } from "./official-codex-model-ref.js";
-import { buildThreadHandoffPackage } from "./thread-handoff.js";
+import { roleInstructions, roleSnapshot as buildRoleSnapshot } from "./role-threads.js";
+import { buildThreadHandoffPackage, type BuildThreadHandoffInput } from "./thread-handoff.js";
 
 function isRecord(value: unknown): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -131,14 +134,17 @@ export type ThreadHandoffExecutionResult =
       result: ThreadHandoffResult;
       externalStartedThread?: JsonObject;
       officialStartedThread?: JsonObject;
+      officialStartedResult?: JsonObject;
     };
 
 export interface ExecuteThreadHandoffInput {
   params: ThreadHandoffParams;
+  beginWatchRebind?: () => Promise<NonNullable<BuildThreadHandoffInput["watchSnapshot"]>>;
   adapters: ReadonlyMap<ExternalHarnessId, HarnessAdapter>;
   repository: ExternalThreadRepository;
   runtime: ExternalThreadRuntime;
   environment: NodeJS.ProcessEnv;
+  getRole?(slug: string): Promise<AgentRole | null>;
   harnessLabel(harnessId: HarnessId): string;
   locateExternalThread(threadId: string): Promise<ExternalThreadLocation>;
   resolveExternalThread(threadId: string): Promise<ExternalThreadResolution>;
@@ -192,6 +198,8 @@ export async function executeThreadHandoff(
   let title: string | undefined;
   let turns: JsonObject[];
   let latestPlan: TodoPlan | null = null;
+  let sourceRoleSnapshot: ThreadRoleSnapshot | undefined;
+  let sourceProjectlessWorkspace: StoredThreadRecordV1["projectlessWorkspace"];
 
   if (location.kind === "official") {
     let response: JsonObject;
@@ -235,6 +243,8 @@ export async function executeThreadHandoff(
     sourceHarnessId = harnessIdSchema.parse("codex");
     sourceHarnessLabel = input.harnessLabel(sourceHarnessId);
     sourceModel = nonEmptyString(thread.model);
+    sourceRoleSnapshot =
+      (await repository.getOfficialRoleSnapshot(params.sourceThreadId)) ?? undefined;
     turns = Array.isArray(thread.turns)
       ? thread.turns.filter((turn): turn is JsonObject => isRecord(turn))
       : [];
@@ -254,11 +264,34 @@ export async function executeThreadHandoff(
     sourceHarnessId = harnessIdSchema.parse(source.harnessId);
     sourceHarnessLabel = input.harnessLabel(sourceHarnessId);
     sourceModel = externalSourceModel(source);
+    sourceRoleSnapshot = source.record.roleSnapshot;
+    sourceProjectlessWorkspace = source.record.projectlessWorkspace;
     turns = input.externalHistoryTurns(source);
     latestPlan = resolveExternalPlan(source, turns, params.lastTurnId);
   }
 
+  let sourceRole: AgentRole | undefined;
+  if (sourceRoleSnapshot && input.getRole) {
+    sourceRole = (await input.getRole(sourceRoleSnapshot.slug).catch(() => null)) ?? undefined;
+    if (sourceRole) {
+      sourceRoleSnapshot = buildRoleSnapshot(sourceRole);
+    }
+  }
+
   const targetHarnessLabel = input.harnessLabel(targetHarnessId);
+  let watchSnapshot: BuildThreadHandoffInput["watchSnapshot"];
+  const latest = turns.at(-1);
+  if (
+    input.beginWatchRebind &&
+    latest?.status === "completed" &&
+    (params.lastTurnId === undefined || params.lastTurnId === latest.id)
+  ) {
+    try {
+      watchSnapshot = await input.beginWatchRebind();
+    } catch (error) {
+      return { ok: false, error: { code: -32000, message: errorMessage(error) } };
+    }
+  }
   const built = buildThreadHandoffPackage({
     sourceThreadId: params.sourceThreadId,
     sourceHarnessId,
@@ -271,6 +304,7 @@ export async function executeThreadHandoff(
     ...(title ? { title } : {}),
     turns,
     ...(params.lastTurnId ? { lastTurnId: params.lastTurnId } : {}),
+    ...(watchSnapshot ? { watchSnapshot } : {}),
     latestPlan,
   });
   if (!built.ok) {
@@ -283,6 +317,8 @@ export async function executeThreadHandoff(
       ...(title ? { title } : {}),
       ...(targetModelRef ? { targetModelRef } : {}),
       ...(targetThinkingOptionId ? { targetThinkingOptionId } : {}),
+      ...(sourceRole ? { role: sourceRole } : {}),
+      ...(sourceRoleSnapshot ? { roleSnapshot: sourceRoleSnapshot } : {}),
       contextText: built.value.contextText,
       metadata: built.value.metadata,
       sourceThreadId: params.sourceThreadId,
@@ -306,6 +342,9 @@ export async function executeThreadHandoff(
     ...(title ? { title } : {}),
     ...(targetModelRef ? { targetModelRef } : {}),
     ...(targetThinkingOptionId ? { targetThinkingOptionId } : {}),
+    ...(sourceRole ? { role: sourceRole } : {}),
+    ...(sourceRoleSnapshot ? { roleSnapshot: sourceRoleSnapshot } : {}),
+    ...(sourceProjectlessWorkspace ? { projectlessWorkspace: sourceProjectlessWorkspace } : {}),
     contextText: built.value.contextText,
     metadata: built.value.metadata,
     repository,
@@ -320,6 +359,8 @@ async function createOfficialHandoffTarget(input: {
   title?: string;
   targetModelRef?: HarnessModelRef;
   targetThinkingOptionId?: HarnessThinkingOptionId;
+  role?: AgentRole;
+  roleSnapshot?: ThreadRoleSnapshot;
   contextText: string;
   metadata: ThreadHandoffResult["handoff"];
   sourceThreadId: string;
@@ -338,6 +379,7 @@ async function createOfficialHandoffTarget(input: {
       ...(input.targetThinkingOptionId
         ? { config: { model_reasoning_effort: input.targetThinkingOptionId } }
         : {}),
+      ...(input.role ? { developerInstructions: roleInstructions(input.role) } : {}),
       ephemeral: false,
       historyMode: "paginated",
     });
@@ -397,6 +439,9 @@ async function createOfficialHandoffTarget(input: {
     });
     const parsedTargetId = hostThreadIdSchema.parse(newThreadId);
     await input.repository.saveThreadHandoff(parsedTargetId, metadata);
+    if (input.roleSnapshot) {
+      await input.repository.saveOfficialRoleSnapshot(parsedTargetId, input.roleSnapshot);
+    }
     if (input.title) {
       await input
         .requestOfficial("thread/name/set", { threadId: newThreadId, name: input.title })
@@ -406,15 +451,25 @@ async function createOfficialHandoffTarget(input: {
       ...thread,
       ...(input.title ? { name: input.title } : {}),
     };
+    const officialStartedResult: JsonObject = {
+      ...(startedResult ?? {}),
+      thread: officialStartedThread,
+    };
     return {
       ok: true,
       result: threadHandoffResultSchema.parse({ threadId: parsedTargetId, handoff: metadata }),
       officialStartedThread,
+      officialStartedResult,
     };
   } catch (error) {
     await input.repository.removeThreadHandoff(newThreadId).catch((cleanupError) => {
       input.diagnose?.(cleanupError);
     });
+    if (input.roleSnapshot) {
+      await input.repository.removeOfficialRoleSnapshot(newThreadId).catch((cleanupError) => {
+        input.diagnose?.(cleanupError);
+      });
+    }
     try {
       const deleted = await input.requestOfficial("thread/delete", { threadId: newThreadId });
       if (isRecord(deleted.error)) {
@@ -446,6 +501,9 @@ async function createExternalHandoffTarget(input: {
   title?: string;
   targetModelRef?: HarnessModelRef;
   targetThinkingOptionId?: HarnessThinkingOptionId;
+  role?: AgentRole;
+  roleSnapshot?: ThreadRoleSnapshot;
+  projectlessWorkspace?: StoredThreadRecordV1["projectlessWorkspace"];
   contextText: string;
   metadata: ThreadHandoffResult["handoff"];
   repository: ExternalThreadRepository;
@@ -471,6 +529,8 @@ async function createExternalHandoffTarget(input: {
         harnessId: adapter.harnessId,
         cwd,
         ...(input.title ? { title: input.title } : {}),
+        ...(input.roleSnapshot ? { roleSnapshot: input.roleSnapshot } : {}),
+        ...(input.projectlessWorkspace ? { projectlessWorkspace: input.projectlessWorkspace } : {}),
         transportModelId,
         ephemeral: false,
         historyMode: "paginated",
@@ -510,7 +570,10 @@ async function createExternalHandoffTarget(input: {
       if (session.initialState.nativeRef) {
         record = await repository.commitNative(record.hostThreadId, session.initialState.nativeRef);
       }
-      record = await repository.appendPendingInjectedText(record.hostThreadId, [input.contextText]);
+      const pendingTexts = input.role
+        ? [roleInstructions(input.role), input.contextText]
+        : [input.contextText];
+      record = await repository.appendPendingInjectedText(record.hostThreadId, pendingTexts);
       const confirmedModel =
         session.initialState.resolvedModelLabel ??
         session.initialState.effectiveModel?.id ??

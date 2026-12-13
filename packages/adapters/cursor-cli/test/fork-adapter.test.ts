@@ -58,17 +58,29 @@ function sessionInfo(sessionId: string) {
     ],
   } satisfies CursorSessionInfo;
 }
-function load(transport: CursorTransport, sessionId = sourceId) {
+function load(transport: CursorTransport, sessionId = sourceId, answer?: string) {
   transport.sessionId = sessionId;
-  transport.replay = (sessionId === targetId ? (native.target ?? native.turns) : native.turns).map(
-    (turn) => ({
+  const turns = sessionId === targetId ? (native.target ?? native.turns) : native.turns;
+  vi.spyOn(transport, "replay", "get").mockReturnValue([
+    ...turns.map((turn) => ({
       sessionId,
       update: {
-        sessionUpdate: "user_message_chunk",
-        content: { type: "text", text: turn.text },
+        sessionUpdate: "user_message_chunk" as const,
+        content: { type: "text" as const, text: turn.text },
       },
-    }),
-  );
+    })),
+    ...(answer
+      ? [
+          {
+            sessionId,
+            update: {
+              sessionUpdate: "agent_message_chunk" as const,
+              content: { type: "text" as const, text: answer },
+            },
+          },
+        ]
+      : []),
+  ]);
   return sessionInfo(sessionId);
 }
 beforeEach(() => {
@@ -154,15 +166,7 @@ describe("Cursor snapshot and configuration reuse", () => {
       this: CursorTransport,
       id,
     ) {
-      const info = load(this, id);
-      this.replay.push({
-        sessionId: this.sessionId,
-        update: {
-          sessionUpdate: "agent_message_chunk",
-          content: { type: "text", text: "updated native answer" },
-        },
-      });
-      return info;
+      return load(this, id, "updated native answer");
     });
     const refreshed = await opened.value.readSnapshot();
     expect(refreshed).toMatchObject({ ok: true });

@@ -29,7 +29,7 @@ import {
   normalizeStoredZcodeModelRef,
 } from "./models.js";
 import { ZCODE_CAPABILITIES } from "./capabilities.js";
-import { snapshotSchema, record, type NativeModel } from "./protocol.js";
+import { snapshotSchema, record, type NativeModel, type NativeSnapshot } from "./protocol.js";
 import { nativeError, ZcodeError, failure } from "./errors.js";
 import { sameWorkspaceDirectory } from "./workspace-directory.js";
 import { COMMAND_CATALOG } from "./commands.js";
@@ -52,6 +52,14 @@ async function readCatalog(transport: CliTransport) {
   });
   return draft.settings;
 }
+
+function assertOpenSnapshot(snapshot: NativeSnapshot, cwd: string) {
+  if (!sameWorkspaceDirectory(snapshot.session.workspace.workspacePath, cwd))
+    throw new ZcodeError("protocolError", "ZCode Session belongs to a different workspace");
+  if (snapshot.projection.currentTurnId || snapshot.session.status === "running")
+    throw new ZcodeError("sessionBusy", "ZCode Session is executing native work", true);
+}
+
 export class ZcodeAdapter implements HarnessAdapter {
   readonly harnessId = ZCODE_ID;
   readonly commandCatalog = COMMAND_CATALOG;
@@ -247,6 +255,7 @@ export class ZcodeAdapter implements HarnessAdapter {
         throw new ZcodeError("credentialAccessRequired", credentialIssue);
       let snapshot, settings;
       let requestedModel: NativeModel | undefined;
+      let requestedMode: string | undefined;
       if (input.kind === "create") {
         settings = await readCatalog(transport);
         const { catalog, index } = modelCatalog(settings);
@@ -260,13 +269,14 @@ export class ZcodeAdapter implements HarnessAdapter {
         requestedModel = input.model
           ? selectNativeModel(input.model, index, settings.model.current, input.thinkingOptionId)
           : undefined;
-        const mode =
+        requestedMode =
           input.executionPolicy === "unattended-full-access" ? "yolo" : input.permissionModeId;
         const created = await transport.command(null, "createSession", {
           workspaceId: input.cwd,
           config: {
             ...(requestedModel ? { modelSelection: requestedModel } : {}),
-            ...(mode ? { mode } : {}),
+            // Some ZCode builds accept auto only after the native Session exists.
+            ...(requestedMode && requestedMode !== "auto" ? { mode: requestedMode } : {}),
             ...(input.thinkingOptionId ? { thought: input.thinkingOptionId } : {}),
           },
         });
@@ -281,6 +291,8 @@ export class ZcodeAdapter implements HarnessAdapter {
         snapshot = snapshotSchema.parse(
           await transport.request("readSession", { sessionId: createdId }),
         );
+        if (snapshot.session.sessionId !== createdId)
+          throw new ZcodeError("protocolError", "ZCode read a different Session after creation");
       } else {
         snapshot = snapshotSchema.parse(
           await transport.request("resumeSession", { sessionId: input.nativeRef.nativeSessionId }),
@@ -290,11 +302,17 @@ export class ZcodeAdapter implements HarnessAdapter {
         // session/resume carries the full model catalog; session/read carries only the current one.
         settings = snapshot.settings;
       }
-      if (!sameWorkspaceDirectory(snapshot.session.workspace.workspacePath, input.cwd))
-        throw new ZcodeError("protocolError", "ZCode Session belongs to a different workspace");
-      if (snapshot.projection.currentTurnId || snapshot.session.status === "running")
-        throw new ZcodeError("sessionBusy", "ZCode Session is executing native work", true);
+      assertOpenSnapshot(snapshot, input.cwd);
       if (input.kind === "create") {
+        if (requestedMode === "auto" && snapshot.settings.mode.current !== requestedMode) {
+          const sessionId = snapshot.session.sessionId;
+          snapshot = snapshotSchema.parse(
+            await transport.request("setMode", { sessionId, mode: requestedMode }),
+          );
+          if (snapshot.session.sessionId !== sessionId)
+            throw new ZcodeError("protocolError", "ZCode changed mode for a different Session");
+          assertOpenSnapshot(snapshot, input.cwd);
+        }
         if (
           requestedModel &&
           (!snapshot.settings.model.current ||
@@ -309,8 +327,6 @@ export class ZcodeAdapter implements HarnessAdapter {
             "nativeFailure",
             "ZCode did not apply the requested thinking option",
           );
-        const requestedMode =
-          input.executionPolicy === "unattended-full-access" ? "yolo" : input.permissionModeId;
         if (requestedMode && snapshot.settings.mode.current !== requestedMode)
           throw new ZcodeError(
             "nativeFailure",

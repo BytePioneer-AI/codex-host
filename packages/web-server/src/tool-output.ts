@@ -11,6 +11,7 @@ import { RpcError, type StreamSink } from "./transport.ts";
 export const TOOL_OUTPUT_LIMIT = 64 * 1024;
 export const TOOL_OUTPUT_PREVIEW = 8 * 1024;
 export const TOOL_OUTPUT_WINDOW_BUDGET = 128 * 1024;
+export const HOST_TRUNCATED_VERSION_PREFIX = "truncated:";
 
 interface ResultData {
   turn: number;
@@ -204,6 +205,7 @@ export async function resolveToolOutput(
   log: SessionLog,
   ref: WebToolOutputReference,
   loadFull?: (ref: WebToolOutputReference) => Promise<string | undefined>,
+  options?: { allowHostTruncatedVersion?: boolean },
 ): Promise<{ text: string }> {
   const event = log.events.find((entry) => entry.seq === ref.seq && entry.type === "tool/result");
   const data = event && resultData(event);
@@ -223,11 +225,15 @@ export async function resolveToolOutput(
   if (existing) {
     if (!sameReference(existing.reference, ref) || !loadFull) throw staleToolOutput();
     const full = await loadFull(ref);
+    const versionMatches =
+      options?.allowHostTruncatedVersion && ref.version.startsWith(HOST_TRUNCATED_VERSION_PREFIX)
+        ? true
+        : typeof full === "string" && toolOutputVersion(full) === ref.version;
     if (
       ref.sessionId !== log.header.id ||
       ref.epoch !== log.epoch ||
       typeof full !== "string" ||
-      toolOutputVersion(full) !== ref.version
+      !versionMatches
     )
       throw staleToolOutput();
     return { text: full };

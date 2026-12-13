@@ -3,6 +3,7 @@
 ## 基本信息
 
 - Harness ID：`grok`；原生 ACP stdio + `x.ai/*` 扩展，每个 Host Session 使用独立 `--no-leader` 进程。
+- 增量原生验证：Grok unified `2.0.9`（`a43f92cc35ed`），2026-12-04，Windows，临时 GROK_HOME 与项目；模型选择、权限切换与恢复不调用模型。
 - 原生验证：Grok `1.0.67`（`2fe064390d07`），2026-10-23，macOS，本机登录，隔离 GROK_HOME 与项目；权限探针未调用模型。
 - 交付范围：现有预装插件的权限切换与原生提问接入；其他能力按既有实现与测试登记。提问使用隔离 ACP wire 和 Session 测试，不代表已重新做过安装版 CLI / Desktop 真实验收。
 - 参考实现：现有 Grok 模型配置的并发与状态发布流程；原生权限管理器的实际状态信号。
@@ -59,7 +60,8 @@
 
 ## 受限与已知缺口
 
-- B3：Grok 1.0.67 的权限扩展没有 RPC 回执，`session/info` 和 `configOptions` 不包含权限。生效确认必须取自原生权限管理器的实际状态，不能由发送结果推断。仅在无活动 Turn 或压缩操作时切换；通知作用于独立进程内的匹配会话。原生受管策略和 Auto 功能开关始终生效。
+- B1、B2：模型设置兼容旧版 `_meta.model.Ok` 与 unified `_meta.modelState.currentModelId` 回执；显式错误与空值仍拒绝。
+- B3：Grok 的权限扩展没有 RPC 回执，`session/info` 和 `configOptions` 不包含权限。旧版读取实际权限开关，unified 读取匹配 Session 的明确模式变更结果；`Unchanged` 无法证明更宽松模式已生效，需要先确认 `ask` 再重新请求目标模式。生效确认必须取自原生权限管理器的实际状态，不能由发送结果推断。仅在无活动 Turn 或压缩操作时切换；通知作用于独立进程内的匹配会话。原生受管策略和 Auto 功能开关始终生效。
 - B10：`_x.ai/ask_user_question` 经 extMethod 接入；Grok 插件负责原生答案格式和生命周期。多选复用公共卡片，纯单选/文本保留原生 Desktop 提问。Grok 自行决定超时，Host 不自动作答；不显示倒计时、不发送活动续时，不提供 Plan 特殊动作和交互式预览。详见 `docs/harnesses/grok/questions.md`。
 - B12、B14、B15、B16：范围见表中备注；本次不扩展自主 Turn 或委派能力。
 
@@ -77,6 +79,7 @@
 
 | 层次 | 命令或方式 | 结果 |
 |---|---|---|
+| unified 增量 | 2.0.9 Windows；115 项聚焦测试，含 3 项真实 CLI 验证；打包后经真实 Host Loader 加载 | 通过；Auto / Grok 4.7 模型选择、权限重复切换、同 ID Resume、策略拒绝；modelCalls=0；插件入口创建、模型与权限切换、关闭通过。未做真实 Desktop 或完整委派验收 |
 | 原生边界 | 1.0.67 隔离协议探针 | 带 `_` 前缀的通知实际改变权限管理器；无前缀被拒绝；modelCalls=0 |
 | Adapter 与 Transport | Grok 包测试；关闭与并发改动后增量复验 | 通过：首次全包 251 项；随后含 Host / Renderer 的 118 项及 ACP 增量 10 项均通过 |
 | 类型 / 格式 | npm run typecheck；改动 TS 文件 ESLint 与 Prettier 检查；git diff --check | 通过 |

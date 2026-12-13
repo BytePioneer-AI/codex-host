@@ -1,4 +1,4 @@
-import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -297,6 +297,51 @@ describe("Codex session usage capability", () => {
       );
       expect((await plugin.sessionUsage.read(thread, signal()))?.complete).toBe(false);
       expect((await plugin.sessionUsage.read(thread, signal()))?.usage?.inputTokens).toBe(100);
+    } finally {
+      await plugin.close();
+    }
+  });
+
+  it("validates cached session usage via lstat without rescanning ~/.codex/sessions directories", async () => {
+    await writeFile(file, line("session_meta", { id: thread, session_id: thread }) + request("a"));
+    const plugin = adapter();
+    const blockedDir = path.join(home, "sessions", "blocked-sibling");
+    try {
+      const first = await plugin.sessionUsage.read(thread, signal());
+      expect(first?.complete).toBe(true);
+      expect(first?.usage?.inputTokens).toBe(100);
+
+      // A non-readable sibling directory would make a recursive readdir throw EACCES.
+      // Cache-hit validation must only lstat the known rollout file path.
+      await mkdir(blockedDir, { recursive: true });
+      await chmod(blockedDir, 0o000);
+      const second = await plugin.sessionUsage.read(thread, signal());
+      expect(second).toEqual(first);
+    } finally {
+      await chmod(blockedDir, 0o755).catch(() => {});
+      await plugin.close();
+    }
+  });
+
+  it("invalidates cached session usage when a new rollout or archive shard appears for the same thread", async () => {
+    await writeFile(file, line("session_meta", { id: thread, session_id: thread }) + request("r1"));
+    const plugin = adapter();
+    try {
+      const first = await plugin.sessionUsage.read(thread, signal());
+      expect(first?.usage?.inputTokens).toBe(100);
+
+      // Add a second shard for the same thread in archived_sessions without modifying the original file.
+      const archivedDir = path.join(home, "archived_sessions");
+      await mkdir(archivedDir, { recursive: true });
+      const shard = path.join(archivedDir, `rollout-2026-01-02T00-00-00-${thread}.jsonl`);
+      await writeFile(
+        shard,
+        line("session_meta", { id: thread, session_id: thread }) + request("r2", "model-b"),
+      );
+
+      const second = await plugin.sessionUsage.read(thread, signal());
+      expect(second?.usage?.inputTokens).toBe(200);
+      expect(second?.requests.map((r) => r.model)).toEqual(["model-a", "model-b"]);
     } finally {
       await plugin.close();
     }

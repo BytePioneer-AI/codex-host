@@ -20,6 +20,12 @@ getrandom = "0.3.4"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.149"
 
+[target.'cfg(target_os = "windows")'.dependencies]
+url = "2.5.8"
+
+[dev-dependencies]
+url = "2.5.8"
+
 [target.'cfg(unix)'.dependencies]
 hmac = "0.12.1"
 rustix = { version = "1.1.4", features = ["fs", "process"] }

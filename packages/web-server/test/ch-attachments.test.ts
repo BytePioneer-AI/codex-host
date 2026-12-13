@@ -580,3 +580,33 @@ it("rebuilds native references after restart and only grants older-page images a
     "no native-image mapping/index is persisted",
   );
 });
+
+it("refreshes prewarmed fingerprint when a local image file changes on disk", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-prewarm-refresh-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const imageFile = join(root, "mutable.png");
+  const originalBytes = Buffer.from(PNG, "base64");
+  writeFileSync(imageFile, originalBytes);
+
+  const attachments = new ChAttachments(new WebImages(new DataDir(join(root, "web"))));
+  const content = nativeImageInput(imageFile, "Inspect image");
+  await attachments.prewarm("thread", [
+    {
+      id: "turn-1",
+      status: "completed",
+      items: [{ id: "u1", type: "userMessage", content }],
+    },
+  ]);
+
+  const first = view(attachments, content);
+  assert.equal((await attachments.readAsync(first.rendered, first.ref.attachmentId)).data, PNG);
+
+  // Overwrite the same path with different valid PNG bytes and different size.
+  const updatedBytes = Buffer.concat([originalBytes, Buffer.from([0x00, 0x01, 0x02])]);
+  writeFileSync(imageFile, updatedBytes);
+
+  const second = view(attachments, content);
+  const read = await attachments.readAsync(second.rendered, second.ref.attachmentId);
+  assert.equal(read.data, updatedBytes.toString("base64"));
+  assert.notEqual(second.ref.fingerprint, first.ref.fingerprint);
+});

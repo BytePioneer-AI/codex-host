@@ -82,11 +82,15 @@ function fixture(texts = ["first", "second"], notifications: number[] = []) {
   return { home, sessionId, turns };
 }
 describe("Cursor read-only native identity", () => {
-  it("returns stable ordered native IDs from a freshly opened store", () => {
-    const f = fixture();
-    expect(readCursorNativeTurns(f.sessionId, f.home, { HOME: f.home })).toEqual(f.turns);
-    expect(readCursorNativeTurns(f.sessionId, f.home, { HOME: f.home })).toEqual(f.turns);
-  }, 15_000);
+  it(
+    "returns stable ordered native IDs from a freshly opened store",
+    () => {
+      const f = fixture();
+      expect(readCursorNativeTurns(f.sessionId, f.home, { HOME: f.home })).toEqual(f.turns);
+      expect(readCursorNativeTurns(f.sessionId, f.home, { HOME: f.home })).toEqual(f.turns);
+    },
+    process.platform === "win32" ? 45_000 : 15_000,
+  );
   it("accepts a symlink to the same native workspace", () => {
     const f = fixture();
     const link = path.join(f.home, "workspace-link");

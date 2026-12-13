@@ -87,7 +87,7 @@ export function rendererModelPickerStandaloneModelMenuPlacement(
 }
 
 export function rendererModelPickerModelMenuPlacement(
-  mainRect: RendererMenuRect,
+  mainRect: RendererMenuRect & { bottom: number },
   viewport: RendererViewport,
 ): RendererMenuPlacement {
   const preferredWidth = fitWidth(RENDERER_MODEL_PICKER_MODEL_MENU_WIDTH, viewport.width);
@@ -112,12 +112,16 @@ export function rendererModelPickerModelMenuPlacement(
     left = mainRect.left - MENU_GAP - width;
   }
 
-  const top = clampPosition(mainRect.top, COLLISION_PADDING, viewport.height - COLLISION_PADDING);
-  const maxHeight = fitHeight(viewport, top);
+  const bottom = clampPosition(
+    viewport.height - mainRect.bottom,
+    COLLISION_PADDING,
+    viewport.height - COLLISION_PADDING * 2,
+  );
+  const maxHeight = Math.min(fitHeight(viewport), viewport.height - bottom - COLLISION_PADDING);
 
   return {
     left: clampPosition(left, COLLISION_PADDING, viewport.width - COLLISION_PADDING - width),
-    top,
+    bottom,
     width,
     maxHeight,
   };

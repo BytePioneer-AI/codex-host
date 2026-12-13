@@ -149,7 +149,8 @@ export function createDesktopExtensionSurface({
   let disposer: DesktopExtensionDispose | undefined;
   let notifiedRevision = item.settingsRevision ?? -1;
   let settingsRevision = item.settingsRevision ?? -1;
-  let readingSettings = false;
+  let settingsRead: Promise<void> | undefined;
+  let pendingSettingsRevision = -1;
   const storageListeners = new Set<(values: JsonObject) => void>();
   const localeListeners = new Set<(value: string) => void>();
   const schemeListeners = new Set<(value: HostExtensionPageColorScheme) => void>();
@@ -321,15 +322,25 @@ export function createDesktopExtensionSurface({
     syncLocale,
     notifySettings,
     async refreshSettings(revision: number) {
-      if (signal.aborted || readingSettings || revision <= notifiedRevision) return;
-      readingSettings = true;
-      try {
-        const latest = await readSettings();
-        if (latest.settingsRevision >= revision)
-          notifySettings(latest.values, latest.settingsRevision);
-      } finally {
-        readingSettings = false;
-      }
+      if (signal.aborted || revision <= notifiedRevision) return;
+      pendingSettingsRevision = Math.max(pendingSettingsRevision, revision);
+      settingsRead ??= (async () => {
+        try {
+          while (!signal.aborted && pendingSettingsRevision > notifiedRevision) {
+            const targetRevision = pendingSettingsRevision;
+            const latest = await readSettings();
+            // A stale read is reported as a failure so the caller retries the revision later.
+            if (latest.settingsRevision < targetRevision)
+              throw new Error(`Extension settings revision ${targetRevision} is not readable yet`);
+            notifySettings(latest.values, latest.settingsRevision);
+            if (pendingSettingsRevision <= targetRevision) break;
+          }
+        } finally {
+          pendingSettingsRevision = -1;
+          settingsRead = undefined;
+        }
+      })();
+      return settingsRead;
     },
     dispose,
   };

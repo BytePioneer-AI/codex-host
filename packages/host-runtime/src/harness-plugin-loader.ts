@@ -1,3 +1,5 @@
+import path from "node:path";
+import { realpath } from "node:fs/promises";
 import { setImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
@@ -12,14 +14,16 @@ import type {
 import {
   HARNESS_PLUGIN_API_VERSION,
   HARNESS_PLUGIN_LIMIT,
-  harnessPluginDescriptorSchema,
   isHarnessPluginInScope,
+  harnessPluginDescriptorSchema,
   type HarnessPluginDescriptor,
   type HarnessPluginScope,
 } from "@codexhost/shared-contracts";
 
 import {
+  HarnessEnablementStore,
   discoverHarnessPlugins,
+  inspectSharedChunkDirectory,
   pluginResourcePath,
   readPluginIcon,
   type InstalledHarnessPlugin,
@@ -48,11 +52,14 @@ export interface HarnessPluginDiagnostic {
 export interface LoadHarnessPluginsOptions {
   /** Absolute trusted roots only. Default enablement comes from each root's enabled.json. */
   roots: readonly string[];
+  /** Roots allowed to hold a reserved `_shared/` chunk directory (e.g. preinstalled plugins). */
+  sharedChunkRoots?: readonly string[];
   context: HarnessPluginContext;
   /** Defaults to external; official Codex is not a plugin. */
   scope?: HarnessPluginScope;
   /** Server-owned explicit enablement instead of enabled.json, still bounded by scope. */
   enabledIds?: ReadonlySet<string>;
+  registry?: HarnessPluginRegistry;
   /** Local, persisted entrypoints; requested only for opted-in plugins. */
   launchCommandForPlugin?: (id: string) => Promise<string | undefined>;
   /** Prevent conflicts with explicitly injected Adapters, e.g. test fixtures. */
@@ -184,6 +191,7 @@ async function loadAdapter(
   diagnose: (diagnostic: HarnessPluginDiagnostic) => void,
   warmup: boolean,
   importGate: ImportGate,
+  allowedSharedRoots?: ReadonlySet<string>,
   signal?: AbortSignal,
 ): Promise<PluginAdapter> {
   const { manifest } = candidate;
@@ -194,10 +202,21 @@ async function loadAdapter(
     const entry = await pluginResourcePath(candidate.root, manifest.entry);
     if (!/\.(?:mjs|js)$/u.test(entry))
       throw new Error("Plugin entry must be an ESM JavaScript module");
+    const parentRoot = candidate.sourceRoot ?? path.dirname(candidate.root);
+    const isSharedRoot = allowedSharedRoots !== undefined && allowedSharedRoots.has(parentRoot);
     // A timed-out or cancelled plugin never starts executing its module after waiting its turn.
-    const module: unknown = await importGate(async () =>
-      expired ? undefined : import(pathToFileURL(entry).href),
-    );
+    // Re-verify `_shared/` inside the gate immediately before `import()` to minimize the TOCTOU window.
+    const module: unknown = await importGate(async () => {
+      if (expired) return undefined;
+      if (isSharedRoot) {
+        const sharedStatus = await inspectSharedChunkDirectory(parentRoot, { allowEmpty: true });
+        if (expired) return undefined;
+        if (sharedStatus !== "absent" && sharedStatus !== "valid") {
+          throw new Error("Plugin shared chunk directory is invalid");
+        }
+      }
+      return import(pathToFileURL(entry).href);
+    });
     if (expired) return undefined;
     const factory =
       manifest.kind === "usage" ? "createUsageStatisticsAdapter" : "createHarnessAdapter";
@@ -262,30 +281,28 @@ class PluginLoadTimeout extends Error {}
 class PluginLoadCancelled extends Error {}
 class PluginLaunchSettingsUnreadable extends Error {}
 
-/** Discover all manifests before importing any module, so duplicate IDs never win a race. */
-export async function loadHarnessPlugins(
-  options: LoadHarnessPluginsOptions,
-): Promise<HarnessPluginRegistry> {
-  const timeoutMs = options.loadTimeoutMs ?? 10_000;
-  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000) {
-    throw new Error("Plugin load timeout must be between 1 and 60000 milliseconds");
-  }
+export async function discoverLoadableHarnessPlugins(
+  options: Pick<
+    LoadHarnessPluginsOptions,
+    | "roots"
+    | "scope"
+    | "enabledIds"
+    | "reservedIds"
+    | "onlyIds"
+    | "sessionPlugins"
+    | "sharedChunkRoots"
+  >,
+  diagnose: (diagnostic: HarnessPluginDiagnostic) => void = () => undefined,
+): Promise<InstalledHarnessPlugin[]> {
   if (options.roots.length > 8) throw new Error("Too many Harness plugin roots");
   const scope = options.scope ?? "external";
-  const registry = new HarnessPluginRegistry(scope);
-  // Diagnostics contain stable codes and public identity only, never module errors,
-  // filesystem paths, configuration values, or credentials supplied by plugins.
-  const diagnose = (diagnostic: HarnessPluginDiagnostic): void => {
-    try {
-      options.diagnose?.(diagnostic);
-    } catch {
-      /* Diagnostics cannot change loading. */
-    }
-  };
   const { plugins: candidates, enabledIds } = await discoverHarnessPlugins(
     options.roots,
     (code) => diagnose({ code }),
     options.enabledIds,
+    options.sharedChunkRoots !== undefined
+      ? { sharedChunkRoots: options.sharedChunkRoots }
+      : undefined,
   );
   const counts = new Map<string, number>();
   for (const { manifest } of candidates)
@@ -295,7 +312,7 @@ export async function loadHarnessPlugins(
   }
   if (candidates.length > HARNESS_PLUGIN_LIMIT) {
     diagnose({ code: "invalidRoot" });
-    return registry;
+    return [];
   }
   const conflicted = new Set<string>();
   const pending: Candidate[] = [];
@@ -313,6 +330,51 @@ export async function loadHarnessPlugins(
     }
     pending.push(candidate);
   }
+  return pending;
+}
+
+/** Discover all manifests before importing any module, so duplicate IDs never win a race. */
+export async function loadHarnessPlugins(
+  options: LoadHarnessPluginsOptions,
+): Promise<HarnessPluginRegistry> {
+  const timeoutMs = options.loadTimeoutMs ?? 10_000;
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000) {
+    throw new Error("Plugin load timeout must be between 1 and 60000 milliseconds");
+  }
+  const scope = options.scope ?? options.registry?.scope ?? "external";
+  const registry = options.registry ?? new HarnessPluginRegistry(scope);
+  if (registry.scope !== scope) throw new Error("Plugin registry scope mismatch");
+  // Diagnostics contain stable codes and public identity only, never module errors,
+  // filesystem paths, configuration values, or credentials supplied by plugins.
+  const diagnose = (diagnostic: HarnessPluginDiagnostic): void => {
+    try {
+      options.diagnose?.(diagnostic);
+    } catch {
+      /* Diagnostics cannot change loading. */
+    }
+  };
+  let allowedSharedRoots: Set<string> | undefined;
+  if (options.sharedChunkRoots !== undefined) {
+    allowedSharedRoots = new Set<string>();
+    for (const candidate of options.sharedChunkRoots) {
+      if (!path.isAbsolute(candidate)) continue;
+      try {
+        allowedSharedRoots.add(await realpath(candidate));
+      } catch {
+        /* Non-existent preinstalled root cannot contribute shared chunks. */
+      }
+    }
+  }
+  const candidates = await discoverLoadableHarnessPlugins({ ...options, scope }, diagnose);
+  const existing = new Set(registry.list().map(({ id }) => id));
+  const store = new HarnessEnablementStore(options.context.environment);
+  const preferences = await store.read().catch(() => null);
+  const disabled = new Set(preferences?.disabledIds);
+  const pending = candidates.filter(
+    ({ manifest }) =>
+      !existing.has(manifest.id) &&
+      (manifest.kind === "usage" || (preferences !== null && !disabled.has(manifest.id))),
+  );
   // Each plugin gets a full import/factory budget. Four workers overlap a slow
   // neighbor without shrinking later plugins to whatever time remains.
   // Filesystem discovery and synchronous plugin execution are not preemptible.
@@ -368,6 +430,7 @@ export async function loadHarnessPlugins(
             diagnose,
             options.warmup !== false,
             importGate,
+            allowedSharedRoots,
             options.signal,
           );
           if (options.signal?.aborted) {

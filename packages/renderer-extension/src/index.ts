@@ -49,6 +49,12 @@ export {
 } from "./renderer-transcript-dom.js";
 export type { RendererTranscriptContractInspection } from "./renderer-transcript-dom.js";
 export {
+  REASONING_LIVE_OUTPUT_ATTRIBUTE,
+  REASONING_LIVE_OUTPUT_SELECTOR,
+  installReasoningTranscriptLiveOutput,
+} from "./renderer-reasoning-live-output.js";
+export type { ReasoningTranscriptLiveOutputOptions } from "./renderer-reasoning-live-output.js";
+export {
   inspectRendererComposerContract,
   isNativeContextUsageControlCandidate,
   nativeContextUsageControlForComposer,
@@ -162,6 +168,7 @@ export type {
 export {
   inspectRendererSidebarContract,
   SIDEBAR_AGENT_ICON_ATTRIBUTE,
+  SIDEBAR_ROLE_BADGE_ATTRIBUTE,
   SIDEBAR_THREAD_ROW_ATTRIBUTE,
   SIDEBAR_THREAD_ROW_SELECTOR,
 } from "./renderer-sidebar-agent-icons.js";

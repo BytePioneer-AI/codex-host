@@ -6,6 +6,7 @@ import path from "node:path";
 import type { AddressInfo } from "node:net";
 import {
   PEER_DELEGATION_CHANNEL_METHOD,
+  PEER_WATCH_NUDGE_METHOD,
   clientChannelCursorSchema,
   clientChannelResponseSchema,
   clientSnapshotRequestSchema,
@@ -13,9 +14,20 @@ import {
   type ClientThreadSnapshot,
   type ClientChannelResponse,
   CLIENT_REQUEST_LIMIT_BYTES,
+  AGENT_ROLES_CAPABILITY,
+  GROUP_ROOMS_CAPABILITY,
+  GROUP_TURN_NOTIFICATIONS_CAPABILITY,
+  HARNESS_ACCOUNTS_CHANGED_CAPABILITY,
+  LIVE_DELTA_CAPABILITY,
+  RELATED_THREADS_CHANGED_CAPABILITY,
   THREAD_SECTION_CAPABILITY,
+  WATCH_SETS_CHANGED_CAPABILITY,
+  WATCH_SETS_HOST_LIST_METHOD,
+  watchSetsHostListParamsSchema,
 } from "@codexhost/shared-contracts";
 import type { JsonValue } from "@codexhost/protocol-core";
+import type { DelegationControlRegistry } from "./delegation-control-registry.js";
+import { isSyntheticOrigin } from "./external-client-origin.js";
 import type { ClientChannelEvents } from "./client-channel-events.js";
 import { ClientChannelRequestError } from "./client-channel-error.js";
 import { WebSocketServer } from "ws";
@@ -26,6 +38,7 @@ export interface ClientChannelTarget {
   readonly clientEvents: ClientChannelEvents;
   handleClientRequest(method: string, params: unknown): Promise<unknown>;
   clientSnapshot(threadId: string, options?: ClientSnapshotOptions): Promise<ClientThreadSnapshot>;
+  followNativeThread?(threadId: string): (() => void) | undefined;
   respondClient(input: ClientChannelResponse): Promise<{ resolved: boolean }>;
 }
 async function body(request: IncomingMessage): Promise<Record<string, unknown>> {
@@ -47,19 +60,27 @@ async function body(request: IncomingMessage): Promise<Record<string, unknown>> 
  * their authenticated gateway, never receive this private discovery token. */
 export async function startClientChannelServer(options: {
   target: ClientChannelTarget;
+  watchSets?: Pick<DelegationControlRegistry, "listWatchSets" | "onWatchSetChanged">;
   environment: NodeJS.ProcessEnv;
   directory?: string;
   owner?: "service";
   shutdown?: { runningTasks(): number; stop(): void; isStopping?(): boolean };
   /** When provided, advertises `capabilities.peerDelegation=1` and routes internal peer delegation exclusively here. */
   peerDelegation?: (params: unknown) => Promise<{ result: JsonValue }>;
+  /** When provided, routes internal remote-peer watch nudges from A-side Web server exclusively here. */
+  peerWatchNudge?: (params: unknown) => Promise<{ result: JsonValue }> | { result: JsonValue };
   nativeSession?: (streams: RemoteAppServerSessionStreams) => RemoteAppServerSession;
+  nativeCodexHome?: string;
   externalSession?: (streams: RemoteAppServerSessionStreams) => RemoteAppServerSession;
   desktopSession?: (
     streams: RemoteAppServerSessionStreams,
     request: IncomingMessage,
   ) => RemoteAppServerSession;
 }) {
+  const followNativeThread =
+    options.owner === "service"
+      ? options.target.followNativeThread?.bind(options.target)
+      : undefined;
   const token = randomBytes(32).toString("hex");
   const authorized = (request: IncomingMessage): boolean => {
     const auth = request.headers.authorization;
@@ -75,6 +96,14 @@ export async function startClientChannelServer(options: {
       });
       response.end(JSON.stringify(value));
     };
+    const heartbeatUntilClose = (unsubscribe: () => void) => {
+      const heartbeat = setInterval(() => response.write("\n"), 15_000);
+      heartbeat.unref();
+      response.once("close", () => {
+        clearInterval(heartbeat);
+        unsubscribe();
+      });
+    };
     void (async () => {
       if (!authorized(request)) {
         reply(401, { error: { code: -32001, message: "Unauthorized" } });
@@ -89,29 +118,73 @@ export async function startClientChannelServer(options: {
             })
           : undefined;
         const supportsSections = url.searchParams.get(THREAD_SECTION_CAPABILITY) === "1";
+        const supportsGroups = url.searchParams.get(GROUP_ROOMS_CAPABILITY) === "1";
+        const supportsRoles = url.searchParams.get(AGENT_ROLES_CAPABILITY) === "1";
+        const supportsGroupTurnNotifications =
+          url.searchParams.get(GROUP_TURN_NOTIFICATIONS_CAPABILITY) === "1";
+        const supportsHarnessAccountsChanged =
+          url.searchParams.get(HARNESS_ACCOUNTS_CHANGED_CAPABILITY) === "1";
+        const supportsRelatedThreadsChanged =
+          url.searchParams.get(RELATED_THREADS_CHANGED_CAPABILITY) === "1";
+        const supportsWatchSetsChanged =
+          url.searchParams.get(WATCH_SETS_CHANGED_CAPABILITY) === "1";
+        const supportsLiveDelta = url.searchParams.get(LIVE_DELTA_CAPABILITY) === "1";
         response.writeHead(200, {
           "content-type": "application/x-ndjson",
           "cache-control": "no-store",
         });
-        const remove = options.target.clientEvents.subscribe((event) => {
-          if (response.writableLength > 256 * 1024) {
-            response.destroy();
-            throw new Error("Slow client detached");
-          }
-          // A legacy client still needs to advance past the hidden sequence.
-          const frame =
-            event.type === "sections-changed" && !supportsSections
-              ? { type: "hello", version: 1, cursor: event.cursor, reset: true }
-              : event;
-          response.write(JSON.stringify(frame) + "\n");
-        }, after);
-        const heartbeat = setInterval(() => response.write("\n"), 15_000);
-        heartbeat.unref();
-        response.on("close", () => {
-          clearInterval(heartbeat);
-          remove();
-        });
+        const SLOW_CLIENT_BUFFER_LIMIT_BYTES = 256 * 1024;
+        const remove = options.target.clientEvents.subscribe(
+          (event) => {
+            if (event.type === "item-delta") {
+              const serialized = JSON.stringify(event) + "\n";
+              if (
+                response.writableLength + Buffer.byteLength(serialized, "utf8") >
+                SLOW_CLIENT_BUFFER_LIMIT_BYTES
+              ) {
+                return;
+              }
+              response.write(serialized);
+              return;
+            }
+            if (response.writableLength > SLOW_CLIENT_BUFFER_LIMIT_BYTES) {
+              response.destroy();
+              throw new Error("Slow client detached");
+            }
+            // A legacy client still needs to advance past hidden capability-gated sequences.
+            const hidden =
+              (event.type === "sections-changed" && !supportsSections) ||
+              (event.type === "groups-changed" && !supportsGroups) ||
+              (event.type === "roles-changed" && !supportsRoles) ||
+              (event.type === "group-turn-notification" && !supportsGroupTurnNotifications) ||
+              (event.type === "harness-accounts-changed" && !supportsHarnessAccountsChanged) ||
+              (event.type === "watch-sets-changed" && !supportsWatchSetsChanged) ||
+              (event.type === "related-threads-changed" && !supportsRelatedThreadsChanged);
+            const frame = !hidden
+              ? event
+              : event.type === "related-threads-changed" || event.type === "watch-sets-changed"
+                ? { type: "projects-changed", cursor: event.cursor }
+                : { type: "hello", version: 1, cursor: event.cursor, reset: true };
+            response.write(JSON.stringify(frame) + "\n");
+          },
+          after,
+          { liveDelta: supportsLiveDelta },
+        );
+        heartbeatUntilClose(remove);
         return;
+      }
+      if (request.method === "GET" && url.pathname === "/v1/follow" && followNativeThread) {
+        const threadId = url.searchParams.get("threadId");
+        if (!threadId) {
+          reply(400, { error: { code: -32602, message: "threadId is required" } });
+          return;
+        }
+        const unfollow = followNativeThread(threadId);
+        if (unfollow) {
+          heartbeatUntilClose(unfollow);
+          response.writeHead(200, { "cache-control": "no-store" }).flushHeaders();
+          return;
+        }
       }
       if (request.method !== "POST") {
         reply(404, { error: { code: -32601, message: "Not found" } });
@@ -129,6 +202,25 @@ export async function startClientChannelServer(options: {
         if (input.method === PEER_DELEGATION_CHANNEL_METHOD) {
           if (options.peerDelegation) {
             reply(200, await options.peerDelegation(input.params));
+          } else {
+            reply(200, { error: { code: -32601, message: "Client method is not available" } });
+          }
+        } else if (input.method === WATCH_SETS_HOST_LIST_METHOD) {
+          if (!options.watchSets) {
+            reply(200, { error: { code: -32601, message: "Client method is not available" } });
+            return;
+          }
+          const parsed = watchSetsHostListParamsSchema.safeParse(input.params);
+          if (!parsed.success || isSyntheticOrigin(parsed.data.threadId)) {
+            throw new ClientChannelRequestError(-32602, "Invalid watch set receiver");
+          }
+          const { threadId } = parsed.data;
+          reply(200, {
+            result: { threadId, watchSets: await options.watchSets.listWatchSets(threadId) },
+          });
+        } else if (input.method === PEER_WATCH_NUDGE_METHOD) {
+          if (options.peerWatchNudge) {
+            reply(200, await options.peerWatchNudge(input.params));
           } else {
             reply(200, { error: { code: -32601, message: "Client method is not available" } });
           }
@@ -214,14 +306,18 @@ export async function startClientChannelServer(options: {
   const descriptor = {
     version: 1 as const,
     ...(options.owner ? { owner: options.owner } : {}),
+    ...(options.nativeSession && options.nativeCodexHome
+      ? { nativeCodexHome: options.nativeCodexHome }
+      : {}),
     pid: process.pid,
     port: (server.address() as AddressInfo).port,
     token,
     startedAt: Date.now(),
     epoch: options.target.clientEvents.epoch,
-    ...(options.peerDelegation || options.nativeSession
+    ...(followNativeThread || options.peerDelegation || options.nativeSession
       ? {
           capabilities: {
+            ...(followNativeThread ? { nativeThreadFollow: 1 as const } : {}),
             ...(options.peerDelegation ? { peerDelegation: 1 as const } : {}),
             ...(options.nativeSession ? { threadReferenceContext: 1 as const } : {}),
           },
@@ -238,11 +334,15 @@ export async function startClientChannelServer(options: {
     await rm(temporary, { force: true });
     throw error;
   }
+  const stopWatchSets = options.watchSets?.onWatchSetChanged((threadId) =>
+    options.target.clientEvents.watchSetsChanged(threadId),
+  );
   return {
     descriptorPath,
     descriptor,
     close(): Promise<void> {
       return (closing ??= (async () => {
+        stopWatchSets?.();
         for (const session of desktopSessions) session.close();
         for (const client of desktop.clients) client.terminate();
         desktop.close();

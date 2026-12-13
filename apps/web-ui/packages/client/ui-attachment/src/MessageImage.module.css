@@ -34,6 +34,7 @@
   height: 64px;
   min-width: 64px;
   min-height: 64px;
+  aspect-ratio: 1 / 1;
 }
 
 .frame img {
@@ -77,6 +78,7 @@
   height: 48px;
   min-width: 48px;
   min-height: 48px;
+  aspect-ratio: 1 / 1;
   padding: 2px;
   overflow: hidden;
   border-radius: var(--dsw-radius-lg);

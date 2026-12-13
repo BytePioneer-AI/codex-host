@@ -280,12 +280,12 @@ describe("QwenCodeAdapter", () => {
       { createTransport, randomUUID: () => "item-1" },
     );
     const environment = {
-      CODEXHOST_DELEGATION_THREAD_ID: "child-thread-1",
+      CODEXHOST_THREAD_ID: "child-thread-1",
       CODEXHOST_OVERRIDE: "session",
     };
     const expectedEnvironment = {
       CODEXHOST_BASE: "base",
-      CODEXHOST_DELEGATION_THREAD_ID: "child-thread-1",
+      CODEXHOST_THREAD_ID: "child-thread-1",
       CODEXHOST_OVERRIDE: "session",
     };
     const created = await adapter.open({ kind: "create", cwd: "/tmp", environment });

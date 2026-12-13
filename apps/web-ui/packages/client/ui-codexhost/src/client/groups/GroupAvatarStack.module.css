@@ -1,0 +1,161 @@
+/* Scheme B Soft Porcelain Halo Avatars & Stacked Group Avatars (single-ring, airy frosted feel). */
+
+.stack {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  line-height: 1;
+}
+
+.item {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 30%;
+  padding: 1px;
+  background: rgb(255 255 255 / 92%);
+  box-shadow:
+    0 0 0 1.5px
+      var(--dsh-group-avatar-ring, var(--dsw-specific-sidebar-fill, var(--dsw-alias-bg-layer-1))),
+    0 3px 10px -4px rgb(15 23 42 / 16%);
+}
+
+:global(body[data-ds-dark-theme]) .item {
+  background: rgb(28 32 44 / 92%);
+  box-shadow:
+    0 0 0 1.5px
+      var(--dsh-group-avatar-ring, var(--dsw-specific-sidebar-fill, var(--dsw-alias-bg-layer-1))),
+    0 3px 10px -4px rgb(0 0 0 / 48%);
+}
+
+.xs .item + .item {
+  margin-left: -9px;
+}
+
+.sm .item + .item {
+  margin-left: -6px;
+}
+
+.md .item + .item {
+  margin-left: -8px;
+}
+
+/* ==================== Single-Layer Porcelain Halo Ring ==================== */
+
+.porcelainRing {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  box-sizing: border-box;
+  background: linear-gradient(
+    148deg,
+    rgb(255 255 255 / 96%) 0%,
+    color-mix(in srgb, var(--group-accent, #7d95b5) 14%, rgb(255 255 255 / 84%)) 100%
+  );
+  border: 1px solid color-mix(in srgb, var(--group-accent, #7d95b5) 18%, rgb(255 255 255 / 88%));
+  box-shadow:
+    0 6px 18px -6px color-mix(in srgb, var(--group-accent, #7d95b5) 36%, rgb(15 23 42 / 12%)),
+    0 1px 3px rgb(15 23 42 / 5%),
+    inset 0 1px 0 rgb(255 255 255 / 95%);
+}
+
+:global(body[data-ds-dark-theme]) .porcelainRing {
+  background: linear-gradient(
+    148deg,
+    color-mix(in srgb, var(--group-accent, #7d95b5) 26%, rgb(255 255 255 / 12%)) 0%,
+    rgb(26 30 42 / 86%) 100%
+  );
+  border-color: color-mix(in srgb, var(--group-accent, #7d95b5) 34%, rgb(255 255 255 / 14%));
+  box-shadow:
+    0 6px 20px -6px rgb(0 0 0 / 56%),
+    0 0 14px -6px color-mix(in srgb, var(--group-accent, #7d95b5) 42%, transparent),
+    inset 0 1px 0 rgb(255 255 255 / 20%);
+}
+
+.ringCompact {
+  padding: 1.5px;
+  border-radius: 7.5px;
+}
+
+.ringRegular {
+  padding: 2px;
+  border-radius: 11px;
+}
+
+.ringLarge {
+  padding: 2.5px;
+  border-radius: 13px;
+}
+
+/* ==================== Plain / Inner Harness Chip ==================== */
+
+.harnessAvatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  flex: none;
+  background: linear-gradient(
+    148deg,
+    color-mix(in srgb, var(--group-accent, #7d95b5) 13%, #ffffff) 0%,
+    color-mix(in srgb, var(--group-accent, #7d95b5) 22%, #edf2fa) 100%
+  );
+  color: color-mix(in srgb, var(--group-accent, #7d95b5) 36%, #1e293b);
+  box-sizing: border-box;
+}
+
+:global(body[data-ds-dark-theme]) .harnessAvatar {
+  background: linear-gradient(
+    148deg,
+    color-mix(in srgb, var(--group-accent, #7d95b5) 26%, #242a3a) 0%,
+    color-mix(in srgb, var(--group-accent, #7d95b5) 18%, #161924) 100%
+  );
+  color: rgb(232 238 248);
+}
+
+.harnessSquircle {
+  border-radius: 28%;
+}
+
+/* ==================== Empty Group Stack ==================== */
+
+.emptyStack {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 30%;
+  flex: none;
+  border: 1px solid color-mix(in srgb, #7d95b5 22%, rgb(15 23 42 / 6%));
+  background: linear-gradient(148deg, rgb(255 255 255 / 90%) 0%, rgb(238 244 252 / 86%) 100%);
+  color: #5b779e;
+  box-shadow:
+    0 4px 12px -5px rgb(15 23 42 / 12%),
+    inset 0 1px 0 rgb(255 255 255 / 92%);
+}
+
+:global(body[data-ds-dark-theme]) .emptyStack {
+  border-color: rgb(146 184 240 / 20%);
+  background: linear-gradient(148deg, rgb(32 40 56 / 84%) 0%, rgb(20 24 35 / 90%) 100%);
+  color: #a6c0e4;
+  box-shadow:
+    0 4px 14px -5px rgb(0 0 0 / 48%),
+    inset 0 1px 0 rgb(255 255 255 / 12%);
+}
+
+.emptyStack.xs {
+  width: 22px;
+  height: 22px;
+}
+
+.emptyStack.sm {
+  width: 22px;
+  height: 22px;
+}
+
+.emptyStack.md {
+  width: 30px;
+  height: 30px;
+}

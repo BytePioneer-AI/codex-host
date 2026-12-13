@@ -2,7 +2,12 @@ import { WORKSPACE_CONTRACT_VERSION } from "@codexhost/shared-contracts";
 
 export { hasDisplacedAntigravityTurn } from "./antigravity-turn-repair.js";
 export { MappingStore, MappingStoreError } from "./mapping-store.js";
-export type { MappingStoreErrorCode, MappingStoreOptions } from "./mapping-store.js";
+export type {
+  MappingStoreErrorCode,
+  MappingStoreOptions,
+  UpsertTurnMappingsMetadataBatch,
+} from "./mapping-store.js";
+export type { ReadGroupMessagesOptions } from "./group-rooms.js";
 export {
   delegationStatusSchema,
   storedDelegationRecordV1Schema,
@@ -10,6 +15,7 @@ export {
   storedThreadMetadataV1Schema,
   storedThreadRecordV1Schema,
   storedTurnMappingV1Schema,
+  storedTurnTimingV1Schema,
 } from "./records.js";
 export type {
   CommitReadyThreadInput,
@@ -26,6 +32,7 @@ export type {
   StoredThreadRecordV1,
   StoredThreadSummaryV1,
   StoredTurnMappingV1,
+  StoredTurnTimingV1,
   ThreadMetadataPatch,
 } from "./records.js";
 export { storedSectionPlacementV1Schema } from "./section-placements.js";

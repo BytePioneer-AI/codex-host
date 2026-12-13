@@ -3,29 +3,45 @@ import { createHash } from "node:crypto";
 import {
   REASONING_TRANSCRIPT_COMMAND,
   WEB_ACTIVE_TURN_PROJECTION,
+  clientItemTruncationSchema,
+  measureTruncatedDiffStats,
+  webToolOutputPreviews,
   type THREAD_STEER_STRICT_TARGET_FIELD,
+  type ClientChannelEvent,
   type ClientFileOperation,
+  type ClientItemTruncation,
+  type ClientTruncatedDiffStats,
   type ClientThreadImportSource,
+  type ThreadRoleSnapshot,
   type ClientThreadSnapshot,
   type WebFileDiff,
+  type WebToolOutputPreview,
   type WebToolOutputReference,
   type WebTurnFileSummary,
 } from "@codexhost/shared-contracts";
 import { externalImportHistoryItems } from "./ch-external-import-history.ts";
+import { nativeHeartbeatText } from "./native-heartbeat.ts";
+import {
+  normalizeCollabAgentToolCall,
+  normalizeNativeSubAgentSpawn,
+} from "./collab-tool-normalize.ts";
 import { conversationItems } from "./ch-file-operations.ts";
-import { SessionLog, type ProjectionListener } from "./session-log.ts";
+import { SessionLog, type ProjectionListener, type WireEvent } from "./session-log.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
 import { threadRecencyMs } from "./ch-thread-time.ts";
-import { summarizeTurnDiffs } from "./ch-turn-changes.ts";
+import { summarizeTurnDiffs, type SummarizableFileDiff } from "./ch-turn-changes.ts";
 import { RpcError } from "./transport.ts";
 import { localImagePath } from "./native-user-input.ts";
 import {
+  HOST_TRUNCATED_VERSION_PREFIX,
+  TOOL_OUTPUT_LIMIT,
   TOOL_OUTPUT_PREVIEW,
   compactLogToolOutputs,
   previewToolText,
   resolveToolOutput,
 } from "./tool-output.ts";
 import {
+  MAX_TOOL_TEXT,
   TurnProjector,
   diffTexts,
   type HostFileChange,
@@ -68,10 +84,21 @@ export interface ChThread {
   turns: ChTurn[];
   historyMode?: "legacy" | "paginated";
   parentThreadId?: string | null;
+  attachedToThreadId?: string | null;
+  ephemeral?: boolean;
+  source?: unknown;
+  threadSource?: string | null;
+  model?: string | null;
+  reasoningEffort?: string | null;
+  agentNickname?: string | null;
+  agentRole?: string | null;
+  agentPath?: string | null;
   forkedFromId?: string | null;
   canAcceptDirectInput?: boolean;
   [THREAD_STEER_STRICT_TARGET_FIELD]?: boolean;
   codexhostImportSource?: ClientThreadImportSource | undefined;
+  /** Role identity copied when the Thread started; the Role itself may later change or vanish. */
+  roleSnapshot?: ThreadRoleSnapshot | undefined;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -91,15 +118,39 @@ function fileChangeDiff(value: Record<string, unknown>): string {
   return "";
 }
 
-function hostFileChanges(value: unknown): HostFileChange[] {
+function truncatedDiffStatsByIndex(
+  truncation: ClientItemTruncation | undefined,
+): Map<number, ClientTruncatedDiffStats> | undefined {
+  if (!truncation) return undefined;
+  let byIndex: Map<number, ClientTruncatedDiffStats> | undefined;
+  for (const field of truncation.fields) {
+    if (
+      field.diffStats &&
+      field.path.length === 3 &&
+      field.path[0] === "changes" &&
+      typeof field.path[1] === "number" &&
+      (field.path[2] === "diff" || field.path[2] === "unifiedDiff")
+    ) {
+      byIndex ??= new Map();
+      byIndex.set(field.path[1], field.diffStats);
+    }
+  }
+  return byIndex;
+}
+
+function hostFileChanges(value: unknown, truncation?: ClientItemTruncation): HostFileChange[] {
   if (!Array.isArray(value)) return [];
+  const statsByIndex = truncatedDiffStatsByIndex(truncation);
   const changes: HostFileChange[] = [];
-  for (const candidate of value) {
+  for (let index = 0; index < value.length; index += 1) {
+    const candidate = value[index];
     if (!isRecord(candidate)) continue;
+    const truncatedStats = statsByIndex?.get(index);
     changes.push({
       path: typeof candidate.path === "string" ? candidate.path : "",
       kind: fileChangeKind(candidate.kind),
       unifiedDiff: fileChangeDiff(candidate),
+      ...(truncatedStats ? { truncatedStats } : {}),
     });
   }
   return changes;
@@ -141,6 +192,75 @@ function markdownImageAlt(path: string): string {
   return name.replace(/[\\[\]]/gu, (character) => `\\${character}`);
 }
 
+function isFinalAgentPhase(value: unknown): boolean {
+  return value === "final" || value === "final_answer";
+}
+
+function agentItemText(item: ChItem): string {
+  const text = item.codexhostNativeText ?? item.text;
+  return typeof text === "string" && text.trim() ? text : "";
+}
+
+function isSynchronousToolItem(item: ChItem): boolean {
+  return item.type !== "agentMessage" && item.type !== "userMessage" && item.type !== "reasoning";
+}
+
+function isReasoningTranscriptTwin(
+  item: ChItem,
+  reasoningPreviewIds: ReadonlySet<string>,
+): boolean {
+  return (
+    item.type === "commandExecution" &&
+    item.command === REASONING_TRANSCRIPT_COMMAND &&
+    reasoningPreviewIds.has(`${item.id}-summary`)
+  );
+}
+
+/** Include every explicit final and the last unmarked reply before each later user steer. */
+function finalAssistantItemIds(
+  items: readonly ChItem[],
+  reasoningPreviewIds: ReadonlySet<string>,
+): string[] {
+  const selected = new Set<number>();
+  let candidate: number | null = null;
+  let blocked = false;
+  let segmentHasFinal = false;
+  const flush = () => {
+    if (!segmentHasFinal && candidate !== null && !blocked) selected.add(candidate);
+    candidate = null;
+    blocked = false;
+    segmentHasFinal = false;
+  };
+  for (const [index, item] of items.entries()) {
+    if (isReasoningTranscriptTwin(item, reasoningPreviewIds)) continue;
+    if (item.type === "userMessage") {
+      flush();
+      continue;
+    }
+    if (item.type === "agentMessage") {
+      const text = agentItemText(item);
+      if (isFinalAgentPhase(item.phase)) {
+        segmentHasFinal = true;
+        if (text && typeof item.id === "string") selected.add(index);
+      } else if (item.phase === undefined || item.phase === null) {
+        if (text) {
+          candidate = index;
+          blocked = false;
+        }
+      } else if (candidate !== null) {
+        blocked = true;
+      }
+      continue;
+    }
+    if (candidate !== null && isSynchronousToolItem(item)) blocked = true;
+  }
+  flush();
+  return [...selected]
+    .sort((left, right) => left - right)
+    .map((index) => items[index]?.id)
+    .filter((id): id is string => typeof id === "string");
+}
+
 function itemOf(
   item: ChItem,
   reasoningPreviewIds: ReadonlySet<string>,
@@ -159,6 +279,9 @@ function itemOf(
         itemId,
         // Web resolves Markdown paths itself; Desktop media escaping is not its wire format.
         text: projectText(String(item.codexhostNativeText ?? item.text ?? "")),
+        ...(item.phase === "commentary" || item.phase === "final_answer" || item.phase === "final"
+          ? { phase: item.phase }
+          : {}),
       };
     case "reasoning":
       return {
@@ -179,11 +302,7 @@ function itemOf(
       // command can make a late arrival absorb the final answer into a tool Step.
       // Require the exact preview pair so a Harness command literally named
       // `thinking` remains a genuine command.
-      if (
-        item.command === REASONING_TRANSCRIPT_COMMAND &&
-        reasoningPreviewIds.has(`${itemId}-summary`)
-      )
-        return undefined;
+      if (isReasoningTranscriptTwin(item, reasoningPreviewIds)) return undefined;
       return {
         type: "commandExecution",
         itemId,
@@ -235,8 +354,33 @@ function itemOf(
       return {
         type: "fileChange",
         itemId,
-        changes: hostFileChanges(item.changes),
+        changes: hostFileChanges(item.changes, itemTruncation(item)),
       };
+    case "collabAgentToolCall":
+    case "subAgentActivity": {
+      const collab =
+        item.type === "subAgentActivity"
+          ? normalizeNativeSubAgentSpawn(item)
+          : normalizeCollabAgentToolCall(item);
+      if (!collab) return undefined;
+      const description =
+        collab.prompt?.split(/\r?\n/u)[0]?.trim() ||
+        (collab.receiverThreadIds.length > 0
+          ? `${collab.tool} (${collab.receiverThreadIds.length})`
+          : collab.tool);
+      return {
+        type: "toolExecution",
+        itemId,
+        toolName: "subagent_collab",
+        arguments: {
+          description,
+          codexhostCollab: collab,
+        },
+        output: {
+          content: [{ type: "text", text: JSON.stringify(collab) }],
+        },
+      };
+    }
     case "contextCompaction":
       return { type: "contextCompaction", itemId };
     default:
@@ -268,6 +412,19 @@ function outcome(turn: ChTurn): TurnOutcomeShape {
       : { status: "succeeded" };
 }
 
+function isEligibleHandoffTurnEnd(event: WireEvent): boolean {
+  if (event.type !== "turn/end") return false;
+  const kind = (event.data as { reason?: { kind?: unknown } } | undefined)?.reason?.kind;
+  return kind === "completed" || kind === "unknown";
+}
+
+export type ChHandoffTurnBoundary =
+  { kind: "turn"; lastTurnId: string } | { kind: "deferToHost" } | { kind: "unavailable" };
+
+export type ChItemDeltaEvent = Extract<ClientChannelEvent, { type: "item-delta" }>;
+
+const DEFAULT_DELTA_COALESCE_MS = 16;
+
 interface TurnView {
   readonly turn: number;
   projector: TurnProjector | undefined;
@@ -278,11 +435,96 @@ interface TurnView {
   completed: Set<string>;
   imageViewPaths: Map<string, string | undefined>;
   imageViewAttachments: Map<string, unknown>;
+  pendingTrailingWhitespace: Map<string, string>;
+  deltaBlockedItems: Set<string>;
+  fileChangeSummary?: WebTurnFileSummary[];
   done: boolean;
 }
 
 function itemFingerprint(item: HostItem): string {
   return createHash("sha256").update(JSON.stringify(item)).digest("hex");
+}
+
+const SNAPSHOT_OUTPUT_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  commandExecution: ["aggregatedOutput"],
+  fileChange: ["changes"],
+  mcpToolCall: ["result", "error"],
+  dynamicToolCall: ["contentItems"],
+};
+
+function truncateSnapshotValue(
+  value: unknown,
+  path: Array<string | number>,
+  fields: ClientItemTruncation["fields"],
+  itemType: string,
+  parentRecord?: Record<string, unknown>,
+): unknown {
+  if (typeof value === "string") {
+    if (value.length <= TOOL_OUTPUT_LIMIT) return value;
+    const isFileChangeDiff =
+      itemType === "fileChange" &&
+      path.length === 3 &&
+      path[0] === "changes" &&
+      typeof path[1] === "number" &&
+      (path[2] === "diff" || path[2] === "unifiedDiff");
+    fields.push({
+      path,
+      originalLength: value.length,
+      ...(isFileChangeDiff
+        ? { diffStats: measureTruncatedDiffStats(value, parentRecord?.kind) }
+        : {}),
+    });
+    return previewToolText(value);
+  }
+  if (Array.isArray(value))
+    return value.map((entry, index) =>
+      truncateSnapshotValue(entry, [...path, index], fields, itemType),
+    );
+  if (isRecord(value))
+    return Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [
+        key,
+        truncateSnapshotValue(entry, [...path, key], fields, itemType, value),
+      ]),
+    );
+  return value;
+}
+
+function itemTruncation(item: ChItem): ClientItemTruncation | undefined {
+  const parsed = clientItemTruncationSchema.safeParse(item.codexhostTruncated);
+  return parsed.success && parsed.data.fields.length > 0 ? parsed.data : undefined;
+}
+
+function normalizeSnapshotItem(item: ChItem): {
+  item: ChItem;
+  truncation: ClientItemTruncation | undefined;
+} {
+  const keys = SNAPSHOT_OUTPUT_FIELDS[item.type];
+  if (!keys || item.status === "inProgress") return { item, truncation: undefined };
+  const existing = itemTruncation(item);
+  if (existing) return { item, truncation: existing };
+  const fields: ClientItemTruncation["fields"] = [];
+  const next: ChItem = { ...item };
+  for (const key of keys) {
+    if (key in next) next[key] = truncateSnapshotValue(next[key], [key], fields, item.type);
+  }
+  if (!fields.length) return { item, truncation: undefined };
+  const truncation = { fields };
+  return { item: { ...next, codexhostTruncated: truncation }, truncation };
+}
+
+function hostTruncatedToolVersion(item: ChItem): string | undefined {
+  const keys = SNAPSHOT_OUTPUT_FIELDS[item.type];
+  if (!keys) return undefined;
+  const { item: normalized, truncation } = normalizeSnapshotItem(item);
+  if (!truncation) return undefined;
+  const outputs = Object.fromEntries(
+    keys.filter((key) => key in normalized).map((key) => [key, normalized[key]]),
+  );
+  const digest = createHash("sha256")
+    .update(JSON.stringify({ type: item.type, outputs, fields: truncation.fields }))
+    .digest("hex");
+  return `${HOST_TRUNCATED_VERSION_PREFIX}${digest}`;
 }
 
 function compactItemToolOutput(item: ChItem): ChItem {
@@ -346,6 +588,8 @@ export interface ChThreadViewOptions {
   loadTurn?: (turnId: string) => Promise<ChTurn | undefined>;
   /** Rewrite projected text fields (for example translating peer thread links). */
   projectText?: ((text: string) => string) | undefined;
+  /** Micro-batch interval for rapid live `item-delta` bursts after 0 ms first-token flush (defaults to 16 ms). */
+  deltaCoalesceMs?: number;
 }
 
 /** The journal is a disposable rendering buffer; every authoritative value remains in CH. */
@@ -356,9 +600,35 @@ export class ChThreadView {
   private readonly compactToolOutputs: boolean;
   private readonly loadTurn: ((turnId: string) => Promise<ChTurn | undefined>) | undefined;
   private readonly projectText: (text: string) => string;
+  private readonly hasProjectText: boolean;
+  private readonly deltaCoalesceMs: number;
+  private lastDeltaFlushAt = -Infinity;
+  private deltaFlushTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly pendingDeltas = new Map<
+    string,
+    {
+      turnId: string;
+      itemId: string;
+      kind: ChItemDeltaEvent["kind"];
+      chunks: string[];
+      length: number;
+    }
+  >();
+  private finishedInProgressTurn = false;
   private retired = false;
+  get lastUpdateFinishedInProgressTurn(): boolean {
+    return this.finishedInProgressTurn;
+  }
   retire(): void {
+    this.clearDeltaBatch();
     this.retired = true;
+  }
+  private clearDeltaBatch(): void {
+    if (this.deltaFlushTimer !== undefined) {
+      clearTimeout(this.deltaFlushTimer);
+      this.deltaFlushTimer = undefined;
+    }
+    this.pendingDeltas.clear();
   }
   protected ensureCurrent(): void {
     if (this.retired)
@@ -370,7 +640,7 @@ export class ChThreadView {
     onProjection: ProjectionListener,
     private turnStart = 0,
     sequenceStart = 0,
-    hasEarlier: () => boolean = () => false,
+    private readonly hasEarlier: () => boolean = () => false,
     protected readonly projectInput: (content: unknown[]) => unknown[] = (content) => content,
     private readonly projectImage: (path: string, projectionKey: string) => unknown = () =>
       undefined,
@@ -378,7 +648,9 @@ export class ChThreadView {
   ) {
     this.compactToolOutputs = options?.compactToolOutputs === true;
     this.loadTurn = options?.loadTurn;
+    this.hasProjectText = options?.projectText !== undefined;
     this.projectText = options?.projectText ?? ((text) => text);
+    this.deltaCoalesceMs = Math.max(0, options?.deltaCoalesceMs ?? DEFAULT_DELTA_COALESCE_MS);
     const published = new Map<string, string>();
     this.log = new SessionLog(
       {
@@ -441,6 +713,7 @@ export class ChThreadView {
   async readToolOutput(ref: WebToolOutputReference): Promise<{ text: string }> {
     this.ensureCurrent();
     const loadTurn = this.loadTurn;
+    const isHostTruncated = ref.version.startsWith(HOST_TRUNCATED_VERSION_PREFIX);
     return resolveToolOutput(
       this.log,
       ref,
@@ -452,9 +725,16 @@ export class ChThreadView {
             const fresh = await loadTurn(turnId);
             this.ensureCurrent();
             if (!fresh || fresh.id !== turnId) return undefined;
+            if (isHostTruncated) {
+              const freshItem = this.displayItems(fresh).find((item) => item.id === target.callId);
+              if (!freshItem || hostTruncatedToolVersion(freshItem) !== target.version) {
+                return undefined;
+              }
+            }
             return this.projectTurnToolOutput(fresh, target.callId, target.part);
           }
         : undefined,
+      isHostTruncated ? { allowHostTruncatedVersion: true } : undefined,
     );
   }
 
@@ -468,6 +748,22 @@ export class ChThreadView {
     if (!end) return undefined;
     const turn = (end.data as { turn: number }).turn;
     return this.turnIdForRenderTurn(turn);
+  }
+
+  /** Resolve a handoff boundary from the current view; omit lastTurnId when earlier pages may hold an eligible Turn. */
+  handoffTurnBoundary(atSeq?: number): ChHandoffTurnBoundary {
+    this.ensureCurrent();
+    if (atSeq !== undefined) {
+      const lastTurnId = this.forkTurnId(atSeq);
+      return lastTurnId ? { kind: "turn", lastTurnId } : { kind: "unavailable" };
+    }
+    for (let index = this.log.events.length - 1; index >= 0; index -= 1) {
+      const event = this.log.events[index];
+      if (!event || !isEligibleHandoffTurnEnd(event)) continue;
+      const lastTurnId = this.turnIdForRenderTurn((event.data as { turn: number }).turn);
+      if (lastTurnId) return { kind: "turn", lastTurnId };
+    }
+    return this.hasEarlier() ? { kind: "deferToHost" } : { kind: "unavailable" };
   }
 
   /** Exact user/message coordinate of the settled native tail, never a Web Turn number. */
@@ -525,8 +821,163 @@ export class ChThreadView {
     this.publishFileChanges();
   }
 
+  /**
+   * Append an offset-checked Host `item-delta` directly in O(1) without reading a full snapshot.
+   * Flushes the first token immediately (0 ms) and micro-batches rapid bursts within `deltaCoalesceMs`
+   * (16 ms). Returns `false` on any offset mismatch or missing Turn/Item so the caller reconciles
+   * via `/v1/snapshot`.
+   */
+  applyItemDelta(event: ChItemDeltaEvent): boolean {
+    if (this.retired) return false;
+    const view = this.turns.get(event.turnId);
+    if (!view || view.done || !view.projector) {
+      this.flushPendingDeltas();
+      return false;
+    }
+    if (!view.started.has(event.itemId) || view.completed.has(event.itemId)) {
+      this.flushPendingDeltas();
+      return false;
+    }
+    const existing = view.items.get(event.itemId);
+    if (!existing) {
+      this.flushPendingDeltas();
+      return false;
+    }
+    if (event.kind === "text") {
+      if (
+        existing.type !== "agentMessage" ||
+        this.hasProjectText ||
+        view.deltaBlockedItems.has(event.itemId)
+      ) {
+        this.flushPendingDeltas();
+        return false;
+      }
+      if (
+        this.harnessId === "codex" &&
+        (existing.phase == null || existing.phase === "final_answer") &&
+        event.delta.includes("<")
+      ) {
+        this.flushPendingDeltas();
+        return false;
+      }
+    } else if (event.kind === "reasoning") {
+      if (existing.type !== "reasoning") {
+        this.flushPendingDeltas();
+        return false;
+      }
+    } else if (event.kind === "command") {
+      if (existing.type !== "commandExecution") {
+        this.flushPendingDeltas();
+        return false;
+      }
+    } else {
+      this.flushPendingDeltas();
+      return false;
+    }
+    const key = `${event.turnId}\0${event.itemId}`;
+    const pending = this.pendingDeltas.get(key);
+    if (pending && pending.kind !== event.kind) {
+      this.flushPendingDeltas();
+      return false;
+    }
+    const baseLength =
+      event.kind === "command"
+        ? existing.type === "commandExecution"
+          ? (existing.output ?? "").length
+          : -1
+        : existing.type === "agentMessage" || existing.type === "reasoning"
+          ? existing.text.length + (view.pendingTrailingWhitespace.get(event.itemId)?.length ?? 0)
+          : -1;
+    const localLength = baseLength + (pending?.length ?? 0);
+    if (localLength !== event.offset) {
+      this.flushPendingDeltas();
+      return false;
+    }
+    if (event.delta === "") return true;
+    if (pending) {
+      pending.chunks.push(event.delta);
+      pending.length += event.delta.length;
+    } else {
+      this.pendingDeltas.set(key, {
+        turnId: event.turnId,
+        itemId: event.itemId,
+        kind: event.kind,
+        chunks: [event.delta],
+        length: event.delta.length,
+      });
+    }
+    const now = Date.now();
+    const elapsed = now - this.lastDeltaFlushAt;
+    if (this.deltaFlushTimer === undefined) {
+      if (this.deltaCoalesceMs <= 0 || elapsed >= this.deltaCoalesceMs) {
+        this.flushPendingDeltas(now);
+      } else {
+        const delay = Math.max(1, this.deltaCoalesceMs - elapsed);
+        this.deltaFlushTimer = setTimeout(() => {
+          this.deltaFlushTimer = undefined;
+          this.flushPendingDeltas();
+        }, delay);
+        this.deltaFlushTimer.unref();
+      }
+    }
+    return true;
+  }
+
+  flushPendingDeltas(now = Date.now()): void {
+    if (this.deltaFlushTimer !== undefined) {
+      clearTimeout(this.deltaFlushTimer);
+      this.deltaFlushTimer = undefined;
+    }
+    if (this.pendingDeltas.size === 0 || this.retired) {
+      this.pendingDeltas.clear();
+      return;
+    }
+    let commandUpdated = false;
+    for (const { turnId, itemId, kind, chunks } of this.pendingDeltas.values()) {
+      const delta = chunks.length === 1 ? chunks[0]! : chunks.join("");
+      if (!delta) continue;
+      const view = this.turns.get(turnId);
+      const projector = view?.projector;
+      const existing = view?.items.get(itemId);
+      if (!view || view.done || !projector || !existing || view.completed.has(itemId)) continue;
+      if (kind === "text" && existing.type === "agentMessage") {
+        if (
+          this.harnessId === "codex" &&
+          (existing.phase == null || existing.phase === "final_answer")
+        ) {
+          const combined = (view.pendingTrailingWhitespace.get(itemId) ?? "") + delta;
+          const trimmed = combined.trimEnd();
+          const trailing = combined.slice(trimmed.length);
+          if (trailing) view.pendingTrailingWhitespace.set(itemId, trailing);
+          else view.pendingTrailingWhitespace.delete(itemId);
+          if (trimmed) {
+            existing.text += trimmed;
+            projector.itemUpdated(itemId, { type: "text.append", text: trimmed });
+          }
+        } else {
+          existing.text += delta;
+          projector.itemUpdated(itemId, { type: "text.append", text: delta });
+        }
+      } else if (kind === "reasoning" && existing.type === "reasoning") {
+        existing.text += delta;
+        projector.itemUpdated(itemId, { type: "text.append", text: delta });
+      } else if (kind === "command" && existing.type === "commandExecution") {
+        existing.output = (existing.output ?? "") + delta;
+        projector.itemUpdated(itemId, { type: "output.append", text: delta });
+        commandUpdated = true;
+      }
+    }
+    this.pendingDeltas.clear();
+    this.lastDeltaFlushAt = now;
+    if (commandUpdated) {
+      this.log.setProjection("codexhostToolOutput", Object.fromEntries(this.liveOutput));
+    }
+  }
+
   update(thread: ChThread, activeTurnId?: string | null): void {
     this.ensureCurrent();
+    this.flushPendingDeltas();
+    this.finishedInProgressTurn = false;
     const existingTurns = new Map(this.thread.turns.map((turn) => [turn.id, turn]));
     const projectionsByTurn = new Map<string, ReadonlyMap<string, HostItem | undefined>>();
     // The journal is append-only. Same-Turn input can append in place; input
@@ -574,9 +1025,12 @@ export class ChThreadView {
           (users.length !== view.userMessages.size ||
             items.some((item) => {
               const projected = projections.get(item.id);
+              const comparable = projected
+                ? this.comparableItemFingerprint(turn.id, item, view, reasoningPreviewIds)
+                : undefined;
               return (
-                projected &&
-                (itemFingerprint(projected) !== view.itemFingerprints.get(item.id) ||
+                comparable !== undefined &&
+                (comparable !== view.itemFingerprints.get(item.id) ||
                   (typeof item.status === "string" &&
                     ["completed", "failed", "declined", "interrupted"].includes(item.status) &&
                     !view.completed.has(item.id)))
@@ -594,14 +1048,15 @@ export class ChThreadView {
       blank: thread.turns.length === 0,
       lastPromptAt: threadRecencyMs(thread),
     });
+    let newlyCompleted: Set<string>;
     try {
-      this.projectTurns(thread, projectionsByTurn);
+      newlyCompleted = this.projectTurns(thread, projectionsByTurn);
     } finally {
       this.log.clock = undefined;
     }
-    if (this.compactToolOutputs) {
+    if (this.compactToolOutputs && newlyCompleted.size > 0) {
       this.thread.turns = this.thread.turns.map((turn) =>
-        this.turns.get(turn.id)?.done ? compactTurnToolOutputs(turn) : turn,
+        newlyCompleted.has(turn.id) ? compactTurnToolOutputs(turn) : turn,
       );
       compactLogToolOutputs(this.log);
     }
@@ -616,6 +1071,91 @@ export class ChThreadView {
     this.log.setProjection("codexhostToolOutput", Object.fromEntries(this.liveOutput));
     this.publishMessageTimes();
     this.publishFileChanges();
+  }
+
+  private comparableItemFingerprint(
+    turnId: string,
+    item: ChItem,
+    view: TurnView,
+    reasoningPreviewIds: ReadonlySet<string>,
+  ): string | undefined {
+    const compacted = compactItemToolOutput(normalizeSnapshotItem(item).item);
+    const projected = this.projectItem(turnId, compacted, view, reasoningPreviewIds);
+    return projected ? itemFingerprint(projected) : undefined;
+  }
+
+  private applyHostTruncatedPreviews(items: readonly ChItem[], renderTurn: number): void {
+    const truncatedByCallId = new Map<
+      string,
+      { item: ChItem; truncation: ClientItemTruncation; version: string }
+    >();
+    for (const item of items) {
+      if (
+        item.type !== "commandExecution" &&
+        item.type !== "mcpToolCall" &&
+        item.type !== "dynamicToolCall"
+      )
+        continue;
+      const truncation = itemTruncation(item);
+      const version = truncation ? hostTruncatedToolVersion(item) : undefined;
+      if (truncation && version) truncatedByCallId.set(item.id, { item, truncation, version });
+    }
+    if (truncatedByCallId.size === 0) return;
+    for (let index = this.log.events.length - 1; index >= 0; index -= 1) {
+      const event = this.log.events[index];
+      if (!event) continue;
+      if (event.type === "turn/start" && (event.data as { turn?: number }).turn === renderTurn)
+        break;
+      if (event.type !== "tool/result") continue;
+      const data = event.data as {
+        turn?: number;
+        message?: {
+          source?: { callId?: unknown };
+          content?: Array<{ type: string; text?: string }>;
+        };
+        meta?: unknown;
+      };
+      if (data.turn !== renderTurn || !data.message?.content) continue;
+      const callId = String(data.message.source?.callId ?? "");
+      const match = truncatedByCallId.get(callId);
+      if (!match || webToolOutputPreviews(data.meta).length > 0) continue;
+      const firstBlock = data.message.content[0];
+      if (!firstBlock || firstBlock.type !== "text") continue;
+      const rawPreview =
+        match.item.type === "commandExecution"
+          ? String(match.item.aggregatedOutput ?? "")
+          : (firstBlock.text ?? "");
+      const preview = previewToolText(rawPreview);
+      const originalChars = Math.min(
+        MAX_TOOL_TEXT,
+        match.truncation.fields.reduce((sum, field) => sum + field.originalLength, 0),
+      );
+      const previews: WebToolOutputPreview[] = [
+        {
+          reference: {
+            sessionId: this.log.header.id,
+            epoch: this.log.epoch,
+            turn: renderTurn,
+            seq: event.seq,
+            callId,
+            part: 0,
+            version: match.version,
+          },
+          length: originalChars,
+          bytes: Math.max(Buffer.byteLength(preview, "utf8"), originalChars),
+        },
+      ];
+      const meta = isRecord(data.meta) ? data.meta : {};
+      const content = [{ ...firstBlock, text: preview }, ...data.message.content.slice(1)];
+      this.log.events[index] = {
+        ...event,
+        data: {
+          ...data,
+          message: { ...data.message, content },
+          meta: { ...meta, codexhostOutput: previews },
+        },
+      };
+    }
   }
 
   private projectItem(
@@ -642,7 +1182,14 @@ export class ChThreadView {
 
   private displayItems(turn: ChTurn): ChItem[] {
     const items = conversationItems(turn);
-    return this.harnessId === "codex" ? externalImportHistoryItems(turn, items) : items;
+    if (this.harnessId !== "codex") return items;
+    return externalImportHistoryItems(turn, items).map((item) => {
+      if (item.type !== "agentMessage" || (item.phase != null && item.phase !== "final_answer"))
+        return item;
+      const original = String(item.codexhostNativeText ?? item.text ?? "");
+      const text = nativeHeartbeatText(original, finished(turn.status));
+      return text === original ? item : { ...item, text, codexhostNativeText: text };
+    });
   }
 
   private publishMessageTimes(): void {
@@ -674,13 +1221,46 @@ export class ChThreadView {
     this.ensureCurrent();
     const native = this.thread.turns.find((item) => this.turns.get(item.id)?.turn === turn);
     if (!native) throw new RpcError("session/diff-not-found", "This Turn is not loaded.");
-    const diffs = this.fileDiffs(native);
+    const diffs = this.fileDiffs(native).map(({ path: filePath, oldText, newText }) => ({
+      path: filePath,
+      oldText,
+      newText,
+    }));
     return path === undefined ? diffs : diffs.filter((diff) => diff.path === path);
   }
 
-  private fileDiffs(turn: ChTurn): WebFileDiff[] {
+  async turnDiffsAsync(turn: number, path?: string): Promise<WebFileDiff[]> {
+    this.ensureCurrent();
+    const native = this.thread.turns.find((item) => this.turns.get(item.id)?.turn === turn);
+    if (!native) throw new RpcError("session/diff-not-found", "This Turn is not loaded.");
+    const hasTruncatedFileChange = native.items.some(
+      (item) => item.type === "fileChange" && itemTruncation(item) !== undefined,
+    );
+    if (hasTruncatedFileChange && this.loadTurn) {
+      const fresh = await this.loadTurn(native.id);
+      this.ensureCurrent();
+      if (fresh && fresh.id === native.id) {
+        const diffs = this.fileDiffs(fresh).map(({ path: filePath, oldText, newText }) => ({
+          path: filePath,
+          oldText,
+          newText,
+        }));
+        return path === undefined ? diffs : diffs.filter((diff) => diff.path === path);
+      }
+    }
+    const diffs = this.fileDiffs(native).map(({ path: filePath, oldText, newText }) => ({
+      path: filePath,
+      oldText,
+      newText,
+    }));
+    return path === undefined ? diffs : diffs.filter((diff) => diff.path === path);
+  }
+
+  private fileDiffs(turn: ChTurn): SummarizableFileDiff[] {
     return turn.items.flatMap((item) =>
-      item.type === "fileChange" ? hostFileChanges(item.changes).map(diffTexts) : [],
+      item.type === "fileChange"
+        ? hostFileChanges(item.changes, itemTruncation(item)).map(diffTexts)
+        : [],
     );
   }
 
@@ -693,20 +1273,52 @@ export class ChThreadView {
         this.thread.turns.flatMap((turn) => {
           const view = this.turns.get(turn.id);
           if (!view) return [];
-          return [[view.turn, summarizeTurnDiffs(this.fileDiffs(turn), previous?.[view.turn])]];
+          if (view.done && view.fileChangeSummary !== undefined) {
+            return [[view.turn, view.fileChangeSummary]];
+          }
+          const summary = summarizeTurnDiffs(this.fileDiffs(turn), previous?.[view.turn]);
+          if (view.done) view.fileChangeSummary = summary;
+          return [[view.turn, summary]];
         }),
       ),
     );
   }
 
+  private syncCodexRawTrailingWhitespace(turn: ChTurn, view: TurnView): void {
+    for (const item of conversationItems(turn)) {
+      if (item.type !== "agentMessage" || (item.phase != null && item.phase !== "final_answer"))
+        continue;
+      const original = String(item.codexhostNativeText ?? item.text ?? "");
+      const projected = nativeHeartbeatText(original, false);
+      if (projected === original) {
+        view.pendingTrailingWhitespace.delete(item.id);
+        view.deltaBlockedItems.delete(item.id);
+      } else if (original.startsWith(projected)) {
+        const withheld = original.slice(projected.length);
+        if (!withheld.includes("<") && withheld.trim() === "") {
+          view.pendingTrailingWhitespace.set(item.id, withheld);
+          view.deltaBlockedItems.delete(item.id);
+        } else {
+          view.pendingTrailingWhitespace.delete(item.id);
+          view.deltaBlockedItems.add(item.id);
+        }
+      } else {
+        view.pendingTrailingWhitespace.delete(item.id);
+        view.deltaBlockedItems.add(item.id);
+      }
+    }
+  }
+
   private projectTurns(
     thread: ChThread,
     projections?: ReadonlyMap<string, ReadonlyMap<string, HostItem | undefined>>,
-  ): void {
+  ): Set<string> {
+    const newlyCompleted = new Set<string>();
     let previousEnd = thread.createdAt * 1000;
     for (const turn of thread.turns) {
       const items = this.displayItems(turn);
       let view = this.turns.get(turn.id);
+      const hadOpenView = view !== undefined && !view.done;
       const complete = finished(turn.status);
       const start = nativeTime(turn.startedAt) ?? (complete ? previousEnd : Date.now());
       const end = Math.max(
@@ -744,6 +1356,8 @@ export class ChThreadView {
           completed: new Set(),
           imageViewPaths: new Map(),
           imageViewAttachments: new Map(),
+          pendingTrailingWhitespace: new Map(),
+          deltaBlockedItems: new Set(),
           done: false,
         };
         this.turns.set(turn.id, view);
@@ -751,6 +1365,9 @@ export class ChThreadView {
       if (!complete) this.log.clock = undefined;
       const projector = view.projector;
       if (view.done || !projector) continue;
+      if (this.harnessId === "codex" && !complete) {
+        this.syncCodexRawTrailingWhitespace(turn, view);
+      }
       const reasoningPreviewIds = new Set(
         items.filter((item) => item.type === "reasoning").map((item) => item.id),
       );
@@ -837,7 +1454,10 @@ export class ChThreadView {
         view.items.set(item.id, projected);
         // CH publishes these display Items only once they have succeeded; they carry no status.
         const itemOutcome: HostItemOutcome | undefined =
-          item.status === "completed" || item.type === "webSearch" || item.type === "imageView"
+          item.status === "completed" ||
+          item.type === "webSearch" ||
+          item.type === "imageView" ||
+          item.type === "subAgentActivity"
             ? { status: "succeeded" }
             : item.status === "failed"
               ? {
@@ -880,15 +1500,33 @@ export class ChThreadView {
         const answer = items.findLast(
           (item) => item.type === "agentMessage" && item.phase === "final_answer",
         );
-        projector.finish(outcome(turn), answer?.id ?? null);
+        const finalItemIds = finalAssistantItemIds(items, reasoningPreviewIds);
+        if (finalItemIds.length > 0)
+          projector.finish(outcome(turn), finalItemIds.at(-1)!, finalItemIds);
+        else projector.finish(outcome(turn), answer?.id ?? null);
+        this.applyHostTruncatedPreviews(items, view.turn);
         view.done = true;
+        newlyCompleted.add(turn.id);
+        if (hadOpenView) this.finishedInProgressTurn = true;
+        view.pendingTrailingWhitespace.clear();
+        view.deltaBlockedItems.clear();
         for (const [itemId, item] of view.items) {
-          view.itemFingerprints.set(itemId, itemFingerprint(item));
           if (item.type === "imageView") view.imageViewAttachments.set(itemId, item.attachment);
+        }
+        for (const rawItem of items) {
+          if (rawItem.type === "userMessage") continue;
+          const comparable = this.comparableItemFingerprint(
+            turn.id,
+            rawItem,
+            view,
+            reasoningPreviewIds,
+          );
+          if (comparable !== undefined) view.itemFingerprints.set(rawItem.id, comparable);
         }
         view.items.clear();
         view.projector = undefined;
       }
     }
+    return newlyCompleted;
   }
 }

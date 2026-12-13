@@ -8,8 +8,8 @@ import type { IWorkspaces } from "@deepseek-ai/dsh-api-workspace-controller/clie
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
-import { RecentVisitCache, type RecentVisit } from "./recent-visit-cache.ts";
-import { sessionActivity } from "./tree.ts";
+import { RecentVisitCache, replaceRecentVisit, type RecentVisit } from "./recent-visit-cache.ts";
+import { delegatedChildrenByParent, sessionActivity } from "./tree.ts";
 
 export type { RecentVisit } from "./recent-visit-cache.ts";
 
@@ -103,6 +103,28 @@ export class RecentVisits {
     this.reconcile(departed === undefined ? [] : [departed]);
   }
 
+  /** Continue in the existing tab position after the Host confirms a new native Thread. */
+  replace(sourceId: SessionId, targetId: SessionId): void {
+    const now = Date.now();
+    const visit: RecentVisit = { sessionId: targetId, target: targetId, lastVisitedAt: now };
+    if (!this.formal(visit)) {
+      this.close(sourceId);
+      this.visit(targetId, targetId);
+      return;
+    }
+    const departed =
+      this.current?.sessionId !== sourceId && this.current?.sessionId !== targetId
+        ? this.depart(now)
+        : undefined;
+    if (departed !== undefined) this.remember(departed);
+    const replacement = { sourceId, visit };
+    this.current = visit;
+    this.awaitingFormalSession = false;
+    this.records = replaceRecentVisit(this.records, replacement);
+    this.cache.update(departed === undefined ? [] : [departed], undefined, replacement);
+    this.publish();
+  }
+
   private depart(now: number): RecentVisit | undefined {
     const current = this.current;
     // A closed tab must not be reinserted by the subsequent selection teardown.
@@ -149,6 +171,8 @@ export class RecentVisits {
       return { changed: false, nextDelayMs: undefined };
     const listIds = new Set(list.ids);
     const confirmed = new Set(this.entries.getSnapshot().map((entry) => entry.sessionId));
+    const childrenByParent =
+      this.records.length === 0 ? undefined : delegatedChildrenByParent(list);
     const idleSince = (entry: RecentVisit): number | undefined => {
       const summary = list.byId[entry.sessionId];
       if (
@@ -173,7 +197,7 @@ export class RecentVisits {
           timing?.lastTurnCompleted !== undefined;
         if (!runningConfirmed) return undefined;
       }
-      const activity = sessionActivity(summary, list, statuses);
+      const activity = sessionActivity(summary, list, statuses, undefined, childrenByParent);
       if (activity.running || activity.runningSubagentCount > 0) return undefined;
       return Math.max(entry.lastVisitedAt, summary.updatedAt);
     };

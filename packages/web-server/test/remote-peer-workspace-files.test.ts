@@ -948,7 +948,6 @@ test("session/openWorkspacePath enforces a registered local session and rejects 
       rpc,
       "epoch-1",
       "0.26.0",
-      [root],
       { attachments: true, workspaceFiles: true, officePreview: true },
     )) as {
       capabilities?: { attachments?: number; workspaceFiles?: number; officePreview?: number };

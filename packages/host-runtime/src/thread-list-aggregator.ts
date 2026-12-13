@@ -26,7 +26,7 @@ import {
   type OfficialImportTimes,
 } from "./official-import-duplicates.js";
 
-const MAX_OFFICIAL_PAGE_REQUESTS = 256;
+export const MAX_OFFICIAL_PAGE_REQUESTS = 256;
 const OFFICIAL_TIE_ANCHOR = "\uffff";
 
 export class OfficialThreadListError extends Error {

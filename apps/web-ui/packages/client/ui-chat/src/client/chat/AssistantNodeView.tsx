@@ -10,18 +10,12 @@ import { AssistantMarkdown } from "./AssistantMarkdown.tsx";
 import { ResponseAnnotationMarks } from "./ResponseAnnotationMarks.tsx";
 import { annotationLabels } from "../markdown-labels.ts";
 import { clampMultiClickSelection } from "./response-selection.ts";
-import type {
-  MarkdownFileMentions,
-  MarkdownResponseAnnotations,
+import {
+  isInsideAnnotationMark,
+  selectionAnswerClassName,
+  type MarkdownFileMentions,
+  type MarkdownResponseAnnotations,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import css from "./SelectionActions.module.css";
-
-function insideAnnotationMark(element: Element | null, host: Element): boolean {
-  for (let node = element; node !== null && node !== host; node = node.parentElement) {
-    if (node.classList.contains(css.annotationMark)) return true;
-  }
-  return false;
-}
 
 type AssistantNodeViewProps = ChatNodeViewProps<"assistant-step"> &
   InjectFace<PresentationInjected>;
@@ -77,7 +71,7 @@ export const AssistantNodeView = memo(function AssistantNodeView({
   const reasoningHidden =
     turnProcess !== undefined &&
     turnProcess.foldable &&
-    turnProcess.spec.answerStep === data.step &&
+    turnProcess.spec.answerSteps.includes(data.step) &&
     turnProcess.spec.inlineReasoning &&
     !turnProcess.open;
   const revealProcess = useCallback(() => {
@@ -95,13 +89,13 @@ export const AssistantNodeView = memo(function AssistantNodeView({
   );
   const onAnswerClick = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
     if (event.detail >= 2 && answer.current !== null) {
-      clampMultiClickSelection(answer.current, insideAnnotationMark);
+      clampMultiClickSelection(answer.current, isInsideAnnotationMark);
     }
   }, []);
   return (
     <div
       ref={answer}
-      className={css.answer}
+      className={selectionAnswerClassName}
       data-selection-answer={answerKey}
       data-selection-answer-streaming={data.status === "running" || undefined}
       onClick={onAnswerClick}

@@ -1,0 +1,390 @@
+.root {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: 1.5;
+  background: var(--dsw-alias-bg-base);
+}
+
+.resizing {
+  user-select: none;
+  cursor: col-resize;
+}
+
+.splitLayout {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: row;
+  min-width: 0;
+  min-height: 0;
+}
+
+.singleLayout {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.sidebarPane {
+  --git-sidebar-bg: color-mix(in srgb, var(--dsw-alias-label-primary) 3%, var(--dsw-alias-bg-base));
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--git-sidebar-bg);
+}
+
+:global(body[data-ds-dark-theme]) .sidebarPane {
+  --git-sidebar-bg: var(--dsw-alias-bg-layer-1);
+}
+
+.splitLayout > .sidebarPane {
+  flex: 0 0 auto;
+}
+
+.splitter {
+  position: relative;
+  flex: 0 0 5px;
+  margin-left: -2px;
+  margin-right: -2px;
+  z-index: 5;
+  cursor: col-resize;
+  background: transparent;
+}
+
+.splitter::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 1px;
+  background: color-mix(in srgb, var(--dsw-alias-border-l3) 45%, transparent);
+  transition: background-color 120ms ease;
+}
+
+.splitter:hover::after,
+.resizing .splitter::after {
+  width: 2px;
+  left: 1.5px;
+  background: var(--dsw-alias-state-business-primary);
+}
+
+.diffPane {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--dsw-alias-bg-base);
+}
+
+.commitsPane {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.commitsRepoBar {
+  position: relative;
+  z-index: 10;
+  flex: 0 0 auto;
+  padding: 8px 10px 4px;
+}
+
+.commitsRepoSelect {
+  width: 100%;
+}
+
+.commitsRepoBar .commitsRepoMenu {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 100%;
+  max-width: 100%;
+}
+
+/* ── Lightweight Underline Section Tabs (Changes / Commits) ──────────────── */
+
+.sectionTabs {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 16px;
+  padding: 2px 12px 0;
+  border-bottom: 0.5px solid color-mix(in srgb, var(--dsw-alias-border-l3) 65%, transparent);
+}
+
+.sectionTab {
+  position: relative;
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  height: 30px;
+  padding: 0 2px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  font-weight: 500;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  transition: color 120ms ease;
+}
+
+.sectionTab::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: -0.5px;
+  left: 0;
+  height: 1.5px;
+  border-radius: 1.5px 1.5px 0 0;
+  background: var(--dsw-alias-state-business-primary);
+  opacity: 0;
+  transform: scaleX(0.5);
+  transition:
+    opacity 140ms ease,
+    transform 140ms ease;
+}
+
+.sectionTab:hover {
+  color: var(--dsw-alias-label-primary);
+}
+
+.sectionTabActive {
+  color: var(--dsw-alias-label-primary);
+  font-weight: 600;
+}
+
+.sectionTabActive::after {
+  opacity: 1;
+  transform: scaleX(1);
+}
+
+.tabBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 15px;
+  padding: 0 5px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 10.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent);
+  border-radius: 999px;
+}
+
+.sectionTabActive .tabBadge {
+  color: var(--dsw-alias-state-business-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
+}
+
+/* ── Flat Borderless Wide Diff Open-File Tab Strip ───────────────────────── */
+
+.openTabsBar {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 2px;
+  height: 34px;
+  padding: 0 10px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  background: var(--dsw-alias-bg-base);
+  border-bottom: 0.5px solid color-mix(in srgb, var(--dsw-alias-border-l3) 55%, transparent);
+}
+
+.openTabsBar::-webkit-scrollbar {
+  display: none;
+}
+
+.openTab {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 5px;
+  align-items: center;
+  max-width: 192px;
+  height: 34px;
+  padding: 0 6px 0 8px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  cursor: pointer;
+  user-select: none;
+  transition: color 110ms ease;
+}
+
+.openTab::after {
+  content: "";
+  position: absolute;
+  right: 6px;
+  bottom: 0;
+  left: 6px;
+  height: 1.5px;
+  border-radius: 1.5px 1.5px 0 0;
+  background: var(--dsw-alias-state-business-primary);
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.openTab:hover {
+  color: var(--dsw-alias-label-primary);
+}
+
+.openTabActive {
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+}
+
+.openTabActive::after {
+  opacity: 1;
+}
+
+.openTabIcon {
+  flex: 0 0 auto;
+}
+
+.openTabName {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.openTabScope {
+  flex: 0 0 auto;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 10.5px;
+  font-weight: 400;
+}
+
+.openTabDot {
+  flex: 0 0 5px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--dsw-alias-state-warn-primary, #d97706);
+}
+
+.openTabDot[data-status="added"],
+.openTabDot[data-status="untracked"] {
+  background: var(--dsw-alias-file-diff-added-marker, #16a34a);
+}
+
+.openTabDot[data-status="deleted"],
+.openTabDot[data-status="conflicted"] {
+  background: var(--dsw-alias-file-diff-deleted-marker, #dc2626);
+}
+
+.openTabDot[data-status="renamed"],
+.openTabDot[data-status="copied"] {
+  background: var(--dsw-alias-state-business-primary, #2563eb);
+}
+
+.openTabClose {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  color: var(--dsw-alias-label-tertiary);
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity 110ms ease,
+    background-color 110ms ease,
+    color 110ms ease;
+}
+
+.openTab:hover .openTabClose,
+.openTabActive .openTabClose,
+.openTabClose:focus-visible {
+  opacity: 0.7;
+}
+
+.openTabClose:hover {
+  opacity: 1 !important;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+/* ── Borderless Soft-Fill Notice Banner ──────────────────────────────────── */
+
+.noticeBar {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  margin: 6px 10px 0;
+  padding: 5px 8px 5px 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  border-radius: 6px;
+  border: none;
+}
+
+.noticeInfo {
+  color: var(--dsw-alias-label-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #2563eb) 10%, transparent);
+}
+
+.noticeSuccess {
+  color: var(--dsw-alias-label-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #16a34a) 10%, transparent);
+}
+
+.noticeError {
+  color: var(--dsw-alias-state-error-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 10%, transparent);
+}
+
+.noticeText {
+  flex: 1 1 auto;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.noticeClose {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 19px;
+  height: 19px;
+  padding: 0;
+  color: inherit;
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  opacity: 0.7;
+  transition:
+    opacity 110ms ease,
+    background-color 110ms ease;
+}
+
+.noticeClose:hover {
+  opacity: 1;
+  background: var(--dsw-alias-interactive-bg-hover);
+}

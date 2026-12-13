@@ -65,16 +65,65 @@ export function withInjectedText(
   held:
     Pick<StoredThreadRecordV1, "pendingInjectedText" | "releasedInjectedTexts"> | null | undefined,
   text: string,
+  hideInput = false,
+): InjectedTurnText {
+  const pending = held?.pendingInjectedText ?? [];
+  const released = held?.releasedInjectedTexts ?? 0;
+  const heldPrefix = pending.length ? `${pending.join("\n\n")}\n\n` : "";
+  const delivered = heldPrefix + text;
+  const prefix = hideInput ? delivered : heldPrefix;
+  return {
+    text: delivered,
+    through: released + pending.length,
+    ...(prefix && { prefix: { length: prefix.length, sha256: sha256(prefix) } }),
+  };
+}
+
+/**
+ * For public group wakes, deliver only the Thread's initial startup injections
+ * (`<codexhost_role>` and/or verified `<handoff_context>` while still unreleased at index 0)
+ * and keep any 1:1 `thread/inject_items` entries queued for the next private 1:1 Turn.
+ */
+export function withRoleOnlyInjectedText(
+  held:
+    | Pick<StoredThreadRecordV1, "pendingInjectedText" | "releasedInjectedTexts" | "roleSnapshot">
+    | null
+    | undefined,
+  text: string,
+  options?: { readonly handoffPreview?: string | undefined },
 ): InjectedTurnText {
   const pending = held?.pendingInjectedText;
   const released = held?.releasedInjectedTexts ?? 0;
-  if (!pending?.length) return { text, through: released };
-  const prefix = `${pending.join("\n\n")}\n\n`;
-  return {
-    text: `${prefix}${text}`,
-    through: released + pending.length,
-    prefix: { length: prefix.length, sha256: sha256(prefix) },
-  };
+  if (released !== 0 || !pending?.length) {
+    return { text, through: released };
+  }
+  let count = 0;
+  const roleEntry = pending[count];
+  if (
+    held?.roleSnapshot !== undefined &&
+    roleEntry !== undefined &&
+    roleEntry.startsWith(`<codexhost_role slug="${held.roleSnapshot.slug}" `) &&
+    roleEntry.endsWith("</codexhost_role>")
+  ) {
+    count += 1;
+  }
+  const handoffEntry = pending[count];
+  if (
+    options?.handoffPreview !== undefined &&
+    options.handoffPreview.length > 0 &&
+    handoffEntry === options.handoffPreview
+  ) {
+    count += 1;
+  }
+  if (count > 0) {
+    const prefix = `${pending.slice(0, count).join("\n\n")}\n\n`;
+    return {
+      text: `${prefix}${text}`,
+      through: count,
+      prefix: { length: prefix.length, sha256: sha256(prefix) },
+    };
+  }
+  return { text, through: released };
 }
 
 /** Once the Harness accepted the Turn, release the held text it carried. */
@@ -100,7 +149,23 @@ export function withoutInjectedText(
   const first = input[0];
   if (!prefix || !first || first.text.length < prefix.length) return input;
   if (sha256(first.text.slice(0, prefix.length)) !== prefix.sha256) return input;
-  return [{ ...first, text: first.text.slice(prefix.length) }, ...input.slice(1)];
+  const remaining = first.text.slice(prefix.length);
+  return remaining ? [{ ...first, text: remaining }, ...input.slice(1)] : input.slice(1);
+}
+
+/**
+ * Distinguish an explicit `inheritedTurnCount` (including explicit `0`) from a missing or
+ * invalid boundary so read-only Side Chat viewers never leak inherited parent history.
+ */
+export function hasKnownSideChatBoundary(
+  record: Pick<StoredThreadRecordV1, "attachedToThreadId" | "inheritedTurnCount">,
+): boolean {
+  if (!record.attachedToThreadId) return true;
+  return (
+    typeof record.inheritedTurnCount === "number" &&
+    Number.isInteger(record.inheritedTurnCount) &&
+    record.inheritedTurnCount >= 0
+  );
 }
 
 /**

@@ -15,8 +15,9 @@ import type {
   ExternalClientRouter,
   ExternalClientStreamHandler,
 } from "./external-client-server.js";
-import type { ExternalClientRegistry } from "./external-clients.js";
+import { LOCAL_CLI_CLIENT_NAME, type ExternalClientRegistry } from "./external-clients.js";
 import type { HostInventory } from "./host-inventory.js";
+import { GROUP_CLI_LIST, GROUP_CLI_MEMORY_READ, GROUP_CLI_READ } from "./group-cli.js";
 
 const MAX_POLL_MS = 60_000;
 const MAX_EVENTS_PER_READ = 100;
@@ -49,9 +50,14 @@ const READ_ROUTES = new Set([
   "/v1/project/list",
   "/v1/harness/list",
   "/v1/harness/inspect",
+  "/v1/harness/accounts",
   "/v1/thread/read",
+  GROUP_CLI_LIST,
+  GROUP_CLI_READ,
+  GROUP_CLI_MEMORY_READ,
   "/v1/thread/file",
   "/v1/thread/wait",
+  "/v1/thread/watch-set",
   "/v1/thread/watches",
   "/v1/thread/list",
   "/v1/events/poll",
@@ -94,15 +100,15 @@ function withHttpDefaults(route: string, body: Record<string, unknown>): Record<
           "harness and harnessId must name the same Harness",
         );
       const harnessId = rest.harnessId === undefined ? harness : rest.harnessId;
-      if (harnessId === undefined)
-        throw new DelegationControlError("INVALID_ARGUMENT", "harnessId is required");
+      if (harnessId === undefined && rest.roleSlug === undefined)
+        throw new DelegationControlError("INVALID_ARGUMENT", "harnessId or roleSlug is required");
       // A worktree is created before the Runtime resolves the Harness, so a malformed id must not get that far.
-      if (typeof harnessId !== "string" || harnessId === "")
+      if (harnessId !== undefined && (typeof harnessId !== "string" || harnessId === ""))
         throw new DelegationControlError(
           "INVALID_ARGUMENT",
           "harnessId must be a non-empty string",
         );
-      return { ...rest, harnessId };
+      return { ...rest, ...(harnessId === undefined ? {} : { harnessId }) };
     }
     case "/v1/thread/read":
       return { view: "result", ...body };
@@ -127,11 +133,23 @@ function forClient(
   const { callerThreadId, ...withoutCaller } = rawBody;
   void callerThreadId;
   let body = withHttpDefaults(route, withoutCaller);
+  if (["/v1/thread/watch-set", "/v1/thread/watch-all", "/v1/thread/unwatch-all"].includes(route)) {
+    if (client === LOCAL_CLI_CLIENT_NAME)
+      return { ...body, notifyThreadId: ownOrigin(client, body.notifyThreadId, "notifyThreadId") };
+    const owner = clientOrigin(client);
+    if (body.notifyThreadId !== undefined && body.notifyThreadId !== owner)
+      throw new DelegationControlError(
+        "FORBIDDEN",
+        "Watch sets belong to the authenticated client",
+      );
+    return { ...body, notifyThreadId: owner };
+  }
   if (route === "/v1/delegate/start" || route === "/v1/thread/send") body = withWatch(body);
   if (route === "/v1/delegate/start")
     return { ...body, parentThreadId: ownOrigin(client, body.parentThreadId, "parentThreadId") };
   if (
     route === "/v1/thread/watch" ||
+    route === "/v1/thread/unwatch" ||
     (route === "/v1/thread/send" && body.watchTimeoutMs !== undefined)
   )
     return { ...body, notifyThreadId: ownOrigin(client, body.notifyThreadId, "notifyThreadId") };
@@ -176,6 +194,7 @@ export function externalClientRouter(handlers: {
   watchApi?: DelegationWatchApi;
   events?: ClientEventLog;
   inventory?: HostInventory;
+  environment?: NodeJS.ProcessEnv;
 }): ExternalClientRouter {
   return async (call, route, body) => {
     if (call.scope !== "dispatch" && !READ_ROUTES.has(route))

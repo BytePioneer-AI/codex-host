@@ -23,16 +23,36 @@ import {
   preferenceId,
 } from "./preference-ui.js";
 
+export interface MountIdleReleaseControlsOptions {
+  readonly headingTarget?: {
+    readonly header: HTMLElement;
+    readonly headingId: string;
+  };
+}
+
 export function mountIdleReleaseControls(
   context: RendererSettingsPageMountContext,
   messages: RendererSettingsMessages,
   getLoadedSessionsClient: () => LoadedSessionsClient | null,
+  options?: MountIdleReleaseControlsOptions,
 ): () => void {
   const { content } = context;
   const document = content.ownerDocument;
   const owner = document.defaultView;
   if (!owner) return () => undefined;
-  const { group, header, card } = createPreferenceGroup(document, messages.idleReleaseSection);
+  let group: HTMLElement;
+  let header: HTMLElement;
+  let card: HTMLElement;
+  if (options?.headingTarget) {
+    group = document.createElement("section");
+    group.setAttribute("aria-labelledby", options.headingTarget.headingId);
+    header = options.headingTarget.header;
+    card = document.createElement("div");
+    card.className = "rounded-[12px] border border-settings-border bg-settings-panel";
+    group.append(card);
+  } else {
+    ({ group, header, card } = createPreferenceGroup(document, messages.idleReleaseSection));
+  }
 
   const status = document.createElement("div");
   status.className =
@@ -122,7 +142,7 @@ export function mountIdleReleaseControls(
   });
   minutes.addEventListener("change", () => {
     const parsed = idleReleaseSettingsSchema.safeParse({
-      enabled: readIdleReleasePreference(owner).enabled,
+      ...readIdleReleasePreference(owner),
       timeoutMinutes: minutes.valueAsNumber,
     });
     setInvalid(!parsed.success);

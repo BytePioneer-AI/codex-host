@@ -544,4 +544,64 @@ describe("WebExtensionApi session context and composer-dock region", () => {
     expect(standaloneMount?.container.parentElement?.id).toBe("standalone-dock");
     managedStandalone.reclaim();
   });
+
+  it("marks, unmarks, and restores DOM attributes on reclaim without pinning removed nodes", () => {
+    const connected = document.createElement("div");
+    connected.setAttribute("data-cx-ext-sample-ext-badge", "original");
+    document.body.appendChild(connected);
+    const detached = document.createElement("span");
+
+    const managed = createWebExtensionApi({
+      ctx: createMockCtx({}),
+      document,
+      entry: createEntry(),
+      rpc: createMockRpc(),
+      onSettingsRevisionObserved: () => undefined,
+    });
+
+    managed.api.dom.mark(connected, "badge");
+    managed.api.dom.mark(detached, "pill");
+    expect(connected.getAttribute("data-cx-ext-sample-ext-badge")).toBe("");
+    expect(detached.hasAttribute("data-cx-ext-sample-ext-pill")).toBe(true);
+
+    managed.api.dom.unmark(detached, "pill");
+    expect(detached.hasAttribute("data-cx-ext-sample-ext-pill")).toBe(false);
+
+    managed.api.dom.mark(detached, "pill");
+    managed.reclaim();
+    expect(connected.getAttribute("data-cx-ext-sample-ext-badge")).toBe("original");
+    expect(detached.hasAttribute("data-cx-ext-sample-ext-pill")).toBe(false);
+    connected.remove();
+  });
+
+  it("restores detached marked elements on reclaim even when WeakRef is unavailable", () => {
+    const originalWeakRef = globalThis.WeakRef;
+    Object.defineProperty(globalThis, "WeakRef", {
+      value: undefined,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const detached = document.createElement("span");
+      const managed = createWebExtensionApi({
+        ctx: createMockCtx({}),
+        document,
+        entry: createEntry(),
+        rpc: createMockRpc(),
+        onSettingsRevisionObserved: () => undefined,
+      });
+
+      managed.api.dom.mark(detached, "pill");
+      expect(detached.hasAttribute("data-cx-ext-sample-ext-pill")).toBe(true);
+
+      managed.reclaim();
+      expect(detached.hasAttribute("data-cx-ext-sample-ext-pill")).toBe(false);
+    } finally {
+      Object.defineProperty(globalThis, "WeakRef", {
+        value: originalWeakRef,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
 });

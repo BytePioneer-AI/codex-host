@@ -166,7 +166,7 @@ internal class PairHostActivity : NativeActivity() {
                 val link = PairingLinkParser.parse(text)
                 showTab(false)
                 if (link != null) {
-                    address.setText(link.origin.address)
+                    address.setText(link.manualAddress)
                     token.setText(link.token)
                 }
                 submit(link)
@@ -199,9 +199,18 @@ internal class PairHostActivity : NativeActivity() {
         message(R.string.pair_connecting, inProgress = true)
         lifecycleScope.launch {
             try {
+                if (link.isRelayV2) {
+                    val profile = store.profileFor(link)
+                    store.save(profile, link.token)
+                    token.text?.clear()
+                    address.text?.clear()
+                    startActivity(SessionWebActivity.intent(this@PairHostActivity, profile.id))
+                    finish()
+                    return@launch
+                }
                 when (val result = withContext(Dispatchers.IO) { AuthSessionClient().login(link.origin, link.token) }) {
                     is AuthResult.Authenticated -> {
-                        val profile = store.profileFor(link.origin)
+                        val profile = store.profileFor(link)
                         store.save(profile, link.token)
                         if (BrowserBoundary.supportsMultiProfile()) {
                             BrowserBoundary.initialize(uiExecutor)

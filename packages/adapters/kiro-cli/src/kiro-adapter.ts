@@ -188,6 +188,7 @@ export interface KiroAdapterDependencies {
 export class KiroAdapter implements HarnessAdapter {
   readonly harnessId: HarnessId = harnessIdSchema.parse("kiro-cli");
   readonly subagents: HarnessSubagentCapability = {
+    supportsAvailableOnly: true,
     readSnapshot: async ({ parent, nativeSubagentId }) => {
       try {
         if (parent.harnessId !== this.harnessId) throw new Error("Invalid Kiro parent");

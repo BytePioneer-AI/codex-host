@@ -56,6 +56,8 @@ describe("JSON value contracts", () => {
     new Date(0),
     new Map([["key", "value"]]),
     { nested: undefined },
+    JSON.parse('{"__proto__":{"polluted":true}}'),
+    JSON.parse('{"nested":{"__proto__":{"polluted":true}}}'),
   ])("rejects non-JSON runtime value %#", (value) => {
     expect(jsonValueSchema.safeParse(value).success).toBe(false);
   });

@@ -2,14 +2,24 @@ import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MappingStore, storedThreadCoreV1Schema } from "@codexhost/mapping-store";
+import {
+  MappingStore,
+  storedThreadCoreV1Schema,
+  storedThreadRecordV1Schema,
+} from "@codexhost/mapping-store";
 import { clientWorkspaceSnapshotSchema, hostThreadIdSchema } from "@codexhost/shared-contracts";
-import { HostClientChannel } from "@codexhost/desktop-control";
+import * as desktopControl from "@codexhost/desktop-control";
 import { writeDesktopGlobalStateDatabase } from "../../../tests/fixtures/desktop-global-state.js";
 import { startClientChannelServer } from "../src/client-channel-server.js";
+import { PINNED_THREAD_SECTION_ID } from "../src/external-thread-pins.js";
 import { allocateProjectlessWorkspace } from "../src/projectless-workspace.js";
 import { readExternalWorkspaceSnapshot } from "../src/native-workspace-snapshot.js";
-import { closeFixture, createFixture, stopFixture } from "./app-server-host-fixture.js";
+import {
+  closeFixture,
+  createFixture,
+  JsonLineCollector,
+  stopFixture,
+} from "./app-server-host-fixture.js";
 
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
@@ -107,6 +117,178 @@ describe("owner-allocated projectless execution directories", () => {
     expect(await readFile(file, "utf8")).toBe(original);
   });
 
+  it.each([
+    { name: "unique local alias", localAliases: { migrated: "stored-id" }, owner: "migrated" },
+    {
+      name: "two local aliases",
+      localAliases: { migrated: "stored-id", second: "stored-id" },
+      owner: "current",
+    },
+    {
+      name: "three local aliases",
+      localAliases: { migrated: "stored-id", second: "stored-id", third: "stored-id" },
+      owner: "current",
+    },
+    { name: "another scope's alias", localAliases: { migrated: "other-id" }, owner: "current" },
+    {
+      name: "unknown native ID",
+      localAliases: { migrated: "other-id" },
+      storedId: "unknown-id",
+      owner: "current",
+    },
+  ])(
+    "recovers the Desktop view after an empty native response ($name)",
+    async ({ localAliases, storedId = "stored-id", owner }) => {
+      const home = await homeDirectory();
+      const file = path.join(home, ".codex-global-state.json");
+      const localProjects = Object.fromEntries(
+        ["current", "second", "third", "migrated"].map((id) => [
+          id,
+          { id, name: id, rootPaths: [path.join(home, id)] },
+        ]),
+      );
+      const hostThreadId = hostThreadIdSchema.parse("ch-worktree");
+      const projectless = "unassigned";
+      const timestamp = "2026-12-09T00:00:00.000Z";
+      const original = JSON.stringify({
+        "project-order": ["current", "second", "third"],
+        "local-projects": localProjects,
+        "app-server-project-id-by-legacy-project-id-by-host": {
+          [`local:${path.resolve(home)}`]: localAliases,
+          [`local:${path.join(home, "another-host")}`]: { migrated: "stored-id" },
+        },
+        "thread-project-assignments": {
+          [hostThreadId]: { projectKind: "local", projectId: "current" },
+          "unrequested-thread": { projectKind: "local", projectId: "current" },
+        },
+        "projectless-thread-ids": [hostThreadId, projectless, "unrequested-projectless"],
+        "pinned-project-ids": ["migrated", "current"],
+        "electron-renderer-content-owner": "owner",
+        "electron-owner-atoms:owner": {
+          "sidebar-custom-sections-v3": {
+            account: {
+              sections: [
+                {
+                  hostSectionIds: { local: "research" },
+                  itemKeys: ["codex:project:migrated", "codex:project:current"],
+                },
+              ],
+            },
+          },
+        },
+      });
+      await writeFile(file, original);
+      const readState = vi.spyOn(desktopControl, "readDesktopGlobalState");
+      cleanup.push(() => {
+        readState.mockRestore();
+      });
+      const snapshot = await readExternalWorkspaceSnapshot(
+        { CODEX_HOME: home },
+        [
+          storedThreadRecordV1Schema.parse({
+            formatVersion: 1,
+            revision: 1,
+            hostThreadId,
+            createRequestId: "create-worktree-thread",
+            harnessId: "pi",
+            state: "ready",
+            nativeSessionRef: { harnessId: "pi", nativeSessionId: "worktree", formatVersion: 1 },
+            cwd: path.join(home, "worktrees", "branch"),
+            title: "Worktree review",
+            archived: false,
+            transportModelId: "codexhost/pi-native",
+            ephemeral: false,
+            historyMode: "legacy",
+            turnMappings: [],
+            projectId: storedId,
+            createdAt: timestamp,
+            updatedAt: timestamp,
+          }),
+        ],
+        [
+          {
+            hostThreadId,
+            section: { id: PINNED_THREAD_SECTION_ID, name: "Pinned", appearance: null },
+            enteredAt: timestamp,
+            beforeThreadId: null,
+          },
+        ],
+        [projectless],
+        [],
+        [],
+        true,
+      );
+      expect(clientWorkspaceSnapshotSchema.parse(snapshot)).toEqual({
+        projects: Object.values(localProjects),
+        nativeProjectsEmpty: true,
+        assignments: { [hostThreadId]: owner },
+        projectless: [projectless],
+        pinned: [hostThreadId],
+        pinnedProjects: ["migrated", "current"],
+        sectionProjects: { research: ["migrated", "current"] },
+      });
+      expect(readState).toHaveBeenCalledExactlyOnceWith(home);
+      expect(await readFile(file, "utf8")).toBe(original);
+    },
+  );
+
+  it("keeps an authoritative empty native catalog when Desktop has no projects", async () => {
+    const home = await homeDirectory();
+    await expect(
+      readExternalWorkspaceSnapshot({ CODEX_HOME: home }, [], [], [], [], [], true),
+    ).resolves.toEqual({
+      projects: [],
+      nativeProjects: true,
+      assignments: {},
+      projectless: [],
+      pinned: [],
+    });
+  });
+
+  it("returns a legacy fallback for an empty native catalog only when the client opts in", async () => {
+    const home = await homeDirectory();
+    const legacy = { id: "legacy", name: "Desktop", rootPaths: [home] };
+    const stateFile = path.join(home, ".codex-global-state.json");
+    const state = JSON.stringify({
+      "project-order": [legacy.id],
+      "local-projects": { [legacy.id]: legacy },
+      "pinned-project-ids": [legacy.id],
+    });
+    await writeFile(stateFile, state);
+    const fixture = createFixture({
+      externalOnly: true,
+      environment: { CODEX_HOME: home },
+      mappingStoreDirectory: path.join(home, "store"),
+    });
+    cleanup.push(() => stopFixture(fixture));
+    const official = new JsonLineCollector(fixture.official.stdin);
+    fixture.official.stdin.on("data", () => {
+      for (const { id } of official.messages.splice(0)) {
+        fixture.official.stdout.write(
+          `${JSON.stringify({ id, result: { data: [], nextCursor: null } })}\n`,
+        );
+      }
+    });
+    await vi.waitFor(async () => expect(await fixture.mappingStore.listThreads()).toEqual([]));
+
+    const read = (params: Record<string, boolean>) =>
+      fixture.host.handleClientRequest("codexhost/workspace/read", {
+        nativeProjects: true,
+        ...params,
+      });
+    const empty = { result: { nativeProjects: true, projects: [], pinnedProjects: [] } };
+    const old = await read({});
+    expect(old).toMatchObject(empty);
+    expect(old).not.toHaveProperty("result.nativeProjectsEmpty");
+    expect(await read({ allowEmptyNativeFallback: false })).toEqual(old);
+    const capable = await read({ allowEmptyNativeFallback: true });
+    expect(capable).toMatchObject({
+      result: { nativeProjectsEmpty: true, projects: [legacy], pinnedProjects: [legacy.id] },
+    });
+    expect(capable).not.toHaveProperty("result.nativeProjects");
+    expect(await readFile(stateFile, "utf8")).toBe(state);
+  });
+
   it("reads section projects, assignments and projectless IDs from SQLite after migration", async () => {
     const home = await homeDirectory();
     const nativeProject = { id: "native-project", name: "Project", rootPaths: [home] };
@@ -122,6 +304,11 @@ describe("owner-allocated projectless execution directories", () => {
     writeDesktopGlobalStateDatabase(home, [
       ["global", "electron-renderer-content-owner", "owner"],
       ["global", "electron-owner-atoms:owner", {}],
+      [
+        "global",
+        "local-projects",
+        { legacy: { id: "legacy", name: "Desktop title", rootPaths: [home] } },
+      ],
       [
         "global",
         "app-server-project-id-by-legacy-project-id-by-host",
@@ -287,8 +474,8 @@ describe("owner-allocated projectless execution directories", () => {
       directory: path.join(home, "control"),
     });
     cleanup.push(() => server.close());
-    const a = new HostClientChannel(path.join(home, "control"), server.descriptor);
-    const b = new HostClientChannel(path.join(home, "control"), server.descriptor);
+    const a = new desktopControl.HostClientChannel(path.join(home, "control"), server.descriptor);
+    const b = new desktopControl.HostClientChannel(path.join(home, "control"), server.descriptor);
     cleanup.push(() => {
       a.close();
       b.close();

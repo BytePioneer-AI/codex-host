@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import type { CopilotSession } from "@github/copilot-sdk";
+import type { CopilotSession } from "@microsoft/copilot-sdk";
 import type { HarnessOutput } from "@codexhost/harness-adapter";
 import { CopilotAdapter } from "../src/adapter.js";
 import { modelRef } from "../src/configuration.js";
@@ -65,9 +65,11 @@ describe.runIf(process.env.CODEXHOST_COPILOT_NATIVE_TEST === "1")(
         const snapshot = await session.readSnapshot();
         if (!snapshot.ok) throw new Error(snapshot.error.message);
         expect(snapshot.value.turns[0]?.nativeTurnRef).toEqual(terminals[0]?.nativeTurnRef);
-        expect(outputs.some((o) => o.kind === "event" && o.event.type === "turn.started")).toBe(
-          false,
-        );
+        expect(
+          outputs.flatMap((o) =>
+            o.kind === "event" && o.event.type === "turn.started" ? [o.event.turnId] : [],
+          ),
+        ).toEqual([starts[0]?.turnId]);
         await session.close();
         await reading;
       } finally {

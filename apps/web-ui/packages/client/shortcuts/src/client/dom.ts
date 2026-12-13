@@ -1,5 +1,9 @@
 /** Main-document keyboard adapter; local controls arbitrate before window bubbling. */
-import { modalSelector, observeComposition } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  foregroundModals,
+  modalSelector,
+  observeComposition,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ShortcutContext, ShortcutFixedInput } from "./types.ts";
 import type { ShortcutRegistry } from "./registry.ts";
 import type { ShortcutPlatform, ShortcutRuntime } from "../protocol.ts";
@@ -107,7 +111,7 @@ export function installKeyboard(
     // Local handlers can change modals before MutationObserver delivers its records.
     changedModals(observer.takeRecords());
     dialogs ??= document.querySelectorAll<HTMLElement>(modalSelector);
-    const top = dialogs[dialogs.length - 1];
+    const top = foregroundModals(document, dialogs).at(-1);
     const context: ShortcutContext = {
       region,
       modal: top === undefined ? null : (top.dataset.shortcutModal ?? "other"),

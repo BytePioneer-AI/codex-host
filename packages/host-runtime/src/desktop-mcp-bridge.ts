@@ -1,10 +1,10 @@
 import { spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { homedir } from "node:os";
 import path from "node:path";
-import { Readable, type Writable } from "node:stream";
+import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { once } from "node:events";
 import {
@@ -12,11 +12,8 @@ import {
   getDefaultEnvironment,
 } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import type { JSONRPCMessage, RequestId } from "@modelcontextprotocol/sdk/types.js";
 import type { JsonObject } from "@codexhost/protocol-core";
-import { readLfFrames } from "@codexhost/protocol-core";
 import {
   DesktopMcpConfigTransform,
   desktopStdioConfig,
@@ -24,20 +21,40 @@ import {
 } from "./desktop-mcp-config.js";
 import { jsonBody } from "./delegation-control-server.js";
 import { OfficialProcessLifecycle } from "./official-process-lifecycle.js";
+import { MAX_MCP_REQUEST_BYTES, runDesktopMcpClient } from "./desktop-mcp-client.js";
 import {
   DESKTOP_APP_TOOLS_PIPE_ENV,
   DESKTOP_BROWSER_ACCESS_ENV,
   DESKTOP_BROWSER_MCP_ARGUMENTS_ENV,
 } from "./desktop-context-environment.js";
 
-const MAX_MCP_REQUEST_BYTES = 16 * 1024 * 1024;
+export { runDesktopMcpClient };
+
 // A live client keeps its standalone SSE stream open and reconnects it within seconds.
 const DETACHED_SESSION_TIMEOUT_MS = 30_000;
 // Tool hosts that have only completed discovery (no tools/call yet) hibernate until needed.
 const UNTOUCHED_TOOL_IDLE_TIMEOUT_MS = 2 * 60_000;
 const TOOL_REINIT_TIMEOUT_MS = 10_000;
 const SSE_KEEP_ALIVE_MS = 15_000;
-const TERMINATE_SESSION_TIMEOUT_MS = 2_000;
+
+/**
+ * Resolves the dedicated lightweight client helper bundle sitting beside `runtimePath`
+ * so MCP child clients avoid parsing the full Host Runtime, falling back to
+ * `runtimePath` when only the monolithic entrypoint is present.
+ */
+export function resolveDesktopMcpClientPath(runtimePath: string): string {
+  const base = path.basename(runtimePath);
+  const directory = path.dirname(runtimePath);
+  const candidate =
+    base === "host-runtime.mjs"
+      ? path.join(directory, "desktop-mcp-client.mjs")
+      : base === "main.js" || base === "release-main.js"
+        ? path.join(directory, "desktop-mcp-client-main.js")
+        : undefined;
+  return candidate && statSync(candidate, { throwIfNoEntry: false })?.isFile()
+    ? candidate
+    : runtimePath;
+}
 
 const STATELESS_MCP_METHODS = new Set([
   "initialize",
@@ -743,7 +760,7 @@ export async function createDesktopMcpBridge(options: {
       ...config,
       command: process.execPath,
       args: [
-        options.runtimePath,
+        resolveDesktopMcpClientPath(options.runtimePath),
         "--codexhost-desktop-mcp-client",
         `${address}/${profile.id}`,
         `Bearer ${profile.token}`,
@@ -944,96 +961,6 @@ export async function createDesktopMcpBridge(options: {
       return closing;
     },
   };
-}
-
-/** Preserves the native stdio contract while its genuine tool process is owned by Desktop. */
-export async function runDesktopMcpClient(
-  arguments_: string[],
-  streams: { input: Readable; output: Writable } = {
-    input: process.stdin,
-    output: process.stdout,
-  },
-  options: { terminateTimeoutMs?: number } = {},
-): Promise<number> {
-  const [url, authorization] = arguments_;
-  if (!url || !authorization) throw new Error("Desktop MCP connection is unavailable");
-  const http = new StreamableHTTPClientTransport(new URL(url), {
-    requestInit: { headers: { Authorization: authorization } },
-  });
-  const input = Readable.from(
-    (async function* () {
-      for await (const frame of readLfFrames(streams.input, {
-        maxFrameBytes: MAX_MCP_REQUEST_BYTES + 1,
-      })) {
-        const body = frame.at(-1) === 0x0d ? frame.subarray(0, -1) : frame;
-        if (body.length > MAX_MCP_REQUEST_BYTES)
-          throw new Error("Desktop MCP request exceeds its limit");
-        yield Buffer.concat([body, Buffer.from("\n")]);
-      }
-    })(),
-    // Deliver each bounded frame separately to the SDK's aggregate read buffer.
-    { objectMode: true, highWaterMark: 1 },
-  );
-  const stdio = new StdioServerTransport(input, streams.output, {
-    maxBufferSize: MAX_MCP_REQUEST_BYTES + 1,
-  });
-  const done = Promise.withResolvers<number>();
-  const failed = () => done.resolve(1);
-  input.on("error", failed);
-  http.onmessage = (message) => {
-    void stdio.send(message).catch(failed);
-  };
-  stdio.onmessage = (message) => {
-    void http.send(message).catch(failed);
-  };
-  http.onclose = () => done.resolve(0);
-  stdio.onclose = () => done.resolve(0);
-  http.onerror = failed;
-  stdio.onerror = failed;
-  const inputClosed = () => done.resolve(0);
-  const listenSignals = streams.input === process.stdin;
-  if (listenSignals) {
-    process.once("SIGINT", inputClosed);
-    process.once("SIGTERM", inputClosed);
-  }
-  input.once("end", inputClosed);
-  input.once("close", inputClosed);
-  if (input.readableEnded || input.destroyed) inputClosed();
-  try {
-    await http.start();
-    await stdio.start();
-    return await done.promise;
-  } finally {
-    input.off("end", inputClosed);
-    input.off("close", inputClosed);
-    try {
-      const terminateTimeoutMs = options.terminateTimeoutMs ?? TERMINATE_SESSION_TIMEOUT_MS;
-      let terminateTimer: NodeJS.Timeout | undefined;
-      try {
-        await Promise.race([
-          http.terminateSession().catch(() => undefined),
-          new Promise<void>((resolve) => {
-            terminateTimer = setTimeout(resolve, terminateTimeoutMs).unref();
-          }),
-        ]);
-      } finally {
-        clearTimeout(terminateTimer);
-      }
-      try {
-        await http.close();
-      } catch {
-        // Continue destroying local streams even if HTTP transport shutdown throws.
-      }
-      input.destroy();
-      streams.input.destroy();
-      await stdio.close();
-    } finally {
-      if (listenSignals) {
-        process.off("SIGINT", inputClosed);
-        process.off("SIGTERM", inputClosed);
-      }
-    }
-  }
 }
 
 /** Keeps the tool's peer, parent and grandparent on genuine signed Desktop runtimes. */

@@ -4,12 +4,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
 import {
+  THREAD_HANDOFF_CAPABILITIES_METHOD,
   THREAD_HANDOFF_METHOD,
   WEB_HANDOFF_PROJECTION,
   harnessIdSchema,
   hostThreadIdSchema,
   threadHandoffMetadataSchema,
+  type ThreadHandoffGroupRebindFailure,
   type ThreadHandoffMetadata,
+  type ThreadHandoffReboundGroup,
+  type ThreadHandoffResult,
 } from "@codexhost/shared-contracts";
 import type { ChHostClient } from "../src/ch-host-client.ts";
 import { ChSessions } from "../src/ch-sessions.ts";
@@ -19,6 +23,7 @@ import type { WireEvent } from "../src/session-log.ts";
 import { DataDir } from "../src/store.ts";
 import {
   EventHub,
+  RpcError,
   RpcRegistry,
   StreamRegistry,
   type StreamHandler,
@@ -49,7 +54,26 @@ function sampleMetadata(
   });
 }
 
-function fixture(t: TestContext, count = 6) {
+const watchIdentity = {
+  id: "w1",
+  provider: "delegation",
+  kind: "thread",
+  threadId: "child",
+  hostId: "remote-peer:test",
+};
+const watchResults = {
+  reboundWatches: [
+    { ...watchIdentity, previousState: "watching", status: "rebound" },
+    { ...watchIdentity, id: "w2", previousState: "pendingDelivery", status: "rebound" },
+  ],
+  inFlightWatches: [{ ...watchIdentity, id: "w3", reason: "Delivery in progress" }],
+  watchRebindFailures: [
+    { ...watchIdentity, id: "w4", code: "STORE_BUSY", message: "Store busy" },
+    { message: "Provider unavailable" },
+  ],
+} satisfies Pick<ThreadHandoffResult, "reboundWatches" | "inFlightWatches" | "watchRebindFailures">;
+
+function fixture(t: TestContext, count = 6, watchCapability?: () => unknown) {
   const root = mkdtempSync(join(tmpdir(), "ch-handoff-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const host = new FakeChHost();
@@ -61,6 +85,11 @@ function fixture(t: TestContext, count = 6) {
   let handoffCount = 0;
   const baseRequest = host.request.bind(host);
   host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === THREAD_HANDOFF_CAPABILITIES_METHOD) {
+      host.requests.push({ method, params: structuredClone(params) });
+      if (watchCapability) return watchCapability() as T;
+      throw new RpcError("host/rejected", "Client method is not available", { hostCode: -32601 });
+    }
     if (method === THREAD_HANDOFF_METHOD) {
       host.requests.push({ method, params: structuredClone(params) });
       handoffCount += 1;
@@ -76,7 +105,37 @@ function fixture(t: TestContext, count = 6) {
           source.turns.length,
       });
       handoffs.set(targetId, meta);
-      return { threadId: targetId, handoff: meta } as T;
+      const longTitle = "Squad-".repeat(50);
+      const reboundGroups: ThreadHandoffReboundGroup[] | undefined =
+        params.rebindGroupMembers === false
+          ? undefined
+          : [
+              {
+                roomId: "11111111-1111-4111-8111-111111111111",
+                roomTitle: longTitle,
+                memberId: "22222222-2222-4222-8222-222222222222",
+                displayName: "Worker",
+              },
+            ];
+      const groupRebindFailures: ThreadHandoffGroupRebindFailure[] | undefined =
+        params.expectedGroupMember !== undefined
+          ? [
+              {
+                roomId: "33333333-3333-4333-8333-333333333333",
+                roomTitle: "Secondary Squad",
+                memberId: "44444444-4444-4444-8444-444444444444",
+                displayName: "Worker",
+                message: "disk write error",
+              },
+            ]
+          : undefined;
+      return {
+        threadId: targetId,
+        handoff: meta,
+        ...(reboundGroups ? { reboundGroups } : {}),
+        ...(groupRebindFailures ? { groupRebindFailures } : {}),
+        ...(params.rebindWatches === true ? watchResults : {}),
+      } as T;
     }
     const result = await baseRequest<T>(method, params);
     if (method === "codexhost/thread/inspect") {
@@ -119,24 +178,53 @@ it("hands off at latest or exact atSeq boundary and forwards target harness/mode
   const { host, source, makeSessions } = fixture(t, 8);
   const { call } = makeSessions();
 
-  const latest = await call<{ sessionId: string; handoff: ThreadHandoffMetadata }>(
-    "session/handoff",
-    {
-      sessionId: source.id,
-      targetHarnessId: "codex",
-      targetModel: "gpt-5.4",
-      targetThinkingOptionId: "high",
+  const latest = await call<{
+    sessionId: string;
+    handoff: ThreadHandoffMetadata;
+    reboundGroups?: ThreadHandoffReboundGroup[];
+    groupRebindFailures?: ThreadHandoffGroupRebindFailure[];
+  }>("session/handoff", {
+    sessionId: source.id,
+    targetHarnessId: "codex",
+    targetModel: "gpt-5.4",
+    targetThinkingOptionId: "high",
+    rebindGroupMembers: true,
+    expectedGroupMember: {
+      roomId: "11111111-1111-4111-8111-111111111111",
+      memberId: "22222222-2222-4222-8222-222222222222",
     },
-  );
+  });
   assert.equal(latest.sessionId, "handoff-1");
   assert.equal(latest.handoff.targetHarnessId, "codex");
   assert.equal(latest.handoff.targetModel, "gpt-5.4");
+  assert.deepEqual(latest.reboundGroups, [
+    {
+      roomId: "11111111-1111-4111-8111-111111111111",
+      roomTitle: "Squad-".repeat(50),
+      memberId: "22222222-2222-4222-8222-222222222222",
+      displayName: "Worker",
+    },
+  ]);
+  assert.deepEqual(latest.groupRebindFailures, [
+    {
+      roomId: "33333333-3333-4333-8333-333333333333",
+      roomTitle: "Secondary Squad",
+      memberId: "44444444-4444-4444-8444-444444444444",
+      displayName: "Worker",
+      message: "disk write error",
+    },
+  ]);
   assert.deepEqual(host.requests.find((r) => r.method === THREAD_HANDOFF_METHOD)?.params, {
     sourceThreadId: source.id,
     lastTurnId: "native-7",
     targetHarnessId: "codex",
     targetModel: "gpt-5.4",
     targetThinkingOptionId: "high",
+    rebindGroupMembers: true,
+    expectedGroupMember: {
+      roomId: "11111111-1111-4111-8111-111111111111",
+      memberId: "22222222-2222-4222-8222-222222222222",
+    },
   });
 
   // Load an older page and hand off at an exact earlier turn boundary.
@@ -151,20 +239,113 @@ it("hands off at latest or exact atSeq boundary and forwards target harness/mode
   const older = await page(defined(tail.records[0]).event.seq);
   const oldEnd = defined(older.records.find((r) => r.event.type === "turn/end")).event.seq;
 
-  const cut = await call<{ sessionId: string; handoff: ThreadHandoffMetadata }>("session/handoff", {
+  const cut = await call<{
+    sessionId: string;
+    handoff: ThreadHandoffMetadata;
+    reboundGroups?: ThreadHandoffReboundGroup[];
+  }>("session/handoff", {
     sessionId: source.id,
     atSeq: oldEnd,
     targetHarnessId: "pi",
+    rebindGroupMembers: false,
   });
   assert.equal(cut.sessionId, "handoff-2");
+  assert.equal(cut.reboundGroups, undefined);
   assert.deepEqual(host.requests.filter((r) => r.method === THREAD_HANDOFF_METHOD).at(-1)?.params, {
     sourceThreadId: source.id,
     lastTurnId: "native-0",
     targetHarnessId: "pi",
+    rebindGroupMembers: false,
   });
 
   const list = await call<{ items: Array<{ sessionId: string }> }>("session/list");
   assert.ok(list.items.some((row) => row.sessionId === "handoff-1"));
+  assert.ok(!host.requests.some((r) => r.method === THREAD_HANDOFF_CAPABILITIES_METHOD));
+});
+
+it("negotiates watch rebinding for the source Thread and preserves watch outcomes", async (t) => {
+  const { host, source, makeSessions } = fixture(t, 2, () => ({ watchRebindV1: true }));
+  const { call } = makeSessions();
+  for (const rebindWatches of [true, false]) {
+    const request = { sessionId: source.id, targetHarnessId: "pi", rebindWatches };
+    const result = await call<Omit<ThreadHandoffResult, "threadId"> & { sessionId: string }>(
+      "session/handoff",
+      request,
+    );
+    assert.ok(result.sessionId && result.sessionId !== source.id);
+    assert.deepEqual(
+      result.reboundWatches,
+      rebindWatches ? watchResults.reboundWatches : undefined,
+    );
+    if (!rebindWatches) {
+      assert.equal("reboundWatches" in result, false);
+      assert.equal("inFlightWatches" in result, false);
+      assert.equal("watchRebindFailures" in result, false);
+    }
+    assert.deepEqual(
+      result.inFlightWatches,
+      rebindWatches ? watchResults.inFlightWatches : undefined,
+    );
+    assert.deepEqual(
+      result.watchRebindFailures,
+      rebindWatches ? watchResults.watchRebindFailures : undefined,
+    );
+    assert.deepEqual(
+      host.requests.filter((r) =>
+        [THREAD_HANDOFF_CAPABILITIES_METHOD, THREAD_HANDOFF_METHOD].includes(r.method),
+      ),
+      [
+        { method: THREAD_HANDOFF_CAPABILITIES_METHOD, params: { sourceThreadId: source.id } },
+        {
+          method: THREAD_HANDOFF_METHOD,
+          params: {
+            sourceThreadId: source.id,
+            lastTurnId: "native-1",
+            targetHarnessId: "pi",
+            rebindWatches,
+          },
+        },
+      ],
+    );
+    host.requests.length = 0;
+  }
+});
+
+it("blocks requested watch rebinding and omits an explicit false for unsupported Hosts", async (t) => {
+  for (const capability of [undefined, () => ({ watchRebindV1: false })]) {
+    const { host, source, makeSessions } = fixture(t, 2, capability);
+    const { rpc, call } = makeSessions();
+    const request = { sessionId: source.id, targetHarnessId: "pi" };
+    const result = await rpc.dispatch("session/handoff", {
+      args: { request: { ...request, rebindWatches: true } },
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.error.code, "session/handoff-unavailable");
+    assert.match(result.error.message, /does not support watch rebinding/i);
+    assert.ok(!host.requests.some((r) => r.method === THREAD_HANDOFF_METHOD));
+    const created = await call<{ sessionId: string }>("session/handoff", {
+      ...request,
+      rebindWatches: false,
+    });
+    assert.equal(created.sessionId, "handoff-1");
+    assert.deepEqual(host.requests.find((r) => r.method === THREAD_HANDOFF_METHOD)?.params, {
+      sourceThreadId: source.id,
+      lastTurnId: "native-1",
+      targetHarnessId: "pi",
+    });
+  }
+});
+
+it("stops before handoff when capability discovery fails", async (t) => {
+  const { host, source, makeSessions } = fixture(t, 2, () => {
+    throw new RpcError("host/disconnected", "Connection lost");
+  });
+  const result = await makeSessions().rpc.dispatch("session/handoff", {
+    args: { request: { sessionId: source.id, targetHarnessId: "pi", rebindWatches: false } },
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, "host/disconnected");
+  assert.ok(!host.requests.some((r) => r.method === THREAD_HANDOFF_METHOD));
 });
 
 it("exposes codexhostHandoff projection immediately and after a fresh server reload", async (t) => {
@@ -244,30 +425,60 @@ it("rejects drafts, invalid params, empty histories, and retired views without c
   const { rpc, call } = makeSessions();
   const draft = await call<{ sessionId: string }>("session/create", { cwd: source.cwd });
 
-  assert.equal(
-    (
-      await rpc.dispatch("session/handoff", {
-        args: { request: { sessionId: draft.sessionId, targetHarnessId: "codex" } },
-      })
-    ).ok,
-    false,
-  );
-  assert.equal(
-    (
-      await rpc.dispatch("session/handoff", {
-        args: { request: { sessionId: source.id, targetHarnessId: "" } },
-      })
-    ).ok,
-    false,
-  );
-  assert.equal(
-    (
-      await rpc.dispatch("session/handoff", {
-        args: { request: { sessionId: source.id, targetHarnessId: "codex" } },
-      })
-    ).ok,
-    false,
-  );
+  const draftRes = await rpc.dispatch("session/handoff", {
+    args: { request: { sessionId: draft.sessionId, targetHarnessId: "codex" } },
+  });
+  assert.equal(draftRes.ok, false);
+  assert.equal(draftRes.error.code, "session/handoff-unavailable");
+
+  const emptyRes = await rpc.dispatch("session/handoff", {
+    args: { request: { sessionId: source.id, targetHarnessId: "codex" } },
+  });
+  assert.equal(emptyRes.ok, false);
+  assert.equal(emptyRes.error.code, "session/handoff-unavailable");
+
+  // Use a source session WITH completed turns so invalid-param checks cannot be masked by empty history.
+  const populated = fixture(t, 2);
+  const populatedRpc = populated.makeSessions().rpc;
+
+  const emptyHarnessRes = await populatedRpc.dispatch("session/handoff", {
+    args: { request: { sessionId: populated.source.id, targetHarnessId: "" } },
+  });
+  assert.equal(emptyHarnessRes.ok, false);
+  assert.equal(emptyHarnessRes.error.code, "session/handoff-invalid");
+
+  const badRebindFlagRes = await populatedRpc.dispatch("session/handoff", {
+    args: {
+      request: {
+        sessionId: populated.source.id,
+        targetHarnessId: "codex",
+        rebindGroupMembers: "yes",
+      },
+    },
+  });
+  assert.equal(badRebindFlagRes.ok, false);
+  assert.equal(badRebindFlagRes.error.code, "session/handoff-invalid");
+
+  const badWatchFlag = await populatedRpc.dispatch("session/handoff", {
+    args: {
+      request: { sessionId: populated.source.id, targetHarnessId: "codex", rebindWatches: "false" },
+    },
+  });
+  assert.equal(badWatchFlag.ok, false);
+  assert.equal(badWatchFlag.error.code, "session/handoff-invalid");
+  assert.ok(!populated.host.requests.some((r) => r.method === THREAD_HANDOFF_CAPABILITIES_METHOD));
+
+  const badExpectedMemberRes = await populatedRpc.dispatch("session/handoff", {
+    args: {
+      request: {
+        sessionId: populated.source.id,
+        targetHarnessId: "codex",
+        expectedGroupMember: { roomId: "", memberId: "m1" },
+      },
+    },
+  });
+  assert.equal(badExpectedMemberRes.ok, false);
+  assert.equal(badExpectedMemberRes.error.code, "session/handoff-invalid");
 
   // Retired view rejected before hitting Host.
   const host2 = new FakeChHost();
@@ -285,7 +496,71 @@ it("rejects drafts, invalid params, empty histories, and retired views without c
     false,
   );
   assert.equal(
+    populated.host.requests.some((r) => r.method === THREAD_HANDOFF_METHOD),
+    false,
+  );
+  assert.equal(
     host2.requests.some((r) => r.method === THREAD_HANDOFF_METHOD),
+    false,
+  );
+});
+
+it("falls back to the last completed or unknown Turn when trailing loaded Turns failed or were interrupted", async (t) => {
+  for (const outcome of [undefined, { status: "unknown" as const }]) {
+    const { host, source, makeSessions } = fixture(t, 4);
+    if (outcome) defined(source.turns[1]).codexhostTurnOutcome = outcome;
+    defined(source.turns[2]).status = "failed";
+    defined(source.turns[2]).error = { message: "execution failed" };
+    defined(source.turns[3]).status = "interrupted";
+    const { call } = makeSessions();
+
+    const created = await call<{ sessionId: string }>("session/handoff", {
+      sessionId: source.id,
+      targetHarnessId: "codex",
+    });
+    assert.equal(created.sessionId, "handoff-1");
+    assert.deepEqual(host.requests.find((r) => r.method === THREAD_HANDOFF_METHOD)?.params, {
+      sourceThreadId: source.id,
+      lastTurnId: "native-1",
+      targetHarnessId: "codex",
+    });
+  }
+});
+
+it("omits lastTurnId when all loaded Turns failed or were interrupted but earlier history exists", async (t) => {
+  // PAGE_TURNS is 5, so 6 Turns leaves the only completed Turn in an unloaded earlier page.
+  const { host, source, makeSessions } = fixture(t, 6);
+  for (let i = 1; i < source.turns.length; i += 1) {
+    defined(source.turns[i]).status = i === source.turns.length - 1 ? "interrupted" : "failed";
+  }
+  const { call } = makeSessions();
+
+  const created = await call<{ sessionId: string }>("session/handoff", {
+    sessionId: source.id,
+    targetHarnessId: "codex",
+  });
+  assert.equal(created.sessionId, "handoff-1");
+  const params = defined(host.requests.find((r) => r.method === THREAD_HANDOFF_METHOD)).params;
+  assert.deepEqual(params, {
+    sourceThreadId: source.id,
+    targetHarnessId: "codex",
+  });
+  assert.equal("lastTurnId" in params, false);
+});
+
+it("returns session/handoff-unavailable when all Turns failed or were interrupted and no earlier history exists", async (t) => {
+  const { host, source, makeSessions } = fixture(t, 2);
+  defined(source.turns[0]).status = "failed";
+  defined(source.turns[1]).status = "interrupted";
+  const { rpc } = makeSessions();
+
+  const result = await rpc.dispatch("session/handoff", {
+    args: { request: { sessionId: source.id, targetHarnessId: "codex" } },
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, "session/handoff-unavailable");
+  assert.equal(
+    host.requests.some((r) => r.method === THREAD_HANDOFF_METHOD),
     false,
   );
 });

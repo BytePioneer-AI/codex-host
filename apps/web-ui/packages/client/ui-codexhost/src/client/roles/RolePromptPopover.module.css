@@ -1,0 +1,237 @@
+/* Clean, minimal floating popover for AI Role prompt preview and copy. */
+
+.triggerActive[aria-expanded="true"] {
+  background: var(--dsw-alias-interactive-bg-hover-solid);
+  border-color: var(--dsw-alias-border-l3);
+  color: var(--dsw-alias-label-primary);
+  box-shadow: none;
+}
+
+.popover {
+  position: fixed;
+  z-index: 80;
+  width: min(380px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border-radius: 16px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-1);
+  box-shadow:
+    0 2px 6px -1px rgb(0 0 0 / 6%),
+    0 12px 32px -4px rgb(0 0 0 / 12%),
+    0 24px 48px -12px rgb(0 0 0 / 8%);
+  outline: none;
+  opacity: 0;
+  transform: translateY(-4px) scale(0.985);
+  transform-origin: top right;
+  transition:
+    opacity 130ms ease,
+    transform 170ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.popover[data-side="bottom"][data-align="start"] {
+  transform-origin: top left;
+}
+
+.popover[data-side="bottom"][data-align="end"] {
+  transform-origin: top right;
+}
+
+.popover[data-side="top"] {
+  transform: translateY(4px) scale(0.985);
+}
+
+.popover[data-side="top"][data-align="start"] {
+  transform-origin: bottom left;
+}
+
+.popover[data-side="top"][data-align="end"] {
+  transform-origin: bottom right;
+}
+
+.popoverReady,
+.popover[data-side="top"].popoverReady {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+:global(body[data-ds-dark-theme]) .popover {
+  box-shadow:
+    0 4px 14px -2px rgb(0 0 0 / 42%),
+    0 20px 48px -8px rgb(0 0 0 / 64%);
+}
+
+.header {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.headerTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.titleGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.titleIcon {
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--dsw-alias-label-primary);
+}
+
+.closeButton {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin: -4px -4px -4px 0;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+.closeButton:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.closeButton:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 1px;
+}
+
+.guideText {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.previewBox {
+  border-radius: 10px;
+  padding: 12px 14px;
+  background: var(--dsw-static-neutral-bluish-60);
+  max-height: min(210px, 34vh);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+:global(body[data-ds-dark-theme]) .previewBox {
+  background: var(--dsw-alias-markdown-code-block);
+}
+
+.previewText {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.62;
+  color: var(--dsw-alias-label-primary);
+}
+
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.copyButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 14px;
+  border: none;
+  border-radius: 999px;
+  background: var(--dsw-alias-button-primary-fill);
+  color: var(--dsw-alias-label-primary-foreground);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+.copyButton:hover {
+  background: var(--dsw-alias-button-primary-hover);
+}
+
+.copyButtonCopied,
+.copyButtonCopied:hover {
+  background: var(--dsw-alias-state-success-tertiary);
+  color: color-mix(in srgb, var(--dsw-static-green-500) 68%, var(--dsw-alias-label-primary));
+}
+
+:global(body[data-ds-dark-theme]) .copyButtonCopied,
+:global(body[data-ds-dark-theme]) .copyButtonCopied:hover {
+  color: var(--dsw-static-green-400);
+}
+
+.copyButton:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 2px;
+}
+
+@media (pointer: coarse) {
+  .copyButton {
+    height: auto;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0 16px;
+  }
+
+  .closeButton {
+    width: 44px;
+    height: 44px;
+    margin: -10px -10px -10px 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .popover,
+  .copyButton,
+  .closeButton {
+    transition: none;
+  }
+
+  .popover,
+  .popover[data-side="top"] {
+    transform: none;
+  }
+}

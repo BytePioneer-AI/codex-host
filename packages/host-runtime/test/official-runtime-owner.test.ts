@@ -9,6 +9,13 @@ import {
   OfficialRuntimeOwner,
   type OwnedOfficialBackend,
 } from "../src/codex-runtime/official-runtime-owner.js";
+import { OfficialRuntimeScope } from "../src/codex-runtime/official-runtime-scope.js";
+import {
+  closeFixture,
+  createFixture,
+  stopFixture,
+  writeRequest,
+} from "./app-server-host-fixture.js";
 import { OfficialWorkGate } from "../src/codex-runtime/official-work-gate.js";
 import { createOwnedLoopbackBackend } from "../src/codex-runtime/owned-official-backends.js";
 import type { OfficialAppServerExit } from "../src/official-app-server-connection.js";
@@ -38,6 +45,8 @@ function fixture() {
         if (request.method === "initialize")
           return { id: request.id ?? null, result: { userAgent: "synthetic" } };
         if (request.method === "initialized") return null;
+        if (request.method === "thread/delete" || request.method === "thread/settings/update")
+          return { id: request.id ?? null, result: {} };
         if (["thread/start", "thread/resume", "thread/fork"].includes(String(request.method)))
           return {
             id: request.id ?? null,
@@ -328,6 +337,56 @@ it.each([
   },
 );
 
+it("preserves Fork model settings when one client unsubscribes while another client remains subscribed", async () => {
+  const f = fixture();
+  const desktop = f.attach();
+  const shared = f.attach();
+  try {
+    await f.owner.start();
+    await desktop.client.initialize(initialization);
+    await shared.client.initialize(initialization);
+    f.gate.initialized();
+    f.connection(0, 0).setResponse((request) => ({
+      id: request.id ?? null,
+      result: {
+        thread: { id: "source" },
+        model: "desktop-model",
+        modelProvider: "source-provider",
+        reasoningEffort: "high",
+        serviceTier: "priority",
+      },
+    }));
+    f.connection(0, 1).setResponse((request) => ({
+      id: request.id ?? null,
+      result:
+        request.method === "thread/unsubscribe"
+          ? { status: "unsubscribed" }
+          : {
+              thread: { id: "source" },
+              model: "desktop-model",
+              modelProvider: "source-provider",
+              reasoningEffort: "high",
+              serviceTier: "priority",
+            },
+    }));
+    await desktop.client.request("thread/resume", { threadId: "source" });
+    await shared.client.request("thread/resume", { threadId: "source" });
+    await shared.client.request("thread/unsubscribe", { threadId: "source" });
+    await desktop.client.request("thread/fork", { threadId: "source" });
+    expect(f.connection(0, 0).requests.at(-1)?.params).toEqual({
+      threadId: "source",
+      model: "desktop-model",
+      modelProvider: "source-provider",
+      serviceTier: "priority",
+      config: { model_reasoning_effort: "high" },
+    });
+  } finally {
+    await f.owner.stop();
+    desktop.client.close();
+    shared.client.close();
+  }
+});
+
 it("does not replace source Model settings with an invalid Fork identity", async () => {
   const f = fixture();
   const { client } = f.attach();
@@ -354,6 +413,69 @@ it("does not replace source Model settings with an invalid Fork identity", async
     client.close();
   }
 });
+
+it.each(["restore", "delete"])(
+  "keeps shared Role storage available for relay %s after a second Remote Control client disconnects",
+  async (action) => {
+    const f = fixture();
+    const scope = new OfficialRuntimeScope({
+      permanentHome: "/synthetic",
+      createBackend: f.create,
+      diagnosticOutput: new PassThrough(),
+    });
+    const locks = new Map<string, Promise<unknown>>();
+    const primary = createFixture({
+      officialRuntimeScope: scope,
+      remoteControlGroupRooms: { locks, primary: true },
+    });
+    const { mappingStore, mappingStoreDirectory } = primary;
+    const initialize = async (host: typeof primary) => {
+      writeRequest(host.desktopInput, { id: 1, method: "initialize", params: initialization });
+      await host.collector.waitFor((message) => message.id === 1);
+    };
+    const relay = scope.attach(async () => {});
+    const threadId = "synthetic-member";
+    const instructions =
+      '<codexhost_role slug="sample" name="Sample">\nSynthetic text\n</codexhost_role>';
+    try {
+      await initialize(primary);
+      await mappingStore.savePendingRoleInstructions!(threadId, instructions);
+      const secondary = createFixture({
+        officialRuntimeScope: scope,
+        mappingStore,
+        mappingStoreDirectory,
+        closeMappingStoreOnExit: false,
+        remoteControlGroupRooms: { locks, primary: false },
+      });
+      try {
+        await initialize(secondary);
+      } finally {
+        await closeFixture(secondary);
+      }
+      await relay.initialize(initialization);
+      if (action === "delete") {
+        await relay.send({ id: 2, method: "thread/delete", params: { threadId } });
+        await vi.waitFor(() =>
+          expect(mappingStore.getPendingRoleInstructions!(threadId)).toBeUndefined(),
+        );
+      } else {
+        await relay.request("thread/resume", { threadId });
+        await scope.stop();
+        await scope.start();
+        await relay.request("thread/settings/update", { threadId, effort: "low" });
+        const requests = f.native(1).connections.flatMap((connection) => connection.requests);
+        expect(requests.find((req) => req.method === "thread/resume")?.params).toMatchObject({
+          threadId,
+          developerInstructions: instructions,
+        });
+      }
+    } finally {
+      relay.close();
+      await stopFixture(primary);
+      await scope.close();
+    }
+  },
+);
 
 it("requires current native confirmation after restart before inheriting a Fork's Model", async () => {
   const f = fixture();
@@ -1877,6 +1999,72 @@ describe("single official runtime owner", () => {
       await staleIdle;
       expect(f.owner.hasActiveTurn("thread-race")).toBe(true);
       expect(f.owner.activeTurnId("thread-race")).toBe("turn-live");
+    } finally {
+      await f.owner.stop();
+      a.client.close();
+      b.client.close();
+    }
+  });
+
+  it("keeps a Turn adopted by a later snapshot when an earlier-sent idle snapshot returns afterwards", async () => {
+    const f = fixture();
+    const a = f.attach();
+    const b = f.attach();
+    try {
+      await f.owner.start();
+      await a.client.initialize(initialization);
+      await b.client.initialize(initialization);
+      f.gate.initialized();
+
+      let idleId: string | number | null = null;
+      let activeId: string | number | null = null;
+      f.connection(0, 0).setResponse((request) => {
+        if (request.method === "thread/read") {
+          idleId = (request.id ?? null) as string | number | null;
+          return null;
+        }
+        return { id: request.id ?? null, result: {} };
+      });
+      f.connection(0, 1).setResponse((request) => {
+        if (request.method === "thread/read") {
+          activeId = (request.id ?? null) as string | number | null;
+          return null;
+        }
+        return { id: request.id ?? null, result: {} };
+      });
+
+      const staleIdle = a.client.request("thread/read", {
+        threadId: "thread-late",
+        includeTurns: false,
+      });
+      await vi.waitFor(() => expect(idleId).not.toBeNull());
+      const discovery = b.client.request("thread/read", {
+        threadId: "thread-late",
+        includeTurns: true,
+      });
+      await vi.waitFor(() => expect(activeId).not.toBeNull());
+
+      // The later-sent snapshot reports the running Turn first; the earlier idle one arrives last.
+      f.connection(0, 1).emit({
+        id: activeId,
+        result: {
+          thread: {
+            id: "thread-late",
+            status: { type: "active" },
+            turns: [{ id: "turn-late", status: "inProgress" }],
+          },
+        },
+      });
+      await discovery;
+      expect(f.owner.activeTurnId("thread-late")).toBe("turn-late");
+
+      f.connection(0, 0).emit({
+        id: idleId,
+        result: { thread: { id: "thread-late", status: { type: "idle" } } },
+      });
+      await staleIdle;
+      expect(f.owner.activeTurnId("thread-late")).toBe("turn-late");
+      expect(f.owner.isTurnCompleted("thread-late", "turn-late")).toBe(false);
     } finally {
       await f.owner.stop();
       a.client.close();

@@ -49,6 +49,6 @@ Grok        ──▶ @引用会话 ──▶ Pi (接力编写实现代码)
 
 ## 用 Worktree 隔离并行改动
 
-如果多个 Agent 需要同时修改同一个 Git 仓库，通过 CLI 或 MCP 发起委派时可以加上 `--worktree <分支名>`。CodexHost 会在 `.worktrees/` 下为每个子任务创建独立的分支与工作目录，互不覆盖文件。
+如果多个 Agent 需要同时修改同一个 Git 仓库，通过 CLI 或 MCP 发起委派时可以加上 `--worktree <分支名>`。CodexHost 会在受管目录（同盘默认 `~/.codexhost/worktrees/`，跨盘优先落在该盘隐藏的 `.codexhost/worktrees/`，也可通过 `CODEXHOST_WORKTREES_DIR` 统一覆盖）下为每个子任务创建独立的分支与工作目录，不污染原项目及其父目录，互不覆盖文件。
 
 详见 [CLI 参考](/docs/platform/cli) 与 [MCP 服务](/docs/platform/mcp)。

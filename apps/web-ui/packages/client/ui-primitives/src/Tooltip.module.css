@@ -13,13 +13,16 @@
   border-radius: var(--dsw-radius-sm);
   background: var(--dsw-alias-tooltip-bg);
   color: var(--dsw-static-neutral-bluish-00);
+  box-shadow: var(--dsw-shadow-lv2);
   font-size: 13px;
   line-height: 20px;
   white-space: pre-line;
   /* Unbreakable tokens (URLs, paths) must not push past max-width. */
   overflow-wrap: break-word;
   pointer-events: none;
-  animation: tooltip-in 150ms var(--ds-ease-in-out);
+  --dsh-tooltip-enter-x: 0px;
+  --dsh-tooltip-enter-y: 0px;
+  animation: tooltip-in 130ms var(--dsw-ease-snappy);
 }
 
 .bubble[data-portal] {
@@ -41,30 +44,45 @@
 }
 
 .bubble[data-side="right"] {
+  --dsh-tooltip-enter-x: calc(-1 * var(--dsw-enter-offset));
+  transform-origin: left center;
   transform: translateY(-50%);
 }
 
 .bubble[data-side="bottom"] {
+  --dsh-tooltip-enter-y: calc(-1 * var(--dsw-enter-offset));
+  transform-origin: top center;
   transform: translateX(-50%);
 }
 
 .bubble[data-side="top"] {
+  --dsh-tooltip-enter-y: var(--dsw-enter-offset);
+  transform-origin: bottom center;
   transform: translate(-50%, -100%);
 }
 
 /* End alignment: `left` carries the anchor's right edge, so the bubble sits
    fully left of it instead of centering. */
 .bubble[data-side="bottom"][data-align="end"] {
+  transform-origin: top right;
   transform: translateX(-100%);
 }
 
 .bubble[data-side="top"][data-align="end"] {
+  transform-origin: bottom right;
   transform: translate(-100%, -100%);
 }
 
 @keyframes tooltip-in {
   from {
     opacity: 0;
+    translate: var(--dsh-tooltip-enter-x) var(--dsh-tooltip-enter-y);
+    scale: var(--dsw-enter-scale);
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+    scale: 1;
   }
 }
 

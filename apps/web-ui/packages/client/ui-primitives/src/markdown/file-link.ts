@@ -6,11 +6,14 @@
  * without selecting a line. Columns are consumed but not selected. Literal `?`,
  * `#`, and numeric colon suffixes in filenames must be percent-encoded.
  * @param value - Parsed Markdown link destination.
- * @returns A local path (including local file URLs) and optional first line, or undefined for other URLs,
- * fragment-only links, queries, network paths, or malformed escapes.
+ * @returns A local path (including file: and sandbox: destinations) and optional first line,
+ * or undefined for other URLs, fragment-only links, queries, network paths, or malformed escapes.
  */
 export function parseFileLink(value: string): { path: string; line?: number } | undefined {
-  if (/^file:/i.test(value)) {
+  if (/^sandbox:\/[^/\\?#]/i.test(value)) {
+    // Keep the absolute path for the session's file handler and validate it below.
+    value = value.slice("sandbox:".length);
+  } else if (/^file:/i.test(value)) {
     try {
       const url = new URL(value);
       if (

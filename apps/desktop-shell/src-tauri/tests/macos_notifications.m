@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
-typedef void (*CHNotificationClickCallback)(const char *session_id);
+typedef void (*CHNotificationClickCallback)(const char *session_id, const char *room_id);
 typedef void (*CHPermissionCallback)(void *ctx, int32_t permission);
 typedef void (*CHRequestPermissionCallback)(void *ctx, int32_t permission, const char *error);
 typedef void (*CHShowCallback)(void *ctx, const char *error);
@@ -31,6 +31,7 @@ extern void codexhost_macos_notifications_show(
     const char *body_utf8,
     const char *tag_utf8,
     const char *session_id_utf8,
+    const char *room_id_utf8,
     void *ctx,
     CHShowCallback callback
 );
@@ -40,7 +41,8 @@ extern UNNotificationRequest *codexhost_macos_notifications_build_un_request(
     NSString * _Nullable title,
     NSString * _Nullable body,
     NSString * _Nullable tag,
-    NSString * _Nullable sessionId
+    NSString * _Nullable sessionId,
+    NSString * _Nullable roomId
 );
 
 #pragma clang diagnostic push
@@ -49,7 +51,8 @@ extern NSUserNotification *codexhost_macos_notifications_build_legacy_notificati
     NSString * _Nullable title,
     NSString * _Nullable body,
     NSString * _Nullable tag,
-    NSString * _Nullable sessionId
+    NSString * _Nullable sessionId,
+    NSString * _Nullable roomId
 );
 #pragma clang diagnostic pop
 
@@ -105,10 +108,12 @@ API_AVAILABLE(macos(10.14))
 
 static int gClickCount = 0;
 static NSString *gLastSessionId = nil;
+static NSString *gLastRoomId = nil;
 
-static void recordClick(const char *session_id) {
+static void recordClick(const char *session_id, const char *room_id) {
     gClickCount += 1;
     gLastSessionId = session_id != NULL ? [NSString stringWithUTF8String:session_id] : nil;
+    gLastRoomId = room_id != NULL ? [NSString stringWithUTF8String:room_id] : nil;
 }
 
 static void onPermission(void *ctx, int32_t permission) {
@@ -166,7 +171,7 @@ static void verifyUNDelegate(void) API_AVAILABLE(macos(10.14)) {
     CHUNNotificationDelegate *unDelegate = [CHUNNotificationDelegate sharedDelegate];
     id dummyCenter = [NSObject new];
     FakeUNContent *content = [FakeUNContent new];
-    content.userInfo = @{ @"sessionId": @"session-un-42" };
+    content.userInfo = @{ @"sessionId": @"session-un-42", @"roomId": @"room-un-7" };
     FakeUNRequest *request = [FakeUNRequest new];
     request.content = content;
     FakeUNNotification *notif = [FakeUNNotification new];
@@ -195,6 +200,7 @@ static void verifyUNDelegate(void) API_AVAILABLE(macos(10.14)) {
     __block BOOL unCompleted = NO;
     gClickCount = 0;
     gLastSessionId = nil;
+    gLastRoomId = nil;
     [unDelegate userNotificationCenter:dummyCenter
         didReceiveNotificationResponse:(id)response
                  withCompletionHandler:^{
@@ -203,6 +209,7 @@ static void verifyUNDelegate(void) API_AVAILABLE(macos(10.14)) {
     NSCAssert(unCompleted, @"UN delegate must invoke completionHandler");
     NSCAssert(gClickCount == 1, @"UN default action must fire click callback");
     NSCAssert([gLastSessionId isEqualToString:@"session-un-42"], @"UN click must forward sessionId");
+    NSCAssert([gLastRoomId isEqualToString:@"room-un-7"], @"UN click must forward roomId");
 
     // Dismiss action must NOT fire click callback, but must call completionHandler.
     response.actionIdentifier = UNNotificationDismissActionIdentifier;
@@ -215,24 +222,29 @@ static void verifyUNDelegate(void) API_AVAILABLE(macos(10.14)) {
     NSCAssert(unCompleted, @"UN dismiss action must still invoke completionHandler");
     NSCAssert(gClickCount == 1, @"UN dismiss action must not fire click callback");
 
-    // Non-string sessionId must not crash and passes NULL.
+    // Non-string sessionId/roomId must not crash and passes NULL.
     response.actionIdentifier = UNNotificationDefaultActionIdentifier;
-    content.userInfo = @{ @"sessionId": @12345 };
+    content.userInfo = @{ @"sessionId": @12345, @"roomId": @99 };
     [unDelegate userNotificationCenter:dummyCenter
         didReceiveNotificationResponse:(id)response
                  withCompletionHandler:^{}];
-    NSCAssert(gClickCount == 2 && gLastSessionId == nil, @"non-string sessionId should safely pass nil");
+    NSCAssert(
+        gClickCount == 2 && gLastSessionId == nil && gLastRoomId == nil,
+        @"non-string sessionId/roomId should safely pass nil"
+    );
 
     // Repeated notifications with the same tag must use unique identifiers while grouping by threadIdentifier.
     UNNotificationRequest *firstReq =
-        codexhost_macos_notifications_build_un_request(@"Turn done", @"First", @"codexhost-test", @"session-1");
+        codexhost_macos_notifications_build_un_request(@"Turn done", @"First", @"codexhost-test", @"session-1", @"room-1");
     UNNotificationRequest *secondReq =
-        codexhost_macos_notifications_build_un_request(@"Turn done", @"Second", @"codexhost-test", @"session-1");
+        codexhost_macos_notifications_build_un_request(@"Turn done", @"Second", @"codexhost-test", @"session-1", nil);
     NSCAssert(firstReq.identifier.length > 0 && secondReq.identifier.length > 0, @"UN identifiers must be non-empty");
     NSCAssert(![firstReq.identifier isEqualToString:@"codexhost-test"], @"UN identifier must not reuse tag");
     NSCAssert(![firstReq.identifier isEqualToString:secondReq.identifier], @"UN identifiers must be unique per delivery");
     NSCAssert([firstReq.content.threadIdentifier isEqualToString:@"codexhost-test"], @"UN threadIdentifier must preserve tag");
     NSCAssert([firstReq.content.userInfo[@"sessionId"] isEqualToString:@"session-1"], @"UN userInfo must preserve sessionId");
+    NSCAssert([firstReq.content.userInfo[@"roomId"] isEqualToString:@"room-1"], @"UN userInfo must preserve roomId");
+    NSCAssert(secondReq.content.userInfo[@"roomId"] == nil, @"UN userInfo must omit nil roomId");
 }
 
 int main(int argc, char **argv) {
@@ -295,7 +307,7 @@ int main(int argc, char **argv) {
         NSCAssert(req.permission == 3 && req.has_error == 0, @"bare binary request should be unsupported without error");
 
         int showHadError = 0;
-        codexhost_macos_notifications_show("Title", "Body", "tag-1", "session-1", &showHadError, onShow);
+        codexhost_macos_notifications_show("Title", "Body", "tag-1", "session-1", "room-1", &showHadError, onShow);
         NSCAssert(showHadError == 1, @"bare binary show should return an error instead of crashing");
 
         // 3. UNUserNotificationCenterDelegate foreground presentation + click dispatch.
@@ -307,13 +319,15 @@ int main(int argc, char **argv) {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
         NSUserNotification *firstLegacy =
-            codexhost_macos_notifications_build_legacy_notification(@"Title", @"Body 1", @"codexhost-test", @"session-legacy-7");
+            codexhost_macos_notifications_build_legacy_notification(@"Title", @"Body 1", @"codexhost-test", @"session-legacy-7", @"room-legacy-3");
         NSUserNotification *secondLegacy =
-            codexhost_macos_notifications_build_legacy_notification(@"Title", @"Body 2", @"codexhost-test", @"session-legacy-7");
+            codexhost_macos_notifications_build_legacy_notification(@"Title", @"Body 2", @"codexhost-test", @"session-legacy-7", nil);
         NSCAssert(firstLegacy.identifier.length > 0 && secondLegacy.identifier.length > 0, @"legacy identifiers must be non-empty");
         NSCAssert(![firstLegacy.identifier isEqualToString:@"codexhost-test"], @"legacy identifier must not reuse tag");
         NSCAssert(![firstLegacy.identifier isEqualToString:secondLegacy.identifier], @"legacy identifiers must be unique per delivery");
         NSCAssert([firstLegacy.userInfo[@"sessionId"] isEqualToString:@"session-legacy-7"], @"legacy userInfo must preserve sessionId");
+        NSCAssert([firstLegacy.userInfo[@"roomId"] isEqualToString:@"room-legacy-3"], @"legacy userInfo must preserve roomId");
+        NSCAssert(secondLegacy.userInfo[@"roomId"] == nil, @"legacy userInfo must omit nil roomId");
 
         CHLegacyNotificationDelegate *legacyDelegate = [CHLegacyNotificationDelegate sharedDelegate];
         NSUserNotification *legacyNotif = firstLegacy;
@@ -325,9 +339,11 @@ int main(int argc, char **argv) {
 
         gClickCount = 0;
         gLastSessionId = nil;
+        gLastRoomId = nil;
         [legacyDelegate userNotificationCenter:(id)fakeCenter didActivateNotification:legacyNotif];
         NSCAssert(gClickCount == 1, @"legacy activation must fire click callback");
         NSCAssert([gLastSessionId isEqualToString:@"session-legacy-7"], @"legacy click must forward sessionId");
+        NSCAssert([gLastRoomId isEqualToString:@"room-legacy-3"], @"legacy click must forward roomId");
         NSCAssert(fakeCenter.removed == legacyNotif, @"legacy activation must remove delivered notification");
 #pragma clang diagnostic pop
     }

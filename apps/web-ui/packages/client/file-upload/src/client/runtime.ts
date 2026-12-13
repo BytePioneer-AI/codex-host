@@ -400,17 +400,24 @@ function parseFileUploadResult(body: string): RemoteResult<FileUploadValue> {
   ) {
     throw new TypeError("file upload transport returned an invalid receipt");
   }
+  const nativePath = storedPath(result.nativePath);
+  const stored: FileUploadValue["file"] = {
+    attachmentId: file.attachmentId as FileUploadValue["file"]["attachmentId"],
+    name: file.name,
+    bytes: file.bytes,
+  };
   return {
     ok: true,
     value: {
       receiptId: result.receiptId as FileUploadValue["receiptId"],
-      file: {
-        attachmentId: file.attachmentId as FileUploadValue["file"]["attachmentId"],
-        name: file.name,
-        bytes: file.bytes,
-      },
+      file: stored,
+      ...(nativePath === undefined ? {} : { nativePath }),
     },
   };
+}
+
+function storedPath(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 && !value.includes("\0") ? value : undefined;
 }
 
 function isRecord(value: unknown): value is Record<PropertyKey, unknown> {

@@ -15,6 +15,7 @@ export const FLAT_SESSION_ORDER_KEY = "__flat_session_order__";
 
 /** Sidebar sections above the tree: they fold independently of the tree's own groups. */
 export const PINNED_SECTION_KEY = "pinned";
+export const GROUPS_SECTION_KEY = "groups";
 export const WORKSPACES_SECTION_KEY = "workspaces";
 
 /** Session-list grouping mode: sibling Workspace sections, a Workspace tree, or one flat list. */

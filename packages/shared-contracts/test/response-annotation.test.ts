@@ -53,6 +53,39 @@ describe("response annotation block", () => {
       `${RESPONSE_ANNOTATIONS_OPEN}\n[{"text":"first","annotation":"tighten this"},{"text":"second"}]\n${RESPONSE_ANNOTATIONS_CLOSE}`,
     );
   });
+
+  it("serializes and round-trips optional Group Chat source metadata while keeping plain annotations unchanged", () => {
+    const withSource = [
+      { text: "quoted line", annotation: "check edge case", from: "Codex1", seq: 12 },
+      { text: "plain quote", from: "Reviewer" },
+    ];
+    const composed = composeAnnotatedMessage(withSource, "please verify");
+    expect(composed).toContain(
+      `${RESPONSE_ANNOTATIONS_OPEN}\n[{"text":"quoted line","annotation":"check edge case","from":"Codex1","seq":12},{"text":"plain quote","from":"Reviewer"}]\n${RESPONSE_ANNOTATIONS_CLOSE}`,
+    );
+    expect(parseAnnotatedMessage(composed)).toEqual({
+      annotations: withSource,
+      body: "please verify",
+    });
+    expect(splitAnnotatedMessage(composed)).toEqual({
+      annotations: withSource,
+      body: "please verify",
+    });
+
+    // Invalid source metadata invalidates the block as a whole.
+    for (const json of [
+      '[{"text":"ok","from":""}]',
+      '[{"text":"ok","from":123}]',
+      '[{"text":"ok","seq":0}]',
+      '[{"text":"ok","seq":-1}]',
+      '[{"text":"ok","seq":1.5}]',
+      '[{"text":"ok","seq":"12"}]',
+    ]) {
+      const malformed = `\n${RESPONSE_ANNOTATIONS_HEADER}\n${RESPONSE_ANNOTATIONS_OPEN}\n${json}\n${RESPONSE_ANNOTATIONS_CLOSE}\n\n## My request:\nbody\n`;
+      expect(parseAnnotatedMessage(malformed)).toEqual({ annotations: [], body: "body" });
+      expect(splitAnnotatedMessage(malformed)).toEqual({ annotations: [], body: malformed });
+    }
+  });
 });
 
 describe("parsing a logged message", () => {

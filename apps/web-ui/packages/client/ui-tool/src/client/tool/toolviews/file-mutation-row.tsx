@@ -55,6 +55,7 @@ function fileStatsFromDiffs(diffs: DiffHunk[]): { path: string; added: number; r
  */
 export function FileMutationRow({
   toolName,
+  callId,
   block,
   cwd,
   home,
@@ -69,13 +70,30 @@ export function FileMutationRow({
   const fileStats = fileStatsFromDiffs(diff?.card.diffs ?? []);
   const multi = fileStats.length > 1;
   const running = model.state === "running" || model.state === "preparing";
-  const kilobytes = contentKilobytes(block);
+  const hasStatsBytes = diff?.card.diffs.some((hunk) => hunk.stats?.bytes !== undefined) ?? false;
+  const statsBytes =
+    diff?.card.diffs.reduce((total, hunk) => total + (hunk.stats?.bytes ?? 0), 0) ?? 0;
+  const kilobytes = hasStatsBytes ? Math.ceil(statsBytes / KILOBYTE) : contentKilobytes(block);
   const size = kilobytes === null ? null : t("tool.preparing.content", { kilobytes });
   const title = multi
     ? t(running ? "tool.title.filesChanging" : "tool.title.filesEdited", {
         count: fileStats.length,
       })
     : t(model.titleKey);
+  const openFileWithCardDiff: typeof openFile = (path, options) => {
+    const diffs = diff?.card.diffs.filter((hunk) => hunk.path === path) ?? [];
+    if (diffs.length === 0) {
+      openFile(path, options);
+      return;
+    }
+    openFile(path, {
+      ...options,
+      change: {
+        origin: { kind: "tool-call", callId },
+        diffs,
+      },
+    });
+  };
   return (
     <ToolRow
       useDisclosure={useDisclosure}
@@ -93,7 +111,7 @@ export function FileMutationRow({
       fileStats={multi ? fileStats : undefined}
       state={model.state}
       filePath={multi ? undefined : model.filePath}
-      onOpenFile={openFile}
+      onOpenFile={openFileWithCardDiff}
       inspect={inspect}
     />
   );

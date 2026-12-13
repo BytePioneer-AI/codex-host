@@ -19,6 +19,18 @@ import type {
   StoreInstance,
   StoreSpec,
 } from "./contract.ts";
+import { scopeRelayV2StorageKey } from "./relay-v2.ts";
+
+export {
+  getRelayV2Global,
+  getRelayV2HostId,
+  isRelayV2Active,
+  isRelayV2NoSw,
+  scopeRelayV2StorageKey,
+  scopeRelayV2StoragePrefix,
+  type CodexhostRelayV2Global,
+  type CodexhostRelayV2State,
+} from "./relay-v2.ts";
 
 // Store contract types are ui-slots authority; re-exported beside the engine
 // so store consumers get one import path.
@@ -169,6 +181,21 @@ export function createSnapshotStore<T>(
   };
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Verify basic runtime shape compatibility between persisted JSON and the store's initial state. */
+function isPersistedShapeCompatible(init: unknown, parsed: unknown): boolean {
+  if (init === null || init === undefined) return true;
+  if (Array.isArray(init)) return Array.isArray(parsed);
+  if (isPlainObject(init)) return isPlainObject(parsed);
+  if (typeof init === "string" || typeof init === "number" || typeof init === "boolean") {
+    return typeof parsed === typeof init;
+  }
+  return true;
+}
+
 /**
  * Whole-value JSON persistence to localStorage. Hand-rolled instead of the
  * zustand persist middleware: its write path spreads state into an object
@@ -185,7 +212,14 @@ function attachPersistence<T>(api: StoreApi<T>, name: string): void {
   try {
     const raw = localStorage.getItem(name);
     if (raw !== null) {
-      api.setState(devFreeze(JSON.parse(raw) as T), true);
+      const parsed: unknown = JSON.parse(raw);
+      if (!isPersistedShapeCompatible(api.getState(), parsed)) {
+        console.error(
+          `snapshot store '${name}' rehydration rejected: persisted value has incompatible shape`,
+        );
+      } else {
+        api.setState(devFreeze(parsed as T), true);
+      }
     }
   } catch (error) {
     console.error(`snapshot store '${name}' rehydration failed:`, error);
@@ -254,12 +288,14 @@ export function defineStore<T, A extends ActionsDecl<T>>(
   return {
     spec: decl,
     create(scopeKey?: string): EngineStoreInstance<T, A> {
+      const basePersist =
+        decl.persist === undefined ? undefined : scopeRelayV2StorageKey(decl.persist);
       const persistKey =
-        decl.persist === undefined
+        basePersist === undefined
           ? undefined
           : scopeKey === undefined
-            ? decl.persist
-            : `${decl.persist}.${scopeKey}`;
+            ? basePersist
+            : `${basePersist}.${scopeKey}`;
       const store = createSnapshotStore<T>(
         decl.init(),
         persistKey !== undefined ? { persist: { name: persistKey } } : undefined,

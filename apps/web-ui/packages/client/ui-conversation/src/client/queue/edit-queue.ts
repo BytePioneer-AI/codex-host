@@ -1,5 +1,5 @@
 /** Prefetch queued image bytes and restore a removed queued message into the local composer draft. */
-import { splitAnnotatedMessage } from "@codexhost/shared-contracts";
+import { splitAnnotatedMessage } from "@codexhost/shared-contracts/annotations";
 import type { ImageAttachmentRef } from "@deepseek-ai/dsh-attachment";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { RestoredQueuedMessage } from "../contract/slots.ts";
@@ -18,7 +18,9 @@ export interface PrefetchedQueueImage {
  */
 export async function prefetchQueueImageBlobs(
   images: readonly ImageAttachmentRef[],
-  loadImage: (attachment: ImageAttachmentRef) => Promise<string>,
+  loadImage: (
+    attachment: ImageAttachmentRef,
+  ) => Promise<string | { readonly url: string; readonly release: () => void }>,
 ): Promise<Map<string, PrefetchedQueueImage>> {
   const unique = new Map<string, ImageAttachmentRef>();
   for (const image of images) {
@@ -27,13 +29,19 @@ export async function prefetchQueueImageBlobs(
   const blobs = new Map<string, PrefetchedQueueImage>();
   await Promise.all(
     [...unique.entries()].map(async ([attachmentId, attachment]) => {
-      const url = await loadImage(attachment);
-      const response = await fetch(url);
-      if (!response.ok) throw new Error(`Queued image preview fetch failed (${response.status})`);
-      blobs.set(attachmentId, {
-        blob: await response.blob(),
-        mediaType: attachment.mediaType,
-      });
+      const resolved = await loadImage(attachment);
+      const url = typeof resolved === "string" ? resolved : resolved.url;
+      const release = typeof resolved === "string" ? undefined : resolved.release;
+      try {
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(`Queued image preview fetch failed (${response.status})`);
+        blobs.set(attachmentId, {
+          blob: await response.blob(),
+          mediaType: attachment.mediaType,
+        });
+      } finally {
+        release?.();
+      }
     }),
   );
   return blobs;

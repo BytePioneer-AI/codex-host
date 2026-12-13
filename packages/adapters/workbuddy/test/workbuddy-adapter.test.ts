@@ -447,7 +447,11 @@ describe("WorkBuddy Adapter identity", () => {
     expect(await adapter.inspect({ cwd: process.cwd() })).toMatchObject({
       status: "ready",
       catalog: {
-        models: [{ label: "Native Model" }, { label: "GLM-5.2 · 0.79x" }],
+        models: [
+          { label: "Native Model" },
+          { ref: { id: "glm-5.2" }, label: "GLM-5.2 · 0.79x" },
+          { ref: { id: "glm-5.2-alias" }, label: "glm-5.2 · 0.79x" },
+        ],
       },
     });
   });
@@ -577,7 +581,7 @@ describe("WorkBuddy Adapter identity", () => {
   it.each([
     ["darwin", ".workbuddy-ai", "from WorkBuddy macOS/Windows"],
     ["win32", ".workbuddy-ai", "from WorkBuddy macOS/Windows"],
-    ["linux", ".workbuddy", "from WorkBuddy Linux"],
+    ["linux", ".workbuddy-ai", "from WorkBuddy macOS/Windows"],
   ] as const)(
     "reads %s default history only from %s",
     async (platform, _expectedDirectory, expectedInput) => {
@@ -641,6 +645,42 @@ describe("WorkBuddy Adapter identity", () => {
       expect(await opened.value.readSnapshot()).toMatchObject({
         value: { turns: [{ input: [{ text: expectedInput }] }] },
       });
+    },
+  );
+
+  it.each([
+    ["global", "workbuddy", "WorkBuddy"],
+    ["cn", "workbuddy-cn", "WorkBuddy CN"],
+  ] as const)(
+    "keeps %s availability light and preserves its authentication failure",
+    async (distribution, harnessId, brand) => {
+      const open = vi.fn<CodeBuddyClient["open"]>();
+      const initialize = vi
+        .fn<CodeBuddyClient["initialize"]>()
+        .mockResolvedValue({ protocolVersion: 1 });
+      const adapter = new WorkBuddyAdapter({
+        distribution,
+        platform: "win32",
+        clientFactory: (context) => ({ ...fakeFactory()(context), initialize, open }),
+        productModels: async () => [{ id: "static-model", name: "Static Model" }],
+      });
+      adapters.push(adapter);
+
+      expect(adapter.harnessId).toBe(harnessId);
+      await expect(adapter.inspect({ purpose: "availability" })).resolves.toMatchObject({
+        status: "ready",
+        catalog: { models: [{ ref: { id: "static-model" } }] },
+      });
+      initialize.mockRejectedValueOnce(
+        new CodeBuddyError("authenticationRequired", "Sign in again"),
+      );
+      await expect(
+        adapter.inspect({ purpose: "availability", refresh: true }),
+      ).resolves.toMatchObject({
+        status: "unavailable",
+        error: { code: "authenticationRequired", message: `${brand}: Sign in again` },
+      });
+      expect(open).not.toHaveBeenCalled();
     },
   );
 

@@ -134,6 +134,9 @@ function defaultLaunch(command: string, args: string[]): void {
     stdio: "ignore",
     windowsHide: true,
   });
+  // A launcher that cannot be executed (removed or moved since the console started)
+  // reports ENOENT/EACCES as an 'error' event; unhandled, it would take the console down.
+  child.on("error", () => {});
   child.unref();
 }
 

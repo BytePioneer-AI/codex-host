@@ -28,6 +28,7 @@ export interface WebExtensionActiveSession {
   readonly isRemote: boolean;
   readonly running: boolean;
 }
+export type WebExtensionLocalizedText = z.infer<typeof desktopExtensionLocalizedTextSchema>;
 export type WebExtensionRender = (
   container: HTMLElement,
   signal: AbortSignal,
@@ -35,9 +36,58 @@ export type WebExtensionRender = (
 ) => void | WebExtensionDispose | Promise<void | WebExtensionDispose>;
 export type WebExtensionContribution = {
   id: string;
-  title: z.infer<typeof desktopExtensionLocalizedTextSchema>;
+  title: WebExtensionLocalizedText;
   render: WebExtensionRender;
 };
+
+export interface WebExtensionRightSidebarTabContext {
+  readonly signal: AbortSignal;
+  readonly tabId: string;
+  readonly sessionId: string;
+  /** Live snapshot of the session owning this tab, or null if unavailable. */
+  readonly session: WebExtensionActiveSession | null;
+  /** Subscribe to changes for this tab's owning session without replaying the initial snapshot. */
+  onSessionChange(listener: (session: WebExtensionActiveSession | null) => void): () => void;
+  /** Latest navigation params passed via openTab/toggleTab, if any. */
+  readonly params?: JsonValue;
+  /** Subscribe to subsequent navigation params updates while this tab remains mounted. */
+  onParamsChange?(listener: (params: JsonValue | undefined) => void): () => void;
+  /** Override this tab's chip title, or pass null to restore the default localized title. */
+  setTitle(title: string | WebExtensionLocalizedText | null): void;
+  /** Close this tab instance. */
+  close(): void;
+}
+
+export type WebExtensionRightSidebarTabRender = (
+  container: HTMLElement,
+  context: WebExtensionRightSidebarTabContext,
+  /* eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Render may not need a disposer. */
+) => void | WebExtensionDispose | Promise<void | WebExtensionDispose>;
+
+export interface WebExtensionRightSidebarTab {
+  id: string;
+  title: WebExtensionLocalizedText;
+  description?: WebExtensionLocalizedText;
+  icon?: string;
+  multiple?: boolean;
+  keepMounted?: boolean;
+  showInGuide?: boolean;
+  pinInStrip?: boolean;
+  render: WebExtensionRightSidebarTabRender;
+}
+
+export interface WebExtensionRightSidebarOpenOptions {
+  params?: JsonValue;
+  revealIfOpened?: boolean;
+}
+
+export interface WebExtensionRightSidebarApi {
+  registerTab(tab: WebExtensionRightSidebarTab): () => void;
+  /** Expand the right sidebar if collapsed and open or focus the tab. Returns false when unregistered or no active session exists. */
+  openTab(id: string, options?: WebExtensionRightSidebarOpenOptions): boolean;
+  /** Close the tab when currently active and visible (returning false), otherwise open and expand the right sidebar (returning true). Returns false when unavailable. */
+  toggleTab(id: string, options?: WebExtensionRightSidebarOpenOptions): boolean;
+}
 
 export interface WebExtensionApi {
   readonly id: string;
@@ -83,6 +133,7 @@ export interface WebExtensionApi {
   panels: {
     register(panel: WebExtensionContribution & { placement: "main" | "sidebar" }): () => void;
   };
+  rightSidebar?: WebExtensionRightSidebarApi;
 }
 export interface WebExtensionModule {
   /* eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- A CSS/DOM-only extension may not need a disposer. */

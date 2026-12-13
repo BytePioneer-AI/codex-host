@@ -88,6 +88,8 @@ async function start(
   options: {
     codexRunning?: boolean;
     launch?: () => void;
+    defaultLaunch?: boolean;
+    launcherExecutable?: string;
     host?: ConsoleHostClient;
     environment?: NodeJS.ProcessEnv;
     service?: (command: string, args: string[], environment: NodeJS.ProcessEnv) => Promise<void>;
@@ -101,7 +103,7 @@ async function start(
     installation: {
       appDirectory: "/opt/codexhost/app",
       distribution: null,
-      launcherExecutable: "/opt/codexhost/bin/codexhost",
+      launcherExecutable: options.launcherExecutable ?? "/opt/codexhost/bin/codexhost",
     },
     paths: consolePaths({ CODEXHOST_DATA_DIR: directory }),
     updates,
@@ -115,7 +117,7 @@ async function start(
     },
     ...(options.environment ? { environment: options.environment } : {}),
     inspect: async () => inspectDocument(options.codexRunning ?? false),
-    launch: options.launch ?? vi.fn(),
+    ...(options.defaultLaunch ? {} : { launch: options.launch ?? vi.fn() }),
     service: options.service ?? vi.fn(async () => {}),
     onExit,
   });
@@ -390,6 +392,19 @@ describe("console server", () => {
     expect(launch).not.toHaveBeenCalled();
     expect((await post({ origin: base, ...CHANGE })).status).toBe(202);
     expect(launch).toHaveBeenCalledWith("/opt/codexhost/bin/codexhost", ["launch"]);
+  });
+
+  it("survives a launcher that cannot be executed", async () => {
+    const missing = path.join(directory, "missing-launcher");
+    const { base } = await start({ defaultLaunch: true, launcherExecutable: missing });
+    const response = await fetch(`${base}/api/launch`, {
+      method: "POST",
+      headers: { origin: base, ...CHANGE },
+    });
+    expect(response.status).toBe(202);
+    // The failed spawn reports ENOENT on a later tick; give it time to surface.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect((await fetch(`${base}/api/launch`, { method: "OPTIONS" })).status).toBeGreaterThan(0);
   });
 
   it("refuses an update while codexhost is running", async () => {

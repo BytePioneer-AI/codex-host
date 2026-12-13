@@ -1,20 +1,22 @@
-/** Authenticated, seekable video delivery for local workspace previews. */
+/** Authenticated, seekable media delivery for local workspace previews. */
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 
-const VIDEO_TYPES: Readonly<Record<string, string>> = {
+const MEDIA_TYPES: Readonly<Record<string, string>> = {
   ".mp4": "video/mp4",
   ".m4v": "video/mp4",
   ".mov": "video/quicktime",
   ".webm": "video/webm",
   ".ogv": "video/ogg",
+  ".mp3": "audio/mpeg",
+  ".wav": "audio/wav",
 };
 
 /** Undefined means ignore the Range header; null means a valid but unsatisfiable range. */
-function videoRange(header: string, size: number): readonly [number, number] | null | undefined {
+function byteRange(header: string, size: number): readonly [number, number] | null | undefined {
   const match = /^bytes=(\d*)-(\d*)$/iu.exec(header.trim());
   if (!match || (!match[1] && !match[2])) return undefined;
   if (!match[1]) {
@@ -28,21 +30,22 @@ function videoRange(header: string, size: number): readonly [number, number] | n
   return [start, Math.min(end, size - 1)];
 }
 
-/** Stream an allowed video type without buffering the complete file or changing download behavior. */
-export async function serveWorkspaceVideo(
+/** Stream a supported media file without buffering it in full. */
+export async function serveWorkspaceMedia(
   request: IncomingMessage,
   response: ServerResponse,
   url: URL,
-  workspace: (sessionId: string) => string | undefined,
+  workspace: (sessionId: string) => string | undefined | Promise<string | undefined>,
 ): Promise<void> {
   response.setHeader("Cache-Control", "private, no-store");
-  const root = workspace(url.searchParams.get("sessionId") ?? "");
+  const root = await workspace(url.searchParams.get("sessionId") ?? "");
+  if (response.destroyed || response.writableEnded) return;
   const path = url.searchParams.get("path");
   if (!root || !path || path.includes("\0")) {
     response.writeHead(404).end();
     return;
   }
-  const mediaType = VIDEO_TYPES[extname(path).toLowerCase()];
+  const mediaType = MEDIA_TYPES[extname(path).toLowerCase()];
   let file;
   try {
     // Use the same Session scope and absolute-path semantics as file previews and downloads.
@@ -63,7 +66,7 @@ export async function serveWorkspaceVideo(
     // Without a validator, a conditional range must receive the full representation.
     const range =
       request.method === "GET" && request.headers.range && !request.headers["if-range"]
-        ? videoRange(request.headers.range, meta.size)
+        ? byteRange(request.headers.range, meta.size)
         : undefined;
     if (range === null) {
       response

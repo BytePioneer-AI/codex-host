@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
 import type { ClientThreadSnapshot } from "@codexhost/shared-contracts";
+import { z } from "zod";
 import { canEditQueuedInput, queueInputRevision } from "../src/ch-queue-edit.ts";
 import { ChSessions } from "../src/ch-sessions.ts";
 import { ChThreadHistory } from "../src/ch-thread-history.ts";
@@ -12,6 +13,7 @@ import { EventHub, RpcRegistry, StreamRegistry } from "../src/transport.ts";
 import { WebFiles } from "../src/web-files.ts";
 import { WebImages, WEB_IMAGE_LIMITS } from "../src/web-images.ts";
 import { Workspaces } from "../src/workspaces.ts";
+import { nativeCodex } from "./support/native-codex.ts";
 import { FakeChChannel } from "./support/ch-channel.ts";
 import { nativeImageInput, PNG } from "./support/image.ts";
 
@@ -150,6 +152,39 @@ function createQueueFixture(t: TestContext) {
   };
 }
 
+it("restores a queued message for editing after the native Thread is unloaded", async (t) => {
+  const f = createQueueFixture(t);
+  const host = nativeCodex(f.host);
+  const native = host.add("native-cold-queue", f.root);
+  native.modelProvider = "openai";
+  const input = [{ type: "text", text: "Edit this", text_elements: [] }];
+  f.queues.set(native.id, [{ id: "native-item", input, clientUserMessageId: "message" }]);
+  const request = host.request.bind(host);
+  let loaded = false;
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (params.threadId === native.id) {
+      if (method === "thread/resume") {
+        loaded = true;
+        return { thread: native } as T;
+      }
+      if (method === "thread/queue/list" && !loaded) throw new Error("Thread is not loaded");
+    }
+    return request<T>(method, params);
+  };
+
+  const ownership = await host.request("codexhost/thread/ownership/list", {
+    threadIds: [native.id],
+  });
+  assert.deepEqual(ownership, { threads: [{ threadId: native.id, owner: "codex" }] });
+  assert.equal(loaded, false);
+  const edited = await f.dispatch("codexhost/editQueueItem", {
+    sessionId: native.id,
+    itemId: "native-item",
+    revision: queueInputRevision(input),
+  });
+  assert.deepEqual(edited, { ok: true, value: { text: "Edit this", attachments: [] } });
+});
+
 for (const outcome of ["deleted", "missing", "failed", "refresh-failed"] as const)
   it(`acknowledges queue removal only from its mutation result: ${outcome}`, async (t) => {
     const directory = mkdtempSync(join(tmpdir(), "ch-queue-edit-"));
@@ -189,6 +224,91 @@ for (const outcome of ["deleted", "missing", "failed", "refresh-failed"] as cons
       assert.equal(result.error.code, "session/queue-item-not-found");
     }
   });
+
+const reorderProjections = z.object({
+  values: z.object({
+    queueState: z.object({ canReorder: z.boolean().optional() }),
+    inbox: z.object({ "next-turn": z.array(z.looseObject({ id: z.string() })) }),
+  }),
+});
+
+it("reorders stable queue IDs without sending and projects the owner's resulting queue", async (t) => {
+  const fx = createQueueFixture(t);
+  const sessionId = fx.thread.id;
+  const makeItem = (id: string): QueueItem => ({
+    id,
+    clientUserMessageId: `client-${id}`,
+    input: [{ type: "text", text: id }],
+    presentationInput: null,
+  });
+  const first = makeItem("first");
+  const second = makeItem("second");
+  fx.queues.set(sessionId, [first, second]);
+  const projection = async () => {
+    const result = await fx.dispatch("session/projections", { sessionId });
+    assert.ok(result.ok);
+    return reorderProjections.parse(result.value).values;
+  };
+  const before = await projection();
+  assert.equal(before.queueState.canReorder, true);
+  const [firstRow, secondRow] = before.inbox["next-turn"];
+  const request = fx.host.request.bind(fx.host);
+  const writes: string[] = [];
+  fx.host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method.includes("/queue/") || method === "turn/start" || method === "turn/steer")
+      writes.push(method);
+    if (method === "thread/queue/reorder") {
+      assert.deepEqual(params, { threadId: sessionId, queuedSubmissionIds: [second.id, first.id] });
+      fx.queues.set(sessionId, [second, first, makeItem("concurrent")]);
+      return {} as T;
+    }
+    return request<T>(method, params);
+  };
+  const result = await fx.dispatch("codexhost/reorderQueue", {
+    sessionId,
+    itemIds: [second.id, first.id],
+  });
+  assert.ok(result.ok);
+  const rows = (await projection()).inbox["next-turn"];
+  assert.deepEqual(
+    rows.map((row) => row.id),
+    ["second", "first", "concurrent"],
+  );
+  assert.deepEqual(rows.slice(0, 2), [secondRow, firstRow]);
+  assert.deepEqual(writes, ["thread/queue/reorder"]);
+});
+
+it("rejects invalid or read-only reorders and surfaces native stale-order failures", async (t) => {
+  const fx = createQueueFixture(t);
+  const sessionId = fx.thread.id;
+  const request = fx.host.request.bind(fx.host);
+  const writes: string[] = [];
+  fx.host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method.includes("/queue/") || method === "turn/start" || method === "turn/steer")
+      writes.push(method);
+    if (method === "thread/queue/reorder")
+      throw new Error("Queued messages changed before reordering");
+    return request<T>(method, params);
+  };
+  const reorder = (itemIds: unknown) =>
+    fx.dispatch("codexhost/reorderQueue", { sessionId, itemIds });
+  const duplicate = await reorder(["one", "one"]);
+  assert.ok(!duplicate.ok);
+  assert.equal(duplicate.error.code, "session/queue-reorder-invalid");
+  fx.thread.canAcceptDirectInput = false;
+  const readonly = await reorder(["two", "one"]);
+  assert.ok(!readonly.ok);
+  assert.equal(readonly.error.code, "session/queue-reorder-unsupported");
+  const projection = await fx.dispatch("session/projections", { sessionId });
+  assert.ok(projection.ok);
+  assert.notEqual(reorderProjections.parse(projection.value).values.queueState.canReorder, true);
+  assert.deepEqual(writes, []);
+  fx.thread.canAcceptDirectInput = true;
+  const stale = await reorder(["two", "one"]);
+  assert.ok(!stale.ok);
+  assert.match(stale.error.message, /changed before reordering/);
+  assert.deepEqual(writes, ["thread/queue/reorder"]);
+});
 
 it("projects queue attachments via projectInput, computes queueState.editable, and authorizes queued image previews", async (t) => {
   const fx = createQueueFixture(t);
@@ -862,7 +982,7 @@ it("omits queueState.editable when ChThreadHistory has no canEditQueueItem evalu
   await history.refresh(true);
 
   const queueState = history.log.projections.queueState as Record<string, unknown> | undefined;
-  assert.deepEqual(queueState, { pausedReason: null });
+  assert.equal(queueState?.canReorder, true);
   assert.equal("editable" in (queueState ?? {}), false);
   const inbox = history.log.projections.inbox as {
     "next-turn": Array<{ id: string; content: unknown[] }>;

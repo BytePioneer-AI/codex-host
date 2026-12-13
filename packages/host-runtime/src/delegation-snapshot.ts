@@ -56,30 +56,79 @@ function agentItems(turn: JsonObject): JsonObject[] {
     : [];
 }
 
+function isFinalPhase(value: unknown): boolean {
+  return value === "final" || value === "final_answer";
+}
+
+function isUnmarkedPhase(value: unknown): boolean {
+  return value === undefined || value === null;
+}
+
+function agentText(item: JsonObject): string | null {
+  return typeof item.text === "string" && item.text.trim() ? item.text : null;
+}
+
+function isSynchronousTool(item: JsonObject): boolean {
+  return item.type !== "agentMessage" && item.type !== "userMessage" && item.type !== "reasoning";
+}
+
+/** Include every explicit final and the last unmarked reply of each user-steer segment. */
 function messageTurn(
   turn: JsonObject,
   turnNumber: number,
   running: boolean,
 ): DelegationMessageTurn {
   const status = running ? "running" : turnStatus(turn.status);
+  const items = Array.isArray(turn.items) ? turn.items : [];
+  const selectedReplies = new Set<number>();
+  let candidate: number | null = null;
+  let candidateBlocked = false;
+  let segmentHasFinal = false;
+  if (status !== "running") {
+    for (const [index, item] of items.entries()) {
+      if (!isRecord(item)) {
+        if (candidate !== null) candidateBlocked = true;
+        continue;
+      }
+      if (item.type === "userMessage") {
+        if (!segmentHasFinal && candidate !== null && !candidateBlocked) {
+          selectedReplies.add(candidate);
+        }
+        candidate = null;
+        candidateBlocked = false;
+        segmentHasFinal = false;
+        continue;
+      }
+      if (item.type === "agentMessage") {
+        const text = agentText(item);
+        if (isFinalPhase(item.phase)) {
+          segmentHasFinal = true;
+          if (text !== null && stringValue(item.id)) selectedReplies.add(index);
+        } else if (isUnmarkedPhase(item.phase)) {
+          if (text !== null) {
+            candidate = index;
+            candidateBlocked = false;
+          }
+        } else if (candidate !== null) candidateBlocked = true;
+        continue;
+      }
+      if (isSynchronousTool(item) && candidate !== null) candidateBlocked = true;
+    }
+    if (!segmentHasFinal && candidate !== null && !candidateBlocked) {
+      selectedReplies.add(candidate);
+    }
+  }
   const messages: DelegationMessage[] = [];
-  if (Array.isArray(turn.items)) {
-    for (const item of turn.items) {
-      if (!isRecord(item) || item.type !== "userMessage") continue;
+  for (const [index, item] of items.entries()) {
+    if (!isRecord(item)) continue;
+    if (item.type === "userMessage") {
       const id = stringValue(item.id);
       const text = textFromUserItem(item);
       if (id && text.trim()) messages.push({ id, role: "user", text });
-    }
-  }
-  if (status !== "running") {
-    const agents = agentItems(turn);
-    const finals = agents.filter((item) => item.phase === "final");
-    const final = (finals.length ? finals : agents)
-      .filter((item) => typeof item.text === "string" && item.text.trim())
-      .at(-1);
-    const id = final ? stringValue(final.id) : null;
-    if (final && id && typeof final.text === "string") {
-      messages.push({ id, role: "agent", phase: "final", text: final.text });
+    } else if (item.type === "agentMessage" && selectedReplies.has(index)) {
+      const id = stringValue(item.id);
+      const text = agentText(item);
+      if (id && text !== null) messages.push({ id, role: "agent", phase: "final", text });
     }
   }
   return { turnId: stringValue(turn.id), turnNumber, status, messages };
@@ -92,22 +141,28 @@ function latestAgentMessages(turn: JsonObject | null) {
   return agents.flatMap((item, index) => {
     const id = stringValue(item.id);
     if (!id || typeof item.text !== "string" || !item.text.trim()) return [];
-    const phase =
-      item.phase === "commentary" || item.phase === "final"
-        ? item.phase
-        : turn.status === "inProgress" || index < agents.length - 1
-          ? "commentary"
-          : "final";
+    const phase = isFinalPhase(item.phase)
+      ? "final"
+      : item.phase === "commentary" || turn.status === "inProgress" || index < agents.length - 1
+        ? "commentary"
+        : "final";
     return [{ id, turnId, phase, text: item.text }];
   });
 }
 
-export function validateReadOptions(
-  input: ThreadReadInput,
-): Pick<ThreadReadInput, "view" | "from" | "to"> {
+export function validateReadOptions(input: ThreadReadInput): void {
   if (input.view !== "result" && input.view !== "messages") {
     throw new DelegationControlError("INVALID_ARGUMENT", "View must be 'result' or 'messages'");
   }
+  if (
+    input.watchTurnIds !== undefined &&
+    (!Array.isArray(input.watchTurnIds) ||
+      input.watchTurnIds.some((id) => typeof id !== "string" || !id))
+  )
+    throw new DelegationControlError(
+      "INVALID_ARGUMENT",
+      "watchTurnIds must contain Turn identifiers",
+    );
   if (input.view === "result" && (input.from !== undefined || input.to !== undefined)) {
     throw new DelegationControlError("INVALID_ARGUMENT", "--from and --to require --view messages");
   }
@@ -120,11 +175,6 @@ export function validateReadOptions(
   if (input.from !== undefined && input.to !== undefined && input.from > input.to) {
     throw new DelegationControlError("INVALID_ARGUMENT", "from must not exceed to");
   }
-  return {
-    view: input.view,
-    ...(input.from !== undefined ? { from: input.from } : {}),
-    ...(input.to !== undefined ? { to: input.to } : {}),
-  };
 }
 
 function turnRange(totalTurns: number, options: Pick<ThreadReadInput, "from" | "to">) {
@@ -140,17 +190,15 @@ function turnRange(totalTurns: number, options: Pick<ThreadReadInput, "from" | "
   return { from, to };
 }
 
-export function projectDelegationThreadSnapshot(input: {
-  threadId: string;
-  harnessId: RoutedHarnessId;
-  thread: JsonObject;
-  turns: readonly (JsonObject | undefined)[];
-  running: boolean;
-  view: "result" | "messages";
-  from?: number;
-  to?: number;
-}): DelegationThreadSnapshot {
-  const options = validateReadOptions(input);
+export function projectDelegationThreadSnapshot(
+  input: ThreadReadInput & {
+    harnessId: RoutedHarnessId;
+    thread: JsonObject;
+    turns: readonly (JsonObject | undefined)[];
+    running: boolean;
+  },
+): DelegationThreadSnapshot {
+  validateReadOptions(input);
   const latestTurn = input.turns.at(-1) ?? null;
   const latestTurnId = latestTurn ? stringValue(latestTurn.id) : null;
   const latestTurnStatus = latestTurn ? turnStatus(latestTurn.status) : null;
@@ -162,7 +210,7 @@ export function projectDelegationThreadSnapshot(input: {
   const latestTurnMessages = latestAgentMessages(latestTurn);
   const final = latestTurnMessages.filter((message) => message.phase === "final").at(-1);
   const progress =
-    options.view === "result"
+    input.view === "result"
       ? latestTurnMessages
           .filter((message) => message.phase !== "final")
           .map(({ id, turnId, text }) => ({ id, turnId, text }))
@@ -189,9 +237,19 @@ export function projectDelegationThreadSnapshot(input: {
     progress,
     result,
   };
-  if (options.view === "messages") {
+  if (input.watchTurnIds?.length) {
+    const wanted = new Set(input.watchTurnIds);
+    if (latestTurnId) wanted.delete(latestTurnId);
+    snapshot.matchedTurns = [];
+    for (const turn of input.turns) {
+      if (!wanted.size) break;
+      if (typeof turn?.id === "string" && wanted.delete(turn.id))
+        snapshot.matchedTurns.push({ turnId: turn.id, status: turnStatus(turn.status) });
+    }
+  }
+  if (input.view === "messages") {
     const totalTurns = input.turns.length;
-    const range = turnRange(totalTurns, options);
+    const range = turnRange(totalTurns, input);
     const turns: DelegationMessageTurn[] = [];
     if (range.from !== null && range.to !== null) {
       for (let number = range.to; number >= range.from; number -= 1) {

@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { hostInteractionIdSchema, hostTurnIdSchema } from "@codexhost/shared-contracts";
+import type { HostEvent } from "@codexhost/harness-adapter";
+import { CodexTurnProjector } from "@codexhost/protocol-core";
 import { sessionUsage } from "../src/models.js";
 import { ZcodeSession } from "../src/session.js";
 import { settingsSchema, snapshotSchema } from "../src/protocol.js";
@@ -95,6 +97,67 @@ const allow = {
 } as const;
 
 describe("ZCode Session lifecycle", () => {
+  it("projects an autonomous notification Turn through the Host lifecycle", async () => {
+    const state = fixture();
+    const events: HostEvent[] = [];
+    const consume = (async () => {
+      for await (const output of state.session.outputs)
+        if (output.kind === "event") events.push(output.event);
+    })();
+    await state.session.subscribe();
+    let seq = 0;
+    const emit = (type: string, payload: Record<string, unknown>) =>
+      state.emit({
+        type: "session.event",
+        event: {
+          eventId: `event-${++seq}`,
+          sessionId: SESSION_ID,
+          turnId: "native-autonomous-turn",
+          seq,
+          timestamp: seq,
+          type,
+          payload,
+        },
+      });
+    try {
+      emit("turn.started", { messageId: "notification", input: "Subagent completed" });
+      emit("model.streaming", { kind: "reasoning_start" });
+      emit("model.streaming", { kind: "reasoning_delta", delta: "Reviewing the result" });
+      emit("turn.completed", { resultType: "success" });
+      state.emit({
+        type: "state.updated",
+        notification: { sessionId: SESSION_ID, reason: "prompt_completed" },
+      });
+      await vi.waitFor(() =>
+        expect(events.some(({ type }) => type === "turn.completed")).toBe(true),
+      );
+      const start = events.find((event) => event.type === "turn.autonomous.started");
+      if (start?.type !== "turn.autonomous.started") throw new Error("Missing autonomous Turn");
+      expect(start.input).toEqual([{ type: "text", text: "Subagent completed" }]);
+      const projector = new CodexTurnProjector({
+        threadId: "thread",
+        turnId: start.turnId,
+        cwd: "/workspace",
+        initialInput: start.input,
+      });
+      for (const event of events) {
+        if (
+          event.type === "turn.started" ||
+          event.type === "item.started" ||
+          event.type === "item.updated" ||
+          event.type === "item.completed" ||
+          event.type === "turn.completed"
+        )
+          projector.project(event);
+      }
+      expect(projector.completed).toBe(true);
+    } finally {
+      state.closing.resolve(undefined);
+      await state.session.close();
+      await consume;
+    }
+  });
+
   it("releases a faulted Session only after its service has stopped", async () => {
     const { session, transport, onClose, closing } = fixture();
     const outputs: string[] = [];

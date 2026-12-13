@@ -53,6 +53,11 @@ function pick(args: Arguments, names: readonly string[]): Arguments {
 }
 
 /** Each tool is one delegation route; parameters and results match the CLI's JSON. */
+const setLookup: Tool["inputSchema"] = {
+  type: "object",
+  properties: { watchSetId: string("Watch set identifier") },
+  required: ["watchSetId"],
+};
 const TOOLS: Tool[] = [
   {
     name: "host_list",
@@ -118,7 +123,7 @@ const TOOLS: Tool[] = [
   {
     name: "delegate_start",
     description:
-      "Start a task in a new Thread and return at once. Pass hostId (remote-peer:<id>) to delegate on a paired remote Peer (requires explicit cwd; worktree/base execute on the remote Host; watch is unsupported across hosts). Without parentThread the work belongs to this client and cwd is required. worktree creates a new branch and isolated Git checkout on the execution Host from the required absolute cwd; base defaults to its HEAD. Returns worktree {path, branch, base}; failures after creation retain it in error details.worktree. watch=true watches the Thread after starting and returns watch (including notRegistered if registration fails); without parentThread, notifications go to this client's event log (events_poll or SSE).",
+      "Start a task in a new Thread and return at once. Pass hostId (remote-peer:<id>) to delegate on a paired remote Peer (requires explicit cwd; worktree/base execute on the remote Host; watch=true watches from this Host and notifies the local parentThread or this client's event log). Without parentThread the work belongs to this client and cwd is required. worktree creates a new branch and isolated Git checkout on the execution Host from the required absolute cwd; base defaults to its HEAD. Returns worktree {path, branch, base}; failures after creation retain it in error details.worktree. watch=true watches the Thread after starting and returns watch (including notRegistered if registration fails); without parentThread, notifications go to this client's event log (events_poll or SSE).",
     inputSchema: {
       type: "object",
       properties: {
@@ -275,12 +280,15 @@ const TOOLS: Tool[] = [
   {
     name: "thread_list",
     description:
-      "List Threads: by workspace (cwd), by parent Thread, by the client that started them, or by reference. Pass hostId (remote-peer:<id>) to list on a paired remote Peer.",
+      "List Threads: by workspace (cwd), by every workspace below a directory (cwdPrefix), by parent Thread, by the client that started them, or by reference. Pass hostId (remote-peer:<id>) to list on a paired remote Peer. Workspace rows add parentThreadId, model and thinking when available, and running rows also turnCount and turnStartedAt when Turn details are available.",
     inputSchema: {
       type: "object",
       properties: {
         hostId: hostIdProp,
         cwd: string("Absolute workspace path"),
+        cwdPrefix: string(
+          "Absolute directory; lists Threads in it or below it, across worktrees. Pages may hold fewer rows than limit",
+        ),
         parent: string("Parent Thread"),
         client: string("Client name"),
         ref: string("Reference URI"),
@@ -302,7 +310,7 @@ const TOOLS: Tool[] = [
     call: (args) => ({
       route: "/v1/thread/list",
       body: {
-        ...pick(args, ["hostId", "cwd", "client", "ref", "cursor"]),
+        ...pick(args, ["hostId", "cwd", "cwdPrefix", "client", "ref", "cursor"]),
         ...(args.parent !== undefined ? { parentThreadId: text(args, "parent") } : {}),
         limit: bounded(args, "limit", 25, 100) || 25,
         sort: args.sort ?? "created-desc",
@@ -312,7 +320,7 @@ const TOOLS: Tool[] = [
   {
     name: "thread_send",
     description:
-      "Start a new Turn. Without interrupt=true or steer=true, a busy Thread returns THREAD_BUSY; messages are never queued or retried. interrupt=true cancels the active Turn and confirms idle before sending (30-second stop deadline); cancellation failure or timeout sends nothing. steer=true uses the same adjustment operation as Desktop: native steering where supported, otherwise stop and resend; an idle Thread starts a new Turn. steer=true and interrupt=true are mutually exclusive. An interrupt preserves existing watches and suppresses the temporary stop notification. watch=true watches after sending and defaults to this client's event log (events_poll or SSE). Returns watch in the same shape as delegate_start, including notRegistered if registration fails after a successful send.",
+      "Start a new Turn. Without interrupt=true, steer=true or mailbox=true, a busy Thread returns THREAD_BUSY and the message is not kept. mailbox=true keeps the message for a busy Thread (up to 50 pending messages and 256 KiB UTF-8 total per recipient, returning MAILBOX_FULL when exceeded) and delivers everything waiting for it as one Turn once it is free; the result has delivery=started or delivery=mailbox, and for a kept message a requested watch is reported as afterDelivery and registered when the message is delivered. mailbox=true cannot be combined with interrupt or steer and is local only. interrupt=true cancels the active Turn and confirms idle before sending (30-second stop deadline); cancellation failure or timeout sends nothing. steer=true uses the same adjustment operation as Desktop: native steering where supported, otherwise stop and resend; an idle Thread starts a new Turn. steer=true and interrupt=true are mutually exclusive. An interrupt preserves existing watches and suppresses the temporary stop notification. watch=true watches after sending and defaults to this client's event log (events_poll or SSE). Otherwise watch has the same shape as delegate_start, including notRegistered if registration fails after a successful send.",
     inputSchema: {
       type: "object",
       properties: {
@@ -327,6 +335,10 @@ const TOOLS: Tool[] = [
           type: "boolean",
           description: "Adjust a running Turn; an idle Thread starts a new Turn",
         },
+        mailbox: {
+          type: "boolean",
+          description: "Keep the message for a busy Thread and deliver it when the Thread is free",
+        },
         watch: { type: "boolean", description: "Record an event when the Thread stops" },
         watchTimeoutMs: { ...integer("How long to watch; default 29 minutes"), minimum: 1 },
       },
@@ -337,7 +349,7 @@ const TOOLS: Tool[] = [
       body: {
         ...threadTarget(args),
         message: text(args, "message", true),
-        ...pick(args, ["interrupt", "steer", "watch", "watchTimeoutMs"]),
+        ...pick(args, ["interrupt", "steer", "mailbox", "watch", "watchTimeoutMs"]),
       },
     }),
   },
@@ -375,8 +387,58 @@ const TOOLS: Tool[] = [
     call: (args) => ({ route: "/v1/thread/cancel", body: threadTarget(args) }),
   },
   {
+    name: "thread_watch_all",
+    description:
+      "Watch a fixed list of Threads. Return a settled summary immediately if ready, otherwise append one summary event when all complete or a member needs attention.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        members: {
+          type: "array",
+          minItems: 1,
+          maxItems: 64,
+          items: {
+            type: "object",
+            properties: {
+              threadId: thread,
+              hostId: hostIdProp,
+              turnId: string("Optional exact Turn"),
+            },
+            required: ["threadId"],
+          },
+        },
+        requestId: string("Idempotency key for this receiver"),
+        timeoutMs: { ...integer("Positive timeout in milliseconds"), minimum: 1 },
+      },
+      required: ["members"],
+    },
+    call: (args) => ({
+      route: "/v1/thread/watch-all",
+      body: pick(args, ["members", "requestId", "timeoutMs"]),
+    }),
+  },
+  {
+    name: "thread_unwatch_all",
+    description: "Revoke an owned watch set. An in-flight summary may still arrive.",
+    inputSchema: setLookup,
+    call: (args) => ({
+      route: "/v1/thread/unwatch-all",
+      body: { watchSetId: text(args, "watchSetId", true) },
+    }),
+  },
+  {
+    name: "thread_watch_set",
+    description: "Read this client's current or recently settled watch set snapshot.",
+    inputSchema: setLookup,
+    call: (args) => ({
+      route: "/v1/thread/watch-set",
+      body: { watchSetId: text(args, "watchSetId", true) },
+    }),
+  },
+  {
     name: "thread_watch",
-    description: "Record one event for this client when the Thread stops or the watch expires.",
+    description:
+      "Record one event for this client when the Thread (local or paired remote-peer:<id>) stops or the watch expires.",
     inputSchema: {
       type: "object",
       properties: { thread, hostId: hostIdProp, timeoutMs: integer("Default 29 minutes") },
@@ -389,6 +451,16 @@ const TOOLS: Tool[] = [
         timeoutMs:
           bounded(args, "timeoutMs", DEFAULT_WATCH_TIMEOUT_MS, Number.MAX_SAFE_INTEGER) || 1,
       },
+    }),
+  },
+  {
+    name: "thread_unwatch",
+    description:
+      "Remove this client's watches, or only the one on thread, so no event is recorded for them. Watches already being reported are returned in inFlight.",
+    inputSchema: { type: "object", properties: { thread } },
+    call: (args) => ({
+      route: "/v1/thread/unwatch",
+      body: args.thread === undefined ? {} : threadTarget(args),
     }),
   },
   {

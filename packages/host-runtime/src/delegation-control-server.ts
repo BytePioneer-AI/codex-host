@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { sessionsRecycleParamsSchema } from "@codexhost/shared-contracts";
 
 import {
   attachCallerAuthContext,
@@ -13,17 +14,33 @@ import {
   type ThreadAnswerInput,
   type ThreadCancelInput,
   type ThreadListInput,
+  type ThreadMailInput,
   type ThreadSendInput,
   type ThreadReadInput,
   type ThreadWaitInput,
+  type ThreadUnwatchInput,
+  type ThreadWatchAllInput,
+  type WatchSetLookup,
   type ThreadWatchInput,
 } from "./delegation-types.js";
 import { verifyDelegationBearerToken } from "./bearer-token.js";
 import type { HostInventory } from "./host-inventory.js";
 import { validateThreadExportInput, type ThreadExportInput } from "./delegation-thread-export.js";
+import {
+  GROUP_CLI_LIST,
+  GROUP_CLI_MEMBER_REBIND,
+  GROUP_CLI_MEMBER_RESET,
+  GROUP_CLI_MEMORY_READ,
+  GROUP_CLI_MEMORY_UPDATE,
+  GROUP_CLI_POST,
+  GROUP_CLI_READ,
+  GROUP_CLI_RESET,
+  routeGroupCliRequest,
+} from "./group-cli.js";
 import { readThreadResultFile } from "./thread-result-file.js";
 import { validateReadOptions } from "./delegation-snapshot.js";
 import { startWithDelegationWorktree } from "./delegation-worktree.js";
+import { clientOrigin } from "./external-client-origin.js";
 import {
   isRemoteHostId,
   isRemotePeerHostId,
@@ -105,10 +122,7 @@ function watchStartedTurn(watches: DelegationWatchApi, input: ThreadWatchInput) 
   }));
 }
 
-function attachCallerAuth<T extends Record<string, unknown>>(
-  value: T,
-  callerAuth?: DelegationCallerAuthContext,
-): T {
+function attachCallerAuth<T extends object>(value: T, callerAuth?: DelegationCallerAuthContext): T {
   return attachCallerAuthContext(value, callerAuth);
 }
 
@@ -128,10 +142,43 @@ function normalizeThreadTargetBody(body: Record<string, unknown>): Record<string
   return next;
 }
 
-/** `delegate start --watch`: the Host-resolved parent is the notified Thread. */
+function normalizeLocalNotifyTarget(value: string): string {
+  if (value.startsWith("thread://")) {
+    const parsed = parseThreadReferenceInput(value);
+    if (isRemoteHostId(parsed.hostId)) {
+      throw new DelegationControlError(
+        "UNSUPPORTED",
+        "Cross-host notify target is not supported; notify target must be a local Thread or local client",
+      );
+    }
+    return parsed.threadId;
+  }
+  return value;
+}
+
+function resolveRemoteStartNotifyThreadId(
+  start: Record<string, unknown>,
+  callerAuth?: DelegationCallerAuthContext,
+): string {
+  if (typeof start.parentThreadId === "string" && start.parentThreadId.trim()) {
+    return start.parentThreadId;
+  }
+  if (callerAuth?.kind === "external-client") {
+    return clientOrigin(callerAuth.client);
+  }
+  if (callerAuth?.kind === "agent" && callerAuth.boundThreadId) {
+    return callerAuth.boundThreadId;
+  }
+  if (typeof start.callerThreadId === "string" && start.callerThreadId.trim()) {
+    return start.callerThreadId;
+  }
+  return "";
+}
+
+/** `delegate start --watch`: the Host-resolved parent (or local caller for remote starts) is the notified Thread. */
 async function startWithWatch(
   api: DelegationControlApi,
-  watches: DelegationWatchApi,
+  watches: DelegationWatchApi | undefined,
   body: Record<string, unknown>,
   callerAuth?: DelegationCallerAuthContext,
 ): Promise<unknown> {
@@ -139,11 +186,30 @@ async function startWithWatch(
   const result = await api.start(
     attachCallerAuth(start, callerAuth) as unknown as DelegationStartInput,
   );
-  const watch = await watchStartedTurn(watches, {
+  if (!watches) {
+    return {
+      ...result,
+      watch: { state: "notRegistered" as const, reason: "This Runtime does not support watches" },
+    };
+  }
+  const remoteHostId = isRemoteHostId(result.hostId) ? result.hostId : undefined;
+  const notifyThreadId = remoteHostId
+    ? resolveRemoteStartNotifyThreadId(start, callerAuth)
+    : (result.parentThreadId ?? "");
+  const remoteCallerThreadId =
+    typeof start.callerThreadId === "string" && start.callerThreadId
+      ? start.callerThreadId
+      : typeof start.parentThreadId === "string" && start.parentThreadId
+        ? start.parentThreadId
+        : undefined;
+  const watchInput: ThreadWatchInput = {
+    ...(remoteHostId ? { hostId: remoteHostId } : {}),
+    ...(remoteHostId && remoteCallerThreadId ? { callerThreadId: remoteCallerThreadId } : {}),
     threadId: result.threadId,
-    notifyThreadId: result.parentThreadId ?? "",
+    notifyThreadId,
     timeoutMs: watchTimeoutMs as number,
-  });
+  };
+  const watch = await watchStartedTurn(watches, attachCallerAuth(watchInput, callerAuth));
   return { ...result, watch };
 }
 
@@ -156,22 +222,70 @@ async function sendWithWatch(
 ): Promise<unknown> {
   const { watchTimeoutMs, notifyThreadId, ...send } = body;
   const result = await api.send(attachCallerAuth(send, callerAuth) as unknown as ThreadSendInput);
-  const watch = await watchStartedTurn(watches, {
+  const remoteHostId = isRemoteHostId(result.hostId) ? result.hostId : undefined;
+  const watchInput: ThreadWatchInput = {
+    ...(remoteHostId ? { hostId: remoteHostId } : {}),
+    ...(remoteHostId && typeof send.callerThreadId === "string"
+      ? { callerThreadId: send.callerThreadId }
+      : {}),
     threadId: result.threadId,
     notifyThreadId: (notifyThreadId ?? "") as string,
     timeoutMs: watchTimeoutMs as number,
-  });
+  };
+  const watch = await watchStartedTurn(watches, attachCallerAuth(watchInput, callerAuth));
   return { ...result, watch };
+}
+
+/**
+ * `thread send --mailbox` is local, like watches: only this route names its watch, from the
+ * notified Thread already resolved for the caller, so no other entry can choose a target.
+ */
+function sendToMailbox(
+  watches: DelegationWatchApi | undefined,
+  body: Record<string, unknown>,
+  callerAuth?: DelegationCallerAuthContext,
+): Promise<unknown> {
+  if (body.steer !== undefined || body.interrupt !== undefined)
+    throw new DelegationControlError(
+      "INVALID_ARGUMENT",
+      "mailbox cannot be combined with steer or interrupt",
+    );
+  if (isRemoteHostId(body.hostId as string | undefined))
+    throw new DelegationControlError("UNSUPPORTED", "Cross-host mailbox is not supported yet");
+  const { threadId, message, callerThreadId, watchTimeoutMs, notifyThreadId } = body;
+  const input = {
+    threadId,
+    message,
+    ...(callerThreadId !== undefined ? { callerThreadId } : {}),
+    ...(watchTimeoutMs !== undefined
+      ? { watch: { notifyThreadId: notifyThreadId ?? "", timeoutMs: watchTimeoutMs } }
+      : {}),
+  };
+  return watchApi(watches).mail(attachCallerAuth(input, callerAuth) as unknown as ThreadMailInput);
 }
 
 /** The delegation routes shared by the Host control server and the external client listener. */
 export async function routeDelegationRequest(
-  handlers: { api: DelegationControlApi; watchApi?: DelegationWatchApi; inventory?: HostInventory },
+  handlers: {
+    api: DelegationControlApi;
+    watchApi?: DelegationWatchApi;
+    inventory?: HostInventory;
+    environment?: NodeJS.ProcessEnv;
+  },
   route: string | undefined,
   body: Record<string, unknown>,
   callerAuth?: DelegationCallerAuthContext,
 ): Promise<unknown> {
   switch (route) {
+    case GROUP_CLI_LIST:
+    case GROUP_CLI_READ:
+    case GROUP_CLI_POST:
+    case GROUP_CLI_MEMBER_REBIND:
+    case GROUP_CLI_MEMBER_RESET:
+    case GROUP_CLI_RESET:
+    case GROUP_CLI_MEMORY_READ:
+    case GROUP_CLI_MEMORY_UPDATE:
+      return routeGroupCliRequest(handlers.api.groups, route, body, callerAuth);
     case "/v1/host/list":
       return handlers.api.listHosts ? handlers.api.listHosts() : { hosts: [] };
     case "/v1/host/info":
@@ -201,50 +315,98 @@ export async function routeDelegationRequest(
         attachCallerAuth(body, callerAuth) as unknown as HarnessInspectInput,
       );
     }
+    case "/v1/harness/recycle": {
+      const hostId = normalizeOptionalHostId(body.hostId);
+      const params = sessionsRecycleParamsSchema.safeParse(body);
+      if (!params.success) {
+        throw new DelegationControlError(
+          "INVALID_ARGUMENT",
+          "harnessId or refreshAccount is invalid",
+        );
+      }
+      if (!handlers.api.recycleHarness) {
+        throw new DelegationControlError(
+          "UNSUPPORTED",
+          "This Host Runtime does not support recycling idle Sessions",
+        );
+      }
+      const { harnessId, refreshAccount } = params.data;
+      return handlers.api.recycleHarness({
+        ...(harnessId !== undefined ? { harnessId } : {}),
+        ...(refreshAccount !== undefined ? { refreshAccount } : {}),
+        ...(hostId ? { hostId } : {}),
+      });
+    }
+    case "/v1/harness/accounts": {
+      const hostId = normalizeOptionalHostId(body.hostId);
+      if (
+        (body.harnessId !== undefined && (typeof body.harnessId !== "string" || !body.harnessId)) ||
+        (body.refresh !== undefined && typeof body.refresh !== "boolean")
+      ) {
+        throw new DelegationControlError("INVALID_ARGUMENT", "harnessId or refresh is invalid");
+      }
+      if (!handlers.api.listHarnessAccounts) {
+        throw new DelegationControlError(
+          "UNSUPPORTED",
+          "This Host Runtime does not support listing Harness Accounts",
+        );
+      }
+      return handlers.api.listHarnessAccounts({
+        ...(typeof body.harnessId === "string" ? { harnessId: body.harnessId } : {}),
+        ...(typeof body.refresh === "boolean" ? { refresh: body.refresh } : {}),
+        ...(hostId ? { hostId } : {}),
+      });
+    }
     case "/v1/delegate/start": {
       const hostId = normalizeOptionalHostId(body.hostId);
       if (isRemoteHostId(hostId)) {
-        if (body.watchTimeoutMs !== undefined) {
+        if (body.watchTimeoutMs !== undefined && !isRemotePeerHostId(hostId)) {
           throw new DelegationControlError(
             "UNSUPPORTED",
-            "Cross-host thread watch is not supported yet",
+            "Cross-host thread watch is only supported for paired remote-peer:<id> Hosts",
           );
         }
-        return handlers.api.start(
-          attachCallerAuth(body, callerAuth) as unknown as DelegationStartInput,
-        );
+        return body.watchTimeoutMs === undefined
+          ? handlers.api.start(
+              attachCallerAuth(body, callerAuth) as unknown as DelegationStartInput,
+            )
+          : startWithWatch(handlers.api, handlers.watchApi, body, callerAuth);
       }
+      const dispatch = (input: Record<string, unknown>) =>
+        input.watchTimeoutMs === undefined
+          ? handlers.api.start(
+              attachCallerAuth(input, callerAuth) as unknown as DelegationStartInput,
+            )
+          : startWithWatch(handlers.api, handlers.watchApi, input, callerAuth);
+      // The Host must resolve a Role before it can create the worktree.
+      if (body.roleSlug !== undefined) return dispatch(body);
       const { worktree, base, ...start } = body;
       return startWithDelegationWorktree(
         {
           cwd: start.cwd as string | undefined,
           branch: worktree as string | undefined,
           base: base as string | undefined,
+          environment: handlers.environment,
         },
-        (cwd) => {
-          const input: Record<string, unknown> = {
-            ...start,
-            ...(cwd !== undefined ? { cwd } : {}),
-          };
-          return input.watchTimeoutMs === undefined
-            ? handlers.api.start(
-                attachCallerAuth(input, callerAuth) as unknown as DelegationStartInput,
-              )
-            : startWithWatch(handlers.api, watchApi(handlers.watchApi), input, callerAuth);
-        },
+        (cwd) => dispatch({ ...start, ...(cwd !== undefined ? { cwd } : {}) }),
       );
     }
     case "/v1/thread/send": {
       const normalized = normalizeThreadTargetBody(body);
       if (
         isRemoteHostId(normalized.hostId as string | undefined) &&
+        !isRemotePeerHostId(normalized.hostId as string | undefined) &&
         normalized.watchTimeoutMs !== undefined
       ) {
         throw new DelegationControlError(
           "UNSUPPORTED",
-          "Cross-host thread watch is not supported yet",
+          "Cross-host thread watch is only supported for paired remote-peer:<id> Hosts",
         );
       }
+      if (normalized.mailbox !== undefined && typeof normalized.mailbox !== "boolean")
+        throw new DelegationControlError("INVALID_ARGUMENT", "mailbox must be a boolean");
+      if (normalized.mailbox === true)
+        return sendToMailbox(handlers.watchApi, normalized, callerAuth);
       return normalized.watchTimeoutMs === undefined
         ? handlers.api.send(attachCallerAuth(normalized, callerAuth) as unknown as ThreadSendInput)
         : sendWithWatch(handlers.api, watchApi(handlers.watchApi), normalized, callerAuth);
@@ -296,18 +458,53 @@ export async function routeDelegationRequest(
         attachCallerAuth(normalized, callerAuth) as unknown as ThreadAnswerInput,
       );
     }
+    case "/v1/thread/watch-all": {
+      if (!handlers.watchApi?.watchAll)
+        throw new DelegationControlError("UNSUPPORTED", "Runtime does not support watch sets");
+      return handlers.watchApi.watchAll(
+        attachCallerAuth(body, callerAuth) as unknown as ThreadWatchAllInput,
+      );
+    }
+    case "/v1/thread/unwatch-all":
+    case "/v1/thread/watch-set": {
+      if (typeof body.watchSetId !== "string" || !body.watchSetId.trim())
+        throw new DelegationControlError("INVALID_ARGUMENT", "watchSetId is required");
+      const method = route === "/v1/thread/watch-set" ? "getWatchSetSnapshot" : "unwatchAll";
+      const api = handlers.watchApi;
+      if (!api?.[method])
+        throw new DelegationControlError("UNSUPPORTED", "Runtime does not support watch sets");
+      return api[method]!(attachCallerAuth(body, callerAuth) as unknown as WatchSetLookup);
+    }
     case "/v1/thread/watch": {
       const normalized = normalizeThreadTargetBody(body);
+      if (
+        isRemoteHostId(normalized.hostId as string | undefined) &&
+        !isRemotePeerHostId(normalized.hostId as string | undefined)
+      ) {
+        throw new DelegationControlError(
+          "UNSUPPORTED",
+          "Cross-host thread watch is only supported for paired remote-peer:<id> Hosts",
+        );
+      }
+      if (typeof normalized.notifyThreadId === "string") {
+        normalized.notifyThreadId = normalizeLocalNotifyTarget(normalized.notifyThreadId);
+      }
+      return watchApi(handlers.watchApi).watch(
+        attachCallerAuth(normalized, callerAuth) as unknown as ThreadWatchInput,
+      );
+    }
+    case "/v1/thread/watches":
+      return watchApi(handlers.watchApi).watches(attachCallerAuth(body, callerAuth));
+    case "/v1/thread/unwatch": {
+      const normalized = body.threadId === undefined ? body : normalizeThreadTargetBody(body);
       if (isRemoteHostId(normalized.hostId as string | undefined)) {
         throw new DelegationControlError(
           "UNSUPPORTED",
           "Cross-host thread watch is not supported yet",
         );
       }
-      return watchApi(handlers.watchApi).watch(normalized as unknown as ThreadWatchInput);
+      return watchApi(handlers.watchApi).unwatch(normalized as unknown as ThreadUnwatchInput);
     }
-    case "/v1/thread/watches":
-      return watchApi(handlers.watchApi).watches();
     case "/v1/thread/list": {
       normalizeOptionalHostId(body.hostId);
       return handlers.api.list(attachCallerAuth(body, callerAuth) as unknown as ThreadListInput);
@@ -322,6 +519,7 @@ export async function startDelegationControlServer(input: {
   api: DelegationControlApi;
   watchApi?: DelegationWatchApi;
   inventory?: HostInventory;
+  environment?: NodeJS.ProcessEnv;
 }): Promise<DelegationControlServer> {
   const server = createServer((request, response) => {
     void (async () => {

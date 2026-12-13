@@ -2,9 +2,14 @@
 import { useRef, useState } from "react";
 import {
   Button,
+  IconEditOutlineRegular,
   IconEllipsisOutlineRegular,
+  IconNewChatOutlineRegular,
+  IconProjectAddOutlineRegular,
+  IconTrashOutlineRegular,
   Menu,
   Modal,
+  Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { HostObservable, InjectFace, PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type {
@@ -36,10 +41,12 @@ type ManageProps = PropsLocale<"workspace"> & InjectFace<ThreadSectionManageInje
 export function ThreadSectionActions({
   section,
   request,
+  onAddProject,
   t,
 }: Pick<ManageProps, "t"> & {
   section: WorkspaceThreadSection;
   request: (request: ThreadSectionManageRequest) => void;
+  onAddProject?: (sectionId: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const label = t("actions.section.aria", { name: section.name });
@@ -48,11 +55,30 @@ export function ThreadSectionActions({
       open={open}
       onClose={() => setOpen(false)}
       items={[
-        { id: "rename", label: t("section.rename.title") },
-        { id: "delete", label: t("section.delete.title") },
+        ...(onAddProject
+          ? [
+              {
+                id: "add-project",
+                label: t("section.addProject"),
+                icon: <IconProjectAddOutlineRegular />,
+              },
+              { type: "separator" as const, id: "add-project-separator" },
+            ]
+          : []),
+        { id: "rename", label: t("section.rename.title"), icon: <IconEditOutlineRegular /> },
+        {
+          id: "delete",
+          label: t("section.delete.title"),
+          icon: <IconTrashOutlineRegular />,
+          danger: true,
+        },
       ]}
       onSelect={(id) => {
         setOpen(false);
+        if (id === "add-project") {
+          onAddProject?.(section.id);
+          return;
+        }
         if (id === "rename" || id === "delete") request({ mode: id, section });
       }}
       align="end"
@@ -71,6 +97,34 @@ export function ThreadSectionActions({
         </button>
       }
     />
+  );
+}
+
+/**
+ * Direct quick-action button beside a custom section's "..." menu, mirroring a
+ * project row's New session button: starts a new projectless conversation
+ * targeted at this section with a single click.
+ */
+export function ThreadSectionNewSessionButton({
+  section,
+  onStart,
+  t,
+}: Pick<ManageProps, "t"> & {
+  section: WorkspaceThreadSection;
+  onStart: (sectionId: string) => void;
+}) {
+  const ariaLabel = t("actions.newSession.aria", { name: section.name });
+  return (
+    <Tooltip label={t("actions.newSession")} portal delayMs={500}>
+      <button
+        type="button"
+        className={`${css.iconButton} ${css.sectionNewSessionButton}`}
+        aria-label={ariaLabel}
+        onClick={() => onStart(section.id)}
+      >
+        <IconNewChatOutlineRegular size={16} />
+      </button>
+    </Tooltip>
   );
 }
 

@@ -26,17 +26,30 @@ import { IconDataOutlineRegular } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ModelDirectoryState } from "./directory.ts";
 import { resolveHandoffPoint } from "./handoff.ts";
 import { ModelDirectoryResolver } from "./service.ts";
-import type { HarnessHandoffControl, ModelSelectInjected } from "./slots.ts";
+import type { HarnessHandoffControl, ModelSelectInjected, RoleSelectionControl } from "./slots.ts";
+import type { AgentRoleState } from "./roles.ts";
 import { ModelControls } from "./ModelControls.tsx";
 import { en, zh, type ModelKey } from "./locales.ts";
 import { orderModelProviders } from "./provider-order.ts";
 import { isModelRoute, modelRowSelection } from "./fast-model.ts";
+import type { ThreadRoleSnapshot } from "@codexhost/shared-contracts";
 
 export { ModelDirectory } from "./directory.ts";
 export type { ModelDirectoryState } from "./directory.ts";
 export { ModelDirectoryResolver } from "./service.ts";
 export type { ModelSelectInjected } from "./slots.ts";
 export type { ModelKey } from "./locales.ts";
+export { AgentRoleStore, RoleRequestError, roleModelSelection } from "./roles.ts";
+export type { AgentRole, AgentRoleState, SaveAgentRoleInput } from "./roles.ts";
+
+declare module "@deepseek-ai/dsh-session-projection/types" {
+  interface SessionProjectionMap {
+    /** Role a blank draft is bound to; its first message creates a Role Thread. */
+    draftRoleSlug: string | null;
+    /** Frozen Role identity of a Role-created or `@role`-delegated Thread. */
+    roleSnapshot: ThreadRoleSnapshot | null;
+  }
+}
 
 declare module "@deepseek-ai/dsh-client-ui-slots" {
   interface LocaleNamespaceMap {
@@ -153,6 +166,76 @@ function focusWebConnectionsAgent(agentId: string): void {
   win.__codexhostWebSettingsV1?.focusConnectionsAgent?.(agentId);
 }
 
+const REMOTE_PEER_HOST_ID_PREFIX = "remote-peer:";
+const EMPTY_REMOTE_ROLE_STATE: AgentRoleState = { roles: [], status: "idle", error: null };
+
+function createRemoteRoleControl(
+  models: ModelDirectoryResolver,
+  sessions: ClientContext["sessions"],
+  sessionId: Parameters<ModelDirectoryResolver["directoryFor"]>[0],
+): RoleSelectionControl {
+  const remoteHost = () =>
+    sessions.list.getSnapshot().byId[sessionId]?.projectionValues?.remoteHost;
+  const peerHostId = (): string | undefined => {
+    const hostId = remoteHost()?.hostId;
+    return hostId !== undefined && hostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX)
+      ? hostId
+      : undefined;
+  };
+  return {
+    store: {
+      getSnapshot: () => {
+        const hostId = peerHostId();
+        return hostId === undefined
+          ? EMPTY_REMOTE_ROLE_STATE
+          : models.rolesForHost(hostId).store.getSnapshot();
+      },
+      subscribe: (listener) => {
+        let activeHostId = peerHostId();
+        let stopRoleStore =
+          activeHostId === undefined
+            ? undefined
+            : models.rolesForHost(activeHostId).store.subscribe(listener);
+        const stopSessions = sessions.list.subscribe(() => {
+          const nextHostId = peerHostId();
+          if (nextHostId === activeHostId) return;
+          stopRoleStore?.();
+          activeHostId = nextHostId;
+          stopRoleStore =
+            activeHostId === undefined
+              ? undefined
+              : models.rolesForHost(activeHostId).store.subscribe(listener);
+          listener();
+        });
+        return () => {
+          stopSessions();
+          stopRoleStore?.();
+        };
+      },
+    },
+    load: (retryError = false) => {
+      const host = remoteHost();
+      const hostId = host?.hostId;
+      if (
+        hostId === undefined ||
+        !hostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX) ||
+        host?.state === "disconnected"
+      ) {
+        return;
+      }
+      void models
+        .rolesForHost(hostId)
+        .load(retryError)
+        .catch(() => {
+          /* surfaced on the store */
+        });
+    },
+    subscribe: (listener: () => void) => sessions.list.subscribe(listener),
+    getDraftRoleSlug: () =>
+      sessions.list.getSnapshot().byId[sessionId]?.projectionValues?.draftRoleSlug ?? null,
+  };
+}
+
 /** Dictionary namespace owned by this plugin. */
 const NS = "model";
 
@@ -244,6 +327,9 @@ export function apply(ctx: ClientContext): void {
               subscribe: (listener: () => void) => sessions.list.subscribe(listener),
               getHostId: () =>
                 sessions.list.getSnapshot().byId[sessionId]?.projectionValues?.remoteHost?.hostId,
+              getHostOnline: () =>
+                sessions.list.getSnapshot().byId[sessionId]?.projectionValues?.remoteHost?.state !==
+                "disconnected",
             };
             const handoff: HarnessHandoffControl = {
               subscribe: (listener) => {
@@ -300,10 +386,34 @@ export function apply(ctx: ClientContext): void {
                   });
               },
               ...(available && !isRemote
-                ? { refreshModels: (harnessId) => models.refreshModels(harnessId) }
+                ? { refreshModels: (harnessId) => models.refreshModels(harnessId, sessionId) }
                 : {}),
-              select: (selection: ModelSelection) =>
-                available ? directory.select(selection) : Promise.resolve(undefined),
+              select: (selection: ModelSelection, roleSlug?: string | null) =>
+                available ? directory.select(selection, roleSlug) : Promise.resolve(undefined),
+              roleSnapshot: {
+                subscribe: iconHost.subscribe,
+                getRoleSnapshot: () =>
+                  sessions.list.getSnapshot().byId[sessionId]?.projectionValues?.roleSnapshot ??
+                  null,
+              },
+              ...(available
+                ? {
+                    roles: isRemote
+                      ? createRemoteRoleControl(models, sessions, sessionId)
+                      : {
+                          store: models.roles.store,
+                          load: (retryError = false) => {
+                            void models.roles.load(retryError).catch(() => {
+                              /* surfaced on the store */
+                            });
+                          },
+                          subscribe: (listener: () => void) => sessions.list.subscribe(listener),
+                          getDraftRoleSlug: () =>
+                            sessions.list.getSnapshot().byId[sessionId]?.projectionValues
+                              ?.draftRoleSlug ?? null,
+                        },
+                  }
+                : {}),
               setFavorite: (provider, modelId, enabled) =>
                 models.setFavorite(provider, modelId, enabled),
             };

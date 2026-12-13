@@ -41,6 +41,7 @@ import {
   type HarnessSessionCapabilities,
   type HarnessSessionImportCapability,
   type HarnessSessionState,
+  type HarnessSubagentCapability,
   type HostAgentMessageItem,
   type HostApprovalInteraction,
   type HostCommand,
@@ -83,6 +84,7 @@ import {
   nativeCheckpointRefSchema,
   nativeSessionRefSchema,
   nativeTurnRefSchema,
+  type AccountBalanceSnapshot,
   type AccountCreditsSnapshot,
   type HarnessAccountSnapshot,
   type HarnessId,
@@ -95,6 +97,10 @@ import {
 } from "@codexhost/shared-contracts";
 
 import { ClaudeBackgroundOccupancy } from "./background-occupancy.js";
+import {
+  probeClaudeCustomProviderAccounts,
+  type ClaudeCustomProviderAccountsProbeResult,
+} from "./custom-provider-quota.js";
 import { ClaudeUltracodeUnavailableError, claudeUltracodeFailure } from "./ultracode.js";
 import { ClaudeSessionImportIndex } from "./claude-session-import.js";
 import { SessionImportScope } from "@codexhost/harness-adapter/session-import";
@@ -110,6 +116,7 @@ import {
 import { claudeTranscriptItemId } from "./item-identity.js";
 import { readClaudeTranscript } from "./claude-transcript.js";
 import { readClaudeQueuedCommand } from "./claude-queued-command.js";
+import { withCloseFailureDetail } from "./close-diagnostics.js";
 import {
   CLAUDE_DEFAULT_MODEL_REF,
   claudeModelValue,
@@ -126,6 +133,7 @@ import {
   type ClaudePermissionMode,
 } from "./permission-modes.js";
 import { ClaudeSdkModelInspector, ClaudeSdkTransport } from "./sdk-transport.js";
+import { DEFAULT_WINDOWS_CLOSE_TIMEOUT_MS } from "./process-fence.js";
 import {
   CLAUDE_DEFAULT_THINKING_OPTION_ID,
   CLAUDE_THINKING_OPTIONS,
@@ -341,6 +349,10 @@ function parseClaudeHarnessCommand(
   }
   return { ok: true, value: { id: "claude.compact", text: customInstructions } };
 }
+/**
+ * Unix closes converge on signals; Windows `taskkill /T /F` on a loaded machine needs far longer
+ * than 7s and still has to fit the Host ExternalThreadIdleRelease 60s budget.
+ */
 const DEFAULT_CLOSE_TIMEOUT_MS = 7_000;
 const DEFAULT_CANCEL_TIMEOUT_MS = 2_000;
 const DEFAULT_TOOL_OUTPUT_LIMIT = 64_000;
@@ -705,12 +717,15 @@ class ClaudeHarnessSession implements HarnessSession {
   readonly #channel = new HarnessOutputChannel<HarnessOutput>();
   readonly #cancelTimeoutMs: number;
   readonly #closeTimeoutMs: number;
+  readonly #closeBudgetMs: number;
   readonly #createTransport: ClaudeAdapterDependencies["createTransport"];
   readonly #bypassPermissionsAvailable: boolean;
   readonly #cwd: string;
   readonly #nativeRef: NativeSessionRef;
   readonly #onClosed: () => void;
-  readonly #onPlanLimitObserved: (planLimit: ClaudePlanLimitEvent) => ClaudePlanLimitEvent | null;
+  readonly #onPlanLimitObserved: (
+    planLimit: ClaudePlanLimitEvent,
+  ) => { planLimit: ClaudePlanLimitEvent; replace: boolean } | null;
   #openMode: "create" | "resume";
   readonly #pendingSessions: ClaudePendingSessions;
   #pendingClaimed = false;
@@ -745,6 +760,7 @@ class ClaudeHarnessSession implements HarnessSession {
   #hardCancelTask: Promise<void> | null = null;
   #usageGeneration = 0;
   #latestUsage: HostUsage | null = null;
+  #latestUsageTurnId: TurnStartCommand["turnId"] | undefined;
   #lastAssistantResponseAtUnix: number | undefined;
   #promptCacheTtlSeconds: ClaudePromptCacheTtlSeconds | undefined;
   #accountCreditsSupported: boolean;
@@ -757,6 +773,8 @@ class ClaudeHarnessSession implements HarnessSession {
   #contextRefreshWake: (() => void) | null = null;
   #contextUsageFreshUntilMs = 0;
   #contextUsageCooldownUntilMs = 0;
+  #contextSummaryCooldownUntilMs = 0;
+  #resumedSession: boolean;
   #requestUsageBoundary = 0;
   #autonomousOrdinal = 0;
   /** The Host Turn that receives the native Segment Claude started on its own. */
@@ -770,7 +788,9 @@ class ClaudeHarnessSession implements HarnessSession {
     dependencies: ClaudeAdapterDependencies,
     closeTimeoutMs: number,
     onClosed: () => void,
-    onPlanLimitObserved: (planLimit: ClaudePlanLimitEvent) => ClaudePlanLimitEvent | null,
+    onPlanLimitObserved: (
+      planLimit: ClaudePlanLimitEvent,
+    ) => { planLimit: ClaudePlanLimitEvent; replace: boolean } | null,
     options: {
       environment?: NodeJS.ProcessEnv;
       bypassPermissionsAvailable: boolean;
@@ -785,6 +805,8 @@ class ClaudeHarnessSession implements HarnessSession {
       modelCatalog: () => HarnessModelCatalog | undefined;
       toolOutputLimit: number;
       cancelTimeoutMs: number;
+      /** Shutdown budget: wider than the wait for transcript writes on Windows. */
+      closeBudgetMs: number;
       continuationQuiescenceMs: number;
       /** Native requests already in the transcript, replayed for Host usage metering. */
       usageHistory: {
@@ -817,9 +839,11 @@ class ClaudeHarnessSession implements HarnessSession {
     this.#readSessionMessages = dependencies.readSessionMessages;
     this.#cancelTimeoutMs = options.cancelTimeoutMs;
     this.#closeTimeoutMs = closeTimeoutMs;
+    this.#closeBudgetMs = options.closeBudgetMs;
     this.#onClosed = onClosed;
     this.#onPlanLimitObserved = onPlanLimitObserved;
     this.#openMode = options.openMode;
+    this.#resumedSession = options.openMode === "resume";
     this.#requestedModel = options.requestedModel;
     this.#requestedPermissionModeId = options.requestedPermissionModeId;
     this.#modelCatalog = options.modelCatalog;
@@ -1093,6 +1117,7 @@ class ClaudeHarnessSession implements HarnessSession {
     this.#usageGeneration += 1;
     this.#contextUsageFreshUntilMs = 0;
     this.#contextUsageCooldownUntilMs = 0;
+    this.#contextSummaryCooldownUntilMs = 0;
     let resolveCompletion = (): void => undefined;
     const completion = new Promise<void>((resolve) => {
       resolveCompletion = resolve;
@@ -1299,6 +1324,7 @@ class ClaudeHarnessSession implements HarnessSession {
     this.#usageGeneration += 1;
     this.#contextUsageFreshUntilMs = 0;
     this.#contextUsageCooldownUntilMs = 0;
+    this.#contextSummaryCooldownUntilMs = 0;
     let resolveCompletion = (): void => undefined;
     const completion = new Promise<void>((resolve) => {
       resolveCompletion = resolve;
@@ -1484,6 +1510,7 @@ class ClaudeHarnessSession implements HarnessSession {
     this.#usageGeneration += 1;
     this.#contextUsageFreshUntilMs = 0;
     this.#contextUsageCooldownUntilMs = 0;
+    this.#contextSummaryCooldownUntilMs = 0;
     let resolveConfiguration = (): void => undefined;
     this.#configurationTask = new Promise<void>((resolve) => {
       resolveConfiguration = resolve;
@@ -1563,6 +1590,7 @@ class ClaudeHarnessSession implements HarnessSession {
     this.#usageGeneration += 1;
     this.#contextUsageFreshUntilMs = 0;
     this.#contextUsageCooldownUntilMs = 0;
+    this.#contextSummaryCooldownUntilMs = 0;
     let resolveConfiguration = (): void => undefined;
     this.#configurationTask = new Promise<void>((resolve) => {
       resolveConfiguration = resolve;
@@ -1643,6 +1671,7 @@ class ClaudeHarnessSession implements HarnessSession {
     this.#usageGeneration += 1;
     this.#contextUsageFreshUntilMs = 0;
     this.#contextUsageCooldownUntilMs = 0;
+    this.#contextSummaryCooldownUntilMs = 0;
     let resolveConfiguration = (): void => undefined;
     this.#configurationTask = new Promise<void>((resolve) => {
       resolveConfiguration = resolve;
@@ -1917,6 +1946,7 @@ class ClaudeHarnessSession implements HarnessSession {
       this.#usageGeneration += 1;
       this.#contextUsageFreshUntilMs = 0;
       this.#contextUsageCooldownUntilMs = 0;
+      this.#contextSummaryCooldownUntilMs = 0;
       this.#contextRefreshPending = null;
       this.#requestUsageBoundary += 1;
       this.#contextRefreshWake?.();
@@ -1925,9 +1955,23 @@ class ClaudeHarnessSession implements HarnessSession {
       this.#clearContinuationQuiescence();
     }
     const failures: unknown[] = [];
+    // Windows closes are one bounded budget with a little headroom over the Transport's own, so the
+    // Transport's specific failure surfaces instead of a generic timeout here. Per-stage guards
+    // would multiply 45s past the Host ExternalThreadIdleRelease 60s budget; Unix keeps its backstop.
+    // Proportional headroom: a fixed 2s would swamp an explicit short timeout while still giving the
+    // default Windows budget room for the Transport's own failure to surface instead of a generic one.
+    const settleDeadline =
+      process.platform === "win32"
+        ? Date.now() + this.#closeBudgetMs + Math.min(2_000, this.#closeBudgetMs)
+        : null;
     const settle = async (task: Promise<unknown> | undefined): Promise<void> => {
       if (!task) return;
-      const timeout = rejectAfter(this.#closeTimeoutMs * 4, "Claude Code Session close timed out");
+      const timeout = rejectAfter(
+        settleDeadline === null
+          ? this.#closeBudgetMs * 4
+          : Math.max(1, settleDeadline - Date.now()),
+        "Claude Code Session close timed out",
+      );
       try {
         await Promise.race([task, timeout.promise]);
       } catch (error) {
@@ -1956,7 +2000,12 @@ class ClaudeHarnessSession implements HarnessSession {
       this.#channel.end();
     }
     if (failures.length > 0)
-      throw new AggregateError(failures, "Claude Code Session could not stop safely");
+      throw new AggregateError(
+        failures,
+        // The summary stays first for Host diagnostics and existing callers; the concrete reason
+        // follows it so a blocked Thread reports why shutdown could not be confirmed.
+        withCloseFailureDetail("Claude Code Session could not stop safely", failures),
+      );
     this.#phase = "closed";
     this.#onClosed();
   }
@@ -2851,6 +2900,7 @@ class ClaudeHarnessSession implements HarnessSession {
           return;
         }
         if (context === null) continue;
+        this.#contextSummaryCooldownUntilMs = 0;
         if (request.detail === "full") {
           this.#contextUsageFreshUntilMs = Date.now() + CONTEXT_USAGE_TTL_MS;
           this.#contextUsageCooldownUntilMs = 0;
@@ -2868,12 +2918,15 @@ class ClaudeHarnessSession implements HarnessSession {
       }
     }
     if (
-      request.detail === "full" &&
       this.#phase === "open" &&
       this.#transport === request.transport &&
       this.#usageGeneration === request.generation
     ) {
-      this.#contextUsageCooldownUntilMs = Date.now() + CONTEXT_USAGE_FAILURE_COOLDOWN_MS;
+      if (request.detail === "full") {
+        this.#contextUsageCooldownUntilMs = Date.now() + CONTEXT_USAGE_FAILURE_COOLDOWN_MS;
+      } else {
+        this.#contextSummaryCooldownUntilMs = Date.now() + CONTEXT_USAGE_FAILURE_COOLDOWN_MS;
+      }
     }
   }
 
@@ -2977,6 +3030,18 @@ class ClaudeHarnessSession implements HarnessSession {
       },
       active.command.turnId,
     );
+    // A resumed Session does not know its effective context window until a Turn
+    // completes; query the lightweight native summary once on the first live
+    // request so the Context ring appears during long resumed Turns too.
+    if (
+      this.#resumedSession &&
+      promptTokens > 0 &&
+      contextWindowTokens === undefined &&
+      this.#transport &&
+      Date.now() >= this.#contextSummaryCooldownUntilMs
+    ) {
+      this.#requestContextUsage(this.#transport, active.command.turnId, [0], "summary");
+    }
   }
 
   #applyResultUsage(
@@ -3050,7 +3115,9 @@ class ClaudeHarnessSession implements HarnessSession {
    */
   #handlePlanLimit(planLimit: ClaudePlanLimitEvent): void {
     const effective = this.#onPlanLimitObserved(planLimit);
-    if (effective) this.publishPlanLimit(effective);
+    if (!effective) return;
+    if (effective.replace) this.replacePlanLimit(effective.planLimit);
+    else this.publishPlanLimit(effective.planLimit);
   }
 
   #observePromptCacheTtl(ttlSeconds: ClaudePromptCacheTtlSeconds): void {
@@ -3093,6 +3160,45 @@ class ClaudeHarnessSession implements HarnessSession {
   }
 
   /**
+   * Replace all plan-limit fields on `#latestUsage`, clearing removed windows
+   * when custom Provider quota changes or expires while preserving other usage.
+   */
+  replacePlanLimit(planLimit: ClaudePlanLimitEvent | null): void {
+    if (this.#phase !== "open") return;
+    const {
+      planFiveHourUsedPercent: _fiveHourUsed,
+      planFiveHourResetsAtUnix: _fiveHourReset,
+      planSevenDayUsedPercent: _sevenDayUsed,
+      planSevenDayResetsAtUnix: _sevenDayReset,
+      ...base
+    } = this.#latestUsage ?? {};
+    const next: Partial<HostUsage> = { ...base };
+    if (planLimit?.fiveHour) {
+      next.planFiveHourUsedPercent = planLimit.fiveHour.utilizationPercent;
+      if (planLimit.fiveHour.resetsAtUnix !== undefined) {
+        next.planFiveHourResetsAtUnix = planLimit.fiveHour.resetsAtUnix;
+      }
+    }
+    if (planLimit?.sevenDay) {
+      next.planSevenDayUsedPercent = planLimit.sevenDay.utilizationPercent;
+      if (planLimit.sevenDay.resetsAtUnix !== undefined) {
+        next.planSevenDayResetsAtUnix = planLimit.sevenDay.resetsAtUnix;
+      }
+    }
+    if (Object.keys(next).length === 0) {
+      if (this.#latestUsage !== null) this.#publishUsage(null, this.#active?.command.turnId);
+      return;
+    }
+    let usage: HostUsage;
+    try {
+      usage = parseHostUsage(next);
+    } catch {
+      return;
+    }
+    this.#publishUsage(usage, this.#active?.command.turnId);
+  }
+
+  /**
    * Every Usage observation replaces `#latestUsage` in full: unaffected fields
    * from the prior snapshot are carried forward, never cleared by an
    * incomplete new observation.
@@ -3108,18 +3214,12 @@ class ClaudeHarnessSession implements HarnessSession {
     } catch {
       return;
     }
-    if (this.#latestUsage) {
-      const latestKeys = Object.keys(this.#latestUsage);
-      const nextKeys = Object.keys(usage);
-      if (
-        latestKeys.length === nextKeys.length &&
-        nextKeys.every(
-          (key) => this.#latestUsage?.[key as keyof HostUsage] === usage[key as keyof HostUsage],
-        )
-      ) {
-        return;
-      }
-    }
+    this.#publishUsage(usage, turnId);
+  }
+
+  #publishUsage(usage: HostUsage | null, turnId: TurnStartCommand["turnId"] | undefined): void {
+    if (this.#latestUsageTurnId === turnId && isDeepStrictEqual(this.#latestUsage, usage)) return;
+    this.#latestUsageTurnId = usage === null ? undefined : turnId;
     this.#latestUsage = usage;
     this.#event({
       type: "session.usage.changed",
@@ -3316,6 +3416,7 @@ class ClaudeHarnessSession implements HarnessSession {
           if (this.#phase !== "open" || this.#active !== active) return;
           this.#transport = null;
           this.#openMode = "resume";
+          this.#resumedSession = true;
           this.#finish(active, { status: "cancelled", reason: "Cancelled by user" });
         },
         () => this.#fault(faultError(), false),
@@ -3331,6 +3432,7 @@ class ClaudeHarnessSession implements HarnessSession {
     this.#usageGeneration += 1;
     this.#contextUsageFreshUntilMs = 0;
     this.#contextUsageCooldownUntilMs = 0;
+    this.#contextSummaryCooldownUntilMs = 0;
     this.#contextRefreshPending = null;
     this.#requestUsageBoundary += 1;
     this.#contextRefreshWake?.();
@@ -3350,6 +3452,9 @@ class ClaudeHarnessSession implements HarnessSession {
     this.#channel.emit({ kind: "event", event });
   }
 }
+
+const CUSTOM_PROVIDER_REFRESH_INTERVAL_MS = 60_000;
+const CUSTOM_PROVIDER_TRANSIENT_RETRY_MS = 15_000;
 
 export class ClaudeCodeAdapter implements HarnessAdapter {
   readonly normalizeStoredModelRef = normalizeStoredClaudeModelRef;
@@ -3446,12 +3551,9 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
     }
   }
 
-  readonly subagents = {
-    readSnapshot: async (input: {
-      parent: NativeSessionRef;
-      nativeSubagentId: string;
-      cwd: string;
-    }): Promise<HarnessResult<HostThreadSnapshot>> => {
+  readonly subagents: HarnessSubagentCapability = {
+    supportsAvailableOnly: true,
+    readSnapshot: async (input) => {
       if (input.parent.harnessId !== this.harnessId || input.nativeSubagentId.trim().length === 0) {
         return {
           ok: false,
@@ -3497,6 +3599,7 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
   };
   readonly #cancelTimeoutMs: number;
   readonly #closeTimeoutMs: number;
+  readonly #closeBudgetMs: number;
   readonly #dependencies: ClaudeAdapterDependencies;
   readonly #environment: NodeJS.ProcessEnv;
   readonly #importIndex: ClaudeSessionImportIndex;
@@ -3514,13 +3617,23 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
   readonly #inspectionTasks = new Set<Promise<HarnessInspection>>();
   readonly #inspectors = new Set<ClaudeModelInspector>();
   readonly #sessions = new Set<ClaudeHarnessSession>();
+  readonly #abortController = new AbortController();
   #closePromise: Promise<void> | null = null;
   #latestPlanLimit: ClaudePlanLimitEvent | null = null;
   // Seeded once on cold start (or by the first passive push / explicit account inspection);
   // runtime usage refreshes rely on passive `rate_limit_event` pushes without spawning probes.
   #creditsSeeded = false;
-  #accountInspection: Promise<HarnessAccountSnapshot | null> | null = null;
+  #accountInspection: Promise<readonly HarnessAccountSnapshot[]> | null = null;
   #accountCreditsSupported = false;
+  #quotaGeneration = 0;
+  #committedQuotaGeneration = 0;
+  #customProviderActive = false;
+  #customProviderIdentity: string | null = null;
+  #customProviderCredits: AccountCreditsSnapshot | null = null;
+  #customProviderBalance: AccountBalanceSnapshot | null = null;
+  #customProviderNextRefreshAt = Number.NEGATIVE_INFINITY;
+  #customProviderTransientFailures = 0;
+  #customProviderRefresh: Promise<void> | null = null;
 
   constructor(options: ClaudeCodeAdapterOptions = {}, dependencies?: ClaudeAdapterDependencies) {
     const environment = options.environment ?? process.env;
@@ -3528,7 +3641,13 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
     this.#importIndex = new ClaudeSessionImportIndex(environment);
     this.usageStatistics = createClaudeUsageStatistics(environment);
     this.#pendingSessions = new ClaudePendingSessions(environment);
+    // An explicit timeout stays authoritative; only the platform default differs. Windows needs the
+    // longer budget for `taskkill` alone, so it applies to Session/Transport shutdown and not to
+    // transcript reads or inspector waits, which the same value also bounds.
     this.#closeTimeoutMs = options.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS;
+    this.#closeBudgetMs =
+      options.closeTimeoutMs ??
+      (process.platform === "win32" ? DEFAULT_WINDOWS_CLOSE_TIMEOUT_MS : DEFAULT_CLOSE_TIMEOUT_MS);
     this.#cancelTimeoutMs = options.cancelTimeoutMs ?? DEFAULT_CANCEL_TIMEOUT_MS;
     if (!Number.isSafeInteger(this.#cancelTimeoutMs) || this.#cancelTimeoutMs <= 0) {
       throw new RangeError("Claude Code cancel timeout must be a positive safe integer");
@@ -3555,6 +3674,11 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
           environment: options.environment ?? process.env,
         });
       },
+      probeCustomProviderAccounts: (signal) =>
+        probeClaudeCustomProviderAccounts({
+          environment: options.environment ?? process.env,
+          ...(signal ? { signal } : {}),
+        }),
       createInspector: (input) =>
         new ClaudeSdkModelInspector({
           ...input,
@@ -3567,7 +3691,7 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
           ...input,
           ...(options.command ? { command: options.command } : {}),
           environment: input.environment ?? options.environment ?? process.env,
-          closeTimeoutMs: this.#closeTimeoutMs,
+          closeTimeoutMs: this.#closeBudgetMs,
           abortTimeoutMs: this.#cancelTimeoutMs,
         }),
       deleteSession: ({ cwd, sessionId }) => deleteClaudeSession(sessionId, { dir: cwd }),
@@ -3639,25 +3763,156 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
     return inspection;
   }
 
-  inspectAccount(): Promise<HarnessAccountSnapshot | null> {
-    if (this.#closePromise) return Promise.resolve(null);
+  inspectAccounts(): Promise<readonly HarnessAccountSnapshot[]> {
+    if (this.#closePromise) return Promise.resolve([]);
     if (this.#accountInspection) return this.#accountInspection;
-    this.#accountInspection = this.#readAccount().finally(() => {
+    this.#accountInspection = this.#readAccounts().finally(() => {
       this.#accountInspection = null;
     });
     return this.#accountInspection;
   }
 
-  async #readAccount(): Promise<HarnessAccountSnapshot | null> {
-    const planLimitAtStart = this.#latestPlanLimit;
+  async inspectAccount(): Promise<HarnessAccountSnapshot | null> {
+    return (await this.inspectAccounts())[0] ?? null;
+  }
+
+  #applyCustomProviderAccounts(
+    accounts: readonly HarnessAccountSnapshot[],
+    generation: number,
+  ): boolean {
+    if (this.#closePromise || generation < this.#committedQuotaGeneration) return false;
+    this.#committedQuotaGeneration = generation;
+    const primary = accounts[0] ?? null;
+    if (primary) this.#latestPlanLimit = null;
+    this.#customProviderCredits = primary?.credits ?? null;
+    this.#customProviderBalance = this.#customProviderCredits ? null : (primary?.balance ?? null);
+    this.#accountCreditsSupported =
+      this.#customProviderCredits !== null || this.#customProviderBalance !== null;
+    const inspected = planLimitFromAccountCredits(this.#customProviderCredits);
+    for (const session of this.#sessions) {
+      if (inspected) {
+        session.replacePlanLimit(inspected);
+      } else if (this.#latestPlanLimit === null) {
+        session.replacePlanLimit(null);
+      }
+      session.publishAccountCreditsSupport(this.#accountCreditsSupported);
+    }
+    return true;
+  }
+
+  async #probeCustomProviderAccounts(
+    signal: AbortSignal,
+  ): Promise<ClaudeCustomProviderAccountsProbeResult> {
+    if (this.#dependencies.inspectCustomProviderAccounts) {
+      try {
+        const accounts = await this.#dependencies.inspectCustomProviderAccounts(signal);
+        return accounts.length > 0
+          ? { status: "ready", accounts }
+          : { status: "empty", accounts: [] };
+      } catch {
+        return { status: "transientError", accounts: [] };
+      }
+    }
+    if (this.#dependencies.probeCustomProviderAccounts) {
+      try {
+        return await this.#dependencies.probeCustomProviderAccounts(signal);
+      } catch {
+        return { status: "transientError", accounts: [] };
+      }
+    }
+    return { status: "unconfigured", accounts: [] };
+  }
+
+  #recordCustomProviderTransientFailure(generation: number, providerIdentity?: string): void {
+    if (this.#closePromise || generation < this.#committedQuotaGeneration) return;
+    // Only retain cached credits/balance across transient failures when the
+    // configured custom Provider identity has not changed; if the user switched
+    // endpoints or keys, revoke the previous account's cache before backing off.
+    if (
+      providerIdentity !== undefined &&
+      this.#customProviderIdentity !== null &&
+      providerIdentity !== this.#customProviderIdentity
+    ) {
+      if (!this.#applyCustomProviderAccounts([], generation)) return;
+      this.#customProviderIdentity = providerIdentity;
+      this.#customProviderTransientFailures = 0;
+    }
+    const exponent = Math.min(2, this.#customProviderTransientFailures);
+    this.#customProviderTransientFailures = Math.min(3, this.#customProviderTransientFailures + 1);
+    const delayMs = Math.min(
+      CUSTOM_PROVIDER_REFRESH_INTERVAL_MS,
+      CUSTOM_PROVIDER_TRANSIENT_RETRY_MS * 2 ** exponent,
+    );
+    this.#customProviderNextRefreshAt = Date.now() + delayMs;
+  }
+
+  #refreshCustomProvider(): Promise<void> {
+    if (this.#closePromise) return Promise.resolve();
+    if (this.#accountInspection) return this.#accountInspection.then(() => undefined);
+    if (this.#customProviderRefresh) return this.#customProviderRefresh;
+    const generation = ++this.#quotaGeneration;
+    this.#customProviderRefresh = (async () => {
+      const result = await this.#probeCustomProviderAccounts(this.#abortController.signal);
+      if (this.#closePromise) return;
+      if (result.status === "transientError") {
+        this.#recordCustomProviderTransientFailure(generation, result.providerIdentity);
+        return;
+      }
+      const committed = this.#applyCustomProviderAccounts(result.accounts, generation);
+      if (committed && !this.#closePromise) {
+        this.#customProviderIdentity =
+          result.status === "ready" ? (result.providerIdentity ?? null) : null;
+        this.#customProviderTransientFailures = 0;
+        this.#customProviderNextRefreshAt = Date.now() + CUSTOM_PROVIDER_REFRESH_INTERVAL_MS;
+      }
+    })().finally(() => {
+      this.#customProviderRefresh = null;
+    });
+    return this.#customProviderRefresh;
+  }
+
+  async #readAccounts(): Promise<readonly HarnessAccountSnapshot[]> {
+    const generation = ++this.#quotaGeneration;
+    const customResult = await this.#probeCustomProviderAccounts(this.#abortController.signal);
+    if (this.#closePromise) return [];
+    if (customResult.status === "ready" && customResult.accounts.length > 0) {
+      if (this.#applyCustomProviderAccounts(customResult.accounts, generation)) {
+        this.#customProviderActive = true;
+        this.#customProviderIdentity = customResult.providerIdentity ?? null;
+        this.#creditsSeeded = true;
+        this.#customProviderTransientFailures = 0;
+        this.#customProviderNextRefreshAt = Date.now() + CUSTOM_PROVIDER_REFRESH_INTERVAL_MS;
+      }
+      return customResult.accounts;
+    }
+    if (customResult.status === "transientError") {
+      this.#recordCustomProviderTransientFailure(generation, customResult.providerIdentity);
+      return [];
+    }
+    if (generation >= this.#committedQuotaGeneration) {
+      this.#committedQuotaGeneration = generation;
+      const hadCustomProvider = this.#customProviderActive || this.#customProviderCredits !== null;
+      this.#customProviderActive = false;
+      this.#customProviderIdentity = null;
+      this.#customProviderCredits = null;
+      this.#customProviderBalance = null;
+      this.#customProviderTransientFailures = 0;
+      this.#customProviderNextRefreshAt = Number.NEGATIVE_INFINITY;
+      if (hadCustomProvider && this.#latestPlanLimit === null) {
+        for (const session of this.#sessions) {
+          session.replacePlanLimit(null);
+        }
+      }
+    }
     let inspector: ClaudeModelInspector | undefined;
     try {
       this.#dependencies.inspectInstallation();
       inspector = this.#dependencies.createInspector({ cwd: process.cwd() });
       this.#inspectors.add(inspector);
       const account = (await inspector.inspectAccount?.()) ?? null;
-      // A native quota push received during inspection is newer evidence than this result.
-      if (this.#latestPlanLimit === planLimitAtStart) {
+      // A newer quota push or inspection received during this read takes precedence.
+      if (!this.#closePromise && generation >= this.#committedQuotaGeneration) {
+        this.#committedQuotaGeneration = generation;
         this.#accountCreditsSupported = account?.credits !== undefined;
         const inspected = planLimitFromAccountCredits(account?.credits);
         if (inspected) {
@@ -3676,9 +3931,9 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
           if (this.#latestPlanLimit && inspected) session.publishPlanLimit(this.#latestPlanLimit);
         }
       }
-      return account;
+      return account ? [account] : [];
     } catch {
-      return null;
+      return [];
     } finally {
       if (inspector) {
         await inspector.close().catch(() => undefined);
@@ -3993,6 +4248,7 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
         },
         toolOutputLimit: this.#toolOutputLimit,
         cancelTimeoutMs: this.#cancelTimeoutMs,
+        closeBudgetMs: this.#closeBudgetMs,
         continuationQuiescenceMs: this.#continuationQuiescenceMs,
       },
     );
@@ -4037,7 +4293,7 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
   #recordPlanLimit(
     origin: ClaudeHarnessSession,
     planLimit: ClaudePlanLimitEvent,
-  ): ClaudePlanLimitEvent | null {
+  ): { planLimit: ClaudePlanLimitEvent; replace: boolean } | null {
     const next: ClaudePlanLimitEvent = { ...(this.#latestPlanLimit ?? {}) };
     if (planLimit.fiveHour) next.fiveHour = planLimit.fiveHour;
     if (planLimit.sevenDay) next.sevenDay = planLimit.sevenDay;
@@ -4048,31 +4304,79 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
       // Optional quota observations must not fault the Session when native timestamps are invalid.
       return null;
     }
+    const hadCustomProvider = this.#customProviderActive || this.#customProviderCredits !== null;
     this.#latestPlanLimit = next.fiveHour || next.sevenDay ? next : null;
     if (this.#latestPlanLimit) {
+      this.#committedQuotaGeneration = ++this.#quotaGeneration;
+      this.#customProviderActive = false;
+      this.#customProviderIdentity = null;
+      this.#customProviderCredits = null;
+      this.#customProviderBalance = null;
+      this.#customProviderTransientFailures = 0;
+      this.#customProviderNextRefreshAt = Number.NEGATIVE_INFINITY;
       this.#creditsSeeded = true;
       this.#accountCreditsSupported = true;
       for (const session of this.#sessions) {
-        session.publishAccountCreditsSupport(true);
-        if (session !== origin) session.publishPlanLimit(this.#latestPlanLimit);
+        if (hadCustomProvider && session !== origin) {
+          session.replacePlanLimit(this.#latestPlanLimit);
+          session.publishAccountCreditsSupport(true);
+        } else {
+          session.publishAccountCreditsSupport(true);
+          if (session !== origin) session.publishPlanLimit(this.#latestPlanLimit);
+        }
       }
     }
-    return this.#latestPlanLimit;
+    return this.#latestPlanLimit
+      ? { planLimit: this.#latestPlanLimit, replace: hadCustomProvider }
+      : null;
   }
 
   credits(): AccountCreditsSnapshot | null {
-    return projectClaudePlanLimitToCredits(this.#latestPlanLimit);
+    return this.#closePromise
+      ? null
+      : (projectClaudePlanLimitToCredits(this.#latestPlanLimit) ?? this.#customProviderCredits);
+  }
+
+  balance(): AccountBalanceSnapshot | null {
+    return this.#closePromise || this.credits() !== null ? null : this.#customProviderBalance;
   }
 
   refreshCredits(): Promise<AccountCreditsSnapshot | null> {
     if (this.#closePromise) return Promise.resolve(null);
-    if (this.#creditsSeeded || this.#latestPlanLimit) return Promise.resolve(this.credits());
-    return this.inspectAccount().then(() => (this.#closePromise ? null : this.credits()));
+    if (this.#latestPlanLimit) return Promise.resolve(this.credits());
+    if (this.#customProviderActive) {
+      if (
+        !this.#customProviderRefresh &&
+        !this.#accountInspection &&
+        Date.now() < this.#customProviderNextRefreshAt
+      ) {
+        return Promise.resolve(this.credits());
+      }
+      return this.#refreshCustomProvider().then(() => (this.#closePromise ? null : this.credits()));
+    }
+    if (this.#creditsSeeded) return Promise.resolve(this.credits());
+    if (!this.#accountInspection && Date.now() < this.#customProviderNextRefreshAt) {
+      return Promise.resolve(this.credits());
+    }
+    return this.inspectAccounts().then(() => (this.#closePromise ? null : this.credits()));
+  }
+
+  refreshBalance(): Promise<AccountBalanceSnapshot | null> {
+    if (this.#closePromise || this.credits() !== null) return Promise.resolve(null);
+    return this.refreshCredits().then(() => (this.#closePromise ? null : this.balance()));
   }
 
   close(): Promise<void> {
     if (!this.#closePromise) {
+      this.#abortController.abort();
+      this.#committedQuotaGeneration = ++this.#quotaGeneration;
       this.#creditsSeeded = false;
+      this.#customProviderActive = false;
+      this.#customProviderIdentity = null;
+      this.#customProviderCredits = null;
+      this.#customProviderBalance = null;
+      this.#customProviderTransientFailures = 0;
+      this.#customProviderNextRefreshAt = Number.NEGATIVE_INFINITY;
       this.#inspectionCache.clear();
       this.#closePromise = Promise.all([
         this.#importScope.close(),

@@ -121,4 +121,20 @@ describe("Qoder historical completion evidence", () => {
       outcome: { status: "cancelled" },
     });
   });
+
+  it("preserves historical turn timestamps from qoder transcript records", () => {
+    const started = "2026-11-20T10:00:00.000Z";
+    const completed = "2026-11-20T10:00:07.000Z";
+    const snapshot = mapQoderSnapshot(
+      [
+        { ...message("user", "u1", "hello"), timestamp: started } as never,
+        { ...message("assistant", "a1", "world"), timestamp: completed } as never,
+      ],
+      "history-time-test",
+    );
+    expect(snapshot.turns[0]).toMatchObject({
+      startedAtMs: Date.parse(started),
+      completedAtMs: Date.parse(completed),
+    });
+  });
 });

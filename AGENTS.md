@@ -58,6 +58,7 @@ Load a skill only when its task occurs; read its `SKILL.md` before following it.
 | Task | Skill |
 | --- | --- |
 | Autonomous repo maintenance loop tick (0-token preflight, tiered PR review, green/yellow/red gating) | [codexhost-repo-loop](.agents/skills/codexhost-repo-loop/SKILL.md) |
+| Autonomous feature implementation loop (0-token backlog scan, scope proposal, silent claim, delegated implementation, anti-over-engineering gate, PR handoff) | [codexhost-feature-loop](.agents/skills/codexhost-feature-loop/SKILL.md) |
 | Version releases, Release Notes, preview channels, and release recovery | [codexhost-release](.agents/skills/codexhost-release/SKILL.md) |
 | Triage a batch of PRs: overview table with 1–5 score, real-test plan, merge/close/label after approval | [codexhost-pr-overview](.agents/skills/codexhost-pr-overview/SKILL.md) |
 | Reviewing a PR or local diff for correctness and boundaries | [codexhost-code-review](.agents/skills/codexhost-code-review/SKILL.md) |
@@ -70,10 +71,12 @@ Load a skill only when its task occurs; read its `SKILL.md` before following it.
 
 - Inspect related implementations, tests, contracts, and documentation before making changes. Prefer established repository patterns and public APIs over parallel implementations.
 - Check [LESSONS.md](LESSONS.md) for known repository pitfalls and compatibility invariants before reviewing or editing risky paths.
+- Read [DESIGN.md](DESIGN.md) before creating or modifying UI under `apps/web-ui`, `packages/renderer-extension`, or `packages/console-server`.
 - Reuse code only when semantics and ownership are aligned. Abstractions and encapsulation should solve current, concrete problems; avoid layers of indirection without a clear benefit.
 - Use as few concepts, states, entry points, and runtime actions as possible to express the real business flow directly.
 - Keep changes narrowly scoped. Avoid unrelated refactors, renames, dependency upgrades, or formatting churn.
 - Preserve the package and crate ownership boundaries described above. Prefer explicit data flow and typed contracts over hidden global state, stringly typed protocols, or implicit cross-module coupling.
+- Prefer existing persisted settings (`HarnessLaunchSettingsStore`, `launch-preferences-v1.json`, Web `service.json`, or Settings UI) or CLI flags over adding new `CODEXHOST_*` environment variables for user-facing switches or paths; when a new user- or operator-facing environment variable is genuinely needed, document it in [docs/operations/environment-variables.md](docs/operations/environment-variables.md) in the same change.
 
 ## Code Size & Structure
 

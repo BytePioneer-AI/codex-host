@@ -33,8 +33,11 @@ import { DesktopUpdateBadge } from "./DesktopUpdateIndicator.tsx";
 import type { DesktopUpdateBridge } from "../types.ts";
 import { DesktopUpdateSource } from "./desktop-update-source.ts";
 import { CloseLabel, HeaderContent, TriggerContent } from "./chrome.tsx";
-import { GeneralSection, type GeneralSectionInjected } from "./GeneralSection.tsx";
-import { CurrentVersionRow } from "./CurrentVersionRow.tsx";
+import {
+  AppearanceSection,
+  GeneralSection,
+  type GeneralSectionInjected,
+} from "./GeneralSection.tsx";
 import { DeveloperToolsRow, type DeveloperToolsRowInjected } from "./DeveloperToolsRow.tsx";
 import { SettingsDocumentAction } from "./SettingsDocumentAction.tsx";
 import type { SettingsDocumentActionInjected } from "./SettingsDocumentAction.tsx";
@@ -95,18 +98,6 @@ export function apply(ctx: ClientContext): void {
         }),
       },
       DeveloperToolsRow,
-    ),
-  );
-  // Version information follows the core preferences.
-  ctx.slots.inject("settings.general.item", () =>
-    ctx.slots.register(
-      {
-        name: "settings.general.item",
-        id: "current-version",
-        order: 100,
-        locale: NS,
-      },
-      CurrentVersionRow,
     ),
   );
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), "ui-settings-general: dictionaries");
@@ -194,6 +185,9 @@ export function apply(ctx: ClientContext): void {
                 id: e.options.id ?? "",
                 order: e.options.order ?? 0,
                 label: resolveSlotLabel(e.options.label) ?? "",
+                group: e.options.group,
+                icon: e.options.icon,
+                badge: e.options.badge,
               }))
               .sort((a, b) => a.order - b.order);
           }
@@ -232,8 +226,25 @@ export function apply(ctx: ClientContext): void {
     const shellHandle = createSettingsShellStore();
     const shellInstance = shellHandle.create();
     const shellStore: typeof shellHandle = { ...shellHandle, create: () => shellInstance };
+    const sectionRedirects = new Map<string, () => void>();
     const disposeNavigation = ctx.reflect.provide("settingsNavigation", {
-      openSection: (id: string) => shellInstance.actions.openSection(id),
+      openSection: (id: string) => {
+        const redirect = sectionRedirects.get(id);
+        if (redirect) {
+          shellInstance.actions.close();
+          redirect();
+          return;
+        }
+        shellInstance.actions.openSection(id);
+      },
+      registerSectionRedirect: (id: string, handler: () => void) => {
+        sectionRedirects.set(id, handler);
+        return () => {
+          if (sectionRedirects.get(id) === handler) {
+            sectionRedirects.delete(id);
+          }
+        };
+      },
     });
     const disposeCommand = ctx.shortcuts.register({
       id: "settings.open" as ShortcutCommandId,
@@ -272,6 +283,7 @@ export function apply(ctx: ClientContext): void {
           "settings.action": { kind: "list", scope: "root" },
           "settings.close": { kind: "single", scope: "root" },
           "settings.section": { kind: "list", scope: "root" },
+          "settings.general.item": { kind: "list", scope: "root" },
           "settings.onboarding": { kind: "list", scope: "root" },
         },
         inject: shellInjected,
@@ -308,40 +320,57 @@ export function apply(ctx: ClientContext): void {
   ctx.slots.inject("settings.close", () =>
     ctx.slots.register({ name: "settings.close", locale: NS }, CloseLabel),
   );
+  const createPreferenceItemsInjected = (): GeneralSectionInjected => {
+    let version = -1;
+    let items: readonly string[] = [];
+    return {
+      hooks: {
+        items: {
+          getSnapshot: () => {
+            const nextVersion = ctx.slots.getVersion("settings.general.item");
+            if (nextVersion !== version) {
+              version = nextVersion;
+              items = [
+                ...new Set(
+                  [...ctx.slots.entries("settings.general.item")]
+                    .sort((a, b) => (a.options.order ?? 0) - (b.options.order ?? 0))
+                    .flatMap((entry) => (entry.options.id ? [entry.options.id] : [])),
+                ),
+              ];
+            }
+            return items;
+          },
+          subscribe: (listener) => ctx.slots.subscribe("settings.general.item", listener),
+        },
+      },
+    };
+  };
+  ctx.slots.inject("settings.section", () =>
+    ctx.slots.register(
+      {
+        name: "settings.section",
+        id: "appearance",
+        order: 0,
+        group: "preferences",
+        icon: "appearance",
+        label: () => t("appearance.nav"),
+        locale: NS,
+        inject: createPreferenceItemsInjected,
+      },
+      AppearanceSection,
+    ),
+  );
   ctx.slots.inject("settings.section", () =>
     ctx.slots.register(
       {
         name: "settings.section",
         id: "general",
-        order: 0,
+        order: 1,
+        group: "preferences",
+        icon: "settings",
         label: () => t("general.nav"),
         locale: NS,
-        children: { "settings.general.item": { kind: "list", scope: "root" } },
-        inject: (): GeneralSectionInjected => {
-          let version = -1;
-          let items: readonly string[] = [];
-          return {
-            hooks: {
-              items: {
-                getSnapshot: () => {
-                  const nextVersion = ctx.slots.getVersion("settings.general.item");
-                  if (nextVersion !== version) {
-                    version = nextVersion;
-                    items = [
-                      ...new Set(
-                        [...ctx.slots.entries("settings.general.item")]
-                          .sort((a, b) => (a.options.order ?? 0) - (b.options.order ?? 0))
-                          .flatMap((entry) => (entry.options.id ? [entry.options.id] : [])),
-                      ),
-                    ];
-                  }
-                  return items;
-                },
-                subscribe: (listener) => ctx.slots.subscribe("settings.general.item", listener),
-              },
-            },
-          };
-        },
+        inject: createPreferenceItemsInjected,
       },
       GeneralSection,
     ),

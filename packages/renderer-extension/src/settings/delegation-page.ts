@@ -3,6 +3,7 @@ import {
   harnessIdSchema,
   harnessModelRefFromKey,
   harnessModelRefKey,
+  isKnownHarnessDefaultModel,
   sameHarnessModelRef,
   harnessThinkingOptionIdSchema,
   type HarnessDelegationDefault,
@@ -38,6 +39,14 @@ export type RendererDelegationClient = Pick<
   | "subscribeHarnessPreferences"
   | "inspectHarness"
 >;
+
+export interface DelegationSettingsPageOptions {
+  /** Maximum time to wait for a single Harness catalog inspection before showing a retryable error. */
+  readonly catalogLoadTimeoutMs?: number;
+}
+
+const DEFAULT_CATALOG_LOAD_TIMEOUT_MS = 15_000;
+const CATALOG_PRELOAD_CONCURRENCY = 2;
 
 interface DelegationReadyAgent {
   readonly id: string;
@@ -178,6 +187,28 @@ function resolveThinkingLabel(
   return thinkingId;
 }
 
+function resolveKnownDefaultModelLabel(
+  harnessId: string,
+  entry: CatalogCacheEntry | undefined,
+): string | null {
+  if (entry?.status !== "ready") return null;
+  const defaultModel = entry.catalog.defaultModel;
+  if (!defaultModel || !isKnownHarnessDefaultModel(harnessId, defaultModel.id)) return null;
+  const label = resolveModelLabel(harnessId, entry, defaultModel).trim();
+  return label.length > 0 ? label : null;
+}
+
+function formatFollowAgentDefaultLabel(
+  harnessId: string,
+  entry: CatalogCacheEntry | undefined,
+  copy: DelegationMessages,
+): string {
+  const knownDefault = resolveKnownDefaultModelLabel(harnessId, entry);
+  return knownDefault
+    ? formatTemplate(copy.followAgentDefaultNamed, { model: knownDefault })
+    : copy.followAgentDefault;
+}
+
 function formatEffectiveSummary(
   harnessId: string,
   saved: HarnessDelegationDefault | undefined,
@@ -187,9 +218,12 @@ function formatEffectiveSummary(
 ): { text: string; overridden: boolean } {
   const modelLabel = saved?.model ? resolveModelLabel(harnessId, entry, saved.model) : null;
   const thinkingLabel = resolveThinkingLabel(entry, saved?.thinkingOptionId);
+  const defaultLabel = compactDefault
+    ? (resolveKnownDefaultModelLabel(harnessId, entry) ?? copy.laneDefaultModel)
+    : formatFollowAgentDefaultLabel(harnessId, entry, copy);
   if (!modelLabel && !thinkingLabel) {
     return {
-      text: compactDefault ? copy.laneDefaultModel : copy.followAgentDefault,
+      text: defaultLabel,
       overridden: false,
     };
   }
@@ -200,7 +234,7 @@ function formatEffectiveSummary(
     return { text: modelLabel, overridden: true };
   }
   return {
-    text: `${compactDefault ? copy.laneDefaultModel : copy.followAgentDefault} · ${thinkingLabel}`,
+    text: `${defaultLabel} · ${thinkingLabel}`,
     overridden: true,
   };
 }
@@ -246,8 +280,15 @@ export function createDelegationSettingsPage(
   getDiagnostics: () => RendererConnectionDiagnostics | null = () => null,
   getClient: () => RendererDelegationClient | null = () => null,
   groupPreference: AgentGroupPreferenceStore = getSharedAgentGroupPreferenceStore(),
+  options: DelegationSettingsPageOptions = {},
 ): RendererSettingsPageDefinition {
   const copy = messages.delegation;
+  const catalogLoadTimeoutMs =
+    typeof options.catalogLoadTimeoutMs === "number" &&
+    Number.isFinite(options.catalogLoadTimeoutMs) &&
+    options.catalogLoadTimeoutMs > 0
+      ? options.catalogLoadTimeoutMs
+      : DEFAULT_CATALOG_LOAD_TIMEOUT_MS;
 
   return Object.freeze({
     id: "delegation",
@@ -277,6 +318,10 @@ export function createDelegationSettingsPage(
       let confirmedByHarness: Record<string, HarnessDelegationDefault> = {};
       let delegationByHarness: Record<string, HarnessDelegationDefault> = {};
       const catalogs = new Map<string, CatalogCacheEntry>();
+      const catalogLoadGenerations = new Map<string, number>();
+      const catalogLoadTimers = new Map<string, ReturnType<typeof setTimeout>>();
+      const preloadQueue: string[] = [];
+      const activePreloads = new Set<string>();
       const patchSeqByHarness = new Map<string, number>();
       const inFlightPatchCount = new Map<string, number>();
       const saveErrorByHarness = new Map<string, string>();
@@ -432,7 +477,51 @@ export function createDelegationSettingsPage(
         return Boolean(client?.getHarnessPreferences && client?.patchHarnessPreferences);
       };
 
-      const ensureCatalog = (harnessId: string, forceRetry = false): void => {
+      const clearCatalogLoadTimer = (harnessId: string): void => {
+        const timer = catalogLoadTimers.get(harnessId);
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          catalogLoadTimers.delete(harnessId);
+        }
+      };
+
+      const removeFromPreloadQueue = (harnessId: string): void => {
+        const idx = preloadQueue.indexOf(harnessId);
+        if (idx >= 0) preloadQueue.splice(idx, 1);
+      };
+
+      const drainPreloadQueue = (): void => {
+        if (!isActive()) return;
+        const client = getClient();
+        if (!client?.inspectHarness) return;
+        while (activePreloads.size < CATALOG_PRELOAD_CONCURRENCY && preloadQueue.length > 0) {
+          const nextId = preloadQueue.shift();
+          if (!nextId) break;
+          if (!readyAgents.some((agent) => agent.id === nextId)) continue;
+          if (catalogs.has(nextId)) continue;
+          ensureCatalog(nextId, false, true);
+        }
+      };
+
+      const enqueuePreloads = (agents: readonly DelegationReadyAgent[]): void => {
+        if (!isActive() || !getClient()?.inspectHarness) return;
+        for (const agent of agents) {
+          if (
+            !catalogs.has(agent.id) &&
+            !activePreloads.has(agent.id) &&
+            !preloadQueue.includes(agent.id)
+          ) {
+            preloadQueue.push(agent.id);
+          }
+        }
+        drainPreloadQueue();
+      };
+
+      const ensureCatalog = (
+        harnessId: string,
+        forceRetry = false,
+        trackedInPreloadPool = false,
+      ): void => {
         const client = getClient();
         if (!client?.inspectHarness) return;
         const existing = catalogs.get(harnessId);
@@ -442,37 +531,73 @@ export function createDelegationSettingsPage(
         const parsedHarnessId = harnessIdSchema.safeParse(harnessId);
         if (!parsedHarnessId.success) return;
 
+        removeFromPreloadQueue(harnessId);
+        const generation = (catalogLoadGenerations.get(harnessId) ?? 0) + 1;
+        catalogLoadGenerations.set(harnessId, generation);
+        clearCatalogLoadTimer(harnessId);
+
+        const isCurrent = (): boolean =>
+          isActive() && catalogLoadGenerations.get(harnessId) === generation;
+
+        const settle = (entry: CatalogCacheEntry): void => {
+          if (!isCurrent()) return;
+          clearCatalogLoadTimer(harnessId);
+          catalogs.set(harnessId, entry);
+          syncRow(harnessId);
+          diagram.updateAgents(diagramAgents());
+        };
+
+        const releasePreloadSlot = (): void => {
+          if (!trackedInPreloadPool) return;
+          if (activePreloads.delete(harnessId)) {
+            drainPreloadQueue();
+          }
+        };
+
+        if (trackedInPreloadPool) activePreloads.add(harnessId);
+
+        const timer = setTimeout(() => {
+          releasePreloadSlot();
+          settle({ status: "error", message: copy.loadFailed });
+        }, catalogLoadTimeoutMs);
+        catalogLoadTimers.set(harnessId, timer);
+
+        const credentialAccess = forceRetry ? "retry" : trackedInPreloadPool ? undefined : "allow";
+
         const promise = Promise.resolve()
           .then(async () => {
-            const inspection = await client.inspectHarness({
-              harnessId: parsedHarnessId.data,
-              credentialAccess: forceRetry ? "retry" : "allow",
-            });
-            if (!isActive()) return;
+            const inspection = await client.inspectHarness(
+              {
+                harnessId: parsedHarnessId.data,
+                ...(credentialAccess ? { credentialAccess } : {}),
+              },
+              { priority: "interactive", timeoutMs: catalogLoadTimeoutMs },
+            );
+            if (!isCurrent()) return;
             if (inspection.status === "ready") {
-              catalogs.set(harnessId, {
+              settle({
                 status: "ready",
                 catalog: inspection.catalog,
                 capabilities: inspection.capabilities,
               });
             } else {
-              catalogs.set(harnessId, {
+              settle({
                 status: "error",
                 message: inspection.error.message || copy.loadFailed,
               });
             }
           })
           .catch((error: unknown) => {
-            if (!isActive()) return;
-            catalogs.set(harnessId, {
+            settle({
               status: "error",
               message: error instanceof Error && error.message ? error.message : copy.loadFailed,
             });
           })
           .finally(() => {
-            if (!isActive()) return;
-            syncRow(harnessId);
-            diagram.updateAgents(diagramAgents());
+            releasePreloadSlot();
+            if (isCurrent() && catalogs.get(harnessId)?.status === "loading") {
+              settle({ status: "error", message: copy.loadFailed });
+            }
           });
 
         catalogs.set(harnessId, { status: "loading", promise });
@@ -611,7 +736,17 @@ export function createDelegationSettingsPage(
 
         row.append(agentCell, controlsCell, effectiveCell);
 
-        const triggerLoad = (): void => ensureCatalog(agent.id);
+        const triggerLoad = (event?: Event): void => {
+          const before = catalogs.get(agent.id);
+          if (!before) ensureCatalog(agent.id);
+          if (
+            event &&
+            (event.type === "mousedown" || event.type === "pointerdown") &&
+            catalogs.get(agent.id)?.status === "loading"
+          ) {
+            event.preventDefault?.();
+          }
+        };
         modelSelect.addEventListener("focus", triggerLoad);
         modelSelect.addEventListener("pointerdown", triggerLoad);
         modelSelect.addEventListener("mousedown", triggerLoad);
@@ -701,10 +836,12 @@ export function createDelegationSettingsPage(
         }
 
         // Model options
+        const isLoading = entry?.status === "loading";
         const savedModel = saved?.model;
         const savedModelId = savedModel ? harnessModelRefKey(savedModel) : "";
+        const followDefaultLabel = formatFollowAgentDefaultLabel(harnessId, entry, copy);
         const modelOptions: Array<{ value: string; label: string; disabled?: boolean }> = [
-          { value: "", label: copy.followAgentDefault },
+          { value: "", label: followDefaultLabel },
         ];
         if (entry?.status === "ready") {
           for (const model of entry.catalog.models) {
@@ -717,17 +854,20 @@ export function createDelegationSettingsPage(
             label: resolveModelLabel(harnessId, entry, savedModel),
           });
         }
-        if (entry?.status === "loading") {
+        if (isLoading) {
           modelOptions.push({ value: "__loading__", label: copy.loadingModels, disabled: true });
         }
         setSelectOptions(doc, view.modelSelect, modelOptions, savedModelId);
-        view.modelSelect.disabled = !persistable;
+        const selectedModelOption = modelOptions.find((option) => option.value === savedModelId);
+        view.modelSelect.title = selectedModelOption?.label ?? followDefaultLabel;
+        view.modelSelect.disabled = !persistable || isLoading;
+        view.modelSelect.setAttribute("aria-busy", isLoading ? "true" : "false");
 
         // Thinking options
         const savedThinkingId = saved?.thinkingOptionId ?? "";
         const thinkingChoices = supportedThinkingOptions(entry, savedModelId || undefined);
         if (thinkingChoices === null) {
-          // Catalog not loaded yet: keep thinking select visible so user can focus/click it to trigger on-demand load.
+          // Catalog not loaded yet: keep thinking select visible so layout stays stable while loading.
           view.effortWrap.hidden = false;
           const options: Array<{ value: string; label: string; disabled?: boolean }> = [
             { value: "", label: copy.defaultThinking },
@@ -735,13 +875,15 @@ export function createDelegationSettingsPage(
           if (savedThinkingId) {
             options.push({ value: savedThinkingId, label: savedThinkingId });
           }
-          if (entry?.status === "loading") {
+          if (isLoading) {
             options.push({ value: "__loading__", label: copy.loadingModels, disabled: true });
           }
           setSelectOptions(doc, view.effortSelect, options, savedThinkingId);
-          view.effortSelect.disabled = !persistable;
+          view.effortSelect.disabled = !persistable || isLoading;
+          view.effortSelect.setAttribute("aria-busy", isLoading ? "true" : "false");
         } else if (thinkingChoices.length === 0) {
           view.effortWrap.hidden = true;
+          view.effortSelect.setAttribute("aria-busy", "false");
         } else {
           view.effortWrap.hidden = false;
           const options: Array<{ value: string; label: string }> = [
@@ -758,6 +900,7 @@ export function createDelegationSettingsPage(
             hasSavedThinking ? savedThinkingId : "",
           );
           view.effortSelect.disabled = !persistable;
+          view.effortSelect.setAttribute("aria-busy", "false");
         }
 
         // Inline loading / error feedback
@@ -842,6 +985,7 @@ export function createDelegationSettingsPage(
         syncExampleDisplay();
         syncAllRows();
         diagram.updateAgents(diagramAgents());
+        enqueuePreloads(readyAgents);
       };
 
       const refreshPreferences = async (): Promise<void> => {
@@ -874,6 +1018,7 @@ export function createDelegationSettingsPage(
       };
 
       syncAllRows();
+      enqueuePreloads(readyAgents);
       void refreshPreferences();
 
       const unsubscribeDiagnostics = diagnostics?.subscribe(refreshAgents) ?? null;
@@ -885,6 +1030,10 @@ export function createDelegationSettingsPage(
 
       return () => {
         disposed = true;
+        for (const timer of catalogLoadTimers.values()) clearTimeout(timer);
+        catalogLoadTimers.clear();
+        preloadQueue.length = 0;
+        activePreloads.clear();
         if (copyTimer !== null) {
           ownerWindow?.clearTimeout?.(copyTimer);
           copyTimer = null;

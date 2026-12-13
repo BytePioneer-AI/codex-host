@@ -126,6 +126,35 @@ function messageRole(entry: PiEntry): string | null {
   return typeof value === "string" ? value : null;
 }
 
+function parseTimestampMs(value: unknown): number | undefined {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined;
+  }
+  if (typeof value === "string") {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : undefined;
+  }
+  return undefined;
+}
+
+function entryTimestampRange(
+  entries: readonly PiEntry[],
+): { startedAtMs: number; completedAtMs: number } | undefined {
+  const lastAssistantIndex = entries.findLastIndex((entry) => messageRole(entry) === "assistant");
+  const bounded = lastAssistantIndex >= 0 ? entries.slice(0, lastAssistantIndex + 1) : entries;
+  let startedAtMs: number | undefined;
+  let completedAtMs: number | undefined;
+  for (const entry of bounded) {
+    const ts = parseTimestampMs(message(entry)?.timestamp) ?? parseTimestampMs(entry.timestamp);
+    if (ts === undefined) continue;
+    startedAtMs ??= ts;
+    completedAtMs = Math.max(completedAtMs ?? startedAtMs, startedAtMs, ts);
+  }
+  return startedAtMs !== undefined && completedAtMs !== undefined
+    ? { startedAtMs, completedAtMs }
+    : undefined;
+}
+
 function itemId(entryId: string, kind: string, ordinal: number) {
   return hostItemIdSchema.parse(`pi-item-v1-${entryId}-${kind}-${ordinal}`);
 }
@@ -459,9 +488,11 @@ export function mapPiSnapshot(
       checkpointId: user.id,
       formatVersion: 1,
     }) as NativeCheckpointRef;
+    const timing = entryTimestampRange(entries);
     turns.push({
       nativeTurnRef,
       ...(!next || messageRole(next.entry) === "user" ? { checkpoint } : {}),
+      ...(timing ? timing : {}),
       input: messageRole(user) === "user" ? [{ type: "text", text: userText }] : [],
       items: snapshotItems(entries, identities, notices, outcome, subagents, state.cwd),
       outcome,

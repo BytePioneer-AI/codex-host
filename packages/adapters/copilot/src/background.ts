@@ -1,4 +1,4 @@
-import type { CopilotSession } from "@github/copilot-sdk";
+import type { CopilotSession } from "@microsoft/copilot-sdk";
 import { bounded } from "./errors.js";
 
 /** Native task invalidation is not an idle notification. Keep the lease until a fresh read. */

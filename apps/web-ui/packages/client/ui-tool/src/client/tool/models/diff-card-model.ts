@@ -25,16 +25,38 @@ export interface DiffCardModel {
  * @param diffs - the metadata field to validate.
  * @returns the validated hunks, or null when the payload is not usable.
  */
+function narrowDiffStats(value: unknown): DiffHunk["stats"] {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const { added, removed, bytes } = value as Record<string, unknown>;
+  if (
+    typeof added !== "number" ||
+    !Number.isInteger(added) ||
+    added < 0 ||
+    typeof removed !== "number" ||
+    !Number.isInteger(removed) ||
+    removed < 0
+  )
+    return undefined;
+  return {
+    added,
+    removed,
+    ...(typeof bytes === "number" && Number.isInteger(bytes) && bytes >= 0 ? { bytes } : {}),
+  };
+}
+
 function narrowDiffs(diffs: unknown): DiffHunk[] | null {
   if (!Array.isArray(diffs) || diffs.length === 0) return null;
   const out: DiffHunk[] = [];
   for (const hunk of diffs) {
     if (typeof hunk !== "object" || hunk === null) return null;
-    const { path, oldText, newText } = hunk as Record<string, unknown>;
+    const { path, oldText, newText, stats } = hunk as Record<string, unknown>;
     if (typeof path !== "string") return null;
     if (oldText !== null && typeof oldText !== "string") return null;
     if (typeof newText !== "string") return null;
-    out.push({ path, oldText, newText });
+    const parsedStats = narrowDiffStats(stats);
+    out.push(
+      parsedStats ? { path, oldText, newText, stats: parsedStats } : { path, oldText, newText },
+    );
   }
   return out;
 }

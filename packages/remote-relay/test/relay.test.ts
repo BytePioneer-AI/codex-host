@@ -342,7 +342,7 @@ describe("control registration", () => {
     expect(response).toBe(404);
   });
 
-  it("unregisters a computer that does not answer websocket pings", async () => {
+  it("tolerates one missed pong and unregisters after two consecutive missed pings", async () => {
     await relay.close();
     relay = createRelay({
       domain: "relay.test",
@@ -355,7 +355,17 @@ describe("control registration", () => {
     await once(relay.server, "listening");
     const agent = await fakeAgent({ autoPong: false });
     await agent.registered;
+    let pings = 0;
+    agent.ws.on("ping", () => {
+      pings++;
+      // Drop the first ping's pong, answer the second, then go silent.
+      if (pings === 2) agent.ws.pong();
+    });
+    await vi.waitFor(() => expect(pings).toBeGreaterThanOrEqual(2));
+    await delay(25);
+    expect(agent.ws.readyState).toBe(WebSocket.OPEN);
     expect(await agent.closed).toBe(1006);
+    expect(pings).toBeGreaterThanOrEqual(4);
     const client = phone(agent.hostname);
     await new Promise<void>((resolve) => client.once("close", () => resolve()));
   });

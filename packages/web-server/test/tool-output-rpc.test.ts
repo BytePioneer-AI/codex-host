@@ -54,7 +54,10 @@ it("previews settled tool output identically on local and relay connections and 
   host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
     // Native Codex is a supported owner now. Access revocation must be an
     // authoritative Host refusal, not merely a native ownership label.
-    if (denied && method === "codexhost/thread/inspect")
+    if (
+      denied &&
+      (method === "codexhost/thread/ownership/list" || method === "codexhost/thread/inspect")
+    )
       throw new RpcError("host/rejected", "Thread access revoked");
     return original<T>(method, params);
   };

@@ -7,9 +7,11 @@ import { createElement, useLayoutEffect, useState, type ReactNode } from "react"
 import { flushSync } from "react-dom";
 import { createRoot, hydrateRoot, type Root } from "react-dom/client";
 import type { Context } from "@deepseek-ai/cordis";
-import { createSlotRenderer } from "./scoped-slots.tsx";
+import { createSlotRenderer, renderDeclaredSlot } from "./scoped-slots.tsx";
+import { ScopeBindingProvider } from "./bindings.tsx";
 import { buildRenderApp } from "./app.tsx";
 import { SlotRegistry } from "./registry.ts";
+import type { RenderOpts, StandardSourceBinding } from "@deepseek-ai/dsh-client-ui-slots";
 
 export { SlotRegistry } from "./registry.ts";
 export type { RootOwnerProps } from "./registry.ts";
@@ -35,6 +37,13 @@ export interface UiRendererService {
    * @returns Disposer that unmounts the React root.
    */
   mount: (container: HTMLElement) => () => void;
+  /** Override the ambient slot scope binding for an isolated subtree (e.g. read-only viewer). */
+  ScopeBindingProvider: (props: {
+    binding: StandardSourceBinding;
+    children: ReactNode;
+  }) => ReactNode;
+  /** Render an already-declared slot outlet inside an isolated scope without re-declaring ownership. */
+  renderDeclaredSlot: (slotKey: string, ownerProps?: object, opts?: RenderOpts) => ReactNode;
 }
 
 declare module "@deepseek-ai/cordis" {
@@ -110,5 +119,7 @@ export function apply(ctx: Context): void {
         root.unmount();
       };
     },
+    ScopeBindingProvider,
+    renderDeclaredSlot,
   });
 }

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { opendir, realpath, stat } from "node:fs/promises";
 import os from "node:os";
@@ -178,9 +179,16 @@ export class OmpSessionImport implements HarnessSessionImportCapability {
       if (sources?.length !== 1 || !sources[0]) return null;
       // Re-read the selected file at the commit boundary; a change now refuses this import.
       const source = await this.#source(sources[0].file, signal);
-      return source?.nativeRef.nativeSessionId === nativeSessionId
-        ? { candidate: source.candidate, nativeRef: source.nativeRef }
-        : null;
+      if (!source || source.candidate.nativeSessionId !== nativeSessionId) return null;
+      return {
+        candidate: source.candidate,
+        nativeRef: nativeSessionRefSchema.parse({
+          harnessId: "omp",
+          nativeSessionId,
+          formatVersion: 1,
+          locator: { sessionFile: source.file, speedScope: randomUUID() },
+        }),
+      };
     });
   }
 
@@ -221,9 +229,9 @@ export class OmpSessionImport implements HarnessSessionImportCapability {
       try {
         const source = await this.#source(file, signal);
         if (!source) continue;
-        const sources = found.get(source.nativeRef.nativeSessionId) ?? [];
+        const sources = found.get(source.candidate.nativeSessionId) ?? [];
         sources.push(source);
-        found.set(source.nativeRef.nativeSessionId, sources);
+        found.set(source.candidate.nativeSessionId, sources);
       } catch (error) {
         if (!(error instanceof SessionImportChangedError)) throw error;
       }
@@ -248,17 +256,7 @@ export class OmpSessionImport implements HarnessSessionImportCapability {
           // OMP has no cross-process activity marker: idleness cannot be established.
         });
         if (!candidate) return null;
-        return {
-          file,
-          candidate,
-          // Resume needs the file itself: OMP is started with `--session <file>`.
-          nativeRef: nativeSessionRefSchema.parse({
-            harnessId: "omp",
-            nativeSessionId: facts.nativeSessionId,
-            locator: { sessionFile: await realpath(file) },
-            formatVersion: 1,
-          }),
-        };
+        return { file: await realpath(file), candidate };
       } catch (error) {
         signal.throwIfAborted();
         if (isStorageAccessError(error)) throw error;
@@ -270,4 +268,4 @@ export class OmpSessionImport implements HarnessSessionImportCapability {
 }
 
 /** A source plus the enumerated file it was read from. The path never leaves the Adapter. */
-type OmpSource = HarnessSessionImportSource & { file: string };
+type OmpSource = { file: string; candidate: HarnessSessionImportCandidate };

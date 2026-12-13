@@ -18,6 +18,7 @@ export function createRendererUpdateStatusPoll(
   },
 ): {
   start(readStatus: () => Promise<UpdateStatusResult>, previousStatus?: UpdateStatus | null): void;
+  stop(): void;
   dispose(): void;
 } {
   const window = context.content.ownerDocument.defaultView;
@@ -85,6 +86,9 @@ export function createRendererUpdateStatusPoll(
     start(readStatus, previousStatus = null) {
       deadline = Date.now() + RENDERER_UPDATE_STATUS_WAIT_MS;
       schedule(readStatus, previousStatus);
+    },
+    stop() {
+      clearTimer();
     },
     dispose() {
       disposed = true;

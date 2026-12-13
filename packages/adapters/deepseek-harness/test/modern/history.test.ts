@@ -249,7 +249,10 @@ describe("DeepSeek Harness Modern history projection", () => {
     expect(projection.lastSeq).toBe(10);
   });
 
-  it("makes local media in agent text absolute, following working-directory changes", async () => {
+  it.each([
+    ["working-directory/change", "shots"],
+    ["workspace-root/change", undefined],
+  ])("makes local media in agent text absolute, following %s", async (change, relative) => {
     const workspace = await mkdtemp(path.join(os.tmpdir(), "codexhost-dsh-history-media-"));
     const shots = path.join(workspace, "shots");
     try {
@@ -263,7 +266,7 @@ describe("DeepSeek Harness Modern history projection", () => {
         assistantMessage(3, 1, 1, "![a](shots/a.png) `shots/b.png` ![b](b.png)", "think"),
         event(4, "step/end", { turn: 1, step: 1 }),
         event(5, "turn/end", { turn: 1, reason: { kind: "completed" } }),
-        event(6, "working-directory/change", { cwd: "shots" }),
+        event(6, change, { cwd: relative ?? shots }),
         event(7, "turn/start", { turn: 2 }),
         event(8, "step/start", { turn: 2, step: 1 }),
         userMessage(9, ["again"], "request-2"),
@@ -913,6 +916,104 @@ describe("DeepSeek Harness Modern history projection", () => {
         maxEvents: 1,
       }),
     ).toThrowError(ModernHistoryError);
+  });
+
+  it("accepts the recorded DSH image-offload failure in an assistant attempt", () => {
+    const recorded = {
+      type: "assistant/attempt",
+      seq: 5072,
+      time: 1796883857351,
+      data: {
+        turn: 25,
+        step: 4,
+        stream: [
+          {
+            type: "chunk",
+            time: 1796883857351,
+            chunk: {
+              type: "finish",
+              reason: {
+                kind: "error",
+                failure: {
+                  message:
+                    "pi-ai request images exceed the route image budget; 10 more oldest occurrence(s) must be offloaded.",
+                  code: "IMAGE_OFFLOAD_REQUIRED",
+                  offloadImages: 10,
+                },
+              },
+            },
+          },
+        ],
+      },
+    };
+    const validator = new ModernEventValidator();
+    validator.accept(event(0, "turn/start", { turn: 1 }));
+    validator.accept(event(1, "step/start", { turn: 1, step: 1 }));
+
+    // Rebase only the journal position to fit the minimal history prefix.
+    expect(() =>
+      validator.accept({
+        ...recorded,
+        seq: 2,
+        data: { ...recorded.data, turn: 1, step: 1 },
+      }),
+    ).not.toThrow();
+  });
+
+  it.each([0, 10, Number.MAX_SAFE_INTEGER])(
+    "accepts a Turn error with offloadImages=%s",
+    (offloadImages) => {
+      const events = [
+        event(0, "turn/start", { turn: 1 }),
+        event(1, "turn/end", {
+          turn: 1,
+          reason: {
+            kind: "error",
+            error: {
+              message: "image budget exceeded",
+              code: "IMAGE_OFFLOAD_REQUIRED",
+              offloadImages,
+            },
+          },
+        }),
+      ];
+      const projection = projectModernHistory({ sessionId: SESSION_ID, events });
+      expect(projection.snapshot.turns[0]?.outcome).toMatchObject({ status: "failed" });
+    },
+  );
+
+  it.each(["assistant/attempt", "turn/end"])("rejects malformed offloadImages in %s", (type) => {
+    for (const offloadImages of [-1, "10", 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+      const failure = {
+        message: "image budget exceeded",
+        code: "IMAGE_OFFLOAD_REQUIRED",
+        offloadImages,
+      };
+      const events =
+        type === "assistant/attempt"
+          ? [
+              event(0, "turn/start", { turn: 1 }),
+              event(1, "step/start", { turn: 1, step: 1 }),
+              event(2, type, {
+                turn: 1,
+                step: 1,
+                stream: [
+                  {
+                    type: "chunk",
+                    time: 1796883857351,
+                    chunk: { type: "finish", reason: { kind: "error", failure } },
+                  },
+                ],
+              }),
+            ]
+          : [
+              event(0, "turn/start", { turn: 1 }),
+              event(1, type, { turn: 1, reason: { kind: "error", error: failure } }),
+            ];
+      expect(() => projectModernHistory({ sessionId: SESSION_ID, events })).toThrow(
+        /offloadImages must be a safe integer greater than or equal to 0/u,
+      );
+    }
   });
 
   it("redacts credential-shaped native Turn failures", () => {

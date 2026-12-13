@@ -110,8 +110,10 @@ export interface ChatTurnProcessPresentation {
   /** Whether the loaded window contains this Turn's `turn/start`; folding is decided per Turn on this fact. */
   readonly turnStarted: boolean;
   readonly turnClosed: boolean;
+  /** Shared by the disclosure, individual messages, and grouped tools. */
+  readonly alwaysOpen: boolean;
   readonly hasExternalProcess: boolean;
-  /** A visible input after process output prevents one disclosure from hiding its surrounding groups. */
+  /** An input not covered by confirmed replies keeps its surrounding process groups open. */
   readonly hasInterleavedInput: boolean;
   readonly compactAnswer: boolean;
 }

@@ -1,6 +1,11 @@
 import { existsSync, readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
+import {
+  webRelayPinSchema,
+  webRelayProtocolSchema,
+  webRelayUrlSchema,
+} from "@codexhost/shared-contracts";
 import type { DataDir } from "./store.ts";
 import { RequestTrust } from "./request-trust.ts";
 import { relayHost } from "./remote-relay/settings.ts";
@@ -19,6 +24,11 @@ const serviceSchema = z.object({
     .optional(),
   relayHost: z.string().optional(),
   relayKind: z.enum(["official", "self-hosted"]).optional(),
+  relayProtocol: webRelayProtocolSchema.optional(),
+  relayV2Url: webRelayUrlSchema.optional(),
+  relayV2AccessKey: z.string().max(1024).optional(),
+  relayV2Pin: webRelayPinSchema.optional(),
+  relayV2WebEntryUrl: webRelayUrlSchema.optional(),
   relayEnabled: z.boolean().default(false),
   relayRegistrations: z
     .record(

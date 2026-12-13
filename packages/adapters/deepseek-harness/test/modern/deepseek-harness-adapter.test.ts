@@ -1,9 +1,12 @@
 import type { HarnessOutput, HarnessSession } from "@codexhost/harness-adapter";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
 
 import { nativeCheckpointRefSchema, nativeSessionRefSchema } from "@codexhost/shared-contracts";
+import { DeepSeekHarnessAdapter } from "../../src/deepseek-harness-adapter.js";
 
 import {
   ModernDeepSeekHarnessAdapter,
@@ -112,6 +115,9 @@ class FakeConnection implements ModernConnectionLike {
   closeCalls = 0;
   readonly openWebUi = vi.fn(() => Promise.resolve());
   readonly flushSession = vi.fn(() => Promise.resolve());
+  readonly setSessionEnvironment = vi.fn((_sessionId: string, _environment?: NodeJS.ProcessEnv) =>
+    Promise.resolve(),
+  );
   updateQueueResult: ModernRemoteResult<unknown> = { ok: true, value: { accepted: true } };
   stderrTail = "";
   autoOpenJournal = true;
@@ -127,6 +133,7 @@ class FakeConnection implements ModernConnectionLike {
   cancelResponse: Promise<ModernRemoteResult<unknown>> | undefined;
   closeError: Error | undefined;
   closeResult: Promise<void> | undefined;
+  processStopped = false;
 
   constructor(events?: Feed) {
     this.events = events ?? new Feed(() => this.timeline.push("events.return"));
@@ -629,6 +636,729 @@ function setup(
 
 describe("DSH V4 session operations", () => {
   const locator = { dshVersion: "0.1.7-rc.1" };
+
+  it("binds create and resume to their caller environment and awaits revocation on close", async () => {
+    const cwd = path.resolve("fixture-delegation");
+    const { adapter, connection } = setup(["delegation"], { version: "0.2.2-rc.5" });
+    connection.journalSnapshots.set(
+      "session-delegation",
+      exactJournalSnapshot({ sessionId: "session-delegation", cwd, events: [] }),
+    );
+    const firstEnvironment = { CODEXHOST_THREAD_ID: "first-thread" };
+    const opened = await adapter.open({ kind: "create", cwd, environment: firstEnvironment });
+    expect(opened.ok, opened.ok ? undefined : JSON.stringify(opened.error)).toBe(true);
+    if (!opened.ok) {
+      throw new Error("Session creation failed");
+    }
+    expect(connection.setSessionEnvironment).toHaveBeenLastCalledWith(
+      "session-delegation",
+      firstEnvironment,
+    );
+    const nativeRef = opened.value.initialState.nativeRef;
+    if (!nativeRef) {
+      throw new Error("Native Session reference missing");
+    }
+    let release: (() => void) | undefined;
+    connection.setSessionEnvironment.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    let closed = false;
+    const closing = opened.value.close().then(() => {
+      closed = true;
+    });
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    expect(closed).toBe(false);
+    const reopening = await adapter.open({
+      kind: "resume",
+      cwd,
+      nativeRef,
+      environment: { CODEXHOST_THREAD_ID: "premature-thread" },
+    });
+    if (reopening.ok) {
+      await reopening.value.close();
+    }
+    release?.();
+    await closing;
+    expect(reopening).toMatchObject({ ok: false, error: { code: "sessionBusy" } });
+    expect(connection.setSessionEnvironment).toHaveBeenLastCalledWith("session-delegation");
+    const secondEnvironment = { CODEXHOST_THREAD_ID: "second-thread" };
+    const resumed = await adapter.open({
+      kind: "resume",
+      cwd,
+      nativeRef,
+      environment: secondEnvironment,
+    });
+    expect(resumed.ok).toBe(true);
+    expect(connection.setSessionEnvironment).toHaveBeenLastCalledWith(
+      "session-delegation",
+      secondEnvironment,
+    );
+    if (resumed.ok) {
+      connection.setSessionEnvironment.mockRejectedValueOnce(
+        new ModernRemoteConnectionError("unavailable", "Delegation revocation failed"),
+      );
+      await expect(resumed.value.close()).rejects.toThrow("Delegation revocation failed");
+    }
+    connection.setSessionEnvironment.mockRejectedValueOnce(
+      new ModernRemoteConnectionError("unavailable", "Delegation cleanup failed"),
+    );
+    const rejected = await adapter.open({
+      kind: "resume",
+      cwd,
+      nativeRef,
+      environment: {},
+    });
+    expect(rejected).toMatchObject({
+      ok: false,
+      error: { code: "unavailable", message: "Delegation cleanup failed" },
+    });
+    await adapter.close();
+  });
+
+  it.each(["binding", "transport", "process"] as const)(
+    "allows fault replacement only after native stop despite %s cleanup errors",
+    async (failure) => {
+      const connections: FakeConnection[] = [];
+      const delegates: ModernDeepSeekHarnessAdapter[] = [];
+      const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("offline"));
+      const adapter = new DeepSeekHarnessAdapter(
+        {},
+        {
+          probeExecutable: async () => ({
+            generation: "modern",
+            version: "0.2.2-rc.5",
+            command: { command: "dsh", arguments: [], kind: "dsh" },
+          }),
+          createModernAdapter: (options) => {
+            const connection = new FakeConnection();
+            connection.journalSnapshots.set(
+              "session-replacement",
+              exactJournalSnapshot({
+                sessionId: "session-replacement",
+                cwd: path.resolve("fixture-replace"),
+                events: [],
+              }),
+            );
+            connections.push(connection);
+            const delegate = new ModernDeepSeekHarnessAdapter(options, {
+              createConnection: () => connection,
+              randomUUID: () => "replacement",
+            });
+            delegates.push(delegate);
+            return delegate;
+          },
+        },
+      );
+      try {
+        const opened = await adapter.open({ kind: "create", cwd: path.resolve("fixture-replace") });
+        if (!opened.ok) {
+          throw new Error(opened.error.message);
+        }
+        const connection = connections[0]!;
+        const revocationError = new ModernRemoteConnectionError(
+          "unavailable",
+          "Binding cleanup unavailable",
+        );
+        connection.setSessionEnvironment.mockRejectedValue(revocationError);
+        if (failure === "process") {
+          connection.closeError = new Error("Managed process stop unconfirmed");
+        } else if (failure === "transport") {
+          connection.closeError = new Error("Socket cleanup failed");
+          connection.processStopped = true;
+        }
+        connection.fault(new ModernRemoteConnectionError("processExited", "DSH exited"));
+        await expect(opened.value.close()).rejects.toBe(revocationError);
+        await expect(delegates[0]!.close()).rejects.toThrow("Binding cleanup unavailable");
+        const reopened = await adapter.open({
+          kind: "create",
+          cwd: path.resolve("fixture-replace"),
+        });
+        if (failure === "process") {
+          expect(reopened).toMatchObject({
+            ok: false,
+            error: { stage: "cleanup", retryable: false },
+          });
+          expect(connections).toHaveLength(1);
+        } else {
+          expect(reopened).toMatchObject({ ok: true });
+          expect(connections).toHaveLength(2);
+        }
+        await expect(adapter.close()).rejects.toThrow(
+          "DeepSeek Harness Adapter cleanup did not complete",
+        );
+      } finally {
+        await adapter.close().catch(() => undefined);
+        fetch.mockRestore();
+      }
+    },
+  );
+
+  it.each([
+    ["normal", false],
+    ["normal", true],
+    ["fault", false],
+    ["fault", true],
+  ] as const)(
+    "drains an opening binding before %s close even when native stop fails (clear fails once: %s)",
+    async (mode, clearFailsOnce) => {
+      const { adapter, connection } = setup(["late-binding"], { version: "0.2.2-rc.5" });
+      connection.journalSnapshots.set(
+        "session-late-binding",
+        exactJournalSnapshot({
+          sessionId: "session-late-binding",
+          cwd: path.resolve("fixture-late-binding"),
+          events: [],
+        }),
+      );
+      const binding = Promise.withResolvers<void>();
+      const bound = Promise.withResolvers<void>();
+      const bindings = new Map<string, NodeJS.ProcessEnv>();
+      let transportClosed = false;
+      let failClear = clearFailsOnce;
+      const clearError = new ModernRemoteConnectionError("unavailable", "Clear unavailable");
+      connection.setSessionEnvironment.mockImplementation(async (id, environment) => {
+        if (transportClosed) {
+          throw new ModernRemoteConnectionError("unavailable", "Transport closed");
+        }
+        if (environment) {
+          bindings.set(id, environment);
+          bound.resolve();
+          await binding.promise;
+        } else if (failClear) {
+          failClear = false;
+          throw clearError;
+        } else {
+          bindings.delete(id);
+        }
+      });
+      const close = connection.close.bind(connection);
+      vi.spyOn(connection, "close").mockImplementation(() => {
+        transportClosed = true;
+        return close();
+      });
+      connection.closeError = new Error("Managed process stop unconfirmed");
+      try {
+        const opening = adapter.open({
+          kind: "create",
+          cwd: path.resolve("fixture-late-binding"),
+          environment: { CODEXHOST_THREAD_ID: "retired-thread" },
+        });
+        await bound.promise;
+        if (mode === "fault") {
+          connection.fault(new ModernRemoteConnectionError("unavailable", "stream closed"));
+        }
+        const closing = adapter.close().catch((error: unknown) => error);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        binding.resolve();
+        await expect(opening).resolves.toMatchObject({ ok: false });
+        const failure: unknown = await closing;
+        if (clearFailsOnce) {
+          expect(failure).toBeInstanceOf(AggregateError);
+          expect((failure as AggregateError).errors).toEqual([connection.closeError, clearError]);
+        } else {
+          expect(failure).toBe(connection.closeError);
+        }
+        expect(bindings.has("session-late-binding")).toBe(false);
+      } finally {
+        binding.resolve();
+        await adapter.close().catch(() => undefined);
+      }
+    },
+  );
+
+  it.each(["normal", "fault"] as const)(
+    "preserves one cleanup error when a registered open is drained during %s close",
+    async (mode) => {
+      const { adapter, connection } = setup(
+        ["registered-open"],
+        { version: "0.2.2-rc.5" },
+        new Feed(),
+      );
+      const cwd = path.resolve("fixture-registered-open");
+      const sessionId = "session-registered-open";
+      connection.journalSnapshots.set(
+        sessionId,
+        exactJournalSnapshot({ sessionId, cwd, events: [] }),
+      );
+      try {
+        const opening = adapter.open({ kind: "create", cwd });
+        await vi.waitFor(() => {
+          expect(connection.streams.some(({ endpoint }) => endpoint === "$events")).toBe(true);
+        });
+        const clearError = new ModernRemoteConnectionError("unavailable", "Binding clear failed");
+        connection.setSessionEnvironment.mockRejectedValueOnce(clearError);
+        if (mode === "fault") {
+          connection.fault(new ModernRemoteConnectionError("unavailable", "stream closed"));
+        }
+        await expect(adapter.close()).rejects.toBe(clearError);
+        await expect(opening).resolves.toMatchObject({ ok: false });
+      } finally {
+        await adapter.close().catch(() => undefined);
+      }
+    },
+  );
+
+  it("drains failed-open cancellation when the connection faults after cleanup starts", async () => {
+    const { adapter, connection } = setup([], { version: "0.2.2-rc.5" });
+    const cwd = path.resolve("fixture-open-cancel-fault");
+    const sessionId = "session-open-cancel-fault";
+    connection.journalSnapshots.set(
+      sessionId,
+      exactJournalSnapshot({ sessionId, cwd, events: forkSourceEvents() }),
+    );
+    const cancellation = Promise.withResolvers<ModernRemoteResult<unknown>>();
+    connection.cancelResponse = cancellation.promise;
+    const opening = adapter.open({
+      kind: "resume",
+      cwd,
+      nativeRef: nativeSessionRefSchema.parse({
+        harnessId: "deepseek-harness",
+        nativeSessionId: sessionId,
+        formatVersion: 1,
+        locator: { dshVersion: "0.2.2-rc.5" },
+      }),
+      permissionModeId: "missing",
+    });
+    try {
+      await vi.waitFor(() => {
+        expect(connection.calls.some(({ endpoint }) => endpoint === "session/cancel")).toBe(true);
+      });
+      connection.fault(new ModernRemoteConnectionError("unavailable", "stream closed"));
+      cancellation.resolve({ ok: true, value: {} });
+      await vi.waitFor(() => {
+        expect(connection.timeline).toContain("connection.close");
+      });
+      await expect(opening).resolves.toMatchObject({
+        ok: false,
+        error: { code: "unsupported" },
+      });
+      await expect(adapter.close()).resolves.toBeUndefined();
+    } finally {
+      cancellation.resolve({ ok: true, value: {} });
+      void adapter.close().catch(() => undefined);
+    }
+  });
+
+  it.each(["close", "binding", "permission"] as const)(
+    "retries the failed %s revocation before closing the Adapter",
+    async (stage) => {
+      const { adapter, connection } = setup(["retry-revocation"], { version: "0.2.2-rc.5" });
+      const cwd = path.resolve("fixture-retry-revocation");
+      const sessionId = "session-retry-revocation";
+      const environment = {
+        CODEXHOST_RUNTIME_ENDPOINT: "http://127.0.0.1:1234",
+        CODEXHOST_RUNTIME_TOKEN: "cht_fixture",
+        CODEXHOST_THREAD_ID: "retired-thread",
+        CODEXHOST_CLI_PATH: "/fixture/codexhost",
+      };
+      const bindings = new Map<string, NodeJS.ProcessEnv>();
+      const revocationError = new ModernRemoteConnectionError("unavailable", "Revocation failed");
+      let failBinding = false;
+      let failRevocation = false;
+      connection.setSessionEnvironment.mockImplementation(async (id, selected) => {
+        if (selected) {
+          bindings.set(id, selected);
+          if (failBinding) {
+            failBinding = false;
+            throw new ModernRemoteConnectionError("unavailable", "Binding response lost");
+          }
+        } else {
+          if (failRevocation) {
+            failRevocation = false;
+            throw revocationError;
+          }
+          bindings.delete(id);
+        }
+      });
+      connection.journalSnapshots.set(
+        sessionId,
+        exactJournalSnapshot({ sessionId, cwd, events: [] }),
+      );
+      try {
+        const created = await adapter.open({ kind: "create", cwd, environment });
+        if (!created.ok || !created.value.initialState.nativeRef) {
+          throw new Error("Missing Native Session reference");
+        }
+        if (stage === "close") {
+          failRevocation = true;
+          await expect(created.value.close()).rejects.toBe(revocationError);
+        } else {
+          await created.value.close();
+          failBinding = stage === "binding";
+          failRevocation = true;
+          await expect(
+            adapter.open({
+              kind: "resume",
+              cwd,
+              nativeRef: created.value.initialState.nativeRef,
+              environment,
+              ...(stage === "permission" ? { permissionModeId: "missing" } : {}),
+            }),
+          ).resolves.toMatchObject({ ok: false });
+        }
+        expect(bindings.get(sessionId)).toEqual(environment);
+        await adapter.close();
+        expect(bindings.has(sessionId)).toBe(false);
+      } finally {
+        await adapter.close().catch(() => undefined);
+      }
+    },
+  );
+
+  it("confirms a failed revocation before binding a new Thread to the same Session", async () => {
+    const { adapter, connection } = setup(["rebind"], { version: "0.2.2-rc.5" });
+    const cwd = path.resolve("fixture-rebind");
+    const sessionId = "session-rebind";
+    const bindings = new Map<string, NodeJS.ProcessEnv>();
+    let blockRevocation = false;
+    connection.setSessionEnvironment.mockImplementation(async (id, environment) => {
+      if (environment) {
+        bindings.set(id, environment);
+      } else if (blockRevocation) {
+        throw new ModernRemoteConnectionError("unavailable", "Revocation unavailable");
+      } else {
+        bindings.delete(id);
+      }
+    });
+    connection.journalSnapshots.set(
+      sessionId,
+      exactJournalSnapshot({ sessionId, cwd, events: [] }),
+    );
+    const oldEnvironment = { CODEXHOST_THREAD_ID: "retired-thread" };
+    const newEnvironment = { CODEXHOST_THREAD_ID: "new-thread" };
+    try {
+      const created = await adapter.open({ kind: "create", cwd, environment: oldEnvironment });
+      if (!created.ok || !created.value.initialState.nativeRef) {
+        throw new Error("Missing Native Session reference");
+      }
+      const nativeRef = created.value.initialState.nativeRef;
+      blockRevocation = true;
+      await expect(created.value.close()).rejects.toThrow("Revocation unavailable");
+      await expect(
+        adapter.open({ kind: "resume", cwd, nativeRef, environment: newEnvironment }),
+      ).resolves.toMatchObject({ ok: false, error: { code: "unavailable" } });
+      expect(bindings.get(sessionId)).toEqual(oldEnvironment);
+      blockRevocation = false;
+      const resumed = await adapter.open({
+        kind: "resume",
+        cwd,
+        nativeRef,
+        environment: newEnvironment,
+      });
+      expect(resumed).toMatchObject({ ok: true });
+      expect(bindings.get(sessionId)).toEqual(newEnvironment);
+      await adapter.close();
+      expect(bindings.has(sessionId)).toBe(false);
+    } finally {
+      blockRevocation = false;
+      await adapter.close().catch(() => undefined);
+    }
+  });
+
+  it.each(["normal", "fault"] as const)(
+    "stops the connection when pending revocation still fails during %s close",
+    async (mode) => {
+      const { adapter, connection } = setup(["retry-error"], { version: "0.2.2-rc.5" });
+      const cwd = path.resolve("fixture-retry-error");
+      connection.journalSnapshots.set(
+        "session-retry-error",
+        exactJournalSnapshot({ sessionId: "session-retry-error", cwd, events: [] }),
+      );
+      try {
+        const created = await adapter.open({ kind: "create", cwd });
+        if (!created.ok) {
+          throw new Error(created.error.message);
+        }
+        const revocationError = new ModernRemoteConnectionError(
+          "unavailable",
+          "Revocation unavailable",
+        );
+        connection.setSessionEnvironment.mockRejectedValue(revocationError);
+        await expect(created.value.close()).rejects.toBe(revocationError);
+        const connectionError = new Error("Managed process stop failed");
+        connection.closeError = connectionError;
+        if (mode === "fault") {
+          connection.fault(new ModernRemoteConnectionError("unavailable", "stream closed"));
+        }
+        const failure: unknown = await adapter.close().catch((error: unknown) => error);
+        expect(connection.timeline).toContain("connection.close");
+        expect(failure).toBeInstanceOf(AggregateError);
+        expect((failure as AggregateError).errors).toEqual([revocationError, connectionError]);
+      } finally {
+        await adapter.close().catch(() => undefined);
+      }
+    },
+  );
+
+  it.each(["binding", "permission"] as const)(
+    "reports failed-open revocation failure alongside the %s error",
+    async (stage) => {
+      const { adapter, connection } = setup(["open-cleanup"], { version: "0.2.2-rc.5" });
+      const cwd = path.resolve("fixture-open-cleanup");
+      connection.journalSnapshots.set(
+        "session-open-cleanup",
+        exactJournalSnapshot({ sessionId: "session-open-cleanup", cwd, events: [] }),
+      );
+      try {
+        const created = await adapter.open({ kind: "create", cwd });
+        if (!created.ok || !created.value.initialState.nativeRef) {
+          throw new Error("Missing Native Session reference");
+        }
+        const nativeRef = created.value.initialState.nativeRef;
+        await created.value.close();
+        if (stage === "binding") {
+          connection.setSessionEnvironment.mockRejectedValueOnce(
+            new ModernRemoteConnectionError("unavailable", "Binding denied"),
+          );
+        } else {
+          connection.setSessionEnvironment.mockResolvedValueOnce(undefined);
+        }
+        connection.setSessionEnvironment.mockRejectedValueOnce(
+          new ModernRemoteConnectionError("unavailable", "Revocation unconfirmed (HTTP 503)"),
+        );
+        const result = await adapter.open({
+          kind: "resume",
+          cwd,
+          nativeRef,
+          ...(stage === "permission" ? { permissionModeId: "missing" } : {}),
+        });
+        expect(result).toMatchObject({
+          ok: false,
+          error: {
+            code: stage === "binding" ? "unavailable" : "unsupported",
+            retryable: stage === "binding",
+          },
+        });
+        if (result.ok) {
+          throw new Error("Session open unexpectedly succeeded");
+        }
+        expect(result.error.message).toContain(
+          stage === "binding" ? "Binding denied" : "permissionMode.select",
+        );
+        expect(result.error.message).toContain("Revocation unconfirmed (HTTP 503)");
+      } finally {
+        await adapter.close();
+      }
+    },
+  );
+
+  it.each(["none", "succeeded", "failed"] as const)(
+    "handles background revocation failure when managed process stop is %s",
+    async (processStop) => {
+      const cwd = path.resolve("fixture-fault-revocation");
+      const { adapter, connection } = setup(["revocation"], { version: "0.2.2-rc.5" });
+      connection.journalSnapshots.set(
+        "session-revocation",
+        exactJournalSnapshot({ sessionId: "session-revocation", cwd, events: [] }),
+      );
+      const opened = await adapter.open({ kind: "create", cwd });
+      if (!opened.ok) {
+        throw new Error(opened.error.message);
+      }
+      const outputs = lifecycleOutputs(opened.value);
+      const revocationError = new ModernRemoteConnectionError(
+        "unavailable",
+        "Delegation revocation failed (HTTP 503)",
+      );
+      const revoking = Promise.withResolvers<void>();
+      connection.setSessionEnvironment.mockImplementationOnce(async () => {
+        revoking.resolve();
+        throw revocationError;
+      });
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown): void => {
+        unhandled.push(reason);
+      };
+      process.on("unhandledRejection", onUnhandled);
+      try {
+        const follow = connection.follows.get("session-revocation");
+        if (!follow) {
+          throw new Error("Session journal was not opened");
+        }
+        follow.push(liveEvent(99, "turn/start", { turn: 1 }));
+        await expect(outputs.next()).resolves.toMatchObject({
+          value: { kind: "event", event: { type: "session.faulted" } },
+        });
+        await revoking.promise;
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(unhandled).toEqual([]);
+        if (processStop === "failed") {
+          connection.closeError = new Error("Managed process stop failed");
+        }
+        if (processStop !== "none") {
+          connection.fault(new ModernRemoteConnectionError("unavailable", "stream closed"));
+          if (processStop === "failed") {
+            await expect(adapter.close()).rejects.toBe(connection.closeError);
+          } else {
+            await adapter.close();
+          }
+        }
+        await expect(opened.value.close()).rejects.toBe(revocationError);
+        await expect(opened.value.close()).rejects.toBe(revocationError);
+        await expect(adapter.inspect()).resolves.toMatchObject({
+          status: processStop === "none" ? "ready" : "unavailable",
+        });
+      } finally {
+        await opened.value.close().catch(() => undefined);
+        process.off("unhandledRejection", onUnhandled);
+        await adapter.close().catch(() => undefined);
+      }
+    },
+  );
+
+  it.each([
+    [false, false],
+    [false, true],
+    [true, false],
+    [true, true],
+  ])(
+    "reports fault revocation failure (closing first: %s, connection close fails: %s)",
+    async (closeFirst, connectionFails) => {
+      const cwd = path.resolve("fixture-adapter-fault-revocation");
+      const { adapter, connection } = setup(["revocation"], { version: "0.2.2-rc.5" });
+      connection.journalSnapshots.set(
+        "session-revocation",
+        exactJournalSnapshot({ sessionId: "session-revocation", cwd, events: [] }),
+      );
+      const revoking = Promise.withResolvers<void>();
+      const revocation = Promise.withResolvers<void>();
+      try {
+        const opened = await adapter.open({ kind: "create", cwd });
+        if (!opened.ok) {
+          throw new Error(opened.error.message);
+        }
+        const revocationError = new ModernRemoteConnectionError(
+          "unavailable",
+          "Delegation revocation failed (HTTP 503)",
+        );
+        const connectionError = new Error("Managed process stop failed");
+        if (connectionFails) {
+          connection.closeError = connectionError;
+        }
+        connection.setSessionEnvironment.mockImplementationOnce(() => {
+          revoking.resolve();
+          return revocation.promise;
+        });
+        let sessionClose: Promise<unknown> | undefined;
+        if (closeFirst) {
+          sessionClose = opened.value.close().catch((error: unknown) => error);
+          await revoking.promise;
+        }
+        connection.fault(new ModernRemoteConnectionError("unavailable", "stream closed"));
+        const closing = adapter.close();
+        let settled = false;
+        const observed = closing.then(
+          () => {
+            settled = true;
+            return undefined;
+          },
+          (error: unknown) => {
+            settled = true;
+            return error;
+          },
+        );
+        await revoking.promise;
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(settled).toBe(false);
+        expect(connection.timeline).not.toContain("connection.close");
+        revocation.reject(revocationError);
+        const failure = await observed;
+        expect(connection.timeline).toContain("connection.close");
+        if (connectionFails) {
+          expect(failure).toBeInstanceOf(AggregateError);
+          expect((failure as AggregateError).errors).toEqual([revocationError, connectionError]);
+          expect((failure as Error).message).toContain(revocationError.message);
+          expect((failure as Error).message).toContain(connectionError.message);
+        } else {
+          expect(failure).toBe(revocationError);
+        }
+        await expect(adapter.close()).rejects.toBe(failure);
+        if (sessionClose) {
+          expect(await sessionClose).toBe(revocationError);
+        }
+      } finally {
+        revocation.resolve();
+        await adapter.close().catch(() => undefined);
+      }
+    },
+  );
+
+  it("retains a new reservation while an earlier failed open drains", async () => {
+    const { adapter, connection } = setup(["reservation"], { version: "0.2.2-rc.5" });
+    try {
+      const cwd = path.resolve("fixture-reservation");
+      connection.journalSnapshots.set(
+        "session-reservation",
+        exactJournalSnapshot({ sessionId: "session-reservation", cwd, events: [] }),
+      );
+      const created = await adapter.open({ kind: "create", cwd });
+      if (!created.ok || !created.value.initialState.nativeRef) {
+        throw new Error("Missing Native Session reference");
+      }
+      const nativeRef = created.value.initialState.nativeRef;
+      await created.value.close();
+      const revoking = Promise.withResolvers<void>();
+      const releaseRevoke = Promise.withResolvers<void>();
+      connection.setSessionEnvironment.mockImplementation((_id, environment) => {
+        if (environment?.CODEXHOST_THREAD_ID === "failing-open") {
+          return Promise.resolve();
+        }
+        revoking.resolve();
+        return releaseRevoke.promise;
+      });
+      const failing = adapter.open({
+        kind: "resume",
+        cwd,
+        nativeRef,
+        permissionModeId: "missing",
+        environment: { CODEXHOST_THREAD_ID: "failing-open" },
+      });
+      await revoking.promise;
+      const reserved = Promise.withResolvers<void>();
+      const releaseConnect = Promise.withResolvers<void>();
+      let connecting = false;
+      const connect = vi.spyOn(connection, "connect").mockImplementation(() => {
+        if (connecting) {
+          return Promise.reject(new Error("Concurrent open reached the connection"));
+        }
+        connecting = true;
+        reserved.resolve();
+        return releaseConnect.promise;
+      });
+      let reopening: ReturnType<typeof adapter.open> | undefined;
+      const reserveNext = (async () => {
+        for (let attempt = 0; attempt < 100; attempt += 1) {
+          const pending = adapter.open({ kind: "resume", cwd, nativeRef });
+          if (connecting) {
+            reopening = pending;
+            return;
+          }
+          expect(await pending).toMatchObject({ ok: false, error: { code: "sessionBusy" } });
+        }
+        throw new Error("Session reservation was not released");
+      })();
+      try {
+        releaseRevoke.resolve();
+        await Promise.race([reserved.promise, reserveNext]);
+        await expect(failing).resolves.toMatchObject({ ok: false });
+        await expect(adapter.open({ kind: "resume", cwd, nativeRef })).resolves.toMatchObject({
+          ok: false,
+          error: { code: "sessionBusy" },
+        });
+      } finally {
+        connect.mockRestore();
+        releaseConnect.resolve();
+        await reserveNext.catch(() => undefined);
+        await reopening?.catch(() => undefined);
+      }
+      await expect(reopening).resolves.toMatchObject({ ok: true });
+    } finally {
+      await adapter.close();
+    }
+  });
 
   it("creates and resumes a V4 Session with an exact versioned reference", async () => {
     const cwd = path.resolve("fixture-v4-create");
@@ -1907,6 +2637,42 @@ describe("Modern DeepSeek Harness Adapter", () => {
     await adapter.close();
   });
 
+  it("opens and forks a Session whose header records the resolved project directory", async () => {
+    const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "codexhost-dsh-cwd-")));
+    const { adapter, connection } = setup();
+    try {
+      const project = path.join(root, "project");
+      const cwd = path.join(root, "link");
+      mkdirSync(project);
+      symlinkSync(project, cwd, "junction");
+      const inherited = forkSourceEvents().slice(0, 3);
+      const source = { sessionId: "session-source", events: inherited };
+      const child = {
+        sessionId: "session-forked",
+        isSeeded: true,
+        events: [...inherited, exactJournalEvent(3, "session/end-seed", { inherited: true })],
+      };
+      const snapshots = connection.journalSnapshots;
+      snapshots.set(source.sessionId, exactJournalSnapshot({ ...source, cwd: project }));
+      snapshots.set(child.sessionId, exactJournalSnapshot({ ...child, cwd: project }));
+      const refs = forkRefs(source.sessionId, 2);
+
+      const resumed = await adapter.open({ kind: "resume", cwd, nativeRef: refs.sourceRef });
+      expect(resumed).toMatchObject({ ok: true });
+      if (resumed.ok) await resumed.value.close();
+      const forked = await adapter.open({ kind: "fork", ...refs, cwd });
+      expect(forked).toMatchObject({ ok: true });
+      if (forked.ok) await forked.value.close();
+
+      // DSH copies the source's spelling, so a child that differs is not this Fork.
+      snapshots.set(child.sessionId, exactJournalSnapshot({ ...child, cwd }));
+      expect(await adapter.open({ kind: "fork", ...refs, cwd })).toMatchObject({ ok: false });
+    } finally {
+      await adapter.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("rolls back a multi-Turn Session through the penultimate native checkpoint", async () => {
     const { adapter, connection } = setup();
     const cwd = path.resolve("fixture-rollback-fork");
@@ -3140,6 +3906,68 @@ describe("Modern DeepSeek Harness Adapter", () => {
     return outputs;
   }
 
+  it.each(["flush", "cancel", "fault"] as const)(
+    "preserves both %s and revocation failures on repeated close",
+    async (stage) => {
+      const { adapter, connection } = setup(["close-cleanup", "req-1"], {
+        version: "0.2.2-rc.5",
+      });
+      const cwd = path.resolve("fixture-close-cleanup");
+      const sessionId = "session-close-cleanup";
+      connection.expectedCwds.set(sessionId, cwd);
+      if (stage === "flush") {
+        connection.journalSnapshots.set(
+          sessionId,
+          exactJournalSnapshot({ sessionId, cwd, events: [] }),
+        );
+      }
+      try {
+        const opened = await adapter.open({ kind: "create", cwd });
+        if (!opened.ok) {
+          throw new Error(opened.error.message);
+        }
+        if (stage !== "flush") {
+          await startRunningTurn(connection, opened.value, sessionId, "turn-1", "req-1");
+          connection.cancelResponse = Promise.resolve({
+            ok: false,
+            error: { code: "session/cancel-rejected", message: "cancel rejected", details: {} },
+          });
+        } else {
+          connection.flushSession.mockRejectedValueOnce(new Error("Session flush failed"));
+        }
+        const revocationError = new ModernRemoteConnectionError(
+          "unavailable",
+          "Revocation unconfirmed (HTTP 503)",
+        );
+        connection.setSessionEnvironment.mockRejectedValueOnce(revocationError);
+        const closing = opened.value.close();
+        if (stage === "fault") {
+          connection.fault(new ModernRemoteConnectionError("unavailable", "stream closed"));
+        }
+        const failure: unknown = await closing.catch((error: unknown) => error);
+        expect(failure).toBeInstanceOf(AggregateError);
+        if (!(failure instanceof AggregateError)) {
+          throw failure;
+        }
+        const primaryMessage = stage === "flush" ? "Session flush failed" : "cancel rejected";
+        expect(failure.errors).toEqual([
+          expect.objectContaining({ message: expect.stringContaining(primaryMessage) }),
+          revocationError,
+        ]);
+        expect(failure.message).toContain(primaryMessage);
+        expect(failure.message).toContain(revocationError.message);
+        await expect(opened.value.close()).rejects.toBe(failure);
+        if (stage === "fault") {
+          await expect(adapter.close()).rejects.toBe(failure);
+        } else {
+          await expect(adapter.close()).resolves.toBeUndefined();
+        }
+      } finally {
+        await adapter.close().catch(() => undefined);
+      }
+    },
+  );
+
   it("confirms active Session release once fault cleanup stops the managed process", async () => {
     const onFault = vi.fn();
     const { adapter, connection } = setup(["journal-first", "adapter-fault", "req-1", "req-2"], {
@@ -3382,6 +4210,320 @@ describe("Modern DeepSeek Harness Adapter", () => {
       await expect(adapter.close()).rejects.toThrow("process tree survived");
     } finally {
       process.off("unhandledRejection", unhandled);
+    }
+  });
+
+  it("explains Desktop/Web profile separation when Web has no providers but Desktop profile exists", async () => {
+    const dshHome = mkdtempSync(path.join(os.tmpdir(), "codexhost-dsh-profile-"));
+    try {
+      mkdirSync(path.join(dshHome, "profiles", "desktop"), { recursive: true });
+      writeFileSync(path.join(dshHome, "profiles", "desktop", "cordis.patch.yml"), "- id: ui\n");
+      const { adapter, connection } = setup(["empty-web"], {
+        environment: { DSH_HOME: dshHome },
+        openWebUi: () => Promise.resolve(),
+      });
+      const originalCall = connection.call.bind(connection);
+      connection.call = (endpoint, args) => {
+        if (endpoint === "session/modelCatalog") {
+          return Promise.resolve({
+            ok: true,
+            value: {
+              default: { provider: "deepseek", model: "deepseek-chat" },
+              routableProviders: [],
+              groups: [],
+              failures: [],
+            },
+          });
+        }
+        return originalCall(endpoint, args);
+      };
+
+      const inspected = await adapter.inspect();
+      expect(inspected).toMatchObject({
+        status: "ready",
+        catalog: { models: [], thinkingOptions: [] },
+        webUi: { open: true },
+      });
+
+      const opened = await adapter.open({ kind: "create", cwd: path.resolve("fixture-empty-web") });
+      expect(opened).toMatchObject({
+        ok: false,
+        error: {
+          code: "configurationRequired",
+          retryable: true,
+          message: expect.stringContaining("DSH 桌面端与 Web profile 的 Provider 配置相互独立"),
+        },
+      });
+      await adapter.close();
+    } finally {
+      rmSync(dshHome, { recursive: true, force: true });
+    }
+  });
+
+  it("refreshes a cached empty model catalog on open so retrying after configuring Web UI succeeds", async () => {
+    const dshHome = mkdtempSync(path.join(os.tmpdir(), "codexhost-dsh-profile-retry-"));
+    try {
+      mkdirSync(path.join(dshHome, "profiles", "desktop"), { recursive: true });
+      writeFileSync(path.join(dshHome, "profiles", "desktop", "cordis.patch.yml"), "- id: ui\n");
+      const cwd = path.resolve("fixture-empty-web-retry");
+      const { adapter, connection } = setup(["first-empty", "after-config", "cached-follow-up"], {
+        environment: { DSH_HOME: dshHome },
+        openWebUi: () => Promise.resolve(),
+      });
+      connection.expectedCwds.set("session-after-config", cwd);
+      connection.expectedCwds.set("session-cached-follow-up", cwd);
+
+      let configured = false;
+      const originalCall = connection.call.bind(connection);
+      connection.call = (endpoint, args) => {
+        if (endpoint === "session/modelCatalog" && !configured) {
+          connection.calls.push({ endpoint, args });
+          return Promise.resolve({
+            ok: true,
+            value: {
+              default: { provider: "deepseek", model: "deepseek-chat" },
+              routableProviders: [],
+              groups: [],
+              failures: [],
+            },
+          });
+        }
+        return originalCall(endpoint, args);
+      };
+
+      const inspected = await adapter.inspect();
+      expect(inspected).toMatchObject({
+        status: "ready",
+        catalog: { models: [], thinkingOptions: [] },
+      });
+
+      const failedOpen = await adapter.open({ kind: "create", cwd });
+      expect(failedOpen).toMatchObject({
+        ok: false,
+        error: {
+          code: "configurationRequired",
+          retryable: true,
+        },
+      });
+
+      configured = true;
+      const recovered = await adapter.open({ kind: "create", cwd });
+      expect(recovered.ok).toBe(true);
+      if (!recovered.ok) return;
+
+      const catalogCallsAfterRecovery = connection.calls.filter(
+        ({ endpoint }) => endpoint === "session/modelCatalog",
+      ).length;
+      const cachedOpen = await adapter.open({ kind: "create", cwd });
+      expect(cachedOpen.ok).toBe(true);
+      if (!cachedOpen.ok) return;
+      expect(
+        connection.calls.filter(({ endpoint }) => endpoint === "session/modelCatalog").length,
+      ).toBe(catalogCallsAfterRecovery);
+
+      await recovered.value.close();
+      await cachedOpen.value.close();
+      await adapter.close();
+    } finally {
+      rmSync(dshHome, { recursive: true, force: true });
+    }
+  });
+
+  it("auto-closes managed connection after 60s with 0 active sessions and reconnects transparently", async () => {
+    vi.useFakeTimers();
+    const connections: FakeConnection[] = [];
+    const cwd = path.resolve("fixture-idle-autoclose");
+    const ids = ["idle-1", "idle-2"];
+    const adapter = new ModernDeepSeekHarnessAdapter(
+      { command: "dsh", version: DSH_VERSION, idleCloseMs: 60_000 },
+      {
+        randomUUID: () => ids.shift() ?? "extra",
+        createConnection: () => {
+          const conn = new FakeConnection();
+          conn.expectedCwds.set("session-idle-1", cwd);
+          conn.expectedCwds.set("session-idle-2", cwd);
+          connections.push(conn);
+          return conn;
+        },
+      },
+    );
+    try {
+      const first = await adapter.open({ kind: "create", cwd });
+      expect(first.ok).toBe(true);
+      if (!first.ok) return;
+      expect(connections).toHaveLength(1);
+      expect(connections[0]?.connectCalls).toBe(1);
+
+      // Active session prevents idle auto-close even past 60s.
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(connections[0]?.closeCalls).toBe(0);
+
+      // Closing the last active session starts the 60s idle auto-close timer.
+      await first.value.close();
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(connections[0]?.closeCalls).toBe(0);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(connections[0]?.closeCalls).toBe(1);
+
+      // Opening a new session transparently spawns a fresh managed connection.
+      const second = await adapter.open({ kind: "create", cwd });
+      expect(second.ok).toBe(true);
+      if (!second.ok) return;
+      expect(connections).toHaveLength(2);
+      expect(connections[1]?.connectCalls).toBe(1);
+
+      await second.value.close();
+      await adapter.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("preserves idle-close cleanup errors when processStopped is true and reports them on adapter.close()", async () => {
+    vi.useFakeTimers();
+    const connections: FakeConnection[] = [];
+    const cwd = path.resolve("fixture-idle-cleanup-error");
+    const ids = ["cleanup-1", "cleanup-2"];
+    const adapter = new ModernDeepSeekHarnessAdapter(
+      { command: "dsh", version: DSH_VERSION, idleCloseMs: 60_000 },
+      {
+        randomUUID: () => ids.shift() ?? "extra",
+        createConnection: () => {
+          const conn = new FakeConnection();
+          conn.expectedCwds.set("session-cleanup-1", cwd);
+          conn.expectedCwds.set("session-cleanup-2", cwd);
+          connections.push(conn);
+          return conn;
+        },
+      },
+    );
+    try {
+      const first = await adapter.open({ kind: "create", cwd });
+      expect(first.ok).toBe(true);
+      if (!first.ok) return;
+      const firstConn = connections[0]!;
+      firstConn.close = async () => {
+        firstConn.closeCalls += 1;
+        firstConn.processStopped = true;
+        throw new Error("bridge dir cleanup failed");
+      };
+
+      await first.value.close();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(firstConn.closeCalls).toBe(1);
+
+      // Transport can still reconnect cleanly after processStopped === true.
+      const second = await adapter.open({ kind: "create", cwd });
+      expect(second.ok).toBe(true);
+      if (!second.ok) return;
+      await second.value.close();
+
+      // Final close still surfaces the preserved idle-close cleanup error.
+      await expect(adapter.close()).rejects.toThrow("bridge dir cleanup failed");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("pins managed connection after webUi.open() until adapter.close(), while pure sessions still idle-close and handle concurrent reconnect", async () => {
+    vi.useFakeTimers();
+    const connections: FakeConnection[] = [];
+    const cwd = path.resolve("fixture-webui-pin");
+    const ids = ["pin-1", "pin-2"];
+    const adapter = new ModernDeepSeekHarnessAdapter(
+      {
+        command: "dsh",
+        version: DSH_VERSION,
+        idleCloseMs: 60_000,
+        openWebUi: () => Promise.resolve(),
+      },
+      {
+        randomUUID: () => ids.shift() ?? "extra",
+        createConnection: () => {
+          const conn = new FakeConnection();
+          conn.expectedCwds.set("session-pin-1", cwd);
+          conn.expectedCwds.set("session-pin-2", cwd);
+          connections.push(conn);
+          return conn;
+        },
+      },
+    );
+    try {
+      expect(adapter.webUi).toBeDefined();
+      await expect(adapter.webUi?.open()).resolves.toEqual({ ok: true, value: undefined });
+      expect(connections).toHaveLength(1);
+      expect(connections[0]?.openWebUi).toHaveBeenCalledTimes(1);
+
+      // Well past 60s and even hours later: webUi.open() pins the managed process indefinitely.
+      await vi.advanceTimersByTimeAsync(2 * 60 * 60_000);
+      expect(connections[0]?.closeCalls).toBe(0);
+
+      // Opening and closing a session still respects #webUiPinned until adapter.close().
+      const opened = await adapter.open({ kind: "create", cwd });
+      expect(opened.ok).toBe(true);
+      if (!opened.ok) return;
+      await opened.value.close();
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(connections[0]?.closeCalls).toBe(0);
+
+      await adapter.close();
+      expect(connections[0]?.closeCalls).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("serializes concurrent reconnect during in-flight idle auto-close without spawning overlapping connections", async () => {
+    vi.useFakeTimers();
+    const connections: FakeConnection[] = [];
+    const cwd = path.resolve("fixture-idle-concurrent-reconnect");
+    const ids = ["reconn-1", "reconn-2"];
+    const adapter = new ModernDeepSeekHarnessAdapter(
+      { command: "dsh", version: DSH_VERSION, idleCloseMs: 60_000 },
+      {
+        randomUUID: () => ids.shift() ?? "extra",
+        createConnection: () => {
+          const conn = new FakeConnection();
+          conn.expectedCwds.set("session-reconn-1", cwd);
+          conn.expectedCwds.set("session-reconn-2", cwd);
+          connections.push(conn);
+          return conn;
+        },
+      },
+    );
+    try {
+      const first = await adapter.open({ kind: "create", cwd });
+      expect(first.ok).toBe(true);
+      if (!first.ok) return;
+      const closeGate = Promise.withResolvers<void>();
+      const firstConn = connections[0]!;
+      firstConn.close = async () => {
+        firstConn.closeCalls += 1;
+        await closeGate.promise;
+        firstConn.processStopped = true;
+      };
+
+      await first.value.close();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(firstConn.closeCalls).toBe(1);
+
+      // Concurrent open() arrives while firstConn.close() is still in flight.
+      const reconnectPromise = adapter.open({ kind: "create", cwd });
+      await Promise.resolve();
+      expect(connections).toHaveLength(1);
+
+      closeGate.resolve();
+      const second = await reconnectPromise;
+      expect(second.ok).toBe(true);
+      if (!second.ok) return;
+      expect(connections).toHaveLength(2);
+      expect(connections[1]?.connectCalls).toBe(1);
+
+      await second.value.close();
+      await adapter.close();
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

@@ -22,9 +22,11 @@ export async function runClaudeAquaHarnessBroker(
   }
   // One authenticated socket/descriptor owns exactly one native plugin. Construction
   // runs in the login LaunchAgent; the factory must not recursively choose a Broker client.
-  const { pluginRoots, pluginContext } = installedHarnessPluginOptions(environment);
+  const { pluginRoots, sharedPluginRoots, pluginContext } =
+    installedHarnessPluginOptions(environment);
   const plugins = await loadHarnessPlugins({
     roots: pluginRoots,
+    sharedChunkRoots: sharedPluginRoots,
     context: pluginContext,
     onlyIds: new Set([harnessId]),
     warmup: false,

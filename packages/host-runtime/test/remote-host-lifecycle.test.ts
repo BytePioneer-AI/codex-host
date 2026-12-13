@@ -11,7 +11,8 @@ import { runRemoteHostCli } from "../src/remote-host-cli.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
 
-vi.mock("node:child_process", () => ({
+vi.mock("node:child_process", async (original) => ({
+  ...(await original<typeof ChildProcessModule>()),
   spawn: vi.fn(() => {
     const child = Object.assign(new EventEmitter(), { stderr: new PassThrough() });
     queueMicrotask(() => child.emit("close", 0, null));
@@ -27,6 +28,7 @@ import {
   classifyRemoteHostProbeResponse,
   probeWebSocket,
   inspectRemoteHost,
+  restartRemoteHost,
   setRemoteHostLifecycleDependenciesForTest,
   startRemoteHost,
   stopRemoteHost,
@@ -250,6 +252,86 @@ describe("remote Host lifecycle", () => {
     ).resolves.toEqual({ state: "running", changed: false, socketPath });
     expect(launch).not.toHaveBeenCalled();
     expect(terminate).not.toHaveBeenCalled();
+  });
+
+  it.each(["running", "unknown"] as const)(
+    "refreshes the listener and shared owner under the fresh login (%s)",
+    async (state) => {
+      const environment = { HOME: home, HTTP_PROXY: "http://new-proxy.test:8080" };
+      let oldSocket = true;
+      let sharedRefreshed = false;
+      let newSocket = false;
+      restore = setRemoteHostLifecycleDependenciesForTest({
+        inspectInstallation: async () => readyInstallation,
+        probeProtocol: async () => runtime(state),
+        runTerminator: async (_manifest, socket, role) => {
+          expect(socket).toBe(socketPath);
+          expect(role).toBe("managed");
+          oldSocket = false;
+        },
+        socketExists: async () => oldSocket,
+        restartSharedHost: async (_manifest, fresh) => {
+          expect(oldSocket).toBe(false);
+          expect(fresh.HTTP_PROXY).toBe(environment.HTTP_PROXY);
+          sharedRefreshed = true;
+        },
+        launch: (_manifest, fresh) => {
+          expect(sharedRefreshed).toBe(true);
+          expect(fresh.HTTP_PROXY).toBe(environment.HTTP_PROXY);
+          newSocket = true;
+        },
+        waitForRuntime: async () => {
+          expect(newSocket).toBe(true);
+          return runtime("running", "codexhost");
+        },
+      });
+      await expect(restartRemoteHost({ platform: "linux", environment })).resolves.toEqual({
+        state: "running",
+        changed: true,
+        socketPath,
+      });
+    },
+  );
+
+  it.each(["conflict", "unknown"] as const)(
+    "does not restart when the socket has a foreign owner (%s)",
+    async (state) => {
+      restore = setRemoteHostLifecycleDependenciesForTest({
+        inspectInstallation: async () => readyInstallation,
+        probeProtocol: async () => runtime(state),
+        runTerminator: async () => {
+          throw new Error("remote Host socket owner does not match");
+        },
+        restartSharedHost: async () => {
+          throw new Error("Shared Host should be untouched");
+        },
+        launch: () => {
+          throw new Error("Listener should be untouched");
+        },
+      });
+      await expect(
+        restartRemoteHost({ platform: "linux", environment: { HOME: home } }),
+      ).rejects.toThrow(state === "conflict" ? "not owned by codexhost" : "owner does not match");
+    },
+  );
+
+  it("restores the SSH listener and reports the independent owner failure", async () => {
+    let listening = false;
+    restore = setRemoteHostLifecycleDependenciesForTest({
+      inspectInstallation: async () => readyInstallation,
+      probeProtocol: async () => runtime("stopped"),
+      restartSharedHost: async () => {
+        throw new Error("Shared Host belongs to another codexhost installation");
+      },
+      launch: () => {
+        listening = true;
+      },
+      waitForRuntime: async () => runtime("running", "codexhost"),
+    });
+    await expect(
+      restartRemoteHost({ platform: "linux", environment: { HOME: home } }),
+    ).rejects.toThrow("SSH listener started, but the Shared Host could not be restarted");
+    expect(listening).toBe(true);
   });
 
   it.each([undefined, "/custom/claude"])(

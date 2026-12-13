@@ -59,7 +59,7 @@ function setup(initial: DelegationThreadStatus = "running") {
       };
     }),
   };
-  const registry = new DelegationControlRegistry();
+  const registry = new DelegationControlRegistry({ watchOptions: { pollIntervalMs: 2_000 } });
   registry.register(api);
   registries.push(registry);
   return {
@@ -309,7 +309,10 @@ describe("send with watch", () => {
       status: "running" as const,
       timeoutMs: 1234,
     }));
-    const router = externalClientRouter({ api: registry, watchApi: { watch, watches: vi.fn() } });
+    const router = externalClientRouter({
+      api: registry,
+      watchApi: { watch, watches: vi.fn(), mail: vi.fn() },
+    });
     const call = { client: "caller", scope: "dispatch" } as Parameters<typeof router>[0];
     await router(call, "/v1/thread/send", {
       threadId: "target",

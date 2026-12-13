@@ -109,7 +109,7 @@ export class ClaudeSubagentLifecycle {
       ? "interrupted"
       : event.isError
         ? "failed"
-        : active.item.operation === "send" || event.continuesInBackground
+        : (event.continuesInBackground ?? active.item.operation === "send")
           ? "running"
           : "completed";
     const subagent: HostSubagentState = {

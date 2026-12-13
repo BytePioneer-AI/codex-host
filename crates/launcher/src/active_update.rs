@@ -312,6 +312,9 @@ fn transfer_lock_to_updater(pending: &PendingUpdate, updater_pid: u32) -> io::Re
 /// starting the Updater here (not from the Host Runtime) keeps it out of that Job.
 #[cfg(unix)]
 fn detach_updater(command: &mut Command) {
+    command
+        .env_remove(codexhost_platform::CODEX_DESKTOP_MANAGED_ENV)
+        .env_remove(codexhost_platform::CODEX_SERVICE_OWNER_ENV);
     command.process_group(0);
 }
 

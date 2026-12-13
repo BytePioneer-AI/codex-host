@@ -3,7 +3,7 @@ import { mkdtemp, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { ExtensionBackendProcess } from "../src/index.js";
 import { extensionHarnessPresentationSchema } from "@codexhost/shared-contracts";
 
@@ -163,6 +163,114 @@ it("isolates harness metadata IPC quota from settings and activity requests", as
       settingsCount: 4,
       running: 2,
     });
+  } finally {
+    release.resolve(undefined);
+    await backend.stop();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it("delivers every normal unread unsubscribe when a batch fills the activity lane", async () => {
+  const directory = await realpath(await mkdtemp(path.join(tmpdir(), "extension-unread-batch-")));
+  const source = `export function activate(ctx) {
+    const stops = [];
+    ctx.handle('subscribe', ({ id }) => {
+      stops.push(ctx.activity.watchUnread([id], () => {}));
+    });
+    ctx.handle('release', () => {
+      for (const stop of stops.splice(0)) stop();
+    });
+  }`;
+  const entry = path.join(directory, "backend.mjs");
+  await writeFile(entry, source);
+  const { dev, ino } = await stat(directory, { bigint: true });
+  const active = new Set<string>();
+  const released: string[] = [];
+  const backend = new ExtensionBackendProcess({
+    readSettings: async () => ({}),
+    writeSettings: async (values) => values,
+    watchUnread: (threadIds) => {
+      const id = threadIds[0]!;
+      active.add(id);
+      return () => {
+        active.delete(id);
+        released.push(id);
+      };
+    },
+  });
+  try {
+    await backend.activate({
+      extensionId: "unread-batch",
+      extensionDir: directory,
+      dataDir: directory,
+      url: pathToFileURL(entry).href,
+      hash: createHash("sha256").update(source).digest("hex"),
+      installation: `${dev}:${ino}`,
+      watchUnread: true,
+    });
+    for (let index = 0; index < 5; index += 1) {
+      const id = `thread-${index}`;
+      await backend.invoke("subscribe", { id });
+      await expect.poll(() => active.has(id)).toBe(true);
+    }
+    await backend.invoke("release", null);
+    await expect.poll(() => released.length).toBe(5);
+    await expect.poll(() => active.size).toBe(0);
+  } finally {
+    await backend.stop();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it("reports recoverable unread request failures without using the process failure channel", async () => {
+  const directory = await realpath(await mkdtemp(path.join(tmpdir(), "extension-unread-report-")));
+  const source = `export function activate(ctx) {
+    ctx.handle('recoverable', async () => {
+      const reads = Array.from({ length: 4 }, () => ctx.activity.read());
+      const stop = ctx.activity.watchUnread(['limited'], () => {});
+      stop();
+      await Promise.allSettled(reads);
+    });
+  }`;
+  const entry = path.join(directory, "backend.mjs");
+  await writeFile(entry, source);
+  const { dev, ino } = await stat(directory, { bigint: true });
+  const release = Promise.withResolvers<undefined>();
+  const diagnose = vi.fn();
+  const diagnoseRecoverable = vi.fn();
+  const backend = new ExtensionBackendProcess({
+    readSettings: async () => ({}),
+    writeSettings: async (values) => values,
+    readActivity: async () => {
+      await release.promise;
+      return {
+        epoch: "recoverable",
+        revision: 0,
+        running: 0,
+        waiting: 0,
+        sessions: [],
+        notifications: [],
+      };
+    },
+    diagnose,
+    diagnoseRecoverable,
+  });
+  try {
+    await backend.activate({
+      extensionId: "unread-recoverable",
+      extensionDir: directory,
+      dataDir: directory,
+      url: pathToFileURL(entry).href,
+      hash: createHash("sha256").update(source).digest("hex"),
+      installation: `${dev}:${ino}`,
+      watchUnread: true,
+    });
+    const invocation = backend.invoke("recoverable", null);
+    await expect.poll(() => diagnoseRecoverable).toHaveBeenCalledTimes(1);
+    expect(diagnoseRecoverable.mock.calls[0]?.[0]).toContain("Too many pending");
+    expect(diagnose).not.toHaveBeenCalled();
+    release.resolve(undefined);
+    await invocation;
   } finally {
     release.resolve(undefined);
     await backend.stop();

@@ -4,10 +4,11 @@
  * byte-identical to the copy the client says it holds.
  */
 import { createHash } from "node:crypto";
-import type {
-  ClientItemTruncation,
-  ClientSnapshotOptions,
-  ClientThreadSnapshot,
+import {
+  measureTruncatedDiffStats,
+  type ClientItemTruncation,
+  type ClientSnapshotOptions,
+  type ClientThreadSnapshot,
 } from "@codexhost/shared-contracts";
 
 /** A tool output string longer than this many characters is shortened when the client opts in. */
@@ -45,21 +46,37 @@ function truncateValue(
   value: unknown,
   path: Path,
   fields: ClientItemTruncation["fields"],
+  itemType: string,
+  parentRecord?: Record<string, unknown>,
 ): unknown {
   if (typeof value === "string") {
     if (value.length <= SNAPSHOT_TOOL_OUTPUT_LIMIT) return value;
-    fields.push({ path, originalLength: value.length });
+    const isFileChangeDiff =
+      itemType === "fileChange" &&
+      path.length === 3 &&
+      path[0] === "changes" &&
+      typeof path[1] === "number" &&
+      (path[2] === "diff" || path[2] === "unifiedDiff");
+    fields.push({
+      path,
+      originalLength: value.length,
+      ...(isFileChangeDiff
+        ? { diffStats: measureTruncatedDiffStats(value, parentRecord?.kind) }
+        : {}),
+    });
     return shorten(value);
   }
   if (Array.isArray(value))
-    return value.map((entry, index) => truncateValue(entry, [...path, index], fields));
-  if (value && typeof value === "object")
+    return value.map((entry, index) => truncateValue(entry, [...path, index], fields, itemType));
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
     return Object.fromEntries(
-      Object.entries(value).map(([key, entry]) => [
+      Object.entries(record).map(([key, entry]) => [
         key,
-        truncateValue(entry, [...path, key], fields),
+        truncateValue(entry, [...path, key], fields, itemType, record),
       ]),
     );
+  }
   return value;
 }
 
@@ -68,7 +85,8 @@ function truncateItem(item: Item): Item {
   if (!keys || item.status === "inProgress") return item;
   const fields: ClientItemTruncation["fields"] = [];
   const next: Item = { ...item };
-  for (const key of keys) if (key in next) next[key] = truncateValue(next[key], [key], fields);
+  for (const key of keys)
+    if (key in next) next[key] = truncateValue(next[key], [key], fields, item.type);
   return fields.length ? { ...next, codexhostTruncated: { fields } } : item;
 }
 

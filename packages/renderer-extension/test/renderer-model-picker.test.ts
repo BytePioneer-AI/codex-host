@@ -230,22 +230,22 @@ describe("Renderer combined Model and Thinking picker presentation", () => {
     ).toEqual({ left: 620, width: 280, maxHeight: 360, bottom: 88 });
   });
 
-  it("keeps the model submenu top-aligned with the main menu while flipping left", () => {
+  it("keeps the model submenu bottom-aligned with a short main menu while flipping left", () => {
     expect(
       rendererModelPickerModelMenuPlacement(
-        { left: 700, right: 1120, top: 100 },
+        { left: 700, right: 1120, top: 660, bottom: 812 },
         { width: 1200, height: 900 },
       ),
-    ).toEqual({ left: 416, top: 100, width: 280, maxHeight: 360 });
+    ).toEqual({ left: 416, bottom: 88, width: 280, maxHeight: 360 });
   });
 
   it("keeps the model submenu on the right when there is enough space", () => {
     expect(
       rendererModelPickerModelMenuPlacement(
-        { left: 100, right: 280, top: 100 },
+        { left: 100, right: 280, top: 660, bottom: 812 },
         { width: 1200, height: 900 },
       ),
-    ).toEqual({ left: 284, top: 100, width: 280, maxHeight: 360 });
+    ).toEqual({ left: 284, bottom: 88, width: 280, maxHeight: 360 });
   });
 
   it("does not rewrite an unchanged Thinking label", () => {
@@ -570,5 +570,102 @@ describe("Renderer Model selection rejection notice", () => {
         { width: 1200, height: 900 },
       ).right,
     ).toBe(8);
+  });
+
+  it.each(["ready", "loading", "loading-without-catalog"] as const)(
+    "updates menu titles without rebuilding options when switching language during %s",
+    (state) => {
+      const view: RendererModelControlView = {
+        status: "ready",
+        catalog: catalog(["off", "high"]),
+        selected: model,
+      };
+      const control = mountRendererModelPicker("locale-sync", vi.fn(), vi.fn());
+      control.menu.removeAttribute("popover");
+      let open = false;
+      const matches = control.menu.matches.bind(control.menu);
+      control.menu.matches = ((selector: string) =>
+        selector === ":popover-open" ? open : matches(selector)) as typeof control.menu.matches;
+      control.menu.hidePopover = () => {
+        open = false;
+      };
+      try {
+        renderRendererModelPicker(control, view, true, "pi", "zh-CN");
+        open = true;
+        const heading = control.menu.firstElementChild;
+        const thinkingButton = control.thinkingOptions.get("high")?.button;
+        const modelRow = control.options.get(model.id)?.row;
+        expect(heading?.textContent).toBe("思考强度");
+        expect(thinkingButton).toBeDefined();
+        expect(modelRow).toBeDefined();
+        thinkingButton?.focus();
+        expect(document.activeElement).toBe(thinkingButton);
+
+        const next: RendererModelControlView =
+          state === "loading-without-catalog" ? { status: "loading" } : { ...view, status: state };
+        renderRendererModelPicker(control, next, true, "pi", "en");
+
+        expect(control.modelHeading.textContent).toBe("Model");
+        expect(control.menu.firstElementChild?.textContent).toBe("Thinking");
+        expect(control.menu.firstElementChild).toBe(heading);
+        expect(control.thinkingOptions.get("high")?.button).toBe(thinkingButton);
+        expect(control.options.get(model.id)?.row).toBe(modelRow);
+        if (state === "ready") {
+          expect(document.activeElement).toBe(thinkingButton);
+        }
+      } finally {
+        control.dispose();
+      }
+    },
+  );
+
+  it("reuses model row DOM across selection changes and transient same-harness loading", () => {
+    const secondModel = harnessModelRefSchema.parse({ id: "pi-model-v2.synthetic" });
+    const base = catalog(["high"]);
+    const multiCatalog = harnessModelCatalogSchema.parse({
+      ...base,
+      models: [
+        ...base.models,
+        {
+          ref: secondModel,
+          label: "provider / model-2",
+          supportedThinkingOptionIds: ["high"],
+        },
+      ],
+    });
+    const control = mountRendererModelPicker("reuse-dom", vi.fn(), vi.fn());
+    try {
+      renderRendererModelPicker(
+        control,
+        { status: "ready", catalog: multiCatalog, selected: model },
+        true,
+        "pi",
+      );
+      const firstRowBefore = control.options.get(model.id)?.row;
+      const secondRowBefore = control.options.get(secondModel.id)?.row;
+      expect(firstRowBefore).toBeDefined();
+      expect(secondRowBefore).toBeDefined();
+
+      // Selecting another model from the same catalog must update labels and checks in-place.
+      renderRendererModelPicker(
+        control,
+        { status: "ready", catalog: multiCatalog, selected: secondModel },
+        true,
+        "pi",
+      );
+      expect(control.options.get(model.id)?.row).toBe(firstRowBefore);
+      expect(control.options.get(secondModel.id)?.row).toBe(secondRowBefore);
+      expect(control.modelButton.textContent).toContain("provider / model-2");
+      expect(control.options.get(secondModel.id)?.button.getAttribute("aria-checked")).toBe("true");
+      expect(control.options.get(model.id)?.button.getAttribute("aria-checked")).toBe("false");
+
+      // Transient loading state on the same harness keeps existing rows instead of tearing down.
+      renderRendererModelPicker(control, { status: "loading" }, true, "pi");
+      expect(control.trigger.disabled).toBe(true);
+      expect(control.options.get(model.id)?.row).toBe(firstRowBefore);
+      expect(control.options.get(secondModel.id)?.row).toBe(secondRowBefore);
+    } finally {
+      control.dispose();
+    }
   });
 });

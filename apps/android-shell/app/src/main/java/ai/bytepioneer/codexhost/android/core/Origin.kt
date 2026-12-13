@@ -12,13 +12,18 @@ internal data class Origin private constructor(val url: HttpUrl) {
     val cookieName: String get() = if (secure) "__Host-codexhost_token" else "codexhost_token"
     val socketHost: String get() = if (':' in url.host) "[${url.host}]" else url.host
 
-    fun allowsWebRequest(target: String, isMainFrame: Boolean): Boolean {
+    fun allowsWebRequest(
+        target: String,
+        isMainFrame: Boolean,
+        extraSubresourceOrigins: Set<Origin> = emptySet(),
+    ): Boolean {
         // Previews use local data and object URLs, not additional document origins.
         if (!isMainFrame) {
             if (target.startsWith("data:", ignoreCase = true)) return true
             if (target.startsWith("blob:", ignoreCase = true)) return parse(target.substring(5)) == this
         }
-        return parse(target) == this
+        val parsed = parse(target) ?: return false
+        return parsed == this || (!isMainFrame && parsed in extraSubresourceOrigins)
     }
 
     companion object {

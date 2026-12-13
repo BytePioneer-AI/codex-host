@@ -87,11 +87,17 @@ function splice(html: string, at: number, markup: string): string {
  * the client entry awaits its `.promise` before reading any injected state.
  * Whichever side runs first creates the deferred (`??=`), so a bootstrap that
  * applies the table asynchronously installs it ahead of the entry module and
- * settles it after the last row; the served form below creates and resolves
- * it in one statement, because every row is already in the document text.
+ * settles it after the last row. In the served form all rows are already in
+ * the document, so a new gate can start resolved. This inline script runs
+ * before client modules and their browser polyfills.
  */
-const READY_MARKUP =
-  "<script>(globalThis.__DSH_BOOT_READY__ ??= Promise.withResolvers()).resolve()</script>";
+const READY_MARKUP = `<script>
+(globalThis.__DSH_BOOT_READY__ ??= {
+  promise: Promise.resolve(),
+  resolve() {},
+  reject() {},
+}).resolve();
+</script>`;
 
 /**
  * Render rows into an index.html body: head rows immediately after the

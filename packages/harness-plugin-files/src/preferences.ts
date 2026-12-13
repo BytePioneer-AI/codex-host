@@ -19,7 +19,43 @@ type Document = ReturnType<typeof harnessPreferencesDocumentSchema.parse>;
 type MigrateModels = (values: HarnessPreferenceValues, migrated: Set<string>) => Promise<void>;
 // Older stores already carry unowned scopes through writes verbatim.
 const MODEL_REF_MIGRATION = "model-ref-migration-v1";
+const GROUP_CHATS_SIDEBAR_PREFERENCE = "group-chats-sidebar-v1";
 export class HarnessPreferenceConflict extends Error {}
+
+function readRetainedGroupChatsSidebar(retained: Record<string, unknown>): boolean | undefined {
+  const entry = retained[GROUP_CHATS_SIDEBAR_PREFERENCE];
+  if (typeof entry === "boolean") return entry;
+  if (typeof entry === "object" && entry !== null && "visible" in entry) {
+    const visible = (entry as { visible?: unknown }).visible;
+    if (typeof visible === "boolean") return visible;
+  }
+  return undefined;
+}
+
+function hydrateScopeValues(
+  values: HarnessPreferenceValues,
+  retained: Record<string, unknown>,
+): HarnessPreferenceValues {
+  const hydrated = structuredClone(values);
+  const retainedVisible = readRetainedGroupChatsSidebar(retained);
+  if (retainedVisible !== undefined) {
+    hydrated.showGroupChatsInSidebar = retainedVisible;
+  }
+  return hydrated;
+}
+
+function stripLegacyOnlyFields(values: HarnessPreferenceValues): HarnessPreferenceValues {
+  const copy = structuredClone(values);
+  delete copy.showGroupChatsInSidebar;
+  return copy;
+}
+
+function documentFingerprint(document: Document, retained: Record<string, unknown>): string {
+  return JSON.stringify({
+    document,
+    groupChatsSidebar: readRetainedGroupChatsSidebar(retained),
+  });
+}
 
 export class HarnessPreferencesStore {
   readonly file: string;
@@ -62,11 +98,11 @@ export class HarnessPreferencesStore {
   ): Promise<HarnessPreferenceSnapshot> {
     harnessPreferenceScopeSchema.parse(scope);
     if (migrateModels) return this.update(scope, migrateModels);
-    const { document } = await this.read();
+    const { document, retained } = await this.read();
     return {
       scope,
       revision: document.revision,
-      values: structuredClone(document.scopes[scope] ?? { favorites: {} }),
+      values: hydrateScopeValues(document.scopes[scope] ?? { favorites: {} }, retained),
     };
   }
   patch(
@@ -112,6 +148,10 @@ export class HarnessPreferencesStore {
               values.delegation = { byHarness: { ...byHarness, [harnessId]: configuration } };
               if (configuration.model) importModel(harnessId);
             }
+          } else if (operation.kind === "groupChatsSidebar") {
+            if (!request.initializeOnly || values.showGroupChatsInSidebar === undefined) {
+              values.showGroupChatsInSidebar = operation.visible;
+            }
           } else {
             const defaults = values.newThread ?? { byHarness: {} };
             if (
@@ -145,8 +185,10 @@ export class HarnessPreferencesStore {
       const { document, retained } = await this.read();
       if (expectedRevision !== undefined && expectedRevision !== document.revision)
         throw new HarnessPreferenceConflict("Harness preferences changed; refresh before editing");
-      const values = document.scopes[scope] ?? { favorites: {} };
+      const rawScopeValues = document.scopes[scope] ?? { favorites: {} };
+      const values = hydrateScopeValues(rawScopeValues, retained);
       const before = structuredClone(values);
+      const hadInlineSidebarField = rawScopeValues.showGroupChatsInSidebar !== undefined;
       const marker = retained[MODEL_REF_MIGRATION];
       const previous = new Set<string>(
         Array.isArray(marker) ? marker.filter((id): id is string => typeof id === "string") : [],
@@ -155,17 +197,31 @@ export class HarnessPreferencesStore {
       await mutate(values, migrated);
       const changed = !isDeepStrictEqual(before, values);
       const markerChanged = !isDeepStrictEqual(previous, migrated);
+      const nextSidebarVisible = values.showGroupChatsInSidebar;
+      const retainedSidebarChanged =
+        nextSidebarVisible !== readRetainedGroupChatsSidebar(retained) || hadInlineSidebarField;
       if (changed) {
-        document.scopes[scope] = values;
         document.revision++;
+      }
+      if (changed || hadInlineSidebarField) {
+        document.scopes[scope] = stripLegacyOnlyFields(values);
         harnessPreferencesDocumentSchema.parse(document);
       }
+      if (nextSidebarVisible !== undefined) {
+        retained[GROUP_CHATS_SIDEBAR_PREFERENCE] = { visible: nextSidebarVisible };
+      } else {
+        delete retained[GROUP_CHATS_SIDEBAR_PREFERENCE];
+      }
       if (markerChanged) retained[MODEL_REF_MIGRATION] = [...migrated];
-      if (changed || markerChanged) {
+      if (changed || markerChanged || retainedSidebarChanged) {
         await mkdir(this.directory, { recursive: true, mode: 0o700 });
         const temporary = `${this.file}.${randomUUID()}.tmp`;
         try {
-          const persisted = { ...document, scopes: { ...retained, ...document.scopes } };
+          const persistedScopes: Record<string, unknown> = {};
+          for (const [scopeKey, scopeValues] of Object.entries(document.scopes)) {
+            persistedScopes[scopeKey] = stripLegacyOnlyFields(scopeValues);
+          }
+          const persisted = { ...document, scopes: { ...retained, ...persistedScopes } };
           await writeFile(temporary, JSON.stringify(persisted) + "\n", {
             flag: "wx",
             mode: 0o600,
@@ -174,15 +230,15 @@ export class HarnessPreferencesStore {
         } finally {
           await rm(temporary, { force: true });
         }
-        if (changed) this.publish(document);
+        if (changed) this.publish(document, retained);
       }
       return { scope, revision: document.revision, values: structuredClone(values) };
     });
     this.tail = work.catch(() => {});
     return work;
   }
-  private publish(document: Document) {
-    const fingerprint = JSON.stringify(document);
+  private publish(document: Document, retained: Record<string, unknown>) {
+    const fingerprint = documentFingerprint(document, retained);
     if (this.closed || this.fingerprint === fingerprint) return;
     this.fingerprint = fingerprint;
     for (const listener of this.listeners) {
@@ -200,11 +256,12 @@ export class HarnessPreferencesStore {
       this.watching = (async () => {
         await mkdir(this.directory, { recursive: true, mode: 0o700 });
         if (this.closed) return;
-        this.fingerprint = JSON.stringify((await this.read()).document);
+        const initial = await this.read();
+        this.fingerprint = documentFingerprint(initial.document, initial.retained);
         if (this.closed) return;
         const refresh = () => {
           void this.read()
-            .then(({ document }) => this.publish(document))
+            .then(({ document, retained }) => this.publish(document, retained))
             .catch(() => {});
         };
         this.watcher = watch(this.directory, { persistent: false }, (_event, name) => {

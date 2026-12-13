@@ -37,6 +37,7 @@ import type { ChatSnapshot } from "./contract/snapshot.ts";
 import { EMPTY_CHAT_SNAPSHOT } from "./contract/snapshot.ts";
 import { ApprovalCommand } from "./chat/ApprovalCommand.tsx";
 import { ChatView } from "./chat/ChatView.tsx";
+import { ReadOnlyChatView, type ReadOnlyChatInjected } from "./chat/ReadOnlyChatView.tsx";
 import { registerChatNodeRenderers } from "./chat/register-node-renderers.ts";
 import { registerConversationNodes } from "./conversation-nodes/register.ts";
 import { QuotaNoticeHost } from "./chat/QuotaNoticeHost.tsx";
@@ -72,6 +73,7 @@ const CHAT_NODE_INJECT: ChatNodeInjected = {
 /** Services required by the Chat target and its presentation registrations. */
 export const inject = [
   "slots",
+  "uiRenderer",
   "sessions",
   "uiWorkspace",
   "uiSession",
@@ -241,6 +243,7 @@ export function apply(ctx: Context): void {
         children: {
           "conversation.chat.node": { kind: "keyed", scope: "session", inject: CHAT_NODE_INJECT },
           "conversation.message.images": { kind: "single", scope: "session" },
+          "conversation.chat.subagentGroup": { kind: "single", scope: "session" },
         },
         store: chatStore,
         inject: (sessionId: SessionId): ChatViewInjected => {
@@ -261,17 +264,7 @@ export function apply(ctx: Context): void {
             !isRemoteSession &&
             ctx.sessions.subagentAddress(sessionId) === undefined;
           const openSessionById = (targetSessionId: string): void => {
-            const id = targetSessionId as SessionId;
-            if (ctx.sessions.list.getSnapshot().byId[id] !== undefined) {
-              ctx.uiWorkspace.openSession(id);
-              return;
-            }
-            void ctx.sessions
-              .loadSummary(id)
-              .catch(() => undefined)
-              .finally(() => {
-                ctx.uiWorkspace.openSession(id);
-              });
+            ctx.uiWorkspace.openSession(targetSessionId as SessionId, undefined, true);
           };
           return {
             connection: ctx.get("connection") as ConnectionHandle,
@@ -311,6 +304,7 @@ export function apply(ctx: Context): void {
                 cwd,
                 path,
                 options?.line,
+                options?.change,
               );
             },
             openSkill: (name) => {
@@ -327,6 +321,9 @@ export function apply(ctx: Context): void {
               if (linkOpening.getSnapshot() === "sidebar" && openLinkInSidebar(url)) return;
               window.open(url, "_blank", "noopener,noreferrer");
             },
+            retryOpen: () => {
+              void ctx.sessions.retryHistory(sessionId).catch(() => {});
+            },
             loadOlder: () => {
               void session.loadOlder();
             },
@@ -337,6 +334,10 @@ export function apply(ctx: Context): void {
               {
                 peek: (attachment: ImageAttachmentRef) =>
                   ctx.uiConversation.peekImageUrl(sessionId, attachment),
+                dimensions: (attachment: ImageAttachmentRef) =>
+                  ctx.uiConversation.peekImageDimensions(sessionId, attachment),
+                loadOriginal: (attachment: ImageAttachmentRef) =>
+                  ctx.uiConversation.originalImageUrl(sessionId, attachment),
               },
             ),
             chatScroll: {
@@ -378,6 +379,7 @@ export function apply(ctx: Context): void {
                 }
               : undefined,
             openSession: openSessionById,
+            handoffHistory: isRemoteSession ? undefined : chatHandoff?.history,
             clearHandoffRequest: (seq) => {
               if (handoffRequest.getSnapshot()?.seq === seq) handoffRequest.set(null);
             },
@@ -388,20 +390,40 @@ export function apply(ctx: Context): void {
                   return response.value;
                 }
               : undefined,
+            handoffGroupBindings: canHandoff
+              ? () =>
+                  chatHandoff.groupMemberships?.(sessionId) ?? {
+                    status: "ready",
+                    bindings: [],
+                  }
+              : undefined,
+            loadHandoffGroupBindings:
+              canHandoff && chatHandoff.loadGroupMemberships !== undefined
+                ? () => chatHandoff.loadGroupMemberships!(sessionId)
+                : undefined,
             handoff: canHandoff
-              ? async ({ atSeq, targetHarnessId, targetModel, targetThinkingOptionId }) => {
+              ? async ({
+                  atSeq,
+                  targetHarnessId,
+                  targetModel,
+                  targetThinkingOptionId,
+                  rebindGroupMembers,
+                }) => {
                   const result = await chatHandoff.handoff({
                     sessionId,
                     ...(atSeq === undefined ? {} : { atSeq }),
                     targetHarnessId,
                     ...(targetModel === undefined ? {} : { targetModel }),
                     ...(targetThinkingOptionId === undefined ? {} : { targetThinkingOptionId }),
+                    ...(rebindGroupMembers === undefined ? {} : { rebindGroupMembers }),
                   });
+                  chatHandoff.onHandoffCompleted?.(sessionId, result);
                   const targetId = result.sessionId as SessionId;
-                  if (ctx.sessions.list.getSnapshot().byId[targetId] === undefined) {
-                    await ctx.sessions.loadSummary(targetId).catch(() => undefined);
+                  if (ctx.uiWorkspace.continueSession !== undefined) {
+                    await ctx.uiWorkspace.continueSession(sessionId, targetId);
+                  } else {
+                    ctx.uiWorkspace.openSession(targetId);
                   }
-                  ctx.uiWorkspace.openSession(targetId);
                 }
               : undefined,
           };
@@ -411,6 +433,27 @@ export function apply(ctx: Context): void {
     );
     return disposeView;
   });
+
+  ctx.slots.inject("conversation.chat.readonly", () =>
+    ctx.slots.register(
+      {
+        name: "conversation.chat.readonly",
+        locale: NS,
+        inject: (): ReadOnlyChatInjected => ({
+          uiConversation: ctx.uiConversation,
+          ScopeBindingProvider: ctx.uiRenderer.ScopeBindingProvider,
+          renderDeclaredSlot: ctx.uiRenderer.renderDeclaredSlot,
+          presentation,
+          openExternalLink: (url) => {
+            if (linkOpening.getSnapshot() === "sidebar" && openLinkInSidebar(url)) return;
+            window.open(url, "_blank", "noopener,noreferrer");
+          },
+          openLinkInSidebar: browserAvailable.getSnapshot() ? openLinkInSidebar : undefined,
+        }),
+      },
+      ReadOnlyChatView,
+    ),
+  );
 
   // The quota notice host lives in the frame-wide layer so a notice outlives
   // the Chat panel that reported it. Its chain child lets a package with a

@@ -1,5 +1,6 @@
 import type { HostClientUpdate } from "@codexhost/desktop-control";
 import {
+  HOST_EXTENSIONS_RPC,
   clientThreadPinsSchema,
   clientThreadSnapshotSchema,
   type ClientChannelResponse,
@@ -12,7 +13,11 @@ import { RpcError } from "./transport.ts";
 
 export interface PeerChTransport {
   /** POST /api/ch/v1/<route>, returning the JSON `result`; errors map to RpcError via peerFetch. */
-  post<T>(route: "rpc" | "snapshot" | "respond", body: object): Promise<T>;
+  post<T>(
+    route: "rpc" | "snapshot" | "respond",
+    body: object,
+    options?: { timeoutMs?: number },
+  ): Promise<T>;
   /** Fed by PeerHostClient's /api/ch/v1/events loop. */
   subscribe(listener: (update: HostClientUpdate) => void): () => void;
   manifest(): RemotePeerManifest | undefined;
@@ -40,8 +45,8 @@ export class PeerChHostClient implements ChHostClient {
         this.unsubscribers.add(unsubscribe);
         return unsubscribe;
       },
-      request: <T = unknown>(method: string, params: Record<string, unknown>) =>
-        this.request<T>(method, params),
+      request: <T = unknown>(method: string, params: Record<string, unknown>, timeoutMs?: number) =>
+        this.request<T>(method, params, timeoutMs),
       snapshot: async (
         threadId: string,
         options?: ClientSnapshotOptions,
@@ -66,9 +71,27 @@ export class PeerChHostClient implements ChHostClient {
     }
   }
 
-  async request<T = unknown>(method: string, params: Record<string, unknown>): Promise<T> {
+  async request<T = unknown>(
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs?: number,
+  ): Promise<T> {
     this.ensureOpen();
-    return this.transport.post<T>("rpc", { method, params });
+    let outgoingParams = params;
+    if (this.transport.manifest()?.capabilities?.extensionUpdateTracking !== 1) {
+      if (method === HOST_EXTENSIONS_RPC.update && "expectedVersion" in params) {
+        const { expectedVersion: _omitted, ...legacyParams } = params;
+        outgoingParams = legacyParams;
+      } else if (method === HOST_EXTENSIONS_RPC.list && "includeOperations" in params) {
+        const { includeOperations: _omitted, ...legacyParams } = params;
+        outgoingParams = legacyParams;
+      }
+    }
+    return this.transport.post<T>(
+      "rpc",
+      { method, params: outgoingParams },
+      timeoutMs === undefined ? undefined : { timeoutMs },
+    );
   }
 
   async projects(threadIds: string[]): Promise<ChProjectSnapshot> {

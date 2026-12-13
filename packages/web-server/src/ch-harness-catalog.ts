@@ -6,6 +6,8 @@ import {
   harnessPluginListResultSchema,
   type HarnessPluginDescriptor,
   type HarnessInspection,
+  type HarnessModelCatalog,
+  type HarnessModelRef,
   type HarnessDisplayEntries,
   type HarnessPreferenceSnapshot,
 } from "@codexhost/shared-contracts";
@@ -54,6 +56,21 @@ export class ChHarnessCatalog {
   ) {
     this.stop = host.realtime?.subscribe((event) => {
       if (event.type === "harness-inspection-changed") {
+        if (event.directoryChanged) {
+          this.pluginsGeneration += 1;
+          this.plugins = undefined;
+          this.lastPlugins = undefined;
+          this.pluginsEpoch = undefined;
+          this.invalidate(event.harnessId);
+          this.pendingRefreshes.delete(event.harnessId);
+          this.refreshing.delete(event.harnessId);
+          this.refreshing.delete(undefined);
+          this.events.emit("codexhost/harness-inspection-changed", {
+            harnessId: event.harnessId,
+            directoryChanged: true,
+          });
+          return;
+        }
         // The Host can announce a local refresh before returning its result.
         const refresh = this.pendingRefreshes.get(event.harnessId);
         this.invalidate(
@@ -133,7 +150,10 @@ export class ChHarnessCatalog {
   }
   private invalidate(id: string, preserve?: Promise<HarnessInspection>): void {
     for (const [key, inspection] of this.inspections) {
-      if (inspection !== preserve && JSON.parse(key)[0] === id) this.inspections.delete(key);
+      if (inspection !== preserve && JSON.parse(key)[0] === id) {
+        this.inspections.delete(key);
+        this.timedOutInspections.delete(inspection);
+      }
     }
   }
   inspect(
@@ -217,6 +237,68 @@ export class ChHarnessCatalog {
     this.refreshing.set(harnessId, operation);
     return operation;
   }
+  async sessionModels(
+    harnessId: string,
+    sessionCatalog: HarnessModelCatalog,
+    preferredModel?: HarnessModelRef,
+  ) {
+    if (sessionCatalog.models.length === 0) return this.models(false);
+    const name = await this.name(harnessId).catch(() => harnessId);
+    const sessionGroup = groupOf(harnessId, name, { catalog: sessionCatalog });
+    const ref = preferredModel ?? sessionCatalog.defaultModel ?? sessionCatalog.models[0]?.ref;
+    const sessionSelection: ModelSelection = {
+      provider: harnessId,
+      model: ref ? harnessModelRefKey(ref) : sessionGroup.models[0]!.id,
+    };
+    let base: Awaited<ReturnType<ChHarnessCatalog["models"]>> | undefined;
+    try {
+      base = await this.models(false);
+    } catch (error) {
+      if (!(error instanceof RpcError && error.code === "host/no-harness")) throw error;
+    }
+    if (!base) {
+      const catalog = withHarnessDisplayOrder(
+        {
+          default: sessionSelection,
+          groups: [sessionGroup],
+          routableProviders: [harnessId],
+          failures: [],
+          notInstalled: [],
+        },
+        await this.displayEntries(),
+      );
+      return this.preferences
+        ? this.preferences.decorate({ ...catalog, default: sessionSelection })
+        : catalog;
+    }
+    const existingIndex = base.groups.findIndex((group) => group.id === harnessId);
+    const groups =
+      existingIndex >= 0
+        ? base.groups.map((group, index) => (index === existingIndex ? sessionGroup : group))
+        : [...base.groups, sessionGroup];
+    const failures = base.failures.filter((failure) => failure.id !== harnessId);
+    const notInstalled = base.notInstalled.filter((item) => item.id !== harnessId);
+    const defaultSelection = base.default ?? sessionSelection;
+    const ordered = withHarnessDisplayOrder(
+      {
+        ...base,
+        default: defaultSelection,
+        groups,
+        routableProviders: groups.map((group) => group.id),
+        failures,
+        notInstalled,
+      },
+      await this.displayEntries(),
+    );
+    const result = {
+      ...ordered,
+      routableProviders: ordered.groups.map((group) => group.id),
+    };
+    if (this.preferences && !base.default) {
+      return this.preferences.decorate({ ...result, default: defaultSelection });
+    }
+    return result;
+  }
   private async inspectForModels(
     id: string,
     name: string,
@@ -285,9 +367,52 @@ export class ChHarnessCatalog {
     harnessId?: string,
     preferences?: Promise<HarnessPreferenceSnapshot | undefined>,
     projectHarnessId?: string,
+    remainingRetries = 3,
+  ): Promise<Awaited<ReturnType<ChHarnessCatalog["buildModels"]>>> {
+    const generation = this.pluginsGeneration;
+    let refreshPending = refresh;
+    try {
+      const plugins = await this.list();
+      if (generation === this.pluginsGeneration) {
+        refreshPending =
+          refresh &&
+          harnessId !== undefined &&
+          harnessId !== "codex" &&
+          !plugins.some(({ id }) => id === harnessId);
+        const result = await this.buildModels(
+          plugins,
+          refresh,
+          harnessId,
+          preferences,
+          projectHarnessId,
+        );
+        if (generation === this.pluginsGeneration) return result;
+      }
+    } catch (error) {
+      if (generation === this.pluginsGeneration) throw error;
+    }
+    if (remainingRetries === 0) {
+      throw new RpcError("host/no-harness", "Harness directory kept changing. Retry the request.", {
+        retryable: true,
+      });
+    }
+    return this.readModels(
+      refreshPending,
+      harnessId,
+      preferences,
+      projectHarnessId,
+      remainingRetries - 1,
+    );
+  }
+
+  private async buildModels(
+    plugins: HarnessPluginDescriptor[],
+    refresh: boolean,
+    harnessId?: string,
+    preferences?: Promise<HarnessPreferenceSnapshot | undefined>,
+    projectHarnessId?: string,
   ) {
     const shouldRefresh = (id: string) => refresh && (harnessId === undefined || harnessId === id);
-    const plugins = await this.list();
     const pluginValues = await Promise.all(
       plugins.map(async ({ id, name, links }) => ({
         id,

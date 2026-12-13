@@ -22,9 +22,14 @@ import {
   formatAccountCreditsResetCountdown,
   groupAccountCreditsWindows,
   localizeHarnessText,
-} from "@codexhost/shared-contracts";
+} from "@codexhost/shared-contracts/constants";
 
 import type {} from "./SessionHarnessIcon.tsx";
+import {
+  getLiveQuotaEntry,
+  publishSessionLiveQuota,
+  subscribeLiveQuota,
+} from "./live-quota-store.ts";
 import type { HostAccountCredits, HostThreadUsage } from "./usage.ts";
 import css from "./HostUsageDock.module.css";
 
@@ -287,6 +292,7 @@ function quotaGroups(
     const periodLabel = (period: HostAccountCredits["periodType"]): string => {
       if (period === "five_hour") return t("usage.plan.fiveHour");
       if (period === "seven_day") return t("usage.plan.sevenDay");
+      if (period === "daily") return t("usage.plan.daily");
       if (period === "weekly") return t("usage.plan.weekly");
       if (period === "monthly") return t("usage.plan.monthly");
       return t("usage.group.quota");
@@ -294,6 +300,7 @@ function quotaGroups(
     const groupedPeriodLabel = (period: HostAccountCredits["periodType"]): string => {
       if (period === "five_hour") return t("usage.plan.fiveHour.short");
       if (period === "seven_day") return t("usage.plan.sevenDay.short");
+      if (period === "daily") return t("usage.plan.daily.short");
       if (period === "weekly") return t("usage.plan.weekly.short");
       if (period === "monthly") return t("usage.plan.monthly.short");
       return t("usage.group.quota");
@@ -558,7 +565,55 @@ export function HostUsageDock({ useProjection, t }: HostUsageDockProps) {
   const projection = useProjection("codexhostUsage");
   const harness = useProjection("harnessIdentity");
   const usage = projection?.usage ?? null;
-  const account = projection?.accountCredits;
+  const projectedAccount = projection?.accountCredits;
+  const harnessId = harness?.id;
+  const harnessName = harness?.name;
+  const [orbSyncedAccount, setOrbSyncedAccount] = useState<HostAccountCredits | undefined>(
+    undefined,
+  );
+  const lastSessionSeqRef = useRef(0);
+
+  // Publish live session quota changes into the shared store so the floating orb updates in lockstep.
+  useEffect(() => {
+    setOrbSyncedAccount(undefined);
+    if (!harnessId) return;
+    if (projectedAccount !== undefined) {
+      publishSessionLiveQuota({
+        harnessId,
+        ...(harnessName ? { harnessName } : {}),
+        accountCredits: projectedAccount,
+      });
+      lastSessionSeqRef.current = getLiveQuotaEntry(harnessId)?.seq ?? lastSessionSeqRef.current;
+    } else if (
+      harnessId === "codex" &&
+      usage !== null &&
+      (usage.planFiveHourUsedPercent !== undefined || usage.planSevenDayUsedPercent !== undefined)
+    ) {
+      publishSessionLiveQuota({
+        harnessId,
+        ...(harnessName ? { harnessName } : {}),
+        fallbackUsage: usage,
+      });
+      lastSessionSeqRef.current = getLiveQuotaEntry(harnessId)?.seq ?? lastSessionSeqRef.current;
+    }
+  }, [harnessId, harnessName, projectedAccount, usage]);
+
+  // Apply fresher account credits fetched by the floating orb (e.g. manual refresh) for this Harness.
+  useEffect(() => {
+    if (!harnessId) return;
+    return subscribeLiveQuota((entry) => {
+      if (
+        entry.source === "orb" &&
+        entry.harnessId === harnessId &&
+        entry.accountCredits !== undefined &&
+        entry.seq > lastSessionSeqRef.current
+      ) {
+        setOrbSyncedAccount(entry.accountCredits);
+      }
+    });
+  }, [harnessId]);
+
+  const account = orbSyncedAccount ?? projectedAccount;
   const indicators = harness?.id === "codex" ? undefined : usage?.composerIndicators;
   const [quotaOpen, setQuotaOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());

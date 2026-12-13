@@ -1,7 +1,9 @@
 import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
+import { usePortalContainer } from "./PortalContainer.tsx";
 import { focusWithoutRing } from "./focus.ts";
 import { IconCloseOutlineRegular } from "./icons/index.tsx";
+import { useBackDismiss } from "./useModalLayer.ts";
 import css from "./ImageLightbox.module.css";
 
 /** Lightbox strings the owner resolves from its own locale namespace. */
@@ -38,6 +40,7 @@ export function ImageLightbox({
 }) {
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const restoreRef = useRef<HTMLElement | null>(null);
+  useBackDismiss(closeRef, true, onClose);
 
   useEffect(() => {
     restoreRef.current =
@@ -62,6 +65,7 @@ export function ImageLightbox({
     };
   }, [onClose]);
 
+  const portalContainer = usePortalContainer();
   return createPortal(
     <div className={css.backdrop} role="dialog" aria-modal="true" aria-label={labels.dialog}>
       <div className={css.mask} aria-hidden="true" onMouseDown={onClose} />
@@ -76,6 +80,6 @@ export function ImageLightbox({
         <IconCloseOutlineRegular size={16} />
       </button>
     </div>,
-    document.body,
+    portalContainer,
   );
 }

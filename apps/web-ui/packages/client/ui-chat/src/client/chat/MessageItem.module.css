@@ -59,6 +59,109 @@
   word-break: break-word;
 }
 
+.bubbleCollapsible {
+  /* Shared toggle height keeps a collapsed bubble's outer box at 240px
+     (10 top + (220 - H) content + 4 gap + H toggle + 6 bottom) across initial
+     and settled renders. */
+  --dsh-bubble-toggle-height: max(26px, calc(26px + var(--dsh-content-font-delta-secondary, 0px)));
+  padding-bottom: 6px;
+}
+
+.bubbleContent {
+  min-width: 0;
+}
+
+.questionReply + .questionReply {
+  margin-top: 12px;
+}
+
+.quotedQuestion {
+  margin-bottom: 4px;
+  padding-inline-start: 8px;
+  border-inline-start: 2px solid var(--dsw-alias-label-tertiary);
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+}
+
+.bubbleContentCollapsed {
+  max-height: 220px;
+  overflow: hidden;
+}
+
+.bubbleCollapsible .bubbleContentCollapsed {
+  max-height: calc(220px - var(--dsh-bubble-toggle-height));
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent);
+}
+
+.bubbleToggleRow {
+  display: flex;
+  justify-content: center;
+  margin-top: 4px;
+}
+
+.bubbleToggleRowExpanded {
+  margin-top: 8px;
+  padding-top: 4px;
+  border-top: 0.5px solid var(--dsw-alias-border-l1, rgba(128, 128, 128, 0.16));
+}
+
+.bubbleToggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  height: var(--dsh-bubble-toggle-height);
+  min-height: 26px;
+  box-sizing: border-box;
+  padding: 3px 10px;
+  border: 0;
+  border-radius: var(--dsw-radius-md, 8px);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-family: inherit;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  font-weight: 500;
+  line-height: calc(18px + var(--dsh-content-font-delta-secondary, 0px));
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+@media (hover: hover) {
+  .bubbleToggle:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
+.bubbleToggle:active {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.bubbleToggle:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.bubbleToggleIcon {
+  flex: none;
+  width: calc(13px + var(--dsh-content-font-delta-secondary, 0px));
+  height: calc(13px + var(--dsh-content-font-delta-secondary, 0px));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bubbleToggle {
+    transition: none;
+  }
+}
+
 :global(body[data-codexhost-wallpaper]) .bubble {
   background: color-mix(in srgb, var(--dsw-specific-bubble) 84%, transparent);
   -webkit-backdrop-filter: blur(12px);
@@ -210,20 +313,31 @@
   grid-area: 1 / 1;
   align-items: center;
   justify-content: center;
+  transition:
+    opacity 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.compactionContextIcon {
+  opacity: 1;
+  transform: scale(1);
 }
 
 .compactionDisclosureIcon {
   opacity: 0;
+  transform: scale(0.84);
 }
 
 .compactionButton:not(:disabled):hover .compactionContextIcon,
 .compactionButton:not(:disabled):focus-visible .compactionContextIcon {
   opacity: 0;
+  transform: scale(0.84);
 }
 
 .compactionButton:not(:disabled):hover .compactionDisclosureIcon,
 .compactionButton:not(:disabled):focus-visible .compactionDisclosureIcon {
   opacity: 1;
+  transform: scale(1);
 }
 
 .compactionTitle {
@@ -294,7 +408,7 @@
   border-bottom: 1.5px solid currentcolor;
   content: "";
   transform: rotate(-45deg);
-  transition: transform 120ms ease;
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .retrySummary:hover {
@@ -302,7 +416,12 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .compactionButton {
+  .compactionButton,
+  .compactionContextIcon,
+  .compactionDisclosureIcon,
+  .retrySummary::after,
+  button.fileCard,
+  .editAction {
     transition: none;
   }
 }
@@ -396,13 +515,40 @@
   flex: none;
   align-items: center;
   gap: 10px;
-  width: 240px;
+  width: min(240px, 100%);
+  max-width: 100%;
   min-height: 64px;
+  margin: 0;
   padding: 8px 12px;
   border: 0.5px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.12));
   border-radius: var(--dsw-radius-xl);
   background: var(--dsw-specific-input-major, transparent);
   box-sizing: border-box;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+
+button.fileCard {
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    transform 100ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  button.fileCard:hover {
+    background: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
+  }
+}
+
+button.fileCard:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary-new-colorprimary-new-color, currentColor);
+  outline-offset: 2px;
+}
+
+button.fileCard:active {
+  transform: scale(0.985);
 }
 
 .fileIcon {
@@ -449,10 +595,17 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  transition:
+    background-color 140ms ease,
+    transform 100ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .editAction:hover {
   background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.editAction:active {
+  transform: scale(0.92);
 }
 
 .editAction svg {

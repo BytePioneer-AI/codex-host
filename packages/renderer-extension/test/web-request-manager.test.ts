@@ -84,4 +84,21 @@ describe("Web request failure classification", () => {
       aborted,
     );
   });
+
+  it("aborts and rejects when timeoutMs in RendererRequestOptions elapses", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        (_url: string, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () =>
+              reject(new DOMException("Aborted", "AbortError")),
+            );
+          }),
+      ),
+    );
+    await expect(
+      webRequestManager().sendRequest(method, {}, { priority: "interactive", timeoutMs: 25 }),
+    ).rejects.toThrow(/timed out/u);
+  });
 });

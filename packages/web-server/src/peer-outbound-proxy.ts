@@ -25,13 +25,20 @@ import {
 const BUILTIN_FETCH = globalThis.fetch;
 const CONNECT_TIMEOUT_MS = 15_000;
 const MAX_CACHED_PROXY_AGENTS = 16;
+const MAX_CACHED_PINNED_AGENTS = 32;
 const CONNECT_SIGNAL = Symbol("peerConnectSignal");
 const CONNECT_TIMEOUT = Symbol("peerConnectTimeoutMs");
+const PINNED_LOOKUP_KEY = Symbol("peerPinnedLookupKey");
+
+type PinnedLookupFunction = LookupFunction & {
+  [PINNED_LOOKUP_KEY]?: string;
+};
 
 const directHttpAgent = new HttpAgent({ keepAlive: true, proxyEnv: {} });
 const directHttpsAgent = new HttpsAgent({ keepAlive: true, proxyEnv: {} });
 const directNoKeepAliveHttpAgent = new HttpAgent({ keepAlive: false, proxyEnv: {} });
 const directNoKeepAliveHttpsAgent = new HttpsAgent({ keepAlive: false, proxyEnv: {} });
+const pinnedDirectAgents = new Map<string, HttpAgent | HttpsAgent>();
 const proxyHttpsAgents = new Map<string, ProxyHttpsAgent>();
 
 type ProxyConnectOptions = HttpsRequestOptions & {
@@ -69,6 +76,8 @@ export class PeerProxyConfigError extends Error {
 export type PeerOutboundFetchInit = RequestInit & {
   duplex?: "half";
   allowLoopback?: boolean | undefined;
+  /** Server-internal getter returning the live 127.0.0.1 port for a managed SSH tunnel. */
+  managedLoopbackPort?: (() => number | undefined) | undefined;
   dnsLookup?: PeerDnsLookup | undefined;
   resolvedAddresses?: readonly PeerResolvedAddress[] | undefined;
 };
@@ -315,14 +324,21 @@ export function resolvePeerProxyUrl(
   return parseConfiguredProxyUrl(rawProxy);
 }
 
-/** Build a Node `lookup` function pinned to previously resolved IP addresses. */
+/**
+ * Build a Node `lookup` function pinned to previously resolved IP addresses.
+ * The callback is deferred like real `dns.lookup`: a synchronous callback lets a synchronous connect
+ * failure (EHOSTUNREACH/ENETUNREACH) emit `'error'` on the socket before the request attaches its
+ * listener, which crashes the process.
+ */
 export function createPinnedLookup(addresses: readonly PeerResolvedAddress[]): LookupFunction {
-  return (_hostname, lookupOptions, callback) => {
+  const lookup: PinnedLookupFunction = (_hostname, lookupOptions, callback) => {
     const opts = typeof lookupOptions === "object" && lookupOptions !== null ? lookupOptions : {};
     if (opts.all) {
-      callback(
-        null,
-        addresses.map((entry) => ({ address: entry.address, family: entry.family })),
+      setImmediate(() =>
+        callback(
+          null,
+          addresses.map((entry) => ({ address: entry.address, family: entry.family })),
+        ),
       );
       return;
     }
@@ -332,17 +348,52 @@ export function createPinnedLookup(addresses: readonly PeerResolvedAddress[]): L
         ? addresses.find((entry) => entry.family === family)
         : addresses[0];
     if (!match) {
-      callback(
-        Object.assign(new Error("No verified address matches requested IP family"), {
-          code: "ENOTFOUND",
-        }),
-        "",
-        4,
+      setImmediate(() =>
+        callback(
+          Object.assign(new Error("No verified address matches requested IP family"), {
+            code: "ENOTFOUND",
+          }),
+          "",
+          4,
+        ),
       );
       return;
     }
-    callback(null, match.address, match.family);
+    setImmediate(() => callback(null, match.address, match.family));
   };
+  if (addresses.length > 0) {
+    lookup[PINNED_LOOKUP_KEY] = addresses
+      .map((entry) => `${entry.family}:${entry.address.toLowerCase()}`)
+      .join(",");
+  }
+  return lookup;
+}
+
+function getPinnedDirectAgent(protocol: string, pinnedKey: string): HttpAgent | HttpsAgent {
+  const key = `${protocol}|${pinnedKey}`;
+  const existing = pinnedDirectAgents.get(key);
+  if (existing) {
+    pinnedDirectAgents.delete(key);
+    pinnedDirectAgents.set(key, existing);
+    return existing;
+  }
+  if (pinnedDirectAgents.size >= MAX_CACHED_PINNED_AGENTS) {
+    const oldest = pinnedDirectAgents.keys().next().value;
+    if (oldest !== undefined) {
+      pinnedDirectAgents.get(oldest)?.destroy();
+      pinnedDirectAgents.delete(oldest);
+    }
+  }
+  const agent =
+    protocol === "https:"
+      ? new HttpsAgent({ keepAlive: true, proxyEnv: {} })
+      : new HttpAgent({ keepAlive: true, proxyEnv: {} });
+  pinnedDirectAgents.set(key, agent);
+  return agent;
+}
+
+function createTimeoutError(message: string): NodeJS.ErrnoException {
+  return Object.assign(new Error(message), { code: "ETIMEDOUT" });
 }
 
 function proxyAuthorizationHeader(proxy: URL): string | undefined {
@@ -454,10 +505,13 @@ class ProxyHttpsAgent extends HttpsAgent {
       fail(toAbortError(connectSignal));
     };
 
-    connectTimer = setTimeout(() => fail(new Error("Proxy CONNECT timed out")), connectTimeoutMs);
+    connectTimer = setTimeout(
+      () => fail(createTimeoutError("Proxy CONNECT timed out")),
+      connectTimeoutMs,
+    );
     connectSignal?.addEventListener("abort", onAbort, { once: true });
     connectReq.once("close", clearConnectTimer);
-    connectReq.once("timeout", () => fail(new Error("Proxy CONNECT timed out")));
+    connectReq.once("timeout", () => fail(createTimeoutError("Proxy CONNECT timed out")));
     connectReq.once("error", fail);
     connectReq.once("connect", (res, socket, head) => {
       clearConnectTimer();
@@ -501,7 +555,7 @@ class ProxyHttpsAgent extends HttpsAgent {
       });
       activeTlsSocket = tlsSocket;
       handshakeTimer = setTimeout(
-        () => tlsSocket.destroy(new Error("Proxy TLS handshake timed out")),
+        () => tlsSocket.destroy(createTimeoutError("Proxy TLS handshake timed out")),
         connectTimeoutMs,
       );
       tlsSocket.once("error", (err) => {
@@ -539,6 +593,154 @@ function getProxyHttpsAgent(proxy: URL): ProxyHttpsAgent {
     proxyHttpsAgents.set(key, agent);
   }
   return agent;
+}
+
+class ProxyHttpConnectAgent extends HttpAgent {
+  constructor(private readonly proxy: URL) {
+    super({ keepAlive: false, proxyEnv: {} });
+  }
+
+  override createConnection(
+    options: HttpRequestOptions & { [CONNECT_SIGNAL]?: AbortSignal; [CONNECT_TIMEOUT]?: number },
+    callback?: (error: Error | null, socket: Duplex) => void,
+  ): undefined {
+    const connectSignal = options[CONNECT_SIGNAL];
+    if (connectSignal?.aborted) {
+      callback?.(toAbortError(connectSignal), undefined as unknown as Duplex);
+      return undefined;
+    }
+    const connectTimeoutMs = options[CONNECT_TIMEOUT] ?? CONNECT_TIMEOUT_MS;
+    const targetHost = String(options.hostname || options.host || "localhost");
+    const targetPort = Number(options.port || 80);
+    const bareTarget = stripBrackets(targetHost);
+    const authority = bareTarget.includes(":")
+      ? `[${bareTarget}]:${targetPort}`
+      : `${bareTarget}:${targetPort}`;
+    let proxyAuth: string | undefined;
+    try {
+      proxyAuth = proxyAuthorizationHeader(this.proxy);
+    } catch (err) {
+      callback?.(
+        err instanceof Error ? err : new Error(String(err)),
+        undefined as unknown as Duplex,
+      );
+      return undefined;
+    }
+    const bareProxy = stripBrackets(this.proxy.hostname);
+    const connectReq = (this.proxy.protocol === "https:" ? httpsRequest : httpRequest)({
+      protocol: this.proxy.protocol,
+      hostname: bareProxy,
+      port: Number(this.proxy.port || defaultPort(this.proxy.protocol)),
+      method: "CONNECT",
+      path: authority,
+      agent:
+        this.proxy.protocol === "https:" ? directNoKeepAliveHttpsAgent : directNoKeepAliveHttpAgent,
+      headers: {
+        host: authority,
+        ...(proxyAuth ? { "proxy-authorization": proxyAuth } : {}),
+      },
+      ...(this.proxy.protocol === "https:" ? httpsProxyTlsOptions(bareProxy) : {}),
+      timeout: connectTimeoutMs,
+    });
+
+    let settled = false;
+    let connectTimer: ReturnType<typeof setTimeout> | undefined;
+    const cleanup = () => {
+      if (connectTimer !== undefined) {
+        clearTimeout(connectTimer);
+        connectTimer = undefined;
+      }
+      connectSignal?.removeEventListener("abort", onAbort);
+    };
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      connectReq.destroy();
+      callback?.(err, undefined as unknown as Duplex);
+    };
+    const onAbort = () => fail(toAbortError(connectSignal));
+
+    connectTimer = setTimeout(() => fail(new Error("Proxy CONNECT timed out")), connectTimeoutMs);
+    connectSignal?.addEventListener("abort", onAbort, { once: true });
+    connectReq.once("timeout", () => fail(new Error("Proxy CONNECT timed out")));
+    connectReq.once("error", fail);
+    connectReq.once("connect", (res, socket, head) => {
+      if (settled) {
+        socket.destroy();
+        return;
+      }
+      if (res.statusCode !== 200) {
+        socket.destroy();
+        fail(new Error(`Proxy CONNECT returned HTTP ${res.statusCode ?? 0}`));
+        return;
+      }
+      settled = true;
+      cleanup();
+      connectReq.setTimeout(0);
+      socket.setTimeout(0);
+      if (head.length > 0) socket.unshift(head);
+      callback?.(null, socket);
+    });
+    connectReq.end();
+    return undefined;
+  }
+}
+
+export interface PeerWebSocketDialConfig {
+  readonly url: string;
+  readonly agent: HttpAgent | HttpsAgent;
+  readonly lookup?: LookupFunction;
+  readonly servername?: string;
+  readonly cleanup: () => void;
+}
+
+/**
+ * Resolve SSRF-validated outbound WebSocket dial options for a Remote Peer HTTP(S) target URL,
+ * reusing the same managed SSH loopback, DNS pinning, and HTTP/HTTPS proxy routing as `peerOutboundFetch`.
+ */
+export async function resolvePeerWebSocketDial(
+  targetHttpUrl: URL,
+  options: {
+    allowLoopback?: boolean | undefined;
+    managedLoopbackPort?: (() => number | undefined) | undefined;
+    dnsLookup?: PeerDnsLookup | undefined;
+    resolvedAddresses?: readonly PeerResolvedAddress[] | undefined;
+    signal?: AbortSignal | undefined;
+  } = {},
+): Promise<PeerWebSocketDialConfig> {
+  if (targetHttpUrl.protocol !== "http:" && targetHttpUrl.protocol !== "https:") {
+    throw new PeerHostPolicyError("Peer WebSocket target must use http or https origin");
+  }
+  const route = await resolvePeerOutboundRoute(targetHttpUrl, options);
+  const wsUrl = new URL(targetHttpUrl.href);
+  wsUrl.protocol = targetHttpUrl.protocol === "https:" ? "wss:" : "ws:";
+  const bareTarget = stripBrackets(targetHttpUrl.hostname);
+  const servername =
+    targetHttpUrl.protocol === "https:" && isIP(bareTarget) === 0 ? bareTarget : undefined;
+
+  if (route.proxy) {
+    const ephemeralAgent =
+      targetHttpUrl.protocol === "https:"
+        ? new ProxyHttpsAgent(route.proxy, false)
+        : new ProxyHttpConnectAgent(route.proxy);
+    return {
+      url: wsUrl.href,
+      agent: ephemeralAgent,
+      ...(servername === undefined ? {} : { servername }),
+      cleanup: () => ephemeralAgent.destroy(),
+    };
+  }
+  return {
+    url: wsUrl.href,
+    agent:
+      targetHttpUrl.protocol === "https:"
+        ? directNoKeepAliveHttpsAgent
+        : directNoKeepAliveHttpAgent,
+    ...(route.lookup === undefined ? {} : { lookup: route.lookup }),
+    ...(servername === undefined ? {} : { servername }),
+    cleanup: () => {},
+  };
 }
 
 /** Open an HTTP or HTTPS `ClientRequest` to `target` via `proxy` (when defined) or directly. */
@@ -615,7 +817,24 @@ export function openPeerHttpRequest(
     return req;
   }
 
-  const useNoKeepAlive = Boolean(options.lookup) || options.keepAlive === false;
+  const pinnedLookupKey =
+    typeof options.lookup === "function"
+      ? (options.lookup as PinnedLookupFunction)[PINNED_LOOKUP_KEY]
+      : undefined;
+  const directAgent =
+    options.keepAlive === false
+      ? target.protocol === "https:"
+        ? directNoKeepAliveHttpsAgent
+        : directNoKeepAliveHttpAgent
+      : options.lookup
+        ? pinnedLookupKey
+          ? getPinnedDirectAgent(target.protocol, pinnedLookupKey)
+          : target.protocol === "https:"
+            ? directNoKeepAliveHttpsAgent
+            : directNoKeepAliveHttpAgent
+        : target.protocol === "https:"
+          ? directHttpsAgent
+          : directHttpAgent;
   const directOptions: HttpRequestOptions = {
     protocol: target.protocol,
     hostname: bareTarget,
@@ -626,13 +845,7 @@ export function openPeerHttpRequest(
       ...options.headers,
       host: target.host,
     },
-    agent: useNoKeepAlive
-      ? target.protocol === "https:"
-        ? directNoKeepAliveHttpsAgent
-        : directNoKeepAliveHttpAgent
-      : target.protocol === "https:"
-        ? directHttpsAgent
-        : directHttpAgent,
+    agent: directAgent,
     ...(options.lookup ? { lookup: options.lookup } : {}),
     ...(options.signal ? { signal: options.signal } : {}),
   };
@@ -800,16 +1013,40 @@ async function resolveHostAddresses(
   });
 }
 
+/** True when `target` matches the exact live `http://127.0.0.1:<port>` of a managed SSH tunnel. */
+export function isManagedLoopbackTarget(
+  target: URL,
+  managedLoopbackPort?: () => number | undefined,
+): boolean {
+  if (!managedLoopbackPort) return false;
+  const port = managedLoopbackPort();
+  if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) {
+    return false;
+  }
+  return (
+    target.protocol === "http:" &&
+    stripBrackets(target.hostname) === "127.0.0.1" &&
+    Number(target.port || defaultPort(target.protocol)) === port
+  );
+}
+
 async function resolvePeerOutboundRoute(
   target: URL,
   options: {
     allowLoopback?: boolean | undefined;
+    managedLoopbackPort?: (() => number | undefined) | undefined;
     dnsLookup?: PeerDnsLookup | undefined;
     resolvedAddresses?: readonly PeerResolvedAddress[] | undefined;
     signal?: AbortSignal | undefined;
   } = {},
 ): Promise<{ proxy?: URL; lookup?: LookupFunction }> {
-  const effectiveAllowLoopback = options.allowLoopback ?? isLoopbackHost(target.hostname);
+  if (isManagedLoopbackTarget(target, options.managedLoopbackPort)) {
+    return {};
+  }
+  const effectiveAllowLoopback =
+    options.managedLoopbackPort !== undefined
+      ? false
+      : (options.allowLoopback ?? isLoopbackHost(target.hostname));
   assertAllowedPeerHost(target.hostname, { allowLoopback: effectiveAllowLoopback });
 
   const candidateProxy = resolvePeerProxyUrl(target);
@@ -998,6 +1235,7 @@ export async function peerOutboundFetch(
     if (!init) return globalThis.fetch(input);
     const {
       allowLoopback: _allowLoopback,
+      managedLoopbackPort: _managedLoopbackPort,
       dnsLookup: _dnsLookup,
       resolvedAddresses: _resolvedAddresses,
       ...fetchInit
@@ -1010,6 +1248,7 @@ export async function peerOutboundFetch(
     target = typeof input === "string" ? new URL(input) : input;
     route = await resolvePeerOutboundRoute(target, {
       allowLoopback: init?.allowLoopback,
+      managedLoopbackPort: init?.managedLoopbackPort,
       dnsLookup: init?.dnsLookup,
       resolvedAddresses: init?.resolvedAddresses,
       signal: init?.signal ?? undefined,

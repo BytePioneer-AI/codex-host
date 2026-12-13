@@ -1,0 +1,25 @@
+{
+  "manifestVersion": 1,
+  "adapterApiVersion": 1,
+  "id": "minimax-code",
+  "name": "MiniMax Code",
+  "version": "0.0.0",
+  "entry": "./dist/plugin.js",
+  "icon": "./assets/icon.svg",
+  "launchCommand": true,
+  "links": {
+    "documentation": "https://github.com/MiniMax-AI/MiniMax-Code",
+    "installation": "https://github.com/MiniMax-AI/MiniMax-Code#installation"
+  },
+  "installation": {
+    "commands": [],
+    "before": {
+      "en": "Install MiniMax Code CLI (0.7.1 or later) using the official instructions.",
+      "zh-CN": "按官方说明安装 MiniMax Code CLI（不低于 0.7.1）。"
+    },
+    "after": {
+      "en": "Configure your Provider in MiniMax Code. Run mcode login when your Provider requires it, then check the connection again.",
+      "zh-CN": "在 MiniMax Code 中配置模型服务。服务要求登录时运行 mcode login，然后重新检查连接。"
+    }
+  }
+}

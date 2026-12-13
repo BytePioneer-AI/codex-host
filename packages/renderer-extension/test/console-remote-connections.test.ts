@@ -83,14 +83,22 @@ describe("Web remote connections transport", () => {
     await web.update("office", "0.12.0");
     expect(native.update).toHaveBeenCalledWith("office", "0.12.0");
     await expect(web.update("local", "0.12.0")).rejects.toThrow();
-    for (const action of ["inspect", "install", "update", "repair", "uninstall"] as const) {
-      await web.setup(connection, action, "0.12.0", true);
+    for (const action of [
+      "inspect",
+      "install",
+      "update",
+      "restart",
+      "repair",
+      "uninstall",
+    ] as const) {
+      const version = action === "install" || action === "update" ? "0.12.0" : undefined;
+      await web.setup(connection, action, version, true);
       expect(sendRequest).toHaveBeenLastCalledWith(REMOTE_SSH_SETUP_METHOD, {
         hostname: "office-alias",
         port: 2222,
         identity: "/keys/id",
         action,
-        version: "0.12.0",
+        version: version ?? null,
         ...(action === "uninstall" ? { uninstallPackage: true } : {}),
       });
     }

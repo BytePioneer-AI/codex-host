@@ -178,6 +178,24 @@ describe("external Harness file summaries", () => {
     expect(applyPatch(before, summary[0]?.unifiedDiff ?? "")).toBe(after);
   });
 
+  it("coalesces a slash-prefixed Windows drive path without repeating the drive", () => {
+    const file = "C:/Projects/lab-ops/work/notes.md";
+    const summary = summarizeFileChanges(
+      [change("before\n", "middle\n", "/" + file), change("middle\n", "after\n", file)],
+      "C:/",
+    );
+    expect(summary).toHaveLength(1);
+    expect(summary[0]?.path).toBe(file);
+    expect(applyPatch("before\n", summary[0]?.unifiedDiff ?? "")).toBe("after\n");
+  });
+
+  it("keeps a literal drive-like directory in a POSIX file path", () => {
+    const file = "/C:/project/file.txt";
+    expect(summarizeFileChanges([change("old\n", "new\n", file)], "/workspace")[0]?.path).toBe(
+      file,
+    );
+  });
+
   it("clears reverted changes and handles create/edit/delete plus missing final newlines", () => {
     expect(summarizeFileChanges([change("a", "b"), change("b", "a")], "/workspace")).toEqual([]);
     const add = { ...change("", "new"), kind: "add" as const };

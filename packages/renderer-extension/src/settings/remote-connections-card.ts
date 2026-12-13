@@ -13,6 +13,7 @@ export type RemoteCardAction =
   | "remove"
   | "install"
   | "update"
+  | "restart"
   | "upgrade"
   | "repair"
   | "uninstall"
@@ -334,6 +335,7 @@ export function renderRemoteCard(
   const serviceActions = remoteElement(document, "div", "settings-remote-card__actions");
   if (!row.probing) {
     if (row.installation === "installed" && !remoteBusy(remote)) {
+      serviceActions.append(command("restart", t("重启服务", "Restart service")));
       serviceActions.append(command("uninstall", t("卸载远程服务", "Uninstall remote service")));
     }
     // Secondary actions first, so the one recommended action always sits at the edge.

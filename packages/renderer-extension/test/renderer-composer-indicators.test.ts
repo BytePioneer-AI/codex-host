@@ -101,3 +101,67 @@ it("renders localized countdowns, refreshes each minute, hides expired/absent da
   expect(disconnect).toHaveBeenCalledOnce();
   expect(root.remove).toHaveBeenCalled();
 });
+
+it("avoids layout reads and ResizeObserver observation while indicators are hidden", () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000_000);
+  const observe = vi.fn();
+  const unobserve = vi.fn();
+  const disconnect = vi.fn();
+  let layoutReads = 0;
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe = observe;
+      unobserve = unobserve;
+      disconnect = disconnect;
+    },
+  );
+  const createTrackedElement = () => {
+    const el = new FakeElement();
+    Object.defineProperty(el, "scrollWidth", {
+      get() {
+        layoutReads += 1;
+        return 60;
+      },
+    });
+    Object.defineProperty(el, "clientWidth", {
+      get() {
+        layoutReads += 1;
+        return 60;
+      },
+    });
+    return el;
+  };
+  const doc = {
+    querySelector: () => true,
+    createElement: createTrackedElement,
+    createElementNS: () => new FakeElement(),
+  };
+  const control = mountRendererComposerIndicators({ ownerDocument: doc } as unknown as Element);
+  const anchor = new FakeElement();
+  anchor.parentElement = new FakeElement();
+  control.place(anchor as unknown as HTMLElement);
+  control.render([], "en");
+  expect(layoutReads).toBe(0);
+  expect(observe).not.toHaveBeenCalled();
+
+  control.render(
+    [
+      {
+        kind: "countdown" as const,
+        id: "cache",
+        expiresAtUnix: 1000 + 30 * 60,
+      },
+    ],
+    "en",
+  );
+  expect(observe).toHaveBeenCalledTimes(1);
+  expect(layoutReads).toBeGreaterThan(0);
+
+  const readsWhileVisible = layoutReads;
+  control.render([], "en");
+  expect(unobserve).toHaveBeenCalledTimes(1);
+  expect(layoutReads).toBe(readsWhileVisible);
+  control.dispose();
+});

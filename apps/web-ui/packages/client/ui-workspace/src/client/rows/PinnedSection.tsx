@@ -48,6 +48,7 @@ export function PinnedSection({
   headingActions,
   sectionDrag,
   currentId,
+  now: suppliedNow,
   onOpen,
   onRenameRequest,
   renderSlot,
@@ -58,8 +59,10 @@ export function PinnedSection({
   showHost = true,
   expanded,
   onToggle,
+  leadingChildren,
   children,
   hasWorkspaces = false,
+  hasExtraItems = false,
 }: Pick<
   RowProps,
   "currentId" | "onOpen" | "onRenameRequest" | "renderSlot" | "useMovingSectionSessions" | "t"
@@ -75,16 +78,23 @@ export function PinnedSection({
   revealSessionId?: RowProps["currentId"];
   onSessionRevealed: (id: SessionNode["id"]) => void;
   showHost?: boolean;
+  /** Optional shared relative-time clock; falls back to a local 30s clock when omitted. */
+  now?: number | undefined;
   /** Whether the section's rows show. */
   expanded: boolean;
   /** Fold or unfold the section. */
   onToggle: () => void;
+  /** Optional leading items rendered before the section's own Threads (e.g. pinned Group Chats). */
+  leadingChildren?: ReactNode;
   /** Rows after the section's own Threads, shown while it is expanded (its Workspaces). */
   children?: ReactNode;
   /** Workspace rows can keep the section visible even when it has no Sessions. */
   hasWorkspaces?: boolean;
+  /** Extra non-session items (e.g. pinned Group Chats) can keep the section visible. */
+  hasExtraItems?: boolean;
 }) {
-  if (rows.length === 0 && !hasWorkspaces && !customSection) return null;
+  const now = suppliedNow;
+  if (rows.length === 0 && !hasWorkspaces && !hasExtraItems && !customSection) return null;
   const section = customSection?.section;
   const label = section?.name ?? t("section.pinned");
   const isCustomManageable = section !== undefined && isManageableCustomSection(section);
@@ -140,6 +150,7 @@ export function PinnedSection({
         onDragOver={handleSectionEndDragOver}
         onDrop={handleSectionEndDrop}
       />
+      {expanded && leadingChildren}
       {expanded && rows.length > 0 && (
         <ThreadTreeRows roots={rows}>
           {(node) => {
@@ -178,7 +189,7 @@ export function PinnedSection({
                 node={node}
                 showHost={showHost}
                 currentId={currentId}
-                now={Date.now()}
+                now={now}
                 onOpen={onOpen}
                 onRenameRequest={onRenameRequest}
                 renderSlot={renderSlot}

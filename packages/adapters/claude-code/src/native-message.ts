@@ -23,6 +23,15 @@ const AUTHENTICATION_ERRORS = new Set(["authentication_failed", "oauth_org_not_a
 const MAX_SAFE_UNIX_SECONDS = 8_640_000_000_000;
 /** Tools whose native lifecycle is a Subagent, not a Host Tool Item. */
 export const CLAUDE_SUBAGENT_TOOLS = new Set(["Agent", "Task", "SendMessage"]);
+/** Local IPC peer targets addressed by cross-session SendMessage rather than in-session Subagents. */
+const CROSS_SESSION_SEND_TARGET_PATTERN = /^(?:uds:|pipe:|\\\\\.\\pipe\\)/iu;
+/** Native SendMessage delivery markers that only occur for cross-session peer sessions. */
+const CROSS_SESSION_SEND_RESULT_MARKERS = [
+  "another Claude session",
+  "in that session's inbox",
+  "[Cross-session delivery notice]",
+  "will send one notice when it is next idle",
+] as const;
 /** The native tool that launches a Workflow run; its agents are Subagents of the run. */
 export const CLAUDE_WORKFLOW_TOOL = "Workflow";
 /** Native Bash running in the background names the file its output streams to. */
@@ -165,6 +174,44 @@ export function claudeSendMessageFailed(
   return isRecord(nativeResult) && typeof nativeResult.success === "boolean"
     ? !nativeResult.success
     : sendResultFromText(outputText)?.success === false;
+}
+
+function isCrossSessionSendArguments(argumentsValue: unknown): boolean {
+  if (!isRecord(argumentsValue)) return false;
+  if (argumentsValue.notify_when_idle === true) return true;
+  const target = targetedSubagentId(argumentsValue);
+  return target !== undefined && CROSS_SESSION_SEND_TARGET_PATTERN.test(target);
+}
+
+/** True when a native tool_use enters the Subagent lifecycle rather than the Tool lifecycle. */
+export function isClaudeSubagentToolUse(toolName: string, input: unknown): boolean {
+  if (!CLAUDE_SUBAGENT_TOOLS.has(toolName)) return false;
+  return toolName !== "SendMessage" || !isCrossSessionSendArguments(input);
+}
+
+/**
+ * Cross-session peer SendMessage calls deliver to an independent Claude Code session's inbox
+ * and never emit a native task_notification in the sender's session.
+ */
+function claudeSendMessageTargetsPeerSession(
+  nativeResult: unknown,
+  outputText: string | undefined,
+): boolean {
+  if (isRecord(nativeResult)) {
+    if (typeof nativeResult.msg_id === "string" && nativeResult.msg_id.length > 0) return true;
+    const fields = [nativeResult.message, nativeResult.display];
+    if (
+      fields.some(
+        (field) =>
+          typeof field === "string" &&
+          CROSS_SESSION_SEND_RESULT_MARKERS.some((marker) => field.includes(marker)),
+      )
+    ) {
+      return true;
+    }
+  }
+  if (!outputText) return false;
+  return CROSS_SESSION_SEND_RESULT_MARKERS.some((marker) => outputText.includes(marker));
 }
 
 function includesAuthenticationFailure(errors: string[]): boolean {
@@ -1203,7 +1250,7 @@ export class ClaudeNativeTurnAccumulator {
         if (!ignoreKnownIds) this.#protocolConflict = true;
         continue;
       }
-      const subagent = CLAUDE_SUBAGENT_TOOLS.has(block.name);
+      const subagent = isClaudeSubagentToolUse(block.name, argumentsResult.data);
       const workflow = block.name === CLAUDE_WORKFLOW_TOOL;
       const spawnName =
         subagent && block.name !== "SendMessage" && isRecord(argumentsResult.data)
@@ -1339,22 +1386,30 @@ export class ClaudeNativeTurnAccumulator {
             if (name && id) this.#subagentIdsByName.set(name, id);
           }
         }
+        const crossSessionPeer =
+          send && !failed && !agentId && claudeSendMessageTargetsPeerSession(result, outputText);
+        const continuesInBackground = crossSessionPeer
+          ? false
+          : subagentContinuesInBackground(nativeResult, outputText)
+            ? true
+            : undefined;
         events.push({
           type: "subagent.completed",
           callId,
           isError: failed,
-          ...(subagentContinuesInBackground(nativeResult, outputText)
-            ? { continuesInBackground: true }
-            : {}),
+          ...(continuesInBackground !== undefined ? { continuesInBackground } : {}),
           ...(agentId ? { nativeSubagentId: agentId } : {}),
           ...(resultSummary ? { resultSummary } : {}),
         });
         continue;
       }
-      const fileChange = isError ? null : parseClaudeNativeFileChange(tool.name, nativeResult);
+      const failed =
+        isError ||
+        (tool.name === "SendMessage" && claudeSendMessageFailed(nativeResult, outputText));
+      const fileChange = failed ? null : parseClaudeNativeFileChange(tool.name, nativeResult);
       const backgroundTaskId =
         tool.name === "Bash" &&
-        !isError &&
+        !failed &&
         isRecord(nativeResult) &&
         typeof nativeResult.backgroundTaskId === "string" &&
         nativeResult.backgroundTaskId.length > 0
@@ -1372,7 +1427,7 @@ export class ClaudeNativeTurnAccumulator {
         toolName: tool.name,
         ...(outputText ? { outputText } : {}),
         ...(structuredResult?.success ? { structuredResult: structuredResult.data } : {}),
-        isError,
+        isError: failed,
         ...(fileChange ? { fileChange } : {}),
         ...(backgroundTaskId ? { backgroundTaskId } : {}),
         ...(backgroundOutputFile ? { backgroundOutputFile } : {}),

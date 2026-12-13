@@ -109,6 +109,16 @@ export interface SidebarPanelMetadata {
   label: string;
 }
 
+/** Serializable metadata for one primary action registration (or any navigation row). */
+export interface SidebarNavigationEntry {
+  /** List id; the key stored when the user hides this row. */
+  id: string;
+  /** Ascending row order; ties retain registration order. */
+  order: number;
+  /** Name shown in the visibility menu: resolved label, or the id when omitted. */
+  label: string;
+}
+
 /**
  * Owner share of the browser hole — the only facts crossing the shell/region
  * boundary. Business data and actions arrive through the region's own inject.
@@ -150,9 +160,13 @@ export type SidebarRootInjected = {
   toggleSidebar: () => void;
   /** Select the global panel addressed by a sidebar row. */
   selectPanel: (id: MainPanelId) => void;
+  /** Toggle whether one global navigation entry stays visible in the sidebar. */
+  toggleHiddenEntry: (id: string) => void;
   /** Private reactive sources bound to framework selector hooks. */
   hooks: {
     panels: ObservableSnapshot<readonly SidebarPanelMetadata[]>;
+    primaryActions: ObservableSnapshot<readonly SidebarNavigationEntry[]>;
+    hiddenEntries: ObservableSnapshot<ReadonlySet<string>>;
     shortcuts: ObservableSnapshot<readonly ShortcutCatalogEntry[]>;
   };
 };

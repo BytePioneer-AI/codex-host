@@ -3,6 +3,24 @@ const scenario = process.argv[2];
 const sessionId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
 let promptId;
 const send = (value) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...value }) + "\n");
+const update = (update, id = sessionId) => ({
+  method: "session/update",
+  params: { sessionId: id, update },
+});
+const text = (sessionUpdate, text, id) =>
+  update({ sessionUpdate, content: { type: "text", text } }, id);
+const commands = (name, id) =>
+  update(
+    {
+      sessionUpdate: "available_commands_update",
+      availableCommands: [{ name, description: name }],
+    },
+    id,
+  );
+const frame = (...messages) =>
+  process.stdout.write(
+    messages.map((message) => JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n").join(""),
+  );
 const lines = readline.createInterface({ input: process.stdin });
 lines.on("line", (line) => {
   const message = JSON.parse(line);
@@ -26,7 +44,7 @@ lines.on("line", (line) => {
       });
       return;
     }
-    send({
+    const opened = {
       id: message.id,
       result: {
         sessionId,
@@ -44,12 +62,29 @@ lines.on("line", (line) => {
             : [],
         models: { currentModelId: "model", availableModels: [{ modelId: "model", name: "Model" }] },
       },
-    });
+    };
+    if (scenario === "routing" && message.method === "session/load") {
+      frame(
+        text("user_message_chunk", "first"),
+        text("user_message_chunk", "foreign prompt", "other-session"),
+        text("user_message_chunk", "second"),
+        text("agent_message_chunk", "replayed answer"),
+        commands("review"),
+        opened,
+      );
+    } else send(opened);
   } else if (message.method === "cursor/list_available_models") {
     if (scenario === "hang-models" || scenario === "cached-models") return;
     send({ id: message.id, error: { code: -32601, message: "Method not found" } });
   } else if (message.method === "session/set_config_option") {
-    if (scenario !== "hang-config") send({ id: message.id, result: { configOptions: [] } });
+    const configured = { id: message.id, result: { configOptions: [] } };
+    if (scenario === "routing") {
+      frame(
+        text("agent_message_chunk", "idle update"),
+        commands("foreign", "other-session"),
+        configured,
+      );
+    } else if (scenario !== "hang-config") send(configured);
   } else if (message.method === "session/prompt") {
     if (scenario === "exit") {
       process.exit(7);
@@ -68,7 +103,10 @@ lines.on("line", (line) => {
     send({ id: promptId, result: { stopReason: "cancelled" } });
   } else if (message.id === "permission") {
     if (message.result?.outcome?.optionId !== "deny") process.exit(8);
-    send({ id: promptId, result: { stopReason: "end_turn" } });
+    const complete = { id: promptId, result: { stopReason: "end_turn" } };
+    if (scenario === "routing") {
+      frame(text("agent_message_chunk", "live answer"), commands("copy-request-id"), complete);
+    } else send(complete);
   }
 });
 lines.on("close", () => process.exit(0));

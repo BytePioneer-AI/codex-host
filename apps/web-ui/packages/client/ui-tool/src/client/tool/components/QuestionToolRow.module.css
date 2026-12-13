@@ -16,7 +16,9 @@
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
-  transition: background 100ms ease;
+  transition:
+    background-color 140ms ease,
+    transform 100ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .panelButton svg {
@@ -26,4 +28,14 @@
 
 .panelButton:hover {
   background: var(--dsw-alias-button-floating-hover);
+}
+
+.panelButton:active {
+  transform: scale(0.95);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .panelButton {
+    transition: none;
+  }
 }

@@ -44,11 +44,12 @@ export const delegationDefaultsSchema = z.strictObject({
   byHarness: z.record(preferenceHarnessKey, harnessDelegationDefaultSchema),
 });
 const modelId = z.string().min(1).max(1024);
-export const harnessPreferenceValuesSchema = z.strictObject({
+export const harnessPreferenceValuesSchema = z.object({
   idleRelease: idleReleaseSettingsSchema.optional(),
   favorites: z.record(preferenceHarnessKey, z.array(modelId).max(2048)).default({}),
   newThread: newThreadDefaultsSchema.optional(),
   delegation: delegationDefaultsSchema.optional(),
+  showGroupChatsInSidebar: z.boolean().optional(),
 });
 export const harnessPreferenceSnapshotSchema = z.strictObject({
   scope: harnessPreferenceScopeSchema,
@@ -81,6 +82,10 @@ export const harnessPreferenceOperationSchema = z.discriminatedUnion("kind", [
     kind: z.literal("delegation"),
     harnessId: harnessIdSchema,
     configuration: harnessDelegationDefaultSchema.nullable(),
+  }),
+  z.strictObject({
+    kind: z.literal("groupChatsSidebar"),
+    visible: z.boolean(),
   }),
 ]);
 export const harnessPreferencePatchSchema = z

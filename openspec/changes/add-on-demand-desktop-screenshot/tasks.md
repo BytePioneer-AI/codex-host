@@ -16,6 +16,13 @@
 - [x] 3.1 确保实际发行 Launcher 包含截图入口；仅为截图依赖补齐必要的原生构建和运行条件及随包许可文本，不增加新的远控进程或服务。同步 `docs/product/standalone-web.md` 及 `docs/index.md` 的相关描述，写明 Windows、macOS 的前提和限制及 Linux 暂不支持。验证：使用仓库现有打包/原生构建检查确认入口及依赖解析，不以仓库 node_modules 或开发终端环境代替发行环境。
 - [ ] 3.2 按 diff 运行最小充分的类型、边界与针对性检查，并在可用环境中验证真实启动方式下的主屏选择、首次授权/拒绝、重复截图和失败恢复；记录 Retina/4K 单张图片体积。Windows、macOS 的编译检查、真实桌面验收和 Linux 依赖隔离检查分开报告，没有可用环境的项目明确列为未验证，不以模拟图或已有浏览器截图代替。验证：所有声明通过的检查有实际执行结果，截图内容不进入 Git、日志或 Thread 历史。
 
+## 4. Multi-display selection, text annotation, and explicit draft attachment
+
+- [x] 4.1 在 `crates/platform`、`crates/screenshot` 与 `crates/launcher` 复用 XCap 支持 `--list-displays` 列举活动显示器（稳定数字 ID、名称、宽高、主屏标记，主屏优先）以及 `--display <id>` 按 ID 采集指定显示器；不传参数保持原有主屏行为兼容，非法或冲突参数在采集前拒绝。补齐按 ID 选择、不存在 ID、单屏与参数解析 Rust 单测。
+- [x] 4.2 在 `packages/shared-contracts` 与 `packages/web-server` 增加 `POST /api/desktop/screenshot/displays`、显示器列表契约与 `invalid-display`（HTTP 400）错误码；`POST /api/desktop/screenshot` 支持可选 JSON `{ displayId }`，经规范无符号整数校验并重新构造命令参数后才拉起原生进程，保留既有认证、同源、单并发与超时逻辑。补齐 `packages/web-server/test/desktop-screenshot.test.ts` 测试。
+- [x] 4.3 在 `ui-codexhost` 增加多屏选择器 `DesktopDisplayPicker.tsx`（多于 1 块屏时弹窗选屏，仅 1 块屏时保持一键取图）、查看器顶部显示实际截取的显示器名称与主屏/外接屏标签、在独立模块 `ScreenshotTextBar.tsx` + `screenshot-annotation.ts` 补齐文字标注工具与纯坐标/裁剪/导出计算，保留既有裁剪、画笔/方框/箭头标注及显式添加到会话草稿流程，补齐 `screenshot-annotation.test.ts` 单测与双语文案。
+- [x] 4.4 更新 `openspec/changes/add-on-demand-desktop-screenshot/` 与 `docs/product/standalone-web.md`，记录多显示器、文字标注与用户显式添加到草稿的边界更新。
+
 ### Validation record
 
 - 已通过：`npm run build:typescript`、`npm run build:web:ui`、`npm run typecheck`、`npm run lint`、改动文件的 Prettier 检查、`cargo fmt --all --check`、OpenSpec 严格校验。

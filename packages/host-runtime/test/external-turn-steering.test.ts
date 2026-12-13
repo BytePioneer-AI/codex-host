@@ -14,6 +14,7 @@ import {
 } from "@codexhost/shared-contracts";
 
 import {
+  ExternalSteerError,
   ExternalSteerNotTakenError,
   ExternalSteerOutcomeUnknownError,
   ExternalTurnSteering,
@@ -37,6 +38,7 @@ function fixture() {
   };
   const started = {
     turnId: hostTurnIdSchema.parse("new"),
+    turn: { id: "new" },
     gate: { promise: Promise.resolve(), resolve: vi.fn() },
   };
   const start = vi
@@ -397,6 +399,38 @@ describe("Host native steering", () => {
     expect(f.execute).not.toHaveBeenCalled();
   });
 
+  it("rejects a disabled Harness after rewriting without delivering new input", async () => {
+    const rewritten = Promise.withResolvers<string>();
+    const delivered: unknown[] = [];
+    let enabled = true;
+    const thread = {
+      pendingSteerProjections: new Set<Promise<void>>(),
+      steeredTurnIds: new Set<ReturnType<typeof hostTurnIdSchema.parse>>(),
+      session: {
+        async execute(command: unknown) {
+          delivered.push(command);
+          throw new Error("Disabled Harness received input");
+        },
+      },
+    };
+    const insertion = insertNativeSteer(
+      thread,
+      { turnId: hostTurnIdSchema.parse("active"), text: "Ask the reviewer" },
+      {
+        rewriteMentions: () => rewritten.promise,
+        beforeExecute: () => {
+          if (!enabled) throw new ExternalSteerError(-32070, "Harness is unavailable");
+        },
+        project: async () => {},
+        diagnose: () => {},
+      },
+    );
+    enabled = false;
+    rewritten.resolve("Ask the reviewer for feedback");
+    await expect(insertion).rejects.toMatchObject({ code: -32070 });
+    expect(delivered).toEqual([]);
+  });
+
   it("classifies an execute exception as an unknown outcome and releases projection ordering", async () => {
     const thread = {
       pendingSteerProjections: new Set<Promise<void>>(),
@@ -538,6 +572,67 @@ describe("Host native steering", () => {
       expect(f.coordinator.hasPending()).toBe(false);
     },
   );
+
+  it("rejects replacement without cancelling if the Harness is disabled during the capability read", async () => {
+    const f = fixture();
+    const session = new FakeHarnessSession(harnessIdSchema.parse("pi"));
+    const read = Promise.withResolvers<typeof session.capabilities>();
+    const cancelled: TurnCancelCommand[] = [];
+    const thread = {
+      ...f.thread,
+      session: {
+        capabilities: session.capabilities,
+        readCapabilities: () => read.promise,
+        execute: async (command: TurnCancelCommand) => {
+          cancelled.push(command);
+          throw new Error("Unexpected cancel");
+        },
+      },
+    };
+    let enabled = true;
+    const steering = new ExternalTurnSteering(50, {
+      sharedHarnessDisabled: async () => false,
+      hasActiveAdapter: () => enabled,
+    });
+    const result = steering.run(thread, f.params, f.start, f.insert);
+    enabled = false;
+    read.resolve({ ...session.capabilities, steer: false });
+    await expect(result).rejects.toMatchObject({ code: -32070 });
+    expect(cancelled).toEqual([]);
+  });
+
+  it("does not replace an active Turn interrupted during the enablement check", async () => {
+    const f = fixture();
+    const checking = Promise.withResolvers<void>();
+    const enabled = Promise.withResolvers<boolean>();
+    const steering = new ExternalTurnSteering(50, {
+      sharedHarnessDisabled: () => {
+        checking.resolve();
+        return enabled.promise;
+      },
+      hasActiveAdapter: () => true,
+    });
+    const cancelled: TurnCancelCommand[] = [];
+    const thread = {
+      ...f.thread,
+      session: {
+        ...f.thread.session,
+        execute: async (command: TurnCancelCommand) => {
+          cancelled.push(command);
+          throw new Error("Unexpected replacement cancellation");
+        },
+      },
+    };
+    const result = steering.run(thread, f.params, f.start, f.insert);
+    await checking.promise;
+    steering.interrupt(thread.id, "old");
+    enabled.resolve(false);
+    await expect(result).rejects.toMatchObject({
+      code: -32074,
+      message: "External replacement was stopped before starting",
+    });
+    expect(cancelled).toEqual([]);
+  });
 
   it("reserves the Thread during remote capability reads and coalesces retries", async () => {
     const f = fixture();

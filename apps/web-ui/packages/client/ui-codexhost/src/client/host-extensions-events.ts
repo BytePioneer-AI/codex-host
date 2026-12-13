@@ -5,24 +5,58 @@
  * across visible same-origin tabs via Web Locks + BroadcastChannel so concurrent tabs do not
  * exhaust the browser's HTTP/1.1 per-origin connection pool.
  */
-import { clientChannelEventSchema, type ClientChannelCursor } from "@codexhost/shared-contracts";
+import {
+  AGENT_ROLES_CAPABILITY,
+  GROUP_ROOMS_CAPABILITY,
+  THREAD_SECTION_CAPABILITY,
+  type StateVector,
+  type StateVectorKey,
+} from "@codexhost/shared-contracts/constants";
+import type { ClientChannelCursor } from "@codexhost/shared-contracts";
+import { scopeRelayV2StorageKey } from "@deepseek-ai/dsh-client-store";
+
+const SYNC_BRIDGE_KEY = Symbol.for("codexhost.connection.sync-bridge.v1");
+const PRIMARY_LIVENESS_WAIT_FALLBACK_MS = 2_000;
+const EXTENSION_STREAM_STATE_KEYS: readonly StateVectorKey[] = [
+  "extensionsRev",
+  "modelsRev",
+  "catalogRev",
+];
+
+interface ConnectionSyncBridge {
+  readonly latestGeneration?: {
+    readonly id: number;
+    readonly stateVector: StateVector | undefined;
+    readonly changedSubsystems: ReadonlySet<StateVectorKey> | undefined;
+  };
+  readonly livenessState: "idle" | "probing" | "reconnecting" | "confirmed";
+  readonly livenessListeners: Set<() => void>;
+}
+
+function readConnectionSyncBridge(): ConnectionSyncBridge | undefined {
+  return (globalThis as Record<PropertyKey, unknown>)[SYNC_BRIDGE_KEY] as
+    ConnectionSyncBridge | undefined;
+}
 
 export interface SubscribeHostExtensionEventsOptions {
   readonly document?: Document | undefined;
-  readonly onExtensionsChanged: (revision: number) => void;
+  readonly onExtensionsChanged?: (revision: number) => void;
   readonly onThreadTreeChanged?: (() => void) | undefined;
+  readonly onHarnessInspectionChanged?:
+    ((harnessId: string, directoryChanged?: boolean) => void) | undefined;
   readonly onReconnect?: (() => void) | undefined;
 }
 
-interface EventListener {
-  readonly onExtensionsChanged: (revision: number) => void;
-  readonly onThreadTreeChanged?: (() => void) | undefined;
-  readonly onReconnect?: (() => void) | undefined;
-}
+type EventListener = Omit<SubscribeHostExtensionEventsOptions, "document">;
 
 type BroadcastPayload =
   | { readonly type: "extensions-changed"; readonly revision: number }
   | { readonly type: "thread-tree-changed" }
+  | {
+      readonly type: "harness-inspection-changed";
+      readonly harnessId: string;
+      readonly directoryChanged?: boolean;
+    }
   | { readonly type: "reconnect" };
 
 const THREAD_TREE_EVENT_PATTERN =
@@ -56,7 +90,8 @@ function createSharedEventStream(
 ): SharedStreamHandle {
   const listeners = new Set<EventListener>();
   const crossTab = canCoordinateAcrossTabs();
-  const channel = crossTab ? new BroadcastChannel(LOCK_AND_CHANNEL_NAME) : undefined;
+  const lockAndChannelName = scopeRelayV2StorageKey(LOCK_AND_CHANNEL_NAME);
+  const channel = crossTab ? new BroadcastChannel(lockAndChannelName) : undefined;
 
   let disposed = false;
   let isLeader = false;
@@ -66,13 +101,15 @@ function createSharedEventStream(
   let lockAbort: AbortController | undefined;
   let releaseLock: (() => void) | undefined;
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+  let livenessWaitCleanup: (() => void) | undefined;
+  let lastObservedGenerationId = readConnectionSyncBridge()?.latestGeneration?.id;
   let backoffMs = INITIAL_BACKOFF_MS;
 
   const emitExtensionsChanged = (revision: number, propagate: boolean): void => {
     if (disposed) return;
     for (const listener of [...listeners]) {
       try {
-        listener.onExtensionsChanged(revision);
+        listener.onExtensionsChanged?.(revision);
       } catch {
         // Isolate subscriber errors.
       }
@@ -122,6 +159,39 @@ function createSharedEventStream(
     }
   };
 
+  const emitHarnessInspectionChanged = (
+    harnessId: string,
+    propagate: boolean,
+    directoryChanged?: boolean,
+  ): void => {
+    if (disposed) return;
+    for (const listener of [...listeners]) {
+      try {
+        if (directoryChanged === undefined) listener.onHarnessInspectionChanged?.(harnessId);
+        else listener.onHarnessInspectionChanged?.(harnessId, directoryChanged);
+      } catch {
+        // Isolate subscriber errors.
+      }
+    }
+    if (propagate && channel) {
+      try {
+        channel.postMessage({
+          type: "harness-inspection-changed",
+          harnessId,
+          ...(directoryChanged === undefined ? {} : { directoryChanged }),
+        } satisfies BroadcastPayload);
+      } catch {
+        // Ignore closed-channel races during teardown.
+      }
+    }
+  };
+
+  const cancelLivenessWait = (): void => {
+    const cleanup = livenessWaitCleanup;
+    livenessWaitCleanup = undefined;
+    cleanup?.();
+  };
+
   const clearReconnect = (): void => {
     if (reconnectTimer !== undefined) {
       clearTimeout(reconnectTimer);
@@ -151,10 +221,16 @@ function createSharedEventStream(
     const controller = new AbortController();
     streamAbort = controller;
 
-    const query =
-      cursor !== undefined
-        ? `?epoch=${encodeURIComponent(cursor.epoch)}&after=${encodeURIComponent(String(cursor.sequence))}`
-        : "";
+    const params = new URLSearchParams({
+      [THREAD_SECTION_CAPABILITY]: "1",
+      [GROUP_ROOMS_CAPABILITY]: "1",
+      [AGENT_ROLES_CAPABILITY]: "1",
+    });
+    if (cursor !== undefined) {
+      params.set("epoch", cursor.epoch);
+      params.set("after", String(cursor.sequence));
+    }
+    const query = `?${params.toString()}`;
 
     try {
       const response = await fetch(`api/ch/v1/events${query}`, {
@@ -171,7 +247,7 @@ function createSharedEventStream(
       }
 
       backoffMs = INITIAL_BACKOFF_MS;
-      if (hasConnectedOnce) {
+      if (hasConnectedOnce && cursor === undefined) {
         emitReconnect(true);
       }
       hasConnectedOnce = true;
@@ -190,19 +266,44 @@ function createSharedEventStream(
           buffer = buffer.slice(newlineIndex + 1);
           if (line.length > 0) {
             try {
-              const parsed = clientChannelEventSchema.safeParse(JSON.parse(line));
-              if (parsed.success) {
-                const event = parsed.data;
-                cursor = event.cursor;
-                if (event.type === "extensions-changed") {
-                  emitExtensionsChanged(event.revision, true);
-                } else if (
-                  event.type === "changed" &&
-                  THREAD_TREE_EVENT_PATTERN.test(event.method)
+              const raw: unknown = JSON.parse(line);
+              if (
+                typeof raw === "object" &&
+                raw !== null &&
+                typeof (raw as { cursor?: unknown }).cursor === "object" &&
+                (raw as { cursor?: unknown }).cursor !== null
+              ) {
+                const rawCursor = (raw as { cursor: Record<string, unknown> }).cursor;
+                if (
+                  typeof rawCursor.epoch === "string" &&
+                  typeof rawCursor.sequence === "number" &&
+                  Number.isInteger(rawCursor.sequence) &&
+                  rawCursor.sequence >= 0
                 ) {
-                  emitThreadTreeChanged(true);
-                } else if (event.type === "hello" && event.reset) {
-                  emitReconnect(true);
+                  cursor = { epoch: rawCursor.epoch, sequence: rawCursor.sequence };
+                  const event = raw as Record<string, unknown>;
+                  if (event.type === "extensions-changed" && typeof event.revision === "number") {
+                    emitExtensionsChanged(event.revision, true);
+                  } else if (
+                    event.type === "harness-inspection-changed" &&
+                    typeof event.harnessId === "string"
+                  ) {
+                    emitHarnessInspectionChanged(
+                      event.harnessId,
+                      true,
+                      typeof event.directoryChanged === "boolean"
+                        ? event.directoryChanged
+                        : undefined,
+                    );
+                  } else if (
+                    event.type === "changed" &&
+                    typeof event.method === "string" &&
+                    THREAD_TREE_EVENT_PATTERN.test(event.method)
+                  ) {
+                    emitThreadTreeChanged(true);
+                  } else if (event.type === "hello" && event.reset === true) {
+                    emitReconnect(true);
+                  }
                 }
               }
             } catch {
@@ -248,14 +349,14 @@ function createSharedEventStream(
     const controller = new AbortController();
     lockAbort = controller;
     void navigator.locks
-      .request(LOCK_AND_CHANNEL_NAME, { signal: controller.signal }, async () => {
+      .request(lockAndChannelName, { signal: controller.signal }, async () => {
         if (disposed || controller.signal.aborted || doc?.visibilityState === "hidden") return;
         isLeader = true;
         backoffMs = INITIAL_BACKOFF_MS;
         await new Promise<void>((resolve) => {
           releaseLock = resolve;
-          // If this tab takes over leadership from another tab, resync subscribers.
-          if (hasConnectedOnce) emitReconnect(false);
+          // If this tab takes over leadership without a resume cursor, resync subscribers.
+          if (hasConnectedOnce && cursor === undefined) emitReconnect(false);
           void connect();
         });
       })
@@ -275,21 +376,93 @@ function createSharedEventStream(
       emitExtensionsChanged(payload.revision, false);
     } else if (payload.type === "thread-tree-changed") {
       emitThreadTreeChanged(false);
+    } else if (
+      payload.type === "harness-inspection-changed" &&
+      typeof payload.harnessId === "string"
+    ) {
+      emitHarnessInspectionChanged(
+        payload.harnessId,
+        false,
+        typeof payload.directoryChanged === "boolean" ? payload.directoryChanged : undefined,
+      );
     } else if (payload.type === "reconnect") {
       emitReconnect(false);
     }
   };
   channel?.addEventListener("message", onChannelMessage);
 
+  const resumeAfterForeground = (): void => {
+    if (disposed || doc?.visibilityState === "hidden") return;
+    const bridge = readConnectionSyncBridge();
+    const latestGeneration = bridge?.latestGeneration;
+    if (latestGeneration !== undefined && latestGeneration.id !== lastObservedGenerationId) {
+      lastObservedGenerationId = latestGeneration.id;
+      const changed = latestGeneration.changedSubsystems;
+      if (changed === undefined || EXTENSION_STREAM_STATE_KEYS.some((key) => changed.has(key))) {
+        emitReconnect(false);
+      }
+    } else if (bridge === undefined && cursor === undefined && hasConnectedOnce) {
+      emitReconnect(false);
+    }
+    startLeadership();
+  };
+
+  const waitForPrimaryLivenessThenResume = (): void => {
+    cancelLivenessWait();
+    const bridge = readConnectionSyncBridge();
+    if (bridge === undefined || bridge.livenessState === "idle") {
+      resumeAfterForeground();
+      return;
+    }
+    let finished = false;
+    let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+    let deferTimer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (): void => {
+      if (finished) return;
+      finished = true;
+      if (deferTimer !== undefined) clearTimeout(deferTimer);
+      if (fallbackTimer !== undefined) clearTimeout(fallbackTimer);
+      bridge.livenessListeners.delete(onLivenessChange);
+      livenessWaitCleanup = undefined;
+      resumeAfterForeground();
+    };
+    const onLivenessChange = (): void => {
+      if (bridge.livenessState === "confirmed" || bridge.livenessState === "idle") finish();
+    };
+    const beginWait = (): void => {
+      deferTimer = undefined;
+      if (finished || disposed || doc?.visibilityState === "hidden") return;
+      if (bridge.livenessState === "confirmed" || bridge.livenessState === "idle") {
+        finish();
+        return;
+      }
+      bridge.livenessListeners.add(onLivenessChange);
+      fallbackTimer = setTimeout(finish, PRIMARY_LIVENESS_WAIT_FALLBACK_MS);
+    };
+    livenessWaitCleanup = () => {
+      finished = true;
+      if (deferTimer !== undefined) clearTimeout(deferTimer);
+      if (fallbackTimer !== undefined) clearTimeout(fallbackTimer);
+      bridge.livenessListeners.delete(onLivenessChange);
+    };
+    if (bridge.livenessState === "probing" || bridge.livenessState === "reconnecting") {
+      beginWait();
+    } else {
+      // Yield one macrotask so Connection's visibilitychange handler can mark the primary
+      // WebSocket probe active before this secondary stream issues foreground HTTP traffic.
+      deferTimer = setTimeout(beginWait, 0);
+    }
+  };
+
   const onVisibilityChange = (): void => {
     if (disposed) return;
     if (doc?.visibilityState === "hidden") {
+      cancelLivenessWait();
+      lastObservedGenerationId = readConnectionSyncBridge()?.latestGeneration?.id;
       stopLeadership();
       return;
     }
-    // Resync local subscribers after returning from hidden state, then rejoin leader election.
-    emitReconnect(false);
-    startLeadership();
+    waitForPrimaryLivenessThenResume();
   };
   doc?.addEventListener("visibilitychange", onVisibilityChange);
 
@@ -298,6 +471,7 @@ function createSharedEventStream(
   const destroy = (): void => {
     if (disposed) return;
     disposed = true;
+    cancelLivenessWait();
     stopLeadership();
     doc?.removeEventListener("visibilitychange", onVisibilityChange);
     channel?.removeEventListener("message", onChannelMessage);
@@ -321,8 +495,8 @@ function createSharedEventStream(
 export function subscribeHostExtensionEvents(
   options: SubscribeHostExtensionEventsOptions,
 ): () => void {
-  const { onExtensionsChanged, onThreadTreeChanged, onReconnect } = options;
-  const doc: StreamDocument | undefined = options.document;
+  const { document, ...listener } = options;
+  const doc: StreamDocument | undefined = document;
   let shared = doc ? doc[STREAM_KEY] : fallbackStream;
   if (!shared) {
     shared = createSharedEventStream(doc, () => {
@@ -332,5 +506,5 @@ export function subscribeHostExtensionEvents(
     if (doc) doc[STREAM_KEY] = shared;
     else fallbackStream = shared;
   }
-  return shared.subscribe({ onExtensionsChanged, onThreadTreeChanged, onReconnect });
+  return shared.subscribe(listener);
 }

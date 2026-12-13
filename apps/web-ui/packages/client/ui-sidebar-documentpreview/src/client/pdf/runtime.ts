@@ -1,16 +1,25 @@
 /** One real module Worker and PDF.js loading task per mounted binary document. */
 import { getDocument, PDFWorker } from "pdfjs-dist";
-import { createPdfBinaryDataFactory, workerSource } from "./assets.ts";
+import { createPdfBinaryDataFactory, resolvePdfWorkerUrl } from "./assets.ts";
 import type { PdfSession } from "./document.ts";
 import { PdfWorkerFailure } from "./errors.ts";
 
-const WORKER_READY = "dsh-pdf-worker-ready";
+function isCrossOriginWorkerUrl(url: string): boolean {
+  if (typeof location === "undefined" || !location.origin || location.origin === "null") {
+    return false;
+  }
+  try {
+    return new URL(url, location.href).origin !== location.origin;
+  } catch {
+    return false;
+  }
+}
 
 /**
- * Open complete PDF bytes with an explicitly owned Worker. Startup failure
- * never falls back to main-thread PDF parsing. Disposal keeps the Worker alive
- * for PDF.js teardown, except after a fatal worker error, then terminates the
- * native Worker and revokes its source URL.
+ * Open complete PDF bytes with an explicitly owned dedicated module Worker.
+ * Startup failure never falls back to main-thread PDF parsing. Disposal keeps
+ * the Worker alive for PDF.js teardown, except after a fatal worker error,
+ * then terminates the native Worker and revokes any cross-origin shim URL.
  * @param data - complete PDF bytes retained by the preview; the worker receives a copy.
  * @param signal - document/body lifetime.
  * @param reportFailure - reports a fatal Worker failure, including failures after document loading.
@@ -25,7 +34,7 @@ export function openPdf(
   const stopped = AbortSignal.any([signal, lifetime.signal]);
   const failed = Promise.withResolvers<never>();
   const broken = Promise.withResolvers<undefined>();
-  let url: string | undefined;
+  let blobUrl: string | undefined;
   let worker: Worker | undefined;
   let bridge: PDFWorker | undefined;
   let loading: ReturnType<typeof getDocument> | undefined;
@@ -63,7 +72,7 @@ export function openPdf(
           worker?.removeEventListener("error", workerFailed);
           worker?.removeEventListener("messageerror", workerFailed);
           worker?.terminate();
-          if (url !== undefined) URL.revokeObjectURL(url);
+          if (blobUrl !== undefined) URL.revokeObjectURL(blobUrl);
         }
       })
       .catch((error: unknown) => {
@@ -77,21 +86,28 @@ export function openPdf(
     stopped.throwIfAborted();
     const BinaryDataFactory = createPdfBinaryDataFactory();
     const bytes = data.slice();
-    url = URL.createObjectURL(
-      new Blob([workerSource, `\nself.postMessage({type:${JSON.stringify(WORKER_READY)}});\n`], {
-        type: "text/javascript",
-      }),
-    );
-    worker = new Worker(url, { type: "module", name: "dsh-pdf" });
+    const workerUrl = resolvePdfWorkerUrl();
+    if (isCrossOriginWorkerUrl(workerUrl)) {
+      blobUrl = URL.createObjectURL(
+        new Blob([`import ${JSON.stringify(workerUrl)};\n`], { type: "text/javascript" }),
+      );
+      worker = new Worker(blobUrl, { type: "module", name: "dsh-pdf" });
+    } else {
+      worker = new Worker(workerUrl, { type: "module", name: "dsh-pdf" });
+    }
     worker.addEventListener("error", workerFailed);
     worker.addEventListener("messageerror", workerFailed);
     const started = Promise.withResolvers<undefined>();
+    // PDF.js's unmodified WorkerMessageHandler posts `{ sourceName: "worker", targetName: "main", action: "ready", data: null }`
+    // once the module worker initializes on `self`.
     const ready = (event: MessageEvent<unknown>): void => {
       if (
         typeof event.data !== "object" ||
         event.data === null ||
-        !("type" in event.data) ||
-        event.data.type !== WORKER_READY
+        !("action" in event.data) ||
+        event.data.action !== "ready" ||
+        !("sourceName" in event.data) ||
+        event.data.sourceName !== "worker"
       )
         return;
       started.resolve(undefined);

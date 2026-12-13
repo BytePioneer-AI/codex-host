@@ -2,6 +2,14 @@ import { describe, expect, it } from "vitest";
 
 import { harnessErrorSchema, harnessOutputSchema } from "../src/validation.js";
 
+it("accepts native Session title and quota updates without accepting unknown fields", () => {
+  const valid = (event: unknown) => harnessOutputSchema.safeParse({ kind: "event", event }).success;
+  expect(valid({ type: "session.title.changed", title: "Native title" })).toBe(true);
+  expect(valid({ type: "session.title.changed", title: 42 })).toBe(false);
+  expect(valid({ type: "session.accountCredits.changed" })).toBe(true);
+  expect(valid({ type: "session.accountCredits.changed", credits: {} })).toBe(false);
+});
+
 describe("background output validation", () => {
   const item = { type: "agentMessage", itemId: "item-1", text: "hello" };
   const output = (turnId: unknown, value: unknown) => ({

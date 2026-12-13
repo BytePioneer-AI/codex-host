@@ -92,6 +92,79 @@ it("saves LAN options then exits 42, and calls the Launcher's autostart contract
   assert.deepEqual(cli.mutations(), []);
 });
 
+it("restricts codexhost/publicUrlSet and publicUrlGet to direct local access and restarts on change", async (t) => {
+  const cli = fakeServe(t);
+  const server = await connectServer(t, cli.environment, true);
+  const secret = (await server.access()).secret;
+
+  // Remote access token and forwarded headers must be rejected.
+  assert.equal(
+    (await server.call("codexhost/publicUrlGet", {}, { authorization: `Bearer ${secret}` })).error
+      .code,
+    "auth/local-required",
+  );
+  assert.equal(
+    (
+      await server.call(
+        "codexhost/publicUrlSet",
+        { publicUrl: "https://code.example.test" },
+        { authorization: `Bearer ${secret}` },
+      )
+    ).error.code,
+    "auth/local-required",
+  );
+  assert.equal(
+    (
+      await server.call("codexhost/publicUrlSet", {
+        publicUrl: "https://code.example.test/with-path",
+      })
+    ).error.code,
+    "web/invalid-public-url",
+  );
+  assert.equal(
+    (
+      await server.call("codexhost/publicUrlSet", {
+        publicUrl: "https://code.example.test",
+        trustedProxies: "not-an-ip",
+      })
+    ).error.code,
+    "web/invalid-public-url",
+  );
+  assert.equal(readServiceOptions(server.data).publicUrl, undefined);
+
+  assert.deepEqual((await server.call("codexhost/publicUrlGet")).value, {});
+  const updated = await server.call("codexhost/publicUrlSet", {
+    publicUrl: "https://code.example.test",
+    trustedProxies: "127.0.0.1",
+  });
+  assert.equal(updated.ok, true);
+  assert.deepEqual(updated.value, {
+    changed: true,
+    publicUrl: "https://code.example.test/",
+    trustedProxies: "127.0.0.1",
+  });
+  for (let i = 0; !server.restarted() && i < 100; i++)
+    await new Promise((done) => setTimeout(done, 50));
+  assert.ok(server.restarted());
+  await server.restarted();
+  assert.deepEqual(server.exits, [42]);
+  assert.deepEqual((await server.call("codexhost/publicUrlGet")).value, {
+    publicUrl: "https://code.example.test/",
+    trustedProxies: "127.0.0.1",
+  });
+  assert.equal((await server.access()).networkUrls[0]?.url, "https://code.example.test/");
+  assert.equal((await server.access()).secret, secret);
+
+  // Re-submitting the same values does not restart Web.
+  const unchanged = await server.call("codexhost/publicUrlSet", {
+    publicUrl: "https://code.example.test",
+    trustedProxies: "127.0.0.1",
+  });
+  assert.equal(unchanged.ok, true);
+  assert.equal(unchanged.value.changed, false);
+  assert.deepEqual(server.exits, [42]);
+});
+
 it("does not expose background controls in foreground mode", async (t) => {
   const cli = fakeServe(t);
   const server = await connectServer(t, cli.environment);
@@ -102,6 +175,11 @@ it("does not expose background controls in foreground mode", async (t) => {
       (await server.call(method, { enabled: true })).error.code,
       "web/background-required",
     );
+  assert.equal(
+    (await server.call("codexhost/publicUrlSet", { publicUrl: "https://code.example.test" })).error
+      .code,
+    "web/background-required",
+  );
   assert.equal(readServiceOptions(server.data).host, "127.0.0.1");
   assert.equal(server.autostart(), "off");
 });

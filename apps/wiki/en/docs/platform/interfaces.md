@@ -20,6 +20,6 @@ Whenever CodexHost is running locally (via Codex Desktop or `codexhost web`), th
 All three interfaces share the same Host execution model:
 
 - **Visible in the UI**: Every thread started from the CLI, MCP, or HTTP appears live in your Desktop and Web sidebars. Click in anytime to review diffs, approve commands, or take over by hand.
-- **Git worktree isolation**: Pass `worktree` (or `--worktree`) when starting a task to create an isolated branch under `.worktrees/` so parallel agents never overwrite each other's files.
+- **Git worktree isolation**: Pass `worktree` (or `--worktree`) when starting a task to create an isolated branch under CodexHost's managed worktrees pool (default `~/.codexhost/worktrees/` on the same volume, or a hidden per-volume `.codexhost/worktrees/` pool on separate disks; override with `CODEXHOST_WORKTREES_DIR`) so parallel agents never overwrite each other's files.
 - **Mid-turn steering & interrupts**: Nudge a running agent mid-turn (`steer`), or cancel the active turn and immediately send new instructions (`interrupt`).
 - **7-day completion event log**: Enabling `watch` records completion events in a persistent per-client log so bots and scripts can resume after restarts without missing results.

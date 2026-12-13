@@ -9,7 +9,7 @@
  * occupant's own create-folder affordance already covers creating one.
  */
 import type { ReactNode, RefObject } from "react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
   IconFolderCloseRegular,
@@ -33,6 +33,43 @@ import css from "./WorkspacePicker.module.css";
 
 const ADD_WORKSPACE = "::add-workspace";
 const NO_WORKSPACE = "::no-workspace";
+
+interface SearchableWorkspaceRow {
+  readonly id: WorkspaceId;
+  readonly title: string;
+  readonly path: string;
+}
+
+function isSubsequence(needle: string, haystack: string): boolean {
+  let cursor = 0;
+  for (let index = 0; index < haystack.length && cursor < needle.length; index += 1) {
+    if (haystack[index] === needle[cursor]) cursor += 1;
+  }
+  return cursor === needle.length;
+}
+
+/** Rank workspaces matching a picker query across display title (fuzzy) and path (substring). */
+export function filterWorkspaceRows<T extends SearchableWorkspaceRow>(
+  rows: readonly T[],
+  query: string,
+): readonly T[] {
+  const needle = query.trim().toLowerCase();
+  if (needle === "") return rows;
+  const scored: Array<{ readonly row: T; readonly rank: number; readonly order: number }> = [];
+  for (let order = 0; order < rows.length; order += 1) {
+    const row = rows[order]!;
+    const title = row.title.toLowerCase();
+    const path = row.path.toLowerCase();
+    let rank: number | null = null;
+    if (title.startsWith(needle)) rank = 0;
+    else if (title.includes(needle)) rank = 1;
+    else if (path.includes(needle)) rank = 2;
+    else if (isSubsequence(needle, title)) rank = 3;
+    if (rank !== null) scored.push({ row, rank, order });
+  }
+  scored.sort((a, b) => a.rank - b.rank || a.order - b.order);
+  return scored.map((entry) => entry.row);
+}
 
 /** Core flow props: the owner supplies popover control and pick semantics. */
 export interface WorkspacePickFlowProps {
@@ -88,9 +125,13 @@ export function WorkspacePickFlow({
   selectedId,
 }: WorkspacePickFlowProps) {
   const workspaceSnapshot = useWorkspaces((state) => state);
-  const workspaces = workspaceSnapshot.items.filter(
-    (workspace) => !isRemoteFallbackWorkspace(workspace),
+  const workspaces = useMemo(
+    () => workspaceSnapshot.items.filter((workspace) => !isRemoteFallbackWorkspace(workspace)),
+    [workspaceSnapshot.items],
   );
+  const showSearch = !addOnly && workspaces.length > 1;
+  const [query, setQuery] = useState("");
+  if ((!open || !showSearch) && query !== "") setQuery("");
   const getAnchorRect = useCallback(
     () => anchorRef?.current?.getBoundingClientRect() ?? null,
     [anchorRef],
@@ -137,15 +178,35 @@ export function WorkspacePickFlow({
   // (divider + always visible); otherwise it IS the menu.
   const pinAdd = !addOnly && workspaces.length > 0;
   const allowNone = onPickNone !== undefined && !addOnly;
-  const noneEntries: MenuEntry[] = allowNone
-    ? [{ id: NO_WORKSPACE, label: t("menu.noWorkspace"), disabled: flowBusy }]
-    : [];
+  const noneLabel = t("menu.noWorkspace");
+  const defaultWorkspaceName = t("workspace.defaultName");
+  const listed = useMemo(
+    () =>
+      pinAdd
+        ? workspaces.map((workspace) => ({
+            id: workspace.workspaceId,
+            title: workspaceDisplayTitle(workspace.title, defaultWorkspaceName),
+            path: workspace.path,
+          }))
+        : [],
+    [pinAdd, workspaces, defaultWorkspaceName],
+  );
+  const trimmedQuery = query.trim();
+  const matching = useMemo(
+    () => (showSearch ? filterWorkspaceRows(listed, query) : listed),
+    [showSearch, listed, query],
+  );
+  const noneEntries: MenuEntry[] =
+    allowNone &&
+    (trimmedQuery === "" || noneLabel.toLowerCase().includes(trimmedQuery.toLowerCase()))
+      ? [{ id: NO_WORKSPACE, label: noneLabel, disabled: flowBusy }]
+      : [];
   const items: MenuEntry[] = pinAdd
     ? [
         ...noneEntries,
-        ...workspaces.map((workspace) => ({
-          id: workspace.workspaceId,
-          label: workspaceDisplayTitle(workspace.title, t("workspace.defaultName")),
+        ...matching.map((workspace) => ({
+          id: workspace.id,
+          label: workspace.title,
           icon: <IconFolderCloseRegular size={16} />,
           disabled: flowBusy,
         })),
@@ -154,7 +215,7 @@ export function WorkspacePickFlow({
   // Nothing listed and nothing to add with (a composition that mounts this
   // package without any directory-picker): an empty popover would claim a
   // choice that does not exist, so the anchor gesture shows nothing at all.
-  const menuIsEmpty = items.length === 0;
+  const menuIsEmpty = !allowNone && !pinAdd && addEntries.length === 0;
 
   const closeModal = (): void => {
     setErrorOpen(false);
@@ -237,12 +298,25 @@ export function WorkspacePickFlow({
         anchor={null}
         items={items}
         {...(pinAdd ? { footer: addEntries } : {})}
+        {...(showSearch
+          ? {
+              search: {
+                label: t("picker.search"),
+                value: query,
+                onChange: setQuery,
+                clearLabel: t("picker.clearSearch"),
+                emptyMessage: t("picker.noResults"),
+                skipAutoFocusOnTouch: true,
+              },
+            }
+          : {})}
         selectedId={selectedId ?? (allowNone ? NO_WORKSPACE : undefined)}
         onSelect={handleSelect}
         onClose={onClose}
         side={side}
         portal
         getAnchorRect={getAnchorRect}
+        focusReturnTarget={anchorRef?.current ?? undefined}
       />
       {open && !addIsTheOnlyEntry && !menuIsEmpty && workspaceSnapshot.phase === "pending" && (
         <div className={css.menuStatus} role="status">

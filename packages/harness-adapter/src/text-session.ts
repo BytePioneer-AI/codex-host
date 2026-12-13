@@ -7,6 +7,7 @@ import type {
   HarnessCommandCatalog,
   HarnessId,
   HarnessInspection,
+  HarnessModel,
   HarnessModelCatalog,
   HarnessModelRef,
   HarnessPermissionModeId,
@@ -74,6 +75,12 @@ export interface HarnessError {
 }
 
 export type HarnessResult<T> = { ok: true; value: T } | { ok: false; error: HarnessError };
+
+export interface InspectHarnessAccountInput {
+  refresh?: boolean;
+  /** Adapters may refresh native credentials for telemetry; maintenance routes set this false. */
+  allowCredentialRefresh?: boolean;
+}
 
 export interface InspectHarnessInput {
   cwd?: string;
@@ -631,6 +638,8 @@ export interface TurnCompletedEvent {
   nativeTurnRef?: NativeTurnRef;
   /** Native operation completed without a history Turn; project without persisting an identity. */
   ephemeral?: true;
+  /** Native Turn likely committed asynchronously; retain live output and reconcile on next history read. */
+  identityPending?: true;
   outcome: TurnOutcome;
 }
 
@@ -685,6 +694,8 @@ export interface HarnessSession {
   readonly initialUsage: HostUsage | null;
   readonly outputs: AsyncIterable<HarnessOutput>;
   readonly commands?: HarnessCommandCapability;
+  /** True after a failed first startup has released its native resources. Reset on retry. */
+  readonly failedStartupReleased?: boolean;
 
   /**
    * Fresh capabilities for transports whose synchronous property is only an open-time snapshot.
@@ -696,12 +707,14 @@ export interface HarnessSession {
    * Catalog that contains this Session's effective Model. Thread inspection uses it
    * when that Model is more specific than the Adapter's separate inspection catalog.
    */
-  modelCatalog?(): HarnessModelCatalog;
+  modelCatalog?(): HarnessModelCatalog | undefined;
   refreshUsage?(): Promise<void>;
   /** Account quota attributed to this Session, rather than shared across the Adapter. */
   readAccountCredits?(): Promise<AccountCreditsSnapshot | null>;
   /** Native background work (e.g. a background command) is still running; the Session must not be released. */
   hasBackgroundWork?(): boolean;
+  /** Recheck native work across a process boundary before an automatic idle release. */
+  readBackgroundWork?(): Promise<boolean>;
   /** Stops every running detached Item; each still settles through its own events. */
   stopBackgroundWork?(): Promise<HarnessResult<void>>;
   readSnapshot(): Promise<HarnessResult<HostThreadSnapshot>>;
@@ -718,10 +731,15 @@ export interface HarnessSession {
 }
 
 export interface HarnessSubagentCapability {
+  /** Opts into availableOnly reads. Older plugins must never be called with this restriction. */
+  readonly supportsAvailableOnly?: true;
   readSnapshot(input: {
     parent: NativeSessionRef;
     nativeSubagentId: string;
     cwd: string;
+    /** Use only existing native state or durable transcripts. Return unsupported if reading
+     * would require starting/resuming a Session, transport or broker, or writing native state. */
+    availableOnly?: true;
   }): Promise<HarnessResult<HostThreadSnapshot>>;
 }
 
@@ -776,6 +794,13 @@ export interface HarnessAdapter {
   readonly credentialExport?: HarnessCredentialExport;
   readonly credentialImports?: HarnessCredentialImports;
   readonly harnessId: HarnessId;
+  /**
+   * Budget the Host grants one `purpose: "availability"` probe of this Harness.
+   * A cold native CLI start can outlast the Host default, so an Adapter whose
+   * probe still starts a native process declares its own budget here. Omitted
+   * means the Host default applies. Hosts without this field ignore it.
+   */
+  readonly availabilityTimeoutMs?: number;
   /** Static command metadata. Reading it must not inspect, connect to, or open a Native Session. */
   readonly commandCatalog?: HarnessCommandCatalog;
   /**
@@ -791,11 +816,12 @@ export interface HarnessAdapter {
   readonly sessionUsage?: HarnessSessionUsageCapability;
   readonly subagents?: HarnessSubagentCapability;
   readonly webUi?: HarnessWebUiAction;
-  /** Fresh read-only quota for current native authentication. Return null when unavailable;
+  /** Read-only quota for current native authentication. Return null when unavailable;
    * never return session spend, old authentication caches, or start a model Turn.
+   * Adapters with an internal cooldown may serve cached quota unless `input?.refresh` is true.
    * Implementations must bound requests and release inspection resources on close.
    */
-  inspectAccount?(): Promise<HarnessAccountSnapshot | null>;
+  inspectAccount?(input?: InspectHarnessAccountInput): Promise<HarnessAccountSnapshot | null>;
   /** Optional account-wide telemetry cache, not historical Thread billing attribution.
    * Read synchronously without I/O; null means no reliable cached quota. Native
    * authentication, freshness and invalidation remain Adapter-owned.
@@ -817,7 +843,7 @@ export interface HarnessAdapter {
    * The same read when one Harness exposes several Billing Sources. Host prefers
    * this method and retains the first snapshot as the compatibility `account`.
    */
-  inspectAccounts?(): Promise<readonly HarnessAccountSnapshot[]>;
+  inspectAccounts?(input?: InspectHarnessAccountInput): Promise<readonly HarnessAccountSnapshot[]>;
 
   inspect(input?: InspectHarnessInput): Promise<HarnessInspection>;
   /**
@@ -835,6 +861,11 @@ export interface HarnessAdapter {
     ref: HarnessModelRef,
     catalog: HarnessModelCatalog,
   ): HarnessModelRef | undefined | Promise<HarnessModelRef | undefined>;
+  /** Recovers a Thinking option encoded in a stored Model Ref when restoring a migrated Thread. */
+  recoverStoredThinkingOption?(
+    stored: HarnessModelRef,
+    model: HarnessModel,
+  ): HarnessThinkingOptionId | undefined;
   open(input: OpenSessionInput): Promise<HarnessResult<HarnessSession>>;
   close(): Promise<void>;
 }

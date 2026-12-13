@@ -59,4 +59,32 @@ describe("OfficialRequestBroker", () => {
     await expect(pending).rejects.toThrow("official closed");
     expect(closed.pendingCount).toBe(0);
   });
+
+  it("retains idle unsubscribe responses past the normal deadline until reply or connection close", async () => {
+    vi.useFakeTimers();
+    try {
+      let next = 0;
+      const broker = new OfficialRequestBroker({
+        send: async () => {},
+        timeoutMs: 30,
+        nextId: () => `codexhost:official:${++next}`,
+      });
+      const ordinary = expect(
+        broker.request("thread/unsubscribe", { threadId: "ordinary" }),
+      ).rejects.toThrow("timed out");
+      const replied = broker.request("thread/unsubscribe", { threadId: "late" }, true);
+      const disconnected = broker.request("thread/unsubscribe", { threadId: "closing" }, true);
+      await vi.advanceTimersByTimeAsync(31);
+      await ordinary;
+      expect(broker.pendingCount).toBe(2);
+      const reply = { id: "codexhost:official:2", result: { status: "unsubscribed" } };
+      expect(broker.handle(reply)).toBe(true);
+      await expect(replied).resolves.toEqual(reply);
+      broker.failAll(new Error("official connection closed"));
+      await expect(disconnected).rejects.toThrow("official connection closed");
+      expect(broker.pendingCount).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

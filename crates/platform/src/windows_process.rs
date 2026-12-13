@@ -130,13 +130,17 @@ pub struct ProcessEntry {
 }
 
 impl ProcessEntry {
-    pub fn has_executable_name(&self, name: &str) -> bool {
+    pub fn executable_name(&self) -> String {
         let end = self
             .executable_name
             .iter()
             .position(|&c| c == 0)
             .unwrap_or(260);
-        name.eq_ignore_ascii_case(&String::from_utf16_lossy(&self.executable_name[..end]))
+        String::from_utf16_lossy(&self.executable_name[..end])
+    }
+
+    pub fn has_executable_name(&self, name: &str) -> bool {
+        name.eq_ignore_ascii_case(&self.executable_name())
     }
 }
 

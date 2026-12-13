@@ -18,6 +18,15 @@
 import { committedReactAncestors } from "@codexhost/desktop-control/renderer-bindings";
 
 import { createRendererCodexUsageBanner } from "./renderer-codex-usage-banner.js";
+import {
+  isOctaneUsageReasonSelector,
+  MAX_OCTANE_INSTANCE_OFFSET,
+  octaneReasonSubscriptionAt,
+  octaneSnapshotsMatch,
+  projectOctaneReasonSubscription,
+  type OctaneReasonSubscription,
+  type OctaneSubscriber,
+} from "./renderer-codex-usage-gate-octane.js";
 
 type RecordValue = Record<string, unknown>;
 type Atom = { read(get: (atom: Atom) => unknown): unknown };
@@ -43,8 +52,9 @@ type Instance = { value: unknown; getSnapshot(): unknown };
 type GateKind = "account" | "reserve";
 const USAGE_REASON = { account: "usage-limit", reserve: "reserve-limit" } as const;
 
-/** One Desktop `useSyncExternalStore` subscription: memo, instance and effect hooks. */
-interface Subscription {
+/** One Desktop `useSyncExternalStore` subscription: Jotai atom or Octane signal. */
+interface JotaiSubscription {
+  kind: "jotai";
   fiber: Fiber;
   subscriber: Subscriber;
   store: Store;
@@ -53,9 +63,11 @@ interface Subscription {
   subscribeEffect: () => unknown;
 }
 
+type Subscription = JotaiSubscription | OctaneReasonSubscription<Fiber>;
+
 interface Projection {
   fiber: Fiber;
-  subscriber: Subscriber;
+  subscriber: Subscriber | OctaneSubscriber;
   instance: Instance;
   snapshot(): unknown;
   restore(): void;
@@ -142,7 +154,7 @@ function findSubmitScope(
   return scopes.length === 1 ? (scopes[0] ?? null) : null;
 }
 
-function subscriptionAt(hook: Hook, fiber: Fiber): Subscription | null {
+function subscriptionAt(hook: Hook, fiber: Fiber): JotaiSubscription | null {
   const memo = hook.memoizedState;
   if (!Array.isArray(memo) || !Array.isArray(memo[1])) return null;
   const [subscriber, dependencies] = memo as [unknown, unknown[]];
@@ -175,6 +187,7 @@ function subscriptionAt(hook: Hook, fiber: Fiber): Subscription | null {
     return null;
   }
   return {
+    kind: "jotai",
     fiber,
     subscriber: subscriber as Subscriber,
     store: store as Store,
@@ -191,7 +204,7 @@ function subscriptionAt(hook: Hook, fiber: Fiber): Subscription | null {
 function gateKind({
   store,
   atom,
-}: Pick<Subscription, "store" | "atom">): GateKind | "mixed" | null {
+}: Pick<JotaiSubscription, "store" | "atom">): GateKind | "mixed" | null {
   const read = new Set<string>();
   const trace = (value: RecordValue, prefix: string): RecordValue =>
     new Proxy(
@@ -260,7 +273,7 @@ function isUsageReason(reason: string): boolean {
   return reason === USAGE_REASON.reserve || reason === USAGE_REASON.account;
 }
 
-function usageReasonSelector({ store, atom }: Subscription): boolean {
+function usageReasonSelector({ store, atom }: JotaiSubscription): boolean {
   const gates = new Map<Atom, GateKind | "mixed" | null>();
   const replay = (enabled?: ReadonlySet<GateKind>): unknown => {
     const visiting = new Set<Atom>([atom]);
@@ -325,10 +338,17 @@ function submitReasonSubscription(
   const producer = producers[0];
   if (producers.length !== 1 || !producer) return null;
   const candidates = hooksOf(producer)
-    .map((hook) => subscriptionAt(hook, producer))
+    .map(
+      (hook): Subscription | null =>
+        subscriptionAt(hook, producer) ?? octaneReasonSubscriptionAt(hook, producer),
+    )
     .filter(
       (sub): sub is Subscription =>
-        sub !== null && typeof sub.instance.value === "string" && usageReasonSelector(sub),
+        sub !== null &&
+        typeof sub.instance.value === "string" &&
+        (sub.kind === "octane"
+          ? isOctaneUsageReasonSelector(sub.handle, USAGE_REASON)
+          : usageReasonSelector(sub)),
     );
   const candidate = candidates[0];
   const committedReasons = props.submitDisabledReasons.split(",").filter(isUsageReason).join(",");
@@ -341,10 +361,14 @@ function submitReasonSubscription(
 }
 
 function snapshotsMatch(
-  { subscriber, instance, store, atom }: Subscription,
+  subscription: Subscription,
   projections?: ReadonlyMap<Instance, Projection>,
 ): boolean {
-  const projected = projections?.get(instance);
+  const projected = projections?.get(subscription.instance);
+  if (subscription.kind === "octane") {
+    return octaneSnapshotsMatch(subscription, projected);
+  }
+  const { subscriber, instance, store, atom } = subscription;
   // Direct snapshots also cover already-bound gates. A lazy wrapper must agree
   // with this readonly atom; never silently treat a mismatched Account gate as
   // the legitimate API-key case where its selector does not read usage.
@@ -442,14 +466,20 @@ export function inspectComposerCodexUsageGate(composer: Element): RendererCodexU
  * subscription effect once with `store.sub` captured synchronously; the shared
  * store keeps no extra subscription.
  */
-function project({
-  fiber,
-  subscriber,
-  store,
-  atom,
-  instance,
-  subscribeEffect,
-}: Subscription): Projection {
+function stripUsageReasons(value: unknown): unknown {
+  return typeof value === "string"
+    ? value
+        .split(",")
+        .filter((reason) => !isUsageReason(reason))
+        .join(",")
+    : value;
+}
+
+function project(subscription: Subscription): Projection {
+  if (subscription.kind === "octane") {
+    return projectOctaneReasonSubscription(subscription, stripUsageReasons);
+  }
+  const { fiber, subscriber, store, atom, instance, subscribeEffect } = subscription;
   for (const [target, key] of [
     [store, "sub"],
     [subscriber, "getSnapshot"],
@@ -477,15 +507,7 @@ function project({
   const originalInstance = instance.getSnapshot;
   const snapshot =
     typeof instance.value === "string"
-      ? () => {
-          const value = original.call(subscriber);
-          return typeof value === "string"
-            ? value
-                .split(",")
-                .filter((reason) => !isUsageReason(reason))
-                .join(",")
-            : value;
-        }
+      ? () => stripUsageReasons(original.call(subscriber))
       : () => false;
   subscriber.getSnapshot = snapshot;
   instance.getSnapshot = snapshot;
@@ -503,6 +525,15 @@ function project({
   };
 }
 
+function hasInstanceAfter(hook: Hook, instance: Instance): boolean {
+  let cursor = hook.next;
+  for (let step = 0; cursor && step < MAX_OCTANE_INSTANCE_OFFSET; step += 1) {
+    if (cursor.queue === instance) return true;
+    cursor = cursor.next;
+  }
+  return false;
+}
+
 function isBound(projections: Iterable<Projection>): boolean {
   return [...projections].every(({ fiber, subscriber, instance }) => {
     const alternate = isRecord(fiber.alternate) ? fiber.alternate : null;
@@ -511,7 +542,7 @@ function isBound(projections: Iterable<Projection>): boolean {
         (hook) =>
           Array.isArray(hook.memoizedState) &&
           hook.memoizedState[0] === subscriber &&
-          hook.next?.queue === instance,
+          hasInstanceAfter(hook, instance),
       ),
     );
   });

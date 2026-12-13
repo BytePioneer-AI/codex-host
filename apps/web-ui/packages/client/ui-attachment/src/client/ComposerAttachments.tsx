@@ -38,6 +38,7 @@ export function ComposerAttachments({
   const [preview, setPreview] = useState<ComposerImageAttachment | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const dragDepth = useRef(0);
+  const dropRoot = useRef<HTMLSpanElement | null>(null);
   const closePreview = useCallback(() => {
     setPreview(null);
   }, []);
@@ -47,7 +48,9 @@ export function ComposerAttachments({
   }, [attachments, preview]);
 
   useEffect(() => {
-    return installDocumentDropEvents(canAcceptDrop, onAddFiles, dragDepth, setDragActive);
+    const card = dropRoot.current?.parentElement;
+    if (card == null) return;
+    return installDocumentDropEvents(canAcceptDrop, onAddFiles, dragDepth, setDragActive, card);
   }, [canAcceptDrop, onAddFiles]);
 
   const railItems = useMemo<ComposerRailItem[]>(
@@ -61,10 +64,14 @@ export function ComposerAttachments({
 
   return (
     <>
+      <span ref={dropRoot} hidden />
       {dragActive && (
         <DropOverlay
           disabled={!canAcceptDrop}
           labels={dropOverlayLabels(t, canAcceptDrop, dropLimits)}
+          container={dropRoot.current?.closest<HTMLElement>(
+            '[data-conversation-variant="embedded"], [data-split-pane="true"]',
+          )}
         />
       )}
       {railItems.length > 0 && (

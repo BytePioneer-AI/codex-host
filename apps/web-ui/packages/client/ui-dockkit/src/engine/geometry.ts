@@ -102,12 +102,11 @@ export interface SplitMinimums {
 /**
  * The minimums where no computed style can be read, mirroring
  * `dockkit.module.css`: `.splitRow > .divider` takes no layout width (its
- * hairline is painted over the seam); `.tab` is 80px of content plus
- * 10px + 10px of padding (content-box), 100px; 12px above and below one 13px
- * secondary line at 1.6 line-height — the inset a body draws for itself, as
- * `.empty` does — is 45px, held to 48px.
+ * hairline is painted over the seam); `.tab` is 68px border-box; 12px above
+ * and below one 13px secondary line at 1.6 line-height — the inset a body
+ * draws for itself, as `.empty` does — is 45px, held to 48px.
  */
-export const SPLIT_MINIMUMS: SplitMinimums = { divider: 0, chip: 100, body: 48 };
+export const SPLIT_MINIMUMS: SplitMinimums = { divider: 0, chip: 68, body: 48 };
 
 /** Whether a pane's two halves after an equal split would each still work. */
 export interface HalvesFit {

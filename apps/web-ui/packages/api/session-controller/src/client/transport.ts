@@ -56,6 +56,7 @@ export type SessionJournalChange =
       readonly page: SessionJournalPage;
       readonly entries: readonly SessionEventLikeEntry[];
       readonly hasMore: boolean;
+      readonly unchanged?: true;
     }
   | { readonly type: "append"; readonly entry: SessionLiveEventEntry }
   | SessionJournalNotification;
@@ -237,6 +238,7 @@ export class SessionEventStream extends RemoteJournalStream<
         }
         let records = frame.records;
         let hasMore = frame.hasMore;
+        let resumedUnchanged = false;
         if (frame.resumedAfter !== undefined) {
           if (
             cached === undefined ||
@@ -247,7 +249,8 @@ export class SessionEventStream extends RemoteJournalStream<
           ) {
             throw new RemoteError("gateway/internal", "Invalid session resume baseline", {});
           }
-          records = [...cached.records, ...records];
+          resumedUnchanged = records.length === 0;
+          records = resumedUnchanged ? cached.records : [...cached.records, ...records];
           hasMore = cached.hasMore;
         }
         const reset = frame.epoch !== undefined && frame.epoch !== this.epoch;
@@ -256,6 +259,7 @@ export class SessionEventStream extends RemoteJournalStream<
         yield {
           type: "opened",
           ...(reset ? { reset: true } : {}),
+          ...(resumedUnchanged && !reset ? { unchanged: true } : {}),
           cursor: frame.cursor,
           page: {
             records,

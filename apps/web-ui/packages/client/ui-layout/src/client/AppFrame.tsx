@@ -17,8 +17,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import {
+  dismissBackLayer,
   focusWithoutRing,
   PhoneSidebarProvider,
+  Toast,
   useModalLayer,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
@@ -43,6 +45,8 @@ import { DocumentTitle } from "./DocumentTitle.tsx";
 import type { RightbarOwnerProps } from "./index.ts";
 import { bindPhoneRightbarMotion } from "./phone-rightbar-motion.ts";
 import { usePhoneDrawerMotion } from "./use-phone-drawer-motion.ts";
+import { useMobileWebBack } from "./use-mobile-web-back.ts";
+import type { MainPanelId } from "./service.ts";
 import type { createLayoutStore } from "./stores.ts";
 import css from "./AppFrame.module.css";
 
@@ -52,7 +56,10 @@ export type AppFrameProps = PropsRuntime<"root"> &
     "sidebar" | "main" | "rightbar" | "shell.bottom" | "shell.overlay" | "shell.leading"
   > &
   PropsStore<ReturnType<typeof createLayoutStore>> &
-  PropsLocale<"common">;
+  PropsLocale<"common"> & {
+    mobileWebBack: boolean;
+    dismissMainPanel: () => boolean;
+  };
 
 /** Center column grid item (session-body building block). */
 function CenterColumn(props: { children?: ReactNode }) {
@@ -171,6 +178,8 @@ export function AppFrame({
   actions,
   renderSlot,
   t,
+  mobileWebBack,
+  dismissMainPanel,
 }: AppFrameProps) {
   const layoutInfo = useStore((state) => state.layoutInfo);
   const frameRef = useRef<HTMLDivElement | null>(null);
@@ -242,8 +251,26 @@ export function AppFrame({
   useLayoutEffect(() => {
     if (drawerBodyRef.current) drawerBodyRef.current.inert = !drawerPresent;
   }, [drawerPresent, phone]);
-  useModalLayer(drawerRef, phone && drawerPresent && phoneViewCount === 0, () =>
-    setPhoneOpen(false),
+  useModalLayer(
+    drawerRef,
+    phone && drawerPresent && phoneViewCount === 0,
+    closePhoneSidebar,
+    false,
+  );
+  const leftDrawerOpen = phone && !sidebarCollapsed;
+  const activeMainPanelId = usePanelInfo((info) => info.activePanelId);
+  const exitPrompt = useMobileWebBack(
+    mobileWebBack,
+    () => {
+      if (dismissBackLayer(document, "overlay")) return true;
+      if (leftDrawerOpen) {
+        closePhoneSidebar();
+        return true;
+      }
+      return dismissBackLayer(document, "drawer") || dismissMainPanel();
+    },
+    leftDrawerOpen,
+    activeMainPanelId,
   );
   const wasDrawerPresent = useRef(drawerPresent);
   useEffect(() => {
@@ -263,7 +290,9 @@ export function AppFrame({
     : layoutInfo.sidebar === 0
       ? SIDEBAR_DEFAULT
       : layoutInfo.sidebar;
-  const rightbarPreference = layoutInfo.rightbar ?? viewport * RIGHTBAR_DEFAULT_RATIO;
+  const rightbarPreference =
+    layoutInfo.rightbar ??
+    (layoutInfo.rightbarDefault === "min" ? RIGHTBAR_MIN : viewport * RIGHTBAR_DEFAULT_RATIO);
   // Desktop reopen controls occupy the frame's shell.leading seat (macOS) or
   // the Windows caption row; neither platform keeps an icon rail.
   const darwin = document.documentElement.dataset.platform === "darwin";
@@ -289,12 +318,15 @@ export function AppFrame({
   colsRef.current = cols;
   const rightbarWidth = useRef(normal.rightbar);
   rightbarWidth.current = normal.rightbar;
+  const rightbarSlot = useRef<MainPanelId | null>(layoutInfo.rightbarSlot);
+  rightbarSlot.current = layoutInfo.rightbarSlot;
 
   // The drag base is the rendered width captured at drag start (grabbing a
   // concession-clamped panel must not jump back to the stored preference);
   // it stays frozen for the whole gesture so dx deltas do not compound.
   const sidebarBase = useRef(0);
   const rightbarBase = useRef(0);
+  const rightbarDragSlot = useRef<MainPanelId | null>(null);
   // Track-level transitions pause for the whole gesture: eased tracks would
   // detach the column edge from the pointer (AppFrame.module.css).
   const [dragging, setDragging] = useState(false);
@@ -315,9 +347,9 @@ export function AppFrame({
     previousViewport.current = viewport;
     if (previousToggle.current === trackToggle) return;
     previousToggle.current = trackToggle;
-    if (viewportChanged) return;
+    if (viewportChanged || phone) return;
     setAnimating((token) => token + 1);
-  }, [trackToggle, viewport]);
+  }, [trackToggle, viewport, phone]);
   useEffect(() => {
     if (animating === 0) return;
     const frame = frameRef.current;
@@ -351,11 +383,12 @@ export function AppFrame({
   );
   const onRightbarStart = useCallback(() => {
     rightbarBase.current = rightbarWidth.current;
+    rightbarDragSlot.current = rightbarSlot.current;
     setDragging(true);
   }, []);
   const onRightbarDrag = useCallback(
     (dx: number) => {
-      actions.setRightbar(rightbarBase.current - dx);
+      actions.setRightbar(rightbarBase.current - dx, rightbarDragSlot.current);
     },
     [actions],
   );
@@ -372,13 +405,15 @@ export function AppFrame({
       ? 0
       : clampWidth(rightbarPreference, RIGHTBAR_MIN, viewport * RIGHTBAR_MAX_RATIO);
   const drawerWidth = Math.min(320, Math.round(viewport * 0.86));
+  const effectiveSidebarCollapsed = phone ? false : sidebarCollapsed;
+  const effectiveSidebarWidth = phone ? drawerWidth - 12 : cols.sidebar;
   const sidebar = useMemo(
     () =>
       renderSlot("sidebar", {
-        collapsed: phone ? false : sidebarCollapsed,
-        width: phone ? drawerWidth - 12 : cols.sidebar,
+        collapsed: effectiveSidebarCollapsed,
+        width: effectiveSidebarWidth,
       }),
-    [renderSlot, sidebarCollapsed, cols.sidebar, phone, drawerWidth],
+    [renderSlot, effectiveSidebarCollapsed, effectiveSidebarWidth],
   );
   // Close the phone drawer once the user opens a session from it.
   const currentSessionId = useSessions(
@@ -422,6 +457,7 @@ export function AppFrame({
       data-phone={phone || undefined}
       data-sidebar-collapsed={sidebarCollapsed || undefined}
       data-sidebar-hidden={sidebarHidden || undefined}
+      data-sidebar-zero={(!phone && cols.sidebar === 0) || undefined}
       data-rightbar-collapsed={cols.rightbar === 0 || undefined}
       data-rightbar-fullscreen={layoutInfo.rightbarFullscreen || undefined}
       data-rightbar-instant={layoutInfo.rightbarInstant || undefined}
@@ -481,6 +517,7 @@ export function AppFrame({
             viewportWidth: viewport,
             bindSwipeNavigation,
             canShow: normal.rightbar > 0,
+            trackedCenterWidth: normal.center,
           })}
         </RightbarColumn>
       </>
@@ -507,6 +544,7 @@ export function AppFrame({
       )}
       {layoutInfo.rightbarShown && !layoutInfo.rightbarFullscreen && normal.rightbar > 0 && (
         <DragHandle
+          key={layoutInfo.rightbarSlot === null ? "default" : `panel:${layoutInfo.rightbarSlot}`}
           side="rightbar"
           left={viewport - normal.rightbar}
           onStart={onRightbarStart}
@@ -525,6 +563,14 @@ export function AppFrame({
       enterView={enterPhoneView}
     >
       {frame}
+      {exitPrompt.deadline !== null && (
+        <Toast
+          key={exitPrompt.deadline}
+          text={t("backAgainToExit")}
+          holdMs={1000}
+          onDone={exitPrompt.dismiss}
+        />
+      )}
     </PhoneSidebarProvider>
   );
 }

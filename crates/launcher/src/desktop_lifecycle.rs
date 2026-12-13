@@ -7,7 +7,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use codexhost_platform::{
-    ProcessIdentity, ProcessSnapshot, observe_process_identity, process_snapshot,
+    PlatformError, ProcessIdentity, ProcessSnapshot, observe_process_identity, process_snapshot,
+    process_snapshot_with_recorded_executable,
 };
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
@@ -52,7 +53,21 @@ impl Instance {
     }
 
     fn verify_image(&self) -> Result<()> {
-        let observed = Self::from(&process_snapshot(self.pid)?);
+        self.verify_image_with(process_snapshot)
+    }
+
+    /// Accepts the exec path recorded for an executable that an app update
+    /// unlinked. Only the orphan Controller check may use it: the HMAC handshake
+    /// that follows proves identity, because that path is writable by the process.
+    fn verify_recorded_image(&self) -> Result<()> {
+        self.verify_image_with(process_snapshot_with_recorded_executable)
+    }
+
+    fn verify_image_with(
+        &self,
+        snapshot: fn(u32) -> std::result::Result<ProcessSnapshot, PlatformError>,
+    ) -> Result<()> {
+        let observed = Self::from(&snapshot(self.pid)?);
         if observed.pid != self.pid
             || observed.started_at_micros != self.started_at_micros
             || !same_executable(&self.executable, &observed.executable)
@@ -125,7 +140,7 @@ impl Owner {
                     .into(),
             );
         }
-        self.controller.verify_image()?;
+        self.controller.verify_recorded_image()?;
         if self.desktop.live()?.is_some()
             || codexhost_platform::process_snapshots()?
                 .iter()

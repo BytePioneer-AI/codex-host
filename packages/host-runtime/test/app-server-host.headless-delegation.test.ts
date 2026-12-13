@@ -10,6 +10,7 @@ import {
   harnessModelRefSchema,
   harnessPreferencePatchSchema,
   harnessThinkingOptionIdSchema,
+  ROLES_SAVE_METHOD,
 } from "@codexhost/shared-contracts";
 import { AppServerHost } from "../src/app-server-host.js";
 import { OfficialRuntimeScope } from "../src/codex-runtime/official-runtime-scope.js";
@@ -294,6 +295,39 @@ it("supports native and saved defaults for headless Codex delegations and export
     await expect(
       api.start({ ...input, thinkingOptionId: harnessThinkingOptionIdSchema.parse("high") }),
     ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+
+    const role = {
+      slug: "reviewer",
+      name: "Reviewer",
+      avatar: "builtin:reviewer-otter",
+      accentColor: "sage",
+      description: "Check the evidence",
+      harnessId: "codex",
+      instructions: "# Review\n\nVerify claims.",
+    };
+    expect(await host.handleClientRequest(ROLES_SAVE_METHOD, role)).toMatchObject({
+      result: { role },
+    });
+    const { harnessId: _harness, ...roleInput } = input;
+    const roleChild = await api.start({ ...roleInput, roleSlug: role.slug });
+    const developerInstructions = `<codexhost_role slug="reviewer" name="Reviewer">\n${role.instructions}\n</codexhost_role>`;
+    expect(threadStarts.at(-1)).toMatchObject({ developerInstructions });
+    expect(turnStarts.at(-1)).toMatchObject({
+      threadId: roleChild.threadId,
+      input: [{ type: "text", text: input.task }],
+    });
+    expect(await mappingStore.getOfficialRoleSnapshot(roleChild.threadId)).toMatchObject({
+      slug: role.slug,
+      avatar: role.avatar,
+    });
+    const standalone = await host.handleClientRequest("thread/start", {
+      roleSlug: role.slug,
+      cwd: directory,
+    });
+    expect(standalone).toMatchObject({
+      result: { thread: { roleSnapshot: { slug: role.slug, avatar: role.avatar } } },
+    });
+    expect(threadStarts.at(-1)).toMatchObject({ developerInstructions });
   } finally {
     await preferences.close();
     host.close();

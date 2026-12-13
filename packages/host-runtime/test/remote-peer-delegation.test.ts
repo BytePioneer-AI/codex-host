@@ -27,6 +27,7 @@ import {
   routeDelegationRequest,
   startDelegationControlServer,
 } from "../src/delegation-control-server.js";
+import { delegationWorktreeTarget } from "../src/delegation-worktree.js";
 import { externalClientMcp } from "../src/external-client-mcp.js";
 import { externalClientRouter } from "../src/external-client-routes.js";
 import { ExternalThreadRepository } from "../src/external-thread-repository.js";
@@ -554,11 +555,12 @@ describe("Peer remote delegation routing & security boundaries", () => {
       }),
     ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
 
-    // Direct HTTP rejects remote thread:// on file, export, watch with UNSUPPORTED without touching local thread.
+    // Direct HTTP rejects remote thread:// on file, export, and non-peer watch with UNSUPPORTED without touching local thread.
+    const sshLink = "thread://shared-id?hostId=remote-ssh%3Abox";
     for (const [routePath, body] of [
       ["/v1/thread/file", { threadId: remoteLink, path: "out.txt" }],
       ["/v1/thread/export", { threadId: remoteLink }],
-      ["/v1/thread/watch", { threadId: remoteLink, notifyThreadId: "caller", timeoutMs: 1000 }],
+      ["/v1/thread/watch", { threadId: sshLink, notifyThreadId: "caller", timeoutMs: 1000 }],
     ] as const) {
       await expect(
         routeDelegationRequest({ api: registry, watchApi: registry }, routePath, { ...body }),
@@ -567,7 +569,7 @@ describe("Peer remote delegation routing & security boundaries", () => {
     expect(local.read).not.toHaveBeenCalled();
     expect(local.exportThread).not.toHaveBeenCalled();
 
-    // MCP thread_watch, thread_export, thread_file_read reject remote thread:// with UNSUPPORTED without touching local.
+    // MCP thread_export, thread_file_read, and non-peer thread_watch reject remote thread:// with UNSUPPORTED without touching local.
     const extRoute = externalClientRouter({ api: registry, watchApi: registry });
     const mcpHandler = externalClientMcp(extRoute);
     async function callMcpTool(name: string, args: Record<string, unknown>) {
@@ -612,7 +614,7 @@ describe("Peer remote delegation routing & security boundaries", () => {
     }
 
     for (const [tool, args] of [
-      ["thread_watch", { thread: remoteLink }],
+      ["thread_watch", { thread: sshLink }],
       ["thread_export", { thread: remoteLink }],
       ["thread_file_read", { thread: remoteLink, path: "out.txt" }],
     ] as const) {
@@ -741,7 +743,9 @@ describe("Peer remote delegation routing & security boundaries", () => {
         }),
         findDelegationByRequest: async (requestId) => persistedByReq.get(requestId) ?? null,
       });
-      const registry = new DelegationControlRegistry();
+      const registry = new DelegationControlRegistry({
+        environment: { CODEXHOST_DATA_DIR: path.join(root, "codexhost-data") },
+      });
       registry.register(api);
 
       // 1. First start creates worktree.
@@ -945,7 +949,7 @@ describe("Peer remote delegation routing & security boundaries", () => {
     registry.close();
   });
 
-  it("allows read-scoped external clients to list hosts and blocks cross-host watch and peer origin forgery", async () => {
+  it("allows read-scoped external clients to list hosts and blocks non-peer watch and peer origin forgery", async () => {
     const registry = new DelegationControlRegistry({
       remotePeer: {
         listHosts: async () => ({
@@ -986,7 +990,7 @@ describe("Peer remote delegation routing & security boundaries", () => {
 
     await expect(
       routeDelegationRequest({ api: registry, watchApi: registry }, "/v1/thread/watch", {
-        hostId: "remote-peer:b",
+        hostId: "remote-ssh:b",
         threadId: "t1",
         notifyThreadId: "caller",
         timeoutMs: 1000,
@@ -1170,6 +1174,9 @@ describe("Peer remote delegation routing & security boundaries", () => {
       const repo = path.join(root, "repo");
       initGitRepo(repo);
       const storeDir = path.join(root, "wal-store");
+      const walEnv: NodeJS.ProcessEnv = {
+        CODEXHOST_DATA_DIR: path.join(root, "codexhost-data"),
+      };
       const backingStore = new FilePeerStartIdempotencyStore(storeDir);
 
       // Case A: Write failure BEFORE creating worktree aborts with no branch/worktree and no api.start.
@@ -1181,7 +1188,10 @@ describe("Peer remote delegation routing & security boundaries", () => {
         delete: (id: string) => backingStore.delete(id),
       };
       const apiA = localRegistration("local");
-      const regA = new DelegationControlRegistry({ peerStartStore: failingInitialStore });
+      const regA = new DelegationControlRegistry({
+        peerStartStore: failingInitialStore,
+        environment: walEnv,
+      });
       regA.register(apiA);
       const failBefore = await regA.handlePeerDelegationChannelRequest({
         operation: "start",
@@ -1264,7 +1274,10 @@ describe("Peer remote delegation routing & security boundaries", () => {
         },
         delete: (id: string) => backingStore.delete(id),
       };
-      const regCrash = new DelegationControlRegistry({ peerStartStore: failOnCompleteStore });
+      const regCrash = new DelegationControlRegistry({
+        peerStartStore: failOnCompleteStore,
+        environment: walEnv,
+      });
       regCrash.register(makeApi());
       const crashed = await regCrash.handlePeerDelegationChannelRequest({
         operation: "start",
@@ -1284,7 +1297,10 @@ describe("Peer remote delegation routing & security boundaries", () => {
       regCrash.close();
 
       // Cold restart (brand new Registry, empty cache, healthy store) recovers from pending + delegation map!
-      const regRecovered = new DelegationControlRegistry({ peerStartStore: backingStore });
+      const regRecovered = new DelegationControlRegistry({
+        peerStartStore: backingStore,
+        environment: walEnv,
+      });
       regRecovered.register(makeApi());
       const recovered = await regRecovered.handlePeerDelegationChannelRequest({
         operation: "start",
@@ -1317,7 +1333,7 @@ describe("Peer remote delegation routing & security boundaries", () => {
         encoding: "utf8",
       }).trim();
       const creatingWt = {
-        path: path.join(root, "repo.worktrees", "feat-unsubmitted"),
+        path: (await delegationWorktreeTarget(repo, "feat-unsubmitted", walEnv)).path,
         branch: "feat-unsubmitted",
         base: baseSha,
       };
@@ -1344,7 +1360,10 @@ describe("Peer remote delegation routing & security boundaries", () => {
         taskDigest: "d".repeat(64),
         cwd: creatingWt.path,
       });
-      const regCreating = new DelegationControlRegistry({ peerStartStore: backingStore });
+      const regCreating = new DelegationControlRegistry({
+        peerStartStore: backingStore,
+        environment: walEnv,
+      });
       regCreating.register(creatingApi);
       // Pre-seed pending WAL matching the request (simulates crash after `createDelegation(creating)` before `turn/start`).
       const creatingReq = {
@@ -1366,7 +1385,10 @@ describe("Peer remote delegation routing & security boundaries", () => {
         }),
         findDelegationByRequest: async () => null,
       });
-      const regSeed = new DelegationControlRegistry({ peerStartStore: backingStore });
+      const regSeed = new DelegationControlRegistry({
+        peerStartStore: backingStore,
+        environment: walEnv,
+      });
       regSeed.register(failCreatingApi);
       const seededFail = await regSeed.handlePeerDelegationChannelRequest(creatingReq);
       expect(seededFail.result).toMatchObject({ ok: false, error: { code: "DELEGATION_FAILED" } });
@@ -1422,7 +1444,10 @@ describe("Peer remote delegation routing & security boundaries", () => {
           throw new Error("crash before api.start commits");
         }),
       });
-      const regPreThreadCrash = new DelegationControlRegistry({ peerStartStore: observingStore });
+      const regPreThreadCrash = new DelegationControlRegistry({
+        peerStartStore: observingStore,
+        environment: walEnv,
+      });
       regPreThreadCrash.register(failBeforeThreadApi);
       const preThreadReq = {
         operation: "start" as const,
@@ -1463,7 +1488,10 @@ describe("Peer remote delegation routing & security boundaries", () => {
           next: { read: "read", wait: "wait" },
         })),
       });
-      const regAdopt = new DelegationControlRegistry({ peerStartStore: backingStore });
+      const regAdopt = new DelegationControlRegistry({
+        peerStartStore: backingStore,
+        environment: walEnv,
+      });
       regAdopt.register(adoptApi);
       const adopted = await regAdopt.handlePeerDelegationChannelRequest(preThreadReq);
       const adoptedVal = adopted.result as {
@@ -1497,7 +1525,10 @@ describe("Peer remote delegation routing & security boundaries", () => {
           requestId: "req-partial-wt",
         },
       };
-      const regPartialSeed = new DelegationControlRegistry({ peerStartStore: backingStore });
+      const regPartialSeed = new DelegationControlRegistry({
+        peerStartStore: backingStore,
+        environment: walEnv,
+      });
       regPartialSeed.register(failBeforeThreadApi);
       await regPartialSeed.handlePeerDelegationChannelRequest(partialReq);
       const partialRecord = await backingStore.get("req-partial-wt");
@@ -1507,7 +1538,10 @@ describe("Peer remote delegation routing & security boundaries", () => {
       rmSync(partialRecord.worktree.path, { recursive: true, force: true });
       regPartialSeed.close();
 
-      const regPartialReplay = new DelegationControlRegistry({ peerStartStore: backingStore });
+      const regPartialReplay = new DelegationControlRegistry({
+        peerStartStore: backingStore,
+        environment: walEnv,
+      });
       regPartialReplay.register(adoptApi);
       const partialReplay = await regPartialReplay.handlePeerDelegationChannelRequest(partialReq);
       expect(partialReplay.result).toMatchObject({
@@ -1561,7 +1595,10 @@ describe("Peer remote delegation routing & security boundaries", () => {
           next: { read: "read", wait: "wait" },
         })),
       });
-      const regRace = new DelegationControlRegistry({ peerStartStore: backingStore });
+      const regRace = new DelegationControlRegistry({
+        peerStartStore: backingStore,
+        environment: walEnv,
+      });
       regRace.register(raceApi);
       const [r1, r2] = await Promise.all([
         regRace.handlePeerDelegationChannelRequest(winnerReq),
@@ -1603,7 +1640,10 @@ describe("Peer remote delegation routing & security boundaries", () => {
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       });
-      const regLoserCold = new DelegationControlRegistry({ peerStartStore: backingStore });
+      const regLoserCold = new DelegationControlRegistry({
+        peerStartStore: backingStore,
+        environment: walEnv,
+      });
       const loserApi = localRegistration("local");
       regLoserCold.register(loserApi);
       const loserReplay = await regLoserCold.handlePeerDelegationChannelRequest(loserRequest);
@@ -1629,11 +1669,8 @@ describe("Peer remote delegation routing & security boundaries", () => {
           requestId: "req-absent-locked-base",
         },
       };
-      const absentPath = path.join(
-        path.dirname(repo),
-        `${path.basename(repo)}.worktrees`,
-        "feat-absent-locked-base",
-      );
+      const absentPath = (await delegationWorktreeTarget(repo, "feat-absent-locked-base", walEnv))
+        .path;
       // Seed pending plan + ownership atomically, simulating sudden crash right after persisting plan before git ran.
       const absentConfigHash = createHash("sha256")
         .update(
@@ -1698,7 +1735,10 @@ describe("Peer remote delegation routing & security boundaries", () => {
         releaseWorktreeOwner: (target: { path: string; branch: string }, id: string) =>
           backingStore.releaseWorktreeOwner(target, id),
       };
-      const regRerunAbsent = new DelegationControlRegistry({ peerStartStore: trackingAbsentStore });
+      const regRerunAbsent = new DelegationControlRegistry({
+        peerStartStore: trackingAbsentStore,
+        environment: walEnv,
+      });
       regRerunAbsent.register(adoptApi);
       const rerunAbsent = await regRerunAbsent.handlePeerDelegationChannelRequest(absentReq);
       const rerunVal = rerunAbsent.result as {
@@ -1735,7 +1775,10 @@ describe("Peer remote delegation routing & security boundaries", () => {
           backingStore.getWorktreeOwner(target),
         releaseWorktreeOwner: releaseSpy,
       };
-      const regPlanFail = new DelegationControlRegistry({ peerStartStore: failOnPlanSaveStore });
+      const regPlanFail = new DelegationControlRegistry({
+        peerStartStore: failOnPlanSaveStore,
+        environment: walEnv,
+      });
       regPlanFail.register(adoptApi);
       const planFailed = await regPlanFail.handlePeerDelegationChannelRequest({
         operation: "start",
@@ -1751,11 +1794,8 @@ describe("Peer remote delegation routing & security boundaries", () => {
       });
       expect(planFailed.result).toMatchObject({ ok: false, error: { code: "INTERNAL_ERROR" } });
       expect(releaseSpy).toHaveBeenCalledTimes(1);
-      const noOrphanPath = path.join(
-        path.dirname(repo),
-        `${path.basename(repo)}.worktrees`,
-        "feat-no-orphan-lock",
-      );
+      const noOrphanPath = (await delegationWorktreeTarget(repo, "feat-no-orphan-lock", walEnv))
+        .path;
       expect(
         await backingStore.getWorktreeOwner({ path: noOrphanPath, branch: "feat-no-orphan-lock" }),
       ).toBeUndefined();
@@ -1765,7 +1805,10 @@ describe("Peer remote delegation routing & security boundaries", () => {
       regPlanFail.close();
 
       // A brand-new requestId can now claim and create the exact same branch with zero obstruction.
-      const regAfterRelease = new DelegationControlRegistry({ peerStartStore: backingStore });
+      const regAfterRelease = new DelegationControlRegistry({
+        peerStartStore: backingStore,
+        environment: walEnv,
+      });
       regAfterRelease.register(adoptApi);
       const afterRelease = await regAfterRelease.handlePeerDelegationChannelRequest({
         operation: "start",
@@ -1789,11 +1832,7 @@ describe("Peer remote delegation routing & security boundaries", () => {
         encoding: "utf8",
       }).trim();
       const hijackBranch = "feat-hijacked-by-cli";
-      const hijackPath = path.join(
-        path.dirname(repo),
-        `${path.basename(repo)}.worktrees`,
-        hijackBranch,
-      );
+      const hijackPath = (await delegationWorktreeTarget(repo, hijackBranch, walEnv)).path;
       const hijackConfigHash = createHash("sha256")
         .update(
           JSON.stringify({
@@ -1827,7 +1866,10 @@ describe("Peer remote delegation routing & security boundaries", () => {
 
       // Simulate a no-requestId Peer start (or local CLI) creating the exact same `(path, branch)` worktree
       // (no `<gitdir>/codexhost-peer-worktree-owner.json` marker written!).
-      const regNoReqId = new DelegationControlRegistry({ peerStartStore: backingStore });
+      const regNoReqId = new DelegationControlRegistry({
+        peerStartStore: backingStore,
+        environment: walEnv,
+      });
       regNoReqId.register(adoptApi);
       const noReqStarted = await regNoReqId.handlePeerDelegationChannelRequest({
         operation: "start",
@@ -1847,7 +1889,10 @@ describe("Peer remote delegation routing & security boundaries", () => {
       // Now `req-hijacked-owner` replays (Case H1: missing gitdir marker): even though it holds the owner lock
       // and canonical path/branch/HEAD/worktree-list all match, missing gitdir marker forces fail-closed rejection!
       const hijackApi = localRegistration("local");
-      const regHijackReplay = new DelegationControlRegistry({ peerStartStore: backingStore });
+      const regHijackReplay = new DelegationControlRegistry({
+        peerStartStore: backingStore,
+        environment: walEnv,
+      });
       regHijackReplay.register(hijackApi);
       const hijackReplay = await regHijackReplay.handlePeerDelegationChannelRequest({
         operation: "start",
@@ -1911,12 +1956,15 @@ describe("Peer remote delegation routing & security boundaries", () => {
       expect(hijackApi.start).not.toHaveBeenCalled();
       regHijackReplay.close();
 
-      // Case I (P1-1): Symlinked `<repo>.worktrees` directory adopts cleanly across cold replay.
+      // Case I (P1-1): Symlinked managed worktrees bucket directory adopts cleanly across cold replay.
       const symRepo = path.join(root, "sym-repo");
       const symTargetDir = path.join(root, "real-sym-worktrees");
       initGitRepo(symRepo);
       mkdirSync(symTargetDir, { recursive: true });
-      symlinkSync(symTargetDir, `${symRepo}.worktrees`);
+      const symBucketParent = (await delegationWorktreeTarget(symRepo, "feat-sym-wt", walEnv))
+        .parent;
+      mkdirSync(path.dirname(symBucketParent), { recursive: true });
+      symlinkSync(symTargetDir, symBucketParent);
       const symReq = {
         operation: "start" as const,
         hopCount: 1,
@@ -1929,7 +1977,10 @@ describe("Peer remote delegation routing & security boundaries", () => {
           requestId: "req-sym-wt",
         },
       };
-      const regSymFail = new DelegationControlRegistry({ peerStartStore: backingStore });
+      const regSymFail = new DelegationControlRegistry({
+        peerStartStore: backingStore,
+        environment: walEnv,
+      });
       regSymFail.register(failBeforeThreadApi);
       const symFailed = await regSymFail.handlePeerDelegationChannelRequest(symReq);
       expect(symFailed.result).toMatchObject({
@@ -1938,7 +1989,10 @@ describe("Peer remote delegation routing & security boundaries", () => {
       });
       regSymFail.close();
 
-      const regSymAdopt = new DelegationControlRegistry({ peerStartStore: backingStore });
+      const regSymAdopt = new DelegationControlRegistry({
+        peerStartStore: backingStore,
+        environment: walEnv,
+      });
       regSymAdopt.register(adoptApi);
       const symAdopted = await regSymAdopt.handlePeerDelegationChannelRequest(symReq);
       expect((symAdopted.result as { ok: boolean }).ok).toBe(true);
@@ -1947,7 +2001,10 @@ describe("Peer remote delegation routing & security boundaries", () => {
       // Case J (P1-2): Completed request releases its owner lock so deleting worktree & branch allows branch reuse.
       const reuseStoreDir = path.join(root, "reuse-store");
       const reuseStore = new FilePeerStartIdempotencyStore(reuseStoreDir);
-      const regReuse1 = new DelegationControlRegistry({ peerStartStore: reuseStore });
+      const regReuse1 = new DelegationControlRegistry({
+        peerStartStore: reuseStore,
+        environment: walEnv,
+      });
       regReuse1.register(adoptApi);
       const firstReuse = await regReuse1.handlePeerDelegationChannelRequest({
         operation: "start",
@@ -1975,7 +2032,10 @@ describe("Peer remote delegation routing & security boundaries", () => {
         cwd: repo,
       });
       execFileSync("git", ["branch", "-D", "fix-ci-reusable"], { cwd: repo });
-      const regReuse2 = new DelegationControlRegistry({ peerStartStore: reuseStore });
+      const regReuse2 = new DelegationControlRegistry({
+        peerStartStore: reuseStore,
+        environment: walEnv,
+      });
       regReuse2.register(adoptApi);
       const secondReuse = await regReuse2.handlePeerDelegationChannelRequest({
         operation: "start",
@@ -2015,7 +2075,10 @@ describe("Peer remote delegation routing & security boundaries", () => {
         releaseWorktreeOwner: (target: { path: string; branch: string }, id: string) =>
           eexistBaseStore.releaseWorktreeOwner(target, id),
       };
-      const regEexist = new DelegationControlRegistry({ peerStartStore: eexistStore });
+      const regEexist = new DelegationControlRegistry({
+        peerStartStore: eexistStore,
+        environment: walEnv,
+      });
       regEexist.register(adoptApi);
       const eexistRes = await regEexist.handlePeerDelegationChannelRequest({
         operation: "start",
@@ -2235,11 +2298,13 @@ describe("Peer remote delegation routing & security boundaries", () => {
           call: vi.fn(async () => ({ harnesses: ["codex"] })),
         },
         peerStartStore: new FilePeerStartIdempotencyStore(reqStoreDir),
+        environment: { CODEXHOST_DATA_DIR: root },
       });
       const controlServer1 = await startDelegationControlServer({
         token: baseToken,
         api: registry1,
         watchApi: registry1,
+        environment: { CODEXHOST_DATA_DIR: root },
       });
 
       const official1 = createOfficialFixture({
@@ -2379,6 +2444,7 @@ describe("Peer remote delegation routing & security boundaries", () => {
           call: vi.fn(),
         },
         peerStartStore: new FilePeerStartIdempotencyStore(reqStoreDir),
+        environment: { CODEXHOST_DATA_DIR: root },
       });
       const sharedHost = new AppServerHost({
         externalOnly: true,

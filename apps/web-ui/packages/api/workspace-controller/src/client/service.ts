@@ -114,13 +114,19 @@ export interface IWorkspaces {
   /** Pin or unpin a Workspace in the shared sidebar projection. */
   setWorkspacePinned?(workspaceId: WorkspaceId, pinned: boolean): Promise<void>;
   /** Place a local project in a sidebar section, or return it to Workspaces. */
-  moveWorkspaceToSection?(workspaceId: WorkspaceId, sectionId: string | null): Promise<void>;
+  moveWorkspaceToSection?(
+    workspaceId: WorkspaceId,
+    sectionId: string | null,
+    beforeWorkspaceId?: WorkspaceId | null,
+  ): Promise<void>;
   moveSessionToSection?(
     sessionId: SessionId,
     sectionId: string | null,
     beforeSessionId?: SessionId | null,
     expectedSourceSectionId?: string,
   ): Promise<void | { status: "unknown" }>;
+  /** Target section for a blank draft's Thread once its first prompt starts it; `null` clears it. */
+  setDraftSection?(sessionId: SessionId, sectionId: string | null): Promise<void>;
   /** Create a custom Thread section with a non-empty name. */
   createThreadSection?(name: string): Promise<WorkspaceCreateThreadSectionValue>;
   /** Rename a custom Thread section while omitting appearance to preserve existing styling. */
@@ -240,9 +246,24 @@ export class WorkspaceController extends Service implements IWorkspaces {
       throw new Error("The requested section change was not confirmed.");
   }
 
-  async moveWorkspaceToSection(workspaceId: WorkspaceId, sectionId: string | null): Promise<void> {
-    const result = await this.model.moveWorkspaceToSection({ workspaceId, sectionId });
+  async moveWorkspaceToSection(
+    workspaceId: WorkspaceId,
+    sectionId: string | null,
+    beforeWorkspaceId?: WorkspaceId | null,
+  ): Promise<void> {
+    const result = await this.model.moveWorkspaceToSection({
+      workspaceId,
+      sectionId,
+      ...(beforeWorkspaceId !== undefined && { beforeWorkspaceId }),
+    });
     if (!result.ok) throw commandError("move project to section", result.error);
+    if (result.value.sectionId !== sectionId)
+      throw new Error("The requested section change was not confirmed.");
+  }
+
+  async setDraftSection(sessionId: SessionId, sectionId: string | null): Promise<void> {
+    const result = await this.model.setDraftSection({ sessionId, sectionId });
+    if (!result.ok) throw commandError("set draft section", result.error);
     if (result.value.sectionId !== sectionId)
       throw new Error("The requested section change was not confirmed.");
   }

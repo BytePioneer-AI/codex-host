@@ -37,7 +37,14 @@
   inset: 0;
   overflow: hidden;
   color: var(--dsw-alias-label-shimmer);
-  mask-image: linear-gradient(105deg, transparent 0%, black 40% 60%, transparent 100%);
+  mask-image: linear-gradient(
+    105deg,
+    transparent 0%,
+    rgb(0 0 0 / 55%) 34%,
+    black 50%,
+    rgb(0 0 0 / 55%) 66%,
+    transparent 100%
+  );
   transform: translateX(-100%);
   will-change: transform;
   animation-name: dsh-row-shimmer-sweep;
@@ -63,9 +70,9 @@
 
 .sweep,
 .highlight {
-  animation-duration: 1.5s;
-  animation-delay: 0.3s;
-  animation-timing-function: linear;
+  animation-duration: 1.65s;
+  animation-delay: 0.25s;
+  animation-timing-function: cubic-bezier(0.35, 0, 0.25, 1);
   animation-iteration-count: infinite;
 }
 

@@ -12,7 +12,7 @@ import { DevinAdapter, DevinSession } from "../src/adapter.js";
 import { DevinTransport, type DevinCallbacks } from "../src/transport.js";
 import { devinModelRef, devinCatalog, devinModes, devinNativeModel } from "../src/models.js";
 import { DevinInteractions } from "../src/interactions.js";
-import { devinSnapshot } from "../src/projection.js";
+import { DevinTurnOutput, devinSnapshot } from "../src/projection.js";
 
 const info = {
   sessionId: "fable-otter",
@@ -61,7 +61,11 @@ const native = vi.hoisted(() => ({
 }));
 
 class FakeTransport extends DevinTransport {
-  override sessionId = info.sessionId;
+  constructor(options: ConstructorParameters<typeof DevinTransport>[0]) {
+    super(options);
+    this.sessionId = info.sessionId;
+  }
+
   action: (
     text: string,
     callbacks: DevinCallbacks,
@@ -449,11 +453,21 @@ describe("Devin interactions", () => {
     const interactions = new DevinInteractions((x) => outputs.push(x));
     const waiting = interactions.permission(turnId, {
       sessionId: info.sessionId,
-      toolCall: { toolCallId: "p", title: "shell" },
+      toolCall: {
+        toolCallId: "p",
+        title: "shell",
+        content: [{ type: "content", content: { type: "text", text: "Native approval details" } }],
+      },
       options: [{ kind: "reject_once", optionId: "reject-once", name: "Reject" }],
     });
     const first = outputs[0];
     if (first?.kind !== "interaction") throw new Error("missing interaction");
+    expect(first.interaction).toMatchObject({
+      turnId,
+      title: "shell",
+      description: "Native approval details",
+      actions: [{ id: "reject-once", label: "Reject", effect: "deny" }],
+    });
     expect(
       interactions.respond({
         type: "interaction.respond",
@@ -529,5 +543,150 @@ describe("Devin session import", () => {
     if (missing.ok) throw new Error("expected failure");
     expect(missing.error.code).toBe("sessionNotFound");
     await adapter.close();
+  });
+});
+
+describe("DevinTurnOutput answer boundaries", () => {
+  it("does not split active text on existing tool_call_update in live and replay paths", () => {
+    const notifications: SessionNotification[] = [
+      {
+        sessionId: info.sessionId,
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "bg-1",
+          title: "Shell",
+          status: "in_progress",
+        },
+      },
+      {
+        sessionId: info.sessionId,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "| A | B |\n| --- | --- |\n" },
+        },
+      },
+      {
+        sessionId: info.sessionId,
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "bg-1",
+          status: "in_progress",
+        },
+      },
+      {
+        sessionId: info.sessionId,
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "bg-1",
+          status: "completed",
+        },
+      },
+      {
+        sessionId: info.sessionId,
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "bg-1",
+          status: "completed",
+        },
+      },
+      {
+        sessionId: info.sessionId,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "| 1 | 2 |\n" },
+        },
+      },
+    ];
+
+    const liveCompleted: Array<{ type: string; text?: string }> = [];
+    const output = new DevinTurnOutput(turnId, (event) => {
+      if (event.type === "item.completed") liveCompleted.push(event.snapshot.item);
+    });
+    for (const notification of notifications) output.update(notification);
+    output.finish({ status: "succeeded" });
+
+    expect(liveCompleted.filter((item) => item.type === "agentMessage")).toEqual([
+      expect.objectContaining({
+        type: "agentMessage",
+        text: "| A | B |\n| --- | --- |\n| 1 | 2 |\n",
+      }),
+    ]);
+
+    const snapshot = devinSnapshot(info.sessionId, [
+      {
+        sessionId: info.sessionId,
+        update: {
+          sessionUpdate: "user_message_chunk",
+          content: { type: "text", text: "go" },
+          _meta: { "cognition.ai/clientMessageId": "u1" },
+        },
+      },
+      ...notifications,
+    ]);
+    expect(
+      snapshot.turns[0]?.items
+        .filter(({ item }) => item.type === "agentMessage")
+        .map(({ item }) => (item as { text: string }).text),
+    ).toEqual(["| A | B |\n| --- | --- |\n| 1 | 2 |\n"]);
+  });
+
+  it("still splits active text on an unknown tool_call_update or derived fileChange", () => {
+    const liveCompleted: Array<{ type: string; text?: string }> = [];
+    const output = new DevinTurnOutput(turnId, (event) => {
+      if (event.type === "item.completed") liveCompleted.push(event.snapshot.item);
+    });
+    output.update({
+      sessionId: info.sessionId,
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "edit-1",
+        title: "Edit",
+        status: "in_progress",
+      },
+    });
+    output.update({
+      sessionId: info.sessionId,
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Before diff." },
+      },
+    });
+    output.update({
+      sessionId: info.sessionId,
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "edit-1",
+        status: "completed",
+        content: [{ type: "diff", path: "a.ts", oldText: "a\n", newText: "b\n" }],
+      },
+    });
+    output.update({
+      sessionId: info.sessionId,
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "After diff." },
+      },
+    });
+    output.update({
+      sessionId: info.sessionId,
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "unknown-1",
+        title: "Read",
+        status: "completed",
+      },
+    });
+    output.update({
+      sessionId: info.sessionId,
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "After unknown." },
+      },
+    });
+    output.finish({ status: "succeeded" });
+
+    expect(
+      liveCompleted.filter((item) => item.type === "agentMessage").map((item) => item.text),
+    ).toEqual(["Before diff.", "After diff.", "After unknown."]);
   });
 });

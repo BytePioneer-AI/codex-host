@@ -5,6 +5,7 @@ import css from "./Rows.module.css";
 export function SessionRowContent({
   identity,
   ambient,
+  titlePrefix,
   title,
   onIdentityClick,
   identityLabel,
@@ -14,6 +15,7 @@ export function SessionRowContent({
 }: {
   identity: ReactNode;
   ambient?: ReactNode;
+  titlePrefix?: ReactNode;
   title: string;
   /** Set on rows that fold: the icon then toggles instead of opening the session. */
   onIdentityClick?: MouseEventHandler<HTMLElement>;
@@ -47,8 +49,11 @@ export function SessionRowContent({
       ) : (
         <span className={css.slot}>{content}</span>
       )}
-      <span data-session-title className={css.title}>
-        <span className={css.titleText}>{title}</span>
+      <span className={css.titleGroup}>
+        {titlePrefix}
+        <span data-session-title className={css.title}>
+          <span className={css.titleText}>{title}</span>
+        </span>
       </span>
       {children}
     </>

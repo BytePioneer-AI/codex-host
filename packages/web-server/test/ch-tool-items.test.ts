@@ -318,3 +318,145 @@ it("reuses one image projection when a live Turn gains an imageView", () => {
     "image:/w/live.png:first",
   );
 });
+
+it("projects native and external collabAgentToolCall items stably across in-place updates", () => {
+  const view = new ChThreadView(thread(), "codex", () => {});
+  view.update(
+    thread(
+      [
+        {
+          id: "collab-1",
+          type: "collabAgentToolCall",
+          tool: "spawnAgent",
+          status: "inProgress",
+          senderThreadId: "t1",
+          receiverThreadIds: ["child-a", "child-b"],
+          prompt: "Audit parser edge cases",
+          model: "gpt-6.2-astra",
+          reasoningEffort: "high",
+          agentsStates: {
+            "child-a": { status: "running", message: null },
+            "child-b": { status: "pendingInit", message: null },
+          },
+        },
+      ],
+      "inProgress",
+    ),
+  );
+  const calls1 = view.log.events.filter((e) => e.type === "tool/call");
+  assert.equal(calls1.length, 1);
+  assert.equal((calls1[0]?.data as { name?: string }).name, "subagent_collab");
+
+  // Same item ID updates in place to completed without duplicating the tool call
+  view.update(
+    thread(
+      [
+        {
+          id: "collab-1",
+          type: "collabAgentToolCall",
+          tool: "spawnAgent",
+          status: "completed",
+          senderThreadId: "t1",
+          receiverThreadIds: ["child-a", "child-b"],
+          prompt: "Audit parser edge cases",
+          model: "gpt-6.2-astra",
+          reasoningEffort: "high",
+          agentsStates: {
+            "child-a": { status: "completed", message: "No defects found" },
+            "child-b": { status: "completed", message: "Verified 12 tests" },
+          },
+        },
+      ],
+      "completed",
+    ),
+  );
+  const calls2 = view.log.events.filter((e) => e.type === "tool/call");
+  const results2 = view.log.events.filter((e) => e.type === "tool/result");
+  assert.equal(calls2.length, 1);
+  assert.equal(results2.length, 1);
+  const resultPayload = JSON.parse(
+    String(
+      (
+        results2[0]?.data as {
+          message?: { content?: Array<{ text?: string }> };
+        }
+      ).message?.content?.[0]?.text ?? "{}",
+    ),
+  ) as {
+    itemId?: string;
+    receiverThreadIds?: string[];
+    agentsStates?: Record<string, { status: string; message: string | null }>;
+  };
+  assert.equal(resultPayload.itemId, "collab-1");
+  assert.deepEqual(resultPayload.receiverThreadIds, ["child-a", "child-b"]);
+  assert.equal(resultPayload.agentsStates?.["child-a"]?.message, "No defects found");
+});
+
+it("projects collabAgentToolCall with pending/no receiver IDs cleanly", () => {
+  const view = new ChThreadView(thread(), "claude-code", () => {});
+  view.update(
+    thread(
+      [
+        {
+          id: "collab-pending",
+          type: "collabAgentToolCall",
+          tool: "spawnAgent",
+          status: "inProgress",
+          senderThreadId: "t1",
+          receiverThreadIds: [],
+          prompt: "Starting worker",
+          model: null,
+          reasoningEffort: null,
+          agentsStates: {},
+        },
+      ],
+      "inProgress",
+    ),
+  );
+  const calls = view.log.events.filter((e) => e.type === "tool/call");
+  assert.equal(calls.length, 1);
+  assert.equal((calls[0]?.data as { name?: string }).name, "subagent_collab");
+});
+
+it("projects the official native spawn activity as a card for its exact child", () => {
+  const view = new ChThreadView(thread(), "codex", () => {});
+  const initial = thread(
+    [
+      {
+        id: "spawn-1",
+        type: "subAgentActivity",
+        kind: "started",
+        agentThreadId: "child-a",
+        agentPath: "/root/worker",
+        model: "gpt-6.2-sol",
+      },
+      {
+        id: "interaction",
+        type: "subAgentActivity",
+        kind: "interacted",
+        agentThreadId: "parent-a",
+        agentPath: "/root",
+      },
+      {
+        id: "complete",
+        type: "subAgentActivity",
+        kind: "completed",
+        agentThreadId: "child-a",
+        agentPath: "/root/worker",
+      },
+    ],
+    "inProgress",
+  );
+  view.update(initial);
+  view.update(initial);
+  const calls = view.log.events.filter((event) => event.type === "tool/call");
+  assert.equal(calls.length, 1);
+  assert.equal((calls[0]?.data as { name?: string }).name, "subagent_collab");
+  const results = view.log.events.filter((event) => event.type === "tool/result");
+  assert.equal(results.length, 1);
+  const result = results[0]?.data as { message?: { content?: Array<{ text?: string }> } };
+  const payload = JSON.parse(result.message?.content?.[0]?.text ?? "{}");
+  assert.equal(payload.itemId, "spawn-1");
+  assert.equal(payload.tool, "spawnAgent");
+  assert.deepEqual(payload.receiverThreadIds, ["child-a"]);
+});

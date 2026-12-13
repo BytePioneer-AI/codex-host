@@ -2,18 +2,24 @@
 
 /** Quarter turns the viewer can apply to read a screenshot in landscape on a portrait phone. */
 export type Rotation = 0 | 90 | 270;
-export type AnnotationTool = "pen" | "rect" | "arrow";
+export type AnnotationTool = "pen" | "rect" | "arrow" | "text";
 
 export interface Point {
   readonly x: number;
   readonly y: number;
 }
 
-/** One mark in image pixels: a pen path, or the two corners of a rectangle/arrow. */
+export interface ImageBounds {
+  readonly width: number;
+  readonly height: number;
+}
+
+/** One mark in image pixels: a pen path, two corners of a box/arrow, or a text anchor. */
 export interface Annotation {
   readonly tool: AnnotationTool;
   readonly color: string;
   readonly points: readonly Point[];
+  readonly text?: string;
 }
 
 export const ANNOTATION_COLORS = ["#ff3b30", "#ffcc00", "#0a84ff"] as const;
@@ -32,12 +38,91 @@ export function screenToLocal(dx: number, dy: number, rotation: Rotation): Point
   return { x: dx, y: dy };
 }
 
+/** Text being typed at an anchor before it is added to the marks. */
+export interface PendingText {
+  readonly point: Point;
+  readonly text: string;
+}
+
+/** Place the text anchor: the first tap starts empty; later taps move it and keep the typed text. */
+export function placeTextAnchor(current: PendingText | undefined, point: Point): PendingText {
+  return { point, text: current?.text ?? "" };
+}
+
+export function clampImagePoint(point: Point, bounds: ImageBounds): Point {
+  return {
+    x: Math.min(Math.max(point.x, 0), bounds.width),
+    y: Math.min(Math.max(point.y, 0), bounds.height),
+  };
+}
+
+/**
+ * Convert a viewport pointer position to clamped natural image pixel coordinates,
+ * accounting for stage rotation, pan, zoom, and CSS fit scale.
+ */
+export function clientToImagePoint(params: {
+  readonly clientX: number;
+  readonly clientY: number;
+  readonly rect: {
+    readonly left: number;
+    readonly top: number;
+    readonly width: number;
+    readonly height: number;
+  };
+  readonly rotation: Rotation;
+  readonly pan: Point;
+  readonly zoom: number;
+  readonly scale: number;
+  readonly bounds: ImageBounds;
+}): Point | undefined {
+  const { clientX, clientY, rect, rotation, pan, zoom, scale, bounds } = params;
+  if (scale <= 0 || zoom <= 0 || bounds.width <= 0 || bounds.height <= 0) return undefined;
+  const local = screenToLocal(
+    clientX - (rect.left + rect.width / 2),
+    clientY - (rect.top + rect.height / 2),
+    rotation,
+  );
+  return clampImagePoint(
+    {
+      x: (local.x - pan.x) / (zoom * scale) + bounds.width / 2,
+      y: (local.y - pan.y) / (zoom * scale) + bounds.height / 2,
+    },
+    bounds,
+  );
+}
+
+/**
+ * Compute backing-store dimensions for exporting a natural-pixel canvas.
+ * Native captures already carry full physical pixels (e.g. 2x Retina), so
+ * export preserves natural pixels rather than multiplying again by CSS DPR;
+ * `cssWidth`/`cssHeight` conversion is only applied when scaling logical units.
+ */
+export function canvasExportDimensions(
+  naturalWidth: number,
+  naturalHeight: number,
+  scaleFactor = 1,
+): ImageBounds {
+  const factor = Number.isFinite(scaleFactor) && scaleFactor > 0 ? scaleFactor : 1;
+  return {
+    width: Math.max(1, Math.round(naturalWidth * factor)),
+    height: Math.max(1, Math.round(naturalHeight * factor)),
+  };
+}
+
 /**
  * Stroke width that reads the same on a 4K capture and a small window.
  * @param imageWidth - natural image width in pixels.
  */
 export function strokeWidthFor(imageWidth: number): number {
   return Math.max(4, Math.round(imageWidth / 250));
+}
+
+/**
+ * Font size in natural image pixels that stays legible across 1080p and 4K/Retina captures.
+ * @param imageWidth - natural image width in pixels.
+ */
+export function fontSizeFor(imageWidth: number): number {
+  return Math.max(20, Math.round(imageWidth / 45));
 }
 
 /**
@@ -60,6 +145,27 @@ export function drawAnnotation(
   context.lineWidth = width;
   context.lineCap = "round";
   context.lineJoin = "round";
+  if (annotation.tool === "text") {
+    const label = annotation.text?.trim() ?? "";
+    if (label !== "") {
+      const fontSize = Math.max(20, Math.round(width * 5.5));
+      const lineHeight = Math.round(fontSize * 1.25);
+      context.font = `600 ${String(fontSize)}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+      context.textBaseline = "top";
+      context.textAlign = "left";
+      context.lineWidth = Math.max(3, Math.round(fontSize / 7));
+      context.strokeStyle = "rgba(0, 0, 0, 0.72)";
+      context.fillStyle = annotation.color;
+      const lines = label.split(/\r?\n/u);
+      lines.forEach((line, index) => {
+        const y = first.y + index * lineHeight;
+        context.strokeText(line, first.x, y);
+        context.fillText(line, first.x, y);
+      });
+    }
+    context.restore();
+    return;
+  }
   context.beginPath();
   if (annotation.tool === "pen") {
     context.moveTo(first.x, first.y);
@@ -91,6 +197,24 @@ export function drawAnnotation(
     }
     context.stroke();
   }
+  context.restore();
+}
+
+/** Paint a subtle placement marker while the user is typing a text annotation. */
+export function drawTextAnchor(
+  context: CanvasRenderingContext2D,
+  point: Point,
+  color: string,
+  unit: number,
+): void {
+  context.save();
+  context.fillStyle = color;
+  context.strokeStyle = "#fff";
+  context.lineWidth = 2 * unit;
+  context.beginPath();
+  context.arc(point.x, point.y, 6 * unit, 0, Math.PI * 2);
+  context.fill();
+  context.stroke();
   context.restore();
 }
 
@@ -166,17 +290,21 @@ export function oppositeCorner(crop: CropRect, hit: Exclude<CropHit, "inside">):
  * @param dy - vertical offset in image pixels.
  * @param bounds - image size.
  */
-export function moveCrop(
-  crop: CropRect,
-  dx: number,
-  dy: number,
-  bounds: { readonly width: number; readonly height: number },
-): CropRect {
+export function moveCrop(crop: CropRect, dx: number, dy: number, bounds: ImageBounds): CropRect {
   return {
     ...crop,
     x: Math.min(Math.max(crop.x + dx, 0), bounds.width - crop.width),
     y: Math.min(Math.max(crop.y + dy, 0), bounds.height - crop.height),
   };
+}
+
+/** Clamp and round a crop rectangle into valid integer natural-pixel export coordinates. */
+export function normalizedCropExportRect(crop: CropRect, bounds: ImageBounds): CropRect {
+  const x = Math.min(Math.max(Math.round(crop.x), 0), Math.max(0, bounds.width - 1));
+  const y = Math.min(Math.max(Math.round(crop.y), 0), Math.max(0, bounds.height - 1));
+  const width = Math.min(Math.max(1, Math.round(crop.width)), Math.max(1, bounds.width - x));
+  const height = Math.min(Math.max(1, Math.round(crop.height)), Math.max(1, bounds.height - y));
+  return { x, y, width, height };
 }
 
 /**

@@ -486,9 +486,11 @@ mod tests {
         assert_eq!(
             windows_command_line(&[
                 OsString::from("--inspect=127.0.0.1:43123"),
-                OsString::from("two words"),
+                OsString::from(r"--user-data-dir=C:\synthetic profile"),
+                OsString::from("--proxy-server=http://127.0.0.1:8080"),
+                OsString::from("--proxy-bypass-list=intranet.example; *.lab.example"),
             ]),
-            "--inspect=127.0.0.1:43123 \"two words\""
+            r#"--inspect=127.0.0.1:43123 "--user-data-dir=C:\synthetic profile" --proxy-server=http://127.0.0.1:8080 "--proxy-bypass-list=intranet.example; *.lab.example""#
         );
     }
 

@@ -30,10 +30,45 @@ export function observeControlRow(
       scrollport.scrollLeft += Math.min(rect.right - right, rect.left - left);
   };
 
+  const setAttr = (element: Element, name: string, enabled: boolean): void => {
+    if (element.hasAttribute(name) !== enabled) {
+      element.toggleAttribute(name, enabled);
+    }
+  };
+
+  const collectLayoutControls = (): Set<Element> => {
+    const targets = new Set<Element>([row, scrollport]);
+    if (start !== null) targets.add(start);
+    if (end !== null) targets.add(end);
+    const visitContainer = (parent: Element, depth: number): void => {
+      for (const child of parent.children) {
+        if (child instanceof HTMLInputElement && child.hidden) continue;
+        targets.add(child);
+        if (
+          depth < 3 &&
+          (child === scrollport ||
+            child.hasAttribute("data-slot") ||
+            child.hasAttribute("data-composer-tools") ||
+            child.children.length > 0)
+        ) {
+          // Unwrap layout group wrappers and `display: contents` slot hosts,
+          // stopping before SVG glyphs, paths, or leaf button internals.
+          const tag = child.tagName;
+          if (tag !== "BUTTON" && tag !== "A" && tag !== "SVG" && tag !== "SELECT") {
+            visitContainer(child, depth + 1);
+          }
+        }
+      }
+    };
+    visitContainer(row, 0);
+    return targets;
+  };
+
   const measure = (): void => {
     if (disposed) return;
     const phone = row.closest("[data-phone]") !== null;
-    row.toggleAttribute("data-phone-toolbar", phone);
+    const wasPhone = last.phone;
+    setAttr(row, "data-phone-toolbar", phone);
     if (row.hasAttribute("data-toolbar-activity")) {
       if (phone !== last.phone) {
         last = { ...last, phone };
@@ -45,24 +80,27 @@ export function observeControlRow(
     // Both rulers include the resident action even when its entry is in the
     // menu. The phone ruler includes the bounded model name, never icon-only.
     // Synchronous style reads finish before paint; no lifecycle changes.
-    row.removeAttribute("data-model-compact");
-    row.removeAttribute("data-actions-overflow");
-    row.toggleAttribute("data-toolbar-measuring", phone);
+    setAttr(row, "data-model-compact", false);
+    setAttr(row, "data-actions-overflow", false);
+    setAttr(row, "data-toolbar-measuring", phone);
     if (phone) {
       // Intrinsic fixed-seat widths do not depend on the middle viewport. In
       // particular, reserve both Stop and Send when a continuable child runs.
-      // Guard writes so the style observer converges without re-notifying itself.
-      for (const [name, seat] of [
-        ["start", start],
-        ["end", end],
+      // Read both fixed seats before writing styles to avoid interleaved reflows.
+      const startWidth = start?.getBoundingClientRect().width;
+      const endWidth = end?.getBoundingClientRect().width;
+      for (const [name, width] of [
+        ["start", startWidth],
+        ["end", endWidth],
       ] as const) {
-        if (seat === null) continue;
+        if (width === undefined) continue;
         const property = `--dsh-composer-${name}-width`;
-        const value = `${seat.getBoundingClientRect().width}px`;
+        const value = `${width}px`;
         if (row.style.getPropertyValue(property) !== value) row.style.setProperty(property, value);
       }
     }
     const style = getComputedStyle(row);
+    const columnGap = parseFloat(style.columnGap) || 0;
     const available =
       row.getBoundingClientRect().width -
       parseFloat(style.paddingLeft) -
@@ -78,18 +116,16 @@ export function observeControlRow(
               : [child];
         });
       const controls = items(row);
-      return (
-        controls.reduce((sum, child) => {
-          const childStyle = getComputedStyle(child);
-          return (
-            sum +
-            child.getBoundingClientRect().width +
-            (parseFloat(childStyle.marginLeft) || 0) +
-            (parseFloat(childStyle.marginRight) || 0)
-          );
-        }, 0) +
-        Math.max(0, controls.length - 1) * (parseFloat(style.columnGap) || 0)
-      );
+      const margins = controls.map((child) => {
+        const childStyle = getComputedStyle(child);
+        return (parseFloat(childStyle.marginLeft) || 0) + (parseFloat(childStyle.marginRight) || 0);
+      });
+      const widths = controls.map((child) => child.getBoundingClientRect().width);
+      let sum = 0;
+      for (let i = 0; i < controls.length; i += 1) {
+        sum += (widths[i] ?? 0) + (margins[i] ?? 0);
+      }
+      return sum + Math.max(0, controls.length - 1) * columnGap;
     };
     // Desktop retains its original two-group model-collapse/wrap behavior.
     const desktopDemand = (): number => {
@@ -98,12 +134,12 @@ export function observeControlRow(
         (child) => child.getBoundingClientRect().width,
       ).filter((width) => width > 0);
       return (
-        widths.reduce((sum, width) => sum + width, 0) +
-        Math.max(0, widths.length - 1) * parseFloat(style.columnGap)
+        widths.reduce((sum, width) => sum + width, 0) + Math.max(0, widths.length - 1) * columnGap
       );
     };
     const expanded = phone ? demand() : desktopDemand();
-    row.toggleAttribute("data-model-compact", !phone && expanded > available);
+    const currentScrollLeft = scrollport.scrollLeft;
+    const modelCompact = !phone && expanded > available;
     const action = row.querySelector<HTMLElement>("[data-composer-overflow-action]");
     const menuTrigger = row.querySelector<HTMLButtonElement>('[data-toolbar-fixed="start"] button');
     // A read-only/preparing composer may lock + while an accessory stays live.
@@ -119,18 +155,33 @@ export function observeControlRow(
       row.hasAttribute("data-command-menu-open") ||
       (action !== null && action.contains(row.ownerDocument.activeElement));
     const overflowActions = interacting ? wasOverflow : shouldOverflow;
-    row.removeAttribute("data-toolbar-measuring");
-    row.toggleAttribute("data-actions-overflow", overflowActions);
+
+    // Batch all post-measurement writes after reads complete.
+    setAttr(row, "data-model-compact", modelCompact);
+    setAttr(row, "data-toolbar-measuring", false);
+    setAttr(row, "data-actions-overflow", overflowActions);
     if (phone !== last.phone || overflowActions !== last.overflowActions) {
       last = { phone, overflowActions };
       onLayout?.(last);
     }
-    if (!phone || scrollport.scrollWidth <= scrollport.clientWidth) scrollport.scrollLeft = 0;
+    if (currentScrollLeft !== 0) {
+      if (!phone || scrollport.scrollWidth <= scrollport.clientWidth) {
+        scrollport.scrollLeft = 0;
+      }
+    } else if (!phone && wasPhone) {
+      scrollport.scrollLeft = 0;
+    }
     revealFocus();
   };
-  const resize = new ResizeObserver(measure);
+  let resizeFrame: number | undefined;
+  const resize = new ResizeObserver(() => {
+    resizeFrame ??= requestAnimationFrame(() => {
+      resizeFrame = undefined;
+      if (!disposed) measure();
+    });
+  });
   const watchControls = (): void => {
-    const current = new Set<Element>([row, ...row.querySelectorAll("*")]);
+    const current = collectLayoutControls();
     for (const node of observed) {
       if (!current.has(node)) {
         resize.unobserve(node);
@@ -144,8 +195,10 @@ export function observeControlRow(
       }
     }
   };
-  const mutation = new MutationObserver(() => {
-    watchControls();
+  const mutation = new MutationObserver((records) => {
+    if (records.some((record) => record.type === "childList")) {
+      watchControls();
+    }
     measure();
   });
   mutation.observe(row, {
@@ -187,6 +240,7 @@ export function observeControlRow(
   measure();
   return () => {
     disposed = true;
+    if (resizeFrame !== undefined) cancelAnimationFrame(resizeFrame);
     resize.disconnect();
     mutation.disconnect();
     posture.disconnect();

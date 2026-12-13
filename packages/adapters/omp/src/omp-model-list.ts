@@ -117,7 +117,20 @@ export function parseOmpModelList(output: string): OmpNativeModel[] | null {
     ) {
       return null;
     }
-    models.push({ provider: model.provider, id: model.id, reasoning: model.reasoning });
+    const { serviceTiers } = model;
+    if (
+      serviceTiers != null &&
+      !(Array.isArray(serviceTiers) && serviceTiers.every(nonBlankString))
+    ) {
+      return null;
+    }
+    models.push({
+      provider: model.provider,
+      id: model.id,
+      ...(typeof model.api === "string" && { api: model.api }),
+      reasoning: model.reasoning,
+      ...(serviceTiers != null && { serviceTiers }),
+    });
   }
   return models;
 }

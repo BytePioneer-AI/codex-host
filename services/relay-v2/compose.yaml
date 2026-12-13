@@ -1,0 +1,26 @@
+# Default Relay v2 Compose deployment behind an existing reverse proxy
+# (Nginx, Caddy, Cloudflare Tunnel, etc.).
+#
+# Start:
+#   docker compose up -d --build
+# Print pairing link:
+#   docker compose run --rm relay link --data-dir /data --public-url https://relay.example.com
+
+services:
+  relay:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "${RELAY_BIND:-127.0.0.1}:${RELAY_PORT:-8080}:8080"
+    volumes:
+      - relay-v2-data:/data
+    command:
+      - "--listen"
+      - ":8080"
+      - "--data-dir"
+      - "/data"
+
+volumes:
+  relay-v2-data:

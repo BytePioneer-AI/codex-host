@@ -100,6 +100,7 @@
 .page {
   margin: 0;
   font: var(--dsw-font-markdown-code-block);
+  font-variant-ligatures: none;
   white-space: inherit;
 }
 
@@ -259,6 +260,12 @@
   padding: 12px 10px;
 }
 
+.loadingBody {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+}
+
 .action {
   padding: 4px 10px;
   color: var(--dsw-alias-label-primary);
@@ -343,4 +350,11 @@
   font-size: 12px;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+/* Touch: hold the 46px open-with split button (DocumentOpenWith .split) inside the row. */
+@media (pointer: coarse) {
+  .header {
+    height: 47px;
+  }
 }

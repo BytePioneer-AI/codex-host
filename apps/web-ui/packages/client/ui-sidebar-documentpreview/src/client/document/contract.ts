@@ -74,8 +74,12 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
       owner: {
         /** Workspace-relative or absolute path from the tab address, available immediately. */
         readonly filePath: string;
+        /** Session owning the previewed file. */
+        readonly sessionId: string;
         /** Absolute path in the file's execution environment once file metadata or content resolves. */
         readonly absolutePath?: string;
+        /** Known byte size from file metadata when resolved. */
+        readonly sizeBytes?: number;
       };
     };
     /**
@@ -88,8 +92,12 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
       owner: {
         /** Workspace-relative or absolute path from the tab address, available immediately. */
         readonly filePath: string;
+        /** Session owning the previewed file. */
+        readonly sessionId: string;
         /** Absolute path in the file's execution environment once file metadata or content resolves. */
         readonly absolutePath?: string;
+        /** Known byte size from file metadata when resolved. */
+        readonly sizeBytes?: number;
       };
     };
     /** Renderer-specific controls before the document toolbar's reload button. */

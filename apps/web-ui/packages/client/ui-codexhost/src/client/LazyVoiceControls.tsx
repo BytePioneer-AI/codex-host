@@ -1,0 +1,211 @@
+/**
+ * Minimal eager voice trigger and slot guards: keeps the idle microphone button
+ * and composer/shortcut bindings eager while loading the recorder waveform and
+ * notice/error UI chunks only when recording or a voice notice activates.
+ */
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
+import {
+  IconMicrophoneOutlineMedium,
+  shouldAutoFocusTextInput,
+  Tooltip,
+} from "@deepseek-ai/dsh-client-ui-primitives";
+import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
+import type { VoiceActivityFace, VoiceFace, VoiceInputFace } from "./VoiceInput.tsx";
+import {
+  getCachedVoiceStatusSnapshot,
+  isVoiceLive,
+  resolveVoicePrimaryAction,
+  subscribeCachedVoiceStatus,
+  useVoiceState,
+  useVoiceTray,
+  VOICE_SHORTCUT_KEYS,
+} from "./voice-status-store.ts";
+import css from "./VoiceInput.module.css";
+
+const LoadedVoiceRecorder = lazy(async () => ({
+  default: (await import("./VoiceInput.tsx")).VoiceRecorder,
+}));
+
+const LoadedVoiceNoticePanel = lazy(async () => ({
+  default: (await import("./VoiceInput.tsx")).VoiceNoticePanel,
+}));
+
+type Locale = PropsLocale<"codexhostImport">;
+
+function keepDesktopFocus(event: MouseEvent<HTMLButtonElement>): void {
+  if (shouldAutoFocusTextInput()) event.preventDefault();
+}
+
+export function LazyVoiceInputButton({
+  voice,
+  blocks,
+  tray,
+  sessionId,
+  inputActions,
+  useInput,
+  useSession,
+  t,
+}: PropsRuntime<"conversation.input.right"> & Locale & VoiceInputFace): ReactNode {
+  const state = useVoiceState(voice, sessionId);
+  const voiceStatus = useSyncExternalStore(
+    subscribeCachedVoiceStatus,
+    getCachedVoiceStatusSnapshot,
+  );
+  const available = voiceStatus.available;
+  const stacked = useVoiceTray(tray, sessionId);
+  const entryRef = useRef<HTMLSpanElement>(null);
+  const live = isVoiceLive(state);
+  const visible = live || (available && state.phase === "idle");
+  const block = useMemo(() => blocks.storeFor(sessionId), [blocks, sessionId]);
+  const blocked = useSyncExternalStore(block.subscribe, block.getSnapshot) !== undefined;
+  const busy = useInput((s) => s.phase !== "plain");
+  const sessionLocked = useSession(
+    (s) =>
+      s.removed ||
+      (s.subagent?.address.mode === "continuable" && s.subagent.parentAvailable !== true),
+  );
+  const locked = blocked || busy || sessionLocked;
+  useLayoutEffect(() => {
+    voice.setAudioFormat(voiceStatus.audioFormat);
+  }, [voice, voiceStatus.audioFormat]);
+  useLayoutEffect(() => voice.bind(sessionId, inputActions), [voice, sessionId, inputActions]);
+  useLayoutEffect(() => {
+    voice.syncBinding(sessionId, inputActions, locked, available);
+  }, [voice, sessionId, inputActions, locked, available]);
+  useLayoutEffect(() => {
+    const action = resolveVoicePrimaryAction(voice, sessionId, state.phase);
+    if (action === undefined) return;
+    return inputActions.bindPrimaryAction(action);
+  }, [voice, sessionId, inputActions, state.phase]);
+
+  useLayoutEffect(() => {
+    const entry = entryRef.current;
+    const row = entry?.closest<HTMLElement>("[data-composer-toolbar]");
+    if (!entry || !row || typeof ResizeObserver === "undefined") return;
+    const measure = () => {
+      const anchor = entry.getBoundingClientRect();
+      if (live && anchor.width === 0) return;
+      const style = getComputedStyle(row);
+      const availableWidth =
+        row.getBoundingClientRect().width -
+        parseFloat(style.paddingLeft) -
+        parseFloat(style.paddingRight);
+      const controls = row.querySelector<HTMLElement>("[data-toolbar-scroll]") ?? row;
+      const widths = Array.from(
+        controls.children,
+        (child) => child.getBoundingClientRect().width,
+      ).filter((width) => width > 0);
+      const barWidth = parseFloat(getComputedStyle(entry).getPropertyValue("--voice-bar-width"));
+      const needed =
+        widths.reduce((sum, width) => sum + width, 0) +
+        Math.max(0, widths.length - 1) * parseFloat(style.columnGap) +
+        barWidth -
+        anchor.width;
+      tray.set(
+        sessionId,
+        row.closest("[data-phone]") !== null ||
+          window.matchMedia("(max-width: 600px), (pointer: coarse)").matches ||
+          needed > availableWidth,
+      );
+    };
+    const resize = new ResizeObserver(measure);
+    resize.observe(row);
+    resize.observe(entry);
+    const controls = row.querySelector<HTMLElement>("[data-toolbar-scroll]") ?? row;
+    for (const child of controls.children) resize.observe(child);
+    measure();
+    return () => resize.disconnect();
+  }, [tray, sessionId, visible, live]);
+
+  useEffect(() => () => tray.delete(sessionId), [tray, sessionId]);
+
+  if (!visible) return null;
+  return (
+    <span
+      ref={entryRef}
+      className={css.entry}
+      data-composer-tray={stacked ? "stacked" : "inline"}
+      data-live={live && !stacked ? "" : undefined}
+    >
+      {live && !stacked ? (
+        <Suspense fallback={null}>
+          <LoadedVoiceRecorder
+            voice={voice}
+            sessionId={sessionId}
+            state={state}
+            locked={locked}
+            layout="inline"
+            t={t}
+          />
+        </Suspense>
+      ) : (
+        <Tooltip portal side="top" label={t("voice.label")} shortcutKeys={VOICE_SHORTCUT_KEYS}>
+          <button
+            type="button"
+            className={css.icon}
+            aria-label={t("voice.label")}
+            disabled={locked}
+            onMouseDown={keepDesktopFocus}
+            onPointerEnter={() => voice.preload?.()}
+            onFocus={() => voice.preload?.()}
+            onClick={() => void voice.start(sessionId)}
+          >
+            <IconMicrophoneOutlineMedium size={16} />
+          </button>
+        </Tooltip>
+      )}
+    </span>
+  );
+}
+
+export function LazyVoiceActivity({
+  voice,
+  tray,
+  sessionId,
+  onActiveChange,
+  t,
+}: PropsRuntime<"conversation.input.activity"> & Locale & VoiceActivityFace): ReactNode {
+  const state = useVoiceState(voice, sessionId);
+  const stacked = useVoiceTray(tray, sessionId);
+  const active = stacked && isVoiceLive(state);
+  useLayoutEffect(() => onActiveChange(active), [active, onActiveChange]);
+  useLayoutEffect(() => () => onActiveChange(false), [onActiveChange]);
+  if (!active) return null;
+  return (
+    <Suspense fallback={null}>
+      <LoadedVoiceRecorder
+        voice={voice}
+        sessionId={sessionId}
+        state={state}
+        locked={false}
+        layout="strip"
+        t={t}
+      />
+    </Suspense>
+  );
+}
+
+export function LazyVoiceNotice({
+  voice,
+  sessionId,
+  t,
+}: PropsRuntime<"conversation.input.notice"> & Locale & VoiceFace): ReactNode {
+  const state = useVoiceState(voice, sessionId);
+  const hasNotice = state.phase === "cancelled" || state.phase === "text" || Boolean(state.error);
+  if (!hasNotice) return null;
+  return (
+    <Suspense fallback={null}>
+      <LoadedVoiceNoticePanel voice={voice} sessionId={sessionId} t={t} />
+    </Suspense>
+  );
+}

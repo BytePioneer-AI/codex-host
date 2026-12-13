@@ -115,7 +115,7 @@ export class AntigravityWakeObserver {
       }
       const { nativeSessionId, home, cwd, outputLimit } = this.options;
       const promptWindows = await this.options.promptWindows?.();
-      const { events, wakeWatermark } = await this.#readHistory(
+      const { events, eventTimestamps, wakeWatermark } = await this.#readHistory(
         nativeSessionId,
         home,
         promptWindows ? { promptWindows } : undefined,
@@ -127,6 +127,7 @@ export class AntigravityWakeObserver {
         nativeSessionId,
         cwd,
         events,
+        eventTimestamps,
         ...(outputLimit !== undefined ? { outputLimit } : {}),
       });
       const startedAt = new Map(

@@ -121,7 +121,7 @@ it("switches remote Codex speed tiers and skips unchanged Refs without consultin
           label: "Astra · Ultrafast",
           supportedThinkingOptionIds: ["high"],
         },
-        { ref: { id: "gpt-other" }, label: "Other" },
+        { ref: { id: "gpt-other" }, label: "Other", supportedThinkingOptionIds: ["high"] },
       ],
       defaultModel: { id: "gpt-other" },
       thinkingOptions: [{ id: "high", label: "High" }],
@@ -246,4 +246,63 @@ it("switches remote Codex speed tiers and skips unchanged Refs without consultin
   await remote.read(id);
   assert.equal((await call("session/modelCatalog")).ok, false);
   assert.equal(writes, 4);
+});
+
+it("skips remote thinking selection when switching an external thread to a model with incompatible availableThinkingOptions", async () => {
+  let activeModel = "gemini-3.1-pro";
+  let activeThinking: string | undefined = "high";
+  let availableThinkingOptions: Array<{ id: string; label: string }> = [
+    { id: "high", label: "High" },
+  ];
+  const makeEntry = (): RemoteControlsEntry => ({
+    epoch: "ep-1",
+    online: true,
+    identity: { hostId: "remote-ssh:mac" },
+    row: { modelProvider: "codexhost", parentThreadId: undefined, canAcceptDirectInput: true },
+    controls: parseRemoteControls({
+      configuration: {
+        owner: "external",
+        harnessId: "antigravity",
+        transportModelId: activeModel,
+        effectiveModel: { id: activeModel },
+        ...(activeThinking ? { effectiveThinkingOptionId: activeThinking } : {}),
+        availableThinkingOptions,
+        history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+        locked: true,
+      },
+    }),
+  });
+  const entry = makeEntry();
+  const writes: unknown[] = [];
+  await selectRemoteModel(
+    "remote-ext",
+    entry,
+    { provider: "antigravity", model: "orchestrator-neon", reasoningEffort: "high" },
+    async (_e, setting) => {
+      writes.push(setting);
+      if ("modelId" in setting) {
+        activeModel = setting.modelId;
+        activeThinking = undefined;
+        availableThinkingOptions = [];
+      } else if ("thinkingOptionId" in setting) {
+        throw new Error("should not select unsupported thinking after model switch");
+      }
+    },
+    async () => {
+      entry.controls = makeEntry().controls;
+    },
+  );
+  assert.deepEqual(writes, [{ modelId: "orchestrator-neon" }]);
+
+  // When model is unchanged, explicit thinking selection is still forwarded.
+  await selectRemoteModel(
+    "remote-ext",
+    entry,
+    { provider: "antigravity", model: "orchestrator-neon", reasoningEffort: "high" },
+    async (_e, setting) => {
+      writes.push(setting);
+    },
+    async () => undefined,
+  );
+  assert.deepEqual(writes, [{ modelId: "orchestrator-neon" }, { thinkingOptionId: "high" }]);
 });

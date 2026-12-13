@@ -1,6 +1,11 @@
 /** Composer speed control beside the Model trigger. */
 import { useState, useSyncExternalStore } from "react";
-import { IconWarningOutlineRegular, Toast, Tooltip } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  IconWarningOutlineRegular,
+  Menu,
+  Toast,
+  Tooltip,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import { catalogModelOf } from "./fast-model.ts";
 import type { ModelSelectInjected } from "./slots.ts";
@@ -23,7 +28,8 @@ export function FastToggle({
     () => directory.getSnapshot(),
   );
   const [toast, setToast] = useState<{ seq: number; text: string } | null>(null);
-  const [anchor, setAnchor] = useState<HTMLButtonElement | HTMLSelectElement | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   const { current } = state;
   const model = current === null ? undefined : catalogModelOf(state.groups, current);
   if (!available || current === null || model === undefined) return null;
@@ -66,28 +72,46 @@ export function FastToggle({
   return (
     <>
       {ultrafastModel ? (
-        <label className={`${css.toggle} ${css.speed}`} data-enabled={enabled ? "" : undefined}>
-          {bolt}
-          <span aria-hidden="true">
-            {current.model === ultrafastModel
-              ? "Ultrafast"
-              : enabled
-                ? "Fast"
-                : t("speed.standard")}
-          </span>
-          <select
-            ref={setAnchor}
-            className={css.speedSelect}
-            aria-label={t("speed.label")}
-            disabled={disabled}
-            value={current.model}
-            onChange={(event) => choose(event.currentTarget.value)}
-          >
-            <option value={model.id}>{t("speed.standard")}</option>
-            {fastModel && <option value={fastModel}>Fast</option>}
-            <option value={ultrafastModel}>Ultrafast</option>
-          </select>
-        </label>
+        <Menu
+          open={menuOpen && !disabled}
+          onClose={() => setMenuOpen(false)}
+          side="top"
+          align="start"
+          portal
+          compact
+          selectedId={current.model}
+          onSelect={(modelId) => {
+            setMenuOpen(false);
+            choose(modelId);
+          }}
+          items={[
+            { id: model.id, label: t("speed.standard") },
+            ...(fastModel ? [{ id: fastModel, label: "Fast" }] : []),
+            { id: ultrafastModel, label: "Ultrafast" },
+          ]}
+          anchor={
+            <button
+              ref={setAnchor}
+              type="button"
+              className={`${css.toggle} ${css.speed}`}
+              data-enabled={enabled ? "" : undefined}
+              aria-label={t("speed.label")}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen && !disabled}
+              disabled={disabled}
+              onClick={() => setMenuOpen((prev) => !prev)}
+            >
+              {bolt}
+              <span aria-hidden="true">
+                {current.model === ultrafastModel
+                  ? "Ultrafast"
+                  : enabled
+                    ? "Fast"
+                    : t("speed.standard")}
+              </span>
+            </button>
+          }
+        />
       ) : (
         <Tooltip
           portal

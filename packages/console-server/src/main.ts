@@ -37,6 +37,7 @@ async function serve(): Promise<void> {
   const updates = createConsoleUpdates({
     onHandedOff: () => setTimeout(exit, HANDOFF_EXIT_DELAY_MS),
   });
+  const pluginRoots = harnessPluginRoots(appDirectory, installation.distribution === null);
   state.running = await startConsoleServer({
     port,
     buildId: await consoleBuildId(entryPath),
@@ -48,9 +49,7 @@ async function serve(): Promise<void> {
       updateAppDirectory: appDirectory,
     }),
     pageScript: await loadConsoleBundle(appDirectory),
-    harnesses: createConsoleHarnesses(
-      harnessPluginRoots(appDirectory, installation.distribution === null),
-    ),
+    harnesses: createConsoleHarnesses(pluginRoots, process.env, pluginRoots.slice(0, 1)),
     idleTimeoutMs: IDLE_TIMEOUT_MS,
     onExit: exit,
   });

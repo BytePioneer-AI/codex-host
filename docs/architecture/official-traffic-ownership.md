@@ -35,7 +35,7 @@ Desktop 可能在 `thread/fork` 中省略 Model，原生 app-server 因此使用
 
 显式指定 Model 或 Provider（包括 `config.model`、`config.model_provider`）时整条请求保持原样，避免为另一个 Model 注入不适用的 Thinking。只覆盖 Thinking 或 Fast 时保留该覆盖；`model: null` / `modelProvider: null` 仍表示省略。带 `path` 或 `history` 的 Fork、未知来源和无法识别的配置形状保持原生行为。`cwd`、精确轮次边界和未来协议字段均保留；继承的是来源 Thread 当前已确认的设置，不反推历史轮次当时的 Model。
 
-确认的设置只存在于当前原生进程的内存中，关闭、归档、取消订阅或删除 Thread 时清除，进程换代后也不沿用。已有客户端订阅在换代后的首次 Fork 前按既有恢复参数重新 `thread/resume`，以新响应确认设置；没有订阅或确认时仍直接交给原生处理。Fork 的身份、历史、执行和最终配置继续以官方响应为准，不创建外部映射，也不自动重试失败的请求。
+确认的设置只存在于当前原生进程的内存中，关闭、归档、取消订阅或删除 Thread 时清除，进程换代后也不沿用。已有客户端订阅在换代后的首次 Fork 前按既有恢复参数重新 `thread/resume`，以新响应确认设置。共享 Host 的 Web 原生通道在已知源 Thread 处于冷态且需要继承 Model 时，先恢复订阅以获取原生设置。源设置无法确认时，Fork 由原生处理。Fork 的身份、历史、执行和最终配置继续以官方响应为准，不创建外部映射，也不自动重试失败的请求。
 
 ## Desktop 创建入口
 
@@ -97,7 +97,9 @@ Host 在 `thread/list`、`codexhost/thread/catalog/read` 和委派列表中跳�
 
 ## 外部 Thread 的归档与永久删除
 
-归档只改变 Host 记录的归档状态，可以取消归档。Desktop 原生「永久删除」通过 `thread/delete` 删除 codexhost 的 Thread 映射、备份与元数据，并关闭已加载的 Harness 连接；不删除 Harness 原生会话或历史，也不向官方 Codex 转发该删除请求。未加载的 Thread 无需启动 Harness 即可删除。此流程不增加 codexhost 弹窗。
+归档先改变 Host 记录的归档状态，并在响应及 `thread/archived` 通知发出后，异步尝试释放当前 Host 连接中该 Thread 已加载的 Harness Session。释放不依赖“自动释放空闲会话”开关或空闲超时，但仍复用 Turn、审批与提问、Subagent、排队输入与命令、Host 操作、持久化与输出、后台任务等全部安全判定以及既有有界关闭路径；归档是否成功只由元数据持久化决定。首版对归档时仍在工作的 Thread 只跳过本次释放，不保留待释放状态机；随后取消归档会撤销尚未开始的释放，并在关闭前重查归档状态。关闭失败时保留 Thread、Session 句柄与失败标记并记录诊断，阻止后续使用出现第二个写者。释放只移除 Host 运行时实例，不改 Mapping Store 中的 Native Session 引用、聊天记录或 Native 历史；取消归档或再次打开时按现有冷态路径懒恢复。
+
+Desktop 原生「永久删除」通过 `thread/delete` 删除 codexhost 的 Thread 映射、备份与元数据，并关闭已加载的 Harness 连接；不删除 Harness 原生会话或历史，也不向官方 Codex 转发该删除请求。未加载的 Thread 无需启动 Harness 即可删除。此流程不增加 codexhost 弹窗。
 
 已加载的 Thread 在现有生命周期队列内先确认连接关闭、输出消费结束，再删除持久化记录；关闭失败或超时返回错误，保留记录及资源所有权供重试或 Host 退出时清理，不发送删除通知。Mapping Store 先删除主记录、再删除备份、最后删除元数据；主记录删除失败时不触碰辅助文件，辅助文件删除失败时回写主记录，让失败保留的映射及元数据仍能在重启后读取。连接确认关闭后，即使持久化删除失败，Host 也清理该连接遗留的 Desktop 审批与提问。交互清理同时匹配 Thread 实例与交互 ID，不影响其他 Session 使用相同 ID 的请求。确认关闭且输出消费结束的实例会从 Runtime 移除，即使其未发送 Turn 终态，也不保留旧实例的运行中标记。持久化删除失败不发送删除通知，后续打开按保留的映射恢复原生会话。删除成功后，Host 返回成功并发送 `thread/deleted`，让 Desktop 及共享连接的其他窗口移除会话与缓存。原生会话仍可按导入规则重新导入，但已删除的 Host 元数据不会恢复。
 

@@ -3,7 +3,6 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
-  useState,
   useSyncExternalStore,
   type MouseEvent,
 } from "react";
@@ -14,55 +13,67 @@ import {
   shouldAutoFocusTextInput,
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
+import type { PropsLocale, PropsRuntime, TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import type { ComposerBlocks } from "@deepseek-ai/dsh-client-ui-conversation/client";
-import { VOICE_LEVEL_BARS, type VoiceInput, type VoiceInputState } from "./voice-input.ts";
-import { voiceApi } from "./api.ts";
+import {
+  VOICE_LEVEL_BARS,
+  type VoiceComposerActions,
+  type VoiceInputState,
+} from "./voice-input.ts";
+import {
+  fallbackVoiceTranslate,
+  getCachedVoiceStatusSnapshot,
+  isVoiceLive,
+  isVoicePhaseLive,
+  refreshCachedVoiceStatus,
+  resetCachedVoiceStatusForTest,
+  resolveVoicePrimaryAction,
+  retainVoiceStatusWatchers,
+  subscribeCachedVoiceStatus,
+  useCachedVoiceStatus,
+  useVoiceState,
+  useVoiceTray,
+  VOICE_SHORTCUT_KEYS,
+  VoiceTray,
+  type CachedVoiceStatus,
+  type VoiceInputLike,
+  type VoicePrimaryAction,
+} from "./voice-status-store.ts";
 import css from "./VoiceInput.module.css";
 
+export {
+  fallbackVoiceTranslate,
+  getCachedVoiceStatusSnapshot,
+  isVoiceLive,
+  isVoicePhaseLive,
+  refreshCachedVoiceStatus,
+  resetCachedVoiceStatusForTest,
+  resolveVoicePrimaryAction,
+  retainVoiceStatusWatchers,
+  subscribeCachedVoiceStatus,
+  useCachedVoiceStatus,
+  useVoiceState,
+  VOICE_SHORTCUT_KEYS,
+  VoiceTray,
+  type CachedVoiceStatus,
+  type VoicePrimaryAction,
+};
+
 export interface VoiceInputFace {
-  voice: VoiceInput;
+  voice: VoiceInputLike;
   blocks: ComposerBlocks;
   tray: VoiceTray;
 }
 export interface VoiceActivityFace {
-  voice: VoiceInput;
+  voice: VoiceInputLike;
   tray: VoiceTray;
 }
 export interface VoiceFace {
-  voice: VoiceInput;
+  voice: VoiceInputLike;
 }
 type Locale = PropsLocale<"codexhostImport">;
 
-const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
-/** Keycaps for the start/finish shortcut handled in index.ts. */
-export const VOICE_SHORTCUT_KEYS = isMac ? ["⌘", "⇧", "Space"] : ["Ctrl", "Shift", "Space"];
-
-function useVoiceState(voice: VoiceInput): VoiceInputState {
-  return useSyncExternalStore(voice.subscribe, voice.getSnapshot);
-}
-
-/**
- * The recorder layout measured by the toolbar entry. Inline keeps the bar beside
- * the microphone; stacked hands the recorder to the toolbar activity strip.
- */
-export class VoiceTray {
-  private stacked = false;
-  private readonly listeners = new Set<() => void>();
-  readonly subscribe = (listener: () => void): (() => void) => {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
-  };
-  readonly getSnapshot = (): boolean => this.stacked;
-  set(stacked: boolean): void {
-    if (stacked === this.stacked) return;
-    this.stacked = stacked;
-    for (const listener of this.listeners) listener();
-  }
-}
-
-const isLive = (state: VoiceInputState) =>
-  state.phase === "permission" || state.phase === "recording" || state.phase === "transcribing";
+const isLive = isVoiceLive;
 
 const clock = (seconds: number) =>
   `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
@@ -94,9 +105,13 @@ export function VoiceInputButton({
   useSession,
   t,
 }: PropsRuntime<"conversation.input.right"> & Locale & VoiceInputFace) {
-  const state = useVoiceState(voice);
-  const [available, setAvailable] = useState(false);
-  const stacked = useSyncExternalStore(tray.subscribe, tray.getSnapshot);
+  const state = useVoiceState(voice, sessionId);
+  const voiceStatus = useSyncExternalStore(
+    subscribeCachedVoiceStatus,
+    getCachedVoiceStatusSnapshot,
+  );
+  const available = voiceStatus.available;
+  const stacked = useVoiceTray(tray, sessionId);
   const entryRef = useRef<HTMLSpanElement>(null);
   const live = isLive(state);
   const visible = live || (available && state.phase === "idle");
@@ -109,41 +124,18 @@ export function VoiceInputButton({
       (s.subagent?.address.mode === "continuable" && s.subagent.parentAvailable !== true),
   );
   const locked = blocked || busy || sessionLocked;
-  useLayoutEffect(
-    () => voice.bind(inputActions, locked, available),
-    [voice, inputActions, locked, available],
-  );
   useLayoutEffect(() => {
-    if (!live) return;
-    return inputActions.bindPrimaryAction({
-      disabled: state.phase !== "recording",
-      run: () => voice.send(),
-    });
-  }, [voice, inputActions, live, state.phase]);
-  useEffect(() => {
-    let active = true;
-    let revision = 0;
-    const refresh = () => {
-      const request = ++revision;
-      void voiceApi.status().then(
-        (status) => {
-          if (active && request === revision) setAvailable(status.available);
-        },
-        () => {
-          if (active && request === revision) setAvailable(false);
-        },
-      );
-    };
-    const visible = () => {
-      if (document.visibilityState === "visible") refresh();
-    };
-    refresh();
-    document.addEventListener("visibilitychange", visible);
-    return () => {
-      active = false;
-      document.removeEventListener("visibilitychange", visible);
-    };
-  }, [sessionId]);
+    voice.setAudioFormat(voiceStatus.audioFormat);
+  }, [voice, voiceStatus.audioFormat]);
+  useLayoutEffect(() => voice.bind(sessionId, inputActions), [voice, sessionId, inputActions]);
+  useLayoutEffect(() => {
+    voice.syncBinding(sessionId, inputActions, locked, available);
+  }, [voice, sessionId, inputActions, locked, available]);
+  useLayoutEffect(() => {
+    const action = resolveVoicePrimaryAction(voice, sessionId, state.phase);
+    if (action === undefined) return;
+    return inputActions.bindPrimaryAction(action);
+  }, [voice, sessionId, inputActions, state.phase]);
 
   useLayoutEffect(() => {
     const entry = entryRef.current;
@@ -173,6 +165,7 @@ export function VoiceInputButton({
         barWidth -
         anchor.width;
       tray.set(
+        sessionId,
         row.closest("[data-phone]") !== null ||
           window.matchMedia("(max-width: 600px), (pointer: coarse)").matches ||
           needed > available,
@@ -185,7 +178,9 @@ export function VoiceInputButton({
     for (const child of controls.children) resize.observe(child);
     measure();
     return () => resize.disconnect();
-  }, [tray, visible, live]);
+  }, [tray, sessionId, visible, live]);
+
+  useEffect(() => () => tray.delete(sessionId), [tray, sessionId]);
 
   if (!visible) return null;
   return (
@@ -196,7 +191,14 @@ export function VoiceInputButton({
       data-live={live && !stacked ? "" : undefined}
     >
       {live && !stacked ? (
-        <VoiceRecorder voice={voice} state={state} locked={locked} layout="inline" t={t} />
+        <VoiceRecorder
+          voice={voice}
+          sessionId={sessionId}
+          state={state}
+          locked={locked}
+          layout="inline"
+          t={t}
+        />
       ) : (
         <Tooltip portal side="top" label={t("voice.label")} shortcutKeys={VOICE_SHORTCUT_KEYS}>
           <button
@@ -205,7 +207,7 @@ export function VoiceInputButton({
             aria-label={t("voice.label")}
             disabled={locked}
             onMouseDown={keepDesktopFocus}
-            onClick={() => void voice.start()}
+            onClick={() => void voice.start(sessionId)}
           >
             <IconMicrophoneOutlineMedium size={16} />
           </button>
@@ -223,30 +225,42 @@ export function VoiceInputButton({
 export function VoiceActivity({
   voice,
   tray,
+  sessionId,
   onActiveChange,
   t,
 }: PropsRuntime<"conversation.input.activity"> & Locale & VoiceActivityFace) {
-  const state = useVoiceState(voice);
-  const stacked = useSyncExternalStore(tray.subscribe, tray.getSnapshot);
+  const state = useVoiceState(voice, sessionId);
+  const stacked = useVoiceTray(tray, sessionId);
   const active = stacked && isLive(state);
   useLayoutEffect(() => onActiveChange(active), [active, onActiveChange]);
   useLayoutEffect(() => () => onActiveChange(false), [onActiveChange]);
   if (!active) return null;
-  return <VoiceRecorder voice={voice} state={state} locked={false} layout="strip" t={t} />;
+  return (
+    <VoiceRecorder
+      voice={voice}
+      sessionId={sessionId}
+      state={state}
+      locked={false}
+      layout="strip"
+      t={t}
+    />
+  );
 }
 
 /**
  * Inline: the bar grows to the left and "Done" takes the microphone's own place.
  * Strip: cancel, level, timer and "Done" fill the toolbar; the main submit sends.
  */
-function VoiceRecorder({
+export function VoiceRecorder({
   voice,
+  sessionId,
   state,
   locked,
   layout,
   t,
 }: Locale & {
-  voice: VoiceInput;
+  voice: VoiceInputLike;
+  sessionId: string;
   state: VoiceInputState;
   locked: boolean;
   layout: "inline" | "strip";
@@ -271,7 +285,7 @@ function VoiceRecorder({
           type="button"
           className={css.round}
           aria-label={t("voice.cancel")}
-          onClick={() => voice.cancel()}
+          onClick={() => voice.cancel(sessionId)}
         >
           <IconCloseOutlineMedium size={14} />
         </button>
@@ -316,7 +330,7 @@ function VoiceRecorder({
             onMouseDown={keepDesktopFocus}
             onClick={(event) => {
               blurFocusedComposerOnTouch(event.currentTarget.ownerDocument);
-              voice.send();
+              voice.send(sessionId);
             }}
           >
             <span className={css.sendFace}>
@@ -334,7 +348,7 @@ function VoiceRecorder({
           onMouseDown={keepDesktopFocus}
           onClick={(event) => {
             blurFocusedComposerOnTouch(event.currentTarget.ownerDocument);
-            voice.stop();
+            voice.stop(sessionId);
           }}
         >
           <span className={css.doneFace}>
@@ -364,20 +378,122 @@ function SendIcon() {
   );
 }
 
-/** Errors, undo and unplaced results, inside the composer card above the draft. */
-export function VoiceNotice({
+/** Reusable voice trigger / inline recorder for non-slot composers (e.g. Group Chat). */
+export function VoiceComposerTrigger({
   voice,
-  t,
-}: PropsRuntime<"conversation.input.notice"> & Locale & VoiceFace) {
-  const state = useVoiceState(voice);
+  targetId,
+  actions,
+  locked,
+  stacked,
+  t = fallbackVoiceTranslate,
+}: {
+  readonly voice: VoiceInputLike;
+  readonly targetId: string;
+  readonly actions: VoiceComposerActions;
+  readonly locked: boolean;
+  readonly stacked: boolean;
+  readonly t?: TranslateNS<"codexhostImport"> | undefined;
+}) {
+  const state = useVoiceState(voice, targetId);
+  const voiceStatus = useCachedVoiceStatus();
+  const available = voiceStatus.available;
+  const live = isVoiceLive(state);
+  const visible = live || (available && state.phase === "idle");
+
+  const actionsRef = useRef(actions);
+  actionsRef.current = actions;
+
+  useLayoutEffect(() => {
+    voice.setAudioFormat(voiceStatus.audioFormat);
+  }, [voice, voiceStatus.audioFormat]);
+  useLayoutEffect(() => voice.bind(targetId, actionsRef.current), [voice, targetId]);
+  useLayoutEffect(() => {
+    voice.syncBinding(targetId, actions, locked, available);
+  }, [voice, targetId, actions, locked, available]);
+
+  if (!visible || (live && stacked)) return null;
+  return (
+    <span
+      className={css.entry}
+      data-composer-tray={stacked ? "stacked" : "inline"}
+      data-live={live ? "" : undefined}
+    >
+      {live ? (
+        <VoiceRecorder
+          voice={voice}
+          sessionId={targetId}
+          state={state}
+          locked={locked}
+          layout="inline"
+          t={t}
+        />
+      ) : (
+        <Tooltip portal side="top" label={t("voice.label")} shortcutKeys={VOICE_SHORTCUT_KEYS}>
+          <button
+            type="button"
+            className={css.icon}
+            aria-label={t("voice.label")}
+            data-group-voice-trigger=""
+            disabled={locked}
+            onMouseDown={keepDesktopFocus}
+            onPointerEnter={() => voice.preload?.()}
+            onFocus={() => voice.preload?.()}
+            onClick={() => void voice.start(targetId)}
+          >
+            <IconMicrophoneOutlineMedium size={16} />
+          </button>
+        </Tooltip>
+      )}
+    </span>
+  );
+}
+
+/** Reusable stacked recorder strip for compact / narrow composers. */
+export function VoiceComposerStrip({
+  voice,
+  targetId,
+  locked,
+  t = fallbackVoiceTranslate,
+}: {
+  readonly voice: VoiceInputLike;
+  readonly targetId: string;
+  readonly locked: boolean;
+  readonly t?: TranslateNS<"codexhostImport"> | undefined;
+}) {
+  const state = useVoiceState(voice, targetId);
+  if (!isVoiceLive(state)) return null;
+  return (
+    <VoiceRecorder
+      voice={voice}
+      sessionId={targetId}
+      state={state}
+      locked={locked}
+      layout="strip"
+      t={t}
+    />
+  );
+}
+
+/** Standalone voice notice card/banner for non-slot composers (e.g. Group Chat). */
+export function VoiceNoticePanel({
+  voice,
+  sessionId,
+  t = fallbackVoiceTranslate,
+}: {
+  readonly voice: VoiceInputLike;
+  readonly sessionId: string;
+  readonly t?: TranslateNS<"codexhostImport"> | undefined;
+}) {
+  const state = useVoiceState(voice, sessionId);
+  const discard = () => voice.discard(sessionId);
   if (state.phase === "cancelled") {
     return (
       <div className={css.notice} role="status">
         <p>{t("voice.cancelled", { time: clock(state.seconds) })}</p>
-        <button type="button" className={css.primary} onClick={() => voice.undo()}>
+        <button type="button" className={css.primary} onClick={() => voice.undo(sessionId)}>
           {t("voice.undo")}
         </button>
-        <CloseButton label={t("voice.discard")} onClick={voice.discard} />
+        <CloseButton label={t("voice.discard")} onClick={discard} />
       </div>
     );
   }
@@ -390,7 +506,7 @@ export function VoiceNotice({
         </div>
         <p className={css.cardText}>{state.text}</p>
         <div className={css.actions}>
-          <button type="button" className={css.quietButton} onClick={voice.discard}>
+          <button type="button" className={css.quietButton} onClick={discard}>
             {t("voice.discard")}
           </button>
           <button
@@ -404,7 +520,7 @@ export function VoiceNotice({
             type="button"
             className={css.primary}
             onMouseDown={keepDesktopFocus}
-            onClick={() => voice.insert()}
+            onClick={() => voice.insert(sessionId)}
           >
             {t("voice.insert")}
           </button>
@@ -426,13 +542,13 @@ export function VoiceNotice({
         <button
           type="button"
           className={canRetry ? css.secondary : css.primary}
-          onClick={() => voice.rerecord()}
+          onClick={() => voice.rerecord(sessionId)}
         >
           {t("voice.rerecord")}
         </button>
       ) : null}
       {canRetry ? (
-        <button type="button" className={css.primary} onClick={() => void voice.retry()}>
+        <button type="button" className={css.primary} onClick={() => void voice.retry(sessionId)}>
           {t("voice.retry")}
         </button>
       ) : null}
@@ -440,13 +556,22 @@ export function VoiceNotice({
       error === "shell-permission-denied" ||
       error === "no-microphone" ||
       error === "record-failed" ? (
-        <button type="button" className={css.secondary} onClick={() => voice.rerecord()}>
+        <button type="button" className={css.secondary} onClick={() => voice.rerecord(sessionId)}>
           {t("voice.tryAgain")}
         </button>
       ) : null}
-      <CloseButton label={t("voice.discard")} onClick={voice.discard} />
+      <CloseButton label={t("voice.discard")} onClick={discard} />
     </div>
   );
+}
+
+/** Errors, undo and unplaced results, inside the composer card above the draft. */
+export function VoiceNotice({
+  voice,
+  sessionId,
+  t,
+}: PropsRuntime<"conversation.input.notice"> & Locale & VoiceFace) {
+  return <VoiceNoticePanel voice={voice} sessionId={sessionId} t={t} />;
 }
 
 function CloseButton({ label, onClick }: { label: string; onClick: () => void }) {

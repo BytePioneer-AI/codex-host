@@ -14,7 +14,7 @@ export interface AntigravityRequestMetadata {
   };
 }
 
-const MAX_METADATA_BYTES = 8 * 1024 * 1024;
+export const MAX_METADATA_BYTES = 8 * 1024 * 1024;
 const NANOSECONDS_PER_MS = 1_000_000n;
 const MAX_MS = BigInt(Number.MAX_SAFE_INTEGER);
 

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { CopilotSession } from "@github/copilot-sdk";
+import type { CopilotSession } from "@microsoft/copilot-sdk";
 import { CopilotBackground } from "../src/background.js";
 
 describe("Copilot native task lease", () => {

@@ -1,0 +1,30 @@
+{
+  "manifestVersion": 1,
+  "id": "doubao",
+  "name": "Doubao",
+  "version": "0.0.0",
+  "adapterApiVersion": 1,
+  "entry": "./dist/plugin.js",
+  "icon": "./assets/icon.png",
+  "installation": {
+    "commands": [
+      {
+        "terminal": "macOS / Linux / Windows · Terminal / PowerShell",
+        "command": "npm install -g @bytedance/doubao-cli --foreground-scripts"
+      }
+    ],
+    "before": {
+      "en": "Requires Node.js 18 or later (including npm). Supported platforms: macOS ARM64, Windows x64 and Linux x64.",
+      "zh-CN": "需要 Node.js 18 或更高版本（包含 npm）。支持 macOS ARM64、Windows x64 和 Linux x64。"
+    },
+    "after": {
+      "en": "After installation, run doubao login in a terminal to sign in, then reconnect.",
+      "zh-CN": "安装后在终端运行 doubao login 完成登录，然后重新连接。"
+    }
+  },
+  "links": {
+    "website": "https://www.doubao.com/",
+    "installation": "https://www.npmjs.com/package/@bytedance/doubao-cli",
+    "documentation": "https://www.npmjs.com/package/@bytedance/doubao-cli"
+  }
+}

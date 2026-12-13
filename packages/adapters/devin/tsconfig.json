@@ -9,6 +9,9 @@
   },
   "references": [
     {
+      "path": "../acp/tsconfig.json"
+    },
+    {
       "path": "../../shared-contracts/tsconfig.json"
     },
     {

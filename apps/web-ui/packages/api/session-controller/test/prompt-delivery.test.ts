@@ -1,6 +1,7 @@
 import type { AttachmentId, ImageAttachmentRef } from "@deepseek-ai/dsh-attachment";
-import { WEB_ACTIVE_TURN_PROJECTION } from "@codexhost/shared-contracts";
+import { WEB_ACTIVE_TURN_PROJECTION } from "@codexhost/shared-contracts/constants";
 import { SessionId, SessionSeq } from "@deepseek-ai/dsh-session/types";
+import { carrierFailure } from "@deepseek-ai/dsh-api-gateway/client";
 import { RemoteError } from "@deepseek-ai/dsh-typert-protocol";
 import { LlmAttemptId, MessageId } from "@deepseek-ai/dsh-llm/brand";
 import { expect, it, vi } from "vitest";
@@ -12,6 +13,7 @@ import { Session } from "../src/client/sessions/session.ts";
 // The browser export is a loader bundle. Load the same Gateway source in Node.
 vi.mock("@deepseek-ai/dsh-api-gateway/client", () => import("../../gateway/src/client/index.ts"));
 
+const lostReply = carrierFailure("session/prompt", new Error("HTTP 503")).error;
 const sessionId = SessionId("thread");
 const text = "Steer the visible Turn";
 const content = [{ type: "text" as const, text }];
@@ -124,7 +126,11 @@ it("routes an in-flight prompt rejection to its canonical echo", async () => {
   await canonical.dispose();
 });
 
-it("retires a transferred echo once when the canonical history already contains its message", async () => {
+it.each([
+  new RemoteError("remote/outcome-unknown", "Disconnected", {}),
+  lostReply,
+  new RemoteError("host/rejected", "Timeout", { hostCode: -32093 }),
+])("retires a transferred echo once when history confirms the send before %s", async (error) => {
   const { session: draft, prompt } = fixture(SessionId("draft-thread"));
   const { session: canonical } = fixture(SessionId("canonical-thread"));
   let complete!: (value: Awaited<ReturnType<typeof prompt>>) => void;
@@ -166,12 +172,44 @@ it("retires a transferred echo once when the canonical history already contains 
   await vi.waitFor(() => expect(canonical.getSnapshot().pendingSubmissions).toEqual([]));
   expect(retired).toEqual([{ reason: "observed", attachments: [] }]);
   canonical.eventSource.replace([], false);
-  complete({ ok: false, error: new RemoteError("remote/outcome-unknown", "Disconnected", {}) });
+  complete({ ok: false, error });
   await expect(sending).resolves.toEqual({ ok: true, value: { accepted: true } });
   expect(canonical.getSnapshot().promptError).toBeNull();
   submission.abandon();
   await canonical.dispose();
   expect(retired).toHaveLength(1);
+});
+
+it.each([
+  [lostReply, true],
+  [new RemoteError("host/rejected", "Timeout", { hostCode: -32093 }), true],
+  [new RemoteError("host/rejected", "Unavailable", { hostCode: -32090 }), true],
+  [new RemoteError("host/rejected", "Busy", { hostCode: -32072 }), false],
+  [new RemoteError("gateway/internal", "Dispatch failed", {}), false],
+] as const)("reconciles only uncertain sends for %s", async (error, uncertain) => {
+  const { session, projections, prompt } = fixture();
+  const submission = session.beginSubmission({ mode: "queue", text, attachments: [] });
+  prompt.mockResolvedValue({ ok: false, error });
+  await session.prompt(content, "queue", undefined, submission.requestId);
+
+  const receipt = (rpcId: string, seq: number) =>
+    projections.apply(
+      "inbox",
+      {
+        "next-turn": [
+          { id: MessageId("queued"), role: "user", content, source: { kind: "user", rpcId } },
+        ],
+        "next-step": [],
+      },
+      SessionSeq(seq),
+    );
+  receipt("another-send", 1);
+  await Promise.resolve();
+  expect(session.getSnapshot().promptError?.error).toBe(error);
+  receipt(submission.requestId, 2);
+  await Promise.resolve();
+  expect(session.getSnapshot().promptError?.error).toBe(uncertain ? undefined : error);
+  await session.dispose();
 });
 
 it("preserves the remote delivery fields in the strict prompt wire codecs", () => {
@@ -465,4 +503,305 @@ it("does not notify SessionSnapshot subscribers on assistant live-chunk frames w
   } finally {
     await session.dispose();
   }
+});
+
+it("skips redundant eventSource.replace on 0-delta resume opening while finishing openState and projections", async () => {
+  const cachedRecord = {
+    type: "event" as const,
+    event: {
+      seq: 0,
+      time: 1,
+      type: "user/message",
+      data: {
+        id: MessageId("m0"),
+        source: { kind: "user" },
+        content: [{ type: "text", text: "hi" }],
+      },
+    },
+  };
+  let followCalls = 0;
+  const session = new Session(
+    sessionId,
+    {
+      session: {
+        follow: async function* (_req: unknown, signal: AbortSignal) {
+          followCalls += 1;
+          yield {
+            type: "snapshot",
+            epoch: "epoch-1",
+            resumedAfter: 0,
+            cursor: 0,
+            records: [],
+            hasMore: false,
+            header: {
+              version: 4,
+              id: sessionId,
+              createdAt: 1,
+              cwd: "/tmp/ws",
+              isSeeded: false,
+              agentPreset: "standard",
+            },
+            projections: { asOfSeq: 0, values: { title: "Resumed Title" } },
+            assistantStream: { revision: 0 },
+          };
+          await new Promise<void>((resolve) => {
+            if (signal.aborted) resolve();
+            else signal.addEventListener("abort", () => resolve(), { once: true });
+          });
+        },
+        events: vi.fn(),
+        prompt: vi.fn(),
+      },
+      $stream: ({ open }: { open: (signal: AbortSignal) => AsyncIterable<unknown> }) => {
+        const controller = new AbortController();
+        return {
+          signal: controller.signal,
+          restart: () => {},
+          dispose: async () => {
+            controller.abort();
+          },
+          [Symbol.asyncIterator]: async function* () {
+            for await (const value of open(controller.signal)) {
+              yield { generation: 1, signal: controller.signal, value, accept: () => {} };
+            }
+          },
+        };
+      },
+    } as unknown as SessionRemotes,
+    {
+      projections: new ProjectionValueStore(),
+      cachedView: {
+        entries: [cachedRecord as never],
+        hasMore: false,
+        baseSeq: 0 as never,
+        projections: {},
+        journal: {
+          epoch: "epoch-1",
+          cursor: 0,
+          records: [cachedRecord as never],
+          hasMore: false,
+        },
+      },
+    },
+  );
+  try {
+    const revBefore = session.eventSource.getSnapshot().revision;
+    const eventListener = vi.fn();
+    const stop = session.eventSource.subscribe(eventListener);
+
+    await session.open();
+
+    expect(followCalls).toBe(1);
+    expect(session.getSnapshot().openState).toBe("open");
+    expect(session.projections.get("title")).toBe("Resumed Title");
+    // 0-delta resume must keep the pre-populated eventSource window untouched (no second replaceWindow).
+    expect(session.eventSource.getSnapshot().revision).toBe(revBefore);
+    expect(eventListener).not.toHaveBeenCalled();
+    stop();
+  } finally {
+    await session.dispose();
+  }
+});
+
+it("still replaces eventSource on 0-delta resume when transient assistant chunks remain from a prior attempt", async () => {
+  const cachedRecord = {
+    type: "event" as const,
+    event: {
+      seq: 0,
+      time: 1,
+      type: "user/message",
+      data: {
+        id: MessageId("m0"),
+        source: { kind: "user" },
+        content: [{ type: "text", text: "hi" }],
+      },
+    },
+  };
+  let attempt = 0;
+  let restartStream: (() => void) | undefined;
+  const session = new Session(
+    sessionId,
+    {
+      session: {
+        follow: async function* (_req: unknown, signal: AbortSignal) {
+          attempt += 1;
+          yield {
+            type: "snapshot",
+            epoch: "epoch-1",
+            resumedAfter: 0,
+            cursor: 0,
+            records: [],
+            hasMore: false,
+            header: {
+              version: 4,
+              id: sessionId,
+              createdAt: 1,
+              cwd: "/tmp/ws",
+              isSeeded: false,
+              agentPreset: "standard",
+            },
+            projections: { asOfSeq: 0, values: { title: "Transient Title" } },
+            assistantStream: { revision: attempt },
+          };
+          if (attempt === 1) {
+            yield {
+              type: "assistant-stream",
+              frame: {
+                type: "start",
+                revision: 2,
+                attemptId: "attempt-1",
+                startedAfterSeq: 0,
+                turn: 1,
+                step: 1,
+              },
+            };
+            yield {
+              type: "assistant-stream",
+              frame: {
+                type: "chunk",
+                revision: 3,
+                attemptId: "attempt-1",
+                index: 0,
+                time: 2,
+                chunk: { type: "text-delta", text: "partial" },
+              },
+            };
+          }
+          await new Promise<void>((resolve) => {
+            if (signal.aborted) resolve();
+            else signal.addEventListener("abort", () => resolve(), { once: true });
+          });
+        },
+        events: vi.fn(),
+        prompt: vi.fn(),
+      },
+      $stream: ({ open }: { open: (signal: AbortSignal) => AsyncIterable<unknown> }) => {
+        let controller = new AbortController();
+        let disposed = false;
+        let wake: (() => void) | undefined;
+        restartStream = () => {
+          controller.abort();
+          controller = new AbortController();
+          wake?.();
+        };
+        return {
+          get signal() {
+            return controller.signal;
+          },
+          restart: () => restartStream?.(),
+          dispose: async () => {
+            disposed = true;
+            controller.abort();
+            wake?.();
+          },
+          [Symbol.asyncIterator]: async function* () {
+            let generation = 0;
+            while (!disposed) {
+              generation += 1;
+              const current = controller;
+              for await (const value of open(current.signal)) {
+                yield { generation, signal: current.signal, value, accept: () => {} };
+              }
+              if (disposed) break;
+              if (current === controller) {
+                await new Promise<void>((resolve) => {
+                  wake = resolve;
+                });
+              }
+            }
+          },
+        };
+      },
+    } as unknown as SessionRemotes,
+    {
+      projections: new ProjectionValueStore(),
+      cachedView: {
+        entries: [cachedRecord as never],
+        hasMore: false,
+        baseSeq: 0 as never,
+        projections: {},
+        journal: {
+          epoch: "epoch-1",
+          cursor: 0,
+          records: [cachedRecord as never],
+          hasMore: false,
+        },
+      },
+    },
+  );
+  try {
+    await session.open();
+    // Wait until the live transient chunk from attempt-1 lands in eventSource.
+    await vi.waitFor(() => {
+      expect(session.eventSource.getSnapshot().entries.some((e) => e.type === "transient")).toBe(
+        true,
+      );
+    });
+    // Trigger a 0-delta resume with no activeAttempt: stale transient rows must be cleared.
+    restartStream?.();
+    await vi.waitFor(() => {
+      expect(attempt).toBe(2);
+      expect(session.eventSource.getSnapshot().entries.some((e) => e.type === "transient")).toBe(
+        false,
+      );
+    });
+    expect(session.eventSource.getSnapshot().entries).toHaveLength(1);
+  } finally {
+    await session.dispose();
+  }
+});
+
+it("suppresses promptError when options.suppressError returns true, while still retiring the failed echo and forwarding across handoff", async () => {
+  const { session: draft, prompt: draftPrompt } = fixture(SessionId("draft-suppress"));
+  const { session: canonical, prompt: canonicalPrompt } = fixture(SessionId("canonical-suppress"));
+  const fileNotStaged = new RemoteError(
+    "session/attachment-invalid",
+    "File was not uploaded for this session.",
+    { reason: "FILE_NOT_STAGED" },
+  );
+  canonicalPrompt
+    .mockResolvedValueOnce({ ok: false, error: fileNotStaged })
+    .mockResolvedValueOnce({ ok: false, error: fileNotStaged });
+  draftPrompt.mockResolvedValueOnce({ ok: false, error: fileNotStaged });
+
+  const retired: unknown[] = [];
+  const first = canonical.beginSubmission({
+    mode: "queue",
+    text,
+    attachments: [],
+    onRetire: (result) => retired.push(result),
+  });
+  const firstResult = await canonical.prompt(content, "queue", undefined, first.requestId, {
+    suppressError: (error) =>
+      error.code === "session/attachment-invalid" && error.details.reason === "FILE_NOT_STAGED",
+  });
+  expect(firstResult.ok).toBe(false);
+  expect(canonical.getSnapshot().pendingSubmissions).toEqual([]);
+  expect(retired).toEqual([{ reason: "failed" }]);
+  expect(canonical.getSnapshot().promptError).toBeNull();
+
+  // When suppressError returns false, promptError is populated normally.
+  const second = canonical.beginSubmission({ mode: "queue", text, attachments: [] });
+  await canonical.prompt(content, "queue", undefined, second.requestId, {
+    suppressError: () => false,
+  });
+  expect(canonical.getSnapshot().promptError).toMatchObject({
+    op: "send",
+    requestId: second.requestId,
+    error: { code: "session/attachment-invalid", details: { reason: "FILE_NOT_STAGED" } },
+  });
+
+  // Handoff forwards options.suppressError to the canonical target.
+  canonicalPrompt.mockResolvedValueOnce({ ok: false, error: fileNotStaged });
+  const handed = draft.beginSubmission({ mode: "queue", text, attachments: [] });
+  draft.handoffSubmissions(canonical);
+  await draft.prompt(content, "queue", undefined, handed.requestId, {
+    suppressError: (error) =>
+      error.code === "session/attachment-invalid" && error.details.reason === "FILE_NOT_STAGED",
+  });
+  expect(canonical.getSnapshot().promptError).toBeNull();
+  expect(draftPrompt).not.toHaveBeenCalled();
+
+  await draft.dispose();
+  await canonical.dispose();
 });

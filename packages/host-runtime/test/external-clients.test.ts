@@ -185,18 +185,21 @@ describe("external clients", () => {
     const watch = vi.fn(async () => ({}));
     const route = externalClientRouter({
       api: api as unknown as DelegationControlApi,
-      watchApi: { watch, watches: vi.fn() } as never,
+      watchApi: { watch, watches: vi.fn(), mail: vi.fn() } as never,
     });
     const call = { client: "script", scope: "dispatch" } as Parameters<typeof route>[0];
 
     await route(call, "/v1/delegate/start", { harness: "pi", cwd: "/work", task: "go" });
     expect(api.start).toHaveBeenCalledWith(expect.objectContaining({ harnessId: "pi" }));
     expect(api.start.mock.calls[0]?.[0]).not.toHaveProperty("harness");
+    await route(call, "/v1/delegate/start", { roleSlug: "reviewer", cwd: "/work", task: "go" });
+    expect(api.start).toHaveBeenLastCalledWith(expect.objectContaining({ roleSlug: "reviewer" }));
+    expect(api.start.mock.calls[1]?.[0]).not.toHaveProperty("harnessId");
     await expect(
       route(call, "/v1/delegate/start", { cwd: "/work", task: "go" }),
     ).rejects.toMatchObject({
       code: "INVALID_ARGUMENT",
-      message: "harnessId is required",
+      message: "harnessId or roleSlug is required",
     });
     await expect(
       route(call, "/v1/delegate/start", { harness: "pi", harnessId: "codex", task: "go" }),
@@ -208,7 +211,7 @@ describe("external clients", () => {
       code: "INVALID_ARGUMENT",
       message: "harnessId must be a non-empty string",
     });
-    expect(api.start).toHaveBeenCalledTimes(1);
+    expect(api.start).toHaveBeenCalledTimes(2);
 
     await route(call, "/v1/thread/read", { threadId: "t" });
     expect(api.read).toHaveBeenCalledWith({ threadId: "t", view: "result" });
@@ -371,6 +374,45 @@ describe("external clients", () => {
       ["/v1/thread/watches", {}],
     ] as const)
       await expect(route(reader, path_, { ...body })).resolves.toEqual({});
+  });
+
+  it("lets a read client observe Accounts but not recycle idle Sessions", async () => {
+    let recycled = 0;
+    const route = externalClientRouter({
+      api: {
+        listHarnessAccounts: async () => ({ accounts: [] }),
+        recycleHarness: async () => {
+          recycled += 1;
+          return {
+            released: [],
+            skipped: [],
+            prewarmsDiscarded: [],
+            prewarmsSkipped: [],
+            harnesses: [],
+          };
+        },
+      } as unknown as DelegationControlApi,
+    });
+    const reader = { client: "reader", scope: "read" } as Parameters<typeof route>[0];
+    const dispatcher = { client: "writer", scope: "dispatch" } as Parameters<typeof route>[0];
+
+    // Reading Accounts is observation, including the forced refresh behind `refresh: true`.
+    await expect(
+      route(reader, "/v1/harness/accounts", { harnessId: "pi", refresh: true }),
+    ).resolves.toEqual({ accounts: [] });
+
+    // Recycling closes Threads, so a read client is refused before the Runtime acts on it.
+    await expect(route(reader, "/v1/harness/recycle", { harnessId: "pi" })).rejects.toMatchObject({
+      code: "FORBIDDEN",
+      message: "Client 'reader' has read scope and cannot use /v1/harness/recycle",
+    });
+    expect(recycled).toBe(0);
+
+    await expect(
+      route(dispatcher, "/v1/harness/recycle", { harnessId: "pi" }),
+    ).resolves.toMatchObject({ harnesses: [] });
+    await expect(route(dispatcher, "/v1/harness/accounts", {})).resolves.toEqual({ accounts: [] });
+    expect(recycled).toBe(1);
   });
 
   it("prefers the Host parameters when both are present", async () => {

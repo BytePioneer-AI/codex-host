@@ -108,6 +108,7 @@ export interface TurnProcessChatData {
   readonly processStartSeq: number;
   readonly answerAnchorSeq: number | null;
   readonly answerStep: number | null;
+  readonly answerSteps: readonly number[];
   readonly inlineReasoning: boolean;
   readonly messageCount: number;
   readonly toolCallCount: number;

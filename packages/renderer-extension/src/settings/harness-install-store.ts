@@ -44,10 +44,22 @@ function createStore(diagnostics: RendererConnectionDiagnostics) {
       notify();
       let failure: string | undefined;
       try {
-        await diagnostics.installation(host, agent, "install");
+        const installedState = await diagnostics.installation(host, agent, "install");
+        if (host === "local") {
+          const pluginName = diagnostics
+            .snapshot()
+            .hosts.find((candidate) => candidate.hostId === host)
+            ?.agents.find((candidate) => candidate.agent === agent)?.plugin?.name;
+          diagnostics.installationCache?.setHarness(agent, installedState, {
+            ...(pluginName ? { pluginName } : {}),
+          });
+        }
         states.set(id, { status: "checking" });
         notify();
       } catch (error) {
+        if (host === "local") {
+          diagnostics.installationCache?.invalidateHarness(agent);
+        }
         failure = errorMessage(error);
       }
       // A failed installer may still have written a usable CLI; never assume it

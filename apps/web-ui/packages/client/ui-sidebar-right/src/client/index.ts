@@ -27,9 +27,10 @@ import type { Context as ClientContext } from "@deepseek-ai/cordis";
 import type {} from "@deepseek-ai/dsh-client-resources/client";
 import type {} from "@deepseek-ai/dsh-client-ui-renderer/client";
 import type {} from "@deepseek-ai/dsh-client-ui-session/client";
-import type { ILayout } from "@deepseek-ai/dsh-client-ui-layout/client";
+import type { ILayout, MainPanelId } from "@deepseek-ai/dsh-client-ui-layout/client";
 import type {} from "@deepseek-ai/dsh-client-ui-layout/client";
-import type {} from "@deepseek-ai/dsh-client-ui-conversation/client";
+import { createSnapshotStore, type ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
+import type { SplitWorkspaceSummary } from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type {} from "./contract/slots.ts";
 import { GuideBody, type GuideInjected } from "./tabs/guide/GuideBody.tsx";
@@ -39,7 +40,16 @@ import { RightbarSeat, type SidebarRightInjected } from "./shell/SidebarRight.ts
 import { closeWithPaneFocus, openWithPaneFocus } from "./shell/close-focus.ts";
 import { RightbarRoot, type RightbarRootInjected } from "./shell/RightbarRoot.tsx";
 import { SidebarSessionViews } from "./session-views.ts";
-import { createSidebarRightController, type SidebarRightController } from "./service.ts";
+import {
+  createSidebarRightController,
+  type SidebarRightController,
+  type SidebarRightSurfaceStore,
+} from "./service.ts";
+import {
+  EMPTY_SPLIT_WORKSPACE,
+  planSplitPaneRightbarToggle,
+  SplitSidebarContinuity,
+} from "./split-sidebar-model.ts";
 import { SidebarRightTabRegistry } from "./tab-registry.ts";
 import { createSidebarRightStore } from "./stores.ts";
 import { en, zh } from "./locales.ts";
@@ -81,6 +91,7 @@ export type {
   SidebarRightTabNavigation,
   SidebarRightTabPlacement,
   SidebarRightGuideEntryOwnerProps,
+  SidebarRightStripActionOwnerProps,
 } from "./contract/slots.ts";
 export type {
   SidebarRightNavigationParams,
@@ -143,19 +154,52 @@ export function apply(ctx: ClientContext): void {
   const t = ctx.locale.bind(NS);
   const tabs = new SidebarRightTabRegistry(ctx);
   const views = new SidebarSessionViews(ctx.sessions);
-  ctx.effect(() => {
-    const current = ctx.uiSession.adapter.current;
-    const sync = (): void => {
-      views.select(current.getSnapshot().key as SessionId | undefined);
-    };
-    const unsubscribe = current.subscribe(sync);
-    sync();
-    return () => {
-      unsubscribe();
-      views.dispose();
-    };
-  }, "ui-sidebar-right: retained Session views");
   const layout: ILayout = ctx.layout;
+  const conversationSplitWorkspace =
+    createSnapshotStore<SplitWorkspaceSummary>(EMPTY_SPLIT_WORKSPACE);
+  // Only expose split panes to the rightbar seat while the conversation fills the
+  // main column, so an open single-chat split never forces a panel's rightbar
+  // (e.g. Group Chat) into overlay mode.
+  const rightbarSplitWorkspace = createSnapshotStore<SplitWorkspaceSummary>(EMPTY_SPLIT_WORKSPACE);
+  const syncRightbarSplitWorkspace = (): void => {
+    const next =
+      layout.panelInfo.getSnapshot().activePanelId === null
+        ? conversationSplitWorkspace.getSnapshot()
+        : EMPTY_SPLIT_WORKSPACE;
+    if (rightbarSplitWorkspace.getSnapshot() !== next) {
+      rightbarSplitWorkspace.set(next);
+    }
+  };
+  const surfaceStores = new Map<SessionId, SidebarRightSurfaceStore>();
+  const splitContinuity = new SplitSidebarContinuity();
+  const focusSplitSession = (sessionId: SessionId): void => {
+    ctx.get("conversation")?.focusSplitSession?.(sessionId);
+  };
+
+  ctx.inject(["conversation"], (scope) => {
+    scope.effect(() => {
+      const source = scope.conversation.splitWorkspace;
+      if (source === undefined) {
+        conversationSplitWorkspace.set(EMPTY_SPLIT_WORKSPACE);
+        syncRightbarSplitWorkspace();
+        return;
+      }
+      const syncSplit = (): void => {
+        conversationSplitWorkspace.set(source.getSnapshot());
+        syncRightbarSplitWorkspace();
+      };
+      const unsubscribe = source.subscribe(syncSplit);
+      syncSplit();
+      return () => {
+        unsubscribe();
+        conversationSplitWorkspace.set(EMPTY_SPLIT_WORKSPACE);
+        syncRightbarSplitWorkspace();
+      };
+    }, "ui-sidebar-right: split workspace observer");
+  });
+
+  const panelSessions = new Map<MainPanelId, ObservableSnapshot<SessionId | undefined>>();
+  let syncSelection: () => void = () => {};
   // The automatic fullscreen rule as the seats last rendered it: the frame
   // hands them its width as owner props, and every seat reports the same rule.
   let autoFullscreen = false;
@@ -172,26 +216,88 @@ export function apply(ctx: ClientContext): void {
       closeWithFocus: (sessionId, paneId, close) => {
         closeWithPaneFocus(document, sessionId, paneId, close);
       },
+      registerPanelSession: (panelId, session) => {
+        panelSessions.set(panelId, session);
+        const notifyIfActive = (): void => {
+          if (layout.panelInfo.getSnapshot().activePanelId === panelId) {
+            syncSelection();
+          }
+        };
+        const unsubscribe = session.subscribe(notifyIfActive);
+        notifyIfActive();
+        return () => {
+          unsubscribe();
+          if (panelSessions.get(panelId) === session) panelSessions.delete(panelId);
+          notifyIfActive();
+        };
+      },
     },
   );
-  // The Session on screen: the selected one while the Conversation fills the
-  // main column. Both sources notify before React renders their change, so the
-  // service names the arriving Session before any component of that commit
-  // reads it, and its seat mints the Session's store in the same render.
+  // The Session on screen: the selected Session while the Conversation fills the
+  // main column, or a registered main panel's backing Session (e.g. Group Chat).
+  // Both sources notify before React renders their change, so the service names
+  // the arriving Session before any component of that commit reads it, and its
+  // seat mints the Session's store in the same render.
   ctx.effect(() => {
-    const sync = (): void => {
-      const selected = views.source.getSnapshot().find((view) => view.selected);
-      show(layout.panelInfo.getSnapshot().activePanelId === null ? selected?.sessionId : undefined);
+    const current = ctx.uiSession.adapter.current;
+    const applyExpanded = (sessionId: SessionId, expanded: boolean): boolean => {
+      const instance = surfaceStores.get(sessionId);
+      if (instance === undefined) return false;
+      if ((instance.getSnapshot().bySession[sessionId]?.layout.expanded ?? false) !== expanded) {
+        instance.actions.setExpanded(sessionId, expanded);
+      }
+      return true;
     };
-    const unsubscribeViews = views.source.subscribe(sync);
+    const sync = (): void => {
+      syncRightbarSplitWorkspace();
+      const activePanelId = layout.panelInfo.getSnapshot().activePanelId;
+      const singleSession = current.getSnapshot().key as SessionId | undefined;
+      if (activePanelId === null) {
+        const isSplit = conversationSplitWorkspace.getSnapshot().panes.length >= 2;
+        const isPreviousExpanded = controller.isExpanded();
+        splitContinuity.onSessionChange({
+          nextSessionId: singleSession,
+          isSplit,
+          isPreviousExpanded,
+          applyExpanded,
+        });
+        views.select(singleSession);
+        show(singleSession);
+        return;
+      }
+      // Leaving the conversation view resets split-pane continuity so a panel's
+      // right-sidebar state never leaks into split conversation panes (or vice versa).
+      splitContinuity.onSessionChange({
+        nextSessionId: undefined,
+        isSplit: false,
+        isPreviousExpanded: false,
+        applyExpanded,
+      });
+      const panelSession = panelSessions.get(activePanelId)?.getSnapshot();
+      if (panelSession !== undefined) {
+        try {
+          views.select(panelSession);
+          show(panelSession);
+          return;
+        } catch (error) {
+          console.error("Right sidebar panel session selection failed:", error);
+        }
+      }
+      views.select(singleSession);
+      show(undefined);
+    };
+    syncSelection = sync;
+    const unsubscribeCurrent = current.subscribe(sync);
     const unsubscribePanel = layout.panelInfo.subscribe(sync);
     sync();
     return () => {
-      unsubscribeViews();
+      syncSelection = () => {};
+      unsubscribeCurrent();
       unsubscribePanel();
       show(undefined);
+      views.dispose();
     };
-  }, "ui-sidebar-right: on-screen Session");
+  }, "ui-sidebar-right: on-screen Session and retained views");
   const disposeRegistry = ctx.reflect.provide("sidebarRightTabs", tabs);
   const disposeService = ctx.reflect.provide("sidebarRight", controller);
   // Registered first, so it tears down last: the faces outlive every seat and
@@ -231,6 +337,14 @@ export function apply(ctx: ClientContext): void {
         const instance = handle.create(scopeKey);
         if (scopeKey !== undefined) {
           const sessionId = scopeKey as SessionId;
+          surfaceStores.set(sessionId, instance);
+          splitContinuity.onStoreAdopted(sessionId, (expanded) => {
+            if (
+              (instance.getSnapshot().bySession[sessionId]?.layout.expanded ?? false) !== expanded
+            ) {
+              instance.actions.setExpanded(sessionId, expanded);
+            }
+          });
           adoptions.get(sessionId)?.();
           adoptions.set(sessionId, adopt(sessionId, instance));
         }
@@ -238,16 +352,22 @@ export function apply(ctx: ClientContext): void {
           ...instance,
           clearPersisted() {
             instance.clearPersisted();
-            if (scopeKey !== undefined) forget(scopeKey as SessionId);
+            if (scopeKey !== undefined) {
+              const sessionId = scopeKey as SessionId;
+              if (surfaceStores.get(sessionId) === instance) surfaceStores.delete(sessionId);
+              forget(sessionId);
+            }
           },
         };
       },
     };
+    const rightbarShown = createSnapshotStore<boolean>(false);
     const injected: Omit<
       SidebarRightInjected,
       "keyedHooks" | "occurrence" | "closeTab" | "measureRoom"
     > = {
       syncPresentation({ shown, track, fullscreen }) {
+        rightbarShown.set(shown);
         if (shown) layout.openRightbar(track, fullscreen);
         else layout.closeRightbar();
       },
@@ -264,12 +384,14 @@ export function apply(ctx: ClientContext): void {
       openTab: (kind, options) => {
         controller.openTab(kind, options);
       },
+      isRightbarCurrentlyShown: () => rightbarShown.getSnapshot(),
       hooks: {
         shortcuts: ctx.shortcuts.catalog,
         tabTypes: {
           subscribe: (listener) => tabs.subscribe(listener),
           getSnapshot: () => tabs.entries(),
         },
+        splitWorkspace: rightbarSplitWorkspace,
       },
     };
 
@@ -280,8 +402,9 @@ export function apply(ctx: ClientContext): void {
           name: "rightbar",
           children: { "rightbar.session": { kind: "single", scope: "session" } },
           inject: (): RightbarRootInjected => ({
-            hooks: { views: views.source },
+            hooks: { views: views.source, mounted: controller.mounted },
             mountView: (reference) => views.mount(reference),
+            isViewAlive: (reference) => views.isAlive(reference),
             setExpandedFromSwipe: (sessionId, expanded) => {
               if (
                 controller.commandTarget(null)?.sessionId === sessionId &&
@@ -309,6 +432,7 @@ export function apply(ctx: ClientContext): void {
               inject: { hooks: { tabInfo: tabInfoFactory } },
             },
             "sidebar.right.tab.menu.item": { kind: "list", scope: "session" },
+            "sidebar.right.strip.action": { kind: "list", scope: "session" },
           },
           store,
           inject: (sessionId): SidebarRightInjected => ({
@@ -343,7 +467,32 @@ export function apply(ctx: ClientContext): void {
           name: "conversation.session.header.corner",
           locale: NS,
           store,
-          inject: () => ({ hooks: { shortcuts: ctx.shortcuts.catalog } }),
+          inject: () => ({
+            hooks: {
+              shortcuts: ctx.shortcuts.catalog,
+              splitWorkspace: conversationSplitWorkspace,
+              rightbarShown,
+            },
+            toggleSplitPaneRightbar: (targetSessionId: SessionId) => {
+              const plan = planSplitPaneRightbarToggle({
+                targetSessionId,
+                mountedSessionId: controller.mounted.getSnapshot(),
+                rightbarShown: rightbarShown.getSnapshot(),
+              });
+              if (plan.kind === "collapse") {
+                splitContinuity.noteManualExpandedChange(targetSessionId, false);
+                if (controller.isExpanded()) controller.toggleExpanded();
+                return;
+              }
+              splitContinuity.noteManualExpandedChange(targetSessionId, true);
+              if (plan.kind === "expand-mounted") {
+                if (!controller.isExpanded()) controller.toggleExpanded();
+                return;
+              }
+              splitContinuity.requestExpandSession(plan.sessionId);
+              focusSplitSession(plan.sessionId);
+            },
+          }),
         },
         ExpandButton,
       ),
@@ -392,6 +541,7 @@ export function apply(ctx: ClientContext): void {
       for (const dispose of disposeTypes.reverse()) dispose();
       for (const release of adoptions.values()) release();
       adoptions.clear();
+      surfaceStores.clear();
     };
   }, "ui-sidebar-right: seats and shipped tab type");
 }

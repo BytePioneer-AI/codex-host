@@ -30,6 +30,51 @@ export function createMacosShellInfoPlist(version) {
 <dict>
   <key>CFBundleDisplayName</key>
   <string>CodexHost</string>
+  <key>CFBundleAllowMixedLocalizations</key>
+  <true/>
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>ar</string>
+    <string>ca</string>
+    <string>cs</string>
+    <string>da</string>
+    <string>de</string>
+    <string>el</string>
+    <string>en</string>
+    <string>en-AU</string>
+    <string>en-GB</string>
+    <string>es</string>
+    <string>es-419</string>
+    <string>fi</string>
+    <string>fr</string>
+    <string>fr-CA</string>
+    <string>he</string>
+    <string>hi</string>
+    <string>hr</string>
+    <string>hu</string>
+    <string>id</string>
+    <string>it</string>
+    <string>ja</string>
+    <string>ko</string>
+    <string>ms</string>
+    <string>nl</string>
+    <string>no</string>
+    <string>pl</string>
+    <string>pt</string>
+    <string>pt-PT</string>
+    <string>ro</string>
+    <string>ru</string>
+    <string>sk</string>
+    <string>sl</string>
+    <string>sv</string>
+    <string>th</string>
+    <string>tr</string>
+    <string>uk</string>
+    <string>vi</string>
+    <string>zh-Hans</string>
+    <string>zh-Hant</string>
+    <string>zh-HK</string>
+  </array>
   <key>CFBundleExecutable</key>
   <string>CodexHost</string>
   <key>CFBundleIconFile</key>

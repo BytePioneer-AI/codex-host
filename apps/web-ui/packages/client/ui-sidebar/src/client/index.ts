@@ -3,15 +3,28 @@ import type {} from "@deepseek-ai/dsh-client-product-analytics/client";
 import type { Context as ClientContext } from "@deepseek-ai/cordis";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import { resolveSlotLabel } from "@deepseek-ai/dsh-client-ui-slots";
-import type { MainPanelId } from "@deepseek-ai/dsh-client-ui-layout/client";
 // Type-only: pulls the locale plugin's Context merge (ctx.locale).
 import type {} from "@deepseek-ai/dsh-client-locale/client";
 // Type-only: pulls the SlotRegistry service merge (ctx.slots).
 import type {} from "@deepseek-ai/dsh-client-ui-renderer/client";
 // Type-only: pulls the Session root standard-props merge.
 import type {} from "@deepseek-ai/dsh-client-ui-session/client";
-import type { SidebarPanelMetadata, SidebarRootInjected } from "./contract/slots.ts";
+// Type-only: pulls the `settings.general.item` slot declaration.
+import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
+import type {
+  SidebarNavigationEntry,
+  SidebarPanelMetadata,
+  SidebarRootInjected,
+} from "./contract/slots.ts";
 import { HeaderLeadingControls } from "./HeaderLeadingControls.tsx";
+import {
+  createNavigationVisibilityStore,
+  HIDDEN_ENTRIES_STORAGE_KEY,
+} from "./NavigationVisibility.tsx";
+import {
+  NavigationVisibilityRow,
+  type NavigationVisibilityRowInjected,
+} from "./NavigationVisibilityRow.tsx";
 import { SidebarRoot } from "./SidebarRoot.tsx";
 import { en, zh, type SidebarKey } from "./locales.ts";
 
@@ -19,6 +32,7 @@ export type {
   SidebarBrandMarkOwnerProps,
   SidebarBrandNameOwnerProps,
   SidebarFooterActionOwnerProps,
+  SidebarNavigationEntry,
   SidebarPanelIconOwnerProps,
   SidebarPanelMetadata,
   SidebarPrimaryActionOwnerProps,
@@ -52,36 +66,55 @@ export const inject = ["slots", "layout", "uiWorkspace", "locale", "shortcuts"];
 export function apply(ctx: ClientContext): void {
   const workspaceNavigation = ctx.get("uiWorkspace") as unknown as WorkspaceNavigation;
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), "ui-sidebar: dictionaries");
-  const panels = createSnapshotStore<readonly SidebarPanelMetadata[]>([]);
-  const syncPanels = (): void => {
-    const next = ctx.slots
-      .entriesOfSlot("sidebar.panellist")
-      .map(({ options }) => {
-        // The list registration requires an id; StoredEntry erases the slot kind.
-        const id = options.id as MainPanelId;
-        return { id, order: options.order ?? 0, label: resolveSlotLabel(options.label) ?? id };
-      })
-      .sort((a, b) => a.order - b.order);
-    const previous = panels.getSnapshot();
-    if (
-      previous.length === next.length &&
-      previous.every((panel, index) => {
-        const candidate = next[index] as SidebarPanelMetadata;
-        return (
-          panel.id === candidate.id &&
-          panel.order === candidate.order &&
-          panel.label === candidate.label
-        );
-      })
-    )
-      return;
-    panels.set(next);
+  // Both navigation lists mirror their slot registrations as id/order/label
+  // snapshots: panel rows render from it, and the visibility menu lists both.
+  const mirrorEntries = <T extends SidebarNavigationEntry>(
+    slot: "sidebar.panellist" | "sidebar.primary.action",
+  ) => {
+    const store = createSnapshotStore<readonly T[]>([]);
+    const sync = (): void => {
+      const next = ctx.slots
+        .entriesOfSlot(slot)
+        .map(({ options }) => {
+          // The list registration requires an id; StoredEntry erases the slot kind.
+          const id = options.id as string;
+          return { id, order: options.order ?? 0, label: resolveSlotLabel(options.label) ?? id };
+        })
+        // Panel ids are MainPanelId brands at registration; the store only re-labels them.
+        .sort((a, b) => a.order - b.order) as unknown as readonly T[];
+      const previous = store.getSnapshot();
+      if (
+        previous.length === next.length &&
+        previous.every((entry, index) => {
+          const candidate = next[index] as T;
+          return (
+            entry.id === candidate.id &&
+            entry.order === candidate.order &&
+            entry.label === candidate.label
+          );
+        })
+      )
+        return;
+      store.set(next);
+    };
+    ctx.effect(() => ctx.slots.subscribe(slot, sync), `ui-sidebar: ${slot} entries`);
+    ctx.effect(() => ctx.locale.subscribe(sync), `ui-sidebar: ${slot} labels`);
+    return { store, sync };
   };
-  ctx.effect(
-    () => ctx.slots.subscribe("sidebar.panellist", syncPanels),
-    "ui-sidebar: panel entries",
-  );
-  ctx.effect(() => ctx.locale.subscribe(syncPanels), "ui-sidebar: panel labels");
+  const panels = mirrorEntries<SidebarPanelMetadata>("sidebar.panellist");
+  const primaryActions = mirrorEntries<SidebarNavigationEntry>("sidebar.primary.action");
+  const visibility = createNavigationVisibilityStore();
+  ctx.effect(() => {
+    const onStorage = (event: StorageEvent): void => {
+      if (event.key === null || event.key === HIDDEN_ENTRIES_STORAGE_KEY) {
+        visibility.syncFromStorage();
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+    };
+  }, "ui-sidebar: navigation visibility storage sync");
 
   const injectProps = (): SidebarRootInjected => ({
     // The shell's New Session button rides the Workspace UI's shared action
@@ -99,8 +132,34 @@ export function apply(ctx: ClientContext): void {
           ?.track("sidebar_menu_click", { menu_name: id === "plugins" ? "plugin" : "cron" });
       ctx.layout.selectPanel(id);
     },
-    hooks: { panels, shortcuts: ctx.shortcuts.catalog },
+    toggleHiddenEntry: visibility.toggle,
+    hooks: {
+      panels: panels.store,
+      primaryActions: primaryActions.store,
+      hiddenEntries: visibility.store,
+      shortcuts: ctx.shortcuts.catalog,
+    },
   });
+  ctx.slots.inject("settings.general.item", () =>
+    ctx.slots.register(
+      {
+        name: "settings.general.item",
+        id: "sidebar.navigation-visibility",
+        order: 27,
+        locale: NS,
+        inject: (): NavigationVisibilityRowInjected => ({
+          setEntryVisible: visibility.setVisible,
+          resetEntries: visibility.reset,
+          hooks: {
+            panels: panels.store,
+            primaryActions: primaryActions.store,
+            hiddenEntries: visibility.store,
+          },
+        }),
+      },
+      NavigationVisibilityRow,
+    ),
+  );
   ctx.slots.inject("sidebar", () =>
     ctx.slots.register(
       {
@@ -135,5 +194,6 @@ export function apply(ctx: ClientContext): void {
       HeaderLeadingControls,
     ),
   );
-  syncPanels();
+  panels.sync();
+  primaryActions.sync();
 }

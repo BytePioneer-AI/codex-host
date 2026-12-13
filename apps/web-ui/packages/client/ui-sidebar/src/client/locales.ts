@@ -7,6 +7,10 @@ export const zh = {
   "toggle.open": "打开侧边栏",
   "toggle.collapse": "收起侧边栏",
   "panels.label": "全局面板",
+  "panels.customizeHeading": "在侧边栏显示",
+  "panels.settings.title": "侧边栏导航入口",
+  "panels.settings.description": "选择在侧边栏展示的全局入口，可随时在此或右键侧边栏顶部恢复。",
+  "panels.settings.reset": "重置默认",
 } satisfies Record<string, string>;
 
 /** The sidebar namespace key union. */
@@ -19,4 +23,9 @@ export const en = {
   "toggle.open": "Open sidebar",
   "toggle.collapse": "Collapse sidebar",
   "panels.label": "Global panels",
+  "panels.customizeHeading": "Show in sidebar",
+  "panels.settings.title": "Sidebar navigation entries",
+  "panels.settings.description":
+    "Choose which global entries stay visible in the sidebar. Restore hidden entries here or by right-clicking the top sidebar navigation area.",
+  "panels.settings.reset": "Reset defaults",
 } satisfies Record<SidebarKey, string>;

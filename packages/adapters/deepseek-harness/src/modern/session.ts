@@ -1,6 +1,7 @@
 import { deepSeekUsageHistory, deepSeekUsageRecord } from "./usage-metering.js";
 import { randomUUID as nodeRandomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { sessionImportTitle } from "@codexhost/harness-adapter/session-import";
 
 import {
   unsupportedSteer,
@@ -62,7 +63,7 @@ import {
 
 import { deepSeekHarnessCommandCatalog, parseDeepSeekHarnessCommand } from "../harness-commands.js";
 import { isRecord, parseArguments, projectToolResult, structuredDiffs } from "../projection.js";
-import type { ModernModelCatalogSnapshot } from "./catalog.js";
+import { ModernModelCatalogError, type ModernModelCatalogSnapshot } from "./catalog.js";
 import {
   MODERN_CONTEXT_PRESSURE_KEY,
   modernCompactionOutcome,
@@ -314,6 +315,7 @@ export interface ModernHarnessSessionOptions {
   readonly journal: ModernJournal;
   readonly control: ModernSessionControl;
   readonly modelCatalog: ModernModelCatalogSnapshot;
+  readonly refreshModelCatalog?: () => Promise<ModernModelCatalogSnapshot>;
   readonly permissionModes: HarnessPermissionModeCatalog | null;
   readonly eventGateway: ModernEventGateway;
   readonly sessionId: string;
@@ -327,7 +329,7 @@ export interface ModernHarnessSessionOptions {
   readonly recoveryOpenTimeoutMs?: number;
   readonly promptCorrelationGraceMs?: number;
   readonly acceptedCorrelationTimeoutMs?: number;
-  readonly onClosed?: () => void;
+  readonly onClosed?: () => void | Promise<void>;
   readonly flushSession?: () => Promise<void>;
   /**
    * Returns the active fault teardown Promise for the owning managed `dsh web` connection, or
@@ -360,7 +362,8 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
   #journal: ModernJournal;
   readonly #profile: DeepSeekModernProfile;
   readonly #control: ModernSessionControl;
-  readonly #modelCatalog: ModernModelCatalogSnapshot;
+  #modelCatalog: ModernModelCatalogSnapshot;
+  readonly #refreshModelCatalog: (() => Promise<ModernModelCatalogSnapshot>) | undefined;
   readonly #permissionModes: HarnessPermissionModeCatalog | null;
   readonly #detachEvents: () => Promise<void>;
   readonly #sessionId: string;
@@ -374,7 +377,7 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
   readonly #recoveryOpenTimeoutMs: number;
   readonly #promptCorrelationGraceMs: number;
   readonly #acceptedCorrelationTimeoutMs: number;
-  readonly #onClosed: () => void;
+  readonly #onClosed: () => void | Promise<void>;
   readonly #flushSession: (() => Promise<void>) | undefined;
   readonly #managedProcessStop: (() => Promise<void> | undefined) | undefined;
   readonly #fallbackModel: HarnessModelRef;
@@ -384,6 +387,7 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
   readonly #channel = new HarnessOutputChannel<HarnessOutput>();
   readonly #validator: ModernEventValidator;
   readonly #events: ModernJournalEvent[];
+  #publishedTitle: string | undefined;
   readonly #journalLifetime = new AbortController();
   readonly #pendingByRequestId = new Map<string, PendingPrompt>();
   readonly #boundRequestIds = new Set<string>();
@@ -411,6 +415,7 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
   #closing = false;
   #nativeCloseTerminal: (() => void) | undefined;
   #closedNotified = false;
+  #closedNotificationFailed = false;
   #faulted?: HarnessError;
   #faultMayHaveNativeWork = false;
   #closeStopUnconfirmed = false;
@@ -433,6 +438,7 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     this.#profile = options.journal.profile ?? DEEPSEEK_V4_PROFILE;
     this.#control = options.control;
     this.#modelCatalog = options.modelCatalog;
+    this.#refreshModelCatalog = options.refreshModelCatalog;
     this.#permissionModes = options.permissionModes;
     this.#sessionId = options.sessionId;
     this.#randomUUID = options.randomUUID ?? nodeRandomUUID;
@@ -504,8 +510,17 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     this.#usage = this.initialUsage;
     this.#fallbackModel = configuration.state.effectiveModel as HarnessModelRef;
     this.#fallbackThinkingOptionId = configuration.state.effectiveThinkingOptionId;
-    this.capabilities = modernSessionCapabilities(this.#permissionModes);
+    this.capabilities = {
+      ...modernSessionCapabilities(this.#permissionModes),
+      nativeAutoTitle: true,
+    };
     this.outputs = this.#channel.outputs;
+    // A fork's inherited journal can contain the parent Session's title.
+    const latestTitle = this.#events.findLast(
+      (event) =>
+        event.type === "session/title" && event.seq >= (this.#journal.inheritedEventCount ?? 0),
+    );
+    if (latestTitle) this.#publishTitle(latestTitle);
     // Every request already in the journal, replayed for Host usage metering.
     const usageHistory = deepSeekUsageHistory(this.#events);
     for (const request of usageHistory.requests) this.#emit({ type: "usage.request", request });
@@ -640,12 +655,25 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
   }
 
   close(): Promise<void> {
+    return this.#close(true);
+  }
+
+  /** Local teardown must drain before the Adapter can stop the managed process. */
+  closeForAdapter(): Promise<void> {
+    return this.#close(false);
+  }
+
+  #close(waitForManagedStop: boolean): Promise<void> {
     this.#localClosePromise ??= this.#performClose();
     return this.#localClosePromise.then(
       () => {
-        if (!this.#faultMayHaveNativeWork) return;
+        if (!this.#faultMayHaveNativeWork) {
+          return;
+        }
         const processStop = this.#managedProcessStop?.();
-        if (processStop) return processStop;
+        if (processStop) {
+          return waitForManagedStop ? processStop : undefined;
+        }
         // Local fault cleanup cannot certify that the managed DSH process tree exited.
         throw new Error(
           "DeepSeek Harness native execution stop was not confirmed before the Session fault",
@@ -653,10 +681,12 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
       },
       (error: unknown) => {
         // A stop result can confirm release after a fault or unconfirmed cancellation,
-        // but cannot replace a failed persistence confirmation.
-        if (this.#faulted || this.#closeStopUnconfirmed) {
+        // but cannot replace a failed persistence or cleanup confirmation.
+        if (!this.#closedNotificationFailed && (this.#faulted || this.#closeStopUnconfirmed)) {
           const processStop = this.#managedProcessStop?.();
-          if (processStop) return processStop;
+          if (processStop) {
+            return waitForManagedStop ? processStop : undefined;
+          }
         }
         throw error;
       },
@@ -665,7 +695,15 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
 
   /** Adapter-owned local teardown drain after fault; never waits on managed process exit. */
   async waitForFaultCleanup(): Promise<void> {
-    await this.#localClosePromise?.catch(() => undefined);
+    try {
+      await this.#localClosePromise;
+    } catch (error) {
+      // The Adapter confirms native stop after this drain, without replacing cleanup failures.
+      if (!this.#closedNotificationFailed && (this.#faulted || this.#closeStopUnconfirmed)) {
+        return;
+      }
+      throw error;
+    }
   }
 
   /** Adapter-owned transport/control fault convergence. */
@@ -1184,21 +1222,36 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
   async #selectModel(command: ModelSelectCommand): Promise<HarnessResult<ModelSelectCompleted>> {
     const busy = this.#configurationBusy("a Model", true);
     if (busy) return { ok: false, error: busy };
-    let requested;
+    let initial: ReturnType<typeof modernSelectionForModel> | undefined;
     try {
-      requested = modernSelectionForModel(this.#modelCatalog, command.model);
+      initial = modernSelectionForModel(this.#modelCatalog, command.model);
     } catch (error) {
-      return { ok: false, error: configurationOrProtocolError(error, "Model selection failed") };
+      if (!this.#refreshModelCatalog) {
+        return { ok: false, error: configurationOrProtocolError(error, "Model selection failed") };
+      }
     }
     return this.#runConfiguration(async (signal) => {
+      let catalog = this.#modelCatalog;
+      let requested = initial;
+      if (!requested) {
+        let refreshed: ModernModelCatalogSnapshot;
+        try {
+          refreshed = await this.#refreshModelCatalog!();
+        } catch (error) {
+          throw new ModernCatalogRefreshError(catalogRefreshError(error));
+        }
+        requested = modernSelectionForModel(refreshed, command.model);
+        catalog = refreshed;
+      }
       const selected = await selectModernModel(
         this.#remote,
         this.#control,
         this.#sessionId,
-        this.#modelCatalog,
+        catalog,
         requested,
         signal,
       );
+      this.#modelCatalog = catalog;
       return { value: { completed: true } as const, changed: selected.changed };
     });
   }
@@ -2106,7 +2159,17 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     }
   }
 
+  #publishTitle({ data }: ModernJournalEvent): void {
+    if (!isRecord(data) || !isRecord(data.source) || data.source.kind === "fallback") return;
+    const title = sessionImportTitle(data.title);
+    if (!title || title === this.#publishedTitle) return;
+    this.#publishedTitle = title;
+    this.#emit({ type: "session.title.changed", title });
+  }
+
   #receive(event: ModernJournalEvent): void {
+    // Native title generation can finish after turn/end.
+    if (event.type === "session/title") this.#publishTitle(event);
     this.#observePromptAdmission(event);
     if (event.type === "turn/start") {
       if (this.#buffer) throw new ModernHistoryError("protocolError", "Modern Turns overlap");
@@ -2889,6 +2952,8 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     this.#abortOperations();
     this.#nativeCloseTerminal?.();
     this.#localClosePromise ??= this.#performFault(failure, acceptedPending);
+    // Observe background cleanup while preserving its failure for close().
+    void this.#localClosePromise.catch(() => undefined);
   }
 
   async #performFault(failure: HarnessError, acceptedPending: PendingPrompt[]): Promise<void> {
@@ -2947,7 +3012,7 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     this.#emit({ type: "session.faulted", error: failure });
     this.#channel.end();
     await Promise.allSettled([this.#journal.close(), this.#pumpPromise]);
-    this.#notifyClosed();
+    await this.#notifyClosed();
   }
 
   async #performClose(): Promise<void> {
@@ -3002,7 +3067,11 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     }
     if (this.#faulted) {
       // A fault can close admission while this Promise already owns cleanup.
-      await this.#performFault(this.#faulted, this.#acceptedPending(pendingAtClose));
+      try {
+        await this.#performFault(this.#faulted, this.#acceptedPending(pendingAtClose));
+      } catch (error) {
+        throw sessionCloseFailure(stopFailure, error);
+      }
       throw stopFailure ?? new Error(this.#faulted.message);
     }
     if (!this.#closed) {
@@ -3065,7 +3134,11 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
       flushFailure = error;
       stopFailure ??= error;
     }
-    this.#notifyClosed();
+    try {
+      await this.#notifyClosed();
+    } catch (error) {
+      throw sessionCloseFailure(stopFailure, error);
+    }
     if (stopFailure) {
       this.#closeStopUnconfirmed = !flushFailure;
       throw stopFailure;
@@ -3117,13 +3190,16 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     pending.correlationTimer = undefined;
   }
 
-  #notifyClosed(): void {
-    if (this.#closedNotified) return;
+  async #notifyClosed(): Promise<void> {
+    if (this.#closedNotified) {
+      return;
+    }
     this.#closedNotified = true;
     try {
-      this.#onClosed();
-    } catch {
-      // Adapter bookkeeping cannot break Session terminal convergence.
+      await this.#onClosed();
+    } catch (error) {
+      this.#closedNotificationFailed = true;
+      throw error;
     }
   }
 
@@ -3247,6 +3323,22 @@ function journalEventBytes(event: ModernJournalEvent): number {
   return Buffer.byteLength(JSON.stringify(event), "utf8");
 }
 
+function sessionCloseFailure(stopFailure: unknown, cleanupFailure: unknown): unknown {
+  if (stopFailure === undefined) {
+    return cleanupFailure;
+  }
+  const stopMessage =
+    stopFailure instanceof Error ? stopFailure.message : "Native stop or persistence failed";
+  const cleanupMessage =
+    cleanupFailure instanceof Error ? cleanupFailure.message : "Session cleanup failed";
+  return new AggregateError(
+    [stopFailure, cleanupFailure],
+    redactModernCredential(
+      `DeepSeek Harness Session close failed: ${stopMessage}; ${cleanupMessage}`,
+    ),
+  );
+}
+
 function unavailableError(error: unknown, message: string, retryable = true): HarnessError {
   const detail = error instanceof Error ? error.message : String(error);
   return {
@@ -3302,7 +3394,48 @@ function busyError(operation: string): HarnessError {
   };
 }
 
+class ModernCatalogRefreshError extends Error {
+  constructor(readonly harnessError: HarnessError) {
+    super(harnessError.message);
+    this.name = "ModernCatalogRefreshError";
+  }
+}
+
+function catalogRefreshError(error: unknown): HarnessError {
+  if (error instanceof ModernModelCatalogError) {
+    const code: HarnessError["code"] =
+      error.code === "authenticationRequired" ||
+      error.code === "notInstalled" ||
+      error.code === "processExited" ||
+      error.code === "protocolError" ||
+      error.code === "unavailable"
+        ? error.code
+        : error.code === "remoteError"
+          ? "nativeFailure"
+          : error.code === "limitExceeded"
+            ? "protocolError"
+            : "unavailable";
+    return sanitizedHarnessError({
+      code,
+      message: error.message,
+      retryable: code === "unavailable" || code === "nativeFailure",
+      ...(error.nativeCode ? { diagnostic: error.nativeCode } : {}),
+    });
+  }
+  return sanitizedHarnessError({
+    code: "unavailable",
+    message:
+      error instanceof Error && error.message.length > 0
+        ? error.message
+        : "DeepSeek Harness model catalog refresh failed",
+    retryable: true,
+  });
+}
+
 function configurationOrProtocolError(error: unknown, message: string): HarnessError {
+  if (error instanceof ModernCatalogRefreshError) {
+    return sanitizedHarnessError(error.harnessError);
+  }
   if (error instanceof ModernConfigurationError) {
     return sanitizedHarnessError(modernConfigurationHarnessError(error));
   }
@@ -3324,6 +3457,7 @@ function configurationOrProtocolError(error: unknown, message: string): HarnessE
 }
 
 function configurationFailureRequiresSessionFault(error: unknown): boolean {
+  if (error instanceof ModernCatalogRefreshError) return false;
   if (error instanceof ModernConfigurationError) {
     return ![
       "invalidRequest",

@@ -501,6 +501,62 @@ describe("tool lifecycle and file changes", () => {
     ]);
     expect(tools.completedSnapshots()).toEqual([]);
   });
+  it("projects schedule as toolExecution and settles schedule and daemon run_command without detaching", () => {
+    const { tools, events } = tracker();
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "sched-1",
+      name: "schedule",
+      kind: "execute",
+      args: { DurationSeconds: 60, Prompt: "check status" },
+      status: "in_progress",
+    });
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "daemon-1",
+      name: "run_command",
+      kind: "execute",
+      args: { CommandLine: "npm run dev", IsDaemon: true },
+      status: "in_progress",
+    });
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "daemon-2",
+      name: "run_command",
+      kind: "execute",
+      rawInput: { command: "vite", isDaemon: true },
+      status: "in_progress",
+    });
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "oneshot-1",
+      name: "run_command",
+      kind: "execute",
+      args: { CommandLine: "sleep 30", IsDaemon: false },
+      status: "in_progress",
+    });
+
+    const started = events.flatMap((event) => (event.type === "item.started" ? [event.item] : []));
+    expect(started[0]).toMatchObject({ type: "toolExecution", toolName: "schedule" });
+    expect(started[1]).toMatchObject({ type: "commandExecution", command: "npm run dev" });
+    expect(started[2]).toMatchObject({ type: "commandExecution", command: "vite" });
+    expect(started[3]).toMatchObject({ type: "commandExecution", command: "sleep 30" });
+
+    expect(tools.detachPending(new Set(["sched-1", "daemon-1", "daemon-2", "oneshot-1"]))).toEqual(
+      new Set(["oneshot-1"]),
+    );
+    expect(events.filter((event) => event.type === "item.detached")).toHaveLength(1);
+
+    tools.finishPending({ status: "succeeded" });
+    const completed = tools.completedSnapshots();
+    expect(completed).toHaveLength(3);
+    expect(completed.map(({ item, outcome }) => [item.type, outcome.status])).toEqual([
+      ["toolExecution", "succeeded"],
+      ["commandExecution", "succeeded"],
+      ["commandExecution", "succeeded"],
+    ]);
+  });
+
   it("emits generic tool output and closes pending items on cancellation", () => {
     const { tools, events } = tracker();
     tools.handleToolEvent({
@@ -565,6 +621,63 @@ describe("tool lifecycle and file changes", () => {
       });
     },
   );
+  it("extracts PascalCase Antigravity Role, TypeName, and Prompt instead of falling back to invoke_subagent", () => {
+    const { tools } = tracker();
+    const id = "22345678-1234-1234-1234-123456789abc";
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "agy-sub",
+      name: "invoke_subagent",
+      title: "invoke_subagent",
+      args: {
+        Role: "AI News Researcher",
+        TypeName: "self",
+        Prompt: "Research recent AI developments\nand summarize findings.",
+        Model: "inherit",
+      },
+    });
+    tools.handleToolEvent({
+      type: "tool.update",
+      toolCallId: "agy-sub",
+      rawOutput: { conversation_id: id },
+      status: "completed",
+    });
+    expect(tools.completedSnapshots()[0]).toMatchObject({
+      item: {
+        type: "subagentDelegation",
+        operation: "spawn",
+        prompt: "Research recent AI developments\nand summarize findings.",
+        subagents: [
+          {
+            nativeSubagentId: id,
+            description: "AI News Researcher",
+            role: "self",
+            status: "completed",
+          },
+        ],
+      },
+    });
+  });
+  it("cuts a long prompt headline on a whole character", () => {
+    const { tools } = tracker();
+    const prompt = `${"a".repeat(78)}\u{1F600}${"b".repeat(10)}`;
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "agy-sub-emoji",
+      name: "invoke_subagent",
+      title: "invoke_subagent",
+      args: { Prompt: prompt },
+    });
+    tools.handleToolEvent({
+      type: "tool.update",
+      toolCallId: "agy-sub-emoji",
+      rawOutput: { conversation_id: "32345678-1234-1234-1234-123456789abc" },
+      status: "completed",
+    });
+    const item = tools.completedSnapshots()[0]?.item as { subagents: { description: string }[] };
+    // 79 characters and the ellipsis: the emoji is the 79th, so it is kept whole.
+    expect(item.subagents[0]?.description).toBe(`${"a".repeat(78)}\u{1F600}…`);
+  });
 });
 
 describe("history replay", () => {
@@ -690,6 +803,93 @@ describe("history replay", () => {
       },
     ]);
   });
+  it("does not split active text or reasoning on in-place tool.update in the same Turn", () => {
+    const [turn] = projectReplayedEventsToTurns({
+      nativeSessionId: "native",
+      cwd,
+      events: [
+        { type: "user.text", text: "summarize", nativeTurnIndex: 0 },
+        {
+          type: "tool.call",
+          toolCallId: "bg-1",
+          name: "run_command",
+          kind: "execute",
+          args: { command: "sleep 1" },
+          status: "pending",
+        },
+        { type: "agent.thought", text: "Think " },
+        { type: "tool.update", toolCallId: "bg-1", status: "in_progress", rawOutput: "tick\n" },
+        { type: "agent.thought", text: "more" },
+        { type: "agent.text", text: "| Col A | Col B |\n| --- | --- |\n" },
+        { type: "tool.update", toolCallId: "bg-1", status: "completed", rawOutput: "tick\ndone\n" },
+        { type: "agent.text", text: "| 1 | 2 |\n" },
+      ],
+    });
+    expect(turn?.items.map(({ item }) => item.type)).toEqual([
+      "commandExecution",
+      "reasoning",
+      "agentMessage",
+    ]);
+    expect(turn?.items[0]).toMatchObject({
+      item: { type: "commandExecution", exitCode: 0, output: "tick\ndone\n" },
+      outcome: { status: "succeeded" },
+    });
+    expect(turn?.items[1]?.item).toMatchObject({ type: "reasoning", text: "Think more" });
+    expect(turn?.items[2]?.item).toMatchObject({
+      type: "agentMessage",
+      text: "| Col A | Col B |\n| --- | --- |\n| 1 | 2 |\n",
+    });
+  });
+  it("still splits active text when a new tool or first derived fileChange starts", () => {
+    const [turn] = projectReplayedEventsToTurns({
+      nativeSessionId: "native",
+      cwd,
+      events: [
+        { type: "user.text", text: "edit", nativeTurnIndex: 0 },
+        { type: "tool.call", toolCallId: "edit-1", name: "edit_file", status: "in_progress" },
+        { type: "agent.text", text: "Part 1" },
+        {
+          type: "tool.update",
+          toolCallId: "edit-1",
+          status: "in_progress",
+          content: [{ type: "diff", path: "a.ts", oldText: "old\n", newText: "new\n" }],
+        },
+        { type: "agent.text", text: "Part 2" },
+        {
+          type: "tool.update",
+          toolCallId: "edit-1",
+          status: "completed",
+          content: [{ type: "diff", path: "a.ts", oldText: "old\n", newText: "newer\n" }],
+        },
+        { type: "agent.text", text: " continued" },
+        {
+          type: "tool.update",
+          toolCallId: "unknown-tool",
+          name: "view_file",
+          status: "completed",
+          rawOutput: "ok",
+        },
+        { type: "agent.text", text: "Part 3" },
+        { type: "tool.call", toolCallId: "new-call", name: "view_file", status: "completed" },
+        { type: "agent.text", text: "Part 4" },
+      ],
+    });
+    expect(turn?.items.map(({ item }) => item.type)).toEqual([
+      "toolExecution",
+      "agentMessage",
+      "fileChange",
+      "agentMessage",
+      "toolExecution",
+      "agentMessage",
+      "toolExecution",
+      "agentMessage",
+    ]);
+    expect(
+      turn?.items
+        .filter(({ item }) => item.type === "agentMessage")
+        .map(({ item }) => (item as { text: string }).text),
+    ).toEqual(["Part 1", "Part 2 continued", "Part 3", "Part 4"]);
+  });
 });
 
 it("merges live commands with built-ins and ignores duplicates/invalid names", () => {
@@ -759,5 +959,22 @@ describe("idle background output replay consistency", () => {
     });
     expect(turns).toHaveLength(1);
     expect(turns[0]?.items.map(({ item }) => item.type)).toEqual(["agentMessage", "reasoning"]);
+  });
+
+  it("preserves historical turn timestamps from replay event metadata without regressing on out-of-order events", () => {
+    const turns = projectReplayedEventsToTurns({
+      nativeSessionId,
+      cwd: "/repo",
+      events: [
+        { type: "user.text", text: "question", nativeTurnIndex: 0 },
+        { type: "agent.text", text: "answer" },
+        { type: "agent.thought", text: "late thought" },
+      ],
+      eventTimestamps: [1_700_000_000_000, 1_700_000_006_000, 1_700_000_005_000],
+    });
+    expect(turns[0]).toMatchObject({
+      startedAtMs: 1_700_000_000_000,
+      completedAtMs: 1_700_000_006_000,
+    });
   });
 });

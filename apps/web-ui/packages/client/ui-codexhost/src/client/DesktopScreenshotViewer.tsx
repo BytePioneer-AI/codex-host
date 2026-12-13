@@ -1,9 +1,15 @@
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
 import { createPortal } from "react-dom";
+import { useBackDismiss } from "@deepseek-ai/dsh-client-ui-primitives";
+import type { DesktopScreenshotDisplay } from "@codexhost/shared-contracts/desktop-screenshot";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   ANNOTATION_COLORS,
+  clientToImagePoint,
   drawAnnotation,
+  drawTextAnchor,
+  normalizedCropExportRect,
+  placeTextAnchor,
   screenToLocal,
   strokeWidthFor,
   cropBetween,
@@ -15,9 +21,11 @@ import {
   type Annotation,
   type AnnotationTool,
   type CropRect,
+  type PendingText,
   type Point,
   type Rotation,
 } from "./screenshot-annotation.ts";
+import { ScreenshotTextBar } from "./ScreenshotTextBar.tsx";
 import css from "./DesktopScreenshotViewer.module.css";
 
 type Locale = PropsLocale<"codexhostImport">;
@@ -45,7 +53,7 @@ let chosenRotation: Rotation | undefined;
 
 const HINT_SEEN_KEY = "codexhost.screenshot.zoom-hint";
 
-const TOOLS: readonly AnnotationTool[] = ["pen", "rect", "arrow"];
+const TOOLS: readonly AnnotationTool[] = ["pen", "rect", "arrow", "text"];
 /** Room kept for the control bars while marking up or cropping, so they never cover the image. */
 const EDIT_TOP = 64;
 const EDIT_BOTTOM = 76;
@@ -75,6 +83,7 @@ function useBitmap(url: string): HTMLImageElement | undefined {
  */
 export function DesktopScreenshotViewer({
   src,
+  display,
   t,
   onClose,
   onAttach,
@@ -82,6 +91,7 @@ export function DesktopScreenshotViewer({
 }: {
   /** The captured image; owned by the caller and never revoked here. */
   src: string;
+  display?: DesktopScreenshotDisplay | undefined;
   onClose: () => void;
   /** Add the shown image to the draft; resolves to the rejection copy or null. */
   onAttach: (image: Blob) => string | null;
@@ -110,6 +120,7 @@ export function DesktopScreenshotViewer({
   const [color, setColor] = useState<string>(ANNOTATION_COLORS[0]);
   const [marks, setMarks] = useState<readonly Annotation[]>([]);
   const [draft, setDraft] = useState<Annotation>();
+  const [pendingText, setPendingText] = useState<PendingText>();
   const [error, setError] = useState<string>();
   const [chrome, setChrome] = useState(true);
   const tap = useRef<{ x: number; y: number; at: number; multi: boolean }>();
@@ -131,6 +142,7 @@ export function DesktopScreenshotViewer({
   const canvas = useRef<HTMLCanvasElement>(null);
   const areaRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const resize = (): void => setView(viewportRect(typing));
@@ -184,19 +196,24 @@ export function DesktopScreenshotViewer({
     return () => clearTimeout(timer);
   }, [hint]);
 
-  const key = useRef({ annotating, cropping, onClose });
-  key.current = { annotating, cropping, onClose };
+  const key = useRef({ annotating, cropping, pendingText, onClose });
+  key.current = { annotating, cropping, pendingText, onClose };
+  const dismissStep = useCallback(() => {
+    if (key.current.pendingText !== undefined) setPendingText(undefined);
+    else if (key.current.annotating) setAnnotating(false);
+    else if (key.current.cropping) cancelCrop();
+    else key.current.onClose();
+  }, []);
+  useBackDismiss(dialogRef, true, dismissStep);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== "Escape") return;
       event.stopPropagation();
-      if (key.current.annotating) setAnnotating(false);
-      else if (key.current.cropping) cancelCrop();
-      else key.current.onClose();
+      dismissStep();
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, []);
+  }, [dismissStep]);
 
   // Scale the image to fit the stage; the stage is rotated as a whole.
   const scale =
@@ -264,6 +281,15 @@ export function DesktopScreenshotViewer({
     context.drawImage(bitmap, 0, 0);
     for (const mark of draft === undefined ? marks : [...marks, draft])
       drawAnnotation(context, mark, strokeWidth);
+    if (annotating && pendingText !== undefined) {
+      drawTextAnchor(context, pendingText.point, color, 1 / Math.max(zoom * scale, 0.01));
+      if (pendingText.text.trim() !== "")
+        drawAnnotation(
+          context,
+          { tool: "text", color, points: [pendingText.point], text: pendingText.text },
+          strokeWidth,
+        );
+    }
     if (cropping && crop !== undefined)
       drawCropOverlay(
         context,
@@ -271,7 +297,19 @@ export function DesktopScreenshotViewer({
         { width: node.width, height: node.height },
         1 / Math.max(zoom * scale, 0.01),
       );
-  }, [bitmap, marks, draft, strokeWidth, cropping, crop, zoom, scale]);
+  }, [
+    bitmap,
+    marks,
+    draft,
+    pendingText,
+    color,
+    annotating,
+    strokeWidth,
+    cropping,
+    crop,
+    zoom,
+    scale,
+  ]);
 
   useEffect(() => {
     const node = areaRef.current;
@@ -288,14 +326,18 @@ export function DesktopScreenshotViewer({
   });
 
   const toImagePoint = (event: PointerEvent<HTMLElement>): Point | undefined => {
-    if (bitmap === undefined || scale === 0) return undefined;
-    const local = localOf(event.clientX, event.clientY);
-    const x = (local.x - pan.x) / (zoom * scale) + bitmap.naturalWidth / 2;
-    const y = (local.y - pan.y) / (zoom * scale) + bitmap.naturalHeight / 2;
-    return {
-      x: Math.min(Math.max(x, 0), bitmap.naturalWidth),
-      y: Math.min(Math.max(y, 0), bitmap.naturalHeight),
-    };
+    const rect = areaRef.current?.getBoundingClientRect();
+    if (bitmap === undefined || rect === undefined) return undefined;
+    return clientToImagePoint({
+      clientX: event.clientX,
+      clientY: event.clientY,
+      rect,
+      rotation: viewRef.current.rotation,
+      pan,
+      zoom,
+      scale,
+      bounds: { width: bitmap.naturalWidth, height: bitmap.naturalHeight },
+    });
   };
   const beginPinch = (): void => {
     const [one, two] = [...pointers.current.values()];
@@ -340,7 +382,9 @@ export function DesktopScreenshotViewer({
       }
     } else if (annotating) {
       const point = toImagePoint(event);
-      if (point !== undefined) setDraft({ tool, color, points: [point] });
+      if (point === undefined) return;
+      if (tool === "text") setPendingText((current) => placeTextAnchor(current, point));
+      else setDraft({ tool, color, points: [point] });
     } else {
       dragStart.current = { at: localOf(event.clientX, event.clientY), pan };
     }
@@ -476,12 +520,16 @@ export function DesktopScreenshotViewer({
   const applyCrop = (): void => {
     if (bitmap === undefined || crop === undefined || !cropReady) return;
     const op = ++exportOp.current;
+    const rect = normalizedCropExportRect(crop, {
+      width: bitmap.naturalWidth,
+      height: bitmap.naturalHeight,
+    });
     const out = document.createElement("canvas");
-    out.width = Math.round(crop.width);
-    out.height = Math.round(crop.height);
+    out.width = rect.width;
+    out.height = rect.height;
     out
       .getContext("2d")
-      ?.drawImage(bitmap, crop.x, crop.y, crop.width, crop.height, 0, 0, out.width, out.height);
+      ?.drawImage(bitmap, rect.x, rect.y, rect.width, rect.height, 0, 0, out.width, out.height);
     out.toBlob((blob) => {
       if (op !== exportOp.current) return;
       if (blob === null) {
@@ -495,9 +543,28 @@ export function DesktopScreenshotViewer({
     }, "image/png");
   };
 
+  const commitPendingText = (): void => {
+    const trimmed = pendingText?.text.trim() ?? "";
+    if (pendingText !== undefined && trimmed !== "") {
+      setMarks((list) => [
+        ...list,
+        { tool: "text", color, points: [pendingText.point], text: trimmed },
+      ]);
+    }
+    setPendingText(undefined);
+  };
+  const onTextFocusChange = useCallback((focused: boolean) => {
+    if (focused) setRotationState(0);
+    setTyping(focused);
+  }, []);
+
   const finish = (): void => {
     const node = canvas.current;
     if (node === null) return;
+    if (pendingText !== undefined) {
+      commitPendingText();
+      return;
+    }
     if (marks.length === 0) {
       setAnnotating(false);
       return;
@@ -568,6 +635,10 @@ export function DesktopScreenshotViewer({
 
   const turned = rotation !== 0;
   const editing = annotating || cropping;
+  const displayLabel =
+    display === undefined
+      ? t("desktop.primary")
+      : `${display.name} · ${t(display.isPrimary ? "desktop.display.primary" : "desktop.display.external")}`;
   // Centered on the rectangle the viewer fills; rotated as a whole for landscape.
   const stage = {
     left: view.x + view.width / 2,
@@ -580,7 +651,13 @@ export function DesktopScreenshotViewer({
   };
 
   return createPortal(
-    <div className={css.root} role="dialog" aria-modal="true" aria-label={t("desktop.label")}>
+    <div
+      ref={dialogRef}
+      className={css.root}
+      role="dialog"
+      aria-modal="true"
+      aria-label={t("desktop.label")}
+    >
       <div className={css.stage} style={stage}>
         <div className={`${css.bar} ${css.top} ${chrome || editing ? "" : css.hidden}`}>
           {cropping ? (
@@ -604,6 +681,7 @@ export function DesktopScreenshotViewer({
                 className={css.text}
                 onClick={() => {
                   exportOp.current++;
+                  setPendingText(undefined);
                   setAnnotating(false);
                 }}
               >
@@ -624,6 +702,9 @@ export function DesktopScreenshotViewer({
               >
                 ✕
               </button>
+              <span className={css.displayBadge} title={displayLabel}>
+                {displayLabel}
+              </span>
               <span className={css.spacer} />
               <button
                 type="button"
@@ -673,7 +754,7 @@ export function DesktopScreenshotViewer({
                 transform: `translate(${String(pan.x)}px, ${String(pan.y)}px) scale(${String(zoom)})`,
               }}
               role="img"
-              aria-label={t("desktop.primary")}
+              aria-label={displayLabel}
             />
           )}
           {zoom !== 1 && (
@@ -706,6 +787,21 @@ export function DesktopScreenshotViewer({
                   </span>
                 )}
               </>
+            ) : annotating && pendingText !== undefined ? (
+              <ScreenshotTextBar
+                value={pendingText.text}
+                placeholder={t("desktop.text.placeholder")}
+                cancelLabel={t("desktop.annotate.cancel")}
+                confirmLabel={t("desktop.text.place")}
+                onChange={(text) =>
+                  setPendingText((current) =>
+                    current === undefined ? undefined : { ...current, text },
+                  )
+                }
+                onConfirm={commitPendingText}
+                onCancel={() => setPendingText(undefined)}
+                onFocusChange={onTextFocusChange}
+              />
             ) : annotating ? (
               <>
                 {TOOLS.map((name) => (

@@ -8,7 +8,7 @@ import { it, type TestContext } from "node:test";
 import { createRequire } from "node:module";
 import type { WebSocket } from "ws";
 import { deriveId } from "@codexhost/remote-relay/protocol";
-import { connectRelay } from "../src/remote-relay/client.ts";
+import { connectRelay, RELAY_ATTEMPT_DEADLINE_MS } from "../src/remote-relay/client.ts";
 import { relayIdentity } from "../src/remote-relay/identity.ts";
 import { credentials, delay, relayData, startRelay, until } from "./support/relay.ts";
 
@@ -143,6 +143,54 @@ it("reconnects after Relay stops sending ping", async (t) => {
   await until(() => a.registrations.length === 2);
 });
 
+it("probes and reconnects before heartbeatTimeout when a connection goes blackhole", async (t) => {
+  const relay = await startRelay(t, 10_000);
+  const proxy = createHttpServer();
+  const sockets = new Set<Duplex>();
+  let blackholeFirst = false;
+  let activePair: { client: Duplex; upstream: Duplex } | undefined;
+  proxy.on("connect", (_request, socket, head) => {
+    sockets.add(socket);
+    const upstream = connect({ host: "localhost", port: relay.port }, () => {
+      socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      if (head.length) upstream.write(head);
+      if (!activePair) {
+        activePair = { client: socket, upstream };
+        socket.on("data", (chunk) => {
+          if (!blackholeFirst) upstream.write(chunk);
+        });
+        upstream.on("data", (chunk) => {
+          if (!blackholeFirst) socket.write(chunk);
+        });
+      } else {
+        socket.pipe(upstream).pipe(socket);
+      }
+    });
+    sockets.add(upstream);
+    socket.on("error", () => upstream.destroy());
+    upstream.on("error", () => socket.destroy());
+  });
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  t.after(async () => {
+    for (const socket of sockets) socket.destroy();
+    await new Promise<void>((resolve) => proxy.close(() => resolve()));
+  });
+  proxyEnvironment(t, `http://127.0.0.1:${(proxy.address() as { port: number }).port}`);
+  const a = client(t, `localhost:${relay.port}`, { heartbeatTimeout: 2_000 });
+  await until(() => a.registrations.length === 1);
+  const attemptsBefore = a.attempts();
+  const blackholeAt = performance.now();
+  blackholeFirst = true;
+  await until(() => a.attempts() > attemptsBefore, 2_500);
+  const detectMs = performance.now() - blackholeAt;
+  assert.ok(
+    detectMs < 1_900,
+    `expected probe reconnect before 2000ms heartbeatTimeout, got ${detectMs}ms`,
+  );
+  await until(() => a.registrations.length === 2);
+});
+
 it("uses an HTTP CONNECT proxy with TLS verification and the configured SNI", async (t) => {
   const relay = await startRelay(t);
   const proxy = createHttpServer();
@@ -175,15 +223,23 @@ it("uses an HTTP CONNECT proxy with TLS verification and the configured SNI", as
 for (const stage of ["proxy", "upgrade"] as const) {
   it(
     `abandons a stalled ${stage} after the 30-second attempt deadline and retries`,
-    { timeout: 40_000 },
+    { timeout: 10_000 },
     async (t) => {
+      assert.equal(RELAY_ATTEMPT_DEADLINE_MS, 30_000);
+      const attemptDeadlineMs = 750;
       const server = stage === "proxy" ? createHttpServer() : createHttpsServer(credentials);
       const sockets = new Set<Duplex>();
+      const firstSocketClosed = Promise.withResolvers<void>();
       let attempts = 0;
       server.on(stage === "proxy" ? "connect" : "upgrade", (_request, socket: Duplex) => {
         attempts++;
         sockets.add(socket);
         socket.on("error", () => {});
+        if (attempts === 1) {
+          socket.once("end", () => firstSocketClosed.resolve());
+          socket.once("close", () => firstSocketClosed.resolve());
+        }
+        socket.resume();
       });
       server.listen(0, "localhost");
       await once(server, "listening");
@@ -194,9 +250,10 @@ for (const stage of ["proxy", "upgrade"] as const) {
       const address = `localhost:${(server.address() as { port: number }).port}`;
       proxyEnvironment(t, stage === "proxy" ? `http://${address}` : "");
       const started = performance.now();
-      const a = client(t, address);
-      await until(() => attempts === 2, 35_000);
-      assert.ok(performance.now() - started >= 30_000);
+      const a = client(t, address, { attemptDeadlineMs });
+      await firstSocketClosed.promise;
+      assert.ok(performance.now() - started >= attemptDeadlineMs - 5);
+      await until(() => attempts >= 2, 5_000);
       assert.equal(a.registrations.length, 0);
       assert.equal(a.stopped.length, 0);
       assert.deepEqual(a.reasons.slice(0, 3), [undefined, "unreachable", "unreachable"]);

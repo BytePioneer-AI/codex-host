@@ -45,7 +45,13 @@ export function webShortcutStorage(
     },
     edit: (edit, revision) => persistence.edit(edit, revision),
     subscribe: () => () => {},
-    recording: async () => {},
+    recording: async (active) => {
+      await (
+        window as Window & {
+          __codexhostShortcutRecording?: { set(active: boolean): Promise<void> };
+        }
+      ).__codexhostShortcutRecording?.set(active);
+    },
     dispose: () => {
       window.removeEventListener("storage", changed);
       persistence.dispose();

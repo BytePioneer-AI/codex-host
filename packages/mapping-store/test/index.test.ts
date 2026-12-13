@@ -173,6 +173,13 @@ describe("mapping-store package", () => {
 
     summary.title = "Changed by caller";
     await expect(store.getThread(threadId)).resolves.toMatchObject({ title: "External Thread" });
+
+    const [readonlyBefore] = await store.listThreadSummaries({ readonly: true });
+    expect(readonlyBefore).toEqual(expected);
+    expect(Object.isFrozen(readonlyBefore)).toBe(true);
+    await store.setTitle(threadId, "Updated title");
+    const [readonlyAfter] = await store.listThreadSummaries({ readonly: true });
+    expect(readonlyAfter?.title).toBe("Updated title");
     await store.close();
   });
 
@@ -465,6 +472,18 @@ describe("mapping-store package", () => {
       updatedAt: reordered.updatedAt,
     });
 
+    now = new Date("2026-03-04T00:00:00.000Z");
+    const coldRepaired = await second.reconcileTurnMappings(
+      threadId,
+      [nativeCheckpoint, mapping(4), mapping(2), mapping(3)],
+      { preserveUpdatedAt: true },
+    );
+    expect(coldRepaired).toMatchObject({
+      revision: adopted.revision + 1,
+      updatedAt: adopted.updatedAt,
+      turnMappings: [nativeCheckpoint, mapping(4), mapping(2), mapping(3)],
+    });
+
     await expect(
       second.reconcileTurnMappings(threadId, [
         { ...mapping(1), nativeTurnRef: mapping(4).nativeTurnRef },
@@ -472,7 +491,7 @@ describe("mapping-store package", () => {
         mapping(2),
       ]),
     ).rejects.toMatchObject({ code: "MAPPING_CONFLICT" });
-    await expect(second.getThread(threadId)).resolves.toEqual(adopted);
+    await expect(second.getThread(threadId)).resolves.toEqual(coldRepaired);
     await second.close();
   });
 
@@ -706,11 +725,14 @@ describe("mapping-store package", () => {
     await store.close();
   });
 
-  it("persists the current transport configuration", async () => {
+  it("persists the current transport configuration without changing recency", async () => {
     const directory = await temporaryStoreDirectory();
-    const first = new MappingStore({ directory });
+    let now = new Date("2026-01-01T00:00:00.000Z");
+    const first = new MappingStore({ directory, now: () => now });
     await first.initialize();
     await createReady(first);
+    const before = await first.getThread(threadId);
+    if (!before) throw new Error("expected stored Thread");
     const route = harnessPluginRouteSchema.parse({
       harnessId,
       model: { id: "模".repeat(HARNESS_MODEL_REF_MAX_LENGTH), serviceTier: "priority" },
@@ -718,13 +740,20 @@ describe("mapping-store package", () => {
       permissionModeId: "acceptEdits",
     });
     const transportModelId = encodeHarnessPluginRoute(route);
-    await first.setTransportModelId(threadId, transportModelId);
+    now = new Date("2026-06-01T00:00:00.000Z");
+    const updated = await first.setTransportModelId(threadId, transportModelId);
+    expect(updated).toMatchObject({
+      revision: before.revision + 1,
+      transportModelId,
+      updatedAt: before.updatedAt,
+    });
     await first.close();
 
     const second = new MappingStore({ directory });
     await second.initialize();
     const stored = await second.getThread(threadId);
     expect(decodeHarnessPluginRoute(stored?.transportModelId)).toEqual(route);
+    expect(stored?.updatedAt).toBe(before.updatedAt);
     await second.close();
   });
 
@@ -822,6 +851,12 @@ describe("mapping-store package", () => {
       ]);
       expect(renamed).toMatchObject({ title: "User title", updatedAt: now.toISOString() });
       expect(native).toEqual(renamed);
+      await expect(
+        store.setTitle(id, "Late delegation title", { expectedTitle: "First native title" }),
+      ).resolves.toEqual(renamed);
+      await expect(
+        store.setTitle(id, "Improved delegation title", { expectedTitle: "User title" }),
+      ).resolves.toMatchObject({ title: "Improved delegation title" });
     } finally {
       await store.close();
     }
@@ -1560,4 +1595,70 @@ it("indexes subagents by parent and hydrates evicted turnMappings from disk beyo
   await expect(store.findSubagentThread(parentId, "sub-lru-1")).resolves.toBeNull();
   await expect(store.listSubagentThreads(parentId)).resolves.toEqual([]);
   await store.close();
+});
+
+it("caches official role snapshots in memory and batches turn completion persistence atomically", async () => {
+  const directory = await temporaryStoreDirectory();
+  let coreReplaceCount = 0;
+  const store = new MappingStore({
+    directory,
+    beforeReplace() {
+      coreReplaceCount += 1;
+    },
+  });
+  await store.initialize();
+
+  // Official role snapshots stay cached in memory without re-reading disk after initialize/save.
+  const officialId = hostThreadIdSchema.parse("official-role-cached");
+  const roleSnapshot = {
+    slug: "architect",
+    name: "Architect",
+    avatar: "builtin:pm-otter" as const,
+    accentColor: "aqua" as const,
+  };
+  await store.saveOfficialRoleSnapshot(officialId, roleSnapshot);
+  // Remove the underlying file behind the store's back to prove reads are served from memory.
+  await rm(path.join(directory, "official-role-snapshots", `${officialId}.json`));
+  await expect(store.getOfficialRoleSnapshot(officialId)).resolves.toEqual(roleSnapshot);
+  await expect(store.listOfficialRoleSnapshots()).resolves.toEqual(
+    new Map([[officialId, roleSnapshot]]),
+  );
+  await store.removeOfficialRoleSnapshot(officialId);
+  await expect(store.getOfficialRoleSnapshot(officialId)).resolves.toBeNull();
+
+  // Batched upsertTurnMappings writes core record once + metadata sidecar once.
+  await createReady(store);
+  const before = await store.getThread(threadId);
+  const replacesBeforeBatch = coreReplaceCount;
+  const turnMapping = mapping(1);
+  const updated = await store.upsertTurnMappings(threadId, [turnMapping], {
+    turnTimes: {
+      [turnMapping.hostTurnId]: { startedAtMs: 1_000, completedAtMs: 2_500 },
+    },
+    usageMeasurements: {
+      expectedNativeSessionRef: nativeRef,
+      values: {
+        outputTokensPerSecond: { version: 4 as const, value: 100, turnId: "turn-1", at: 100 },
+      },
+    },
+    metadataPatch: { preview: "Batched preview" },
+  });
+  expect(updated.preview).toBe("Batched preview");
+  expect(updated.turnMappings).toHaveLength(1);
+  expect(updated.revision).toBe((before?.revision ?? 0) + 1);
+  // 1 atomic core write for the entire batched turn completion.
+  expect(coreReplaceCount - replacesBeforeBatch).toBe(1);
+
+  // Reopen from disk to confirm every batched field survived persistence.
+  await store.close();
+  const reopened = new MappingStore({ directory });
+  await reopened.initialize();
+  const reloaded = await reopened.getThread(threadId);
+  expect(reloaded?.preview).toBe("Batched preview");
+  expect(reloaded?.turnMappings).toHaveLength(1);
+  expect(reloaded?.turnTimes).toEqual({
+    [turnMapping.hostTurnId]: { startedAtMs: 1_000, completedAtMs: 2_500 },
+  });
+  expect(reloaded?.usageMeasurements?.values.outputTokensPerSecond?.value).toBe(100);
+  await reopened.close();
 });

@@ -13,6 +13,7 @@ import { RendererSettingsPageScope } from "../../src/settings/core.js";
 import { createDesktopExtensionPageHost } from "../../src/settings/desktop-extension-page-host.js";
 import {
   createDesktopExtensionsSettingsPage,
+  type DesktopExtensionsHostAdapter,
   type RendererDesktopExtensionsClient,
 } from "../../src/settings/desktop-extensions-page.js";
 import type { HostExtensionValidItem } from "../../src/settings/desktop-extensions-shared.js";
@@ -60,6 +61,7 @@ function makePageItem(overrides: Partial<HostExtensionValidItem> = {}): HostExte
 
 afterEach(() => {
   delete window.__codexhostDesktopExtensionsV1;
+  delete window.__codexhostDesktopSurfacesV1;
   vi.restoreAllMocks();
   document.body.replaceChildren();
 });
@@ -301,6 +303,19 @@ describe("Desktop standalone extension page host", () => {
       invokeHostExtensionBackend,
     };
 
+    let mountedExtensionsAdapter: DesktopExtensionsHostAdapter | null = null;
+    window.__codexhostDesktopSurfacesV1 = {
+      mount: vi.fn(),
+      mountSettingsSurface: vi.fn((_kind, _shadowRoot, surfaceAdapter) => {
+        mountedExtensionsAdapter = (surfaceAdapter as { extensions: DesktopExtensionsHostAdapter })
+          .extensions;
+        return {
+          hasOpenOverlay: () => false,
+          unmount: vi.fn(),
+        };
+      }),
+    };
+
     const content = document.createElement("div");
     document.body.append(content);
     const scope = new RendererSettingsPageScope();
@@ -311,11 +326,10 @@ describe("Desktop standalone extension page host", () => {
       runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
     });
 
-    await vi.waitFor(() => expect(content.textContent).toContain("Pure Page"));
-    const openPageButton = must(
-      content.querySelector<HTMLButtonElement>('button[data-action="open-page"]'),
-    );
-    openPageButton.click();
+    const extensionsAdapter = must(mountedExtensionsAdapter);
+    const loaded = await extensionsAdapter.transport.list();
+    extensionsAdapter.onExtensionsSynced(loaded);
+    extensionsAdapter.openPage(noBackendItem);
 
     await vi.waitFor(() => expect(capturedApi).not.toBeNull());
     await expect(must<HostExtensionPageApi>(capturedApi).backend.invoke("ping")).rejects.toThrow(
@@ -336,12 +350,12 @@ describe("Desktop standalone extension page host", () => {
     expect(create).toHaveBeenCalledOnce();
     expect(content.querySelector('[role="alert"]')).not.toBeNull();
 
-    // Clicking back returns cleanly to the unified list view.
+    // Clicking back returns cleanly to the unified surface host.
     const backButton = must(
       content.querySelector<HTMLButtonElement>('button[data-action="page-back"]'),
     );
     backButton.click();
-    expect(content.querySelector<HTMLElement>(".settings-extensions__list-view")?.hidden).toBe(
+    expect(content.querySelector<HTMLElement>(".settings-extensions__surface-host")?.hidden).toBe(
       false,
     );
 

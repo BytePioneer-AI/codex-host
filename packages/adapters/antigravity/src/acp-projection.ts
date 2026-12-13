@@ -68,6 +68,73 @@ function bodyText(content: unknown): string {
     .join("\n");
 }
 
+function isDaemonToolInput(args: unknown, depth = 0): boolean {
+  if (depth > 8) return false;
+  let raw: Record<string, unknown>;
+  if (typeof args === "string") {
+    try {
+      raw = record(JSON.parse(args));
+    } catch {
+      return false;
+    }
+  } else {
+    raw = record(args);
+  }
+  if (raw.IsDaemon === true || raw.isDaemon === true) return true;
+  for (const wrapper of ["input", "arguments", "params", "parameters"] as const) {
+    if (raw[wrapper] !== undefined && isDaemonToolInput(raw[wrapper], depth + 1)) return true;
+  }
+  return false;
+}
+
+function firstText(...values: unknown[]): string {
+  for (const value of values) {
+    if (typeof value === "string" && value.trim().length > 0) return value.trim();
+  }
+  return "";
+}
+
+function firstNonEmptyLine(value: string, maxLength: number): string {
+  for (const rawLine of value.split(/\r?\n/u)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    // Count code points, as the host's other clamps do, so the cut never keeps half of an
+    // emoji's surrogate pair.
+    const characters = Array.from(trimmed);
+    return characters.length <= maxLength
+      ? trimmed
+      : `${characters.slice(0, maxLength - 1).join("")}…`;
+  }
+  return "";
+}
+
+function unwrapSubagentInput(args: unknown, depth = 0): Record<string, unknown> {
+  if (depth > 6) return {};
+  let raw: Record<string, unknown>;
+  if (typeof args === "string") {
+    try {
+      raw = record(JSON.parse(args));
+    } catch {
+      return {};
+    }
+  } else {
+    raw = record(args);
+  }
+  const subagentsList = Array.isArray(raw.Subagents)
+    ? raw.Subagents
+    : Array.isArray(raw.subagents)
+      ? raw.subagents
+      : undefined;
+  const firstSpec = subagentsList && subagentsList.length > 0 ? record(subagentsList[0]) : {};
+  for (const wrapper of ["input", "arguments", "params", "parameters"] as const) {
+    if (raw[wrapper] !== undefined) {
+      const nested = unwrapSubagentInput(raw[wrapper], depth + 1);
+      if (Object.keys(nested).length > 0) return { ...firstSpec, ...raw, ...nested };
+    }
+  }
+  return Object.keys(firstSpec).length > 0 ? { ...raw, ...firstSpec } : raw;
+}
+
 export interface AntigravityElicitationQuestionMapping {
   questionId: string;
   selectKey: string;
@@ -373,7 +440,6 @@ export class AntigravityToolTracker {
       `tool-${this.options.turnId}-${createHash("sha256").update(event.toolCallId).digest("hex").slice(0, 20)}`,
     );
     const args = tool.args ?? tool.rawInput;
-    const input = record(args);
     const fullOutput =
       tool.rawOutput === undefined
         ? bodyText(tool.content)
@@ -390,12 +456,16 @@ export class AntigravityToolTracker {
           error: { code: "nativeFailure", message: output || `${name} failed`, retryable: false },
         }
       : succeeded;
-    const command = synthesizeAntigravityCommand(
-      tool.kind === "execute" ? "run_command" : name,
-      args,
-      this.options.cwd,
-    );
-    if (command || tool.kind === "execute" || compactToolName(name) === "runcommand") {
+    const compactName = compactToolName(name);
+    const isSchedule = compactName === "schedule";
+    const command = isSchedule
+      ? null
+      : synthesizeAntigravityCommand(
+          tool.kind === "execute" ? "run_command" : name,
+          args,
+          this.options.cwd,
+        );
+    if (!isSchedule && (command || tool.kind === "execute" || compactName === "runcommand")) {
       state.item = {
         type: "commandExecution",
         itemId,
@@ -406,35 +476,91 @@ export class AntigravityToolTracker {
           : {}),
         ...(terminal ? { exitCode: failed ? 1 : 0 } : {}),
       };
-    } else if (["invokesubagent", "sendmessage"].includes(compactToolName(name))) {
+    } else if (["invokesubagent", "sendmessage"].includes(compactName)) {
+      const subagentInput = unwrapSubagentInput(args);
       const result = record(tool.rawOutput);
       const nativeId =
         uuidPattern.exec(
-          text(result.subagent_id) ||
-            text(result.agent_id) ||
-            text(result.session_id) ||
-            text(result.cascade_id),
+          firstText(
+            result.subagent_id,
+            result.agent_id,
+            result.session_id,
+            result.cascade_id,
+            result.conversation_id,
+            result.conversationId,
+            result.subagentId,
+            result.agentId,
+          ),
         )?.[0] ??
         uuidPattern.exec(fullOutput)?.[0] ??
         uuidPattern.exec(
-          text(input.subagent_id) || text(input.agent_id) || text(input.session_id),
+          firstText(
+            subagentInput.subagent_id,
+            subagentInput.agent_id,
+            subagentInput.session_id,
+            subagentInput.SubagentId,
+            subagentInput.AgentId,
+            subagentInput.SessionId,
+            subagentInput.CascadeId,
+            subagentInput.ConversationId,
+            subagentInput.Recipient,
+            subagentInput.recipient,
+          ),
         )?.[0];
-      const nativeConfiguration = subagentConfiguration(input);
+      const nativeConfiguration = subagentConfiguration(subagentInput);
+      const prompt = firstText(
+        subagentInput.Prompt,
+        subagentInput.prompt,
+        subagentInput.Message,
+        subagentInput.message,
+        subagentInput.Task,
+        subagentInput.task,
+      );
+      const roleLabel = firstText(
+        subagentInput.Role,
+        subagentInput.role,
+        subagentInput.Description,
+        subagentInput.description,
+        subagentInput.Title,
+        subagentInput.title,
+        subagentInput.Name,
+        subagentInput.name,
+      );
+      const typeName = firstText(
+        subagentInput.TypeName,
+        subagentInput.typeName,
+        subagentInput.type_name,
+        subagentInput.subagent_type,
+        subagentInput.subagentType,
+        subagentInput.agent_type,
+        subagentInput.agentType,
+      );
+      const explicitToolTitle =
+        tool.title && compactToolName(tool.title) !== compactName ? tool.title.trim() : "";
+      const promptHeadline = firstNonEmptyLine(prompt, 80);
+      const description =
+        roleLabel || explicitToolTitle || promptHeadline || typeName || "Antigravity Subagent";
+      const subagentRole =
+        typeName && typeName !== description
+          ? typeName
+          : firstText(subagentInput.Role, subagentInput.role) !== description
+            ? firstText(subagentInput.Role, subagentInput.role)
+            : undefined;
       state.item = {
         type: "subagentDelegation",
         itemId,
         operation: compactToolName(name) === "sendmessage" ? "send" : "spawn",
-        ...(text(input.prompt) || text(input.message)
-          ? { prompt: text(input.prompt) || text(input.message) }
-          : {}),
+        ...(prompt ? { prompt } : {}),
         subagents: [
           {
             subagentId: nativeId ?? event.toolCallId,
             ...(nativeId ? { nativeSubagentId: nativeId } : {}),
-            description: text(input.description) || tool.title || name,
+            description,
+            ...(subagentRole ? { role: subagentRole } : {}),
             ...this.options.parentConfiguration,
             ...nativeConfiguration,
-            background: input.run_in_background === true,
+            background:
+              subagentInput.run_in_background === true || subagentInput.RunInBackground === true,
             status: terminal ? (failed ? "failed" : "completed") : "running",
             ...(output ? { resultSummary: output } : {}),
           },
@@ -586,9 +712,13 @@ export class AntigravityToolTracker {
   detachPending(pendingToolCallIds: ReadonlySet<string> = new Set()): Set<string> {
     const detached = new Set<string>();
     for (const state of this.#tools.values()) {
+      const compactName = compactToolName(state.event.name ?? state.event.title ?? "");
+      const args = state.event.args ?? state.event.rawInput;
       if (
         state.snapshot ||
         state.detached ||
+        compactName === "schedule" ||
+        (state.item?.type === "commandExecution" && isDaemonToolInput(args)) ||
         (state.item?.type !== "commandExecution" &&
           !(
             state.item?.type === "toolExecution" &&
@@ -646,6 +776,7 @@ export function projectReplayedEventsToTurns(params: {
   nativeSessionId: string;
   cwd: string;
   events: readonly NativeReplayEvent[];
+  eventTimestamps?: readonly (number | undefined)[];
   outputLimit?: number;
 }): HostTurnSnapshot[] {
   const turns: HostTurnSnapshot[] = [];
@@ -662,6 +793,7 @@ export function projectReplayedEventsToTurns(params: {
     { turnId: HostTurnId; turn: HostTurnSnapshot; tracker: AntigravityToolTracker } | undefined;
   let userRun = false;
   let textItem: HostItemSnapshot | undefined;
+  let reply: HostItemSnapshot | undefined;
   let sequence = 0;
   let nativeTurnIndex: number | undefined;
   const begin = (boundary?: number, wakeStep?: number) => {
@@ -694,6 +826,8 @@ export function projectReplayedEventsToTurns(params: {
       ...(params.outputLimit !== undefined ? { outputLimit: params.outputLimit } : {}),
       emit(event) {
         if (event.type === "item.started") {
+          textItem = undefined;
+          reply = undefined;
           positions.set(event.item.itemId, turn.items.length);
           turn.items.push({ item: event.item, outcome: succeeded });
         } else if (event.type === "item.completed") {
@@ -703,16 +837,41 @@ export function projectReplayedEventsToTurns(params: {
       },
     });
     textItem = undefined;
+    reply = undefined;
     nativeTurnIndex = boundary;
     active = { turnId, turn, tracker };
     return active;
   };
-  for (const event of params.events) {
-    if (event.type === "history.autonomous") {
-      begin(undefined, event.stepIndex);
+  const observeTurnTime = (
+    turn: HostTurnSnapshot,
+    event: NativeReplayEvent,
+    eventIndex: number,
+  ) => {
+    const ts =
+      params.eventTimestamps?.[eventIndex] ??
+      (event.type === "history.autonomous" ? event.createdAtMs : undefined);
+    if (ts === undefined || !Number.isFinite(ts) || ts < 0) return;
+    const ms = Math.floor(ts);
+    turn.startedAtMs ??= ms;
+    turn.completedAtMs =
+      turn.completedAtMs === undefined
+        ? Math.max(turn.startedAtMs, ms)
+        : Math.max(turn.completedAtMs, turn.startedAtMs, ms);
+  };
+  for (const [eventIndex, event] of params.events.entries()) {
+    if (event.type === "history.reply-boundary") {
+      if (reply?.item.type === "agentMessage" && reply.item.text.trim()) {
+        reply.item.phase = "final_answer";
+      }
+      textItem = undefined;
+      reply = undefined;
+    } else if (event.type === "history.autonomous") {
+      const started = begin(undefined, event.stepIndex);
+      observeTurnTime(started.turn, event, eventIndex);
       userRun = false;
     } else if (event.type === "user.text") {
       const { turn } = !active || !userRun ? begin(event.nativeTurnIndex) : active;
+      observeTurnTime(turn, event, eventIndex);
       if (event.nativeTurnIndex !== undefined && event.nativeTurnIndex !== nativeTurnIndex) {
         // Consecutive unanswered inputs form one Turn at the last native boundary.
         nativeTurnIndex = event.nativeTurnIndex;
@@ -727,6 +886,7 @@ export function projectReplayedEventsToTurns(params: {
       textItem = undefined;
     } else if (event.type === "agent.text" || event.type === "agent.thought") {
       const { turn, turnId } = active ?? begin();
+      observeTurnTime(turn, event, eventIndex);
       userRun = false;
       const type = event.type === "agent.text" ? "agentMessage" : "reasoning";
       if (textItem?.item.type === type) textItem.item.text += event.text;
@@ -741,13 +901,15 @@ export function projectReplayedEventsToTurns(params: {
         };
         turn.items.push(textItem);
       }
+      if (type === "agentMessage") reply = textItem;
     } else if (event.type === "tool.call" || event.type === "tool.update") {
-      const { tracker } = active ?? begin();
+      const current = active ?? begin();
+      observeTurnTime(current.turn, event, eventIndex);
       userRun = false;
-      textItem = undefined;
-      tracker.handleToolEvent(event);
+      current.tracker.handleToolEvent(event);
     } else if (event.type === "history.compaction") {
       const { turn } = active ?? begin();
+      observeTurnTime(turn, event, eventIndex);
       userRun = false;
       textItem = undefined;
       turn.items.push({

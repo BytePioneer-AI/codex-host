@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ImageAttachmentRef } from "@deepseek-ai/dsh-attachment";
+import type {
+  MessageImageLoader,
+  OriginalImageLease,
+} from "@deepseek-ai/dsh-client-ui-conversation/client";
 import {
   IconLoadingOutlineRegular,
   IconRefreshOutlineRegular,
@@ -49,29 +52,9 @@ function sharedImageObserverFor(root: Element | null): SharedImageObserver {
   return created;
 }
 
-function isFrameNearViewport(frame: HTMLElement, scrollport: Element | null): boolean {
-  if (scrollport === null) {
-    const viewHeight = typeof window !== "undefined" ? window.innerHeight : 0;
-    if (viewHeight <= 0) return true;
-    const rect = frame.getBoundingClientRect();
-    if (rect.height <= 0 && rect.width <= 0) return true;
-    return rect.bottom >= -IMAGE_LOAD_MARGIN_PX && rect.top <= viewHeight + IMAGE_LOAD_MARGIN_PX;
-  }
-  if (scrollport.clientHeight <= 0) return true;
-  const rootRect = scrollport.getBoundingClientRect();
-  const rect = frame.getBoundingClientRect();
-  if (rootRect.height <= 0 && rect.height <= 0) return true;
-  if (rootRect.height > 0 && rect.width <= 0 && rect.height <= 0) return false;
-  return (
-    rect.bottom >= rootRect.top - IMAGE_LOAD_MARGIN_PX &&
-    rect.top <= rootRect.bottom + IMAGE_LOAD_MARGIN_PX
-  );
-}
-
-/** Loads a session-authorized durable image URL and may expose a cached URL synchronously. */
-export type ImageLoader = ((attachment: ImageAttachmentRef) => Promise<string>) & {
-  peek?: (attachment: ImageAttachmentRef) => string | undefined;
-};
+export type { OriginalImageLease };
+export type ImageLoader = MessageImageLoader;
+type ImageAttachmentRef = Parameters<MessageImageLoader>[0];
 
 /** One gallery entry: a durable admitted reference, or a submission echo's local preview. */
 export type MessageImageSpec =
@@ -129,13 +112,25 @@ function singleFit(dimensions: { readonly width: number; readonly height: number
   };
 }
 
+function validDimensions(
+  size: { readonly width: number; readonly height: number } | undefined,
+): { readonly width: number; readonly height: number } | undefined {
+  return size !== undefined &&
+    Number.isFinite(size.width) &&
+    Number.isFinite(size.height) &&
+    size.width > 0 &&
+    size.height > 0
+    ? size
+    : undefined;
+}
+
 /** Intrinsic dimensions of one gallery entry; a preview's stay unknown until its intake probe resolved. */
 function dimensionsOf(
   image: MessageImageSpec,
 ): { readonly width: number; readonly height: number } | undefined {
-  if ("attachment" in image) return image.attachment;
+  if ("attachment" in image) return validDimensions(image.attachment);
   return image.preview.width !== undefined && image.preview.height !== undefined
-    ? { width: image.preview.width, height: image.preview.height }
+    ? validDimensions({ width: image.preview.width, height: image.preview.height })
     : undefined;
 }
 
@@ -179,30 +174,68 @@ export function MessageImage({
   const [error, setError] = useState<"unavailable" | "too-large" | null>(null);
   const [natural, setNatural] = useState<{ width: number; height: number }>();
   const [open, setOpen] = useState(false);
+  const [originalSrc, setOriginalSrc] = useState<string | null>(null);
   // Retry re-arms the one load effect below, so every attempt — first load or
   // retry — runs under the same liveness guard and the same reset.
   const [attempt, setAttempt] = useState(0);
+  const [retry, setRetry] = useState<{
+    id: ImageAttachmentRef["attachmentId"];
+    cached: string | undefined;
+    once: ImageLoader;
+  }>();
+  const retryLoad =
+    retry &&
+    attachment &&
+    retry.id === attachment.attachmentId &&
+    retry.cached === load.peek?.(attachment)
+      ? retry.once
+      : undefined;
+  const thumbnailLoad = retryLoad ?? load;
   const request = useCallback(() => {
     setNearViewport(true);
+    if (attachment && load.reload) {
+      // A click owns one revalidation even if a live update replaces the loader mid-read.
+      const cached = load.peek?.(attachment);
+      const reload = load.reload;
+      const pending = Promise.resolve().then(() => reload(attachment));
+      let resolved: string | undefined;
+      // Preserve the recovered URL while the upstream cache still points to the failed one.
+      void pending.then(
+        (url) => {
+          resolved = url;
+        },
+        () => {},
+      );
+      const once: ImageLoader = () => pending;
+      once.peek = () => resolved;
+      setRetry({ id: attachment.attachmentId, cached, once });
+    }
     setAttempt((a) => a + 1);
-  }, []);
+  }, [attachment, load]);
   const close = useCallback(() => {
     setOpen(false);
   }, []);
   const dimensions = useMemo(() => dimensionsOf(image), [image]);
+  const recordedOriginal =
+    attachment === undefined ? undefined : validDimensions(load.dimensions?.(attachment));
+  const knownOriginal = recordedOriginal ?? dimensions;
   const fit = useMemo(() => {
     if (variant !== "single") return undefined;
     // A preview whose intake probe has not resolved sizes as a square crop;
-    // the durable replacement restores the exact fit.
-    const size = natural ?? dimensions;
+    // the durable replacement or recorded original naturalWidth/naturalHeight
+    // supplies the exact aspect ratio without layout shift from thumbnail dimensions.
+    const size = knownOriginal ?? natural;
     return size === undefined
-      ? { width: 240, height: 240, objectPosition: "center" }
-      : singleFit(size);
-  }, [dimensions, natural, variant]);
+      ? { width: 240, height: 240, aspectRatio: "1 / 1", objectPosition: "center" }
+      : (() => {
+          const box = singleFit(size);
+          return { ...box, aspectRatio: `${box.width} / ${box.height}` };
+        })();
+  }, [knownOriginal, natural, variant]);
 
   useLayoutEffect(() => {
     if (attachment === undefined) return;
-    const cached = load.peek?.(attachment);
+    const cached = thumbnailLoad.peek?.(attachment);
     if (cached !== undefined) {
       setLoaded(cached);
       setNearViewport(true);
@@ -215,10 +248,6 @@ export function MessageImage({
     const frame = frameRef.current;
     if (frame === null) return;
     const scrollport = frame.closest("[data-conversation-scroll]");
-    if (isFrameNearViewport(frame, scrollport)) {
-      setNearViewport(true);
-      return;
-    }
     const shared = sharedImageObserverFor(scrollport);
     shared.callbacks.set(frame, () => {
       setNearViewport(true);
@@ -228,11 +257,11 @@ export function MessageImage({
       shared.callbacks.delete(frame);
       shared.observer.unobserve(frame);
     };
-  }, [attachment, load, nearViewport]);
+  }, [attachment, thumbnailLoad, nearViewport]);
 
   useEffect(() => {
     if (attachment === undefined) return;
-    const cached = load.peek?.(attachment) ?? null;
+    const cached = thumbnailLoad.peek?.(attachment) ?? null;
     if (cached !== null) {
       setError(null);
       setLoaded(cached);
@@ -248,12 +277,16 @@ export function MessageImage({
     setError(null);
     setNatural(undefined);
     setLoaded(null);
-    void load(attachment)
+    void thumbnailLoad(attachment)
       .then((url) => {
         if (live) setLoaded(url);
       })
       .catch((error: unknown) => {
         if (!live) return;
+        if (retryLoad && error instanceof Error && error.name === "AbortError") {
+          setRetry((current) => (current?.once === retryLoad ? undefined : current));
+          return;
+        }
         const reason =
           error !== null && typeof error === "object" && "details" in error
             ? (error.details as { reason?: unknown } | undefined)?.reason
@@ -267,7 +300,38 @@ export function MessageImage({
     return () => {
       live = false;
     };
-  }, [attachment, load, attempt, nearViewport]);
+  }, [attachment, thumbnailLoad, attempt, nearViewport, retryLoad]);
+
+  useEffect(() => {
+    if (!open || attachment === undefined || typeof load.loadOriginal !== "function") {
+      setOriginalSrc(null);
+      return;
+    }
+    let active = true;
+    let lease: OriginalImageLease | null = null;
+    setOriginalSrc(null);
+    void load
+      .loadOriginal(attachment)
+      .then((resolved) => {
+        if (!active) {
+          resolved.release();
+          return;
+        }
+        lease = resolved;
+        setOriginalSrc(resolved.url);
+      })
+      .catch(() => {
+        // Retain the loaded thumbnail inside the lightbox if original fetch fails.
+      });
+    return () => {
+      active = false;
+      setOriginalSrc(null);
+      if (lease !== null) {
+        lease.release();
+        lease = null;
+      }
+    };
+  }, [open, attachment, load]);
 
   const src = preview?.url ?? loaded;
   const imgRef = useRef<HTMLImageElement | null>(null);
@@ -321,7 +385,11 @@ export function MessageImage({
         type="button"
         className={css.frame}
         data-variant={variant}
-        style={fit === undefined ? undefined : { width: fit.width, height: fit.height }}
+        style={
+          fit === undefined
+            ? undefined
+            : { width: fit.width, height: fit.height, aspectRatio: fit.aspectRatio }
+        }
         title={loadingThumbnail ? labels.loading : labels.open}
         aria-label={loadingThumbnail ? labels.loading : labels.openNamed(label)}
         aria-busy={loadingThumbnail || undefined}
@@ -345,7 +413,7 @@ export function MessageImage({
             loading="lazy"
             decoding="async"
             onLoad={(event) => {
-              if (imgRef.current !== event.currentTarget) return;
+              if (imgRef.current !== event.currentTarget || knownOriginal !== undefined) return;
               const { naturalWidth: width, naturalHeight: height } = event.currentTarget;
               if (width > 0 && height > 0)
                 setNatural((previous) =>
@@ -363,7 +431,12 @@ export function MessageImage({
         )}
       </button>
       {open && src !== null && (
-        <ImageLightbox src={src} alt={label} labels={labels.lightbox} onClose={close} />
+        <ImageLightbox
+          src={preview !== undefined ? preview.url : (originalSrc ?? src)}
+          alt={label}
+          labels={labels.lightbox}
+          onClose={close}
+        />
       )}
     </>
   );

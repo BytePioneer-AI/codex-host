@@ -1,4 +1,4 @@
-// Generate native PNG and Windows ICO assets from the coastal wave badge app icon SVG.
+// Generate native PNG and Windows ICO assets from the Satin Platinum app icon SVG.
 // Usage: node scripts/release/generate-brand-icons.mjs [--channel chrome|msedge]
 import { chromium } from "@playwright/test";
 import { readFile, writeFile } from "node:fs/promises";

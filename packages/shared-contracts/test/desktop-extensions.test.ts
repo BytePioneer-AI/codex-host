@@ -5,6 +5,7 @@ import {
   resolveDesktopExtensionSlots,
   resolveLocalizedExtensionText,
   threadTreeSnapshotSchema,
+  threadTreeWatchResultSchema,
   type DesktopExtensionManifest,
 } from "../src/index.js";
 
@@ -228,4 +229,55 @@ test("rejects snapshots with dangling edges", () => {
   };
   expect(threadTreeSnapshotSchema.safeParse(snapshot).success).toBe(false);
   expect(threadTreeSnapshotSchema.safeParse({ ...snapshot, parents: {} }).success).toBe(true);
+});
+
+test("validates delegation metadata and ignores unknown snapshot fields for forward compatibility", () => {
+  const base = {
+    revision: 2,
+    parents: { child: "parent" },
+    delegations: { child: { createdAtMs: 1_764_300_000_000 } },
+    nodes: {
+      child: { harnessId: "codex", status: "idle", archived: false },
+      parent: { harnessId: "codex", status: "idle", archived: false },
+    },
+    truncated: false,
+  };
+  expect(threadTreeSnapshotSchema.safeParse(base).success).toBe(true);
+  expect(
+    threadTreeSnapshotSchema.safeParse({
+      ...base,
+      delegations: { child: { createdAtMs: 0 } },
+    }).success,
+  ).toBe(true);
+  expect(
+    threadTreeSnapshotSchema.safeParse({
+      ...base,
+      delegations: { orphan: { createdAtMs: 1_000 } },
+    }).success,
+  ).toBe(false);
+  expect(
+    threadTreeSnapshotSchema.safeParse({
+      ...base,
+      delegations: { child: { createdAtMs: -1 } },
+    }).success,
+  ).toBe(false);
+  expect(
+    threadTreeSnapshotSchema.safeParse({
+      ...base,
+      delegations: { child: { createdAtMs: 1.5 } },
+    }).success,
+  ).toBe(false);
+
+  const { delegations, ...legacySnapshot } = base;
+  expect(threadTreeSnapshotSchema.parse(legacySnapshot)).toEqual(legacySnapshot);
+  expect(
+    threadTreeWatchResultSchema.parse({
+      subscriptionId: "sub-1",
+      snapshot: {
+        ...base,
+        futureSnapshotField: { nested: 1 },
+        delegations: { child: { ...delegations.child, futureDelegationField: "x" } },
+      },
+    }).snapshot,
+  ).toEqual(base);
 });

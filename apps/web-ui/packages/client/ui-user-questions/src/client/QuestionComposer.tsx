@@ -11,6 +11,7 @@ import {
 import clsx from "clsx";
 import {
   Button,
+  hasCoarsePrimaryPointer,
   IconCheckOutlineRegular,
   IconChevronDownOutlineRegular,
   IconChevronLeftOutlineRegular,
@@ -279,6 +280,13 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions }: Questi
   // behind can never surface as an answer; only the page position is restored.
   const storedProgress = review === undefined ? validStored : undefined;
   const index = validStored?.index ?? 0;
+  const prevIndexRef = useRef(index);
+  const stepDirRef = useRef<"initial" | "next" | "prev">("initial");
+  if (prevIndexRef.current !== index) {
+    stepDirRef.current = index > prevIndexRef.current ? "next" : "prev";
+    prevIndexRef.current = index;
+  }
+  const stepDir = stepDirRef.current;
   const drafts = storedProgress?.drafts ?? initialDrafts;
   const restoredWait =
     storedProgress?.wait ??
@@ -541,7 +549,7 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions }: Questi
 
   // Shared by the inline custom field and the optionless one: a multi-select
   // draft retains checked labels, while a single-select custom answer replaces
-  // its selection. Enter continues the flow, Shift+Enter breaks a line.
+  // its selection. Plain Enter breaks a line on touch devices.
   const draftCustom = (event: ChangeEvent<HTMLTextAreaElement>): void => {
     const value = event.target.value;
     updateDraft((current) => ({
@@ -554,6 +562,7 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions }: Questi
 
   const continueFromCustom = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
     if (event.key !== "Enter" || event.shiftKey || isComposing(event)) return;
+    if (hasCoarsePrimaryPointer() && !event.ctrlKey && !event.metaKey) return;
     event.preventDefault();
     continueFlow();
   };
@@ -656,7 +665,7 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions }: Questi
             onFocusCapture={focusAnswerSurface}
             onBlurCapture={blurAnswerSurface}
           >
-            <div className={css.body}>
+            <div key={index} className={css.body} data-step-dir={stepDir}>
               <div className={css.promptBlock}>
                 <div
                   ref={promptContent}

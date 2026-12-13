@@ -22,6 +22,7 @@ import {
   validatePeerWorkspacePath,
   type PeerWorkspaceFsOps,
 } from "./peer-confined-fs.ts";
+import { formatAttachmentContentDisposition } from "./workspace-file-actions.ts";
 import { WorkspaceFileSearchCache } from "./workspace-file-search.ts";
 
 export { validatePeerWorkspacePath, type PeerWorkspaceFsOps } from "./peer-confined-fs.ts";
@@ -70,14 +71,6 @@ const SAFE_DOWNLOAD_HEADERS = {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function encodeContentDisposition(fileName: string): string {
-  const encoded = encodeURIComponent(fileName).replace(
-    /[!'()*]/gu,
-    (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
-  );
-  return `attachment; filename="download"; filename*=UTF-8''${encoded}`;
 }
 
 function sendTypertJson(response: ServerResponse, body: unknown, status = 200): void {
@@ -606,7 +599,7 @@ async function handleDownload(
     const fileName = pathOps.basename(opened.file.realPath) || "download";
     response.writeHead(200, {
       "Content-Type": "application/octet-stream",
-      "Content-Disposition": encodeContentDisposition(fileName),
+      "Content-Disposition": formatAttachmentContentDisposition(fileName),
       "Content-Length": String(opened.file.size),
       ...SAFE_DOWNLOAD_HEADERS,
     });

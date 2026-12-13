@@ -5,12 +5,28 @@
 ## 契约与持久化
 
 - **共享契约**（`packages/shared-contracts/src/thread-handoff.ts`）：
-  - Host RPC：`codexhost/thread/handoff`（`THREAD_HANDOFF_METHOD`），参数为 `sourceThreadId`、可选 `lastTurnId`、`targetHarnessId`、可选 `targetModel`（原始模型 ID 或 `harnessModelRefKey`）与可选 `targetThinkingOptionId`。
-  - 返回 `{ threadId, handoff }`，其中 `handoff`（`ThreadHandoffMetadata`）记录来源与目标 Harness/Model、总轮数、交接点轮次号、携带轮次列表、省略轮次数、`<handoff_context>` 预览文本与创建时间。
+  - Host RPC：`codexhost/thread/handoff`（`THREAD_HANDOFF_METHOD`），参数为 `sourceThreadId`、可选 `lastTurnId`、`targetHarnessId`、可选 `targetModel`（原始模型 ID 或 `harnessModelRefKey`）、可选 `targetThinkingOptionId`、可选 `rebindWatches`（默认关闭）、可选 `rebindGroupMembers`（默认 `true`）与可选 `expectedGroupMember`（`{ roomId, memberId }`，用于群内发起交接时前置校验目标座位尚未切换至其他 Thread）。
+  - 返回必填的 `{ threadId, handoff }` 及按请求提供的重绑清单，其中 `handoff`（`ThreadHandoffMetadata`）记录来源与目标 Harness/Model、总轮数、交接点轮次号、携带轮次列表、省略轮次数、`<handoff_context>` 预览文本与创建时间；当源 Thread 属于群聊的非移出成员且未关闭 `rebindGroupMembers` 时，Host 先在构建交接包前拒绝仍有进行中 Turn 或座位已变更的请求，创建目标 Thread 后再自动将对应群成员座位重绑至目标 Thread（保留身份、角色、`showInSidebar` 与未读游标，迁移旧 Thread 上待处理唤醒至目标 Thread，并在 `reboundGroups` / `groupRebindFailures` 中显式返回成功与失败房间）。为兼容 `v0.35.1` 等以 `.strict()` 解析 `{ threadId, handoff }` 的旧版客户端，当请求同时省略 `rebindGroupMembers`、`expectedGroupMember` 与 `rebindWatches` 时，Host 仍默认执行群席位重绑并广播 `GROUPS_CHANGED_EVENT`，但响应仅返回 `{ threadId, handoff }`；新版 Web 前端始终显式传递 `rebindGroupMembers` 以获取完整重绑结果。
   - `codexhost/thread/inspect` 与 `ClientThreadSnapshot` 均携带可选 `handoff` 字段；Web 端投影键为 `codexhostHandoff`（`WEB_HANDOFF_PROJECTION`）。
+  - Web 的 `session/handoff/history` 通过 `codexhost/thread/handoff/history` 读取上一段原生会话。Host 根据目标 Thread 的已保存交接记录确定来源和轮次边界，每次最多读取 5 轮用户消息及最终回复。请求接受目标 Thread 和分页位置。历史随源 Thread 当前可读记录读取，工具过程和附件可在源 Thread 中查看。
 - **元数据持久化**（`packages/mapping-store/src/thread-handoffs.ts`）：
   - 以目标 `targetThreadId` 为键写入 `<store>/handoffs/handoffs.json`，官方 Codex 与外部 Harness 目标统一保存。
   - 删除目标 Thread 时自动清理对应交接记录；读取该元数据不唤醒冷态会话。
+
+## 活跃 watch 承接
+
+`rebindWatches: true` 承接源 Thread 在交接时持有的活跃订阅。仅在交接点位于源 Thread 的最新轮次时迁移。历史切点保留源 Thread 的活跃订阅。省略此参数或传 `false` 时，现有 watch 继续通知源 Thread，返回值省略 watch 清单。
+
+Web 网关收到显式布尔值时，用同一源 Thread 路由调用只读方法 `codexhost/thread/handoff/capabilities`。确认 `watchRebindV1: true` 后可发送新字段。旧 Host 缺少该能力时，显式开启会在创建目标前报错，显式关闭会省略新字段。未提供参数的客户端按原协议直接交接。
+
+Host 在当前 Runtime 中为源 Thread 设置内存守卫，拟承接订阅的摘要计入上下文字节预算。另一笔同源承接在创建目标前返回冲突。目标上下文就绪后，群席位与 watch 分别执行重绑。已建目标的结果可以同时包含成功项和失败项：
+
+- `reboundWatches` 含订阅标识、观察对象、原状态，以及成功改写的状态 `rebound`。
+- 集合条目使用 `provider: "thread-watch"`、`kind: "watchSet"`、集合 ID 和成员数 `memberCount`。交接摘要按集合展示，整个交接包上限为 16,000 个 UTF-8 字节。
+- `inFlightWatches` 记录已经向源 Thread 发起投递的单路通知，以及已开始发送或缺少投递行的 `inFlight` 集合；尚处于发送前写盘中的集合仍按待投递迁移。
+- `watchRebindFailures` 记录条件冲突或写入失败等原因。
+
+订阅范围、信箱承诺和重启时序见[异步 Thread 观察](thread-watch.md#交接承接)。
 
 ## 上下文打包规则
 
@@ -27,14 +43,16 @@
 
 由 `packages/host-runtime/src/thread-handoff-executor.ts` 统一执行四向交接（`Codex ↔ 外部 Harness`、`外部 A ↔ 外部 B`、`Codex → Codex`），仅以 `status === "completed"` 的 Turn 作为有效交接边界，且仅当 `livePlan.turnId` 落在边界内才附带实时 Plan：
 
-- **目标为官方 Codex**：通过官方 `thread/start` 创建新会话（如指定思考档位则写入 `config.model_reasoning_effort`），再调用原生 `thread/inject_items` 写入 `<handoff_context>`；注入失败时回滚清理新建 Thread 与交接记录。
-- **目标为外部 Harness**：创建新外部 Thread 并将 `<handoff_context>` 写入 `pendingInjectedText`，首轮发送时由 `withInjectedText` 自动置前、回放时由 `withoutInjectedText` 按 SHA-256 剥离前缀以保持气泡干净。对于延迟生成 `nativeRef` 的外部 Harness（如 Claude Code、Antigravity、Pi），带有待注入上下文的 `creating` 记录会立即进入 `thread/list` 并在重启后保留，冷态打开或首轮发送时懒创建底层会话、注入上下文并绑定 `nativeRef`。已注册的原生 Harness 斜杠命令在 `#beginExternalInputTurn` 中走 `#beginExternalCommand` 而不经过普通 Turn 注入路径，因此自然延后至下一条普通用户消息再注入，而 `/tmp ...` 等普通路径文本则正常注入上下文。
+- **目标为官方 Codex**：通过官方 `thread/start` 创建新会话（如指定思考档位则写入 `config.model_reasoning_effort`；若源 Thread 绑定了自定义 Role，则同步传入 `developerInstructions` 并保存 `officialRoleSnapshot`），再调用原生 `thread/inject_items` 写入 `<handoff_context>`；注入失败时回滚清理新建 Thread、角色快照与交接记录。
+- **目标为外部 Harness**：创建新外部 Thread（继承源 Thread 的 `roleSnapshot` 与 `projectlessWorkspace`），将角色启动指令（如有）与 `<handoff_context>` 写入 `pendingInjectedText`，首轮发送时由 `withInjectedText`（1:1 会话）或 `withRoleOnlyInjectedText`（群聊唤醒，仅校验放行未释放的角色指令与持久化匹配的 `<handoff_context>`，继续严格隔离后续 1:1 私有 `thread/inject_items`）自动置前、回放时由 `withoutInjectedText` 按 SHA-256 剥离前缀以保持气泡干净。对于延迟生成 `nativeRef` 的外部 Harness（如 Claude Code、Antigravity、Pi），带有待注入上下文的 `creating` 记录会立即进入 `thread/list` 并在重启后保留，冷态打开或首轮发送时懒创建底层会话、注入上下文并绑定 `nativeRef`。已注册的原生 Harness 斜杠命令在 `#beginExternalInputTurn` 中走 `#beginExternalCommand` 而不经过普通 Turn 注入路径，因此自然延后至下一条普通用户消息再注入，而 `/tmp ...` 等普通路径文本则正常注入上下文。
 
 ## Web 与 Desktop 入口
 
+Web 的 Harness 选择器接受 `completed` 和 `unknown` 两种 `turn/end` 作为交接点。宿主在 Turn 映射中保存外部 Harness 实时报告的成功或取消结果，执行失败仍由 `failedTurns` 记录。如果轮次先成功、原生身份稍后才确定，宿主在匹配到该轮次时保存成功结果。只有原生历史结果为 `unknown` 时，回放才使用映射中的结果。仅有历史时间戳的轮次仍显示「已结束」。如果最近一轮失败或中断，选择器回溯到前一个可交接的轮次。
+
 - **Web 网关与前端**（`packages/web-server/src/ch-thread-handoff.ts`、`apps/web-ui`）：
-  - `session/handoff` 解析消息边界 `atSeq`（缺省时取最新已完成轮次）并调用 `codexhost/thread/handoff`，刷新会话后通过 `codexhostHandoff` 投影持续展示。
-  - 已绑定本地会话的 Composer Harness 选择器（`HarnessSelect`）在当前 Harness 下方列出可交接的目标 Harness，点击后打开目标选择弹窗（`HandoffModal`）并自动预选该 Harness 与其默认模型；消息尾操作栏（`TurnTailNodeView`）保留任意历史轮次切点的「上下文交接」入口。新会话顶部在首轮已加载时渲染居中可折叠的 `HandoffDivider`（显示来源 → 目标图标与名称、轮次摘要、跳回源会话按钮及只读预览）。
+  - `session/handoff` 解析消息边界 `atSeq`（缺省时取最新已完成轮次）并透传 `rebindGroupMembers` 与可选 `expectedGroupMember`，调用 `codexhost/thread/handoff`，刷新会话后通过 `codexhostHandoff` 投影持续展示；若源会话为群成员（或群列表状态尚未确认），交接弹窗默认展示「同步切换群成员会话」开关，本地群聊页成员操作菜单亦提供「交接至其他 Agent」直接入口；席位重绑成功后无需移出重加即可继续在群聊中正常对话，若目标会话已创建但席位重绑部分或全部失败，前端保留目标会话并提示用户打开新会话或进入单独重试重绑恢复流程。
+  - 已绑定本地会话的 Composer Harness 选择器（`HarnessSelect`）列出可接手的 Harness，打开弹窗后自动预选其默认模型。消息尾操作栏也可从已完成轮次交接。交接确认后，Web 在原标签页位置接续，按时间显示交接前的消息、交接分割线和接手后的消息。重新打开旧会话入口时，Web 根据已保存的交接关系打开最新接手的 Thread。会话侧栏中同时存在交接前后两个 Thread 时，显示当前会话，以及仍在执行、等待确认或挂有子线程的源 Thread。多次交接沿各段的交接点向前分页。输入框和交互直接使用当前 Harness 的原生 Thread。分割线提供交接上下文预览和源 Thread 的入口。
 - **Codex Desktop 扩展**（`packages/renderer-extension/src/renderer-agent-picker.ts`、`renderer-handoff-control.ts`、`renderer-handoff-view.ts`）：
   - 与 Web 端保持一致：已绑定会话的 Composer Agent 选择器不再锁死，展开后顶部显示当前 Agent（`✓`），下方列出可交接目标（含折叠的「更多 Agent」与未安装引导），点击目标后按当前 Host 路由（`clientForHost`）打开目标选择弹窗并自动预选该 Harness（模型选项保留 `harnessModelRefKey`），确认后通过 `openRendererThread` 切入新会话。
   - 打开带 `handoff` 元数据的会话时，在首轮消息前（空会话回退至 Composer 上方）渲染居中可折叠的交接分割条，支持跳回源会话与只读预览，切换会话或卸载时完整清理。

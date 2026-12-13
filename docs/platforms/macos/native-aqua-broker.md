@@ -54,8 +54,18 @@ wire protocol. Other plugins have distinct
 
 On macOS, a successful `codexhost remote install`, `stop`, `status` or `uninstall`
 applies the same broker command to every brokered plugin (Claude Code, CodeBuddy,
-WorkBuddy and Cursor CLI). Every broker runs even if an earlier one fails, and the
+WorkBuddy, Cursor CLI and Antigravity). Every broker runs even if an earlier one fails, and the
 command reports the first failure.
+
+When SSH starts the shared Host on a Mac with the same user logged in to the
+desktop, Antigravity uses its Aqua broker for model discovery and native Sessions.
+This also applies when Web recovery starts the Host after a local update. The
+first request can prepare a missing Antigravity LaunchAgent using the current
+installation, including on machines updated before a new `remote install`.
+The Host skips broker warmup. A local desktop launch and a Mac without a
+matching console user continue to run agy directly.
+The broker forwards native title and quota events, including per-Session quota.
+Before idle release the Host checks the native Session for background work.
 
 Brokers run only while needed:
 

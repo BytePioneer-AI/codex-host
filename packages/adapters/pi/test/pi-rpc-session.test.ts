@@ -58,10 +58,12 @@ type Scenario =
   | "interaction-cancel"
   | "malformed-interaction"
   | "malformed-catalog"
+  | "per-model-thinking"
   | "malformed-thinking"
   | "unsupported-thinking"
   | "stats-full"
   | "stats-cache-hit"
+  | "cache-hit-abort"
   | "stats-context-only"
   | "stats-malformed"
   | "stats-unsupported"
@@ -442,8 +444,14 @@ class FakePiRpcProcess extends EventEmitter {
         },
       };
       this.#respond(command, {
-        entries: this.#scenario === "stats-cache-hit" ? [user, assistant] : [user],
-        leafId: this.#scenario === "stats-cache-hit" ? "assistant-1" : "user-1",
+        entries:
+          this.#scenario === "stats-cache-hit" || this.#scenario === "cache-hit-abort"
+            ? [user, assistant]
+            : [user],
+        leafId:
+          this.#scenario === "stats-cache-hit" || this.#scenario === "cache-hit-abort"
+            ? "assistant-1"
+            : "user-1",
       });
       return;
     }
@@ -458,16 +466,41 @@ class FakePiRpcProcess extends EventEmitter {
         models:
           this.#scenario === "malformed-catalog"
             ? [{ id: "missing-provider", reasoning: true }]
-            : [
-                {
-                  provider: "synthetic-provider",
-                  id: "synthetic-model",
-                  baseUrl: "https://private.invalid",
-                  apiKey: "secret",
-                  reasoning: true,
-                },
-                { provider: "other/provider", id: "family/model", reasoning: false },
-              ],
+            : this.#scenario === "per-model-thinking"
+              ? [
+                  {
+                    provider: "synthetic-provider",
+                    id: "synthetic-model",
+                    baseUrl: "https://private.invalid",
+                    apiKey: "secret",
+                    reasoning: true,
+                    thinkingLevelMap: {
+                      off: "none",
+                      minimal: null,
+                      low: "low",
+                      medium: null,
+                      high: "high",
+                      xhigh: "xhigh",
+                      max: null,
+                    },
+                  },
+                  {
+                    provider: "other/provider",
+                    id: "family/model",
+                    reasoning: false,
+                    thinkingLevelMap: { low: "low", high: "high" },
+                  },
+                ]
+              : [
+                  {
+                    provider: "synthetic-provider",
+                    id: "synthetic-model",
+                    baseUrl: "https://private.invalid",
+                    apiKey: "secret",
+                    reasoning: true,
+                  },
+                  { provider: "other/provider", id: "family/model", reasoning: false },
+                ],
       });
       return;
     }
@@ -627,6 +660,18 @@ class FakePiRpcProcess extends EventEmitter {
     }
     if (command.type !== "prompt") return;
     this.#promptCount += 1;
+    if (this.#scenario === "cache-hit-abort") {
+      const message = {
+        role: "assistant",
+        content: [{ type: "text", text: "partial answer" }],
+        stopReason: "aborted",
+        usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+      };
+      this.#output({ type: "message_start", message });
+      this.#output({ type: "message_end", message });
+      this.#settleAgent();
+      return;
+    }
     if (this.#scenario === "manual-run") return;
     if (this.#scenario === "compact-native-wire") {
       // Captured from Pi 1.4: message_update has neither message nor partial.
@@ -3267,6 +3312,22 @@ describe("Pi RPC Turn aggregation", () => {
     await rpc.close();
   });
 
+  it("normalizes per-Model thinkingLevelMap from get_available_models without leaking raw maps", async () => {
+    const rpc = session("per-model-thinking");
+    await rpc.start();
+
+    await expect(rpc.getAvailableModels()).resolves.toEqual([
+      {
+        provider: "synthetic-provider",
+        id: "synthetic-model",
+        reasoning: true,
+        supportedThinkingOptionIds: ["off", "low", "high", "xhigh"],
+      },
+      { provider: "other/provider", id: "family/model", reasoning: false },
+    ]);
+    await rpc.close();
+  });
+
   it("reads strict Session Usage and degrades only an explicit unsupported command", async () => {
     const complete = session("stats-full");
     await complete.start();
@@ -3288,6 +3349,17 @@ describe("Pi RPC Turn aggregation", () => {
       cacheHitRatePercent: 99.9,
     });
     await cacheHit.close();
+
+    const cacheHitAbort = session("cache-hit-abort");
+    await cacheHitAbort.start();
+    await expect(cacheHitAbort.getSessionUsage()).resolves.toMatchObject({
+      cacheHitRatePercent: 99.9,
+    });
+    await cacheHitAbort.runTurn("interrupt", () => undefined).catch(() => undefined);
+    await expect(cacheHitAbort.getSessionUsage()).resolves.toMatchObject({
+      cacheHitRatePercent: 99.9,
+    });
+    await cacheHitAbort.close();
 
     const contextOnly = session("stats-context-only");
     await contextOnly.start();

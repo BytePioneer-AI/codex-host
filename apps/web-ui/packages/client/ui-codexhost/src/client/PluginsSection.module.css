@@ -86,6 +86,12 @@
   padding: 0 var(--plugin-workspace-gutter) var(--plugin-workspace-foot);
 }
 
+/* Desktop shell: keep the plugin center's sticky toolbar pinned while
+   WKWebView bounces this scroller. */
+:global(html[data-tauri-shell]) .panel {
+  overscroll-behavior-y: none;
+}
+
 .root[data-standalone] .panel {
   display: flex;
   overflow: hidden;

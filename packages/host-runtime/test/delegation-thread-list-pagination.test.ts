@@ -3,21 +3,28 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 
+import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import { MappingStore } from "@codexhost/mapping-store";
 import type { JsonObject } from "@codexhost/protocol-core";
+import { harnessIdSchema } from "@codexhost/shared-contracts";
 import { describe, expect, it } from "vitest";
 
+import { AppServerHost } from "../src/app-server-host.js";
 import { OfficialRuntimeScope } from "../src/codex-runtime/official-runtime-scope.js";
 import { DelegationControlRegistry } from "../src/delegation-control-registry.js";
+import { officialTurnDetails, withinCwdPrefix } from "../src/delegation-thread-list-details.js";
 import type { ThreadListInput } from "../src/delegation-types.js";
 import type {
   OfficialAppServerConnection,
   OfficialAppServerExit,
 } from "../src/official-app-server-connection.js";
+import { SharedThreadBridge } from "../src/shared-thread-bridge.js";
+import { SharedThreadOwner } from "../src/shared-thread-owner.js";
 import {
   closeFixture,
   createFixture,
   startPiThread,
+  startPiTurn,
   writeRequest,
 } from "./app-server-host-fixture.js";
 
@@ -27,6 +34,14 @@ interface NativeRow {
   createdAt: number;
   updatedAt: number;
   recencyAt: number;
+  model?: string;
+  reasoningEffort?: string;
+  /** Start times of the Thread's Turns, oldest first; set for a running Thread. */
+  turns?: number[];
+  /** Optional status per Turn (defaults to completed for prior Turns and inProgress for latest). */
+  turnStatuses?: string[];
+  /** Optional RPC error returned by `thread/turns/list` for this Thread. */
+  turnsError?: JsonObject;
 }
 
 const row = (id: string, time: number, cwd = "/synthetic"): NativeRow => ({
@@ -59,7 +74,14 @@ function nativePage(rows: NativeRow[], params: JsonObject): JsonObject {
   const data = matches.slice(0, Number(params.limit));
   const last = data.at(-1);
   return {
-    data: data.map((entry) => ({ ...entry, status: { type: "idle" } })),
+    data: data.map(({ turns, turnStatuses, turnsError, ...entry }) => {
+      void turnStatuses;
+      void turnsError;
+      return {
+        ...entry,
+        status: { type: turns ? "active" : "idle" },
+      };
+    }),
     nextCursor:
       last && data.length < matches.length
         ? Buffer.from(JSON.stringify(last)).toString("base64url")
@@ -71,12 +93,17 @@ function nativePage(rows: NativeRow[], params: JsonObject): JsonObject {
 /** Real Hosts, repository aggregation and one native keyset backend per source. */
 async function fixture(
   sources: { rows: NativeRow[] }[],
-  options: { sharedBackend?: boolean; catalog?: boolean } = {},
+  options: {
+    sharedBackend?: boolean;
+    catalog?: boolean;
+    sharedThreads?: SharedThreadBridge;
+  } = {},
 ) {
   const directory = mkdtempSync(path.join(tmpdir(), "codexhost-list-paging-"));
   const store = new MappingStore({ directory });
   await store.initialize();
   const requests: JsonObject[] = [];
+  const turnListRequests: JsonObject[] = [];
   const scopes = (options.sharedBackend ? sources.slice(0, 1) : sources).map((source) => {
     const backendClosed = Promise.withResolvers<OfficialAppServerExit>();
     const connections = new Set<OfficialAppServerConnection>();
@@ -106,6 +133,30 @@ async function fixture(
                 const params = request.params as JsonObject;
                 requests.push(params);
                 result = nativePage(source.rows, params);
+              }
+              if (request.method === "thread/turns/list") {
+                const params = request.params as JsonObject;
+                turnListRequests.push(params);
+                const matched = source.rows.find((entry) => entry.id === params.threadId);
+                if (matched?.turnsError) {
+                  stdout.write(
+                    `${JSON.stringify({ id: request.id, error: matched.turnsError })}\n`,
+                  );
+                  continue;
+                }
+                const turns = matched?.turns ?? [];
+                result = {
+                  data: turns
+                    .map((startedAt, index) => ({
+                      id: `turn-${index}`,
+                      startedAt,
+                      status:
+                        matched?.turnStatuses?.[index] ??
+                        (index === turns.length - 1 ? "inProgress" : "completed"),
+                    }))
+                    .reverse(),
+                  nextCursor: null,
+                };
               }
               stdout.write(`${JSON.stringify({ id: request.id, result })}\n`);
             }
@@ -142,6 +193,7 @@ async function fixture(
       mappingStoreDirectory: directory,
       closeMappingStoreOnExit: false,
       officialRuntimeScope: scope,
+      ...(options.sharedThreads ? { sharedThreads: options.sharedThreads } : {}),
       onDelegationApi: (api) =>
         registry.register(api, { harnessCatalog: options.catalog === true && index === 0 }),
     });
@@ -164,6 +216,7 @@ async function fixture(
     registry,
     hosts,
     requests,
+    turnListRequests,
     async close() {
       registry.close();
       for (const host of hosts) await closeFixture(host);
@@ -188,6 +241,280 @@ async function allPages(registry: DelegationControlRegistry, input: ThreadListIn
 }
 
 describe("delegation Thread list native pagination", () => {
+  it("lists every workspace below --cwd-prefix with Model, Thinking and the running Turn", async () => {
+    const source = {
+      rows: [
+        {
+          ...row("running", 100, "/work/proj"),
+          model: "gpt-6.2-sol",
+          reasoningEffort: "high",
+          turns: [10, 20, 30],
+        },
+        {
+          ...row("worktree", 90, "/work/proj/worktrees/a"),
+          model: "gpt-6.2-astra",
+          reasoningEffort: "xhigh",
+        },
+        row("dotdot-child", 85, "/work/proj/..cache"),
+        row("sibling", 80, "/work/projector"),
+        row("empty-cwd", 75, ""),
+        row("relative-cwd", 74, "relative/dir"),
+        { ...row("other-running", 70, "/other"), turns: [1, 2] },
+      ],
+    };
+    const f = await fixture([source]);
+    try {
+      const listed = await f.registry.list({
+        cwdPrefix: "/work/proj",
+        limit: 25,
+        sort: "created-desc",
+      });
+      expect(listed.threads).toEqual([
+        expect.objectContaining({
+          threadId: "running",
+          model: "gpt-6.2-sol",
+          thinking: "high",
+          turnCount: 3,
+          turnStartedAt: new Date(30_000).toISOString(),
+        }),
+        expect.objectContaining({
+          threadId: "worktree",
+          model: "gpt-6.2-astra",
+          thinking: "xhigh",
+        }),
+        expect.objectContaining({
+          threadId: "dotdot-child",
+          cwd: "/work/proj/..cache",
+        }),
+      ]);
+      expect(listed.threads[1]).not.toHaveProperty("turnCount");
+      expect(f.requests.at(-1)?.cwd).toBeNull();
+      // Out-of-prefix running Threads must not read Turn history.
+      expect(f.turnListRequests.map((params) => params.threadId)).toEqual(["running"]);
+
+      const host = f.hosts[0];
+      if (!host) throw new Error("Missing Host");
+      const externalId = await startPiThread(host);
+      const before = Date.now();
+      await startPiTurn(host, externalId, 2);
+      const external = await f.registry.list({
+        cwdPrefix: "/synthetic",
+        limit: 25,
+        sort: "created-desc",
+      });
+      expect(external.threads).toEqual([
+        expect.objectContaining({ threadId: externalId, status: "running", turnCount: 1 }),
+      ]);
+      expect(Date.parse(external.threads[0]?.turnStartedAt ?? "")).toBeGreaterThanOrEqual(
+        before - 1_000,
+      );
+      await expect(
+        f.registry.list({ cwdPrefix: "/work", cwd: "/work", limit: 25, sort: "created-desc" }),
+      ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    } finally {
+      await f.close();
+    }
+  });
+
+  it("enforces path boundaries in withinCwdPrefix", () => {
+    expect(withinCwdPrefix("/work/proj", "/work/proj")).toBe(true);
+    expect(withinCwdPrefix("/work/proj/worktrees/a", "/work/proj")).toBe(true);
+    expect(withinCwdPrefix("/work/proj/..cache", "/work/proj")).toBe(true);
+    expect(withinCwdPrefix("/work/projector", "/work/proj")).toBe(false);
+    expect(withinCwdPrefix("/work", "/work/proj")).toBe(false);
+    expect(withinCwdPrefix("", "/work/proj")).toBe(false);
+    expect(withinCwdPrefix(undefined, "/work/proj")).toBe(false);
+    expect(withinCwdPrefix(".", process.cwd())).toBe(false);
+    expect(withinCwdPrefix("sub", path.dirname(process.cwd()))).toBe(false);
+  });
+
+  it("binds pagination cursors to cwdPrefix across single and merged sources", async () => {
+    for (const sources of [
+      [{ rows: [row("a3", 100, "/work/a"), row("a2", 90, "/work/a"), row("b1", 80, "/work/b")] }],
+      [
+        { rows: [row("a3", 100, "/work/a"), row("b1", 80, "/work/b")] },
+        { rows: [row("a2", 90, "/work/a"), row("b0", 70, "/work/b")] },
+      ],
+    ]) {
+      const f = await fixture(sources);
+      try {
+        const first = await f.registry.list({
+          cwdPrefix: "/work/a",
+          limit: 1,
+          sort: "created-desc",
+        });
+        expect(first.threads.map((entry) => entry.threadId)).toEqual(["a3"]);
+        expect(first.nextCursor).not.toBeNull();
+        const cursor = first.nextCursor ?? "";
+        const before = f.requests.length;
+
+        await expect(
+          f.registry.list({ cwdPrefix: "/work/b", limit: 1, sort: "created-desc", cursor }),
+        ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+        await expect(
+          f.registry.list({ limit: 1, sort: "created-desc", cursor }),
+        ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+        expect(f.requests).toHaveLength(before);
+
+        const plainFirst = await f.registry.list({ limit: 1, sort: "created-desc" });
+        const beforePlain = f.requests.length;
+        await expect(
+          f.registry.list({
+            cwdPrefix: "/work/a",
+            limit: 1,
+            sort: "created-desc",
+            cursor: plainFirst.nextCursor ?? "",
+          }),
+        ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+        expect(f.requests).toHaveLength(beforePlain);
+
+        const second = await f.registry.list({
+          cwdPrefix: "/work/a",
+          limit: 1,
+          sort: "created-desc",
+          cursor,
+        });
+        expect(second.threads.map((entry) => entry.threadId)).toEqual(["a2"]);
+      } finally {
+        await f.close();
+      }
+    }
+  });
+
+  it("identifies locally unseen shared External Threads without calling official Turn RPC and surfaces official RPC errors", async () => {
+    const sharedDir = mkdtempSync(path.join(tmpdir(), "codexhost-shared-owner-"));
+    const sharedStore = new MappingStore({ directory: sharedDir });
+    const owner = new SharedThreadOwner();
+    const adapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+    const sharedHost = new AppServerHost({
+      stockCodexPath: "/unused",
+      arguments: [],
+      externalOnly: true,
+      desktopInput: owner.input,
+      desktopOutput: owner.output,
+      diagnosticOutput: new PassThrough(),
+      mappingStore: sharedStore,
+      environment: { CODEXHOST_DATA_DIR: sharedDir },
+      externalAdapters: new Map([["pi", adapter]]),
+    });
+    const sharedRunning = sharedHost.run();
+    const peer = owner.connect();
+    const bridge = new SharedThreadBridge({
+      connect: async () => owner.connect(),
+      delegateCreates: false,
+      diagnose: () => {},
+    });
+    const source = {
+      rows: [row("native-idle", 50, "/work/proj")],
+    };
+    const f = await fixture([source], { sharedThreads: bridge });
+    try {
+      const started = await peer.request("thread/start", {
+        model: "codexhost/pi-native",
+        cwd: "/work/proj",
+      });
+      const sharedThreadId = (started.result as { thread: { id: string } }).thread.id;
+      const turnStarted = await peer.request("turn/start", {
+        threadId: sharedThreadId,
+        input: [{ type: "text", text: "still running" }],
+      });
+      expect(turnStarted.error).toBeUndefined();
+
+      const listed = await f.registry.list({
+        cwdPrefix: "/work/proj",
+        limit: 25,
+        sort: "created-desc",
+      });
+      expect(listed.threads).toContainEqual(
+        expect.objectContaining({
+          threadId: sharedThreadId,
+          harnessId: "pi",
+          status: "running",
+        }),
+      );
+      expect(f.turnListRequests).toEqual([]);
+
+      // Official thread/turns/list errors must surface instead of being silently swallowed.
+      source.rows.push({
+        ...row("native-broken", 200, "/work/proj"),
+        turns: [10],
+        turnsError: { code: -32603, message: "official turns unavailable" },
+      });
+      await expect(
+        f.registry.list({ cwdPrefix: "/work/proj", limit: 25, sort: "created-desc" }),
+      ).rejects.toThrow("official turns unavailable");
+    } finally {
+      bridge.close();
+      peer.close();
+      await f.close();
+      sharedHost.close();
+      owner.close();
+      await sharedRunning;
+      owner.output.end();
+      await sharedStore.close();
+      rmSync(sharedDir, { recursive: true, force: true });
+    }
+  });
+
+  it("bounds officialTurnDetails pagination and guards Turn status and startedAt range", async () => {
+    // Stalled / repeated cursor must reject instead of looping forever.
+    let stalledCalls = 0;
+    await expect(
+      officialTurnDetails(async () => {
+        stalledCalls += 1;
+        if (stalledCalls > 5) throw new Error("test guard: stalled cursor looped");
+        return {
+          result: {
+            data: [{ id: `turn-${stalledCalls}`, status: "inProgress", startedAt: 10 }],
+            nextCursor: "stuck-cursor",
+          },
+        };
+      }),
+    ).rejects.toThrow(/did not advance/i);
+    expect(stalledCalls).toBe(2);
+
+    // Distinct cursors past the page bound must reject.
+    let boundedCalls = 0;
+    await expect(
+      officialTurnDetails(async () => {
+        boundedCalls += 1;
+        if (boundedCalls > 300) throw new Error("test guard: pagination was unbounded");
+        return {
+          result: {
+            data: [{ id: `turn-${boundedCalls}`, status: "completed", startedAt: 10 }],
+            nextCursor: `cursor-${boundedCalls}`,
+          },
+        };
+      }),
+    ).rejects.toThrow(/bound/i);
+    expect(boundedCalls).toBe(256);
+
+    // Finished latest Turn reports turnCount but omits turnStartedAt.
+    await expect(
+      officialTurnDetails(async () => ({
+        result: {
+          data: [
+            { id: "turn-2", status: "completed", startedAt: 20 },
+            { id: "turn-1", status: "completed", startedAt: 10 },
+          ],
+          nextCursor: null,
+        },
+      })),
+    ).resolves.toEqual({ turnCount: 2 });
+
+    // Non-finite or out-of-range startedAt omits turnStartedAt without dropping turnCount.
+    for (const badStartedAt of [Number.NaN, Number.POSITIVE_INFINITY, 1e20]) {
+      await expect(
+        officialTurnDetails(async () => ({
+          result: {
+            data: [{ id: "turn-1", status: "inProgress", startedAt: badStartedAt }],
+            nextCursor: null,
+          },
+        })),
+      ).resolves.toEqual({ turnCount: 1 });
+    }
+  });
+
   it("uses one catalog for shared Remote Control backends, including external Threads", async () => {
     const source = { rows: [row("native100", 100), row("native90", 90), row("native80", 80)] };
     const f = await fixture([source, source], { sharedBackend: true, catalog: true });

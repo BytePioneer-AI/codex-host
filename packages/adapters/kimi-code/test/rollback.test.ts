@@ -161,6 +161,18 @@ describe("Kimi native rollback", () => {
         cwd: root,
       }),
     ).toMatchObject({ ok: false, error: { code: "sessionBusy" } });
+    await save("source", [
+      ...records.slice(0, 2),
+      { ...records[2], trigger: "notify" },
+      { type: "turn.cancel", turnId: 1 },
+    ]);
+    expect(
+      await adapter.open({
+        kind: "rollbackLastTurn",
+        sourceRef: createKimiNativeSessionRef("source", root),
+        cwd: root,
+      }),
+    ).toMatchObject({ ok: false, error: { code: "sessionBusy" } });
     expect(native).not.toHaveBeenCalled();
   });
 

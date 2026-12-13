@@ -20,10 +20,11 @@ export type PwaInstallGuide = "insecure" | "ios" | "android" | "safari" | "brows
 
 /** UA detection selects help text only; installability comes from browser events. */
 export function pwaInstallGuide(browser: Window): PwaInstallGuide {
-  if (!browser.isSecureContext) return "insecure";
   const { userAgent, maxTouchPoints } = browser.navigator;
+  // iOS Safari allows "Add to Home Screen" as a standalone web app even on plain HTTP LAN origins.
   if (/iPad|iPhone|iPod/u.test(userAgent) || (/Macintosh/u.test(userAgent) && maxTouchPoints > 1))
     return "ios";
+  if (!browser.isSecureContext) return "insecure";
   if (/Android/u.test(userAgent)) return "android";
   if (
     /Macintosh/u.test(userAgent) &&
@@ -37,6 +38,7 @@ export function pwaInstallGuide(browser: Window): PwaInstallGuide {
 export class PwaInstall {
   readonly store = createSnapshotStore<PwaInstallState>("manual");
   readonly guide: PwaInstallGuide;
+  readonly secureContext: boolean;
   private pending: InstallPromptEvent | undefined;
   private live = true;
   private installationConfirmed = false;
@@ -44,6 +46,7 @@ export class PwaInstall {
 
   constructor(private readonly browser: Window) {
     this.guide = pwaInstallGuide(browser);
+    this.secureContext = browser.isSecureContext;
     this.standalone = browser.matchMedia("(display-mode: standalone)");
     this.onDisplayMode();
     browser.addEventListener("beforeinstallprompt", this.onPrompt);

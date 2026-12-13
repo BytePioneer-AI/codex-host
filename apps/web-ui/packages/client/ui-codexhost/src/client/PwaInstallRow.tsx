@@ -34,9 +34,12 @@ export function PwaInstallRow({
   if (isNativeShell()) return null;
 
   const nativePrompt = state === "available" || state === "prompting";
+  const iosInsecure = installation.guide === "ios" && !installation.secureContext;
   const summaryKey =
     installation.guide === "ios"
-      ? "pwa.summary.ios"
+      ? iosInsecure
+        ? "pwa.summary.iosInsecure"
+        : "pwa.summary.ios"
       : installation.guide === "android"
         ? "pwa.summary.android"
         : "pwa.summary.browser";
@@ -97,11 +100,14 @@ export function PwaInstallRow({
       {guideOpen && state !== "installed" && (
         <div id={guideId} className={css.guide}>
           {installation.guide === "ios" ? (
-            <ol className={css.steps}>
-              <li>{t("pwa.guide.ios.step1")}</li>
-              <li>{t("pwa.guide.ios.step2")}</li>
-              <li>{t("pwa.guide.ios.step3")}</li>
-            </ol>
+            <>
+              <ol className={css.steps}>
+                <li>{t("pwa.guide.ios.step1")}</li>
+                <li>{t("pwa.guide.ios.step2")}</li>
+                <li>{t(iosInsecure ? "pwa.guide.ios.step3Insecure" : "pwa.guide.ios.step3")}</li>
+              </ol>
+              {iosInsecure && <p className={css.guideLead}>{t("pwa.guide.iosInsecureNote")}</p>}
+            </>
           ) : installation.guide === "insecure" ? (
             <p className={css.guideLead}>{t("pwa.guide.insecure")}</p>
           ) : (

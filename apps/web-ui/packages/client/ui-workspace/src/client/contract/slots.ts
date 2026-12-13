@@ -65,6 +65,7 @@ import type {
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { ShortcutCatalogEntry } from "@deepseek-ai/dsh-client-shortcuts/client";
 import type { WorkspaceShortcutState } from "../shortcuts.ts";
+import type { EmptySectionHiddenReason, HostScopeFilterState } from "../rows/host-scope-filter.ts";
 import type { SectionMoveOutcome, SectionMovePayload } from "../rows/section-dnd.ts";
 import type { createWorkspaceViewStore } from "../stores.ts";
 import type { ThreadSectionManageRequest } from "../session-actions/ManageThreadSection.tsx";
@@ -136,6 +137,51 @@ export interface SessionRowScheduleOwnerProps {
   readonly sessionId: SessionId;
 }
 
+/** Lightweight group-chat metadata projected into Pinned and Recent sidebar sections. */
+export interface SidebarGroupRoomItem {
+  readonly roomId: string;
+  readonly title: string;
+  readonly pinned: boolean;
+  readonly updatedAt: number;
+  readonly memberThreadIds?: readonly SessionId[] | undefined;
+  readonly hiddenMemberThreadIds?: readonly SessionId[] | undefined;
+  readonly remote?:
+    | {
+        readonly hostId: string;
+        readonly displayName: string;
+        readonly state?: string | undefined;
+        readonly color?: string | undefined;
+      }
+    | undefined;
+}
+
+/** Loading / remote-failure status for the Group Chats sidebar section. */
+export interface SidebarGroupListStatus {
+  readonly loading: boolean;
+  readonly listError: boolean;
+  readonly failedHostIds: readonly string[];
+}
+
+/** Owner share for the collapsible Group Chats sidebar section between Pinned and Workspaces. */
+export interface SidebarGroupSectionOwnerProps {
+  readonly expanded: boolean;
+  readonly onToggle: () => void;
+  readonly rowKey: string;
+  readonly roomIds?: readonly string[] | undefined;
+  readonly showHost?: boolean | undefined;
+  readonly allowCreate?: boolean | undefined;
+  /** Remote host IDs currently in scope (`undefined` means all remote hosts are in scope). */
+  readonly scopedRemoteHostIds?: readonly string[] | undefined;
+}
+
+/** Owner share for a single Group Chat row rendered inside Pinned or Recent. */
+export interface SidebarGroupRowOwnerProps {
+  readonly roomId: string;
+  readonly rowKey: string;
+  readonly placement: "pinned" | "recent";
+  readonly showHost?: boolean | undefined;
+}
+
 declare module "@deepseek-ai/dsh-client-ui-slots" {
   interface SlotMap {
     /** Directory-flow hole under the conversation empty-state picker (declared by the WorkspacePicker entry). */
@@ -158,6 +204,12 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
     };
     /** Persistent identity decoration, independent of transient activity and available on archived rows. */
     "sidebar.session.row.identity": {
+      kind: "list";
+      scope: "root";
+      owner: SessionRowScheduleOwnerProps;
+    };
+    /** Compact inline prefix rendered between the row identity cell and the session title. */
+    "sidebar.session.row.titlePrefix": {
       kind: "list";
       scope: "root";
       owner: SessionRowScheduleOwnerProps;
@@ -238,6 +290,18 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
       scope: "root";
       owner: SessionRowOwnerProps;
     };
+    /** Collapsible Group Chats sidebar section between Pinned and Workspaces. */
+    "sidebar.workspaces.groups.section": {
+      kind: "single";
+      scope: "root";
+      owner: SidebarGroupSectionOwnerProps;
+    };
+    /** Single Group Chat row projected into Pinned or interleaved into Recent. */
+    "sidebar.workspaces.groups.row": {
+      kind: "single";
+      scope: "root";
+      owner: SidebarGroupRowOwnerProps;
+    };
   }
 }
 
@@ -262,6 +326,12 @@ export type DirectoryPickingInjected = {
 /** Component-side view of the picking share: the bound occupancy selector hook. */
 export type DirectoryPickingHooks = PropsHooks<DirectoryPickingInjected["hooks"]>;
 
+/** Optional modifier intent when opening a sidebar session row. */
+export interface SessionOpenOptions {
+  /** Open the session side-by-side in a right split pane when eligible (Alt/Option+Click). */
+  readonly split?: boolean;
+}
+
 /**
  * Browser-private injected share (arrives via the register inject factory).
  * Data reads use the global framework hooks; these are the Host actions the
@@ -284,7 +354,17 @@ export type WorkspaceBrowserInjected = {
     nativeThreads: HostObservable<ReadonlySet<SessionId>>;
     /** Session IDs that currently have an in-flight custom section move request. */
     movingSectionSessions: HostObservable<ReadonlySet<SessionId>>;
+    /** Active Group Chat rooms projected into Pinned and Recent sidebar sections. */
+    groupRooms: HostObservable<readonly SidebarGroupRoomItem[]>;
+    /** Loading / remote-failure status for Group Chat listing. */
+    groupListStatus: HostObservable<SidebarGroupListStatus>;
+    /** Active sidebar host & workspace scope filter state. */
+    hostScopeFilter: HostObservable<HostScopeFilterState>;
   };
+  /** Persist and publish a host & workspace scope filter update. */
+  setHostScopeFilter: (
+    next: HostScopeFilterState | ((prev: HostScopeFilterState) => HostScopeFilterState),
+  ) => void;
   /** Open the browser search and focus its input. */
   requestSearch: () => void;
   /** Request the existing directory picker. */
@@ -300,9 +380,15 @@ export type WorkspaceBrowserInjected = {
    * open it; without an explicit workspace, inherit the current Session
    * Workspace, then the recent Workspace, or clear into the New Session view.
    */
-  startSession: (workspaceId?: WorkspaceId) => void;
-  /** Open a real Session. */
-  open: (sessionId: SessionId) => void;
+  startSession: (workspaceId?: WorkspaceId, options?: { readonly sectionId?: string }) => void;
+  /** Copy the source Host's exact directory path without opening its Workspace or Session. */
+  copyWorkingDirectory: (cwd: string) => void;
+  /** Open a real Session, optionally in a side-by-side split pane when Alt/Option-clicked. */
+  open: (sessionId: SessionId, options?: SessionOpenOptions) => void;
+  /** Read-only single-slot speculative prewarm for pointerdown/hover. */
+  prewarmSession?: ((sessionId: SessionId) => void) | undefined;
+  /** Cancel any active speculative prewarm lease (e.g. on dragstart). */
+  cancelPrewarmSession?: (() => void) | undefined;
   /** Acknowledge unread completion reminders for the given Sessions without opening them. */
   markCompletionsRead?: ((sessionIds: Iterable<SessionId>) => void) | undefined;
   /**
@@ -320,6 +406,8 @@ export type WorkspaceBrowserInjected = {
    * the read goes on until it reaches one of that Workspace's Sessions or the catalog ends.
    */
   loadMoreSessions: (workspaceId?: WorkspaceId) => void;
+  /** Explicitly load one bounded batch of unloaded descendants under an expanded parent Session. */
+  loadMoreChildren?: ((parentSessionId: SessionId, limit?: number) => void) | undefined;
   /** Maximum number of merged rows rendered for one search. */
   searchResultLimit: number;
   /** Open the Session rename dialog; row actions and keyboard commands raise this request. */
@@ -330,7 +418,12 @@ export type WorkspaceBrowserInjected = {
   setWorkspacePinned?: ((workspaceId: WorkspaceId, pinned: boolean) => Promise<void>) | undefined;
   /** Move a local Codex project into a native sidebar section, or back to Workspaces. */
   moveWorkspaceToSection?:
-    ((workspaceId: WorkspaceId, sectionId: string | null) => Promise<void>) | undefined;
+    | ((
+        workspaceId: WorkspaceId,
+        sectionId: string | null,
+        beforeWorkspaceId?: WorkspaceId | null,
+      ) => Promise<void>)
+    | undefined;
   /** Rename a Host Workspace (rejects on name conflict; resolves on durability). */
   renameWorkspace: (workspaceId: WorkspaceId, title: string) => Promise<void>;
   /** Delete only a Host Workspace registration; directory and Session logs remain. */
@@ -350,6 +443,8 @@ export type WorkspaceBrowserInjected = {
   requestManageThreadSection?: (request: ThreadSectionManageRequest) => void;
   /** Move a session into, within, or out of a custom section under a per-session in-flight lock. */
   moveSessionToSection?: (payload: SectionMovePayload) => Promise<SectionMoveOutcome>;
+  /** Move a Thread into a local Codex project (dropping its row on the project); failures raise a notice. */
+  moveSessionToProject?: (sessionId: SessionId, workspaceId: WorkspaceId) => void;
   /** Publish the sidebar's active Host/Workspace-filtered session IDs for row menu actions. */
   setScopedSessionIds?: (ids: ReadonlySet<SessionId> | null) => void;
 };
@@ -382,7 +477,10 @@ export type RowToast =
   | { kind: "defaultWorkspaceFailed" }
   | { kind: "sessionLinkCopied" }
   | { kind: "sessionLinkCopyFailed" }
+  | { kind: "workingDirectoryCopied" }
+  | { kind: "workingDirectoryCopyFailed" }
   | { kind: "sectionSyncPending" }
+  | { kind: "sectionCreatedHidden"; name: string; reason: EmptySectionHiddenReason }
   /**
    * An explicit New Session request that failed. `message` is untranslated:
    * a Host refusal as `code: message` — the stable code stays in the copy so
@@ -392,7 +490,13 @@ export type RowToast =
   | { kind: "forkFailed"; message: string }
   | { kind: "recentVisitsStorageFailed" }
   | { kind: "sectionMoveUnknown" }
-  | { kind: "sectionMoveFailed"; message: string };
+  | { kind: "sectionMoveFailed"; message: string }
+  | {
+      kind: "projectMoveFailed";
+      /** See ProjectMoveError; `unknown` means the section write was not confirmed. */
+      stage: "unavailable" | "assign" | "section" | "unknown";
+      message: string;
+    };
 
 /** The notice on display; `seq` keys remounts so a repeated notice restarts its hold. */
 export type RowToastState = RowToast & { seq: number };
@@ -511,6 +615,11 @@ export interface CopySessionLinkInjected {
   copySessionLink: (sessionId: SessionId) => void;
 }
 
+/** Shared clipboard action for Workspace and Session directory menus. */
+export interface CopyWorkingDirectoryInjected {
+  copyWorkingDirectory: (cwd: string) => void;
+}
+
 /** A menu-local action bound to its source and the draft that was current on opening. */
 export interface SessionDraftReference extends HostObservable<boolean> {
   /** Synchronous, single-use insertion; false must not close the drawer or announce success. */
@@ -572,6 +681,8 @@ export interface RowToastInjected {
   undoArchive: (sessionId: SessionId) => void;
   /** Switch the archived filter to "show" so the archived row is back in view. */
   showArchived: () => void;
+  /** Switch host scope and/or archived filter back so a newly created section becomes visible. */
+  revealCreatedSection: (reason: EmptySectionHiddenReason) => void;
 }
 
 /** Props of the rename dialog entry in `shell.overlay`. */
@@ -609,7 +720,10 @@ export type WorkspaceBrowserProps = PropsRuntime<"sidebar.workspaces"> &
     | "sidebar.workspaces.directoryFlow"
     | "sidebar.workspaces.session.menu.item"
     | "sidebar.workspaces.session.row.action"
+    | "sidebar.workspaces.groups.section"
+    | "sidebar.workspaces.groups.row"
     | "sidebar.session.row.identity"
+    | "sidebar.session.row.titlePrefix"
     | "sidebar.session.row.leading"
     | "sidebar.session.row.hover"
   > &

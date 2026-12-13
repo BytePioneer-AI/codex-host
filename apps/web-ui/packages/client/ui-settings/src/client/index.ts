@@ -34,6 +34,8 @@ export type {
 /** Navigation into the existing settings dialog without changing the main panel. */
 export interface SettingsNavigation {
   openSection(id: string): void;
+  /** Redirect legacy or workspace-owned section ids instead of opening a blank modal page. */
+  registerSectionRedirect?(id: string, handler: () => void): () => void;
 }
 
 declare module "@deepseek-ai/cordis" {

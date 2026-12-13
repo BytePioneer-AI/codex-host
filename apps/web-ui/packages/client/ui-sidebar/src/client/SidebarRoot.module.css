@@ -12,7 +12,6 @@
      not become a second theme. Native also disables synthetic font weight. */
   --ch-sidebar-text-primary: #1a1c1f;
   --ch-sidebar-text-muted: rgba(26, 28, 31, 0.495);
-  --dsw-font-family: -apple-system, "system-ui", "Segoe UI", sans-serif;
   --dsw-alias-label-primary: color-mix(in oklab, var(--ch-sidebar-text-primary) 85%, transparent);
   --dsw-alias-label-secondary: color-mix(in srgb, var(--ch-sidebar-text-primary) 65%, transparent);
   --dsw-alias-label-tertiary: var(--ch-sidebar-text-muted);
@@ -34,6 +33,15 @@
      scrollbar uses the l2 pair. .quietBars hides it without changing layout. */
   --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
   --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+  /* App chrome: the brand, navigation and Thread list are controls, not text,
+     so a drag or select-all does not paint them; fields opt back in below. */
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.root :is(input, textarea, [contenteditable="true"], [contenteditable=""]) {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 :global(body[data-ds-dark-theme]) .root {
@@ -88,10 +96,6 @@
   transform: translateY(1px);
 }
 
-:global([data-windows-titlebar]) .brandMark {
-  transform: translateX(1px);
-}
-
 :global([data-windows-titlebar]) .brandName {
   font-weight: 400;
 }
@@ -138,10 +142,6 @@
   border-radius: 50%;
   corner-shape: round;
   color: var(--dsw-alias-label-secondary);
-}
-
-:global([data-windows-titlebar]) .collapsed .toggle .panelIcon {
-  display: inline;
 }
 
 /* Scrollbars in the column are a pointer affordance: the shell adds this
@@ -249,7 +249,7 @@
   justify-content: flex-end;
   gap: 8px;
   height: 44px;
-  padding: 4px 0 4px 4px;
+  padding: 4px 0 4px 8px;
   margin-bottom: 4px;
   box-sizing: border-box;
   overflow: hidden;
@@ -288,21 +288,13 @@
   cursor: default;
 }
 
-/* Mark and name are independent slots; the shell owns their shared baseline,
-   spacing, and height so either occupant can vary in width. */
+/* Text-only brand container; owns baseline and clipping so the wordmark stays single-line. */
 .brandIdentity {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
   height: 24px;
   min-width: 0;
-}
-
-.brandMark {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  max-width: 100%;
 }
 
 .brandName {
@@ -357,12 +349,17 @@
   color: color-mix(in srgb, var(--dsw-alias-label-secondary) 82%, transparent);
   transition:
     background-color 140ms ease,
-    color 140ms ease;
+    color 140ms ease,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .iconButton:hover {
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
+}
+
+.iconButton:active {
+  transform: scale(0.92);
 }
 
 /* The toggle is flush with .logoRow, which clips its own overflow, so an outward ring loses
@@ -379,27 +376,6 @@
   /* Rail hovers share the panel rows' and New Session's 12px rounding. */
   border-radius: var(--dsw-radius-md);
   corner-shape: var(--dsw-corner-shape);
-}
-
-/* Rail logo swap: collapsed, the toggle rests as the whale mark (brand ink,
-   no hover circle) and hovering reveals the panel icon — the expand
-   affordance (figma sidebar-hover flow). Expanded it is a plain panel icon. */
-.collapsed .toggle .panelIcon {
-  display: none;
-}
-
-.collapsed .toggle:hover .panelIcon {
-  display: inline;
-}
-
-.collapsed .toggle:hover .railMark {
-  display: none;
-}
-
-.railMark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
 }
 
 /* Rail icons ride the primary ink (figma rail spec); expanded keeps the
@@ -456,7 +432,8 @@
   cursor: pointer;
   transition:
     background-color 140ms ease,
-    color 140ms ease;
+    color 140ms ease,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .panelToggleBtn:hover {
@@ -464,9 +441,13 @@
   color: var(--dsw-alias-label-primary);
 }
 
+.panelToggleBtn:active {
+  transform: scale(0.92);
+}
+
 .panelToggleChevron {
   flex: none;
-  transition: transform 150ms ease;
+  transition: transform 190ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .panelToggleChevronOpen {
@@ -497,10 +478,17 @@
   line-height: 21px;
   cursor: pointer;
   overflow: hidden;
+  transition:
+    background-color 140ms ease,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .newSession:hover {
   background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.newSession:active {
+  transform: scale(0.988);
 }
 
 /* macOS Electron vibrancy: the themed elevated fill reads as a foreign slab on
@@ -594,27 +582,110 @@
   flex: none;
   pointer-events: none;
   font-weight: 400;
+  transform: translateX(3px);
+  transition:
+    opacity 130ms ease,
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .newSession:is(:hover, :focus-visible) .newSessionShortcut {
   opacity: 1;
+  transform: translateX(0);
+}
+
+/* Smooth accordion wrapper for secondary navigation rows in expanded mode. */
+.panelCollapse {
+  flex: none;
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  margin-bottom: 0;
+  transition:
+    grid-template-rows 210ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 150ms ease,
+    margin-bottom 210ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 210ms;
+}
+
+.panelCollapse[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  margin-bottom: 16px;
+  transition:
+    grid-template-rows 210ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 170ms ease 25ms,
+    margin-bottom 210ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 0s;
+}
+
+.panelCollapseInner {
+  overflow: hidden;
+  min-height: 0;
 }
 
 .panelList {
+  position: relative;
+  isolation: isolate;
   flex: none;
   display: flex;
   flex-direction: column;
   gap: 4px;
-  margin-bottom: 16px;
+  margin-bottom: 0;
 }
 
 .panelList:empty {
   display: none;
 }
 
+/* Compositor-driven hover/focus glide capsule shared across panel nav items. */
+.navGlidePill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  width: var(--nav-glide-w, 0px);
+  height: var(--nav-glide-h, 0px);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-interactive-bg-hover);
+  pointer-events: none;
+  opacity: 0;
+  transform: translate3d(var(--nav-glide-x, 0px), var(--nav-glide-y, 0px), 0);
+  will-change: transform, width, height, opacity;
+  transition:
+    transform 175ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 175ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 175ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 130ms ease;
+}
+
+.navGlidePill[data-visible="true"] {
+  opacity: 1;
+}
+
+.navGlidePill[data-instant="true"] {
+  transition: opacity 120ms ease;
+}
+
+.collapsed .navGlidePill {
+  border-radius: var(--dsw-radius-md);
+  corner-shape: var(--dsw-corner-shape);
+}
+
+@media (hover: none), (pointer: coarse) {
+  .navGlidePill {
+    display: none;
+  }
+}
+
 /* Panel entries share the New Session bar's 12px radius and 2px inset, the
    session rows' hover/selected surface, and the primary ink. */
 .panelRow {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -630,9 +701,16 @@
   line-height: 22px;
   text-align: left;
   cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    transform 110ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.panelRow:hover {
+.panelRow:active {
+  transform: scale(0.988);
+}
+
+.panelList:not([data-glide-active="true"]) .panelRow:hover {
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
@@ -739,8 +817,24 @@
   .railIn .newSession,
   .railIn .panelList,
   .railIn .footArea,
-  .railIn .regionArea {
+  .railIn .regionArea,
+  .iconButton,
+  .panelToggleBtn,
+  .panelToggleChevron,
+  .newSession,
+  .newSessionShortcut,
+  .panelCollapse,
+  .navGlidePill,
+  .panelRow,
+  .panelGlyph {
     transition: none;
     animation: none;
+  }
+
+  .iconButton:active,
+  .panelToggleBtn:active,
+  .newSession:active,
+  .panelRow:active {
+    transform: none;
   }
 }

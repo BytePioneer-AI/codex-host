@@ -12,6 +12,7 @@ import {
   type DelegationControlApi,
   type DelegationWatchApi,
 } from "../src/delegation-types.js";
+import { delegationWorktreeTarget } from "../src/delegation-worktree.js";
 import { externalClientMcp } from "../src/external-client-mcp.js";
 import { externalClientRouter } from "../src/external-client-routes.js";
 import {
@@ -26,6 +27,7 @@ const next = { read: "read", wait: "wait" };
 describe.each(["HTTP", "MCP"] as const)("external client parity: %s", (transport) => {
   let directory: string;
   let repository: string;
+  let worktreeEnv: NodeJS.ProcessEnv;
   let token: string;
   let server: ExternalClientServer | undefined;
   const start = vi.fn<DelegationControlApi["start"]>();
@@ -93,6 +95,7 @@ describe.each(["HTTP", "MCP"] as const)("external client parity: %s", (transport
   beforeEach(async () => {
     directory = await realpath(await mkdtemp(path.join(os.tmpdir(), "client-parity-")));
     repository = path.join(directory, "repository");
+    worktreeEnv = { CODEXHOST_DATA_DIR: path.join(directory, "codexhost-data") };
     start.mockReset().mockImplementation(async (input) => ({
       delegationId: "d1",
       threadId: "child",
@@ -131,7 +134,8 @@ describe.each(["HTTP", "MCP"] as const)("external client parity: %s", (transport
         wait: vi.fn(),
         list: vi.fn(),
       },
-      watchApi: { watch, watches },
+      watchApi: { watch, watches, mail: vi.fn() },
+      environment: worktreeEnv,
     });
     server = await startExternalClientServer({
       port: 0,
@@ -309,7 +313,7 @@ describe.each(["HTTP", "MCP"] as const)("external client parity: %s", (transport
     await writeFile(path.join(repository, "tracked.txt"), "second\n");
     await git("commit", "-am", "second");
     await writeFile(path.join(repository, "tracked.txt"), "uncommitted\n");
-    const target = path.join(directory, "repository.worktrees", "feature-review");
+    const target = (await delegationWorktreeTarget(repository, "feature/review", worktreeEnv)).path;
     const result = await call("delegate_start", {
       harnessId: "pi",
       task: "review",
@@ -349,7 +353,7 @@ describe.each(["HTTP", "MCP"] as const)("external client parity: %s", (transport
       threadId: "child",
       status: "running",
       worktree: {
-        path: path.join(directory, "repository.worktrees", "watched"),
+        path: (await delegationWorktreeTarget(repository, "watched", worktreeEnv)).path,
         branch: "watched",
         base,
       },
@@ -363,7 +367,7 @@ describe.each(["HTTP", "MCP"] as const)("external client parity: %s", (transport
     start.mockRejectedValueOnce(
       new DelegationControlError("DELEGATION_FAILED", "Cannot start Harness", { notStarted: true }),
     );
-    const target = path.join(directory, "repository.worktrees", "failed");
+    const target = (await delegationWorktreeTarget(repository, "failed", worktreeEnv)).path;
     expect(
       await call("delegate_start", {
         harnessId: "pi",
@@ -401,7 +405,7 @@ describe.each(["HTTP", "MCP"] as const)("external client parity: %s", (transport
     expect(result.error.details).toEqual({
       worktreeRetained: true,
       worktree: {
-        path: path.join(directory, "repository.worktrees", "failed-checkout"),
+        path: (await delegationWorktreeTarget(repository, "failed-checkout", worktreeEnv)).path,
         branch: "failed-checkout",
         base: await git("rev-parse", "HEAD"),
       },

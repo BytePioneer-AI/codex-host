@@ -302,6 +302,8 @@ export interface SessionEventMap {
     reason: TurnEndReason;
     /** Source-confirmed final reply Step; null means none, absent uses structural inference. */
     finalAssistantStep?: number | null;
+    /** Source-confirmed final reply Steps in presentation order; absent on older sources. */
+    readonly finalAssistantSteps?: number[];
   };
   /** Opens step `step` of turn `turn` — one model call plus the tool executions it requested. */
   "step/start": { turn: number; step: number };

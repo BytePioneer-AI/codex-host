@@ -22,12 +22,20 @@
   line-height: calc(20px + var(--dsh-content-font-delta-secondary, 0px));
   white-space: nowrap;
   cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .trigger:hover,
 .trigger[aria-expanded="true"] {
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-secondary);
+}
+
+.trigger:active {
+  transform: scale(0.96);
 }
 
 .track {
@@ -41,6 +49,7 @@
   stroke: var(--dsw-alias-label-tertiary);
   stroke-width: 2;
   stroke-linecap: round;
+  transition: stroke-dasharray 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .panel {
@@ -60,6 +69,19 @@
   line-height: 20px;
   color: var(--dsw-alias-label-secondary);
   cursor: default;
+  transform-origin: bottom center;
+  animation: context-panel-in 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes context-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
 .header {
@@ -152,4 +174,15 @@
   margin: 0;
   font-variant-numeric: tabular-nums;
   color: var(--dsw-alias-label-primary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .trigger,
+  .fill {
+    transition: none;
+  }
+
+  .panel {
+    animation: none;
+  }
 }

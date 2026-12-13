@@ -1,4 +1,4 @@
-import { createServer } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
 import type * as ChildProcess from "node:child_process";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -12,7 +12,12 @@ vi.mock("node:child_process", async (original) => ({
   ...(await original<typeof ChildProcess>()),
   execFile: native,
 }));
-import { ensureHostService, isHostClientChannelOnline } from "../src/host-service-launch.js";
+import {
+  ensureHostService,
+  isHostClientChannelOnline,
+  restartExistingHostService,
+} from "../src/host-service-launch.js";
+import { HostClientChannel } from "../src/host-client-channel.js";
 
 const cleanup: Array<() => unknown> = [];
 afterEach(async () => {
@@ -21,16 +26,29 @@ afterEach(async () => {
   native.mockReset();
 });
 
-async function fixture() {
+async function fixture(onRpc?: (response: ServerResponse) => void, busyEventRequests = 0) {
   const root = await mkdtemp(path.join(tmpdir(), "codexhost-service-discovery-"));
   cleanup.push(() => rm(root, { recursive: true, force: true }));
   const token = randomBytes(32).toString("hex"),
     epoch = randomUUID();
+  const eventStreams = new Set<ServerResponse>();
   const server = createServer((request, response) => {
     if (request.headers.authorization !== `Bearer ${token}`) {
       response.writeHead(401).end();
       return;
     }
+    if (request.url === "/v1/rpc" && onRpc) {
+      request.resume();
+      onRpc(response);
+      return;
+    }
+    // A saturated Host accepts the connection but cannot answer it in time.
+    if (busyEventRequests > 0) {
+      busyEventRequests -= 1;
+      return;
+    }
+    eventStreams.add(response);
+    response.once("close", () => eventStreams.delete(response));
     response.writeHead(200, { "content-type": "application/x-ndjson" });
     response.write(
       JSON.stringify({ type: "hello", version: 1, cursor: { epoch, sequence: 0 }, reset: true }) +
@@ -65,7 +83,16 @@ async function fixture() {
     runtime: path.join(root, "host-runtime.mjs"),
     dataDirectory: root,
   };
-  return { root, descriptor, save, launch };
+  return {
+    root,
+    directory,
+    descriptor,
+    save,
+    launch,
+    disconnectEvents() {
+      for (const response of eventStreams) response.end();
+    },
+  };
 }
 
 it("joins a healthy authenticated service without spawning another owner", async () => {
@@ -74,6 +101,57 @@ it("joins a healthy authenticated service without spawning another owner", async
   expect(await isHostClientChannelOnline(f.descriptor)).toBe(true);
   await ensureHostService(f.launch);
   expect(native).not.toHaveBeenCalled();
+});
+
+it("requires a new authenticated Shared Host generation after an explicit restart", async () => {
+  const f = await fixture();
+  await f.save({ ...f.descriptor, epoch: randomUUID() });
+  native.mockImplementationOnce((_file, _args, _options, callback) => callback(null, "", ""));
+  await expect(restartExistingHostService(f.launch)).rejects.toThrow(
+    "fresh authenticated endpoint",
+  );
+
+  native.mockImplementationOnce((_file, args, _options, callback) => {
+    expect(args.slice(0, 2)).toEqual(["host", "restart-existing"]);
+    void f.save(f.descriptor).then(() => callback(null, "", ""), callback);
+  });
+  await expect(restartExistingHostService(f.launch)).resolves.toBeUndefined();
+});
+
+it("ends a pending RPC when the event connection drops and does not replay it on reconnect", async () => {
+  const received = Promise.withResolvers<void>();
+  let requests = 0;
+  const f = await fixture((response) => {
+    if (++requests === 1) {
+      received.resolve();
+      return;
+    }
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ result: "fresh response" }));
+  });
+  await f.save(f.descriptor);
+  const client = new HostClientChannel(f.directory, f.descriptor);
+  cleanup.push(() => client.close());
+  let online = false;
+  client.subscribe((event) => {
+    if (event.type === "connection") online = event.online;
+  });
+  await expect(client.request("thread/list", {})).rejects.toMatchObject({
+    code: "host/disconnected",
+  });
+  expect(requests).toBe(0);
+  await client.start();
+  let outcome: unknown;
+  void client.request("turn/start", {}).then(
+    (result) => (outcome = result),
+    (error: unknown) => (outcome = error),
+  );
+  await received.promise;
+  f.disconnectEvents();
+  await vi.waitFor(() => expect(outcome).toMatchObject({ code: -32093 }));
+  await vi.waitFor(() => expect(online).toBe(true), { timeout: 3000 });
+  expect(requests).toBe(1);
+  await expect(client.request("thread/list", {})).resolves.toBe("fresh response");
 });
 
 it("never takes over a healthy legacy Desktop owner", async () => {
@@ -94,15 +172,34 @@ it("does not mistake a live PID or wrong epoch for a ready service", async () =>
   expect(native).toHaveBeenCalledOnce();
 });
 
+it.each([
+  { busyEventRequests: 3, outcome: "resolves" },
+  { busyEventRequests: Number.POSITIVE_INFINITY, outcome: "rejects" },
+] as const)(
+  "waits for a saturated service Host instead of failing at once ($outcome)",
+  async ({ busyEventRequests, outcome }) => {
+    const f = await fixture(undefined, busyEventRequests);
+    await f.save(f.descriptor);
+    native.mockImplementation((_file, _args, _options, callback) => callback(null, "", ""));
+    const ready = ensureHostService(f.launch, { probeMs: 100, busyWaitMs: 500 });
+    if (outcome === "resolves") await expect(ready).resolves.toBeUndefined();
+    else await expect(ready).rejects.toThrow("ready authenticated endpoint");
+    expect(native).toHaveBeenCalledOnce();
+  },
+);
+
 it.each(["0", "1"])(
   "boots through the native Launcher with sanitized environment, external client port and Web service preference %s",
   async (webService) => {
     const f = await fixture();
     vi.stubEnv("CODEXHOST_RUNTIME_TOKEN", "fixture-poison");
+    vi.stubEnv("CODEX_DESKTOP_MANAGED", "desktop-parent");
+    vi.stubEnv("CODEX_SERVICE_OWNER", "service-parent");
     vi.stubEnv("NODE_OPTIONS", "--fixture-poison");
     vi.stubEnv("NODE_PATH", "/fixture-poison");
     vi.stubEnv("CODEXHOST_WEB_SERVICE", webService);
     vi.stubEnv("CODEXHOST_EXTERNAL_CLIENT_PORT", "4402");
+    vi.stubEnv("CODEXHOST_CLAUDE_CODE_ENTRYPOINT", "cli");
     const npmPaths = {
       CODEXHOST_NPM_NODE_PATH: path.join(f.root, "node"),
       CODEXHOST_NPM_CLI_PATH: path.join(f.root, "npm-cli.js"),
@@ -133,6 +230,8 @@ it.each(["0", "1"])(
     ]);
     expect(options.env.NODE_OPTIONS).toBeUndefined();
     expect(options.env.NODE_PATH).toBeUndefined();
+    expect(options.env.CODEX_DESKTOP_MANAGED).toBeUndefined();
+    expect(options.env.CODEX_SERVICE_OWNER).toBeUndefined();
     expect(
       Object.fromEntries(
         Object.entries(options.env).filter(([key]) => key.startsWith("CODEXHOST_")),
@@ -141,6 +240,7 @@ it.each(["0", "1"])(
       ...npmPaths,
       CODEXHOST_WEB_SERVICE: webService,
       CODEXHOST_EXTERNAL_CLIENT_PORT: "4402",
+      CODEXHOST_CLAUDE_CODE_ENTRYPOINT: "cli",
     });
     expect(options.env.PATH).toBe(process.env.PATH);
   },

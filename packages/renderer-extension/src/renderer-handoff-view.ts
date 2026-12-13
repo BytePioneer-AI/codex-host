@@ -717,9 +717,16 @@ export function renderHandoffPopoverContent(
   }
 
   let selectedModel: HarnessModelCatalog["models"][number] | undefined;
-  if (selectedModelId) {
+  const effectiveModelKey =
+    selectedModelId ||
+    (catalog?.defaultModel
+      ? harnessModelRefKey(catalog.defaultModel)
+      : catalog?.models[0]
+        ? harnessModelRefKey(catalog.models[0].ref)
+        : "");
+  if (effectiveModelKey) {
     try {
-      selectedModel = catalogModelForRef(catalog, harnessModelRefFromKey(selectedModelId));
+      selectedModel = catalogModelForRef(catalog, harnessModelRefFromKey(effectiveModelKey));
     } catch {
       selectedModel = undefined;
     }
@@ -730,7 +737,9 @@ export function renderHandoffPopoverContent(
         ? catalog.thinkingOptions.filter(({ id }) =>
             selectedModel.supportedThinkingOptionIds?.includes(id),
           )
-        : catalog.thinkingOptions
+        : catalog.thinkingOptionsScope === "activeModel"
+          ? catalog.thinkingOptions
+          : []
       : [];
 
   if (!loadingModels && availableThinking.length > 0) {

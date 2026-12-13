@@ -34,6 +34,12 @@ Kimi 通过 ACP `configOptions` 提供当前会话、当前 Model 的 Thinking �
 
 显式选择或持久化恢复的 Thinking 值不在当前原生列表中时返回错误，不将 `medium` 映射为 `on`，也不静默替换用户选择。应重新选择原生支持的值或清除旧选择。`off/on` 是部分 Model 的原生取值，不是所有 Kimi Model 的固定能力。
 
+## Kimi 后台通知回复
+
+Kimi 原生后台任务通知可以在前台 ACP Prompt 返回后，通过 `turn.prompt` 的 `trigger=notify` 启动独立回合。Adapter 观察当前会话的 `wire.jsonl`，将有原生终止证据的通知回复通过公共 `turn.autonomous.completed` 事件提交给 Host，沿用历史中的回合身份、内容与结果。旧通知回复只通过历史恢复，不在打开会话时重复推送；普通用户回合仍由前台 ACP 路径负责。
+
+通知回合在原生确认结束前不进入展示用的历史快照，避免把仍在处理的空白回合显示为“已结束”；分叉和修订校验仍读取这些未结束回合，拒绝使用尚未稳定的原生历史。取消请求不作为结束证据，迟到的 `prompt.completed` 按原生 `promptId` 关联。该路径只推送已提交的完整回复，不提供后台逐字流或运行状态，也不代表已接入原生 Subagent 的独立转写与状态。关闭或故障时停止观察文件。
+
 ## Cursor 剩余边界
 
 Cursor 当前 ACP 没有 Usage、Fork、回滚或上下文压缩出口。macOS/Linux 的 Fork 通过隔离的 CLI 会话副本执行原生 `/fork`，历史位置再用 `/rewind` 的“仅恢复对话”选项回退，最后由 ACP 恢复；修订上一条复用这条路径，包括单轮回退为空会话。会话内容不做格式转换，目标边界必须有原生回退点。Windows Fork/修订和跨工作区 Fork 仍不支持。插件不重写原生消息来合成回滚，也不把普通 `/compact` Prompt 计为压缩。
@@ -47,6 +53,12 @@ Pi Adapter 接入 `pi-subagents`（nicobailon）的异步 Host 状态与检查�
 ## Pi Codex Fast
 
 Pi 当前 Model 同时具备 Codex OAuth、Codex API 和本地 `priority` 元数据时，Composer 显示默认关闭的闪电开关。Host 自动加载随插件交付的小型 Pi 扩展，通过原生 Provider 参数设置 priority，不依赖 Provider 名称，也不改变 Thinking 或 Pi 全局配置。缺少能力事实时不显示；真实服务端速度和额度效果未作承诺。详见 [Pi Codex Fast](pi/pi-fast.md)。
+
+## OMP 的 ChatGPT Fast 开关
+
+使用 OMP 时，只有 `openai-codex` 提供的 GPT 模型、使用 ChatGPT Responses 协议且支持普通 `priority` 时，输入框旁才有 Fast 闪电。`openai` 的 API Key 模型和其他 Harness 不受这个开关影响。
+
+闪电显示下一轮的速度。回复或工具调用进行中也可以开关，以最后一次确认的选择为准；当前轮的后续模型请求保持本轮开始时的速度。开启时，CH 为当前会话的这个模型添加 `priority`；关闭后恢复 OMP 原生请求。切换不会改变推理强度或 OMP 原生速度设置，服务端实际速度和额度按账号政策结算。
 
 ## Pi 权限模式
 
@@ -72,3 +84,7 @@ Antigravity 通过官方 `agy acp`（要求 `agy >= 1.5.8`，已用本机 `1.5.9
 ## Copilot 原生接入
 
 Copilot 使用官方 SDK 连接实际安装的 headless CLI，保留目标 Host 的原生认证和配置。本机验证为 SDK 1.0.25 / CLI 1.0.102 / macOS arm64 / gh-cli；目录为空时仍保留原生 auto，不编造 Model 或 Thinking 选项。原生会话、历史派生和公共接收委派已有实测，Desktop 及剩余自主/后台矩阵尚未完成。详见 [Copilot 接入与验证边界](copilot/copilot-harness-integration.md)。
+
+## Doubao 原生接入
+
+豆包 CLI（`@bytedance/doubao-cli`）通过原生 `doubao acp serve` 接入，每个 Session 一个 ACP 进程；登录检测、模型目录分别使用只读的 `doubao auth status`、`doubao model list --json`，不创建用户 Session。`unattended-full-access` 以 `--permission-mode bypass_permissions` 启动并核对 `session/new` 返回的 `currentModeId`，未确认时再经 `session/set_mode` 确认，仍不生效则拒绝创建。原生没有 Fork、回滚、用量或账号额度出口，这些能力声明为不支持；Turn 身份取原生消息 ID。导入使用 ACP `session/list`（本设备范围），因为 `doubao --list` / `--export` 的云端会话 ID 不能直接 `session/load`。详见 [Doubao 接入](doubao/doubao-harness-integration.md)。

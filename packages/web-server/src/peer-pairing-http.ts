@@ -8,11 +8,13 @@ export function peerPairingEnabled(): boolean {
   return process.env.CODEXHOST_DISABLE_PEER_PAIRING !== "1";
 }
 
-/** POST /api/peer/v1/peers, after the Web server's authentication and same-origin gates. */
+/** Peer pairing POST routes, after the Web server's authentication and same-origin gates. */
 export async function servePeerPairing(
   request: IncomingMessage,
   response: ServerResponse,
-  manager: Pick<PeerHostManager, "introducePeer">,
+  manager: Pick<PeerHostManager, "introducePeer" | "prepareSshPeer">,
+  route: "peers" | "peers/ssh-prepare" = "peers",
+  credential?: string,
 ): Promise<void> {
   const send = (status: number, body: unknown) => {
     if (response.destroyed || response.writableEnded || response.headersSent) return;
@@ -23,6 +25,11 @@ export async function servePeerPairing(
       })
       .end(JSON.stringify(body));
   };
+  const operation = new AbortController();
+  const onClose = () => {
+    if (!response.writableEnded) operation.abort();
+  };
+  response.once("close", onClose);
   try {
     if (request.method !== "POST") throw new PeerEndpointError(405, "Method not allowed");
     if (!peerPairingEnabled())
@@ -44,10 +51,16 @@ export async function servePeerPairing(
     } catch {
       throw new PeerEndpointError(400, "Invalid JSON request body");
     }
-    send(200, await manager.introducePeer(input));
+    const result =
+      route === "peers/ssh-prepare"
+        ? await manager.prepareSshPeer(input, operation.signal, credential)
+        : await manager.introducePeer(input, operation.signal, credential);
+    send(200, result);
   } catch (error) {
     if (error instanceof PeerEndpointError) send(error.status, { error: error.message });
     else send(500, { error: "Internal peer pairing error" });
     request.resume();
+  } finally {
+    response.off("close", onClose);
   }
 }

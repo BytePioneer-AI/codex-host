@@ -291,7 +291,7 @@ describe("DelegationControlRegistry", () => {
   it("watches a Thread in one session and notifies a Thread in another", async () => {
     vi.useFakeTimers();
     try {
-      const registry = new DelegationControlRegistry();
+      const registry = new DelegationControlRegistry({ watchOptions: { pollIntervalMs: 2_000 } });
       const watched = registration("child");
       const subscriber = registration("parent");
       registry.register(watched);
@@ -356,7 +356,11 @@ describe("DelegationControlRegistry cancel watches", () => {
       }),
     };
     const clientEvents = { append: vi.fn(async () => undefined) };
-    const registry = new DelegationControlRegistry({ watchStore: store, clientEvents });
+    const registry = new DelegationControlRegistry({
+      watchStore: store,
+      clientEvents,
+      watchOptions: { pollIntervalMs: 2_000 },
+    });
     registries.push(registry);
     const child = registration("child");
     const parent = registration("parent");
@@ -561,7 +565,10 @@ describe("DelegationControlRegistry cancel watches", () => {
       record.outcome = "completed";
       record.deliveryDeadline = Date.now() + 60_000;
     }
-    const restored = new DelegationControlRegistry({ watchStore: store });
+    const restored = new DelegationControlRegistry({
+      watchStore: store,
+      watchOptions: { pollIntervalMs: 2_000 },
+    });
     registries.push(restored);
     restored.register(child);
     restored.register(parent);
@@ -874,3 +881,65 @@ describe("DelegationControlRegistry list paging across sessions", () => {
     registry.close();
   });
 });
+
+describe("local Harness maintenance", () => {
+  it("recycles and reads Accounts on the local Host only", async () => {
+    const registry = new DelegationControlRegistry();
+    const recycleHarness = vi.fn(async () => recycleResult("pi"));
+    const listHarnessAccounts = vi.fn(async () => ({ accounts: [] }));
+    registry.register({ ...registration("parent"), recycleHarness, listHarnessAccounts });
+
+    await expect(
+      registry.recycleHarness({ harnessId: "pi", refreshAccount: true }),
+    ).resolves.toMatchObject({ harnesses: [{ harnessId: "pi", status: "recycled" }] });
+    expect(recycleHarness).toHaveBeenCalledWith({ harnessId: "pi", refreshAccount: true });
+    // `hostId: "local"` names this Host, so it is not an argument the session sees.
+    await registry.recycleHarness({ hostId: "local" });
+    expect(recycleHarness).toHaveBeenLastCalledWith({});
+    await registry.listHarnessAccounts({ harnessId: "pi", refresh: true });
+    expect(listHarnessAccounts).toHaveBeenLastCalledWith({ harnessId: "pi", refresh: true });
+
+    // Neither operation can run on another Host, so every remote id is refused the same way.
+    for (const hostId of ["ssh:mac", "remote-peer:mac"]) {
+      await expect(registry.recycleHarness({ hostId, harnessId: "pi" })).rejects.toMatchObject({
+        code: "UNSUPPORTED",
+      });
+      await expect(registry.listHarnessAccounts({ hostId })).rejects.toMatchObject({
+        code: "UNSUPPORTED",
+      });
+    }
+    expect(recycleHarness).toHaveBeenCalledTimes(2);
+    expect(listHarnessAccounts).toHaveBeenCalledOnce();
+    registry.close();
+  });
+
+  it("reports a session that has no recycle support as unsupported", async () => {
+    const registry = new DelegationControlRegistry();
+    registry.register(registration("parent"));
+    await expect(registry.recycleHarness()).rejects.toMatchObject({
+      code: "UNSUPPORTED",
+      message: "This Host Runtime does not support recycling idle Sessions",
+    });
+    await expect(registry.listHarnessAccounts()).rejects.toMatchObject({
+      code: "UNSUPPORTED",
+      message: "This Host Runtime does not support listing Harness Accounts",
+    });
+    // Two sessions make the target ambiguous rather than silently picking one.
+    registry.register(registration("other-parent"));
+    await expect(registry.recycleHarness()).rejects.toMatchObject({
+      code: "PARENT_THREAD_AMBIGUOUS",
+    });
+    registry.close();
+  });
+});
+
+/** Only which Session answered matters here, so the body is the minimal valid result. */
+function recycleResult(harnessId: string) {
+  return {
+    released: [],
+    skipped: [],
+    prewarmsDiscarded: [],
+    prewarmsSkipped: [],
+    harnesses: [{ harnessId, status: "recycled" as const }],
+  };
+}

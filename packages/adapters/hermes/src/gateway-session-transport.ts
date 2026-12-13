@@ -32,6 +32,7 @@ import {
   type GatewayRecord,
 } from "./gateway-transport.js";
 import { HermesGatewayHistory } from "./gateway-history.js";
+import { HERMES_SURFACE_GUIDANCE, composeFirstTurnApiText } from "./gateway-delegation.js";
 import type {
   HermesGatewayModelResolver,
   HermesGatewayModelSelection,
@@ -47,6 +48,15 @@ export const hermesGatewayThinkingOptions: HarnessThinkingOption[] = [
   "max",
   "ultra",
 ].map((id) => ({ id: harnessThinkingOptionIdSchema.parse(id), label: id }));
+
+export function hermesThinkingOptionsForEfforts(
+  reasoningEfforts: readonly string[],
+): HarnessThinkingOption[] {
+  return [...new Set(reasoningEfforts)].flatMap((value) => {
+    const option = hermesGatewayThinkingOptions.find(({ id }) => id === value);
+    return option ? [option] : [];
+  });
+}
 
 type Active = {
   emit(event: HermesTransportEvent): void;
@@ -200,6 +210,8 @@ export class HermesGatewaySessionTransport implements HermesSessionTransport {
   #subscriptionId: string | null = null;
   /** Thread's delegation guidance, injected as api_text on the first turn only. */
   #delegationGuidance: string | null;
+  /** Host UI rendering capability note, injected as api_text on the first turn only. */
+  #surfaceGuidance: string | null;
   constructor(
     readonly transport: HermesGatewayTransport,
     readonly sessionId: string,
@@ -208,9 +220,11 @@ export class HermesGatewaySessionTransport implements HermesSessionTransport {
     bookkeeping: { revision?: unknown; generation?: unknown; subscriptionId?: unknown } = {},
     delegationGuidance: string | null = null,
     private readonly resolveGatewayModel?: HermesGatewayModelResolver,
+    surfaceGuidance: string | null = HERMES_SURFACE_GUIDANCE,
   ) {
     this.#info = info;
     this.#delegationGuidance = delegationGuidance;
+    this.#surfaceGuidance = surfaceGuidance;
     if (typeof bookkeeping.revision === "number") this.#revision = bookkeeping.revision;
     if (typeof bookkeeping.generation === "number") this.#generation = bookkeeping.generation;
     if (typeof bookkeeping.subscriptionId === "string")
@@ -458,24 +472,31 @@ export class HermesGatewaySessionTransport implements HermesSessionTransport {
         // clarify_batch=true routes the clarify tool's whole question set
         // through ONE `clarify` server request instead of one card per
         // question; the response handler below already speaks the batch shape.
-        // The Thread's delegation guidance rides the FIRST submit's api_text
-        // (model-facing only): the gateway process never sees the bridge env,
-        // and create's skills parameter only resolves identifiers inside the
-        // gateway's own skill roots, so api_text is the one channel that
-        // actually reaches the executing agent without touching user config.
-        const guidance = this.#delegationGuidance;
-        this.#delegationGuidance = null;
+        // The host rendering note and optional delegation guidance ride the FIRST
+        // submit's api_text (model-facing only): the gateway process never sees the
+        // bridge env, and resumed legacy `cli` sessions keep their frozen platform
+        // prompt, so api_text updates model-facing context without mutating user
+        // config or the persisted transcript.
+        const apiText = composeFirstTurnApiText(
+          text,
+          this.#surfaceGuidance,
+          this.#delegationGuidance,
+        );
         const submitted = await this.transport.request("prompt.submit", {
           session_id: this.sessionId,
           text,
           submission_id: `codexhost-turn-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
           clarify_batch: true,
-          ...(guidance ? { api_text: `${guidance}\n\n${text}` } : {}),
+          ...(apiText ? { api_text: apiText } : {}),
         });
         if (submitted.status !== "queued" && submitted.status !== "started")
           this.#fault(new Error(`Hermes did not accept the turn (${String(submitted.status)})`));
-        else if (active.admissionId === null && typeof submitted.admission_id === "string")
-          active.admissionId = submitted.admission_id;
+        else {
+          this.#surfaceGuidance = null;
+          this.#delegationGuidance = null;
+          if (active.admissionId === null && typeof submitted.admission_id === "string")
+            active.admissionId = submitted.admission_id;
+        }
       }
     } catch (error) {
       active.reject(error instanceof Error ? error : new Error(String(error)));

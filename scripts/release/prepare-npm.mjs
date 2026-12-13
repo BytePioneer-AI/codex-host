@@ -18,7 +18,9 @@ import { pathToFileURL } from "node:url";
 import { writeDistributionMetadata } from "./distribution-metadata.mjs";
 import {
   buildPreinstalledHarnessPlugins,
+  isPreinstalledHarnessPluginSharedChunk,
   preinstalledHarnessPluginPaths,
+  validatePreinstalledHarnessPluginSharedChunks,
 } from "./harness-plugins.mjs";
 import { linuxGlibcCargoArguments, stripLinuxDebugInfo } from "./linux-glibc.mjs";
 import { MACOS_SHELL_BUNDLE_PATHS, stageMacosShellBundle } from "./macos-shell-bundle.mjs";
@@ -142,7 +144,14 @@ const runtimeLicenses = [
     output: "Qwen-Code-SDK-LICENSE.txt",
   },
   { packageName: "diff", license: "BSD-3-Clause", source: "LICENSE", output: "diff-LICENSE.txt" },
+  {
+    packageName: "entities",
+    license: "BSD-2-Clause",
+    source: "LICENSE",
+    output: "entities-LICENSE.txt",
+  },
   { packageName: "lucide", license: "ISC", source: "LICENSE", output: "lucide-LICENSE.txt" },
+  { packageName: "parse5", license: "MIT", source: "LICENSE", output: "parse5-LICENSE.txt" },
   {
     packageName: "tailwindcss",
     license: "MIT",
@@ -172,16 +181,21 @@ export function npmReleaseBuildCommands(
   platform = process.platform,
   environment = process.env,
   nodePath = process.execPath,
+  { skipJsBuild = false } = {},
 ) {
   return [
-    {
-      label: "TypeScript build",
-      ...npmReleaseCommand(["run", "build:typescript"], platform, environment, nodePath),
-    },
-    {
-      label: "Renderer build",
-      ...npmReleaseCommand(["run", "build:renderer"], platform, environment, nodePath),
-    },
+    ...(skipJsBuild
+      ? []
+      : [
+          {
+            label: "TypeScript build",
+            ...npmReleaseCommand(["run", "build:typescript"], platform, environment, nodePath),
+          },
+          {
+            label: "Renderer build",
+            ...npmReleaseCommand(["run", "build:renderer"], platform, environment, nodePath),
+          },
+        ]),
     {
       label: "Rust release build",
       command: "cargo",
@@ -303,6 +317,7 @@ export function expectedNpmPackagePaths(target) {
     "app/console-server.mjs",
     "app/console-web.js",
     "app/desktop-controller.mjs",
+    "app/desktop-mcp-client.mjs",
     "app/host-runtime.mjs",
     "app/renderer-extension.js",
     ...preinstalledHarnessPluginPaths(),
@@ -318,7 +333,9 @@ export function expectedNpmPackagePaths(target) {
     "licenses/Cordis-LICENSE.txt",
     "licenses/Cosmokit-LICENSE.txt",
     "licenses/diff-LICENSE.txt",
+    "licenses/entities-LICENSE.txt",
     "licenses/lucide-LICENSE.txt",
+    "licenses/parse5-LICENSE.txt",
     "licenses/tailwindcss-LICENSE.txt",
     "licenses/ws-LICENSE.txt",
     "licenses/zod-LICENSE.txt",
@@ -591,7 +608,8 @@ const updateEnvironment = {
 const remoteSshBootstrapEnvironment = [
   "CODEX_INSTALL_DIR",
   "CODEXHOST_DATA_DIR",
-  // Retired; older remote profile blocks still export it.
+  // Strip retired CODEXHOST_DEFAULT_AGENT from legacy managed SSH login profiles;
+  // removable once managed SSH profiles are regenerated without it.
   "CODEXHOST_DEFAULT_AGENT",
   "CODEXHOST_HOST_NODE_PATH",
   "CODEXHOST_HOST_RUNTIME_PATH",
@@ -646,6 +664,7 @@ if (userArguments.length === 0) {
   userArguments[0] === "project" ||
   userArguments[0] === "delegate" ||
   userArguments[0] === "thread" ||
+  userArguments[0] === "role" ||
   userArguments[0] === "client" ||
   userArguments[0] === "events"
 ) {
@@ -669,7 +688,7 @@ if (userArguments.length === 0) {
       "  codexhost console",
       "  codexhost update",
       "  codexhost launch [launcher options]",
-      "  codexhost remote install|start|stop|status|uninstall",
+      "  codexhost remote install|start|stop|restart|status|uninstall",
       "  codexhost broker install|status|stop|uninstall",
       "  codexhost host ensure|stop [--data directory]",
       "  codexhost host info [--refresh true|false]",
@@ -678,6 +697,7 @@ if (userArguments.length === 0) {
       "  codexhost harness inspect ...",
       "  codexhost delegate start ...",
       "  codexhost thread send|cancel|read|wait|watch|watches|list|file ...",
+      "  codexhost role list|check ...",
       "  codexhost client add|list|remove ...",
       "  codexhost events [--after <id>] [--limit <n>] [--follow true|false]",
       "",
@@ -779,7 +799,14 @@ if (consoleArguments !== null) {
   // those plugin factories; Claude Code keeps the legacy unlabelled invocation.
   // Install only registers them: the remote Host starts a broker on demand for an
   // installed Harness and the broker exits when idle.
-  const nativeBrokerHarnessIds = ["claude-code", "codebuddy", "workbuddy", "cursor-cli"];
+  const nativeBrokerHarnessIds = [
+    "claude-code",
+    "antigravity",
+    "codebuddy",
+    "workbuddy",
+    "workbuddy-cn",
+    "cursor-cli",
+  ];
   const runNativeBroker = (command) => {
     let index = 0;
     let firstFailure = 0;
@@ -970,6 +997,7 @@ codexhost stop
 codexhost remote install
 codexhost remote start
 codexhost remote stop
+codexhost remote restart
 codexhost remote status
 codexhost remote uninstall
 codexhost broker status
@@ -1092,7 +1120,10 @@ export async function validateNpmPackage({ packageRoot, target, root }) {
   const actual = files.map((file) => file.relative).sort();
   const missing = expected.filter((relative) => !actual.includes(relative));
   const extra = actual.filter(
-    (relative) => !expected.includes(relative) && !isWebResource(relative, target),
+    (relative) =>
+      !expected.includes(relative) &&
+      !isWebResource(relative, target) &&
+      !isPreinstalledHarnessPluginSharedChunk(relative),
   );
   if (missing.length > 0) {
     throw new Error(`npm package is missing files: ${missing.join(", ")}`);
@@ -1100,6 +1131,11 @@ export async function validateNpmPackage({ packageRoot, target, root }) {
   if (extra.length > 0) {
     throw new Error(`npm package contains non-allowlist files: ${extra.join(", ")}`);
   }
+  await validatePreinstalledHarnessPluginSharedChunks({
+    rootDirectory: packageRoot,
+    actualFiles: actual,
+    label: "npm package",
+  });
 
   for (const file of files.filter((entry) => /\.(?:js|md|mjs|txt)$/u.test(entry.relative))) {
     const text = await readFile(file.absolute, "utf8");
@@ -1109,6 +1145,7 @@ export async function validateNpmPackage({ packageRoot, target, root }) {
         "app/console-server.mjs",
         "app/console-web.js",
         "app/desktop-controller.mjs",
+        "app/desktop-mcp-client.mjs",
         "app/renderer-extension.js",
       ].includes(file.relative)
     ) {
@@ -1220,6 +1257,7 @@ export async function prepareNpmPackage({
   version,
   root = repositoryRoot,
   skipBuild = false,
+  skipJsBuild = false,
 }) {
   if (target.hostPlatform !== process.platform) {
     throw new Error(
@@ -1228,7 +1266,10 @@ export async function prepareNpmPackage({
   }
 
   if (!skipBuild) {
-    for (const command of npmReleaseBuildCommands(target)) await runCommand(command, root);
+    for (const command of npmReleaseBuildCommands(target, undefined, undefined, undefined, {
+      skipJsBuild,
+    }))
+      await runCommand(command, root);
   }
 
   const packageVersion = await resolveNpmPackageVersion(root, version);

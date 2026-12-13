@@ -183,14 +183,14 @@ export class ComboBox {
     );
   }
 
-  update(options: ComboOption[], value: string): void {
+  update(options: ComboOption[], value: string, filtered = value !== ""): void {
     this.#options = options;
     this.#value = value;
     const current = options.find((option) => option.key === value);
     const shown = current ?? options[0];
     this.#button.textContent = shown ? (this.#display?.(shown) ?? shown.label) : "";
     this.#button.title = current?.detail ?? "";
-    this.#button.classList.toggle("is-filtered", value !== "");
+    this.#button.classList.toggle("is-filtered", filtered);
     if (!this.#popup.hidden) this.#renderList();
   }
 

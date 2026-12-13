@@ -42,6 +42,32 @@ describe("delegation mention rewrite", () => {
     );
   });
 
+  it("appends one ordered hint for multiple Roles, including a deleted Role", () => {
+    const research = "[@调研员](subagent://codexhost-role/researcher)";
+    const review = "[@审查官](subagent://codexhost-role/reviewer)";
+    const resolver = (slug: string) =>
+      slug === "researcher" ? "Verify primary sources" : undefined;
+    const first = `First ask ${research}.`;
+    const second = `Then ${review}, using ${research}'s results.`;
+    const rewritten = rewriteDelegationMentionInput(
+      [
+        { type: "text", text: first },
+        { type: "text", text: second },
+      ],
+      skill,
+      resolver,
+    );
+    expect(rewritten?.[0]).toMatchObject({ text: "First ask @调研员." });
+    const body = (rewritten?.[1] as { text: string }).text;
+    expect(body).toContain("Then @审查官, using @调研员's results.");
+    expect(body).toContain("Role `researcher`: Verify primary sources");
+    expect(body).toContain("Role `reviewer`");
+    expect(body).toContain("`delegate start --role researcher`, `delegate start --role reviewer`");
+    expect(body.match(/\[codexhost delegation\]/gu)).toHaveLength(1);
+    expect(body).toContain("respecting the user's requested order and dependencies");
+    expect(rewritten?.[2]).toEqual({ type: "skill", ...skill });
+  });
+
   it("does not attach the Skill twice", () => {
     const rewritten = rewriteDelegationMentionInput(
       [

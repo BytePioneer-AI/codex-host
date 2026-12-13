@@ -1002,10 +1002,14 @@ export class GrokAcpTransport {
           : {}),
       },
     );
-    if (!isRecord(response) || !isRecord(response._meta) || !isRecord(response._meta.model)) {
+    if (!isRecord(response) || !isRecord(response._meta)) {
       throw new GrokTransportError("protocolError", "Grok rejected Model configuration");
     }
-    const selected = response._meta.model.Ok;
+    const selected = isRecord(response._meta.model)
+      ? response._meta.model.Ok
+      : isRecord(response._meta.modelState)
+        ? response._meta.modelState.currentModelId
+        : undefined;
     if (typeof selected !== "string" || selected.trim().length === 0) {
       throw new GrokTransportError("protocolError", "Grok rejected Model configuration");
     }
@@ -1030,34 +1034,14 @@ export class GrokAcpTransport {
     if (this.#activePrompt || this.#activeCompact || this.#permissionConfirmation) {
       throw new GrokTransportError("unavailable", "Grok ACP Session has an active operation");
     }
-    const confirmation = new GrokPermissionConfirmation(mode);
-    this.#permissionConfirmation = confirmation;
     try {
-      await withTimeout(
-        Promise.all([
-          confirmation.completed,
-          (async () => {
-            const flags = grokPermissionModeSessionMeta(mode);
-            await connection.notify(GROK_PERMISSION_MODE_METHOD, {
-              yolo_mode: flags.yoloMode,
-              auto_mode: flags.autoMode,
-              permission_mode: mode,
-            });
-            // The actor round trip verifies that the target Session still exists
-            // and has processed its queued permission commands. Logs confirm their values.
-            const response = await connection.request("_x.ai/session/info", { sessionId });
-            if (
-              !isRecord(response) ||
-              !isRecord(response.result) ||
-              response.result.sessionId !== sessionId
-            ) {
-              throw new Error("Grok did not confirm the target Session");
-            }
-          })(),
-        ]),
-        this.#options.commandTimeoutMs,
-        "Grok Permission Mode confirmation",
-      );
+      const outcome = await this.#confirmPermissionMode(mode, sessionId);
+      if (outcome === "unchanged" && mode !== "ask") {
+        // Unified Grok also reports Unchanged when policy refuses a more permissive mode.
+        await this.#confirmPermissionMode("ask", sessionId);
+        if ((await this.#confirmPermissionMode(mode, sessionId)) !== "applied")
+          throw new Error("Grok did not apply the requested Permission Mode");
+      }
       if (this.#closed || this.#closing)
         throw new Error("Grok Session closed during configuration");
     } catch (cause) {
@@ -1072,6 +1056,41 @@ export class GrokAcpTransport {
     } finally {
       this.#permissionConfirmation = null;
     }
+  }
+
+  async #confirmPermissionMode(
+    mode: ReturnType<typeof decodeGrokPermissionModeId>,
+    sessionId: string,
+  ): Promise<"applied" | "unchanged"> {
+    const connection = this.#connection!;
+    const confirmation = new GrokPermissionConfirmation(mode, sessionId);
+    this.#permissionConfirmation = confirmation;
+    const [outcome] = await withTimeout(
+      Promise.all([
+        confirmation.completed,
+        (async () => {
+          const flags = grokPermissionModeSessionMeta(mode);
+          await connection.notify(GROK_PERMISSION_MODE_METHOD, {
+            sessionId,
+            yolo_mode: flags.yoloMode,
+            auto_mode: flags.autoMode,
+            permission_mode: mode,
+          });
+          const response = await connection.request("_x.ai/session/info", { sessionId });
+          if (
+            !isRecord(response) ||
+            !isRecord(response.result) ||
+            response.result.sessionId !== sessionId
+          ) {
+            throw new Error("Grok did not confirm the target Session");
+          }
+        })(),
+      ]),
+      this.#options.commandTimeoutMs,
+      "Grok Permission Mode confirmation",
+    );
+    if (this.#closed || this.#closing) throw new Error("Grok Session closed during configuration");
+    return outcome;
   }
 
   close(): Promise<void> {

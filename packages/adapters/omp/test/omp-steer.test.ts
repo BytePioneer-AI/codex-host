@@ -71,6 +71,10 @@ class SteerOmpTransport implements OmpTurnTransport {
   async selectModel() {
     return this.state;
   }
+  readonly speedAvailable = false;
+  async selectSpeed(): Promise<never> {
+    throw new Error("Synthetic Provider does not support speed selection");
+  }
   async selectThinkingOption() {
     return this.state;
   }

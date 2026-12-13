@@ -14,8 +14,13 @@ import css from "./SidebarRight.module.css";
 
 /** Root-only retained Session targets and their committed mount lifetimes. */
 export interface RightbarRootInjected {
-  readonly hooks: { readonly views: HostObservable<readonly SidebarSessionViewSnapshot[]> };
+  readonly hooks: {
+    readonly views: HostObservable<readonly SidebarSessionViewSnapshot[]>;
+    readonly mounted: HostObservable<SessionId | undefined>;
+  };
   readonly mountView: (reference: SessionReference) => () => void;
+  /** True while `reference` has not been disposed, guarding stale concurrent renders. */
+  readonly isViewAlive?: (reference: SessionReference) => boolean;
   /** Change the current Session's panel visibility without closing its tabs or resources. */
   readonly setExpandedFromSwipe: (sessionId: SessionId, expanded: boolean) => void;
 }
@@ -30,21 +35,25 @@ function SessionView({
   SessionProvider,
   renderSlot,
   mountView,
+  isViewAlive,
   width,
   viewportWidth,
   bindSwipeNavigation,
   setExpandedFromSwipe,
   canShow,
+  trackedCenterWidth,
 }: Pick<
   RootProps,
   | "SessionProvider"
   | "renderSlot"
   | "mountView"
+  | "isViewAlive"
   | "width"
   | "viewportWidth"
   | "bindSwipeNavigation"
   | "setExpandedFromSwipe"
   | "canShow"
+  | "trackedCenterWidth"
 > & { readonly view: SidebarSessionViewSnapshot; readonly visible: boolean }) {
   useLayoutEffect(() => mountView(view.reference), [mountView, view.reference]);
   const active = visible && view.selected;
@@ -52,6 +61,9 @@ function SessionView({
     (expanded: boolean) => setExpandedFromSwipe(view.sessionId, expanded),
     [setExpandedFromSwipe, view.sessionId],
   );
+  if (isViewAlive !== undefined && !isViewAlive(view.reference)) {
+    return null;
+  }
   return (
     <div className={css.session} hidden={!active} data-sidebar-right-session={view.sessionId}>
       <SessionProvider session={view.reference}>
@@ -61,6 +73,7 @@ function SessionView({
           bindSwipeNavigation,
           setExpandedFromSwipe: setExpanded,
           canShow,
+          ...(trackedCenterWidth === undefined ? {} : { trackedCenterWidth }),
           active,
           retainTab: view.retainTab,
         })}
@@ -74,13 +87,18 @@ function SessionView({
  * @param props - frame geometry, view targets and the authorized Session renderer.
  * @returns the foreground and retained background Sidebars.
  */
-export function RightbarRoot({ usePanelInfo, useViews, ...props }: RootProps) {
-  const visible = usePanelInfo((info) => info.activePanelId === null);
+export function RightbarRoot({ useViews, useMounted, ...props }: RootProps) {
+  const mounted = useMounted((value) => value);
   const views = useViews((value) => value);
   return (
     <>
       {views.map((view) => (
-        <SessionView key={view.sessionId} {...props} view={view} visible={visible} />
+        <SessionView
+          key={view.sessionId}
+          {...props}
+          view={view}
+          visible={mounted === view.sessionId}
+        />
       ))}
     </>
   );

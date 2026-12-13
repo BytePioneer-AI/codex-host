@@ -19,6 +19,7 @@ import type {
   Ref,
 } from "react";
 import { createPortal } from "react-dom";
+import { usePortalContainer } from "./PortalContainer.tsx";
 import { ShortcutKeys } from "./ShortcutKeys.tsx";
 import { usePhoneSidebar } from "./PhoneSidebarView.tsx";
 import { useDismissOnOutsidePointer } from "./useDismissOnOutsidePointer.ts";
@@ -147,6 +148,7 @@ export function Tooltip({
     focus: boolean;
   } | null>(null);
   const bubble = useRef<HTMLSpanElement | null>(null);
+  const notifyBackLayerOpen = useRef<() => void>(() => {});
   const resolvedLabel = pos === null ? null : typeof label === "function" ? label() : label;
   const y =
     pos === null
@@ -156,6 +158,7 @@ export function Tooltip({
         : side === "top"
           ? pos.top - gap
           : pos.bottom + gap;
+  const portalContainer = usePortalContainer();
   const showTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Hover and focus are independent triggers: the bubble hides only after
   // BOTH clear (hovering away from a focused anchor must not drop it).
@@ -204,7 +207,10 @@ export function Tooltip({
             : pos.bottom + gap
       }px`;
       el.dataset.side = placement;
+      const wasVisible = el.style.visibility === "visible";
       el.style.visibility = "visible";
+      // Back dismissal registers while this bubble is hidden for viewport fitting.
+      if (!wasVisible) notifyBackLayerOpen.current();
     };
     const observer = new ResizeObserver((entries) => {
       size = entries[0]?.borderBoxSize[0];
@@ -280,7 +286,12 @@ export function Tooltip({
     triggers.current = { hover: false, focus: false };
     withdraw();
   }, [cancelShow, withdraw]);
-  useDismissOnOutsidePointer(anchor, openOnClick && visible, dismiss, bubble);
+  notifyBackLayerOpen.current = useDismissOnOutsidePointer(
+    anchor,
+    openOnClick && visible,
+    dismiss,
+    bubble,
+  );
   useEffect(() => {
     if (!openOnClick || !visible) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -385,7 +396,7 @@ export function Tooltip({
           hide();
         },
       })}
-      {portal ? content !== false && createPortal(content, document.body) : content}
+      {portal ? content !== false && createPortal(content, portalContainer) : content}
     </TooltipSuppression.Provider>
   );
 }

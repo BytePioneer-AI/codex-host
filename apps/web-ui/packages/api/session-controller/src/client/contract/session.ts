@@ -15,7 +15,7 @@ import type {
 } from "@deepseek-ai/dsh-attachment";
 import type { MessageId } from "@deepseek-ai/dsh-llm/brand";
 import type { SessionId, SessionSeq } from "@deepseek-ai/dsh-session/types";
-import type { RemoteResult } from "@deepseek-ai/dsh-typert-protocol";
+import type { RemoteFailure, RemoteResult } from "@deepseek-ai/dsh-typert-protocol";
 import type { ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
 import type {
   PromptContentPart,
@@ -54,6 +54,15 @@ export interface BeginSubmissionInput {
   readonly onObserved?: (attachments: readonly (ImageAttachmentRef | FileAttachmentRef)[]) => void;
   /** Settlement callback fired exactly once when the echo retires. */
   readonly onRetire?: (retirement: PendingSubmissionRetirement) => void;
+}
+
+/** Optional delivery controls for {@link ISession.prompt}. */
+export interface PromptOptions {
+  /**
+   * When returning true for a failed RPC outcome, retires any local submission
+   * echo without recording `snapshot.promptError`.
+   */
+  readonly suppressError?: (error: RemoteFailure) => boolean;
 }
 
 /** One registered submission echo: the identity its prompt must carry, and the pre-prompt escape hatch. */
@@ -98,6 +107,7 @@ export interface ISession {
    * @param mode - 'queue' appends a turn; 'steer' interrupts the running one.
    * @param signal - optional caller cancellation for the complete admission round-trip.
    * @param requestId - identity from {@link beginSubmission}; a failed identified prompt retires its echo.
+   * @param options - optional delivery controls (such as error suppression for transparent retries).
    * @returns acceptance, or the business error (also mirrored into snapshot.promptError).
    */
   prompt(
@@ -105,6 +115,7 @@ export interface ISession {
     mode: "queue" | "steer",
     signal?: AbortSignal,
     requestId?: SessionRequestId,
+    options?: PromptOptions,
   ): Promise<RemoteResult<SessionPromptValue>>;
   /** Read a projected tool fragment, caching by its complete identity and content version. */
   readToolOutput(reference: WebToolOutputReference): Promise<string>;

@@ -23,6 +23,38 @@ export function sanitizeMarkdownUrl(url: string): string {
 
 const noLinkChanges = () => () => {};
 
+const LEADING_GLYPH_ANCHOR = /^[\p{P}\p{S}]*[^\s]/u;
+
+/**
+ * Glue a leading link icon to the start of a string child so line wrapping
+ * never strands the icon alone at the end of a line, without inserting
+ * invisible characters into copied text.
+ */
+export function withLeadingGlyph(icon: ReactNode, children: readonly ReactNode[]): ReactNode {
+  const first = children[0];
+  if (typeof first === "string" && first.length > 0) {
+    const lead = LEADING_GLYPH_ANCHOR.exec(first)?.[0];
+    if (lead !== undefined && lead.length > 0) {
+      return (
+        <>
+          <span className={css.linkLead}>
+            {icon}
+            {lead}
+          </span>
+          {first.slice(lead.length)}
+          {children.slice(1)}
+        </>
+      );
+    }
+  }
+  return (
+    <>
+      {icon}
+      {children}
+    </>
+  );
+}
+
 /** Owner-resolved links still require a browser-safe destination. */
 export function MarkdownAnchor({
   href,
@@ -75,8 +107,12 @@ export function MarkdownAnchor({
             }
       }
     >
-      {glyph && <LinkIconMedium kind="url" href={safeHref} className={css.linkIcon} />}
-      {children}
+      {glyph
+        ? withLeadingGlyph(
+            <LinkIconMedium kind="url" href={safeHref} className={css.linkIcon} />,
+            children,
+          )
+        : children}
     </a>
   );
 }

@@ -47,10 +47,14 @@ export function usePhoneDrawerMotion(
       claimed: boolean;
       samples: { x: number; time: number }[];
     } | null = null;
+    let lastX = Number.NaN;
     let lastVisible: boolean | null = null;
     let lastOpacity = "";
     const paint = () => {
-      element.style.transform = `translate3d(${x}px, 0, 0)`;
+      if (lastX !== x) {
+        lastX = x;
+        element.style.transform = `translate3d(${x}px, 0, 0)`;
+      }
       const visible = x > -width + 0.5 || target === 0 || gesture?.claimed === true;
       if (lastVisible !== visible) {
         lastVisible = visible;
@@ -60,7 +64,8 @@ export function usePhoneDrawerMotion(
         element.inert = !visible;
         mask.style.visibility = visible ? "visible" : "hidden";
       }
-      const opacity = String(Math.max(0, Math.min(1, 1 + x / width)));
+      const rawOpacity = width > 0 ? Math.max(0, Math.min(1, 1 + x / width)) : 0;
+      const opacity = String(Math.round(rawOpacity * 1000) / 1000);
       if (lastOpacity !== opacity) {
         lastOpacity = opacity;
         mask.style.opacity = opacity;
@@ -91,7 +96,7 @@ export function usePhoneDrawerMotion(
     };
     const animate = (nextOpen: boolean) => {
       if (gesture !== null) return;
-      width = element.offsetWidth;
+      if (width === 0) width = element.offsetWidth;
       target = nextOpen ? 0 : -width;
       // A closed-state preview stays inert and outside the modal/focus lifetime.
       if (nextOpen) setPresent(true);
@@ -106,9 +111,50 @@ export function usePhoneDrawerMotion(
         raf ??= requestAnimationFrame(tick);
       }
     };
+    const LAYER_SELECTOR = '[aria-modal="true"], [role="menu"], dialog[open]';
+    const hasBlockingLayer = () =>
+      ![...document.querySelectorAll(LAYER_SELECTOR)].every(
+        (layer) =>
+          layer === element ||
+          (element.contains(layer) &&
+            (layer.hasAttribute("data-phone-sidebar-view") ||
+              (layer.getAttribute("role") === "menu" &&
+                layer.closest("[data-phone-sidebar-view]") !== null))),
+      );
+    const available = () => document.getSelection()?.isCollapsed !== false && !hasBlockingLayer();
+    // Observe modal/menu/dialog changes only while a gesture is active so
+    // per-frame touchmove stays O(1) without scanning the document tree.
+    let layersDirty = false;
+    const layersObserver = new MutationObserver((records) => {
+      if (gesture === null) return;
+      for (const record of records) {
+        if (record.type === "attributes") {
+          layersDirty = true;
+          break;
+        }
+        for (const node of record.addedNodes) {
+          if (
+            node instanceof Element &&
+            (node.matches(LAYER_SELECTOR) || node.querySelector(LAYER_SELECTOR) !== null)
+          ) {
+            layersDirty = true;
+            break;
+          }
+        }
+        if (layersDirty) break;
+      }
+    });
+    const activeAvailable = () => {
+      if (document.getSelection()?.isCollapsed === false) return false;
+      if (!layersDirty) return true;
+      layersDirty = false;
+      return !hasBlockingLayer();
+    };
     const release = () => {
       const active = gesture;
       gesture = null;
+      layersDirty = false;
+      layersObserver.disconnect();
       if (active?.claimed) suppressClick = true;
       if (active?.kind === "pointer" && edge.hasPointerCapture(active.id))
         edge.releasePointerCapture(active.id);
@@ -119,16 +165,6 @@ export function usePhoneDrawerMotion(
       velocity = 0;
       animate(requested.current);
     };
-    const available = () =>
-      document.getSelection()?.isCollapsed !== false &&
-      [...document.querySelectorAll('[aria-modal="true"], [role="menu"], dialog[open]')].every(
-        (layer) =>
-          layer === element ||
-          (element.contains(layer) &&
-            (layer.hasAttribute("data-phone-sidebar-view") ||
-              (layer.getAttribute("role") === "menu" &&
-                layer.closest("[data-phone-sidebar-view]") !== null))),
-      );
     const begin = (
       id: number,
       kind: "touch" | "pointer",
@@ -138,7 +174,9 @@ export function usePhoneDrawerMotion(
       opening: boolean,
     ) => {
       stop();
+      if (width === 0) width = element.offsetWidth;
       velocity = 0;
+      layersDirty = false;
       gesture = {
         id,
         kind,
@@ -150,6 +188,12 @@ export function usePhoneDrawerMotion(
         claimed: false,
         samples: [{ x, time }],
       };
+      layersObserver.observe(document.body, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        attributeFilter: ["aria-modal", "role", "open"],
+      });
     };
     const dragTo = (clientX: number, time: number) => {
       const active = gesture;
@@ -162,7 +206,7 @@ export function usePhoneDrawerMotion(
     const move = (clientX: number, clientY: number, event: TouchEvent | PointerEvent) => {
       const active = gesture;
       if (active === null) return;
-      if (!available()) return cancel();
+      if (!activeAvailable()) return cancel();
       const dx = clientX - active.x;
       const dy = Math.abs(clientY - active.y);
       if (!active.claimed) {
@@ -179,7 +223,7 @@ export function usePhoneDrawerMotion(
     const finish = (clientX: number, event: TouchEvent | PointerEvent) => {
       const active = gesture;
       if (active === null) return;
-      if (!active.claimed || !available()) return cancel();
+      if (!active.claimed || !activeAvailable()) return cancel();
       if (event.cancelable) event.preventDefault();
       dragTo(clientX, event.timeStamp);
       const first = active.samples[0];
@@ -271,7 +315,9 @@ export function usePhoneDrawerMotion(
     };
     const preference = () => animate(requested.current);
     const resize = new ResizeObserver(() => {
-      if (element.offsetWidth === width) return;
+      const nextWidth = element.offsetWidth;
+      if (nextWidth === width) return;
+      width = nextWidth;
       cancel();
       animate(requested.current);
     });

@@ -8,10 +8,11 @@ import {
   SingleNativeCodexAccount,
   type CodexAccountControl,
 } from "./account/codex-account-control.js";
+import { OfficialStartupError } from "./official-process-lifecycle.js";
 import { officialEnvironment } from "./app-server-host.js";
 import { OfficialRuntimeScope } from "./codex-runtime/official-runtime-scope.js";
 import { createOwnedLoopbackBackend } from "./codex-runtime/owned-official-backends.js";
-import { resolveOfficialCodexExecutable } from "./codex-runtime/command.js";
+import { isCodexDesktopPath, resolveOfficialCodexExecutable } from "./codex-runtime/command.js";
 import {
   DESKTOP_CONTEXT_ENV,
   desktopBrowserMcpArguments,
@@ -30,9 +31,25 @@ interface NativeStartup {
   environment: NodeJS.ProcessEnv;
 }
 
+export interface OfficialCodexRuntimeControl {
+  currentStartup(): {
+    readonly stockCodexPath: string;
+    readonly fromDesktop: boolean;
+    readonly environment: NodeJS.ProcessEnv;
+  };
+  /** Update the resolved standalone CLI executable and retire an idle backend so it takes effect without restarting the Host. */
+  applyDiscoveredExecutable(
+    nextPath: string,
+    options?: { readonly forceRestartIdle?: boolean },
+  ): Promise<{ readonly applied: boolean; readonly reason?: "activeWork" }>;
+  /** Retire a running idle official backend before an in-place binary upgrade. */
+  stopIfIdle(): Promise<{ readonly stopped: boolean; readonly reason?: "activeWork" }>;
+}
+
 export interface PreparedLocalCodex {
   officialRuntimeScope: OfficialRuntimeScope;
   accountControl: CodexAccountControl;
+  codexRuntimeControl: OfficialCodexRuntimeControl;
   /** Record Desktop's invocation and scope runtime context to its live attachment. */
   configureStartup(input: NativeStartup, attachment: AbortSignal): Promise<void>;
   close(): Promise<void>;
@@ -51,7 +68,8 @@ function withDesktopContext(startup: NativeStartup, desktop: NodeJS.ProcessEnv):
   return { ...startup, environment };
 }
 
-async function canonicalCodexHome(home: string): Promise<string> {
+/** Resolve aliases even when the last directories have not been created yet. */
+export async function canonicalCodexHome(home: string): Promise<string> {
   const absolute = path.resolve(home);
   try {
     return await realpath(absolute);
@@ -89,6 +107,7 @@ export async function prepareLocalCodex(input: {
       : [...input.arguments],
     environment: input.deferStart ? withoutDesktopContext(input.environment) : input.environment,
   };
+  let startupFromDesktop = isCodexDesktopPath(input.stockCodexPath);
   if (startupFile) {
     try {
       const saved = JSON.parse(await readFile(startupFile, "utf8"));
@@ -98,12 +117,14 @@ export async function prepareLocalCodex(input: {
         Array.isArray(saved.arguments) &&
         saved.arguments.every((argument: unknown) => typeof argument === "string")
       ) {
-        startup.stockCodexPath =
-          input.stockCodexPath ||
-          (await access(saved.stockCodexPath, constants.X_OK).then(
-            () => saved.stockCodexPath,
-            () => "",
-          ));
+        const savedExecutable = await access(saved.stockCodexPath, constants.X_OK).then(
+          () => saved.stockCodexPath,
+          () => "",
+        );
+        startup.stockCodexPath = input.stockCodexPath || savedExecutable;
+        if (!input.stockCodexPath && savedExecutable) {
+          startupFromDesktop = isCodexDesktopPath(savedExecutable);
+        }
         startup.arguments = saved.arguments;
       }
     } catch {
@@ -112,6 +133,7 @@ export async function prepareLocalCodex(input: {
   }
   startup.stockCodexPath =
     (await resolveOfficialCodexExecutable(startup.stockCodexPath, input.environment)) ?? "";
+  if (!startup.stockCodexPath) startupFromDesktop = false;
   const desktopStartups = new Map<AbortSignal, NativeStartup>();
   const nextStartup = () => [...desktopStartups.values()].at(-1) ?? startup;
   let startupQueue = Promise.resolve();
@@ -135,7 +157,8 @@ export async function prepareLocalCodex(input: {
           input.remoteControl && next !== startup
             ? withDesktopContext(startup, next.environment)
             : next;
-        if (!configuration.stockCodexPath) throw new Error("Official Codex is unavailable");
+        if (!configuration.stockCodexPath)
+          throw new OfficialStartupError("no compatible Codex executable found");
         backendFiles = captureCodexRuntimeFiles(configuration.stockCodexPath);
         running = configuration;
         const backend = createOwnedLoopbackBackend({
@@ -235,6 +258,7 @@ export async function prepareLocalCodex(input: {
       desktopContextChanged(current, next) ||
       (scope.owner.running && codexRuntimeFilesChanged(backendFiles));
     startup = { ...next, environment: withoutDesktopContext(next.environment) };
+    startupFromDesktop = isCodexDesktopPath(next.stockCodexPath) || !input.remoteControl;
     if (desktopStartups.has(attachment)) desktopStartups.delete(attachment);
     else {
       attachment.addEventListener("abort", () => desktopStartups.delete(attachment), {
@@ -253,14 +277,76 @@ export async function prepareLocalCodex(input: {
     }
     if (changed && scope.owner.generation > 0) await scope.stop();
   }
+  async function applyDiscoveredExecutable(
+    nextPath: string,
+    options?: { readonly forceRestartIdle?: boolean },
+  ): Promise<{ readonly applied: boolean; readonly reason?: "activeWork" }> {
+    if (scope.closed) return { applied: false };
+    // Never replace a live Desktop attachment's bundled Codex invocation.
+    if (desktopStartups.size > 0) return { applied: false };
+    const current = scope.owner.running && running ? running : nextStartup();
+    const pathChanged = current.stockCodexPath !== nextPath;
+    const filesChanged =
+      scope.owner.running &&
+      (options?.forceRestartIdle === true || codexRuntimeFilesChanged(backendFiles));
+    const needsRestart = pathChanged || filesChanged;
+    if (needsRestart && scope.owner.running && scope.owner.hasActiveWork) {
+      return { applied: false, reason: "activeWork" };
+    }
+    startup = { ...startup, stockCodexPath: nextPath };
+    startupFromDesktop = isCodexDesktopPath(nextPath);
+    if (needsRestart && scope.owner.generation > 0) {
+      await scope.stop();
+    }
+    return { applied: true };
+  }
+
+  async function stopIfIdle(): Promise<{
+    readonly stopped: boolean;
+    readonly reason?: "activeWork";
+  }> {
+    if (scope.closed) return { stopped: true };
+    if (scope.owner.running && scope.owner.hasActiveWork) {
+      return { stopped: false, reason: "activeWork" };
+    }
+    if (scope.owner.running || scope.owner.generation > 0) {
+      await scope.stop();
+    }
+    return { stopped: true };
+  }
+
+  const enqueue = <T>(operation: () => Promise<T>): Promise<T> => {
+    const result = startupQueue.then(operation);
+    startupQueue = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  };
+
+  const codexRuntimeControl: OfficialCodexRuntimeControl = {
+    currentStartup() {
+      const current = nextStartup();
+      return {
+        stockCodexPath: current.stockCodexPath,
+        fromDesktop:
+          desktopStartups.size > 0
+            ? isCodexDesktopPath(current.stockCodexPath) || !input.remoteControl
+            : startupFromDesktop,
+        environment: current.environment,
+      };
+    },
+    applyDiscoveredExecutable: (nextPath, options) =>
+      enqueue(() => applyDiscoveredExecutable(nextPath, options)),
+    stopIfIdle: () => enqueue(() => stopIfIdle()),
+  };
+
   return {
     officialRuntimeScope: scope,
     accountControl: accounts,
-    configureStartup: (configuration, attachment) => {
-      const configured = startupQueue.then(() => applyStartup(configuration, attachment));
-      startupQueue = configured.catch(() => undefined);
-      return configured;
-    },
+    codexRuntimeControl,
+    configureStartup: (configuration, attachment) =>
+      enqueue(() => applyStartup(configuration, attachment)),
     close: async () => {
       desktopStartups.clear();
       await scope.close();

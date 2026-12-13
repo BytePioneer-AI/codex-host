@@ -719,6 +719,67 @@ describe("Claude native Turn interpretation", () => {
     },
   );
 
+  it("treats cross-session uds SendMessage as a regular Tool and surfaces refused delivery", () => {
+    const turn = new ClaudeNativeTurnAccumulator();
+    expect(
+      turn.consume(
+        toolUse("SendMessage", "peer-1", {
+          to: "uds:/tmp/cc-socks/46237.sock",
+          summary: "Coordinate edits",
+          message: "holding release",
+        }),
+      ).events,
+    ).toContainEqual({
+      type: "tool.started",
+      callId: "peer-1",
+      toolName: "SendMessage",
+      arguments: {
+        to: "uds:/tmp/cc-socks/46237.sock",
+        summary: "Coordinate edits",
+        message: "holding release",
+      },
+    });
+    expect(
+      turn.consume(
+        toolResult("peer-1", {
+          content: JSON.stringify({
+            success: false,
+            message: "Peer refused cross-session messages",
+          }),
+        }),
+      ).events,
+    ).toContainEqual(
+      expect.objectContaining({
+        type: "tool.completed",
+        callId: "peer-1",
+        toolName: "SendMessage",
+        isError: true,
+      }),
+    );
+  });
+
+  it("marks bare-name cross-session SendMessage as not continuing in background", () => {
+    const turn = new ClaudeNativeTurnAccumulator();
+    turn.consume(toolUse("SendMessage", "peer-2", { to: "peer-session", message: "done" }));
+    const payload = {
+      success: true,
+      message:
+        "“done” → peer-session (another Claude session on this machine; in that session's inbox, not yet read by its Claude — a [Cross-session delivery notice] follows if that session holds it (usually a different permission mode) or refuses it)",
+      msg_id: "87f24416-1469-40b5-88a6-4347fe0463c2",
+    };
+    expect(turn.consume(toolResult("peer-2", { content: JSON.stringify(payload) })).events).toEqual(
+      [
+        {
+          type: "subagent.completed",
+          callId: "peer-2",
+          isError: false,
+          continuesInBackground: false,
+          resultSummary: JSON.stringify(payload),
+        },
+      ],
+    );
+  });
+
   it("correlates interleaved Tool results and preserves native file evidence", () => {
     const turn = new ClaudeNativeTurnAccumulator();
 

@@ -1,6 +1,7 @@
 import { useRef } from "react";
 import type { KeyboardEventHandler, ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { usePortalContainer } from "./PortalContainer.tsx";
 import clsx from "clsx";
 import { IconCloseOutlineRegular } from "./icons/index.tsx";
 import { useModalLayer } from "./useModalLayer.ts";
@@ -66,6 +67,7 @@ export function Modal({
   phoneSidebarOrigin = false,
 }: ModalProps) {
   const sidebar = usePhoneSidebar();
+  const portalContainer = usePortalContainer();
   const phoneOrigin = useRef(false);
   const wasOpen = useRef(false);
   if (open && !wasOpen.current)
@@ -134,6 +136,6 @@ export function Modal({
         )}
       </div>
     </div>,
-    document.body,
+    portalContainer,
   );
 }

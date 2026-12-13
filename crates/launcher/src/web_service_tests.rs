@@ -63,6 +63,7 @@ fn stop_waits_for_the_recorded_instance_without_its_original_image() {
             web_started_at_micros: 0,
             version: "0.18.0-beta.4".into(),
             runtime: root.join("web-server.mjs"),
+            dev_web_ui: None,
             access: WebAccess {
                 address: "http://127.0.0.1:4400/".into(),
                 login_url: String::new(),
@@ -84,6 +85,7 @@ fn stop_waits_for_the_recorded_instance_without_its_original_image() {
             host_runtime: executable.clone(),
             data: root.clone(),
             ready: None,
+            dev_web_ui: None,
         };
         assert!(super::stop(&options, None).unwrap());
         assert_eq!(
@@ -179,6 +181,7 @@ fn stop_recovers_an_orphaned_web_child_of_a_dead_supervisor() {
         web_started_at_micros: live.started_at_micros,
         version: "0.18.0-beta.4".into(),
         runtime: root.join("web-server.mjs"),
+        dev_web_ui: None,
         access: WebAccess {
             address: "http://127.0.0.1:4400/".into(),
             login_url: String::new(),
@@ -186,7 +189,7 @@ fn stop_recovers_an_orphaned_web_child_of_a_dead_supervisor() {
     };
     let file = root.join(super::READY);
     fs::write(&file, serde_json::to_vec(&record).unwrap()).unwrap();
-    assert!(super::stop_orphaned_web_service(&root, None).unwrap());
+    assert!(super::stop_orphaned_web_service(&root, None, None).unwrap());
     assert!(!file.exists(), "the stale record must be removed");
     assert!(
         codexhost_platform::process_identity(record.web_pid).is_err(),
@@ -201,7 +204,7 @@ fn stop_recovers_an_orphaned_web_child_of_a_dead_supervisor() {
     record.web_pid = orphan;
     record.web_started_at_micros = 0;
     fs::write(&file, serde_json::to_vec(&record).unwrap()).unwrap();
-    assert!(!super::stop_orphaned_web_service(&root, None).unwrap());
+    assert!(!super::stop_orphaned_web_service(&root, None, None).unwrap());
     assert!(!file.exists(), "the unverifiable record is dropped");
     assert!(
         codexhost_platform::process_identity(orphan).is_ok(),
@@ -272,6 +275,7 @@ fn orphan_cleanup_scopes_runtime_ownership_and_frees_the_port() {
         web_started_at_micros: started_at_micros,
         version: "0.23.0".into(),
         runtime,
+        dev_web_ui: None,
         access: WebAccess {
             address: "http://127.0.0.1:4400/".into(),
             login_url: String::new(),
@@ -293,7 +297,7 @@ fn orphan_cleanup_scopes_runtime_ownership_and_frees_the_port() {
     fs::write(&file, serde_json::to_vec(&record).unwrap()).unwrap();
     let expected = root.join("missing-install-b/web-server.mjs");
     assert!(
-        super::stop_orphaned_web_service(&root, Some(&expected)).is_err(),
+        super::stop_orphaned_web_service(&root, Some(&expected), None).is_err(),
         "double missing runtime must be rejected, not matched"
     );
     assert!(file.exists(), "the record must be kept for retry");
@@ -310,7 +314,7 @@ fn orphan_cleanup_scopes_runtime_ownership_and_frees_the_port() {
     let expected = root.join("this-install/web-server.mjs");
     fs::create_dir_all(root.join("this-install")).unwrap();
     fs::write(&expected, "").unwrap();
-    assert!(!super::stop_orphaned_web_service(&root, Some(&expected)).unwrap());
+    assert!(!super::stop_orphaned_web_service(&root, Some(&expected), None).unwrap());
     assert!(file.exists(), "another installation's orphan is left alone");
     assert!(
         codexhost_platform::process_identity(orphan).is_ok(),
@@ -329,7 +333,7 @@ fn orphan_cleanup_scopes_runtime_ownership_and_frees_the_port() {
         root.join("missing-install-a/web-server.mjs"),
     );
     fs::write(&file, serde_json::to_vec(&record).unwrap()).unwrap();
-    assert!(super::stop_orphaned_web_service(&root, None).unwrap());
+    assert!(super::stop_orphaned_web_service(&root, None, None).unwrap());
     assert!(!file.exists(), "the stale record must be removed");
     assert!(
         codexhost_platform::process_identity(orphan).is_err(),
@@ -433,6 +437,7 @@ fn update_recovery_reclaim_spares_foreign_orphans_and_same_group_neighbors() {
         web_started_at_micros: orphan_started,
         version: "0.23.0".into(),
         runtime,
+        dev_web_ui: None,
         access: WebAccess {
             address: "http://127.0.0.1:4400/".into(),
             login_url: String::new(),
@@ -444,7 +449,7 @@ fn update_recovery_reclaim_spares_foreign_orphans_and_same_group_neighbors() {
     // alone, with its record kept for that installation's own recovery.
     let record = record_for(root.join("other-install/web-server.mjs"));
     fs::write(&file, serde_json::to_vec(&record).unwrap()).unwrap();
-    assert!(!super::stop_orphaned_web_service(&root, Some(&this_install)).unwrap());
+    assert!(!super::stop_orphaned_web_service(&root, Some(&this_install), None).unwrap());
     assert!(file.exists(), "the foreign orphan's record must be kept");
     assert!(
         codexhost_platform::process_identity(orphan).is_ok(),
@@ -459,7 +464,7 @@ fn update_recovery_reclaim_spares_foreign_orphans_and_same_group_neighbors() {
     // Web identity is terminated; its same-group neighbor survives.
     let record = record_for(this_install.clone());
     fs::write(&file, serde_json::to_vec(&record).unwrap()).unwrap();
-    assert!(super::stop_orphaned_web_service(&root, Some(&this_install)).unwrap());
+    assert!(super::stop_orphaned_web_service(&root, Some(&this_install), None).unwrap());
     assert!(!file.exists(), "the reclaimed record must be removed");
     assert!(
         codexhost_platform::process_identity(orphan).is_err(),
@@ -490,6 +495,7 @@ fn serve_command_injects_macos_login_shell_path_under_minimal_path() {
             host_runtime: root.join("app/host-runtime.mjs"),
             data: root.clone(),
             ready: None,
+            dev_web_ui: None,
         };
         let command = super::serve_command(&options, &root.join("node.ready")).unwrap();
         let path = command
@@ -528,4 +534,187 @@ fn serve_command_injects_macos_login_shell_path_under_minimal_path() {
         .unwrap();
     fs::remove_dir_all(&root).unwrap();
     assert!(status.success());
+}
+
+#[test]
+fn orphan_cleanup_passes_expected_identities_and_keeps_unconfirmed_records() {
+    use codexhost_platform::PlatformError;
+    use std::io;
+    use std::path::Path;
+
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = env::temp_dir().join(format!(
+        "codexhost-web-stale-pid-{}-{nonce}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&root).unwrap();
+    let record = ReadyOwner {
+        pid: 1200,
+        started_at_micros: 1_000_000,
+        executable: Path::new(r"C:\Users\tester\AppData\Local\Programs\codexhost\codexhost.exe")
+            .into(),
+        web_pid: 4896,
+        web_started_at_micros: 1_000_500,
+        version: "0.26.0".into(),
+        runtime: root.join("web-server.mjs"),
+        dev_web_ui: None,
+        access: WebAccess {
+            address: "http://127.0.0.1:4400/".into(),
+            login_url: String::new(),
+        },
+    };
+    let file = root.join(super::READY);
+    let node = Path::new(r"C:\Users\tester\AppData\Local\Programs\codexhost\runtime\node.exe");
+
+    // When owner and orphan cleanup confirm PIDs were reused (Ok(None)), expectations carry
+    // the supervisor image name and Web parent/image, and the stale record is removed.
+    fs::write(&file, serde_json::to_vec(&record).unwrap()).unwrap();
+    let mut seen = Vec::new();
+    let owner = super::owner_with(&root, |pid, expected| {
+        seen.push((
+            pid,
+            expected.parent_id,
+            expected.executable_name.map(str::to_owned),
+        ));
+        Ok(None)
+    })
+    .unwrap();
+    assert!(owner.is_none());
+    assert_eq!(seen, vec![(1200, None, Some("codexhost.exe".into()))]);
+
+    seen.clear();
+    let stopped =
+        super::stop_orphaned_web_service_with(&root, None, Some(node), |pid, expected| {
+            seen.push((
+                pid,
+                expected.parent_id,
+                expected.executable_name.map(str::to_owned),
+            ));
+            Ok(None)
+        })
+        .unwrap();
+    assert!(!stopped);
+    assert!(!file.exists(), "confirmed stale record must be removed");
+    assert_eq!(
+        seen,
+        vec![
+            (1200, None, Some("codexhost.exe".into())),
+            (4896, Some(1200), Some("node.exe".into())),
+        ]
+    );
+
+    // When an inaccessible Web PID cannot be disproved (for example an elevated live child),
+    // cleanup fails closed and preserves web-service-ready.json for retry.
+    fs::write(&file, serde_json::to_vec(&record).unwrap()).unwrap();
+    let error = super::stop_orphaned_web_service_with(&root, None, Some(node), |pid, _| {
+        if pid == 1200 {
+            Ok(None)
+        } else {
+            Err(PlatformError::ProcessInspection {
+                process_id: pid,
+                operation: "read start time",
+                source: io::Error::from_raw_os_error(5),
+            })
+        }
+    })
+    .expect_err("unconfirmed inaccessible Web child must fail closed");
+    assert!(
+        error.to_string().contains(
+            "Web child presence is unconfirmed for PID 4896; the record is kept for retry"
+        ),
+        "unexpected error: {error}"
+    );
+    assert!(file.exists(), "unconfirmed record must be kept for retry");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn dev_web_ui_is_forwarded_only_for_source_checkout_and_tracked_for_reuse() {
+    use std::ffi::OsString;
+    use std::path::{Path, PathBuf};
+
+    let dev_path = env::temp_dir()
+        .join("worktree-a")
+        .join("apps")
+        .join("web-ui");
+    let other_dev_path = env::temp_dir()
+        .join("worktree-b")
+        .join("apps")
+        .join("web-ui");
+    assert_eq!(
+        super::dev_web_ui_from_value(true, Some(dev_path.as_os_str().to_owned())),
+        Some(dev_path.clone())
+    );
+    assert_eq!(
+        super::dev_web_ui_from_value(false, Some(dev_path.as_os_str().to_owned())),
+        None
+    );
+    assert_eq!(
+        super::dev_web_ui_from_value(true, Some(OsString::from("relative/apps/web-ui"))),
+        None
+    );
+    assert_eq!(
+        super::dev_web_ui_from_value(true, Some(OsString::new())),
+        None
+    );
+
+    let root = env::temp_dir().join(format!("codexhost-dev-web-ui-{}", std::process::id()));
+    let runtime = root.join("app/server.mjs");
+    let base_record = ReadyOwner {
+        pid: 1,
+        started_at_micros: 1,
+        executable: root.join("codexhost"),
+        web_pid: 2,
+        web_started_at_micros: 2,
+        version: env!("CARGO_PKG_VERSION").into(),
+        runtime: runtime.clone(),
+        dev_web_ui: None,
+        access: WebAccess {
+            address: "http://127.0.0.1:4400/".into(),
+            login_url: String::new(),
+        },
+    };
+    let serialized = serde_json::to_string(&base_record).unwrap();
+    assert!(
+        !serialized.contains("dev_web_ui"),
+        "production ready record must omit dev_web_ui"
+    );
+    assert!(base_record.matches_installation(&runtime, None));
+    assert!(!base_record.matches_installation(&runtime, Some(&dev_path)));
+
+    let dev_record = ReadyOwner {
+        dev_web_ui: Some(dev_path.clone()),
+        ..base_record
+    };
+    assert!(dev_record.matches_installation(&runtime, Some(&dev_path)));
+    assert!(!dev_record.matches_installation(&runtime, None));
+    assert!(!dev_record.matches_installation(&runtime, Some(&other_dev_path)));
+
+    let mut options = Options {
+        node: root.join("node"),
+        host_node: root.join("node"),
+        runtime: runtime.clone(),
+        host_runtime: root.join("app/host-runtime.mjs"),
+        data: root.clone(),
+        ready: None,
+        dev_web_ui: Some(dev_path.clone()),
+    };
+    let with_dev = super::serve_command(&options, &root.join("node.ready")).unwrap();
+    let forwarded = with_dev
+        .get_envs()
+        .find_map(|(key, value)| (key == super::DEV_WEB_UI_ENV).then_some(value))
+        .flatten()
+        .map(PathBuf::from);
+    assert_eq!(forwarded.as_deref(), Some(Path::new(&dev_path)));
+
+    options.dev_web_ui = None;
+    let without_dev = super::serve_command(&options, &root.join("node.ready")).unwrap();
+    let forwarded = without_dev
+        .get_envs()
+        .find_map(|(key, value)| (key == super::DEV_WEB_UI_ENV).then_some(value))
+        .flatten();
+    assert_eq!(forwarded, None);
 }

@@ -137,7 +137,7 @@ pub(super) fn endpoint_ready(port: u16, timeout: Duration) -> bool {
     .is_ok()
 }
 
-#[cfg_attr(target_os = "windows", allow(dead_code))]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 pub(super) fn wait_for_host_chain(
     desktop: &ProcessSnapshot,
     options: &ResolvedLaunchOptions,
@@ -361,13 +361,19 @@ fn host_chain_failure_diagnostic(
     );
     if let Some(observation) = observation {
         if observation.root_alive {
-            diagnostic = format!(
-                "{diagnostic}; {} in this Desktop tree, shim running in this Desktop tree: {}, node running in this Desktop tree: {}, direct official CLI without shim: {}",
-                observation.tree_size,
-                observation.shim_running,
-                observation.node_running,
-                observation.direct_stock_cli_without_shim,
-            );
+            if observation.tree_size == 0 {
+                diagnostic = format!(
+                    "{diagnostic}; Desktop root identity is alive but its process snapshot is unavailable"
+                );
+            } else {
+                diagnostic = format!(
+                    "{diagnostic}; {} in this Desktop tree, shim running in this Desktop tree: {}, node running in this Desktop tree: {}, direct official CLI without shim: {}",
+                    observation.tree_size,
+                    observation.shim_running,
+                    observation.node_running,
+                    observation.direct_stock_cli_without_shim,
+                );
+            }
         } else {
             diagnostic = format!("{diagnostic}; original Desktop instance is not visible");
         }
@@ -1019,6 +1025,50 @@ mod tests {
         )
         .unwrap();
         assert_eq!(outcome, HostChainWaitOutcome::Ready);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_live_root_without_a_process_snapshot_keeps_waiting_and_records_the_gap() {
+        let desktop = snapshot(10, 1, 100);
+        let shim = Path::new("/fixture/shim");
+        let nodes = [PathBuf::from("/fixture/node")];
+        let mut calls = 0;
+        let observation = HostChainObservation {
+            root_alive: true,
+            tree_size: 0,
+            pair_exists: false,
+            shim_running: false,
+            node_running: false,
+            direct_stock_cli_without_shim: false,
+        };
+        let outcome = wait_for_host_chain_with_observer(
+            &desktop,
+            shim,
+            &nodes,
+            Duration::from_millis(250),
+            Duration::from_secs(1),
+            || Ok(false),
+            || {
+                calls += 1;
+                Ok(observation.clone())
+            },
+        )
+        .unwrap();
+        assert_eq!(outcome, HostChainWaitOutcome::TimedOut);
+        assert!(calls > 1);
+        let diagnostic = host_chain_failure_diagnostic(
+            "Host chain wait timed out",
+            &desktop,
+            shim,
+            &nodes,
+            Some(&observation),
+            None,
+        );
+        assert!(
+            diagnostic
+                .contains("Desktop root identity is alive but its process snapshot is unavailable")
+        );
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]

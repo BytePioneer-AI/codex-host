@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { CopilotClient, SessionConfig, SessionEvent } from "@github/copilot-sdk";
+import type { CopilotClient, CreateSessionOptions, SessionEvent } from "@microsoft/copilot-sdk";
 import { hostTurnIdSchema, harnessThinkingOptionIdSchema } from "@codexhost/shared-contracts";
 import type { HarnessOutput } from "@codexhost/harness-adapter";
+import { CodexTurnProjector } from "@codexhost/protocol-core";
 import { createCopilotClient } from "../src/client.js";
 import { CopilotHarnessSession } from "../src/session.js";
 import { modelRef } from "../src/configuration.js";
@@ -74,11 +75,11 @@ function fixtureClient() {
       },
     },
     deleteSession: vi.fn(async () => {}),
-    createSession: vi.fn(async (config: SessionConfig) => {
+    createSession: vi.fn(async (config: CreateSessionOptions) => {
       native.sessionId = config.sessionId ?? "";
       emit = (value) => {
         history.push(value);
-        config.onEvent?.(value);
+        config.events?.onEvent?.(value);
       };
       return native;
     }),
@@ -355,11 +356,13 @@ describe("Copilot public Session lifecycle (synthetic races)", () => {
           ).ok,
         ).toBe(true);
         const config = client.createSession.mock.calls[0]?.[0];
-        if (!config?.onUserInputRequest || !config.onPermissionRequest)
+        const onUserInputRequest = config?.interaction?.onUserInputRequest;
+        const onPermissionRequest = config?.permissions?.onRequest;
+        if (!onUserInputRequest || !onPermissionRequest)
           throw new Error("Missing native callbacks");
         const context = { sessionId: client.native.sessionId };
         const oldAnswer = Promise.resolve(
-          config.onUserInputRequest({ question: "Old question" }, context),
+          onUserInputRequest({ question: "Old question" }, context),
         ).catch((error: unknown) => error);
         await vi.waitFor(() =>
           expect(outputs.filter((o) => o.kind === "interaction")).toHaveLength(1),
@@ -388,10 +391,10 @@ describe("Copilot public Session lifecycle (synthetic races)", () => {
           );
         const answer = Promise.resolve(
           interaction === "question"
-            ? config.onUserInputRequest({ question: "New question" }, context)
-            : config.onPermissionRequest(
+            ? onUserInputRequest({ question: "New question" }, context)
+            : onPermissionRequest(
                 { kind: "shell", fullCommandText: "echo approved" } as Parameters<
-                  NonNullable<SessionConfig["onPermissionRequest"]>
+                  NonNullable<NonNullable<CreateSessionOptions["permissions"]>["onRequest"]>
                 >[0],
                 context,
               ),
@@ -637,37 +640,71 @@ describe("Copilot public Session lifecycle (synthetic races)", () => {
       await adapter.close();
     }
   });
-  it("observes a stable autonomous root message without treating child events as roots", async () => {
-    const { session, outputs, consume } = open();
-    await session.execute({ type: "model.select", model: modelRef("native-model") });
-    emit({
-      ...event("user.message", { messageId: "child-message", content: "child" }),
-      agentId: "child",
-    } as SessionEvent);
-    emit(
-      event("user.message", {
-        messageId: "autonomous-message",
-        content: "native continuation",
-        source: "scheduler",
-      }),
-    );
-    emit(
-      event("assistant.message", {
-        messageId: "autonomous-answer",
-        originatingMessageId: "autonomous-message",
-        content: "done",
-      }),
-    );
-    emit(event("session.idle", { mode: "interactive" }));
-    await session.close();
-    await consume;
-    expect(
-      outputs.filter(
+  it.each([
+    ["scheduler", undefined],
+    ["agent-completion", "idle"],
+  ])(
+    "projects a stable autonomous %s message without treating child events as roots",
+    async (source, delivery) => {
+      const { session, outputs, consume } = open();
+      await session.execute({ type: "model.select", model: modelRef("native-model") });
+      emit({
+        ...event("user.message", { messageId: "child-message", content: "child" }),
+        agentId: "child",
+      } as SessionEvent);
+      emit(
+        event("user.message", {
+          messageId: "autonomous-message",
+          content: "native continuation",
+          source,
+          ...(delivery ? { delivery } : {}),
+        }),
+      );
+      emit(
+        event("assistant.message", {
+          messageId: "autonomous-answer",
+          originatingMessageId: "autonomous-message",
+          content: "done",
+        }),
+      );
+      emit(event("session.idle", { mode: "interactive" }));
+      await session.close();
+      await consume;
+      expect(
+        outputs.filter(
+          (output) => output.kind === "event" && output.event.type === "turn.autonomous.started",
+        ),
+      ).toHaveLength(1);
+      expect(terminal(outputs)[0]?.nativeTurnRef?.nativeTurnKey).toBe("autonomous-message");
+      const start = outputs.find(
         (output) => output.kind === "event" && output.event.type === "turn.autonomous.started",
-      ),
-    ).toHaveLength(1);
-    expect(terminal(outputs)[0]?.nativeTurnRef?.nativeTurnKey).toBe("autonomous-message");
-  });
+      );
+      if (start?.kind !== "event" || start.event.type !== "turn.autonomous.started")
+        throw new Error("Missing autonomous Turn");
+      expect(start.event.input).toEqual(
+        delivery === "idle" ? [] : [{ type: "text", text: "native continuation" }],
+      );
+      const projector = new CodexTurnProjector({
+        threadId: "thread",
+        turnId: start.event.turnId,
+        cwd: "/tmp",
+        initialInput: start.event.input,
+      });
+      for (const output of outputs) {
+        if (output.kind !== "event") continue;
+        const event = output.event;
+        if (
+          event.type === "turn.started" ||
+          event.type === "item.started" ||
+          event.type === "item.updated" ||
+          event.type === "item.completed" ||
+          event.type === "turn.completed"
+        )
+          projector.project(event);
+      }
+      expect(projector.completed).toBe(true);
+    },
+  );
   it("discards an untouched prewarm without starting a CLI", async () => {
     const { session, consume } = open();
     await session.close();
@@ -827,7 +864,7 @@ describe("Copilot public Session lifecycle (synthetic races)", () => {
       return "question-message";
     });
     await session.execute({ type: "turn.start", turnId, input: [{ type: "text", text: "hello" }] });
-    const handler = client.createSession.mock.calls[0]?.[0].onUserInputRequest;
+    const handler = client.createSession.mock.calls[0]?.[0].interaction?.onUserInputRequest;
     if (!handler) throw new Error("Missing native input callback");
     const waiting = Promise.resolve(
       handler({ question: "Choose" }, { sessionId: client.native.sessionId }),
@@ -855,7 +892,7 @@ describe("Copilot public Session lifecycle (synthetic races)", () => {
       turnId,
       input: [{ type: "text", text: "question" }],
     });
-    const handler = client.createSession.mock.calls[0]?.[0].onUserInputRequest;
+    const handler = client.createSession.mock.calls[0]?.[0].interaction?.onUserInputRequest;
     if (!handler) throw new Error("Missing question callback");
     const waiting = Promise.resolve(
       handler({ question: "Choose" }, { sessionId: client.native.sessionId }),

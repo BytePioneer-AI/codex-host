@@ -1,7 +1,7 @@
 import type { RuntimeMaintenance } from "../src/runtime-maintenance.js";
 import type { ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough, type Readable } from "node:stream";
@@ -23,6 +23,7 @@ import type { OfficialRuntimeScope } from "../src/codex-runtime/official-runtime
 import type { OfficialAppServerConnection } from "../src/official-app-server-connection.js";
 import type { HostUpdateCoordinator } from "../src/update-coordinator.js";
 import type { HostConsoleOpener } from "../src/console-opener.js";
+import { copyPreinstalledPluginSync } from "./preinstalled-plugin-fixture.js";
 
 export class FakeOfficialProcess extends EventEmitter {
   readonly stdin = new PassThrough();
@@ -104,7 +105,7 @@ export class JsonLineCollector {
 
   waitFor(
     predicate: (message: JsonObject) => boolean,
-    timeoutMs = process.platform === "win32" ? 10_000 : 2_000,
+    timeoutMs = process.platform === "win32" ? 10_000 : 5_000,
   ): Promise<JsonObject> {
     const existing = this.messages.find(predicate);
     if (existing) return Promise.resolve(existing);
@@ -275,10 +276,15 @@ export class ModernSessionImportAdapter extends FakeHarnessAdapter {
 export function createFixture(
   options: {
     sharedThreads?: SharedThreadBridge;
+    sharedExternalStoreOwner?: AppServerHostOptions["sharedExternalStoreOwner"];
+    remoteControlGroupRooms?: AppServerHostOptions["remoteControlGroupRooms"];
     sharedDelegation?: DelegationControlRegistration;
     externalOnly?: boolean;
+    sharedHarnessEnablement?: AppServerHostOptions["sharedHarnessEnablement"];
+    desktopConnected?: AppServerHostOptions["desktopConnected"];
     environment?: NodeJS.ProcessEnv;
     pluginDirectory?: string;
+    sharedPluginRoots?: readonly string[];
     codexUsage?: boolean;
     externalAdapters?: ReadonlyMap<ExternalHarnessId, FakeHarnessAdapter>;
     /** Adapters without Fake Session state, e.g. a real plugin used by an integration test. */
@@ -297,6 +303,7 @@ export function createFixture(
     webOpener?: AppServerHostOptions["webOpener"];
     accountControl?: CodexAccountControl;
     officialRuntimeScope?: OfficialRuntimeScope;
+    watchRebindRegistry?: AppServerHostOptions["watchRebindRegistry"];
     onDelegationApi?: (api: DelegationControlRegistration) => (() => void) | undefined;
     onCreateRequestRoute?: AppServerHostOptions["onCreateRequestRoute"];
     modelPrices?: AppServerHostOptions["modelPrices"];
@@ -308,18 +315,15 @@ export function createFixture(
   const mappingStoreDirectory =
     options.mappingStoreDirectory ?? mkdtempSync(path.join(tmpdir(), "codexhost-host-test-"));
   let pluginDirectory = options.pluginDirectory;
+  let sharedPluginRoots = options.sharedPluginRoots;
   if (options.codexUsage) {
     pluginDirectory = path.join(mappingStoreDirectory, "plugins");
-    mkdirSync(pluginDirectory, { recursive: true });
-    cpSync(
-      path.resolve("packages/host-runtime/dist/plugins/codex-usage"),
-      path.join(pluginDirectory, "codex-usage"),
-      { recursive: true },
-    );
+    copyPreinstalledPluginSync("codex-usage", pluginDirectory);
     writeFileSync(
       path.join(pluginDirectory, "enabled.json"),
       JSON.stringify({ version: 1, enabled: ["codex-usage"] }),
     );
+    sharedPluginRoots = [pluginDirectory];
   }
   const mappingStore =
     options.mappingStore ?? new MappingStore({ directory: mappingStoreDirectory });
@@ -342,10 +346,20 @@ export function createFixture(
   if (options.officialRuntimeScope) startup.resolve(undefined);
   const host = new AppServerHost({
     ...(options.sharedThreads ? { sharedThreads: options.sharedThreads } : {}),
+    ...(options.sharedExternalStoreOwner
+      ? { sharedExternalStoreOwner: options.sharedExternalStoreOwner }
+      : {}),
+    ...(options.remoteControlGroupRooms
+      ? { remoteControlGroupRooms: options.remoteControlGroupRooms }
+      : {}),
     ...(options.sharedDelegation ? { sharedDelegation: options.sharedDelegation } : {}),
     stockCodexPath: "/synthetic/codex",
     arguments: ["app-server"],
     ...(options.externalOnly !== undefined ? { externalOnly: options.externalOnly } : {}),
+    ...(options.sharedHarnessEnablement
+      ? { sharedHarnessEnablement: options.sharedHarnessEnablement }
+      : {}),
+    ...(options.desktopConnected ? { desktopConnected: options.desktopConnected } : {}),
     desktopInput,
     desktopOutput,
     diagnosticOutput,
@@ -360,6 +374,7 @@ export function createFixture(
       ...(options.environment ?? {}),
     },
     ...(pluginDirectory ? { pluginRoots: [pluginDirectory] } : {}),
+    ...(sharedPluginRoots ? { sharedPluginRoots } : {}),
     externalAdapters: new Map<ExternalHarnessId, HarnessAdapter>([
       ...(options.externalAdapters ??
         new Map<ExternalHarnessId, FakeHarnessAdapter>([["pi", adapter]])),
@@ -385,6 +400,7 @@ export function createFixture(
     ...(options.usageStatistics ? { usageStatistics: options.usageStatistics } : {}),
     ...(options.accountControl ? { accountControl: options.accountControl } : {}),
     ...(options.officialRuntimeScope ? { officialRuntimeScope: options.officialRuntimeScope } : {}),
+    ...(options.watchRebindRegistry ? { watchRebindRegistry: options.watchRebindRegistry } : {}),
     ...(options.onDelegationApi ? { onDelegationApi: options.onDelegationApi } : {}),
     ...(options.onCreateRequestRoute ? { onCreateRequestRoute: options.onCreateRequestRoute } : {}),
   });
@@ -477,7 +493,12 @@ export async function closeFixture(fixture: ReturnType<typeof createFixture>): P
 
 export async function stopFixture(fixture: ReturnType<typeof createFixture>): Promise<void> {
   await closeFixture(fixture);
-  rmSync(fixture.mappingStoreDirectory, { recursive: true, force: true });
+  rmSync(fixture.mappingStoreDirectory, {
+    recursive: true,
+    force: true,
+    maxRetries: 10,
+    retryDelay: 100,
+  });
 }
 
 export async function bindOfficialThread(

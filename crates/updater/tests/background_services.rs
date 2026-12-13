@@ -59,6 +59,20 @@ printf 'Host stopped; interrupted tasks: 7\n<opaque output>\n'
         })).unwrap()).unwrap();
         Self { root, owner }
     }
+
+    fn updater_command(&self, request: &std::path::Path) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_codexhost-updater"));
+        command
+            .args(["apply", "--request"])
+            .arg(request)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", &self.root)
+            .env("USERPROFILE", &self.root);
+        #[cfg(target_os = "linux")]
+        codexhost_platform::configure_detached_service_command(&mut command).unwrap();
+        command
+    }
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
@@ -135,13 +149,8 @@ fn assert_managed_update_failure(stop_fails: bool) {
     )
     .unwrap();
     fs::write(&path, serde_json::to_vec(&request).unwrap()).unwrap();
-    let mut updater = Command::new(env!("CARGO_BIN_EXE_codexhost-updater"))
-        .args(["apply", "--request"])
-        .arg(path)
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("HOME", &fixture.root)
-        .env("USERPROFILE", &fixture.root)
+    let mut updater = fixture
+        .updater_command(&path)
         .env("CODEXHOST_DATA_DIR", fixture.root.join("wrong-data"))
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -230,15 +239,7 @@ fn rejected_lock_handoff_does_not_stop_or_recover_services() {
         .unwrap(),
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_codexhost-updater"))
-        .args(["apply", "--request"])
-        .arg(path)
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("HOME", &fixture.root)
-        .env("USERPROFILE", &fixture.root)
-        .output()
-        .unwrap();
+    let output = fixture.updater_command(&path).output().unwrap();
     assert!(!output.status.success());
     let status: serde_json::Value =
         serde_json::from_slice(&fs::read(status_path).unwrap()).unwrap();
@@ -448,13 +449,8 @@ esac
     .unwrap();
     fs::write(&path, serde_json::to_vec(&request).unwrap()).unwrap();
 
-    let mut updater = Command::new(env!("CARGO_BIN_EXE_codexhost-updater"))
-        .args(["apply", "--request"])
-        .arg(&path)
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("HOME", &fixture.root)
-        .env("USERPROFILE", &fixture.root)
+    let mut updater = fixture
+        .updater_command(&path)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -678,13 +674,8 @@ esac
     .unwrap();
     fs::write(&path, serde_json::to_vec(&request).unwrap()).unwrap();
 
-    let mut updater = Command::new(env!("CARGO_BIN_EXE_codexhost-updater"))
-        .args(["apply", "--request"])
-        .arg(&path)
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("HOME", &fixture.root)
-        .env("USERPROFILE", &fixture.root)
+    let mut updater = fixture
+        .updater_command(&path)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()

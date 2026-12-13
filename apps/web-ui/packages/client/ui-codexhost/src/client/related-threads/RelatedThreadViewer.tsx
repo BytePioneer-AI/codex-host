@@ -749,7 +749,7 @@ function RelatedThreadDetailView({
   const isTerminalUnavailable =
     snapshot.status === "unavailable" ||
     snapshot.status === "error" ||
-    snapshot.bodyUnavailableReason !== undefined;
+    snapshot.bodyUnavailableReason === "unknown-inherited-boundary";
 
   const topBanner = (
     <>
@@ -914,7 +914,10 @@ function RelatedThreadDetailView({
               placeholder={t("viewer.sidechatComposer.placeholder")}
               aria-label={t("viewer.sidechatComposer.placeholder")}
               disabled={sideChatSending}
-              onChange={(event) => setSideChatDraft(event.target.value)}
+              onChange={(event) => {
+                setSideChatDraft(event.target.value);
+                setSideChatSendError(false);
+              }}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                   event.preventDefault();
@@ -965,9 +968,10 @@ export function RelatedThreadViewer({
     >
       {!isEligibleLocalParent(sessionId) ? (
         <div className={css.emptyState}>{t("list.unsupported")}</div>
-      ) : effectiveTarget ? (
+      ) :       effectiveTarget ? (
         <RelatedThreadDetailView
           target={effectiveTarget}
+          key={effectiveTarget.kind}:${effectiveTarget.childId}
           store={store}
           renderSlot={renderSlot}
           onBack={() => navigate({ mode: "list" })}

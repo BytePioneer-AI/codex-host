@@ -1672,6 +1672,11 @@ export class RelatedThreadsService {
       : Boolean(this.host.realtime?.followThread && this.realtimeOnline);
 
     const sessionSideChat = kind === "sidechat" ? this.sessionSideChats.get(childId) : undefined;
+    const rawTurns = history.turns;
+    let filteredTurns = rawTurns;
+    if (sessionSideChat && sessionSideChat.parentId === parentId) {
+      filteredTurns = rawTurns.filter((turn) => !sessionSideChat.inheritedTurnIds.has(turn.id));
+    }
     return {
       hostId,
       parentId,
@@ -1679,12 +1684,9 @@ export class RelatedThreadsService {
       kind,
       epoch: requestEpoch,
       summary,
-      turns:
-        sessionSideChat && sessionSideChat.parentId === parentId
-          ? history.turns.filter((turn) => !sessionSideChat.inheritedTurnIds.has(turn.id))
-          : history.turns,
+      turns: filteredTurns,
       nextCursor,
-      hasOlder: nextCursor !== null,
+      hasOlder: nextCursor !== null && filteredTurns.length > 0,
       liveSupported,
       ...(history.bodyUnavailableReason
         ? { bodyUnavailableReason: history.bodyUnavailableReason }
@@ -1916,10 +1918,13 @@ export class RelatedThreadsService {
       return;
     }
     if (event.type === "hello") {
+      const oldEpoch = this.epoch;
       this.epoch = event.cursor.epoch;
       this.realtimeOnline = true;
-      this.knownChildren.clear();
-      this.sessionSideChats.clear();
+      if (this.epoch !== oldEpoch) {
+        this.knownChildren.clear();
+        this.sessionSideChats.clear();
+      }
       this.purgeImageTokensForOldEpochs();
       for (const [childId, watched] of this.watched) {
         watched.retryAttempt = 0;

@@ -341,6 +341,7 @@ async function forkWithoutHistory(input: {
         transportModelId: source.transportModelId,
         ephemeral: fork.ephemeral ?? source.record.ephemeral,
         historyMode: source.record.historyMode,
+        forkSource: { hostThreadId: source.id },
         ...(fork.attachToSource ? { attachedToThreadId: source.id, inheritedTurnCount: 0 } : {}),
       }),
     );

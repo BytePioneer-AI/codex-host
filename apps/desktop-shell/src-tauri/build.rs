@@ -91,6 +91,7 @@ fn main() {
                 "sidebar_browser_set_bounds",
                 "sidebar_browser_nav_action",
                 "sidebar_browser_close",
+                "list_system_fonts",
             ])),
     )
     .expect("build Tauri desktop shell");

@@ -55,6 +55,7 @@ export const CONSOLE_HOST_METHODS = Object.freeze([
   "codexhost/codex/installation",
   "codexhost/codex/installation/start",
   "codexhost/codex/installation/status",
+  "codexhost/codex/reset-credits/consume",
   "codexhost/harness/launch-settings/get",
   "codexhost/harness/launch-settings/set",
   "codexhost/harness/web-ui/open",

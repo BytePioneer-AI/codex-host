@@ -683,6 +683,7 @@ describe("Renderer fixed Model request client", () => {
       "acknowledgeReleaseAnnouncement",
       "checkUpdate",
       "codexInstallation",
+      "consumeCodexResetCredit",
       "credentialImports",
       "disableHostExtension",
       "enableHostExtension",

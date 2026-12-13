@@ -128,7 +128,7 @@ export class CursorAdapter implements HarnessAdapter {
         const active = session?.subagentSnapshot(nativeSubagentId);
         if (active) return { ok: true, value: active };
         if (availableOnly) return rejected("unsupported", "Cursor Subagent requires replay");
-        await this.auth.ensureEnvironmentLoaded();
+        if (this.options.authSlotsDir) await this.auth.ensureEnvironmentLoaded();
         const options = session?.transport.options ?? this.transportOptions(cwd);
         const before = readCursorNativeTurns(parent.nativeSessionId, cwd, options.environment);
         replay = new CursorTransport({
@@ -173,7 +173,9 @@ export class CursorAdapter implements HarnessAdapter {
   }
   async inspectAccount() {
     if (this.#closed) return null;
-    const environment = await this.auth.ensureEnvironmentLoaded();
+    const environment = this.options.authSlotsDir
+      ? await this.auth.ensureEnvironmentLoaded()
+      : (this.options.environment ?? process.env);
     return fetchCursorAccount({ environment });
   }
   transportOptions(cwd: string, environment?: NodeJS.ProcessEnv): CursorTransportOptions {
@@ -199,7 +201,7 @@ export class CursorAdapter implements HarnessAdapter {
     const current = this.#inspections.get(cwd);
     if (current) return current;
     const result = (async (): Promise<HarnessInspection> => {
-      await this.auth.ensureEnvironmentLoaded();
+      if (this.options.authSlotsDir) await this.auth.ensureEnvironmentLoaded();
       const transport = new CursorTransport(this.transportOptions(cwd));
       try {
         const info = await transport.open();
@@ -254,7 +256,7 @@ export class CursorAdapter implements HarnessAdapter {
     } catch {
       return rejected("invalidRequest", "Invalid Cursor Native Session locator");
     }
-    await this.auth.ensureEnvironmentLoaded();
+    if (this.options.authSlotsDir) await this.auth.ensureEnvironmentLoaded();
     const options = {
       ...this.transportOptions(input.cwd, input.environment),
       executionPolicy,
@@ -367,7 +369,7 @@ export class CursorAdapter implements HarnessAdapter {
     };
     signal.addEventListener("abort", cancel, { once: true });
     try {
-      await this.auth.ensureEnvironmentLoaded();
+      if (this.options.authSlotsDir) await this.auth.ensureEnvironmentLoaded();
       const options = source
         ? {
             ...source.transport.options,

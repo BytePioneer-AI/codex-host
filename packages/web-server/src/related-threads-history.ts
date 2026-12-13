@@ -10,6 +10,7 @@ import {
   RELATED_THREADS_HOST_READ_METHOD,
   relatedThreadHostReadResultSchema,
   relatedThreadKindSchema,
+  stripDelegationMentions,
   type RelatedThreadBodyUnavailableReason,
   type RelatedThreadImage,
   type RelatedThreadItem,
@@ -268,7 +269,7 @@ async function collectUserParts(
 
   for (const part of parts) {
     if (part.type === "text") {
-      const cleaned = stripDelegationFooter(part.text).trim();
+      const cleaned = stripDelegationMentions(stripDelegationFooter(part.text)).text.trim();
       if (cleaned) textParts.push(cleaned);
     } else if (part.type === "nativeImage") {
       const key = canonicalImageKey(part.source);
@@ -428,9 +429,10 @@ function projectTurnWithMainView(
       (content) => {
         const messageImages = resolveUserMessageImages(content);
         const seenImages = new Set<string>();
-        return nativeUserInput(content).flatMap((part): unknown[] => {
+        const parts = nativeUserInput(content, { projectSingleDelegation: true });
+        return parts.flatMap((part): unknown[] => {
           if (part.type === "other") return [part.value];
-          if (part.type === "text") return [{ ...part, text: stripDelegationFooter(part.text) }];
+          if (part.type === "text") return [part];
           if (part.type === "nativeFile") {
             const hash = createHash("sha256")
               .update(JSON.stringify([turn.id, part]))

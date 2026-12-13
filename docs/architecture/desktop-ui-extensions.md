@@ -162,6 +162,7 @@ Web 与 `web` 入口共用 `extensions-changed` 订阅和快照对账；Desktop 
 | 接口 | 契约与行为 |
 | --- | --- |
 | `ctx.activity.read()` | 返回 `ExtensionActivitySnapshot`（`{ epoch, revision, running, waiting, sessions, notifications }`）。`sessions` 最多 32 条，按 `waiting > running > failed > completed/idle` 与更新时间排序，仅包含 `threadId`、`title`、`project`、可选 `harness: { id, name }`、`state` 与 `updatedAt`；`notifications` 最多 256 条，包含 `threadId`、`key`、`kind`（`completed` / `failed` / `approval` / `question`）与递增 `revision`。**不暴露**提示词、工具输出或对话 Transcript。 |
+| `ctx.activity.watchUnread?.(threadIds, callback)` | 只读订阅 0–256 个本地原生 Thread 的权威已读状态，覆盖父 Thread 与派发子 Thread。订阅时先推送全 `null` 的暂定快照；官方读取完成后推送以 Thread id 为键、值为 `true`（未读）/ `false`（已读）/ `null`（权威状态不可用）的完整快照，`null` 不等于已读。官方 `thread/readState/changed` 会触发跨入口刷新；读取前不打开 Thread、不写已读，也不占用或推进 activity 的 `epoch` / `revision` 及通知确认语义。外部 Harness Thread 或旧协议未返回 `readState` 时为 `null`。返回函数或停用后端会释放订阅；旧宿主可能没有此方法，扩展应检查可用性。 |
 | `ctx.harnesses.describe(id)` | 按需读取已安装 Harness 的 `ExtensionHarnessPresentation`（`id`、`name`、可选 `icon` 与受限 `iconStyle`），未找到时返回 `null`。官方会话使用保留标识 `codex`。与通用设置（上限 4）、活动摘要（上限 4）、窗口导航（上限 4）使用**独立 IPC 并发配额**（Harness 元数据上限 16），避免并发拉取图标时挤占设置或误报缺失。 |
 | `ctx.windows.available` | 宿主是否在当前安装布局中找到独立 CodexHost Desktop Shell 可执行文件（`CODEXHOST_DESKTOP_SHELL_PATH`）。 |
 | `ctx.windows.clickThroughSupported` | 当前宿主显示服务是否支持基于全局光标坐标的透明区域点击穿透。macOS、Windows 与 Linux X11 为 `true`（当 `available` 为 `true`）；**Linux Wayland 为 `false`**。 |
@@ -171,7 +172,9 @@ Web 与 `web` 入口共用 `extensions-changed` 订阅和快照对账；Desktop 
 
 #### 活动摘要生命周期与状态语义
 
-- **按需订阅与释放**：SSH 远程托管禁用扩展时不创建活动跟踪器；常规模式下仅在启用后端首次调用 `ctx.activity.read()` 时订阅 `ClientChannelEvents`，并在最后一个消费活动摘要的扩展后端停止/失败或 Host 退出时自动退订并清空状态。首次读取会从宿主内存补种当前宿主可读取的运行中或等待交互会话（原生 Codex 会话仅在启用 `NativeClientChannel` 的共享宿主路径下参与补种），不扫描冷历史；最多等待首轮快照 250ms，后续读取可获取迟到或重试成功的状态，补种本身不产生完成/失败通知。
+- **按需订阅与释放**：SSH 远程托管禁用扩展时不创建活动跟踪器；常规模式下仅在启用后端首次调用 `ctx.activity.read()` 或 `ctx.activity.watchUnread()` 时订阅 `ClientChannelEvents`，并在最后一个消费活动摘要的扩展后端停止/失败或 Host 退出时自动退订并清空状态。首次读取会从宿主内存补种当前宿主可读取的运行中或等待交互会话（原生 Codex 会话仅在启用 `NativeClientChannel` 的共享宿主路径下参与补种），不扫描冷历史；最多等待首轮快照 250ms，后续读取可获取迟到或重试成功的状态，补种本身不产生完成/失败通知。
+- **Web 本地提醒不是原生已读状态**：Web 侧栏当前的完成提醒和手动标未读保存在浏览器运行时，打开会话只清除该本地提醒；`watchUnread` 不把这些本地 Set 当作官方 `readState`，本改动也不新增 Web 写原生已读状态的权限或调用。只有 Host 实际产生 `thread/readState/changed` 或 `thread/read.readState` 变化时，订阅才会更新；否则保持原权威值或返回 `null`。
+- **部分派发子会话没有权威值**：官方只对 eligible 的持久化用户 Thread 提供 read state；部分原生 SubAgent、Internal、ephemeral 等来源会被官方排除。对这些 Thread 返回 `null`，扩展必须保留“未知”展示，不能按已读隐藏，也不能据此推断父/子整组已读。
 - **不唤醒冷会话**：改名或元数据变更事件（`thread/name/*`、`thread/metadata/*`）仅刷新已跟踪会话的轻量元数据，不触发会读取冷历史或恢复外部 Session 的 `clientSnapshot()` 路径；冷外部会话活动读取同样直接消费已持久化元数据与子 Agent 运行态。
 - **子 Agent 活跃态与重试**：结合 `activeTurnId` 与投影后的 `thread.status.type === "active"` 判断运行态，父 Thread Turn 结束但子 Agent 仍在运行时保持 `running` 并延后发出完成通知，直至全部子 Agent 结束转入 `idle`。快照读取瞬时失败时在同一生命周期内执行有界重试而不丢弃完成标记；重试耗尽后再移除不可读条目。重启 Host 会更换 `epoch`，扩展可用 `(epoch, revision)` 维护已读位置；历史快照不会自行产生完成通知。
 

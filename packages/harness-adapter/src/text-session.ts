@@ -4,8 +4,6 @@ import type {
   HarnessAccountSnapshot,
   AccountBalanceSnapshot,
   AccountCreditsSnapshot,
-  HarnessAuthParams,
-  HarnessAuthStatus,
   HarnessInstallationState,
   HarnessCommandCatalog,
   HarnessId,
@@ -503,6 +501,8 @@ export type HistoricalTurnOutcome =
 
 export interface HostTurnSnapshot {
   nativeTurnRef: NativeTurnRef;
+  /** Native history's echo of the client's unique submission ID, if persisted. */
+  submissionId?: string;
   checkpoint?: NativeCheckpointRef;
   input: HostTextInput[];
   items: HostItemSnapshot[];
@@ -648,7 +648,7 @@ export interface TurnCompletedEvent {
   /** Native operation completed without a history Turn; project without persisting an identity. */
   ephemeral?: true;
   /** Native Turn likely committed asynchronously; retain live output and reconcile on next history read. */
-  identityPending?: true;
+  identityPending?: true | { submissionId: string };
   outcome: TurnOutcome;
 }
 

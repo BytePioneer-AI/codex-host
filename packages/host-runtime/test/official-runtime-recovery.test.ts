@@ -9,6 +9,8 @@ import {
   type OfficialRuntimeRecoveryOptions,
 } from "../src/codex-runtime/official-runtime-scope.js";
 import type { OwnedOfficialBackend } from "../src/codex-runtime/official-runtime-owner.js";
+import { createOwnedLoopbackBackend } from "../src/codex-runtime/owned-official-backends.js";
+import { OfficialStartupError } from "../src/official-process-lifecycle.js";
 import type {
   OfficialAppServerConnection,
   OfficialAppServerExit,
@@ -239,6 +241,180 @@ describe("official Runtime Scope recovery", () => {
     } finally {
       await first.close();
       await f.scope.close();
+    }
+  });
+
+  it("skips automatic recovery loop when no compatible Codex executable is configured", async () => {
+    const diagnostics: string[] = [];
+    const createBackend = vi.fn((): OwnedOfficialBackend => {
+      throw new OfficialStartupError("no compatible Codex executable found");
+    });
+    const scope = new OfficialRuntimeScope({
+      permanentHome: "/synthetic/home",
+      createBackend,
+      diagnosticOutput: new PassThrough().on("data", (chunk: Buffer) => {
+        diagnostics.push(chunk.toString());
+      }),
+      recovery: { delaysMs: [5, 10] },
+    });
+    try {
+      await expect(scope.start()).rejects.toThrow("unavailable");
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(createBackend).toHaveBeenCalledOnce();
+      const log = diagnostics.join("");
+      expect(log).toContain("no compatible Codex executable found");
+      expect(log).toContain("automatic restart skipped");
+      expect(log).not.toContain("restarting in");
+    } finally {
+      await scope.close();
+    }
+  });
+
+  it("suppresses repeated identical recovery logs at terminal backoff until reason changes", async () => {
+    const diagnostics: string[] = [];
+    let attempt = 0;
+    const createBackend = vi.fn((): OwnedOfficialBackend => {
+      const exit = Promise.withResolvers<OfficialAppServerExit>();
+      return {
+        closed: exit.promise,
+        async start() {
+          attempt += 1;
+          if (attempt <= 5) throw new OfficialStartupError("app-server readiness timed out");
+          if (attempt === 6) throw new OfficialStartupError("ENOENT");
+        },
+        async connect() {
+          return connection();
+        },
+        async stop() {
+          exit.resolve({ code: 0, signal: null });
+        },
+      };
+    });
+    const scope = new OfficialRuntimeScope({
+      permanentHome: "/synthetic/home",
+      createBackend,
+      diagnosticOutput: new PassThrough().on("data", (chunk: Buffer) => {
+        diagnostics.push(chunk.toString());
+      }),
+      recovery: { delaysMs: [5] },
+    });
+    try {
+      await expect(scope.start()).rejects.toThrow("unavailable");
+      await vi.waitFor(() => expect(scope.gate.phase).toBe("ready"), { timeout: 2_000 });
+      const log = diagnostics.join("");
+      const timeoutLines = log
+        .split("\n")
+        .filter((line) => line.includes("restarting in 5ms") && line.includes("timed out"));
+      // 5 consecutive identical failures at terminal delay log at most twice.
+      expect(timeoutLines).toHaveLength(2);
+      // Reason change (ENOENT) is immediately logged.
+      expect(log).toContain("official Codex is unavailable (ENOENT)");
+    } finally {
+      await scope.close();
+    }
+  });
+
+  it("classifies protocol initialization failure and sanitized loopback stderr without leaking tokens", async () => {
+    const { EventEmitter } = await import("node:events");
+    const spawnOfficial = vi.fn(() => {
+      const child = new EventEmitter() as EventEmitter & {
+        pid?: number;
+        stderr: PassThrough;
+        kill: ReturnType<typeof vi.fn>;
+      };
+      child.pid = 42424;
+      child.stderr = new PassThrough();
+      child.kill = vi.fn(() => true);
+      queueMicrotask(() => {
+        child.stderr.write("Error: Not logged in (Bearer sk-secret-token-12345)\n");
+        child.stderr.end();
+        child.emit("exit", 1, null);
+      });
+      return child;
+    });
+    const backend = createOwnedLoopbackBackend({
+      stockCodexPath: "/synthetic/codex",
+      arguments: ["app-server"],
+      environment: {},
+      spawnOfficial: spawnOfficial as unknown as Parameters<
+        typeof createOwnedLoopbackBackend
+      >[0]["spawnOfficial"],
+    });
+    const diagnostics: string[] = [];
+    const scope = new OfficialRuntimeScope({
+      permanentHome: "/synthetic/home",
+      createBackend: () => backend,
+      diagnosticOutput: new PassThrough().on("data", (chunk: Buffer) => {
+        diagnostics.push(chunk.toString());
+      }),
+    });
+    try {
+      await expect(scope.start()).rejects.toThrow("unavailable");
+      const log = diagnostics.join("");
+      expect(log).toContain("app-server exited before ready with code 1 (not logged in)");
+      expect(log).not.toContain("sk-secret-token-12345");
+    } finally {
+      await scope.close();
+    }
+
+    // Protocol initialization error is classified distinctly as protocol initialization failed.
+    const initDiagnostics: string[] = [];
+    const initScope = new OfficialRuntimeScope({
+      permanentHome: "/synthetic/home",
+      diagnosticOutput: new PassThrough().on("data", (chunk: Buffer) => {
+        initDiagnostics.push(chunk.toString());
+      }),
+      createBackend: () => {
+        const exit = Promise.withResolvers<OfficialAppServerExit>();
+        return {
+          closed: exit.promise,
+          async start() {},
+          async connect() {
+            const stdin = new PassThrough();
+            const stdout = new PassThrough();
+            const stderr = new PassThrough();
+            const closed = Promise.withResolvers<OfficialAppServerExit>();
+            let input = "";
+            stdin.on("data", (chunk: Buffer) => {
+              input += chunk.toString();
+              const nl = input.indexOf("\n");
+              if (nl >= 0) {
+                const req = JSON.parse(input.slice(0, nl)) as JsonObject;
+                input = input.slice(nl + 1);
+                stdout.write(
+                  `${JSON.stringify({ id: req.id, error: { code: -32000, message: "secret token" } })}\n`,
+                );
+              }
+            });
+            return {
+              stdin,
+              stdout,
+              stderr,
+              closed: closed.promise,
+              close: () => {
+                stdin.end();
+                stdout.end();
+                stderr.end();
+                closed.resolve({ code: 0, signal: null });
+              },
+            };
+          },
+          async stop() {
+            exit.resolve({ code: 0, signal: null });
+          },
+        };
+      },
+    });
+    const mgmt = initScope.owner.attachManagement(async () => {});
+    mgmt.configure({ clientInfo: { name: "test", version: "1" } });
+    try {
+      await expect(initScope.start()).rejects.toThrow("unavailable");
+      const log = initDiagnostics.join("");
+      expect(log).toContain("protocol initialization failed");
+      expect(log).not.toContain("secret token");
+    } finally {
+      mgmt.close();
+      await initScope.close();
     }
   });
 });

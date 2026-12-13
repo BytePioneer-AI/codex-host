@@ -8,6 +8,8 @@ import {
   validateHostQuestionResponse,
   type HarnessAdapter,
   type HarnessAuthCapability,
+  type HarnessCommandCapability,
+  type HarnessCommandInvocation,
   type HarnessError,
   type HarnessInspection,
   type HarnessOutput,
@@ -17,6 +19,7 @@ import {
   type HarnessSessionState,
   type HostAgentMessageItem,
   type HostApprovalInteraction,
+  type HostContextCompactionItem,
   type HostEvent,
   type HostCommand,
   type HostQuestionInteraction,
@@ -46,11 +49,13 @@ import {
   type TurnSteerCommand,
 } from "@codexhost/harness-adapter";
 import {
+  harnessCommandCatalogSchema,
   harnessIdSchema,
   harnessPermissionModeIdSchema,
   hostInteractionIdSchema,
   hostItemIdSchema,
   nativeSessionRefSchema,
+  type HarnessCommandCatalog,
   type HarnessId,
   type HarnessPermissionModeId,
   type HostInteractionId,
@@ -143,8 +148,10 @@ interface ActiveInteraction {
 
 interface ActiveTurn {
   command: TurnStartCommand;
+  manualCompaction: boolean;
   agent: HostAgentMessageItem | null;
   reasoning: HostReasoningItem | null;
+  compaction: HostContextCompactionItem | null;
   tools: Map<string, ActiveTool>;
   completedItems: HostItemSnapshot[];
   approvals: Map<HostInteractionId, ActiveInteraction>;
@@ -152,6 +159,20 @@ interface ActiveTurn {
   completion: Promise<void>;
   resolveCompletion(): void;
 }
+
+export const QWEN_CODE_COMPRESS_COMMAND_ID = "qwen.compress";
+
+export const QWEN_CODE_COMMAND_CATALOG: HarnessCommandCatalog = harnessCommandCatalogSchema.parse({
+  commands: [
+    {
+      id: QWEN_CODE_COMPRESS_COMMAND_ID,
+      invocation: "/compress",
+      label: "Compress",
+      description: "Compress conversation context by replacing history with a summary.",
+      argumentMode: "text",
+    },
+  ],
+});
 
 type SessionPhase = "open" | "closing" | "closed" | "faulted";
 
@@ -262,6 +283,7 @@ function capabilitiesForModels(modelState: QwenCodeModelState): HarnessSessionCa
 class QwenCodeHarnessSession implements HarnessSession {
   readonly harnessId: HarnessId = qwenCodeHarnessId;
   readonly capabilities: HarnessSessionCapabilities;
+  readonly commands: HarnessCommandCapability;
   readonly initialState: HarnessSessionState;
   readonly initialUsage: HostUsage | null;
   readonly outputs: AsyncIterable<HarnessOutput>;
@@ -318,6 +340,16 @@ class QwenCodeHarnessSession implements HarnessSession {
     this.initialState = this.#state;
     this.#snapshot = { turns: options.history, state: this.#state };
     this.outputs = this.#channel.outputs;
+    this.commands = {
+      staticCatalog: QWEN_CODE_COMMAND_CATALOG,
+      list: async () => {
+        if (this.#phase !== "open") {
+          return { ok: false, error: invalidState("Qwen Code Session is not open") };
+        }
+        return { ok: true, value: QWEN_CODE_COMMAND_CATALOG };
+      },
+      execute: (command) => this.#executeCommand(command),
+    };
   }
 
   async readSnapshot(): Promise<HarnessResult<HostThreadSnapshot>> {
@@ -377,6 +409,55 @@ class QwenCodeHarnessSession implements HarnessSession {
       };
     }
     if (command.type === "permissionMode.select") return this.#selectPermissionMode(command);
+    return this.#startTextTurn(command, false);
+  }
+
+  async #executeCommand(
+    command: HarnessCommandInvocation,
+  ): Promise<HarnessResult<TurnStartAccepted>> {
+    if (this.#phase !== "open") {
+      return { ok: false, error: invalidState("Qwen Code Session is not open") };
+    }
+    if (command.commandId !== QWEN_CODE_COMPRESS_COMMAND_ID) {
+      return {
+        ok: false,
+        error: {
+          code: "unsupported",
+          message: `Qwen Code does not expose command '${command.commandId}'`,
+          retryable: false,
+        },
+      };
+    }
+    const args = command.arguments ?? {};
+    if (
+      Object.keys(args).some((key) => key !== "text") ||
+      (args.text !== undefined && typeof args.text !== "string")
+    ) {
+      return {
+        ok: false,
+        error: {
+          code: "invalidRequest",
+          message: "Invalid Qwen Code compress command arguments",
+          retryable: false,
+        },
+      };
+    }
+    const focus = typeof args.text === "string" ? args.text.trim() : "";
+    const text = focus ? `/compress ${focus}` : "/compress";
+    return this.#startTextTurn(
+      {
+        type: "turn.start",
+        turnId: command.turnId,
+        input: [{ type: "text", text }],
+      },
+      true,
+    );
+  }
+
+  #startTextTurn(
+    command: TurnStartCommand,
+    manualCompaction: boolean,
+  ): HarnessResult<TurnStartAccepted> {
     if (this.#active || this.#configuring) {
       return {
         ok: false,
@@ -402,10 +483,18 @@ class QwenCodeHarnessSession implements HarnessSession {
     const completion = new Promise<void>((resolve) => {
       resolveCompletion = resolve;
     });
+    const compaction: HostContextCompactionItem | null = manualCompaction
+      ? {
+          type: "contextCompaction",
+          itemId: hostItemIdSchema.parse(this.#randomUUID()),
+        }
+      : null;
     const active: ActiveTurn = {
       command,
+      manualCompaction,
       agent: null,
       reasoning: null,
+      compaction,
       tools: new Map(),
       completedItems: [],
       approvals: new Map(),
@@ -415,6 +504,9 @@ class QwenCodeHarnessSession implements HarnessSession {
     };
     this.#active = active;
     this.#event({ type: "turn.started", turnId: command.turnId });
+    if (compaction) {
+      this.#event({ type: "item.started", turnId: command.turnId, item: compaction });
+    }
     void this.#transport
       .runTurn(
         text,
@@ -635,6 +727,17 @@ class QwenCodeHarnessSession implements HarnessSession {
       if (usage) this.#publishUsage(usage, active.command.turnId);
       return;
     }
+    if (event.type === "compaction.boundary") {
+      if (!active.compaction) {
+        const item: HostContextCompactionItem = {
+          type: "contextCompaction",
+          itemId: hostItemIdSchema.parse(this.#randomUUID()),
+        };
+        this.#event({ type: "item.started", turnId: active.command.turnId, item });
+        this.#completeItem(active, item, { status: "succeeded" });
+      }
+      return;
+    }
     if (event.type === "agent.text") this.#appendAgent(active, event.text);
     else if (event.type === "agent.thought") this.#appendReasoning(active, event.text);
     else if (event.type === "tool.call") this.#startTool(active, event);
@@ -807,6 +910,11 @@ class QwenCodeHarnessSession implements HarnessSession {
     const itemOutcome: HostItemOutcome = outcome;
     this.#completeReasoning(active, itemOutcome);
     this.#completeAgent(active, itemOutcome);
+    if (active.compaction) {
+      const compaction = active.compaction;
+      active.compaction = null;
+      this.#completeItem(active, compaction, itemOutcome);
+    }
     for (const tool of active.tools.values()) this.#completeItem(active, tool.item, itemOutcome);
     active.tools.clear();
     for (const [interactionId, pending] of active.approvals) {
@@ -820,26 +928,34 @@ class QwenCodeHarnessSession implements HarnessSession {
       });
     }
     this.#active = null;
-    const nativeTurnRef: NativeTurnRef = {
-      harnessId: this.harnessId,
-      nativeSessionId: this.#transport.sessionId,
-      nativeTurnKey: qwenCodeTurnKey(this.#nextTurnOrdinal),
-      formatVersion: 1,
-    };
-    this.#nextTurnOrdinal += 1;
-    const turn: HostTurnSnapshot = {
-      nativeTurnRef,
-      input: active.command.input,
-      items: active.completedItems,
-      outcome,
-    };
-    this.#snapshot.turns = [...this.#snapshot.turns, turn];
-    this.#event({
-      type: "turn.completed",
-      turnId: active.command.turnId,
-      nativeTurnRef,
-      outcome,
-    });
+    if (active.manualCompaction) {
+      this.#event({
+        type: "turn.completed",
+        turnId: active.command.turnId,
+        outcome,
+      });
+    } else {
+      const nativeTurnRef: NativeTurnRef = {
+        harnessId: this.harnessId,
+        nativeSessionId: this.#transport.sessionId,
+        nativeTurnKey: qwenCodeTurnKey(this.#nextTurnOrdinal),
+        formatVersion: 1,
+      };
+      this.#nextTurnOrdinal += 1;
+      const turn: HostTurnSnapshot = {
+        nativeTurnRef,
+        input: active.command.input,
+        items: active.completedItems,
+        outcome,
+      };
+      this.#snapshot.turns = [...this.#snapshot.turns, turn];
+      this.#event({
+        type: "turn.completed",
+        turnId: active.command.turnId,
+        nativeTurnRef,
+        outcome,
+      });
+    }
     active.resolveCompletion();
   }
 
@@ -916,6 +1032,7 @@ export class QwenCodeAdapter implements HarnessAdapter {
   readonly harnessId: HarnessId = qwenCodeHarnessId;
   readonly auth: HarnessAuthCapability;
   readonly #auth: QwenCodeAuthController;
+  readonly commandCatalog = QWEN_CODE_COMMAND_CATALOG;
   readonly #closeTimeoutMs: number;
   readonly #dependencies: QwenCodeAdapterDependencies;
   readonly #environment: NodeJS.ProcessEnv | undefined;

@@ -84,7 +84,7 @@ import {
   nativeUserInput,
 } from "./native-user-input.ts";
 import { forkChThread, forkUnavailable } from "./ch-thread-fork.ts";
-import { handoffChThread, handoffUnavailable } from "./ch-thread-handoff.ts";
+import { handoffChThread, handoffUnavailable, readHandoffHistory } from "./ch-thread-handoff.ts";
 import { ChPinnedThreads } from "./ch-pinned-threads.ts";
 import { guardHiddenDirectSessionLookup } from "./related-threads-relation.ts";
 import { ChThreadTree } from "./ch-thread-tree.ts";
@@ -162,7 +162,7 @@ interface Draft {
   canonicalId?: string;
   creating?: Promise<string>;
   /** Host-confirmed Thread awaiting project assignment; retries reuse it instead of starting another. */
-  started?: { thread: ChThread; harnessId: string };
+  started?: { thread: ChThread; harnessId: string; nativeAutoTitle: boolean };
   titleRequested?: boolean;
   /** Agent Role the first prompt starts with; its Model choices are already in `selection`. */
   roleSlug?: string;
@@ -326,7 +326,7 @@ export class ChSessions {
       return { threadId: hostThreadIdSchema.parse(id) };
     });
     this.pins = new ChPinnedThreads(host, workspaces);
-    this.tree = new ChThreadTree(host);
+    this.tree = new ChThreadTree(host, true);
     workspaces.setReferenceArchives([]);
     this.interactions = host.realtime
       ? new ChInteractions(host.realtime, events, (id, message) => {
@@ -605,16 +605,28 @@ export class ChSessions {
     await this.refresh();
   }
 
+  private lastSectionReadWarning: string | undefined;
+
+  private warnThreadSectionFailure(error: unknown): void {
+    const message = error instanceof Error ? error.message : String(error);
+    if (this.lastSectionReadWarning === message) return;
+    this.lastSectionReadWarning = message;
+    console.warn(`[session/list] thread sections unavailable: ${message}`);
+  }
+
   private async readThreadSections() {
-    const snapshot = clientThreadSectionsSchema.parse(
-      await this.host.request("codexhost/thread/sections/list", {
-        [THREAD_SECTION_CAPABILITY]: true,
-        requireComplete: true,
-      }),
-    );
+    const raw = await this.host.request<Record<string, unknown>>("codexhost/thread/sections/list", {
+      [THREAD_SECTION_CAPABILITY]: true,
+      requireComplete: true,
+    });
+    const snapshot = clientThreadSectionsSchema.parse(raw);
     if (snapshot.complete === false)
       throw new RpcError("host/sections-incomplete", "Complete Thread sections are unavailable.");
-    return snapshot;
+    this.lastSectionReadWarning = undefined;
+    return {
+      ...snapshot,
+      ...(raw?.officialUnavailable === true ? { officialUnavailable: true as const } : {}),
+    };
   }
 
   private async refreshSectionMove(move?: { threadId: string; sectionId: string | null }) {
@@ -639,7 +651,10 @@ export class ChSessions {
         (error.code === "host/method-unavailable" ||
           ("hostCode" in error.details && error.details.hostCode === -32601));
       if (unsupported) snapshot = null;
-      else if (!move) throw error;
+      else {
+        this.warnThreadSectionFailure(error);
+        if (!move) throw error;
+      }
     } finally {
       this.refreshing = undefined;
     }
@@ -827,7 +842,10 @@ export class ChSessions {
             error instanceof RpcError &&
             (error.code === "host/method-unavailable" ||
               ("hostCode" in error.details && error.details.hostCode === -32601));
-          if (!sectionsUnsupported) sectionFailure = { error };
+          if (!sectionsUnsupported) {
+            sectionFailure = { error };
+            this.warnThreadSectionFailure(error);
+          }
           return undefined;
         }
       }),
@@ -968,6 +986,9 @@ export class ChSessions {
         projectDefinitions.projects,
         projectDefinitions.sectionProjects,
         threadSectionsV1,
+        sections !== undefined &&
+          "officialUnavailable" in sections &&
+          sections.officialUnavailable === true,
       );
     } else if (sectionsUnsupported || (threadSections && !threadSectionsV1)) {
       this.workspaces.setReferenceThreadSections(undefined);
@@ -1095,6 +1116,7 @@ export class ChSessions {
   private catalogKey(row: ChThread, descendantCounts?: ReadonlyMap<string, number>): string {
     return JSON.stringify([
       threadListTitle(row),
+      this.tree.continuation(row.id),
       row.cwd,
       threadRecencyMs(row),
       row.status.type,
@@ -1115,6 +1137,7 @@ export class ChSessions {
   private catalogProjections(row: ChThread, descendantCounts?: ReadonlyMap<string, number>) {
     return {
       title: threadListTitle(row),
+      codexhostHandoffTarget: this.tree.continuation(row.id),
       threadTreeParent: this.tree.parent(row.id),
       threadTreeDescendantCount:
         (descendantCounts ?? this.computeDescendantCounts()).get(row.id) ?? 0,
@@ -1428,6 +1451,7 @@ export class ChSessions {
       view = history;
       view.log.setProjection("threadReference", { hostId: "local" });
       view.log.setProjection("threadTreeParent", this.tree.parent(id));
+      view.log.setProjection("codexhostHandoffTarget", this.tree.continuation(id));
       view.log.setProjection(
         "threadTreeDescendantCount",
         this.computeDescendantCounts().get(id) ?? 0,
@@ -1689,7 +1713,7 @@ export class ChSessions {
               inspection.capabilities.history.rollbackLastTurn &&
               !view.thread.parentThreadId &&
               view.thread.canAcceptDirectInput !== false &&
-              editedNativeInput(target.input, "")
+              editedNativeInput(target.input, "", target.turnId)
                 ? target.seq
                 : null,
           });
@@ -1741,6 +1765,7 @@ export class ChSessions {
       nativeDiscovery: !row.parentThreadId && row.canAcceptDirectInput !== false,
       threadReference: { hostId: "local" },
       title: threadListTitle(row),
+      codexhostHandoffTarget: this.tree.continuation(row.id),
       codexhostImportSource: row.codexhostImportSource ?? null,
       roleSnapshot: this.roleSnapshotOf(row),
       harnessIdentity: { id: harnessId, name: await this.catalog.name(harnessId) },
@@ -2114,7 +2139,11 @@ export class ChSessions {
             actualHarnessId: owner.harnessId,
           },
         );
-      draft.started = { thread: result.thread, harnessId: owner.harnessId };
+      draft.started = {
+        thread: result.thread,
+        harnessId: owner.harnessId,
+        nativeAutoTitle: owner.owner === "external" && owner.nativeAutoTitle === true,
+      };
     }
     const { thread, harnessId } = draft.started;
     if (draft.projectId && thread.projectId !== draft.projectId) {
@@ -2662,6 +2691,13 @@ export class ChSessions {
             throw error;
           });
         const result = clientThreadSectionMutationResultSchema.safeParse(value);
+        if (
+          method === "workspace/deleteThreadSection" &&
+          result.success &&
+          result.data.status === "confirmed"
+        ) {
+          this.workspaces.pruneDeletedSection(result.data.sectionId);
+        }
         // An invalid response also cannot confirm or reject an already-submitted write.
         await this.refreshAfterCurrent().catch(() => undefined);
         return result.success ? result.data : { status: "unknown" };
@@ -3169,8 +3205,23 @@ export class ChSessions {
       await this.refresh().catch(() => undefined);
       return result;
     });
-    rpc.register("session/modelCatalog", (args) => {
-      const request = requestOf<{ refresh?: true; harnessId?: string } | undefined>(args);
+    rpc.register("session/handoff/history", (args) => {
+      const request = requestOf<{ sessionId: string; beforeTurn?: number }>(args);
+      return readHandoffHistory(this.host, request.sessionId, request.beforeTurn);
+    });
+    rpc.register("session/modelCatalog", async (args) => {
+      const request = requestOf<
+        { sessionId?: string; refresh?: true; harnessId?: string } | undefined
+      >(args);
+      if (typeof request?.sessionId === "string" && request.sessionId.length > 0) {
+        const draft = this.drafts.get(request.sessionId);
+        if (!draft || draft.canonicalId) {
+          const owner = await this.owner(request.sessionId).catch(() => undefined);
+          if (owner?.owner === "external" && owner.catalog && owner.catalog.models.length > 0) {
+            return this.catalog.sessionModels(owner.harnessId, owner.catalog, owner.effectiveModel);
+          }
+        }
+      }
       return this.catalog.models(request?.refresh === true, request?.harnessId);
     });
     rpc.register("session/selectModel", async (args) => {
@@ -3466,7 +3517,7 @@ export class ChSessions {
           );
         }
       }
-      if (draft && !draft.titleRequested) {
+      if (draft && !draft.started?.nativeAutoTitle && !draft.titleRequested) {
         draft.titleRequested = true;
         const row = this.rows.get(threadId);
         if (row) {
@@ -4089,11 +4140,13 @@ export class ChSessions {
     rpc.register("codexhost/threadCommands", (args) => {
       const { sessionId } = requestOf<{ sessionId: string }>(args);
       const draft = this.drafts.get(sessionId);
-      // Only official Codex lists a draft's Skills; other Harnesses use the Skill Library.
-      if (draft && !draft.canonicalId && draft.selection.provider === "codex") {
+      if (draft && !draft.canonicalId) {
+        const harnessId = draft.selection.provider;
+        if (!harnessId)
+          throw new RpcError("command/unavailable", "Select an Agent before inspecting commands.");
         if (this.closed || !this.hostOnline)
           throw new RpcError("host/offline", "The Host is disconnected.");
-        return native.inspectDraft("codex", draft.cwd);
+        return native.inspectDraft(harnessId, draft.cwd);
       }
       return native.inspect(sessionId);
     });

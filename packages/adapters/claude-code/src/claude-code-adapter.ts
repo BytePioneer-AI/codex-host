@@ -3847,7 +3847,7 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
         const accounts = await this.#dependencies.inspectCustomProviderAccounts(signal);
         return accounts.length > 0
           ? { status: "ready", accounts }
-          : { status: "empty", accounts: [] };
+          : { status: "unconfigured", accounts: [] };
       } catch {
         return { status: "transientError", accounts: [] };
       }
@@ -3934,6 +3934,33 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
     }
     if (customResult.status === "transientError") {
       this.#recordCustomProviderTransientFailure(generation, customResult.providerIdentity);
+      return [];
+    }
+    if (customResult.status === "empty") {
+      if (generation >= this.#committedQuotaGeneration) {
+        this.#committedQuotaGeneration = generation;
+        const hadQuota =
+          this.#customProviderActive ||
+          this.#customProviderCredits !== null ||
+          this.#customProviderBalance !== null ||
+          this.#latestPlanLimit !== null ||
+          this.#accountCreditsSupported;
+        this.#customProviderActive = false;
+        this.#customProviderIdentity = null;
+        this.#customProviderCredits = null;
+        this.#customProviderBalance = null;
+        this.#customProviderTransientFailures = 0;
+        this.#customProviderNextRefreshAt = Number.NEGATIVE_INFINITY;
+        this.#latestPlanLimit = null;
+        this.#accountCreditsSupported = false;
+        if (hadQuota) {
+          for (const session of this.#sessions) {
+            session.replacePlanLimit(null);
+            session.publishAccountCreditsSupport(false);
+          }
+        }
+      }
+      this.#creditsSeeded = true;
       return [];
     }
     if (generation >= this.#committedQuotaGeneration) {

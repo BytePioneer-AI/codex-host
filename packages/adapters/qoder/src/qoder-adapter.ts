@@ -50,7 +50,7 @@ import {
   type QoderStartDaemon,
 } from "./qoder-daemon-pool.js";
 import { QoderSession } from "./qoder-sdk-transport.js";
-import { loadQoderModels } from "./qoder-model-inspection.js";
+import { loadQoderModels, MODEL_INSPECTION_TIMEOUT_MS } from "./qoder-model-inspection.js";
 import { QoderSessionImport } from "./qoder-session-import.js";
 import { createQoderUsageStatistics } from "./qoder-usage-statistics.js";
 
@@ -94,6 +94,8 @@ export class QoderAdapter implements HarnessAdapter {
   readonly harnessId: HarnessId;
   readonly auth: HarnessAuthCapability;
   readonly #auth: QoderAuthController;
+  // Leave room for daemon startup and a CLI login diagnostic after a transport failure.
+  readonly availabilityTimeoutMs = 2 * MODEL_INSPECTION_TIMEOUT_MS;
   readonly #variant: QoderVariant;
   readonly commandCatalog = QODER_FALLBACK_COMMAND_CATALOG;
   readonly liveCommandCatalog = true;
@@ -336,7 +338,12 @@ export class QoderAdapter implements HarnessAdapter {
               (error instanceof Error &&
                 error.message === "Transport closed" &&
                 qoderAuthForEnvironment(this.#variant, environment).type === "qodercli" &&
-                (await checkQoderLogin(executable, environment, input?.cwd)));
+                (await checkQoderLogin(
+                  executable,
+                  environment,
+                  input?.cwd,
+                  this.#inspectionController.signal,
+                )));
             const result: QoderInspection = {
               status: "unavailable",
               error: needsLogin

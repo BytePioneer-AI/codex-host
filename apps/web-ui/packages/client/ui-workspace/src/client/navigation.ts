@@ -125,6 +125,8 @@ export interface UiWorkspace {
    * @param continuation - existing layout navigation when revealing the verified parent of a related Thread.
    */
   openSession(target: SessionTarget, continuation?: AbortSignal): void;
+  /** Replace the selected conversation tab after a confirmed handoff. */
+  continueSession?(sourceId: SessionId, targetId: SessionId): Promise<void>;
   /** Read-only single-slot speculative prewarm for pointerdown/hover; never alters selection. */
   prewarmSession?(target: SessionTarget): void;
   /** Cancel any active speculative prewarm lease (e.g. on dragstart). */
@@ -619,8 +621,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       this.replaceMain(target, navigation, continuation === undefined ? "reveal" : "preserve");
       if (continuation !== undefined) this.ctx.layout.selectPanel(null, navigation);
     };
-    this.opening.set({ state: "idle" });
-    this.retryOpen = undefined;
+    this.clearOpening();
     if (
       typeof target !== "string" ||
       this.sessions.list.getSnapshot().byId[target] !== undefined ||
@@ -665,6 +666,32 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     );
   }
 
+  async continueSession(sourceId: SessionId, targetId: SessionId): Promise<void> {
+    const isCurrent = () =>
+      this.mainReference?.sessionId === sourceId &&
+      this.ctx.layout.panelInfo.getSnapshot().activePanelId === null;
+    if (!isCurrent() || sourceId === targetId) return;
+    const navigation = AbortSignal.any([this.ctx.layout.beginNavigation(), this.lifetime.signal]);
+    const open = (): void => {
+      if (navigation.aborted || !isCurrent()) return;
+      if (this.workspaces.list.getSnapshot().archivedSessionIds.includes(targetId)) {
+        this.notify({ kind: "archivedNotOpenable" });
+        return;
+      }
+      this.replaceMain(targetId, navigation, "preserve", undefined, false, sourceId);
+    };
+    if (
+      this.sessions.list.getSnapshot().byId[targetId] !== undefined ||
+      this.sessions.syncSummary?.(targetId) === true
+    ) {
+      open();
+      return;
+    }
+    await this.resolveSession(targetId, navigation, open, () => {
+      void this.continueSession(sourceId, targetId);
+    });
+  }
+
   prewarmSession(target: SessionTarget): void {
     if (this.lifetime.signal.aborted) return;
     this.keepalive.speculativeWarm(target);
@@ -690,6 +717,13 @@ class UiWorkspaceService extends Service implements UiWorkspace {
 
   retryCreating(): void {
     this.retryCreate?.();
+  }
+
+  private clearOpening(): void {
+    this.openingLoad?.stop();
+    this.openingLoad = undefined;
+    this.retryOpen = undefined;
+    this.opening.set({ state: "idle" });
   }
 
   private async resolveSession(
@@ -1138,6 +1172,10 @@ class UiWorkspaceService extends Service implements UiWorkspace {
                 // Reusing a draft still needs authoritative Workspace membership/writer checks.
                 initial = "waiting";
                 reconcile();
+              } else if (this.workspaces.list.getSnapshot().archivedSessionIds.includes(id)) {
+                if (this.selection.getSnapshot().sessionId === id) this.selection.set({});
+                initial = "waiting";
+                reconcile();
               } else {
                 this.replaceMain(id, navigation, "preserve");
                 initial = "done";
@@ -1189,7 +1227,11 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       summary === undefined
         ? undefined
         : workspaceItems.find((item) => item.sessionIds.includes(summary.id));
-    if (summary !== undefined && (!summary.blank || workspace === undefined)) {
+    if (
+      summary !== undefined &&
+      !workspaces.archivedSessionIds.includes(summary.id) &&
+      (!summary.blank || workspace === undefined)
+    ) {
       if (summary.blank) this.openProjectlessBlank(summary.id, navigation, "preserve");
       else this.replaceMain(summary.id, navigation, "preserve");
       return true;
@@ -1344,6 +1386,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     panel: "reveal" | "preserve",
     beforeOpen?: (sessionId: SessionId) => void,
     preserveSavedSelection = false,
+    replaceTab?: SessionId,
   ): void {
     signal.throwIfAborted();
     const reference = this.sessions.retain(target, { source: "mainView" });
@@ -1378,7 +1421,11 @@ class UiWorkspaceService extends Service implements UiWorkspace {
           })
         : undefined;
     this.keepalive.visit(reference, target);
-    this.recentVisits.visit(reference.sessionId, target);
+    if (replaceTab !== undefined) {
+      this.recentVisits.replace(replaceTab, reference.sessionId);
+    } else {
+      this.recentVisits.visit(reference.sessionId, target);
+    }
     previous?.release();
     if (panel === "reveal") this.ctx.layout.selectPanel(null);
   }

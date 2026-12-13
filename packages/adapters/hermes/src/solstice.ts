@@ -219,7 +219,7 @@ async function runGoogleUltraPythonProbe(
   ).catch(() => null);
 
   let command: string | null = nativeCmd?.command ?? null;
-  let args: string[] = nativeCmd?.arguments ?? ["-I", "-c", GOOGLE_ULTRA_PROBE_SCRIPT];
+  const args: string[] = nativeCmd?.arguments ?? ["-I", "-c", GOOGLE_ULTRA_PROBE_SCRIPT];
 
   if (!command) {
     const candidates = [

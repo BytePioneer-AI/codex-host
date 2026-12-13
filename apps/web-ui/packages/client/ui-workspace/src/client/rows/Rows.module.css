@@ -777,11 +777,6 @@
   gap: 6px;
 }
 
-.timeStatus[data-session-status="ongoing"] [data-state="ongoing"],
-.projectActivity[data-project-activity="ongoing"] [data-state="ongoing"] {
-  animation: status-breathe 2.4s ease-in-out infinite;
-}
-
 .timeStatus[data-session-status="warning"] [data-state="warning"],
 .projectActivity[data-project-activity="warning"] [data-state="warning"] {
   animation: status-breathe 2.4s ease-in-out infinite;
@@ -1300,8 +1295,6 @@
     transition: none;
   }
 
-  .timeStatus[data-session-status="ongoing"] [data-state="ongoing"],
-  .projectActivity[data-project-activity="ongoing"] [data-state="ongoing"],
   .timeStatus[data-session-status="warning"] [data-state="warning"],
   .projectActivity[data-project-activity="warning"] [data-state="warning"],
   .timeStatus [data-state="done"],

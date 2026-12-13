@@ -83,10 +83,11 @@ Trigger titles and icons use the recorded `source.kind`: `schedule`, `tool-jobs`
 | Turn condition | Current behavior |
 |---|---|
 | Not closed | Keep process content open; whole-Turn collapse is unavailable. Secondary groups still follow the mode table. |
-| Stopped or failed | Keep process content open; whole-Turn collapse is unavailable. |
+| Stopped without an answer, followed immediately by a completed Turn with a confirmed answer and no new user, steering, or trigger row | Once the following Turn's start is loaded, fold the stopped process under its own expandable Stopped header. Keep the answer visible. |
+| Other stopped or failed Turns | Keep process content open. Whole-Turn collapse is unavailable. |
 | Visible input after the first process evidence | Whole-Turn collapse is unavailable. Preserve process segments, intermediate replies, and input order; group disclosures remain available. Consecutive opening inputs do not qualify. |
 | Other closed Turn with loaded process content | Initially collapse the process; allow manual opening and closing. Neither the Turn start nor the rest of Session history must already be loaded. |
-| Source explicitly confirms no final answer | Keep the process open. |
+| Source explicitly confirms no final answer and the continuation rule above does not apply | Keep the process open. |
 | Other closed Turn with no final answer | Collapse all process rows when otherwise eligible. |
 | End is loaded but start is absent | Apply the closed-Turn rules above to loaded content. Show no elapsed duration; do not use the first loaded tool/message time as the start. |
 | Neither start nor end is loaded | Keep process rows visible and withhold the whole-Turn control. |

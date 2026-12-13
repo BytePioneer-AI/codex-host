@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
 
-import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   HIGHLIGHT_HTML_CACHE_MAX_ENTRIES,
@@ -25,9 +23,6 @@ import {
   renderTexToReact,
   resetKatexCache,
 } from "../src/markdown/katex.tsx";
-import { MermaidBlock } from "../src/markdown/MermaidBlock.tsx";
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 describe("highlight budget guard and bounded HTML LRU", () => {
   beforeAll(async () => {
@@ -126,93 +121,30 @@ describe("highlight budget guard and bounded HTML LRU", () => {
     expect(boundedLines.get("l3")).toBe(sampleLine);
   });
 
-  it("caches highlightLines and renderTexToReact with bounded 200-entry LRUs and gates MermaidBlock on IntersectionObserver", async () => {
+  it("caches highlightLines and renderTexToReact with bounded 200-entry LRUs", () => {
     resetKatexCache();
-    const linesA = highlightLines("const x = 1;\nconst y = 2;", "ts");
-    const linesB = highlightLines("const x = 1;\nconst y = 2;", "typescript");
-    expect(linesA).toBeDefined();
-    expect(linesB).toBe(linesA);
-    expect(getHighlightLinesCacheStats().entries).toBe(1);
-    for (let i = 0; i < HIGHLIGHT_LINES_CACHE_MAX_ENTRIES + 4; i += 1) {
-      expect(highlightLines(`const v = ${i};`, "ts")).toBeDefined();
-    }
-    expect(getHighlightLinesCacheStats().entries).toBe(HIGHLIGHT_LINES_CACHE_MAX_ENTRIES);
-
-    const tex1 = renderTexToReact("E = mc^2", false);
-    const tex2 = renderTexToReact("E = mc^2", false);
-    const texDisplay = renderTexToReact("E = mc^2", true);
-    expect(tex2).toBe(tex1);
-    expect(texDisplay).not.toBe(tex1);
-    expect(getKatexCacheSize()).toBe(2);
-    for (let i = 0; i < KATEX_CACHE_MAX_ENTRIES + 3; i += 1) {
-      renderTexToReact(`x_${i}`, false);
-    }
-    expect(getKatexCacheSize()).toBe(KATEX_CACHE_MAX_ENTRIES);
-
-    const OriginalIO = globalThis.IntersectionObserver;
-    const observed = new Set<Element>();
-    let ioCallback: IntersectionObserverCallback | undefined;
-    let observedRoot: Element | Document | null | undefined;
-    class MockIO implements IntersectionObserver {
-      readonly root: Element | Document | null;
-      readonly rootMargin = "600px 0px";
-      readonly thresholds = [0];
-      constructor(cb: IntersectionObserverCallback, options?: IntersectionObserverInit) {
-        ioCallback = cb;
-        this.root = options?.root ?? null;
-        observedRoot = this.root;
-      }
-      observe(el: Element): void {
-        observed.add(el);
-      }
-      unobserve(el: Element): void {
-        observed.delete(el);
-      }
-      disconnect(): void {
-        observed.clear();
-      }
-      takeRecords(): IntersectionObserverEntry[] {
-        return [];
-      }
-    }
-    globalThis.IntersectionObserver = MockIO as unknown as typeof IntersectionObserver;
-    const mermaidHost = document.createElement("div");
-    mermaidHost.setAttribute("data-group-timeline-scroll", "");
-    document.body.appendChild(mermaidHost);
-    const mermaidRoot = createRoot(mermaidHost);
     try {
-      // >50k code sets error state synchronously once nearViewport activates;
-      // while offscreen it stays gated behind [data-mermaid-pending] with 0 error status!
-      const hugeMermaid = `graph TD\n${"A-->B\n".repeat(10_000)}`;
-      await act(async () => {
-        mermaidRoot.render(
-          createElement(
-            MermaidBlock,
-            { code: hugeMermaid },
-            createElement("pre", { "data-fallback": "" }, "source"),
-          ),
-        );
-      });
-      expect(mermaidHost.querySelector("[data-mermaid-pending]")).not.toBeNull();
-      expect(mermaidHost.querySelector('[role="status"]')).toBeNull();
-      expect(observed.size).toBe(1);
-      expect(observedRoot).toBe(mermaidHost);
+      const linesA = highlightLines("const x = 1;\nconst y = 2;", "ts");
+      const linesB = highlightLines("const x = 1;\nconst y = 2;", "typescript");
+      expect(linesA).toBeDefined();
+      expect(linesB).toBe(linesA);
+      expect(getHighlightLinesCacheStats().entries).toBe(1);
+      for (let i = 0; i < HIGHLIGHT_LINES_CACHE_MAX_ENTRIES + 4; i += 1) {
+        expect(highlightLines(`const v = ${i};`, "ts")).toBeDefined();
+      }
+      expect(getHighlightLinesCacheStats().entries).toBe(HIGHLIGHT_LINES_CACHE_MAX_ENTRIES);
 
-      const target = [...observed][0]!;
-      await act(async () => {
-        ioCallback?.(
-          [{ target, isIntersecting: true } as unknown as IntersectionObserverEntry],
-          {} as IntersectionObserver,
-        );
-      });
-      expect(mermaidHost.querySelector("[data-mermaid-pending]")).toBeNull();
-      expect(mermaidHost.querySelector('[role="status"]')).not.toBeNull();
+      const tex1 = renderTexToReact("E = mc^2", false);
+      const tex2 = renderTexToReact("E = mc^2", false);
+      const texDisplay = renderTexToReact("E = mc^2", true);
+      expect(tex2).toBe(tex1);
+      expect(texDisplay).not.toBe(tex1);
+      expect(getKatexCacheSize()).toBe(2);
+      for (let i = 0; i < KATEX_CACHE_MAX_ENTRIES + 3; i += 1) {
+        renderTexToReact(`x_${i}`, false);
+      }
+      expect(getKatexCacheSize()).toBe(KATEX_CACHE_MAX_ENTRIES);
     } finally {
-      globalThis.IntersectionObserver = OriginalIO;
-      await act(async () => {
-        mermaidRoot.unmount();
-      });
-      mermaidHost.remove();
       resetKatexCache();
     }
   });

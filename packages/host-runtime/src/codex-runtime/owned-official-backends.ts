@@ -2,6 +2,12 @@ import type { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { Writable } from "node:stream";
 
+import {
+  OfficialStartupError,
+  appendOfficialStderrHint,
+  classifyOfficialStderrHint,
+  officialStartupReason,
+} from "../official-process-lifecycle.js";
 import { officialLoopbackListenerArguments } from "../remote-app-server.js";
 import {
   createLoopbackOfficialAppServerListener,
@@ -16,6 +22,8 @@ interface LaunchOptions {
   environment: NodeJS.ProcessEnv;
 }
 
+const MAX_STARTUP_STDERR_BYTES = 8_192;
+
 /** One private listener with independent native clients, not per-account listeners. */
 export function createOwnedLoopbackBackend(input: {
   cwd?: string;
@@ -25,6 +33,8 @@ export function createOwnedLoopbackBackend(input: {
   spawnOfficial?: typeof spawn;
 }): OwnedOfficialBackend {
   const capabilityToken = randomBytes(32).toString("base64url");
+  let startupStderr = "";
+  let captureStartupStderr = true;
   const listener = createLoopbackOfficialAppServerListener({
     ...input,
     arguments: [
@@ -34,9 +44,14 @@ export function createOwnedLoopbackBackend(input: {
       "--ws-token-sha256",
       createHash("sha256").update(capabilityToken).digest("hex"),
     ],
-    // Managed stderr may carry credential-bearing errors. Never forward raw bytes.
+    // Managed stderr may carry credential-bearing errors. Never forward raw bytes;
+    // keep only a bounded startup buffer for allowlisted failure classification.
     diagnosticOutput: new Writable({
-      write(_chunk, _encoding, callback) {
+      write(chunk, _encoding, callback) {
+        if (captureStartupStderr && startupStderr.length < MAX_STARTUP_STDERR_BYTES) {
+          const text = Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
+          startupStderr += text.slice(0, MAX_STARTUP_STDERR_BYTES - startupStderr.length);
+        }
         callback();
       },
     }),
@@ -48,7 +63,22 @@ export function createOwnedLoopbackBackend(input: {
     },
     closed: listener.closed,
     async start() {
-      endpoint = await listener.listen();
+      try {
+        endpoint = await listener.listen();
+      } catch (error) {
+        const baseReason = officialStartupReason(error);
+        const classified = appendOfficialStderrHint(
+          baseReason,
+          classifyOfficialStderrHint(startupStderr),
+        );
+        if (classified !== baseReason) {
+          throw new OfficialStartupError(classified);
+        }
+        throw error;
+      } finally {
+        captureStartupStderr = false;
+        startupStderr = "";
+      }
     },
     async connect() {
       if (!endpoint) throw new Error("Official listener is not ready");

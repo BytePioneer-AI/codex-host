@@ -59,6 +59,14 @@ export function settlement(members: WatchSetMember[], deadline: number) {
   return undefined;
 }
 
+export function isActiveWatchSet(record: PersistedWatchSet, now: number): boolean {
+  return (
+    (record.deliveryState === "watching" && record.deadline > now) ||
+    (record.deliveryState === "pendingDelivery" && (record.deliveryDeadline ?? 0) > now) ||
+    record.deliveryState === "inFlight"
+  );
+}
+
 export function watchSetSuppressesTurn(
   record: PersistedWatchSet,
   threadId: string,
@@ -68,21 +76,17 @@ export function watchSetSuppressesTurn(
   held: boolean,
 ): boolean {
   if (isSyntheticOrigin(record.notifyThreadId)) return false;
-  const watching = record.deliveryState === "watching" && record.deadline > now;
-  const pending =
-    record.deliveryState === "pendingDelivery" && (record.deliveryDeadline ?? 0) > now;
-  if (record.notifyThreadId === threadId) return status === "completed" && (watching || pending);
-  if (
-    !watching &&
-    !pending &&
-    record.deliveryState !== "inFlight" &&
-    record.deliveryState !== "delivered"
-  )
-    return false;
+  const active = isActiveWatchSet(record, now);
+  if (record.notifyThreadId === threadId) return status === "completed" && active;
+  if (!active && record.deliveryState !== "delivered") return false;
   return record.members.some((member) => {
     if (member.hostId || member.threadId !== threadId) return false;
     if (member.state === "pending" || member.state === "running")
-      return watching && !held && (!member.requestedTurnId || member.requestedTurnId === turnId);
+      return (
+        record.deliveryState === "watching" &&
+        !held &&
+        (!member.requestedTurnId || member.requestedTurnId === turnId)
+      );
     return member.turnId === turnId && member.state === status;
   });
 }

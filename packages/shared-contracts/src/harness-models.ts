@@ -307,6 +307,8 @@ export const harnessSessionCapabilitiesSchema = z
       .optional(),
     /** True only when `turn.steer` delivers input into the active Turn through a native primitive. */
     steer: z.boolean().optional(),
+    /** The live Session reports its own automatic title through `session.title.changed`. */
+    nativeAutoTitle: z.boolean().optional(),
     /**
      * True when the native plan (task list) outlives the Turn that changed it, so a reopened
      * Thread gets its latest plan again. Otherwise a plan stays with the Turn that made it.
@@ -478,6 +480,7 @@ const externalThreadInspectionSchema = z.object({
   /** Live Session catalog when it, not the Adapter inspection, contains `effectiveModel`. */
   catalog: harnessModelCatalogSchema.optional(),
   history: harnessHistoryCapabilitiesSchema,
+  nativeAutoTitle: z.literal(true).optional(),
   usage: threadUsageSnapshotSchema.optional(),
   handoff: threadHandoffMetadataSchema.optional(),
   roleSnapshot: threadRoleSnapshotSchema.optional(),

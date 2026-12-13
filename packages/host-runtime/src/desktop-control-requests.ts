@@ -16,6 +16,7 @@ import {
   CODEX_INSTALLATION_METHOD,
   CODEX_INSTALLATION_START_METHOD,
   CODEX_INSTALLATION_STATUS_METHOD,
+  CODEX_RESET_CREDITS_CONSUME_METHOD,
   CODEX_STATUS_METHOD,
   CONSOLE_OPEN_METHOD,
   DESKTOP_SHELL_OPEN_METHOD,
@@ -74,6 +75,10 @@ import {
   LOADED_SESSIONS_METHOD,
   PRODUCT_TELEMETRY_GET_METHOD,
   PRODUCT_TELEMETRY_SET_METHOD,
+  PROJECTLESS_WORKSPACE_GET_METHOD,
+  PROJECTLESS_WORKSPACE_SET_METHOD,
+  projectlessWorkspaceGetSchema,
+  projectlessWorkspaceSetSchema,
   RELEASE_ANNOUNCEMENT_GET_METHOD,
   RELEASE_ANNOUNCEMENT_ACKNOWLEDGE_METHOD,
   SESSIONS_RECYCLE_METHOD,
@@ -98,6 +103,7 @@ import { extensionGitHubStars } from "./extension-github-stars.js";
 import { githubStar } from "./github-star.js";
 import { githubStarPrompt } from "./github-star-prompt.js";
 import { codexhostDataDirectory } from "./external-clients.js";
+import { ProjectlessWorkspaceSettingsStore } from "./projectless-workspace.js";
 import { isGroupMethod } from "./group-room-requests.js";
 import type { RoleCatalogService } from "./role-catalog.js";
 import type { RoleStore } from "./role-store.js";
@@ -438,6 +444,32 @@ export class DesktopControlRequests {
       }
       return true;
     }
+    if (
+      request.method === PROJECTLESS_WORKSPACE_GET_METHOD ||
+      request.method === PROJECTLESS_WORKSPACE_SET_METHOD
+    ) {
+      const parsed =
+        request.method === PROJECTLESS_WORKSPACE_SET_METHOD
+          ? projectlessWorkspaceSetSchema.safeParse(request.params ?? {})
+          : projectlessWorkspaceGetSchema.safeParse(request.params ?? {});
+      if (!parsed.success) {
+        await this.#host.writeJson(
+          rpcError(request, -32602, "Invalid projectless workspace settings"),
+        );
+        return true;
+      }
+      try {
+        const store = new ProjectlessWorkspaceSettingsStore(this.#host.environment);
+        const result =
+          request.method === PROJECTLESS_WORKSPACE_SET_METHOD
+            ? await store.set(projectlessWorkspaceSetSchema.parse(parsed.data).root)
+            : await store.get();
+        await this.#host.writeJson(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
+      } catch (error) {
+        await this.#host.writeJson(rpcError(request, -32000, errorMessage(error)));
+      }
+      return true;
+    }
     if (request.method === USAGE_STATISTICS_METHOD) {
       const parsed = usageStatisticsParamsSchema.safeParse(request.params ?? {});
       const statistics = this.#host.usageStatistics;
@@ -579,7 +611,8 @@ export class DesktopControlRequests {
     if (
       request.method === "codexhost/account/usage/inspect" ||
       request.method === "codexhost/account/list" ||
-      request.method === "codexhost/account/refresh"
+      request.method === "codexhost/account/refresh" ||
+      request.method === CODEX_RESET_CREDITS_CONSUME_METHOD
     ) {
       this.#host.dispatchReply(request, () => this.#host.handleCodexAccountRequest(request));
       return true;

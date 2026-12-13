@@ -1636,7 +1636,7 @@ describe("Harness Auth client bridge and unified UI", () => {
     const refreshBtn = content.querySelector<HTMLButtonElement>('button[aria-label="刷新额度"]');
     refreshBtn!.click();
     await vi.waitFor(() => {
-      expect(inspectCodexAccountUsage).toHaveBeenCalledWith({ accountId: "cx-1" });
+      expect(inspectCodexAccountUsage).toHaveBeenCalledWith({ accountId: "cx-1", refresh: true });
       expect(inspectHarnessAccount).toHaveBeenCalledWith(
         expect.objectContaining({ harnessId: "antigravity", refresh: true }),
       );

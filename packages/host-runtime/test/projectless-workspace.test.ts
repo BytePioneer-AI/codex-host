@@ -12,7 +12,10 @@ import * as desktopControl from "@codexhost/desktop-control";
 import { writeDesktopGlobalStateDatabase } from "../../../tests/fixtures/desktop-global-state.js";
 import { startClientChannelServer } from "../src/client-channel-server.js";
 import { PINNED_THREAD_SECTION_ID } from "../src/external-thread-pins.js";
-import { allocateProjectlessWorkspace } from "../src/projectless-workspace.js";
+import {
+  allocateProjectlessWorkspace,
+  ProjectlessWorkspaceSettingsStore,
+} from "../src/projectless-workspace.js";
 import { readExternalWorkspaceSnapshot } from "../src/native-workspace-snapshot.js";
 import {
   closeFixture,
@@ -77,6 +80,78 @@ describe("owner-allocated projectless execution directories", () => {
     await writeFile(marker, "existing user file");
     await allocateProjectlessWorkspace(environment, "Same task");
     expect(await readFile(marker, "utf8")).toBe("existing user file");
+  });
+
+  it("reads, persists, allocates and resets a preference under the supplied home", async () => {
+    const home = await homeDirectory();
+    const environment = { HOME: home, USERPROFILE: home };
+    const defaultRoot = path.join(home, "Documents", "Codex");
+    const store = new ProjectlessWorkspaceSettingsStore(environment);
+    await expect(store.get()).resolves.toEqual({ root: null, defaultRoot });
+
+    const existingCwd = path.join(defaultRoot, "existing-session");
+    const existingMarker = path.join(existingCwd, "keep.txt");
+    await mkdir(existingCwd, { recursive: true });
+    await writeFile(existingMarker, "existing session");
+
+    const customRoot = path.join(home, "data-drive");
+    await mkdir(customRoot);
+    await expect(store.set(customRoot)).resolves.toEqual({ root: customRoot, defaultRoot });
+    const preferenceFile = path.join(home, ".codexhost", "projectless-workspace-settings-v1.json");
+    expect(JSON.parse(await readFile(preferenceFile, "utf8"))).toEqual({ root: customRoot });
+
+    const allocated = await allocateProjectlessWorkspace(environment, "New task", {
+      now: new Date(2026, 9, 10, 12),
+    });
+    expect(allocated.workspaceRoot).toBe(customRoot);
+    expect(allocated.cwd).toBe(path.join(customRoot, "2026-10-10", "new-task"));
+    expect(await readFile(existingMarker, "utf8")).toBe("existing session");
+
+    await expect(store.set(null)).resolves.toEqual({ root: null, defaultRoot });
+    await expect(readFile(preferenceFile, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+    const reset = await allocateProjectlessWorkspace(environment, "Reset task", {
+      now: new Date(2026, 9, 10, 12),
+    });
+    expect(reset.workspaceRoot).toBe(defaultRoot);
+  });
+
+  it("prefers an explicit data directory without leaking home preferences", async () => {
+    const home = await homeDirectory();
+    const dataDirectory = path.join(home, "host-data");
+    const environment = {
+      HOME: home,
+      USERPROFILE: home,
+      CODEXHOST_DATA_DIR: dataDirectory,
+    };
+    const defaultRoot = path.join(home, "Documents", "Codex");
+    const customRoot = path.join(home, "custom-root");
+    await mkdir(customRoot);
+
+    const store = new ProjectlessWorkspaceSettingsStore(environment);
+    await expect(store.set(customRoot)).resolves.toEqual({ root: customRoot, defaultRoot });
+    expect(
+      JSON.parse(
+        await readFile(path.join(dataDirectory, "projectless-workspace-settings-v1.json"), "utf8"),
+      ),
+    ).toEqual({ root: customRoot });
+    await expect(
+      readFile(path.join(home, ".codexhost", "projectless-workspace-settings-v1.json"), "utf8"),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+
+    const withDataDirectory = await allocateProjectlessWorkspace(environment, "Configured task", {
+      now: new Date(2026, 9, 10, 12),
+    });
+    expect(withDataDirectory.workspaceRoot).toBe(customRoot);
+
+    const homeOnlyEnvironment = { HOME: home, USERPROFILE: home };
+    const homeOnly = new ProjectlessWorkspaceSettingsStore(homeOnlyEnvironment);
+    await expect(homeOnly.get()).resolves.toEqual({ root: null, defaultRoot });
+    const homeOnlyAllocation = await allocateProjectlessWorkspace(
+      homeOnlyEnvironment,
+      "Isolated task",
+      { now: new Date(2026, 9, 10, 12) },
+    );
+    expect(homeOnlyAllocation.workspaceRoot).toBe(defaultRoot);
   });
 
   it("rejects a non-directory root, and symlink roots where supported", async () => {

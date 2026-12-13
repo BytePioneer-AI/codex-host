@@ -148,7 +148,7 @@ export class CodeBuddySession implements HarnessSession {
     readonly profile: CodeBuddyRuntimeProfile = CODEBUDDY_RUNTIME_PROFILE,
   ) {
     this.harnessId = profile.harnessId;
-    this.capabilities = capabilitiesForProfile(profile);
+    this.capabilities = { ...capabilitiesForProfile(profile), nativeAutoTitle: true };
     this.#commands = structuredClone(profile.staticCommandCatalog ?? { commands: [] });
     if (nativeCommandsEnabled(profile))
       this.commands = {

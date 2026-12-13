@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -10,7 +10,7 @@ import { sharedNativeBackend, nativeRelaySession } from "../src/native-relay.js"
 import { createRemoteOfficialAppServerConnection } from "../src/remote-official-connection.js";
 import { createFixture, stopFixture, JsonLineCollector } from "./app-server-host-fixture.js";
 
-function nativeFixture() {
+function nativeFixture(permanentHome = "/test") {
   const stdin = new PassThrough(),
     stdout = new PassThrough();
   const exit = Promise.withResolvers<{ code: number; signal: null }>();
@@ -18,7 +18,7 @@ function nativeFixture() {
     stdout.end();
   });
   const scope = new OfficialRuntimeScope({
-    permanentHome: "/test",
+    permanentHome,
     diagnosticOutput: new PassThrough(),
     createBackend: () => ({
       closed: exit.promise,
@@ -111,11 +111,19 @@ it("continues the relay after a retired reply and returns request errors to thei
   }
 });
 
-async function verifySharedNativeRelay(version: "updated" | "older") {
+async function verifySharedNativeRelay(
+  version: "updated" | "older",
+  coldStart = false,
+  home: "same" | "alias" | "different" | "missing" = "same",
+) {
   const root = await mkdtemp(path.join(tmpdir(), "native-relay-"));
+  const nativeHome = await realpath(root);
+  const codexHome = home === "same" ? root : path.join(root, "ssh-home");
+  if (home === "alias") await symlink(nativeHome, codexHome, "dir");
+  if (home === "different") await mkdir(codexHome);
   const fixture = createFixture();
   await fixture.ready;
-  const { stdin, stdout, scope, frames } = nativeFixture();
+  const { stdin, stdout, scope, frames } = nativeFixture(nativeHome);
   stdin.on("data", () => {
     const request = frames.messages.at(-1);
     if (request?.method === "initialize")
@@ -132,6 +140,7 @@ async function verifySharedNativeRelay(version: "updated" | "older") {
   const server = await startClientChannelServer({
     environment: { CODEXHOST_DATA_DIR: root },
     owner: "service",
+    ...(home === "missing" ? {} : { nativeCodexHome: scope.permanentHome }),
     target: fixture.host,
     nativeSession: (streams) => nativeRelaySession(scope, streams),
     shutdown: {
@@ -142,9 +151,15 @@ async function verifySharedNativeRelay(version: "updated" | "older") {
       isStopping: () => stopping,
     },
   });
-  const remote = sharedNativeBackend(root);
+  const launcher = path.join(root, "launcher");
+  const remote = sharedNativeBackend({
+    launcher,
+    runtime: path.join(root, "host-runtime.mjs"),
+    dataDirectory: root,
+    codexHome,
+  });
   const ssh = new OfficialRuntimeScope({
-    permanentHome: root,
+    permanentHome: codexHome,
     createBackend: () => remote,
     diagnosticOutput: new PassThrough(),
   });
@@ -153,11 +168,33 @@ async function verifySharedNativeRelay(version: "updated" | "older") {
     replies.push(value as JsonObject);
   });
   try {
+    if (coldStart) {
+      // Only the launcher can publish the authenticated endpoint on a headless machine.
+      await rename(server.descriptorPath, path.join(root, "pending"));
+      await writeFile(
+        launcher,
+        `#!/bin/sh
+set -eu
+[ "$1 $2" = "host ensure" ]
+cd "$(dirname "$0")"
+mv pending "client-hosts/${path.basename(server.descriptorPath)}"
+`,
+        { mode: 0o700 },
+      );
+    }
     if (version === "older") {
       await writeFile(
         server.descriptorPath,
         JSON.stringify({ ...server.descriptor, capabilities: {} }),
       );
+    }
+    if (home === "different" || home === "missing") {
+      await expect(ssh.start()).rejects.toMatchObject({
+        cause: { message: expect.stringContaining("Codex home") },
+      });
+      expect(ssh.gate.phase).toBe("unavailable");
+      expect(scope.owner.running).toBe(false);
+      return;
     }
     await ssh.start();
     expect(ssh.owner.supportsThreadReferenceContext).toBe(version === "updated");
@@ -206,5 +243,19 @@ async function verifySharedNativeRelay(version: "updated" | "older") {
 
 it.each(["updated", "older"] as const)(
   "relays native requests through an %s Shared Host",
-  verifySharedNativeRelay,
+  (version) => verifySharedNativeRelay(version),
+);
+
+it.skipIf(process.platform === "win32")(
+  "starts the shared owner before relaying the first SSH request",
+  () => verifySharedNativeRelay("updated", true),
+);
+
+it.each(["different", "missing"] as const)(
+  "refuses an existing shared Host with a %s Codex home before opening native sessions",
+  (home) => verifySharedNativeRelay("updated", false, home),
+);
+
+it.skipIf(process.platform === "win32")("accepts a symlink to the shared Codex home", () =>
+  verifySharedNativeRelay("updated", false, "alias"),
 );

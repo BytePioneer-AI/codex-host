@@ -15,8 +15,11 @@ import {
   useAnchoredPosition,
   useDismissOnOutsidePointer,
 } from "@deepseek-ai/dsh-client-ui-primitives";
+import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 
+import type { CodexResetCreditsOutcome } from "@codexhost/shared-contracts";
 import {
+  CODEX_RESET_CREDITS_ERROR_CODES,
   formatAccountCreditsCompactCountdown,
   formatAccountCreditsCompactExpiry,
   formatAccountCreditsResetCountdown,
@@ -25,6 +28,7 @@ import {
 } from "@codexhost/shared-contracts/constants";
 
 import type {} from "./SessionHarnessIcon.tsx";
+import { HostRpcError, opsStripApi } from "./api.ts";
 import {
   getLiveQuotaEntry,
   publishSessionLiveQuota,
@@ -355,12 +359,72 @@ function quotaGroups(
   return groups;
 }
 
+type ResetRedeemPhase = "idle" | "confirming" | "submitting";
+type ResetFeedbackTone = "success" | "info" | "warning" | "error";
+
+interface ResetFeedback {
+  readonly tone: ResetFeedbackTone;
+  readonly text: string;
+}
+
+function resetOutcomeFeedback(outcome: CodexResetCreditsOutcome, t: Translate): ResetFeedback {
+  if (outcome === "reset") {
+    return { tone: "success", text: t("usage.resetCredits.outcome.reset") };
+  }
+  if (outcome === "nothingToReset") {
+    return { tone: "info", text: t("usage.resetCredits.outcome.nothingToReset") };
+  }
+  if (outcome === "noCredit") {
+    return { tone: "warning", text: t("usage.resetCredits.outcome.noCredit") };
+  }
+  return { tone: "info", text: t("usage.resetCredits.outcome.alreadyRedeemed") };
+}
+
+function resetErrorText(error: unknown, t: Translate): string {
+  const code = error instanceof HostRpcError ? error.code : undefined;
+  if (code === CODEX_RESET_CREDITS_ERROR_CODES.AUTH_EXPIRED) {
+    return t("usage.resetCredits.error.authExpired");
+  }
+  if (code === CODEX_RESET_CREDITS_ERROR_CODES.FORBIDDEN) {
+    return t("usage.resetCredits.error.forbidden");
+  }
+  if (code === CODEX_RESET_CREDITS_ERROR_CODES.RATE_LIMITED) {
+    return t("usage.resetCredits.error.rateLimited");
+  }
+  if (code === CODEX_RESET_CREDITS_ERROR_CODES.TIMEOUT) {
+    return t("usage.resetCredits.error.timeout");
+  }
+  if (code === CODEX_RESET_CREDITS_ERROR_CODES.CONCURRENT) {
+    return t("usage.resetCredits.error.concurrent");
+  }
+  if (code === CODEX_RESET_CREDITS_ERROR_CODES.CREDENTIALS_UNAVAILABLE) {
+    return t("usage.resetCredits.error.credentialsUnavailable");
+  }
+  if (code === CODEX_RESET_CREDITS_ERROR_CODES.ACCOUNT_MISMATCH) {
+    return t("usage.resetCredits.error.accountMismatch");
+  }
+  if (code === -32601) {
+    return t("usage.resetCredits.error.unsupported");
+  }
+  return t("usage.resetCredits.error.failed");
+}
+
 function ResetCreditsFooter({
   resetCredits,
+  canRedeem,
+  phase,
+  onRequestConfirm,
+  onCancelConfirm,
+  onConfirmRedeem,
   t,
   nowMs,
 }: {
   resetCredits: NonNullable<HostAccountCredits["resetCredits"]>;
+  canRedeem: boolean;
+  phase: ResetRedeemPhase;
+  onRequestConfirm: () => void;
+  onCancelConfirm: () => void;
+  onConfirmRedeem: () => void;
   t: Translate;
   nowMs: number;
 }) {
@@ -372,24 +436,62 @@ function ResetCreditsFooter({
         exactExpiry)
       : null;
   const color = resetCreditsColor(resetCredits.nextExpiresAt, nowMs);
+  const submitting = phase === "submitting";
   return (
     <div
       className={css.resetCreditsFooter}
       style={{ "--reset-credits-color": color } as CSSProperties}
     >
-      <span className={css.resetCreditsLeft} title={exactExpiry}>
-        <svg className={css.resetCreditsIcon} viewBox="0 0 16 16" aria-hidden="true">
-          <path d="M2.25 5.25a1 1 0 0 1 1-1h9.5a1 1 0 0 1 1 1v1.45a1.3 1.3 0 0 0 0 2.6v1.45a1 1 0 0 1-1 1h-9.5a1 1 0 0 1-1-1V9.3a1.3 1.3 0 0 0 0-2.6V5.25Z" />
-          <path d="M6 4.5v7" strokeDasharray="1.5 1.8" />
-        </svg>
-        <span className={css.resetCreditsCopy}>
-          <span>{t("usage.resetCredits.short")}</span>
-          {compactExpiry && <span className={css.resetCreditsExpiry}> · {compactExpiry}</span>}
+      <div className={css.resetCreditsHeader}>
+        <span className={css.resetCreditsLeft} title={exactExpiry}>
+          <svg className={css.resetCreditsIcon} viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M2.25 5.25a1 1 0 0 1 1-1h9.5a1 1 0 0 1 1 1v1.45a1.3 1.3 0 0 0 0 2.6v1.45a1 1 0 0 1-1 1h-9.5a1 1 0 0 1-1-1V9.3a1.3 1.3 0 0 0 0-2.6V5.25Z" />
+            <path d="M6 4.5v7" strokeDasharray="1.5 1.8" />
+          </svg>
+          <span className={css.resetCreditsCopy}>
+            <span>{t("usage.resetCredits.short")}</span>
+            {compactExpiry && <span className={css.resetCreditsExpiry}> · {compactExpiry}</span>}
+          </span>
         </span>
-      </span>
-      <span className={css.resetCreditsPill}>
-        {t("usage.resetCredits.count", { count: String(resetCredits.availableCount) })}
-      </span>
+        <span className={css.resetCreditsPill}>
+          {t("usage.resetCredits.count", { count: String(resetCredits.availableCount) })}
+        </span>
+      </div>
+      {canRedeem && phase === "idle" && (
+        <button
+          type="button"
+          className={css.resetCreditsUseButton}
+          data-reset-credits-action="use"
+          onClick={onRequestConfirm}
+        >
+          {t("usage.resetCredits.use")}
+        </button>
+      )}
+      {canRedeem && (phase === "confirming" || phase === "submitting") && (
+        <div className={css.resetCreditsConfirm} data-reset-credits-confirm="">
+          <p className={css.resetCreditsConfirmText}>{t("usage.resetCredits.confirmWarning")}</p>
+          <div className={css.resetCreditsConfirmActions}>
+            <button
+              type="button"
+              className={css.resetCreditsCancelButton}
+              data-reset-credits-action="cancel"
+              disabled={submitting}
+              onClick={onCancelConfirm}
+            >
+              {t("usage.resetCredits.cancel")}
+            </button>
+            <button
+              type="button"
+              className={css.resetCreditsConfirmButton}
+              data-reset-credits-action="confirm"
+              disabled={submitting}
+              onClick={onConfirmRedeem}
+            >
+              {submitting ? t("usage.resetCredits.submitting") : t("usage.resetCredits.confirm")}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -571,11 +673,18 @@ export function HostUsageDock({ useProjection, t }: HostUsageDockProps) {
   const [orbSyncedAccount, setOrbSyncedAccount] = useState<HostAccountCredits | undefined>(
     undefined,
   );
+  const [redeemedAccount, setRedeemedAccount] = useState<HostAccountCredits | undefined>(undefined);
+  const [resetPhase, setResetPhase] = useState<ResetRedeemPhase>("idle");
+  const [resetFeedback, setResetFeedback] = useState<ResetFeedback | null>(null);
+  const resetKeyRef = useRef<string | null>(null);
+  const resetAbortRef = useRef<AbortController | null>(null);
+  const refreshAbortRef = useRef<AbortController | null>(null);
   const lastSessionSeqRef = useRef(0);
 
   // Publish live session quota changes into the shared store so the floating orb updates in lockstep.
   useEffect(() => {
     setOrbSyncedAccount(undefined);
+    setRedeemedAccount(undefined);
     if (!harnessId) return;
     if (projectedAccount !== undefined) {
       publishSessionLiveQuota({
@@ -609,20 +718,118 @@ export function HostUsageDock({ useProjection, t }: HostUsageDockProps) {
         entry.seq > lastSessionSeqRef.current
       ) {
         setOrbSyncedAccount(entry.accountCredits);
+        setRedeemedAccount(undefined);
       }
     });
   }, [harnessId]);
 
-  const account = orbSyncedAccount ?? projectedAccount;
+  const account = redeemedAccount ?? orbSyncedAccount ?? projectedAccount;
   const indicators = harness?.id === "codex" ? undefined : usage?.composerIndicators;
   const [quotaOpen, setQuotaOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
-    if (!quotaOpen) return;
+    if (!quotaOpen) {
+      setResetPhase("idle");
+      setResetFeedback(null);
+      resetKeyRef.current = null;
+      return;
+    }
     setNowMs(Date.now());
     const timer = window.setInterval(() => setNowMs(Date.now()), 60_000);
     return () => window.clearInterval(timer);
   }, [quotaOpen]);
+  useEffect(
+    () => () => {
+      resetAbortRef.current?.abort();
+      refreshAbortRef.current?.abort();
+    },
+    [],
+  );
+
+  const canRedeemResetCredit =
+    harnessId === "codex" &&
+    account?.resetCredits !== undefined &&
+    account.resetCredits.availableCount > 0;
+
+  const handleRequestConfirm = useCallback(() => {
+    if (!canRedeemResetCredit || resetPhase === "submitting") return;
+    resetKeyRef.current = randomUUID();
+    setResetFeedback(null);
+    setResetPhase("confirming");
+  }, [canRedeemResetCredit, resetPhase]);
+
+  const handleCancelConfirm = useCallback(() => {
+    if (resetPhase === "submitting") return;
+    resetKeyRef.current = null;
+    setResetPhase("idle");
+    setResetFeedback(null);
+  }, [resetPhase]);
+
+  const handleConfirmRedeem = useCallback(() => {
+    if (resetPhase === "submitting") return;
+    const idempotencyKey = resetKeyRef.current ?? randomUUID();
+    resetKeyRef.current = idempotencyKey;
+    setResetPhase("submitting");
+    setResetFeedback(null);
+    const controller = new AbortController();
+    resetAbortRef.current = controller;
+    void opsStripApi
+      .consumeCodexResetCredit(idempotencyKey, controller.signal)
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        resetKeyRef.current = null;
+        setResetPhase("idle");
+        setResetFeedback(resetOutcomeFeedback(result.outcome, t));
+        if (result.accountCredits && result.freshness === "live") {
+          setRedeemedAccount(result.accountCredits);
+          publishSessionLiveQuota({
+            harnessId: "codex",
+            harnessName: harnessName ?? "Codex",
+            accountCredits: result.accountCredits,
+          });
+          lastSessionSeqRef.current = getLiveQuotaEntry("codex")?.seq ?? lastSessionSeqRef.current;
+        } else if (result.accountId) {
+          const refreshController = new AbortController();
+          refreshAbortRef.current?.abort();
+          refreshAbortRef.current = refreshController;
+          void opsStripApi
+            .inspectCodexAccountUsage(result.accountId, refreshController.signal, true)
+            .then((refreshed) => {
+              if (
+                refreshController.signal.aborted ||
+                refreshed.freshness !== "live" ||
+                !refreshed.accountCredits
+              ) {
+                return;
+              }
+              setRedeemedAccount(refreshed.accountCredits);
+              publishSessionLiveQuota({
+                harnessId: "codex",
+                harnessName: harnessName ?? "Codex",
+                accountCredits: refreshed.accountCredits,
+              });
+              lastSessionSeqRef.current =
+                getLiveQuotaEntry("codex")?.seq ?? lastSessionSeqRef.current;
+            })
+            .catch(() => undefined)
+            .finally(() => {
+              if (refreshAbortRef.current === refreshController) {
+                refreshAbortRef.current = null;
+              }
+            });
+        }
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        setResetPhase("confirming");
+        setResetFeedback({ tone: "error", text: resetErrorText(error, t) });
+      })
+      .finally(() => {
+        if (resetAbortRef.current === controller) {
+          resetAbortRef.current = null;
+        }
+      });
+  }, [harnessName, resetPhase, t]);
   const summary = useMemo(() => summaryParts(usage, t), [usage, t]);
   const groups = useMemo(() => usageGroups(usage, t), [usage, t]);
   const quotas = useMemo(() => quotaGroups(usage, account, t, nowMs), [usage, account, t, nowMs]);
@@ -639,6 +846,8 @@ export function HostUsageDock({ useProjection, t }: HostUsageDockProps) {
         <UsagePopover
           stat="codexhost-quota"
           onOpenChange={setQuotaOpen}
+          lockOpen={resetPhase !== "idle" || resetFeedback !== null}
+          disableDismiss={resetPhase === "submitting"}
           panelStyle={{ "--quota-color": quotaColor(primary.remaining ?? 100) } as CSSProperties}
           label={`${t("usage.quota.remaining")}: ${primary.value}`}
           title={t("usage.quota.details")}
@@ -725,7 +934,26 @@ export function HostUsageDock({ useProjection, t }: HostUsageDockProps) {
             </section>
           ))}
           {account?.resetCredits && (
-            <ResetCreditsFooter resetCredits={account.resetCredits} t={t} nowMs={nowMs} />
+            <ResetCreditsFooter
+              resetCredits={account.resetCredits}
+              canRedeem={canRedeemResetCredit}
+              phase={resetPhase}
+              onRequestConfirm={handleRequestConfirm}
+              onCancelConfirm={handleCancelConfirm}
+              onConfirmRedeem={handleConfirmRedeem}
+              t={t}
+              nowMs={nowMs}
+            />
+          )}
+          {resetFeedback && (
+            <div
+              className={css.resetCreditsFeedback}
+              data-tone={resetFeedback.tone}
+              data-reset-credits-feedback=""
+              role="status"
+            >
+              {resetFeedback.text}
+            </div>
           )}
         </UsagePopover>
       )}
@@ -754,6 +982,8 @@ function UsagePopover({
   children,
   panelStyle,
   onOpenChange,
+  lockOpen = false,
+  disableDismiss = false,
 }: {
   stat: string;
   label: string;
@@ -762,12 +992,19 @@ function UsagePopover({
   children: ReactNode;
   panelStyle?: CSSProperties;
   onOpenChange?: (open: boolean) => void;
+  lockOpen?: boolean;
+  disableDismiss?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   useEffect(() => {
     onOpenChange?.(open);
   }, [onOpenChange, open]);
   const pinned = useRef(false);
+  const lockOpenRef = useRef(lockOpen);
+  lockOpenRef.current = lockOpen;
+  useEffect(() => {
+    if (lockOpen && open) pinned.current = true;
+  }, [lockOpen, open]);
   const openTimer = useRef<number | null>(null);
   const closeTimer = useRef<number | null>(null);
   const tapOrigin = useRef<{ x: number; y: number; moved: boolean } | null>(null);
@@ -809,10 +1046,12 @@ function UsagePopover({
   const scheduleClose = useCallback(() => {
     cancelOpen();
     cancelClose();
+    if (lockOpenRef.current) return;
     closeTimer.current = window.setTimeout(() => {
       closeTimer.current = null;
       if (
         !pinned.current &&
+        !lockOpenRef.current &&
         rootRef.current?.matches(":hover") !== true &&
         panelRef.current?.matches(":hover") !== true &&
         !rootRef.current?.contains(document.activeElement)
@@ -821,15 +1060,15 @@ function UsagePopover({
     }, HOVER_CLOSE_DELAY_MS);
   }, [cancelClose, cancelOpen]);
 
-  useDismissOnOutsidePointer(rootRef, open, close, panelRef);
+  useDismissOnOutsidePointer(rootRef, open && !disableDismiss, close, panelRef);
   useEffect(() => {
-    if (!open) return;
+    if (!open || disableDismiss) return;
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key === "Escape") close();
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [close, open]);
+  }, [close, disableDismiss, open]);
   useEffect(
     () => () => {
       if (openTimer.current !== null) window.clearTimeout(openTimer.current);
@@ -886,8 +1125,9 @@ function UsagePopover({
           if (origin?.moved) return;
           cancelOpen();
           cancelClose();
-          if (open && pinned.current) close();
-          else {
+          if (open && pinned.current) {
+            if (!disableDismiss) close();
+          } else {
             pinned.current = true;
             setOpen(true);
           }

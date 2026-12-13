@@ -41,6 +41,7 @@ import {
 import type { OmpPermissionMode } from "./omp-permission-modes.js";
 import { readOmpSessionHistory, verifyOmpSessionCwd } from "./omp-session-file.js";
 import { OmpFrameDecoder } from "./omp-protocol.js";
+import { parseOmpForm, type OmpForm, type OmpFormData } from "./omp-form.js";
 
 export interface OmpSessionState {
   sessionId: string;
@@ -62,9 +63,16 @@ export interface OmpSessionState {
 export type OmpInteractionRequest =
   | {
       requestId: string;
+      method: "form";
+      form: OmpForm;
+      timeoutMs?: number;
+    }
+  | {
+      requestId: string;
       method: "select";
       title: string;
       options: string[];
+      approval?: boolean;
       optionDetails?: Array<{ description?: string }>;
       timeoutMs?: number;
     }
@@ -92,6 +100,7 @@ export type OmpInteractionRequest =
 
 export type OmpInteractionResponse =
   | { requestId: string; cancelled: true }
+  | { requestId: string; data: OmpFormData }
   | { requestId: string; value: string }
   | { requestId: string; confirmed: boolean };
 
@@ -278,10 +287,10 @@ interface ActiveTurn {
   onEvent(event: OmpTurnEvent): void;
   resolve(value: OmpTurnResult): void;
   reject(error: Error): void;
-  failure: Error | null;
+  failure: Error | "aborted" | null;
   sawTool: boolean;
   tools: Map<string, string>;
-  interactions: Map<string, { request: OmpInteractionRequest; timeout: NodeJS.Timeout | null }>;
+  interactions: Map<string, { request: OmpInteractionRequest; timeout?: NodeJS.Timeout }>;
   settlement: "pending" | "confirming" | "confirmed";
   settledNotice: boolean;
   settlementRecheck: NodeJS.Timeout | null;
@@ -514,14 +523,13 @@ function assistantReasoning(value: unknown): string | null {
     .join("");
 }
 
-function assistantFailure(value: unknown): Error | null | undefined {
+function assistantFailure(value: unknown): ActiveTurn["failure"] | undefined {
   if (!isRecord(value) || value.role !== "assistant") return undefined;
-  if (value.stopReason !== "error" && value.stopReason !== "aborted") return null;
-  const fallback =
-    value.stopReason === "aborted"
-      ? "Omp assistant message was aborted"
-      : "Omp assistant message failed";
-  return new Error(nonBlankString(value.errorMessage) ? value.errorMessage : fallback);
+  if (value.stopReason === "aborted") return "aborted";
+  if (value.stopReason !== "error") return null;
+  return new Error(
+    nonBlankString(value.errorMessage) ? value.errorMessage : "Omp assistant message failed",
+  );
 }
 
 /** Signals the whole process tree; on Windows this also reaches OMP behind a `.cmd` shim. */
@@ -1213,30 +1221,23 @@ export class OmpRpcSession {
     if (!active || !pending || this.#closed || this.#failed) {
       throw new Error("Omp RPC interaction is not pending");
     }
-    if ("value" in response && !["select", "input", "editor"].includes(pending.request.method)) {
+    const { method } = pending.request;
+    if (
+      ("value" in response && !["select", "input", "editor"].includes(method)) ||
+      ("confirmed" in response && method !== "confirm") ||
+      ("data" in response && method !== "form")
+    ) {
       throw new Error("Omp RPC interaction response type does not match the request");
     }
-    if ("confirmed" in response && pending.request.method !== "confirm") {
-      throw new Error("Omp RPC confirmation does not match the request");
-    }
-    const frame =
-      "cancelled" in response
-        ? {
-            type: "extension_ui_response",
-            id: response.requestId,
-            cancelled: true,
-            ...(reason === "expired" ? { timedOut: true } : {}),
-          }
-        : "confirmed" in response
-          ? { type: "extension_ui_response", id: response.requestId, confirmed: response.confirmed }
-          : { type: "extension_ui_response", id: response.requestId, value: response.value };
-    if (!active.interactions.delete(response.requestId)) {
-      throw new Error("Omp RPC interaction is not pending");
-    }
-    if (pending.timeout) clearTimeout(pending.timeout);
-    active.onEvent({ type: "interaction.closed", requestId: response.requestId, reason });
+    this.#closeInteraction(active, response.requestId, reason);
+    const { requestId, ...answer } = response;
     try {
-      await this.#write(frame);
+      await this.#write({
+        type: "extension_ui_response",
+        id: requestId,
+        ...answer,
+        ...(reason === "expired" ? { timedOut: true } : {}),
+      });
     } catch (error) {
       const fault = new OmpRpcFaultError(
         "protocolError",
@@ -1775,14 +1776,20 @@ export class OmpRpcSession {
   }
 
   #isBlockingInteraction(value: Record<string, unknown>): boolean {
-    return ["select", "confirm", "input", "editor"].includes(String(value.method));
+    return ["select", "confirm", "input", "editor", "form"].includes(String(value.method));
   }
 
   #startInteraction(active: ActiveTurn, value: Record<string, unknown>): void {
+    if (value.method === "cancel") {
+      // OMP already settled this dialog. Acknowledge locally, never echo a second answer.
+      if (nonBlankString(value.targetId))
+        this.#closeInteraction(active, value.targetId, "cancelled");
+      return;
+    }
     if (!this.#isBlockingInteraction(value)) return;
     const requestId = value.id;
     const method = value.method;
-    const title = value.title;
+    const title = method === "form" ? "OMP" : value.title;
     const timeoutMs = value.timeout;
     if (
       typeof requestId !== "string" ||
@@ -1801,8 +1808,26 @@ export class OmpRpcSession {
     }
 
     let request: OmpInteractionRequest;
-    if (method === "select") {
+    if (method === "form") {
+      if (!nonBlankString(value.html)) {
+        throw new OmpRpcFaultError("protocolError", "Omp RPC form request has no HTML");
+      }
+      const form = parseOmpForm(value.html);
+      if (!form) {
+        void this.#write({ type: "extension_ui_response", id: requestId, cancelled: true }).catch(
+          (error) => this.#fail(new OmpRpcFaultError("processExited", message(error))),
+        );
+        return;
+      }
+      request = {
+        requestId,
+        method,
+        form,
+        ...(typeof timeoutMs === "number" ? { timeoutMs } : {}),
+      };
+    } else if (method === "select") {
       if (
+        (value.approval !== undefined && typeof value.approval !== "boolean") ||
         !Array.isArray(value.options) ||
         value.options.length === 0 ||
         !value.options.every(
@@ -1835,6 +1860,7 @@ export class OmpRpcSession {
         method,
         title,
         options: [...value.options],
+        ...(typeof value.approval === "boolean" ? { approval: value.approval } : {}),
         ...(optionDetails ? { optionDetails } : {}),
         ...(typeof timeoutMs === "number" ? { timeoutMs } : {}),
       };
@@ -1873,7 +1899,7 @@ export class OmpRpcSession {
       };
     }
 
-    const pending = { request, timeout: null as NodeJS.Timeout | null };
+    const pending: { request: OmpInteractionRequest; timeout?: NodeJS.Timeout } = { request };
     if (request.timeoutMs !== undefined) {
       pending.timeout = setTimeout(() => {
         if (this.#activeTurn !== active || !active.interactions.has(requestId)) return;
@@ -2210,10 +2236,8 @@ export class OmpRpcSession {
     active.cancellationTimeout = null;
     if (active.cancellationRecheck) clearTimeout(active.cancellationRecheck);
     active.cancellationRecheck = null;
-    this.#closeInteractions(
-      active,
-      active.cancellation === "accepted" ? "cancelled" : "superseded",
-    );
+    const cancelled = active.cancellation === "accepted" || active.failure === "aborted";
+    this.#closeInteractions(active, cancelled ? "cancelled" : "superseded");
     if (active.tools.size > 0) {
       this.#fail(
         new OmpRpcFaultError("protocolError", "Omp RPC settled with active Tool executions"),
@@ -2226,11 +2250,11 @@ export class OmpRpcSession {
         text: active.text,
         agentInvoked: false,
         ...active.localResult,
-        cancelled: active.localResult.cancelled || active.cancellation === "accepted",
+        cancelled: active.localResult.cancelled || cancelled,
       });
-    } else if (active.cancellation === "accepted") {
+    } else if (cancelled) {
       active.resolve({ text: active.text, cancelled: true, agentInvoked: true });
-    } else if (active.failure) {
+    } else if (active.failure instanceof Error) {
       active.reject(active.failure);
     } else if (active.text.trim().length === 0 && !active.sawTool) {
       active.reject(new Error("Omp RPC settled without displayable output"));
@@ -2261,6 +2285,8 @@ export class OmpRpcSession {
     const failure = assistantFailure(value);
     const cacheHitRatePercent = optionalOmpCacheHitRatePercent(value);
     if (finalText === null || finalReasoning === null || failure === undefined) return;
+    // A terminal abort can have the same empty content as the preceding tool call.
+    active.failure = failure;
     if (
       active.assistantMessageId === null &&
       finalText === active.lastFinalizedMessageText &&
@@ -2271,7 +2297,6 @@ export class OmpRpcSession {
       return;
     }
 
-    active.failure = failure;
     this.#latestCacheHitRatePercent = cacheHitRatePercent;
     const messageId = this.#ensureAssistantMessage(active, value);
     if (!active.sawStreamedMessageReasoning && finalReasoning.length > 0) {
@@ -2383,12 +2408,20 @@ export class OmpRpcSession {
     this.#options.onFault?.(finalFault);
   }
 
-  #closeInteractions(active: ActiveTurn, reason: "cancelled" | "expired" | "superseded"): void {
-    for (const [requestId, pending] of active.interactions) {
-      active.interactions.delete(requestId);
-      if (pending.timeout) clearTimeout(pending.timeout);
-      active.onEvent({ type: "interaction.closed", requestId, reason });
-    }
+  #closeInteraction(
+    active: ActiveTurn,
+    requestId: string,
+    reason: "responded" | "cancelled" | "expired" | "superseded",
+  ): void {
+    const pending = active.interactions.get(requestId);
+    if (!pending) return;
+    active.interactions.delete(requestId);
+    clearTimeout(pending.timeout);
+    active.onEvent({ type: "interaction.closed", requestId, reason });
+  }
+
+  #closeInteractions(active: ActiveTurn, reason: "cancelled" | "superseded"): void {
+    for (const id of active.interactions.keys()) this.#closeInteraction(active, id, reason);
   }
 
   #rejectActiveTurn(error: Error): void {

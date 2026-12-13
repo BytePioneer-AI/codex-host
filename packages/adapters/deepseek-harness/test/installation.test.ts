@@ -63,14 +63,14 @@ describe("DeepSeek installation", () => {
     mocks.npm.mockResolvedValue({ canUpdate: true, update: mocks.update });
     expect(await installation("check")).toMatchObject({
       latestVersion: "0.2.3",
-      latestVerifiedVersion: "0.2.2-rc.2",
+      latestVerifiedVersion: "0.3.0-rc.1",
     });
     await expect(installation("update")).resolves.toMatchObject({ confirmationRequired: true });
     mocks.fetch.mockResolvedValue(JSON.stringify({ version: "0.2.4" }));
     await expect(installation("update", "0.2.3")).resolves.toMatchObject({
       currentVersion: "0.2.0-rc.2",
       latestVersion: "0.2.4",
-      latestVerifiedVersion: "0.2.2-rc.2",
+      latestVerifiedVersion: "0.3.0-rc.1",
       confirmationRequired: true,
     });
     expect(mocks.update).not.toHaveBeenCalled();

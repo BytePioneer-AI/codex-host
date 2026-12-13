@@ -21,7 +21,7 @@ import { modelCatalog, normalizeStoredCopilotModelRef, readModels } from "./conf
 import { bounded, failure, nativeError, CopilotOperationError } from "./errors.js";
 import { forkBoundary, readPersistedEvents, rootMessages } from "./history.js";
 import { copilotId, sessionIdFromRef, sessionRef, sessionIsUnattended } from "./refs.js";
-import { CopilotHarnessSession, copilotCapabilities } from "./session.js";
+import { COPILOT_COMMAND_CATALOG, CopilotHarnessSession, copilotCapabilities } from "./session.js";
 import { projectHistory } from "./projection.js";
 import { CopilotAccount } from "./account.js";
 import { CopilotAuthController, type CopilotAuthDependencies } from "./auth.js";
@@ -64,6 +64,7 @@ export class CopilotAdapter implements HarnessAdapter {
   readonly normalizeStoredModelRef = normalizeStoredCopilotModelRef;
   readonly harnessId = copilotId;
   readonly auth: CopilotAuthController;
+  readonly commandCatalog = COPILOT_COMMAND_CATALOG;
   private readonly sessions = new Map<string, CopilotHarnessSession>();
   private readonly clients = new Set<CopilotClient>();
   private readonly inspections = new Map<string, HarnessInspection>();
@@ -71,11 +72,13 @@ export class CopilotAdapter implements HarnessAdapter {
   private readonly inspectionTasks = new Set<Promise<HarnessInspection>>();
   private closed = false;
   private readonly account: CopilotAccount;
+  private readonly hasAuthSlots: boolean;
 
   constructor(
     private readonly environment: NodeJS.ProcessEnv,
     options?: CopilotAdapterOptions,
   ) {
+    this.hasAuthSlots = Boolean(options?.authSlotsDir);
     this.auth = new CopilotAuthController({
       baseEnvironment: environment,
       authSlotsDir: options?.authSlotsDir,
@@ -92,14 +95,14 @@ export class CopilotAdapter implements HarnessAdapter {
   }
 
   async inspectAccount() {
-    await this.auth.ensureEnvironmentLoaded();
+    if (this.hasAuthSlots) await this.auth.ensureEnvironmentLoaded();
     return this.account.inspect();
   }
   credits() {
     return this.account.credits();
   }
   async refreshCredits() {
-    await this.auth.ensureEnvironmentLoaded();
+    if (this.hasAuthSlots) await this.auth.ensureEnvironmentLoaded();
     return (await this.account.refresh())?.credits ?? null;
   }
 
@@ -141,7 +144,9 @@ export class CopilotAdapter implements HarnessAdapter {
     let result: HarnessInspection;
     let stage = "inspect.start";
     try {
-      const effectiveEnvironment = await this.auth.ensureEnvironmentLoaded();
+      const effectiveEnvironment = this.hasAuthSlots
+        ? await this.auth.ensureEnvironmentLoaded()
+        : this.environment;
       client = createCopilotClient({ cwd, environment: effectiveEnvironment });
       this.clients.add(client);
       await bounded(client.start());
@@ -232,7 +237,9 @@ export class CopilotAdapter implements HarnessAdapter {
       }
       if (!cwdStats.isDirectory())
         return failure("invalidRequest", "Copilot cwd must be a directory.");
-      const effectiveEnvironment = await this.auth.ensureEnvironmentLoaded();
+      const effectiveEnvironment = this.hasAuthSlots
+        ? await this.auth.ensureEnvironmentLoaded()
+        : this.environment;
       resolveCopilotExecutable({
         environment: copilotEnvironment(effectiveEnvironment, input.environment),
       });

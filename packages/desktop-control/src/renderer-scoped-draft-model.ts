@@ -94,8 +94,11 @@ function inlinedModelContext(
   if (defaultIndex === -1 || !(defaultIndex < callbackIndex && callbackIndex < resultIndex))
     return null;
 
-  const defaultDepIndex = row.indexOf(defaultCallback, defaultIndex + 1);
-  if (defaultDepIndex === -1 || defaultDepIndex >= callbackIndex) return null;
+  // Desktop 26.1209 also captures the default setter when saving the catalog default.
+  // Only the last capture before the draft setter belongs to its dependency block.
+  const defaultDepIndex = row.lastIndexOf(defaultCallback, callbackIndex - 1);
+  if (defaultDepIndex <= defaultIndex) return null;
+  const previousDefaultIndex = row.lastIndexOf(defaultCallback, defaultDepIndex - 1);
 
   const stores = row
     .slice(callbackIndex + 1, resultIndex)
@@ -104,7 +107,10 @@ function inlinedModelContext(
   const [store] = stores;
 
   const storeInDefaultIndex = row.lastIndexOf(store, defaultIndex - 1);
-  if (storeInDefaultIndex === -1 || !row.slice(defaultIndex + 1, defaultDepIndex).includes(store))
+  if (
+    storeInDefaultIndex === -1 ||
+    !row.slice(previousDefaultIndex + 1, defaultDepIndex).includes(store)
+  )
     return null;
 
   // Cross-check the account-preference boolean captured by both the default

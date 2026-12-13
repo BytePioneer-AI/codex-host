@@ -9,6 +9,23 @@ export interface RecentVisit {
   readonly lastVisitedAt: number;
 }
 
+interface RecentVisitReplacement {
+  readonly sourceId: SessionId;
+  readonly visit: RecentVisit;
+}
+
+export function replaceRecentVisit(
+  entries: readonly RecentVisit[],
+  { sourceId, visit }: RecentVisitReplacement,
+): RecentVisit[] {
+  const anchor = entries.some((entry) => entry.sessionId === sourceId) ? sourceId : visit.sessionId;
+  const replaced = entries.flatMap((entry) =>
+    entry.sessionId === anchor ? [visit] : entry.sessionId === visit.sessionId ? [] : [entry],
+  );
+  if (!replaced.includes(visit)) replaced.push(visit);
+  return replaced;
+}
+
 const CACHE_KEY = "codexhost.web.session-tabs.v2:local";
 const PREVIOUS_CACHE_KEY = "codexhost.web.session-tabs.v1:local";
 const LEGACY_CACHE_KEY = "codexhost.web.recent-visits.v1:local";
@@ -107,10 +124,15 @@ export class RecentVisitCache {
   }
 
   /** Preserve stored order; update existing identities in place and append only explicit new opens. */
-  update(visits: readonly RecentVisit[], remove?: (entry: RecentVisit) => boolean): void {
+  update(
+    visits: readonly RecentVisit[],
+    remove?: (entry: RecentVisit) => boolean,
+    replacement?: RecentVisitReplacement,
+  ): void {
     if (!this.enabled) return;
     try {
-      const entries = this.latest().filter((entry) => remove?.(entry) !== true);
+      const latest = this.latest().filter((entry) => remove?.(entry) !== true);
+      const entries = replacement ? replaceRecentVisit(latest, replacement) : latest;
       const positions = new Map(entries.map((entry, index) => [entry.sessionId, index]));
       for (const entry of visits) {
         if (remove?.(entry) === true) continue;

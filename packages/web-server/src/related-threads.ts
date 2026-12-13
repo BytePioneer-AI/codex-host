@@ -810,6 +810,29 @@ export class RelatedThreadsService {
     return thread;
   }
 
+  async resolveVisibleLocalParent(hostId: string, id: string): Promise<string> {
+    this.assertOnline();
+    this.assertLocalHost(hostId, id);
+    const parentId = this.resolveAlias(id);
+    this.assertLocalHost(hostId, parentId);
+    if (
+      [id, parentId].some(
+        (value) =>
+          !value ||
+          value.trim() !== value ||
+          value.startsWith("client:") ||
+          value.startsWith("peer:"),
+      )
+    ) {
+      throw new RpcError("related-thread/invalid-request", "Expected a local parent Thread.");
+    }
+    const epoch = this.epoch;
+    await this.verifyVisibleParent(parentId);
+    this.assertOnline();
+    this.assertEpochUnchanged(epoch, "verifying parent visibility");
+    return parentId;
+  }
+
   /**
    * Verify that `parentId` actually exists on this Host and qualifies as a visible main-view
    * conversation (not archived, not ephemeral, not a subagent, not an attached Side Chat).

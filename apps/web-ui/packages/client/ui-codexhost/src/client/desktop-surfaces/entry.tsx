@@ -64,13 +64,11 @@ import type {
   DesktopSurfacesRuntime,
 } from "./types.ts";
 import css from "./DesktopSurfaces.module.css";
+import { hasOpenOverlay, OVERLAY_SELECTOR } from "./open-overlay.ts";
 
 declare const __DESKTOP_SURFACES_CSS__: string;
 
 const GROUP_PANEL_ID = "codexhost-group-chat";
-// Open dialogs, menus, and popovers own Escape; a page-level Escape must wait until they close.
-const OVERLAY_SELECTOR =
-  'dialog[open], [role="dialog"][aria-modal="true"], [role="menu"], [data-menu-popup]';
 
 function createTranslator<K extends string>(
   enTable: Readonly<Record<K, string>>,
@@ -492,7 +490,7 @@ function DesktopRolesApp({
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
       const root = shell.getRootNode() as ParentNode;
-      if (root.querySelector(OVERLAY_SELECTOR) || doc.querySelector(OVERLAY_SELECTOR)) return;
+      if (hasOpenOverlay(root, doc)) return;
       event.preventDefault();
       adapter.onClose?.();
     };

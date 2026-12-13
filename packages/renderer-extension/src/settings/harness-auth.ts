@@ -228,6 +228,8 @@ export function mountHarnessAuthPanel(
   let copiedCode: string | null = null;
   let copiedTimer: ReturnType<typeof setTimeout> | undefined;
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
+  let stateEpoch = 0;
+  let activeRefreshEpoch = 0;
   let disposed = false;
 
   // Local to the mounted form; secret entries are wiped immediately on submit, cancel, or dispose.
@@ -353,6 +355,58 @@ export function mountHarnessAuthPanel(
     }, LOGIN_POLL_MS);
   };
 
+  const extractStatusError = (next: HarnessAuthStatus): string | null => {
+    if (next.activeLogin?.state === "failed") {
+      return next.activeLogin.error ?? next.error ?? messages.loginFailedFallback;
+    }
+    return next.error ?? null;
+  };
+
+  const isLoginCompleted = (next: HarnessAuthStatus, prevFingerprint: string): boolean =>
+    next.activeLogin?.state === "succeeded" ||
+    (!next.activeLogin &&
+      (authFingerprint(next) !== prevFingerprint ||
+        (next.authenticated && prevFingerprint === "")));
+
+  const statusRenderFingerprint = (current: HarnessAuthStatus | null): string => {
+    if (!current) return "";
+    return JSON.stringify({
+      mode: current.mode,
+      authenticated: current.authenticated,
+      activeAccountId: current.activeAccountId ?? null,
+      externalAppName: current.externalAppName ?? null,
+      error: current.error ?? null,
+      accounts: current.accounts,
+      methods: current.methods,
+      activeLogin: current.activeLogin ?? null,
+    });
+  };
+
+  const hasActiveSecretFormInput = (): boolean => {
+    const form = body.querySelector<HTMLFormElement>("form[data-harness-auth-method]");
+    if (!form) return false;
+    for (const input of secretInputElements) {
+      if (form.contains(input) && input.value.length > 0) return true;
+    }
+    const rootNode = section.getRootNode() as Document | ShadowRoot;
+    const activeEl = rootNode.activeElement;
+    return Boolean(activeEl && form.contains(activeEl as Node));
+  };
+
+  const renderChrome = (): boolean => {
+    const client = getClient();
+    if (!client?.harnessAuth || cache.unavailable) {
+      section.hidden = true;
+      return false;
+    }
+    section.hidden = false;
+    if (status) section.dataset.harnessAuthMode = status.mode;
+    else delete section.dataset.harnessAuthMode;
+    renderStatusPill();
+    renderHeaderActions();
+    return true;
+  };
+
   const pollLoginStatus = async (loginId: string): Promise<void> => {
     if (disposed || signal.aborted) return;
     const client = getClient();
@@ -360,6 +414,7 @@ export function mountHarnessAuthPanel(
       schedulePollIfNeeded();
       return;
     }
+    const epoch = stateEpoch;
     const prevFingerprint = authFingerprint(status);
     try {
       const next = await client.harnessAuth({
@@ -367,28 +422,24 @@ export function mountHarnessAuthPanel(
         action: "loginStatus",
         loginId,
       });
-      if (disposed || signal.aborted) return;
+      if (disposed || signal.aborted || epoch !== stateEpoch) return;
       applyStatus(next);
-      if (next.activeLogin?.state === "failed") {
-        transientError = next.activeLogin.error ?? next.error ?? messages.loginFailedFallback;
-      } else if (next.error) {
-        transientError = next.error;
-      } else {
-        transientError = null;
+      transientError = extractStatusError(next);
+      const completed = isLoginCompleted(next, prevFingerprint);
+      if (completed) {
+        cache.addingAccount = false;
+        cache.addAsNewSlot = false;
       }
-      const completed =
-        next.activeLogin?.state === "succeeded" ||
-        (!next.activeLogin &&
-          (authFingerprint(next) !== prevFingerprint ||
-            (next.authenticated && prevFingerprint === "")));
       render();
       if (completed) {
         options.onAuthChanged?.(next);
-        if (next.authenticated) options.onLoginSuccess?.(next);
+        if (next.authenticated && !disposed && !signal.aborted) {
+          options.onLoginSuccess?.(next);
+        }
       }
       schedulePollIfNeeded();
     } catch (error) {
-      if (disposed || signal.aborted) return;
+      if (disposed || signal.aborted || epoch !== stateEpoch) return;
       if (isHarnessAuthUnavailableError(error)) {
         markUnavailable();
         return;
@@ -405,6 +456,9 @@ export function mountHarnessAuthPanel(
     const client = getClient();
     if (!client?.harnessAuth || busyAction !== null || disposed || signal.aborted) return;
     stopPolling();
+    const epoch = ++stateEpoch;
+    activeRefreshEpoch = 0;
+    loading = false;
     busyAction = actionKey;
     transientError = null;
     confirmRemoveAccountId = null;
@@ -412,13 +466,9 @@ export function mountHarnessAuthPanel(
     render();
     try {
       const next = await client.harnessAuth(params);
-      if (disposed || signal.aborted) return;
+      if (disposed || signal.aborted || epoch !== stateEpoch) return;
       applyStatus(next);
-      if (next.activeLogin?.state === "failed") {
-        transientError = next.activeLogin.error ?? next.error ?? messages.loginFailedFallback;
-      } else {
-        transientError = next.error ?? null;
-      }
+      transientError = extractStatusError(next);
       if (opts.closeAddPanel && !isLoginPending(next.activeLogin) && !transientError) {
         cache.addingAccount = false;
         cache.addAsNewSlot = false;
@@ -431,21 +481,25 @@ export function mountHarnessAuthPanel(
       if (changed && !isLoginPending(next.activeLogin)) {
         options.onAuthChanged?.(next);
         if (params.action === "loginStart" || params.action === "loginSubmit") {
-          if (!transientError && next.authenticated) options.onLoginSuccess?.(next);
+          if (!transientError && next.authenticated && !disposed && !signal.aborted) {
+            options.onLoginSuccess?.(next);
+          }
         }
       }
     } catch (error) {
-      if (disposed || signal.aborted) return;
+      if (disposed || signal.aborted || epoch !== stateEpoch) return;
       if (isHarnessAuthUnavailableError(error)) {
         markUnavailable();
         return;
       }
       transientError = errorMessage(error, messages.errorFallback);
     } finally {
-      busyAction = null;
-      if (!disposed && !signal.aborted) {
-        render();
-        schedulePollIfNeeded();
+      if (epoch === stateEpoch) {
+        busyAction = null;
+        if (!disposed && !signal.aborted) {
+          render();
+          schedulePollIfNeeded();
+        }
       }
     }
   };
@@ -461,13 +515,28 @@ export function mountHarnessAuthPanel(
       return;
     }
     if (loading || busyAction !== null || disposed || signal.aborted) return;
+    stopPolling();
+    const epoch = ++stateEpoch;
+    activeRefreshEpoch = epoch;
     loading = true;
-    transientError = null;
+    const prevError = transientError;
     const prevFingerprint = authFingerprint(status);
-    render();
+    const prevStatusFingerprint = statusRenderFingerprint(status);
+    const preserveFormOnStart = status !== null && prevError === null && hasActiveSecretFormInput();
+    transientError = null;
+    if (preserveFormOnStart) {
+      renderChrome();
+    } else {
+      render();
+    }
+    let unchanged = false;
+    let notifyAuthChanged: HarnessAuthStatus | null = null;
+    let notifyLoginSuccess: HarnessAuthStatus | null = null;
     try {
       const activeLoginId =
-        !force && isLoginPending(status?.activeLogin) ? cache.activeLoginId : null;
+        !force && isLoginPending(status?.activeLogin)
+          ? (cache.activeLoginId ?? status?.activeLogin?.loginId ?? null)
+          : null;
       const next = activeLoginId
         ? await client.harnessAuth({ harnessId, action: "loginStatus", loginId: activeLoginId })
         : await client.harnessAuth({
@@ -475,23 +544,50 @@ export function mountHarnessAuthPanel(
             action: "status",
             ...(force ? { refresh: true } : {}),
           });
-      if (disposed || signal.aborted) return;
+      if (disposed || signal.aborted || epoch !== stateEpoch) return;
       applyStatus(next);
-      transientError = next.error ?? null;
-      if (force && (next.mode === "external-app" || authFingerprint(next) !== prevFingerprint)) {
-        options.onAuthChanged?.(next);
+      transientError = extractStatusError(next);
+      const completed = Boolean(activeLoginId) && isLoginCompleted(next, prevFingerprint);
+      if (completed) {
+        cache.addingAccount = false;
+        cache.addAsNewSlot = false;
+      }
+      unchanged =
+        prevStatusFingerprint !== "" &&
+        statusRenderFingerprint(next) === prevStatusFingerprint &&
+        transientError === null &&
+        prevError === null;
+      if (completed) {
+        notifyAuthChanged = next;
+        if (next.authenticated) notifyLoginSuccess = next;
+      } else if (
+        force &&
+        (next.mode === "external-app" || authFingerprint(next) !== prevFingerprint)
+      ) {
+        notifyAuthChanged = next;
       }
     } catch (error) {
-      if (disposed || signal.aborted) return;
+      if (disposed || signal.aborted || epoch !== stateEpoch) return;
       if (isHarnessAuthUnavailableError(error)) {
         markUnavailable();
         return;
       }
       transientError = errorMessage(error, messages.errorFallback);
     } finally {
-      loading = false;
-      if (!disposed && !signal.aborted) {
-        render();
+      if (activeRefreshEpoch === epoch) {
+        loading = false;
+        activeRefreshEpoch = 0;
+      }
+      if (!disposed && !signal.aborted && epoch === stateEpoch) {
+        if (unchanged && hasActiveSecretFormInput()) {
+          renderChrome();
+        } else {
+          render();
+        }
+        if (notifyAuthChanged) options.onAuthChanged?.(notifyAuthChanged);
+        if (notifyLoginSuccess && !disposed && !signal.aborted) {
+          options.onLoginSuccess?.(notifyLoginSuccess);
+        }
         schedulePollIfNeeded();
       }
     }
@@ -1358,12 +1454,6 @@ export function mountHarnessAuthPanel(
   };
 
   const render = (): void => {
-    const client = getClient();
-    if (!client?.harnessAuth || cache.unavailable) {
-      section.hidden = true;
-      return;
-    }
-
     // Preserve callback input focus & caret across 1.5s background polling renders.
     const rootNode = section.getRootNode() as Document | ShadowRoot;
     const activeEl = rootNode.activeElement;
@@ -1374,12 +1464,7 @@ export function mountHarnessAuthPanel(
         ? { start: activeEl.selectionStart, end: activeEl.selectionEnd }
         : null;
 
-    section.hidden = false;
-    if (status) section.dataset.harnessAuthMode = status.mode;
-    else delete section.dataset.harnessAuthMode;
-
-    renderStatusPill();
-    renderHeaderActions();
+    if (!renderChrome()) return;
     secretInputElements.clear();
     body.replaceChildren();
 
@@ -1444,6 +1529,9 @@ export function mountHarnessAuthPanel(
   const dispose = (): void => {
     if (disposed) return;
     disposed = true;
+    stateEpoch += 1;
+    activeRefreshEpoch = 0;
+    loading = false;
     stopPolling();
     if (copiedTimer !== undefined) {
       clearTimeout(copiedTimer);

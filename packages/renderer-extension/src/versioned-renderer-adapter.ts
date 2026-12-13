@@ -991,11 +991,6 @@ export function installCurrentRendererAdapter(): {
       if (!client.harnessAuth) throw new Error("Harness authentication is unavailable");
       return client.harnessAuth(params);
     },
-    hermesSolstice: (params: Parameters<NonNullable<RendererModelClient["hermesSolstice"]>>[0]) => {
-      const client = settingsModelClient();
-      if (!client.hermesSolstice) throw new Error("Hermes Solstice is unavailable");
-      return client.hermesSolstice(params);
-    },
     installation: (input: Parameters<NonNullable<RendererModelClient["installation"]>>[0]) => {
       const client = settingsModelClient();
       if (!client.installation) throw new Error("Harness installation is unavailable");

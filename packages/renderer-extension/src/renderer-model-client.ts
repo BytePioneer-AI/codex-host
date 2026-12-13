@@ -268,19 +268,14 @@ import {
   HARNESS_ACCOUNTS_CHANGED_METHOD,
   HARNESS_AUTH_METHOD,
   HARNESS_AUTH_MUTATION_TIMEOUT_MS,
-  HERMES_SOLSTICE_METHOD,
   harnessAccountsChangedSchema,
   harnessAuthParamsSchema,
   harnessAuthStatusSchema,
-  hermesSolsticeParamsSchema,
-  hermesSolsticeStatusSchema,
   type CredentialImportsRequest,
   type CredentialImportsResult,
   type HarnessAccountsChanged,
   type HarnessAuthParams,
   type HarnessAuthStatus,
-  type HermesSolsticeParams,
-  type HermesSolsticeStatus,
 } from "@codexhost/shared-contracts";
 
 export { HARNESS_ACCOUNTS_CHANGED_METHOD };
@@ -516,7 +511,6 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
     targetHarnessId?: string,
   ): Promise<CredentialImportsResult>;
   harnessAuth?(params: HarnessAuthParams): Promise<HarnessAuthStatus>;
-  hermesSolstice?(params: HermesSolsticeParams): Promise<HermesSolsticeStatus>;
   listCodexAccounts(): Promise<CodexAccountListResult>;
   refreshCodexAccounts(): Promise<CodexAccountListResult>;
   subscribeCodexAccounts?(listener: (state: CodexAccountChanged) => void): () => void;
@@ -1447,11 +1441,6 @@ export function createRendererModelClient(
             timeoutMs: HARNESS_AUTH_MUTATION_TIMEOUT_MS,
           });
       return harnessAuthStatusSchema.parse(result);
-    },
-    async hermesSolstice(params: HermesSolsticeParams): Promise<HermesSolsticeStatus> {
-      return hermesSolsticeStatusSchema.parse(
-        await manager.sendRequest(HERMES_SOLSTICE_METHOD, hermesSolsticeParamsSchema.parse(params)),
-      );
     },
     async listHarnessAccounts(
       input: HarnessAccountListParams = {},

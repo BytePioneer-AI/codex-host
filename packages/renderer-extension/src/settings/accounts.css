@@ -2206,15 +2206,23 @@
   }
 
   .settings-account-slot .settings-account-row__grid {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "person actions"
+      "quota quota";
+    padding: 8px 12px 9px;
+  }
+
+  .settings-account-slot .settings-account-row__actions[aria-hidden="true"] {
+    display: none;
+  }
+
+  .settings-account-slot
+    .settings-account-row__grid:has(> .settings-account-row__actions[aria-hidden="true"]) {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas:
       "person"
       "quota";
-    padding: 8px 12px 9px;
-  }
-
-  .settings-account-slot .settings-account-row__actions {
-    display: none;
   }
 
   .settings-account-slot__person,
@@ -2311,7 +2319,8 @@
   }
 
   .settings-account-refresh-slot-btn,
-  .settings-account-remove-btn {
+  .settings-account-remove-btn,
+  .settings-account-probe-btn {
     width: 32px;
     height: 32px;
     opacity: 1;

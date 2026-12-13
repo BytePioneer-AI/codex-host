@@ -704,7 +704,6 @@ describe("Renderer fixed Model request client", () => {
       "handoffThread",
       "harnessAuth",
       "hasDesktopThread",
-      "hermesSolstice",
       "importHarnessSession",
       "inspectCodexAccountUsage",
       "inspectCodexStatus",

@@ -303,6 +303,7 @@ function buildProbeToggleButton(
   btn.type = "button";
   btn.className = "settings-account-probe-btn";
   btn.dataset.accountsProbeToggle = input.probeKey;
+  btn.dataset.accountFocus = `probe:${input.probeKey}`;
   btn.dataset.paused = String(input.paused);
   btn.setAttribute("aria-pressed", String(input.paused));
   const label = input.paused

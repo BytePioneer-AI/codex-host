@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   HARNESS_AUTH_METHOD,
@@ -13,12 +15,16 @@ import { createAccountsSettingsPage } from "../src/settings/accounts-page.js";
 import {
   clearAccountsPageSnapshot,
   clearPausedAccountProbes,
+  readAccountsPageSnapshot,
+  writeAccountsPageSnapshot,
 } from "../src/settings/accounts-cache.js";
 import { createConnectionsSettingsPage } from "../src/settings/connections-page.js";
 import { harnessAuthChinese, harnessAuthEnglish } from "../src/settings/harness-auth-messages.js";
 import {
   mountHarnessAuthAccountsSection,
   mountHarnessAuthPanel,
+  readHarnessAuthCachedStatus,
+  writeHarnessAuthCachedStatus,
 } from "../src/settings/harness-auth.js";
 import { rendererSettingsMessages } from "../src/settings/localization.js";
 
@@ -1153,8 +1159,7 @@ describe("Harness Auth client bridge and unified UI", () => {
         expect(content.textContent).toContain(`${id} profile`);
       }
 
-      // Standalone Hermes Solstice card is removed; Pi secondary section starts collapsed.
-      expect(content.querySelector('[data-hermes-solstice-toggle="true"]')).toBeNull();
+      // Pi secondary section starts collapsed.
       const piToggle = content.querySelector<HTMLButtonElement>(".settings-pi-accounts__fold");
       expect(piToggle?.getAttribute("aria-expanded")).toBe("false");
 
@@ -1811,6 +1816,620 @@ describe("Harness Auth client bridge and unified UI", () => {
 
     clearAccountsPageSnapshot(doc);
     clearPausedAccountProbes(doc);
+    cleanup?.();
+    controller.abort();
+  });
+
+  it("ignores stale refresh and loginStatus poll replies after mutations and preserves active secret-form typing", async () => {
+    vi.useFakeTimers();
+    const doc = makeDoc("harness-auth-race-guards");
+    const root = doc.createElement("div");
+    doc.body.append(root);
+    const controller = new AbortController();
+
+    const signedOutDeviceStatus: HarnessAuthStatus = {
+      harnessId: "claude-code" as HarnessId,
+      mode: "single-slot",
+      authenticated: false,
+      accounts: [],
+      methods: [{ id: "device", label: "Device sign-in", primitive: "device-code" }],
+    };
+    const waitingDeviceStatus: HarnessAuthStatus = {
+      ...signedOutDeviceStatus,
+      activeLogin: {
+        loginId: "dev-race-1",
+        methodId: "device",
+        primitive: "device-code",
+        state: "waiting",
+        verificationUri: "https://example.com/activate",
+        userCode: "NEW-1234",
+      },
+    };
+    writeHarnessAuthCachedStatus(doc, "local", "claude-code" as HarnessId, signedOutDeviceStatus);
+
+    let resolveStaleRefresh!: (status: HarnessAuthStatus) => void;
+    let resolveStalePoll!: (status: HarnessAuthStatus) => void;
+    let loginStatusCalls = 0;
+
+    const harnessAuth = vi.fn((params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.action === "status") {
+        return new Promise((resolve) => {
+          resolveStaleRefresh = resolve;
+        });
+      }
+      if (params.action === "loginStart") {
+        return Promise.resolve(waitingDeviceStatus);
+      }
+      if (params.action === "loginStatus") {
+        loginStatusCalls += 1;
+        return new Promise((resolve) => {
+          resolveStalePoll = resolve;
+        });
+      }
+      if (params.action === "loginCancel") {
+        return Promise.resolve(signedOutDeviceStatus);
+      }
+      return Promise.resolve(signedOutDeviceStatus);
+    });
+
+    const panel = mountHarnessAuthPanel(
+      root,
+      controller.signal,
+      () => ({ harnessAuth }),
+      harnessAuthEnglish,
+      { harnessId: "claude-code" as HarnessId },
+    );
+    root.append(panel.element);
+
+    // 1. Fire refresh(), then start login before refresh() returns.
+    const refreshPromise = panel.refresh();
+    panel.element
+      .querySelector<HTMLButtonElement>('[data-harness-auth-action="start-login"]')!
+      .click();
+    await flushMicrotasks();
+    expect(panel.element.querySelector('[data-harness-auth-code="NEW-1234"]')).toBeTruthy();
+
+    // Slower stale refresh resolves with old signed-out status -> must be ignored.
+    resolveStaleRefresh(signedOutDeviceStatus);
+    await refreshPromise;
+    await flushMicrotasks();
+    expect(panel.element.querySelector('[data-harness-auth-code="NEW-1234"]')).toBeTruthy();
+
+    // 2. Advance 1.5s so loginStatus poll is in flight, then click Cancel before poll returns.
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(loginStatusCalls).toBe(1);
+
+    panel.element
+      .querySelector<HTMLButtonElement>('[data-harness-auth-action="cancel-login"]')!
+      .click();
+    await flushMicrotasks();
+    expect(panel.element.querySelector('[data-harness-auth-code="NEW-1234"]')).toBeNull();
+
+    // Slower poll resolves with old waiting login -> must NOT resurrect activeLogin or restart polling.
+    resolveStalePoll(waitingDeviceStatus);
+    await flushMicrotasks();
+    expect(panel.element.querySelector('[data-harness-auth-code="NEW-1234"]')).toBeNull();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(loginStatusCalls).toBe(1);
+
+    controller.abort();
+
+    // 3. Unchanged refresh must not destructively replace secret-form DOM while user is typing.
+    const secretController = new AbortController();
+    const secretRoot = doc.createElement("div");
+    doc.body.append(secretRoot);
+    const secretStatus: HarnessAuthStatus = {
+      harnessId: "opencode" as HarnessId,
+      mode: "coexistence",
+      authenticated: false,
+      accounts: [],
+      methods: [
+        {
+          id: "api-key",
+          label: "API Key",
+          primitive: "secret-form",
+          fields: [{ id: "apiKey", label: "API Key", type: "secret", required: true }],
+        },
+      ],
+    };
+    writeHarnessAuthCachedStatus(doc, "local", "opencode" as HarnessId, secretStatus);
+    let resolveSecretRefresh!: (status: HarnessAuthStatus) => void;
+    const secretHarnessAuth = vi.fn(
+      () =>
+        new Promise<HarnessAuthStatus>((resolve) => {
+          resolveSecretRefresh = resolve;
+        }),
+    );
+
+    const secretPanel = mountHarnessAuthPanel(
+      secretRoot,
+      secretController.signal,
+      () => ({ harnessAuth: secretHarnessAuth }),
+      harnessAuthEnglish,
+      { harnessId: "opencode" as HarnessId },
+    );
+    secretRoot.append(secretPanel.element);
+
+    const secretRefreshPromise = secretPanel.refresh();
+    const passwordInput = secretPanel.element.querySelector<HTMLInputElement>(
+      'input[data-harness-auth-field="apiKey"]',
+    )!;
+    passwordInput.focus();
+    passwordInput.value = "sk-in-progress-secret";
+
+    resolveSecretRefresh({
+      ...secretStatus,
+      methods: secretStatus.methods.map((method) => ({ ...method })),
+    });
+    await secretRefreshPromise;
+
+    const afterRefreshInput = secretPanel.element.querySelector<HTMLInputElement>(
+      'input[data-harness-auth-field="apiKey"]',
+    );
+    expect(afterRefreshInput).toBe(passwordInput);
+    expect(afterRefreshInput?.value).toBe("sk-in-progress-secret");
+    secretController.abort();
+  });
+
+  it("notifies completion and preserves activeLogin.error when refresh(false) resumes an active login", async () => {
+    const doc = makeDoc("resume-login-refresh-false");
+    const root = doc.createElement("div");
+    doc.body.append(root);
+
+    const pendingStatus = (loginId: string): HarnessAuthStatus => ({
+      harnessId: "grok" as HarnessId,
+      mode: "single-slot",
+      authenticated: false,
+      accounts: [],
+      methods: [{ id: "oauth", label: "OAuth", primitive: "browser-oauth" }],
+      activeLogin: {
+        loginId,
+        methodId: "oauth",
+        primitive: "browser-oauth",
+        state: "waiting",
+        verificationUri: "https://example.com/auth",
+      },
+    });
+
+    // Case 1: Resumed login succeeds with activeLogin.state === "succeeded".
+    writeHarnessAuthCachedStatus(doc, "local", "grok" as HarnessId, pendingStatus("resume-ok-1"));
+    const onAuthChanged1 = vi.fn();
+    const onLoginSuccess1 = vi.fn();
+    const c1 = new AbortController();
+    const p1 = mountHarnessAuthPanel(
+      root,
+      c1.signal,
+      () => ({
+        harnessAuth: vi.fn(async () => ({
+          harnessId: "grok" as HarnessId,
+          mode: "single-slot" as const,
+          authenticated: true,
+          activeAccountId: "gk-1",
+          accounts: [
+            {
+              id: "gk-1",
+              label: "alice@example.com",
+              email: "alice@example.com",
+              authKind: "oauth",
+              active: true,
+            },
+          ],
+          methods: [{ id: "oauth", label: "OAuth", primitive: "browser-oauth" as const }],
+          activeLogin: {
+            loginId: "resume-ok-1",
+            methodId: "oauth",
+            primitive: "browser-oauth" as const,
+            state: "succeeded" as const,
+          },
+        })),
+      }),
+      harnessAuthEnglish,
+      {
+        harnessId: "grok" as HarnessId,
+        onAuthChanged: onAuthChanged1,
+        onLoginSuccess: onLoginSuccess1,
+      },
+    );
+    root.append(p1.element);
+    await p1.refresh(false);
+    expect(onAuthChanged1).toHaveBeenCalledTimes(1);
+    expect(onLoginSuccess1).toHaveBeenCalledTimes(1);
+    c1.abort();
+
+    // Case 2: Resumed login completes with cleared activeLogin and updated accounts.
+    writeHarnessAuthCachedStatus(doc, "local", "grok" as HarnessId, pendingStatus("resume-ok-2"));
+    const onAuthChanged2 = vi.fn();
+    const onLoginSuccess2 = vi.fn();
+    const c2 = new AbortController();
+    const p2 = mountHarnessAuthPanel(
+      root,
+      c2.signal,
+      () => ({
+        harnessAuth: vi.fn(async () => ({
+          harnessId: "grok" as HarnessId,
+          mode: "single-slot" as const,
+          authenticated: true,
+          activeAccountId: "gk-2",
+          accounts: [
+            {
+              id: "gk-2",
+              label: "bob@example.com",
+              email: "bob@example.com",
+              authKind: "oauth",
+              active: true,
+            },
+          ],
+          methods: [{ id: "oauth", label: "OAuth", primitive: "browser-oauth" as const }],
+        })),
+      }),
+      harnessAuthEnglish,
+      {
+        harnessId: "grok" as HarnessId,
+        onAuthChanged: onAuthChanged2,
+        onLoginSuccess: onLoginSuccess2,
+      },
+    );
+    root.append(p2.element);
+    await p2.refresh(false);
+    expect(onAuthChanged2).toHaveBeenCalledTimes(1);
+    expect(onLoginSuccess2).toHaveBeenCalledTimes(1);
+    c2.abort();
+
+    // Case 3: Resumed login fails with activeLogin.error only (no top-level status.error).
+    writeHarnessAuthCachedStatus(doc, "local", "grok" as HarnessId, pendingStatus("resume-fail"));
+    const onAuthChanged3 = vi.fn();
+    const onLoginSuccess3 = vi.fn();
+    const c3 = new AbortController();
+    const p3 = mountHarnessAuthPanel(
+      root,
+      c3.signal,
+      () => ({
+        harnessAuth: vi.fn(async () => ({
+          harnessId: "grok" as HarnessId,
+          mode: "single-slot" as const,
+          authenticated: false,
+          accounts: [],
+          methods: [{ id: "oauth", label: "OAuth", primitive: "browser-oauth" as const }],
+          activeLogin: {
+            loginId: "resume-fail",
+            methodId: "oauth",
+            primitive: "browser-oauth" as const,
+            state: "failed" as const,
+            error: "Browser sign-in was denied",
+          },
+        })),
+      }),
+      harnessAuthEnglish,
+      {
+        harnessId: "grok" as HarnessId,
+        onAuthChanged: onAuthChanged3,
+        onLoginSuccess: onLoginSuccess3,
+      },
+    );
+    root.append(p3.element);
+    await p3.refresh(false);
+    expect(onAuthChanged3).not.toHaveBeenCalled();
+    expect(onLoginSuccess3).not.toHaveBeenCalled();
+    expect(p3.element.querySelector('[role="alert"]')?.textContent).toBe(
+      "Browser sign-in was denied",
+    );
+    c3.abort();
+  });
+
+  it("keeps multi-account slot quota probe controls accessible at <= 680px container widths", async () => {
+    const accountsCss = readFileSync(resolve(__dirname, "../src/settings/accounts.css"), "utf8");
+    const narrowBlockMatch = accountsCss.match(
+      /@container\s*\(max-width:\s*680px\)\s*\{([\s\S]*?)\n\}/u,
+    );
+    expect(narrowBlockMatch).toBeTruthy();
+    const narrowBlock = narrowBlockMatch![1]!;
+    // Grouped slots must keep the actions track for per-slot probe toggles and never hide non-empty actions.
+    expect(narrowBlock).not.toMatch(
+      /\.settings-account-slot\s+\.settings-account-row__actions\s*\{\s*display:\s*none/u,
+    );
+    expect(narrowBlock).toMatch(
+      /\.settings-account-slot\s+\.settings-account-row__grid\s*\{[^}]*grid-template-areas:\s*"person actions"/u,
+    );
+
+    clearAccountsPageSnapshot(document);
+    clearPausedAccountProbes(document);
+    const content = document.createElement("div");
+    const controller = new AbortController();
+    const page = createAccountsSettingsPage(
+      rendererSettingsMessages("zh-CN"),
+      () => ({
+        listCodexAccounts: async () => ({
+          version: 2 as const,
+          accounts: [],
+          currentAccountId: null,
+          phase: "ready" as const,
+          revision: 1,
+          instanceId: "host-1",
+        }),
+        listHarnessAccountSources: async () => ({
+          sources: [{ harnessId: "antigravity" as HarnessId, harnessName: "Antigravity CLI" }],
+        }),
+        inspectHarnessAccount: async () => ({
+          harnessId: "antigravity" as HarnessId,
+          harnessName: "Antigravity CLI",
+          account: {
+            email: "active@gmail.com",
+            credits: { usedPercent: 10, periodType: "five_hour" as const },
+          },
+        }),
+        harnessAuth: async () => ({
+          harnessId: "antigravity" as HarnessId,
+          mode: "single-slot" as const,
+          authenticated: true,
+          activeAccountId: "ag-1",
+          accounts: [
+            {
+              id: "ag-1",
+              label: "active@gmail.com",
+              email: "active@gmail.com",
+              authKind: "oauth",
+              active: true,
+            },
+            {
+              id: "ag-2",
+              label: "standby@gmail.com",
+              email: "standby@gmail.com",
+              authKind: "oauth",
+              active: false,
+              cachedCredits: { usedPercent: 45, periodType: "five_hour" as const },
+            },
+          ],
+          methods: [{ id: "oauth", label: "Google", primitive: "browser-oauth" as const }],
+        }),
+      }),
+      () => ({
+        snapshot: () => ({
+          adapter: { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+          hosts: [
+            {
+              hostId: "local",
+              active: true,
+              agents: [{ agent: "antigravity", availability: "ready" as const, error: null }],
+            },
+          ],
+        }),
+        refresh: async () => undefined,
+        subscribe: () => () => undefined,
+      }),
+    );
+
+    const cleanup = page.mount({
+      content,
+      signal: controller.signal,
+      runLatest: async (task, handlers) => {
+        try {
+          handlers.success(await task());
+        } catch (error) {
+          handlers.failure(error);
+        }
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(content.querySelectorAll(".settings-account-slot")).toHaveLength(2);
+    });
+
+    for (const slot of content.querySelectorAll<HTMLElement>(".settings-account-slot")) {
+      const actions = slot.querySelector<HTMLElement>(".settings-account-row__actions");
+      expect(actions).toBeTruthy();
+      expect(actions?.getAttribute("aria-hidden")).toBeNull();
+      const probeBtn = actions?.querySelector<HTMLButtonElement>("[data-accounts-probe-toggle]");
+      expect(probeBtn).toBeTruthy();
+      expect(probeBtn?.dataset.accountFocus).toBe(`probe:${probeBtn?.dataset.accountsProbeToggle}`);
+    }
+
+    clearAccountsPageSnapshot(document);
+    clearPausedAccountProbes(document);
+    cleanup?.();
+    controller.abort();
+  });
+
+  it("prevents stale probeAuthCandidates replies from overwriting newer slot switches or Add Account completions", async () => {
+    clearAccountsPageSnapshot(document);
+    clearPausedAccountProbes(document);
+
+    const initialStatus: HarnessAuthStatus = {
+      harnessId: "antigravity" as HarnessId,
+      mode: "single-slot",
+      authenticated: true,
+      activeAccountId: "ag-1",
+      accounts: [
+        {
+          id: "ag-1",
+          label: "first@gmail.com",
+          email: "first@gmail.com",
+          authKind: "oauth",
+          active: true,
+        },
+        {
+          id: "ag-2",
+          label: "second@gmail.com",
+          email: "second@gmail.com",
+          authKind: "oauth",
+          active: false,
+        },
+      ],
+      methods: [{ id: "oauth", label: "Google", primitive: "browser-oauth" }],
+    };
+    const switchedStatus: HarnessAuthStatus = {
+      ...initialStatus,
+      activeAccountId: "ag-2",
+      accounts: initialStatus.accounts.map((acc) => ({ ...acc, active: acc.id === "ag-2" })),
+    };
+
+    // Seed cached snapshot so rows are interactive immediately while initial probe is in flight.
+    writeAccountsPageSnapshot(document, {
+      codex: { accounts: [], currentAccountId: null, phase: "ready" },
+      codexUsage: {},
+      harnessAccounts: [],
+      sourceHarnessIds: ["antigravity"],
+      authByHarness: [initialStatus],
+      plugins: [],
+    });
+
+    let resolveInitialProbe!: (status: HarnessAuthStatus) => void;
+    let resolveResyncProbe!: (status: HarnessAuthStatus) => void;
+    let statusCalls = 0;
+    let harnessAccountsListener: (() => void) | null = null;
+
+    const harnessAuth = vi.fn((params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.action === "status") {
+        statusCalls += 1;
+        return new Promise((resolve) => {
+          if (statusCalls === 1) resolveInitialProbe = resolve;
+          else resolveResyncProbe = resolve;
+        });
+      }
+      if (params.action === "switchAccount") {
+        return Promise.resolve(switchedStatus);
+      }
+      if (params.action === "loginStart") {
+        return Promise.resolve({
+          ...switchedStatus,
+          activeAccountId: "ag-3",
+          accounts: [
+            ...switchedStatus.accounts.map((acc) => ({ ...acc, active: false })),
+            {
+              id: "ag-3",
+              label: "third@gmail.com",
+              email: "third@gmail.com",
+              authKind: "oauth",
+              active: true,
+            },
+          ],
+          activeLogin: {
+            loginId: "login-3",
+            methodId: "oauth",
+            primitive: "browser-oauth",
+            state: "succeeded",
+          },
+        });
+      }
+      return Promise.resolve(switchedStatus);
+    });
+
+    const content = document.createElement("div");
+    const controller = new AbortController();
+    const page = createAccountsSettingsPage(
+      rendererSettingsMessages("zh-CN"),
+      () => ({
+        listCodexAccounts: async () => ({
+          version: 2 as const,
+          accounts: [],
+          currentAccountId: null,
+          phase: "ready" as const,
+          revision: 1,
+          instanceId: "host-1",
+        }),
+        listHarnessAccountSources: async () => ({
+          sources: [{ harnessId: "antigravity" as HarnessId, harnessName: "Antigravity CLI" }],
+        }),
+        inspectHarnessAccount: async () => ({ account: null }),
+        subscribeHarnessAccounts: (listener) => {
+          harnessAccountsListener = () => listener({ harnessId: "antigravity" as HarnessId });
+          return () => {
+            harnessAccountsListener = null;
+          };
+        },
+        harnessAuth,
+      }),
+      () => ({
+        snapshot: () => ({
+          adapter: { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+          hosts: [
+            {
+              hostId: "local",
+              active: true,
+              agents: [{ agent: "antigravity", availability: "ready" as const, error: null }],
+            },
+          ],
+        }),
+        refresh: async () => undefined,
+        subscribe: () => () => undefined,
+      }),
+    );
+
+    const cleanup = page.mount({
+      content,
+      signal: controller.signal,
+      runLatest: async (task, handlers) => {
+        try {
+          handlers.success(await task());
+        } catch (error) {
+          handlers.failure(error);
+        }
+      },
+    });
+
+    expect(statusCalls).toBe(1);
+
+    // 1. User switches to ag-2 while initial probe is still pending.
+    const switchBtn = content.querySelector<HTMLButtonElement>(
+      '[data-accounts-switch-harness="antigravity"][data-accounts-switch-slot="ag-2"]',
+    );
+    expect(switchBtn).toBeTruthy();
+    switchBtn!.click();
+
+    await vi.waitFor(() => {
+      const ag2Slot = content.querySelector<HTMLElement>('[data-account-slot-id="ag-2"]');
+      expect(ag2Slot?.dataset.active).toBe("true");
+    });
+
+    // Late initial probe resolves with stale ag-1 active -> must be ignored.
+    resolveInitialProbe(initialStatus);
+    await flushMicrotasks();
+
+    expect(
+      content.querySelector<HTMLElement>('[data-account-slot-id="ag-2"]')?.dataset.active,
+    ).toBe("true");
+    expect(
+      readHarnessAuthCachedStatus(document, "local", "antigravity" as HarnessId)?.activeAccountId,
+    ).toBe("ag-2");
+    expect(
+      readAccountsPageSnapshot(document)?.authByHarness.find((s) => s.harnessId === "antigravity")
+        ?.activeAccountId,
+    ).toBe("ag-2");
+
+    // 2. Trigger resync probe, then complete Add Account before resync resolves.
+    harnessAccountsListener?.();
+    await vi.waitFor(() => expect(statusCalls).toBe(2));
+
+    const addBtn = content.querySelector<HTMLButtonElement>('[data-accounts-action="add-account"]');
+    addBtn!.click();
+    const pickerRow = content.querySelector<HTMLButtonElement>(
+      '[data-accounts-picker-harness="antigravity"]',
+    );
+    pickerRow!.click();
+    const startLoginBtn = content.querySelector<HTMLButtonElement>(
+      '[data-harness-auth-action="start-login"]',
+    );
+    startLoginBtn!.click();
+
+    await vi.waitFor(() => {
+      expect(
+        content.querySelector<HTMLElement>('[data-account-slot-id="ag-3"]')?.dataset.active,
+      ).toBe("true");
+    });
+
+    // Late resync probe resolves with older ag-2 status -> must not overwrite ag-3.
+    resolveResyncProbe(switchedStatus);
+    await flushMicrotasks();
+
+    expect(
+      content.querySelector<HTMLElement>('[data-account-slot-id="ag-3"]')?.dataset.active,
+    ).toBe("true");
+    expect(
+      readAccountsPageSnapshot(document)?.authByHarness.find((s) => s.harnessId === "antigravity")
+        ?.activeAccountId,
+    ).toBe("ag-3");
+
+    clearAccountsPageSnapshot(document);
+    clearPausedAccountProbes(document);
     cleanup?.();
     controller.abort();
   });

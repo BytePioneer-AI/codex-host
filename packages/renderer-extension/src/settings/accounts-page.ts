@@ -283,6 +283,14 @@ export function createAccountsSettingsPage(
       const probedHarnesses = new Set<HarnessId>();
       const unavailableHarnesses = new Set<HarnessId>();
       const busyHarnesses = new Set<HarnessId>();
+      const authGenerationByHarness = new Map<HarnessId, number>();
+      const authGenerationFor = (harnessId: HarnessId): number =>
+        authGenerationByHarness.get(harnessId) ?? 0;
+      const bumpAuthGeneration = (harnessId: HarnessId): number => {
+        const nextGen = authGenerationFor(harnessId) + 1;
+        authGenerationByHarness.set(harnessId, nextGen);
+        return nextGen;
+      };
       let openPopover: AccountsPopoverHandle | null = null;
       let openDialog: AddAccountDialogHandle | null = null;
       let accounts: readonly CodexAccountSummary[] = cachedSnapshot?.codex?.accounts ?? [];
@@ -565,6 +573,7 @@ export function createAccountsSettingsPage(
           await Promise.all(
             targets.map(async (candidate) => {
               probedHarnesses.add(candidate.id);
+              const generation = bumpAuthGeneration(candidate.id);
               try {
                 const cached = readHarnessAuthCachedStatus(document, "local", candidate.id);
                 const pendingLoginId =
@@ -585,7 +594,9 @@ export function createAccountsSettingsPage(
                       ...(mode === "refresh" ? { refresh: true } : {}),
                       ...(skipAccountIds.length > 0 ? { skipAccountIds } : {}),
                     });
-                if (context.signal.aborted) return;
+                if (context.signal.aborted || authGenerationFor(candidate.id) !== generation) {
+                  return;
+                }
                 unavailableHarnesses.delete(candidate.id);
                 authByHarness.set(candidate.id, next);
                 writeHarnessAuthCachedStatus(document, "local", candidate.id, next, false);
@@ -594,7 +605,9 @@ export function createAccountsSettingsPage(
                 addAccountBtn.hidden = !getClient()?.harnessAuth || availablePicker.length === 0;
                 openDialog?.updateCandidates(availablePicker);
               } catch (error) {
-                if (context.signal.aborted) return;
+                if (context.signal.aborted || authGenerationFor(candidate.id) !== generation) {
+                  return;
+                }
                 if (isHarnessAuthUnavailableError(error)) {
                   unavailableHarnesses.add(candidate.id);
                   authByHarness.delete(candidate.id);
@@ -628,6 +641,7 @@ export function createAccountsSettingsPage(
           return;
         }
         busyHarnesses.add(harnessId);
+        bumpAuthGeneration(harnessId);
         loadMessage = null;
         loadMessageTone = "error";
         if (pendingForceAction?.harnessId === harnessId) {
@@ -637,6 +651,7 @@ export function createAccountsSettingsPage(
         try {
           const next = await activeClient.harnessAuth(params);
           if (context.signal.aborted) return;
+          bumpAuthGeneration(harnessId);
           authByHarness.set(harnessId, next);
           writeHarnessAuthCachedStatus(document, "local", harnessId, next, false);
           hasLiveUpdate = true;
@@ -709,6 +724,7 @@ export function createAccountsSettingsPage(
             ? { initialTarget: { candidate: initialCandidate, mode: target.mode } }
             : {}),
           onAuthChanged: (harnessId, next) => {
+            bumpAuthGeneration(harnessId);
             authByHarness.set(harnessId, next);
             writeHarnessAuthCachedStatus(document, "local", harnessId, next, false);
             hasLiveUpdate = true;
@@ -1159,6 +1175,8 @@ export function createAccountsSettingsPage(
             loadMessage = outcomeText;
             loadMessageTone = "info";
             if (result.accountCredits && result.freshness === "live") {
+              usageRefreshTokens.delete(account.accountId);
+              refreshingUsageIds.delete(account.accountId);
               usageByAccountId.set(account.accountId, {
                 status: "ready",
                 credits: result.accountCredits,

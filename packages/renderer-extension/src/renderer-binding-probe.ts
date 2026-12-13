@@ -2888,7 +2888,13 @@ export function installRendererBindingProbe(
           matchesTarget(candidate) &&
           isCurrentModelRequest(candidate, request.generation);
         try {
-          const inspection = await harnessInspection.catch(() => undefined);
+          let inspection: HarnessInspection | undefined;
+          let inspectionError: string | undefined;
+          try {
+            inspection = await harnessInspection;
+          } catch (error) {
+            inspectionError = error instanceof Error ? error.message : String(error);
+          }
           if (!isCurrent()) return;
           const readyInspection = inspection?.status === "ready" ? inspection : undefined;
           const locked = controller.get(candidate.composer).phase === "locked";
@@ -2896,6 +2902,7 @@ export function installRendererBindingProbe(
             ? threadIdFromComposerModelTarget(candidate.modelTarget)
             : undefined;
           let modelCatalog = readyInspection?.catalog;
+          let sessionCatalogEmpty = false;
           if (threadId) {
             const sessionCatalog = await inspectThreadModelCatalog(client, threadId, agent).catch(
               () => undefined,
@@ -2909,9 +2916,32 @@ export function installRendererBindingProbe(
               modelCatalog = sessionCatalog ?? modelCatalog;
             } else if (hasUsableModelCatalog(sessionCatalog)) {
               modelCatalog = sessionCatalog;
+            } else if (sessionCatalog !== undefined) {
+              sessionCatalogEmpty = true;
             }
           }
-          if (!modelCatalog) return;
+          if (!modelCatalog) {
+            if (sessionCatalogEmpty) {
+              const hostState = hostHarnessAvailabilityState(hostId);
+              const availability =
+                hostState.availability[agent] ?? (hostState.plugins ? "unavailable" : "checking");
+              const message =
+                (inspection && inspection.status !== "ready"
+                  ? inspection.error.message
+                  : inspectionError) ??
+                hostState.errors[agent]?.message ??
+                `${agent} runtime is ${availability}`;
+              const { selected, selectedThinkingOptionId } = candidate.modelView;
+              candidate.modelView = {
+                status: "error",
+                ...(selected ? { selected } : {}),
+                ...(selectedThinkingOptionId ? { selectedThinkingOptionId } : {}),
+                thinkingSelectionSupported: false,
+                error: message,
+              };
+            }
+            return;
+          }
           const thinkingSelectionSupported = readyInspection
             ? readyInspection.capabilities.configuration.selectThinkingOption
             : sessionSupportsThinkingSelection(modelCatalog, candidate.threadConfiguration);
@@ -3845,7 +3875,9 @@ export function installRendererBindingProbe(
         status !== "ready" &&
         composerState.phase === "locked" &&
         hasUsableModelCatalog(mounted.sessionCatalog) &&
-        configurationStable;
+        (configurationStable ||
+          mounted.modelView.status === "selecting" ||
+          mounted.permissionModeView.status === "selecting");
       if (
         composerState.agent === agent &&
         !keepSessionCatalogView &&

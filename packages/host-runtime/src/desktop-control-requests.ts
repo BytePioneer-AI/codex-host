@@ -23,6 +23,7 @@ import {
   WEB_OPEN_METHOD,
   CREDENTIAL_IMPORTS_METHOD,
   credentialImportsParamsSchema,
+  HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE,
   HARNESS_AUTH_METHOD,
   harnessAuthParamsSchema,
   harnessAuthStatusSchema,
@@ -156,6 +157,9 @@ export interface DesktopControlRequestHost {
     allowCredentialRefresh?: boolean,
   ): Promise<HarnessAccountInspectResult>;
   notifyHarnessAuthChanged(harnessId: string): void;
+  prepareHarnessAuthMutation?(
+    harnessId: string,
+  ): Promise<{ readonly interruptedTurnCount: number; readonly releasedSessionCount: number }>;
   recycleSessions(params: SessionsRecycleParams): Promise<SessionsRecycleResult>;
   readonly releaseAnnouncement: HostReleaseAnnouncement | undefined;
   readonly productTelemetry: HostProductTelemetry | undefined;
@@ -635,10 +639,19 @@ export class DesktopControlRequests {
         }
         try {
           const activeInstallation = this.#installationTasks.activeAction(harnessId);
+          const shouldInterruptSessions =
+            params.data.action === "switchAccount" ||
+            (params.data.action === "logout" && !params.data.accountId);
+          const prepared = shouldInterruptSessions
+            ? await this.#host.prepareHarnessAuthMutation?.(harnessId)
+            : undefined;
           const handled = await adapter.auth.handle(params.data);
+          const interruptedTurnCount =
+            (prepared?.interruptedTurnCount ?? 0) + (handled.interruptedTurnCount ?? 0);
           const result = harnessAuthStatusSchema.parse({
             ...handled,
             ...(activeInstallation ? { activeInstallation } : {}),
+            ...(interruptedTurnCount > 0 ? { interruptedTurnCount } : {}),
           });
           const previousAuthenticated = this.#authAuthenticated.get(harnessId);
           this.#authAuthenticated.set(harnessId, result.authenticated);
@@ -660,8 +673,15 @@ export class DesktopControlRequests {
             rpcEnvelope(request, { result: jsonValueSchema.parse(result) }),
           );
         } catch (error) {
+          const errorCode =
+            typeof error === "object" &&
+            error !== null &&
+            "code" in error &&
+            (error as { code?: unknown }).code === HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE
+              ? HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE
+              : -32077;
           await this.#host.writeJson(
-            rpcError(request, -32077, sanitizeAuthErrorMessage(error, params.data)),
+            rpcError(request, errorCode, sanitizeAuthErrorMessage(error, params.data)),
           );
         }
       });

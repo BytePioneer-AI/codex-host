@@ -2864,7 +2864,12 @@ function WorkspaceBrowserContent({
     if (publishSessionMenuRenderer === undefined) return;
     publishSessionMenuRenderer((owner, menuOpenState) => {
       const node = findSessionNode(threadView.forest, owner.sessionId);
-      const markChildThreadsRead = markChildThreadsReadOf(node, acknowledgeCompletionsRead);
+      const sessionStatus = rawStatuses.get(owner.sessionId);
+      const markChildThreadsRead = node !== undefined &&
+        !node.archived &&
+        sessionStatus?.completionUnread === true
+        ? () => acknowledgeCompletionsRead(node.tree?.descendantIds ?? [])
+        : undefined;
       return renderSlot(
         "sidebar.workspaces.session.menu.item",
         {
@@ -2878,7 +2883,7 @@ function WorkspaceBrowserContent({
     return () => {
       publishSessionMenuRenderer(null);
     };
-  }, [acknowledgeCompletionsRead, publishSessionMenuRenderer, renderSlot, threadView.forest]);
+  }, [acknowledgeCompletionsRead, publishSessionMenuRenderer, renderSlot, rawStatuses]);
   const prevMainSessionRef = useRef(mainSessionId);
   const prevPanelActiveRef = useRef(panelActive);
   useEffect(() => {

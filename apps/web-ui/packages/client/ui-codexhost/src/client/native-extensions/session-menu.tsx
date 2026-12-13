@@ -118,7 +118,7 @@ export class ExtensionSessionMenuRegistry {
 
       useEffect(() => {
         const container = contentRef.current;
-        if (render === undefined || container === null || extensionSignal.aborted) return;
+        if (render === undefined || container === null || summary?.blank === true || extensionSignal.aborted) return;
         const controller = new AbortController();
         activeControllers.add(controller);
         let cleaned = false;
@@ -178,7 +178,7 @@ export class ExtensionSessionMenuRegistry {
           );
         }
         return teardown;
-      }, [sessionId]);
+      }, [sessionId, summary]);
 
       // Blank drafts have no session menu in the sidebar either; stay hidden here.
       if (summary?.blank === true) return null;

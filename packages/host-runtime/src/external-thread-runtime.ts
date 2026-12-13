@@ -2171,6 +2171,9 @@ export class ExternalThreadRuntime {
             thread.record.turnMappings.at(-1)?.hostTurnId;
           thread.pendingIdentityTurns.push({
             hostTurnId: event.turnId,
+            ...(event.identityPending === true
+              ? {}
+              : { submissionId: event.identityPending.submissionId }),
             ...(afterHostTurnId ? { afterHostTurnId } : {}),
             ...(timing ? { timing } : {}),
           });

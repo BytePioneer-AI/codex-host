@@ -44,6 +44,8 @@ Gateway 保留 `/help`、`/tools`、`/context`、`/version`（原生 `slash.exec
 
 ## 精确 Fork 与修订上一条
 
+发送消息不等待历史快照。Gateway 确认成功、取消或失败后，历史读取只补充原生 Turn 身份与 checkpoint，不改写执行结果。适配器使用同一 admission 的完成回执或原生历史中匹配的提交 ID 对应 Turn；不能确认时保留实时结果，等匹配的历史出现，不按相邻消息或最后一条历史猜测身份。完整原生回执可单独确认身份，但不生成 checkpoint。
+
 Gateway 原生 `session.branch(count)` 只复制显示文本并丢弃工具关系，因此没有用于实现公共历史契约。插件通过官方 `SessionDB` 只读完整消息/工具行，以真实 row ID 和原生 display_identity 建立稳定 Turn 身份；使用 `user_originated_turn_view` 与 `_history_to_messages` 排除内部续跑、压缩摘要、hidden 行，保留用户原始技能命令显示。
 
 未压缩且可完整验证的历史产生包含前缀长度与完整消息摘要的 checkpoint。Fork 使用官方事务性 export/import 复制精确前缀；修订上一条导出源会话并只保留最后一个真实用户 Turn 之前的完整原生消息。新会话使用新 ID、父关联及保留的 model_config/profile；复制后逐字段校验工具输入/输出，并确认源消息未变。源会话正在运行时拒绝派生。若后续启动失败，只删除本实例刚派生、父关联与内容摘要均未变的新会话，绝不删除源。

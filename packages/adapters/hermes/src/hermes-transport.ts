@@ -100,6 +100,9 @@ export interface HermesPromptResponse {
   stopReason: "end_turn" | "cancelled";
   /** Authoritative successful message.complete text, not a guess from stream order. */
   finalAnswerText?: string;
+  submissionId?: string;
+  /** Committed user row from the gateway; a complete receipt covers an uncompacted Turn. */
+  persistedTurn?: { userRowId: number; complete: boolean };
   usage?: HostUsage;
   compactionOutcome?: HostItemOutcome;
 }

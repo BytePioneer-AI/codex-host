@@ -159,6 +159,7 @@ export interface ExternalThreadStore extends GroupRoomStore {
 /** A live Turn that succeeded before its native identity became available. */
 export interface PendingTurnIdentityHint {
   hostTurnId: HostTurnId;
+  submissionId?: string;
   afterHostTurnId?: HostTurnId;
   timing?: { startedAtMs: number; completedAtMs: number };
 }
@@ -926,6 +927,17 @@ export class ExternalThreadRepository {
     if (options?.pendingIdentityTurns?.length) {
       for (const pending of options.pendingIdentityTurns) {
         if (mappedHostTurns.has(pending.hostTurnId)) continue;
+        if (pending.submissionId !== undefined) {
+          const index = snapshot.turns.findIndex(
+            (turn) => turn.submissionId === pending.submissionId,
+          );
+          if (index >= 0 && resolvedHostTurnIds[index] === undefined) {
+            resolvedHostTurnIds[index] = pending.hostTurnId;
+            mappedHostTurns.add(pending.hostTurnId);
+            matchedPending.set(pending.hostTurnId, pending);
+          }
+          continue;
+        }
         let searchStart = 0;
         if (pending.afterHostTurnId !== undefined) {
           const anchorIndex = resolvedHostTurnIds.indexOf(pending.afterHostTurnId);

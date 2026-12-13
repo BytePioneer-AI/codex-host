@@ -25,7 +25,7 @@ function fixture() {
     if (method === "commands.catalog")
       return { pairs: [], commands: {}, categories: [], skills: {} };
     if (method === "config.get") return { value: "low" };
-    if (method === "prompt.submit") return { status: "queued" };
+    if (method === "prompt.submit") return { status: "queued", admission_id: "fixture-admission" };
     if (method === "slash.exec") return { output: "Native command output" };
     if (method === "session.compress")
       return { status: "compressed", summary: { noop: true, note: "Nothing to compress" } };
@@ -53,7 +53,7 @@ function fixture() {
   const reject = vi.spyOn(raw, "rejectRequest").mockImplementation(() => {});
   const close = vi.spyOn(raw, "close").mockResolvedValue();
   const emit = (type: string, payload: GatewayRecord = {}) =>
-    raw.onEvent({ type, session_id: "runtime", payload });
+    raw.onEvent({ type, session_id: "runtime", admission_id: "fixture-admission", payload });
   return { raw, bridge, request, respond, reject, close, emit };
 }
 const pause = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -315,6 +315,155 @@ describe("Hermes gateway native interactions", () => {
 });
 
 describe("Hermes gateway native turn projection", () => {
+  it.each([
+    ["complete", { status: "succeeded" }],
+    ["interrupted", { status: "cancelled" }],
+    ["error", { status: "failed", error: { message: "native execution failed" } }],
+  ])("preserves a native %s result when reading history fails", async (status, outcome) => {
+    const f = fixture();
+    const session = makeSession(f);
+    vi.mocked(f.bridge.readNativeSnapshot).mockRejectedValueOnce(
+      new Error("Hermes history operation timed out"),
+    );
+    const completed = outputsUntilComplete(session);
+    await session.execute({
+      type: "turn.start",
+      turnId: hostTurnIdSchema.parse("history-timeout"),
+      input: [{ type: "text", text: "go" }],
+    });
+    await pause();
+    f.emit("message.complete", { status, text: "reply", error: "native execution failed" });
+    const outputs = await completed;
+    const terminal = outputs.at(-1);
+    expect(terminal).toMatchObject({ kind: "event", event: { type: "turn.completed", outcome } });
+    if (status === "complete") {
+      expect(terminal).toMatchObject({
+        event: { identityPending: { submissionId: expect.any(String) } },
+      });
+      expect(outputs).toContainEqual(
+        expect.objectContaining({
+          event: expect.objectContaining({
+            type: "item.completed",
+            snapshot: expect.objectContaining({
+              item: expect.objectContaining({ text: "reply", phase: "final_answer" }),
+            }),
+          }),
+        }),
+      );
+    }
+    await session.close();
+  });
+
+  it.each([false, true])(
+    "submits before reading history without binding a neighbouring turn (native receipt: %s)",
+    async (withReceipt) => {
+      const f = fixture();
+      const session = makeSession(f);
+      const snapshot = (nativeTurnKey: string) => ({
+        nativeTurnRef: {
+          harnessId: session.harnessId,
+          nativeSessionId: "native",
+          nativeTurnKey,
+          formatVersion: 1 as const,
+        },
+        input: [{ type: "text" as const, text: "go" }],
+        items: [],
+        outcome: { status: "succeeded" as const },
+      });
+      vi.mocked(f.bridge.readNativeSnapshot).mockResolvedValue({
+        turns: [snapshot("10"), snapshot("11"), snapshot("12")],
+      });
+      const completed = outputsUntilComplete(session);
+      await session.execute({
+        type: "turn.start",
+        turnId: hostTurnIdSchema.parse("unreadable-baseline"),
+        input: [{ type: "text", text: "go" }],
+      });
+      await pause();
+      expect(f.request).toHaveBeenCalledWith(
+        "prompt.submit",
+        expect.objectContaining({ text: "go" }),
+      );
+      expect(f.bridge.readNativeSnapshot).not.toHaveBeenCalled();
+      f.emit("message.complete", {
+        status: "complete",
+        text: "reply",
+        ...(withReceipt ? { persisted_turn: { user_row_id: 11, complete: true } } : {}),
+      });
+      const terminal = (await completed).at(-1);
+      expect(terminal).toMatchObject({
+        event: {
+          type: "turn.completed",
+          outcome: { status: "succeeded" },
+          ...(withReceipt
+            ? { nativeTurnRef: snapshot("11").nativeTurnRef }
+            : { identityPending: { submissionId: expect.any(String) } }),
+        },
+      });
+      if (!withReceipt) expect(terminal).not.toHaveProperty("event.nativeTurnRef");
+      await session.close();
+    },
+  );
+
+  it.each([false, true])(
+    "uses a complete native receipt when the history read times out: %s",
+    async (complete) => {
+      const f = fixture();
+      const session = makeSession(f);
+      vi.mocked(f.bridge.readNativeSnapshot).mockRejectedValueOnce(
+        new Error("Hermes history operation timed out"),
+      );
+      const completed = outputsUntilComplete(session);
+      await session.execute({
+        type: "turn.start",
+        turnId: hostTurnIdSchema.parse("receipt-only"),
+        input: [{ type: "text", text: "go" }],
+      });
+      await pause();
+      f.emit("message.complete", {
+        status: "complete",
+        text: "reply",
+        persisted_turn: { user_row_id: 11, complete },
+      });
+      const terminal = (await completed).at(-1);
+      expect(terminal).toMatchObject({
+        event: {
+          type: "turn.completed",
+          outcome: { status: "succeeded" },
+          ...(complete
+            ? { nativeTurnRef: { nativeTurnKey: "11" } }
+            : { identityPending: { submissionId: expect.any(String) } }),
+        },
+      });
+      await session.close();
+    },
+  );
+
+  it("does not interrupt a settled native turn while reading its history", async () => {
+    const f = fixture();
+    const session = makeSession(f);
+    const baseline =
+      Promise.withResolvers<Awaited<ReturnType<typeof f.bridge.readNativeSnapshot>>>();
+    vi.mocked(f.bridge.readNativeSnapshot).mockReturnValueOnce(baseline.promise);
+    const completed = outputsUntilComplete(session);
+    const turnId = hostTurnIdSchema.parse("cancel-while-reading");
+    await session.execute({ type: "turn.start", turnId, input: [{ type: "text", text: "go" }] });
+    await pause();
+    f.emit("message.complete", { status: "complete", text: "reply" });
+    await pause();
+    await expect(session.execute({ type: "turn.cancel", turnId })).resolves.toMatchObject({
+      ok: false,
+    });
+    baseline.reject(new Error("Hermes history operation timed out"));
+    await pause();
+    const terminal = (await completed).at(-1);
+    expect(terminal).toMatchObject({
+      event: { type: "turn.completed", outcome: { status: "succeeded" } },
+    });
+    expect(f.request.mock.calls.some(([method]) => method === "session.interrupt")).toBe(false);
+    await session.close();
+  });
+
   it.each(["/help extra", "//help", "/compressx", "//compress", "/context\nextra"])(
     "preserves native history identity for ordinary slash prompt %j",
     async (text) => {
@@ -323,21 +472,19 @@ describe("Hermes gateway native turn projection", () => {
       const nativeTurnRef = {
         harnessId: session.harnessId,
         nativeSessionId: "native",
-        nativeTurnKey: "persisted",
+        nativeTurnKey: "11",
         formatVersion: 1 as const,
       };
-      vi.mocked(f.bridge.readNativeSnapshot)
-        .mockResolvedValueOnce({ turns: [] })
-        .mockResolvedValueOnce({
-          turns: [
-            {
-              nativeTurnRef,
-              input: [{ type: "text", text }],
-              items: [],
-              outcome: { status: "succeeded" },
-            },
-          ],
-        });
+      vi.mocked(f.bridge.readNativeSnapshot).mockResolvedValueOnce({
+        turns: [
+          {
+            nativeTurnRef,
+            input: [{ type: "text", text }],
+            items: [],
+            outcome: { status: "succeeded" },
+          },
+        ],
+      });
       const completed = outputsUntilComplete(session);
       await session.execute({
         type: "turn.start",
@@ -349,7 +496,11 @@ describe("Hermes gateway native turn projection", () => {
         "prompt.submit",
         expect.objectContaining({ session_id: "runtime", text }),
       );
-      f.emit("message.complete", { status: "complete", text: "reply" });
+      f.emit("message.complete", {
+        status: "complete",
+        text: "reply",
+        persisted_turn: { user_row_id: 11, complete: true },
+      });
       const outputs = await completed;
       expect(
         outputs.find((o) => o.kind === "event" && o.event.type === "turn.completed"),
@@ -395,24 +546,22 @@ describe("Hermes gateway native turn projection", () => {
       checkpointId: "1",
       formatVersion: 1 as const,
     };
-    vi.mocked(f.bridge.readNativeSnapshot)
-      .mockResolvedValueOnce({ turns: [] })
-      .mockResolvedValue({
-        turns: [
-          {
-            nativeTurnRef: {
-              harnessId: "hermes" as never,
-              nativeSessionId: "native",
-              nativeTurnKey: "row-1",
-              formatVersion: 1,
-            },
-            checkpoint,
-            input: [{ type: "text", text: "go" }],
-            items: [],
-            outcome: { status: "unknown", reason: "native" },
+    vi.mocked(f.bridge.readNativeSnapshot).mockResolvedValue({
+      turns: [
+        {
+          nativeTurnRef: {
+            harnessId: "hermes" as never,
+            nativeSessionId: "native",
+            nativeTurnKey: "1",
+            formatVersion: 1,
           },
-        ],
-      });
+          checkpoint,
+          input: [{ type: "text", text: "go" }],
+          items: [],
+          outcome: { status: "unknown", reason: "native" },
+        },
+      ],
+    });
     const completed = outputsUntilComplete(s);
     await s.execute({
       type: "turn.start",
@@ -425,6 +574,7 @@ describe("Hermes gateway native turn projection", () => {
       text: "The answer.",
       reasoning: "Late native reasoning",
       status: "complete",
+      persisted_turn: { user_row_id: 1, complete: true },
     });
     const outputs = await completed;
     const items = outputs.flatMap((o) =>
@@ -674,6 +824,40 @@ describe("Hermes gateway native turn projection", () => {
 });
 
 describe("Hermes gateway canonical review fixes", () => {
+  it("does not accept another client's receipt before submit acknowledgement", async () => {
+    const f = fixture();
+    const ack = Promise.withResolvers<GatewayRecord>();
+    f.request.mockImplementation((method) =>
+      method === "prompt.submit" ? ack.promise : Promise.resolve({}),
+    );
+    const done = f.bridge.runTurn(
+      "hello",
+      () => {},
+      async () => null,
+    );
+    await pause();
+    for (const [admission_id, user_row_id] of [
+      ["other", 21],
+      ["mine", 22],
+    ] as const) {
+      f.raw.onEvent({
+        type: "message.complete",
+        session_id: "runtime",
+        admission_id,
+        payload: {
+          status: "complete",
+          text: admission_id,
+          persisted_turn: { user_row_id, complete: true },
+        },
+      });
+    }
+    ack.resolve({ status: "started", admission_id: "mine" });
+    await expect(done).resolves.toMatchObject({
+      finalAnswerText: "mine",
+      persistedTurn: { userRowId: 22 },
+    });
+  });
+
   it("settles a turn only on its own admission's completion (shared session)", async () => {
     const f = fixture();
     f.request.mockImplementation(async (method) => {

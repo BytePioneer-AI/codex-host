@@ -3210,7 +3210,7 @@ it("forgets a native row the Host cannot load when archiving reports it absent",
     await rpc.dispatch("workspace/archiveSession", {
       args: { request: { sessionId: id } },
     }),
-    { ok: true, value: { archivedSessionIds: [id] } },
+    { ok: true, value: { archivedSessionIds: [] } },
   );
   assert.ok(!host.requests.some(({ method }) => method === THREAD_ARCHIVE_CONFIRM_METHOD));
   const list = await rpc.dispatch("session/list", { args: {} });
@@ -3220,6 +3220,113 @@ it("forgets a native row the Host cannot load when archiving reports it absent",
       (row) => row.sessionId === id,
     ),
   );
+});
+
+it("keeps the row when the Thread appears beyond the first catalog page", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-paged-archive-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = nativeCodex(new FakeChHost());
+  const id = "native-paged-archive";
+  host.add(id, root).modelProvider = "openai";
+  const debuggerServer = await startFakeChDebugger(host);
+  t.after(() => debuggerServer.close());
+  const client = new DesktopChHostClient(debuggerServer.endpoint);
+  const workspaces = new Workspaces(new DataDir(root), root, true);
+  const events = new EventHub(root);
+  const removed: unknown[] = [];
+  const emit = events.emit.bind(events);
+  events.emit = (event: string, ...args: unknown[]): void => {
+    if (event === "api-session/removed") removed.push(args[0]);
+    emit(event, ...args);
+  };
+  const sessions = new ChSessions(client, workspaces, events);
+  t.after(() => sessions.close());
+  const rpc = new RpcRegistry();
+  sessions.register(rpc, new StreamRegistry());
+  assert.ok((await rpc.dispatch("session/list", { args: {} })).ok);
+  host.threads.delete(id);
+  const filler = Array.from({ length: 19 }, (_, index) => ({
+    id: `native-filler-${index}`,
+    cwd: root,
+    modelProvider: "openai",
+    turns: [],
+  }));
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if ((method === "thread/archive" || method === "thread/read") && params.threadId === id)
+      throw Object.assign(new Error(`thread not loaded: ${params.threadId}`), { code: -32600 });
+    if (method === "codexhost/thread/catalog/read" && params.includeArchived === true) {
+      const cursor = (params.officialCursor as { live?: string | null } | undefined)?.live;
+      if (cursor === "catalog-page-2")
+        return {
+          threads: [{ id, cwd: root, modelProvider: "openai", turns: [] }],
+          ownership: [],
+          officialCursor: { live: null, archived: null },
+        } as T;
+      if (cursor === undefined || cursor === null)
+        return {
+          threads: filler,
+          ownership: [],
+          officialCursor: { live: "catalog-page-2", archived: null },
+        } as T;
+    }
+    return request<T>(method, params);
+  };
+  const result = await rpc.dispatch("workspace/archiveSession", {
+    args: { request: { sessionId: id } },
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.ok ? undefined : result.error.message, `thread not loaded: ${id}`);
+  assert.equal(workspaces.isArchived(id), false);
+  assert.deepEqual(removed, []);
+});
+
+it("keeps the row when the catalog scan does not complete", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-scan-fail-archive-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = nativeCodex(new FakeChHost());
+  const id = "native-scan-fail-archive";
+  host.add(id, root).modelProvider = "openai";
+  const debuggerServer = await startFakeChDebugger(host);
+  t.after(() => debuggerServer.close());
+  const client = new DesktopChHostClient(debuggerServer.endpoint);
+  const workspaces = new Workspaces(new DataDir(root), root, true);
+  const events = new EventHub(root);
+  const removed: unknown[] = [];
+  const emit = events.emit.bind(events);
+  events.emit = (event: string, ...args: unknown[]): void => {
+    if (event === "api-session/removed") removed.push(args[0]);
+    emit(event, ...args);
+  };
+  const sessions = new ChSessions(client, workspaces, events);
+  t.after(() => sessions.close());
+  const rpc = new RpcRegistry();
+  sessions.register(rpc, new StreamRegistry());
+  assert.ok((await rpc.dispatch("session/list", { args: {} })).ok);
+  host.threads.delete(id);
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if ((method === "thread/archive" || method === "thread/read") && params.threadId === id)
+      throw Object.assign(new Error(`thread not loaded: ${params.threadId}`), { code: -32600 });
+    if (method === "codexhost/thread/catalog/read" && params.includeArchived === true) {
+      const cursor = (params.officialCursor as { live?: string | null } | undefined)?.live;
+      if (cursor === undefined || cursor === null)
+        return {
+          threads: [],
+          ownership: [],
+          officialCursor: { live: "catalog-page-2", archived: null },
+        } as T;
+      throw new Error("Catalog page unavailable");
+    }
+    return request<T>(method, params);
+  };
+  const result = await rpc.dispatch("workspace/archiveSession", {
+    args: { request: { sessionId: id } },
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.ok ? undefined : result.error.message, `thread not loaded: ${id}`);
+  assert.equal(workspaces.isArchived(id), false);
+  assert.deepEqual(removed, []);
 });
 
 it("keeps surfacing the archive rejection while an unloadable Thread is still catalogued", async (t) => {

@@ -142,6 +142,9 @@ export const groupMemberSchema = z.object({
   status: groupMemberStatusSchema,
   projectless: z.boolean().optional(),
   showInSidebar: z.boolean().optional(),
+  /** The room's creation flow made this member's Thread; absent for members added from
+   * existing Threads and for rooms written by older releases (treated as not room-created). */
+  threadCreatedByRoom: z.boolean().optional(),
   joinedAtSeq: nonnegativeInteger,
   lastDeliveredSeq: nonnegativeInteger,
   lastRosterVersion: nonnegativeInteger,

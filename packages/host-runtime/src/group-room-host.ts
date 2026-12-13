@@ -1757,9 +1757,11 @@ export class GroupRoomHost {
           this.#releaseRemoteFlight(key, roomId);
         } else if (
           this.options.discardUnstartedThread &&
-          // `#save` already dropped this room from the membership index; another room still
-          // holding an active member on this Thread keeps it bound there.
-          (this.#memberRoomsByThread.get(key)?.size ?? 0) === 0
+          // Only a Thread this room created itself is a release candidate; a member added from
+          // an existing (possibly user-created) draft keeps its Thread. Rooms written before the
+          // flag have no marker and keep their Threads.
+          member.threadCreatedByRoom === true &&
+          !(await this.#threadStillBoundElsewhere(key))
         ) {
           // A member that never ran leaves a draft Thread behind; releasing it here keeps a
           // removed seat from leaving an empty Thread.
@@ -3540,6 +3542,26 @@ export class GroupRoomHost {
       this.#drainEarlyTurnNotifications(threadKey, flight.early);
       this.threadIdle(threadKey);
     }
+  }
+
+  /**
+   * Authoritative cross-room binding check: reads every persisted room, so a Thread still
+   * bound by another room's active member stays kept even when that room lives in a shared
+   * MappingStore behind a different GroupRoomHost instance. A read failure keeps the Thread.
+   */
+  async #threadStillBoundElsewhere(threadKey: string): Promise<boolean> {
+    let rooms: GroupRoom[];
+    try {
+      rooms = await this.options.store.listGroupRooms();
+    } catch (error) {
+      this.options.diagnose(error);
+      return true;
+    }
+    return rooms.some((room) =>
+      room.members.some(
+        (member) => member.status !== "removed" && memberThreadKey(member) === threadKey,
+      ),
+    );
   }
 
   #releaseRemoteRoomFlights(roomId: string): void {

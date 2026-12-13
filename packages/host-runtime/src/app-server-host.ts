@@ -4775,8 +4775,9 @@ export class AppServerHost {
   }
 
   /**
-   * Releases a never-started draft Thread (no Native Session identity, no Turns) when the
-   * owner leaves, e.g. a removed Group member. Threads that have run keep their record.
+   * Releases a never-started draft Thread (no Native Session identity, no persisted or live
+   * Turn, no failed Turn) when the owner leaves, e.g. a removed Group member. Threads that
+   * have run, even a Turn that failed before the Native identity existed, keep their record.
    */
   async #discardUnstartedExternalDraft(threadId: HostThreadId): Promise<boolean> {
     const record = await this.#repository.find(threadId);
@@ -4788,11 +4789,19 @@ export class AppServerHost {
       record.subagent ||
       record.ephemeral ||
       record.archived ||
-      (record.pendingInjectedText?.length ?? 0) > 0
+      (record.pendingInjectedText?.length ?? 0) > 0 ||
+      (record.failedTurns?.length ?? 0) > 0 ||
+      record.turnMappings.length > 0
     )
       return false;
     const live = this.#externalRuntime.get(threadId);
-    if (live && (this.#externalThreadBusy(live) || live.session.hasBackgroundWork?.() === true))
+    if (
+      live &&
+      (this.#externalThreadBusy(live) ||
+        live.session.hasBackgroundWork?.() === true ||
+        live.turns.length > 0 ||
+        (live.pendingIdentityTurns?.length ?? 0) > 0)
+    )
       return false;
     if (this.#externalQueue.has(threadId)) return false;
     try {
@@ -4802,6 +4811,7 @@ export class AppServerHost {
       return false;
     }
     this.#externalPrewarms.forget(threadId);
+    this.#announcedExternalThreadIds.delete(threadId);
     this.#routeObservationTracker.forgetThread(threadId);
     this.#queuedTurnStarts.delete(threadId);
     await this.#writer

@@ -89,12 +89,12 @@ import type {
   SessionRowState,
   SessionStatuses,
 } from "../tree.ts";
-import { markChildThreadsReadOf } from "../tree.ts";
 import {
   deriveFlat,
   deriveGroups,
   deriveSearchResults,
   deriveThreadForest,
+  markChildThreadsReadOf,
   orderByRecency,
   owningGroupKey,
   pinCurrentBlank,
@@ -2852,16 +2852,10 @@ function WorkspaceBrowserContent({
   const acknowledgeCompletionsRead = markCompletionsRead ?? threadView.markCompletionsRead;
   useEffect(() => {
     if (pendingSelectedId === undefined) return;
-    const node = findSessionNode(threadView.forest, pendingSelectedId);
-    if (node === undefined || node.archived) return;
-    const hasUnreadDescendant =
-      node.tree?.descendantIds?.some(
-        (descId) => rawStatuses.get(descId)?.completionUnread === true,
-      ) ?? false;
-    if (hasUnreadDescendant && node.tree?.descendantIds?.length > 0) {
-      acknowledgeCompletionsRead(node.tree.descendantIds);
+    if (rawStatuses.get(pendingSelectedId)?.completionUnread === true) {
+      acknowledgeCompletionsRead([pendingSelectedId]);
     }
-  }, [acknowledgeCompletionsRead, pendingSelectedId, rawStatuses, threadView.forest]);
+  }, [acknowledgeCompletionsRead, pendingSelectedId, rawStatuses]);
   // Publish the shared session-menu renderer for surfaces outside this tree
   // (the conversation header trigger): this entry owns the menu slot's
   // declaration, so its bound renderSlot is the authorization other surfaces
@@ -2871,14 +2865,7 @@ function WorkspaceBrowserContent({
     if (publishSessionMenuRenderer === undefined) return;
     publishSessionMenuRenderer((owner, menuOpenState) => {
       const node = findSessionNode(threadView.forest, owner.sessionId);
-      const hasUnreadDescendant =
-        node?.tree?.descendantIds?.some(
-          (descId) => rawStatuses.get(descId)?.completionUnread === true,
-        ) ?? false;
-      const markChildThreadsRead =
-        node !== undefined && !node.archived && hasUnreadDescendant
-          ? () => acknowledgeCompletionsRead(node.tree?.descendantIds ?? [])
-          : undefined;
+      const markChildThreadsRead = markChildThreadsReadOf(node, acknowledgeCompletionsRead);
       return renderSlot(
         "sidebar.workspaces.session.menu.item",
         {
@@ -2892,13 +2879,7 @@ function WorkspaceBrowserContent({
     return () => {
       publishSessionMenuRenderer(null);
     };
-  }, [
-    acknowledgeCompletionsRead,
-    publishSessionMenuRenderer,
-    renderSlot,
-    rawStatuses,
-    threadView.forest,
-  ]);
+  }, [acknowledgeCompletionsRead, publishSessionMenuRenderer, renderSlot, threadView.forest]);
   const prevMainSessionRef = useRef(mainSessionId);
   const prevPanelActiveRef = useRef(panelActive);
   useEffect(() => {

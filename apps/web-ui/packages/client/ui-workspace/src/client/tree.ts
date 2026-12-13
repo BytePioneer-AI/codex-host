@@ -105,7 +105,13 @@ export function markChildThreadsReadOf(
   markCompletionsRead: (sessionIds: Iterable<SessionId>) => void,
 ): (() => void) | undefined {
   const tree = node?.tree;
-  if (node === undefined || node.archived || tree === undefined || tree.activity.completed <= 0) {
+  if (
+    node === undefined ||
+    node.archived ||
+    tree === undefined ||
+    tree.descendantIds.length === 0 ||
+    tree.activity.completed <= 0
+  ) {
     return undefined;
   }
   return () => {

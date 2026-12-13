@@ -85,6 +85,7 @@ export function planSectionMove(input: {
   destination: StoredThreadSection | null;
   orders: ReadonlyMap<string, readonly string[]>;
   placements: readonly StoredSectionPlacementV1[];
+  preserveSourceAnchors?: boolean;
   isExternal(threadId: string): boolean;
   now: Date;
 }): SectionMovePlan {
@@ -104,7 +105,20 @@ export function planSectionMove(input: {
     (input.orders.get(sectionId) ?? []).filter((id) => id !== threadId);
 
   if (input.currentSectionId !== null && input.currentSectionId !== input.destination?.id) {
-    reanchor(input.currentSectionId, without(input.currentSectionId));
+    if (input.preserveSourceAnchors) {
+      // Source official order is unknown: keep unrelated siblings' anchors intact and let
+      // any sibling anchored directly to the moved Thread inherit its predecessor anchor.
+      const inheritedBefore = previous?.beforeThreadId ?? null;
+      for (const placement of placements) {
+        if (placement.section.id !== input.currentSectionId) continue;
+        if (placement.beforeThreadId === threadId) {
+          placement.beforeThreadId =
+            inheritedBefore === placement.hostThreadId ? null : inheritedBefore;
+        }
+      }
+    } else {
+      reanchor(input.currentSectionId, without(input.currentSectionId));
+    }
   }
   if (!input.destination) return { placements, officialBeforeThreadId: null };
 
@@ -530,6 +544,7 @@ export async function moveThreadSection(input: {
   placements: readonly StoredSectionPlacementV1[];
   localDefinitions?: ReadonlyMap<string, StoredThreadSection>;
   skipOfficialOrder?: (sectionId: string) => boolean;
+  preserveSourceAnchors?: boolean;
   requestOfficial: OfficialRequest;
   savePlacements(placements: StoredSectionPlacementV1[]): Promise<unknown>;
   now: Date;
@@ -626,6 +641,7 @@ export async function moveThreadSection(input: {
       destination,
       orders,
       placements: input.placements,
+      ...(input.preserveSourceAnchors ? { preserveSourceAnchors: true } : {}),
       isExternal,
       now: input.now,
     });

@@ -62,6 +62,7 @@ import {
   type ThreadMetadataPatch,
 } from "./records.js";
 import {
+  parseSectionDefinitions,
   readSectionDefinitionsFile,
   writeSectionDefinitionsFile,
   type SectionDefinitionPatch,
@@ -1574,25 +1575,33 @@ export class MappingStore {
       const nextDefinitions = this.#sectionDefinitions.map((entry, entryIndex) =>
         entryIndex === index ? replacement : entry,
       );
+      let validatedDefinitions: StoredThreadSection[];
       try {
-        this.#sectionDefinitions = await writeSectionDefinitionsFile(
-          this.#sectionDefinitionsPath,
-          nextDefinitions,
-        );
+        validatedDefinitions = parseSectionDefinitions({
+          formatVersion: 1,
+          sections: nextDefinitions,
+        });
       } catch (error) {
         throw new MappingStoreError("IO_ERROR", "Section definition could not be persisted", {
           cause: error,
         });
       }
-      const saved = this.#sectionDefinitions[index]!;
-      if (this.#sectionPlacements.some((placement) => placement.section.id === sectionId)) {
-        const nextPlacements = this.#sectionPlacements
+      const savedDefinition = validatedDefinitions[index]!;
+      const previousPlacements = this.#sectionPlacements;
+      const touchesPlacements = previousPlacements.some(
+        (placement) => placement.section.id === sectionId,
+      );
+      let savedPlacements: StoredSectionPlacementV1[] | undefined;
+      if (touchesPlacements) {
+        const nextPlacements = previousPlacements
           .filter((placement) => this.#records.has(placement.hostThreadId))
           .map((placement) =>
-            placement.section.id === sectionId ? { ...placement, section: saved } : placement,
+            placement.section.id === sectionId
+              ? { ...placement, section: savedDefinition }
+              : placement,
           );
         try {
-          this.#sectionPlacements = await writeSectionPlacementsFile(
+          savedPlacements = await writeSectionPlacementsFile(
             this.#sectionPlacementsPath,
             nextPlacements,
           );
@@ -1602,7 +1611,28 @@ export class MappingStore {
           });
         }
       }
-      updated = cloneRecord(saved);
+      try {
+        this.#sectionDefinitions = await writeSectionDefinitionsFile(
+          this.#sectionDefinitionsPath,
+          validatedDefinitions,
+        );
+      } catch (error) {
+        if (savedPlacements !== undefined) {
+          try {
+            this.#sectionPlacements = await writeSectionPlacementsFile(
+              this.#sectionPlacementsPath,
+              previousPlacements,
+            );
+          } catch {
+            this.#sectionPlacements = savedPlacements;
+          }
+        }
+        throw new MappingStoreError("IO_ERROR", "Section definition could not be persisted", {
+          cause: error,
+        });
+      }
+      if (savedPlacements !== undefined) this.#sectionPlacements = savedPlacements;
+      updated = cloneRecord(this.#sectionDefinitions[index]!);
     });
     return updated;
   }
@@ -1614,23 +1644,18 @@ export class MappingStore {
     await this.#enqueue(async () => {
       if (!this.#sectionDefinitions.some((entry) => entry.id === sectionId)) return;
       const nextDefinitions = this.#sectionDefinitions.filter((entry) => entry.id !== sectionId);
-      try {
-        this.#sectionDefinitions = await writeSectionDefinitionsFile(
-          this.#sectionDefinitionsPath,
-          nextDefinitions,
-        );
-      } catch (error) {
-        throw new MappingStoreError("IO_ERROR", "Section definition could not be persisted", {
-          cause: error,
-        });
-      }
-      if (this.#sectionPlacements.some((placement) => placement.section.id === sectionId)) {
-        const nextPlacements = this.#sectionPlacements.filter(
+      const previousPlacements = this.#sectionPlacements;
+      const touchesPlacements = previousPlacements.some(
+        (placement) => placement.section.id === sectionId,
+      );
+      let savedPlacements: StoredSectionPlacementV1[] | undefined;
+      if (touchesPlacements) {
+        const nextPlacements = previousPlacements.filter(
           (placement) =>
             placement.section.id !== sectionId && this.#records.has(placement.hostThreadId),
         );
         try {
-          this.#sectionPlacements = await writeSectionPlacementsFile(
+          savedPlacements = await writeSectionPlacementsFile(
             this.#sectionPlacementsPath,
             nextPlacements,
           );
@@ -1640,6 +1665,27 @@ export class MappingStore {
           });
         }
       }
+      try {
+        this.#sectionDefinitions = await writeSectionDefinitionsFile(
+          this.#sectionDefinitionsPath,
+          nextDefinitions,
+        );
+      } catch (error) {
+        if (savedPlacements !== undefined) {
+          try {
+            this.#sectionPlacements = await writeSectionPlacementsFile(
+              this.#sectionPlacementsPath,
+              previousPlacements,
+            );
+          } catch {
+            this.#sectionPlacements = savedPlacements;
+          }
+        }
+        throw new MappingStoreError("IO_ERROR", "Section definition could not be persisted", {
+          cause: error,
+        });
+      }
+      if (savedPlacements !== undefined) this.#sectionPlacements = savedPlacements;
       deleted = true;
     });
     return deleted;

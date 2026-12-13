@@ -466,33 +466,16 @@ function isOfficialRuntimeUnavailableError(error: unknown): boolean {
   );
 }
 
-function sanitizeDiagnosticDetail(detail: string): string {
-  const firstLine = detail.split(/\r?\n/u, 1)[0]?.trim() ?? "";
-  return firstLine
-    .replace(/\bBearer\s+\S+/giu, "Bearer [redacted]")
-    .replace(/\b(?:sk|ghp|gho|xoxb|xoxp)-[A-Za-z0-9._-]{8,}\b/gu, "[redacted]")
-    .replace(
-      /\b(token|api[_-]?key|secret|password|authorization)\s*([=:])\s*\S+/giu,
-      "$1$2[redacted]",
-    )
-    .slice(0, 240);
-}
-
 function formatDiagnosticError(error: unknown): string {
   if (error instanceof OfficialAdmissionError) {
     return error.cause === undefined
       ? error.message
       : `${error.message} (${officialStartupReason(error.cause)})`;
   }
-  const base = errorMessage(error);
-  if (error instanceof Error && error.cause !== undefined) {
-    const cause =
-      error.cause instanceof OfficialStartupError
-        ? error.cause.reason
-        : sanitizeDiagnosticDetail(errorMessage(error.cause));
-    if (cause && !base.includes(cause)) return `${base} (cause: ${cause})`;
+  if (error instanceof OfficialStartupError) {
+    return error.reason;
   }
-  return base;
+  return errorMessage(error);
 }
 
 function parseOptionalSectionAppearance(
@@ -3978,13 +3961,16 @@ export class AppServerHost {
           const supportsSections = params[THREAD_SECTION_CAPABILITY] === true;
           const requireComplete = params.requireComplete === true;
           const capability = supportsSections ? { [THREAD_SECTION_CAPABILITY]: true } : {};
+          const officialStatus = officialAvailable ? {} : { officialUnavailable: true as const };
           const sections = [...definitions.values()]
             .filter((section) => section.id !== PINNED_THREAD_SECTION_ID)
             .map((section) =>
               supportsSections ? section : { id: section.id, name: section.name },
             );
           if (sections.length === 0) {
-            await this.#writer.json(rpcEnvelope(request, { result: { ...capability, sections } }));
+            await this.#writer.json(
+              rpcEnvelope(request, { result: { ...capability, ...officialStatus, sections } }),
+            );
             return;
           }
           const query = decodeThreadListRequest({
@@ -4044,6 +4030,7 @@ export class AppServerHost {
             rpcEnvelope(request, {
               result: {
                 ...capability,
+                ...officialStatus,
                 ...(supportsSections && !complete ? { complete } : {}),
                 sections: sectionRows,
               },
@@ -7011,8 +6998,14 @@ export class AppServerHost {
     definitions: Map<string, StoredThreadSection>;
     officialAvailable: boolean;
     officialSectionIds: Set<string>;
+    localSectionIds: Set<string>;
   }> {
     const localDefinitions = await this.#repository.listSectionDefinitions();
+    const localSectionIds = new Set<string>(
+      localDefinitions
+        .filter((section) => section.id !== PINNED_THREAD_SECTION_ID)
+        .map((section) => section.id),
+    );
     try {
       const officialDefinitions = await this.#readOfficialSectionDefinitions();
       this.#lastOfficialSectionsUnavailableReason = undefined;
@@ -7023,7 +7016,7 @@ export class AppServerHost {
           definitions.set(section.id, section);
         }
       }
-      return { definitions, officialAvailable: true, officialSectionIds };
+      return { definitions, officialAvailable: true, officialSectionIds, localSectionIds };
     } catch (error) {
       if (!isOfficialRuntimeUnavailableError(error)) throw error;
       const reason = officialStartupReason(error);
@@ -7035,7 +7028,12 @@ export class AppServerHost {
       for (const section of localDefinitions) {
         if (section.id !== PINNED_THREAD_SECTION_ID) definitions.set(section.id, section);
       }
-      return { definitions, officialAvailable: false, officialSectionIds: new Set<string>() };
+      return {
+        definitions,
+        officialAvailable: false,
+        officialSectionIds: new Set<string>(),
+        localSectionIds,
+      };
     }
   }
 
@@ -7207,7 +7205,7 @@ export class AppServerHost {
       };
 
       const paramRecord = params as JsonObject;
-      if (operation === "update" && typeof raw.sectionId === "string" && raw.sectionId) {
+      if (!native && operation === "update" && typeof raw.sectionId === "string" && raw.sectionId) {
         const existingLocal = (await this.#repository.listSectionDefinitions()).find(
           (entry) => entry.id === raw.sectionId,
         );
@@ -7233,7 +7231,7 @@ export class AppServerHost {
         }
       }
 
-      if (operation === "delete" && typeof raw.sectionId === "string" && raw.sectionId) {
+      if (!native && operation === "delete" && typeof raw.sectionId === "string" && raw.sectionId) {
         if (await this.#repository.deleteSectionDefinition(raw.sectionId)) {
           await replyConfirmedLocal(raw.sectionId, null);
           return;
@@ -7247,7 +7245,12 @@ export class AppServerHost {
           sentToOfficial = true;
         });
       } catch (error) {
-        if (operation === "create" && !sentToOfficial && isOfficialRuntimeUnavailableError(error)) {
+        if (
+          !native &&
+          operation === "create" &&
+          !sentToOfficial &&
+          isOfficialRuntimeUnavailableError(error)
+        ) {
           const nextName = typeof paramRecord.name === "string" ? paramRecord.name.trim() : "";
           const appearance = parseOptionalSectionAppearance(
             Object.hasOwn(paramRecord, "appearance") ? paramRecord.appearance : undefined,
@@ -7416,6 +7419,7 @@ export class AppServerHost {
       let destination: StoredThreadSection | undefined;
       let currentSectionId: string | null;
       let skipOfficialOrder: ((sectionId: string) => boolean) | undefined;
+      let preserveSourceAnchors = false;
       if (movingExternal) {
         const { record } = location;
         placements = await this.#repository.listSectionPlacements();
@@ -7433,9 +7437,13 @@ export class AppServerHost {
           return;
         }
         if (placement || sectionId !== null) {
-          const { definitions, officialAvailable, officialSectionIds } =
+          const { definitions, officialAvailable, officialSectionIds, localSectionIds } =
             await this.#readAvailableSectionDefinitions();
           skipOfficialOrder = (id) => !officialAvailable || !officialSectionIds.has(id);
+          preserveSourceAnchors =
+            !officialAvailable &&
+            currentSectionId !== null &&
+            !localSectionIds.has(currentSectionId);
           if (
             placement &&
             officialAvailable &&
@@ -7567,6 +7575,7 @@ export class AppServerHost {
           movingExternal,
           ...(destination ? { destination } : {}),
           ...(skipOfficialOrder ? { skipOfficialOrder } : {}),
+          ...(preserveSourceAnchors ? { preserveSourceAnchors: true } : {}),
         },
       );
     });
@@ -7581,6 +7590,7 @@ export class AppServerHost {
       movingExternal: boolean;
       destination?: StoredThreadSection;
       skipOfficialOrder?: (sectionId: string) => boolean;
+      preserveSourceAnchors?: boolean;
     },
   ): Promise<void> {
     try {
@@ -7601,12 +7611,23 @@ export class AppServerHost {
         localDefinitionsList.length > 0
           ? new Map(localDefinitionsList.map((section) => [section.id, section]))
           : undefined;
+      const officialOffline = this.#officialRuntimeScope.gate.phase !== "ready";
       const skipOfficialOrder =
         custom?.skipOfficialOrder ??
-        (movingExternal && localDefinitions
-          ? (sectionId: string) =>
-              localDefinitions.has(sectionId) || this.#officialRuntimeScope.gate.phase !== "ready"
+        (movingExternal && (localDefinitions || officialOffline)
+          ? (sectionId: string) => (localDefinitions?.has(sectionId) ?? false) || officialOffline
           : undefined);
+      const currentPlacementSectionId =
+        custom?.currentSectionId ??
+        (movingExternal
+          ? (placements.find((entry) => entry.hostThreadId === move.threadId)?.section.id ?? null)
+          : null);
+      const preserveSourceAnchors =
+        custom?.preserveSourceAnchors ??
+        (movingExternal &&
+          officialOffline &&
+          currentPlacementSectionId !== null &&
+          !(localDefinitions?.has(currentPlacementSectionId) ?? false));
       const outcome = await moveThreadSection({
         move,
         ...(custom ? { custom } : {}),
@@ -7615,6 +7636,7 @@ export class AppServerHost {
         placements,
         ...(localDefinitions ? { localDefinitions } : {}),
         ...(skipOfficialOrder ? { skipOfficialOrder } : {}),
+        ...(preserveSourceAnchors ? { preserveSourceAnchors: true } : {}),
         requestOfficial: (method, params) => this.#requestOfficial(method, params),
         savePlacements: async (next) => {
           await this.#repository.replaceSectionPlacements(next);

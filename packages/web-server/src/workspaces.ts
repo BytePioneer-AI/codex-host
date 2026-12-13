@@ -622,16 +622,88 @@ export class Workspaces {
     }
     this.publishWorkspaceChanges(before);
     this.publishPinnedWorkspaces();
-    this.pruneNativeProjectSectionWorkspaceIds(registeredNative);
+    this.reconcileNativeProjectSectionWorkspaceIds(projects, registeredNative);
   }
 
-  private pruneNativeProjectSectionWorkspaceIds(registeredNative: ReadonlySet<string>): void {
+  private reconcileNativeProjectSectionWorkspaceIds(
+    projects: readonly { id: string; rootPaths: readonly string[] }[],
+    registeredNative: ReadonlySet<string>,
+  ): void {
+    const nativeByPath = new Map<string, string>();
+    for (const project of projects) {
+      const first = project.rootPaths[0];
+      if (first !== undefined && !nativeByPath.has(resolve(first))) {
+        nativeByPath.set(resolve(first), nativeProjectWorkspaceId(project.id));
+      }
+    }
+    for (const project of projects) {
+      for (const root of project.rootPaths) {
+        const resolved = resolve(root);
+        if (!nativeByPath.has(resolved)) {
+          nativeByPath.set(resolved, nativeProjectWorkspaceId(project.id));
+        }
+      }
+    }
+    const migratedIds = new Map<string, string>();
+    for (const item of this.state.items) {
+      const matched = nativeByPath.get(resolve(item.path));
+      if (matched) migratedIds.set(item.workspaceId, matched);
+    }
+
     const saved = this.state.projectSectionOverrides;
+    const savedOrder = this.state.projectSectionOrder;
+    let nextOverrides = saved;
     if (saved) {
-      const valid = Object.fromEntries(
-        Object.entries(saved).filter(([id]) => registeredNative.has(id)),
+      const entries: Array<[string, ProjectSectionOverride]> = [];
+      const nativePresent = new Set<string>(
+        Object.keys(saved).filter(
+          (id) => id.startsWith(NATIVE_PROJECT_WORKSPACE_PREFIX) && registeredNative.has(id),
+        ),
       );
-      if (Object.keys(valid).length !== Object.keys(saved).length) this.saveProjectSections(valid);
+      for (const [id, placement] of Object.entries(saved)) {
+        if (id.startsWith(NATIVE_PROJECT_WORKSPACE_PREFIX)) {
+          if (registeredNative.has(id)) entries.push([id, placement]);
+          continue;
+        }
+        const matchedNative = migratedIds.get(id);
+        if (matchedNative) {
+          if (!nativePresent.has(matchedNative)) {
+            nativePresent.add(matchedNative);
+            entries.push([matchedNative, placement]);
+          }
+          continue;
+        }
+        // Keep non-native local workspace placements when no native project owns the folder.
+        entries.push([id, placement]);
+      }
+      nextOverrides = Object.fromEntries(entries);
+    }
+
+    let nextOrder = savedOrder;
+    if (savedOrder) {
+      nextOrder = Object.fromEntries(
+        Object.entries(savedOrder).flatMap(([sectionId, ids]) => {
+          const rewritten: string[] = [];
+          const seen = new Set<string>();
+          for (const id of ids) {
+            const target = id.startsWith(NATIVE_PROJECT_WORKSPACE_PREFIX)
+              ? registeredNative.has(id)
+                ? id
+                : undefined
+              : (migratedIds.get(id) ?? id);
+            if (!target || seen.has(target)) continue;
+            seen.add(target);
+            rewritten.push(target);
+          }
+          return rewritten.length > 1 ? [[sectionId, rewritten]] : [];
+        }),
+      );
+    }
+
+    const overridesChanged = JSON.stringify(nextOverrides ?? {}) !== JSON.stringify(saved ?? {});
+    const orderChanged = JSON.stringify(nextOrder ?? {}) !== JSON.stringify(savedOrder ?? {});
+    if (overridesChanged || orderChanged) {
+      this.saveProjectSections(nextOverrides ?? {}, nextOrder);
     }
     if (this.officialThreadSections) {
       this.officialThreadSections = this.officialThreadSections.map((section) => {
@@ -818,6 +890,7 @@ export class Workspaces {
     projects: readonly { id: string; rootPaths: readonly string[] }[] = [],
     sectionProjects: Readonly<Record<string, readonly string[]>> = {},
     threadSectionsV1?: true,
+    officialUnavailable = false,
   ): void {
     if (!sections) {
       this.officialThreadSectionsV1 = undefined;
@@ -864,15 +937,20 @@ export class Workspaces {
         }
       }
     }
-    if (saved) {
+    // Only prune persisted overrides when official sections and native workspaces are complete;
+    // a degraded or non-native snapshot must never wipe temporarily invisible preferences.
+    if (saved && !officialUnavailable && this.nativeWorkspaces) {
       const available = new Set(next.map((section) => section.id));
       const valid = Object.fromEntries(
-        Object.entries(saved).filter(
-          ([id, placement]) =>
+        Object.entries(saved).filter(([id, placement]) => {
+          const targetExists = placement.target === null || available.has(placement.target);
+          if (!id.startsWith(NATIVE_PROJECT_WORKSPACE_PREFIX)) return targetExists;
+          return (
             registered.has(id) &&
-            (placement.target === null || available.has(placement.target)) &&
-            this.projectSection(next, id) === placement.official,
-        ),
+            targetExists &&
+            this.projectSection(next, id) === placement.official
+          );
+        }),
       );
       if (Object.keys(valid).length !== Object.keys(saved).length) this.saveProjectSections(valid);
     }
@@ -880,6 +958,30 @@ export class Workspaces {
     this.referenceSectionWorkspaceIdsDirty = false;
     this.officialThreadSectionsV1 = threadSectionsV1;
     this.publishProjectSections();
+  }
+
+  /** Removes persisted workspace section placements/order for an explicitly deleted section. */
+  pruneDeletedSection(sectionId: string): void {
+    const saved = this.state.projectSectionOverrides;
+    const savedOrder = this.state.projectSectionOrder;
+    const nextOverrides = saved
+      ? Object.fromEntries(
+          Object.entries(saved).filter(
+            ([, placement]) => placement.target !== sectionId && placement.official !== sectionId,
+          ),
+        )
+      : undefined;
+    const nextOrder =
+      savedOrder && Object.hasOwn(savedOrder, sectionId)
+        ? Object.fromEntries(Object.entries(savedOrder).filter(([id]) => id !== sectionId))
+        : savedOrder;
+    const overridesChanged =
+      saved !== undefined && Object.keys(nextOverrides ?? {}).length !== Object.keys(saved).length;
+    const orderChanged = nextOrder !== savedOrder;
+    if (overridesChanged || orderChanged) {
+      this.saveProjectSections(nextOverrides ?? {}, nextOrder);
+      this.publishProjectSections();
+    }
   }
 
   private projectSection(

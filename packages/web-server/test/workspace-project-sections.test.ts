@@ -369,3 +369,105 @@ it("moves, reorders, persists, and cleans up non-native local workspaces in sect
   const finalFrames = await afterDelete.follow();
   assert.deepEqual(finalFrames[0]?.[1]?.workspaceIds, [wsTwo]);
 });
+
+it("preserves persisted workspace section overrides during degraded official outages and prunes only on explicit delete", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "project-section-degraded-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const localOnly = [{ id: "local-only", name: "Local Only", threadIds: [] }];
+
+  const first = setup(root);
+  first.refresh({ a: ["one"], b: ["two"] });
+  await first.move({ workspaceId: one, sectionId: "b" });
+  await first.move({ workspaceId: two, sectionId: "c" });
+
+  // Degraded Host list (officialUnavailable = true) omits official sections a/b/c: must NOT delete overrides.
+  first.workspaces.setReferenceThreadSections(localOnly, [], {}, true, true);
+  // Explicit deletion of local-only prunes only local-only, never official overrides.
+  first.workspaces.pruneDeletedSection("local-only");
+
+  // Restart in non-native mode (without syncNativeProjects) and refresh with only local sections.
+  const nonNative = new Workspaces(new DataDir(root), root);
+  nonNative.setReferenceThreadSections(localOnly, [], {}, true, true);
+
+  // Official Codex recovers: native overrides for one and two are still intact.
+  const recovered = setup(root);
+  recovered.refresh({ a: ["one"], b: ["two"] });
+  const frames = await recovered.follow();
+  assert.deepEqual(frames[0]?.[1]?.workspaceIds, [one]);
+  assert.deepEqual(frames[0]?.[2]?.workspaceIds, [two]);
+});
+
+it("migrates matching non-native workspace section placement when switching to native project mode and preserves unmatched local overrides", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "project-section-mode-switch-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dirAlpha = join(root, "alpha");
+  const dirBeta = join(root, "beta");
+  mkdirSync(dirAlpha);
+  mkdirSync(dirBeta);
+
+  const open = () => {
+    const workspaces = new Workspaces(new DataDir(root), root);
+    const rpc = new RpcRegistry();
+    let follow!: StreamHandler;
+    class Streams extends StreamRegistry {
+      override register(name: string, callback: StreamHandler) {
+        super.register(name, callback);
+        if (name === "workspace/follow") follow = callback;
+      }
+    }
+    workspaces.register(rpc, new Streams());
+    return {
+      workspaces,
+      move: (request: object) =>
+        rpc.dispatch("workspace/moveWorkspaceToSection", { args: { request } }),
+      follow: async () => {
+        const snapshots: ThreadSectionView[][] = [];
+        await follow(
+          {},
+          {
+            id: "fixture",
+            closed: false,
+            end() {},
+            onClose() {},
+            fail(code, message) {
+              throw new Error(code + " " + message);
+            },
+            push(frame) {
+              const msg = frame as {
+                type: string;
+                value?: { threadSections: ThreadSectionView[] };
+                threadSections?: ThreadSectionView[];
+              };
+              const list = msg.value?.threadSections ?? msg.threadSections;
+              if (list) snapshots.push(list);
+            },
+          },
+        );
+        return snapshots;
+      },
+    };
+  };
+
+  // Start without official Codex: place both local workspaces into section "b".
+  const nonNative = open();
+  const wsAlpha = nonNative.workspaces.create(dirAlpha).workspace.workspaceId;
+  const wsBeta = nonNative.workspaces.create(dirBeta).workspace.workspaceId;
+  nonNative.workspaces.setReferenceThreadSections(sections, [], {}, true, true);
+  assert.equal((await nonNative.move({ workspaceId: wsAlpha, sectionId: "b" })).ok, true);
+  assert.equal((await nonNative.move({ workspaceId: wsBeta, sectionId: "b" })).ok, true);
+
+  // Official Codex becomes available with a native project owning dirAlpha (dirBeta is not native).
+  const nativeProjects = [{ id: "proj-alpha", name: "Alpha", rootPaths: [dirAlpha] }];
+  const nativeAlpha = nativeProjectWorkspaceId("proj-alpha");
+  const nativeMode = open();
+  nativeMode.workspaces.syncNativeProjects(nativeProjects, new Map(), {}, new Map());
+  nativeMode.workspaces.setReferenceThreadSections(sections, nativeProjects, {}, true, false);
+  const nativeFrames = await nativeMode.follow();
+  assert.deepEqual(nativeFrames[0]?.[1]?.workspaceIds, [nativeAlpha]);
+
+  // If official Codex is later unavailable again, unmatched local workspace wsBeta still keeps its placement.
+  const backToNonNative = open();
+  backToNonNative.workspaces.setReferenceThreadSections(sections, [], {}, true, true);
+  const restoredFrames = await backToNonNative.follow();
+  assert.deepEqual(restoredFrames[0]?.[1]?.workspaceIds, [wsBeta]);
+});

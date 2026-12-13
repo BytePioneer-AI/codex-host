@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -243,5 +243,70 @@ describe("Mapping Store local section definitions", () => {
       ),
     ).toBe(true);
     await second.close();
+  });
+
+  it("rolls back placements and keeps state consistent if the second file write fails", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-section-defs-rollback-"));
+    temporaryDirectories.push(directory);
+    const store = await openStore(directory, "only");
+    const a = await createThread(store, "thread-a");
+    const created = await store.createSectionDefinition({
+      id: "local-1",
+      name: "Original",
+      appearance: null,
+    });
+    const originalPlacement: StoredSectionPlacementV1 = {
+      hostThreadId: a,
+      section: created,
+      enteredAt: "2026-09-30T00:00:00.000Z",
+      beforeThreadId: null,
+    };
+    await store.replaceSectionPlacements([originalPlacement]);
+
+    const definitionsPath = path.join(directory, "sections", "definitions.json");
+    const placementsPath = path.join(directory, "sections", "placements.json");
+    const savedDefinitionsBytes = await readFile(definitionsPath, "utf8");
+
+    // Block the second write (definitions.json) with a directory so placements.json writes first
+    // and must roll back cleanly on failure.
+    await rm(definitionsPath);
+    await mkdir(definitionsPath);
+    await expect(
+      store.updateSectionDefinition("local-1", { name: "Renamed" }),
+    ).rejects.toMatchObject({ code: "IO_ERROR" });
+    await expect(store.listSectionDefinitions()).resolves.toEqual([created]);
+    await expect(store.listSectionPlacements()).resolves.toEqual([originalPlacement]);
+    expect(JSON.parse(await readFile(placementsPath, "utf8")).placements).toEqual([
+      originalPlacement,
+    ]);
+
+    await expect(store.deleteSectionDefinition("local-1")).rejects.toMatchObject({
+      code: "IO_ERROR",
+    });
+    await expect(store.listSectionDefinitions()).resolves.toEqual([created]);
+    await expect(store.listSectionPlacements()).resolves.toEqual([originalPlacement]);
+    expect(JSON.parse(await readFile(placementsPath, "utf8")).placements).toEqual([
+      originalPlacement,
+    ]);
+
+    // Restore definitions.json, then block placements.json (first write) and verify definitions remain intact.
+    await rm(definitionsPath, { recursive: true });
+    await writeFile(definitionsPath, savedDefinitionsBytes);
+    const savedPlacementsBytes = await readFile(placementsPath, "utf8");
+    await rm(placementsPath);
+    await mkdir(placementsPath);
+    await expect(store.deleteSectionDefinition("local-1")).rejects.toMatchObject({
+      code: "IO_ERROR",
+    });
+    await expect(store.listSectionDefinitions()).resolves.toEqual([created]);
+    expect(JSON.parse(await readFile(definitionsPath, "utf8")).sections).toEqual([created]);
+
+    // Once placements.json is writable again, retrying delete removes both definition and placement.
+    await rm(placementsPath, { recursive: true });
+    await writeFile(placementsPath, savedPlacementsBytes);
+    await expect(store.deleteSectionDefinition("local-1")).resolves.toBe(true);
+    await expect(store.listSectionDefinitions()).resolves.toEqual([]);
+    await expect(store.listSectionPlacements()).resolves.toEqual([]);
+    await store.close();
   });
 });

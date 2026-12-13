@@ -615,16 +615,18 @@ export class ChSessions {
   }
 
   private async readThreadSections() {
-    const snapshot = clientThreadSectionsSchema.parse(
-      await this.host.request("codexhost/thread/sections/list", {
-        [THREAD_SECTION_CAPABILITY]: true,
-        requireComplete: true,
-      }),
-    );
+    const raw = await this.host.request<Record<string, unknown>>("codexhost/thread/sections/list", {
+      [THREAD_SECTION_CAPABILITY]: true,
+      requireComplete: true,
+    });
+    const snapshot = clientThreadSectionsSchema.parse(raw);
     if (snapshot.complete === false)
       throw new RpcError("host/sections-incomplete", "Complete Thread sections are unavailable.");
     this.lastSectionReadWarning = undefined;
-    return snapshot;
+    return {
+      ...snapshot,
+      ...(raw?.officialUnavailable === true ? { officialUnavailable: true as const } : {}),
+    };
   }
 
   private async refreshSectionMove(move?: { threadId: string; sectionId: string | null }) {
@@ -984,6 +986,9 @@ export class ChSessions {
         projectDefinitions.projects,
         projectDefinitions.sectionProjects,
         threadSectionsV1,
+        sections !== undefined &&
+          "officialUnavailable" in sections &&
+          sections.officialUnavailable === true,
       );
     } else if (sectionsUnsupported || (threadSections && !threadSectionsV1)) {
       this.workspaces.setReferenceThreadSections(undefined);
@@ -2686,6 +2691,13 @@ export class ChSessions {
             throw error;
           });
         const result = clientThreadSectionMutationResultSchema.safeParse(value);
+        if (
+          method === "workspace/deleteThreadSection" &&
+          result.success &&
+          result.data.status === "confirmed"
+        ) {
+          this.workspaces.pruneDeletedSection(result.data.sectionId);
+        }
         // An invalid response also cannot confirm or reject an already-submitted write.
         await this.refreshAfterCurrent().catch(() => undefined);
         return result.success ? result.data : { status: "unknown" };

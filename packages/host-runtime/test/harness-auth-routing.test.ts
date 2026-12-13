@@ -563,4 +563,210 @@ describe("Host HARNESS_AUTH_METHOD routing", () => {
       await stopFixture(fixture);
     }
   });
+
+  it("interrupts active turns for active-slot logout and overwrite loginStart, but keeps turns alive for standby add and standby removal", async () => {
+    const fixture = createFixture();
+    let activeAccountId: string | undefined = "slot-a";
+    const statusFor = (): HarnessAuthStatus => ({
+      harnessId: harnessIdSchema.parse("pi"),
+      mode: "single-slot",
+      authenticated: Boolean(activeAccountId),
+      ...(activeAccountId ? { activeAccountId } : {}),
+      accounts: [
+        ...(activeAccountId === "slot-a"
+          ? [{ id: "slot-a", label: "A", authKind: "oauth" as const, active: true }]
+          : []),
+        { id: "slot-b", label: "B", authKind: "oauth", active: activeAccountId === "slot-b" },
+      ],
+      methods: [{ id: "oauth", label: "OAuth", primitive: "browser-oauth", supportsAddSlot: true }],
+    });
+    const authHandle = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (
+        params.action === "logout" &&
+        (!params.accountId || params.accountId === activeAccountId)
+      ) {
+        activeAccountId = undefined;
+      }
+      if (params.action === "loginStart" && params.addAsNewSlot !== true) {
+        activeAccountId = "slot-c";
+      }
+      return statusFor();
+    });
+    Object.assign(fixture.adapter, { auth: { handle: authHandle } });
+
+    try {
+      // 1. Standby loginStart (addAsNewSlot: true) & standby slot logout must NOT interrupt active turn.
+      const thread1 = await startPiThread(fixture);
+      const turn1 = await startPiTurn(fixture, thread1, 2);
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/started", turn1));
+      const session1 = fixture.adapter.sessions[0]!;
+
+      const standbyAdd = await fixture.host.handleConsoleRequest(HARNESS_AUTH_METHOD, {
+        harnessId: "pi",
+        action: "loginStart",
+        methodId: "oauth",
+        addAsNewSlot: true,
+      });
+      expect(standbyAdd).toMatchObject({ result: { activeAccountId: "slot-a" } });
+      expect(
+        (standbyAdd as { result: HarnessAuthStatus }).result.interruptedTurnCount,
+      ).toBeUndefined();
+      expect(await session1.readSnapshot()).toMatchObject({
+        ok: false,
+        error: { code: "sessionBusy" },
+      });
+
+      const standbyRemove = await fixture.host.handleConsoleRequest(HARNESS_AUTH_METHOD, {
+        harnessId: "pi",
+        action: "logout",
+        accountId: "slot-b",
+      });
+      expect(
+        (standbyRemove as { result: HarnessAuthStatus }).result.interruptedTurnCount,
+      ).toBeUndefined();
+      expect(await session1.readSnapshot()).toMatchObject({
+        ok: false,
+        error: { code: "sessionBusy" },
+      });
+
+      // 2. Overwrite loginStart (addAsNewSlot omitted / false) interrupts the active turn.
+      const overwriteLogin = await fixture.host.handleConsoleRequest(HARNESS_AUTH_METHOD, {
+        harnessId: "pi",
+        action: "loginStart",
+        methodId: "oauth",
+      });
+      expect(overwriteLogin).toMatchObject({ result: { interruptedTurnCount: 1 } });
+      expect(await session1.readSnapshot()).toMatchObject({
+        ok: false,
+        error: { code: "invalidState" },
+      });
+    } finally {
+      await stopFixture(fixture);
+    }
+
+    // 3. Logout targeting the active account's explicit accountId also interrupts active turns.
+    const fixture2 = createFixture();
+    activeAccountId = "slot-a";
+    Object.assign(fixture2.adapter, { auth: { handle: authHandle } });
+    try {
+      const thread2 = await startPiThread(fixture2);
+      const turn2 = await startPiTurn(fixture2, thread2, 2);
+      await fixture2.collector.waitFor((message) => turnEvent(message, "turn/started", turn2));
+      const session2 = fixture2.adapter.sessions[0]!;
+
+      const activeLogout = await fixture2.host.handleConsoleRequest(HARNESS_AUTH_METHOD, {
+        harnessId: "pi",
+        action: "logout",
+        accountId: "slot-a",
+      });
+      expect(activeLogout).toMatchObject({
+        result: { authenticated: false, interruptedTurnCount: 1 },
+      });
+      expect(await session2.readSnapshot()).toMatchObject({
+        ok: false,
+        error: { code: "invalidState" },
+      });
+    } finally {
+      await stopFixture(fixture2);
+    }
+  });
+
+  it("uses preflightMutation decision for loginStart(addAsNewSlot: true) to interrupt live-mutating adapters without disturbing isolated standby logins", async () => {
+    const fixture = createFixture();
+    let preflightMode: "isolated" | "conflict" | "mutates-live" = "isolated";
+    const order: string[] = [];
+    const preflightMutation = vi.fn(async (params: HarnessAuthParams) => {
+      order.push(`preflight:${params.action}`);
+      if (preflightMode === "conflict") {
+        throw Object.assign(new Error("External client WAL active"), {
+          code: HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE,
+        });
+      }
+      return { mutatesLiveCredential: preflightMode === "mutates-live" };
+    });
+    const authHandle = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.action === "loginStart") {
+        order.push("handle:loginStart");
+      }
+      return {
+        harnessId: harnessIdSchema.parse("pi"),
+        mode: "single-slot",
+        authenticated: true,
+        activeAccountId:
+          preflightMode === "mutates-live" && params.action === "loginStart" ? "slot-b" : "slot-a",
+        accounts: [
+          { id: "slot-a", label: "A", authKind: "oauth", active: true },
+          ...(preflightMode === "mutates-live" && params.action === "loginStart"
+            ? [{ id: "slot-b", label: "B", authKind: "api-key" as const, active: true }]
+            : []),
+        ],
+        methods: [
+          { id: "oauth", label: "OAuth", primitive: "browser-oauth", supportsAddSlot: true },
+        ],
+      };
+    });
+    Object.assign(fixture.adapter, {
+      auth: { handle: authHandle, preflightMutation },
+    });
+
+    try {
+      const threadId = await startPiThread(fixture);
+      const turnId = await startPiTurn(fixture, threadId, 2);
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/started", turnId));
+      const session = fixture.adapter.sessions[0]!;
+
+      // 1. Isolated standby login (`mutatesLiveCredential: false`): preflight runs, active turn stays alive.
+      const isolated = await fixture.host.handleConsoleRequest(HARNESS_AUTH_METHOD, {
+        harnessId: "pi",
+        action: "loginStart",
+        methodId: "oauth",
+        addAsNewSlot: true,
+      });
+      expect(isolated).toMatchObject({ result: { activeAccountId: "slot-a" } });
+      expect(
+        (isolated as { result: HarnessAuthStatus }).result.interruptedTurnCount,
+      ).toBeUndefined();
+      expect(await session.readSnapshot()).toMatchObject({
+        ok: false,
+        error: { code: "sessionBusy" },
+      });
+
+      // 2. External conflict (-32089) during preflight aborts before interrupting the active turn.
+      preflightMode = "conflict";
+      const conflicted = await fixture.host.handleConsoleRequest(HARNESS_AUTH_METHOD, {
+        harnessId: "pi",
+        action: "loginStart",
+        methodId: "oauth",
+        addAsNewSlot: true,
+      });
+      expect(conflicted).toMatchObject({
+        error: { code: HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE },
+      });
+      expect(await session.readSnapshot()).toMatchObject({
+        ok: false,
+        error: { code: "sessionBusy" },
+      });
+
+      // 3. Live-mutating addAsNewSlot (`mutatesLiveCredential: true`): preflight runs first, then Host
+      // cleanly interrupts the active turn and releases the session before calling auth.handle().
+      order.length = 0;
+      preflightMode = "mutates-live";
+      const mutated = await fixture.host.handleConsoleRequest(HARNESS_AUTH_METHOD, {
+        harnessId: "pi",
+        action: "loginStart",
+        methodId: "oauth",
+        addAsNewSlot: true,
+      });
+      expect(mutated).toMatchObject({
+        result: { activeAccountId: "slot-b", interruptedTurnCount: 1 },
+      });
+      expect(order).toEqual(["preflight:loginStart", "handle:loginStart"]);
+      expect(await session.readSnapshot()).toMatchObject({
+        ok: false,
+        error: { code: "invalidState" },
+      });
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
 });

@@ -369,9 +369,12 @@ async function atomicWriteFile0600(
 }
 
 /**
- * Scans `~/.gemini/{antigravity,antigravity-cli,antigravity-insiders}/conversations/*.db-wal`
- * for active external writers. Zero-byte WAL files are ignored; only files with `size > 0`
- * modified within the last 60 seconds are reported.
+ * Scans external Antigravity IDE conversation WAL files
+ * (`~/.gemini/{antigravity,antigravity-insiders}/conversations/*.db-wal`) for active writers.
+ * `~/.gemini/antigravity-cli/conversations` is intentionally excluded because CodexHost's own
+ * `agy acp` processes, subagents, and recently-closed sessions share that directory and leave
+ * non-empty WAL files on disk after exit. Zero-byte WAL files are ignored; only files with
+ * `size > 0` modified within the last 60 seconds are reported.
  */
 export async function detectActiveExternalAntigravityWriters(
   homeDirectory: string,
@@ -380,7 +383,6 @@ export async function detectActiveExternalAntigravityWriters(
 ): Promise<ActiveExternalWalWriter[]> {
   const dirs = [
     path.join(homeDirectory, ".gemini", "antigravity", "conversations"),
-    path.join(homeDirectory, ".gemini", "antigravity-cli", "conversations"),
     path.join(homeDirectory, ".gemini", "antigravity-insiders", "conversations"),
   ];
   const active: ActiveExternalWalWriter[] = [];
@@ -568,6 +570,37 @@ export class AntigravityAuthStorage {
     }
   }
 
+  async readIsolatedHomeCredential(
+    homeDirectory: string,
+  ): Promise<AntigravityOAuthTokenPayload | null> {
+    let hasUnifiedMarker = false;
+    try {
+      const markerInfo = await stat(antigravityUnifiedSessionMarkerPath(homeDirectory));
+      hasUnifiedMarker = markerInfo.isFile();
+    } catch {
+      hasUnifiedMarker = false;
+    }
+    const unifiedPath = antigravityUnifiedFallbackTokenFilePath(homeDirectory);
+    const standardPath = antigravityFallbackTokenFilePath(homeDirectory);
+    const tokenPaths = hasUnifiedMarker ? [unifiedPath, standardPath] : [standardPath, unifiedPath];
+    for (const tokenPath of tokenPaths) {
+      try {
+        const info = await lstat(tokenPath);
+        if (info.isSymbolicLink() || !info.isFile()) {
+          throw new AntigravityCredentialCorruptedError(
+            "Antigravity OAuth token file must be a regular file",
+          );
+        }
+        const raw = await readFile(tokenPath, "utf8");
+        return decodeAntigravityKeyringPayload(raw);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        throw error;
+      }
+    }
+    return null;
+  }
+
   async readLiveCredential(): Promise<AntigravityOAuthTokenPayload | null> {
     if (this.#platform === "darwin") {
       for (const account of await this.#liveKeyringAccountsToRead()) {
@@ -598,25 +631,7 @@ export class AntigravityAuthStorage {
         }
         return null;
       }
-      const tokenPaths = (await this.hasUnifiedSessionMarker())
-        ? [this.unifiedFallbackTokenFilePath, this.fallbackTokenFilePath]
-        : [this.fallbackTokenFilePath, this.unifiedFallbackTokenFilePath];
-      for (const tokenPath of tokenPaths) {
-        try {
-          const info = await lstat(tokenPath);
-          if (info.isSymbolicLink() || !info.isFile()) {
-            throw new AntigravityCredentialCorruptedError(
-              "Antigravity OAuth token file must be a regular file",
-            );
-          }
-          const raw = await readFile(tokenPath, "utf8");
-          return decodeAntigravityKeyringPayload(raw);
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-          throw error;
-        }
-      }
-      return null;
+      return this.readIsolatedHomeCredential(this.#homeDirectory);
     }
     throw new AntigravityKeyringError(
       "Antigravity Windows Credential Manager read/write is unavailable without native Win32 CredWrite bindings; manage login directly with 'agy login'.",

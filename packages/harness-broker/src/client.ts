@@ -914,13 +914,27 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
     this.harnessId = harnessPluginIdSchema.parse(input.harnessId ?? "claude-code");
     if (input.auth) {
       this.auth = {
-        preflightMutation: async (params: HarnessAuthParams): Promise<void> => {
-          await this.#request(
+        preflightMutation: async (
+          params: HarnessAuthParams,
+        ): Promise<{ readonly mutatesLiveCredential?: boolean } | void> => {
+          const value = await this.#request(
             "adapter.auth.preflightMutation",
             params,
             true,
             BROKER_AUTH_MUTATION_TIMEOUT_MS,
           );
+          if (
+            value &&
+            typeof value === "object" &&
+            !Array.isArray(value) &&
+            typeof (value as { mutatesLiveCredential?: unknown }).mutatesLiveCredential ===
+              "boolean"
+          ) {
+            return {
+              mutatesLiveCredential: (value as { mutatesLiveCredential: boolean })
+                .mutatesLiveCredential,
+            };
+          }
         },
         handle: async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
           const idempotent = params.action === "status" || params.action === "loginStatus";

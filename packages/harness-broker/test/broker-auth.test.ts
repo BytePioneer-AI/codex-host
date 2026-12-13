@@ -262,6 +262,9 @@ describe("harness-broker auth forwarding", () => {
           code: HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE,
         });
       }
+      if (params.action === "loginStart" && params.addAsNewSlot) {
+        return { mutatesLiveCredential: false };
+      }
     });
     const authHandle = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
       if (params.action === "logout" && !params.force) {
@@ -310,6 +313,15 @@ describe("harness-broker auth forwarding", () => {
           force: true,
         }),
       ).resolves.toBeUndefined();
+
+      await expect(
+        client.auth!.preflightMutation?.({
+          harnessId: harnessIdSchema.parse("antigravity"),
+          action: "loginStart",
+          methodId: "agy-oauth",
+          addAsNewSlot: true,
+        }),
+      ).resolves.toEqual({ mutatesLiveCredential: false });
 
       await expect(
         client.auth!.handle({

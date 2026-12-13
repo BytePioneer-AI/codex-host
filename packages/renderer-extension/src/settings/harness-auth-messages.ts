@@ -82,6 +82,9 @@ export const harnessAuthEnglish = {
     "Another {harness} client is actively writing state. Forcing this change may collide with its token refresh.",
   forceSwitchAction: "Switch anyway",
   forceSignOutAction: "Sign out anyway",
+  forceSignInAction: "Sign in anyway",
+  browserOAuthMethodHint:
+    "Sign in with your browser, then paste the authorization code or callback URL if prompted.",
   pauseQuotaProbe: "Pause quota probing",
   resumeQuotaProbe: "Resume quota probing",
   quotaProbePausedBadge: "Probing paused",
@@ -175,6 +178,8 @@ export const harnessAuthChinese: HarnessAuthMessages = {
     "检测到外部 {harness} 客户端正在活动，强制操作可能与外部 Token 刷新冲突。",
   forceSwitchAction: "仍要切换",
   forceSignOutAction: "仍要退出",
+  forceSignInAction: "仍要登录",
+  browserOAuthMethodHint: "将在浏览器中打开授权页，完成后可粘贴授权码或回调链接。",
   pauseQuotaProbe: "暂停额度探查",
   resumeQuotaProbe: "恢复额度探查",
   quotaProbePausedBadge: "已暂停探查",

@@ -2598,13 +2598,27 @@ export class AntigravitySession implements HarnessSession {
     this.#channel.end();
     this.#transport?.setSessionEventHandler(null);
     this.#transport?.setSessionInteractionHandler(null);
-    if (active?.promptPhase === "submitted") await this.#transport?.cancel().catch(() => undefined);
-    await Promise.all([this.#transport?.close(), this.#subagents.close()]);
-    await this.#promptWindowWrites;
-    if (this.nativeRef && this.#unsavedPromptWindows.length) {
-      await this.#flushPromptWindows(this.nativeRef.nativeSessionId, { propagateError: true });
+    try {
+      if (active?.promptPhase === "submitted" && !active.cancelled) {
+        const cancelTimeoutMs = Math.min(this.#options.adapter.closeTimeoutMs ?? 2_000, 2_000);
+        let cancelTimer: NodeJS.Timeout | undefined;
+        await Promise.race([
+          this.#transport?.cancel().catch(() => undefined) ?? Promise.resolve(),
+          new Promise<void>((resolve) => {
+            cancelTimer = setTimeout(resolve, cancelTimeoutMs);
+            cancelTimer.unref?.();
+          }),
+        ]);
+        if (cancelTimer) clearTimeout(cancelTimer);
+      }
+      await Promise.all([this.#transport?.close(), this.#subagents.close()]);
+      await this.#promptWindowWrites;
+      if (this.nativeRef && this.#unsavedPromptWindows.length) {
+        await this.#flushPromptWindows(this.nativeRef.nativeSessionId, { propagateError: true });
+      }
+    } finally {
+      this.#options.onClosed(this);
     }
-    this.#options.onClosed(this);
   }
 }
 

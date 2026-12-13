@@ -11,6 +11,7 @@ import {
   type AuthSlotMetadata,
   type AuthSlotStore,
   type HarnessAuthCapability,
+  type HarnessAuthPreflightResult,
 } from "@codexhost/harness-adapter";
 import { commandInvocation } from "@codexhost/harness-discovery";
 import {
@@ -62,9 +63,7 @@ const PROCESS_CLOSE_TIMEOUT_MS = 3_000;
 export const ANTIGRAVITY_AUTH_METHODS: readonly HarnessAuthMethod[] = [
   {
     id: ANTIGRAVITY_OAUTH_METHOD_ID,
-    label: "Google Account (Antigravity OAuth)",
-    description:
-      "Sign in with your Google account in the browser and paste the authorization code or callback URL.",
+    label: "Google OAuth",
     primitive: "browser-oauth",
     supportsAddSlot: true,
     remoteSupported: true,
@@ -124,6 +123,7 @@ interface PendingAntigravityLogin {
   readonly backupLivePayload: AntigravityOAuthTokenPayload | null;
   readonly addAsNewSlot: boolean;
   readonly previousActiveSlotId: string | undefined;
+  readonly isolatedTempHome?: string;
   state: HarnessAuthActiveLogin["state"];
   verificationUri?: string;
   instructions?: string;
@@ -134,6 +134,7 @@ interface PendingAntigravityLogin {
   timedOut: boolean;
   timeoutTimer: ReturnType<typeof setTimeout> | null;
   restorePromise: Promise<void> | null;
+  cleanupPromise: Promise<void> | null;
   urlResolvers: Array<() => void>;
   completionPromise: Promise<void>;
 }
@@ -218,11 +219,19 @@ async function inspectIsolatedAntigravitySlotQuota(
 ): Promise<{ credits: AccountCreditsSnapshot; observedAt: string; plan?: string } | null> {
   const tempHome = await mkdtemp(path.join(os.tmpdir(), "cx-agy-quota-"));
   try {
-    const cliDir = path.join(tempHome, ".gemini", "antigravity-cli");
+    const geminiDir = path.join(tempHome, ".gemini");
+    const cliDir = path.join(geminiDir, "antigravity-cli");
     await mkdir(cliDir, { recursive: true, mode: 0o700 });
-    await writeFile(path.join(cliDir, "antigravity-oauth-token"), JSON.stringify(payload), {
+    const serialized = JSON.stringify(payload);
+    await writeFile(path.join(cliDir, "antigravity-oauth-token"), serialized, {
       mode: 0o600,
     });
+    if (payload.unified === true) {
+      await writeFile(path.join(geminiDir, "antigravity-unified-session"), "", { mode: 0o600 });
+      await writeFile(path.join(cliDir, "antigravity-oauth-token-unified"), serialized, {
+        mode: 0o600,
+      });
+    }
     const env: NodeJS.ProcessEnv = {
       ...baseEnvironment,
       HOME: tempHome,
@@ -331,7 +340,6 @@ export class AntigravityAuthController implements HarnessAuthCapability {
   readonly #environment: NodeJS.ProcessEnv;
   readonly #storage: AntigravityAuthStorage;
   readonly #slotStore: AuthSlotStore;
-  readonly #hasActiveTurn: () => boolean;
   readonly #closeIdleSessions: () => Promise<void>;
   readonly #ownNativeSessionIds: () => Iterable<string>;
   readonly #onAuthChanged: () => void;
@@ -363,7 +371,6 @@ export class AntigravityAuthController implements HarnessAuthCapability {
       authSlotsDir,
       now: this.#now,
     });
-    this.#hasActiveTurn = options.hasActiveTurn;
     this.#closeIdleSessions = options.closeIdleSessions;
     this.#ownNativeSessionIds = options.ownNativeSessionIds ?? (() => []);
     this.#onAuthChanged = options.onAuthChanged;
@@ -534,7 +541,7 @@ export class AntigravityAuthController implements HarnessAuthCapability {
     }
   }
 
-  async preflightMutation(params: HarnessAuthParams): Promise<void> {
+  async preflightMutation(params: HarnessAuthParams): Promise<HarnessAuthPreflightResult | void> {
     if (params.harnessId !== antigravityHarnessId) {
       throw new Error(`Antigravity AuthController cannot handle harness '${params.harnessId}'`);
     }
@@ -553,9 +560,25 @@ export class AntigravityAuthController implements HarnessAuthCapability {
       await this.#assertNoExternalWriters({ force: params.force === true });
       return;
     }
-    if (params.action === "logout" && !params.accountId) {
+    if (params.action === "logout") {
+      const index = await this.#slotStore.readIndex();
+      if (params.accountId && params.accountId !== index.activeSlotId) {
+        return;
+      }
       this.#assertNoEnvOverrides();
       await this.#assertNoExternalWriters({ force: params.force === true });
+      return;
+    }
+    if (params.action === "loginStart") {
+      if (params.addAsNewSlot === true) {
+        const { isolated } = await this.#canRunIsolatedStandbyLogin();
+        if (isolated) {
+          return { mutatesLiveCredential: false };
+        }
+      }
+      this.#assertNoEnvOverrides();
+      await this.#assertNoExternalWriters({ force: params.force === true });
+      return { mutatesLiveCredential: true };
     }
   }
 
@@ -599,17 +622,11 @@ export class AntigravityAuthController implements HarnessAuthCapability {
   }
 
   async #assertSafeToMutateKeyring(options?: { readonly force?: boolean }): Promise<void> {
-    // Step 1: Reject if any Antigravity Session still has an active Turn (unless force-overridden).
-    if (!options?.force && this.#hasActiveTurn()) {
-      throw new Error(
-        "Cannot switch or modify Antigravity account while a Turn is running; wait for active Turns to finish.",
-      );
-    }
-    // Step 2: Reject if an external Antigravity IDE/CLI process (excluding our own Adapter sessions)
-    // has an active non-empty WAL, unless the user explicitly confirmed a forced switch.
+    // Reject if an external Antigravity IDE process has an active non-empty WAL, unless the user
+    // explicitly confirmed a forced switch.
     await this.#assertNoExternalWriters(options);
-    // Step 3: Close all remaining Adapter-owned `agy acp` child processes so none can refresh and
-    // overwrite Keyring after the swap.
+    // Close all remaining Adapter-owned `agy acp` sessions and probes (including any active turns
+    // not tracked in the Host thread map) so none can refresh and overwrite Keyring after the swap.
     await this.#closeIdleSessions();
   }
 
@@ -785,6 +802,18 @@ export class AntigravityAuthController implements HarnessAuthCapability {
     return this.#handleStatus();
   }
 
+  async #canRunIsolatedStandbyLogin(): Promise<{
+    readonly isolated: boolean;
+    readonly activeSlotId?: string;
+  }> {
+    const { live } = await this.#syncLiveKeyringIntoIndex();
+    const index = await this.#slotStore.readIndex();
+    if (live && index.activeSlotId) {
+      return { isolated: true, activeSlotId: index.activeSlotId };
+    }
+    return { isolated: false };
+  }
+
   async #handleLoginStart(
     params: Extract<HarnessAuthParams, { action: "loginStart" }>,
   ): Promise<HarnessAuthStatus> {
@@ -803,11 +832,50 @@ export class AntigravityAuthController implements HarnessAuthCapability {
       throw new Error("Antigravity CLI (agy) is not installed");
     }
 
-    // Close idle ACP sessions and verify no active turns / external writers before touching Keyring.
-    await this.#assertSafeToMutateKeyring();
+    const addAsNewSlot = params.addAsNewSlot === true;
+    const standbyCheck = await this.#canRunIsolatedStandbyLogin();
 
-    // Sync and back up live Keyring so cancel/failure can restore it verbatim and switching back works.
-    await this.#syncLiveKeyringIntoIndex();
+    // Adding a standby slot when an active account is already signed in runs `agy login` in an
+    // isolated temporary HOME with SSH_CONNECTION so it writes to a temp file without touching
+    // the live system Keyring or interrupting running Antigravity turns.
+    if (addAsNewSlot && standbyCheck.isolated) {
+      const startIsolated = async (args: readonly string[]): Promise<PendingAntigravityLogin> => {
+        const tempHome = await mkdtemp(path.join(os.tmpdir(), "cx-agy-login-"));
+        const isolatedEnv: NodeJS.ProcessEnv = {
+          ...this.#environment,
+          HOME: tempHome,
+          ...(this.#storage.platform === "win32" ? { USERPROFILE: tempHome } : {}),
+          SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0",
+          SSH_CLIENT: "127.0.0.1 0 0",
+        };
+        return this.#startLoginAttempt(
+          executable,
+          args,
+          isolatedEnv,
+          null,
+          true,
+          standbyCheck.activeSlotId,
+          tempHome,
+        );
+      };
+
+      const initial = await startIsolated(ANTIGRAVITY_LOGIN_ARGS);
+      if (
+        initial.state === "failed" &&
+        !initial.cancelled &&
+        !initial.verificationUri &&
+        LEGACY_LOGIN_FALLBACK_PATTERN.test(`${initial.stderrTail}\n${initial.stdoutTail}`)
+      ) {
+        await startIsolated(ANTIGRAVITY_LEGACY_LOGIN_ARGS);
+      }
+      return this.#handleStatus();
+    }
+
+    // Overwriting the live credential (first login or explicit re-login): verify no external IDE
+    // writers and close any remaining Adapter sessions before touching live Keyring.
+    await this.#assertSafeToMutateKeyring({ force: params.force === true });
+
+    // Back up live Keyring so cancel/failure can restore it verbatim and switching back works.
     const backupLivePayload = await this.#storage.readLiveCredential();
     let previousActiveSlotId: string | undefined;
     await this.#slotStore.withLock(async () => {
@@ -817,8 +885,6 @@ export class AntigravityAuthController implements HarnessAuthCapability {
         await this.#storage.saveSlotPayload(this.#slotStore, index.activeSlotId, backupLivePayload);
       }
     });
-
-    const addAsNewSlot = params.addAsNewSlot === true;
 
     // Prefer `agy login --no-browser` (agy >= 1.5.28, required when a unified Google session is
     // active) and fall back to legacy `agy acp --login` with `SSH_CLIENT=1` on older CLIs.
@@ -860,11 +926,20 @@ export class AntigravityAuthController implements HarnessAuthCapability {
     backupLivePayload: AntigravityOAuthTokenPayload | null,
     addAsNewSlot: boolean,
     previousActiveSlotId: string | undefined,
+    isolatedTempHome?: string,
   ): Promise<PendingAntigravityLogin> {
-    const child = this.#spawnLoginProcess(executable, args, {
-      env: loginEnv,
-      detached: this.#storage.platform !== "win32",
-    });
+    let child: ChildProcess;
+    try {
+      child = this.#spawnLoginProcess(executable, args, {
+        env: loginEnv,
+        detached: this.#storage.platform !== "win32",
+      });
+    } catch (error) {
+      if (isolatedTempHome) {
+        await rm(isolatedTempHome, { recursive: true, force: true }).catch(() => undefined);
+      }
+      throw error;
+    }
 
     const loginId = randomUUID();
     let resolveCompletion!: () => void;
@@ -878,15 +953,15 @@ export class AntigravityAuthController implements HarnessAuthCapability {
       backupLivePayload,
       addAsNewSlot,
       previousActiveSlotId,
+      ...(isolatedTempHome ? { isolatedTempHome } : {}),
       state: "starting",
-      instructions:
-        "Open the Google sign-in link in your browser, then paste the authorization code or full callback URL below.",
       stdoutTail: "",
       stderrTail: "",
       cancelled: false,
       timedOut: false,
       timeoutTimer: null,
       restorePromise: null,
+      cleanupPromise: null,
       urlResolvers: [],
       completionPromise,
     };
@@ -956,6 +1031,7 @@ export class AntigravityAuthController implements HarnessAuthCapability {
           error instanceof Error ? error.message : String(error),
         );
       } finally {
+        await this.#cleanupIsolatedHome(login);
         for (const resolve of login.urlResolvers.splice(0)) {
           resolve();
         }
@@ -984,6 +1060,7 @@ export class AntigravityAuthController implements HarnessAuthCapability {
         try {
           await killProcessTree(child, this.#storage.platform, this.#killGraceMs);
           await this.#restoreLiveBackup(login);
+          await this.#cleanupIsolatedHome(login);
         } finally {
           login.state = "failed";
           login.error = "Antigravity login timed out";
@@ -1020,16 +1097,21 @@ export class AntigravityAuthController implements HarnessAuthCapability {
   }
 
   async #finalizeSuccessfulLogin(login: PendingAntigravityLogin): Promise<void> {
-    const fresh = await this.#storage.readLiveCredential();
+    const fresh = login.isolatedTempHome
+      ? await this.#storage.readIsolatedHomeCredential(login.isolatedTempHome)
+      : await this.#storage.readLiveCredential();
     if (!fresh) {
       throw new Error(
-        "Antigravity login exited with code 0, but no credentials were found in Keyring",
+        login.isolatedTempHome
+          ? "Antigravity isolated login exited with code 0, but no credential file was written; upgrade agy >= 1.5.28 or try signing in again."
+          : "Antigravity login exited with code 0, but no credentials were found in Keyring",
       );
     }
     const email = extractAntigravityEmail(fresh);
     const nowIso = this.#now().toISOString();
 
     let addedStandbySlotId: string | null = null;
+    let activeChanged = false;
     await this.#slotStore.withLock(async () => {
       const index = await this.#slotStore.readIndex();
       const existing = email
@@ -1055,18 +1137,33 @@ export class AntigravityAuthController implements HarnessAuthCapability {
         index.slots.push(metadata);
       }
 
-      const keptPreviousActive =
-        Boolean(login.addAsNewSlot) &&
-        Boolean(login.backupLivePayload) &&
-        Boolean(login.previousActiveSlotId) &&
-        login.previousActiveSlotId !== slotId;
-
-      if (keptPreviousActive && login.backupLivePayload && login.previousActiveSlotId) {
-        await this.#storage.writeLiveCredential(login.backupLivePayload);
-        index.activeSlotId = login.previousActiveSlotId;
-        addedStandbySlotId = slotId;
+      if (login.isolatedTempHome) {
+        const currentActiveId = index.activeSlotId ?? login.previousActiveSlotId;
+        if (currentActiveId) {
+          index.activeSlotId = currentActiveId;
+          if (currentActiveId !== slotId) {
+            addedStandbySlotId = slotId;
+          }
+        } else {
+          await this.#storage.writeLiveCredential(fresh);
+          index.activeSlotId = slotId;
+          activeChanged = true;
+        }
       } else {
-        index.activeSlotId = slotId;
+        const keptPreviousActive =
+          Boolean(login.addAsNewSlot) &&
+          Boolean(login.backupLivePayload) &&
+          Boolean(login.previousActiveSlotId) &&
+          login.previousActiveSlotId !== slotId;
+
+        if (keptPreviousActive && login.backupLivePayload && login.previousActiveSlotId) {
+          await this.#storage.writeLiveCredential(login.backupLivePayload);
+          index.activeSlotId = login.previousActiveSlotId;
+          addedStandbySlotId = slotId;
+        } else {
+          index.activeSlotId = slotId;
+          activeChanged = true;
+        }
       }
       await this.#slotStore.writeIndex(index);
     });
@@ -1091,10 +1188,15 @@ export class AntigravityAuthController implements HarnessAuthCapability {
       }
     }
 
-    this.#onAuthChanged();
+    if (activeChanged) {
+      this.#onAuthChanged();
+    }
   }
 
   #restoreLiveBackup(login: PendingAntigravityLogin): Promise<void> {
+    if (login.isolatedTempHome) {
+      return Promise.resolve();
+    }
     if (!login.restorePromise) {
       login.restorePromise = (async () => {
         if (login.backupLivePayload) {
@@ -1107,6 +1209,17 @@ export class AntigravityAuthController implements HarnessAuthCapability {
     return login.restorePromise;
   }
 
+  #cleanupIsolatedHome(login: PendingAntigravityLogin): Promise<void> {
+    if (!login.isolatedTempHome) {
+      return Promise.resolve();
+    }
+    if (!login.cleanupPromise) {
+      const dir = login.isolatedTempHome;
+      login.cleanupPromise = rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    }
+    return login.cleanupPromise;
+  }
+
   async #cancelPendingLogin(login: PendingAntigravityLogin): Promise<void> {
     login.cancelled = true;
     if (login.timeoutTimer) {
@@ -1117,6 +1230,7 @@ export class AntigravityAuthController implements HarnessAuthCapability {
     if (login.state !== "succeeded") {
       await this.#restoreLiveBackup(login);
     }
+    await this.#cleanupIsolatedHome(login);
     for (const resolve of login.urlResolvers.splice(0)) {
       resolve();
     }

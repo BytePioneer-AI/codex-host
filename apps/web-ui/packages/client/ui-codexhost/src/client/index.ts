@@ -713,7 +713,7 @@ export function apply(ctx: ClientContext): void {
     );
   };
   const openRelated = (target: RelatedThreadTarget, navigation: AbortSignal): void => {
-    ctx.uiWorkspace.openSession(target.parentId as SessionId, navigation, true);
+    ctx.uiWorkspace.openSession(target.parentId as SessionId, navigation);
     if (relatedController === undefined) pendingRelatedAside = { target, navigation };
     else relatedController.openWhenParentReady(target, navigation);
   };

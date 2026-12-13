@@ -159,6 +159,7 @@ interface GroupRoomHostOptions extends GroupMemberThreads {
     readonly failed?: boolean;
   }): void;
   diagnose(error: unknown): void;
+  now?: () => number;
 }
 interface Wake {
   roomId: string;
@@ -185,8 +186,10 @@ interface Flight {
   stopGeneration: number;
   previousDeliveredSeq: number;
   startedAtMs: number;
+  startedWallMs: number;
   turnId?: string;
   interrupted?: boolean;
+  steered?: boolean;
   early: Map<string, EarlyTurnCompletion>;
   completing?: boolean;
   cliAppended?: boolean;
@@ -379,7 +382,9 @@ export class GroupRoomHost {
   readonly #pending = new Map<string, Map<string, Wake>>();
   readonly #flights = new Map<string, Flight>();
   readonly #stickyReplies = new Map<string, StickyReplyTarget>();
+  readonly #lastGroupWakeAtMs = new Map<string, number>();
   readonly #detachedStickyThreads = new Set<string>();
+  readonly #directInputDetachedThreads = new Set<string>();
   readonly #cliPostedTurns = new Set<string>();
   readonly #cliPostedWithoutTurn = new Set<string>();
   readonly #handledStickyTurns = new Set<string>();
@@ -438,7 +443,9 @@ export class GroupRoomHost {
     this.#pending.clear();
     this.#flights.clear();
     this.#stickyReplies.clear();
+    this.#lastGroupWakeAtMs.clear();
     this.#detachedStickyThreads.clear();
+    this.#directInputDetachedThreads.clear();
     this.#cliPostedTurns.clear();
     this.#cliPostedWithoutTurn.clear();
     this.#handledStickyTurns.clear();
@@ -482,9 +489,25 @@ export class GroupRoomHost {
     }
   }
 
+  #nowMs(): number {
+    return this.options.now?.() ?? Date.now();
+  }
+
+  #recordGroupWakeAtMs(threadId: string, timestampMs: number): void {
+    this.#lastGroupWakeAtMs.delete(threadId);
+    this.#lastGroupWakeAtMs.set(threadId, timestampMs);
+    while (this.#lastGroupWakeAtMs.size > MAX_STICKY_REPLIES) {
+      const oldest = this.#lastGroupWakeAtMs.keys().next().value;
+      if (oldest === undefined) break;
+      this.#lastGroupWakeAtMs.delete(oldest);
+    }
+  }
+
   #bindStickyReply(threadId: string, target: StickyReplyTarget): void {
     if (this.#closed) return;
+    this.#recordGroupWakeAtMs(threadId, this.#nowMs());
     this.#detachedStickyThreads.delete(threadId);
+    this.#directInputDetachedThreads.delete(threadId);
     this.#stickyReplies.delete(threadId);
     this.#stickyReplies.set(threadId, target);
     while (this.#stickyReplies.size > MAX_STICKY_REPLIES) {
@@ -511,18 +534,49 @@ export class GroupRoomHost {
   }
 
   /** Detach a Thread from sticky group auto-reply (e.g. when a direct 1:1 turn starts). */
-  clearStickyReply(threadId: string): void {
+  clearStickyReply(
+    threadId: string,
+    options?: {
+      readonly issuedAtMs?: number;
+      readonly steerActiveTurn?: boolean;
+      readonly turnId?: string;
+    },
+  ): void {
     if (this.#closed) return;
+    const flight = this.#flights.get(threadId);
+    const matchesActiveSteerTurn =
+      options?.steerActiveTurn === true &&
+      options.turnId !== undefined &&
+      flight?.turnId === options.turnId;
+    if (options?.issuedAtMs !== undefined && !matchesActiveSteerTurn) {
+      const lastWakeAtMs = this.#lastGroupWakeAtMs.get(threadId);
+      if (lastWakeAtMs !== undefined && lastWakeAtMs > options.issuedAtMs) {
+        return;
+      }
+    }
     this.#stickyReplies.delete(threadId);
     this.#clearCliPostedWithoutTurnForThread(threadId);
     this.#recordBoundedSet(this.#detachedStickyThreads, threadId, MAX_DETACHED_STICKY_THREADS);
+    this.#recordBoundedSet(this.#directInputDetachedThreads, threadId, MAX_DETACHED_STICKY_THREADS);
+    if (options?.steerActiveTurn) {
+      if (
+        flight &&
+        (options.turnId === undefined ||
+          flight.turnId === undefined ||
+          flight.turnId === options.turnId)
+      ) {
+        flight.steered = true;
+      }
+    }
   }
 
   /** Clean up in-memory sticky tracking when an underlying Thread is deleted. */
   forgetThread(threadId: string): void {
     if (this.#closed) return;
     this.#stickyReplies.delete(threadId);
+    this.#lastGroupWakeAtMs.delete(threadId);
     this.#clearCliPostedWithoutTurnForThread(threadId);
+    this.#directInputDetachedThreads.delete(threadId);
     if (this.#memberRoomsByThread.has(threadId)) {
       this.#recordBoundedSet(this.#detachedStickyThreads, threadId, MAX_DETACHED_STICKY_THREADS);
     } else {
@@ -2562,6 +2616,24 @@ export class GroupRoomHost {
           "FORBIDDEN",
           "The calling Thread is not a member of this room",
         );
+      const threadKey = member ? memberThreadKey(member) : undefined;
+      const flight = threadKey !== undefined ? this.#flights.get(threadKey) : undefined;
+      const hasActiveRoomFlight =
+        flight !== undefined &&
+        !flight.completing &&
+        !flight.steered &&
+        flight.wake.roomId === room.roomId;
+      if (
+        member &&
+        threadKey !== undefined &&
+        !hasActiveRoomFlight &&
+        this.#directInputDetachedThreads.has(threadKey)
+      ) {
+        throw new DelegationControlError(
+          "FORBIDDEN",
+          "This Thread is currently in a 1:1 direct chat session and cannot post to the group room. Reply directly in the 1:1 conversation instead; wait for an @mention in the group or a group-initiated turn before posting to the group.",
+        );
+      }
       const targets = handles
         .filter((handle) => handle !== "all")
         .map((handle) => {
@@ -2577,7 +2649,7 @@ export class GroupRoomHost {
           ...(!member && handles.includes("all") ? { mentionAll: true } : {}),
         },
         member,
-        member ? this.#flights.get(memberThreadKey(member)) : undefined,
+        flight,
         undefined,
         { viaCli: true },
       );
@@ -3194,12 +3266,14 @@ export class GroupRoomHost {
       // Claim only at the native send boundary. New posts can cancel or coalesce until then.
       let claimed = false;
       let claimedStopGeneration = this.#stopGeneration(wake.roomId);
+      const startedWallMs = this.#nowMs();
       const flight: Flight = {
         wake: { ...wake },
         bindingGeneration: prepared.bindingGeneration,
         stopGeneration: claimedStopGeneration,
         previousDeliveredSeq: prepared.member.lastDeliveredSeq,
         startedAtMs: performance.now(),
+        startedWallMs,
         early: new Map(),
         cliPostedContents: [],
         cliAwakenedMemberIds: new Set(),
@@ -3269,6 +3343,8 @@ export class GroupRoomHost {
         if (
           prepared.member.hostId === undefined &&
           !this.#closed &&
+          !flight.steered &&
+          !flight.interrupted &&
           !this.#stoppingRooms.has(wake.roomId) &&
           this.#stopGeneration(wake.roomId) === claimedStopGeneration &&
           this.#memberBindingGeneration(wake.roomId, wake.memberId) === prepared.bindingGeneration
@@ -3416,10 +3492,18 @@ export class GroupRoomHost {
     }
   }
 
-  markTurnInterrupted(threadId: string, turnId?: string): void {
+  markTurnInterrupted(
+    threadId: string,
+    turnId?: string,
+    options?: { readonly issuedAtMs?: number },
+  ): void {
     const flight = this.#flights.get(threadId);
     if (!flight) return;
-    if (turnId && flight.turnId !== undefined && flight.turnId !== turnId) return;
+    if (turnId !== undefined && flight.turnId !== undefined) {
+      if (flight.turnId !== turnId) return;
+    } else if (options?.issuedAtMs !== undefined && flight.startedWallMs > options.issuedAtMs) {
+      return;
+    }
     flight.interrupted = true;
   }
 
@@ -3882,11 +3966,12 @@ export class GroupRoomHost {
     rawReason: string | undefined;
     flight?: Flight;
   }): Promise<boolean> {
-    if (input.flight?.interrupted) return false;
+    if (input.flight?.interrupted || input.flight?.steered) return false;
     return this.#lock(input.roomId, async () => {
       if (
         this.#closed ||
         input.flight?.interrupted ||
+        input.flight?.steered ||
         this.#stoppingRooms.has(input.roomId) ||
         this.#stopGeneration(input.roomId) !== input.stopGeneration ||
         this.#memberBindingGeneration(input.roomId, input.memberId) !== input.bindingGeneration
@@ -3929,7 +4014,7 @@ export class GroupRoomHost {
       this.#recordTurnNotification(threadId, turnId, roomId, silent, failed);
     };
     if (details?.status === "failed") {
-      if (flight.interrupted) {
+      if (flight.interrupted || flight.steered) {
         emit(true);
         return;
       }
@@ -3943,7 +4028,7 @@ export class GroupRoomHost {
         rawReason: details.errorMessage,
         flight,
       });
-      if (flight.interrupted || !appended) {
+      if (flight.interrupted || flight.steered || !appended) {
         emit(true);
         return;
       }
@@ -3952,6 +4037,11 @@ export class GroupRoomHost {
     }
     if (details?.status === "interrupted" || details?.status === "cancelled") {
       emit(true);
+      return;
+    }
+    if (flight.steered) {
+      const hasCliPost = Boolean(flight.cliAppended) || flight.cliPostedContents.length > 0;
+      emit(!hasCliPost);
       return;
     }
     const raw = await finalText();
@@ -3963,6 +4053,9 @@ export class GroupRoomHost {
     const posted = await this.#lock(roomId, async () => {
       this.#cliPostedWithoutTurn.delete(roomThreadKey(roomId, threadId));
       const hasCliPost = Boolean(flight.cliAppended) || flight.cliPostedContents.length > 0;
+      if (flight.steered) {
+        return hasCliPost;
+      }
       if (hasPrimary && (isGroupNoReply(primary!) || (hasCliPost && trailingNoReply))) {
         return hasCliPost;
       }

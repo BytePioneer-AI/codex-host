@@ -10,6 +10,7 @@ import { antigravityHome } from "./usage-statistics.js";
 
 export const ANTIGRAVITY_KEYRING_SERVICE = "gemini";
 export const ANTIGRAVITY_KEYRING_ACCOUNT = "antigravity";
+export const ANTIGRAVITY_UNIFIED_KEYRING_ACCOUNT = "antigravity-unified";
 export const ANTIGRAVITY_SLOT_KEYCHAIN_PREFIX = "codexhost.slot.antigravity.";
 export const GO_KEYRING_BASE64_PREFIX = "go-keyring-base64:";
 export const GO_KEYRING_ENCODED_PREFIX = "go-keyring-encoded:";
@@ -47,6 +48,8 @@ export interface AntigravityAuthStorageDependencies {
 export interface AntigravityOAuthTokenPayload {
   id_token_email?: string;
   id_token?: string;
+  unified?: boolean;
+  auth_method?: string;
   token?: {
     access_token?: string;
     refresh_token?: string;
@@ -373,6 +376,7 @@ async function atomicWriteFile0600(
 export async function detectActiveExternalAntigravityWriters(
   homeDirectory: string,
   nowMs: number = Date.now(),
+  excludeSessionIds?: ReadonlySet<string>,
 ): Promise<ActiveExternalWalWriter[]> {
   const dirs = [
     path.join(homeDirectory, ".gemini", "antigravity", "conversations"),
@@ -389,6 +393,8 @@ export async function detectActiveExternalAntigravityWriters(
     }
     for (const name of entries) {
       if (!name.endsWith(".db-wal")) continue;
+      const sessionId = name.slice(0, -".db-wal".length);
+      if (excludeSessionIds?.has(sessionId)) continue;
       const fullPath = path.join(directory, name);
       try {
         const info = await stat(fullPath);
@@ -415,6 +421,14 @@ export function resolveAntigravityHomeDirectory(
 
 export function antigravityFallbackTokenFilePath(homeDirectory: string): string {
   return path.join(homeDirectory, ".gemini", "antigravity-cli", "antigravity-oauth-token");
+}
+
+export function antigravityUnifiedFallbackTokenFilePath(homeDirectory: string): string {
+  return path.join(homeDirectory, ".gemini", "antigravity-cli", "antigravity-oauth-token-unified");
+}
+
+export function antigravityUnifiedSessionMarkerPath(homeDirectory: string): string {
+  return path.join(homeDirectory, ".gemini", "antigravity-unified-session");
 }
 
 export class AntigravityAuthStorage {
@@ -449,8 +463,44 @@ export class AntigravityAuthStorage {
     return antigravityFallbackTokenFilePath(this.#homeDirectory);
   }
 
-  async detectActiveExternalWriters(): Promise<ActiveExternalWalWriter[]> {
-    return detectActiveExternalAntigravityWriters(this.#homeDirectory, this.#now());
+  get unifiedFallbackTokenFilePath(): string {
+    return antigravityUnifiedFallbackTokenFilePath(this.#homeDirectory);
+  }
+
+  get unifiedSessionMarkerPath(): string {
+    return antigravityUnifiedSessionMarkerPath(this.#homeDirectory);
+  }
+
+  async hasUnifiedSessionMarker(): Promise<boolean> {
+    try {
+      const info = await stat(this.unifiedSessionMarkerPath);
+      return info.isFile();
+    } catch {
+      return false;
+    }
+  }
+
+  async #liveKeyringAccountsToRead(): Promise<readonly [string, string]> {
+    return (await this.hasUnifiedSessionMarker())
+      ? [ANTIGRAVITY_UNIFIED_KEYRING_ACCOUNT, ANTIGRAVITY_KEYRING_ACCOUNT]
+      : [ANTIGRAVITY_KEYRING_ACCOUNT, ANTIGRAVITY_UNIFIED_KEYRING_ACCOUNT];
+  }
+
+  async #liveKeyringAccountForWrite(payload: AntigravityOAuthTokenPayload): Promise<string> {
+    if (payload.unified === true || (await this.hasUnifiedSessionMarker())) {
+      return ANTIGRAVITY_UNIFIED_KEYRING_ACCOUNT;
+    }
+    return ANTIGRAVITY_KEYRING_ACCOUNT;
+  }
+
+  async detectActiveExternalWriters(
+    excludeSessionIds?: ReadonlySet<string>,
+  ): Promise<ActiveExternalWalWriter[]> {
+    return detectActiveExternalAntigravityWriters(
+      this.#homeDirectory,
+      this.#now(),
+      excludeSessionIds,
+    );
   }
 
   async #linuxUsesSecretTool(): Promise<boolean> {
@@ -520,59 +570,63 @@ export class AntigravityAuthStorage {
 
   async readLiveCredential(): Promise<AntigravityOAuthTokenPayload | null> {
     if (this.#platform === "darwin") {
-      return this.#readMacKeychain(ANTIGRAVITY_KEYRING_SERVICE, ANTIGRAVITY_KEYRING_ACCOUNT);
+      for (const account of await this.#liveKeyringAccountsToRead()) {
+        const found = await this.#readMacKeychain(ANTIGRAVITY_KEYRING_SERVICE, account);
+        if (found) return found;
+      }
+      return null;
     }
     if (this.#platform === "linux") {
       if (await this.#linuxUsesSecretTool()) {
-        const output = await this.#runCommand(
-          "secret-tool",
-          [
-            "lookup",
-            "service",
-            ANTIGRAVITY_KEYRING_SERVICE,
-            "username",
-            ANTIGRAVITY_KEYRING_ACCOUNT,
-          ],
-          { env: this.#environment },
-        );
-        if (output.exitCode === 1 && !output.stdout.trim() && !output.stderr.trim()) {
-          return null;
-        }
-        if (output.exitCode !== 0) {
-          const detail = output.stderr.trim() || `exit code ${output.exitCode}`;
-          throw new AntigravityKeyringError(
-            `Linux secret-tool lookup failed: ${detail}`,
-            output.exitCode,
+        for (const account of await this.#liveKeyringAccountsToRead()) {
+          const output = await this.#runCommand(
+            "secret-tool",
+            ["lookup", "service", ANTIGRAVITY_KEYRING_SERVICE, "username", account],
+            { env: this.#environment },
           );
+          if (output.exitCode === 1 && !output.stdout.trim() && !output.stderr.trim()) {
+            continue;
+          }
+          if (output.exitCode !== 0) {
+            const detail = output.stderr.trim() || `exit code ${output.exitCode}`;
+            throw new AntigravityKeyringError(
+              `Linux secret-tool lookup failed: ${detail}`,
+              output.exitCode,
+            );
+          }
+          return decodeAntigravityKeyringPayload(output.stdout);
         }
-        return decodeAntigravityKeyringPayload(output.stdout);
+        return null;
       }
-      try {
-        const info = await lstat(this.fallbackTokenFilePath);
-        if (info.isSymbolicLink() || !info.isFile()) {
-          throw new AntigravityCredentialCorruptedError(
-            "Antigravity OAuth token file must be a regular file",
-          );
+      const tokenPaths = (await this.hasUnifiedSessionMarker())
+        ? [this.unifiedFallbackTokenFilePath, this.fallbackTokenFilePath]
+        : [this.fallbackTokenFilePath, this.unifiedFallbackTokenFilePath];
+      for (const tokenPath of tokenPaths) {
+        try {
+          const info = await lstat(tokenPath);
+          if (info.isSymbolicLink() || !info.isFile()) {
+            throw new AntigravityCredentialCorruptedError(
+              "Antigravity OAuth token file must be a regular file",
+            );
+          }
+          const raw = await readFile(tokenPath, "utf8");
+          return decodeAntigravityKeyringPayload(raw);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+          throw error;
         }
-        const raw = await readFile(this.fallbackTokenFilePath, "utf8");
-        return decodeAntigravityKeyringPayload(raw);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-        throw error;
       }
+      return null;
     }
     throw new AntigravityKeyringError(
-      "Antigravity Windows Credential Manager read/write is unavailable without native Win32 CredWrite bindings; manage login directly with 'agy acp --login'.",
+      "Antigravity Windows Credential Manager read/write is unavailable without native Win32 CredWrite bindings; manage login directly with 'agy login'.",
     );
   }
 
   async writeLiveCredential(payload: AntigravityOAuthTokenPayload): Promise<void> {
+    const account = await this.#liveKeyringAccountForWrite(payload);
     if (this.#platform === "darwin") {
-      await this.#writeMacKeychain(
-        ANTIGRAVITY_KEYRING_SERVICE,
-        ANTIGRAVITY_KEYRING_ACCOUNT,
-        payload,
-      );
+      await this.#writeMacKeychain(ANTIGRAVITY_KEYRING_SERVICE, account, payload);
       return;
     }
     if (this.#platform === "linux") {
@@ -586,7 +640,7 @@ export class AntigravityAuthStorage {
             "service",
             ANTIGRAVITY_KEYRING_SERVICE,
             "username",
-            ANTIGRAVITY_KEYRING_ACCOUNT,
+            account,
           ],
           { env: this.#environment, stdin: serialized },
         );
@@ -599,46 +653,50 @@ export class AntigravityAuthStorage {
         }
         return;
       }
-      await atomicWriteFile0600(this.#platform, this.fallbackTokenFilePath, `${serialized}\n`);
+      const targetPath =
+        account === ANTIGRAVITY_UNIFIED_KEYRING_ACCOUNT
+          ? this.unifiedFallbackTokenFilePath
+          : this.fallbackTokenFilePath;
+      await atomicWriteFile0600(this.#platform, targetPath, `${serialized}\n`);
       return;
     }
     throw new AntigravityKeyringError(
-      "Antigravity Windows Credential Manager read/write is unavailable without native Win32 CredWrite bindings; manage login directly with 'agy acp --login'.",
+      "Antigravity Windows Credential Manager read/write is unavailable without native Win32 CredWrite bindings; manage login directly with 'agy login'.",
     );
   }
 
   async deleteLiveCredential(): Promise<void> {
+    const accounts = [ANTIGRAVITY_UNIFIED_KEYRING_ACCOUNT, ANTIGRAVITY_KEYRING_ACCOUNT] as const;
     if (this.#platform === "darwin") {
-      await this.#deleteMacKeychain(ANTIGRAVITY_KEYRING_SERVICE, ANTIGRAVITY_KEYRING_ACCOUNT);
+      for (const account of accounts) {
+        await this.#deleteMacKeychain(ANTIGRAVITY_KEYRING_SERVICE, account);
+      }
       return;
     }
     if (this.#platform === "linux") {
       if (await this.#linuxUsesSecretTool()) {
-        const output = await this.#runCommand(
-          "secret-tool",
-          [
-            "clear",
-            "service",
-            ANTIGRAVITY_KEYRING_SERVICE,
-            "username",
-            ANTIGRAVITY_KEYRING_ACCOUNT,
-          ],
-          { env: this.#environment },
-        );
-        if (output.exitCode !== 0 && output.exitCode !== 1) {
-          const detail = output.stderr.trim() || `exit code ${output.exitCode}`;
-          throw new AntigravityKeyringError(
-            `Linux secret-tool clear failed: ${detail}`,
-            output.exitCode,
+        for (const account of accounts) {
+          const output = await this.#runCommand(
+            "secret-tool",
+            ["clear", "service", ANTIGRAVITY_KEYRING_SERVICE, "username", account],
+            { env: this.#environment },
           );
+          if (output.exitCode !== 0 && output.exitCode !== 1) {
+            const detail = output.stderr.trim() || `exit code ${output.exitCode}`;
+            throw new AntigravityKeyringError(
+              `Linux secret-tool clear failed: ${detail}`,
+              output.exitCode,
+            );
+          }
         }
         return;
       }
+      await rm(this.unifiedFallbackTokenFilePath, { force: true });
       await rm(this.fallbackTokenFilePath, { force: true });
       return;
     }
     throw new AntigravityKeyringError(
-      "Antigravity Windows Credential Manager read/write is unavailable without native Win32 CredWrite bindings; manage login directly with 'agy acp --login'.",
+      "Antigravity Windows Credential Manager read/write is unavailable without native Win32 CredWrite bindings; manage login directly with 'agy login'.",
     );
   }
 

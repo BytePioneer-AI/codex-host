@@ -1,12 +1,13 @@
-import type {
-  HarnessAuthAccount,
-  HarnessAuthActiveLogin,
-  HarnessAuthField,
-  HarnessAuthMethod,
-  HarnessAuthParams,
-  HarnessAuthStatus,
-  HarnessId,
-  HarnessPluginDescriptor,
+import {
+  HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE,
+  type HarnessAuthAccount,
+  type HarnessAuthActiveLogin,
+  type HarnessAuthField,
+  type HarnessAuthMethod,
+  type HarnessAuthParams,
+  type HarnessAuthStatus,
+  type HarnessId,
+  type HarnessPluginDescriptor,
 } from "@codexhost/shared-contracts";
 
 import { createRendererAgentIcon } from "../renderer-agent-icon.js";
@@ -25,8 +26,14 @@ export interface HarnessAuthPanelOptions {
   readonly harnessName?: string;
   readonly plugin?: HarnessPluginDescriptor;
   readonly compact?: boolean;
+  readonly embedded?: boolean;
+  readonly initialAddingAccount?: boolean;
+  readonly initialAddAsNewSlot?: boolean;
+  readonly hideAccountsList?: boolean;
   readonly hideEmails?: boolean;
   readonly onAuthChanged?: (status: HarnessAuthStatus) => void;
+  readonly onLoginSuccess?: (status: HarnessAuthStatus) => void;
+  readonly onClose?: () => void;
 }
 
 export interface HarnessAuthPanelHandle {
@@ -120,12 +127,49 @@ export function isHarnessAuthUnavailableError(error: unknown): boolean {
   return false;
 }
 
+export function isHarnessAuthExternalConflictError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const record = error as { code?: unknown; jsonRpcCode?: unknown; error?: unknown };
+  const code = record.code ?? record.jsonRpcCode;
+  if (code === HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE) return true;
+  if (typeof record.error === "object" && record.error !== null && "code" in record.error) {
+    return (record.error as { code?: unknown }).code === HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE;
+  }
+  return false;
+}
+
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
 }
 
-function isLoginPending(active: HarnessAuthActiveLogin | undefined): boolean {
+export function isHarnessAuthLoginPending(active: HarnessAuthActiveLogin | undefined): boolean {
   return active?.state === "starting" || active?.state === "waiting";
+}
+
+function isLoginPending(active: HarnessAuthActiveLogin | undefined): boolean {
+  return isHarnessAuthLoginPending(active);
+}
+
+export function readHarnessAuthCachedStatus(
+  document: Document,
+  hostId: string,
+  harnessId: HarnessId,
+): HarnessAuthStatus | null {
+  return getAuthCacheEntry(document, hostId, harnessId).status;
+}
+
+export function writeHarnessAuthCachedStatus(
+  document: Document,
+  hostId: string,
+  harnessId: HarnessId,
+  next: HarnessAuthStatus | null,
+  unavailable = false,
+): void {
+  const entry = getAuthCacheEntry(document, hostId, harnessId);
+  entry.status = next;
+  entry.unavailable = unavailable;
+  entry.activeLoginId =
+    next?.activeLogin && isLoginPending(next.activeLogin) ? next.activeLogin.loginId : null;
 }
 
 function authFingerprint(status: HarnessAuthStatus | null): string {
@@ -167,6 +211,11 @@ export function mountHarnessAuthPanel(
   const isRemote = hostId !== "local";
   const harnessId = options.harnessId;
   const cache = getAuthCacheEntry(document, hostId, harnessId);
+  const embedded = options.embedded === true;
+  if (options.initialAddingAccount && !isLoginPending(cache.status?.activeLogin)) {
+    cache.addingAccount = true;
+    cache.addAsNewSlot = options.initialAddAsNewSlot === true;
+  }
 
   let status: HarnessAuthStatus | null = cache.status;
   let hideEmails = options.hideEmails === true;
@@ -211,14 +260,17 @@ export function mountHarnessAuthPanel(
 
   const section = document.createElement("section");
   section.dataset.harnessAuthPanel = harnessId;
-  section.className = options.compact
-    ? "min-w-0 rounded-[10px] border border-settings-border bg-settings-panel px-3.5 py-3 text-xs text-settings-text"
-    : "min-w-0 rounded-[11px] border border-settings-border bg-settings-panel px-4 py-3.5 text-xs text-settings-text";
+  section.className = embedded
+    ? "min-w-0 text-xs text-settings-text"
+    : options.compact
+      ? "min-w-0 rounded-[10px] border border-settings-border bg-settings-panel px-3.5 py-3 text-xs text-settings-text"
+      : "min-w-0 rounded-[11px] border border-settings-border bg-settings-panel px-4 py-3.5 text-xs text-settings-text";
   section.setAttribute("aria-live", "polite");
   section.hidden = cache.unavailable || !getClient()?.harnessAuth;
 
   const header = document.createElement("div");
   header.className = "flex min-w-0 flex-wrap items-center justify-between gap-2";
+  header.hidden = embedded;
 
   const titleWrap = document.createElement("div");
   titleWrap.className = "flex min-w-0 items-center gap-2";
@@ -239,7 +291,7 @@ export function mountHarnessAuthPanel(
   header.append(titleWrap, headerActions);
 
   const body = document.createElement("div");
-  body.className = "mt-2.5 min-w-0 space-y-2.5";
+  body.className = embedded ? "min-w-0 space-y-3" : "mt-2.5 min-w-0 space-y-2.5";
 
   section.append(header, body);
 
@@ -330,7 +382,10 @@ export function mountHarnessAuthPanel(
           (authFingerprint(next) !== prevFingerprint ||
             (next.authenticated && prevFingerprint === "")));
       render();
-      if (completed) options.onAuthChanged?.(next);
+      if (completed) {
+        options.onAuthChanged?.(next);
+        if (next.authenticated) options.onLoginSuccess?.(next);
+      }
       schedulePollIfNeeded();
     } catch (error) {
       if (disposed || signal.aborted) return;
@@ -375,6 +430,9 @@ export function mountHarnessAuthPanel(
         authFingerprint(next) !== prevFingerprint;
       if (changed && !isLoginPending(next.activeLogin)) {
         options.onAuthChanged?.(next);
+        if (params.action === "loginStart" || params.action === "loginSubmit") {
+          if (!transientError && next.authenticated) options.onLoginSuccess?.(next);
+        }
       }
     } catch (error) {
       if (disposed || signal.aborted) return;
@@ -1066,7 +1124,8 @@ export function mountHarnessAuthPanel(
         cache.addingAccount = false;
         cache.addAsNewSlot = false;
         transientError = null;
-        render();
+        if (options.onClose) options.onClose();
+        else render();
       });
       actions.append(closeBtn);
     }
@@ -1200,9 +1259,10 @@ export function mountHarnessAuthPanel(
 
     const container = document.createElement("div");
     container.dataset.harnessAuthMethodEntry = "true";
-    container.className = cache.addingAccount
-      ? "min-w-0 space-y-2.5 rounded-lg border border-settings-border bg-settings-inset p-3"
-      : "min-w-0 space-y-2.5";
+    container.className =
+      cache.addingAccount && !embedded
+        ? "min-w-0 space-y-2.5 rounded-lg border border-settings-border bg-settings-inset p-3"
+        : "min-w-0 space-y-3";
 
     if (methods.length > 1) {
       const tabs = document.createElement("div");
@@ -1280,7 +1340,8 @@ export function mountHarnessAuthPanel(
         cache.addingAccount = false;
         cache.addAsNewSlot = false;
         transientError = null;
-        render();
+        if (options.onClose) options.onClose();
+        else render();
       });
       actions.append(closeBtn);
     }
@@ -1341,16 +1402,21 @@ export function mountHarnessAuthPanel(
       return;
     }
 
-    const accountsList = renderAccountsList(status);
-    if (accountsList) body.append(accountsList);
+    if (!options.hideAccountsList) {
+      const accountsList = renderAccountsList(status);
+      if (accountsList) body.append(accountsList);
+    }
 
     const active = status.activeLogin;
     if (active && isLoginPending(active)) {
       body.append(renderActiveLogin(active));
     } else if (status.mode === "external-app") {
       body.append(renderExternalAppHandoff(status));
-    } else if (status.accounts.length === 0 || cache.addingAccount) {
-      const entry = renderMethodEntry(status, cache.addingAccount ? cache.addAsNewSlot : false);
+    } else if (status.accounts.length === 0 || cache.addingAccount || options.hideAccountsList) {
+      const entry = renderMethodEntry(
+        status,
+        cache.addingAccount || options.initialAddAsNewSlot ? cache.addAsNewSlot : false,
+      );
       if (entry) body.append(entry);
     }
 

@@ -15,7 +15,6 @@ import {
   validateHostApprovalResponse,
   validateHostQuestionResponse,
   type HarnessAdapter,
-  type HarnessAuthCapability,
   type HarnessCommandCapability,
   type HarnessError,
   type HarnessInspection,
@@ -128,6 +127,7 @@ import {
 } from "./permission-modes.js";
 import {
   fetchAntigravityQuota,
+  probeAntigravityAcpTier,
   projectAntigravityQuota,
   type AntigravityQuotaReading,
   type AntigravityQuotaSnapshot,
@@ -2564,7 +2564,7 @@ function mergePromptUsage(
 
 export class AntigravityAdapter implements HarnessAdapter {
   readonly harnessId = harnessId;
-  readonly auth: HarnessAuthCapability;
+  readonly auth: AntigravityAuthController;
   readonly commandCatalog = ANTIGRAVITY_COMMAND_CATALOG;
   readonly liveCommandCatalog = true;
   readonly normalizeStoredModelRef = normalizeAntigravityStoredModelRef;
@@ -2573,6 +2573,7 @@ export class AntigravityAdapter implements HarnessAdapter {
   readonly usageStatistics: ReturnType<typeof createAntigravityUsageStatistics>;
   readonly #environment: NodeJS.ProcessEnv;
   readonly #sessions = new Set<AntigravitySession>();
+  readonly #recentOwnNativeSessionIds = new Map<string, number>();
   readonly #cache = new Map<string, HarnessInspection>();
   readonly #inflight = new Map<string, Promise<HarnessInspection>>();
   readonly #abort = new AbortController();
@@ -2584,6 +2585,8 @@ export class AntigravityAdapter implements HarnessAdapter {
   #quotaRefresh: Promise<AntigravityQuotaReading | null> | undefined;
   #quotaRefreshForce = false;
   #quotaCwd = process.cwd();
+  #activePlan: string | undefined;
+  #planProbe: Promise<string | undefined> | undefined;
   constructor(readonly options: AntigravityAdapterOptions = {}) {
     this.#environment = options.environment ?? process.env;
     this.auth = new AntigravityAuthController({
@@ -2596,10 +2599,33 @@ export class AntigravityAdapter implements HarnessAdapter {
         const sessions = [...this.#sessions];
         await Promise.all(sessions.map((session) => session.close()));
       },
+      ownNativeSessionIds: () => this.#ownNativeSessionIds(),
       onAuthChanged: () => this.#invalidateAuthCaches(),
     });
     this.sessionImport = new AntigravitySessionImport(this.#environment);
     this.usageStatistics = createAntigravityUsageStatistics(this.#environment);
+  }
+  #recordOwnNativeSessionId(nativeSessionId: string | undefined): void {
+    if (!nativeSessionId) return;
+    const now = Date.now();
+    this.#recentOwnNativeSessionIds.set(nativeSessionId, now);
+    const cutoff = now - 5 * 60_000;
+    for (const [id, seenAt] of this.#recentOwnNativeSessionIds) {
+      if (seenAt < cutoff) this.#recentOwnNativeSessionIds.delete(id);
+    }
+  }
+  #ownNativeSessionIds(): Set<string> {
+    const ids = new Set<string>();
+    const cutoff = Date.now() - 5 * 60_000;
+    for (const [id, seenAt] of this.#recentOwnNativeSessionIds) {
+      if (seenAt >= cutoff) ids.add(id);
+      else this.#recentOwnNativeSessionIds.delete(id);
+    }
+    for (const session of this.#sessions) {
+      const id = session.nativeRef?.nativeSessionId;
+      if (id) ids.add(id);
+    }
+    return ids;
   }
   #invalidateAuthCaches(): void {
     this.#cache.clear();
@@ -2609,6 +2635,8 @@ export class AntigravityAdapter implements HarnessAdapter {
     this.#quotaFetchedAt = Number.NEGATIVE_INFINITY;
     this.#quotaFailureCount = 0;
     this.#quotaRefreshForce = false;
+    this.#activePlan = undefined;
+    this.#planProbe = undefined;
   }
   #knownCatalog(cwd: string): HarnessModelCatalog | undefined {
     const exact = this.#cache.get(`${path.resolve(cwd)}\0catalog`);
@@ -2818,8 +2846,14 @@ export class AntigravityAdapter implements HarnessAdapter {
         read: (modelId) => (this.#quota ? projectAntigravityQuota(this.#quota, modelId) : null),
         refresh: (options) => void this.#refreshQuota(false, options).catch(() => undefined),
       },
-      onClosed: (closed) => this.#sessions.delete(closed),
+      onClosed: (closed) => {
+        this.#recordOwnNativeSessionId(closed.nativeRef?.nativeSessionId);
+        this.#sessions.delete(closed);
+      },
     });
+    if (input.kind === "resume") {
+      this.#recordOwnNativeSessionId(input.nativeRef.nativeSessionId);
+    }
     this.#sessions.add(session);
     try {
       if (this.#closed) {
@@ -2966,21 +3000,66 @@ export class AntigravityAdapter implements HarnessAdapter {
     if (quota) return quota;
     return force ? null : this.#quota;
   }
+  async #resolveActivePlan(force: boolean, persistedPlan?: string): Promise<string | undefined> {
+    if (!force && this.#activePlan) return this.#activePlan;
+    if (!force && persistedPlan) {
+      this.#activePlan = persistedPlan;
+      return persistedPlan;
+    }
+    if (this.#planProbe) return this.#planProbe;
+    const command = resolveAntigravityExecutable({
+      ...(this.options.command ? { command: this.options.command } : {}),
+      environment: this.#environment,
+    });
+    if (!command) return this.#activePlan;
+    const generation = this.#quotaGeneration;
+    const flight = probeAntigravityAcpTier(
+      command,
+      this.#environment,
+      Math.min(this.options.inspectTimeoutMs ?? 12_000, 12_000),
+    )
+      .then((plan) => {
+        if (!this.#closed && generation === this.#quotaGeneration && plan) {
+          this.#activePlan = plan;
+          void this.auth.recordActiveSlotPlan(plan).catch(() => undefined);
+        }
+        return plan ?? this.#activePlan;
+      })
+      .catch(() => this.#activePlan)
+      .finally(() => {
+        if (this.#planProbe === flight) this.#planProbe = undefined;
+      });
+    this.#planProbe = flight;
+    return flight;
+  }
   async inspectAccount(input?: InspectHarnessAccountInput) {
     const force = input?.refresh === true;
     const activeTurn = [...this.#sessions].some((session) => session.hasActiveTurn);
-    const quota = await this.#refreshQuota(force, force ? undefined : { activeTurn });
+    const [quota, activeProfile] = await Promise.all([
+      this.#refreshQuota(force, force ? undefined : { activeTurn }),
+      this.auth.readActiveSlotProfile(),
+    ]);
     const credits = quota ? projectAntigravityQuota(quota) : null;
     if (!credits) return null;
+    const plan = activeProfile.plan ?? this.#activePlan;
+    if (activeProfile.email && (force || !plan)) {
+      void this.#resolveActivePlan(force, activeProfile.plan).catch(() => undefined);
+    }
+    const projectedCredits = {
+      usedPercent: credits.usedPercent,
+      periodType: credits.periodType,
+      ...(credits.label ? { label: credits.label } : {}),
+      ...(credits.scope ? { scope: credits.scope } : {}),
+      ...(credits.resetsAt ? { resetsAt: credits.resetsAt } : {}),
+      ...(credits.productUsage ? { productUsage: credits.productUsage } : {}),
+    };
+    void this.auth
+      .recordActiveSlotCredits(projectedCredits, quota?.fetchedAt, plan)
+      .catch(() => undefined);
     return {
-      credits: {
-        usedPercent: credits.usedPercent,
-        periodType: credits.periodType,
-        ...(credits.label ? { label: credits.label } : {}),
-        ...(credits.scope ? { scope: credits.scope } : {}),
-        ...(credits.resetsAt ? { resetsAt: credits.resetsAt } : {}),
-        ...(credits.productUsage ? { productUsage: credits.productUsage } : {}),
-      },
+      ...(activeProfile.email ? { email: activeProfile.email } : {}),
+      ...(plan ? { plan } : {}),
+      credits: projectedCredits,
     };
   }
   async close(): Promise<void> {
@@ -2993,6 +3072,8 @@ export class AntigravityAdapter implements HarnessAdapter {
     this.#quotaFetchedAt = Number.NEGATIVE_INFINITY;
     this.#quotaFailureCount = 0;
     this.#quotaRefreshForce = false;
+    this.#activePlan = undefined;
+    this.#planProbe = undefined;
     await Promise.resolve(this.auth.dispose?.()).catch(() => undefined);
     await Promise.all([...this.#sessions].map((session) => session.close()));
     this.#sessions.clear();

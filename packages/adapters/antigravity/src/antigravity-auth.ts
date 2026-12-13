@@ -1,5 +1,7 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
@@ -12,7 +14,9 @@ import {
 } from "@codexhost/harness-adapter";
 import { commandInvocation } from "@codexhost/harness-discovery";
 import {
+  HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE,
   harnessIdSchema,
+  type AccountCreditsSnapshot,
   type HarnessAuthAccount,
   type HarnessAuthActiveLogin,
   type HarnessAuthMethod,
@@ -32,14 +36,22 @@ import {
   type AntigravityOAuthTokenPayload,
 } from "./antigravity-auth-storage.js";
 import { resolveAntigravityExecutable } from "./command.js";
+import {
+  fetchAntigravityQuota,
+  probeAntigravityAcpTier,
+  projectAntigravityQuota,
+} from "./quota.js";
 
 const antigravityHarnessId = harnessIdSchema.parse("antigravity");
 const executeFile = promisify(execFile);
 
 export const ANTIGRAVITY_OAUTH_METHOD_ID = "agy-oauth";
+const ANTIGRAVITY_LOGIN_ARGS = ["login", "--no-browser"] as const;
+const ANTIGRAVITY_LEGACY_LOGIN_ARGS = ["acp", "--login"] as const;
+const LEGACY_LOGIN_FALLBACK_PATTERN =
+  /unknown\s+(?:sub)?command|flag provided but not defined|unknown flag|unrecognized\s+(?:command|option|flag)/iu;
 
 const ANSI_ESCAPE_PATTERN =
-  // eslint-disable-next-line no-control-regex
   /\u001B(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001B]*(?:\u0007|\u001B\\)|[@-Z\\-_])/gu;
 const GOOGLE_AUTH_URL_PATTERN = /https:\/\/accounts\.google\.com\/[^\s"'<>]+/iu;
 const INITIAL_URL_WAIT_MS = 4_000;
@@ -67,13 +79,29 @@ export type AntigravitySpawnLoginProcess = (
   },
 ) => ChildProcess;
 
+export type AntigravityInspectSlotQuota = (
+  payload: AntigravityOAuthTokenPayload,
+) => Promise<{ credits: AccountCreditsSnapshot; observedAt: string; plan?: string } | null>;
+
 export interface AntigravityAuthDependencies {
   storage?: AntigravityAuthStorageDependencies;
   resolveExecutable?: () => string | undefined;
   spawnLoginProcess?: AntigravitySpawnLoginProcess;
+  inspectSlotQuota?: AntigravityInspectSlotQuota;
   initialUrlWaitMs?: number;
   submitSettleWaitMs?: number;
   now?: () => Date;
+}
+
+export class AntigravityExternalWriterActiveError extends Error {
+  readonly code = HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE;
+
+  constructor(
+    message = "Another Antigravity client appears to be actively writing conversation state; wait until it is idle or force switch.",
+  ) {
+    super(message);
+    this.name = "AntigravityExternalWriterActiveError";
+  }
 }
 
 export interface AntigravityAuthControllerOptions {
@@ -82,6 +110,7 @@ export interface AntigravityAuthControllerOptions {
   authSlotsDir?: string;
   hasActiveTurn: () => boolean;
   closeIdleSessions: () => Promise<void>;
+  ownNativeSessionIds?: () => Iterable<string>;
   onAuthChanged: () => void;
   dependencies?: AntigravityAuthDependencies;
 }
@@ -90,6 +119,8 @@ interface PendingAntigravityLogin {
   readonly loginId: string;
   readonly child: ChildProcess;
   readonly backupLivePayload: AntigravityOAuthTokenPayload | null;
+  readonly addAsNewSlot: boolean;
+  readonly previousActiveSlotId: string | undefined;
   state: HarnessAuthActiveLogin["state"];
   verificationUri?: string;
   instructions?: string;
@@ -166,8 +197,58 @@ function toAuthAccount(
     removable: true,
     switchable,
     ...(slot.cachedQuotaSummary ? { cachedQuotaSummary: slot.cachedQuotaSummary } : {}),
+    ...(slot.cachedCredits ? { cachedCredits: slot.cachedCredits } : {}),
+    ...(slot.cachedBalance ? { cachedBalance: slot.cachedBalance } : {}),
+    ...(slot.cachedQuotaUpdatedAt ? { cachedQuotaUpdatedAt: slot.cachedQuotaUpdatedAt } : {}),
     updatedAt: slot.updatedAt,
   };
+}
+
+async function inspectIsolatedAntigravitySlotQuota(
+  executable: string,
+  payload: AntigravityOAuthTokenPayload,
+  baseEnvironment: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+  now: () => Date,
+): Promise<{ credits: AccountCreditsSnapshot; observedAt: string; plan?: string } | null> {
+  const tempHome = await mkdtemp(path.join(os.tmpdir(), "cx-agy-quota-"));
+  try {
+    const cliDir = path.join(tempHome, ".gemini", "antigravity-cli");
+    await mkdir(cliDir, { recursive: true, mode: 0o700 });
+    await writeFile(path.join(cliDir, "antigravity-oauth-token"), JSON.stringify(payload), {
+      mode: 0o600,
+    });
+    const env: NodeJS.ProcessEnv = {
+      ...baseEnvironment,
+      HOME: tempHome,
+      ...(platform === "win32" ? { USERPROFILE: tempHome } : {}),
+      // Force agy 1.5+ into SSH mode so it reads `<HOME>/.gemini/antigravity-cli/antigravity-oauth-token`
+      // without touching the active system Keyring entry.
+      SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0",
+    };
+    const [reading, plan] = await Promise.all([
+      fetchAntigravityQuota(async (args) => {
+        const invocation = commandInvocation(executable, [...args], env);
+        const { stdout } = await executeFile(invocation.command, invocation.arguments, {
+          env,
+          timeout: 20_000,
+          windowsHide: true,
+          windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+          maxBuffer: 4 * 1024 * 1024,
+        });
+        return stdout;
+      }, now()),
+      probeAntigravityAcpTier(executable, env, 12_000).catch(() => undefined),
+    ]);
+    const snapshot = reading ? projectAntigravityQuota(reading) : null;
+    if (!snapshot) return null;
+    const { fetchedAt, ...credits } = snapshot;
+    return { credits, observedAt: fetchedAt, ...(plan ? { plan } : {}) };
+  } catch {
+    return null;
+  } finally {
+    await rm(tempHome, { recursive: true, force: true }).catch(() => undefined);
+  }
 }
 
 async function killProcessTree(child: ChildProcess, platform: NodeJS.Platform): Promise<void> {
@@ -240,9 +321,11 @@ export class AntigravityAuthController implements HarnessAuthCapability {
   readonly #slotStore: AuthSlotStore;
   readonly #hasActiveTurn: () => boolean;
   readonly #closeIdleSessions: () => Promise<void>;
+  readonly #ownNativeSessionIds: () => Iterable<string>;
   readonly #onAuthChanged: () => void;
   readonly #resolveExecutable: () => string | undefined;
   readonly #spawnLoginProcess: AntigravitySpawnLoginProcess;
+  readonly #inspectSlotQuota: AntigravityInspectSlotQuota;
   readonly #initialUrlWaitMs: number;
   readonly #submitSettleWaitMs: number;
   readonly #now: () => Date;
@@ -268,6 +351,7 @@ export class AntigravityAuthController implements HarnessAuthCapability {
     });
     this.#hasActiveTurn = options.hasActiveTurn;
     this.#closeIdleSessions = options.closeIdleSessions;
+    this.#ownNativeSessionIds = options.ownNativeSessionIds ?? (() => []);
     this.#onAuthChanged = options.onAuthChanged;
     this.#resolveExecutable =
       deps.resolveExecutable ??
@@ -277,8 +361,132 @@ export class AntigravityAuthController implements HarnessAuthCapability {
           environment: this.#environment,
         }));
     this.#spawnLoginProcess = deps.spawnLoginProcess ?? defaultSpawnLoginProcess;
+    this.#inspectSlotQuota =
+      deps.inspectSlotQuota ??
+      (async (payload) => {
+        const executable = this.#resolveExecutable();
+        if (!executable) return null;
+        return inspectIsolatedAntigravitySlotQuota(
+          executable,
+          payload,
+          this.#environment,
+          this.#storage.platform,
+          this.#now,
+        );
+      });
     this.#initialUrlWaitMs = deps.initialUrlWaitMs ?? INITIAL_URL_WAIT_MS;
     this.#submitSettleWaitMs = deps.submitSettleWaitMs ?? SUBMIT_SETTLE_WAIT_MS;
+  }
+
+  /** Reads persisted identity & subscription tier for the currently active slot, if known. */
+  async readActiveSlotProfile(): Promise<{ email?: string; plan?: string }> {
+    if (this.#disposed) return {};
+    try {
+      const index = await this.#slotStore.readIndex();
+      if (!index.activeSlotId) return {};
+      const slot = index.slots.find((entry) => entry.id === index.activeSlotId);
+      if (!slot) return {};
+      return {
+        ...(slot.email ? { email: slot.email } : {}),
+        ...(slot.plan ? { plan: slot.plan } : {}),
+      };
+    } catch {
+      return {};
+    }
+  }
+
+  /** Persists the Google subscription tier label onto the currently active slot. */
+  async recordActiveSlotPlan(plan: string): Promise<void> {
+    const trimmed = plan.trim();
+    if (!trimmed || this.#disposed) return;
+    await this.#slotStore.withLock(async () => {
+      const index = await this.#slotStore.readIndex();
+      if (!index.activeSlotId) return;
+      const pos = index.slots.findIndex((slot) => slot.id === index.activeSlotId);
+      if (pos < 0 || index.slots[pos]!.plan === trimmed) return;
+      index.slots[pos] = {
+        ...index.slots[pos]!,
+        plan: trimmed,
+      };
+      await this.#slotStore.writeIndex(index);
+    });
+  }
+
+  /** Persist a live quota reading (and optional subscription tier) onto the currently active slot. */
+  async recordActiveSlotCredits(
+    credits: AccountCreditsSnapshot,
+    observedAt: string = this.#now().toISOString(),
+    plan?: string,
+  ): Promise<void> {
+    if (this.#disposed) return;
+    const trimmedPlan = plan?.trim();
+    await this.#slotStore.withLock(async () => {
+      const index = await this.#slotStore.readIndex();
+      if (!index.activeSlotId) return;
+      const pos = index.slots.findIndex((slot) => slot.id === index.activeSlotId);
+      if (pos < 0) return;
+      index.slots[pos] = {
+        ...index.slots[pos]!,
+        cachedCredits: credits,
+        cachedQuotaUpdatedAt: observedAt,
+        ...(trimmedPlan ? { plan: trimmedPlan } : {}),
+      };
+      await this.#slotStore.writeIndex(index);
+    });
+  }
+
+  async #refreshStandbySlotsQuota(
+    targetAccountId?: string,
+    skipAccountIds?: readonly string[],
+  ): Promise<void> {
+    const index = await this.#slotStore.readIndex();
+    const skipped = skipAccountIds?.length ? new Set(skipAccountIds) : null;
+    const candidates = index.slots.filter((slot) => {
+      if (targetAccountId) return slot.id === targetAccountId;
+      if (skipped?.has(slot.id)) return false;
+      return slot.id !== index.activeSlotId;
+    });
+    if (candidates.length === 0) return;
+
+    const updates = new Map<
+      string,
+      { credits: AccountCreditsSnapshot; observedAt: string; plan?: string }
+    >();
+    await Promise.all(
+      candidates.map(async (slot) => {
+        try {
+          const payload =
+            slot.id === index.activeSlotId
+              ? await this.#storage.readLiveCredential()
+              : await this.#storage.loadSlotPayload(this.#slotStore, slot.id);
+          if (!payload) return;
+          const reading = await this.#inspectSlotQuota(payload);
+          if (reading) updates.set(slot.id, reading);
+        } catch {
+          // Best-effort per-slot refresh; preserve existing cached snapshot on error.
+        }
+      }),
+    );
+
+    if (updates.size === 0 || this.#disposed) return;
+    await this.#slotStore.withLock(async () => {
+      const latest = await this.#slotStore.readIndex();
+      let changed = false;
+      for (const [slotId, reading] of updates) {
+        const pos = latest.slots.findIndex((slot) => slot.id === slotId);
+        if (pos < 0) continue;
+        latest.slots[pos] = {
+          ...latest.slots[pos]!,
+          cachedCredits: reading.credits,
+          cachedQuotaUpdatedAt: reading.observedAt,
+          ...(reading.plan ? { plan: reading.plan } : {}),
+        };
+        changed = true;
+      }
+      if (changed) {
+        await this.#slotStore.writeIndex(latest);
+      }
+    });
   }
 
   async handle(params: HarnessAuthParams): Promise<HarnessAuthStatus> {
@@ -290,6 +498,10 @@ export class AntigravityAuthController implements HarnessAuthCapability {
     }
     switch (params.action) {
       case "status":
+        if (params.refresh) {
+          await this.#syncLiveKeyringIntoIndex();
+          await this.#refreshStandbySlotsQuota(params.accountId, params.skipAccountIds);
+        }
         return this.#handleStatus();
       case "loginStart":
         return this.#handleLoginStart(params);
@@ -300,9 +512,9 @@ export class AntigravityAuthController implements HarnessAuthCapability {
       case "loginCancel":
         return this.#handleLoginCancel(params.loginId);
       case "switchAccount":
-        return this.#handleSwitchAccount(params.accountId);
+        return this.#handleSwitchAccount(params.accountId, params.force === true);
       case "logout":
-        return this.#handleLogout(params.accountId);
+        return this.#handleLogout(params.accountId, params.force === true);
     }
   }
 
@@ -336,21 +548,23 @@ export class AntigravityAuthController implements HarnessAuthCapability {
     }
   }
 
-  async #assertSafeToMutateKeyring(): Promise<void> {
-    // Step 1: Reject if any Antigravity Session has an active Turn.
-    if (this.#hasActiveTurn()) {
+  async #assertSafeToMutateKeyring(options?: { readonly force?: boolean }): Promise<void> {
+    // Step 1: Reject if any Antigravity Session still has an active Turn (unless force-overridden).
+    if (!options?.force && this.#hasActiveTurn()) {
       throw new Error(
         "Cannot switch or modify Antigravity account while a Turn is running; wait for active Turns to finish.",
       );
     }
-    // Step 2: Reject if an external Antigravity IDE/CLI process has an active non-empty WAL.
-    const externalWriters = await this.#storage.detectActiveExternalWriters();
-    if (externalWriters.length > 0) {
-      throw new Error(
-        "Another Antigravity client appears to be actively writing conversation state; wait until it is idle before switching accounts.",
-      );
+    // Step 2: Reject if an external Antigravity IDE/CLI process (excluding our own Adapter sessions)
+    // has an active non-empty WAL, unless the user explicitly confirmed a forced switch.
+    if (!options?.force) {
+      const ownIds = new Set(this.#ownNativeSessionIds());
+      const externalWriters = await this.#storage.detectActiveExternalWriters(ownIds);
+      if (externalWriters.length > 0) {
+        throw new AntigravityExternalWriterActiveError();
+      }
     }
-    // Step 3: Close all idle Adapter-owned `agy acp` child processes so none can refresh and
+    // Step 3: Close all remaining Adapter-owned `agy acp` child processes so none can refresh and
     // overwrite Keyring after the swap.
     await this.#closeIdleSessions();
   }
@@ -445,7 +659,7 @@ export class AntigravityAuthController implements HarnessAuthCapability {
     };
   }
 
-  async #handleSwitchAccount(accountId: string): Promise<HarnessAuthStatus> {
+  async #handleSwitchAccount(accountId: string, force = false): Promise<HarnessAuthStatus> {
     this.#assertNoEnvOverrides();
     await this.#syncLiveKeyringIntoIndex();
 
@@ -460,7 +674,7 @@ export class AntigravityAuthController implements HarnessAuthCapability {
       }
 
       // Steps 1–3: Active Turn guard -> external WAL scan -> close all idle ACP child processes.
-      await this.#assertSafeToMutateKeyring();
+      await this.#assertSafeToMutateKeyring({ force });
 
       // Step 4: Read and back up current live Keyring payload to its slot (non-44 errors abort).
       const previousLive = await this.#storage.readLiveCredential();
@@ -547,27 +761,59 @@ export class AntigravityAuthController implements HarnessAuthCapability {
     // Sync and back up live Keyring so cancel/failure can restore it verbatim and switching back works.
     await this.#syncLiveKeyringIntoIndex();
     const backupLivePayload = await this.#storage.readLiveCredential();
-    if (backupLivePayload) {
-      await this.#slotStore.withLock(async () => {
-        const index = await this.#slotStore.readIndex();
-        if (index.activeSlotId) {
-          await this.#storage.saveSlotPayload(
-            this.#slotStore,
-            index.activeSlotId,
-            backupLivePayload,
-          );
-        }
-      });
-    }
+    let previousActiveSlotId: string | undefined;
+    await this.#slotStore.withLock(async () => {
+      const index = await this.#slotStore.readIndex();
+      previousActiveSlotId = index.activeSlotId;
+      if (backupLivePayload && index.activeSlotId) {
+        await this.#storage.saveSlotPayload(this.#slotStore, index.activeSlotId, backupLivePayload);
+      }
+    });
 
-    // Force `SSH_CLIENT=1` so `agy acp --login` prints the Google OAuth URL instead of opening
-    // a server-side browser and reads the authorization code or callback URL from stdin.
+    const addAsNewSlot = params.addAsNewSlot === true;
+
+    // Prefer `agy login --no-browser` (agy >= 1.5.28, required when a unified Google session is
+    // active) and fall back to legacy `agy acp --login` with `SSH_CLIENT=1` on older CLIs.
     const loginEnv: NodeJS.ProcessEnv = {
       ...this.#environment,
       SSH_CLIENT: this.#environment.SSH_CLIENT || "1",
     };
 
-    const child = this.#spawnLoginProcess(executable, ["acp", "--login"], {
+    const initial = await this.#startLoginAttempt(
+      executable,
+      ANTIGRAVITY_LOGIN_ARGS,
+      loginEnv,
+      backupLivePayload,
+      addAsNewSlot,
+      previousActiveSlotId,
+    );
+    if (
+      initial.state === "failed" &&
+      !initial.cancelled &&
+      !initial.verificationUri &&
+      LEGACY_LOGIN_FALLBACK_PATTERN.test(`${initial.stderrTail}\n${initial.stdoutTail}`)
+    ) {
+      await this.#startLoginAttempt(
+        executable,
+        ANTIGRAVITY_LEGACY_LOGIN_ARGS,
+        loginEnv,
+        backupLivePayload,
+        addAsNewSlot,
+        previousActiveSlotId,
+      );
+    }
+    return this.#handleStatus();
+  }
+
+  async #startLoginAttempt(
+    executable: string,
+    args: readonly string[],
+    loginEnv: NodeJS.ProcessEnv,
+    backupLivePayload: AntigravityOAuthTokenPayload | null,
+    addAsNewSlot: boolean,
+    previousActiveSlotId: string | undefined,
+  ): Promise<PendingAntigravityLogin> {
+    const child = this.#spawnLoginProcess(executable, args, {
       env: loginEnv,
       detached: this.#storage.platform !== "win32",
     });
@@ -582,6 +828,8 @@ export class AntigravityAuthController implements HarnessAuthCapability {
       loginId,
       child,
       backupLivePayload,
+      addAsNewSlot,
+      previousActiveSlotId,
       state: "starting",
       instructions:
         "Open the Google sign-in link in your browser, then paste the authorization code or full callback URL below.",
@@ -641,7 +889,7 @@ export class AntigravityAuthController implements HarnessAuthCapability {
           login.error = `Antigravity login failed: ${detail}`;
           return;
         }
-        await this.#finalizeSuccessfulLogin();
+        await this.#finalizeSuccessfulLogin(login);
         login.state = "succeeded";
       } catch (error) {
         await this.#restoreLiveBackup(login);
@@ -670,7 +918,7 @@ export class AntigravityAuthController implements HarnessAuthCapability {
     });
 
     await this.#waitForUrlOrExit(login, this.#initialUrlWaitMs);
-    return this.#handleStatus();
+    return login;
   }
 
   async #waitForUrlOrExit(login: PendingAntigravityLogin, timeoutMs: number): Promise<void> {
@@ -692,7 +940,7 @@ export class AntigravityAuthController implements HarnessAuthCapability {
     });
   }
 
-  async #finalizeSuccessfulLogin(): Promise<void> {
+  async #finalizeSuccessfulLogin(login: PendingAntigravityLogin): Promise<void> {
     const fresh = await this.#storage.readLiveCredential();
     if (!fresh) {
       throw new Error(
@@ -702,6 +950,7 @@ export class AntigravityAuthController implements HarnessAuthCapability {
     const email = extractAntigravityEmail(fresh);
     const nowIso = this.#now().toISOString();
 
+    let addedStandbySlotId: string | null = null;
     await this.#slotStore.withLock(async () => {
       const index = await this.#slotStore.readIndex();
       const existing = email
@@ -710,7 +959,9 @@ export class AntigravityAuthController implements HarnessAuthCapability {
       const slotId = existing?.id ?? deriveAntigravitySlotId(fresh);
       await this.#storage.saveSlotPayload(this.#slotStore, slotId, fresh);
 
+      const existingSlot = existing;
       const metadata: AuthSlotMetadata = {
+        ...(existingSlot ?? {}),
         id: slotId,
         label: labelFromPayload(fresh),
         ...(email ? { email } : {}),
@@ -724,9 +975,42 @@ export class AntigravityAuthController implements HarnessAuthCapability {
       } else {
         index.slots.push(metadata);
       }
-      index.activeSlotId = slotId;
+
+      const keptPreviousActive =
+        Boolean(login.addAsNewSlot) &&
+        Boolean(login.backupLivePayload) &&
+        Boolean(login.previousActiveSlotId) &&
+        login.previousActiveSlotId !== slotId;
+
+      if (keptPreviousActive && login.backupLivePayload && login.previousActiveSlotId) {
+        await this.#storage.writeLiveCredential(login.backupLivePayload);
+        index.activeSlotId = login.previousActiveSlotId;
+        addedStandbySlotId = slotId;
+      } else {
+        index.activeSlotId = slotId;
+      }
       await this.#slotStore.writeIndex(index);
     });
+
+    // Capture an initial structured quota snapshot for newly added standby slots outside the slot lock.
+    if (addedStandbySlotId) {
+      const reading = await this.#inspectSlotQuota(fresh).catch(() => null);
+      if (reading && !this.#disposed) {
+        await this.#slotStore.withLock(async () => {
+          const latest = await this.#slotStore.readIndex();
+          const savedPos = latest.slots.findIndex((slot) => slot.id === addedStandbySlotId);
+          if (savedPos >= 0) {
+            latest.slots[savedPos] = {
+              ...latest.slots[savedPos]!,
+              cachedCredits: reading.credits,
+              cachedQuotaUpdatedAt: reading.observedAt,
+              ...(reading.plan ? { plan: reading.plan } : {}),
+            };
+            await this.#slotStore.writeIndex(latest);
+          }
+        });
+      }
+    }
 
     this.#onAuthChanged();
   }
@@ -810,7 +1094,7 @@ export class AntigravityAuthController implements HarnessAuthCapability {
     return this.#handleStatus();
   }
 
-  async #handleLogout(accountId?: string): Promise<HarnessAuthStatus> {
+  async #handleLogout(accountId?: string, force = false): Promise<HarnessAuthStatus> {
     const index = await this.#slotStore.readIndex();
     if (accountId && accountId !== index.activeSlotId) {
       const exists = index.slots.some((slot) => slot.id === accountId);
@@ -822,12 +1106,7 @@ export class AntigravityAuthController implements HarnessAuthCapability {
     }
 
     this.#assertNoEnvOverrides();
-    if (this.#hasActiveTurn()) {
-      throw new Error(
-        "Cannot sign out of Antigravity while a Turn is running; wait for active Turns to finish.",
-      );
-    }
-    await this.#closeIdleSessions();
+    await this.#assertSafeToMutateKeyring({ force });
 
     await this.#storage.deleteLiveCredential();
     if (index.activeSlotId) {

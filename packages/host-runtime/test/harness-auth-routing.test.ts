@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import {
+  HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE,
   HARNESS_AUTH_METHOD,
   HARNESS_INSPECTION_CHANGED_METHOD,
   HERMES_SOLSTICE_METHOD,
@@ -17,7 +18,13 @@ import {
 import { HarnessAvailabilityCache } from "../src/availability-cache.js";
 import { HarnessAccountInspectionCache } from "../src/harness-accounts.js";
 import { installedHarnessPluginOptions } from "../src/installed-harness-plugins.js";
-import { createFixture, stopFixture } from "./app-server-host-fixture.js";
+import {
+  createFixture,
+  startPiThread,
+  startPiTurn,
+  stopFixture,
+  turnEvent,
+} from "./app-server-host-fixture.js";
 
 const tempDirs: string[] = [];
 
@@ -275,12 +282,89 @@ describe("Host HARNESS_AUTH_METHOD routing", () => {
         result: { account: { label: "Switched Account" } },
       });
 
+      // External client conflict code (-32089) is preserved verbatim for the UI force-switch prompt.
+      authHandle.mockRejectedValueOnce(
+        Object.assign(new Error("External client active"), {
+          code: HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE,
+        }),
+      );
+      expect(
+        await fixture.host.handleConsoleRequest(HARNESS_AUTH_METHOD, {
+          harnessId: "pi",
+          action: "switchAccount",
+          accountId: "slot-2",
+        }),
+      ).toMatchObject({ error: { code: HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE } });
+
       // Legacy HERMES_SOLSTICE_METHOD remains untouched.
       expect(
         await fixture.host.handleConsoleRequest(HERMES_SOLSTICE_METHOD, { action: "status" }),
       ).toMatchObject({
         result: { phase: "unavailable", pluginInstalled: false, authenticated: false },
       });
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
+  it("interrupts active turns and releases sessions before switchAccount while keeping persisted threads", async () => {
+    const fixture = createFixture();
+    const authHandle = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.action === "switchAccount") {
+        return {
+          harnessId: harnessIdSchema.parse("pi"),
+          mode: "single-slot",
+          authenticated: true,
+          activeAccountId: params.accountId,
+          accounts: [
+            {
+              id: params.accountId,
+              label: "Account B",
+              authKind: "oauth",
+              active: true,
+            },
+          ],
+          methods: [],
+        };
+      }
+      return {
+        harnessId: harnessIdSchema.parse("pi"),
+        mode: "single-slot",
+        authenticated: true,
+        accounts: [],
+        methods: [],
+      };
+    });
+    Object.assign(fixture.adapter, { auth: { handle: authHandle } });
+
+    try {
+      const threadId = await startPiThread(fixture);
+      const turnId = await startPiTurn(fixture, threadId, 2);
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/started", turnId));
+      const session = fixture.adapter.sessions[0];
+      expect(session).toBeDefined();
+
+      const switched = await fixture.host.handleConsoleRequest(HARNESS_AUTH_METHOD, {
+        harnessId: "pi",
+        action: "switchAccount",
+        accountId: "slot-b",
+      });
+
+      expect(switched).toMatchObject({
+        result: {
+          harnessId: "pi",
+          activeAccountId: "slot-b",
+          interruptedTurnCount: 1,
+        },
+      });
+      expect(authHandle).toHaveBeenCalledWith(
+        expect.objectContaining({ action: "switchAccount", accountId: "slot-b" }),
+      );
+      expect(await session!.readSnapshot()).toMatchObject({
+        ok: false,
+        error: { code: "invalidState" },
+      });
+      expect(await fixture.mappingStore.getThread(threadId)).toBeDefined();
     } finally {
       await stopFixture(fixture);
     }

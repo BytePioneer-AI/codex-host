@@ -73,6 +73,29 @@ async function readOptional(file: string, signal?: AbortSignal): Promise<string 
   }
 }
 
+const UNSAFE_PATCH_EXPRESSION =
+  /!!js\/|https?:\/\/|\b(?:base_?url|endpoint|api_?key|credential|refs|deepseek_api_key|deepseek_base_url)\b/iu;
+const UNSAFE_PATCH_TARGET =
+  /(?:^|\s)(?:id|name)\s*:\s*["']?[^\n#]*(?:llm[-_]|provider|credential|proxy|deepseek-official)/iu;
+
+/**
+ * DSH writes benign UI and default-model settings into `cordis.patch.yml` during normal use.
+ * Skip the official balance query only when a patch can alter the provider endpoint, credentials,
+ * or evaluates arbitrary `!!js` expressions.
+ */
+function hasProviderOrCredentialPatch(text: string): boolean {
+  const meaningful = text
+    .split(/\r?\n/u)
+    .map((line) => line.replace(/#.*$/u, "").trimEnd())
+    .filter((line) => line.trim().length > 0);
+  if (meaningful.length === 0) return false;
+  if (meaningful.length === 1 && meaningful[0]!.trim() === "[]") return false;
+  const joined = meaningful.join("\n");
+  if (UNSAFE_PATCH_EXPRESSION.test(joined)) return true;
+  if (UNSAFE_PATCH_TARGET.test(joined)) return true;
+  return !meaningful[0]!.trimStart().startsWith("-");
+}
+
 /** Resolve the standard API-key reference only for the public API. */
 export async function readDeepSeekApiKey(
   environment: NodeJS.ProcessEnv,
@@ -90,11 +113,9 @@ export async function readDeepSeekApiKey(
       return undefined;
     }
   }
-  // DSH applies these patches after the built-in Web profile. They can change both the
-  // endpoint and credential reference; don't evaluate arbitrary DSH configuration here.
   for (const directory of [home, path.join(home, "profiles", "web")]) {
     const patch = await readOptional(path.join(directory, "cordis.patch.yml"), signal);
-    if (patch !== undefined && patch.trim() !== "[]") return undefined;
+    if (patch !== undefined && hasProviderOrCredentialPatch(patch)) return undefined;
   }
   const credentials = await readOptional(path.join(home, ".credentials.yaml"), signal);
   const fromCredentials = credentials

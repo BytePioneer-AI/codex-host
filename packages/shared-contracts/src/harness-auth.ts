@@ -1,7 +1,10 @@
 import { z } from "zod";
 import { harnessIdSchema } from "./ids.js";
+import { accountBalanceSnapshotSchema, accountCreditsSnapshotSchema } from "./thread-usage.js";
 
 export const HARNESS_AUTH_METHOD = "codexhost/harness/auth";
+/** JSON-RPC error code when an external native client conflicts with a live credential swap. */
+export const HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE = -32089;
 /** Interactive auth mutations (Keychain prompts, plugin setup, slot swaps) may take up to 3 minutes. */
 export const HARNESS_AUTH_MUTATION_TIMEOUT_MS = 180_000;
 
@@ -65,6 +68,9 @@ export const harnessAuthAccountSchema = z.object({
   removable: z.boolean().optional(),
   switchable: z.boolean().optional(),
   cachedQuotaSummary: z.string().min(1).max(512).optional(),
+  cachedCredits: accountCreditsSnapshotSchema.optional(),
+  cachedBalance: accountBalanceSnapshotSchema.optional(),
+  cachedQuotaUpdatedAt: z.string().min(1).max(128).optional(),
   updatedAt: z.string().min(1).max(128).optional(),
 });
 export type HarnessAuthAccount = z.infer<typeof harnessAuthAccountSchema>;
@@ -109,6 +115,7 @@ export const harnessAuthStatusSchema = z.object({
   activeInstallation: z.enum(["install", "update"]).optional(),
   installProgress: harnessAuthInstallProgressSchema.optional(),
   externalAppName: z.string().min(1).max(128).optional(),
+  interruptedTurnCount: z.number().int().min(0).optional(),
   error: z.string().min(1).max(1024).optional(),
 });
 export type HarnessAuthStatus = z.infer<typeof harnessAuthStatusSchema>;
@@ -119,6 +126,8 @@ export const harnessAuthParamsSchema = z.discriminatedUnion("action", [
       harnessId: harnessIdSchema,
       action: z.literal("status"),
       refresh: z.boolean().optional(),
+      accountId: z.string().min(1).max(256).optional(),
+      skipAccountIds: z.array(z.string().min(1).max(256)).max(64).optional(),
     })
     .strict(),
   z
@@ -158,6 +167,7 @@ export const harnessAuthParamsSchema = z.discriminatedUnion("action", [
       harnessId: harnessIdSchema,
       action: z.literal("switchAccount"),
       accountId: z.string().min(1).max(256),
+      force: z.boolean().optional(),
     })
     .strict(),
   z
@@ -165,6 +175,7 @@ export const harnessAuthParamsSchema = z.discriminatedUnion("action", [
       harnessId: harnessIdSchema,
       action: z.literal("logout"),
       accountId: z.string().min(1).max(256).optional(),
+      force: z.boolean().optional(),
     })
     .strict(),
 ]);

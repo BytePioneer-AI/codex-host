@@ -13,11 +13,6 @@ import {
   type HarnessAuthMessages,
 } from "./harness-auth-messages.js";
 import {
-  hermesSolsticeEnglish,
-  hermesSolsticeChinese,
-  type HermesSolsticeMessages,
-} from "./hermes-solstice-messages.js";
-import {
   delegationEnglish,
   delegationChinese,
   type DelegationMessages,
@@ -245,7 +240,6 @@ export interface RendererSettingsMessages {
   readonly codexEngine: CodexEngineMessages;
   readonly credentialImports: CredentialImportMessages;
   readonly harnessAuth: HarnessAuthMessages;
-  readonly hermesSolstice: HermesSolsticeMessages;
   readonly delegation: DelegationMessages;
   readonly desktopExtensions: DesktopExtensionsMessages;
   readonly locale: RendererSettingsLocale;
@@ -313,6 +307,7 @@ export interface RendererSettingsMessages {
   readonly accountConnected: string;
   readonly accountDefaultBadge: string;
   readonly accountSearch: string;
+  readonly accountLoading: string;
   readonly accountEmpty: string;
   readonly accountNoMatches: string;
   readonly accountNativeManagementHint: string;
@@ -558,7 +553,6 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   codexEngine: codexEngineEnglish,
   credentialImports: credentialImportEnglish,
   harnessAuth: harnessAuthEnglish,
-  hermesSolstice: hermesSolsticeEnglish,
   delegation: delegationEnglish,
   desktopExtensions: desktopExtensionsEnglish,
   locale: "en",
@@ -636,12 +630,12 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   runtimeCapabilityNotInstalled: "This runtime capability is not installed yet.",
   connectionsDescription:
     "View runtime status by Host. Select an item to inspect details or complete its setup.",
-  accountsDescription:
-    "Inspect signed-in Agent accounts, real-time quotas, and imported credentials.",
+  accountsDescription: "Sign in, switch Agent accounts in place, and track real-time quotas.",
   accountConnected: "Accounts",
   accountDefaultBadge: "Current",
   accountColumnAccount: "Account",
   accountSearch: "Search accounts or Agents…",
+  accountLoading: "Loading accounts…",
   accountEmpty:
     "No current identities found. Sign in through Codex Desktop or your Harness's native client.",
   accountNoMatches: "No matching accounts.",
@@ -936,7 +930,6 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   codexEngine: codexEngineChinese,
   credentialImports: credentialImportChinese,
   harnessAuth: harnessAuthChinese,
-  hermesSolstice: hermesSolsticeChinese,
   delegation: delegationChinese,
   desktopExtensions: desktopExtensionsChinese,
   locale: "zh-CN",
@@ -1010,11 +1003,12 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   notAvailable: "暂不可用",
   runtimeCapabilityNotInstalled: "运行时尚未安装该项能力，因此暂不可用。",
   connectionsDescription: "按 Host 查看运行时状态。选择一项，在右侧检查详情或完成配置。",
-  accountsDescription: "查看已登录的 Agent 账号、实时配额与凭据导入状态。",
+  accountsDescription: "管理已登录的 Agent 账号、查看实时额度并随时切换。",
   accountConnected: "账号",
   accountDefaultBadge: "当前",
   accountColumnAccount: "账号",
   accountSearch: "搜索账号或 Agent…",
+  accountLoading: "正在加载账号信息…",
   accountEmpty: "尚未识别到当前身份，请在 Codex Desktop 或对应 Harness 的原生客户端登录。",
   accountNoMatches: "没有匹配的账号。",
   accountNativeManagementHint:

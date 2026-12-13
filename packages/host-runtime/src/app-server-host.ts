@@ -2329,6 +2329,7 @@ export class AppServerHost {
       inspectHarnessAccount: (adapter, refresh, allowCredentialRefresh) =>
         this.#inspectHarnessAccount(adapter, refresh, allowCredentialRefresh),
       notifyHarnessAuthChanged: (harnessId) => this.notifyHarnessAuthChanged(harnessId),
+      prepareHarnessAuthMutation: (harnessId) => this.#prepareHarnessAuthMutation(harnessId),
       recycleSessions: (params) => this.recycleSessions(params),
       releaseAnnouncement: options.releaseAnnouncement,
       productTelemetry: options.productTelemetry,
@@ -2533,9 +2534,11 @@ export class AppServerHost {
         ?.list()
         .filter(({ id, kind }) => kind === "usage" || this.#externalAdapters.has(id)) ?? [];
     this.#memberHarnessInspector?.invalidate(id);
+    this.#accountInspections.invalidate(id);
     invalidateHarnessInstallationCache(id, this.#plugins?.adapters.get(id));
     await this.#options.availabilityCache?.invalidate(id);
     this.clientEvents.harnessInspectionChanged(id, true);
+    this.clientEvents.harnessAccountsChanged(id);
     await this.#writer
       .json({
         method: HARNESS_INSPECTION_CHANGED_METHOD,
@@ -2631,6 +2634,24 @@ export class AppServerHost {
     void this.#writer
       .json({ method: ROLES_CHANGED_EVENT, params: {} })
       .catch((error: unknown) => this.#diagnose(error));
+  }
+
+  async #prepareHarnessAuthMutation(
+    harnessId: string,
+  ): Promise<{ readonly interruptedTurnCount: number; readonly releasedSessionCount: number }> {
+    const externalId = harnessId as ExternalHarnessId;
+    if (!this.#externalAdapters.has(externalId)) {
+      return { interruptedTurnCount: 0, releasedSessionCount: 0 };
+    }
+    await this.#maintenanceHost()
+      .discardPrewarms(harnessId)
+      .catch(() => undefined);
+    return this.#externalRuntime.interruptAndReleaseHarnessSessions(
+      externalId,
+      (threadId, turnId) => {
+        this.#groups.markTurnInterrupted(threadId, turnId);
+      },
+    );
   }
 
   notifyHarnessAuthChanged(harnessId: string): void {

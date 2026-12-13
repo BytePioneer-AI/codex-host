@@ -14,7 +14,11 @@ import {
 import path from "node:path";
 
 import {
+  accountBalanceSnapshotSchema,
+  accountCreditsSnapshotSchema,
   harnessIdSchema,
+  type AccountBalanceSnapshot,
+  type AccountCreditsSnapshot,
   type HarnessAuthParams,
   type HarnessAuthStatus,
   type HarnessId,
@@ -43,6 +47,9 @@ export interface AuthSlotMetadata {
   authKind: string;
   updatedAt: string;
   cachedQuotaSummary?: string;
+  cachedCredits?: AccountCreditsSnapshot;
+  cachedBalance?: AccountBalanceSnapshot;
+  cachedQuotaUpdatedAt?: string;
   /** Non-secret adapter-owned metadata (for example, region). */
   extra?: Record<string, string>;
 }
@@ -222,6 +229,14 @@ function normalizeSlotIndex(raw: unknown): AuthSlotIndex {
             ),
           )
         : undefined;
+    const parsedCredits =
+      entry.cachedCredits !== undefined
+        ? accountCreditsSnapshotSchema.safeParse(entry.cachedCredits)
+        : null;
+    const parsedBalance =
+      entry.cachedBalance !== undefined
+        ? accountBalanceSnapshotSchema.safeParse(entry.cachedBalance)
+        : null;
     slots.push({
       id: entry.id,
       label: entry.label,
@@ -232,6 +247,11 @@ function normalizeSlotIndex(raw: unknown): AuthSlotIndex {
       updatedAt: entry.updatedAt,
       ...(typeof entry.cachedQuotaSummary === "string"
         ? { cachedQuotaSummary: entry.cachedQuotaSummary }
+        : {}),
+      ...(parsedCredits?.success ? { cachedCredits: parsedCredits.data } : {}),
+      ...(parsedBalance?.success ? { cachedBalance: parsedBalance.data } : {}),
+      ...(typeof entry.cachedQuotaUpdatedAt === "string"
+        ? { cachedQuotaUpdatedAt: entry.cachedQuotaUpdatedAt }
         : {}),
       ...(extra && Object.keys(extra).length > 0 ? { extra } : {}),
     });

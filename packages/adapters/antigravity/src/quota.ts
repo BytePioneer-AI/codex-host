@@ -6,7 +6,12 @@
  * `command_result` payload carries one bucket per limit window.
  */
 
+import { spawn } from "node:child_process";
+
+import { commandInvocation } from "@codexhost/harness-discovery";
 import type { HarnessLocalizations } from "@codexhost/shared-contracts";
+
+import type { AntigravityAcpTierInfo } from "./acp-types.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -267,4 +272,153 @@ export async function fetchAntigravityQuota(
     }
   }
   return null;
+}
+
+const KNOWN_TIER_NAMES: Readonly<Record<string, string>> = {
+  "g1-ultra-tier": "Ultra 20x",
+  "g1-ultra-lite-tier": "Ultra 5x",
+  "g1-pro-tier": "AI Pro",
+  "g1-plus-tier": "AI Plus",
+  "free-tier": "Free",
+  "standard-tier": "Standard",
+};
+
+/** Formats an official `agy acp` `_meta.antigravity.tier` payload into a concise plan label. */
+export function formatAntigravityTierPlan(
+  tier: AntigravityAcpTierInfo | null | undefined,
+): string | undefined {
+  const id = nonEmptyString(tier?.id)?.toLowerCase();
+  if (id && KNOWN_TIER_NAMES[id]) return KNOWN_TIER_NAMES[id];
+  return nonEmptyString(tier?.name) ?? nonEmptyString(tier?.id);
+}
+
+/**
+ * Probes the Google subscription tier via official `agy acp` JSON-RPC
+ * (`initialize` -> `authenticate(oauth-personal)` -> `_meta.antigravity.tier`).
+ * Does not create a session or consume tokens.
+ */
+export async function probeAntigravityAcpTier(
+  executable: string,
+  environment: NodeJS.ProcessEnv,
+  timeoutMs = 12_000,
+): Promise<string | undefined> {
+  const invocation = commandInvocation(executable, ["acp"], environment);
+  return new Promise<string | undefined>((resolve) => {
+    let settled = false;
+    let sentAuth = false;
+    let stdoutBuffer = "";
+    let child: ReturnType<typeof spawn> | undefined;
+    let closeKillTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const finish = (plan: string | undefined): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutTimer);
+      try {
+        child?.stdin?.end();
+      } catch {
+        // Ignore already-closed stdin.
+      }
+      if (child && child.exitCode === null && child.signalCode === null) {
+        closeKillTimer = setTimeout(() => {
+          try {
+            if (child && child.exitCode === null && child.signalCode === null) {
+              child.kill("SIGTERM");
+            }
+          } catch {
+            // Ignore already-exited child.
+          }
+        }, 500);
+        closeKillTimer.unref?.();
+      }
+      resolve(plan);
+    };
+
+    const timeoutTimer = setTimeout(() => finish(undefined), timeoutMs);
+    timeoutTimer.unref?.();
+
+    try {
+      child = spawn(invocation.command, invocation.arguments, {
+        env: environment,
+        stdio: ["pipe", "pipe", "ignore"],
+        windowsHide: true,
+        windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+      });
+    } catch {
+      finish(undefined);
+      return;
+    }
+
+    child.once("error", () => finish(undefined));
+    child.once("close", () => {
+      if (closeKillTimer) clearTimeout(closeKillTimer);
+      finish(undefined);
+    });
+
+    const send = (payload: Record<string, unknown>): void => {
+      try {
+        child?.stdin?.write(`${JSON.stringify(payload)}\n`);
+      } catch {
+        finish(undefined);
+      }
+    };
+
+    child.stdout?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => {
+      stdoutBuffer += chunk;
+      let newlineIndex = stdoutBuffer.indexOf("\n");
+      while (newlineIndex >= 0) {
+        const line = stdoutBuffer.slice(0, newlineIndex).trim();
+        stdoutBuffer = stdoutBuffer.slice(newlineIndex + 1);
+        newlineIndex = stdoutBuffer.indexOf("\n");
+        if (!line) continue;
+        let msg: Record<string, unknown>;
+        try {
+          const parsed: unknown = JSON.parse(line);
+          if (!isRecord(parsed)) continue;
+          msg = parsed;
+        } catch {
+          continue;
+        }
+        if (msg.id === 1 && !sentAuth) {
+          sentAuth = true;
+          const result = isRecord(msg.result) ? msg.result : null;
+          const caps =
+            result && isRecord(result.agentCapabilities) ? result.agentCapabilities : null;
+          const meta = caps && isRecord(caps._meta) ? caps._meta : null;
+          const agyMeta = meta && isRecord(meta.antigravity) ? meta.antigravity : null;
+          if (!agyMeta?.tier) {
+            finish(undefined);
+            return;
+          }
+          send({
+            jsonrpc: "2.0",
+            id: 2,
+            method: "authenticate",
+            params: { methodId: "oauth-personal" },
+          });
+        } else if (msg.id === 2) {
+          const result = isRecord(msg.result) ? msg.result : null;
+          const meta = result && isRecord(result._meta) ? result._meta : null;
+          const agyMeta = meta && isRecord(meta.antigravity) ? meta.antigravity : null;
+          const tier =
+            agyMeta && isRecord(agyMeta.tier)
+              ? (agyMeta.tier as AntigravityAcpTierInfo)
+              : undefined;
+          finish(formatAntigravityTierPlan(tier));
+          return;
+        }
+      }
+    });
+
+    send({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: 1,
+        clientCapabilities: { _meta: { antigravity: { tier: true } } },
+      },
+    });
+  });
 }

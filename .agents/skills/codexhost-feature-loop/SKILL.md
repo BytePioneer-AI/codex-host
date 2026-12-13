@@ -17,13 +17,13 @@ description: 运行 codexhost 需求推进 Loop：主对话先跑 0-token 预检
 | **Issue 权责** | 分诊新 Issue、给用户同意的需求打 `状态:欢迎认领` / `help wanted`；跳过 `状态:进行中` | 只消费已同意且无人认领的需求池；开工前静默打 `状态:进行中` + Assign |
 
 - **子会话派发铁律**：全部调研、编码、实测、返修子会话**一律通过 CodexHost CLI 委派**（优先 `$CODEXHOST_CLI_PATH`，回退 `PATH` 上的 `codexhost`；执行 `delegate start (--harness <antigravity|codex> | --role <slug>) --watch true --task-name "<简短名>" --format compact --task-file - <<'EOF' ... EOF`，并用 `thread read <thread> --format compact` 读取结果），**不要使用原生 `invoke_subagent`**；绝不打印 `CODEXHOST_RUNTIME_*`。
-- **子会话选型路由**（默认优先原生 Harness，按需精准使用 Role；本机未安装对应 Role 或其默认 Harness 不可用时回退原生 `--harness`）：
+- **子会话选型与省额度分层路由**（默认优先原生 Harness，按需精准使用 Role；前期只读探查优先用低成本模型，正式动手编码恢复默认强模型；本机未安装对应 Role 或指定模型不可用时自动回退默认）：
 
 | 场景 | 执行方式 | 说明 |
 | --- | --- | --- |
-| 仓库内 Top 3–5 需求可行性预研（只读） | `--harness antigravity` | 查最新 `origin/main` 代码现状、判重与估改动面，不挂 Role。 |
-| 常规 UI / 交互 / 全栈实现与隔离截图 | `--harness antigravity` | 严格贴合 `DESIGN.md` 与宿主现有风格克制落地，不挂 Role。 |
-| 底层引擎 / 协议 / Broker / Adapter / 并发 / 性能 / Rust | `--role core-engineer`（重度 Rust/协议可加 `--harness codex`） | 聚焦核心逻辑、最小必要抽象与聚焦单测，天然契合反过度实现约束。 |
+| 前期只读探查 / Top 3–5 需求预研 / 问题排查 | `--harness antigravity --model gemini-4-hydrogen` | 轻量低成本模型做代码现状探查、判重与根因分析，节省高阶额度，不挂 Role。 |
+| 常规 UI / 交互 / 全栈实现与隔离截图 | `--harness antigravity`（默认强模型） | 正式动手编码不降级模型；严格贴合 `DESIGN.md` 与宿主现有风格克制落地，不挂 Role。 |
+| 底层引擎 / 协议 / Broker / Adapter / 并发 / 性能 / Rust | `--role core-engineer`（默认强模型；重度 Rust/协议可加 `--harness codex`） | 聚焦核心逻辑、最小必要抽象与聚焦单测，天然契合反过度实现约束。 |
 | 高风险改动提 PR 前自检排雷（公共契约 / Rust / 安全边界） | `--role reviewer`（按需） | Codex 只读高信噪比查 P0–P3 真缺陷；常规小/中改动无需叠审（交由 Repo Loop L3 独立审查）。 |
 
   - **不派发的角色**：`frontend-designer` 倾向强视觉实验，常规 UI 改动不派（仅在用户明确批准从零做全新独立页面视觉探索时才考虑并硬约束服从 `DESIGN.md`）；`orchestra-research`（纯外部联网/社媒检索）常规需求推进不使用；`lead` / `loop` / `feature-loop` 为主控角色，严禁套娃派发。
@@ -47,7 +47,7 @@ node tools/feature-loop-preflight.mjs
 
 ## 2. Top 3–5 轻量可行性预研（委派只读子会话）
 
-从 `candidates` 顶部挑 **3–5 条**（避免一次刷屏太多），委派 1 个干净的只读调研子会话（大需求可单独 1 个），先读根目录 [LESSONS.md](../../../LESSONS.md) 与 [AGENTS.md](../../../AGENTS.md)，对每条输出：
+从 `candidates` 顶部挑 **3–5 条**（避免一次刷屏太多），委派 1 个干净的只读调研子会话（大需求可单独 1 个；按第 0 节省额度分层优先使用 `--harness antigravity --model gemini-4-hydrogen`），先读根目录 [LESSONS.md](../../../LESSONS.md) 与 [AGENTS.md](../../../AGENTS.md)，对每条输出：
 1. **防白做工核对**：先对照最新 `origin/main` 确认核心能力是否已被顺手实现；若已实现，直接标注 `already_done` 与证据 PR/commit，不再提开发方案。
 2. **可行性评级**：
    - 🟢 **A 级（推荐直接做）**：边界清晰、符合现有架构与 `DESIGN.md`、改动克制、可在本地跑单测或隔离实测截图。

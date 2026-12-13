@@ -70,7 +70,30 @@ import {
 } from "@codexhost/shared-contracts";
 import type { SharedThreadBridge } from "./shared-thread-bridge.js";
 import { claimDirectDesktopInput, getDirectDesktopOutput } from "./shared-thread-owner.js";
-import { SHARED_THREAD_LIST_METHOD, SHARED_THREAD_OWNERSHIP_METHOD } from "./shared-thread-peer.js";
+import {
+  SHARED_GROUP_DIRECT_INPUT_METHOD,
+  SHARED_GROUP_TURN_INTERRUPTED_METHOD,
+  SHARED_THREAD_LIST_METHOD,
+  SHARED_THREAD_OWNERSHIP_METHOD,
+} from "./shared-thread-peer.js";
+
+function isSharedGroupNotificationMethod(method: string): boolean {
+  return (
+    method === SHARED_GROUP_DIRECT_INPUT_METHOD || method === SHARED_GROUP_TURN_INTERRUPTED_METHOD
+  );
+}
+
+function isOfficialDirectInputMethod(method: string): boolean {
+  return (
+    method === "turn/start" ||
+    method === "turn/steer" ||
+    method === "thread/queue/add" ||
+    method === "thread/queue/update" ||
+    method === "thread/queue/start" ||
+    method === "review/start" ||
+    method === "thread/goal/set"
+  );
+}
 import {
   isConsoleHostMethod,
   isHostExtensionManagementMethod,
@@ -2108,20 +2131,49 @@ export class AppServerHost {
     });
     this.#unsubscribeGroupTurns = groupProxy
       ? () => undefined
-      : owner.onTurnCompleted((id, turn) => {
-          if (typeof turn.id === "string" && turn.id.length > 0)
-            this.#groups.turnCompleted(
-              id,
-              turn.id,
-              () =>
-                readOfficialGroupFinalResult(
-                  (method, params) => this.#requestOfficial(method, params),
-                  id,
-                  turn,
-                ),
-              extractGroupTurnCompletion(turn),
-            );
-        });
+      : (() => {
+          const unsubscribeTurnCompleted = owner.onTurnCompleted((id, turn) => {
+            if (typeof turn.id === "string" && turn.id.length > 0)
+              this.#groups.turnCompleted(
+                id,
+                turn.id,
+                () =>
+                  readOfficialGroupFinalResult(
+                    (method, params) => this.#requestOfficial(method, params),
+                    id,
+                    turn,
+                  ),
+                extractGroupTurnCompletion(turn),
+              );
+          });
+          // Same-owner fallback: observe Desktop-forwarded official requests directly at the
+          // OfficialRuntimeOwner send boundary so direct inputs and interrupts stay isolated
+          // even if a SharedThreadBridge notification times out, fails, or hits an older peer.
+          const unsubscribeClientRequests = owner.onClientRequestSent((method, params) => {
+            if (typeof params.threadId !== "string" || params.threadId.length === 0) return;
+            if (isOfficialDirectInputMethod(method)) {
+              const turnId =
+                method === "turn/steer" && typeof params.expectedTurnId === "string"
+                  ? params.expectedTurnId
+                  : undefined;
+              this.#groups.clearStickyReply(
+                params.threadId,
+                method === "turn/steer"
+                  ? { steerActiveTurn: true, ...(turnId !== undefined ? { turnId } : {}) }
+                  : undefined,
+              );
+            } else if (method === "turn/interrupt") {
+              this.#groups.markTurnInterrupted(
+                params.threadId,
+                typeof params.turnId === "string" ? params.turnId : undefined,
+              );
+            }
+          });
+          return () => {
+            unsubscribeTurnCompleted();
+            unsubscribeClientRequests();
+          };
+        })();
     this.#delegationApi = sharedDelegationRegistration(
       {
         listHarnesses: () =>
@@ -3435,12 +3487,15 @@ export class AppServerHost {
       }
       // Usage reads may wait on quota or history I/O. Track them for shutdown,
       // but do not let that optional inspection hold the Thread's routing queue.
+      const sharedGroupNotification = isSharedGroupNotificationMethod(request.method);
       const queueThreadId =
-        request.method === "codexhost/thread/usage/inspect" ? undefined : threadId;
+        request.method === "codexhost/thread/usage/inspect" || sharedGroupNotification
+          ? undefined
+          : threadId;
       this.#dispatchDesktopRequest(() =>
         this.#desktopRequests.run(queueThreadId, () =>
           this.#externalRuntime.idleRelease.runOperation(
-            threadId,
+            sharedGroupNotification ? undefined : threadId,
             () =>
               this.#guardReply(request, () =>
                 this.#handleDesktopRequest(request, frame, "desktop"),
@@ -3561,6 +3616,84 @@ export class AppServerHost {
       } catch (error) {
         await this.#writer.json(rpcError(request, -32090, errorMessage(error)));
       }
+      return;
+    }
+    if (isSharedGroupNotificationMethod(request.method)) {
+      if (!this.#options.externalOnly) {
+        await this.#writer.json(rpcError(request, -32601, "Not a shared Thread Host"));
+        return;
+      }
+      const params = requestObject(request);
+      if (typeof params.threadId !== "string" || params.threadId.length === 0) {
+        await this.#writer.json(rpcError(request, -32602, "Invalid shared group notification"));
+        return;
+      }
+      if (
+        params.issuedAtMs !== undefined &&
+        (typeof params.issuedAtMs !== "number" || !Number.isFinite(params.issuedAtMs))
+      ) {
+        await this.#writer.json(rpcError(request, -32602, "Invalid shared group notification"));
+        return;
+      }
+      if (params.turnId !== undefined && typeof params.turnId !== "string") {
+        await this.#writer.json(rpcError(request, -32602, "Invalid shared group notification"));
+        return;
+      }
+      const issuedAtMs = typeof params.issuedAtMs === "number" ? params.issuedAtMs : undefined;
+      const turnId = typeof params.turnId === "string" ? params.turnId : undefined;
+      if (
+        request.method === SHARED_GROUP_DIRECT_INPUT_METHOD &&
+        params.steerActiveTurn !== undefined &&
+        typeof params.steerActiveTurn !== "boolean"
+      ) {
+        await this.#writer.json(rpcError(request, -32602, "Invalid shared group notification"));
+        return;
+      }
+      const shared = this.#options.sharedThreads;
+      if (shared?.options.delegateCreates) {
+        const outcome =
+          request.method === SHARED_GROUP_DIRECT_INPUT_METHOD
+            ? await shared.notifyGroupDirectInput(params.threadId, {
+                ...(issuedAtMs !== undefined ? { issuedAtMs } : {}),
+                ...(params.steerActiveTurn === true ? { steerActiveTurn: true } : {}),
+                ...(turnId !== undefined ? { turnId } : {}),
+              })
+            : await shared.notifyGroupTurnInterrupted(
+                params.threadId,
+                turnId,
+                issuedAtMs !== undefined ? { issuedAtMs } : undefined,
+              );
+        if (outcome.status === "unsupported") {
+          await this.#writer.json(
+            rpcError(request, -32601, "Method is unavailable on the shared Thread service"),
+          );
+          return;
+        }
+        if (outcome.status === "disconnected") {
+          await this.#writer.json(rpcError(request, -32090, "Shared Thread Host is disconnected"));
+          return;
+        }
+        if (outcome.status === "failed") {
+          await this.#writer.json(rpcError(request, -32090, errorMessage(outcome.error)));
+          return;
+        }
+        await this.#writer.json(rpcEnvelope(request, { result: {} }));
+        return;
+      }
+      if (request.method === SHARED_GROUP_DIRECT_INPUT_METHOD) {
+        this.#groups.clearStickyReply(params.threadId, {
+          ...(issuedAtMs !== undefined ? { issuedAtMs } : {}),
+          ...(params.steerActiveTurn === true ? { steerActiveTurn: true } : {}),
+          ...(turnId !== undefined ? { turnId } : {}),
+        });
+      } else {
+        this.#groups.markTurnInterrupted(
+          params.threadId,
+          turnId,
+          issuedAtMs !== undefined ? { issuedAtMs } : undefined,
+        );
+      }
+      await this.#writer.json(rpcEnvelope(request, { result: {} }));
       return;
     }
     if (this.#options.runtimeMaintenance?.blocked) {
@@ -4251,6 +4384,23 @@ export class AppServerHost {
     return true;
   }
 
+  async #notifyGroupDirectInput(
+    threadId: string,
+    options?: { readonly steerActiveTurn?: boolean; readonly turnId?: string },
+  ): Promise<void> {
+    this.#groups.clearStickyReply(threadId, options);
+    const shared = this.#options.sharedThreads;
+    if (!shared?.options.delegateCreates) return;
+    await shared.notifyGroupDirectInput(threadId, options);
+  }
+
+  async #notifyGroupTurnInterrupted(threadId: string, turnId?: string): Promise<void> {
+    this.#groups.markTurnInterrupted(threadId, turnId);
+    const shared = this.#options.sharedThreads;
+    if (!shared?.options.delegateCreates) return;
+    await shared.notifyGroupTurnInterrupted(threadId, turnId);
+  }
+
   async #forwardOfficialRequest(
     request: JsonRpcRequest,
     frame: Buffer<ArrayBufferLike>,
@@ -4345,23 +4495,30 @@ export class AppServerHost {
         }
       }
       if (
-        (request.method === "turn/start" ||
-          request.method === "turn/steer" ||
-          request.method === "thread/queue/add" ||
-          request.method === "thread/queue/start" ||
-          request.method === "review/start" ||
-          request.method === "thread/goal/set") &&
+        isOfficialDirectInputMethod(request.method) &&
         isRecord(request.params) &&
         typeof request.params.threadId === "string"
       ) {
-        this.#groups.clearStickyReply(request.params.threadId);
+        const expectedTurnId =
+          request.method === "turn/steer" && typeof request.params.expectedTurnId === "string"
+            ? request.params.expectedTurnId
+            : undefined;
+        await this.#notifyGroupDirectInput(
+          request.params.threadId,
+          request.method === "turn/steer"
+            ? {
+                steerActiveTurn: true,
+                ...(expectedTurnId !== undefined ? { turnId: expectedTurnId } : {}),
+              }
+            : undefined,
+        );
       }
       if (
         request.method === "turn/interrupt" &&
         isRecord(request.params) &&
         typeof request.params.threadId === "string"
       ) {
-        this.#groups.markTurnInterrupted(
+        await this.#notifyGroupTurnInterrupted(
           request.params.threadId,
           typeof request.params.turnId === "string" ? request.params.turnId : undefined,
         );
@@ -4655,7 +4812,7 @@ export class AppServerHost {
   async #requestClientNative(method: string, params: JsonObject): Promise<ConsoleHostReply> {
     try {
       if (method === "turn/interrupt" && typeof params.threadId === "string") {
-        this.#groups.markTurnInterrupted(
+        await this.#notifyGroupTurnInterrupted(
           params.threadId,
           typeof params.turnId === "string" ? params.turnId : undefined,
         );
@@ -6138,7 +6295,7 @@ export class AppServerHost {
         throw new DelegationControlError("THREAD_BUSY", "Thread already has an active Turn");
       }
       if (!input[AUTOMATIC_THREAD_DELIVERY]) {
-        this.#groups.clearStickyReply(input.threadId);
+        await this.#notifyGroupDirectInput(input.threadId, { steerActiveTurn: true, turnId });
       }
       const response = await this.#requestOfficial("turn/steer", {
         ...turnInput,
@@ -6198,7 +6355,7 @@ export class AppServerHost {
       );
     }
     if (!input[AUTOMATIC_THREAD_DELIVERY]) {
-      this.#groups.clearStickyReply(input.threadId);
+      await this.#notifyGroupDirectInput(input.threadId);
     }
     const response = await this.#requestOfficial("turn/start", turnInput);
     if (isRecord(response.error)) {
@@ -6243,7 +6400,7 @@ export class AppServerHost {
         return { threadId: input.threadId, turnId: null, harnessId: "codex", cancelled: false };
       }
     }
-    this.#groups.markTurnInterrupted(input.threadId, turnId);
+    await this.#notifyGroupTurnInterrupted(input.threadId, turnId);
     const response = await this.#requestOfficial("turn/interrupt", {
       threadId: input.threadId,
       turnId,
@@ -9102,7 +9259,7 @@ export class AppServerHost {
         return;
       }
       if (commandId === "review") {
-        this.#groups.clearStickyReply(threadId);
+        await this.#notifyGroupDirectInput(threadId);
       }
       const response = await this.#requestClientNative(
         commandId === "compact" ? "thread/compact/start" : "review/start",

@@ -113,6 +113,7 @@ export class OfficialRuntimeOwner {
   readonly #clients = new Set<Client>();
   readonly #roleStores = new Set<PendingRoleStore>();
   readonly #turnCompletedListeners = new Set<(threadId: string, turn: JsonObject) => void>();
+  readonly #clientRequestSentListeners = new Set<(method: string, params: JsonObject) => void>();
   /** Observed active official Turns per Thread, keyed by Turn ID -> live observer clients. */
   readonly #activeTurns = new Map<string, Map<string | null, Set<Client>>>();
   readonly #executionHosts = new WeakMap<Set<Client>, string>();
@@ -163,6 +164,11 @@ export class OfficialRuntimeOwner {
   onTurnCompleted(listener: (threadId: string, turn: JsonObject) => void): () => void {
     this.#turnCompletedListeners.add(listener);
     return () => this.#turnCompletedListeners.delete(listener);
+  }
+
+  onClientRequestSent(listener: (method: string, params: JsonObject) => void): () => void {
+    this.#clientRequestSentListeners.add(listener);
+    return () => this.#clientRequestSentListeners.delete(listener);
   }
 
   hasPendingTurnStart(threadId: string): boolean {
@@ -587,6 +593,7 @@ export class OfficialRuntimeOwner {
           finish,
         });
       }
+      for (const listener of this.#clientRequestSentListeners) listener(method, params);
       await runtime.send(value);
       if (!pendingKey) finish();
     } catch (error) {

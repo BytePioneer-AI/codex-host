@@ -20,6 +20,7 @@ import {
   type WebTurnFileSummary,
 } from "@codexhost/shared-contracts";
 import { externalImportHistoryItems } from "./ch-external-import-history.ts";
+import { nativeBrowserCommentary } from "./native-browser-commentary.ts";
 import { nativeHeartbeatText } from "./native-heartbeat.ts";
 import {
   normalizeCollabAgentToolCall,
@@ -852,10 +853,13 @@ export class ChThreadView {
         this.flushPendingDeltas();
         return false;
       }
+      // Reconcile possible native directives from a snapshot before publishing any prefix.
+      const startsCommentary = existing.phase === "commentary" && event.offset === 0;
+      const mayHaveHeartbeat = existing.phase == null || existing.phase === "final_answer";
       if (
         this.harnessId === "codex" &&
-        (existing.phase == null || existing.phase === "final_answer") &&
-        event.delta.includes("<")
+        ((startsCommentary && event.delta.startsWith(":")) ||
+          (mayHaveHeartbeat && event.delta.includes("<")))
       ) {
         this.flushPendingDeltas();
         return false;
@@ -1183,11 +1187,20 @@ export class ChThreadView {
   private displayItems(turn: ChTurn): ChItem[] {
     const items = conversationItems(turn);
     if (this.harnessId !== "codex") return items;
-    return externalImportHistoryItems(turn, items).map((item) => {
-      if (item.type !== "agentMessage" || (item.phase != null && item.phase !== "final_answer"))
-        return item;
+    return externalImportHistoryItems(turn, items).map((item, index, visible) => {
+      if (item.type !== "agentMessage") return item;
       const original = String(item.codexhostNativeText ?? item.text ?? "");
-      const text = nativeHeartbeatText(original, finished(turn.status));
+      let text: string;
+      if (item.phase === "commentary") {
+        // Native messages can lack a status. A following item also closes the commentary.
+        const settled =
+          finished(turn.status) ||
+          index < visible.length - 1 ||
+          (typeof item.status === "string" && finished(item.status));
+        text = nativeBrowserCommentary(original, settled);
+      } else if (item.phase == null || item.phase === "final_answer") {
+        text = nativeHeartbeatText(original, finished(turn.status));
+      } else return item;
       return text === original ? item : { ...item, text, codexhostNativeText: text };
     });
   }

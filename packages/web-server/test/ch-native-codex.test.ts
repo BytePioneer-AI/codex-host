@@ -7,9 +7,53 @@ import { DataDir } from "../src/store.ts";
 import { Workspaces } from "../src/workspaces.ts";
 import { EventHub, RpcRegistry, StreamRegistry } from "../src/transport.ts";
 import { ChSessions } from "../src/ch-sessions.ts";
+import { ChThreadView } from "../src/ch-thread-view.ts";
 import { FakeChChannel } from "./support/ch-channel.ts";
 import { FakeChHost } from "./support/ch-host.ts";
 import { nativeCodex } from "./support/native-codex.ts";
+
+it("buffers a native browser completion until the commentary settles and replays only its title", () => {
+  const row = new FakeChHost().add("native-browser", "/demo");
+  const turn = row.turns[0]!;
+  const marker = '::browser-complete{title="Checked browser host availability"}';
+  const item = { id: "check", type: "agentMessage", phase: "commentary", text: "" };
+  turn.items = [item];
+  turn.status = "inProgress";
+  const view = new ChThreadView(structuredClone(row), "codex", () => {});
+  view.update(structuredClone(row));
+  assert.equal(
+    view.applyItemDelta({
+      type: "item-delta",
+      cursor: { epoch: "demo", sequence: 1 },
+      threadId: row.id,
+      turnId: turn.id,
+      itemId: item.id,
+      kind: "text",
+      offset: 0,
+      delta: ":",
+    }),
+    false,
+  );
+  for (const text of [":", marker.slice(0, -3), marker]) {
+    item.text = text;
+    view.update(structuredClone(row));
+    assert.equal(view.log.activeAttempt?.stream.length ?? 0, 0);
+  }
+  turn.items.push({ id: "answer", type: "agentMessage", phase: "final_answer", text: "Done." });
+  view.update(structuredClone(row));
+  turn.status = "completed";
+  view.update(structuredClone(row));
+  const reopened = new ChThreadView(structuredClone(row), "codex", () => {});
+  reopened.update(structuredClone(row));
+  for (const result of [view, reopened]) {
+    const messages = JSON.stringify(
+      result.log.events.filter((e) => e.type === "assistant/message"),
+    );
+    assert.match(messages, /Checked browser host availability/);
+    assert.doesNotMatch(messages, /browser-complete/);
+    assert.equal(result.thread.turns[0]?.items[0]?.text, marker);
+  }
+});
 
 it("resumes the latest interrupted Turn using native Codex context or external Harness text", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "web-codex-resume-"));

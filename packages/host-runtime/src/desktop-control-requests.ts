@@ -727,7 +727,7 @@ export class DesktopControlRequests {
             const mayInterruptSessions =
               params.data.action === "switchAccount" ||
               params.data.action === "logout" ||
-              (params.data.action === "loginStart" && params.data.addAsNewSlot !== true);
+              params.data.action === "loginStart";
             let prepared:
               | { readonly interruptedTurnCount: number; readonly releasedSessionCount: number }
               | undefined;
@@ -735,9 +735,20 @@ export class DesktopControlRequests {
               const currentStatus = harnessAuthStatusSchema.parse(
                 await adapter.auth!.handle({ harnessId, action: "status" }),
               );
-              if (shouldPrepareAuthSessionInterrupt(currentStatus, params.data)) {
-                await adapter.auth!.preflightMutation?.(params.data);
-                prepared = await this.#host.prepareHarnessAuthMutation(harnessId);
+              const defaultInterrupt = shouldPrepareAuthSessionInterrupt(
+                currentStatus,
+                params.data,
+              );
+              const canRunPreflight =
+                currentStatus.mode !== "coexistence" &&
+                currentStatus.mode !== "external-app" &&
+                (defaultInterrupt || params.data.action === "loginStart");
+              if (canRunPreflight) {
+                const preflight = await adapter.auth!.preflightMutation?.(params.data);
+                const shouldInterrupt = preflight?.mutatesLiveCredential ?? defaultInterrupt;
+                if (shouldInterrupt) {
+                  prepared = await this.#host.prepareHarnessAuthMutation(harnessId);
+                }
               }
             }
             const handled = await adapter.auth!.handle(params.data);

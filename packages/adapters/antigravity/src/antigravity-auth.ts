@@ -11,6 +11,7 @@ import {
   type AuthSlotMetadata,
   type AuthSlotStore,
   type HarnessAuthCapability,
+  type HarnessAuthPreflightResult,
 } from "@codexhost/harness-adapter";
 import { commandInvocation } from "@codexhost/harness-discovery";
 import {
@@ -540,7 +541,7 @@ export class AntigravityAuthController implements HarnessAuthCapability {
     }
   }
 
-  async preflightMutation(params: HarnessAuthParams): Promise<void> {
+  async preflightMutation(params: HarnessAuthParams): Promise<HarnessAuthPreflightResult | void> {
     if (params.harnessId !== antigravityHarnessId) {
       throw new Error(`Antigravity AuthController cannot handle harness '${params.harnessId}'`);
     }
@@ -568,9 +569,16 @@ export class AntigravityAuthController implements HarnessAuthCapability {
       await this.#assertNoExternalWriters({ force: params.force === true });
       return;
     }
-    if (params.action === "loginStart" && params.addAsNewSlot !== true) {
+    if (params.action === "loginStart") {
+      if (params.addAsNewSlot === true) {
+        const { isolated } = await this.#canRunIsolatedStandbyLogin();
+        if (isolated) {
+          return { mutatesLiveCredential: false };
+        }
+      }
       this.#assertNoEnvOverrides();
       await this.#assertNoExternalWriters({ force: params.force === true });
+      return { mutatesLiveCredential: true };
     }
   }
 
@@ -794,6 +802,18 @@ export class AntigravityAuthController implements HarnessAuthCapability {
     return this.#handleStatus();
   }
 
+  async #canRunIsolatedStandbyLogin(): Promise<{
+    readonly isolated: boolean;
+    readonly activeSlotId?: string;
+  }> {
+    const { live } = await this.#syncLiveKeyringIntoIndex();
+    const index = await this.#slotStore.readIndex();
+    if (live && index.activeSlotId) {
+      return { isolated: true, activeSlotId: index.activeSlotId };
+    }
+    return { isolated: false };
+  }
+
   async #handleLoginStart(
     params: Extract<HarnessAuthParams, { action: "loginStart" }>,
   ): Promise<HarnessAuthStatus> {
@@ -813,14 +833,12 @@ export class AntigravityAuthController implements HarnessAuthCapability {
     }
 
     const addAsNewSlot = params.addAsNewSlot === true;
-    await this.#syncLiveKeyringIntoIndex();
-    const indexBefore = await this.#slotStore.readIndex();
-    const hasExistingActiveSlot = Boolean(indexBefore.activeSlotId);
+    const standbyCheck = await this.#canRunIsolatedStandbyLogin();
 
     // Adding a standby slot when an active account is already signed in runs `agy login` in an
     // isolated temporary HOME with SSH_CONNECTION so it writes to a temp file without touching
     // the live system Keyring or interrupting running Antigravity turns.
-    if (addAsNewSlot && hasExistingActiveSlot) {
+    if (addAsNewSlot && standbyCheck.isolated) {
       const startIsolated = async (args: readonly string[]): Promise<PendingAntigravityLogin> => {
         const tempHome = await mkdtemp(path.join(os.tmpdir(), "cx-agy-login-"));
         const isolatedEnv: NodeJS.ProcessEnv = {
@@ -836,7 +854,7 @@ export class AntigravityAuthController implements HarnessAuthCapability {
           isolatedEnv,
           null,
           true,
-          indexBefore.activeSlotId,
+          standbyCheck.activeSlotId,
           tempHome,
         );
       };

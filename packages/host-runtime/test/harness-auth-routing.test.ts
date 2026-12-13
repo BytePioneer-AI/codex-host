@@ -670,4 +670,103 @@ describe("Host HARNESS_AUTH_METHOD routing", () => {
       await stopFixture(fixture2);
     }
   });
+
+  it("uses preflightMutation decision for loginStart(addAsNewSlot: true) to interrupt live-mutating adapters without disturbing isolated standby logins", async () => {
+    const fixture = createFixture();
+    let preflightMode: "isolated" | "conflict" | "mutates-live" = "isolated";
+    const order: string[] = [];
+    const preflightMutation = vi.fn(async (params: HarnessAuthParams) => {
+      order.push(`preflight:${params.action}`);
+      if (preflightMode === "conflict") {
+        throw Object.assign(new Error("External client WAL active"), {
+          code: HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE,
+        });
+      }
+      return { mutatesLiveCredential: preflightMode === "mutates-live" };
+    });
+    const authHandle = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.action === "loginStart") {
+        order.push("handle:loginStart");
+      }
+      return {
+        harnessId: harnessIdSchema.parse("pi"),
+        mode: "single-slot",
+        authenticated: true,
+        activeAccountId:
+          preflightMode === "mutates-live" && params.action === "loginStart" ? "slot-b" : "slot-a",
+        accounts: [
+          { id: "slot-a", label: "A", authKind: "oauth", active: true },
+          ...(preflightMode === "mutates-live" && params.action === "loginStart"
+            ? [{ id: "slot-b", label: "B", authKind: "api-key" as const, active: true }]
+            : []),
+        ],
+        methods: [
+          { id: "oauth", label: "OAuth", primitive: "browser-oauth", supportsAddSlot: true },
+        ],
+      };
+    });
+    Object.assign(fixture.adapter, {
+      auth: { handle: authHandle, preflightMutation },
+    });
+
+    try {
+      const threadId = await startPiThread(fixture);
+      const turnId = await startPiTurn(fixture, threadId, 2);
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/started", turnId));
+      const session = fixture.adapter.sessions[0]!;
+
+      // 1. Isolated standby login (`mutatesLiveCredential: false`): preflight runs, active turn stays alive.
+      const isolated = await fixture.host.handleConsoleRequest(HARNESS_AUTH_METHOD, {
+        harnessId: "pi",
+        action: "loginStart",
+        methodId: "oauth",
+        addAsNewSlot: true,
+      });
+      expect(isolated).toMatchObject({ result: { activeAccountId: "slot-a" } });
+      expect(
+        (isolated as { result: HarnessAuthStatus }).result.interruptedTurnCount,
+      ).toBeUndefined();
+      expect(await session.readSnapshot()).toMatchObject({
+        ok: false,
+        error: { code: "sessionBusy" },
+      });
+
+      // 2. External conflict (-32089) during preflight aborts before interrupting the active turn.
+      preflightMode = "conflict";
+      const conflicted = await fixture.host.handleConsoleRequest(HARNESS_AUTH_METHOD, {
+        harnessId: "pi",
+        action: "loginStart",
+        methodId: "oauth",
+        addAsNewSlot: true,
+      });
+      expect(conflicted).toMatchObject({
+        error: { code: HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE },
+      });
+      expect(await session.readSnapshot()).toMatchObject({
+        ok: false,
+        error: { code: "sessionBusy" },
+      });
+
+      // 3. Live-mutating addAsNewSlot (`mutatesLiveCredential: true`): preflight runs first, then Host
+      // cleanly interrupts the active turn and releases the session before calling auth.handle().
+      order.length = 0;
+      preflightMode = "mutates-live";
+      const mutated = await fixture.host.handleConsoleRequest(HARNESS_AUTH_METHOD, {
+        harnessId: "pi",
+        action: "loginStart",
+        methodId: "oauth",
+        addAsNewSlot: true,
+      });
+      expect(mutated).toMatchObject({
+        result: { activeAccountId: "slot-b", interruptedTurnCount: 1 },
+      });
+      expect(order).toEqual(["preflight:loginStart", "handle:loginStart"]);
+      expect(await session.readSnapshot()).toMatchObject({
+        ok: false,
+        error: { code: "invalidState" },
+      });
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
 });

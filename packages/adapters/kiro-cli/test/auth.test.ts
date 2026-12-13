@@ -958,6 +958,25 @@ describe("KiroAdapter auth capability", () => {
           force: true,
         }),
       ).resolves.toBeUndefined();
+      // loginStart always mutates live data.sqlite3 (even with addAsNewSlot: true), so preflight
+      // must detect active external WAL conflicts and allow force: true while reporting live mutation.
+      await expect(
+        adapter.auth.preflightMutation({
+          harnessId: "kiro-cli",
+          action: "loginStart",
+          methodId: "kiro-device",
+          addAsNewSlot: true,
+        }),
+      ).rejects.toMatchObject({ code: -32089 });
+      await expect(
+        adapter.auth.preflightMutation({
+          harnessId: "kiro-cli",
+          action: "loginStart",
+          methodId: "kiro-api-key",
+          addAsNewSlot: true,
+          force: true,
+        }),
+      ).resolves.toEqual({ mutatesLiveCredential: true });
       await expect(
         adapter.auth.preflightMutation({ harnessId: "kiro-cli", action: "logout" }),
       ).resolves.toBeUndefined();
@@ -1000,6 +1019,31 @@ describe("KiroAdapter auth capability", () => {
         }),
       ).rejects.toThrow(/does not exist/i);
       expect(closeSpy).not.toHaveBeenCalled();
+
+      // After our own session closes, WAL frames written BEFORE close are still exempted,
+      // but a fresh write AFTER close belongs to an external client and must reject with -32089.
+      expect(opened.ok).toBe(true);
+      if (opened.ok) {
+        await opened.value.close();
+      }
+      const beforeClose = new Date(Date.now() - 2_000);
+      await utimes(`${sqliteFile}-wal`, beforeClose, beforeClose);
+      await expect(
+        adapter.auth.preflightMutation({
+          harnessId: "kiro-cli",
+          action: "switchAccount",
+          accountId: apiKeySlotId,
+        }),
+      ).resolves.toBeUndefined();
+      const afterClose = new Date(Date.now() + 2_000);
+      await utimes(`${sqliteFile}-wal`, afterClose, afterClose);
+      await expect(
+        adapter.auth.preflightMutation({
+          harnessId: "kiro-cli",
+          action: "switchAccount",
+          accountId: apiKeySlotId,
+        }),
+      ).rejects.toMatchObject({ code: -32089 });
 
       // Symlinked WAL is always rejected even while an own session is open or force is set.
       if (process.platform !== "win32") {

@@ -48,7 +48,12 @@ function makeJwtWithEmail(email: string): string {
 
 interface MockKeyring {
   items: Map<string, string>;
-  writeCalls: Array<{ command: string; args: readonly string[]; stdin?: string }>;
+  writeCalls: Array<{
+    command: string;
+    args: readonly string[];
+    stdin?: string;
+    service?: string;
+  }>;
   forcedReadErrorCode?: number;
   tamperReadAfterNextLiveWrite?: () => string;
   runner: AntigravityProcessRunner;
@@ -56,7 +61,12 @@ interface MockKeyring {
 
 function createMockMacKeyring(): MockKeyring {
   const items = new Map<string, string>();
-  const writeCalls: Array<{ command: string; args: readonly string[]; stdin?: string }> = [];
+  const writeCalls: Array<{
+    command: string;
+    args: readonly string[];
+    stdin?: string;
+    service?: string;
+  }> = [];
   let armedTamper: (() => string) | undefined;
 
   const state: MockKeyring = {
@@ -89,15 +99,17 @@ function createMockMacKeyring(): MockKeyring {
         return { exitCode: 0, stdout: `${value}\n`, stderr: "" };
       }
       if (command === "/usr/bin/security" && args[0] === "-i") {
-        writeCalls.push({
-          command,
-          args,
-          ...(options.stdin !== undefined ? { stdin: options.stdin } : {}),
-        });
         const line = (options.stdin ?? "").trim();
         const match = /^add-generic-password -U -s '([^']+)' -a '([^']+)' -w '([^']+)'$/u.exec(
           line,
         );
+        const matchedService = match?.[1];
+        writeCalls.push({
+          command,
+          args,
+          ...(options.stdin !== undefined ? { stdin: options.stdin } : {}),
+          ...(matchedService !== undefined ? { service: matchedService } : {}),
+        });
         if (!match) {
           return { exitCode: 1, stdout: "", stderr: "security: syntax error" };
         }
@@ -1292,7 +1304,29 @@ describe("AntigravityAuthController 6-step switch & zero-PTY login", () => {
           methodId: ANTIGRAVITY_OAUTH_METHOD_ID,
           addAsNewSlot: true,
         }),
-      ).resolves.toBeUndefined();
+      ).resolves.toEqual({ mutatesLiveCredential: false });
+
+      // When live Keyring is empty despite stale index.activeSlotId, addAsNewSlot falls back to
+      // mutating live Keyring and must surface external WAL conflicts (-32089) unless forced.
+      keyring.items.delete(liveKey);
+      await expect(
+        controller.preflightMutation({
+          harnessId: agyId,
+          action: "loginStart",
+          methodId: ANTIGRAVITY_OAUTH_METHOD_ID,
+          addAsNewSlot: true,
+        }),
+      ).rejects.toMatchObject({ code: -32089 });
+      await expect(
+        controller.preflightMutation({
+          harnessId: agyId,
+          action: "loginStart",
+          methodId: ANTIGRAVITY_OAUTH_METHOD_ID,
+          addAsNewSlot: true,
+          force: true,
+        }),
+      ).resolves.toEqual({ mutatesLiveCredential: true });
+      keyring.items.set(liveKey, encodeGoKeyringBase64(payloadA));
 
       // force: true overrides external WAL conflict; standby slot logout & no-op switch are allowed.
       await expect(
@@ -1407,6 +1441,95 @@ describe("AntigravityAuthController 6-step switch & zero-PTY login", () => {
       expect(afterDeleteA.accounts.some((a) => a.email === "bob@example.com" && a.active)).toBe(
         true,
       );
+      expect(decodeAntigravityKeyringPayload(keyring.items.get(liveKey)!)).toEqual(payloadB);
+    } finally {
+      await controller.dispose();
+    }
+  });
+
+  it("writes live Keyring and authenticates when addAsNewSlot login runs with stale activeSlotId but empty live Keyring", async () => {
+    const home = await makeTempDir("cx-agy-stale-active-");
+    const slotsDir = await makeTempDir("cx-agy-stale-active-slots-");
+    const keyring = createMockMacKeyring();
+    const liveKey = `${ANTIGRAVITY_KEYRING_SERVICE}\0${ANTIGRAVITY_KEYRING_ACCOUNT}`;
+    const payloadA: AntigravityOAuthTokenPayload = {
+      id_token_email: "alice@example.com",
+      token: { access_token: "acc-a", refresh_token: "ref-a" },
+    };
+    const payloadB: AntigravityOAuthTokenPayload = {
+      id_token_email: "bob@example.com",
+      token: { access_token: "acc-b", refresh_token: "ref-b" },
+    };
+    keyring.items.set(liveKey, encodeGoKeyringBase64(payloadA));
+
+    let spawnedChild: FakeChildProcess | undefined;
+    let spawnedEnv: NodeJS.ProcessEnv | undefined;
+    let authChangedCount = 0;
+
+    const controller = new AntigravityAuthController({
+      environment: { HOME: home },
+      authSlotsDir: slotsDir,
+      hasActiveTurn: () => false,
+      closeIdleSessions: async () => undefined,
+      onAuthChanged: () => {
+        authChangedCount += 1;
+      },
+      dependencies: {
+        storage: { platform: "darwin", homeDirectory: home, runCommand: keyring.runner },
+        resolveExecutable: () => "/fake/agy",
+        initialUrlWaitMs: 50,
+        submitSettleWaitMs: 200,
+        spawnLoginProcess: (_exec, _args, options) => {
+          spawnedEnv = options.env;
+          spawnedChild = new FakeChildProcess();
+          setImmediate(() => {
+            spawnedChild?.stdout.write(
+              "Open https://accounts.google.com/o/oauth2/auth?client_id=agy\n",
+            );
+          });
+          return spawnedChild as unknown as ChildProcess;
+        },
+      },
+    });
+
+    try {
+      // Seed slot A into index.json as activeSlotId, then externally remove live Keyring (e.g. `agy logout`).
+      const initial = await controller.handle({ harnessId: agyId, action: "status" });
+      expect(initial.authenticated).toBe(true);
+      expect(initial.activeAccountId).toBeDefined();
+
+      keyring.items.delete(liveKey);
+      const loggedOutExternally = await controller.handle({ harnessId: agyId, action: "status" });
+      expect(loggedOutExternally.authenticated).toBe(false);
+      expect(loggedOutExternally.accounts).toHaveLength(1);
+
+      // UI sends addAsNewSlot: true because accounts.length > 0. Without a live credential, login
+      // must NOT run in an isolated temp HOME; it must write live Keyring and authenticate.
+      const started = await controller.handle({
+        harnessId: agyId,
+        action: "loginStart",
+        methodId: ANTIGRAVITY_OAUTH_METHOD_ID,
+        addAsNewSlot: true,
+      });
+      expect(spawnedEnv?.HOME).toBe(home);
+      expect(spawnedEnv?.SSH_CONNECTION).toBeUndefined();
+
+      keyring.items.set(liveKey, encodeGoKeyringBase64(payloadB));
+      spawnedChild!.finish(0);
+      await vi.waitFor(() => {
+        expect(authChangedCount).toBeGreaterThan(0);
+      });
+
+      const finished = await controller.handle({
+        harnessId: agyId,
+        action: "loginStatus",
+        loginId: started.activeLogin!.loginId,
+      });
+      expect(finished.authenticated).toBe(true);
+      expect(finished.activeLogin?.state).toBe("succeeded");
+      const bobSlot = finished.accounts.find((a) => a.email === "bob@example.com");
+      expect(bobSlot).toBeDefined();
+      expect(finished.activeAccountId).toBe(bobSlot!.id);
       expect(decodeAntigravityKeyringPayload(keyring.items.get(liveKey)!)).toEqual(payloadB);
     } finally {
       await controller.dispose();

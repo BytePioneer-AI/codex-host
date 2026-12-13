@@ -2814,11 +2814,20 @@ export class AppServerHost {
     void this.#writer
       .json({ method: HARNESS_INSPECTION_CHANGED_METHOD, params: { harnessId } })
       .catch((error: unknown) => this.#diagnose(error));
-    if (options?.recycleSessions !== false && this.#externalAdapters.has(externalId)) {
-      void this.recycleSessions({
-        harnessId: harnessId as HarnessId,
-        refreshAccount: true,
-      }).catch((error: unknown) => this.#diagnose(error));
+    if (this.#externalAdapters.has(externalId)) {
+      if (options?.recycleSessions !== false) {
+        void this.recycleSessions({
+          harnessId: harnessId as HarnessId,
+          refreshAccount: true,
+        }).catch((error: unknown) => this.#diagnose(error));
+      } else {
+        const adapter = this.#externalAdapters.get(externalId);
+        if (adapter && (adapter.inspectAccount || adapter.inspectAccounts)) {
+          void this.#inspectHarnessAccount(adapter, true).catch((error: unknown) =>
+            this.#diagnose(error),
+          );
+        }
+      }
     }
   }
 

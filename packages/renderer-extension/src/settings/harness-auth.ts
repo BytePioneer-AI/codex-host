@@ -544,11 +544,17 @@ export function mountHarnessAuthPanel(
     activeRefreshEpoch = epoch;
     loading = true;
     const prevError = transientError;
+    const hadPendingForceMutation = pendingForceMutation !== null;
     const prevFingerprint = authFingerprint(status);
     const prevStatusFingerprint = statusRenderFingerprint(status);
     const wasPending = isLoginPending(status?.activeLogin);
-    const preserveFormOnStart = status !== null && prevError === null && hasActiveSecretFormInput();
+    const preserveFormOnStart =
+      status !== null &&
+      prevError === null &&
+      !hadPendingForceMutation &&
+      hasActiveSecretFormInput();
     transientError = null;
+    pendingForceMutation = null;
     if (preserveFormOnStart) {
       renderChrome();
     } else {
@@ -580,7 +586,8 @@ export function mountHarnessAuthPanel(
         prevStatusFingerprint !== "" &&
         statusRenderFingerprint(next) === prevStatusFingerprint &&
         transientError === null &&
-        prevError === null;
+        prevError === null &&
+        !hadPendingForceMutation;
       if (completed) {
         notifyAuthChanged = next;
         if (next.authenticated) notifyLoginSuccess = next;
@@ -653,6 +660,7 @@ export function mountHarnessAuthPanel(
     const addAsNewSlot = current.mode === "single-slot";
     const methods = current.methods;
     if (methods.length === 0) return;
+    pendingForceMutation = null;
     if (
       methods.length === 1 &&
       methods[0] &&
@@ -1241,6 +1249,7 @@ export function mountHarnessAuthPanel(
       closeBtn.textContent = messages.cancel;
       closeBtn.addEventListener("click", () => {
         clearAllDrafts();
+        pendingForceMutation = null;
         cache.addingAccount = false;
         cache.addAsNewSlot = false;
         transientError = null;
@@ -1269,6 +1278,7 @@ export function mountHarnessAuthPanel(
         const raw = control ? control.value : (fieldDrafts.get(field.id) ?? "");
         const value = field.type === "secret" ? raw : raw.trim();
         if (field.required && value.trim().length === 0) {
+          pendingForceMutation = null;
           transientError = messages.requiredFieldError.replace("{field}", field.label);
           render();
           return;
@@ -1402,6 +1412,7 @@ export function mountHarnessAuthPanel(
         tab.addEventListener("click", () => {
           if (cache.selectedMethodId === method.id) return;
           clearSecrets();
+          pendingForceMutation = null;
           cache.selectedMethodId = method.id;
           transientError = null;
           render();
@@ -1460,6 +1471,7 @@ export function mountHarnessAuthPanel(
       closeBtn.disabled = busyAction !== null;
       closeBtn.textContent = messages.cancel;
       closeBtn.addEventListener("click", () => {
+        pendingForceMutation = null;
         cache.addingAccount = false;
         cache.addAsNewSlot = false;
         transientError = null;
@@ -1608,6 +1620,7 @@ export function mountHarnessAuthPanel(
     stateEpoch += 1;
     activeRefreshEpoch = 0;
     loading = false;
+    pendingForceMutation = null;
     stopPolling();
     if (copiedTimer !== undefined) {
       clearTimeout(copiedTimer);

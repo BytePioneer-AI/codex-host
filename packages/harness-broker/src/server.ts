@@ -588,9 +588,11 @@ export async function startHarnessBrokerServer(input: {
           throw new Error("Harness authentication request belongs to another Harness");
         }
         retireWhenIdle = false;
-        await auth.preflightMutation?.(params);
+        const preflight = await auth.preflightMutation?.(params);
         scheduleIdle();
-        return null;
+        return preflight && typeof preflight.mutatesLiveCredential === "boolean"
+          ? { mutatesLiveCredential: preflight.mutatesLiveCredential }
+          : null;
       }
       if (request.method === "adapter.auth.handle") {
         const auth = input.adapter.auth;

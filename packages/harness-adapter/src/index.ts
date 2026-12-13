@@ -11,6 +11,7 @@ export {
   type AuthSlotStore,
   type CreateAuthSlotStoreOptions,
   type HarnessAuthCapability,
+  type HarnessAuthPreflightResult,
   type SaveBeforeSwitchOptions,
   type SaveBeforeSwitchResult,
 } from "./auth.js";

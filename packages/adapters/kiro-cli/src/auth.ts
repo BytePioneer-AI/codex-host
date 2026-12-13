@@ -13,6 +13,7 @@ import {
   type AuthSlotIndex,
   type AuthSlotStore,
   type HarnessAuthCapability,
+  type HarnessAuthPreflightResult,
 } from "@codexhost/harness-adapter";
 import { commandInvocation } from "@codexhost/harness-discovery";
 import {
@@ -735,19 +736,22 @@ export class KiroAuthController implements HarnessAuthCapability {
     }
   }
 
-  async preflightMutation(params: HarnessAuthParams): Promise<void> {
+  async preflightMutation(params: HarnessAuthParams): Promise<HarnessAuthPreflightResult | void> {
     if (this.#disposed) {
       throw new Error("Kiro auth capability is disposed");
     }
     await this.ensureEnvironmentLoaded();
     const sqliteFile = this.#sqlitePath(this.effectiveEnvironment());
     // All kiro-cli processes share a single data.sqlite3-wal file. While CodexHost holds open
-    // Kiro sessions (or just closed them within the WAL window), a recent non-empty WAL may belong
-    // to our own session rather than an external client.
-    const ownSessionRecentlyClosed =
-      this.#lastOwnSessionClosedAtMs !== undefined &&
-      this.#now().getTime() - this.#lastOwnSessionClosedAtMs <= EXTERNAL_WAL_ACTIVE_WINDOW_MS;
-    const allowActiveWal = this.#hasOpenSessions() || ownSessionRecentlyClosed;
+    // Kiro sessions, a recent non-empty WAL may belong to our own session. After our own sessions
+    // close, only WAL frames written at or before close are exempted; newer writes belong to an
+    // external Kiro CLI client and must still raise -32089 unless forced.
+    const walSessionContext = {
+      hasOpenSessions: this.#hasOpenSessions(),
+      ...(this.#lastOwnSessionClosedAtMs !== undefined
+        ? { ownSessionClosedAtMs: this.#lastOwnSessionClosedAtMs }
+        : {}),
+    };
 
     if (params.action === "switchAccount") {
       if (!this.#store) {
@@ -760,7 +764,7 @@ export class KiroAuthController implements HarnessAuthCapability {
       if (index.activeSlotId === params.accountId) {
         return;
       }
-      await this.#assertWalSafe(sqliteFile, { force: params.force === true, allowActiveWal });
+      await this.#assertWalSafe(sqliteFile, { ...walSessionContext, force: params.force === true });
       return;
     }
 
@@ -779,12 +783,13 @@ export class KiroAuthController implements HarnessAuthCapability {
       } else if (params.accountId) {
         return;
       }
-      await this.#assertWalSafe(sqliteFile, { force: params.force === true, allowActiveWal });
+      await this.#assertWalSafe(sqliteFile, { ...walSessionContext, force: params.force === true });
       return;
     }
 
-    if (params.action === "loginStart" && params.addAsNewSlot !== true) {
-      await this.#assertWalSafe(sqliteFile, { force: params.force === true, allowActiveWal });
+    if (params.action === "loginStart") {
+      await this.#assertWalSafe(sqliteFile, { ...walSessionContext, force: params.force === true });
+      return { mutatesLiveCredential: true };
     }
   }
 
@@ -804,7 +809,11 @@ export class KiroAuthController implements HarnessAuthCapability {
 
   async #assertWalSafe(
     sqliteFile: string,
-    options?: { readonly force?: boolean; readonly allowActiveWal?: boolean },
+    options?: {
+      readonly force?: boolean;
+      readonly hasOpenSessions?: boolean;
+      readonly ownSessionClosedAtMs?: number;
+    },
   ): Promise<void> {
     const walPath = `${sqliteFile}-wal`;
     try {
@@ -812,9 +821,14 @@ export class KiroAuthController implements HarnessAuthCapability {
       if (info.isSymbolicLink()) {
         throw new Error(`Refusing symlinked Kiro SQLite WAL file: ${path.basename(walPath)}`);
       }
-      if (!options?.force && !options?.allowActiveWal && info.isFile() && info.size > 0) {
-        const ageMs = this.#now().getTime() - info.mtimeMs;
-        if (ageMs <= EXTERNAL_WAL_ACTIVE_WINDOW_MS) {
+      if (!options?.force && !options?.hasOpenSessions && info.isFile() && info.size > 0) {
+        const nowMs = this.#now().getTime();
+        const ageMs = nowMs - info.mtimeMs;
+        const fromOwnClosedSession =
+          options?.ownSessionClosedAtMs !== undefined &&
+          nowMs - options.ownSessionClosedAtMs <= EXTERNAL_WAL_ACTIVE_WINDOW_MS &&
+          info.mtimeMs <= options.ownSessionClosedAtMs;
+        if (ageMs <= EXTERNAL_WAL_ACTIVE_WINDOW_MS && !fromOwnClosedSession) {
           throw new KiroExternalClientConflictError();
         }
       }
@@ -831,13 +845,12 @@ export class KiroAuthController implements HarnessAuthCapability {
   ): Promise<void> {
     const hadOwnSessions = this.#hasOpenSessions();
     await this.#closeIdleSessions();
-    const ownSessionRecentlyClosed =
-      hadOwnSessions ||
-      (this.#lastOwnSessionClosedAtMs !== undefined &&
-        this.#now().getTime() - this.#lastOwnSessionClosedAtMs <= EXTERNAL_WAL_ACTIVE_WINDOW_MS);
+    const ownSessionClosedAtMs = hadOwnSessions
+      ? Math.max(this.#lastOwnSessionClosedAtMs ?? 0, this.#now().getTime())
+      : this.#lastOwnSessionClosedAtMs;
     await this.#assertWalSafe(sqliteFile, {
       ...options,
-      allowActiveWal: ownSessionRecentlyClosed,
+      ...(ownSessionClosedAtMs !== undefined ? { ownSessionClosedAtMs } : {}),
     });
   }
 

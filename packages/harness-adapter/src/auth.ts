@@ -32,6 +32,18 @@ const ALLOWED_LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost"]);
 const INDEX_FILE_NAME = "index.json";
 const SLOTS_DIR_NAME = "slots";
 
+/** Optional decision returned by `preflightMutation()` to inform Host session teardown. */
+export interface HarnessAuthPreflightResult {
+  /**
+   * Whether the upcoming auth mutation will touch active live credentials and therefore requires
+   * the Host to interrupt active Turns and release open Sessions before running `handle()`.
+   * When omitted (or when `preflightMutation` returns `void`), the Host falls back to its default
+   * rule (`switchAccount`, active `logout`, and overwrite `loginStart` interrupt; `loginStart`
+   * with `addAsNewSlot: true` does not).
+   */
+  readonly mutatesLiveCredential?: boolean;
+}
+
 /** Optional native authentication and local Account slot management capability on a HarnessAdapter. */
 export interface HarnessAuthCapability {
   handle(params: HarnessAuthParams): Promise<HarnessAuthStatus>;
@@ -39,7 +51,7 @@ export interface HarnessAuthCapability {
    * Optional precondition check run by the Host before interrupting active Turns and releasing
    * Sessions for a credential-mutating action. Reject to abort before tearing down live Turns.
    */
-  preflightMutation?(params: HarnessAuthParams): Promise<void>;
+  preflightMutation?(params: HarnessAuthParams): Promise<HarnessAuthPreflightResult | void>;
   dispose?(): Promise<void> | void;
 }
 

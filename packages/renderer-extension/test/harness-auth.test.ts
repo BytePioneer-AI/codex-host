@@ -2786,4 +2786,116 @@ describe("Harness Auth client bridge and unified UI", () => {
     controller.abort();
     root.remove();
   });
+
+  it("mountHarnessAuthPanel clears pendingForceMutation on method tab switch, close add-account form, refresh, openAddAccountFlow, and dispose", async () => {
+    const doc = makeDoc("conflict-clear-paths");
+    const root = doc.createElement("div");
+    doc.body.append(root);
+    const controller = new AbortController();
+
+    const baseStatus: HarnessAuthStatus = {
+      harnessId: "kiro-cli" as HarnessId,
+      mode: "single-slot",
+      authenticated: true,
+      activeAccountId: "slot-1",
+      accounts: [
+        { id: "slot-1", label: "Kiro 1", authKind: "device-code", active: true, switchable: false },
+        { id: "slot-2", label: "Kiro 2", authKind: "device-code", active: false, switchable: true },
+      ],
+      methods: [
+        {
+          id: "kiro-api-key",
+          label: "API Key",
+          primitive: "secret-form",
+          supportsAddSlot: true,
+          fields: [{ id: "apiKey", label: "API Key", type: "secret", required: true }],
+        },
+        {
+          id: "kiro-device",
+          label: "Device Login",
+          primitive: "device-code",
+          supportsAddSlot: true,
+        },
+      ],
+    };
+
+    const harnessAuth = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.action === "status") return baseStatus;
+      if (!params.force) {
+        throw Object.assign(new Error("External Kiro WAL active"), { code: -32089 });
+      }
+      return baseStatus;
+    });
+
+    const panel = mountHarnessAuthPanel(
+      root,
+      controller.signal,
+      () => ({ harnessAuth }),
+      rendererSettingsMessages("zh-CN").harnessAuth,
+      { harnessId: "kiro-cli" as HarnessId, harnessName: "Kiro CLI" },
+    );
+    root.append(panel.element);
+    await panel.refresh(true);
+    await flushMicrotasks();
+
+    const triggerSecretFormConflict = async (): Promise<void> => {
+      const apiKeyInput = panel.element.querySelector<HTMLInputElement>(
+        'input[data-harness-auth-field="apiKey"]',
+      );
+      expect(apiKeyInput).toBeTruthy();
+      apiKeyInput!.value = "ksk_super_secret_should_be_cleared";
+      const form = panel.element.querySelector<HTMLFormElement>(
+        'form[data-harness-auth-method="kiro-api-key"]',
+      )!;
+      form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+      await flushMicrotasks();
+      expect(panel.element.querySelector('[data-harness-auth-conflict="loginStart"]')).toBeTruthy();
+    };
+
+    // 1. Open add-account form -> trigger secret-form conflict -> switching method tab clears it.
+    panel.element
+      .querySelector<HTMLButtonElement>('[data-harness-auth-action="add-account"]')!
+      .click();
+    await triggerSecretFormConflict();
+    panel.element
+      .querySelector<HTMLButtonElement>('[data-harness-auth-method-tab="kiro-device"]')!
+      .click();
+    expect(panel.element.querySelector("[data-harness-auth-conflict]")).toBeNull();
+
+    // 2. Switch back to secret-form -> trigger conflict -> closing add-account form clears it.
+    panel.element
+      .querySelector<HTMLButtonElement>('[data-harness-auth-method-tab="kiro-api-key"]')!
+      .click();
+    await triggerSecretFormConflict();
+    panel.element
+      .querySelector<HTMLButtonElement>('[data-harness-auth-action="close-add-account"]')!
+      .click();
+    expect(panel.element.querySelector("[data-harness-auth-conflict]")).toBeNull();
+
+    // 3. Trigger switch conflict -> opening add-account flow clears it.
+    panel.element.querySelector<HTMLButtonElement>('[data-harness-auth-action="switch"]')!.click();
+    await flushMicrotasks();
+    expect(
+      panel.element.querySelector('[data-harness-auth-conflict="switchAccount"]'),
+    ).toBeTruthy();
+    panel.element
+      .querySelector<HTMLButtonElement>('[data-harness-auth-action="add-account"]')!
+      .click();
+    expect(panel.element.querySelector("[data-harness-auth-conflict]")).toBeNull();
+
+    // 4. Trigger conflict inside add-account form -> refresh() clears it even when status is unchanged.
+    await triggerSecretFormConflict();
+    await panel.refresh(true);
+    await flushMicrotasks();
+    expect(panel.element.querySelector("[data-harness-auth-conflict]")).toBeNull();
+
+    // 5. Trigger conflict -> dispose() clears pendingForceMutation cleanly.
+    await triggerSecretFormConflict();
+    panel.dispose();
+    panel.render();
+    expect(panel.element.querySelector("[data-harness-auth-conflict]")).toBeNull();
+
+    controller.abort();
+    root.remove();
+  });
 });

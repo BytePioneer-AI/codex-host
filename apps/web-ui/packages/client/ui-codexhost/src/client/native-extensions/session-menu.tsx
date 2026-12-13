@@ -119,13 +119,7 @@ export class ExtensionSessionMenuRegistry {
 
       useEffect(() => {
         const container = contentRef.current;
-        if (
-          render === undefined ||
-          container === null ||
-          hidden ||
-          extensionSignal.aborted
-        )
-          return;
+        if (render === undefined || container === null || hidden || extensionSignal.aborted) return;
         const controller = new AbortController();
         activeControllers.add(controller);
         let cleaned = false;

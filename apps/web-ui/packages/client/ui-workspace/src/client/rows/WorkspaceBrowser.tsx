@@ -94,7 +94,6 @@ import {
   deriveGroups,
   deriveSearchResults,
   deriveThreadForest,
-  markChildThreadsReadOf,
   orderByRecency,
   owningGroupKey,
   pinCurrentBlank,
@@ -2852,10 +2851,17 @@ function WorkspaceBrowserContent({
   const acknowledgeCompletionsRead = markCompletionsRead ?? threadView.markCompletionsRead;
   useEffect(() => {
     if (pendingSelectedId === undefined) return;
-    if (rawStatuses.get(pendingSelectedId)?.completionUnread === true) {
-      acknowledgeCompletionsRead([pendingSelectedId]);
+    const node = findSessionNode(threadView.forest, pendingSelectedId);
+    const sessionStatus = rawStatuses.get(pendingSelectedId);
+    if (
+      node !== undefined
+      && !node.archived
+      && sessionStatus?.completionUnread === true
+      && node.tree?.descendantIds?.length > 0
+    ) {
+      acknowledgeCompletionsRead(node.tree.descendantIds);
     }
-  }, [acknowledgeCompletionsRead, pendingSelectedId, rawStatuses]);
+  }, [acknowledgeCompletionsRead, pendingSelectedId, rawStatuses, threadView.forest]);
   // Publish the shared session-menu renderer for surfaces outside this tree
   // (the conversation header trigger): this entry owns the menu slot's
   // declaration, so its bound renderSlot is the authorization other surfaces

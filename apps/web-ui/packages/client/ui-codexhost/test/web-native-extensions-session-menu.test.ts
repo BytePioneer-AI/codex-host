@@ -306,8 +306,9 @@ describe("WebExtensionApi sessionMenu", () => {
     expect(component).toBeDefined();
     if (component === undefined) return;
 
-    const useSessionsFor = (summary: unknown) => (selector: (state: { byId: Record<string, unknown> }) => unknown) =>
-      selector({ byId: { s1: summary } });
+    const useSessionsFor =
+      (summary: unknown) => (selector: (state: { byId: Record<string, unknown> }) => unknown) =>
+        selector({ byId: { s1: summary } });
     const host = renderTrigger(component, {
       sessionId: "s1",
       useSessions: useSessionsFor({ title: "My session", blank: false }),

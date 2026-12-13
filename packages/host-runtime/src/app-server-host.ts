@@ -425,7 +425,10 @@ import {
 } from "./delegation-thread-list-details.js";
 import { rememberNativeListSeconds } from "./delegation-thread-list-merge.js";
 import { QuestionInteractions } from "./question-interactions.js";
-import type { NativeAsyncQuestions } from "./native-async-questions.js";
+import {
+  NATIVE_ASYNC_QUESTION_WINDOW,
+  type NativeAsyncQuestions,
+} from "./native-async-questions.js";
 import { officialCodexModelSelection, officialCodexModelRef } from "./official-codex-model-ref.js";
 import { resolveOfficialDelegationModel } from "./official-delegation-model.js";
 import {
@@ -6174,7 +6177,17 @@ export class AppServerHost {
     const applyHistory = this.#asyncQuestions.captureHistory(input.threadId);
     const source = await this.#readFullOfficialDelegationThread(input.threadId);
     if (!wasOfficialStatusProbeHistorySkipped()) {
-      applyHistory(source.turns.slice(-5), { updatedAt: source.thread.updatedAt });
+      // Only Turns the full history places before the newest window are provably out of it;
+      // a Turn the read does not list may still be running and must keep its questions.
+      const evictedTurnIds = new Set<string>();
+      for (const turn of source.turns.slice(0, -NATIVE_ASYNC_QUESTION_WINDOW))
+        if (typeof turn.id === "string") evictedTurnIds.add(turn.id);
+      const history = applyHistory(source.turns.slice(-NATIVE_ASYNC_QUESTION_WINDOW), {
+        updatedAt: source.thread.updatedAt,
+        evictedTurnIds,
+      });
+      if (history.removed > 0)
+        this.clientEvents.changed(input.threadId, "codexhost/thread/questions/updated");
     }
     const snapshot = projectDelegationThreadSnapshot({
       ...input,

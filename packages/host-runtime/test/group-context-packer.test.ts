@@ -510,10 +510,38 @@ it("marks the group leader in <roster> and injects role-specific leader-mode gui
   expect(leadCtx).toContain('<member name="Architect" leader="true"/>');
   expect(leadCtx).toContain("Leader mode: you are the group leader.");
 
+  // A locally hosted leader learns the member-reset command in the first-wake rules block, and the
+  // sentence survives escape() unchanged because it holds no quotes, angle brackets or ampersands.
+  const resetHint = `You may reset an idle teammate session between topics using codexhost group member reset ${room.roomId} --member @handle.`;
+  expect(leadCtx).toContain("Public group chat:");
+  expect(leadCtx).toContain(resetHint);
+  expect(leadCtx).not.toMatch(/&quot;|&lt;|&gt;/u);
+
   const workerCtx = packGroupContext(room, worker, messages);
   expect(workerCtx).toContain('<member name="Architect" leader="true"/>');
   expect(workerCtx).toContain("Leader mode: Architect is the group leader.");
   expect(workerCtx).toContain("only @mention @Architect");
+  expect(workerCtx).not.toContain("group member reset");
+
+  // The lead of a later wake read (no first-wake rules) still gets the hint in <leader_mode>.
+  const laterLeadCtx = packGroupContext(
+    { ...room, rosterVersion: 2 },
+    { ...lead, lastRosterVersion: 1 },
+    messages,
+  );
+  expect(laterLeadCtx).not.toContain("Public group chat:");
+  expect(laterLeadCtx).toContain(
+    `<leader_mode>Leader mode: you are the group leader. Break down tasks, @mention teammates only when needed, and synthesize results for the user. ${resetHint}</leader_mode>`,
+  );
+  expect(laterLeadCtx).not.toMatch(/&quot;|&lt;|&gt;/u);
+
+  // A remote leader's CLI would run against its own Host, which does not hold this seat, so no hint.
+  const remoteLead = { ...lead, hostId: "remote-peer:lab" };
+  const remoteRoom = groupRoom([remoteLead, worker], { leaderMemberId: remoteLead.memberId });
+  const remoteLeadCtx = packGroupContext(remoteRoom, remoteLead, messages);
+  expect(remoteLeadCtx).toContain("Public cross-host group chat:");
+  expect(remoteLeadCtx).toContain("Leader mode: you are the group leader.");
+  expect(remoteLeadCtx).not.toContain("group member reset");
 
   // Mid-room leader switch (rosterChanged without first-wake rules) still delivers <leader_mode>.
   const updatedRoom = { ...room, rosterVersion: 2 };

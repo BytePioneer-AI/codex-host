@@ -53,7 +53,7 @@ export type GroupCliApi = Pick<
   | "updateMemoryFromCli"
   | "postFromCli"
   | "rebindMemberFromCli"
-  | "resetMember"
+  | "resetMemberFromCli"
   | "resetMembers"
 > & {
   activeNativeThreadIds(): readonly string[];
@@ -76,7 +76,7 @@ function resolveAgentThreadId(
   api: Pick<GroupCliApi, "activeNativeThreadIds">,
   auth: Extract<DelegationCallerAuthContext, { kind: "agent" }>,
   callerThreadId: unknown,
-  action: "list" | "post" | "memoryRead" | "memoryUpdate",
+  action: "list" | "post" | "memoryRead" | "memoryUpdate" | "memberReset",
 ): string {
   let threadId = auth.boundThreadId;
   if (!threadId && typeof callerThreadId === "string") {
@@ -88,7 +88,9 @@ function resolveAgentThreadId(
           ? "Multiple native Codex Threads are active; reply normally in your turn instead of calling group post"
           : action === "list"
             ? "Multiple native Codex Threads are active; group list requires an unambiguous Thread identity"
-            : "Multiple native Codex Threads are active; group memory requires an unambiguous Thread identity",
+            : action === "memberReset"
+              ? "Multiple native Codex Threads are active; group member reset requires an unambiguous Thread identity"
+              : "Multiple native Codex Threads are active; group memory requires an unambiguous Thread identity",
       );
     }
     if (activeNative.length === 1 && activeNative[0] === callerThreadId) {
@@ -102,7 +104,9 @@ function resolveAgentThreadId(
         ? "Group posting from a managed session requires an active Thread identity"
         : action === "list"
           ? "Group listing from a managed session requires an active Thread identity"
-          : "Group memory access from a managed session requires an active Thread identity",
+          : action === "memberReset"
+            ? "Group member reset from a managed session requires an active Thread identity"
+            : "Group memory access from a managed session requires an active Thread identity",
     );
   }
   return threadId;
@@ -151,14 +155,16 @@ export function routeGroupCliRequest(
     return api.rebindMemberFromCli(parsed.data);
   }
   if (route === GROUP_CLI_MEMBER_RESET) {
-    if (auth?.kind === "agent") {
-      throw new DelegationControlError("FORBIDDEN", "Group members cannot reset room seats");
-    }
-    const parsed = groupCliResetMemberParamsSchema.safeParse(body);
+    const { callerThreadId, ...params } = body;
+    const parsed = groupCliResetMemberParamsSchema.safeParse(params);
     if (!parsed.success) {
       throw invalid(parsed.error.issues[0]?.message ?? "Invalid group member reset parameters");
     }
-    return api.resetMember(parsed.data);
+    const agentThreadId =
+      auth?.kind === "agent"
+        ? resolveAgentThreadId(api, auth, callerThreadId, "memberReset")
+        : undefined;
+    return api.resetMemberFromCli(parsed.data, agentThreadId);
   }
   if (route === GROUP_CLI_RESET) {
     if (auth?.kind === "agent") {
@@ -340,6 +346,7 @@ export async function runGroupCli(input: {
         await input.request(GROUP_CLI_MEMBER_RESET, {
           roomId: roomId.data,
           ...parseMemberTarget(rawMember),
+          ...(input.callerThreadId ? { callerThreadId: input.callerThreadId } : {}),
         }),
       );
       return renderOutput(format, result, formatResetMember(result));

@@ -2409,127 +2409,187 @@ export class GroupRoomHost {
    * Model, reasoning effort and Permission Mode, without any handoff summary. A running member is
    * rejected before a Thread is created.
    */
+  async #resetMemberLocked(
+    room: GroupRoom,
+    input: GroupsResetMemberParams | GroupCliResetMemberParams,
+  ): Promise<GroupsResetMemberResult> {
+    const member = this.#seatMember(room, input);
+    const previousThreadId = member.threadId;
+    const previousKey = memberThreadKey(member);
+    if (this.#seatBusy(member)) throw this.#seatBusyError();
+    // Pause the seat's Thread across every room for the whole inspect/create/swap window: the
+    // room lock above covers this room only, while another room holding the same Thread could
+    // otherwise start a Turn on it before the seat moves off.
+    const release = this.#pauseSeatThread(previousKey);
+    try {
+      const config = await this.#inspectIdleSeat(member);
+      let threadId: HostThreadId;
+      let nextCwd = config.cwd ?? member.cwd;
+      if (member.hostId !== undefined) {
+        if (config.error) throw new DelegationControlError("DELEGATION_FAILED", config.error);
+        if (!this.options.createRemoteThread) {
+          throw new DelegationControlError(
+            "UNSUPPORTED",
+            "Remote group members are not supported on this Host",
+          );
+        }
+        // Preserve the seat's original Harness on reset: omit deleted or harness-drifted Roles.
+        let resetRoleSlug: string | undefined = member.roleSlug;
+        if (resetRoleSlug !== undefined && this.options.getRemoteRole) {
+          const currentRole = await this.options
+            .getRemoteRole(member.hostId, resetRoleSlug)
+            .catch(() => undefined);
+          if (currentRole === null || (currentRole && currentRole.harnessId !== member.harnessId)) {
+            resetRoleSlug = undefined;
+          }
+        }
+        const buildResetRequest = (roleSlug?: string) => ({
+          hostId: member.hostId!,
+          harnessId: member.harnessId,
+          ...(roleSlug ? { roleSlug } : {}),
+          ...(nextCwd ? { cwd: nextCwd } : { projectlessPrompt: room.title || member.displayName }),
+          title: member.displayName,
+          ...(config.effectiveModel ? { model: formatRoleModel(config.effectiveModel) } : {}),
+          ...(config.effectiveThinkingOptionId
+            ? { thinkingOptionId: config.effectiveThinkingOptionId }
+            : {}),
+          ...(config.effectivePermissionModeId
+            ? { permissionModeId: config.effectivePermissionModeId }
+            : {}),
+        });
+        let created: Awaited<ReturnType<NonNullable<typeof this.options.createRemoteThread>>>;
+        try {
+          created = await this.options.createRemoteThread(buildResetRequest(resetRoleSlug));
+        } catch (error) {
+          if (
+            resetRoleSlug !== undefined &&
+            error instanceof DelegationControlError &&
+            error.code === "ROLE_NOT_FOUND"
+          ) {
+            created = await this.options.createRemoteThread(buildResetRequest(undefined));
+          } else {
+            throw error;
+          }
+        }
+        if (created.harnessId !== undefined && created.harnessId !== member.harnessId) {
+          throw new DelegationControlError(
+            "DELEGATION_FAILED",
+            `Remote reset returned Harness '${created.harnessId}' instead of '${member.harnessId}'.`,
+          );
+        }
+        threadId = created.threadId;
+        nextCwd = created.cwd ?? nextCwd;
+      } else {
+        ({ threadId } = await this.options.createThread(
+          await this.#resetThreadInput(room, member, config),
+        ));
+      }
+      try {
+        const { room: saved, member: seat } = await this.#swapSeat(
+          room,
+          member,
+          {
+            threadId,
+            harnessId: member.harnessId,
+            ...(member.hostId !== undefined ? { hostId: member.hostId } : {}),
+            ...(nextCwd !== undefined ? { cwd: nextCwd } : {}),
+          },
+          {
+            keepCursor: true,
+            preserveSidebarVisibility: true,
+            // The replacement Thread exists because the room created it for this seat.
+            createdByRoom: true,
+          },
+        );
+        return { room: saved, member: seat, previousThreadId };
+      } catch (error) {
+        const code = error instanceof DelegationControlError ? error.code : "DELEGATION_FAILED";
+        throw new DelegationControlError(
+          code,
+          nonBlankErrorMessage(error, "Failed to bind the new member session to the seat."),
+          {
+            ...(error instanceof DelegationControlError ? error.details : undefined),
+            createdThreads: [
+              {
+                memberIndex: room.members.indexOf(member),
+                displayName: member.displayName,
+                threadId,
+                ...(member.hostId !== undefined ? { hostId: member.hostId } : {}),
+              },
+            ],
+          },
+        );
+      }
+    } finally {
+      release();
+    }
+  }
+
   resetMember(
     input: GroupsResetMemberParams | GroupCliResetMemberParams,
   ): Promise<GroupsResetMemberResult> {
+    return this.#lock(input.roomId, async () =>
+      this.#resetMemberLocked(await this.#room(input.roomId), input),
+    );
+  }
+
+  /**
+   * `group member reset` entry: with a `callerThreadId` the reset is attributed to that Thread and
+   * must satisfy the leader rules; without one the caller is a dispatch-scoped client or the local
+   * CLI, which keeps the unrestricted behavior the RPC method already has.
+   */
+  resetMemberFromCli(
+    input: GroupCliResetMemberParams,
+    callerThreadId?: string,
+  ): Promise<GroupsResetMemberResult> {
     return this.#lock(input.roomId, async () => {
       const room = await this.#room(input.roomId);
-      const member = this.#seatMember(room, input);
-      const previousThreadId = member.threadId;
-      const previousKey = memberThreadKey(member);
-      if (this.#seatBusy(member)) throw this.#seatBusyError();
-      // Pause the seat's Thread across every room for the whole inspect/create/swap window: the
-      // room lock above covers this room only, while another room holding the same Thread could
-      // otherwise start a Turn on it before the seat moves off.
-      const release = this.#pauseSeatThread(previousKey);
-      try {
-        const config = await this.#inspectIdleSeat(member);
-        let threadId: HostThreadId;
-        let nextCwd = config.cwd ?? member.cwd;
-        if (member.hostId !== undefined) {
-          if (config.error) throw new DelegationControlError("DELEGATION_FAILED", config.error);
-          if (!this.options.createRemoteThread) {
-            throw new DelegationControlError(
-              "UNSUPPORTED",
-              "Remote group members are not supported on this Host",
-            );
-          }
-          // Preserve the seat's original Harness on reset: omit deleted or harness-drifted Roles.
-          let resetRoleSlug: string | undefined = member.roleSlug;
-          if (resetRoleSlug !== undefined && this.options.getRemoteRole) {
-            const currentRole = await this.options
-              .getRemoteRole(member.hostId, resetRoleSlug)
-              .catch(() => undefined);
-            if (
-              currentRole === null ||
-              (currentRole && currentRole.harnessId !== member.harnessId)
-            ) {
-              resetRoleSlug = undefined;
-            }
-          }
-          const buildResetRequest = (roleSlug?: string) => ({
-            hostId: member.hostId!,
-            harnessId: member.harnessId,
-            ...(roleSlug ? { roleSlug } : {}),
-            ...(nextCwd
-              ? { cwd: nextCwd }
-              : { projectlessPrompt: room.title || member.displayName }),
-            title: member.displayName,
-            ...(config.effectiveModel ? { model: formatRoleModel(config.effectiveModel) } : {}),
-            ...(config.effectiveThinkingOptionId
-              ? { thinkingOptionId: config.effectiveThinkingOptionId }
-              : {}),
-            ...(config.effectivePermissionModeId
-              ? { permissionModeId: config.effectivePermissionModeId }
-              : {}),
-          });
-          let created: Awaited<ReturnType<NonNullable<typeof this.options.createRemoteThread>>>;
-          try {
-            created = await this.options.createRemoteThread(buildResetRequest(resetRoleSlug));
-          } catch (error) {
-            if (
-              resetRoleSlug !== undefined &&
-              error instanceof DelegationControlError &&
-              error.code === "ROLE_NOT_FOUND"
-            ) {
-              created = await this.options.createRemoteThread(buildResetRequest(undefined));
-            } else {
-              throw error;
-            }
-          }
-          if (created.harnessId !== undefined && created.harnessId !== member.harnessId) {
-            throw new DelegationControlError(
-              "DELEGATION_FAILED",
-              `Remote reset returned Harness '${created.harnessId}' instead of '${member.harnessId}'.`,
-            );
-          }
-          threadId = created.threadId;
-          nextCwd = created.cwd ?? nextCwd;
-        } else {
-          ({ threadId } = await this.options.createThread(
-            await this.#resetThreadInput(room, member, config),
-          ));
-        }
-        try {
-          const { room: saved, member: seat } = await this.#swapSeat(
-            room,
-            member,
-            {
-              threadId,
-              harnessId: member.harnessId,
-              ...(member.hostId !== undefined ? { hostId: member.hostId } : {}),
-              ...(nextCwd !== undefined ? { cwd: nextCwd } : {}),
-            },
-            {
-              keepCursor: true,
-              preserveSidebarVisibility: true,
-              // The replacement Thread exists because the room created it for this seat.
-              createdByRoom: true,
-            },
-          );
-          return { room: saved, member: seat, previousThreadId };
-        } catch (error) {
-          const code = error instanceof DelegationControlError ? error.code : "DELEGATION_FAILED";
-          throw new DelegationControlError(
-            code,
-            nonBlankErrorMessage(error, "Failed to bind the new member session to the seat."),
-            {
-              ...(error instanceof DelegationControlError ? error.details : undefined),
-              createdThreads: [
-                {
-                  memberIndex: room.members.indexOf(member),
-                  displayName: member.displayName,
-                  threadId,
-                  ...(member.hostId !== undefined ? { hostId: member.hostId } : {}),
-                },
-              ],
-            },
-          );
-        }
-      } finally {
-        release();
-      }
+      if (callerThreadId !== undefined) this.#authorizeLeaderReset(room, input, callerThreadId);
+      return this.#resetMemberLocked(room, input);
     });
+  }
+
+  /**
+   * Authorizes a managed member session acting as the current group leader to reset one idle
+   * non-leader seat of the same room. Runs under the room lock, before any seat state is read or
+   * changed, and rejects cross-room callers, non-leaders, muted leaders and self-resets.
+   */
+  #authorizeLeaderReset(
+    room: GroupRoom,
+    input: GroupCliResetMemberParams,
+    callerThreadId: string,
+  ): void {
+    const caller = room.members.find(
+      (m) => m.hostId === undefined && m.threadId === callerThreadId && m.status !== "removed",
+    );
+    if (!caller) {
+      throw new DelegationControlError(
+        "FORBIDDEN",
+        "The calling Thread is not a member of this room",
+      );
+    }
+    if (room.leaderMemberId === undefined || room.leaderMemberId !== caller.memberId) {
+      throw new DelegationControlError(
+        "FORBIDDEN",
+        "Only the active group leader can reset teammate sessions",
+      );
+    }
+    if (caller.status !== "active") {
+      throw new DelegationControlError(
+        "FORBIDDEN",
+        "Muted group leaders cannot reset teammate sessions",
+      );
+    }
+    const member = this.#seatMember(room, input);
+    if (
+      member.memberId === caller.memberId ||
+      (member.hostId === undefined && member.threadId === callerThreadId)
+    ) {
+      throw new DelegationControlError(
+        "FORBIDDEN",
+        "The group leader cannot reset its own session",
+      );
+    }
   }
 
   /** Live Turn state the Host already treats as busy, independent of this room's bookkeeping. */

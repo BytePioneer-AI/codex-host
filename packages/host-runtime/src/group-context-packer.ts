@@ -59,6 +59,7 @@ function leaderRuleSentence(
   room: GroupRoom,
   self: Pick<GroupMember, "displayName"> & {
     memberId?: string | undefined;
+    hostId?: string | undefined;
     lastRosterVersion?: number | undefined;
   },
 ): string {
@@ -78,9 +79,16 @@ function leaderRuleSentence(
   );
   if (!leader) return "";
   if (self.memberId !== undefined && self.memberId === leader.memberId) {
+    // Only a locally hosted leader can run this against the room; a remote member's CLI would
+    // reach its own Host, which does not hold the seat. Kept free of quotes, angle brackets and
+    // ampersands so escape() leaves it readable in both the rules block and <leader_mode>.
+    const resetHint =
+      self.hostId === undefined
+        ? ` You may reset an idle teammate session between topics using codexhost group member reset ${room.roomId} --member @handle.`
+        : "";
     return (
       `Leader mode: you are the group leader. Break down tasks, @mention teammates only when needed, ` +
-      `and synthesize results for the user.`
+      `and synthesize results for the user.${resetHint}`
     );
   }
   if (leader.status === "muted") {

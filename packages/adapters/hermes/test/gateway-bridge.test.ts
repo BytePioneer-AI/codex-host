@@ -100,7 +100,13 @@ class WebSocket:
         self.sent.append({"bytes": len(raw), "digest": hashlib.sha256(raw).hexdigest()})
 
 
-module("websockets.asyncio.client", connect=lambda *args, **kwargs: WebSocket())
+def connect(*args, **kwargs):
+    assert kwargs.get("ping_interval", "missing") is None
+    assert kwargs.get("ping_timeout", "missing") is None
+    return WebSocket()
+
+
+module("websockets.asyncio.client", connect=connect)
 `;
 
 async function runBridge(

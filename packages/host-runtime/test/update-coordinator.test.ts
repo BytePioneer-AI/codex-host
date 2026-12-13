@@ -355,6 +355,9 @@ describe("Host update coordinator", () => {
       version: "1.3.0",
       installation: "npm",
     });
+    await vi.waitFor(async () => {
+      expect((await coordinator.status()).status?.phase).toBe("prepared");
+    });
   });
 
   it("converges check() and start() symmetrically even when GitHub returns an older version faster than CNB", async () => {
@@ -385,6 +388,9 @@ describe("Host update coordinator", () => {
     expect(started.status).toMatchObject({
       version: "1.3.0",
       installation: "npm",
+    });
+    await vi.waitFor(async () => {
+      expect((await coordinator.status()).status?.phase).toBe("prepared");
     });
   });
 

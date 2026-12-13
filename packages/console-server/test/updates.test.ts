@@ -272,6 +272,7 @@ describe("console updates", () => {
 
     const updates = createConsoleUpdates({
       onHandedOff: vi.fn(),
+      waitForHandoff: true,
       environment,
       stateDirectory,
       manager,

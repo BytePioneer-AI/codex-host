@@ -8,5 +8,5 @@ export function nativeBrowserCommentary(text: string, settled: boolean): string 
   const match = text.match(/^::browser-complete\{title="((?:[^"\\\r\n]|\\["\\])*)"\}\s*$/u);
   const title = match?.[1]?.replace(/\\(["\\])/gu, "$1").trim();
   // The title is plain text even though commentary is rendered as Markdown.
-  return title ? title.replace(/[\\`*_[\]<>~$!#|&:+.=-]/gu, "\\$&") : text;
+  return title ? title.replace(/[\\`*_[\])<>~$!#|&:+.=-]/gu, "\\$&") : text;
 }

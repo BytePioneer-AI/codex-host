@@ -16,7 +16,17 @@ description: 运行 codexhost 需求推进 Loop：主对话先跑 0-token 预检
 | **PR 权责** | 独立 L3 交叉审查（含强制 Scope Fidelity 检查）并按规则合入 | 只负责提正式 PR 关联 Issue 与响应打回返修，**绝不自己合 PR** |
 | **Issue 权责** | 分诊新 Issue、给用户同意的需求打 `状态:欢迎认领` / `help wanted`；跳过 `状态:进行中` | 只消费已同意且无人认领的需求池；开工前静默打 `状态:进行中` + Assign |
 
-- **子会话派发铁律**：全部调研、编码、实测、返修子会话**一律通过 CodexHost CLI 委派**（优先 `$CODEXHOST_CLI_PATH`，回退 `PATH` 上的 `codexhost`；执行 `delegate start --harness <antigravity|codex> --watch true --task-name "<简短名>" --format compact --task-file - <<'EOF' ... EOF`，并用 `thread read <thread> --format compact` 读取结果），**不要使用原生 `invoke_subagent`**；绝不打印 `CODEXHOST_RUNTIME_*`。
+- **子会话派发铁律**：全部调研、编码、实测、返修子会话**一律通过 CodexHost CLI 委派**（优先 `$CODEXHOST_CLI_PATH`，回退 `PATH` 上的 `codexhost`；执行 `delegate start (--harness <antigravity|codex> | --role <slug>) --watch true --task-name "<简短名>" --format compact --task-file - <<'EOF' ... EOF`，并用 `thread read <thread> --format compact` 读取结果），**不要使用原生 `invoke_subagent`**；绝不打印 `CODEXHOST_RUNTIME_*`。
+- **子会话选型路由**（默认优先原生 Harness，按需精准使用 Role；本机未安装对应 Role 或其默认 Harness 不可用时回退原生 `--harness`）：
+
+| 场景 | 执行方式 | 说明 |
+| --- | --- | --- |
+| 仓库内 Top 3–5 需求可行性预研（只读） | `--harness antigravity` | 查最新 `origin/main` 代码现状、判重与估改动面，不挂 Role。 |
+| 常规 UI / 交互 / 全栈实现与隔离截图 | `--harness antigravity` | 严格贴合 `DESIGN.md` 与宿主现有风格克制落地，不挂 Role。 |
+| 底层引擎 / 协议 / Broker / Adapter / 并发 / 性能 / Rust | `--role core-engineer`（重度 Rust/协议可加 `--harness codex`） | 聚焦核心逻辑、最小必要抽象与聚焦单测，天然契合反过度实现约束。 |
+| 高风险改动提 PR 前自检排雷（公共契约 / Rust / 安全边界） | `--role reviewer`（按需） | Codex 只读高信噪比查 P0–P3 真缺陷；常规小/中改动无需叠审（交由 Repo Loop L3 独立审查）。 |
+
+  - **不派发的角色**：`frontend-designer` 倾向强视觉实验，常规 UI 改动不派（仅在用户明确批准从零做全新独立页面视觉探索时才考虑并硬约束服从 `DESIGN.md`）；`orchestra-research`（纯外部联网/社媒检索）常规需求推进不使用；`lead` / `loop` / `feature-loop` 为主控角色，严禁套娃派发。
 - **低频定时建议**：若需常驻定时推进，使用低频 daemon cron（推荐 `0 10,16 * * *`，`IsDaemon: true`），严禁使用非 daemon 一次性定时器阻塞回合；外部调度器可先跑 `node tools/feature-loop-preflight.mjs --exit-code`（无工作返回码 `2`）。
 - **禁碰对象与环境安全**：严禁触碰主工作区未提交改动；严禁碰 Issue `#43`、`#1816` 或 `暂缓` 标签项；严禁运行 `npm start` / `npm stop` 干扰 `~/.codexhost` 与 `4400` 端口；隔离启动 `codexhost launch` 必须设置 `CODEXHOST_WEB_SERVICE=0`。
 
@@ -46,7 +56,7 @@ node tools/feature-loop-preflight.mjs
 3. **落地方案草案（严格控制范围）**：
    - **大概做成什么样**：2–3 句大白话描述用户可见行为。
    - **明确不做（Non-Goals）**：列出 2–4 条最容易顺手膨胀的边界（如“不新增设置项/不改存储协议/不顺手重构无关组件”）。
-   - **预计改动面与工种**：小/中/大、是否涉及 UI/Rust/公共契约，建议由哪个 Harness 实现（UI/全栈/隔离截图优先 `antigravity`，重度后端/协议/Rust 可选 `codex` 或 `antigravity`）。
+   - **预计改动面与执行人**：小/中/大、是否涉及 UI/Rust/公共契约，按第 0 节「子会话选型路由」标注建议的 Harness 或 Role。
 
 ## 3. 向用户呈报提案并锁定「Approved Scope」
 
@@ -82,9 +92,7 @@ node tools/feature-loop-preflight.mjs
    - 基于最新 `origin/main` 建分支与目录：`git worktree add -b feat/issue-<n>-<slug> /tmp/feat-issue-<n>-<slug> origin/main`；
    - 用 APFS 克隆隔离三处 `node_modules`（严禁直接 symlink 根 `node_modules`）：根 `node_modules`、`packages/host-runtime/node_modules`、`apps/web-ui/node_modules`（如有），并按 `codexhost-repo-loop` 规范确保 workspace 软链指向当前 worktree；
    - 涉及 Rust 时分配独立 `CARGO_TARGET_DIR=/tmp/codexhost-feat-target-<n>` 与 `RUSTUP_TOOLCHAIN=1.97.1`。
-3. **委派开发子会话**（默认原生 `--harness antigravity --watch true`；本机已安装对应专业角色时按工种可选增强，未安装则回退原生）：
-   - 纯后端/协议/并发/持久化/测试重构需求可选 `--role core-engineer`；需独立设计的新 UI/重度视觉交互可选 `--role frontend-designer`（普通 UI/全栈小改直接原生 `antigravity` 即可）；**不把外部深网调研角色强塞进常规预研**；
-   - 完工后可在第 5.1 节提 PR 前可选追加一棒 `--role reviewer` 做高信噪比 P0–P3 与反过度实现独立验货（若角色默认 Harness 不可用可显式覆盖 `--harness` / `--model`）；
+3. **委派开发子会话**（按第 0 节「子会话选型路由」选择 `--harness` 或 `--role`：`$CODEXHOST_CLI_PATH delegate start ... --watch true`）：
    - 提示词必须显式写入：
      - Issue 编号、背景与用户批准的 **`Approved Scope`** 与 **`Non-Goals`**（强调严禁过度实现、严禁擅自加新开关/配置/顺手重构无关代码）；
      - 必读 `AGENTS.md`、`LESSONS.md`，涉及 UI 必读 `DESIGN.md` 与 `codexhost-isolated-testing`；

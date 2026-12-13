@@ -154,6 +154,11 @@ import {
   type GroupMemberConfigAccess,
   type InspectedGroupMemberThread,
 } from "./group-member-config.js";
+import type {
+  CompactGroupMemberOutcome,
+  GroupMemberUsageAccess,
+  InspectedGroupMemberUsage,
+} from "./group-member-usage.js";
 import {
   createOfficialGroupThread,
   GroupWakeSuperseded,
@@ -2011,6 +2016,7 @@ export class AppServerHost {
             this.#client.hasNativeInteractions(id) ||
             this.#pendingDelegationQuestions(id).length > 0,
       memberConfig: this.#groupMemberConfigAccess(),
+      memberUsage: this.#groupMemberUsageAccess(),
       changed: (roomId) => {
         this.clientEvents.groupsChanged(roomId);
         void this.#writer
@@ -5169,6 +5175,158 @@ export class AppServerHost {
           (value) => harnessConfigurationStateSchema.parse(value),
           "Unable to update member permission mode",
         );
+      },
+    };
+  }
+
+  #groupMemberUsageAccess(): GroupMemberUsageAccess {
+    const isBusy = (threadId: HostThreadId, hostId?: RemotePeerHostId): boolean => {
+      if (hostId !== undefined) {
+        return Boolean(this.#remoteGroupMembers.activeTurn(groupMemberThreadKey(hostId, threadId)));
+      }
+      const live = this.#externalRuntime.get(threadId);
+      if (live) {
+        return this.#externalThreadBusy(live) || this.#pendingExternalCommandRequests.has(threadId);
+      }
+      return this.#liveActiveOfficialTurnId(threadId) !== undefined;
+    };
+    const controlError = (
+      reply: { readonly error?: { readonly code?: number; readonly message?: string } },
+      fallback: string,
+    ): DelegationControlError => {
+      const code = reply.error?.code;
+      const message =
+        typeof reply.error?.message === "string" && reply.error.message.trim().length > 0
+          ? reply.error.message
+          : fallback;
+      if (code === -32072 || /busy|active operation|turn in progress/iu.test(message)) {
+        return new DelegationControlError("THREAD_BUSY", message);
+      }
+      if (
+        code === -32076 ||
+        code === -32078 ||
+        /does not support|does not expose command/iu.test(message)
+      ) {
+        return new DelegationControlError("UNSUPPORTED", message);
+      }
+      return new DelegationControlError("DELEGATION_FAILED", message);
+    };
+    return {
+      inspectUsage: async (member: GroupMember): Promise<InspectedGroupMemberUsage> => {
+        if (member.hostId !== undefined) {
+          return this.#remoteGroupMembers.inspectMemberUsage(member);
+        }
+        const usageReply = await this.#handleControlRequest(
+          "codexhost/thread/usage/inspect",
+          { threadId: member.threadId },
+          undefined,
+          "client",
+        );
+        const running = isBusy(member.threadId);
+        if ("error" in usageReply) {
+          return {
+            usage: null,
+            running,
+            error:
+              typeof usageReply.error.message === "string" && usageReply.error.message.trim()
+                ? usageReply.error.message
+                : "Unable to inspect member usage",
+          };
+        }
+        const parsedUsage = threadUsageInspectionSchema.parse(usageReply.result);
+        let compactSupported: boolean | undefined;
+        if (member.harnessId === "codex") {
+          compactSupported = true;
+        } else {
+          const cmdReply = await this.#handleControlRequest(
+            "codexhost/thread/commands/inspect",
+            { threadId: member.threadId },
+            undefined,
+            "client",
+          );
+          if ("result" in cmdReply && cmdReply.result !== undefined) {
+            const catalog = harnessCommandCatalogSchema.safeParse(cmdReply.result);
+            if (catalog.success) {
+              const hasCompact = catalog.data.commands.some(
+                (command) =>
+                  command.invocation === "/compact" || command.invocation === "/compress",
+              );
+              if (hasCompact) {
+                compactSupported = true;
+              } else if (catalog.data.source !== "static") {
+                compactSupported = false;
+              }
+            }
+          }
+        }
+        return {
+          usage: parsedUsage.usage,
+          ...(compactSupported !== undefined ? { compactSupported } : {}),
+          running,
+        };
+      },
+      isBusy,
+      compact: async (member: GroupMember): Promise<CompactGroupMemberOutcome> => {
+        if (member.hostId !== undefined) {
+          return this.#remoteGroupMembers.compactMember(member);
+        }
+        if (member.harnessId === "codex") {
+          const reply = await this.#handleControlRequest(
+            "codexhost/thread/command/execute",
+            { threadId: member.threadId, commandId: "compact" },
+            undefined,
+            "client",
+          );
+          if ("error" in reply) {
+            throw controlError(reply, "Unable to compact Codex Thread");
+          }
+          const result = threadCommandExecuteResultSchema.parse(reply.result);
+          return {
+            accepted: result.accepted,
+            ...(result.turnId !== undefined ? { turnId: result.turnId } : {}),
+          };
+        }
+        const cmdReply = await this.#handleControlRequest(
+          "codexhost/thread/commands/inspect",
+          { threadId: member.threadId },
+          undefined,
+          "client",
+        );
+        const catalog =
+          "result" in cmdReply && cmdReply.result !== undefined
+            ? harnessCommandCatalogSchema.safeParse(cmdReply.result)
+            : undefined;
+        const compactCommand = catalog?.success
+          ? catalog.data.commands.find(
+              (command) => command.invocation === "/compact" || command.invocation === "/compress",
+            )
+          : undefined;
+        if (compactCommand !== undefined) {
+          const reply = await this.#handleControlRequest(
+            "codexhost/thread/command/execute",
+            { threadId: member.threadId, commandId: compactCommand.id },
+            undefined,
+            "client",
+          );
+          if ("error" in reply) {
+            throw controlError(reply, "Unable to compact member Thread");
+          }
+          const result = threadCommandExecuteResultSchema.parse(reply.result);
+          return {
+            accepted: result.accepted,
+            ...(result.turnId !== undefined ? { turnId: result.turnId } : {}),
+          };
+        }
+        const fallbackReply = await this.#handleControlRequest(
+          "thread/compact/start",
+          { threadId: member.threadId },
+          undefined,
+          "client",
+        );
+        if ("error" in fallbackReply) {
+          throw controlError(fallbackReply, "This Harness does not support context compaction");
+        }
+        return { accepted: true };
       },
     };
   }

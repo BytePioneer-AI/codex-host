@@ -45,6 +45,8 @@ export const PEER_GROUP_MEMBER_OPERATIONS = [
   "inspectCwd",
   "inspectMemberConfig",
   "updateMemberConfig",
+  "inspectMemberUsage",
+  "compactMember",
   "readTurnState",
   "startTurn",
 ] as const;

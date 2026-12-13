@@ -59,6 +59,8 @@ export const harnessAuthEnglish = {
   reloginAction: "Sign in again",
   connectedNoQuota: "Connected · no quota data",
   standbyAccount: "Standby",
+  refreshQuota: "Refresh quota",
+  quotaSnapshotAt: "Snapshot · {time}",
   pickerTitle: "Add account",
   pickerSearchPlaceholder: "Search installed Agents…",
   pickerGroupAvailable: "Available to sign in",
@@ -74,6 +76,17 @@ export const harnessAuthEnglish = {
   methodHintDeviceCode: "Device code",
   methodHintQr: "QR code",
   methodHintSecret: "API Key",
+  switchedWithInterrupt: "Switched {harness} to {account} (interrupted {count} active sessions).",
+  signedOutWithInterrupt: "Signed out of {harness} (interrupted {count} active sessions).",
+  externalConflictNotice:
+    "Another {harness} client is actively writing state. Forcing this change may collide with its token refresh.",
+  forceSwitchAction: "Switch anyway",
+  forceSignOutAction: "Sign out anyway",
+  pauseQuotaProbe: "Pause quota probing",
+  resumeQuotaProbe: "Resume quota probing",
+  quotaProbePausedBadge: "Probing paused",
+  quotaProbePausedMessage: "Quota probing paused",
+  resumeAction: "Resume",
 };
 
 export type HarnessAuthMessages = typeof harnessAuthEnglish;
@@ -139,6 +152,8 @@ export const harnessAuthChinese: HarnessAuthMessages = {
   reloginAction: "重新登录",
   connectedNoQuota: "已连接 · 暂无额度数据",
   standbyAccount: "备用账号",
+  refreshQuota: "刷新额度",
+  quotaSnapshotAt: "快照 · {time}",
   pickerTitle: "添加账号",
   pickerSearchPlaceholder: "搜索已安装的 Agent…",
   pickerGroupAvailable: "可登录的 Agent",
@@ -154,4 +169,15 @@ export const harnessAuthChinese: HarnessAuthMessages = {
   methodHintDeviceCode: "设备码",
   methodHintQr: "扫码登录",
   methodHintSecret: "API Key",
+  switchedWithInterrupt: "已将 {harness} 切换至 {account}（已中断 {count} 个运行中会话）。",
+  signedOutWithInterrupt: "已退出 {harness} 当前账号（已中断 {count} 个运行中会话）。",
+  externalConflictNotice:
+    "检测到外部 {harness} 客户端正在活动，强制操作可能与外部 Token 刷新冲突。",
+  forceSwitchAction: "仍要切换",
+  forceSignOutAction: "仍要退出",
+  pauseQuotaProbe: "暂停额度探查",
+  resumeQuotaProbe: "恢复额度探查",
+  quotaProbePausedBadge: "已暂停探查",
+  quotaProbePausedMessage: "已暂停额度探查",
+  resumeAction: "恢复",
 };

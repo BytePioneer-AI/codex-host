@@ -307,6 +307,7 @@ export interface RendererSettingsMessages {
   readonly accountConnected: string;
   readonly accountDefaultBadge: string;
   readonly accountSearch: string;
+  readonly accountLoading: string;
   readonly accountEmpty: string;
   readonly accountNoMatches: string;
   readonly accountNativeManagementHint: string;
@@ -634,6 +635,7 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   accountDefaultBadge: "Current",
   accountColumnAccount: "Account",
   accountSearch: "Search accounts or Agents…",
+  accountLoading: "Loading accounts…",
   accountEmpty:
     "No current identities found. Sign in through Codex Desktop or your Harness's native client.",
   accountNoMatches: "No matching accounts.",
@@ -1006,6 +1008,7 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   accountDefaultBadge: "当前",
   accountColumnAccount: "账号",
   accountSearch: "搜索账号或 Agent…",
+  accountLoading: "正在加载账号信息…",
   accountEmpty: "尚未识别到当前身份，请在 Codex Desktop 或对应 Harness 的原生客户端登录。",
   accountNoMatches: "没有匹配的账号。",
   accountNativeManagementHint:

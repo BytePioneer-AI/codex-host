@@ -23,10 +23,20 @@ import {
   type AddAccountDialogHandle,
 } from "./accounts-auth-overlays.js";
 import {
+  codexAccountProbeKey,
+  externalAccountProbeKey,
+  readAccountsPageSnapshot,
+  readPausedAccountProbes,
+  writeAccountsPageSnapshot,
+  writePausedAccountProbes,
+  type CachedCodexUsageEntry,
+} from "./accounts-cache.js";
+import {
   accountListFocusRestorer,
   accountPlanLabel,
   createAccountsListContainer,
   renderCodexAccountRow,
+  renderExternalAccountGroup,
   renderExternalAccountRow,
   type HarnessAccountRowData,
   type UnifiedExternalAccountRow,
@@ -44,6 +54,7 @@ import {
 } from "./credential-imports.js";
 import { createHarnessAccounts, type RendererHarnessAccountClient } from "./harness-accounts.js";
 import {
+  isHarnessAuthExternalConflictError,
   isHarnessAuthLoginPending,
   isHarnessAuthUnavailableError,
   readHarnessAuthCachedStatus,
@@ -69,7 +80,7 @@ function errorMessage(error: unknown, fallback: string): string {
 function isExcludedAvailability(
   availability: RendererConnectionAgentSnapshot["availability"],
 ): boolean {
-  return availability === "notInstalled";
+  return availability === "notInstalled" || (availability as string) === "disabled";
 }
 
 function isAccountsPageEligibleHarness(
@@ -115,6 +126,11 @@ export function createAccountsSettingsPage(
       const activeLoginBanner = document.createElement("div");
       activeLoginBanner.className = "settings-account-login-banner";
       activeLoginBanner.hidden = true;
+
+      const conflictBanner = document.createElement("div");
+      conflictBanner.className = "settings-account-conflict-banner";
+      conflictBanner.setAttribute("role", "alert");
+      conflictBanner.hidden = true;
 
       const toolbar = document.createElement("div");
       toolbar.className = "settings-account-toolbar";
@@ -197,25 +213,86 @@ export function createAccountsSettingsPage(
         updateDisplay,
       } = createAccountsListContainer(document, messages);
 
-      let plugins: readonly HarnessPluginDescriptor[] = [];
+      const cachedSnapshot = readAccountsPageSnapshot(document);
+      const pausedProbes = readPausedAccountProbes(document);
+      let plugins: readonly HarnessPluginDescriptor[] = cachedSnapshot?.plugins ?? [];
       const pluginFor = (id: string) => plugins.find((plugin) => plugin.id === id);
 
       const authByHarness = new Map<HarnessId, HarnessAuthStatus>();
+      for (const entry of cachedSnapshot?.authByHarness ?? []) {
+        authByHarness.set(entry.harnessId, entry);
+      }
       const probedHarnesses = new Set<HarnessId>();
       const unavailableHarnesses = new Set<HarnessId>();
       const busyHarnesses = new Set<HarnessId>();
       let openPopover: AccountsPopoverHandle | null = null;
       let openDialog: AddAccountDialogHandle | null = null;
-      let accounts: readonly CodexAccountSummary[] = [];
-      let currentAccountId: string | null = null;
-      let accountPhase: CodexAccountListResult["phase"] = "unavailable";
+      let accounts: readonly CodexAccountSummary[] = cachedSnapshot?.codex?.accounts ?? [];
+      let currentAccountId: string | null = cachedSnapshot?.codex?.currentAccountId ?? null;
+      let accountPhase: CodexAccountListResult["phase"] =
+        cachedSnapshot?.codex?.phase ?? "unavailable";
       let accountRevision = 0;
       let accountInstanceId: string | undefined;
       let hasAccountSnapshot = false;
       let loadMessage: string | null = null;
+      let loadMessageTone: "error" | "info" = "error";
+      let pendingForceAction: {
+        readonly harnessId: HarnessId;
+        readonly harnessName: string;
+        readonly params: Extract<HarnessAuthParams, { action: "switchAccount" | "logout" }>;
+      } | null = null;
       const usageByAccountId = new Map<string, AccountUsageViewState>();
+      const staleCachedUsageIds = new Set<string>();
+      for (const [accountId, entry] of Object.entries(cachedSnapshot?.codexUsage ?? {})) {
+        usageByAccountId.set(accountId, {
+          status: "ready",
+          credits: entry.credits,
+          freshness: "cached",
+          observedAt: entry.observedAt ?? null,
+        });
+        staleCachedUsageIds.add(accountId);
+      }
+      const usageRefreshTokens = new Map<string, number>();
+      const refreshingUsageIds = new Set<string>();
+      let nextUsageRefreshToken = 0;
       let usageDisplay: AccountUsageDisplay = "remaining";
       const expandedResetAccounts = new Set<string>();
+      const initialClient = getClient();
+      let codexLoadSettled = !initialClient?.listCodexAccounts;
+      let harnessLoadSettled = !(
+        initialClient?.listHarnessAccountSources || initialClient?.listHarnessAccounts
+      );
+      let pluginsLoadSettled = !initialClient?.listHarnessPlugins;
+      let authInFlightCount = 0;
+      let hasLiveUpdate = false;
+
+      const isInitialLoading = (): boolean =>
+        !codexLoadSettled || !harnessLoadSettled || !pluginsLoadSettled || authInFlightCount > 0;
+
+      const persistSnapshot = (): void => {
+        if (!hasLiveUpdate || context.signal.aborted) return;
+        const codexUsage: Record<string, CachedCodexUsageEntry> = {};
+        for (const [accountId, entry] of usageByAccountId) {
+          if (entry.status !== "ready") continue;
+          codexUsage[accountId] = {
+            credits: entry.credits,
+            freshness: entry.freshness,
+            ...(entry.observedAt ? { observedAt: entry.observedAt } : {}),
+          };
+        }
+        writeAccountsPageSnapshot(document, {
+          codex: {
+            accounts,
+            currentAccountId,
+            phase: accountPhase,
+          },
+          codexUsage,
+          harnessAccounts: harnessAccounts.accounts,
+          sourceHarnessIds: [...harnessAccounts.sourceHarnessIds],
+          authByHarness: [...authByHarness.values()],
+          plugins,
+        });
+      };
 
       const closeActivePopover = (): void => {
         openPopover?.close();
@@ -234,8 +311,105 @@ export function createAccountsSettingsPage(
         return map;
       };
 
+      const isHarnessDisabled = (harnessId: HarnessId): boolean => {
+        const snap = diagnosticsAgents().get(harnessId);
+        return Boolean(snap && isExcludedAvailability(snap.availability));
+      };
+
+      const probeKeyForExternalRow = (item: UnifiedExternalAccountRow): string =>
+        externalAccountProbeKey(
+          item.harnessId,
+          item.accountId,
+          item.telemetry?.email ?? item.telemetry?.label ?? item.displayName,
+        );
+
+      const isHarnessActiveAccountPaused = (harnessId: HarnessId): boolean => {
+        const authStatus = authByHarness.get(harnessId);
+        if (authStatus && authStatus.accounts.length > 0) {
+          const active =
+            authStatus.accounts.find(
+              (account) => account.active || account.id === authStatus.activeAccountId,
+            ) ?? authStatus.accounts[0];
+          if (active) {
+            return pausedProbes.has(externalAccountProbeKey(harnessId, active.id));
+          }
+        }
+        const telemetryRows = harnessAccounts.accounts.filter((row) => row.harnessId === harnessId);
+        if (telemetryRows.length > 0) {
+          return telemetryRows.every((row) =>
+            pausedProbes.has(
+              externalAccountProbeKey(
+                harnessId,
+                undefined,
+                row.email ?? row.label ?? row.harnessName,
+              ),
+            ),
+          );
+        }
+        return pausedProbes.has(externalAccountProbeKey(harnessId, undefined, harnessId));
+      };
+
+      const pausedSlotIdsForHarness = (harnessId: HarnessId): string[] => {
+        const authStatus = authByHarness.get(harnessId);
+        if (!authStatus) return [];
+        return authStatus.accounts
+          .filter((account) => pausedProbes.has(externalAccountProbeKey(harnessId, account.id)))
+          .map((account) => account.id);
+      };
+
+      const toggleCodexQuotaProbe = (account: CodexAccountSummary): void => {
+        const key = codexAccountProbeKey(account.accountId);
+        if (pausedProbes.has(key)) {
+          pausedProbes.delete(key);
+          writePausedAccountProbes(document, pausedProbes);
+          staleCachedUsageIds.add(account.accountId);
+          loadUsage(accounts);
+        } else {
+          pausedProbes.add(key);
+          writePausedAccountProbes(document, pausedProbes);
+          staleCachedUsageIds.delete(account.accountId);
+          refreshingUsageIds.delete(account.accountId);
+          usageRefreshTokens.delete(account.accountId);
+          if (usageByAccountId.get(account.accountId)?.status === "loading") {
+            usageByAccountId.delete(account.accountId);
+          }
+          render();
+        }
+      };
+
+      const toggleExternalQuotaProbe = (item: UnifiedExternalAccountRow): void => {
+        const key = probeKeyForExternalRow(item);
+        if (pausedProbes.has(key)) {
+          pausedProbes.delete(key);
+          writePausedAccountProbes(document, pausedProbes);
+          render();
+          if (item.isSecondarySlot && item.authStatus?.mode === "single-slot" && item.accountId) {
+            void runHarnessAuthAction(item.harnessId, {
+              harnessId: item.harnessId,
+              action: "status",
+              refresh: true,
+              accountId: item.accountId,
+            });
+          } else {
+            void harnessAccounts.refreshHarness(item.harnessId, true).then(() => {
+              hasLiveUpdate = true;
+              persistSnapshot();
+              if (!context.signal.aborted) render();
+            });
+          }
+        } else {
+          pausedProbes.add(key);
+          writePausedAccountProbes(document, pausedProbes);
+          render();
+        }
+      };
+
       const resolveHarnessName = (harnessId: HarnessId, fallback?: string): string => {
         if (fallback) return fallback;
+        const telemetryName = harnessAccounts.accounts.find(
+          (row) => row.harnessId === harnessId && row.harnessName,
+        )?.harnessName;
+        if (telemetryName) return telemetryName;
         const diag = diagnosticsAgents().get(harnessId);
         const plugin = pluginFor(harnessId) ?? diag?.plugin;
         return rendererAgentLabel(harnessId, plugin);
@@ -312,56 +486,71 @@ export function createAccountsSettingsPage(
         return result;
       };
 
-      const probeAuthCandidates = async (force = false): Promise<void> => {
+      const probeAuthCandidates = async (
+        mode: "initial" | "resync" | "refresh" = "initial",
+      ): Promise<void> => {
         const activeClient = getClient();
         if (!activeClient?.harnessAuth || context.signal.aborted) return;
         const candidates = installedCandidates();
-        const targets = force
-          ? candidates
-          : candidates.filter(
-              (candidate) =>
-                !probedHarnesses.has(candidate.id) && !unavailableHarnesses.has(candidate.id),
-            );
+        const targets =
+          mode === "initial"
+            ? candidates.filter(
+                (candidate) =>
+                  !probedHarnesses.has(candidate.id) && !unavailableHarnesses.has(candidate.id),
+              )
+            : candidates;
         if (targets.length === 0) return;
 
+        authInFlightCount += 1;
         let changed = false;
-        await Promise.all(
-          targets.map(async (candidate) => {
-            probedHarnesses.add(candidate.id);
-            try {
-              const cached = readHarnessAuthCachedStatus(document, "local", candidate.id);
-              const pendingLoginId =
-                !force && isHarnessAuthLoginPending(cached?.activeLogin)
-                  ? cached?.activeLogin?.loginId
-                  : null;
-              const next = pendingLoginId
-                ? await activeClient.harnessAuth!({
-                    harnessId: candidate.id,
-                    action: "loginStatus",
-                    loginId: pendingLoginId,
-                  })
-                : await activeClient.harnessAuth!({
-                    harnessId: candidate.id,
-                    action: "status",
-                    ...(force ? { refresh: true } : {}),
-                  });
-              if (context.signal.aborted) return;
-              unavailableHarnesses.delete(candidate.id);
-              authByHarness.set(candidate.id, next);
-              writeHarnessAuthCachedStatus(document, "local", candidate.id, next, false);
-              changed = true;
-            } catch (error) {
-              if (context.signal.aborted) return;
-              if (isHarnessAuthUnavailableError(error)) {
-                unavailableHarnesses.add(candidate.id);
-                authByHarness.delete(candidate.id);
-                writeHarnessAuthCachedStatus(document, "local", candidate.id, null, true);
+        try {
+          await Promise.all(
+            targets.map(async (candidate) => {
+              probedHarnesses.add(candidate.id);
+              try {
+                const cached = readHarnessAuthCachedStatus(document, "local", candidate.id);
+                const pendingLoginId =
+                  mode === "initial" && isHarnessAuthLoginPending(cached?.activeLogin)
+                    ? cached?.activeLogin?.loginId
+                    : null;
+                const skipAccountIds =
+                  mode === "refresh" ? pausedSlotIdsForHarness(candidate.id) : [];
+                const next = pendingLoginId
+                  ? await activeClient.harnessAuth!({
+                      harnessId: candidate.id,
+                      action: "loginStatus",
+                      loginId: pendingLoginId,
+                    })
+                  : await activeClient.harnessAuth!({
+                      harnessId: candidate.id,
+                      action: "status",
+                      ...(mode === "refresh" ? { refresh: true } : {}),
+                      ...(skipAccountIds.length > 0 ? { skipAccountIds } : {}),
+                    });
+                if (context.signal.aborted) return;
+                unavailableHarnesses.delete(candidate.id);
+                authByHarness.set(candidate.id, next);
+                writeHarnessAuthCachedStatus(document, "local", candidate.id, next, false);
                 changed = true;
+              } catch (error) {
+                if (context.signal.aborted) return;
+                if (isHarnessAuthUnavailableError(error)) {
+                  unavailableHarnesses.add(candidate.id);
+                  authByHarness.delete(candidate.id);
+                  writeHarnessAuthCachedStatus(document, "local", candidate.id, null, true);
+                  changed = true;
+                }
               }
-            }
-          }),
-        );
+            }),
+          );
+        } finally {
+          authInFlightCount = Math.max(0, authInFlightCount - 1);
+        }
         if (changed && !context.signal.aborted) {
+          hasLiveUpdate = true;
+          persistSnapshot();
+        }
+        if (!context.signal.aborted) {
           render();
         }
       };
@@ -376,17 +565,57 @@ export function createAccountsSettingsPage(
         }
         busyHarnesses.add(harnessId);
         loadMessage = null;
+        loadMessageTone = "error";
+        if (pendingForceAction?.harnessId === harnessId) {
+          pendingForceAction = null;
+        }
         render();
         try {
           const next = await activeClient.harnessAuth(params);
           if (context.signal.aborted) return;
           authByHarness.set(harnessId, next);
           writeHarnessAuthCachedStatus(document, "local", harnessId, next, false);
-          if (next.error) loadMessage = next.error;
-          void harnessAccounts.refresh(true);
+          hasLiveUpdate = true;
+          persistSnapshot();
+          if (next.error) {
+            loadMessage = next.error;
+            loadMessageTone = "error";
+          } else if (next.interruptedTurnCount && next.interruptedTurnCount > 0) {
+            const harnessName = resolveHarnessName(harnessId);
+            if (params.action === "switchAccount") {
+              const switched = next.accounts.find(
+                (account) => account.id === params.accountId || account.active,
+              );
+              const accountName = switched?.email ?? switched?.label ?? params.accountId;
+              loadMessage = messages.harnessAuth.switchedWithInterrupt
+                .replace("{harness}", harnessName)
+                .replace("{account}", accountName)
+                .replace("{count}", String(next.interruptedTurnCount));
+              loadMessageTone = "info";
+            } else if (params.action === "logout") {
+              loadMessage = messages.harnessAuth.signedOutWithInterrupt
+                .replace("{harness}", harnessName)
+                .replace("{count}", String(next.interruptedTurnCount));
+              loadMessageTone = "info";
+            }
+          }
+          void refreshHarnessAccounts(true);
         } catch (error) {
           if (context.signal.aborted) return;
-          loadMessage = errorMessage(error, messages.harnessAuth.errorFallback);
+          if (
+            isHarnessAuthExternalConflictError(error) &&
+            (params.action === "switchAccount" || params.action === "logout") &&
+            !params.force
+          ) {
+            pendingForceAction = {
+              harnessId,
+              harnessName: resolveHarnessName(harnessId),
+              params,
+            };
+          } else {
+            loadMessage = errorMessage(error, messages.harnessAuth.errorFallback);
+            loadMessageTone = "error";
+          }
         } finally {
           busyHarnesses.delete(harnessId);
           if (!context.signal.aborted) render();
@@ -418,7 +647,9 @@ export function createAccountsSettingsPage(
           onAuthChanged: (harnessId, next) => {
             authByHarness.set(harnessId, next);
             writeHarnessAuthCachedStatus(document, "local", harnessId, next, false);
-            void harnessAccounts.refresh(true);
+            hasLiveUpdate = true;
+            persistSnapshot();
+            void refreshHarnessAccounts(true);
             render();
           },
           onClose: () => {
@@ -533,6 +764,11 @@ export function createAccountsSettingsPage(
                 ),
                 showOverflowMenu: index === 0,
                 cachedQuotaSummary: matchedAuth?.cachedQuotaSummary ?? null,
+                ...(matchedAuth?.cachedCredits ? { cachedCredits: matchedAuth.cachedCredits } : {}),
+                ...(matchedAuth?.cachedBalance ? { cachedBalance: matchedAuth.cachedBalance } : {}),
+                ...(matchedAuth?.cachedQuotaUpdatedAt
+                  ? { cachedQuotaUpdatedAt: matchedAuth.cachedQuotaUpdatedAt }
+                  : {}),
                 importLookupLabel,
               });
             });
@@ -568,6 +804,11 @@ export function createAccountsSettingsPage(
                   account.removable !== false,
                 showOverflowMenu: isFirstRow,
                 cachedQuotaSummary: account.cachedQuotaSummary ?? null,
+                ...(account.cachedCredits ? { cachedCredits: account.cachedCredits } : {}),
+                ...(account.cachedBalance ? { cachedBalance: account.cachedBalance } : {}),
+                ...(account.cachedQuotaUpdatedAt
+                  ? { cachedQuotaUpdatedAt: account.cachedQuotaUpdatedAt }
+                  : {}),
                 importLookupLabel: account.email ?? account.label ?? harnessName,
               });
             }
@@ -664,10 +905,9 @@ export function createAccountsSettingsPage(
       });
 
       refreshUsage.addEventListener("click", () => {
-        usageByAccountId.clear();
-        loadUsage(accounts);
-        void harnessAccounts.refresh(true);
-        void probeAuthCandidates(true);
+        loadUsage(accounts, { force: true });
+        void refreshHarnessAccounts(true);
+        void probeAuthCandidates("refresh");
         void credentialImports.refresh();
       });
 
@@ -677,11 +917,59 @@ export function createAccountsSettingsPage(
 
       search.addEventListener("input", () => render());
 
+      const renderConflictBanner = (): void => {
+        conflictBanner.replaceChildren();
+        if (!pendingForceAction) {
+          conflictBanner.hidden = true;
+          return;
+        }
+        const pending = pendingForceAction;
+        conflictBanner.hidden = false;
+
+        const copy = document.createElement("div");
+        copy.className = "settings-account-conflict-banner__copy";
+        copy.append(createRendererSettingsIcon("alert", 14));
+        const text = document.createElement("span");
+        text.textContent = messages.harnessAuth.externalConflictNotice.replace(
+          "{harness}",
+          pending.harnessName,
+        );
+        copy.append(text);
+
+        const actions = document.createElement("div");
+        actions.className = "settings-account-login-banner__actions";
+        const forceBtn = document.createElement("button");
+        forceBtn.type = "button";
+        forceBtn.className = "settings-account-banner-btn settings-account-banner-btn--warn";
+        forceBtn.dataset.accountsForceAction = pending.params.action;
+        forceBtn.disabled = busyHarnesses.has(pending.harnessId);
+        forceBtn.textContent =
+          pending.params.action === "logout"
+            ? messages.harnessAuth.forceSignOutAction
+            : messages.harnessAuth.forceSwitchAction;
+        forceBtn.addEventListener("click", () => {
+          void runHarnessAuthAction(pending.harnessId, { ...pending.params, force: true });
+        });
+
+        const cancelBtn = document.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.className = "settings-account-banner-btn";
+        cancelBtn.textContent = messages.harnessAuth.cancel;
+        cancelBtn.addEventListener("click", () => {
+          pendingForceAction = null;
+          render();
+        });
+
+        actions.append(forceBtn, cancelBtn);
+        conflictBanner.append(copy, actions);
+      };
+
       context.content.append(
         header,
         status,
         toolbar,
         activeLoginBanner,
+        conflictBanner,
         list,
         credentialImports.section,
       );
@@ -693,13 +981,16 @@ export function createAccountsSettingsPage(
         closeActivePopover();
         body.replaceChildren();
         status.replaceChildren();
+        status.dataset.tone = loadMessageTone;
         if (loadMessage) status.append(loadMessage);
 
         const allExternalRows = buildExternalRows();
         const availablePicker = pickerCandidates();
         addAccountBtn.hidden = !getClient()?.harnessAuth || availablePicker.length === 0;
 
-        connectedCount.textContent = String(accounts.length + allExternalRows.length);
+        const totalAccounts = accounts.length + allExternalRows.length;
+        connectedCount.textContent =
+          totalAccounts === 0 && isInitialLoading() ? "…" : String(totalAccounts);
         updateDisplay(usageDisplay);
         for (const [display, button] of displayButtons) {
           button.setAttribute("aria-pressed", String(display === usageDisplay));
@@ -707,6 +998,7 @@ export function createAccountsSettingsPage(
 
         const isRefreshing =
           harnessAccounts.refreshing === true ||
+          refreshingUsageIds.size > 0 ||
           [...usageByAccountId.values()].some((usage) => usage.status === "loading");
         refreshUsage.disabled =
           ((!getClient()?.inspectCodexAccountUsage || accounts.length === 0) &&
@@ -716,6 +1008,7 @@ export function createAccountsSettingsPage(
         refreshUsage.dataset.loading = String(isRefreshing);
 
         renderActiveLoginBanner(availablePicker);
+        renderConflictBanner();
 
         const query = search.value.trim().toLocaleLowerCase();
         const visibleAccounts = accounts.filter((account) =>
@@ -733,17 +1026,25 @@ export function createAccountsSettingsPage(
         if (visibleAccounts.length + visibleExternalRows.length === 0) {
           const empty = document.createElement("div");
           empty.className = "settings-account-empty";
-          empty.textContent = query ? messages.accountNoMatches : messages.accountEmpty;
+          empty.textContent = query
+            ? messages.accountNoMatches
+            : isInitialLoading()
+              ? messages.accountLoading
+              : messages.accountEmpty;
           body.append(empty);
         }
 
         for (const account of visibleAccounts) {
+          const probeKey = codexAccountProbeKey(account.accountId);
           body.append(
             renderCodexAccountRow(document, account, messages, {
               current: accountPhase === "ready" && account.accountId === currentAccountId,
               usage: usageByAccountId.get(account.accountId),
               display: usageDisplay,
               resetExpanded: expandedResetAccounts.has(account.accountId),
+              quotaProbePaused: pausedProbes.has(probeKey),
+              probeKey,
+              onToggleQuotaProbe: () => toggleCodexQuotaProbe(account),
               onRetry: () => {
                 usageByAccountId.delete(account.accountId);
                 loadUsage(accounts);
@@ -761,84 +1062,135 @@ export function createAccountsSettingsPage(
           );
         }
 
-        visibleExternalRows.forEach((item, index) => {
-          const authStatus = item.authStatus;
-          const isBusy = busyHarnesses.has(item.harnessId);
-          const previousRow = index > 0 ? visibleExternalRows[index - 1] : undefined;
-          const isSibling = previousRow?.harnessId === item.harnessId;
-          body.append(
-            renderExternalAccountRow(document, item, messages, {
-              display: usageDisplay,
-              hideEmails,
-              busy: isBusy,
-              isSibling,
-              importAction: !isSibling
-                ? credentialImports.button(item.harnessId, item.importLookupLabel)
-                : null,
-              ...(authStatus
-                ? {
-                    onSwitchAccount: (accountId) => {
-                      void runHarnessAuthAction(item.harnessId, {
-                        harnessId: item.harnessId,
-                        action: "switchAccount",
-                        accountId,
-                      });
-                    },
-                    onRemoveAccount: (accountId) => {
-                      void runHarnessAuthAction(item.harnessId, {
-                        harnessId: item.harnessId,
-                        action: "logout",
-                        accountId,
-                      });
-                    },
-                    onOpenOverflow: (anchor) => {
-                      const alreadyOpen =
-                        openPopover?.element.dataset.accountsOverflow === item.harnessId;
-                      closeActivePopover();
-                      if (alreadyOpen) return;
-                      openPopover = openAccountOverflowMenu({
-                        root: context.content,
-                        anchor,
-                        signal: context.signal,
-                        harnessId: item.harnessId,
-                        harnessName: item.harnessName,
-                        status: authStatus,
-                        busy: isBusy,
-                        messages: messages.harnessAuth,
-                        onAddAccount: () => {
-                          openAuthDialogFor({ harnessId: item.harnessId, mode: "add" });
-                        },
-                        onRefresh: () => {
-                          void runHarnessAuthAction(item.harnessId, {
-                            harnessId: item.harnessId,
-                            action: "status",
-                            refresh: true,
-                          });
-                        },
-                        onRelogin: () => {
-                          openAuthDialogFor({ harnessId: item.harnessId, mode: "relogin" });
-                        },
-                        onSignOut: () => {
-                          const targetId =
-                            authStatus.mode === "coexistence" && authStatus.accounts.length === 1
-                              ? authStatus.accounts[0]?.id
-                              : undefined;
-                          void runHarnessAuthAction(item.harnessId, {
-                            harnessId: item.harnessId,
-                            action: "logout",
-                            ...(targetId ? { accountId: targetId } : {}),
-                          });
-                        },
-                        onClose: () => {
-                          openPopover = null;
-                        },
-                      });
-                    },
-                  }
-                : {}),
-            }),
-          );
-        });
+        const externalChunks: UnifiedExternalAccountRow[][] = [];
+        for (const item of visibleExternalRows) {
+          const lastChunk = externalChunks[externalChunks.length - 1];
+          if (lastChunk && lastChunk[0]?.harnessId === item.harnessId) {
+            lastChunk.push(item);
+          } else {
+            externalChunks.push([item]);
+          }
+        }
+
+        const buildAuthHandlers = (lead: UnifiedExternalAccountRow, singleRow: boolean) => {
+          const authStatus = lead.authStatus;
+          const isBusy = busyHarnesses.has(lead.harnessId);
+          if (!authStatus) return {};
+          return {
+            onRefreshAccount: (accountId: string) => {
+              void runHarnessAuthAction(lead.harnessId, {
+                harnessId: lead.harnessId,
+                action: "status",
+                refresh: true,
+                accountId,
+              });
+            },
+            onSwitchAccount: (accountId: string) => {
+              void runHarnessAuthAction(lead.harnessId, {
+                harnessId: lead.harnessId,
+                action: "switchAccount",
+                accountId,
+              });
+            },
+            onRemoveAccount: (accountId: string) => {
+              void runHarnessAuthAction(lead.harnessId, {
+                harnessId: lead.harnessId,
+                action: "logout",
+                accountId,
+              });
+            },
+            onOpenOverflow: (anchor: HTMLButtonElement) => {
+              const alreadyOpen = openPopover?.element.dataset.accountsOverflow === lead.harnessId;
+              closeActivePopover();
+              if (alreadyOpen) return;
+              const leadProbeKey = probeKeyForExternalRow(lead);
+              openPopover = openAccountOverflowMenu({
+                root: context.content,
+                anchor,
+                signal: context.signal,
+                harnessId: lead.harnessId,
+                harnessName: lead.harnessName,
+                status: authStatus,
+                busy: isBusy,
+                messages: messages.harnessAuth,
+                ...(singleRow
+                  ? {
+                      quotaProbePaused: pausedProbes.has(leadProbeKey),
+                      onToggleQuotaProbe: () => toggleExternalQuotaProbe(lead),
+                    }
+                  : {}),
+                onAddAccount: () => {
+                  openAuthDialogFor({ harnessId: lead.harnessId, mode: "add" });
+                },
+                onRefresh: () => {
+                  const skipAccountIds = pausedSlotIdsForHarness(lead.harnessId);
+                  void runHarnessAuthAction(lead.harnessId, {
+                    harnessId: lead.harnessId,
+                    action: "status",
+                    refresh: true,
+                    ...(skipAccountIds.length > 0 ? { skipAccountIds } : {}),
+                  });
+                },
+                onRelogin: () => {
+                  openAuthDialogFor({ harnessId: lead.harnessId, mode: "relogin" });
+                },
+                onSignOut: () => {
+                  const targetId =
+                    authStatus.mode === "coexistence" && authStatus.accounts.length === 1
+                      ? authStatus.accounts[0]?.id
+                      : undefined;
+                  void runHarnessAuthAction(lead.harnessId, {
+                    harnessId: lead.harnessId,
+                    action: "logout",
+                    ...(targetId ? { accountId: targetId } : {}),
+                  });
+                },
+                onClose: () => {
+                  openPopover = null;
+                },
+              });
+            },
+          };
+        };
+
+        for (const chunk of externalChunks) {
+          const lead = chunk[0]!;
+          const isBusy = busyHarnesses.has(lead.harnessId);
+          const singleRow = chunk.length === 1;
+          const authHandlers = buildAuthHandlers(lead, singleRow);
+          if (!singleRow) {
+            body.append(
+              renderExternalAccountGroup(document, chunk, messages, {
+                display: usageDisplay,
+                hideEmails,
+                busy: isBusy,
+                importActionFor: (item, index) =>
+                  index === 0
+                    ? credentialImports.button(item.harnessId, item.importLookupLabel)
+                    : null,
+                isQuotaProbePaused: (item) => pausedProbes.has(probeKeyForExternalRow(item)),
+                probeKeyFor: (item) => probeKeyForExternalRow(item),
+                onToggleQuotaProbe: (item) => toggleExternalQuotaProbe(item),
+                ...authHandlers,
+              }),
+            );
+          } else {
+            const leadProbeKey = probeKeyForExternalRow(lead);
+            body.append(
+              renderExternalAccountRow(document, lead, messages, {
+                display: usageDisplay,
+                hideEmails,
+                busy: isBusy,
+                isSibling: false,
+                quotaProbePaused: pausedProbes.has(leadProbeKey),
+                probeKey: leadProbeKey,
+                onToggleQuotaProbe: () => toggleExternalQuotaProbe(lead),
+                importAction: credentialImports.button(lead.harnessId, lead.importLookupLabel),
+                ...authHandlers,
+              }),
+            );
+          }
+        }
 
         restoreFocus();
       };
@@ -849,29 +1201,50 @@ export function createAccountsSettingsPage(
         return value;
       };
 
-      const loadUsage = (nextAccounts: readonly CodexAccountSummary[]): void => {
+      const loadUsage = (
+        nextAccounts: readonly CodexAccountSummary[],
+        options?: { force?: boolean },
+      ): void => {
         const inspect = getClient()?.inspectCodexAccountUsage;
         const saved = [...nextAccounts];
         const keep = new Set(saved.map((account) => account.accountId));
         for (const accountId of [...usageByAccountId.keys()]) {
-          if (!keep.has(accountId)) usageByAccountId.delete(accountId);
+          if (!keep.has(accountId)) {
+            usageByAccountId.delete(accountId);
+            staleCachedUsageIds.delete(accountId);
+            refreshingUsageIds.delete(accountId);
+            usageRefreshTokens.delete(accountId);
+          }
         }
-        const pending = saved.filter((account) => !usageByAccountId.has(account.accountId));
+        const force = options?.force === true;
+        const pending = saved.filter(
+          (account) =>
+            !pausedProbes.has(codexAccountProbeKey(account.accountId)) &&
+            (force ||
+              !usageByAccountId.has(account.accountId) ||
+              staleCachedUsageIds.has(account.accountId)),
+        );
         if (!inspect || pending.length === 0) {
           render();
           return;
         }
         const requests = pending.map((account) => {
-          const loading: AccountUsageViewState = { status: "loading" };
-          usageByAccountId.set(account.accountId, loading);
-          return { account, loading };
+          staleCachedUsageIds.delete(account.accountId);
+          const token = ++nextUsageRefreshToken;
+          usageRefreshTokens.set(account.accountId, token);
+          refreshingUsageIds.add(account.accountId);
+          const hadReady = usageByAccountId.get(account.accountId)?.status === "ready";
+          if (!hadReady) {
+            usageByAccountId.set(account.accountId, { status: "loading" });
+          }
+          return { account, token, hadReady };
         });
         render();
         void Promise.all(
-          requests.map(async ({ account, loading }) => {
+          requests.map(async ({ account, token, hadReady }) => {
             try {
               const result = await inspect({ accountId: account.accountId });
-              if (context.signal.aborted || usageByAccountId.get(account.accountId) !== loading) {
+              if (context.signal.aborted || usageRefreshTokens.get(account.accountId) !== token) {
                 return;
               }
               usageByAccountId.set(
@@ -885,13 +1258,21 @@ export function createAccountsSettingsPage(
                     }
                   : { status: "empty" },
               );
+              hasLiveUpdate = true;
+              persistSnapshot();
             } catch {
-              if (context.signal.aborted || usageByAccountId.get(account.accountId) !== loading) {
+              if (context.signal.aborted || usageRefreshTokens.get(account.accountId) !== token) {
                 return;
               }
-              usageByAccountId.set(account.accountId, { status: "error" });
+              if (!hadReady) {
+                usageByAccountId.set(account.accountId, { status: "error" });
+              }
+            } finally {
+              if (usageRefreshTokens.get(account.accountId) === token) {
+                refreshingUsageIds.delete(account.accountId);
+              }
             }
-            render();
+            if (!context.signal.aborted) render();
           }),
         );
       };
@@ -908,6 +1289,8 @@ export function createAccountsSettingsPage(
           return;
         }
         hasAccountSnapshot = true;
+        codexLoadSettled = true;
+        hasLiveUpdate = true;
         accounts = result.accounts;
         currentAccountId = result.currentAccountId;
         accountPhase = result.phase;
@@ -918,6 +1301,7 @@ export function createAccountsSettingsPage(
             expandedResetAccounts.delete(accountId);
           }
         }
+        persistSnapshot();
         loadUsage(accounts);
       };
 
@@ -944,6 +1328,7 @@ export function createAccountsSettingsPage(
             refreshInBackground();
           },
           failure(error) {
+            codexLoadSettled = true;
             loadMessage = errorMessage(error, messages.accountLoadFailed);
             render();
           },
@@ -963,15 +1348,39 @@ export function createAccountsSettingsPage(
         // The page remains usable through list and refresh.
       }
 
-      const harnessAccounts = createHarnessAccounts(context.signal, getClient, () => {
-        void probeAuthCandidates(false);
-        render();
-      });
+      const harnessAccounts = createHarnessAccounts(
+        context.signal,
+        getClient,
+        () => {
+          void probeAuthCandidates("initial");
+          if (hasLiveUpdate) persistSnapshot();
+          render();
+        },
+        {
+          ...(cachedSnapshot?.harnessAccounts ? { accounts: cachedSnapshot.harnessAccounts } : {}),
+          ...(cachedSnapshot?.sourceHarnessIds
+            ? { sourceHarnessIds: cachedSnapshot.sourceHarnessIds }
+            : {}),
+          shouldSkipHarness: (harnessId) =>
+            isHarnessDisabled(harnessId) || isHarnessActiveAccountPaused(harnessId),
+        },
+      );
+
+      const refreshHarnessAccounts = (
+        force = false,
+        options?: { silent?: boolean },
+      ): Promise<void> =>
+        harnessAccounts.refresh(force, options).finally(() => {
+          harnessLoadSettled = true;
+          hasLiveUpdate = true;
+          persistSnapshot();
+          if (!context.signal.aborted) render();
+        });
 
       try {
         unsubscribeHarnessAccounts = getClient()?.subscribeHarnessAccounts?.(() => {
-          void harnessAccounts.refresh(false, { silent: true });
-          void probeAuthCandidates(true);
+          void refreshHarnessAccounts(false, { silent: true });
+          void probeAuthCandidates("resync");
         });
       } catch {
         // The page remains usable through list and refresh.
@@ -979,7 +1388,7 @@ export function createAccountsSettingsPage(
 
       try {
         unsubscribeDiagnostics = getDiagnostics()?.subscribe?.(() => {
-          void probeAuthCandidates(false);
+          void probeAuthCandidates("initial");
           render();
         });
         if (diagnosticsAgents().size === 0) {
@@ -995,14 +1404,21 @@ export function createAccountsSettingsPage(
         .then(({ plugins: next }) => {
           if (context.signal.aborted || getClient() !== directoryClient) return;
           plugins = next;
-          void probeAuthCandidates(false);
+          pluginsLoadSettled = true;
+          hasLiveUpdate = true;
+          persistSnapshot();
+          void probeAuthCandidates("initial");
           render();
           void credentialImports.refresh();
         })
-        .catch(() => undefined);
+        .catch(() => {
+          pluginsLoadSettled = true;
+          if (!context.signal.aborted) render();
+        });
 
-      void probeAuthCandidates(false);
-      void harnessAccounts.refresh();
+      render();
+      void probeAuthCandidates("initial");
+      void refreshHarnessAccounts();
       void credentialImports.refresh();
       load();
 

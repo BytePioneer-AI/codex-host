@@ -10,6 +10,10 @@ import {
 
 import { createRendererModelClient } from "../src/renderer-model-client.js";
 import { createAccountsSettingsPage } from "../src/settings/accounts-page.js";
+import {
+  clearAccountsPageSnapshot,
+  clearPausedAccountProbes,
+} from "../src/settings/accounts-cache.js";
 import { createConnectionsSettingsPage } from "../src/settings/connections-page.js";
 import { harnessAuthChinese, harnessAuthEnglish } from "../src/settings/harness-auth-messages.js";
 import {
@@ -979,6 +983,12 @@ describe("Harness Auth client bridge and unified UI", () => {
           provider: "google",
           authKind: "oauth",
           active: false,
+          cachedCredits: {
+            usedPercent: 30,
+            periodType: "five_hour" as const,
+            label: "Gemini Models · 5-hour window",
+          },
+          cachedQuotaUpdatedAt: "2026-12-12T16:30:00.000Z",
         },
       ];
 
@@ -1148,24 +1158,70 @@ describe("Harness Auth client bridge and unified UI", () => {
       const piToggle = content.querySelector<HTMLButtonElement>(".settings-pi-accounts__fold");
       expect(piToggle?.getAttribute("aria-expanded")).toBe("false");
 
-      // All Antigravity accounts render directly as grouped rows with a one-click Switch button.
+      // All Antigravity accounts render directly as grouped rows with cached quota bars, per-slot refresh, and one-click Switch.
       expect(content.textContent).toContain("work.alt@gmail.com");
       const siblingRow = content.querySelector<HTMLElement>(
         '[data-harness-id="antigravity"][data-account-slot-id="ag-2"]',
       );
       expect(siblingRow?.dataset.sibling).toBe("true");
+      expect(siblingRow?.textContent).toContain("70%");
+      expect(siblingRow?.textContent).toContain("快照 ·");
+
+      const refreshSlotBtn = content.querySelector<HTMLButtonElement>(
+        '[data-accounts-refresh-harness="antigravity"][data-accounts-refresh-slot="ag-2"]',
+      );
+      expect(refreshSlotBtn).toBeTruthy();
+      refreshSlotBtn!.click();
+      await flushMicrotasks();
+      expect(harnessAuth).toHaveBeenCalledWith({
+        harnessId: "antigravity",
+        action: "status",
+        refresh: true,
+        accountId: "ag-2",
+      });
+
       const switchBtn = content.querySelector<HTMLButtonElement>(
         '[data-accounts-switch-harness="antigravity"][data-accounts-switch-slot="ag-2"]',
       );
       expect(switchBtn?.textContent).toBe("切换");
+
+      // External client conflict (-32089) renders Chinese confirmation banner and retries with force: true.
+      harnessAuth.mockRejectedValueOnce(
+        Object.assign(new Error("External Antigravity client active"), { code: -32089 }),
+      );
       switchBtn!.click();
+      await flushMicrotasks();
+      expect(content.textContent).toContain(
+        host === "legacy"
+          ? "检测到外部 Antigravity CLI 客户端正在活动"
+          : "检测到外部 antigravity 客户端正在活动",
+      );
+      const forceBtn = content.querySelector<HTMLButtonElement>(
+        '[data-accounts-force-action="switchAccount"]',
+      );
+      expect(forceBtn?.textContent).toBe("仍要切换");
+      harnessAuth.mockImplementationOnce(async (params) => {
+        if (params.action === "switchAccount") antigravityActiveId = params.accountId;
+        return {
+          harnessId: "antigravity" as HarnessId,
+          mode: "single-slot",
+          authenticated: true,
+          activeAccountId: antigravityActiveId,
+          accounts: antigravitySlots.map((s) => ({ ...s, active: s.id === antigravityActiveId })),
+          methods: [{ id: "oauth", label: "Google OAuth", primitive: "browser-oauth" }],
+          interruptedTurnCount: 2,
+        };
+      });
+      forceBtn!.click();
       await flushMicrotasks();
 
       expect(harnessAuth).toHaveBeenCalledWith({
         harnessId: "antigravity",
         action: "switchAccount",
         accountId: "ag-2",
+        force: true,
       });
+      expect(content.textContent).toContain("已中断 2 个运行中会话");
 
       // Add account button opens single-column picker with only installed non-external-app agents.
       const addBtn = content.querySelector<HTMLButtonElement>(
@@ -1192,4 +1248,424 @@ describe("Harness Auth client bridge and unified UI", () => {
       controller.abort();
     },
   );
+
+  it("shows cached accounts immediately on reopen/refresh and shows loading instead of empty on cold start", async () => {
+    clearAccountsPageSnapshot(document);
+    const makeDeferred = <T>() => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((r) => {
+        resolve = r;
+      });
+      return { promise, resolve };
+    };
+
+    type CodexList = {
+      version: 2;
+      currentAccountId: string | null;
+      phase: "ready";
+      revision: number;
+      instanceId: string;
+      accounts: Array<{ accountId: string; label: string; email?: string; planType?: string }>;
+    };
+    type CodexUsage = {
+      accountId: string;
+      accountCredits: { usedPercent: number; periodType: "five_hour" };
+      freshness: "live";
+      observedAt: string | null;
+    };
+    type HarnessInspect = {
+      harnessId: HarnessId;
+      harnessName: string;
+      account: { email: string; credits: { usedPercent: number; periodType: "five_hour" } };
+    };
+
+    // 1. Cold start with no cache: pending RPCs show loading hint, never "尚未识别到当前身份".
+    const coldCodex = makeDeferred<CodexList>();
+    const coldUsage = makeDeferred<CodexUsage>();
+    const coldSources = makeDeferred<{
+      sources: Array<{ harnessId: HarnessId; harnessName: string }>;
+    }>();
+    const coldInspect = makeDeferred<HarnessInspect>();
+
+    const firstContent = document.createElement("div");
+    const firstCtrl = new AbortController();
+    const firstPage = createAccountsSettingsPage(rendererSettingsMessages("zh-CN"), () => ({
+      listCodexAccounts: () => coldCodex.promise,
+      inspectCodexAccountUsage: () => coldUsage.promise,
+      listHarnessAccountSources: () => coldSources.promise,
+      inspectHarnessAccount: () => coldInspect.promise,
+    }));
+    const firstCleanup = firstPage.mount({
+      content: firstContent,
+      signal: firstCtrl.signal,
+      runLatest: async (task, handlers) => {
+        try {
+          handlers.success(await task());
+        } catch (error) {
+          handlers.failure(error);
+        }
+      },
+    });
+
+    expect(firstContent.textContent).toContain("正在加载账号信息…");
+    expect(firstContent.textContent).not.toContain("尚未识别到当前身份");
+
+    coldCodex.resolve({
+      version: 2,
+      currentAccountId: "cx-1",
+      phase: "ready",
+      revision: 1,
+      instanceId: "host-1",
+      accounts: [{ accountId: "cx-1", label: "Main", email: "cached-codex@example.com" }],
+    });
+    coldUsage.resolve({
+      accountId: "cx-1",
+      accountCredits: { usedPercent: 20, periodType: "five_hour" },
+      freshness: "live",
+      observedAt: null,
+    });
+    coldSources.resolve({
+      sources: [{ harnessId: "antigravity" as HarnessId, harnessName: "Antigravity CLI" }],
+    });
+    coldInspect.resolve({
+      harnessId: "antigravity" as HarnessId,
+      harnessName: "Antigravity CLI",
+      account: {
+        email: "cached-agy@gmail.com",
+        credits: { usedPercent: 30, periodType: "five_hour" },
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(firstContent.textContent).toContain("cached-codex@example.com");
+      expect(firstContent.textContent).toContain("80%");
+      expect(firstContent.textContent).toContain("cached-agy@gmail.com");
+      expect(firstContent.textContent).toContain("70%");
+    });
+    firstCleanup?.();
+    firstCtrl.abort();
+
+    // 2. Reopen page while all live RPCs are still pending: cached accounts & quotas paint synchronously!
+    const reopenCodex = makeDeferred<CodexList>();
+    const reopenUsage = makeDeferred<CodexUsage>();
+    const reopenSources = makeDeferred<{
+      sources: Array<{ harnessId: HarnessId; harnessName: string }>;
+    }>();
+    const reopenInspect = makeDeferred<HarnessInspect>();
+    const manualUsage = makeDeferred<CodexUsage>();
+    const manualInspect = makeDeferred<HarnessInspect>();
+
+    const secondContent = document.createElement("div");
+    const secondCtrl = new AbortController();
+    let usageCall = 0;
+    let inspectCall = 0;
+    const secondPage = createAccountsSettingsPage(rendererSettingsMessages("zh-CN"), () => ({
+      listCodexAccounts: () => reopenCodex.promise,
+      inspectCodexAccountUsage: () =>
+        ++usageCall === 1 ? reopenUsage.promise : manualUsage.promise,
+      listHarnessAccountSources: () => reopenSources.promise,
+      inspectHarnessAccount: () =>
+        ++inspectCall === 1 ? reopenInspect.promise : manualInspect.promise,
+    }));
+    const secondCleanup = secondPage.mount({
+      content: secondContent,
+      signal: secondCtrl.signal,
+      runLatest: async (task, handlers) => {
+        try {
+          handlers.success(await task());
+        } catch (error) {
+          handlers.failure(error);
+        }
+      },
+    });
+
+    // Synchronously visible before any RPC settles.
+    expect(secondContent.textContent).toContain("cached-codex@example.com");
+    expect(secondContent.textContent).toContain("80%");
+    expect(secondContent.textContent).toContain("cached-agy@gmail.com");
+    expect(secondContent.textContent).toContain("70%");
+    expect(secondContent.textContent).not.toContain("尚未识别到当前身份");
+
+    // Live responses smoothly replace cached values.
+    reopenCodex.resolve({
+      version: 2,
+      currentAccountId: "cx-1",
+      phase: "ready",
+      revision: 1,
+      instanceId: "host-2",
+      accounts: [{ accountId: "cx-1", label: "Main", email: "cached-codex@example.com" }],
+    });
+    reopenUsage.resolve({
+      accountId: "cx-1",
+      accountCredits: { usedPercent: 10, periodType: "five_hour" },
+      freshness: "live",
+      observedAt: null,
+    });
+    reopenSources.resolve({
+      sources: [{ harnessId: "antigravity" as HarnessId, harnessName: "Antigravity CLI" }],
+    });
+    reopenInspect.resolve({
+      harnessId: "antigravity" as HarnessId,
+      harnessName: "Antigravity CLI",
+      account: {
+        email: "cached-agy@gmail.com",
+        credits: { usedPercent: 15, periodType: "five_hour" },
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(secondContent.textContent).toContain("90%");
+      expect(secondContent.textContent).toContain("85%");
+    });
+
+    // 3. Clicking manual refresh keeps existing accounts & quotas visible while refreshing, then updates in place.
+    const refreshBtn = secondContent.querySelector<HTMLButtonElement>(
+      'button[aria-label="刷新额度"]',
+    );
+    expect(refreshBtn).toBeTruthy();
+    refreshBtn!.click();
+    await flushMicrotasks();
+
+    expect(secondContent.textContent).toContain("cached-codex@example.com");
+    expect(secondContent.textContent).toContain("90%");
+    expect(secondContent.textContent).toContain("cached-agy@gmail.com");
+    expect(secondContent.textContent).toContain("85%");
+    expect(secondContent.textContent).not.toContain("尚未识别到当前身份");
+
+    manualUsage.resolve({
+      accountId: "cx-1",
+      accountCredits: { usedPercent: 5, periodType: "five_hour" },
+      freshness: "live",
+      observedAt: null,
+    });
+    manualInspect.resolve({
+      harnessId: "antigravity" as HarnessId,
+      harnessName: "Antigravity CLI",
+      account: {
+        email: "cached-agy@gmail.com",
+        credits: { usedPercent: 40, periodType: "five_hour" },
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(secondContent.textContent).toContain("95%");
+      expect(secondContent.textContent).toContain("60%");
+    });
+
+    clearAccountsPageSnapshot(document);
+    clearPausedAccountProbes(document);
+    secondCleanup?.();
+    secondCtrl.abort();
+  });
+
+  it("pauses and resumes per-account quota probing across Codex, external active Harnesses, and standby slots, and hides disabled Agents", async () => {
+    clearAccountsPageSnapshot(document);
+    clearPausedAccountProbes(document);
+
+    const inspectCodexAccountUsage = vi.fn(async ({ accountId }: { accountId: string }) => ({
+      accountId,
+      accountCredits: { usedPercent: 25, periodType: "five_hour" as const },
+      freshness: "live" as const,
+      observedAt: null,
+    }));
+    const inspectHarnessAccount = vi.fn(async ({ harnessId }: { harnessId: HarnessId }) => ({
+      harnessId,
+      harnessName: harnessId === "antigravity" ? "Antigravity CLI" : "Grok",
+      account: {
+        email: harnessId === "antigravity" ? "active-agy@gmail.com" : "grok@example.com",
+        credits: { usedPercent: 15, periodType: "five_hour" as const },
+      },
+    }));
+    const harnessAuth = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.harnessId === "antigravity") {
+        return {
+          harnessId: "antigravity" as HarnessId,
+          mode: "single-slot",
+          authenticated: true,
+          activeAccountId: "ag-1",
+          accounts: [
+            {
+              id: "ag-1",
+              label: "active-agy@gmail.com",
+              email: "active-agy@gmail.com",
+              authKind: "oauth",
+              active: true,
+            },
+            {
+              id: "ag-2",
+              label: "standby-agy@gmail.com",
+              email: "standby-agy@gmail.com",
+              authKind: "oauth",
+              active: false,
+              cachedCredits: { usedPercent: 40, periodType: "five_hour" },
+              cachedQuotaUpdatedAt: "2026-12-13T10:00:00.000Z",
+            },
+          ],
+          methods: [{ id: "oauth", label: "Google OAuth", primitive: "browser-oauth" }],
+        };
+      }
+      if (params.harnessId === "grok") {
+        return {
+          harnessId: "grok" as HarnessId,
+          mode: "single-slot",
+          authenticated: true,
+          activeAccountId: "gk-1",
+          accounts: [
+            {
+              id: "gk-1",
+              label: "grok@example.com",
+              email: "grok@example.com",
+              authKind: "oauth",
+              active: true,
+            },
+          ],
+          methods: [{ id: "oauth", label: "Grok OAuth", primitive: "browser-oauth" }],
+        };
+      }
+      throw Object.assign(new Error("Unsupported"), { code: -32078 });
+    });
+
+    const content = document.createElement("div");
+    const controller = new AbortController();
+    const page = createAccountsSettingsPage(
+      rendererSettingsMessages("zh-CN"),
+      () => ({
+        listCodexAccounts: async () => ({
+          version: 2 as const,
+          currentAccountId: "cx-1",
+          phase: "ready" as const,
+          revision: 1,
+          instanceId: "host-1",
+          accounts: [
+            { accountId: "cx-1", label: "Main", email: "codex-a@example.com" },
+            { accountId: "cx-2", label: "Alt", email: "codex-b@example.com" },
+          ],
+        }),
+        inspectCodexAccountUsage,
+        listHarnessAccountSources: async () => ({
+          sources: [
+            { harnessId: "antigravity" as HarnessId, harnessName: "Antigravity CLI" },
+            { harnessId: "grok" as HarnessId, harnessName: "Grok" },
+            { harnessId: "deepseek-harness" as HarnessId, harnessName: "DeepSeek Harness" },
+          ],
+        }),
+        inspectHarnessAccount,
+        harnessAuth,
+      }),
+      () => ({
+        snapshot: () => ({
+          adapter: { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+          hosts: [
+            {
+              hostId: "local",
+              active: true,
+              agents: [
+                { agent: "antigravity", availability: "ready", error: null },
+                { agent: "grok", availability: "ready", error: null },
+                { agent: "deepseek-harness", availability: "disabled" as never, error: null },
+              ],
+            },
+          ],
+        }),
+        refresh: async () => undefined,
+        subscribe: () => () => undefined,
+      }),
+    );
+
+    const cleanup = page.mount({
+      content,
+      signal: controller.signal,
+      runLatest: async (task, handlers) => {
+        try {
+          handlers.success(await task());
+        } catch (error) {
+          handlers.failure(error);
+        }
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(content.textContent).toContain("codex-b@example.com");
+      expect(content.textContent).toContain("standby-agy@gmail.com");
+      expect(content.textContent).toContain("grok@example.com");
+    });
+
+    // Disabled agent (deepseek-harness) is never inspected or shown.
+    expect(inspectHarnessAccount).not.toHaveBeenCalledWith(
+      expect.objectContaining({ harnessId: "deepseek-harness" }),
+    );
+    expect(content.textContent).not.toContain("DeepSeek Harness");
+
+    // Pause Codex Alt, Antigravity standby ag-2, and Grok (via overflow menu).
+    const pauseCodexAlt = content.querySelector<HTMLButtonElement>(
+      '[data-accounts-probe-toggle="codex:cx-2"]',
+    );
+    expect(pauseCodexAlt).toBeTruthy();
+    pauseCodexAlt!.click();
+
+    const pauseStandbyAgy = content.querySelector<HTMLButtonElement>(
+      '[data-accounts-probe-toggle="harness:antigravity:slot:ag-2"]',
+    );
+    expect(pauseStandbyAgy).toBeTruthy();
+    pauseStandbyAgy!.click();
+
+    const grokOverflow = content.querySelector<HTMLButtonElement>(
+      '[data-accounts-overflow-trigger="grok"]',
+    );
+    expect(grokOverflow).toBeTruthy();
+    grokOverflow!.click();
+    const grokPauseItem = content.querySelector<HTMLButtonElement>(
+      '[data-accounts-overflow-action="toggle-quota-probe"]',
+    );
+    expect(grokPauseItem?.textContent).toContain("暂停额度探查");
+    grokPauseItem!.click();
+
+    expect(content.textContent).toContain("已暂停探查");
+    // Standby refresh icon is hidden while paused.
+    expect(
+      content.querySelector(
+        '[data-accounts-refresh-harness="antigravity"][data-accounts-refresh-slot="ag-2"]',
+      ),
+    ).toBeNull();
+
+    inspectCodexAccountUsage.mockClear();
+    inspectHarnessAccount.mockClear();
+    harnessAuth.mockClear();
+
+    // Global toolbar refresh skips paused Codex account, paused Grok harness, and passes skipAccountIds for ag-2.
+    const refreshBtn = content.querySelector<HTMLButtonElement>('button[aria-label="刷新额度"]');
+    refreshBtn!.click();
+    await vi.waitFor(() => {
+      expect(inspectCodexAccountUsage).toHaveBeenCalledWith({ accountId: "cx-1" });
+      expect(inspectHarnessAccount).toHaveBeenCalledWith(
+        expect.objectContaining({ harnessId: "antigravity", refresh: true }),
+      );
+      expect(harnessAuth).toHaveBeenCalledWith({
+        harnessId: "antigravity",
+        action: "status",
+        refresh: true,
+        skipAccountIds: ["ag-2"],
+      });
+    });
+    expect(inspectCodexAccountUsage).not.toHaveBeenCalledWith({ accountId: "cx-2" });
+    expect(inspectHarnessAccount).not.toHaveBeenCalledWith(
+      expect.objectContaining({ harnessId: "grok" }),
+    );
+
+    // Resuming Codex Alt triggers a targeted usage refresh immediately.
+    inspectCodexAccountUsage.mockClear();
+    const resumeCodexAlt = content.querySelector<HTMLButtonElement>(
+      '[data-accounts-probe-toggle="codex:cx-2"]',
+    );
+    expect(resumeCodexAlt?.dataset.paused).toBe("true");
+    resumeCodexAlt!.click();
+    await vi.waitFor(() => {
+      expect(inspectCodexAccountUsage).toHaveBeenCalledWith({ accountId: "cx-2" });
+    });
+
+    clearAccountsPageSnapshot(document);
+    clearPausedAccountProbes(document);
+    cleanup?.();
+    controller.abort();
+  });
 });

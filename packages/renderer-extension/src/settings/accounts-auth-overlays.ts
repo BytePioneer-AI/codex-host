@@ -434,6 +434,8 @@ export function openAccountOverflowMenu(options: {
   readonly status: HarnessAuthStatus;
   readonly busy: boolean;
   readonly messages: HarnessAuthMessages;
+  readonly quotaProbePaused?: boolean;
+  readonly onToggleQuotaProbe?: () => void;
   readonly onAddAccount: () => void;
   readonly onRefresh: () => void;
   readonly onRelogin: () => void;
@@ -456,7 +458,7 @@ export function openAccountOverflowMenu(options: {
 
       const addMenuItem = (item: {
         action: string;
-        icon: "add" | "refresh" | "undo" | "trash";
+        icon: "add" | "refresh" | "pause" | "play" | "undo" | "trash";
         label: string;
         danger?: boolean;
         onClick: () => void;
@@ -498,6 +500,14 @@ export function openAccountOverflowMenu(options: {
         label: messages.refresh,
         onClick: options.onRefresh,
       });
+      if (options.onToggleQuotaProbe) {
+        addMenuItem({
+          action: "toggle-quota-probe",
+          icon: options.quotaProbePaused ? "play" : "pause",
+          label: options.quotaProbePaused ? messages.resumeQuotaProbe : messages.pauseQuotaProbe,
+          onClick: options.onToggleQuotaProbe,
+        });
+      }
       if (hasMethods && status.mode === "single-slot") {
         addMenuItem({
           action: "relogin",

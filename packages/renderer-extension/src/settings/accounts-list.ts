@@ -1,4 +1,6 @@
 import type {
+  AccountBalanceSnapshot,
+  AccountCreditsSnapshot,
   CodexAccountSummary,
   HarnessAccountListResult,
   HarnessAuthStatus,
@@ -40,7 +42,17 @@ export interface UnifiedExternalAccountRow {
   readonly canRemove?: boolean;
   readonly showOverflowMenu?: boolean;
   readonly cachedQuotaSummary: string | null;
+  readonly cachedCredits?: AccountCreditsSnapshot;
+  readonly cachedBalance?: AccountBalanceSnapshot;
+  readonly cachedQuotaUpdatedAt?: string;
   readonly importLookupLabel: string;
+}
+
+function formatSnapshotTimestamp(iso: string): string | null {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return null;
+  const pad = (n: number): string => String(n).padStart(2, "0");
+  return `${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 export function accountPlanLabel(planType: CodexAccountSummary["planType"]): string | null {
@@ -125,6 +137,44 @@ export function createAccountsListContainer(
   return { container: root, body, updateDisplay };
 }
 
+function shouldShowProvider(
+  provider: string | null | undefined,
+  agent: string,
+  plan: string | null,
+): provider is string {
+  if (!provider) return false;
+  const p = provider.toLocaleLowerCase();
+  const a = agent.toLocaleLowerCase();
+  if (p === a || a.includes(p)) return false;
+  if (plan && p === plan.toLocaleLowerCase()) return false;
+  return true;
+}
+
+function createActiveBadge(
+  document: Document,
+  messages: RendererSettingsMessages,
+  hint?: string,
+): HTMLElement {
+  const badge = document.createElement("span");
+  badge.className = "settings-account-active";
+  const dot = document.createElement("span");
+  dot.className = "settings-account-active__dot";
+  dot.setAttribute("aria-hidden", "true");
+  badge.append(dot, messages.accountDefaultBadge);
+  if (hint) badge.title = hint;
+  return badge;
+}
+
+function createPlanBadge(document: Document, plan: string, highlighted: boolean): HTMLElement {
+  const el = document.createElement("span");
+  el.className = highlighted
+    ? "settings-account-plan settings-account-plan--highlighted"
+    : "settings-account-plan";
+  el.textContent = plan;
+  el.translate = false;
+  return el;
+}
+
 function createAccountPerson(
   document: Document,
   messages: RendererSettingsMessages,
@@ -136,12 +186,15 @@ function createAccountPerson(
     highlighted?: boolean;
     active?: boolean;
     activeHint?: string;
-    mark: HTMLElement;
+    snapshotLabel?: string | null;
+    quotaPaused?: boolean;
+    mark: HTMLElement | null;
+    hideAgentLabel?: boolean;
     extras?: readonly (HTMLElement | null | undefined)[];
   },
 ): HTMLElement {
   const person = document.createElement("div");
-  person.className = "settings-account-row__person";
+  person.className = input.mark ? "settings-account-row__person" : "settings-account-slot__person";
   const identity = document.createElement("div");
   identity.className = "settings-account-row__identity";
 
@@ -153,8 +206,9 @@ function createAccountPerson(
 
   const metadata = document.createElement("div");
   metadata.className = "settings-account-metadata";
-  const appendMeta = (node: HTMLElement): void => {
-    if (metadata.childElementCount > 0) {
+  let lastWasText = false;
+  const appendTextMeta = (node: HTMLElement): void => {
+    if (lastWasText) {
       const separator = document.createElement("span");
       separator.className = "settings-account-metadata__sep";
       separator.textContent = "·";
@@ -162,43 +216,42 @@ function createAccountPerson(
       metadata.append(separator);
     }
     metadata.append(node);
+    lastWasText = true;
+  };
+  const appendPillMeta = (node: HTMLElement): void => {
+    metadata.append(node);
+    lastWasText = false;
   };
 
-  if (input.name !== input.agent) {
+  if (!input.hideAgentLabel && input.name !== input.agent) {
     const agent = document.createElement("span");
     agent.textContent = input.agent;
     agent.translate = false;
-    appendMeta(agent);
+    appendTextMeta(agent);
   }
   if (input.plan) {
-    const plan = document.createElement("span");
-    plan.className = input.highlighted
-      ? "settings-account-plan settings-account-plan--highlighted"
-      : "settings-account-plan";
-    plan.textContent = input.plan;
-    plan.translate = false;
-    appendMeta(plan);
+    appendPillMeta(createPlanBadge(document, input.plan, Boolean(input.highlighted)));
   }
-  if (
-    input.provider &&
-    input.provider.toLocaleLowerCase() !== input.agent.toLocaleLowerCase() &&
-    input.provider.toLocaleLowerCase() !== (input.plan ?? "").toLocaleLowerCase()
-  ) {
+  if (!input.hideAgentLabel && shouldShowProvider(input.provider, input.agent, input.plan)) {
     const provider = document.createElement("span");
     provider.className = "settings-account-provider";
     provider.textContent = input.provider;
     provider.translate = false;
-    appendMeta(provider);
+    appendTextMeta(provider);
   }
   if (input.active) {
-    const badge = document.createElement("span");
-    badge.className = "settings-account-active";
-    const dot = document.createElement("span");
-    dot.className = "settings-account-active__dot";
-    dot.setAttribute("aria-hidden", "true");
-    badge.append(dot, messages.accountDefaultBadge);
-    if (input.activeHint) badge.title = input.activeHint;
-    metadata.append(badge);
+    appendPillMeta(createActiveBadge(document, messages, input.activeHint));
+  } else if (input.snapshotLabel) {
+    const snap = document.createElement("span");
+    snap.className = "settings-account-snapshot";
+    snap.textContent = input.snapshotLabel;
+    appendTextMeta(snap);
+  }
+  if (input.quotaPaused) {
+    const paused = document.createElement("span");
+    paused.className = "settings-account-paused-badge";
+    paused.textContent = messages.harnessAuth.quotaProbePausedBadge;
+    appendPillMeta(paused);
   }
 
   identity.append(title);
@@ -212,7 +265,8 @@ function createAccountPerson(
     identity.append(extras);
   }
 
-  person.append(input.mark, identity);
+  if (input.mark) person.append(input.mark, identity);
+  else person.append(identity);
   return person;
 }
 
@@ -234,6 +288,61 @@ function renderBalanceReadout(
   return root;
 }
 
+function buildProbeToggleButton(
+  document: Document,
+  messages: RendererSettingsMessages,
+  input: {
+    paused: boolean;
+    shownName: string;
+    probeKey: string;
+    disabled?: boolean;
+    onToggle: () => void;
+  },
+): HTMLButtonElement {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "settings-account-probe-btn";
+  btn.dataset.accountsProbeToggle = input.probeKey;
+  btn.dataset.paused = String(input.paused);
+  btn.setAttribute("aria-pressed", String(input.paused));
+  const label = input.paused
+    ? messages.harnessAuth.resumeQuotaProbe
+    : messages.harnessAuth.pauseQuotaProbe;
+  btn.title = label;
+  btn.setAttribute("aria-label", `${label}: ${input.shownName}`);
+  btn.disabled = Boolean(input.disabled);
+  btn.append(createRendererSettingsIcon(input.paused ? "play" : "pause", 13));
+  btn.addEventListener("click", () => {
+    input.onToggle();
+  });
+  return btn;
+}
+
+function buildPausedQuotaPlaceholder(
+  document: Document,
+  messages: RendererSettingsMessages,
+  onResume?: () => void,
+): HTMLElement {
+  const quota = document.createElement("div");
+  quota.className = "settings-account-quotas";
+  quota.dataset.state = "paused";
+  const note = document.createElement("span");
+  note.className = "settings-account-usage__message";
+  note.textContent = messages.harnessAuth.quotaProbePausedMessage;
+  quota.append(note);
+  if (onResume) {
+    const resumeBtn = document.createElement("button");
+    resumeBtn.type = "button";
+    resumeBtn.className = "settings-account-resume-btn";
+    resumeBtn.textContent = messages.harnessAuth.resumeAction;
+    resumeBtn.addEventListener("click", () => {
+      onResume();
+    });
+    quota.append(resumeBtn);
+  }
+  return quota;
+}
+
 export function renderCodexAccountRow(
   document: Document,
   account: CodexAccountSummary,
@@ -247,12 +356,16 @@ export function renderCodexAccountRow(
     onResetExpanded: (open: boolean) => void;
     importAction?: HTMLElement | null;
     hideEmails?: boolean;
+    quotaProbePaused?: boolean;
+    probeKey?: string;
+    onToggleQuotaProbe?: () => void;
   },
 ): HTMLElement {
   const row = document.createElement("article");
   row.className = "settings-account-row";
   row.dataset.accountId = account.accountId;
   row.dataset.accountFocus = `${account.accountId}:row`;
+  if (input.quotaProbePaused) row.dataset.quotaPaused = "true";
   row.tabIndex = -1;
   const name = accountDisplayText(codexAccountDisplayName(account).full, input.hideEmails === true);
   row.setAttribute("aria-label", name);
@@ -264,7 +377,7 @@ export function renderCodexAccountRow(
   mark.className = "settings-harness-account__logo";
   mark.dataset.agent = "codex";
   mark.setAttribute("aria-hidden", "true");
-  mark.append(createRendererAgentIcon("codex", 24, document));
+  mark.append(createRendererAgentIcon("codex", 20, document));
 
   const reset =
     input.usage?.status === "ready"
@@ -278,25 +391,40 @@ export function renderCodexAccountRow(
     highlighted: account.planType === "pro" || account.planType === "prolite",
     active: input.current,
     activeHint: messages.accountDefaultHint,
+    quotaPaused: Boolean(input.quotaProbePaused),
     mark,
     extras: [reset?.summary, input.importAction],
   });
 
   // Codex Pro 20x exposes extra model-scoped limits; show its generic weekly allowance here.
-  const quota = renderAccountUsageGrid(
-    document,
-    input.usage,
-    messages,
-    input.display,
-    input.onRetry,
-    account.planType === "pro" ? "weekly-only" : "all",
-  );
+  const quota =
+    input.quotaProbePaused && input.usage?.status !== "ready"
+      ? buildPausedQuotaPlaceholder(document, messages, input.onToggleQuotaProbe)
+      : renderAccountUsageGrid(
+          document,
+          input.usage,
+          messages,
+          input.display,
+          input.onRetry,
+          account.planType === "pro" ? "weekly-only" : "all",
+        );
 
-  const actionsSpacer = document.createElement("div");
-  actionsSpacer.className = "settings-account-row__actions";
-  actionsSpacer.setAttribute("aria-hidden", "true");
+  const actions = document.createElement("div");
+  actions.className = "settings-account-row__actions";
+  if (input.onToggleQuotaProbe && input.probeKey) {
+    actions.append(
+      buildProbeToggleButton(document, messages, {
+        paused: Boolean(input.quotaProbePaused),
+        shownName: name,
+        probeKey: input.probeKey,
+        onToggle: input.onToggleQuotaProbe,
+      }),
+    );
+  } else {
+    actions.setAttribute("aria-hidden", "true");
+  }
 
-  grid.append(person, quota, actionsSpacer);
+  grid.append(person, quota, actions);
   row.append(grid);
 
   if (reset) {
@@ -319,6 +447,220 @@ export function renderCodexAccountRow(
   return row;
 }
 
+function buildExternalQuotaElement(
+  document: Document,
+  item: UnifiedExternalAccountRow,
+  messages: RendererSettingsMessages,
+  display: AccountUsageDisplay,
+  options?: { quotaProbePaused?: boolean; onResume?: () => void },
+): HTMLElement {
+  if (item.telemetry?.credits) {
+    return renderAccountUsageGrid(
+      document,
+      { status: "ready", credits: item.telemetry.credits, freshness: "live", observedAt: null },
+      messages,
+      display,
+      () => undefined,
+    );
+  }
+  if (item.telemetry?.balance) {
+    const quota = document.createElement("div");
+    quota.className = "settings-account-quotas";
+    quota.dataset.state = "balance";
+    quota.append(renderBalanceReadout(document, messages, item.telemetry.balance));
+    return quota;
+  }
+  if (item.cachedCredits) {
+    const quota = renderAccountUsageGrid(
+      document,
+      {
+        status: "ready",
+        credits: item.cachedCredits,
+        freshness: "cached",
+        observedAt: item.cachedQuotaUpdatedAt ?? null,
+      },
+      messages,
+      display,
+      () => undefined,
+    );
+    quota.dataset.freshness = "cached";
+    return quota;
+  }
+  if (item.cachedBalance) {
+    const quota = document.createElement("div");
+    quota.className = "settings-account-quotas";
+    quota.dataset.state = "balance";
+    quota.dataset.freshness = "cached";
+    quota.append(renderBalanceReadout(document, messages, item.cachedBalance));
+    return quota;
+  }
+  if (options?.quotaProbePaused) {
+    return buildPausedQuotaPlaceholder(document, messages, options.onResume);
+  }
+  const quota = document.createElement("div");
+  quota.className = "settings-account-quotas";
+  quota.dataset.state = item.isSecondarySlot && !item.isCurrent ? "standby" : "connected";
+  const note = document.createElement("span");
+  note.className = "settings-account-usage__message";
+  note.textContent =
+    item.cachedQuotaSummary ??
+    (item.authStatus?.mode === "single-slot" && !item.isCurrent
+      ? messages.harnessAuth.standbyAccount
+      : messages.harnessAuth.connectedNoQuota);
+  quota.append(note);
+  return quota;
+}
+
+function buildSlotControls(
+  document: Document,
+  item: UnifiedExternalAccountRow,
+  shownName: string,
+  messages: RendererSettingsMessages,
+  input: {
+    busy: boolean;
+    quotaProbePaused?: boolean;
+    onRefreshAccount?: (accountId: string) => void;
+    onSwitchAccount?: (accountId: string) => void;
+    onRemoveAccount?: (accountId: string) => void;
+  },
+): HTMLElement | null {
+  const authStatus = item.authStatus;
+  const accountId = item.accountId;
+  if (!authStatus || authStatus.mode === "external-app" || !accountId) return null;
+
+  const showRefresh = Boolean(
+    !input.quotaProbePaused &&
+    item.isSecondarySlot &&
+    authStatus.mode === "single-slot" &&
+    input.onRefreshAccount,
+  );
+  const showSwitch = Boolean(item.canSwitch && input.onSwitchAccount);
+  const showRemove = Boolean(
+    item.canRemove &&
+    input.onRemoveAccount &&
+    (item.isSecondarySlot || authStatus.mode === "coexistence"),
+  );
+  if (!showRefresh && !showSwitch && !showRemove) return null;
+
+  const controls = document.createElement("div");
+  controls.className = "settings-account-slot__controls";
+
+  const draw = (confirmingRemove: boolean): void => {
+    controls.replaceChildren();
+    if (confirmingRemove && showRemove) {
+      const confirmBtn = document.createElement("button");
+      confirmBtn.type = "button";
+      confirmBtn.className = "settings-account-inline-danger";
+      confirmBtn.dataset.accountsRemoveConfirm = accountId;
+      confirmBtn.textContent = messages.harnessAuth.confirmRemove;
+      confirmBtn.disabled = input.busy;
+      confirmBtn.addEventListener("click", () => {
+        input.onRemoveAccount?.(accountId);
+      });
+
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "settings-account-inline-cancel";
+      cancelBtn.textContent = messages.harnessAuth.cancel;
+      cancelBtn.disabled = input.busy;
+      cancelBtn.addEventListener("click", () => {
+        draw(false);
+      });
+      controls.append(confirmBtn, cancelBtn);
+      return;
+    }
+
+    if (showSwitch) {
+      const switchBtn = document.createElement("button");
+      switchBtn.type = "button";
+      switchBtn.className = "settings-account-switch-btn";
+      switchBtn.dataset.accountsSwitchHarness = item.harnessId;
+      switchBtn.dataset.accountsSwitchSlot = accountId;
+      switchBtn.dataset.accountFocus = `harness:${item.key}:switch`;
+      switchBtn.textContent = input.busy
+        ? messages.harnessAuth.switching
+        : messages.harnessAuth.switchAction;
+      switchBtn.disabled = input.busy;
+      switchBtn.addEventListener("click", () => {
+        input.onSwitchAccount?.(accountId);
+      });
+      controls.append(switchBtn);
+    }
+
+    if (showRefresh) {
+      const refreshBtn = document.createElement("button");
+      refreshBtn.type = "button";
+      refreshBtn.className = "settings-account-refresh-slot-btn";
+      refreshBtn.dataset.accountsRefreshHarness = item.harnessId;
+      refreshBtn.dataset.accountsRefreshSlot = accountId;
+      refreshBtn.dataset.accountFocus = `harness:${item.key}:refresh`;
+      refreshBtn.dataset.loading = String(input.busy);
+      refreshBtn.title = messages.harnessAuth.refreshQuota;
+      refreshBtn.setAttribute("aria-label", `${messages.harnessAuth.refreshQuota}: ${shownName}`);
+      refreshBtn.disabled = input.busy;
+      refreshBtn.append(createRendererSettingsIcon("refresh", 13));
+      refreshBtn.addEventListener("click", () => {
+        input.onRefreshAccount?.(accountId);
+      });
+      controls.append(refreshBtn);
+    }
+
+    if (showRemove) {
+      const removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.className = "settings-account-remove-btn";
+      removeBtn.dataset.accountsRemoveSlot = accountId;
+      removeBtn.dataset.accountFocus = `harness:${item.key}:remove`;
+      removeBtn.title = messages.harnessAuth.removeAccount;
+      removeBtn.setAttribute("aria-label", `${messages.harnessAuth.removeAccount}: ${shownName}`);
+      removeBtn.disabled = input.busy;
+      removeBtn.append(createRendererSettingsIcon("trash", 13));
+      removeBtn.addEventListener("click", () => {
+        draw(true);
+      });
+      controls.append(removeBtn);
+    }
+  };
+
+  draw(false);
+  return controls;
+}
+
+function buildOverflowButton(
+  document: Document,
+  item: UnifiedExternalAccountRow,
+  messages: RendererSettingsMessages,
+  busy: boolean,
+  onOpenOverflow: (anchor: HTMLButtonElement) => void,
+): HTMLButtonElement {
+  const moreBtn = document.createElement("button");
+  moreBtn.type = "button";
+  moreBtn.className = "settings-account-more";
+  moreBtn.dataset.accountsOverflowTrigger = item.harnessId;
+  moreBtn.dataset.accountFocus = `harness:${item.key}:more`;
+  moreBtn.title = messages.harnessAuth.moreActions;
+  moreBtn.setAttribute("aria-label", `${item.harnessName} · ${messages.harnessAuth.moreActions}`);
+  moreBtn.setAttribute("aria-haspopup", "menu");
+  moreBtn.setAttribute("aria-expanded", "false");
+  moreBtn.disabled = busy;
+  moreBtn.append(createRendererSettingsIcon("ellipsis", 15));
+  moreBtn.addEventListener("click", () => {
+    onOpenOverflow(moreBtn);
+  });
+  return moreBtn;
+}
+
+function resolveSnapshotLabel(
+  item: UnifiedExternalAccountRow,
+  messages: RendererSettingsMessages,
+): string | null {
+  if (item.telemetry?.credits || item.telemetry?.balance) return null;
+  if ((!item.cachedCredits && !item.cachedBalance) || !item.cachedQuotaUpdatedAt) return null;
+  const formatted = formatSnapshotTimestamp(item.cachedQuotaUpdatedAt);
+  if (!formatted) return null;
+  return messages.harnessAuth.quotaSnapshotAt.replace("{time}", formatted);
+}
+
 export function renderExternalAccountRow(
   document: Document,
   item: UnifiedExternalAccountRow,
@@ -328,17 +670,26 @@ export function renderExternalAccountRow(
     hideEmails: boolean;
     busy: boolean;
     isSibling?: boolean;
+    grouped?: boolean;
+    quotaProbePaused?: boolean;
+    probeKey?: string;
     importAction?: HTMLElement | null;
+    onRefreshAccount?: (accountId: string) => void;
     onSwitchAccount?: (accountId: string) => void;
     onRemoveAccount?: (accountId: string) => void;
+    onToggleQuotaProbe?: () => void;
     onOpenOverflow?: (anchor: HTMLButtonElement) => void;
   },
 ): HTMLElement {
   const row = document.createElement("article");
-  row.className = "settings-account-row";
+  row.className = input.grouped
+    ? "settings-account-row settings-account-slot"
+    : "settings-account-row";
   row.dataset.harnessId = item.harnessId;
   if (item.accountId) row.dataset.accountSlotId = item.accountId;
   if (input.isSibling) row.dataset.sibling = "true";
+  if (input.grouped && item.isCurrent) row.dataset.active = "true";
+  if (input.quotaProbePaused) row.dataset.quotaPaused = "true";
   row.dataset.accountFocus = `harness:${item.key}:row`;
   row.tabIndex = -1;
 
@@ -348,20 +699,38 @@ export function renderExternalAccountRow(
   const grid = document.createElement("div");
   grid.className = "settings-account-row__grid";
 
-  const logo = document.createElement("div");
-  if (input.isSibling) {
-    logo.className = "settings-harness-account__sibling-mark";
-    logo.setAttribute("aria-hidden", "true");
-    const node = document.createElement("span");
-    node.className = "settings-harness-account__sibling-dot";
-    logo.append(node);
-  } else {
+  let logo: HTMLElement | null = null;
+  if (!input.grouped) {
+    logo = document.createElement("div");
     logo.className = "settings-harness-account__logo";
     logo.setAttribute("aria-hidden", "true");
-    logo.append(createRendererAgentIcon(item.harnessId, 24, document, item.plugin));
+    logo.append(createRendererAgentIcon(item.harnessId, 20, document, item.plugin));
   }
 
   const highlightedPlan = Boolean(item.plan && /\b(pro|ultra|max|enterprise)\b/iu.test(item.plan));
+  const slotControls = buildSlotControls(document, item, shownName, messages, input);
+
+  const authStatus = item.authStatus;
+  const hasOverflow = Boolean(
+    !input.grouped &&
+    authStatus &&
+    authStatus.mode !== "external-app" &&
+    item.showOverflowMenu !== false &&
+    input.onOpenOverflow,
+  );
+  const hasQuotaReadout = Boolean(
+    item.telemetry?.credits || item.telemetry?.balance || item.cachedCredits || item.cachedBalance,
+  );
+  let inlineResume: HTMLButtonElement | null = null;
+  if (hasOverflow && input.quotaProbePaused && hasQuotaReadout && input.onToggleQuotaProbe) {
+    inlineResume = document.createElement("button");
+    inlineResume.type = "button";
+    inlineResume.className = "settings-account-resume-btn";
+    inlineResume.textContent = messages.harnessAuth.resumeQuotaProbe;
+    inlineResume.addEventListener("click", () => {
+      input.onToggleQuotaProbe?.();
+    });
+  }
 
   const person = createAccountPerson(document, messages, {
     name: shownName,
@@ -370,127 +739,141 @@ export function renderExternalAccountRow(
     provider: item.provider,
     highlighted: highlightedPlan,
     active: item.isCurrent,
+    snapshotLabel: resolveSnapshotLabel(item, messages),
+    quotaPaused: Boolean(input.quotaProbePaused),
     mark: logo,
-    extras: [input.importAction],
+    hideAgentLabel: Boolean(input.grouped),
+    extras: [input.importAction, slotControls, inlineResume],
   });
 
-  let quota: HTMLElement;
-  if (item.telemetry?.credits) {
-    quota = renderAccountUsageGrid(
-      document,
-      { status: "ready", credits: item.telemetry.credits, freshness: "live", observedAt: null },
-      messages,
-      input.display,
-      () => undefined,
-    );
-  } else if (item.telemetry?.balance) {
-    quota = document.createElement("div");
-    quota.className = "settings-account-quotas";
-    quota.dataset.state = "balance";
-    quota.append(renderBalanceReadout(document, messages, item.telemetry.balance));
-  } else {
-    quota = document.createElement("div");
-    quota.className = "settings-account-quotas";
-    quota.dataset.state = item.isSecondarySlot && !item.isCurrent ? "standby" : "connected";
-    const note = document.createElement("span");
-    note.className = "settings-account-usage__message";
-    note.textContent =
-      item.cachedQuotaSummary ??
-      (item.authStatus?.mode === "single-slot" && !item.isCurrent
-        ? messages.harnessAuth.standbyAccount
-        : messages.harnessAuth.connectedNoQuota);
-    quota.append(note);
-  }
+  const quota = buildExternalQuotaElement(document, item, messages, input.display, {
+    quotaProbePaused: Boolean(input.quotaProbePaused),
+    ...(input.onToggleQuotaProbe ? { onResume: input.onToggleQuotaProbe } : {}),
+  });
 
   const actions = document.createElement("div");
   actions.className = "settings-account-row__actions";
-
-  const authStatus = item.authStatus;
-  if (authStatus && authStatus.mode !== "external-app") {
-    const accountId = item.accountId;
-    const renderActions = (confirmingRemove: boolean): void => {
-      actions.replaceChildren();
-      if (confirmingRemove && accountId && item.canRemove && input.onRemoveAccount) {
-        const confirmBtn = document.createElement("button");
-        confirmBtn.type = "button";
-        confirmBtn.className = "settings-account-inline-danger";
-        confirmBtn.dataset.accountsRemoveConfirm = accountId;
-        confirmBtn.textContent = messages.harnessAuth.confirmRemove;
-        confirmBtn.disabled = input.busy;
-        confirmBtn.addEventListener("click", () => {
-          input.onRemoveAccount?.(accountId);
-        });
-
-        const cancelBtn = document.createElement("button");
-        cancelBtn.type = "button";
-        cancelBtn.className = "settings-account-inline-cancel";
-        cancelBtn.textContent = messages.harnessAuth.cancel;
-        cancelBtn.disabled = input.busy;
-        cancelBtn.addEventListener("click", () => {
-          renderActions(false);
-        });
-        actions.append(confirmBtn, cancelBtn);
-        return;
-      }
-
-      if (accountId && item.canSwitch && input.onSwitchAccount) {
-        const switchBtn = document.createElement("button");
-        switchBtn.type = "button";
-        switchBtn.className = "settings-account-switch-btn";
-        switchBtn.dataset.accountsSwitchHarness = item.harnessId;
-        switchBtn.dataset.accountsSwitchSlot = accountId;
-        switchBtn.dataset.accountFocus = `harness:${item.key}:switch`;
-        switchBtn.textContent = input.busy
-          ? messages.harnessAuth.switching
-          : messages.harnessAuth.switchAction;
-        switchBtn.disabled = input.busy;
-        switchBtn.addEventListener("click", () => {
-          input.onSwitchAccount?.(accountId);
-        });
-        actions.append(switchBtn);
-      }
-
-      if (accountId && item.canRemove && input.onRemoveAccount && item.isSecondarySlot) {
-        const removeBtn = document.createElement("button");
-        removeBtn.type = "button";
-        removeBtn.className = "settings-account-remove-btn";
-        removeBtn.dataset.accountsRemoveSlot = accountId;
-        removeBtn.dataset.accountFocus = `harness:${item.key}:remove`;
-        removeBtn.title = messages.harnessAuth.removeAccount;
-        removeBtn.setAttribute("aria-label", `${messages.harnessAuth.removeAccount}: ${shownName}`);
-        removeBtn.disabled = input.busy;
-        removeBtn.append(createRendererSettingsIcon("trash", 14));
-        removeBtn.addEventListener("click", () => {
-          renderActions(true);
-        });
-        actions.append(removeBtn);
-      }
-
-      if (item.showOverflowMenu !== false && input.onOpenOverflow) {
-        const moreBtn = document.createElement("button");
-        moreBtn.type = "button";
-        moreBtn.className = "settings-account-more";
-        moreBtn.dataset.accountsOverflowTrigger = item.harnessId;
-        moreBtn.dataset.accountFocus = `harness:${item.key}:more`;
-        moreBtn.title = messages.harnessAuth.moreActions;
-        moreBtn.setAttribute(
-          "aria-label",
-          `${item.harnessName} · ${messages.harnessAuth.moreActions}`,
-        );
-        moreBtn.setAttribute("aria-haspopup", "menu");
-        moreBtn.setAttribute("aria-expanded", "false");
-        moreBtn.disabled = input.busy;
-        moreBtn.append(createRendererSettingsIcon("ellipsis", 15));
-        moreBtn.addEventListener("click", () => {
-          input.onOpenOverflow?.(moreBtn);
-        });
-        actions.append(moreBtn);
-      }
-    };
-    renderActions(false);
+  if (hasOverflow && input.onOpenOverflow) {
+    actions.append(buildOverflowButton(document, item, messages, input.busy, input.onOpenOverflow));
+  } else if (input.onToggleQuotaProbe && input.probeKey) {
+    actions.append(
+      buildProbeToggleButton(document, messages, {
+        paused: Boolean(input.quotaProbePaused),
+        shownName,
+        probeKey: input.probeKey,
+        disabled: input.busy,
+        onToggle: input.onToggleQuotaProbe,
+      }),
+    );
+  } else {
+    actions.setAttribute("aria-hidden", "true");
   }
 
   grid.append(person, quota, actions);
   row.append(grid);
   return row;
+}
+
+export function renderExternalAccountGroup(
+  document: Document,
+  items: readonly UnifiedExternalAccountRow[],
+  messages: RendererSettingsMessages,
+  input: {
+    display: AccountUsageDisplay;
+    hideEmails: boolean;
+    busy: boolean;
+    importActionFor?: (item: UnifiedExternalAccountRow, index: number) => HTMLElement | null;
+    isQuotaProbePaused?: (item: UnifiedExternalAccountRow) => boolean;
+    probeKeyFor?: (item: UnifiedExternalAccountRow) => string;
+    onToggleQuotaProbe?: (item: UnifiedExternalAccountRow) => void;
+    onRefreshAccount?: (accountId: string) => void;
+    onSwitchAccount?: (accountId: string) => void;
+    onRemoveAccount?: (accountId: string) => void;
+    onOpenOverflow?: (anchor: HTMLButtonElement) => void;
+  },
+): HTMLElement {
+  const lead = items[0]!;
+  const group = document.createElement("section");
+  group.className = "settings-account-group";
+  group.dataset.harnessGroup = lead.harnessId;
+  group.setAttribute("aria-label", lead.harnessName);
+
+  const head = document.createElement("div");
+  head.className = "settings-account-group__head";
+
+  const identity = document.createElement("div");
+  identity.className = "settings-account-group__identity";
+
+  const logo = document.createElement("div");
+  logo.className = "settings-harness-account__logo";
+  logo.setAttribute("aria-hidden", "true");
+  logo.append(createRendererAgentIcon(lead.harnessId, 20, document, lead.plugin));
+
+  const titleWrap = document.createElement("div");
+  titleWrap.className = "settings-account-group__title";
+  const nameEl = document.createElement("strong");
+  nameEl.className = "settings-account-group__name";
+  nameEl.textContent = lead.harnessName;
+  nameEl.translate = false;
+  titleWrap.append(nameEl);
+
+  const sharedProvider = items.find((entry) =>
+    shouldShowProvider(entry.provider, lead.harnessName, null),
+  )?.provider;
+  if (sharedProvider) {
+    const providerEl = document.createElement("span");
+    providerEl.className = "settings-account-group__provider";
+    providerEl.textContent = sharedProvider;
+    providerEl.translate = false;
+    titleWrap.append(providerEl);
+  }
+
+  const countEl = document.createElement("span");
+  countEl.className = "settings-account-group__count";
+  countEl.textContent = messages.harnessAuth.accountsCountBadge.replace(
+    "{count}",
+    String(items.length),
+  );
+  titleWrap.append(countEl);
+
+  identity.append(logo, titleWrap);
+
+  const actions = document.createElement("div");
+  actions.className = "settings-account-row__actions";
+  const authStatus = lead.authStatus;
+  if (authStatus && authStatus.mode !== "external-app" && input.onOpenOverflow) {
+    actions.append(buildOverflowButton(document, lead, messages, input.busy, input.onOpenOverflow));
+  } else {
+    actions.setAttribute("aria-hidden", "true");
+  }
+
+  head.append(identity, actions);
+
+  const slots = document.createElement("div");
+  slots.className = "settings-account-group__slots";
+
+  items.forEach((item, index) => {
+    const probeKey = input.probeKeyFor?.(item);
+    slots.append(
+      renderExternalAccountRow(document, item, messages, {
+        display: input.display,
+        hideEmails: input.hideEmails,
+        busy: input.busy,
+        isSibling: index > 0,
+        grouped: true,
+        quotaProbePaused: input.isQuotaProbePaused?.(item) ?? false,
+        ...(probeKey ? { probeKey } : {}),
+        ...(input.onToggleQuotaProbe
+          ? { onToggleQuotaProbe: () => input.onToggleQuotaProbe?.(item) }
+          : {}),
+        importAction: input.importActionFor?.(item, index) ?? null,
+        ...(input.onRefreshAccount ? { onRefreshAccount: input.onRefreshAccount } : {}),
+        ...(input.onSwitchAccount ? { onSwitchAccount: input.onSwitchAccount } : {}),
+        ...(input.onRemoveAccount ? { onRemoveAccount: input.onRemoveAccount } : {}),
+      }),
+    );
+  });
+
+  group.append(head, slots);
+  return group;
 }

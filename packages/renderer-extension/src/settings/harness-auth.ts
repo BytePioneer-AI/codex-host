@@ -1,12 +1,13 @@
-import type {
-  HarnessAuthAccount,
-  HarnessAuthActiveLogin,
-  HarnessAuthField,
-  HarnessAuthMethod,
-  HarnessAuthParams,
-  HarnessAuthStatus,
-  HarnessId,
-  HarnessPluginDescriptor,
+import {
+  HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE,
+  type HarnessAuthAccount,
+  type HarnessAuthActiveLogin,
+  type HarnessAuthField,
+  type HarnessAuthMethod,
+  type HarnessAuthParams,
+  type HarnessAuthStatus,
+  type HarnessId,
+  type HarnessPluginDescriptor,
 } from "@codexhost/shared-contracts";
 
 import { createRendererAgentIcon } from "../renderer-agent-icon.js";
@@ -122,6 +123,17 @@ export function isHarnessAuthUnavailableError(error: unknown): boolean {
   if (typeof record.error === "object" && record.error !== null && "code" in record.error) {
     const nested = (record.error as { code?: unknown }).code;
     if (nested === -32078 || nested === -32601) return true;
+  }
+  return false;
+}
+
+export function isHarnessAuthExternalConflictError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const record = error as { code?: unknown; jsonRpcCode?: unknown; error?: unknown };
+  const code = record.code ?? record.jsonRpcCode;
+  if (code === HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE) return true;
+  if (typeof record.error === "object" && record.error !== null && "code" in record.error) {
+    return (record.error as { code?: unknown }).code === HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE;
   }
   return false;
 }

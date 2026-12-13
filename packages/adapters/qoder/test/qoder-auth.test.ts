@@ -176,14 +176,15 @@ describe("QoderAdapter auth (global & cn)", () => {
 
     // Simulate login success
     processes[0]!.emit("exit", 0, null);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    const completed = await adapter.auth.handle({
-      harnessId,
-      action: "loginStatus",
-      loginId: started.activeLogin!.loginId,
+    await vi.waitFor(async () => {
+      const completed = await adapter.auth.handle({
+        harnessId,
+        action: "loginStatus",
+        loginId: started.activeLogin!.loginId,
+      });
+      expect(completed.activeLogin?.state).toBe("succeeded");
+      expect(completed.activeAccountId).toBe("native-oauth");
     });
-    expect(completed.activeLogin?.state).toBe("succeeded");
-    expect(completed.activeAccountId).toBe("native-oauth");
 
     // Active OAuth slot suppresses PAT env so SDK uses qodercliAuth().
     await adapter.inspect({ cwd: root });
@@ -260,13 +261,14 @@ describe("QoderAdapter auth (global & cn)", () => {
       methodId: QODER_OAUTH_METHOD_ID,
     });
     processes[0]!.emit("exit", 0, null);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    const oauthDone = await auth.handle({
-      harnessId,
-      action: "loginStatus",
-      loginId: oauthStart.activeLogin!.loginId,
+    await vi.waitFor(async () => {
+      const oauthDone = await auth.handle({
+        harnessId,
+        action: "loginStatus",
+        loginId: oauthStart.activeLogin!.loginId,
+      });
+      expect(oauthDone.activeAccountId).toBe("native-oauth");
     });
-    expect(oauthDone.activeAccountId).toBe("native-oauth");
 
     const afterLogout = await auth.handle({ harnessId, action: "logout" });
     expect(logoutCalls).toEqual([{ executable: "/fake/qodercli", args: ["logout"] }]);
@@ -279,8 +281,9 @@ describe("QoderAdapter auth (global & cn)", () => {
       methodId: QODER_OAUTH_METHOD_ID,
     });
     const hangingProc = processes[1]!;
-    await new Promise((resolve) => setTimeout(resolve, 80));
-    expect(hangingProc.signals).toEqual(["SIGTERM", "SIGKILL"]);
+    await vi.waitFor(() => {
+      expect(hangingProc.signals).toEqual(["SIGTERM", "SIGKILL"]);
+    });
 
     const polled = await auth.handle({
       harnessId,

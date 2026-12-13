@@ -82,7 +82,9 @@ node tools/feature-loop-preflight.mjs
    - 基于最新 `origin/main` 建分支与目录：`git worktree add -b feat/issue-<n>-<slug> /tmp/feat-issue-<n>-<slug> origin/main`；
    - 用 APFS 克隆隔离三处 `node_modules`（严禁直接 symlink 根 `node_modules`）：根 `node_modules`、`packages/host-runtime/node_modules`、`apps/web-ui/node_modules`（如有），并按 `codexhost-repo-loop` 规范确保 workspace 软链指向当前 worktree；
    - 涉及 Rust 时分配独立 `CARGO_TARGET_DIR=/tmp/codexhost-feat-target-<n>` 与 `RUSTUP_TOOLCHAIN=1.97.1`。
-3. **委派开发子会话**（`$CODEXHOST_CLI_PATH delegate start --harness <antigravity|codex> --watch true`）：
+3. **委派开发子会话**（默认原生 `--harness antigravity --watch true`；本机已安装对应专业角色时按工种可选增强，未安装则回退原生）：
+   - 纯后端/协议/并发/持久化/测试重构需求可选 `--role core-engineer`；需独立设计的新 UI/重度视觉交互可选 `--role frontend-designer`（普通 UI/全栈小改直接原生 `antigravity` 即可）；**不把外部深网调研角色强塞进常规预研**；
+   - 完工后可在第 5.1 节提 PR 前可选追加一棒 `--role reviewer` 做高信噪比 P0–P3 与反过度实现独立验货（若角色默认 Harness 不可用可显式覆盖 `--harness` / `--model`）；
    - 提示词必须显式写入：
      - Issue 编号、背景与用户批准的 **`Approved Scope`** 与 **`Non-Goals`**（强调严禁过度实现、严禁擅自加新开关/配置/顺手重构无关代码）；
      - 必读 `AGENTS.md`、`LESSONS.md`，涉及 UI 必读 `DESIGN.md` 与 `codexhost-isolated-testing`；

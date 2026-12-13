@@ -123,16 +123,23 @@ it("preserves partial catalog warnings and admits native Codex default review wi
   state.catalog = harnessCommandCatalogSchema.parse({
     commands: [
       { id: "compact", invocation: "/compact", label: "Compact", argumentMode: "none" },
+      { id: "hermes.compress", invocation: "/compress", label: "/compress", argumentMode: "text" },
       { id: "review", invocation: "/review", label: "Review", argumentMode: "none" },
     ],
     source: "live",
     warnings: ["Skills unavailable"],
   });
   assert.deepEqual(await inspect(), { ok: true, value: state.catalog });
+  assert.equal((await execute("hermes.compress")).ok, true);
   assert.equal((await execute("review")).ok, true);
   assert.deepEqual(
-    host.requests.find((r) => r.method === "codexhost/thread/command/execute")?.params,
-    { threadId: thread.id, commandId: "review" },
+    host.requests
+      .filter((r) => r.method === "codexhost/thread/command/execute")
+      .map((r) => r.params),
+    [
+      { threadId: thread.id, commandId: "hermes.compress" },
+      { threadId: thread.id, commandId: "review" },
+    ],
   );
   assert.equal(
     host.requests.some((r) => r.method === "turn/start"),

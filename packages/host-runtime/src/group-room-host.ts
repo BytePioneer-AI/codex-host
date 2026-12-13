@@ -29,6 +29,8 @@ import {
   type GroupsAddMemberParams,
   type GroupsCancelWakeParams,
   type GroupsCancelWakeResult,
+  type GroupsCompactMemberParams,
+  type GroupsCompactMemberResult,
   type GroupsCreateMemberThreadParams,
   type GroupsCreateMemberThreadResult,
   type GroupsCreateParams,
@@ -37,6 +39,8 @@ import {
   type GroupsInspectCwdResult,
   type GroupsInspectMemberConfigParams,
   type GroupsInspectMemberConfigResult,
+  type GroupsInspectUsageParams,
+  type GroupsInspectUsageResult,
   type GroupsPostMessageParams,
   type GroupsReadMemoryParams,
   type GroupsReadMemoryResult,
@@ -81,6 +85,11 @@ import {
   type GroupMemberConfigAccess,
   type InspectedGroupMemberThread,
 } from "./group-member-config.js";
+import {
+  compactGroupMember,
+  inspectGroupMembersUsage,
+  type GroupMemberUsageAccess,
+} from "./group-member-usage.js";
 import { canonicalizeAgentGroupMentions, parseGroupMentions } from "./group-mention-parser.js";
 import { GroupWakeSuperseded } from "./group-native-turns.js";
 import type { GroupTurnFinalResult } from "./group-turn-text.js";
@@ -119,6 +128,7 @@ interface GroupRoomHostOptions extends GroupMemberThreads {
     context: string,
     claimWake: () => boolean,
     imagePaths?: readonly string[],
+    firstWake?: boolean,
   ): Promise<string | null>;
   startRemoteTurn?(input: {
     hostId: RemotePeerHostId;
@@ -139,6 +149,7 @@ interface GroupRoomHostOptions extends GroupMemberThreads {
   busyRetryDelaysMs?: readonly number[];
   transientRetryDelaysMs?: readonly number[];
   memberConfig?: GroupMemberConfigAccess | undefined;
+  memberUsage?: GroupMemberUsageAccess | undefined;
   /** Releases a local member's never-started draft Thread (no Native Session identity, no
    * Turns) when it leaves the roster; resolves false when the Thread must be kept. */
   discardUnstartedThread?(threadId: HostThreadId): Promise<boolean>;
@@ -1270,6 +1281,59 @@ export class GroupRoomHost {
     const room = await this.options.store.getGroupRoom(params.roomId);
     if (!room) throw new DelegationControlError("THREAD_NOT_FOUND", "Group room not found");
     return updateGroupMemberConfig(room, params, this.options.memberConfig);
+  }
+
+  async inspectUsage({
+    roomId,
+    memberId,
+  }: GroupsInspectUsageParams): Promise<GroupsInspectUsageResult> {
+    if (!this.options.memberUsage) {
+      throw new DelegationControlError(
+        "DELEGATION_FAILED",
+        "Member usage inspection is unavailable on this Host",
+      );
+    }
+    const room = await this.options.store.getGroupRoom(roomId);
+    if (!room) throw new DelegationControlError("THREAD_NOT_FOUND", "Group room not found");
+    const usageAccess = this.options.memberUsage;
+    return inspectGroupMembersUsage(
+      room,
+      {
+        inspectUsage: (member) => usageAccess.inspectUsage(member),
+        isBusy: (threadId, hostId) => {
+          const key = groupMemberThreadKey(hostId, threadId);
+          return (
+            this.#flights.has(key) ||
+            Boolean(this.options.activeTurn(key)) ||
+            usageAccess.isBusy(threadId, hostId)
+          );
+        },
+      },
+      memberId,
+    );
+  }
+
+  async compactMember(params: GroupsCompactMemberParams): Promise<GroupsCompactMemberResult> {
+    if (!this.options.memberUsage) {
+      throw new DelegationControlError(
+        "DELEGATION_FAILED",
+        "Member compaction is unavailable on this Host",
+      );
+    }
+    const room = await this.options.store.getGroupRoom(params.roomId);
+    if (!room) throw new DelegationControlError("THREAD_NOT_FOUND", "Group room not found");
+    const usageAccess = this.options.memberUsage;
+    return compactGroupMember(room, params, {
+      isBusy: (threadId, hostId) => {
+        const key = groupMemberThreadKey(hostId, threadId);
+        return (
+          this.#flights.has(key) ||
+          Boolean(this.options.activeTurn(key)) ||
+          usageAccess.isBusy(threadId, hostId)
+        );
+      },
+      compact: (member) => usageAccess.compact(member),
+    });
   }
 
   async create(input: GroupsCreateParams) {
@@ -3206,6 +3270,7 @@ export class GroupRoomHost {
             prepared.context,
             claimWake,
             prepared.imagePaths,
+            prepared.member.lastRosterVersion === 0,
           );
         }
         if (!turnId) continue;

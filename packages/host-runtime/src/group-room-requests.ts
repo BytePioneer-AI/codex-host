@@ -7,6 +7,8 @@ import {
   GROUPS_GET_METHOD,
   GROUPS_INSPECT_CWD_METHOD,
   GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
+  GROUPS_INSPECT_USAGE_METHOD,
+  GROUPS_COMPACT_MEMBER_METHOD,
   GROUPS_CREATE_MEMBER_THREAD_METHOD,
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
@@ -28,6 +30,8 @@ import {
   groupsGetParamsSchema,
   groupsInspectCwdParamsSchema,
   groupsInspectMemberConfigParamsSchema,
+  groupsInspectUsageParamsSchema,
+  groupsCompactMemberParamsSchema,
   groupsCreateMemberThreadParamsSchema,
   groupsListParamsSchema,
   groupsPostMessageParamsSchema,
@@ -71,6 +75,8 @@ export type GroupRoomRpc = Pick<
   | "createMemberThread"
   | "inspectMemberConfig"
   | "updateMemberConfig"
+  | "inspectUsage"
+  | "compactMember"
 >;
 
 function endpoint<T>(
@@ -145,6 +151,12 @@ const handlers = {
   [GROUPS_UPDATE_MEMBER_CONFIG_METHOD]: endpoint(
     groupsUpdateMemberConfigParamsSchema,
     (groups, params) => groups.updateMemberConfig(params),
+  ),
+  [GROUPS_INSPECT_USAGE_METHOD]: endpoint(groupsInspectUsageParamsSchema, (groups, params) =>
+    groups.inspectUsage(params),
+  ),
+  [GROUPS_COMPACT_MEMBER_METHOD]: endpoint(groupsCompactMemberParamsSchema, (groups, params) =>
+    groups.compactMember(params),
   ),
 };
 

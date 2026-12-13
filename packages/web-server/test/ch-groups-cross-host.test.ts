@@ -23,6 +23,8 @@ import {
   GROUPS_RESET_MEMBER_METHOD,
   GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
   GROUP_MEMBER_MENTION_ALL_TARGET,
+  PEER_GROUP_ROLE_CHECK_FAILED,
+  PEER_GROUP_ROLE_CONFLICT,
   REMOTE_PEERS_METHODS,
   decodeHarnessPluginRoute,
   formatGroupMemberMentionLink,
@@ -1934,6 +1936,7 @@ it("servePeerAttachments opts into turnId via non-enumerable symbol without alte
 
 it("peer-group-member-bridge treats remote/read-failed as transient recovery and rejects invalid createThread params", async () => {
   const hostId = "remote-peer:peer-bridge-checks" as RemotePeerHostId;
+  let startError = new RpcError("remote/read-failed", "socket closed waiting for reply");
   let threadStartCalls = 0;
   const deps = {
     peerManager: {
@@ -1947,7 +1950,7 @@ it("peer-group-member-bridge treats remote/read-failed as transient recovery and
         ({
           request: async (method: string) => {
             if (method === "turn/start") {
-              throw new RpcError("remote/read-failed", "socket closed waiting for reply");
+              throw startError;
             }
             if (method === GROUPS_CREATE_MEMBER_THREAD_METHOD) {
               throw new RpcError("gateway/arguments-invalid", "worktree must be a boolean");
@@ -1973,22 +1976,38 @@ it("peer-group-member-bridge treats remote/read-failed as transient recovery and
     },
   } as never;
 
-  const startRes = await handlePeerGroupMemberBridgeRequest(
-    {
-      operation: "startTurn",
-      hostId,
-      input: {
-        threadId: "t1",
-        context: "hello",
-        clientUserMessageId: "cid-1",
+  const start = () =>
+    handlePeerGroupMemberBridgeRequest(
+      {
+        operation: "startTurn",
+        hostId,
+        input: {
+          threadId: "t1",
+          context: "hello",
+          clientUserMessageId: "cid-1",
+        },
       },
-    },
-    deps,
-  );
+      deps,
+    );
+  const startRes = await start();
   assert.equal(startRes.ok, false);
   if (!startRes.ok) {
     assert.equal(startRes.error.code, "RUNTIME_UNREACHABLE");
     assert.notEqual(startRes.error.details?.notStarted, true);
+  }
+
+  for (const [hostCode, code] of [
+    [PEER_GROUP_ROLE_CONFLICT, "CONFLICT"],
+    [PEER_GROUP_ROLE_CHECK_FAILED, "DELEGATION_FAILED"],
+    [-32004, "THREAD_NOT_FOUND"],
+  ] as const) {
+    startError = new RpcError("remote/request-failed", "Thread history unavailable", { hostCode });
+    const rejected = await start();
+    assert.equal(rejected.ok, false);
+    if (!rejected.ok) {
+      assert.equal(rejected.error.code, code);
+      assert.equal(rejected.error.details?.notStarted, true);
+    }
   }
 
   const createRes = await handlePeerGroupMemberBridgeRequest(

@@ -605,16 +605,28 @@ export class ChSessions {
     await this.refresh();
   }
 
+  private lastSectionReadWarning: string | undefined;
+
+  private warnThreadSectionFailure(error: unknown): void {
+    const message = error instanceof Error ? error.message : String(error);
+    if (this.lastSectionReadWarning === message) return;
+    this.lastSectionReadWarning = message;
+    console.warn(`[session/list] thread sections unavailable: ${message}`);
+  }
+
   private async readThreadSections() {
-    const snapshot = clientThreadSectionsSchema.parse(
-      await this.host.request("codexhost/thread/sections/list", {
-        [THREAD_SECTION_CAPABILITY]: true,
-        requireComplete: true,
-      }),
-    );
+    const raw = await this.host.request<Record<string, unknown>>("codexhost/thread/sections/list", {
+      [THREAD_SECTION_CAPABILITY]: true,
+      requireComplete: true,
+    });
+    const snapshot = clientThreadSectionsSchema.parse(raw);
     if (snapshot.complete === false)
       throw new RpcError("host/sections-incomplete", "Complete Thread sections are unavailable.");
-    return snapshot;
+    this.lastSectionReadWarning = undefined;
+    return {
+      ...snapshot,
+      ...(raw?.officialUnavailable === true ? { officialUnavailable: true as const } : {}),
+    };
   }
 
   private async refreshSectionMove(move?: { threadId: string; sectionId: string | null }) {
@@ -639,7 +651,10 @@ export class ChSessions {
         (error.code === "host/method-unavailable" ||
           ("hostCode" in error.details && error.details.hostCode === -32601));
       if (unsupported) snapshot = null;
-      else if (!move) throw error;
+      else {
+        this.warnThreadSectionFailure(error);
+        if (!move) throw error;
+      }
     } finally {
       this.refreshing = undefined;
     }
@@ -827,7 +842,10 @@ export class ChSessions {
             error instanceof RpcError &&
             (error.code === "host/method-unavailable" ||
               ("hostCode" in error.details && error.details.hostCode === -32601));
-          if (!sectionsUnsupported) sectionFailure = { error };
+          if (!sectionsUnsupported) {
+            sectionFailure = { error };
+            this.warnThreadSectionFailure(error);
+          }
           return undefined;
         }
       }),
@@ -968,6 +986,9 @@ export class ChSessions {
         projectDefinitions.projects,
         projectDefinitions.sectionProjects,
         threadSectionsV1,
+        sections !== undefined &&
+          "officialUnavailable" in sections &&
+          sections.officialUnavailable === true,
       );
     } else if (sectionsUnsupported || (threadSections && !threadSectionsV1)) {
       this.workspaces.setReferenceThreadSections(undefined);
@@ -2711,6 +2732,13 @@ export class ChSessions {
             throw error;
           });
         const result = clientThreadSectionMutationResultSchema.safeParse(value);
+        if (
+          method === "workspace/deleteThreadSection" &&
+          result.success &&
+          result.data.status === "confirmed"
+        ) {
+          this.workspaces.pruneDeletedSection(result.data.sectionId);
+        }
         // An invalid response also cannot confirm or reject an already-submitted write.
         await this.refreshAfterCurrent().catch(() => undefined);
         return result.success ? result.data : { status: "unknown" };

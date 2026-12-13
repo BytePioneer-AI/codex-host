@@ -2638,7 +2638,7 @@ describe("Modern DeepSeek Harness Adapter", () => {
   });
 
   it("opens and forks a Session whose header records the resolved project directory", async () => {
-    const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "codexhost-dsh-cwd-")));
+    const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "codexhost-dsh-cwd-")));
     const { adapter, connection } = setup();
     try {
       const project = path.join(root, "project");

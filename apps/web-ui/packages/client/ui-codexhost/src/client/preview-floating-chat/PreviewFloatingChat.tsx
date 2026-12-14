@@ -701,15 +701,30 @@ export function PreviewFloatingChat({
               {uiState.quotes.length > 0 && (
                 <div className={css.quoteStrip} data-preview-floating-chat-quotes>
                   {uiState.quotes.map((chip) => {
-                    const chipTooltip = chip.fullLocation
-                      ? chip.preview
-                        ? `${chip.fullLocation}\n${chip.preview}`
-                        : chip.fullLocation
-                      : chip.preview || chip.label;
+                    const tooltipParts: string[] = [];
+                    if (chip.fullLocation) tooltipParts.push(chip.fullLocation);
+                    if (chip.annotation) tooltipParts.push(chip.annotation);
+                    if (chip.preview) tooltipParts.push(chip.preview);
+                    const chipTooltip = tooltipParts.join("\n") || chip.label;
                     return (
-                      <span key={chip.id} className={css.quoteChip} title={chipTooltip}>
+                      <span
+                        key={chip.id}
+                        className={
+                          chip.annotationPreview
+                            ? `${css.quoteChip} ${css.quoteChipAnnotated}`
+                            : css.quoteChip
+                        }
+                        data-annotated={chip.annotationPreview ? "true" : undefined}
+                        title={chipTooltip}
+                      >
                         <IconCodeOutlineRegular size={12} className={css.quoteChipIcon} />
                         <span className={css.quoteChipLabel}>{chip.label}</span>
+                        {chip.annotationPreview && (
+                          <>
+                            <span className={css.quoteChipDivider} aria-hidden="true" />
+                            <span className={css.quoteChipNote}>{chip.annotationPreview}</span>
+                          </>
+                        )}
                         <button
                           type="button"
                           className={css.quoteChipRemove}

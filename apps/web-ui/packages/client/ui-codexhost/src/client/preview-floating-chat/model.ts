@@ -20,6 +20,7 @@ export const MAX_RECENT_MESSAGES = 24;
 export const MAX_QUOTE_CHIPS = 8;
 
 const MAX_SNIPPET_PREVIEW_CHARS = 72;
+const MAX_ANNOTATION_PREVIEW_CHARS = 56;
 const MAX_SUMMARY_CHARS = 120;
 
 export interface PreviewQuoteAskDetail {
@@ -27,6 +28,7 @@ export interface PreviewQuoteAskDetail {
   readonly filePath?: string | undefined;
   readonly startLine?: number | undefined;
   readonly endLine?: number | undefined;
+  readonly annotation?: string | undefined;
   readonly action?: "ask" | "insert" | undefined;
 }
 
@@ -36,6 +38,8 @@ export interface PreviewQuoteChip {
   readonly filePath?: string | undefined;
   readonly startLine?: number | undefined;
   readonly endLine?: number | undefined;
+  readonly annotation?: string | undefined;
+  readonly annotationPreview?: string | undefined;
   readonly label: string;
   readonly fullLocation?: string | undefined;
   readonly preview: string;
@@ -195,12 +199,19 @@ function normalizeFilePath(value: unknown): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+function normalizeAnnotation(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
 /** Validate and normalize an incoming `codexhost:preview-quote-ask` CustomEvent detail. */
 export function parsePreviewQuoteDetail(raw: unknown): PreviewQuoteAskDetail | null {
   if (typeof raw !== "object" || raw === null) return null;
   const record = raw as Record<string, unknown>;
   const text = typeof record.text === "string" ? record.text : "";
   const filePath = normalizeFilePath(record.filePath);
+  const annotation = normalizeAnnotation(record.annotation);
   const rawStart = normalizePositiveLine(record.startLine);
   const rawEnd = normalizePositiveLine(record.endLine);
   let startLine = rawStart;
@@ -220,6 +231,7 @@ export function parsePreviewQuoteDetail(raw: unknown): PreviewQuoteAskDetail | n
     ...(filePath !== undefined ? { filePath } : {}),
     ...(startLine !== undefined ? { startLine } : {}),
     ...(endLine !== undefined ? { endLine } : {}),
+    ...(annotation !== undefined ? { annotation } : {}),
     ...(action !== undefined ? { action } : {}),
   };
 }
@@ -303,6 +315,10 @@ export function createQuoteChip(
     normalized.endLine,
   );
   const preview = compactSingleLine(normalized.text, MAX_SNIPPET_PREVIEW_CHARS);
+  const annotationPreview =
+    normalized.annotation !== undefined
+      ? compactSingleLine(normalized.annotation, MAX_ANNOTATION_PREVIEW_CHARS)
+      : undefined;
   const label = chipLabel ?? (preview || fallbackLabel);
   return {
     id,
@@ -310,6 +326,8 @@ export function createQuoteChip(
     ...(normalized.filePath !== undefined ? { filePath: normalized.filePath } : {}),
     ...(normalized.startLine !== undefined ? { startLine: normalized.startLine } : {}),
     ...(normalized.endLine !== undefined ? { endLine: normalized.endLine } : {}),
+    ...(normalized.annotation !== undefined ? { annotation: normalized.annotation } : {}),
+    ...(annotationPreview !== undefined ? { annotationPreview } : {}),
     label,
     ...(fullLocation !== undefined ? { fullLocation } : {}),
     preview,
@@ -321,7 +339,8 @@ function isSameQuoteChip(a: PreviewQuoteChip, b: PreviewQuoteChip): boolean {
     a.filePath === b.filePath &&
     a.startLine === b.startLine &&
     a.endLine === b.endLine &&
-    a.text.trim() === b.text.trim()
+    a.text.trim() === b.text.trim() &&
+    (a.annotation ?? "") === (b.annotation ?? "")
   );
 }
 
@@ -380,13 +399,17 @@ export function formatComposedPrompt(
     .map((chip) => {
       const location = formatQuoteLocation(chip.filePath, chip.startLine, chip.endLine);
       const body = chip.text.trim();
+      const note = chip.annotation?.trim();
       if (body.length === 0) {
-        return location ? `> \`${location}\`` : "";
+        if (location && note) return `> \`${location}\`\nComment: ${note}`;
+        if (location) return `> \`${location}\``;
+        return note ? `Comment: ${note}` : "";
       }
       const fence = safeFenceDelimiter(body);
       const lang = fenceLanguageForPath(chip.filePath);
       const header = location ? `Reference \`${location}\`:\n` : "";
-      return `${header}${fence}${lang}\n${body}\n${fence}`;
+      const block = `${header}${fence}${lang}\n${body}\n${fence}`;
+      return note ? `${block}\nComment: ${note}` : block;
     })
     .filter((block) => block.length > 0);
 
@@ -487,7 +510,7 @@ export function extractCompactSessionFeed(
           activeToolName = chunk.name.trim();
         }
       } else if (chunk.type === "block-end") {
-        const block = chunk.block as Record<string, unknown> | undefined;
+        const block = chunk.block as unknown as Record<string, unknown> | undefined;
         if (block?.type === "text" && typeof block.text === "string") {
           streamingTextParts.set(chunk.index, block.text);
         } else if (

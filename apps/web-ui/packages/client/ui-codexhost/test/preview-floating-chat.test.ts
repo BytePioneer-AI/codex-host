@@ -199,6 +199,7 @@ describe("preview-floating-chat quote chips and prompt formatting", () => {
       filePath: "  src/math.ts ",
       startLine: 25,
       endLine: 18,
+      annotation: "  Guard negative totals  ",
       action: "ask",
     });
     expect(parsed).toEqual({
@@ -206,7 +207,17 @@ describe("preview-floating-chat quote chips and prompt formatting", () => {
       filePath: "src/math.ts",
       startLine: 18,
       endLine: 25,
+      annotation: "Guard negative totals",
       action: "ask",
+    });
+
+    expect(
+      parsePreviewQuoteDetail({
+        text: "return total;",
+        annotation: "   ",
+      }),
+    ).toEqual({
+      text: "return total;",
     });
   });
 
@@ -300,6 +311,37 @@ describe("preview-floating-chat quote chips and prompt formatting", () => {
 
     const nestedFence = formatComposedPrompt([q2], "");
     expect(nestedFence).toBe("Reference `README.md:L3`:\n````md\n```nested```\n````");
+
+    const annotated = createQuoteChip(
+      {
+        text: "const ok = true;",
+        filePath: "/Users/dev/project/AGENTS.md",
+        startLine: 5,
+        endLine: 14,
+        annotation: "Reuse native SelectionActions here",
+      },
+      "q-3",
+    )!;
+    expect(annotated.label).toBe("AGENTS.md · L5-L14");
+    expect(annotated.annotation).toBe("Reuse native SelectionActions here");
+    expect(annotated.annotationPreview).toBe("Reuse native SelectionActions here");
+
+    // Same selection with a different annotation is preserved rather than deduplicated away.
+    const sameRangeDifferentNote = createQuoteChip(
+      {
+        text: "const ok = true;",
+        filePath: "/Users/dev/project/AGENTS.md",
+        startLine: 5,
+        endLine: 14,
+        annotation: "Check dark mode contrast",
+      },
+      "q-4",
+    )!;
+    expect(appendQuoteChip([annotated], sameRangeDifferentNote)).toHaveLength(2);
+
+    expect(formatComposedPrompt([annotated], "Please apply")).toBe(
+      "Reference `/Users/dev/project/AGENTS.md:L5-L14`:\n```md\nconst ok = true;\n```\nComment: Reuse native SelectionActions here\n\nPlease apply",
+    );
   });
 });
 

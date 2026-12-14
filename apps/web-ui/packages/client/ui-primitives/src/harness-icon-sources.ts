@@ -1,3 +1,4 @@
+import type { HarnessPluginDescriptor } from "@codexhost/shared-contracts";
 import {
   peerIdFromRemoteHostId,
   remotePeerHarnessIconPath,
@@ -7,6 +8,7 @@ import {
 export interface HarnessIconSources {
   readonly src: string;
   readonly presentationUrl: string;
+  readonly presentation?: HarnessPluginDescriptor["iconStyle"] | null | undefined;
 }
 
 type HarnessIconSourceResolver = (

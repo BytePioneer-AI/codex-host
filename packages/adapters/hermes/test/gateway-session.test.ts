@@ -4,11 +4,16 @@ import type {
   HostQuestionResponse,
   HostQuestionInteraction,
 } from "@codexhost/harness-adapter";
-import { hostTurnIdSchema, nativeSessionRefSchema } from "@codexhost/shared-contracts";
+import {
+  hostTurnIdSchema,
+  nativeSessionRefSchema,
+  threadUsageSnapshotSchema,
+} from "@codexhost/shared-contracts";
 import { HermesGatewayTransport, type GatewayRecord } from "../src/gateway-transport.js";
 import { HERMES_SURFACE_GUIDANCE } from "../src/gateway-delegation.js";
 import { HermesGatewaySessionTransport } from "../src/gateway-session-transport.js";
 import { HermesSession } from "../src/hermes-session.js";
+import { projectGatewayUsage } from "../src/hermes-usage.js";
 import type { HermesTransportEvent } from "../src/hermes-transport.js";
 
 function fixture() {
@@ -938,7 +943,40 @@ describe("Hermes gateway native turn projection", () => {
       contextUsagePercent: 14,
       cacheHitRatePercent: 50,
     });
+    expect(threadUsageSnapshotSchema.parse(usage)).toEqual(usage);
     await s.close();
+  });
+  it.each([
+    [
+      "fresh session.stats with null context_length",
+      {
+        input_tokens: 0,
+        output_tokens: 0,
+        reasoning_tokens: 0,
+        total_tokens: 0,
+        context_tokens: 0,
+        context_length: null,
+      },
+      { inputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0, totalTokens: 0 },
+    ],
+    [
+      "zero context_length",
+      { total_tokens: 10, context_tokens: 0, context_length: 0 },
+      { totalTokens: 10 },
+    ],
+    [
+      "context_length without context_tokens",
+      { total_tokens: 10, context_length: 200_000 },
+      { totalTokens: 10 },
+    ],
+  ])("omits unpaired or zero-window context fields for %s", (_label, raw, expected) => {
+    const usage = projectGatewayUsage(raw);
+    expect(usage).toEqual(expected);
+    expect(threadUsageSnapshotSchema.parse(usage)).toEqual(expected);
+  });
+  it("returns null when only unpaired context fields are present", () => {
+    expect(projectGatewayUsage({ context_tokens: 0, context_length: null })).toBeNull();
+    expect(projectGatewayUsage({ context_tokens: 0, context_length: 0 })).toBeNull();
   });
   it("emits honest compression no-op and does not attach an old native Turn after rejected submit", async () => {
     const f = fixture();

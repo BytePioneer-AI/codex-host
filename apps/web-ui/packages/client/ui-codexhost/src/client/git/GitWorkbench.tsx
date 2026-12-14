@@ -42,6 +42,10 @@ import type {
   WebGitCommitFilesResult,
   WebGitStatusResult,
 } from "./git-workbench-types.ts";
+import {
+  PREVIEW_QUOTE_ASK_EVENT,
+  type PreviewQuoteAskDetail,
+} from "../preview-floating-chat/model.ts";
 import css from "./GitWorkbench.module.css";
 
 const WIDE_LAYOUT_BREAKPOINT = 680;
@@ -703,6 +707,21 @@ export function GitWorkbench({
 
   const handleSendCommentToChat = useCallback(
     (comment: GitDiffLineComment) => {
+      const quoteEvent = new CustomEvent<PreviewQuoteAskDetail>(PREVIEW_QUOTE_ASK_EVENT, {
+        cancelable: true,
+        detail: {
+          sessionId,
+          text: comment.codeSnippet,
+          filePath: comment.path,
+          startLine: comment.lineStart,
+          endLine: comment.lineEnd,
+          annotation: comment.note,
+          action: "ask",
+        },
+      });
+      if (typeof window !== "undefined" && !window.dispatchEvent(quoteEvent)) {
+        return;
+      }
       const targetRoot = state.selectedTarget?.repoRoot;
       const repoName = isMultiRepo && targetRoot ? repoByRoot.get(targetRoot)?.name : undefined;
       const formatted = formatDiffCommentForChat(comment, getLocale(), repoName);

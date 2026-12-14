@@ -4,13 +4,16 @@ import type {
   SessionEventLikeEntry,
 } from "@deepseek-ai/dsh-api-session-controller/client";
 import {
+  EMPTY_SESSION_COMPOSER_STATE,
   INITIAL_PREVIEW_FLOATING_CHAT_STATE,
   MAX_QUOTE_CHIPS,
   PREVIEW_QUOTE_ASK_EVENT,
+  advanceUnreadBaseline,
   appendQuoteChip,
   createQuoteChip,
   extractCompactSessionFeed,
   extractPathBasename,
+  extractQueuedNextTurnMessages,
   formatComposedPrompt,
   formatModDotHint,
   formatQuoteChipLabel,
@@ -22,6 +25,7 @@ import {
   resolveEscapeBackoff,
   resolvePreviewFloatingChatMode,
   resolvePreviewFloatingChatStatus,
+  restoreFailedSessionComposerState,
   selectCapsuleHeadline,
   toggleCapsuleHidden,
 } from "../src/client/preview-floating-chat/model.ts";
@@ -195,6 +199,7 @@ describe("preview-floating-chat quote chips and prompt formatting", () => {
     expect(parsePreviewQuoteDetail({ text: "   " })).toBeNull();
 
     const parsed = parsePreviewQuoteDetail({
+      sessionId: "  sess-42  ",
       text: "return total;",
       filePath: "  src/math.ts ",
       startLine: 25,
@@ -203,6 +208,7 @@ describe("preview-floating-chat quote chips and prompt formatting", () => {
       action: "ask",
     });
     expect(parsed).toEqual({
+      sessionId: "sess-42",
       text: "return total;",
       filePath: "src/math.ts",
       startLine: 18,
@@ -478,5 +484,177 @@ describe("preview-floating-chat compact feed extraction and capsule headline", (
 
   it("keeps EN and ZH locale dictionaries aligned", () => {
     expect(Object.keys(zh).sort()).toEqual(Object.keys(en).sort());
+  });
+});
+
+describe("preview-floating-chat session isolation, queued echoes, and surfaceOp dedup", () => {
+  it("restores failed send draft only when empty and merges newly added quotes without dropping prior ones", () => {
+    const q1 = createQuoteChip({ text: "first()", filePath: "a.ts", startLine: 1 }, "q-1")!;
+    const q2 = createQuoteChip({ text: "second()", filePath: "b.ts", startLine: 2 }, "q-2")!;
+
+    const emptyCurrent = { ...EMPTY_SESSION_COMPOSER_STATE, submitting: true };
+    const restoredEmpty = restoreFailedSessionComposerState(
+      emptyCurrent,
+      "original prompt",
+      [q1],
+      "Network error",
+    );
+    expect(restoredEmpty.draft).toBe("original prompt");
+    expect(restoredEmpty.quotes).toEqual([q1]);
+    expect(restoredEmpty.error).toBe("Network error");
+
+    const editedCurrent = {
+      ...EMPTY_SESSION_COMPOSER_STATE,
+      draft: "new draft typed during flight",
+      quotes: [q2],
+      submitting: true,
+    };
+    const restoredEdited = restoreFailedSessionComposerState(
+      editedCurrent,
+      "original prompt",
+      [q1],
+      "Network error",
+    );
+    expect(restoredEdited.draft).toBe("new draft typed during flight");
+    expect(restoredEdited.quotes).toEqual([q1, q2]);
+    expect(restoredEdited.error).toBe("Network error");
+  });
+
+  it("resets unread baseline on session switch and marks unread on first completed assistant reply", () => {
+    // Switching from session A (with prior assistant reply) to session B must clear, never mark unread.
+    const switched = advanceUnreadBaseline(
+      { sessionId: "sess-a", lastAssistantId: "assistant-9", prevRunning: true },
+      {
+        sessionId: "sess-b",
+        latestAssistantId: "assistant-2",
+        running: false,
+        mode: "collapsed",
+      },
+    );
+    expect(switched.unreadChange).toBe("clear");
+    expect(switched.baseline).toEqual({
+      sessionId: "sess-b",
+      lastAssistantId: "assistant-2",
+      prevRunning: false,
+    });
+
+    // Historical hydration on an idle session with no prior baseline does not falsely mark unread.
+    const hydrated = advanceUnreadBaseline(
+      { sessionId: "sess-c", lastAssistantId: undefined, prevRunning: false },
+      {
+        sessionId: "sess-c",
+        latestAssistantId: "assistant-1",
+        running: false,
+        mode: "collapsed",
+      },
+    );
+    expect(hydrated.unreadChange).toBe("none");
+    expect(hydrated.baseline.lastAssistantId).toBe("assistant-1");
+
+    // First assistant reply finishing a running turn in collapsed/hidden mode marks unread.
+    const firstReply = advanceUnreadBaseline(
+      { sessionId: "sess-d", lastAssistantId: undefined, prevRunning: true },
+      {
+        sessionId: "sess-d",
+        latestAssistantId: "assistant-4",
+        running: false,
+        mode: "collapsed",
+      },
+    );
+    expect(firstReply.unreadChange).toBe("mark");
+    expect(firstReply.baseline.lastAssistantId).toBe("assistant-4");
+
+    // Same completion while expanded does not mark unread.
+    const expandedReply = advanceUnreadBaseline(
+      { sessionId: "sess-d", lastAssistantId: undefined, prevRunning: true },
+      {
+        sessionId: "sess-d",
+        latestAssistantId: "assistant-4",
+        running: false,
+        mode: "expanded",
+      },
+    );
+    expect(expandedReply.unreadChange).toBe("clear");
+  });
+
+  it("keeps queued inbox follow-ups visible without duplicating pending echoes or admitted user/message events", () => {
+    const inboxSnapshot = {
+      "next-turn": [
+        {
+          id: "msg-q1",
+          role: "user",
+          source: { kind: "user", rpcId: "rpc-q1" },
+          content: [{ type: "text", text: "Queued follow-up 1" }],
+        },
+        {
+          id: "msg-admitted",
+          role: "user",
+          source: { kind: "user", rpcId: "rpc-admitted" },
+          content: [{ type: "text", text: "Already admitted" }],
+        },
+      ],
+      "next-step": [],
+    };
+    const entries = [
+      {
+        type: "event",
+        event: {
+          type: "user/message",
+          seq: 1,
+          time: 1000,
+          surfaceOp: { op: "replace", startSeq: 0, endSeq: 0 },
+          data: {
+            id: "msg-replaced",
+            source: { kind: "user", rpcId: "rpc-replaced" },
+            content: [{ type: "text", text: "Should be skipped by object surfaceOp" }],
+          },
+        },
+      },
+      {
+        type: "event",
+        event: {
+          type: "user/message",
+          seq: 2,
+          time: 1100,
+          surfaceOp: "append",
+          data: {
+            id: "msg-admitted",
+            source: { kind: "user", rpcId: "rpc-admitted" },
+            content: [{ type: "text", text: "Already admitted" }],
+          },
+        },
+      },
+    ] as unknown as SessionEventLikeEntry[];
+
+    const pending = [
+      {
+        requestId: "rpc-q1",
+        placement: "queued",
+        time: 1200,
+        text: "Queued follow-up 1",
+        attachments: [],
+      },
+      {
+        requestId: "rpc-q2",
+        placement: "queued",
+        time: 1300,
+        text: "Queued follow-up 2 (still local)",
+        attachments: [],
+      },
+    ] as unknown as PendingSubmission[];
+
+    const feed = extractCompactSessionFeed(
+      entries,
+      pending,
+      null,
+      null,
+      undefined,
+      extractQueuedNextTurnMessages(inboxSnapshot),
+    );
+    expect(feed.messages.map((m) => ({ id: m.id, text: m.text, queued: m.queued }))).toEqual([
+      { id: "user-2", text: "Already admitted", queued: undefined },
+      { id: "queued-msg-q1", text: "Queued follow-up 1", queued: true },
+      { id: "pending-rpc-q2", text: "Queued follow-up 2 (still local)", queued: true },
+    ]);
   });
 });

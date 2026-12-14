@@ -43,11 +43,14 @@ import { useImeGuard } from "../groups/ime-guard.ts";
 import { PREVIEW_FLOATING_CHAT_LOCALE_NS, previewFloatingChatMarkdownLabels } from "./locales.ts";
 import {
   DESKTOP_MIN_VIEWPORT_WIDTH,
+  EMPTY_SESSION_COMPOSER_STATE,
   INITIAL_PREVIEW_FLOATING_CHAT_STATE,
   PREVIEW_QUOTE_ASK_EVENT,
+  advanceUnreadBaseline,
   appendQuoteChip,
   createQuoteChip,
   extractCompactSessionFeed,
+  extractQueuedNextTurnMessages,
   formatComposedPrompt,
   formatModDotHint,
   isModDotShortcut,
@@ -57,9 +60,12 @@ import {
   resolveEscapeBackoff,
   resolvePreviewFloatingChatMode,
   resolvePreviewFloatingChatStatus,
+  restoreFailedSessionComposerState,
   selectCapsuleHeadline,
   toggleCapsuleHidden,
   type PreviewFloatingChatState,
+  type SessionComposerState,
+  type UnreadBaselineState,
 } from "./model.ts";
 import css from "./PreviewFloatingChat.module.css";
 
@@ -199,6 +205,8 @@ export function PreviewFloatingChat({
     (state) => Object.values(state.byId).find((item) => (item.retainedBy.mainView ?? 0) > 0)?.id,
   );
   const activeSessionId = mountedSessionId ?? fallbackMainSessionId;
+  const activeSessionIdRef = useRef<SessionId | undefined>(activeSessionId);
+  activeSessionIdRef.current = activeSessionId;
 
   const sessionSummary = useSessions((state) =>
     activeSessionId === undefined ? undefined : state.byId[activeSessionId],
@@ -258,16 +266,42 @@ export function PreviewFloatingChat({
     useCallback(() => binding?.eventSource.getSnapshot() ?? EMPTY_EVENT_WINDOW, [binding]),
     useCallback(() => EMPTY_EVENT_WINDOW, []),
   );
+  const inboxFace = useMemo(() => binding?.session.projections?.faceOf("inbox"), [binding]);
+  const inboxSnapshot = useSyncExternalStore<unknown>(
+    useCallback(
+      (listener) => (inboxFace ? inboxFace.subscribe(listener) : noopUnsubscribe),
+      [inboxFace],
+    ),
+    useCallback(() => inboxFace?.getSnapshot(), [inboxFace]),
+    useCallback(() => undefined, []),
+  );
 
   const [uiState, setUiState] = useState<PreviewFloatingChatState>(
     INITIAL_PREVIEW_FLOATING_CHAT_STATE,
   );
-  const [draft, setDraft] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-  const [stopping, setStopping] = useState(false);
-  const [composerError, setComposerError] = useState<string | null>(null);
+  const [composerBySession, setComposerBySession] = useState<
+    Readonly<Record<string, SessionComposerState>>
+  >(() => ({}));
   const [localUnread, setLocalUnread] = useState(false);
   const [focusRequestToken, setFocusRequestToken] = useState(0);
+
+  const sessionComposer =
+    activeSessionId !== undefined
+      ? (composerBySession[activeSessionId] ?? EMPTY_SESSION_COMPOSER_STATE)
+      : EMPTY_SESSION_COMPOSER_STATE;
+  const { draft, quotes, submitting, stopping, error: composerError } = sessionComposer;
+
+  const updateSessionComposer = useCallback(
+    (sessionId: string, updater: (current: SessionComposerState) => SessionComposerState) => {
+      setComposerBySession((prev) => {
+        const current = prev[sessionId] ?? EMPTY_SESSION_COMPOSER_STATE;
+        const next = updater(current);
+        if (next === current) return prev;
+        return { ...prev, [sessionId]: next };
+      });
+    },
+    [],
+  );
 
   const imeGuard = useImeGuard(activeSessionId);
 
@@ -298,11 +332,15 @@ export function PreviewFloatingChat({
     }
   }, [eligible]);
 
-  // Reset transient feedback when switching sessions.
+  // Reset scroll pin when switching sessions.
   useEffect(() => {
-    setComposerError(null);
-    setLocalUnread(false);
+    shouldStickBottomRef.current = true;
   }, [activeSessionId]);
+
+  const queuedNextTurn = useMemo(
+    () => extractQueuedNextTurnMessages(inboxSnapshot),
+    [inboxSnapshot],
+  );
 
   const feed = useMemo(
     () =>
@@ -311,12 +349,15 @@ export function PreviewFloatingChat({
         sessionSnapshot?.pendingSubmissions,
         sessionSnapshot?.lastAgentError ?? null,
         sessionSnapshot?.promptError?.error.message ?? null,
+        undefined,
+        queuedNextTurn,
       ),
     [
       eventWindow,
       sessionSnapshot?.pendingSubmissions,
       sessionSnapshot?.lastAgentError,
       sessionSnapshot?.promptError,
+      queuedNextTurn,
     ],
   );
 
@@ -324,24 +365,28 @@ export function PreviewFloatingChat({
     sessionSnapshot?.running ?? sessionStatus?.running ?? sessionSummary?.running ?? false;
 
   // Detect new assistant updates arriving while the drawer is collapsed or hidden.
-  const lastAssistantIdRef = useRef<string | undefined>(undefined);
-  const prevRunningRef = useRef(running);
+  const unreadBaselineRef = useRef<UnreadBaselineState>({
+    sessionId: activeSessionId,
+    lastAssistantId: undefined,
+    prevRunning: running,
+  });
   useEffect(() => {
     const latestAssistant = [...feed.messages]
       .reverse()
       .find((item) => item.role === "assistant" && !item.streaming);
-    const prevId = lastAssistantIdRef.current;
-    const finishedTurn = prevRunningRef.current && !running;
-    prevRunningRef.current = running;
-    if (latestAssistant !== undefined) {
-      if (prevId !== undefined && prevId !== latestAssistant.id && mode !== "expanded") {
-        setLocalUnread(true);
-      }
-      lastAssistantIdRef.current = latestAssistant.id;
-    } else if (finishedTurn && mode !== "expanded") {
+    const { baseline, unreadChange } = advanceUnreadBaseline(unreadBaselineRef.current, {
+      sessionId: activeSessionId,
+      latestAssistantId: latestAssistant?.id,
+      running,
+      mode,
+    });
+    unreadBaselineRef.current = baseline;
+    if (unreadChange === "mark") {
       setLocalUnread(true);
+    } else if (unreadChange === "clear") {
+      setLocalUnread(false);
     }
-  }, [feed.messages, running, mode]);
+  }, [activeSessionId, feed.messages, running, mode]);
 
   // Clear unread indicators once expanded.
   useEffect(() => {
@@ -388,24 +433,29 @@ export function PreviewFloatingChat({
   // Cross-panel quote channel: `codexhost:preview-quote-ask`.
   useEffect(() => {
     const onQuoteAsk = (event: Event): void => {
-      if (!eligible) return;
+      if (!eligible || activeSessionId === undefined) return;
       const detail = parsePreviewQuoteDetail((event as CustomEvent<unknown>).detail);
       if (detail === null) return;
+      if (detail.sessionId !== undefined && detail.sessionId !== activeSessionId) return;
       quoteSeqRef.current += 1;
       const chip = createQuoteChip(detail, `quote-${quoteSeqRef.current}`, t("quote.fallback"));
       if (chip === null) return;
       event.preventDefault();
+      updateSessionComposer(activeSessionId, (current) => ({
+        ...current,
+        quotes: appendQuoteChip(current.quotes, chip),
+      }));
       setUiState((prev) => ({
+        ...prev,
         hidden: false,
         expanded: true,
-        quotes: appendQuoteChip(prev.quotes, chip),
       }));
       shouldStickBottomRef.current = true;
       setFocusRequestToken((token) => token + 1);
     };
     window.addEventListener(PREVIEW_QUOTE_ASK_EVENT, onQuoteAsk);
     return () => window.removeEventListener(PREVIEW_QUOTE_ASK_EVENT, onQuoteAsk);
-  }, [eligible, t]);
+  }, [activeSessionId, eligible, t, updateSessionComposer]);
 
   // Capture-phase keyboard handler: Mod+. toggles capsule visibility; two-layer Escape backoff.
   useEffect(() => {
@@ -459,66 +509,83 @@ export function PreviewFloatingChat({
     setUiState((prev) => toggleCapsuleHidden(prev));
   }, []);
 
-  const handleRemoveQuote = useCallback((id: string) => {
-    setUiState((prev) => ({
-      ...prev,
-      quotes: removeQuoteChip(prev.quotes, id),
-    }));
-  }, []);
-
-  const composedPreviewText = useMemo(
-    () => formatComposedPrompt(uiState.quotes, draft),
-    [uiState.quotes, draft],
+  const handleRemoveQuote = useCallback(
+    (id: string) => {
+      if (activeSessionId === undefined) return;
+      updateSessionComposer(activeSessionId, (current) => ({
+        ...current,
+        quotes: removeQuoteChip(current.quotes, id),
+      }));
+    },
+    [activeSessionId, updateSessionComposer],
   );
+
+  const composedPreviewText = useMemo(() => formatComposedPrompt(quotes, draft), [quotes, draft]);
   const canSend = activeSessionId !== undefined && composedPreviewText.length > 0 && !submitting;
 
   const handleSend = useCallback(async () => {
-    if (activeSessionId === undefined || submitting) return;
-    const textToSend = formatComposedPrompt(uiState.quotes, draft);
+    const targetSessionId = activeSessionId;
+    if (targetSessionId === undefined || submitting) return;
+    const textToSend = formatComposedPrompt(quotes, draft);
     if (textToSend.length === 0) return;
 
     const prevDraft = draft;
-    const prevQuotes = uiState.quotes;
-    setSubmitting(true);
-    setComposerError(null);
-    setDraft("");
-    setUiState((prev) => ({ ...prev, quotes: [] }));
-    shouldStickBottomRef.current = true;
+    const prevQuotes = quotes;
+    updateSessionComposer(targetSessionId, (current) => ({
+      ...current,
+      submitting: true,
+      error: null,
+      draft: "",
+      quotes: [],
+    }));
+    if (activeSessionIdRef.current === targetSessionId) {
+      shouldStickBottomRef.current = true;
+    }
 
     try {
-      await sendMessage(activeSessionId, textToSend);
+      await sendMessage(targetSessionId, textToSend);
     } catch (error) {
-      setDraft(prevDraft);
-      setUiState((prev) => ({
-        ...prev,
-        quotes: prev.quotes.length > 0 ? prev.quotes : prevQuotes,
-      }));
-      setComposerError(
+      const errorMessage =
         error instanceof Error && error.message.trim().length > 0
           ? error.message
-          : t("composer.sendError"),
+          : t("composer.sendError");
+      updateSessionComposer(targetSessionId, (current) =>
+        restoreFailedSessionComposerState(current, prevDraft, prevQuotes, errorMessage),
       );
     } finally {
-      setSubmitting(false);
+      updateSessionComposer(targetSessionId, (current) => ({
+        ...current,
+        submitting: false,
+      }));
     }
-  }, [activeSessionId, submitting, uiState.quotes, draft, sendMessage, t]);
+  }, [activeSessionId, submitting, quotes, draft, sendMessage, t, updateSessionComposer]);
 
   const handleStop = useCallback(async () => {
-    if (activeSessionId === undefined || stopping) return;
-    setStopping(true);
-    setComposerError(null);
+    const targetSessionId = activeSessionId;
+    if (targetSessionId === undefined || stopping) return;
+    updateSessionComposer(targetSessionId, (current) => ({
+      ...current,
+      stopping: true,
+      error: null,
+    }));
     try {
-      await stopSession(activeSessionId);
+      await stopSession(targetSessionId);
     } catch (error) {
-      setComposerError(
+      const errorMessage =
         error instanceof Error && error.message.trim().length > 0
           ? error.message
-          : t("composer.stopError"),
-      );
+          : t("composer.stopError");
+      updateSessionComposer(targetSessionId, (current) => ({
+        ...current,
+        error: errorMessage,
+      }));
     } finally {
-      setStopping(false);
+      updateSessionComposer(targetSessionId, (current) => ({
+        ...current,
+        stopping: false,
+      }));
     }
-  }, [activeSessionId, stopping, stopSession, t]);
+  }, [activeSessionId, stopping, stopSession, t, updateSessionComposer]);
 
   const handleTextareaKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
@@ -660,7 +727,11 @@ export function PreviewFloatingChat({
                             ? t("drawer.role.error")
                             : t("drawer.role.assistant")}
                       </span>
-                      {item.pending && <span>{t("drawer.pending")}</span>}
+                      {item.queued ? (
+                        <span>{t("drawer.queued")}</span>
+                      ) : (
+                        item.pending && <span>{t("drawer.pending")}</span>
+                      )}
                       {item.streaming && <span>{t("drawer.streaming")}</span>}
                     </div>
                     {item.role === "user" ? (
@@ -698,9 +769,9 @@ export function PreviewFloatingChat({
             </div>
 
             <div className={css.composerArea}>
-              {uiState.quotes.length > 0 && (
+              {quotes.length > 0 && (
                 <div className={css.quoteStrip} data-preview-floating-chat-quotes>
-                  {uiState.quotes.map((chip) => {
+                  {quotes.map((chip) => {
                     const tooltipParts: string[] = [];
                     if (chip.fullLocation) tooltipParts.push(chip.fullLocation);
                     if (chip.annotation) tooltipParts.push(chip.annotation);
@@ -752,7 +823,14 @@ export function PreviewFloatingChat({
                     value={draft}
                     placeholder={t("composer.placeholder")}
                     aria-label={t("composer.inputLabel")}
-                    onChange={(event) => setDraft(event.target.value)}
+                    onChange={(event) => {
+                      if (activeSessionId === undefined) return;
+                      const nextDraft = event.target.value;
+                      updateSessionComposer(activeSessionId, (current) => ({
+                        ...current,
+                        draft: nextDraft,
+                      }));
+                    }}
                     onKeyDown={handleTextareaKeyDown}
                     onCompositionStart={() => imeGuard.onCompositionStart()}
                     onCompositionEnd={() => imeGuard.onCompositionEnd()}
@@ -802,9 +880,7 @@ export function PreviewFloatingChat({
               <span className={css.statusDot} data-status={status} aria-hidden="true" />
               <span className={css.capsuleTextGroup}>
                 <span className={css.capsuleTitle}>{capsuleHeadline}</span>
-                {uiState.quotes.length > 0 && (
-                  <span className={css.capsuleBadge}>{uiState.quotes.length}</span>
-                )}
+                {quotes.length > 0 && <span className={css.capsuleBadge}>{quotes.length}</span>}
               </span>
               <span className={css.capsuleChevron} aria-hidden="true">
                 <IconChevronUpOutlineRegular size={14} />

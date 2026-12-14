@@ -763,6 +763,67 @@
   }
 }
 
+@media (pointer: coarse) {
+  .capsule {
+    height: auto;
+    min-height: 52px;
+    padding: 4px 6px 4px 12px;
+  }
+
+  .capsuleMain {
+    min-height: 44px;
+    height: auto;
+  }
+
+  .iconButton {
+    width: 44px;
+    height: 44px;
+  }
+
+  .restoreButton {
+    width: 44px;
+    height: 44px;
+  }
+
+  .restoreDot {
+    top: 8px;
+    right: 8px;
+  }
+
+  .drawerHeader {
+    min-height: 52px;
+    padding: 4px 8px 4px 10px;
+  }
+
+  .drawerTitleButton {
+    min-height: 44px;
+    height: auto;
+  }
+
+  .quoteChip {
+    min-height: 44px;
+    height: auto;
+    padding: 0 2px 0 10px;
+  }
+
+  .quoteChipRemove {
+    width: 44px;
+    height: 44px;
+    border-radius: 7px;
+  }
+
+  .textarea {
+    min-height: 44px;
+    padding: 10px 0;
+  }
+
+  .sendButton,
+  .stopButton {
+    width: 44px;
+    height: 44px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .capsule,
   .drawer,
@@ -782,4 +843,10 @@
   .stopButton {
     transition: none;
   }
+}
+
+:global(html[data-codexhost-window-hidden]) .capsule,
+:global(html[data-codexhost-window-hidden]) .drawer,
+:global(html[data-codexhost-window-hidden]) .restoreButton {
+  animation: none;
 }

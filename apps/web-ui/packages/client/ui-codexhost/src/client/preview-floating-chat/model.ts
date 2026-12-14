@@ -24,6 +24,7 @@ const MAX_ANNOTATION_PREVIEW_CHARS = 56;
 const MAX_SUMMARY_CHARS = 120;
 
 export interface PreviewQuoteAskDetail {
+  readonly sessionId?: string | undefined;
   readonly text: string;
   readonly filePath?: string | undefined;
   readonly startLine?: number | undefined;
@@ -87,6 +88,7 @@ export interface CompactChatMessage {
   readonly text: string;
   readonly streaming?: boolean | undefined;
   readonly pending?: boolean | undefined;
+  readonly queued?: boolean | undefined;
   readonly toolName?: string | undefined;
   readonly timestamp?: number | undefined;
 }
@@ -205,10 +207,101 @@ function normalizeAnnotation(value: unknown): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+export interface SessionComposerState {
+  readonly draft: string;
+  readonly quotes: readonly PreviewQuoteChip[];
+  readonly submitting: boolean;
+  readonly stopping: boolean;
+  readonly error: string | null;
+}
+
+export const EMPTY_SESSION_COMPOSER_STATE: SessionComposerState = Object.freeze({
+  draft: "",
+  quotes: Object.freeze([]),
+  submitting: false,
+  stopping: false,
+  error: null,
+});
+
+/**
+ * Restore draft/quotes after a failed send without overwriting newly typed input
+ * or discarding quotes attached while the request was in flight.
+ */
+export function restoreFailedSessionComposerState(
+  current: SessionComposerState,
+  prevDraft: string,
+  prevQuotes: readonly PreviewQuoteChip[],
+  errorMessage: string,
+): SessionComposerState {
+  let mergedQuotes = prevQuotes;
+  for (const chip of current.quotes) {
+    mergedQuotes = appendQuoteChip(mergedQuotes, chip);
+  }
+  return {
+    ...current,
+    draft: current.draft.length === 0 ? prevDraft : current.draft,
+    quotes: mergedQuotes,
+    error: errorMessage,
+  };
+}
+
+export interface UnreadBaselineState {
+  readonly sessionId: string | undefined;
+  readonly lastAssistantId: string | undefined;
+  readonly prevRunning: boolean;
+}
+
+/**
+ * Advance per-session unread tracking baseline: resets cleanly across session switches
+ * and triggers unread when a new assistant reply arrives or the first turn completes
+ * while the floating drawer is not expanded.
+ */
+export function advanceUnreadBaseline(
+  prev: UnreadBaselineState,
+  next: {
+    readonly sessionId: string | undefined;
+    readonly latestAssistantId: string | undefined;
+    readonly running: boolean;
+    readonly mode: PreviewFloatingChatMode;
+  },
+): {
+  readonly baseline: UnreadBaselineState;
+  readonly unreadChange: "none" | "mark" | "clear";
+} {
+  if (prev.sessionId !== next.sessionId) {
+    return {
+      baseline: {
+        sessionId: next.sessionId,
+        lastAssistantId: next.latestAssistantId,
+        prevRunning: next.running,
+      },
+      unreadChange: "clear",
+    };
+  }
+
+  const finishedTurn = prev.prevRunning && !next.running;
+  const hasNewAssistant =
+    next.latestAssistantId !== undefined &&
+    ((prev.lastAssistantId !== undefined && prev.lastAssistantId !== next.latestAssistantId) ||
+      (prev.lastAssistantId === undefined && finishedTurn));
+  const shouldMark =
+    (hasNewAssistant || finishedTurn) && (next.mode === "collapsed" || next.mode === "hidden");
+
+  return {
+    baseline: {
+      sessionId: next.sessionId,
+      lastAssistantId: next.latestAssistantId ?? prev.lastAssistantId,
+      prevRunning: next.running,
+    },
+    unreadChange: shouldMark ? "mark" : next.mode === "expanded" ? "clear" : "none",
+  };
+}
+
 /** Validate and normalize an incoming `codexhost:preview-quote-ask` CustomEvent detail. */
 export function parsePreviewQuoteDetail(raw: unknown): PreviewQuoteAskDetail | null {
   if (typeof raw !== "object" || raw === null) return null;
   const record = raw as Record<string, unknown>;
+  const sessionId = normalizeFilePath(record.sessionId);
   const text = typeof record.text === "string" ? record.text : "";
   const filePath = normalizeFilePath(record.filePath);
   const annotation = normalizeAnnotation(record.annotation);
@@ -227,6 +320,7 @@ export function parsePreviewQuoteDetail(raw: unknown): PreviewQuoteAskDetail | n
   const action = record.action === "ask" || record.action === "insert" ? record.action : undefined;
   if (text.trim().length === 0 && filePath === undefined) return null;
   return {
+    ...(sessionId !== undefined ? { sessionId } : {}),
     text,
     ...(filePath !== undefined ? { filePath } : {}),
     ...(startLine !== undefined ? { startLine } : {}),
@@ -459,9 +553,16 @@ function stripMarkdownForSummary(text: string): string {
     .trim();
 }
 
+/** Extract the `next-turn` queued user message list from a session's `inbox` projection snapshot. */
+export function extractQueuedNextTurnMessages(inbox: unknown): readonly unknown[] {
+  if (typeof inbox !== "object" || inbox === null) return [];
+  const nextTurn = (inbox as Record<string, unknown>)["next-turn"];
+  return Array.isArray(nextTurn) ? nextTurn : [];
+}
+
 /**
  * Extract recent messages and live assistant streaming progress directly from a Session's
- * contiguous event window plus pending local submission echoes.
+ * contiguous event window, queued inbox messages, and pending local submission echoes.
  */
 export function extractCompactSessionFeed(
   entries: readonly SessionEventLikeEntry[],
@@ -469,9 +570,11 @@ export function extractCompactSessionFeed(
   lastAgentError: string | null = null,
   promptErrorMessage: string | null = null,
   maxMessages = MAX_RECENT_MESSAGES,
+  queuedNextTurn: readonly unknown[] = [],
 ): CompactSessionFeed {
   const messages: CompactChatMessage[] = [];
   const admittedRpcIds = new Set<string>();
+  const admittedMessageIds = new Set<string>();
 
   let streamingAttemptId: string | undefined;
   let streamingTextParts: Map<number, string> = new Map();
@@ -528,14 +631,17 @@ export function extractCompactSessionFeed(
       readonly type: string;
       readonly seq: number;
       readonly time: number;
-      readonly surfaceOp?: string;
+      readonly surfaceOp?: unknown;
       readonly data?: Record<string, unknown>;
     };
 
     if (event.type === "user/message") {
-      if (event.surfaceOp === "replace") continue;
+      if (event.surfaceOp && event.surfaceOp !== "append") continue;
       const source = event.data?.source as { kind?: unknown; rpcId?: unknown } | undefined;
       if (source?.kind !== "user") continue;
+      if (typeof event.data?.id === "string" && event.data.id.length > 0) {
+        admittedMessageIds.add(event.data.id);
+      }
       if (typeof source.rpcId === "string" && source.rpcId.length > 0) {
         admittedRpcIds.add(source.rpcId);
       }
@@ -614,10 +720,37 @@ export function extractCompactSessionFeed(
     });
   }
 
+  // Append Host-acknowledged queued follow-ups waiting in `inbox["next-turn"]`.
+  const queuedRpcIds = new Set<string>();
+  for (let i = 0; i < queuedNextTurn.length; i += 1) {
+    const raw = queuedNextTurn[i];
+    if (typeof raw !== "object" || raw === null) continue;
+    const item = raw as Record<string, unknown>;
+    const source = item.source as { kind?: unknown; rpcId?: unknown } | undefined;
+    if (source?.kind !== "user") continue;
+    const messageId = typeof item.id === "string" && item.id.length > 0 ? item.id : undefined;
+    if (messageId !== undefined && admittedMessageIds.has(messageId)) continue;
+    const rpcId =
+      typeof source.rpcId === "string" && source.rpcId.length > 0 ? source.rpcId : undefined;
+    if (rpcId !== undefined) {
+      if (admittedRpcIds.has(rpcId)) continue;
+      queuedRpcIds.add(rpcId);
+    }
+    const text = extractTextFromContentBlocks(item.content);
+    if (text.length === 0) continue;
+    messages.push({
+      id: messageId !== undefined ? `queued-${messageId}` : `queued-${rpcId ?? String(i)}`,
+      role: "user",
+      text,
+      pending: true,
+      queued: true,
+    });
+  }
+
   // Append not-yet-admitted local submission echoes.
   for (const pending of pendingSubmissions) {
     const requestId = String(pending.requestId);
-    if (admittedRpcIds.has(requestId)) continue;
+    if (admittedRpcIds.has(requestId) || queuedRpcIds.has(requestId)) continue;
     const text = pending.text.trim();
     if (text.length === 0) continue;
     messages.push({
@@ -625,6 +758,7 @@ export function extractCompactSessionFeed(
       role: "user",
       text,
       pending: true,
+      ...(pending.placement === "queued" ? { queued: true } : {}),
       timestamp: pending.time,
     });
   }

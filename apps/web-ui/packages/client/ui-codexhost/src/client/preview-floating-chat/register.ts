@@ -22,21 +22,39 @@ export function registerPreviewFloatingChat(ctx: ClientContext): void {
   );
 
   ctx.inject(["sidebarRight", "uiSession"], (scope) => {
+    const t = ctx.locale.bind(PREVIEW_FLOATING_CHAT_LOCALE_NS);
+
     const sendMessage = async (sessionId: SessionId, text: string): Promise<void> => {
       const binding = scope.sessions.binding(sessionId);
       if (binding === undefined) {
-        throw new Error("Active session is unavailable.");
+        throw new Error(t("composer.sessionUnavailable"));
       }
-      const result = await binding.session.prompt([{ type: "text", text }], "queue");
-      if (!result.ok) {
-        throw new Error(result.error.message || result.error.code);
+      const submission = binding.session.beginSubmission({
+        mode: "queue",
+        text,
+        attachments: [],
+      });
+      try {
+        const result = await binding.session.prompt(
+          [{ type: "text", text }],
+          "queue",
+          undefined,
+          submission.requestId,
+        );
+        if (!result.ok) {
+          submission.abandon();
+          throw new Error(result.error.message || result.error.code);
+        }
+      } catch (error) {
+        submission.abandon();
+        throw error;
       }
     };
 
     const stopSession = async (sessionId: SessionId): Promise<void> => {
       const binding = scope.sessions.binding(sessionId);
       if (binding === undefined) {
-        throw new Error("Active session is unavailable.");
+        throw new Error(t("composer.sessionUnavailable"));
       }
       const result = await binding.session.cancel();
       if (!result.ok) {

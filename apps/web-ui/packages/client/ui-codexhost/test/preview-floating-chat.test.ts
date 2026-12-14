@@ -1,0 +1,416 @@
+import { describe, expect, it } from "vitest";
+import type {
+  PendingSubmission,
+  SessionEventLikeEntry,
+} from "@deepseek-ai/dsh-api-session-controller/client";
+import {
+  INITIAL_PREVIEW_FLOATING_CHAT_STATE,
+  MAX_QUOTE_CHIPS,
+  PREVIEW_QUOTE_ASK_EVENT,
+  appendQuoteChip,
+  createQuoteChip,
+  extractCompactSessionFeed,
+  formatComposedPrompt,
+  formatModDotHint,
+  formatQuoteLocation,
+  isModDotShortcut,
+  isPreviewFloatingChatEligible,
+  parsePreviewQuoteDetail,
+  removeQuoteChip,
+  resolveEscapeBackoff,
+  resolvePreviewFloatingChatMode,
+  resolvePreviewFloatingChatStatus,
+  selectCapsuleHeadline,
+  toggleCapsuleHidden,
+} from "../src/client/preview-floating-chat/model.ts";
+import { en, zh } from "../src/client/preview-floating-chat/locales.ts";
+
+describe("preview-floating-chat visibility rules", () => {
+  it("is eligible only when desktop rightbar is shown, fullscreen, and active session exists", () => {
+    expect(
+      isPreviewFloatingChatEligible({
+        rightbarShown: true,
+        rightbarFullscreen: true,
+        isPhone: false,
+        activeSessionId: "sess-1",
+      }),
+    ).toBe(true);
+
+    expect(
+      isPreviewFloatingChatEligible({
+        rightbarShown: false,
+        rightbarFullscreen: true,
+        isPhone: false,
+        activeSessionId: "sess-1",
+      }),
+    ).toBe(false);
+
+    expect(
+      isPreviewFloatingChatEligible({
+        rightbarShown: true,
+        rightbarFullscreen: false,
+        isPhone: false,
+        activeSessionId: "sess-1",
+      }),
+    ).toBe(false);
+
+    expect(
+      isPreviewFloatingChatEligible({
+        rightbarShown: true,
+        rightbarFullscreen: true,
+        isPhone: true,
+        activeSessionId: "sess-1",
+      }),
+    ).toBe(false);
+
+    expect(
+      isPreviewFloatingChatEligible({
+        rightbarShown: true,
+        rightbarFullscreen: true,
+        isPhone: false,
+        activeSessionId: undefined,
+      }),
+    ).toBe(false);
+
+    expect(
+      isPreviewFloatingChatEligible({
+        rightbarShown: true,
+        rightbarFullscreen: true,
+        isPhone: false,
+        activeSessionId: "sess-1",
+        sessionRemoved: true,
+      }),
+    ).toBe(false);
+  });
+
+  it("resolves mode across absent, hidden, collapsed, and expanded states", () => {
+    const eligible = {
+      rightbarShown: true,
+      rightbarFullscreen: true,
+      isPhone: false,
+      activeSessionId: "sess-1",
+    };
+    const ineligible = { ...eligible, rightbarFullscreen: false };
+
+    expect(resolvePreviewFloatingChatMode(ineligible, { hidden: false, expanded: true })).toBe(
+      "absent",
+    );
+    expect(resolvePreviewFloatingChatMode(eligible, { hidden: true, expanded: true })).toBe(
+      "hidden",
+    );
+    expect(resolvePreviewFloatingChatMode(eligible, { hidden: false, expanded: false })).toBe(
+      "collapsed",
+    );
+    expect(resolvePreviewFloatingChatMode(eligible, { hidden: false, expanded: true })).toBe(
+      "expanded",
+    );
+  });
+
+  it("prioritizes status dot as running > error > unread > idle", () => {
+    expect(resolvePreviewFloatingChatStatus({ running: true, hasError: true, unread: true })).toBe(
+      "running",
+    );
+    expect(resolvePreviewFloatingChatStatus({ running: false, hasError: true, unread: true })).toBe(
+      "error",
+    );
+    expect(
+      resolvePreviewFloatingChatStatus({ running: false, hasError: false, unread: true }),
+    ).toBe("unread");
+    expect(
+      resolvePreviewFloatingChatStatus({ running: false, hasError: false, unread: false }),
+    ).toBe("idle");
+  });
+});
+
+describe("preview-floating-chat two-layer Escape backoff", () => {
+  it("collapses the expanded drawer on first Escape and passes through once collapsed", () => {
+    expect(resolveEscapeBackoff("expanded", { key: "Escape" })).toBe("collapse-drawer");
+    expect(resolveEscapeBackoff("collapsed", { key: "Escape" })).toBe("passthrough");
+    expect(resolveEscapeBackoff("hidden", { key: "Escape" })).toBe("passthrough");
+    expect(resolveEscapeBackoff("absent", { key: "Escape" })).toBe("passthrough");
+  });
+
+  it("does not intercept Escape when composing, modified, or already defaultPrevented", () => {
+    expect(resolveEscapeBackoff("expanded", { key: "Escape", isComposing: true })).toBe(
+      "passthrough",
+    );
+    expect(resolveEscapeBackoff("expanded", { key: "Escape", keyCode: 229 })).toBe("passthrough");
+    expect(resolveEscapeBackoff("expanded", { key: "Escape", defaultPrevented: true })).toBe(
+      "passthrough",
+    );
+    expect(resolveEscapeBackoff("expanded", { key: "Escape", shiftKey: true })).toBe("passthrough");
+    expect(resolveEscapeBackoff("expanded", { key: "Escape", metaKey: true })).toBe("passthrough");
+    expect(resolveEscapeBackoff("expanded", { key: "Enter" })).toBe("passthrough");
+  });
+});
+
+describe("preview-floating-chat Mod+. toggle", () => {
+  it("matches Cmd+. on macOS and Ctrl+. on non-macOS while rejecting extra modifiers", () => {
+    expect(isModDotShortcut({ metaKey: true, code: "Period", key: "." }, true)).toBe(true);
+    expect(isModDotShortcut({ ctrlKey: true, code: "Period", key: "." }, true)).toBe(false);
+    expect(isModDotShortcut({ ctrlKey: true, code: "Period", key: "." }, false)).toBe(true);
+    expect(isModDotShortcut({ metaKey: true, code: "Period", key: "." }, false)).toBe(false);
+    expect(isModDotShortcut({ metaKey: true, shiftKey: true, code: "Period" }, true)).toBe(false);
+    expect(isModDotShortcut({ metaKey: true, altKey: true, code: "Period" }, true)).toBe(false);
+    expect(isModDotShortcut({ metaKey: true, code: "Period", isComposing: true }, true)).toBe(
+      false,
+    );
+    expect(formatModDotHint(true)).toBe("⌘.");
+    expect(formatModDotHint(false)).toBe("Ctrl+.");
+  });
+
+  it("hides and collapses when visible, restores to collapsed pill when hidden, and preserves quotes", () => {
+    const chip = createQuoteChip(
+      { text: "const x = 1;", filePath: "src/app.ts", startLine: 10, endLine: 12 },
+      "q-1",
+    )!;
+    const expanded = {
+      ...INITIAL_PREVIEW_FLOATING_CHAT_STATE,
+      hidden: false,
+      expanded: true,
+      quotes: [chip],
+    };
+
+    const hidden = toggleCapsuleHidden(expanded);
+    expect(hidden.hidden).toBe(true);
+    expect(hidden.expanded).toBe(false);
+    expect(hidden.quotes).toEqual([chip]);
+
+    const restored = toggleCapsuleHidden(hidden);
+    expect(restored.hidden).toBe(false);
+    expect(restored.expanded).toBe(false);
+    expect(restored.quotes).toEqual([chip]);
+  });
+});
+
+describe("preview-floating-chat quote chips and prompt formatting", () => {
+  it("exposes the canonical cross-panel quote event name", () => {
+    expect(PREVIEW_QUOTE_ASK_EVENT).toBe("codexhost:preview-quote-ask");
+  });
+
+  it("parses quote event detail, normalizes reversed line ranges, and rejects empty payloads", () => {
+    expect(parsePreviewQuoteDetail(null)).toBeNull();
+    expect(parsePreviewQuoteDetail({ text: "   " })).toBeNull();
+
+    const parsed = parsePreviewQuoteDetail({
+      text: "return total;",
+      filePath: "  src/math.ts ",
+      startLine: 25,
+      endLine: 18,
+      action: "ask",
+    });
+    expect(parsed).toEqual({
+      text: "return total;",
+      filePath: "src/math.ts",
+      startLine: 18,
+      endLine: 25,
+      action: "ask",
+    });
+  });
+
+  it("formats quote locations cleanly for ranges, single lines, file-only, and line-only", () => {
+    expect(formatQuoteLocation("src/app.ts", 10, 22)).toBe("src/app.ts:L10-L22");
+    expect(formatQuoteLocation("src/app.ts", 10, 10)).toBe("src/app.ts:L10");
+    expect(formatQuoteLocation("src/app.ts", 10)).toBe("src/app.ts:L10");
+    expect(formatQuoteLocation("src/app.ts")).toBe("src/app.ts");
+    expect(formatQuoteLocation(undefined, 4, 8)).toBe("L4-L8");
+    expect(formatQuoteLocation(undefined, 4)).toBe("L4");
+    expect(formatQuoteLocation(undefined)).toBeUndefined();
+  });
+
+  it("appends, deduplicates, caps, and removes quote chips", () => {
+    const q1 = createQuoteChip(
+      { text: "line one", filePath: "a.ts", startLine: 1, endLine: 2 },
+      "q-1",
+    )!;
+    const q1Dup = createQuoteChip(
+      { text: "line one", filePath: "a.ts", startLine: 1, endLine: 2 },
+      "q-2",
+    )!;
+    const q2 = createQuoteChip({ text: "line two", filePath: "b.ts", startLine: 5 }, "q-3")!;
+
+    let list = appendQuoteChip([], q1);
+    expect(list).toHaveLength(1);
+    expect(list[0]?.label).toBe("a.ts:L1-L2");
+
+    list = appendQuoteChip(list, q1Dup);
+    expect(list).toHaveLength(1);
+
+    list = appendQuoteChip(list, q2);
+    expect(list).toHaveLength(2);
+
+    list = removeQuoteChip(list, "q-1");
+    expect(list).toHaveLength(1);
+    expect(list[0]?.id).toBe("q-3");
+
+    let capped = list;
+    for (let i = 0; i < MAX_QUOTE_CHIPS + 3; i += 1) {
+      capped = appendQuoteChip(
+        capped,
+        createQuoteChip(
+          { text: `snippet ${i}`, filePath: `f${i}.ts`, startLine: i + 1 },
+          `c-${i}`,
+        )!,
+      );
+    }
+    expect(capped).toHaveLength(MAX_QUOTE_CHIPS);
+  });
+
+  it("assembles fenced quote blocks with filePath:Lstart-Lend headers and user question", () => {
+    const q1 = createQuoteChip(
+      { text: "const value = 42;", filePath: "src/index.ts", startLine: 12, endLine: 15 },
+      "q-1",
+    )!;
+    const q2 = createQuoteChip(
+      { text: "```nested```", filePath: "README.md", startLine: 3 },
+      "q-2",
+    )!;
+
+    expect(formatComposedPrompt([], "   ")).toBe("");
+    expect(formatComposedPrompt([], "Explain this")).toBe("Explain this");
+
+    const single = formatComposedPrompt([q1], "Why is this 42?");
+    expect(single).toBe(
+      "Reference `src/index.ts:L12-L15`:\n```ts\nconst value = 42;\n```\n\nWhy is this 42?",
+    );
+
+    const nestedFence = formatComposedPrompt([q2], "");
+    expect(nestedFence).toBe("Reference `README.md:L3`:\n````md\n```nested```\n````");
+  });
+});
+
+describe("preview-floating-chat compact feed extraction and capsule headline", () => {
+  it("extracts durable messages, live streaming deltas, tool activity, pending echoes, and errors", () => {
+    const entries = [
+      {
+        type: "event",
+        event: {
+          type: "user/message",
+          seq: 1,
+          time: 1000,
+          surfaceOp: "append",
+          data: {
+            id: "m1",
+            source: { kind: "user", rpcId: "rpc-1" },
+            content: [{ type: "text", text: "Check the sidebar layout" }],
+          },
+        },
+      },
+      {
+        type: "event",
+        event: {
+          type: "assistant/message",
+          seq: 2,
+          time: 2000,
+          surfaceOp: "append",
+          data: {
+            message: {
+              content: [{ type: "text", text: "I inspected `AppFrame.tsx` and found the layer." }],
+            },
+          },
+        },
+      },
+      {
+        type: "transient",
+        event: {
+          type: "assistant/live-chunk",
+          seq: 3,
+          order: 1,
+          time: 3000,
+          data: {
+            attemptId: "att-1",
+            turn: 2,
+            step: 1,
+            chunk: { type: "tool-call-delta", index: 0, id: "call-1", name: "read" },
+          },
+        },
+      },
+      {
+        type: "transient",
+        event: {
+          type: "assistant/live-chunk",
+          seq: 3,
+          order: 2,
+          time: 3100,
+          data: {
+            attemptId: "att-1",
+            turn: 2,
+            step: 1,
+            chunk: { type: "text-delta", index: 1, text: "Updating the **floating** capsule..." },
+          },
+        },
+      },
+    ] as unknown as SessionEventLikeEntry[];
+
+    const pending = [
+      {
+        requestId: "rpc-1",
+        placement: "transcript",
+        time: 1000,
+        text: "Check the sidebar layout",
+        attachments: [],
+      },
+      {
+        requestId: "rpc-2",
+        placement: "queued",
+        time: 3500,
+        text: "Also check dark mode",
+        attachments: [],
+      },
+    ] as unknown as PendingSubmission[];
+
+    const feed = extractCompactSessionFeed(entries, pending, null, null);
+    expect(
+      feed.messages.map((m) => ({
+        role: m.role,
+        text: m.text,
+        streaming: m.streaming,
+        pending: m.pending,
+      })),
+    ).toEqual([
+      { role: "user", text: "Check the sidebar layout", streaming: undefined, pending: undefined },
+      {
+        role: "assistant",
+        text: "I inspected `AppFrame.tsx` and found the layer.",
+        streaming: undefined,
+        pending: undefined,
+      },
+      {
+        role: "assistant",
+        text: "Updating the **floating** capsule...",
+        streaming: true,
+        pending: undefined,
+      },
+      { role: "user", text: "Also check dark mode", streaming: undefined, pending: true },
+    ]);
+    expect(feed.activeToolName).toBe("read");
+    expect(feed.latestProgressSummary).toBe("Updating the floating capsule...");
+    expect(feed.hasError).toBe(false);
+  });
+
+  it("selects live progress summary while running and session title while idle", () => {
+    expect(
+      selectCapsuleHeadline({
+        sessionTitle: "Refactor preview",
+        latestProgressSummary: "Checking styles in dark mode",
+        running: true,
+        runningFallback: "Working…",
+        defaultTitle: "Current session",
+      }),
+    ).toBe("Checking styles in dark mode");
+
+    expect(
+      selectCapsuleHeadline({
+        sessionTitle: "Refactor preview",
+        latestProgressSummary: "Done checking styles",
+        running: false,
+        runningFallback: "Working…",
+        defaultTitle: "Current session",
+      }),
+    ).toBe("Refactor preview");
+  });
+
+  it("keeps EN and ZH locale dictionaries aligned", () => {
+    expect(Object.keys(zh).sort()).toEqual(Object.keys(en).sort());
+  });
+});

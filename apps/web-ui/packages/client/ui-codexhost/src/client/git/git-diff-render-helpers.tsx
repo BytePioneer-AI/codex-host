@@ -224,6 +224,7 @@ export function InlineCommentComposer({
     if (event.nativeEvent.isComposing || compositionRef.current?.guards(event.nativeEvent)) return;
     if (event.key === "Escape") {
       event.preventDefault();
+      event.stopPropagation();
       onCancel();
       return;
     }
@@ -234,7 +235,11 @@ export function InlineCommentComposer({
   };
 
   return (
-    <div className={css.commentBox} onClick={(event) => event.stopPropagation()}>
+    <div
+      className={css.commentBox}
+      data-inline-comment-composer
+      onClick={(event) => event.stopPropagation()}
+    >
       <div className={css.commentMeta}>
         <span className={css.commentRangePill}>{rangeLabel}</span>
         <span className={css.commentHint}>{labels.commentRangeHint}</span>

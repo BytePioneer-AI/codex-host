@@ -9,6 +9,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -17,6 +18,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-locale/client";
 import {
@@ -34,7 +36,16 @@ import {
   type UnifiedChangeFile,
 } from "./git-tree-model.ts";
 import { GitCommitGraphSlot, GitDiffViewSlot } from "./git-view-slots.tsx";
-import { CloseIcon, RepoIcon } from "./git-workbench-icons.tsx";
+import { ArrowLeftIcon, CloseIcon, RepoIcon } from "./git-workbench-icons.tsx";
+import {
+  computeOverlayStateAfterCommentSent,
+  computeOverlayStateAfterFileClick,
+  computeOverlayStateAfterTabClose,
+  resolveDiffPresentationMode,
+  shouldCloseOverlayOnEscape,
+  shouldShowCenterOverlay,
+  WIDE_LAYOUT_BREAKPOINT,
+} from "./git-workbench-layout.ts";
 import { buildGitCommitGraphLabels, buildGitDiffViewLabels } from "./git-locales.ts";
 import type { AddRepoOutcome, GitWorkbenchStore } from "./git-store.ts";
 import type {
@@ -50,7 +61,6 @@ import type {
 } from "./git-workbench-types.ts";
 import css from "./GitWorkbench.module.css";
 
-const WIDE_LAYOUT_BREAKPOINT = 680;
 const DEFAULT_SIDEBAR_WIDTH = 300;
 const MIN_SIDEBAR_WIDTH = 220;
 const MAX_SIDEBAR_WIDTH = 480;
@@ -267,13 +277,29 @@ export function GitWorkbench({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const suppressAutoSelectRef = useRef<boolean>(false);
   const [containerWidth, setContainerWidth] = useState<number>(0);
+  const [centerColEl, setCenterColEl] = useState<HTMLElement | null>(null);
+  const [centerColWidth, setCenterColWidth] = useState<number>(0);
+  const [isPhoneFrame, setIsPhoneFrame] = useState<boolean>(false);
+  const [centerOverlayOpen, setCenterOverlayOpen] = useState<boolean>(false);
   const [sidebarWidth, setSidebarWidth] = useState<number>(DEFAULT_SIDEBAR_WIDTH);
   const [resizing, setResizing] = useState(false);
   const [mobileShowingDiff, setMobileShowingDiff] = useState(false);
   const [openTabs, setOpenTabs] = useState<readonly OpenDiffTab[]>([]);
   const [addRepoOpen, setAddRepoOpen] = useState(false);
 
-  const isWide = containerWidth >= WIDE_LAYOUT_BREAKPOINT;
+  const presentation = resolveDiffPresentationMode({
+    containerWidth,
+    isVisible,
+    isPhone: isPhoneFrame,
+    hasCenterAnchor: centerColEl !== null,
+    centerWidth: centerColWidth,
+  });
+  const isWide = presentation === "inline-wide";
+  const showingCenterOverlay = shouldShowCenterOverlay({
+    presentation,
+    overlayOpen: centerOverlayOpen,
+    hasSelectedTarget: state.selectedTarget !== undefined,
+  });
   const isMultiRepo = state.repos.length >= 2;
   const hasAnyRepo = state.repos.length > 0 || state.status?.isGitRepo === true;
   const isRemote =
@@ -289,12 +315,98 @@ export function GitWorkbench({
     return map;
   }, [state.repos]);
 
-  // Reset open diff tabs & modal when switching sessions.
+  // Reset open diff tabs, overlay & modal when switching sessions.
   useEffect(() => {
     setOpenTabs([]);
     setAddRepoOpen(false);
+    setCenterOverlayOpen(false);
     suppressAutoSelectRef.current = false;
   }, [sessionId]);
+
+  // Close center review overlay when the Git tab hides or widens to inline split mode.
+  useEffect(() => {
+    if (!isVisible || isWide) {
+      setCenterOverlayOpen(false);
+    }
+  }, [isVisible, isWide]);
+
+  // Locate and observe the main conversation center column for desktop Center-Stage Diff overlay.
+  useLayoutEffect(() => {
+    const doc = rootRef.current?.ownerDocument ?? document;
+    const target = doc.querySelector<HTMLElement>("[data-layout-center-col]");
+    setCenterColEl(target);
+
+    const readPhoneState = (): void => {
+      setIsPhoneFrame(doc.querySelector("[data-phone]") !== null);
+    };
+    const readCenterWidth = (): void => {
+      if (!target) {
+        setCenterColWidth(0);
+        return;
+      }
+      const next = Math.round(target.getBoundingClientRect().width);
+      setCenterColWidth(next);
+    };
+
+    readPhoneState();
+    readCenterWidth();
+
+    if (!target) return;
+
+    let resizeObserver: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== "undefined") {
+      resizeObserver = new ResizeObserver((entries) => {
+        const width = Math.round(entries[0]?.contentRect.width ?? 0);
+        setCenterColWidth(width);
+        readPhoneState();
+      });
+      resizeObserver.observe(target);
+    }
+
+    const frameEl = target.closest<HTMLElement>("[data-cx-region='app']") ?? target.parentElement;
+    let mutationObserver: MutationObserver | undefined;
+    if (frameEl && typeof MutationObserver !== "undefined") {
+      mutationObserver = new MutationObserver(() => {
+        readPhoneState();
+      });
+      mutationObserver.observe(frameEl, { attributes: true, attributeFilter: ["data-phone"] });
+    }
+
+    return () => {
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+    };
+  }, [isVisible]);
+
+  // Close center overlay on Escape unless an input, inline comment, menu, or modal handles it first.
+  useEffect(() => {
+    if (!showingCenterOverlay) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape") return;
+      const doc = rootRef.current?.ownerDocument ?? document;
+      const activeEl = doc.activeElement instanceof HTMLElement ? doc.activeElement : null;
+      const hasBlockingPopup =
+        doc.querySelector(
+          '[role="dialog"]:not([data-git-center-overlay]), [role="menu"], [role="listbox"]',
+        ) !== null;
+      const insideInlineComment = activeEl?.closest("[data-inline-comment-composer]") !== null;
+
+      if (
+        shouldCloseOverlayOnEscape({
+          defaultPrevented: event.defaultPrevented,
+          activeTagName: activeEl?.tagName,
+          isContentEditable: activeEl?.isContentEditable,
+          hasBlockingPopup,
+          insideInlineComment,
+        })
+      ) {
+        event.preventDefault();
+        setCenterOverlayOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showingCenterOverlay]);
 
   // Measure container width for responsive master-detail vs mobile single-pane switching.
   useEffect(() => {
@@ -314,10 +426,11 @@ export function GitWorkbench({
     return () => observer.disconnect();
   }, []);
 
-  // Reset mobile diff view if selection is cleared.
+  // Reset mobile diff view & center overlay if selection is cleared.
   useEffect(() => {
     if (!state.selectedTarget) {
       setMobileShowingDiff(false);
+      setCenterOverlayOpen(false);
     }
   }, [state.selectedTarget]);
 
@@ -527,18 +640,26 @@ export function GitWorkbench({
         path: file.path,
         ...(repoRoot ? { repoRoot } : {}),
       });
-      if (!isWide) setMobileShowingDiff(true);
+      if (presentation === "center-overlay") {
+        setCenterOverlayOpen((prev) => computeOverlayStateAfterFileClick(prev, presentation));
+      } else if (presentation === "mobile-swap") {
+        setMobileShowingDiff(true);
+      }
     },
-    [store, sessionId, isWide],
+    [store, sessionId, presentation],
   );
 
   const handleSelectCommitFile = useCallback(
     (sha: string, file: GitFileEntry) => {
       suppressAutoSelectRef.current = false;
       void store.selectCommitFile(sessionId, sha, file, state.activeRepoRoot);
-      if (!isWide) setMobileShowingDiff(true);
+      if (presentation === "center-overlay") {
+        setCenterOverlayOpen((prev) => computeOverlayStateAfterFileClick(prev, presentation));
+      } else if (presentation === "mobile-swap") {
+        setMobileShowingDiff(true);
+      }
     },
-    [store, sessionId, isWide, state.activeRepoRoot],
+    [store, sessionId, presentation, state.activeRepoRoot],
   );
 
   const handleSelectStashFile = useCallback(
@@ -548,9 +669,13 @@ export function GitWorkbench({
         stashRef,
         ...(state.activeRepoRoot ? { repoRoot: state.activeRepoRoot } : {}),
       });
-      if (!isWide) setMobileShowingDiff(true);
+      if (presentation === "center-overlay") {
+        setCenterOverlayOpen((prev) => computeOverlayStateAfterFileClick(prev, presentation));
+      } else if (presentation === "mobile-swap") {
+        setMobileShowingDiff(true);
+      }
     },
-    [store, sessionId, isWide, state.activeRepoRoot],
+    [store, sessionId, presentation, state.activeRepoRoot],
   );
 
   const handleStashFiles = useCallback(
@@ -661,7 +786,10 @@ export function GitWorkbench({
         } else {
           suppressAutoSelectRef.current = true;
           store.clearSelectedTarget(sessionId);
+          setCenterOverlayOpen(computeOverlayStateAfterTabClose(remaining.length));
         }
+      } else if (!computeOverlayStateAfterTabClose(remaining.length)) {
+        setCenterOverlayOpen(false);
       }
     },
     [openTabs, sessionId, state.selectedTarget, store],
@@ -916,11 +1044,13 @@ export function GitWorkbench({
         ok ? "info" : "error",
         t(ok ? "notice.addedToChat" : "notice.chatUnavailable"),
       );
+      setCenterOverlayOpen((prev) => computeOverlayStateAfterCommentSent(ok, presentation, prev));
     },
     [
       getLocale,
       insertTextToChat,
       isMultiRepo,
+      presentation,
       repoByRoot,
       sessionId,
       state.selectedTarget,
@@ -1246,122 +1376,168 @@ export function GitWorkbench({
     </div>
   );
 
-  const diffPane = (
-    <div className={css.diffPane}>
-      {isWide && openTabs.length > 0 && (
-        <div className={css.openTabsBar} role="tablist" aria-label={t("tabs.changes")}>
-          {openTabs.map((item) => {
-            const active = item.key === activeTargetKey;
-            const baseName = splitBaseName(item.target.path);
-            const needsDisambiguation = (duplicateNames.get(baseName) ?? 0) > 1;
-            const repoName =
-              isMultiRepo && item.target.repoRoot
-                ? repoByRoot.get(item.target.repoRoot)?.name
-                : undefined;
+  const renderOpenTabsStrip = (): ReactNode => (
+    <div className={css.openTabsBar} role="tablist" aria-label={t("tabs.changes")}>
+      {openTabs.map((item) => {
+        const active = item.key === activeTargetKey;
+        const baseName = splitBaseName(item.target.path);
+        const needsDisambiguation = (duplicateNames.get(baseName) ?? 0) > 1;
+        const repoName =
+          isMultiRepo && item.target.repoRoot
+            ? repoByRoot.get(item.target.repoRoot)?.name
+            : undefined;
 
-            const scopeHint =
-              item.target.scope === "commit"
-                ? item.target.stashRef
-                  ? item.target.stashRef
-                  : repoName
-                    ? `${repoName} · ${item.target.sha.slice(0, 7)}`
-                    : item.target.sha.slice(0, 7)
-                : item.target.scope === "head"
-                  ? repoName
-                    ? `${repoName} · ${t("diff.headBadge")}`
-                    : `(${t("diff.headBadge")})`
-                  : repoName
-                    ? needsDisambiguation
-                      ? `${repoName} · ${
-                          item.target.scope === "staged"
-                            ? t("diff.stagedBadge")
-                            : t("diff.unstagedBadge")
-                        }`
-                      : repoName
-                    : needsDisambiguation
-                      ? item.target.scope === "staged"
+        const scopeHint =
+          item.target.scope === "commit"
+            ? item.target.stashRef
+              ? item.target.stashRef
+              : repoName
+                ? `${repoName} · ${item.target.sha.slice(0, 7)}`
+                : item.target.sha.slice(0, 7)
+            : item.target.scope === "head"
+              ? repoName
+                ? `${repoName} · ${t("diff.headBadge")}`
+                : `(${t("diff.headBadge")})`
+              : repoName
+                ? needsDisambiguation
+                  ? `${repoName} · ${
+                      item.target.scope === "staged"
                         ? t("diff.stagedBadge")
                         : t("diff.unstagedBadge")
-                      : undefined;
+                    }`
+                  : repoName
+                : needsDisambiguation
+                  ? item.target.scope === "staged"
+                    ? t("diff.stagedBadge")
+                    : t("diff.unstagedBadge")
+                  : undefined;
 
-            const onAuxClick = (event: ReactMouseEvent<HTMLDivElement>): void => {
-              if (event.button === 1) {
+        const onAuxClick = (event: ReactMouseEvent<HTMLDivElement>): void => {
+          if (event.button === 1) {
+            event.preventDefault();
+            handleCloseOpenTab(item.key);
+          }
+        };
+
+        const fullTitle = repoName ? `${repoName} — ${item.target.path}` : item.target.path;
+
+        return (
+          <div
+            key={item.key}
+            role="tab"
+            tabIndex={active ? 0 : -1}
+            aria-selected={active}
+            title={fullTitle}
+            className={active ? `${css.openTab} ${css.openTabActive}` : css.openTab}
+            onClick={() => handleActivateOpenTab(item.target)}
+            onAuxClick={onAuxClick}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") {
                 event.preventDefault();
-                handleCloseOpenTab(item.key);
+                handleActivateOpenTab(item.target);
               }
-            };
-
-            const fullTitle = repoName ? `${repoName} — ${item.target.path}` : item.target.path;
-
-            return (
-              <div
-                key={item.key}
-                role="tab"
-                tabIndex={active ? 0 : -1}
-                aria-selected={active}
-                title={fullTitle}
-                className={active ? `${css.openTab} ${css.openTabActive}` : css.openTab}
-                onClick={() => handleActivateOpenTab(item.target)}
-                onAuxClick={onAuxClick}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" || event.key === " ") {
-                    event.preventDefault();
-                    handleActivateOpenTab(item.target);
-                  }
-                }}
-              >
-                <FileTypeIcon path={item.target.path} size={14} className={css.openTabIcon} />
-                <span className={css.openTabName}>{baseName}</span>
-                {scopeHint && <span className={css.openTabScope}>{scopeHint}</span>}
-                {item.status && (
-                  <span className={css.openTabDot} data-status={item.status} aria-hidden="true" />
-                )}
-                <button
-                  type="button"
-                  className={css.openTabClose}
-                  aria-label={t("diff.closeTab")}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    handleCloseOpenTab(item.key);
-                  }}
-                >
-                  <CloseIcon size={11} />
-                </button>
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      <GitDiffViewSlot
-        diff={state.diff}
-        loading={state.diffLoading}
-        error={state.diffError}
-        mode={isWide ? prefs.diffMode : "unified"}
-        onModeChange={(mode) => store.setDiffMode(mode)}
-        onForceLoad={() => void store.forceLoadCurrentDiff(sessionId)}
-        onSendCommentToChat={handleSendCommentToChat}
-        onBack={isWide ? undefined : () => setMobileShowingDiff(false)}
-        compactHeader={isWide && openTabs.length > 0}
-        headSha={currentDiffHeadSha}
-        canWrite={currentDiffCanWrite}
-        busy={state.busyAction !== undefined}
-        fileStagedState={currentFileStagedState}
-        fileIndex={currentFileIndex >= 0 ? currentFileIndex : undefined}
-        fileCount={navigableTargets.length > 0 ? navigableTargets.length : undefined}
-        onPrevFile={currentFileIndex > 0 ? handlePrevFile : undefined}
-        onNextFile={
-          currentFileIndex >= 0 && currentFileIndex < navigableTargets.length - 1
-            ? handleNextFile
-            : undefined
-        }
-        onToggleFileStage={currentDiffCanWrite ? handleToggleCurrentFileStage : undefined}
-        onApplyPatch={currentDiffCanWrite ? handleApplyPatch : undefined}
-        onRefresh={handleRefresh}
-        labels={diffLabels}
-      />
+            }}
+          >
+            <FileTypeIcon path={item.target.path} size={14} className={css.openTabIcon} />
+            <span className={css.openTabName}>{baseName}</span>
+            {scopeHint && <span className={css.openTabScope}>{scopeHint}</span>}
+            {item.status && (
+              <span className={css.openTabDot} data-status={item.status} aria-hidden="true" />
+            )}
+            <button
+              type="button"
+              className={css.openTabClose}
+              aria-label={t("diff.closeTab")}
+              onClick={(event) => {
+                event.stopPropagation();
+                handleCloseOpenTab(item.key);
+              }}
+            >
+              <CloseIcon size={11} />
+            </button>
+          </div>
+        );
+      })}
     </div>
   );
+
+  const renderDiffViewSlot = (options: {
+    readonly allowSplit: boolean;
+    readonly showMobileBack: boolean;
+    readonly compactHeader: boolean;
+  }): ReactNode => (
+    <GitDiffViewSlot
+      diff={state.diff}
+      loading={state.diffLoading}
+      error={state.diffError}
+      mode={options.allowSplit ? prefs.diffMode : "unified"}
+      onModeChange={(mode) => store.setDiffMode(mode)}
+      onForceLoad={() => void store.forceLoadCurrentDiff(sessionId)}
+      onSendCommentToChat={handleSendCommentToChat}
+      onBack={options.showMobileBack ? () => setMobileShowingDiff(false) : undefined}
+      compactHeader={options.compactHeader}
+      headSha={currentDiffHeadSha}
+      canWrite={currentDiffCanWrite}
+      busy={state.busyAction !== undefined}
+      fileStagedState={currentFileStagedState}
+      fileIndex={currentFileIndex >= 0 ? currentFileIndex : undefined}
+      fileCount={navigableTargets.length > 0 ? navigableTargets.length : undefined}
+      onPrevFile={currentFileIndex > 0 ? handlePrevFile : undefined}
+      onNextFile={
+        currentFileIndex >= 0 && currentFileIndex < navigableTargets.length - 1
+          ? handleNextFile
+          : undefined
+      }
+      onToggleFileStage={currentDiffCanWrite ? handleToggleCurrentFileStage : undefined}
+      onApplyPatch={currentDiffCanWrite ? handleApplyPatch : undefined}
+      onRefresh={handleRefresh}
+      labels={diffLabels}
+    />
+  );
+
+  const diffPane = (
+    <div className={css.diffPane}>
+      {isWide && openTabs.length > 0 && renderOpenTabsStrip()}
+      {renderDiffViewSlot({
+        allowSplit: isWide,
+        showMobileBack: !isWide,
+        compactHeader: isWide && openTabs.length > 0,
+      })}
+    </div>
+  );
+
+  const centerOverlay =
+    showingCenterOverlay && centerColEl
+      ? createPortal(
+          <div
+            className={css.centerOverlay}
+            data-git-center-overlay
+            role="region"
+            aria-label={t("tabs.changes")}
+          >
+            <div className={css.centerOverlayHeader}>
+              <div className={css.centerOverlayTabs}>{renderOpenTabsStrip()}</div>
+              <button
+                type="button"
+                className={css.backToChatBtn}
+                onClick={() => setCenterOverlayOpen(false)}
+              >
+                <ArrowLeftIcon size={13} />
+                <span>{t("diff.backToChat")}</span>
+                <kbd className={css.escKeycap}>Esc</kbd>
+              </button>
+            </div>
+            <div className={css.diffPane}>
+              {renderDiffViewSlot({
+                allowSplit: true,
+                showMobileBack: false,
+                compactHeader: true,
+              })}
+            </div>
+          </div>,
+          centerColEl,
+        )
+      : null;
 
   return (
     <div
@@ -1384,7 +1560,7 @@ export function GitWorkbench({
         ) : (
           <div className={css.singleLayout}>{listPane}</div>
         )
-      ) : mobileShowingDiff && state.selectedTarget ? (
+      ) : presentation === "mobile-swap" && mobileShowingDiff && state.selectedTarget ? (
         <div className={css.singleLayout}>
           {renderNoticeBar()}
           {diffPane}
@@ -1392,6 +1568,8 @@ export function GitWorkbench({
       ) : (
         <div className={css.singleLayout}>{listPane}</div>
       )}
+
+      {centerOverlay}
 
       <GitAddRepoModal
         open={addRepoOpen}

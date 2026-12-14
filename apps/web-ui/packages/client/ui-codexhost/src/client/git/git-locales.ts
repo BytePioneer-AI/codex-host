@@ -163,7 +163,7 @@ export const zh = {
   "file.unstage": "取消暂存",
   "file.discard": "还原更改",
   "file.discardConfirm": "确认还原「{path}」的更改？",
-  "file.stashFile": "贮藏此文件",
+  "file.stashFile": "临时收起此文件",
   "file.copyPath": "复制相对路径",
   "file.copyName": "复制文件名",
   "file.moreActions": "更多操作",
@@ -178,7 +178,7 @@ export const zh = {
   "state.remoteUnsupportedDescription": "当前仅支持本地工作区的 Git 查看与操作。",
   "state.readOnlyBanner": "当前工作区为只读模式，仅可查看变更与提交记录。",
   "state.cleanTitle": "没有本地更改",
-  "state.cleanDescription": "工作区干净，可切换「贮藏」或「历史」查看记录。",
+  "state.cleanDescription": "工作区干净，可切换「历史」或展开底部「临时收起的改动」查看记录。",
   "state.retry": "重试",
 
   "diff.back": "返回列表",
@@ -230,6 +230,7 @@ export const zh = {
   "diff.movedFrom": "移自第 {line} 行",
   "diff.movedTo": "移至第 {line} 行",
   "diff.closeTab": "关闭页签",
+  "diff.backToChat": "回到对话",
 
   "commits.loading": "正在加载提交记录…",
   "commits.empty": "暂无提交记录",
@@ -432,7 +433,7 @@ export const en = {
   "file.unstage": "Unstage changes",
   "file.discard": "Discard changes",
   "file.discardConfirm": 'Discard changes in "{path}"?',
-  "file.stashFile": "Stash this file",
+  "file.stashFile": "Stash File",
   "file.copyPath": "Copy relative path",
   "file.copyName": "Copy file name",
   "file.moreActions": "More actions",
@@ -450,7 +451,8 @@ export const en = {
     "Git inspection and actions are currently available for local workspaces.",
   "state.readOnlyBanner": "This repository is read-only. You can inspect changes and history.",
   "state.cleanTitle": "No local changes",
-  "state.cleanDescription": "Working tree is clean. Open Stash or History to inspect records.",
+  "state.cleanDescription":
+    "Working tree is clean. Switch to History or expand Stashed Changes below to view records.",
   "state.retry": "Retry",
 
   "diff.back": "Back to list",
@@ -503,6 +505,7 @@ export const en = {
   "diff.movedFrom": "Moved from line {line}",
   "diff.movedTo": "Moved to line {line}",
   "diff.closeTab": "Close tab",
+  "diff.backToChat": "Back to Chat",
 
   "commits.loading": "Loading commits…",
   "commits.empty": "No commits yet",

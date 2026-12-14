@@ -32,6 +32,16 @@ import {
   insertBlankLineAfterSubject,
 } from "../src/client/git/GitCommitBox.tsx";
 import { findWorktreeForBranch, isValidNewBranchName } from "../src/client/git/GitBranchMenu.tsx";
+import {
+  CENTER_OVERLAY_MIN_WIDTH,
+  computeOverlayStateAfterCommentSent,
+  computeOverlayStateAfterFileClick,
+  computeOverlayStateAfterTabClose,
+  resolveDiffPresentationMode,
+  shouldCloseOverlayOnEscape,
+  shouldShowCenterOverlay,
+  WIDE_LAYOUT_BREAKPOINT,
+} from "../src/client/git/git-workbench-layout.ts";
 import type {
   GitRepoDescriptor,
   WebGitStatusResult,
@@ -555,5 +565,119 @@ describe("Git workbench UX helpers (sync banner, commit box, branch menu)", () =
     expect(findWorktreeForBranch(repos, "/repo", "feat/demo")?.repoRoot).toBe("/repo-wt");
     expect(findWorktreeForBranch(repos, "/repo", "main")).toBeUndefined();
     expect(findWorktreeForBranch(repos, "/repo-wt", "main")?.repoRoot).toBe("/repo");
+  });
+});
+
+describe("Center-Stage Diff review overlay layout & state rules", () => {
+  it("selects inline-wide, center-overlay, or mobile-swap according to desktop/phone/width bounds", () => {
+    expect(WIDE_LAYOUT_BREAKPOINT).toBe(780);
+    expect(CENTER_OVERLAY_MIN_WIDTH).toBe(420);
+
+    // Narrow desktop rightbar with visible Git tab & spacious center column -> center-overlay
+    expect(
+      resolveDiffPresentationMode({
+        containerWidth: 360,
+        isVisible: true,
+        isPhone: false,
+        hasCenterAnchor: true,
+        centerWidth: 720,
+      }),
+    ).toBe("center-overlay");
+
+    // Wide/fullscreen rightbar -> built-in inline split
+    expect(
+      resolveDiffPresentationMode({
+        containerWidth: 780,
+        isVisible: true,
+        isPhone: false,
+        hasCenterAnchor: true,
+        centerWidth: 720,
+      }),
+    ).toBe("inline-wide");
+
+    // Phone frame, narrow center column (<420), missing anchor, or hidden Git tab -> mobile-swap fallback
+    expect(
+      resolveDiffPresentationMode({
+        containerWidth: 390,
+        isVisible: true,
+        isPhone: true,
+        hasCenterAnchor: true,
+        centerWidth: 390,
+      }),
+    ).toBe("mobile-swap");
+    expect(
+      resolveDiffPresentationMode({
+        containerWidth: 360,
+        isVisible: true,
+        isPhone: false,
+        hasCenterAnchor: true,
+        centerWidth: 419,
+      }),
+    ).toBe("mobile-swap");
+    expect(
+      resolveDiffPresentationMode({
+        containerWidth: 360,
+        isVisible: true,
+        isPhone: false,
+        hasCenterAnchor: false,
+        centerWidth: 800,
+      }),
+    ).toBe("mobile-swap");
+    expect(
+      resolveDiffPresentationMode({
+        containerWidth: 360,
+        isVisible: false,
+        isPhone: false,
+        hasCenterAnchor: true,
+        centerWidth: 800,
+      }),
+    ).toBe("mobile-swap");
+  });
+
+  it("handles file re-click reopening, last-tab close, comment-sent auto-dismiss, and Escape guards", () => {
+    // Never auto-opens when overlayOpen is false even if a target is selected.
+    expect(
+      shouldShowCenterOverlay({
+        presentation: "center-overlay",
+        overlayOpen: false,
+        hasSelectedTarget: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowCenterOverlay({
+        presentation: "center-overlay",
+        overlayOpen: true,
+        hasSelectedTarget: true,
+      }),
+    ).toBe(true);
+
+    // Re-clicking an already-selected file while closed reopens center overlay.
+    expect(computeOverlayStateAfterFileClick(false, "center-overlay")).toBe(true);
+    expect(computeOverlayStateAfterFileClick(false, "inline-wide")).toBe(false);
+
+    // Closing tabs keeps overlay open until the final tab is closed.
+    expect(computeOverlayStateAfterTabClose(2)).toBe(true);
+    expect(computeOverlayStateAfterTabClose(0)).toBe(false);
+
+    // Submitting a line comment to chat auto-closes center overlay on success only.
+    expect(computeOverlayStateAfterCommentSent(true, "center-overlay", true)).toBe(false);
+    expect(computeOverlayStateAfterCommentSent(false, "center-overlay", true)).toBe(true);
+    expect(computeOverlayStateAfterCommentSent(true, "inline-wide", false)).toBe(false);
+
+    // Escape closes overlay cleanly unless another interactive layer consumes it.
+    expect(shouldCloseOverlayOnEscape({ defaultPrevented: false })).toBe(true);
+    expect(shouldCloseOverlayOnEscape({ defaultPrevented: true })).toBe(false);
+    expect(shouldCloseOverlayOnEscape({ defaultPrevented: false, hasBlockingPopup: true })).toBe(
+      false,
+    );
+    expect(shouldCloseOverlayOnEscape({ defaultPrevented: false, insideInlineComment: true })).toBe(
+      false,
+    );
+    expect(shouldCloseOverlayOnEscape({ defaultPrevented: false, activeTagName: "TEXTAREA" })).toBe(
+      false,
+    );
+    expect(shouldCloseOverlayOnEscape({ defaultPrevented: false, isContentEditable: true })).toBe(
+      false,
+    );
   });
 });

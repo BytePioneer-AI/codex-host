@@ -76,6 +76,7 @@ export interface ChatScrollInput extends ChatNavigationInput {
 interface ChatScrollState extends ChatReadingState {
   readonly listRef: RefObject<HTMLDivElement>;
   readonly columnRef: RefObject<HTMLDivElement>;
+  readonly registerWideTable: (element: HTMLElement) => () => void;
   readonly busyTurn: number | null;
   readonly navigateToTurn: ChatNavigation["navigateToTurn"];
   readonly revealResponseAnnotation: (annotation: DraftResponseAnnotation) => boolean;
@@ -529,6 +530,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
   return {
     listRef,
     columnRef,
+    registerWideTable: viewport.registerWideTable,
     ...state,
     busyTurn,
     navigateToTurn,

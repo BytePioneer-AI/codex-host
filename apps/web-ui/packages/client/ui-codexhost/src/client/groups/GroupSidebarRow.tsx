@@ -162,13 +162,24 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
             `.${css.avatarSlot} > [data-cx-web-ext-mount] button[aria-expanded]`,
           );
           if (extensionToggle) {
-            event.preventDefault();
+            const extensionExpanded = extensionToggle.getAttribute("aria-expanded") === "true";
+            // Only the host's expanded tree participates in workspace focus navigation.
             if (
-              (event.key === "ArrowLeft") ===
-              (extensionToggle.getAttribute("aria-expanded") === "true")
+              memberExpand.roving &&
+              memberExpand.expanded &&
+              extensionExpanded &&
+              event.key === "ArrowRight"
             ) {
-              extensionToggle.click();
+              const members = event.currentTarget.nextElementSibling;
+              if (
+                members?.getAttribute("data-group-members-of") === room.roomId &&
+                members.querySelector("[data-row-key]")
+              ) {
+                return;
+              }
             }
+            event.preventDefault();
+            if ((event.key === "ArrowLeft") === extensionExpanded) extensionToggle.click();
             return;
           }
           if (memberExpand.roving && event.key === "ArrowRight" && memberExpand.expanded) return;

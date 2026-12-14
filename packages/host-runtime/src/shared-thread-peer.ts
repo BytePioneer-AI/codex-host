@@ -13,6 +13,9 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
 
 export const SHARED_THREAD_LIST_METHOD = "codexhost/shared-threads/list";
 export const SHARED_THREAD_OWNERSHIP_METHOD = "codexhost/shared-threads/ownership/list";
+export const SHARED_GROUP_DIRECT_INPUT_METHOD = "codexhost/shared-threads/group/direct-input";
+export const SHARED_GROUP_TURN_INTERRUPTED_METHOD =
+  "codexhost/shared-threads/group/turn-interrupted";
 
 export function object(value: unknown): value is JsonObject {
   return value !== null && typeof value === "object" && !Array.isArray(value);

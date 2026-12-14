@@ -424,9 +424,14 @@ it.each(["52-slot", "26.1103 (53-slot)", "55-slot", "reshuffled"] as const)(
   },
 );
 
-it.each([false, true])(
-  "binds the Desktop 26.1204 inlined model hook and rejects unverified or conflicting writers (usesAccountPreferences=%s)",
-  (usesAccountPreferences) => {
+it.each([
+  ["26.1204", false],
+  ["26.1204", true],
+  ["26.1209", false],
+  ["26.1209", true],
+] as const)(
+  "binds the Desktop %s inlined model hook and rejects unverified or conflicting writers (usesAccountPreferences=%s)",
+  (version, usesAccountPreferences) => {
     const draftId = "client-new-thread:261204";
     const store = { get() {}, set() {} };
     const original = { modelSettings: { model: "native", reasoningEffort: "high" } };
@@ -462,6 +467,7 @@ it.each([false, true])(
         callbackMode?: unknown;
         extraDefaultBool?: boolean;
         extraCallbackBool?: boolean;
+        storeInCallback?: unknown;
         storeInResult?: unknown;
         setterOutsideDeps?: boolean;
       } = {},
@@ -482,7 +488,7 @@ it.each([false, true])(
         setModelAndReasoningEffortForNextTurn: vi.fn(),
         setModelAndReasoningEffort: setModel,
       };
-      return tuple(125, {
+      const row = tuple(125, {
         50: options.setterOutsideDeps ? setter : null,
         64: projected,
         90: true,
@@ -497,7 +503,7 @@ it.each([false, true])(
         101: unmapModel,
         102: null,
         105: true,
-        108: store,
+        108: options.storeInCallback ?? store,
         109: setDefaultModel,
         110: ["default", "local", "/repo"],
         111: options.extraCallbackBool ? false : undefined,
@@ -515,6 +521,12 @@ it.each([false, true])(
         123: nextTurn,
         124: result,
       });
+      if (version === "26.1209") {
+        // Saving the catalog default also captures the store and default setter.
+        const save = vi.fn();
+        row.splice(101, 0, null, null, store, setDefaultModel, save, null, null, true, save, {});
+      }
+      return row;
     };
 
     const creation = (mode = activeMode) =>
@@ -543,7 +555,7 @@ it.each([false, true])(
       modelSettings: projected,
       creationModes: [activeMode],
     });
-    if (!binding) throw new Error("Missing Desktop 26.1204 draft binding");
+    if (!binding) throw new Error(`Missing Desktop ${version} draft binding`);
 
     const writer = createScopedDraftModelWriter();
     writer.apply(draftId, binding, "codexhost/claude-code-native");
@@ -576,6 +588,10 @@ it.each([false, true])(
     data[2] = inlinedModel(update, { extraDefaultBool: true });
     expect(findScopedDraftModelBinding(element, draftId)).toBeNull();
     data[2] = inlinedModel(update, { extraCallbackBool: true });
+    expect(findScopedDraftModelBinding(element, draftId)).toBeNull();
+
+    // An unrelated save callback cannot supply the draft setter's store.
+    data[2] = inlinedModel(update, { storeInCallback: { get() {}, set() {} } });
     expect(findScopedDraftModelBinding(element, draftId)).toBeNull();
 
     // Unverified store reference is rejected.

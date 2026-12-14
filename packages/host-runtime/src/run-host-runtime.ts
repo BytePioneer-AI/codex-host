@@ -150,6 +150,21 @@ export function resolveHostRuntimePaths(input: {
   };
 }
 
+function remoteSharedHostLaunch(
+  runtime: string | undefined,
+  environment: NodeJS.ProcessEnv,
+  stockCodex: string,
+) {
+  if (!runtime) throw new Error("Shared Host runtime path is unavailable");
+  return {
+    launcher: sharedHostLauncherPath(runtime, environment),
+    runtime,
+    stockCodex,
+    dataDirectory: sharedHostDataDirectory(environment),
+    ...(environment.CODEX_HOME ? { codexHome: environment.CODEX_HOME } : {}),
+  };
+}
+
 /** New SSH external Threads always require the independent owner, including source launches. */
 export function createRemoteSharedExternalBridge(
   runtime: string | undefined,
@@ -157,16 +172,8 @@ export function createRemoteSharedExternalBridge(
   stockCodex: string,
 ): SharedThreadBridge {
   return new SharedThreadBridge({
-    connect: async () => {
-      if (!runtime) throw new Error("Shared external Host runtime path is unavailable");
-      return connectLocalSharedExternalHost({
-        launcher: sharedHostLauncherPath(runtime, environment),
-        runtime,
-        stockCodex,
-        dataDirectory: sharedHostDataDirectory(environment),
-        ...(environment.CODEX_HOME ? { codexHome: environment.CODEX_HOME } : {}),
-      });
-    },
+    connect: async () =>
+      connectLocalSharedExternalHost(remoteSharedHostLaunch(runtime, environment, stockCodex)),
     delegateCreates: true,
     diagnose: (error) => process.stderr.write(`codexhost shared external Host: ${String(error)}\n`),
   });
@@ -359,6 +366,7 @@ async function runWithConsoleControl(
     ? await startClientChannelServer({
         target: host,
         peerDelegation: (params) => registry.handlePeerDelegationChannelRequest(params),
+        watchSets: registry,
         peerWatchNudge: (params) => {
           const result = registry.handlePeerWatchNudgeChannelRequest(params);
           host.observeRemotePeerEvent(params);
@@ -643,6 +651,7 @@ export async function runHostRuntime(input: {
       createHost: async (delegationEnvironment, _onDelegationApi, registry) => {
         const socketPath = remoteAppServerSocketPath(delegationEnvironment, listenUrl);
         const officialPlan = createRemoteOfficialAppServerPlan(input.arguments, socketPath);
+        const shareNative = delegationEnvironment.CODEXHOST_SSH_NATIVE_HOST === "shared";
         const officialRuntimeScope = new OfficialRuntimeScope({
           permanentHome: path.resolve(
             delegationEnvironment.CODEX_HOME ?? path.join(homedir(), ".codex"),
@@ -652,8 +661,14 @@ export async function runHostRuntime(input: {
           // reconnect, so a failed official generation must be replaced here.
           recovery: {},
           createBackend: () =>
-            delegationEnvironment.CODEXHOST_SSH_NATIVE_HOST === "shared"
-              ? sharedNativeBackend(sharedHostDataDirectory(delegationEnvironment))
+            shareNative
+              ? sharedNativeBackend(
+                  remoteSharedHostLaunch(
+                    maintenanceRuntimePath,
+                    delegationEnvironment,
+                    stockCodexPath,
+                  ),
+                )
               : createOwnedUnixBackend({
                   stockCodexPath,
                   arguments: officialPlan.listenerArguments,
@@ -745,8 +760,8 @@ export async function runHostRuntime(input: {
               ...installedHarnessPluginOptions(delegationEnvironment, true, input.hostRuntimeUrl),
               mappingStore,
               closeMappingStoreOnExit: false,
-              sharedExternalStoreOwner: externalHost.sharedExternalStoreOwner(),
               officialRuntimeScope,
+              listenerOwnsOfficialStartup: shareNative,
               accountControl,
               onDelegationApi: (api) => registry.register(api),
               ...announcementOptions,
@@ -781,17 +796,17 @@ export async function runHostRuntime(input: {
           );
           // Also covers a loss reported while the directory was being prepared.
           if (supervisorLost) return 0;
-          // Native Codex failure never closes this listener: external Harness
-          // sessions stay alive while the Scope restarts the official generation.
-          await officialRuntimeScope.start().catch(() => {
-            officialRuntimeScope.gate.unavailable();
-          });
-          if (supervisorLost) return 0;
           await listener.listen();
           await sharedListener.listen();
+          if (supervisorLost) return 0;
           process.title = MANAGED_REMOTE_APP_SERVER_PROCESS_TITLE;
           process.once("SIGINT", stop);
           process.once("SIGTERM", stop);
+          // The Shim waits for the sockets. A cold shared Host can take longer
+          // than that deadline, so let the Scope gate and retry native work.
+          void officialRuntimeScope.start().catch(() => {
+            officialRuntimeScope.gate.unavailable();
+          });
           await listener.closed;
           return 0;
         } finally {

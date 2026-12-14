@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   HERMES_GATEWAY_COMMANDS,
   hermesGatewayCommandName,
@@ -15,6 +16,7 @@ import {
   type HarnessThinkingOption,
 } from "@codexhost/shared-contracts";
 import {
+  HermesNativeTurnError,
   HermesTransportError,
   type HermesOpenResult,
   type HermesNativeCommand,
@@ -32,6 +34,7 @@ import {
   type GatewayRecord,
 } from "./gateway-transport.js";
 import { HermesGatewayHistory } from "./gateway-history.js";
+import { HERMES_SURFACE_GUIDANCE, composeFirstTurnApiText } from "./gateway-delegation.js";
 import type {
   HermesGatewayModelResolver,
   HermesGatewayModelSelection,
@@ -48,6 +51,15 @@ export const hermesGatewayThinkingOptions: HarnessThinkingOption[] = [
   "ultra",
 ].map((id) => ({ id: harnessThinkingOptionIdSchema.parse(id), label: id }));
 
+export function hermesThinkingOptionsForEfforts(
+  reasoningEfforts: readonly string[],
+): HarnessThinkingOption[] {
+  return [...new Set(reasoningEfforts)].flatMap((value) => {
+    const option = hermesGatewayThinkingOptions.find(({ id }) => id === value);
+    return option ? [option] : [];
+  });
+}
+
 type Active = {
   emit(event: HermesTransportEvent): void;
   permission(request: HermesPermissionRequest): Promise<string | null>;
@@ -59,6 +71,8 @@ type Active = {
   toolIds: Set<string>;
   /** The admission this turn submitted; turn events settle only their own admission. */
   admissionId: string | null;
+  submissionId?: string;
+  beforeSubmitAck?: GatewayRecord[];
 };
 
 function question(entry: GatewayRecord, fallbackId: string): HostQuestion {
@@ -172,16 +186,31 @@ export class HermesGatewaySessionTransport implements HermesSessionTransport {
     return this.#commands;
   }
   async readUsage(): Promise<HostUsage | null> {
-    return projectGatewayUsage(
-      await this.transport.request(
-        "session.usage",
-        {
-          session_id: this.sessionId,
-        },
+    try {
+      const stats = await this.transport.request(
+        "session.stats",
+        { session_id: this.sessionId },
         this.transport.timeoutMs,
         false,
-      ),
-    );
+      );
+      const projected = projectGatewayUsage(stats);
+      if (projected) return projected;
+    } catch (error) {
+      if (!isUnknownGatewayMethodError(error)) throw error;
+    }
+    try {
+      return projectGatewayUsage(
+        await this.transport.request(
+          "session.usage",
+          { session_id: this.sessionId },
+          this.transport.timeoutMs,
+          false,
+        ),
+      );
+    } catch (error) {
+      if (isUnknownGatewayMethodError(error)) return null;
+      throw error;
+    }
   }
   readonly history: HermesGatewayHistory;
   #active: Active | null = null;
@@ -200,6 +229,8 @@ export class HermesGatewaySessionTransport implements HermesSessionTransport {
   #subscriptionId: string | null = null;
   /** Thread's delegation guidance, injected as api_text on the first turn only. */
   #delegationGuidance: string | null;
+  /** Host UI rendering capability note, injected as api_text on the first turn only. */
+  #surfaceGuidance: string | null;
   constructor(
     readonly transport: HermesGatewayTransport,
     readonly sessionId: string,
@@ -208,9 +239,11 @@ export class HermesGatewaySessionTransport implements HermesSessionTransport {
     bookkeeping: { revision?: unknown; generation?: unknown; subscriptionId?: unknown } = {},
     delegationGuidance: string | null = null,
     private readonly resolveGatewayModel?: HermesGatewayModelResolver,
+    surfaceGuidance: string | null = HERMES_SURFACE_GUIDANCE,
   ) {
     this.#info = info;
     this.#delegationGuidance = delegationGuidance;
+    this.#surfaceGuidance = surfaceGuidance;
     if (typeof bookkeeping.revision === "number") this.#revision = bookkeeping.revision;
     if (typeof bookkeeping.generation === "number") this.#generation = bookkeeping.generation;
     if (typeof bookkeeping.subscriptionId === "string")
@@ -360,6 +393,63 @@ export class HermesGatewaySessionTransport implements HermesSessionTransport {
     // write-back a switched YOLO still shows (and persists) the old mode.
     this.#info = { ...this.#info, yolo: modeId === "dont_ask" };
   }
+  async #refreshCasFences(): Promise<void> {
+    try {
+      const resumed = await this.transport.request(
+        "session.resume",
+        { session_id: this.sessionId },
+        this.transport.timeoutMs,
+        false,
+      );
+      if (typeof resumed.revision === "number") this.#revision = resumed.revision;
+      if (typeof resumed.execution_generation === "number")
+        this.#generation = resumed.execution_generation;
+    } catch {
+      // Keep the latest known revision/generation if resume probe is unavailable.
+    }
+  }
+  async #requestCompression(focus: string): Promise<GatewayRecord> {
+    await this.#refreshCasFences();
+    const runMutate = async (): Promise<GatewayRecord> => {
+      const revision = this.#revision;
+      const generation = this.#generation;
+      if (revision === null || generation === null) {
+        throw new Error("Hermes gateway Session revision is not known yet");
+      }
+      const result = await this.transport.request(
+        "session.mutate",
+        {
+          session_id: this.sessionId,
+          request_id: `codexhost-compress-${randomUUID()}`,
+          expected_revision: revision,
+          expected_generation: generation,
+          operation: "compress",
+          payload: focus ? { focus } : {},
+        },
+        300_000,
+      );
+      if (typeof result.revision === "number") this.#revision = result.revision;
+      if (typeof result.execution_generation === "number")
+        this.#generation = result.execution_generation;
+      return result;
+    };
+    if (this.#revision !== null && this.#generation !== null) {
+      try {
+        return await runMutate();
+      } catch (error) {
+        if (isStaleCasError(error)) {
+          await this.#refreshCasFences();
+          return await runMutate();
+        }
+        if (!isUnknownGatewayMethodError(error)) throw error;
+      }
+    }
+    return this.transport.request(
+      "session.compress",
+      { session_id: this.sessionId, focus_topic: focus },
+      300_000,
+    );
+  }
   nativeCommandName(text: string): string | null {
     return hermesGatewayCommandName(text, this.#commands);
   }
@@ -398,15 +488,20 @@ export class HermesGatewaySessionTransport implements HermesSessionTransport {
     const nativeCommand = this.nativeCommandName(text);
     try {
       if (nativeCommand === "compress") {
-        const compact = await this.transport.request(
-          "session.compress",
-          { session_id: this.sessionId, focus_topic: commandText.slice(9).trim() },
-          300_000,
-        );
+        const focus = commandText.slice(9).trim();
+        const compact = await this.#requestCompression(focus);
         const summary = gatewayRecord(compact.summary);
-        const explanation = [summary.headline, summary.token_line, summary.note, compact.message]
-          .filter((value): value is string => typeof value === "string" && !!value)
-          .join("\n");
+        const previewLines =
+          compact.status === "preview" && Array.isArray(compact.lines)
+            ? compact.lines
+                .filter((line): line is string => typeof line === "string" && line.length > 0)
+                .join("\n")
+            : "";
+        const explanation =
+          previewLines ||
+          [summary.headline, summary.token_line, summary.note, compact.message]
+            .filter((value): value is string => typeof value === "string" && !!value)
+            .join("\n");
         if (explanation) emit({ type: "agent.text", text: explanation });
         if (compact.status === "pending") {
           this.#fault(
@@ -416,40 +511,56 @@ export class HermesGatewaySessionTransport implements HermesSessionTransport {
           );
           return await result;
         }
-        if (
-          !["compressed", "aborted"].includes(String(compact.status)) &&
-          compact.lock_held !== true
-        )
+        const isAborted = compact.status === "aborted" || summary.aborted === true;
+        const isNoopOrPreview =
+          compact.status === "noop" ||
+          compact.status === "preview" ||
+          summary.noop === true ||
+          compact.lock_held === true;
+        const isCommittedCanonical =
+          typeof compact.target_session_id === "string" ||
+          typeof compact.message_count === "number";
+        const isCompressed =
+          !isAborted &&
+          !isNoopOrPreview &&
+          (compact.status === "compressed" || isCommittedCanonical);
+        if (!isAborted && !isNoopOrPreview && !isCompressed)
           throw new Error("Hermes returned an unrecognized compression outcome");
-        this.#usage(gatewayRecord(compact.usage));
-        const succeeded = compact.status === "compressed" && summary.noop !== true;
+        if (Object.keys(gatewayRecord(compact.usage)).length > 0) {
+          this.#usage(gatewayRecord(compact.usage));
+        }
         active.resolve({
           stopReason: "end_turn",
-          compactionOutcome:
-            compact.status === "aborted" || summary.aborted === true
-              ? {
-                  status: "failed",
-                  error: {
-                    code: "nativeFailure",
-                    message: explanation || "Hermes summary generation failed",
-                    retryable: true,
-                  },
-                }
-              : succeeded
-                ? { status: "succeeded" }
-                : { status: "cancelled", reason: explanation || "Hermes did not compact context" },
+          compactionOutcome: isAborted
+            ? {
+                status: "failed",
+                error: {
+                  code: "nativeFailure",
+                  message: explanation || "Hermes summary generation failed",
+                  retryable: true,
+                },
+              }
+            : isCompressed
+              ? { status: "succeeded" }
+              : { status: "cancelled", reason: explanation || "Hermes did not compact context" },
         });
       } else if (nativeCommand) {
         const response = await this.transport.request("slash.exec", {
           session_id: this.sessionId,
           command: commandText,
         });
-        if (typeof response.output !== "string")
+        const output =
+          typeof response.output === "string"
+            ? response.output
+            : typeof response.notice === "string"
+              ? response.notice
+              : null;
+        if (output === null)
           throw new HermesTransportError(
             "protocolError",
             "Hermes slash.exec did not return terminal command output",
           );
-        emit({ type: "agent.text", text: response.output });
+        emit({ type: "agent.text", text: output });
         active.resolve({ stopReason: "end_turn" });
       } else {
         // Canonical wire: prompt.submit requires a caller-chosen submission id
@@ -458,24 +569,38 @@ export class HermesGatewaySessionTransport implements HermesSessionTransport {
         // clarify_batch=true routes the clarify tool's whole question set
         // through ONE `clarify` server request instead of one card per
         // question; the response handler below already speaks the batch shape.
-        // The Thread's delegation guidance rides the FIRST submit's api_text
-        // (model-facing only): the gateway process never sees the bridge env,
-        // and create's skills parameter only resolves identifiers inside the
-        // gateway's own skill roots, so api_text is the one channel that
-        // actually reaches the executing agent without touching user config.
-        const guidance = this.#delegationGuidance;
-        this.#delegationGuidance = null;
+        // The host rendering note and optional delegation guidance ride the FIRST
+        // submit's api_text (model-facing only): the gateway process never sees the
+        // bridge env, and resumed legacy `cli` sessions keep their frozen platform
+        // prompt, so api_text updates model-facing context without mutating user
+        // config or the persisted transcript.
+        const apiText = composeFirstTurnApiText(
+          text,
+          this.#surfaceGuidance,
+          this.#delegationGuidance,
+        );
+        active.beforeSubmitAck = [];
+        active.submissionId = `codexhost-turn-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
         const submitted = await this.transport.request("prompt.submit", {
           session_id: this.sessionId,
           text,
-          submission_id: `codexhost-turn-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          submission_id: active.submissionId,
           clarify_batch: true,
-          ...(guidance ? { api_text: `${guidance}\n\n${text}` } : {}),
+          ...(apiText ? { api_text: apiText } : {}),
         });
         if (submitted.status !== "queued" && submitted.status !== "started")
           this.#fault(new Error(`Hermes did not accept the turn (${String(submitted.status)})`));
-        else if (active.admissionId === null && typeof submitted.admission_id === "string")
-          active.admissionId = submitted.admission_id;
+        else {
+          this.#surfaceGuidance = null;
+          this.#delegationGuidance = null;
+          if (active.admissionId === null && typeof submitted.admission_id === "string")
+            active.admissionId = submitted.admission_id;
+          const early = active.beforeSubmitAck;
+          delete active.beforeSubmitAck;
+          for (const event of early)
+            if ((gatewayString(event.admission_id) || null) === active.admissionId)
+              this.#event(event);
+        }
       }
     } catch (error) {
       active.reject(error instanceof Error ? error : new Error(String(error)));
@@ -572,8 +697,22 @@ export class HermesGatewaySessionTransport implements HermesSessionTransport {
     // settle this Host turn (its text would surface as the final answer).
     const eventAdmission = gatewayString(event.admission_id);
     const eventType = gatewayString(event.type);
+    const turnOutput = eventType.startsWith("message.") || eventType.startsWith("reasoning.");
+    if (turnOutput && active.beforeSubmitAck) {
+      // The gateway can emit before answering prompt.submit. Keep a bounded
+      // window, preferentially retaining terminal frames over streamed deltas.
+      const early = active.beforeSubmitAck;
+      if (early.length === 32) {
+        const delta = early.findIndex((frame) => frame.type !== "message.complete");
+        if (delta >= 0) early.splice(delta, 1);
+        else if (eventType === "message.complete") early.shift();
+        else return;
+      }
+      early.push(event);
+      return;
+    }
     if (eventAdmission && active.admissionId && eventAdmission !== active.admissionId) {
-      if (eventType.startsWith("message.") || eventType.startsWith("reasoning.")) return;
+      if (turnOutput) return;
     }
     const text = gatewayString(payload.text);
     if (event.type === "message.delta") {
@@ -656,19 +795,33 @@ export class HermesGatewaySessionTransport implements HermesSessionTransport {
       const usage = gatewayRecord(payload.usage);
       const terminalUsage = projectGatewayUsage(usage);
       this.#usage(usage);
+      const persistedTurn = gatewayRecord(payload.persisted_turn);
+      const userRowId = persistedTurn.user_row_id;
+      const completion = {
+        ...(active.submissionId ? { submissionId: active.submissionId } : {}),
+        ...(eventAdmission &&
+        eventAdmission === active.admissionId &&
+        typeof userRowId === "number" &&
+        Number.isSafeInteger(userRowId) &&
+        userRowId > 0
+          ? { persistedTurn: { userRowId, complete: persistedTurn.complete === true } }
+          : {}),
+        ...(terminalUsage ? { usage: terminalUsage } : {}),
+      };
       if (payload.status === "error")
         active.reject(
-          new Error(
+          new HermesNativeTurnError(
             gatewayString(payload.error) ||
               gatewayString(payload.failure_reason) ||
               "Hermes turn failed",
+            completion,
           ),
         );
       else
         active.resolve({
+          ...completion,
           stopReason: payload.status === "interrupted" ? "cancelled" : "end_turn",
           ...(payload.status === "complete" && text.trim() ? { finalAnswerText: text } : {}),
-          ...(terminalUsage ? { usage: terminalUsage } : {}),
         });
     } else if (event.type === "error")
       active.reject(new Error(gatewayString(payload.message) || "Hermes gateway failed"));
@@ -817,4 +970,14 @@ export class HermesGatewaySessionTransport implements HermesSessionTransport {
         false,
       );
   }
+}
+
+function isUnknownGatewayMethodError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /unknown method|method not found|unsupported method|-32601/iu.test(message);
+}
+
+function isStaleCasError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /revision_conflict|stale_generation/iu.test(message);
 }

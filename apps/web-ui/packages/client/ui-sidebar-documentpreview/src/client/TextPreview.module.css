@@ -260,6 +260,12 @@
   padding: 12px 10px;
 }
 
+.loadingBody {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+}
+
 .action {
   padding: 4px 10px;
   color: var(--dsw-alias-label-primary);

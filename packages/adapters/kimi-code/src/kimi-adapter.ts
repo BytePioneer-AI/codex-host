@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import type {
   HarnessAdapter,
+  HarnessAuthCapability,
   HarnessErrorCode,
   HarnessInspection,
   HarnessResult,
@@ -31,6 +32,7 @@ import {
   type SessionEventHandler,
 } from "./acp-transport.js";
 import { fetchKimiAccount } from "./account-identity.js";
+import { KimiAuthCapability } from "./auth.js";
 import { resolveKimiExecutable } from "./command.js";
 import {
   createKimiNativeSessionRef,
@@ -89,12 +91,14 @@ export interface KimiAcpTransportLike {
   setConfigOption(configId: string, value: string): Promise<unknown[]>;
   prompt(text: string, handler: ActivePromptHandler): Promise<PromptResponse>;
   cancel(): Promise<void>;
+  logout?(): Promise<void>;
   close(): Promise<void>;
 }
 
 export interface KimiAdapterDependencies {
   rollbackNativeSession?: typeof rollbackKimiNativeSession;
   createTransport?: (options: KimiAcpTransportOptions) => KimiAcpTransportLike;
+  fetchAccount?: typeof fetchKimiAccount;
   resolveExecutable?: (input: {
     command?: string;
     environment?: NodeJS.ProcessEnv;
@@ -108,6 +112,8 @@ export interface KimiAdapterOptions {
   commandTimeoutMs?: number;
   closeTimeoutMs?: number;
   homeDirectory?: string;
+  authSlotsDir?: string;
+  loginTimeoutMs?: number;
 }
 
 async function applyRequestedConfig(
@@ -165,13 +171,16 @@ export class KimiAdapter implements HarnessAdapter {
   readonly normalizeStoredModelRef = normalizeStoredKimiModelRef;
   readonly harnessId: HarnessId = kimiHarnessId;
   readonly sessionImport: KimiSessionImport;
+  readonly auth: HarnessAuthCapability;
 
+  #authCapability: KimiAuthCapability;
   #options: KimiAdapterOptions;
   #deps: KimiAdapterDependencies;
   #sessions = new Set<KimiSession>();
   #inspectionCache: HarnessInspection | null = null;
   #closed = false;
   #commandCatalog: HarnessCommandCatalog = KIMI_DEFAULT_COMMAND_CATALOG;
+  #accountInspections = new Set<{ controller: AbortController; promise: Promise<unknown> }>();
 
   get commandCatalog(): HarnessCommandCatalog {
     return this.#commandCatalog;
@@ -184,14 +193,99 @@ export class KimiAdapter implements HarnessAdapter {
       environment: { ...process.env, ...options.environment },
       homeDirectory: options.homeDirectory,
     });
+    this.#authCapability = new KimiAuthCapability({
+      environment: () => ({ ...process.env, ...this.#options.environment }),
+      ...(options.homeDirectory ? { homeDirectory: options.homeDirectory } : {}),
+      ...(options.authSlotsDir ? { authSlotsDir: options.authSlotsDir } : {}),
+      ...(options.loginTimeoutMs ? { loginTimeoutMs: options.loginTimeoutMs } : {}),
+      resolveExecutable: (environment) =>
+        this.#resolveExecutable({
+          ...(this.#options.command ? { command: this.#options.command } : {}),
+          environment,
+          ...(this.#options.homeDirectory ? { homeDirectory: this.#options.homeDirectory } : {}),
+        }),
+      runAcpLogout: (environment) => this.#runAcpLogout(environment),
+      prepareForAuthMutation: () => this.#prepareForAuthMutation(),
+      invalidateAfterAuthMutation: () => this.#invalidateAfterAuthMutation(),
+    });
+    this.auth = this.#authCapability;
+  }
+
+  async #effectiveEnvironment(overrides?: NodeJS.ProcessEnv): Promise<NodeJS.ProcessEnv> {
+    const environment: NodeJS.ProcessEnv = {
+      ...process.env,
+      ...this.#options.environment,
+      ...overrides,
+    };
+    const overlay = await this.#authCapability.resolveRuntimeOverlay();
+    if (overlay.apiKey) {
+      environment.KIMI_CODE_API_KEY = overlay.apiKey;
+      environment.KIMI_API_KEY = undefined;
+    } else if (overlay.suppressEnvApiKeys) {
+      environment.KIMI_CODE_API_KEY = undefined;
+      environment.KIMI_API_KEY = undefined;
+    }
+    return environment;
+  }
+
+  async #prepareForAuthMutation(): Promise<void> {
+    const inFlight = [...this.#accountInspections];
+    for (const entry of inFlight) {
+      entry.controller.abort();
+    }
+    await Promise.all(inFlight.map((entry) => entry.promise.catch(() => undefined)));
+    const idleSessions = [...this.#sessions].filter((session) => !session.hasActiveTurn);
+    for (const session of idleSessions) {
+      this.#sessions.delete(session);
+      await session.close().catch(() => undefined);
+    }
+  }
+
+  #invalidateAfterAuthMutation(): void {
+    this.#inspectionCache = null;
+    this.#commandCatalog = KIMI_DEFAULT_COMMAND_CATALOG;
+  }
+
+  async #runAcpLogout(environment: NodeJS.ProcessEnv): Promise<void> {
+    const executable = this.#resolveExecutable({
+      ...(this.#options.command ? { command: this.#options.command } : {}),
+      environment,
+      ...(this.#options.homeDirectory ? { homeDirectory: this.#options.homeDirectory } : {}),
+    });
+    const transport = this.#createTransport({
+      cwd: process.cwd(),
+      command: executable,
+      environment,
+      commandTimeoutMs: this.#options.commandTimeoutMs ?? 15_000,
+      closeTimeoutMs: this.#options.closeTimeoutMs ?? 5_000,
+    });
+    try {
+      await transport.logout?.();
+    } finally {
+      await transport.close().catch(() => undefined);
+    }
   }
 
   async inspectAccount(input?: InspectHarnessAccountInput) {
     if (this.#closed) return null;
-    return fetchKimiAccount({
-      environment: { ...process.env, ...this.#options.environment },
-      allowCredentialRefresh: input?.allowCredentialRefresh !== false,
-    });
+    const controller = new AbortController();
+    const fetchAccount = this.#deps.fetchAccount ?? fetchKimiAccount;
+    const task = (async () => {
+      const environment = await this.#effectiveEnvironment();
+      if (controller.signal.aborted || this.#closed) return null;
+      return fetchAccount({
+        environment,
+        signal: controller.signal,
+        allowCredentialRefresh: input?.allowCredentialRefresh !== false,
+      });
+    })();
+    const entry = { controller, promise: task };
+    this.#accountInspections.add(entry);
+    try {
+      return await task;
+    } finally {
+      this.#accountInspections.delete(entry);
+    }
   }
 
   #createTransport(options: KimiAcpTransportOptions): KimiAcpTransportLike {
@@ -216,7 +310,7 @@ export class KimiAdapter implements HarnessAdapter {
     }
 
     const cwd = input.cwd ?? process.cwd();
-    const environment = { ...process.env, ...this.#options.environment };
+    const environment = await this.#effectiveEnvironment();
 
     // 1. Resolve executable
     let executable: string;
@@ -343,7 +437,7 @@ export class KimiAdapter implements HarnessAdapter {
       return err("invalidRequest", `Unsupported permission mode: ${input.permissionModeId}`);
     }
     const requestedModelAlias = "model" in input ? input.model?.id : undefined;
-    const environment = { ...process.env, ...this.#options.environment, ...input.environment };
+    const environment = await this.#effectiveEnvironment(input.environment);
     const cwd = input.cwd ?? process.cwd();
     const kimiCodeHome = getKimiCodeHome(this.#options.homeDirectory, environment);
 
@@ -698,7 +792,14 @@ export class KimiAdapter implements HarnessAdapter {
   async close(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
+    this.#inspectionCache = null;
     this.#commandCatalog = KIMI_DEFAULT_COMMAND_CATALOG;
+    const inFlight = [...this.#accountInspections];
+    for (const entry of inFlight) {
+      entry.controller.abort();
+    }
+    await this.auth.dispose?.();
+    await Promise.all(inFlight.map((entry) => entry.promise.catch(() => undefined)));
     await this.sessionImport.close();
 
     for (const session of this.#sessions) {

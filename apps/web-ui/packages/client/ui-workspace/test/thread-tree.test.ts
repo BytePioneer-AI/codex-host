@@ -1322,3 +1322,46 @@ it("suppresses parent completed status while an unarchived delegated child is ru
   );
   assert.equal(deepForest.find((node) => node.id === id("gp"))?.completed, false);
 });
+
+it("keeps both handed-off source and target rows visible independently in the sidebar", () => {
+  const source = {
+    ...row("handoff-source"),
+    projectionValues: { codexhostHandoffTarget: id("handoff-target") },
+  };
+  const target = row("handoff-target");
+  const list = catalog(source, target);
+  const state = {
+    archivedSessionIds: [],
+    pinnedSessionIds: [],
+    archivedFilter: "default" as const,
+  };
+
+  const idleForest = deriveThreadForest(list, state, new Map());
+  assert.deepEqual(
+    idleForest.map((node) => node.id),
+    [id("handoff-source"), id("handoff-target")],
+  );
+
+  // A handed-off source with loaded visible delegated children keeps its subtree intact alongside the target.
+  const child = row("delegated-child", "handoff-source");
+  const loadedChildrenForest = deriveThreadForest(catalog(source, child, target), state, new Map());
+  assert.deepEqual(
+    loadedChildrenForest.map((node) => node.id),
+    [id("handoff-source"), id("handoff-target")],
+  );
+  assert.deepEqual(
+    loadedChildrenForest[0]?.tree?.children.map((node) => node.id),
+    [id("delegated-child")],
+  );
+
+  // Even when delegated children are archived under the default filter, the handed-off source stays visible.
+  const archivedChildForest = deriveThreadForest(
+    catalog(source, child, target),
+    { ...state, archivedSessionIds: [id("delegated-child")] },
+    new Map(),
+  );
+  assert.deepEqual(
+    archivedChildForest.map((node) => node.id),
+    [id("handoff-source"), id("handoff-target")],
+  );
+});

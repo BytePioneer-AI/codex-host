@@ -37,6 +37,13 @@ node tools/repo-loop-preflight.mjs
 | **高风险双重把关（`dispatchMode: "dedicated"`，L3）** | 触及核心/高风险路径（`packages/protocol-core/`、`packages/shared-contracts/`、`crates/`、`scripts/release/`、`.github/`、鉴权/安全）、跨多包大改（生产文件 > 10）、**首次外部贡献者（`merged = 0`）**，或不熟悉外部贡献者（`merged < 5`）的中大改动 | **1 PR = 1 个独立 `antigravity` 委派子会话**（遵循 [codexhost-code-review](../codexhost-code-review/SKILL.md)）+ 通过 `$CODEXHOST_CLI_PATH delegate start --harness codex --watch true` 加派 `codex` 只读交叉复核（若 `codex` 额度不足则跳过并在简报中如实注明） |
 
 - **并发派发无上限**：不限制单轮并行派发的 `dedicated` 子会话数量，可按需同时并行推进；若同轮包含多个 `hasRust: true` PR，为各 worktree 分配独立 `CARGO_TARGET_DIR` 以免争抢缓存锁。
+- **默认原生优先 + 按需可选角色路由**（不凑角色清单，本机未安装对应 Role 时自动回退原生 `--harness`）：
+  - **常规默认（大多数场景）**：直接原生 `--harness antigravity`（轻量分诊、文档小 PR、盯 CI 用 `--model gemini-4-hydrogen`；常规 PR 审查、隔离实测与小修用默认模型）。
+  - **按需选用 3 个高收益角色**：
+    - `--role reviewer`（代码审查员）：L3 高风险交叉复核与 Feature Loop PR 独立终审（高信噪比 P0–P3 严控误报与反过度实现；若角色默认 Harness 不可用，可显式覆盖 `--harness` / `--model` 复用其审查指令）。
+    - `--role core-engineer`（底层开发工程师）：纯后端引擎/协议/并发/测试重构类 Bug 自动修、自有 PR 后端阻断自修、沉睡后端 PR 接管与跨平台 CI 修复。
+    - `--role frontend-designer`（前端设计师）：仅在需要独立界面设计或重度视觉交互打磨时使用（普通 UI 小修直接原生 `antigravity`）。
+  - **不纳入自动 Loop**：外部联网深研类角色（如 `orchestra-research`）不在日常巡检中自动调用，留待人工按需点名，避免空耗额度。
 - **子会话回传约定**：子会话不修改 `.codexhost/loop/state.json`、不擅自删除 worktree，只输出极简结构化结果（结论灯色、1–2 句大白话摘要、`+x/-y` 行数、推荐建议、已下载或实测保存的本地截图路径）；主对话收到 `--watch` 唤醒后通过 `thread read <thread> --format compact` 汇总，统一落盘记账与清理 worktree，严禁把长篇 diff/日志倾倒进主对话。
 
 **Issue 分诊与可复现 Bug 自动修复规则**（当本轮处理 Issue 时，同会话可顺手处理最多 5 个）：

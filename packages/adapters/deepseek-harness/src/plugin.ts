@@ -18,6 +18,7 @@ export function createHarnessAdapter(context: HarnessPluginContext): DeepSeekHar
       ...(environment[DEEPSEEK_HARNESS_ENDPOINT_ENV]
         ? { endpoint: environment[DEEPSEEK_HARNESS_ENDPOINT_ENV] }
         : {}),
+      ...(context.authSlotsDir ? { authSlotsDir: context.authSlotsDir } : {}),
       environment,
       ...(!context.managedRemoteHost && openLocalUrl
         ? { openWebUi: (url: URL) => openLocalUrl(url.href) }

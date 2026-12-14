@@ -6,7 +6,12 @@
  * `command_result` payload carries one bucket per limit window.
  */
 
+import { spawn } from "node:child_process";
+
+import { commandInvocation } from "@codexhost/harness-discovery";
 import type { HarnessLocalizations } from "@codexhost/shared-contracts";
+
+import type { AntigravityAcpTierInfo } from "./acp-types.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -267,4 +272,220 @@ export async function fetchAntigravityQuota(
     }
   }
   return null;
+}
+
+const KNOWN_TIER_NAMES: Readonly<Record<string, string>> = {
+  "g1-ultra-tier": "Ultra 20x",
+  "g1-ultra-lite-tier": "Ultra 5x",
+  "g1-pro-tier": "AI Pro",
+  "g1-plus-tier": "AI Plus",
+  "free-tier": "Free",
+  "standard-tier": "Standard",
+};
+
+/** Formats an official `agy acp` `_meta.antigravity.tier` payload into a concise plan label. */
+export function formatAntigravityTierPlan(
+  tier: AntigravityAcpTierInfo | null | undefined,
+): string | undefined {
+  const id = nonEmptyString(tier?.id)?.toLowerCase();
+  if (id && KNOWN_TIER_NAMES[id]) return KNOWN_TIER_NAMES[id];
+  return nonEmptyString(tier?.name) ?? nonEmptyString(tier?.id);
+}
+
+export interface ProbeAntigravityAcpTierOptions {
+  timeoutMs?: number | undefined;
+  signal?: AbortSignal | undefined;
+  graceMs?: number | undefined;
+}
+
+/**
+ * Probes the Google subscription tier via official `agy acp` JSON-RPC
+ * (`initialize` -> `authenticate(oauth-personal)` -> `_meta.antigravity.tier`).
+ * Does not create a session or consume tokens.
+ * Always awaits child exit (with SIGTERM -> SIGKILL escalation) before resolving.
+ */
+export async function probeAntigravityAcpTier(
+  executable: string,
+  environment: NodeJS.ProcessEnv,
+  timeoutOrOptions: number | ProbeAntigravityAcpTierOptions = 12_000,
+): Promise<string | undefined> {
+  const options =
+    typeof timeoutOrOptions === "number" ? { timeoutMs: timeoutOrOptions } : timeoutOrOptions;
+  const timeoutMs = options.timeoutMs ?? 12_000;
+  const graceMs = options.graceMs ?? 500;
+  const signal = options.signal;
+  if (signal?.aborted) return undefined;
+
+  const invocation = commandInvocation(executable, ["acp"], environment);
+  return new Promise<string | undefined>((resolve) => {
+    let finishing = false;
+    let exited = false;
+    let sentAuth = false;
+    let stdoutBuffer = "";
+    let child: ReturnType<typeof spawn> | undefined;
+    let termTimer: ReturnType<typeof setTimeout> | undefined;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const clearShutdownTimers = (): void => {
+      if (termTimer) clearTimeout(termTimer);
+      if (killTimer) clearTimeout(killTimer);
+      if (fallbackTimer) clearTimeout(fallbackTimer);
+    };
+
+    const killChild = (sig: NodeJS.Signals): void => {
+      try {
+        if (child && !exited && child.exitCode === null && child.signalCode === null) {
+          child.kill(sig);
+        }
+      } catch {
+        // Ignore already-exited child.
+      }
+    };
+
+    const finish = (plan: string | undefined, immediateKill = false): void => {
+      if (finishing) return;
+      finishing = true;
+      clearTimeout(timeoutTimer);
+      signal?.removeEventListener("abort", onAbort);
+      try {
+        child?.stdin?.end();
+      } catch {
+        // Ignore already-closed stdin.
+      }
+      if (!child || exited || child.exitCode !== null || child.signalCode !== null) {
+        clearShutdownTimers();
+        resolve(plan);
+        return;
+      }
+
+      let resolved = false;
+      const done = (): void => {
+        if (resolved) return;
+        resolved = true;
+        clearShutdownTimers();
+        resolve(plan);
+      };
+      child.once("close", done);
+      child.once("error", done);
+
+      const escalateToKill = (): void => {
+        killChild("SIGTERM");
+        killTimer = setTimeout(() => {
+          killChild("SIGKILL");
+        }, graceMs);
+        killTimer.unref?.();
+      };
+
+      if (immediateKill) {
+        escalateToKill();
+      } else {
+        termTimer = setTimeout(
+          () => {
+            escalateToKill();
+          },
+          Math.min(graceMs, 200),
+        );
+        termTimer.unref?.();
+      }
+
+      fallbackTimer = setTimeout(done, graceMs * 2 + 1_000);
+      fallbackTimer.unref?.();
+    };
+
+    const onAbort = (): void => finish(undefined, true);
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    const timeoutTimer = setTimeout(() => finish(undefined, true), timeoutMs);
+    timeoutTimer.unref?.();
+
+    try {
+      child = spawn(invocation.command, invocation.arguments, {
+        env: environment,
+        stdio: ["pipe", "pipe", "ignore"],
+        windowsHide: true,
+        windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+      });
+    } catch {
+      exited = true;
+      finish(undefined);
+      return;
+    }
+
+    child.stdin?.on("error", () => undefined);
+    child.once("error", () => {
+      exited = true;
+      finish(undefined);
+    });
+    child.once("close", () => {
+      exited = true;
+      finish(undefined);
+    });
+
+    const send = (payload: Record<string, unknown>): void => {
+      try {
+        child?.stdin?.write(`${JSON.stringify(payload)}\n`);
+      } catch {
+        finish(undefined);
+      }
+    };
+
+    child.stdout?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => {
+      stdoutBuffer += chunk;
+      let newlineIndex = stdoutBuffer.indexOf("\n");
+      while (newlineIndex >= 0) {
+        const line = stdoutBuffer.slice(0, newlineIndex).trim();
+        stdoutBuffer = stdoutBuffer.slice(newlineIndex + 1);
+        newlineIndex = stdoutBuffer.indexOf("\n");
+        if (!line) continue;
+        let msg: Record<string, unknown>;
+        try {
+          const parsed: unknown = JSON.parse(line);
+          if (!isRecord(parsed)) continue;
+          msg = parsed;
+        } catch {
+          continue;
+        }
+        if (msg.id === 1 && !sentAuth) {
+          sentAuth = true;
+          const result = isRecord(msg.result) ? msg.result : null;
+          const caps =
+            result && isRecord(result.agentCapabilities) ? result.agentCapabilities : null;
+          const meta = caps && isRecord(caps._meta) ? caps._meta : null;
+          const agyMeta = meta && isRecord(meta.antigravity) ? meta.antigravity : null;
+          if (!agyMeta?.tier) {
+            finish(undefined);
+            return;
+          }
+          send({
+            jsonrpc: "2.0",
+            id: 2,
+            method: "authenticate",
+            params: { methodId: "oauth-personal" },
+          });
+        } else if (msg.id === 2) {
+          const result = isRecord(msg.result) ? msg.result : null;
+          const meta = result && isRecord(result._meta) ? result._meta : null;
+          const agyMeta = meta && isRecord(meta.antigravity) ? meta.antigravity : null;
+          const tier =
+            agyMeta && isRecord(agyMeta.tier)
+              ? (agyMeta.tier as AntigravityAcpTierInfo)
+              : undefined;
+          finish(formatAntigravityTierPlan(tier));
+          return;
+        }
+      }
+    });
+
+    send({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: 1,
+        clientCapabilities: { _meta: { antigravity: { tier: true } } },
+      },
+    });
+  });
 }

@@ -12,10 +12,17 @@ export const THREAD_TREE_ANCESTOR_LIMIT = 64;
 
 export class ChThreadTree {
   private parents: Record<string, string> = {};
-  constructor(private readonly host: ChHostClient) {}
+  private handoffs: Readonly<Record<string, { sourceThreadId: string; createdAtMs: number }>> = {};
+  private continuations = new Map<string, string>();
+  constructor(
+    private readonly host: ChHostClient,
+    private readonly includeHandoffs = false,
+  ) {}
 
   clear(): void {
     this.parents = {};
+    this.handoffs = {};
+    this.continuations.clear();
   }
 
   forget(id: string): void {
@@ -23,15 +30,60 @@ export class ChThreadTree {
     for (const [child, parent] of Object.entries(this.parents)) {
       if (parent === id) delete this.parents[child];
     }
+    if (Object.hasOwn(this.handoffs, id)) {
+      this.handoffs = Object.fromEntries(
+        Object.entries(this.handoffs).filter(([target]) => target !== id),
+      );
+      this.indexContinuations();
+    }
   }
 
   async refresh(isCurrent: () => boolean = () => true): Promise<boolean> {
-    const parents = clientThreadTreeSchema.parse(
-      await this.host.request("codexhost/thread/tree/read", {}),
-    ).parents;
+    const method = "codexhost/thread/tree/read";
+    let raw: unknown;
+    if (this.includeHandoffs) {
+      try {
+        raw = await this.host.request(method, { includeHandoffs: true });
+      } catch (error) {
+        const hostCode =
+          error instanceof RpcError
+            ? (error.details as { hostCode?: unknown } | undefined)?.hostCode
+            : undefined;
+        if (hostCode !== -32602) throw error;
+        raw = await this.host.request(method, {});
+      }
+    } else {
+      raw = await this.host.request(method, {});
+    }
+    const tree = clientThreadTreeSchema.parse(raw);
     if (!isCurrent()) return false;
-    this.parents = parents;
+    this.parents = tree.parents;
+    this.handoffs = tree.handoffs ?? {};
+    this.indexContinuations();
     return true;
+  }
+
+  private indexContinuations(): void {
+    this.continuations = new Map(
+      Object.entries(this.handoffs)
+        .sort(
+          ([leftId, left], [rightId, right]) =>
+            left.createdAtMs - right.createdAtMs || leftId.localeCompare(rightId),
+        )
+        .map(([target, handoff]) => [handoff.sourceThreadId, target]),
+    );
+  }
+
+  continuation(id: string): string | null {
+    const visited = new Set([id]);
+    let current = id;
+    for (;;) {
+      const next = this.continuations.get(current);
+      if (next === undefined) return current === id ? null : current;
+      if (visited.has(next)) return null;
+      visited.add(next);
+      current = next;
+    }
   }
 
   parent(id: string): string | null {

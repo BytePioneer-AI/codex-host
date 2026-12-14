@@ -1131,17 +1131,95 @@ describe("Antigravity Session usage", () => {
     expect(delayed.usage?.sessionCacheUsage).toEqual({ inputTokens: 150, cachedInputTokens: 50 });
   });
 
-  it.each(["RUNNING", undefined])("waits for a terminal native step (%s)", async (status) => {
-    await transcript(planner(1, { status }));
-    expect(await tracker.replayHistoricalRequests()).toMatchObject({
+  it.each(["RUNNING", "PENDING", undefined])(
+    "waits for a terminal native step (%s)",
+    async (status) => {
+      await transcript(planner(1, { status }));
+      expect(await tracker.replayHistoricalRequests()).toMatchObject({
+        requests: [],
+        complete: false,
+      });
+      await appendFile(file, `${planner(1)}\n`);
+      const final = await tracker.collectNewTranscriptRequests();
+      expect(final.complete).toBe(true);
+      expect(final.requests.map((request) => request.requestId)).toEqual(["step:1"]);
+    },
+  );
+
+  it("meters CANCELED steps with complete token usage and keeps history complete", async () => {
+    await transcript(planner(1), planner(3, { status: "CANCELED" }));
+    const meter = new UsageMeter();
+    const prices = { find: () => ({ input: 1, output: 2, cacheRead: 0.1, cacheWrite: 1 }) };
+    const history = await tracker.replayHistoricalRequests();
+    expect(history.complete).toBe(true);
+    expect(history.requests.map((request) => request.requestId)).toEqual(["step:1", "step:3"]);
+    for (const request of history.requests) meter.recordRequest(request, null);
+    meter.recordHistory(history.complete);
+    expect(meter.derive(history.usage, prices)?.totalCostUsd).toBeCloseTo(0.00029, 10);
+
+    tracker.beginTurn();
+    await appendFile(file, `${planner(5, { status: "CANCELED" })}\n`);
+    const live = await tracker.collectNewTranscriptRequests();
+    expect(live.complete).toBe(true);
+    expect(live.requests.map((request) => request.requestId)).toEqual(["step:5"]);
+    for (const request of live.requests) meter.recordRequest(request, "turn-canceled");
+    const settled = tracker.recordTurnPromptUsage({});
+    expect(settled.complete).toBe(true);
+    meter.recordHistory(settled.complete);
+    expect(meter.derive(settled.usage, prices)?.totalCostUsd).toBeCloseTo(0.000435, 10);
+  });
+
+  it("skips tokenless CANCELED steps without poisoning history completeness", async () => {
+    const tokenlessCanceled = (step: number) =>
+      planner(step, {
+        status: "CANCELED",
+        input_tokens: undefined,
+        cache_read_tokens: undefined,
+        output_tokens: undefined,
+      });
+    await transcript(planner(1), tokenlessCanceled(3));
+    const meter = new UsageMeter();
+    const prices = { find: () => ({ input: 1, output: 2, cacheRead: 0.1, cacheWrite: 1 }) };
+    const history = await tracker.replayHistoricalRequests();
+    expect(history.complete).toBe(true);
+    expect(history.requests.map((request) => request.requestId)).toEqual(["step:1"]);
+    for (const request of history.requests) meter.recordRequest(request, null);
+    meter.recordHistory(history.complete);
+    expect(meter.derive(history.usage, prices)?.totalCostUsd).toBeCloseTo(0.000145, 10);
+
+    tracker.beginTurn();
+    await appendFile(
+      file,
+      `${planner(5, {
+        status: "RUNNING",
+        input_tokens: undefined,
+        cache_read_tokens: undefined,
+        output_tokens: undefined,
+      })}\n`,
+    );
+    expect(await tracker.collectNewTranscriptRequests()).toMatchObject({
       requests: [],
       complete: false,
     });
-    await appendFile(file, `${planner(1)}\n`);
-    const final = await tracker.collectNewTranscriptRequests();
-    expect(final.complete).toBe(true);
-    expect(final.requests.map((request) => request.requestId)).toEqual(["step:1"]);
+    await appendFile(file, `${tokenlessCanceled(5)}\n`);
+    const canceled = await tracker.collectNewTranscriptRequests();
+    expect(canceled.complete).toBe(true);
+    expect(canceled.requests).toEqual([]);
+    expect(tracker.recordTurnPromptUsage({}).complete).toBe(true);
   });
+
+  it.each([
+    { input_tokens: 100, cache_read_tokens: undefined, output_tokens: undefined },
+    { output_tokens: -1 },
+  ])(
+    "keeps CANCELED steps with partial or malformed token fields incomplete: %j",
+    async (fields) => {
+      await transcript(planner(1), planner(3, { status: "CANCELED", ...fields }));
+      const history = await tracker.replayHistoricalRequests();
+      expect(history.complete).toBe(false);
+      expect(history.requests.map((request) => request.requestId)).toEqual(["step:1"]);
+    },
+  );
 
   it.each([
     { model: "gemini-other" },

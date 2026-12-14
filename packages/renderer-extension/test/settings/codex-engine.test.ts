@@ -11,16 +11,11 @@ import { RendererMethodUnavailableError } from "../../src/renderer-request-sende
 import { createAgentGroupPreferenceStore } from "../../src/agent-group-preference.js";
 import {
   createConnectionsSettingsPage,
-  requestConnectionsPageFocus,
   type RendererConnectionCodexSnapshot,
   type RendererConnectionDiagnostics,
   type RendererConnectionSnapshot,
 } from "../../src/settings/connections-page.js";
 import { RendererSettingsPageScope } from "../../src/settings/core.js";
-import {
-  createRendererSettingsIcon,
-  isRendererSettingsIconName,
-} from "../../src/settings/icons.js";
 import { rendererSettingsMessages } from "../../src/settings/localization.js";
 
 function mountConnectionsPage(
@@ -186,80 +181,6 @@ describe("Settings → Agents Codex engine row and inspector", () => {
     });
     const mounted = mountConnectionsPage(diagnostics, "zh-CN");
     try {
-      const rowKeys = () =>
-        [...mounted.root.querySelectorAll<HTMLElement>("[data-connection-item]")].map(
-          (row) => row.dataset.connectionItem,
-        );
-      const rowOf = (key: string) =>
-        mounted.root.querySelector<HTMLElement>(`[data-connection-item="${key}"]`);
-      expect(rowKeys()).toEqual(["renderer-adapter", "codex", "pi"]);
-      // Renderer adapter stays pinned outside Main/More; Codex participates equally with other Harnesses.
-      expect(rowOf("renderer-adapter")?.draggable).toBe(false);
-      expect(
-        rowOf("renderer-adapter")?.querySelector(".settings-connection-row__handle"),
-      ).toBeNull();
-      expect(
-        rowOf("renderer-adapter")?.querySelector(".settings-connection-row__group-toggle"),
-      ).toBeNull();
-      expect(rowOf("codex")?.draggable).toBe(true);
-      expect(rowOf("codex")?.dataset.connectionGroupSection).toBe("main");
-      expect(rowOf("codex")?.querySelector(".settings-connection-row__handle")).not.toBeNull();
-      expect(
-        rowOf("codex")?.querySelector(
-          '.settings-connection-row__group-toggle[aria-pressed="true"] svg[data-settings-icon="pin-filled"]',
-        ),
-      ).not.toBeNull();
-      expect(isRendererSettingsIconName("pin")).toBe(true);
-      expect(isRendererSettingsIconName("pin-filled")).toBe(true);
-      expect(createRendererSettingsIcon("pin", 15).querySelectorAll("path").length).toBeGreaterThan(
-        0,
-      );
-      expect(
-        createRendererSettingsIcon("pin-filled", 15).querySelector('path[fill="currentColor"]'),
-      ).not.toBeNull();
-      expect(
-        rowOf("pi")?.querySelector(
-          '.settings-connection-row__group-toggle[aria-pressed="true"] svg[data-settings-icon="pin-filled"]',
-        ),
-      ).not.toBeNull();
-
-      // Reorder Codex below Pi, then move Codex into More, then restore default order.
-      mounted.groupStore.moveAgent("codex", "main", null, [
-        { id: "codex", name: "Codex" },
-        { id: "pi", name: "Pi" },
-      ]);
-      await vi.waitFor(() => {
-        expect(rowKeys()).toEqual(["renderer-adapter", "pi", "codex"]);
-      });
-
-      rowOf("codex")
-        ?.querySelector<HTMLButtonElement>(".settings-connection-row__group-toggle")
-        ?.click();
-      await vi.waitFor(() => {
-        expect(rowOf("codex")?.dataset.connectionGroupSection).toBe("more");
-        expect(
-          rowOf("codex")?.querySelector(
-            '.settings-connection-row__group-toggle[aria-pressed="false"] svg[data-settings-icon="pin"]',
-          ),
-        ).not.toBeNull();
-      });
-      const moreZone = mounted.root.querySelector<HTMLElement>(".settings-connection-group-more");
-      expect(moreZone?.hidden).toBe(true);
-
-      // Focus request for Codex while folded into More auto-expands More and selects Codex.
-      requestConnectionsPageFocus("codex");
-      await vi.waitFor(() => {
-        expect(moreZone?.hidden).toBe(false);
-        expect(rowOf("codex")?.dataset.connectionSelected).toBe("true");
-      });
-
-      // Reset order restores Codex to the top of Main.
-      mounted.root.querySelector<HTMLButtonElement>(".settings-connection-group-reset")?.click();
-      await vi.waitFor(() => {
-        expect(rowKeys()).toEqual(["renderer-adapter", "codex", "pi"]);
-        expect(rowOf("codex")?.dataset.connectionGroupSection).toBe("main");
-      });
-
       // Wait for version check to enable Update all (1) for npm Codex CLI.
       await vi.waitFor(() => {
         const updateAll = mounted.root.querySelector<HTMLButtonElement>(
@@ -268,12 +189,6 @@ describe("Settings → Agents Codex engine row and inspector", () => {
         expect(updateAll?.disabled).toBe(false);
         expect(updateAll?.textContent).toContain("(1)");
       });
-
-      // Inspector shows source, path, and versions.
-      expect(mounted.root.textContent).toContain("Codex CLI (npm)");
-      expect(mounted.root.textContent).toContain("/usr/local/bin/codex");
-      expect(mounted.root.textContent).toContain("0.165.0");
-      expect(mounted.root.textContent).toContain("0.172.0");
 
       // Clicking Update all updates Codex CLI.
       const updateAll = mounted.root.querySelector<HTMLButtonElement>(

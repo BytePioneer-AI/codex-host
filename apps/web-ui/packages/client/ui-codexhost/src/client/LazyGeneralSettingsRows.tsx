@@ -5,6 +5,7 @@ import type {
   GroupChatsVisibilityRow,
   NotificationsRow,
   OpsPreferencesRow,
+  ProjectlessWorkspaceRow,
   PwaInstallRow,
   ShellZoomRow,
   VoiceSettingsRow,
@@ -38,6 +39,9 @@ const LoadedCodexDesktopRow = lazy(async () => ({
 }));
 const LoadedGroupChatsVisibilityRow = lazy(async () => ({
   default: (await loadGeneralSettingsRows()).GroupChatsVisibilityRow,
+}));
+const LoadedProjectlessWorkspaceRow = lazy(async () => ({
+  default: (await loadGeneralSettingsRows()).ProjectlessWorkspaceRow,
 }));
 
 export function LazyNotificationsRow(props: ComponentProps<typeof NotificationsRow>): ReactNode {
@@ -135,6 +139,16 @@ export function LazyGroupChatsVisibilityRow(
   return (
     <Suspense fallback={null}>
       <LoadedGroupChatsVisibilityRow {...props} />
+    </Suspense>
+  );
+}
+
+export function LazyProjectlessWorkspaceRow(
+  props: ComponentProps<typeof ProjectlessWorkspaceRow>,
+): ReactNode {
+  return (
+    <Suspense fallback={null}>
+      <LoadedProjectlessWorkspaceRow {...props} />
     </Suspense>
   );
 }

@@ -195,14 +195,13 @@ it("does not converge the owner's running Delegation from a Viewer attached to t
   });
   if (!owner.adapter.sessions[1]) throw new Error("Missing owner child Pi Session");
 
-  // The Viewer shares the owner's Mapping Store and reads through the live owner
-  // adapter. It has no runtime of its own, so it must not run the startup
-  // convergence — doing so would interrupt Delegations the owner is still running.
-  const viewerOwner = owner.host.sharedExternalStoreOwner();
+  // The Viewer shares the owner's Mapping Store; it must not run the startup
+  // convergence, because it has no runtime of its own and would interrupt the
+  // Delegations the owner is still running. It does not pass a store-owner
+  // adapter: convergence ownership is decided by the shared store instance.
   const viewer = createFixture({
     mappingStore: owner.mappingStore,
     closeMappingStoreOnExit: false,
-    sharedExternalStoreOwner: viewerOwner,
   });
   cleanup.push(() => stopFixture(viewer));
   await viewer.ready;

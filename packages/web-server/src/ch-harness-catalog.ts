@@ -6,6 +6,8 @@ import {
   harnessPluginListResultSchema,
   type HarnessPluginDescriptor,
   type HarnessInspection,
+  type HarnessModelCatalog,
+  type HarnessModelRef,
   type HarnessDisplayEntries,
   type HarnessPreferenceSnapshot,
 } from "@codexhost/shared-contracts";
@@ -234,6 +236,68 @@ export class ChHarnessCatalog {
     });
     this.refreshing.set(harnessId, operation);
     return operation;
+  }
+  async sessionModels(
+    harnessId: string,
+    sessionCatalog: HarnessModelCatalog,
+    preferredModel?: HarnessModelRef,
+  ) {
+    if (sessionCatalog.models.length === 0) return this.models(false);
+    const name = await this.name(harnessId).catch(() => harnessId);
+    const sessionGroup = groupOf(harnessId, name, { catalog: sessionCatalog });
+    const ref = preferredModel ?? sessionCatalog.defaultModel ?? sessionCatalog.models[0]?.ref;
+    const sessionSelection: ModelSelection = {
+      provider: harnessId,
+      model: ref ? harnessModelRefKey(ref) : sessionGroup.models[0]!.id,
+    };
+    let base: Awaited<ReturnType<ChHarnessCatalog["models"]>> | undefined;
+    try {
+      base = await this.models(false);
+    } catch (error) {
+      if (!(error instanceof RpcError && error.code === "host/no-harness")) throw error;
+    }
+    if (!base) {
+      const catalog = withHarnessDisplayOrder(
+        {
+          default: sessionSelection,
+          groups: [sessionGroup],
+          routableProviders: [harnessId],
+          failures: [],
+          notInstalled: [],
+        },
+        await this.displayEntries(),
+      );
+      return this.preferences
+        ? this.preferences.decorate({ ...catalog, default: sessionSelection })
+        : catalog;
+    }
+    const existingIndex = base.groups.findIndex((group) => group.id === harnessId);
+    const groups =
+      existingIndex >= 0
+        ? base.groups.map((group, index) => (index === existingIndex ? sessionGroup : group))
+        : [...base.groups, sessionGroup];
+    const failures = base.failures.filter((failure) => failure.id !== harnessId);
+    const notInstalled = base.notInstalled.filter((item) => item.id !== harnessId);
+    const defaultSelection = base.default ?? sessionSelection;
+    const ordered = withHarnessDisplayOrder(
+      {
+        ...base,
+        default: defaultSelection,
+        groups,
+        routableProviders: groups.map((group) => group.id),
+        failures,
+        notInstalled,
+      },
+      await this.displayEntries(),
+    );
+    const result = {
+      ...ordered,
+      routableProviders: ordered.groups.map((group) => group.id),
+    };
+    if (this.preferences && !base.default) {
+      return this.preferences.decorate({ ...result, default: defaultSelection });
+    }
+    return result;
   }
   private async inspectForModels(
     id: string,

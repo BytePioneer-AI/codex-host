@@ -95,7 +95,8 @@ def ensure_session_row(db):
             reasoning = parse_reasoning_effort(p['reasoningEffort'])
             if reasoning is not None: initial['reasoning_config'] = reasoning
         if isinstance(p.get('yolo'), bool): initial['yolo_mode'] = p['yolo']
-        db.create_session(session_id=sid, source='cli', cwd=p['cwd'], model=p.get('model'), model_config=initial)
+        source = p['source'] if isinstance(p.get('source'), str) and p['source'] else 'cli'
+        db.create_session(session_id=sid, source=source, cwd=p['cwd'], model=p.get('model'), model_config=initial)
     return {'created': True}
 
 try:

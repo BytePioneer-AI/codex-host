@@ -404,6 +404,44 @@ describe("Group Chat contracts", () => {
         },
       },
     ],
+    [
+      "usage/inspect",
+      contracts.GROUPS_INSPECT_USAGE_METHOD,
+      contracts.groupsInspectUsageParamsSchema,
+      { roomId, memberId },
+      contracts.groupsInspectUsageResultSchema,
+      {
+        roomId,
+        members: [
+          {
+            memberId,
+            threadId: "thread-1",
+            harnessId: "codex",
+            usage: {
+              contextUsedTokens: 120_000,
+              contextWindowTokens: 200_000,
+              totalCostUsd: 1.5,
+            },
+            compactSupported: true,
+            running: false,
+          },
+        ],
+      },
+    ],
+    [
+      "member/compact",
+      contracts.GROUPS_COMPACT_MEMBER_METHOD,
+      contracts.groupsCompactMemberParamsSchema,
+      { roomId, memberId },
+      contracts.groupsCompactMemberResultSchema,
+      {
+        roomId,
+        memberId,
+        threadId: "thread-1",
+        accepted: true,
+        turnId: "compact-1",
+      },
+    ],
   ] as const)(
     "round-trips %s and registers it in the client channel",
     (suffix, method, paramsSchema, params, resultSchema, result) => {

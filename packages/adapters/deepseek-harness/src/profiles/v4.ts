@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { DeepSeekModernProfile } from "./profile.js";
-import { isRecord, parseEvent } from "./journal-format.js";
+import { isModernSessionOrigin, isRecord, parseEvent } from "./journal-format.js";
 import {
   ModernHistoryError,
   exactKeys,
@@ -97,10 +97,10 @@ export function parseV4JournalHeader(
     value.id !== expected.sessionId ||
     !isNonNegativeSafeInteger(value.createdAt) ||
     Object.hasOwn(value, "cwd") !== (expected.cwd !== undefined) ||
-    value.cwd !== expected.cwd ||
+    (value.cwd !== expected.cwd && value.cwd !== expected.canonicalCwd) ||
     typeof value.isSeeded !== "boolean" ||
     (Object.hasOwn(value, "parentSession") && typeof value.parentSession !== "string") ||
-    (Object.hasOwn(value, "origin") && value.origin !== "subagent") ||
+    (Object.hasOwn(value, "origin") && !isModernSessionOrigin(value.origin)) ||
     (Object.hasOwn(value, "delegationDepth") && !isNonNegativeSafeInteger(value.delegationDepth)) ||
     (Object.hasOwn(value, "agentPreset") && typeof value.agentPreset !== "string")
   ) {
@@ -646,6 +646,27 @@ function validateV4Event(event: ModernJournalEvent): void {
       if (!isRecord(data)) throw invalid("workspace/changes");
       exactKeys(data, ["turn"]);
       positiveInteger(data.turn, "workspace/changes turn");
+      break;
+    // DSH 0.3.0 records Host moves of the Session directory and selected execution hosts here.
+    case "workspace-root/change":
+      // `environment` is the name 0.2.3 prereleases gave `host`; DSH still reads those logs.
+      requiredOptionalKeys(data, ["cwd"], ["host", "environment"]);
+      identifier(data.cwd, "workspace-root/change cwd");
+      for (const host of [data.host, data.environment]) {
+        if (host === undefined) continue;
+        if (!isRecord(host)) throw invalid("workspace-root/change host");
+        exactKeys(host, ["id", "cwd"]);
+        identifier(host.id, "workspace-root/change host id");
+        identifier(host.cwd, "workspace-root/change host cwd");
+      }
+      break;
+    // DSH 0.3.0 records dismissals and progress of recommendation cards; each card kind owns `data`.
+    case "action-cards/decision":
+      requiredOptionalKeys(data, ["cardId", "action", "phase"], ["data"]);
+      for (const field of ["cardId", "action", "phase"])
+        identifier(data[field], `action-cards/decision ${field}`);
+      if (data.data !== undefined && !isRecord(data.data))
+        throw invalid("action-cards/decision data");
       break;
     case "tool/result":
       if (!isRecord(data)) throw invalid("tool/result");

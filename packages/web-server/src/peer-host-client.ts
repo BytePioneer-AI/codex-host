@@ -1407,15 +1407,14 @@ export class PeerHostClient {
           ...(op.serviceTier ? { serviceTier: op.serviceTier } : {}),
           ...(op.reasoningEffort ? { config: { model_reasoning_effort: op.reasoningEffort } } : {}),
         })) as { thread: { id: string } };
-        const owner = (await rpc("codexhost/thread/inspect", { threadId: result.thread.id })) as {
-          owner?: string;
-          harnessId?: string;
-        };
+        const owner = await rpc("codexhost/thread/inspect", { threadId: result.thread.id });
         if ((owner.owner === "codex" ? "codex" : owner.harnessId) !== op.harnessId) {
           await rpc("thread/archive", { threadId: result.thread.id }).catch(() => undefined);
           throw Error("Selected Harness not confirmed");
         }
-        return result;
+        return owner.owner === "external" && owner.nativeAutoTitle === true
+          ? { ...result, nativeAutoTitle: true }
+          : result;
       }
       case "configure":
         return op.modelId

@@ -171,12 +171,14 @@ describe("Qoder model inspection deadline and shutdown", () => {
     query.getAvailableModels.mockReturnValue(live.promise);
     const { adapter, stop } = setup(query);
     const inspection = adapter.inspect();
-    await vi.advanceTimersByTimeAsync(9_000);
+    // A cold CLI can take over 14s just to return the model list.
+    await vi.advanceTimersByTimeAsync(16_000);
     live.resolve(models("slow-model"));
     expect(await inspection).toMatchObject({
       status: "ready",
       catalog: { defaultModel: encodeQoderModelRef("slow-model") },
     });
+    expect(adapter.availabilityTimeoutMs).toBeGreaterThan(30_000);
     expect(query.getAvailableModels).toHaveBeenCalledExactlyOnceWith({ fetchStrategy: "live" });
     expect(query.close).toHaveBeenCalledOnce();
     expect(stop).toHaveBeenCalledOnce();
@@ -197,10 +199,10 @@ describe("Qoder model inspection deadline and shutdown", () => {
     init.resolve(undefined);
     await vi.advanceTimersByTimeAsync(0);
     expect(query.getAvailableModels).toHaveBeenCalledOnce();
-    await vi.advanceTimersByTimeAsync(2_000);
+    await vi.advanceTimersByTimeAsync(22_000);
     expect(await inspection).toMatchObject({
       status: "unavailable",
-      error: { message: "Qoder Model inspection timed out after 10000ms" },
+      error: { message: "Qoder Model inspection timed out after 30000ms", retryable: true },
     });
     expect(queryFactory.mock.calls[0]?.[0].options?.abortController?.signal.aborted).toBe(true);
     expect(query.close).toHaveBeenCalledOnce();

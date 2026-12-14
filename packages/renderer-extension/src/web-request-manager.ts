@@ -50,10 +50,37 @@ export function webRequestManager(): {
           if (callerSignal?.aborted) throw error;
           throw new RendererRequestTransportError(error);
         }
-        let reply: {
+        type RpcReply = {
           result?: unknown;
           error?: { code?: number; message?: string };
-        } | null;
+        };
+        if (!response.ok) {
+          let rawText = "";
+          try {
+            rawText = await response.text();
+          } catch (error) {
+            if (timedOut) {
+              throw new Error(`Request ${method} timed out after ${timeoutMs}ms`);
+            }
+            if (callerSignal?.aborted) throw error;
+            throw new RendererRequestTransportError(error);
+          }
+          let errorReply: RpcReply | null = null;
+          try {
+            errorReply = rawText ? (JSON.parse(rawText) as RpcReply) : null;
+          } catch {
+            errorReply = null;
+          }
+          const trimmed = rawText.trim();
+          throw Object.assign(
+            new Error(
+              errorReply?.error?.message ??
+                (trimmed ? `HTTP ${response.status}: ${trimmed}` : `HTTP ${response.status}`),
+            ),
+            { code: errorReply?.error?.code },
+          );
+        }
+        let reply: RpcReply | null;
         try {
           reply = await response.json();
         } catch (error) {
@@ -63,7 +90,7 @@ export function webRequestManager(): {
           if (callerSignal?.aborted) throw error;
           throw new RendererRequestTransportError(error);
         }
-        if (!response.ok || !reply || reply.error) {
+        if (!reply || reply.error) {
           throw Object.assign(new Error(reply?.error?.message ?? `HTTP ${response.status}`), {
             code: reply?.error?.code,
           });

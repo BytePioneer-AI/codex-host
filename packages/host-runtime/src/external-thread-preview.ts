@@ -1,5 +1,6 @@
 import { isAbsolute, win32 } from "node:path";
 import type { JsonObject } from "@codexhost/protocol-core";
+import { stripDelegationMentionFooter, stripDelegationMentions } from "@codexhost/shared-contracts";
 
 /** Strip only a complete attachment envelope; uncertain or empty results retain native text. */
 function previewText(text: string): string {
@@ -73,7 +74,7 @@ export function firstUserMessagePreview(turns: readonly JsonObject[]): string | 
     for (const item of turn.items) {
       if (!item || typeof item !== "object" || Array.isArray(item)) continue;
       if (item.type !== "userMessage") continue;
-      const text = (Array.isArray(item.content) ? item.content : [])
+      const input = (Array.isArray(item.content) ? item.content : [])
         .flatMap((part) =>
           part &&
           typeof part === "object" &&
@@ -83,8 +84,10 @@ export function firstUserMessagePreview(turns: readonly JsonObject[]): string | 
             ? [previewText(part.text)]
             : [],
         )
-        .join(" ")
-        .replace(/\s+/gu, " ")
+        .join("\n\n");
+      // Verify the original Host delimiters before whitespace folding and truncation.
+      const text = stripDelegationMentions(stripDelegationMentionFooter(input))
+        .text.replace(/\s+/gu, " ")
         .trim();
       return Array.from(text).slice(0, 1024).join("");
     }

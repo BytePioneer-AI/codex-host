@@ -73,7 +73,7 @@ PR 维护只做两件事：**明确标题自动标签、CI 结束后更新一条
 - `packages/renderer-extension/test/**`：浏览器逻辑、模拟 DOM 和显式模拟的平台信息，不是真实 Desktop UI 验证。
 - `tools/gate-claude-code/run.test.mjs`：入口测试会嵌套启动 Vitest，再次执行已被全量套件包含的 Gate 测试；其余 Gate 测试仍跨平台执行。
 
-macOS 和 Windows 使用 `CODEXHOST_TEST_SCOPE=platform`，由 `tests/vitest.config.js` 的既有源码规则筛选涉及文件系统、进程、路径、环境变量等平台行为的测试文件；这是保守的文本筛选，不是完整依赖分析。纯逻辑测试保留在 Linux x64，不删除测试文件。Linux ARM64 不再执行 TypeScript 单测，保留 Rust 和真实 npm 安装包验证；因此不再单独覆盖 ARM64 上的 TS 会话、锁和持久化行为。各平台的 TypeScript 构建仍会检查生产代码类型；Rust 格式只在 Linux x64 的 `format:check` 中检查一次，各平台继续执行完整 Clippy 和 Rust 测试。
+macOS 和 Windows 使用 `CODEXHOST_TEST_SCOPE=platform`，由 `tests/platform-tests.mjs` 维护的显式跨平台测试清单（统一持久化/平台目录规则 + 混合目录显式清单 + `windowsOnly`/`macosOnly` 平台分流，并由 `tools/platform-tests.test.mjs` 自检防失效与防排除冲突）筛选真实涉及文件系统、进程、路径、SQLite、锁与网络 OS 行为的测试文件；纯逻辑测试保留在 Linux x64，不删除测试文件。Linux ARM64 不再执行 TypeScript 单测，保留 Rust 和真实 npm 安装包验证；因此不再单独覆盖 ARM64 上的 TS 会话、锁和持久化行为。各平台的 TypeScript 构建仍会检查生产代码类型；Rust 格式只在 Linux x64 的 `format:check` 中检查一次，各平台继续执行完整 Clippy 和 Rust 测试。
 
 仅修改 `docs/**` 或 Markdown 文件的 PR 不触发 CI；没有新的 CI 运行时，维护自动化不会发布新的通过评论。这种路径过滤不适用于要求每个 PR 都产生 CI check 的分支保护，启用此类保护前须调整。`main push` 不做路径过滤，继续为确切发布 SHA 提供完整证据。
 
@@ -113,6 +113,8 @@ CODEXHOST_TEST_SCOPE=platform npm run test:typescript -- \
 npm 发布受阻时，可从默认分支手动运行 `Release packages`，指定原 annotated tag 并启用 `skip_npm`。该模式跳过 npm 发布，仍从标签的固定提交构建安装包，保留全部版本和 Tag 校验，默认保留确切提交 CI 校验（显式选择 `skip_ci` 时例外），通过后只发布 GitHub Release。无需移动或重建标签；默认发布仍要求 npm 发布成功。
 
 标签推送使用标签提交里的工作流定义，新校验不会追溯改写旧标签的发布逻辑。这不是不可绕过的权限控制；未设置分支、标签或发布环境保护。
+
+`publish-release` 在上传 GitHub Release 资产时同步生成并附带 `release-manifest.json`（含各安装包的字节大小与 SHA-256 摘要以及完整 Release Notes）。随后的独立 job `sync-cnb-release`（`continue-on-error: true`）在配置了 `CNB_TOKEN`（需 `repo-release:rw` 权限）与 `CNB_REPO_SLUG`（格式 `<org>/<repo>`）时自动将安装包与 `release-manifest.json` 镜像到 CNB（先传全部安装包、最后上传 `release-manifest.json`，并仅保留最近 15 个正式版本）；未配置时自动跳过。维护者也可通过 `.github/workflows/sync-cnb-release.yml` 手动将任意已发布的 GitHub Release 同步到 CNB。
 
 ## 验证
 

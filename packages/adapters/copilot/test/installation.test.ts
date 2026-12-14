@@ -10,8 +10,10 @@ import {
 } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import type { HarnessAdapter } from "@codexhost/harness-adapter";
 import { describe, expect, it, vi } from "vitest";
 import { createCopilotInstallation } from "../src/installation.js";
+import { createHarnessAdapter } from "../src/plugin.js";
 
 describe("Copilot installation ownership", () => {
   it.runIf(process.platform !== "win32")(
@@ -76,4 +78,45 @@ describe("Copilot installation ownership", () => {
       }
     },
   );
+
+  it("wires automatic npm installation of @github/copilot on the plugin adapter", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "copilot-install-fixture-"));
+    const bin = path.join(root, "bin");
+    const log = path.join(root, "npm-log.jsonl");
+    await mkdir(bin, { recursive: true });
+    const script =
+      'const fs=require("node:fs");fs.appendFileSync(process.env.CODEXHOST_COPILOT_TEST_NPM_LOG,JSON.stringify(process.argv.slice(2))+"\\n");\n';
+    if (process.platform === "win32") {
+      const npmJs = path.join(bin, "npm.cjs");
+      await writeFile(npmJs, script);
+      await writeFile(path.join(bin, "npm.cmd"), `@"${process.execPath}" "${npmJs}" %*\r\n`);
+    } else {
+      await writeFile(path.join(bin, "npm"), `#!/usr/bin/env node\n${script}`);
+      await chmod(path.join(bin, "npm"), 0o755);
+    }
+    const baseEnv = Object.fromEntries(
+      Object.entries(process.env).filter(([key]) => key.toLowerCase() !== "path"),
+    );
+    const adapter: HarnessAdapter = createHarnessAdapter({
+      environment: {
+        ...baseEnv,
+        PATH: bin + path.delimiter + path.dirname(process.execPath),
+        CODEXHOST_COPILOT_TEST_NPM_LOG: log,
+      },
+      platform: process.platform,
+      managedRemoteHost: false,
+    });
+    try {
+      expect(adapter.install).toBeTypeOf("function");
+      await adapter.install?.();
+      const calls = (await readFile(log, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(calls).toEqual([["install", "--global", "@github/copilot"]]);
+    } finally {
+      await adapter.close();
+      await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
 });

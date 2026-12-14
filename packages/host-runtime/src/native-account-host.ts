@@ -3,11 +3,14 @@ import { access, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import type { Writable } from "node:stream";
+import { projectCodexRateLimitsToCredits } from "@codexhost/protocol-core";
 import {
   currentCodexAccountFromOfficialRead,
   SingleNativeCodexAccount,
   type CodexAccountControl,
 } from "./account/codex-account-control.js";
+import { CodexAuthController } from "./account/codex-auth.js";
+import { AccountRateLimits } from "./codex-runtime/account-rate-limits.js";
 import { OfficialStartupError } from "./official-process-lifecycle.js";
 import { officialEnvironment } from "./app-server-host.js";
 import { OfficialRuntimeScope } from "./codex-runtime/official-runtime-scope.js";
@@ -46,10 +49,19 @@ export interface OfficialCodexRuntimeControl {
   stopIfIdle(): Promise<{ readonly stopped: boolean; readonly reason?: "activeWork" }>;
 }
 
+export interface CodexAuthChangedEvent {
+  readonly liveChanged: boolean;
+  readonly source?: unknown;
+}
+
 export interface PreparedLocalCodex {
   officialRuntimeScope: OfficialRuntimeScope;
   accountControl: CodexAccountControl;
+  accountRateLimits: AccountRateLimits;
   codexRuntimeControl: OfficialCodexRuntimeControl;
+  codexAuth?: CodexAuthController;
+  subscribeCodexAuthChanged(listener: (event: CodexAuthChangedEvent) => void): () => void;
+  broadcastCodexAuthChanged(event: CodexAuthChangedEvent): void;
   /** Record Desktop's invocation and scope runtime context to its live attachment. */
   configureStartup(input: NativeStartup, attachment: AbortSignal): Promise<void>;
   close(): Promise<void>;
@@ -90,6 +102,8 @@ export async function prepareLocalCodex(input: {
   deferStart?: boolean;
   /** Remote Control retains its supplied arguments and first-invocation-only configuration. */
   remoteControl?: boolean;
+  /** Optional auth slots directory for local Codex multi-account management. */
+  authSlotsDir?: string;
 }): Promise<PreparedLocalCodex> {
   const home = await canonicalCodexHome(
     input.environment.CODEX_HOME ?? path.join(homedir(), ".codex"),
@@ -341,14 +355,72 @@ export async function prepareLocalCodex(input: {
     stopIfIdle: () => enqueue(() => stopIfIdle()),
   };
 
+  const accountRateLimits = new AccountRateLimits();
+  const codexAuthListeners = new Set<(event: CodexAuthChangedEvent) => void>();
+  const subscribeCodexAuthChanged = (listener: (event: CodexAuthChangedEvent) => void) => {
+    codexAuthListeners.add(listener);
+    return () => {
+      codexAuthListeners.delete(listener);
+    };
+  };
+  const broadcastCodexAuthChanged = (event: CodexAuthChangedEvent) => {
+    for (const listener of [...codexAuthListeners]) {
+      try {
+        listener(event);
+      } catch {
+        // Isolate listener failures across Host sessions.
+      }
+    }
+  };
+  const isRemoteSsh = input.environment.CODEXHOST_REMOTE_SSH_MANAGED === "1";
+  const resolvedAuthSlotsDir =
+    input.authSlotsDir ??
+    (input.environment.CODEXHOST_DATA_DIR
+      ? path.join(path.resolve(input.environment.CODEXHOST_DATA_DIR), "auth-slots")
+      : undefined);
+  const codexAuth =
+    !isRemoteSsh && resolvedAuthSlotsDir
+      ? new CodexAuthController({
+          codexHome: home,
+          authSlotsDir: resolvedAuthSlotsDir,
+          scope,
+          environment: () => codexRuntimeControl.currentStartup().environment,
+          resolveCodexExecutable: async () => {
+            const current = codexRuntimeControl.currentStartup();
+            if (current.stockCodexPath) return current.stockCodexPath;
+            return (await resolveOfficialCodexExecutable("", current.environment)) ?? undefined;
+          },
+          readObservedQuota: () => {
+            const accountId = accounts.currentAccountId();
+            if (!accountId) return null;
+            const cachedCredits = projectCodexRateLimitsToCredits(
+              accountRateLimits.get(accountId),
+              accountRateLimits.getResetCredits(accountId),
+            );
+            if (!cachedCredits) return null;
+            const cachedQuotaUpdatedAt = accountRateLimits.getObservedAt(accountId) ?? undefined;
+            return {
+              cachedCredits,
+              ...(cachedQuotaUpdatedAt ? { cachedQuotaUpdatedAt } : {}),
+            };
+          },
+        })
+      : undefined;
+
   return {
     officialRuntimeScope: scope,
     accountControl: accounts,
+    accountRateLimits,
     codexRuntimeControl,
+    ...(codexAuth ? { codexAuth } : {}),
+    subscribeCodexAuthChanged,
+    broadcastCodexAuthChanged,
     configureStartup: (configuration, attachment) =>
       enqueue(() => applyStartup(configuration, attachment)),
     close: async () => {
       desktopStartups.clear();
+      codexAuthListeners.clear();
+      await codexAuth?.dispose();
       await scope.close();
       identityReader.close();
     },

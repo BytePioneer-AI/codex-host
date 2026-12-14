@@ -506,10 +506,21 @@ describe("ClaudeAuthController flows", () => {
     await controller.handle({ harnessId: claudeId, action: "logout", accountId: slotAId });
     expect(logoutSpy).not.toHaveBeenCalled();
 
-    // 6. Explicit logout of active OAuth slot B MUST invoke `claude auth logout` and preserve mcpOAuth
+    // 6. Explicit logout of active OAuth slot B MUST invoke `claude auth logout` and preserve mcpOAuth.
+    //    Because host environment secrets remain set, status falls back to the read-only `env` account.
     const afterLogout = await controller.handle({ harnessId: claudeId, action: "logout" });
     expect(logoutSpy).toHaveBeenCalledOnce();
-    expect(afterLogout.activeAccountId).toBeUndefined();
+    expect(afterLogout.authenticated).toBe(true);
+    expect(afterLogout.activeAccountId).toBe("env");
+    expect(afterLogout.accounts).toEqual([
+      expect.objectContaining({
+        id: "env",
+        authKind: "env",
+        active: true,
+        removable: false,
+        switchable: false,
+      }),
+    ]);
     const liveAfterLogout = decodeKeychainJsonPayload(keychain.items.get(`alice\0${liveService}`)!);
     expect(liveAfterLogout.claudeAiOauth).toBeUndefined();
     expect(liveAfterLogout.mcpOAuth).toEqual({ preserved: true });
@@ -554,6 +565,120 @@ describe("ClaudeAuthController flows", () => {
     expect(indexJson).not.toContain("sk-secret-value-never-leak");
 
     await adapter.close();
+  });
+
+  it("projects a read-only env account when authenticated purely via base environment variables", async () => {
+    const home = await makeTempDir("cx-claude-env-only-");
+    const slotsDir = await makeTempDir("cx-claude-env-only-slots-");
+
+    const apiKeyController = new ClaudeAuthController({
+      environment: {
+        HOME: home,
+        ANTHROPIC_API_KEY: "sk-ant-env-only",
+      },
+      authSlotsDir: slotsDir,
+      dependencies: {
+        storage: { platform: "linux", homeDirectory: home },
+      },
+    });
+    const gatewayController = new ClaudeAuthController({
+      environment: {
+        HOME: home,
+        ANTHROPIC_AUTH_TOKEN: "tok-gateway-env",
+        ANTHROPIC_BASE_URL: "https://gateway.example.com/v1",
+      },
+      authSlotsDir: slotsDir,
+      dependencies: {
+        storage: { platform: "linux", homeDirectory: home },
+      },
+    });
+    const oauthTokenController = new ClaudeAuthController({
+      environment: {
+        HOME: home,
+        CLAUDE_CODE_OAUTH_TOKEN: "oauth-env-token",
+      },
+      authSlotsDir: slotsDir,
+      dependencies: {
+        storage: { platform: "linux", homeDirectory: home },
+      },
+    });
+
+    try {
+      const apiKeyStatus = harnessAuthStatusSchema.parse(
+        await apiKeyController.handle({ harnessId: claudeId, action: "status" }),
+      );
+      expect(apiKeyStatus.authenticated).toBe(true);
+      expect(apiKeyStatus.activeAccountId).toBe("env");
+      expect(apiKeyStatus.accounts).toEqual([
+        {
+          id: "env",
+          label: "Anthropic API Key (Environment)",
+          provider: "anthropic",
+          authKind: "env",
+          active: true,
+          removable: false,
+          switchable: false,
+        },
+      ]);
+
+      const gatewayStatus = harnessAuthStatusSchema.parse(
+        await gatewayController.handle({ harnessId: claudeId, action: "status" }),
+      );
+      expect(gatewayStatus.authenticated).toBe(true);
+      expect(gatewayStatus.activeAccountId).toBe("env");
+      expect(gatewayStatus.accounts).toEqual([
+        {
+          id: "env",
+          label: "Gateway (gateway.example.com) (Environment)",
+          provider: "gateway.example.com",
+          authKind: "env",
+          active: true,
+          removable: false,
+          switchable: false,
+        },
+      ]);
+
+      const oauthTokenStatus = harnessAuthStatusSchema.parse(
+        await oauthTokenController.handle({ harnessId: claudeId, action: "status" }),
+      );
+      expect(oauthTokenStatus.authenticated).toBe(true);
+      expect(oauthTokenStatus.activeAccountId).toBe("env");
+      expect(oauthTokenStatus.accounts).toEqual([
+        {
+          id: "env",
+          label: "Claude OAuth Token (Environment)",
+          provider: "anthropic",
+          authKind: "env",
+          active: true,
+          removable: false,
+          switchable: false,
+        },
+      ]);
+
+      // Adding a managed secret-form slot supersedes the virtual env entry without breaking slot behavior.
+      const withSlot = harnessAuthStatusSchema.parse(
+        await apiKeyController.handle({
+          harnessId: claudeId,
+          action: "loginStart",
+          methodId: CLAUDE_API_KEY_METHOD_ID,
+          options: { label: "Managed Key" },
+          secrets: { apiKey: "sk-ant-managed" },
+        }),
+      );
+      expect(withSlot.authenticated).toBe(true);
+      expect(withSlot.activeAccountId).not.toBe("env");
+      expect(withSlot.accounts).toHaveLength(1);
+      expect(withSlot.accounts[0]).toMatchObject({
+        label: "Managed Key",
+        active: true,
+        removable: true,
+        switchable: true,
+      });
+    } finally {
+      await apiKeyController.dispose();
+      await gatewayController.dispose();
+      await oauthTokenController.dispose();
+    }
   });
 
   it("cleans up temp Keychain item and tempDir when loginCancel is called", async () => {

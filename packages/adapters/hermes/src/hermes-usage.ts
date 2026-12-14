@@ -14,12 +14,16 @@ export function projectGatewayUsage(value: unknown): HostUsage | null {
     [raw.output ?? raw.output_tokens ?? raw.completion_tokens, "outputTokens"],
     [raw.reasoning ?? raw.reasoning_tokens, "reasoningOutputTokens"],
     [raw.total ?? raw.total_tokens, "totalTokens"],
-    [raw.context_used ?? raw.context_tokens, "contextUsedTokens"],
-    [raw.context_max ?? raw.context_length, "contextWindowTokens"],
   ] as const;
   for (const [candidate, host] of tokens) {
     const count = safeTokenCount(candidate);
     if (count !== undefined) usage[host] = count;
+  }
+  const contextUsed = safeTokenCount(raw.context_used ?? raw.context_tokens);
+  const contextWindow = safeTokenCount(raw.context_max ?? raw.context_length);
+  if (contextUsed !== undefined && contextWindow !== undefined && contextWindow > 0) {
+    usage.contextUsedTokens = contextUsed;
+    usage.contextWindowTokens = contextWindow;
   }
   if (
     typeof raw.cache_hit_pct === "number" &&

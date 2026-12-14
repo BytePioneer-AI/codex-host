@@ -9,8 +9,9 @@ import type {
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
-import type { RelatedThreadSummary } from "@codexhost/shared-contracts";
+import type { RelatedThreadSummary, ThreadRoleSnapshot } from "@codexhost/shared-contracts";
 import type { GitSessionState } from "../git/git-store.ts";
+import type {} from "../SessionHarnessIcon.tsx";
 
 /** Full desktop width (px) of the floating island matching Codex Desktop's SummaryPanel (`300px`). */
 export const SUMMARY_ISLAND_MAX_WIDTH = 300;
@@ -180,10 +181,27 @@ export const MAX_VISIBLE_ACTIVE_SUBSESSIONS = 3;
 
 export type SummaryIslandSubsessionStatus = "running" | "needsYou";
 
-export interface SummaryIslandSubsessionItem {
+export interface SummaryIslandSubsessionIdentity {
+  readonly delegated?: boolean | undefined;
+  readonly harnessId?: string | undefined;
+  readonly harnessName?: string | undefined;
+  readonly roleSnapshot?: ThreadRoleSnapshot | undefined;
+  readonly draftRoleSlug?: string | undefined;
+  readonly hostId?: string | undefined;
+  readonly hostOnline?: boolean | undefined;
+}
+
+export interface SummaryIslandSubsessionItem extends SummaryIslandSubsessionIdentity {
   readonly threadId: SessionId;
   readonly title: string;
   readonly status: SummaryIslandSubsessionStatus;
+  readonly updatedAt: number;
+}
+
+export interface SummaryIslandSubsessionInput extends SummaryIslandSubsessionIdentity {
+  readonly threadId: SessionId;
+  readonly title: string;
+  readonly status: string;
   readonly updatedAt: number;
 }
 
@@ -463,17 +481,78 @@ function compareActiveSubsessions(
   return String(left.threadId).localeCompare(String(right.threadId));
 }
 
+export function sameSubsessionIdentity(
+  left: SummaryIslandSubsessionIdentity,
+  right: SummaryIslandSubsessionIdentity,
+): boolean {
+  return (
+    left.delegated === right.delegated &&
+    left.harnessId === right.harnessId &&
+    left.harnessName === right.harnessName &&
+    left.draftRoleSlug === right.draftRoleSlug &&
+    left.hostId === right.hostId &&
+    left.hostOnline === right.hostOnline &&
+    left.roleSnapshot?.slug === right.roleSnapshot?.slug &&
+    left.roleSnapshot?.name === right.roleSnapshot?.name &&
+    left.roleSnapshot?.avatar === right.roleSnapshot?.avatar &&
+    left.roleSnapshot?.accentColor === right.roleSnapshot?.accentColor
+  );
+}
+
+/**
+ * Extract Harness and Role identity metadata from a delegated subsession summary.
+ * Returns an empty object for non-delegated sessions (such as native `subagent` rows).
+ */
+export function extractDelegatedSubsessionIdentity(
+  summary: SessionSummary,
+): SummaryIslandSubsessionIdentity {
+  const rawParent = summary.projectionValues?.threadTreeParent ?? null;
+  const delegated =
+    summary.origin !== "subagent" && typeof rawParent === "string" && rawParent.length > 0;
+  if (!delegated) return {};
+
+  const harness = summary.projectionValues?.harnessIdentity ?? null;
+  const harnessId = harness?.id?.trim() || undefined;
+  const harnessName = harness?.name?.trim() || undefined;
+  const roleSnapshot = summary.projectionValues?.roleSnapshot ?? undefined;
+  const draftRoleSlug = summary.projectionValues?.draftRoleSlug?.trim() || undefined;
+  const remoteHost = summary.projectionValues?.remoteHost;
+  const rawHostId =
+    remoteHost?.hostId ?? summary.projectionValues?.threadReference?.hostId ?? undefined;
+  const hostId = rawHostId && rawHostId !== "local" ? rawHostId : undefined;
+  const hostOnline = remoteHost !== undefined ? remoteHost.state !== "disconnected" : undefined;
+
+  return {
+    delegated: true,
+    ...(harnessId !== undefined ? { harnessId } : {}),
+    ...(harnessName !== undefined ? { harnessName } : {}),
+    ...(roleSnapshot !== undefined ? { roleSnapshot } : {}),
+    ...(draftRoleSlug !== undefined ? { draftRoleSlug } : {}),
+    ...(hostId !== undefined ? { hostId } : {}),
+    ...(hostOnline !== undefined ? { hostOnline } : {}),
+  };
+}
+
+function pickSubsessionIdentity(
+  item: SummaryIslandSubsessionIdentity,
+): SummaryIslandSubsessionIdentity {
+  return {
+    ...(item.delegated !== undefined ? { delegated: item.delegated } : {}),
+    ...(item.harnessId !== undefined ? { harnessId: item.harnessId } : {}),
+    ...(item.harnessName !== undefined ? { harnessName: item.harnessName } : {}),
+    ...(item.roleSnapshot !== undefined ? { roleSnapshot: item.roleSnapshot } : {}),
+    ...(item.draftRoleSlug !== undefined ? { draftRoleSlug: item.draftRoleSlug } : {}),
+    ...(item.hostId !== undefined ? { hostId: item.hostId } : {}),
+    ...(item.hostOnline !== undefined ? { hostOnline: item.hostOnline } : {}),
+  };
+}
+
 /**
  * Filter to strictly active (`needsYou` / `running`) subsessions, sort active-first
  * (`needsYou` > `running`, then newest `updatedAt`), and cap visible items with `+N` overflow.
  */
 export function selectActiveSubsessionsForIsland(
-  items: ReadonlyArray<{
-    readonly threadId: SessionId;
-    readonly title: string;
-    readonly status: string;
-    readonly updatedAt: number;
-  }>,
+  items: readonly SummaryIslandSubsessionInput[],
   maxVisible = MAX_VISIBLE_ACTIVE_SUBSESSIONS,
 ): SummaryIslandSubsessionsSelection {
   const active: SummaryIslandSubsessionItem[] = [];
@@ -484,6 +563,7 @@ export function selectActiveSubsessionsForIsland(
         title: item.title,
         status: item.status,
         updatedAt: item.updatedAt,
+        ...pickSubsessionIdentity(item),
       });
     }
   }
@@ -580,6 +660,7 @@ export function deriveSessionActiveSubsessions(
       title: sessionTitleOf(summary),
       status,
       updatedAt: summary.updatedAt,
+      ...extractDelegatedSubsessionIdentity(summary),
     });
   }
 
@@ -701,14 +782,7 @@ export interface BuildSummaryIslandSectionsInput {
     | null
     | undefined;
   readonly subagents?: SummaryIslandSubagentsSectionData | null | undefined;
-  readonly subsessions?:
-    | ReadonlyArray<{
-        readonly threadId: SessionId;
-        readonly title: string;
-        readonly status: string;
-        readonly updatedAt: number;
-      }>
-    | undefined;
+  readonly subsessions?: readonly SummaryIslandSubsessionInput[] | undefined;
   readonly changes?: SummaryIslandChangesSectionData | null | undefined;
   readonly maxVisibleSubsessions?: number | undefined;
 }

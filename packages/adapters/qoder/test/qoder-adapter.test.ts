@@ -13,8 +13,11 @@ import {
 
 import { QoderAdapter } from "../src/qoder-adapter.js";
 import {
+  QODER_EXPOSE_TOKEN_USAGE,
   QODER_SDK_CUSTOM_BASE_URL_BYOK,
+  QODERCN_EXPOSE_TOKEN_USAGE,
   QoderExecutableError,
+  qoderEnvironment,
   resolveQoderExecutable,
 } from "../src/qoder-command.js";
 import { mapQoderException, mapQoderExitCode, mapQoderResultError } from "../src/qoder-errors.js";
@@ -1399,6 +1402,7 @@ describe("QoderAdapter", () => {
         CUSTOM_VAR: "custom_value",
         QODER_PERSONAL_ACCESS_TOKEN: "token-123",
         [QODER_SDK_CUSTOM_BASE_URL_BYOK]: "1",
+        [QODER_EXPOSE_TOKEN_USAGE]: "1",
       });
       expect(capturedOptions?.model).toBe("ultimate");
       expect(capturedOptions?.permissionMode).toBe("yolo");
@@ -2902,6 +2906,554 @@ describe("QoderAdapter", () => {
       } finally {
         await opened.value.close();
         await adapter.close();
+      }
+    });
+  });
+
+  describe("usage enrichment (credits, token exposure, context v2 & catalog fallback)", () => {
+    it("defaults EXPOSE_TOKEN_USAGE per variant while respecting explicit overrides", () => {
+      expect(qoderEnvironment({}, "global")).toMatchObject({
+        [QODER_EXPOSE_TOKEN_USAGE]: "1",
+      });
+      expect(qoderEnvironment({}, "cn")).toMatchObject({
+        [QODERCN_EXPOSE_TOKEN_USAGE]: "1",
+      });
+      expect(qoderEnvironment({ [QODER_EXPOSE_TOKEN_USAGE]: "0" }, "global")).toMatchObject({
+        [QODER_EXPOSE_TOKEN_USAGE]: "0",
+      });
+      expect(qoderEnvironment({ [QODERCN_EXPOSE_TOKEN_USAGE]: "0" }, "cn")).toMatchObject({
+        [QODERCN_EXPOSE_TOKEN_USAGE]: "0",
+      });
+    });
+
+    it("preserves positive session credits across multi-turn streaming, zero getUsageInfo refreshes, and resume", () => {
+      const tracker = new QoderUsageTracker();
+
+      // Startup daemon get_usage_info returns 0; must not lock out streaming credits.
+      tracker.observeUsageInfo({ session: { total_credits: 0 } });
+      expect(tracker.snapshot()?.totalCredits).toBe(0);
+
+      // Turn 1 streaming credits arrive via message_delta and repeat on assistant with same request_id.
+      tracker.observeStreamUsage({ request_id: "req-1", credits: 0.4 });
+      tracker.observeAssistant({
+        type: "assistant",
+        uuid: "asst-1",
+        session_id: "sess-1",
+        parent_tool_use_id: null,
+        message: { role: "assistant", content: [], usage: { request_id: "req-1", credits: 0.4 } },
+      } as unknown as SDKAssistantMessage);
+      expect(tracker.snapshot()?.totalCredits).toBeCloseTo(0.4, 6);
+
+      // Non-billable request must not inflate session credits.
+      tracker.observeStreamUsage({ request_id: "req-free", credits: 0.3, billable: false });
+      expect(tracker.snapshot()?.totalCredits).toBeCloseTo(0.4, 6);
+
+      // Turn 1 ends with cumulative total_credits, then async daemon refresh returns 0.
+      tracker.observeResult({
+        type: "result",
+        subtype: "success",
+        total_credits: 0.4,
+      } as unknown as SDKResultMessage);
+      tracker.observeUsageInfo({ session: { total_credits: 0 } });
+      expect(tracker.snapshot()?.totalCredits).toBeCloseTo(0.4, 6);
+
+      // Turn 2 streams additional credits on top of confirmed 0.4 and settles at 1.0.
+      tracker.observeStreamUsage({ request_id: "req-2", credits: 0.6 });
+      expect(tracker.snapshot()?.totalCredits).toBeCloseTo(1.0, 6);
+      tracker.observeResult({
+        type: "result",
+        subtype: "success",
+        total_credits: 1.0,
+      } as unknown as SDKResultMessage);
+      expect(tracker.snapshot()?.totalCredits).toBeCloseTo(1.0, 6);
+
+      // Resumed session starts with historical cumulative credits and advances live.
+      const resumed = new QoderUsageTracker();
+      resumed.observeUsageInfo({ session: { total_credits: 2.5 } });
+      expect(resumed.snapshot()?.totalCredits).toBeCloseTo(2.5, 6);
+      resumed.observeStreamUsage({ request_id: "req-3", credits: 0.3 });
+      expect(resumed.snapshot()?.totalCredits).toBeCloseTo(2.8, 6);
+      resumed.observeResult({
+        type: "result",
+        subtype: "success",
+        total_credits: 2.8,
+      } as unknown as SDKResultMessage);
+      expect(resumed.snapshot()?.totalCredits).toBeCloseTo(2.8, 6);
+
+      // If result omits total_credits or reports 0 after billable turn credits, preserve them.
+      resumed.observeStreamUsage({ request_id: "req-4", credits: 0.2 });
+      resumed.observeResult({
+        type: "result",
+        subtype: "success",
+        total_credits: 0,
+      } as unknown as SDKResultMessage);
+      expect(resumed.snapshot()?.totalCredits).toBeCloseTo(3.0, 6);
+      resumed.observeStreamUsage({ request_id: "req-5", credits: 0.5 });
+      resumed.observeResult({
+        type: "result",
+        subtype: "success",
+      } as unknown as SDKResultMessage);
+      expect(resumed.snapshot()?.totalCredits).toBeCloseTo(3.5, 6);
+    });
+
+    it("filters all-zero sentinel token usage while surfacing real tokens, cache hit rate, and reasoning tokens", () => {
+      const tracker = new QoderUsageTracker();
+      const sentinel = {
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_read_input_tokens: 0,
+        cache_creation_input_tokens: 0,
+      };
+      tracker.observeAssistant({
+        type: "assistant",
+        uuid: "asst-zero",
+        session_id: "sess-1",
+        parent_tool_use_id: null,
+        message: { role: "assistant", content: [], usage: sentinel },
+      } as unknown as SDKAssistantMessage);
+      tracker.observeResult({
+        type: "result",
+        subtype: "success",
+        usage: { ...sentinel, context_usage_ratio: 0.082 },
+      } as unknown as SDKResultMessage);
+
+      const filtered = tracker.snapshot();
+      expect(Object.keys(filtered ?? {})).toEqual(["contextUsagePercent"]);
+      expect(filtered?.contextUsagePercent).toBeCloseTo(8.2, 6);
+
+      // Real Anthropic-shaped usage with cache read exceeding uncached input and thinking tokens.
+      tracker.observeStreamUsage({
+        request_id: "req-real",
+        input_tokens: 1_000,
+        cache_read_input_tokens: 15_000,
+        cache_creation_input_tokens: 4_000,
+        output_tokens: 250,
+        output_tokens_details: { thinking_tokens: 100 },
+      });
+      // Repeated assistant snapshot for the same request_id must not double-count.
+      tracker.observeAssistant({
+        type: "assistant",
+        uuid: "asst-real",
+        session_id: "sess-1",
+        parent_tool_use_id: null,
+        message: {
+          role: "assistant",
+          id: "msg-real",
+          content: [],
+          usage: {
+            request_id: "req-real",
+            input_tokens: 1_000,
+            cache_read_input_tokens: 15_000,
+            cache_creation_input_tokens: 4_000,
+            output_tokens: 250,
+            output_tokens_details: { thinking_tokens: 100 },
+          },
+        },
+      } as unknown as SDKAssistantMessage);
+
+      const realSnap = tracker.snapshot();
+      expect(realSnap).toMatchObject({
+        inputTokens: 1_000,
+        outputTokens: 250,
+        totalTokens: 1_250,
+        cachedInputTokens: 15_000,
+        cacheWriteInputTokens: 4_000,
+        reasoningOutputTokens: 100,
+        cacheHitRatePercent: 75,
+        sessionCacheUsage: { inputTokens: 20_000, cachedInputTokens: 15_000 },
+      });
+    });
+
+    it("prefers session control get_usage_info and get_context_usage_v2, falling back cleanly", async () => {
+      const fakeQuery = new FakeQoderQuery();
+      fakeQuery.request.mockImplementation(async (req: Record<string, unknown>) => {
+        if (req.type === "get_usage_info") {
+          return {
+            usage: { userQuota: { percentage: 15, used: 15, total: 100 } },
+            session: { total_credits: 1.75, model_usage: {} },
+          };
+        }
+        if (req.type === "get_context_usage_v2") {
+          return {
+            summary: {
+              model: "smodel",
+              window: { sizeTokens: 200_000, usedTokens: 16_400, usedPercentage: 8.2 },
+            },
+          };
+        }
+        return {};
+      });
+      const getUsageInfo = vi.fn(async () => ({
+        session: { total_credits: 0, model_usage: {} },
+      }));
+      fakeQuery.getUsageInfo = getUsageInfo;
+
+      const adapter = new QoderAdapter({
+        getAvailableModels: async () => [],
+        resolveExecutable: () => "/test/qodercli",
+        queryFactory: () => fakeQuery,
+      });
+      const opened = await adapter.open({ kind: "create", cwd: "/workspace" });
+      if (!opened.ok) throw new Error("open failed");
+      const collector = new OutputCollector(opened.value.outputs);
+
+      try {
+        const output = await collector.waitFor(
+          (event) =>
+            event.kind === "event" &&
+            event.event.type === "session.usage.changed" &&
+            event.event.usage?.totalCredits === 1.75 &&
+            event.event.usage?.contextWindowTokens === 200_000,
+          1000,
+        );
+        if (output.kind !== "event" || output.event.type !== "session.usage.changed") {
+          throw new Error("unexpected output");
+        }
+        expect(output.event.usage).toMatchObject({
+          totalCredits: 1.75,
+          contextWindowTokens: 200_000,
+          contextUsedTokens: 16_400,
+          contextUsagePercent: 8.2,
+        });
+        expect(fakeQuery.getContextUsage).not.toHaveBeenCalled();
+        expect(getUsageInfo).not.toHaveBeenCalled();
+      } finally {
+        await opened.value.close();
+        await adapter.close();
+      }
+    });
+
+    it("falls back to v1 getContextUsage, model catalog context window, and getUsageInfo when control requests fail", async () => {
+      const fakeQuery = new FakeQoderQuery();
+      fakeQuery.request.mockImplementation(async (req: Record<string, unknown>) => {
+        if (req.type === "get_context_usage_v2") {
+          throw new Error("Context usage V2 is disabled.");
+        }
+        if (req.type === "get_usage_info") {
+          throw new Error("Unsupported control request: get_usage_info");
+        }
+        if (req.type === "get_settings") {
+          return { effective: { model: { name: "smodel", preferences: {} } } };
+        }
+        return {};
+      });
+      fakeQuery.getContextUsage.mockResolvedValue({
+        model: "smodel",
+        contextWindow: { usedPercentage: 8.2 },
+      });
+      const getUsageInfo = vi.fn(async () => ({
+        session: { total_credits: 0.9 },
+      }));
+      fakeQuery.getUsageInfo = getUsageInfo;
+
+      const adapter = new QoderAdapter({
+        getAvailableModels: async () => [
+          {
+            value: "smodel",
+            displayName: "SModel",
+            description: "Test model",
+            defaultContextWindow: 200_000,
+            maxInputTokens: 180_000,
+          },
+        ],
+        resolveExecutable: () => "/test/qodercli",
+        queryFactory: () => fakeQuery,
+      });
+      const opened = await adapter.open({
+        kind: "create",
+        cwd: "/workspace",
+        model: encodeQoderModelRef("smodel"),
+      });
+      if (!opened.ok) throw new Error("open failed");
+      const collector = new OutputCollector(opened.value.outputs);
+
+      try {
+        const output = await collector.waitFor(
+          (event) =>
+            event.kind === "event" &&
+            event.event.type === "session.usage.changed" &&
+            event.event.usage?.contextWindowTokens === 200_000 &&
+            event.event.usage?.totalCredits === 0.9,
+          1000,
+        );
+        if (output.kind !== "event" || output.event.type !== "session.usage.changed") {
+          throw new Error("unexpected output");
+        }
+        expect(output.event.usage).toMatchObject({
+          contextUsagePercent: 8.2,
+          contextWindowTokens: 200_000,
+          contextUsedTokens: 16_400,
+          totalCredits: 0.9,
+        });
+        expect(fakeQuery.getContextUsage).toHaveBeenCalled();
+        expect(getUsageInfo).toHaveBeenCalled();
+      } finally {
+        await opened.value.close();
+        await adapter.close();
+      }
+    });
+
+    it("emits deduplicated usage.request and usage.request.timing from streaming deltas without emitting on zero sentinels", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(1_700_000_000_000);
+      const fakeQuery = new FakeQoderQuery();
+      const adapter = new QoderAdapter({
+        getAvailableModels: async () => [],
+        resolveExecutable: () => "/test/qodercli",
+        queryFactory: () => fakeQuery,
+      });
+      const opened = await adapter.open({ kind: "create", cwd: "/workspace" });
+      if (!opened.ok) throw new Error("open failed");
+      const collector = new OutputCollector(opened.value.outputs);
+
+      try {
+        const turnId = hostTurnIdSchema.parse("turn-meter-1");
+        await opened.value.execute({
+          type: "turn.start",
+          turnId,
+          input: [{ type: "text", text: "Hi" }],
+        });
+
+        fakeQuery.push({
+          type: "stream_event",
+          parent_tool_use_id: null,
+          event: {
+            type: "message_start",
+            message: {
+              id: "msg-1",
+              model: "smodel",
+              usage: {
+                request_id: "req-stream-1",
+                input_tokens: 0,
+                output_tokens: 0,
+                cache_read_input_tokens: 0,
+                cache_creation_input_tokens: 0,
+              },
+            },
+          },
+        } as unknown as SDKMessage);
+        await new Promise((resolve) => setImmediate(resolve));
+
+        vi.setSystemTime(1_700_000_000_500);
+        fakeQuery.push({
+          type: "stream_event",
+          parent_tool_use_id: null,
+          event: {
+            type: "content_block_delta",
+            delta: { type: "text_delta", text: "Hello" },
+          },
+        } as unknown as SDKMessage);
+        await collector.waitFor(
+          (event) => event.kind === "event" && event.event.type === "item.updated",
+          1000,
+        );
+
+        vi.setSystemTime(1_700_000_001_500);
+        fakeQuery.push({
+          type: "stream_event",
+          parent_tool_use_id: null,
+          event: {
+            type: "message_delta",
+            usage: {
+              request_id: "req-stream-1",
+              input_tokens: 2_000,
+              cache_read_input_tokens: 16_000,
+              cache_creation_input_tokens: 2_000,
+              output_tokens: 100,
+              credits: 0.45,
+              context_usage_ratio: 0.1,
+            },
+          },
+        } as unknown as SDKMessage);
+
+        // Trailing assistant snapshot with all-zero sentinel must not emit a second request or zero out tokens.
+        fakeQuery.push({
+          type: "assistant",
+          uuid: "asst-1",
+          session_id: "sess-1",
+          parent_tool_use_id: null,
+          message: {
+            id: "msg-1",
+            role: "assistant",
+            model: "smodel",
+            content: [{ type: "text", text: "Hello" }],
+            usage: {
+              request_id: "req-stream-1",
+              input_tokens: 0,
+              output_tokens: 0,
+              cache_read_input_tokens: 0,
+              cache_creation_input_tokens: 0,
+            },
+          },
+        } as unknown as SDKMessage);
+
+        fakeQuery.push({
+          type: "result",
+          subtype: "success",
+          total_credits: 0.45,
+          usage: {
+            input_tokens: 2_000,
+            cache_read_input_tokens: 16_000,
+            cache_creation_input_tokens: 2_000,
+            output_tokens: 100,
+            context_usage_ratio: 0.1,
+          },
+        } as unknown as SDKMessage);
+
+        await collector.waitFor(
+          (event) => event.kind === "event" && event.event.type === "turn.completed",
+          1000,
+        );
+
+        const requestEvents = collector.outputs.flatMap((output) =>
+          output.kind === "event" && output.event.type === "usage.request" ? [output.event] : [],
+        );
+        const timingEvents = collector.outputs.flatMap((output) =>
+          output.kind === "event" && output.event.type === "usage.request.timing"
+            ? [output.event]
+            : [],
+        );
+        const historyEvents = collector.outputs.filter(
+          (output) => output.kind === "event" && output.event.type === "usage.history",
+        );
+
+        expect(requestEvents).toEqual([
+          {
+            type: "usage.request",
+            request: {
+              requestId: "req-stream-1",
+              model: "smodel",
+              inputTokens: 20_000,
+              cachedInputTokens: 16_000,
+              cacheWriteInputTokens: 2_000,
+              outputTokens: 100,
+              startedAtMs: 1_700_000_000_500,
+              completedAtMs: 1_700_000_001_500,
+            },
+          },
+        ]);
+        expect(timingEvents).toEqual([
+          {
+            type: "usage.request.timing",
+            turnId,
+            timing: {
+              requestId: "req-stream-1",
+              requestStartedAtMs: 1_700_000_000_000,
+              timeToFirstOutputMs: 500,
+            },
+          },
+        ]);
+        expect(historyEvents).toHaveLength(0);
+      } finally {
+        await opened.value.close();
+        await adapter.close();
+        vi.useRealTimers();
+      }
+    });
+
+    it("emits usage.request tokens without timing when no text or thinking delta was observed", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(1_700_000_000_000);
+      const fakeQuery = new FakeQoderQuery();
+      const adapter = new QoderAdapter({
+        getAvailableModels: async () => [],
+        resolveExecutable: () => "/test/qodercli",
+        queryFactory: () => fakeQuery,
+      });
+      const opened = await adapter.open({ kind: "create", cwd: "/workspace" });
+      if (!opened.ok) throw new Error("open failed");
+      const collector = new OutputCollector(opened.value.outputs);
+
+      try {
+        const turnId = hostTurnIdSchema.parse("turn-meter-tool-only");
+        await opened.value.execute({
+          type: "turn.start",
+          turnId,
+          input: [{ type: "text", text: "Run a tool" }],
+        });
+
+        fakeQuery.push({
+          type: "stream_event",
+          parent_tool_use_id: null,
+          event: {
+            type: "message_start",
+            message: {
+              id: "msg-tool-1",
+              model: "smodel",
+              usage: {
+                request_id: "req-tool-only-1",
+                input_tokens: 0,
+                output_tokens: 0,
+              },
+            },
+          },
+        } as unknown as SDKMessage);
+        await new Promise((resolve) => setImmediate(resolve));
+
+        // Tool-call input JSON delta only: no text_delta or thinking_delta, so firstOutputAtMs stays unset.
+        vi.setSystemTime(1_700_000_001_500);
+        fakeQuery.push({
+          type: "stream_event",
+          parent_tool_use_id: null,
+          event: {
+            type: "content_block_delta",
+            delta: { type: "input_json_delta", partial_json: '{"cmd":"ls"}' },
+          },
+        } as unknown as SDKMessage);
+
+        vi.setSystemTime(1_700_000_002_000);
+        fakeQuery.push({
+          type: "stream_event",
+          parent_tool_use_id: null,
+          event: {
+            type: "message_delta",
+            usage: {
+              request_id: "req-tool-only-1",
+              input_tokens: 1_500,
+              output_tokens: 80,
+            },
+          },
+        } as unknown as SDKMessage);
+
+        fakeQuery.push({
+          type: "result",
+          subtype: "success",
+          usage: {
+            input_tokens: 1_500,
+            output_tokens: 80,
+          },
+        } as unknown as SDKMessage);
+
+        await collector.waitFor(
+          (event) => event.kind === "event" && event.event.type === "turn.completed",
+          1000,
+        );
+
+        const requestEvents = collector.outputs.flatMap((output) =>
+          output.kind === "event" && output.event.type === "usage.request" ? [output.event] : [],
+        );
+        const timingEvents = collector.outputs.flatMap((output) =>
+          output.kind === "event" && output.event.type === "usage.request.timing"
+            ? [output.event]
+            : [],
+        );
+
+        expect(requestEvents).toEqual([
+          {
+            type: "usage.request",
+            request: {
+              requestId: "req-tool-only-1",
+              model: "smodel",
+              inputTokens: 1_500,
+              outputTokens: 80,
+            },
+          },
+        ]);
+        expect(timingEvents).toEqual([]);
+      } finally {
+        await opened.value.close();
+        await adapter.close();
+        vi.useRealTimers();
       }
     });
   });

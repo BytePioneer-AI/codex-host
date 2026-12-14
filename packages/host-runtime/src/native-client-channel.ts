@@ -479,6 +479,10 @@ export class NativeClientChannel {
   readonly #resumedThreads = new Set<string>();
   readonly #startedThreads = new Set<string>();
   readonly #configuration = new Map<string, ReturnType<typeof nativeThreadConfiguration>>();
+  readonly #lastConfirmedConfiguration = new Map<
+    string,
+    ReturnType<typeof nativeThreadConfiguration>
+  >();
   readonly #collaborationModes = new Map<string, "plan" | "default">();
   readonly #unconfirmedModes = new Map<
     string,
@@ -540,7 +544,7 @@ export class NativeClientChannel {
         }
       }
       if (value.method === "thread/settings/updated" && isJsonObject(params.threadSettings)) {
-        this.#configuration.set(threadId, nativeThreadConfiguration(params.threadSettings));
+        this.#updateConfiguration(threadId, params.threadSettings);
         const mode = nativeCollaborationMode(params.threadSettings);
         if (mode) {
           this.#collaborationModes.set(threadId, mode);
@@ -679,12 +683,45 @@ export class NativeClientChannel {
     this.#pendingNativeIds.set(requestKey(value.id), publicId);
   }
 
+  #updateConfiguration(threadId: string, settings: JsonObject): void {
+    const next = nativeThreadConfiguration(settings);
+    const previous =
+      this.#configuration.get(threadId) ?? this.#lastConfirmedConfiguration.get(threadId);
+    const collaborationEffort =
+      isRecord(settings.collaborationMode) && isRecord(settings.collaborationMode.settings)
+        ? settings.collaborationMode.settings.reasoning_effort
+        : undefined;
+    const effortOmitted =
+      settings.effort === undefined &&
+      settings.reasoningEffort === undefined &&
+      collaborationEffort === undefined;
+    const sameModel =
+      previous?.resolvedModelLabel !== undefined &&
+      previous.resolvedModelLabel === next.resolvedModelLabel;
+    const merged =
+      effortOmitted &&
+      sameModel &&
+      next.effectiveThinkingOptionId === undefined &&
+      previous?.effectiveThinkingOptionId !== undefined
+        ? { ...next, effectiveThinkingOptionId: previous.effectiveThinkingOptionId }
+        : next;
+    this.#configuration.set(threadId, merged);
+    if (
+      merged.effectiveModel !== undefined ||
+      merged.effectiveThinkingOptionId !== undefined ||
+      merged.effectivePermissionModeId !== undefined
+    ) {
+      this.#lastConfirmedConfiguration.set(threadId, merged);
+    }
+  }
+
   #forgetThread(threadId: string): void {
     this.#knownThreads.delete(threadId);
     this.#relatedChildren.delete(threadId);
     this.#resumedThreads.delete(threadId);
     this.#startedThreads.delete(threadId);
     this.#configuration.delete(threadId);
+    this.#lastConfirmedConfiguration.delete(threadId);
     this.#collaborationModes.delete(threadId);
     this.#unconfirmedModes.delete(threadId);
     this.#interactionErrors.delete(threadId);
@@ -768,7 +805,7 @@ export class NativeClientChannel {
     const configuredThreadId =
       typeof thread?.id === "string" ? thread.id : method === "thread/fork" ? undefined : threadId;
     if (opensThread && configuredThreadId) {
-      this.#configuration.set(configuredThreadId, nativeThreadConfiguration(result));
+      this.#updateConfiguration(configuredThreadId, result);
       const resolvedMode =
         mode ??
         (method === "thread/start" ||
@@ -1238,12 +1275,26 @@ export class NativeClientChannel {
     if (!previous && this.#collaborationModes.get(threadId) === mode) return { result: { mode } };
     const configuration = this.#configuration.get(threadId);
     if (!configuration?.resolvedModelLabel) return unavailable("Codex did not confirm the Model");
+    const resumedResult = "error" in resumed ? undefined : resultObject(resumed);
+    const resumedCollabEffort =
+      resumedResult &&
+      isRecord(resumedResult.collaborationMode) &&
+      isRecord(resumedResult.collaborationMode.settings)
+        ? resumedResult.collaborationMode.settings.reasoning_effort
+        : undefined;
+    const effortExplicitlyNull =
+      resumedResult !== undefined &&
+      (resumedResult.reasoningEffort === null ||
+        resumedResult.effort === null ||
+        resumedCollabEffort === null);
+    const reasoningEffort =
+      configuration.effectiveThinkingOptionId ?? (effortExplicitlyNull ? null : undefined);
     const settings = {
       collaborationMode: {
         mode,
         settings: {
           model: configuration.resolvedModelLabel,
-          reasoning_effort: configuration.effectiveThinkingOptionId ?? null,
+          ...(reasoningEffort !== undefined ? { reasoning_effort: reasoningEffort } : {}),
           developer_instructions: null,
         },
       },
@@ -1473,7 +1524,9 @@ export class NativeClientChannel {
             : null;
         queueSnapshot = { items, pausedReason } as ClientThreadSnapshot["queue"];
       }
-      const configuration = this.#configuration.get(threadId);
+      const configuration =
+        this.#configuration.get(threadId) ??
+        (readOnly ? this.#lastConfirmedConfiguration.get(threadId) : undefined);
       const nativeInteractionError = this.#interactionErrors.get(threadId);
       const pendingMode = this.#unconfirmedModes.get(threadId);
       const publishRecoveredMode = modeRecovered && pendingMode === unconfirmed;
@@ -1589,6 +1642,7 @@ export class NativeClientChannel {
     this.#unconfirmedResponses.clear();
     this.#interactionErrors.clear();
     this.#configuration.clear();
+    this.#lastConfirmedConfiguration.clear();
     this.#collaborationModes.clear();
     this.#unconfirmedModes.clear();
     this.#knownRuntimeStatus.clear();

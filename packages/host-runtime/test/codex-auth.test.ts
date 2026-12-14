@@ -1,0 +1,1225 @@
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { PassThrough } from "node:stream";
+
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { JsonObject } from "@codexhost/protocol-core";
+import {
+  HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE,
+  harnessIdSchema,
+} from "@codexhost/shared-contracts";
+
+import {
+  CODEX_API_KEY_METHOD_ID,
+  CODEX_BROWSER_OAUTH_METHOD_ID,
+  CODEX_DEVICE_CODE_METHOD_ID,
+  CodexAuthController,
+  parseCodexAuthBytes,
+  readCodexCredentialStoreMode,
+  type CodexAuthQuotaSnapshot,
+  type CodexAuthScope,
+} from "../src/account/codex-auth.js";
+import { OfficialRuntimeScope } from "../src/codex-runtime/official-runtime-scope.js";
+import type { OwnedOfficialBackend } from "../src/codex-runtime/official-runtime-owner.js";
+import type {
+  OfficialAppServerConnection,
+  OfficialAppServerExit,
+} from "../src/official-app-server-connection.js";
+
+const CODEX_ID = harnessIdSchema.parse("codex");
+const tempDirs: string[] = [];
+const controllers: CodexAuthController[] = [];
+
+afterEach(async () => {
+  await Promise.all(controllers.splice(0).map((c) => c.dispose()));
+  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function makeJwt(payload: Record<string, unknown>): string {
+  const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString("base64url");
+  const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  return `${header}.${body}.signature-part`;
+}
+
+function makeChatGptAuthJson(input: {
+  email: string;
+  sub: string;
+  accountId: string;
+  plan?: string;
+  refreshToken?: string;
+  extraField?: string;
+}): string {
+  const idToken = makeJwt({
+    iss: "https://auth.openai.com",
+    sub: input.sub,
+    email: input.email,
+    "https://api.openai.com/auth": {
+      chatgpt_account_id: input.accountId,
+      chatgpt_plan_type: input.plan ?? "plus",
+    },
+  });
+  const accessToken = makeJwt({
+    iss: "https://auth.openai.com",
+    sub: input.sub,
+    exp: Math.floor(Date.now() / 1000) + 3600,
+    "https://api.openai.com/auth": {
+      chatgpt_account_id: input.accountId,
+      chatgpt_plan_type: input.plan ?? "plus",
+    },
+  });
+  return `${JSON.stringify(
+    {
+      auth_mode: "chatgpt",
+      OPENAI_API_KEY: null,
+      tokens: {
+        id_token: idToken,
+        access_token: accessToken,
+        refresh_token: input.refreshToken ?? `rt-${input.accountId}`,
+        account_id: input.accountId,
+      },
+      last_refresh: "2026-01-01T00:00:00.000Z",
+      ...(input.extraField ? { custom_unknown_field: input.extraField } : {}),
+    },
+    null,
+    2,
+  )}\n`;
+}
+
+interface FakeScopeFixture {
+  scope: CodexAuthScope;
+  running: boolean;
+  activeTurns: Map<string, string>;
+  start: ReturnType<typeof vi.fn<() => Promise<void>>>;
+  stop: ReturnType<typeof vi.fn<() => Promise<void>>>;
+  controlRequest: ReturnType<
+    typeof vi.fn<(method: string, params: JsonObject) => Promise<JsonObject>>
+  >;
+  completeTurn(threadId: string, turnId: string): void;
+  setAccountReadResult(account: JsonObject | null): void;
+}
+
+function createFakeScope(initialAccount: JsonObject | null = null): FakeScopeFixture {
+  let running = true;
+  let accountReadResult: JsonObject | null = initialAccount;
+  const activeTurns = new Map<string, string>();
+  const turnCompletedListeners = new Set<(threadId: string, turn: JsonObject) => void>();
+
+  const completeTurn = (threadId: string, turnId: string): void => {
+    activeTurns.delete(threadId);
+    for (const listener of turnCompletedListeners) {
+      listener(threadId, { id: turnId, status: "interrupted" });
+    }
+  };
+
+  const start = vi.fn(async () => {
+    running = true;
+  });
+  const stop = vi.fn(async () => {
+    running = false;
+    activeTurns.clear();
+  });
+  const controlRequest = vi.fn(async (method: string, params: JsonObject): Promise<JsonObject> => {
+    if (method === "account/read") {
+      return { result: { account: accountReadResult, requiresOpenaiAuth: true } };
+    }
+    if (method === "turn/interrupt") {
+      const threadId = String(params.threadId);
+      const turnId = typeof params.turnId === "string" ? params.turnId : "turn-1";
+      queueMicrotask(() => completeTurn(threadId, turnId));
+      return { result: {} };
+    }
+    return { result: {} };
+  });
+
+  const scope: CodexAuthScope = {
+    get closed() {
+      return false;
+    },
+    owner: {
+      get running() {
+        return running;
+      },
+      get activeThreadIds() {
+        return [...activeTurns.keys()];
+      },
+      activeTurnId(threadId: string) {
+        return activeTurns.get(threadId);
+      },
+      controlRequest,
+      onTurnCompleted(listener) {
+        turnCompletedListeners.add(listener);
+        return () => turnCompletedListeners.delete(listener);
+      },
+    },
+    start,
+    stop,
+  };
+
+  return {
+    scope,
+    get running() {
+      return running;
+    },
+    set running(value: boolean) {
+      running = value;
+    },
+    activeTurns,
+    start,
+    stop,
+    controlRequest,
+    completeTurn,
+    setAccountReadResult(account: JsonObject | null) {
+      accountReadResult = account;
+    },
+  };
+}
+
+interface FakeLoginProcess {
+  connection: OfficialAppServerConnection;
+  cwd: string;
+  environment: NodeJS.ProcessEnv;
+  requests: JsonObject[];
+  stopped: boolean;
+  emitCompleted(loginId: string, success: boolean, error?: string): void;
+}
+
+function createFakeLoginSpawner(
+  responder: (
+    request: JsonObject,
+    proc: { cwd: string; environment: NodeJS.ProcessEnv },
+  ) => JsonObject,
+): {
+  spawn: (input: {
+    stockCodexPath: string;
+    arguments: string[];
+    cwd: string;
+    environment: NodeJS.ProcessEnv;
+  }) => OfficialAppServerConnection;
+  processes: FakeLoginProcess[];
+} {
+  const processes: FakeLoginProcess[] = [];
+
+  const spawn = (input: {
+    stockCodexPath: string;
+    arguments: string[];
+    cwd: string;
+    environment: NodeJS.ProcessEnv;
+  }): OfficialAppServerConnection => {
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const closed = Promise.withResolvers<OfficialAppServerExit>();
+    const requests: JsonObject[] = [];
+    let buffer = "";
+
+    const proc: FakeLoginProcess = {
+      connection: null as unknown as OfficialAppServerConnection,
+      cwd: input.cwd,
+      environment: input.environment,
+      requests,
+      stopped: false,
+      emitCompleted(loginId: string, success: boolean, error?: string) {
+        stdout.write(
+          `${JSON.stringify({
+            method: "account/login/completed",
+            params: { loginId, success, ...(error ? { error } : {}) },
+          })}\n`,
+        );
+      },
+    };
+
+    const closeProcess = (): void => {
+      if (proc.stopped) return;
+      proc.stopped = true;
+      stdin.end();
+      stdout.end();
+      stderr.end();
+      closed.resolve({ code: 0, signal: null });
+    };
+
+    stdin.on("data", (chunk: Buffer) => {
+      buffer += chunk.toString("utf8");
+      let idx: number;
+      while ((idx = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 1);
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line) as JsonObject;
+        requests.push(msg);
+        if (msg.method === "initialized") continue;
+        if (msg.method === "initialize") {
+          stdout.write(`${JSON.stringify({ id: msg.id, result: { userAgent: "fake-codex" } })}\n`);
+          continue;
+        }
+        const reply = responder(msg, { cwd: input.cwd, environment: input.environment });
+        stdout.write(`${JSON.stringify({ id: msg.id, ...reply })}\n`);
+      }
+    });
+
+    const connection: OfficialAppServerConnection = {
+      stdin,
+      stdout,
+      stderr,
+      closed: closed.promise,
+      stopProcess: async () => {
+        closeProcess();
+        return closed.promise;
+      },
+      close: closeProcess,
+    };
+    proc.connection = connection;
+    processes.push(proc);
+    return connection;
+  };
+
+  return { spawn, processes };
+}
+
+describe("CodexAuthController", () => {
+  it("auto-adopts live auth.json in file mode, preserves unknown fields, and separates same-email workspaces", async () => {
+    const root = await makeTempDir("cx-codex-auth-adopt-");
+    const codexHome = path.join(root, "codex-home");
+    const authSlotsDir = path.join(root, "auth-slots");
+    await mkdir(codexHome, { recursive: true });
+
+    const personalRaw = makeChatGptAuthJson({
+      email: "alice@example.com",
+      sub: "user-alice",
+      accountId: "ws-personal",
+      plan: "plus",
+      extraField: "keep-me-verbatim",
+    });
+    const teamRaw = makeChatGptAuthJson({
+      email: "alice@example.com",
+      sub: "user-alice",
+      accountId: "ws-team",
+      plan: "team",
+    });
+
+    await writeFile(path.join(codexHome, "auth.json"), personalRaw, { mode: 0o600 });
+    const fakeScope = createFakeScope({
+      type: "chatgpt",
+      email: "alice@example.com",
+      planType: "plus",
+    });
+    const controller = new CodexAuthController({
+      codexHome,
+      authSlotsDir,
+      scope: fakeScope.scope,
+      environment: () => ({}),
+      resolveCodexExecutable: () => "/usr/local/bin/codex",
+    });
+    controllers.push(controller);
+
+    const status1 = await controller.handle({ harnessId: CODEX_ID, action: "status" });
+    expect(status1.authenticated).toBe(true);
+    expect(status1.accounts).toHaveLength(1);
+    const personalSlot = status1.accounts[0]!;
+    expect(personalSlot.active).toBe(true);
+    expect(personalSlot.email).toBe("alice@example.com");
+    expect(personalSlot.plan).toBe("plus");
+
+    // Stored slot file preserves exact UTF-8 bytes including unknown fields.
+    const storedPersonal = await readFile(
+      path.join(authSlotsDir, "codex", "slots", personalSlot.id, "auth.json"),
+      "utf8",
+    );
+    expect(storedPersonal).toBe(personalRaw);
+
+    // Same email + sub with a different workspace account_id produces a distinct slot without overwriting.
+    await writeFile(path.join(codexHome, "auth.json"), teamRaw, { mode: 0o600 });
+    const status2 = await controller.handle({ harnessId: CODEX_ID, action: "status" });
+    expect(status2.accounts).toHaveLength(2);
+    expect(status2.activeAccountId).not.toBe(personalSlot.id);
+    const teamSlot = status2.accounts.find((a) => a.id === status2.activeAccountId)!;
+    expect(teamSlot.email).toBe("alice@example.com");
+    expect(teamSlot.plan).toBe("team");
+    expect(teamSlot.id).not.toBe(personalSlot.id);
+  });
+
+  it.each(["keyring", "auto", "ephemeral"])(
+    "rejects mutations and marks slots non-switchable when config.toml sets cli_auth_credentials_store = %s",
+    async (storeMode) => {
+      const root = await makeTempDir(`cx-codex-store-${storeMode}-`);
+      const codexHome = path.join(root, "codex-home");
+      const authSlotsDir = path.join(root, "auth-slots");
+      await mkdir(codexHome, { recursive: true });
+      await writeFile(
+        path.join(codexHome, "auth.json"),
+        makeChatGptAuthJson({ email: "saved@example.com", sub: "u-saved", accountId: "acc-saved" }),
+        { mode: 0o600 },
+      );
+
+      const fakeScope = createFakeScope({
+        type: "chatgpt",
+        email: "a@example.com",
+        planType: "pro",
+      });
+      const controller = new CodexAuthController({
+        codexHome,
+        authSlotsDir,
+        scope: fakeScope.scope,
+        environment: () => ({}),
+        resolveCodexExecutable: () => "/usr/local/bin/codex",
+      });
+      controllers.push(controller);
+
+      // Seed at least one persisted slot in file mode before switching config.toml to non-file mode.
+      const seeded = await controller.handle({ harnessId: CODEX_ID, action: "status" });
+      expect(seeded.accounts).toHaveLength(1);
+
+      await writeFile(
+        path.join(codexHome, "config.toml"),
+        `# comment\ncli_auth_credentials_store = "${storeMode}" # inline comment\n[features]\nplugins = false\n`,
+      );
+      expect(await readCodexCredentialStoreMode(codexHome)).toBe(storeMode);
+
+      const status = await controller.handle({ harnessId: CODEX_ID, action: "status" });
+      expect(status.error).toContain('cli_auth_credentials_store = "file"');
+      expect(status.error).toContain(storeMode);
+      expect(status.accounts.length).toBeGreaterThanOrEqual(1);
+      for (const account of status.accounts) {
+        expect(account.switchable).toBe(false);
+        expect(account.active).toBe(false);
+      }
+
+      await expect(
+        controller.handle({ harnessId: CODEX_ID, action: "switchAccount", accountId: "slot-x" }),
+      ).rejects.toThrow(/cli_auth_credentials_store = "file"/u);
+      await expect(
+        controller.handle({
+          harnessId: CODEX_ID,
+          action: "loginStart",
+          methodId: CODEX_API_KEY_METHOD_ID,
+          secrets: { apiKey: "sk-test-1234567890" },
+        }),
+      ).rejects.toThrow(/cli_auth_credentials_store = "file"/u);
+      await expect(controller.handle({ harnessId: CODEX_ID, action: "logout" })).rejects.toThrow(
+        /cli_auth_credentials_store = "file"/u,
+      );
+    },
+  );
+
+  it("refuses live credential mutations when runtime env override is set without leaking secret value", async () => {
+    const root = await makeTempDir("cx-codex-env-guard-");
+    const codexHome = path.join(root, "codex-home");
+    const authSlotsDir = path.join(root, "auth-slots");
+    await mkdir(codexHome, { recursive: true });
+    await writeFile(
+      path.join(codexHome, "auth.json"),
+      makeChatGptAuthJson({ email: "a@example.com", sub: "u1", accountId: "acc-1" }),
+    );
+
+    const secretValue = "sk-live-super-secret-env-987654321";
+    const fakeScope = createFakeScope();
+    const controller = new CodexAuthController({
+      codexHome,
+      authSlotsDir,
+      scope: fakeScope.scope,
+      environment: () => ({ OPENAI_API_KEY: secretValue }),
+      resolveCodexExecutable: () => "/usr/local/bin/codex",
+    });
+    controllers.push(controller);
+
+    const status = await controller.handle({ harnessId: CODEX_ID, action: "status" });
+    expect(status.error).toContain("OPENAI_API_KEY");
+    expect(status.error).not.toContain(secretValue);
+
+    await expect(controller.handle({ harnessId: CODEX_ID, action: "logout" })).rejects.toThrow(
+      /OPENAI_API_KEY/u,
+    );
+    await expect(
+      controller.handle({
+        harnessId: CODEX_ID,
+        action: "loginStart",
+        methodId: CODEX_API_KEY_METHOD_ID,
+        secrets: { apiKey: "sk-other-1234" },
+      }),
+    ).rejects.toThrow(/OPENAI_API_KEY/u);
+  });
+
+  it("executes 5-step atomic switch: interrupts turns, double-captures rotated refresh_token, caches quota, and verifies account/read", async () => {
+    const root = await makeTempDir("cx-codex-switch-");
+    const codexHome = path.join(root, "codex-home");
+    const authSlotsDir = path.join(root, "auth-slots");
+    await mkdir(codexHome, { recursive: true });
+
+    const authAInitial = makeChatGptAuthJson({
+      email: "alice@example.com",
+      sub: "u-alice",
+      accountId: "acc-alice",
+      plan: "plus",
+      refreshToken: "rt-alice-initial",
+    });
+    const authARotated = makeChatGptAuthJson({
+      email: "alice@example.com",
+      sub: "u-alice",
+      accountId: "acc-alice",
+      plan: "plus",
+      refreshToken: "rt-alice-rotated-on-exit",
+    });
+    const authB = makeChatGptAuthJson({
+      email: "bob@example.com",
+      sub: "u-bob",
+      accountId: "acc-bob",
+      plan: "pro",
+      refreshToken: "rt-bob",
+    });
+
+    const fakeScope = createFakeScope({
+      type: "chatgpt",
+      email: "bob@example.com",
+      planType: "pro",
+    });
+
+    const quotaSnapshot: CodexAuthQuotaSnapshot = {
+      cachedCredits: {
+        usedPercent: 42,
+        periodType: "five_hour",
+      },
+      cachedQuotaUpdatedAt: "2026-06-01T10:00:00.000Z",
+    };
+
+    const controller = new CodexAuthController({
+      codexHome,
+      authSlotsDir,
+      scope: fakeScope.scope,
+      environment: () => ({}),
+      resolveCodexExecutable: () => "/usr/local/bin/codex",
+      readObservedQuota: () => quotaSnapshot,
+    });
+    controllers.push(controller);
+
+    // Seed slot B first, then slot A as active.
+    await writeFile(path.join(codexHome, "auth.json"), authB, { mode: 0o600 });
+    const afterB = await controller.handle({ harnessId: CODEX_ID, action: "status" });
+    const slotBId = afterB.activeAccountId!;
+
+    await writeFile(path.join(codexHome, "auth.json"), authAInitial, { mode: 0o600 });
+    const afterA = await controller.handle({ harnessId: CODEX_ID, action: "status" });
+    const slotAId = afterA.activeAccountId!;
+    expect(slotAId).not.toBe(slotBId);
+
+    // Simulate an active native turn and a refresh_token rotation happening during scope.stop().
+    fakeScope.activeTurns.set("thread-native-1", "turn-native-9");
+    fakeScope.stop.mockImplementationOnce(async () => {
+      await writeFile(path.join(codexHome, "auth.json"), authARotated, { mode: 0o600 });
+      fakeScope.running = false;
+      fakeScope.activeTurns.clear();
+    });
+
+    const switched = await controller.handle({
+      harnessId: CODEX_ID,
+      action: "switchAccount",
+      accountId: slotBId,
+    });
+
+    expect(switched.activeAccountId).toBe(slotBId);
+    expect(switched.interruptedTurnCount).toBe(1);
+    expect(fakeScope.controlRequest).toHaveBeenCalledWith("turn/interrupt", {
+      threadId: "thread-native-1",
+      turnId: "turn-native-9",
+    });
+    expect(fakeScope.stop).toHaveBeenCalledTimes(1);
+    expect(fakeScope.start).toHaveBeenCalledTimes(1);
+    expect(fakeScope.controlRequest).toHaveBeenCalledWith("account/read", { refreshToken: false });
+
+    // Live auth.json now holds exact target bytes for slot B.
+    expect(await readFile(path.join(codexHome, "auth.json"), "utf8")).toBe(authB);
+
+    // Slot A saved back the post-stop rotated refresh_token AND cached quota snapshot.
+    const savedSlotA = await readFile(
+      path.join(authSlotsDir, "codex", "slots", slotAId, "auth.json"),
+      "utf8",
+    );
+    expect(savedSlotA).toBe(authARotated);
+    const slotAMeta = switched.accounts.find((a) => a.id === slotAId)!;
+    expect(slotAMeta.cachedCredits).toEqual(quotaSnapshot.cachedCredits);
+    expect(slotAMeta.cachedQuotaUpdatedAt).toBe(quotaSnapshot.cachedQuotaUpdatedAt);
+  });
+
+  it("rolls back live auth.json and restarts scope when scope.start() or account/read verification fails", async () => {
+    const root = await makeTempDir("cx-codex-rollback-");
+    const codexHome = path.join(root, "codex-home");
+    const authSlotsDir = path.join(root, "auth-slots");
+    await mkdir(codexHome, { recursive: true });
+
+    const authA = makeChatGptAuthJson({
+      email: "alice@example.com",
+      sub: "u-alice",
+      accountId: "acc-alice",
+    });
+    const authB = makeChatGptAuthJson({
+      email: "bob@example.com",
+      sub: "u-bob",
+      accountId: "acc-bob",
+    });
+
+    const fakeScope = createFakeScope({
+      type: "chatgpt",
+      email: "alice@example.com",
+    });
+    const controller = new CodexAuthController({
+      codexHome,
+      authSlotsDir,
+      scope: fakeScope.scope,
+      environment: () => ({}),
+      resolveCodexExecutable: () => "/usr/local/bin/codex",
+    });
+    controllers.push(controller);
+
+    await writeFile(path.join(codexHome, "auth.json"), authB, { mode: 0o600 });
+    const slotBId = (await controller.handle({ harnessId: CODEX_ID, action: "status" }))
+      .activeAccountId!;
+    await writeFile(path.join(codexHome, "auth.json"), authA, { mode: 0o600 });
+    const slotAId = (await controller.handle({ harnessId: CODEX_ID, action: "status" }))
+      .activeAccountId!;
+
+    // Case 1: scope.start() fails on target activation -> restores authA and restarts.
+    fakeScope.start.mockRejectedValueOnce(new Error("codex startup crashed"));
+    await expect(
+      controller.handle({ harnessId: CODEX_ID, action: "switchAccount", accountId: slotBId }),
+    ).rejects.toThrow(/codex startup crashed/u);
+    expect(await readFile(path.join(codexHome, "auth.json"), "utf8")).toBe(authA);
+    expect(fakeScope.running).toBe(true);
+    expect(
+      (await controller.handle({ harnessId: CODEX_ID, action: "status" })).activeAccountId,
+    ).toBe(slotAId);
+
+    // Case 2: account/read returns wrong account (still Alice instead of Bob) -> rolls back to authA.
+    fakeScope.setAccountReadResult({
+      type: "chatgpt",
+      email: "wrong-person@example.com",
+    });
+    await expect(
+      controller.handle({ harnessId: CODEX_ID, action: "switchAccount", accountId: slotBId }),
+    ).rejects.toThrow(/does not match target slot/u);
+    expect(await readFile(path.join(codexHome, "auth.json"), "utf8")).toBe(authA);
+    expect(fakeScope.running).toBe(true);
+    expect(
+      (await controller.handle({ harnessId: CODEX_ID, action: "status" })).activeAccountId,
+    ).toBe(slotAId);
+  });
+
+  it("returns -32089 on recent external WAL writes only when own scope.owner is not running, and allows force: true", async () => {
+    const root = await makeTempDir("cx-codex-wal-");
+    const codexHome = path.join(root, "codex-home");
+    const authSlotsDir = path.join(root, "auth-slots");
+    await mkdir(codexHome, { recursive: true });
+
+    const authA = makeChatGptAuthJson({ email: "a@example.com", sub: "u1", accountId: "acc-1" });
+    const authB = makeChatGptAuthJson({ email: "b@example.com", sub: "u2", accountId: "acc-2" });
+
+    const fakeScope = createFakeScope({
+      type: "chatgpt",
+      email: "b@example.com",
+    });
+    const controller = new CodexAuthController({
+      codexHome,
+      authSlotsDir,
+      scope: fakeScope.scope,
+      environment: () => ({}),
+      resolveCodexExecutable: () => "/usr/local/bin/codex",
+    });
+    controllers.push(controller);
+
+    await writeFile(path.join(codexHome, "auth.json"), authB);
+    const slotBId = (await controller.handle({ harnessId: CODEX_ID, action: "status" }))
+      .activeAccountId!;
+    await writeFile(path.join(codexHome, "auth.json"), authA);
+    const slotAId = (await controller.handle({ harnessId: CODEX_ID, action: "status" }))
+      .activeAccountId!;
+
+    // Create a fresh non-empty WAL file.
+    const walPath = path.join(codexHome, "state_5.sqlite-wal");
+    await writeFile(walPath, "active-wal-bytes");
+
+    // 1. Own scope.owner IS running -> must NOT false-positive on our own WAL!
+    fakeScope.running = true;
+    const switchedWhileRunning = await controller.handle({
+      harnessId: CODEX_ID,
+      action: "switchAccount",
+      accountId: slotBId,
+    });
+    expect(switchedWhileRunning.activeAccountId).toBe(slotBId);
+
+    // 2. Own scope.owner is NOT running & WAL is fresh -> must fail with -32089.
+    fakeScope.running = false;
+    const now = new Date();
+    await utimes(walPath, now, now);
+    await expect(
+      controller.handle({ harnessId: CODEX_ID, action: "switchAccount", accountId: slotAId }),
+    ).rejects.toMatchObject({ code: HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE });
+
+    // 3. Retry with force: true -> succeeds.
+    fakeScope.setAccountReadResult({
+      type: "chatgpt",
+      email: "a@example.com",
+    });
+    const forced = await controller.handle({
+      harnessId: CODEX_ID,
+      action: "switchAccount",
+      accountId: slotAId,
+      force: true,
+    });
+    expect(forced.activeAccountId).toBe(slotAId);
+  });
+
+  it("supports isolated standby device-code, browser-oauth, and api-key logins without interrupting active account, and cleans up temp dirs", async () => {
+    const root = await makeTempDir("cx-codex-login-");
+    const codexHome = path.join(root, "codex-home");
+    const authSlotsDir = path.join(root, "auth-slots");
+    await mkdir(codexHome, { recursive: true });
+
+    const authActive = makeChatGptAuthJson({
+      email: "active@example.com",
+      sub: "u-active",
+      accountId: "acc-active",
+    });
+    const authDevice = makeChatGptAuthJson({
+      email: "device@example.com",
+      sub: "u-device",
+      accountId: "acc-device",
+      plan: "pro",
+    });
+    const authBrowser = makeChatGptAuthJson({
+      email: "browser@example.com",
+      sub: "u-browser",
+      accountId: "acc-browser",
+      plan: "team",
+    });
+    await writeFile(path.join(codexHome, "auth.json"), authActive, { mode: 0o600 });
+
+    const fakeScope = createFakeScope({
+      type: "chatgpt",
+      email: "active@example.com",
+    });
+    const spawner = createFakeLoginSpawner((request) => {
+      if (request.method === "account/login/start") {
+        const type = (request.params as JsonObject | undefined)?.type;
+        if (type === "chatgptDeviceCode") {
+          return {
+            result: {
+              type: "chatgptDeviceCode",
+              loginId: "srv-device-1",
+              verificationUrl: "https://auth.openai.com/codex/device",
+              userCode: "ABCD-1234",
+            },
+          };
+        }
+        if (type === "chatgpt") {
+          return {
+            result: {
+              type: "chatgpt",
+              loginId: "srv-browser-1",
+              authUrl: "https://auth.openai.com/oauth/authorize?state=xyz",
+            },
+          };
+        }
+      }
+      return { result: {} };
+    });
+
+    const controller = new CodexAuthController({
+      codexHome,
+      authSlotsDir,
+      scope: fakeScope.scope,
+      environment: () => ({ PATH: process.env.PATH ?? "" }),
+      resolveCodexExecutable: () => "/usr/local/bin/codex",
+      spawnLoginConnection: spawner.spawn,
+    });
+    controllers.push(controller);
+
+    const initial = await controller.handle({ harnessId: CODEX_ID, action: "status" });
+    const activeSlotId = initial.activeAccountId!;
+
+    // 1. Standby device-code login.
+    const startedDevice = await controller.handle({
+      harnessId: CODEX_ID,
+      action: "loginStart",
+      methodId: CODEX_DEVICE_CODE_METHOD_ID,
+      addAsNewSlot: true,
+    });
+    expect(startedDevice.activeLogin).toMatchObject({
+      methodId: CODEX_DEVICE_CODE_METHOD_ID,
+      primitive: "device-code",
+      state: "waiting",
+      verificationUri: "https://auth.openai.com/codex/device",
+      userCode: "ABCD-1234",
+    });
+    const deviceProc = spawner.processes[0]!;
+    // Verify isolated temp CODEX_HOME config.toml and permissions.
+    const tmpConfig = await readFile(path.join(deviceProc.cwd, "config.toml"), "utf8");
+    expect(tmpConfig).toContain('cli_auth_credentials_store = "file"');
+    expect(tmpConfig).toContain("plugins = false");
+    if (process.platform !== "win32") {
+      expect((await stat(deviceProc.cwd)).mode & 0o077).toBe(0);
+    }
+
+    await writeFile(path.join(deviceProc.cwd, "auth.json"), authDevice, { mode: 0o600 });
+    deviceProc.emitCompleted("srv-device-1", true);
+    await vi.waitFor(() => expect(deviceProc.stopped).toBe(true));
+
+    const doneDevice = await controller.handle({
+      harnessId: CODEX_ID,
+      action: "loginStatus",
+      loginId: startedDevice.activeLogin!.loginId,
+    });
+    expect(doneDevice.activeLogin?.state).toBe("succeeded");
+    expect(doneDevice.activeAccountId).toBe(activeSlotId);
+    expect(doneDevice.accounts.some((a) => a.email === "device@example.com" && !a.active)).toBe(
+      true,
+    );
+    expect(fakeScope.stop).not.toHaveBeenCalled();
+    expect(deviceProc.stopped).toBe(true);
+    await expect(stat(deviceProc.cwd)).rejects.toThrow();
+
+    // 2. Standby browser-oauth login.
+    const startedBrowser = await controller.handle({
+      harnessId: CODEX_ID,
+      action: "loginStart",
+      methodId: CODEX_BROWSER_OAUTH_METHOD_ID,
+      addAsNewSlot: true,
+    });
+    expect(startedBrowser.activeLogin).toMatchObject({
+      methodId: CODEX_BROWSER_OAUTH_METHOD_ID,
+      primitive: "browser-oauth",
+      state: "waiting",
+      verificationUri: "https://auth.openai.com/oauth/authorize?state=xyz",
+    });
+    const browserProc = spawner.processes[1]!;
+    await writeFile(path.join(browserProc.cwd, "auth.json"), authBrowser, { mode: 0o600 });
+    browserProc.emitCompleted("srv-browser-1", true);
+    await vi.waitFor(() => expect(browserProc.stopped).toBe(true));
+
+    const doneBrowser = await controller.handle({
+      harnessId: CODEX_ID,
+      action: "loginStatus",
+      loginId: startedBrowser.activeLogin!.loginId,
+    });
+    expect(doneBrowser.activeLogin?.state).toBe("succeeded");
+    expect(doneBrowser.activeAccountId).toBe(activeSlotId);
+    expect(doneBrowser.accounts.some((a) => a.email === "browser@example.com" && !a.active)).toBe(
+      true,
+    );
+    expect(fakeScope.stop).not.toHaveBeenCalled();
+    await expect(stat(browserProc.cwd)).rejects.toThrow();
+
+    // 3. Standby API Key login masks key and does not interrupt running scope.
+    const rawKey = "sk-proj-secret-test-key-9988";
+    const afterApiKey = await controller.handle({
+      harnessId: CODEX_ID,
+      action: "loginStart",
+      methodId: CODEX_API_KEY_METHOD_ID,
+      secrets: { apiKey: rawKey },
+      addAsNewSlot: true,
+    });
+    expect(afterApiKey.activeAccountId).toBe(activeSlotId);
+    const apiKeySlot = afterApiKey.accounts.find((a) => a.authKind === "api-key")!;
+    expect(apiKeySlot.label).toBe("API Key (…9988)");
+    expect(JSON.stringify(afterApiKey)).not.toContain(rawKey);
+    expect(fakeScope.stop).not.toHaveBeenCalled();
+
+    // Verify API Key slot switches cleanly when official account/read returns apiKey mode.
+    fakeScope.setAccountReadResult({ type: "apiKey" });
+    const switchedToKey = await controller.handle({
+      harnessId: CODEX_ID,
+      action: "switchAccount",
+      accountId: apiKeySlot.id,
+    });
+    expect(switchedToKey.activeAccountId).toBe(apiKeySlot.id);
+    expect(JSON.parse(await readFile(path.join(codexHome, "auth.json"), "utf8"))).toEqual({
+      OPENAI_API_KEY: rawKey,
+    });
+  });
+
+  it("cleans up subprocess and temp dir on loginCancel, timeout, and dispose", async () => {
+    const root = await makeTempDir("cx-codex-cleanup-");
+    const codexHome = path.join(root, "codex-home");
+    const authSlotsDir = path.join(root, "auth-slots");
+    await mkdir(codexHome, { recursive: true });
+
+    const fakeScope = createFakeScope();
+    const spawner = createFakeLoginSpawner(() => ({
+      result: {
+        type: "chatgptDeviceCode",
+        loginId: "srv-cleanup",
+        verificationUrl: "https://auth.openai.com/codex/device",
+        userCode: "WXYZ-5678",
+      },
+    }));
+
+    const controller = new CodexAuthController({
+      codexHome,
+      authSlotsDir,
+      scope: fakeScope.scope,
+      environment: () => ({}),
+      resolveCodexExecutable: () => "/usr/local/bin/codex",
+      spawnLoginConnection: spawner.spawn,
+      loginTimeoutMs: 60,
+    });
+    controllers.push(controller);
+
+    // 1. Cancel cleans up immediately.
+    const started1 = await controller.handle({
+      harnessId: CODEX_ID,
+      action: "loginStart",
+      methodId: CODEX_DEVICE_CODE_METHOD_ID,
+      addAsNewSlot: true,
+    });
+    const proc1 = spawner.processes[0]!;
+    await controller.handle({
+      harnessId: CODEX_ID,
+      action: "loginCancel",
+      loginId: started1.activeLogin!.loginId,
+    });
+    expect(proc1.stopped).toBe(true);
+    await expect(stat(proc1.cwd)).rejects.toThrow();
+
+    // 2. Timeout cleans up and marks failed.
+    const started2 = await controller.handle({
+      harnessId: CODEX_ID,
+      action: "loginStart",
+      methodId: CODEX_DEVICE_CODE_METHOD_ID,
+      addAsNewSlot: true,
+    });
+    const proc2 = spawner.processes[1]!;
+    await vi.waitFor(() => expect(proc2.stopped).toBe(true));
+    const timedOut = await controller.handle({
+      harnessId: CODEX_ID,
+      action: "loginStatus",
+      loginId: started2.activeLogin!.loginId,
+    });
+    expect(timedOut.activeLogin?.state).toBe("failed");
+    expect(timedOut.activeLogin?.error).toContain("timed out");
+    await expect(stat(proc2.cwd)).rejects.toThrow();
+
+    // 3. dispose() terminates active login and removes temp dir.
+    const longController = new CodexAuthController({
+      codexHome,
+      authSlotsDir,
+      scope: fakeScope.scope,
+      environment: () => ({}),
+      resolveCodexExecutable: () => "/usr/local/bin/codex",
+      spawnLoginConnection: spawner.spawn,
+      loginTimeoutMs: 60_000,
+    });
+    await longController.handle({
+      harnessId: CODEX_ID,
+      action: "loginStart",
+      methodId: CODEX_DEVICE_CODE_METHOD_ID,
+      addAsNewSlot: true,
+    });
+    const proc3 = spawner.processes[2]!;
+    await longController.dispose();
+    expect(proc3.stopped).toBe(true);
+    await expect(stat(proc3.cwd)).rejects.toThrow();
+
+    // No leftover tmp-login-* directories remain.
+    const entries = await readdir(path.join(authSlotsDir, "codex"));
+    expect(entries.filter((name) => name.startsWith("tmp-login-"))).toEqual([]);
+  });
+
+  it("removes standby slots with zero interruption vs clears live auth.json and interrupts turns on active logout", async () => {
+    const root = await makeTempDir("cx-codex-logout-");
+    const codexHome = path.join(root, "codex-home");
+    const authSlotsDir = path.join(root, "auth-slots");
+    await mkdir(codexHome, { recursive: true });
+
+    const authA = makeChatGptAuthJson({ email: "a@example.com", sub: "u1", accountId: "acc-1" });
+    const authB = makeChatGptAuthJson({ email: "b@example.com", sub: "u2", accountId: "acc-2" });
+
+    const fakeScope = createFakeScope({ type: "chatgpt", email: "a@example.com" });
+    const controller = new CodexAuthController({
+      codexHome,
+      authSlotsDir,
+      scope: fakeScope.scope,
+      environment: () => ({}),
+      resolveCodexExecutable: () => "/usr/local/bin/codex",
+    });
+    controllers.push(controller);
+
+    await writeFile(path.join(codexHome, "auth.json"), authB, { mode: 0o600 });
+    const slotBId = (await controller.handle({ harnessId: CODEX_ID, action: "status" }))
+      .activeAccountId!;
+    await writeFile(path.join(codexHome, "auth.json"), authA, { mode: 0o600 });
+    const slotAId = (await controller.handle({ harnessId: CODEX_ID, action: "status" }))
+      .activeAccountId!;
+
+    // 1. Logout standby slot B -> zero interruption, live auth.json untouched.
+    fakeScope.activeTurns.set("thread-1", "turn-1");
+    const afterStandbyLogout = await controller.handle({
+      harnessId: CODEX_ID,
+      action: "logout",
+      accountId: slotBId,
+    });
+    expect(afterStandbyLogout.authenticated).toBe(true);
+    expect(afterStandbyLogout.activeAccountId).toBe(slotAId);
+    expect(afterStandbyLogout.accounts.map((a) => a.id)).toEqual([slotAId]);
+    expect(fakeScope.stop).not.toHaveBeenCalled();
+    expect(await readFile(path.join(codexHome, "auth.json"), "utf8")).toBe(authA);
+
+    // 2. Logout active slot A -> interrupts active turn, stops scope, deletes live auth.json, restarts scope.
+    const afterActiveLogout = await controller.handle({
+      harnessId: CODEX_ID,
+      action: "logout",
+      accountId: slotAId,
+    });
+    expect(afterActiveLogout.authenticated).toBe(false);
+    expect(afterActiveLogout.activeAccountId).toBeUndefined();
+    expect(afterActiveLogout.accounts).toEqual([]);
+    expect(afterActiveLogout.interruptedTurnCount).toBe(1);
+    expect(fakeScope.stop).toHaveBeenCalledTimes(1);
+    expect(fakeScope.start).toHaveBeenCalledTimes(1);
+    await expect(stat(path.join(codexHome, "auth.json"))).rejects.toThrow();
+  });
+
+  it("parses API key auth.json cleanly without leaking plaintext in metadata", () => {
+    const raw = Buffer.from(JSON.stringify({ OPENAI_API_KEY: "sk-secret-value-4321" }), "utf8");
+    const parsed = parseCodexAuthBytes(raw);
+    expect(parsed).toMatchObject({
+      kind: "api-key",
+      label: "API Key (…4321)",
+      authKind: "api-key",
+      provider: "openai",
+    });
+    expect(JSON.stringify(parsed)).not.toContain("sk-secret-value-4321");
+  });
+
+  it("blocks concurrent scope.start() and refreshBeforeRequest() behind maintenance barrier until new auth.json is written", async () => {
+    const root = await makeTempDir("cx-codex-maint-barrier-");
+    const codexHome = path.join(root, "codex-home");
+    const authSlotsDir = path.join(root, "auth-slots");
+    await mkdir(codexHome, { recursive: true });
+
+    const authA = makeChatGptAuthJson({
+      email: "alice@example.com",
+      sub: "u-alice",
+      accountId: "acc-alice",
+      plan: "plus",
+    });
+    const authB = makeChatGptAuthJson({
+      email: "bob@example.com",
+      sub: "u-bob",
+      accountId: "acc-bob",
+      plan: "pro",
+    });
+
+    const startedAuthSnapshots: string[] = [];
+    const stopEntered = Promise.withResolvers<void>();
+    const releaseStop = Promise.withResolvers<void>();
+    let generation = 0;
+
+    const scope = new OfficialRuntimeScope({
+      permanentHome: codexHome,
+      diagnosticOutput: new PassThrough(),
+      shouldReplaceIdleBackend: () => false,
+      createBackend: (): OwnedOfficialBackend => {
+        const currentGen = ++generation;
+        const exit = Promise.withResolvers<OfficialAppServerExit>();
+        let authAtStart = "";
+        let connection: OfficialAppServerConnection | undefined;
+        return {
+          closed: exit.promise,
+          async start() {
+            authAtStart = await readFile(path.join(codexHome, "auth.json"), "utf8");
+            startedAuthSnapshots.push(authAtStart);
+          },
+          async connect() {
+            const stdin = new PassThrough();
+            const stdout = new PassThrough();
+            const stderr = new PassThrough();
+            const connClosed = Promise.withResolvers<OfficialAppServerExit>();
+            let buffer = "";
+            stdin.on("data", (chunk: Buffer) => {
+              buffer += chunk.toString("utf8");
+              let idx: number;
+              while ((idx = buffer.indexOf("\n")) >= 0) {
+                const line = buffer.slice(0, idx);
+                buffer = buffer.slice(idx + 1);
+                if (!line.trim()) continue;
+                const msg = JSON.parse(line) as JsonObject;
+                if (msg.method === "initialized") continue;
+                if (msg.method === "initialize") {
+                  stdout.write(`${JSON.stringify({ id: msg.id, result: {} })}\n`);
+                  continue;
+                }
+                if (msg.method === "account/read") {
+                  const parsed = parseCodexAuthBytes(Buffer.from(authAtStart, "utf8"));
+                  const account =
+                    parsed?.kind === "chatgpt"
+                      ? {
+                          type: "chatgpt",
+                          email: parsed.email ?? "unknown@example.com",
+                          planType: parsed.plan ?? "plus",
+                        }
+                      : null;
+                  stdout.write(
+                    `${JSON.stringify({ id: msg.id, result: { account, requiresOpenaiAuth: true } })}\n`,
+                  );
+                }
+              }
+            });
+            connection = {
+              stdin,
+              stdout,
+              stderr,
+              closed: connClosed.promise,
+              close() {
+                stdout.end();
+                connClosed.resolve({ code: 0, signal: null });
+              },
+            };
+            return connection;
+          },
+          async stop() {
+            if (currentGen === 1) {
+              stopEntered.resolve();
+              await releaseStop.promise;
+            }
+            connection?.close();
+            exit.resolve({ code: 0, signal: null });
+          },
+        };
+      },
+    });
+
+    const management = scope.owner.attachManagement(async () => {});
+    management.configure({
+      clientInfo: { name: "codexhost_test", version: "1" },
+      capabilities: { experimentalApi: true },
+    });
+
+    const controller = new CodexAuthController({
+      codexHome,
+      authSlotsDir,
+      scope,
+      environment: () => ({}),
+      resolveCodexExecutable: () => "/usr/local/bin/codex",
+    });
+    controllers.push(controller);
+
+    try {
+      await writeFile(path.join(codexHome, "auth.json"), authB, { mode: 0o600 });
+      const slotBId = (await controller.handle({ harnessId: CODEX_ID, action: "status" }))
+        .activeAccountId!;
+      await writeFile(path.join(codexHome, "auth.json"), authA, { mode: 0o600 });
+      await controller.handle({ harnessId: CODEX_ID, action: "status" });
+
+      await scope.start();
+      expect(startedAuthSnapshots).toEqual([authA]);
+
+      const switchPromise = controller.handle({
+        harnessId: CODEX_ID,
+        action: "switchAccount",
+        accountId: slotBId,
+      });
+
+      await stopEntered.promise;
+
+      let startResolvedBeforeRelease = false;
+      let refreshResolvedBeforeRelease = false;
+      const concurrentStart = scope.start().then(() => {
+        startResolvedBeforeRelease = true;
+      });
+      const concurrentRefresh = scope.refreshBeforeRequest();
+      expect(concurrentRefresh).toBeDefined();
+      const trackedRefresh = concurrentRefresh!.then(() => {
+        refreshResolvedBeforeRelease = true;
+      });
+
+      await Promise.resolve();
+      expect(startResolvedBeforeRelease).toBe(false);
+      expect(refreshResolvedBeforeRelease).toBe(false);
+      expect(startedAuthSnapshots).toEqual([authA]);
+
+      releaseStop.resolve();
+      const switched = await switchPromise;
+      await Promise.all([concurrentStart, trackedRefresh]);
+
+      expect(switched.activeAccountId).toBe(slotBId);
+      // Backend must only restart once with authB, never prematurely with stale authA.
+      expect(startedAuthSnapshots).toEqual([authA, authB]);
+    } finally {
+      management.close();
+      await scope.close();
+    }
+  });
+
+  it("recovers scope.start() when switch fails after stop before writing auth.json, and when active logout fails after stop", async () => {
+    const root = await makeTempDir("cx-codex-stop-recovery-");
+    const codexHome = path.join(root, "codex-home");
+    const authSlotsDir = path.join(root, "auth-slots");
+    await mkdir(codexHome, { recursive: true });
+
+    const authA = makeChatGptAuthJson({
+      email: "alice@example.com",
+      sub: "u-alice",
+      accountId: "acc-alice",
+    });
+    const authB = makeChatGptAuthJson({
+      email: "bob@example.com",
+      sub: "u-bob",
+      accountId: "acc-bob",
+    });
+
+    const fakeScope = createFakeScope({
+      type: "chatgpt",
+      email: "bob@example.com",
+    });
+    const controller = new CodexAuthController({
+      codexHome,
+      authSlotsDir,
+      scope: fakeScope.scope,
+      environment: () => ({}),
+      resolveCodexExecutable: () => "/usr/local/bin/codex",
+    });
+    controllers.push(controller);
+
+    await writeFile(path.join(codexHome, "auth.json"), authB, { mode: 0o600 });
+    const slotBId = (await controller.handle({ harnessId: CODEX_ID, action: "status" }))
+      .activeAccountId!;
+    await writeFile(path.join(codexHome, "auth.json"), authA, { mode: 0o600 });
+    const slotAId = (await controller.handle({ harnessId: CODEX_ID, action: "status" }))
+      .activeAccountId!;
+
+    // Case 1: Post-stop parse failure occurs BEFORE live auth.json is overwritten -> scope restarts without rolling back auth.json.
+    fakeScope.stop.mockImplementationOnce(async () => {
+      fakeScope.running = false;
+      await writeFile(path.join(codexHome, "auth.json"), "{corrupted-json", { mode: 0o600 });
+    });
+    await expect(
+      controller.handle({ harnessId: CODEX_ID, action: "switchAccount", accountId: slotBId }),
+    ).rejects.toThrow(/invalid JSON/u);
+    expect(fakeScope.stop).toHaveBeenCalledTimes(1);
+    expect(fakeScope.start).toHaveBeenCalledTimes(1);
+    expect(fakeScope.running).toBe(true);
+    expect(await readFile(path.join(codexHome, "auth.json"), "utf8")).toBe("{corrupted-json");
+
+    // Restore valid authA for Case 2.
+    await writeFile(path.join(codexHome, "auth.json"), authA, { mode: 0o600 });
+    fakeScope.stop.mockClear();
+    fakeScope.start.mockClear();
+
+    // Case 2: Active logout fails after scope.stop() while persisting index -> finally still restarts scope.
+    const indexPath = path.join(authSlotsDir, "codex", "index.json");
+    fakeScope.stop.mockImplementationOnce(async () => {
+      fakeScope.running = false;
+      await rm(indexPath, { force: true });
+      await mkdir(indexPath);
+    });
+    await expect(
+      controller.handle({ harnessId: CODEX_ID, action: "logout", accountId: slotAId }),
+    ).rejects.toThrow();
+    expect(fakeScope.stop).toHaveBeenCalledTimes(1);
+    expect(fakeScope.start).toHaveBeenCalledTimes(1);
+    expect(fakeScope.running).toBe(true);
+  });
+});

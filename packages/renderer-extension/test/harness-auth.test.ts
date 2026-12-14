@@ -287,6 +287,189 @@ describe("Harness Auth client bridge and unified UI", () => {
     controller.abort();
   });
 
+  it("keeps browser-oauth submission feedback active while verifying, preserves draft on error, and completes on loginStatus poll", async () => {
+    vi.useFakeTimers();
+    const doc = makeDoc("browser-oauth-submit-feedback");
+    const root = doc.createElement("div");
+    const controller = new AbortController();
+    const onAuthChanged = vi.fn();
+    const onLoginSuccess = vi.fn();
+
+    const pendingLogin: HarnessAuthStatus = {
+      harnessId: "antigravity" as HarnessId,
+      mode: "single-slot",
+      authenticated: true,
+      activeAccountId: "slot-1",
+      accounts: [
+        {
+          id: "slot-1",
+          label: "alice@example.com",
+          email: "alice@example.com",
+          authKind: "oauth",
+          active: true,
+        },
+      ],
+      methods: [{ id: "agy-oauth", label: "Google OAuth", primitive: "browser-oauth" }],
+      activeLogin: {
+        loginId: "agy-login-1",
+        methodId: "agy-oauth",
+        primitive: "browser-oauth",
+        state: "waiting",
+        verificationUri: "https://accounts.google.com/o/oauth2/v2/auth",
+        canSubmitCode: true,
+        canSubmitCallback: true,
+      },
+    };
+
+    let submitAttempt = 0;
+    let resolveSecondSubmit!: (status: HarnessAuthStatus) => void;
+    const harnessAuth = vi.fn((params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.action === "loginStart") {
+        return Promise.resolve(pendingLogin);
+      }
+      if (params.action === "loginSubmit") {
+        submitAttempt += 1;
+        if (submitAttempt === 1) {
+          return Promise.reject(new Error("Temporary network error"));
+        }
+        return new Promise((resolve) => {
+          resolveSecondSubmit = resolve;
+        });
+      }
+      if (params.action === "loginStatus") {
+        return Promise.resolve({
+          ...pendingLogin,
+          accounts: [
+            ...pendingLogin.accounts,
+            {
+              id: "slot-2",
+              label: "bob@example.com",
+              email: "bob@example.com",
+              authKind: "oauth",
+              active: false,
+            },
+          ],
+          activeLogin: {
+            loginId: "agy-login-1",
+            methodId: "agy-oauth",
+            primitive: "browser-oauth",
+            state: "succeeded",
+          },
+        });
+      }
+      return Promise.resolve({
+        ...pendingLogin,
+        activeLogin: undefined,
+      });
+    });
+
+    const panel = mountHarnessAuthPanel(
+      root,
+      controller.signal,
+      () => ({ harnessAuth }),
+      harnessAuthChinese,
+      {
+        harnessId: "antigravity" as HarnessId,
+        embedded: true,
+        hideAccountsList: true,
+        initialAddingAccount: true,
+        initialAddAsNewSlot: true,
+        onAuthChanged,
+        onLoginSuccess,
+      },
+    );
+    root.append(panel.element);
+    await panel.refresh();
+
+    panel.element
+      .querySelector<HTMLButtonElement>('[data-harness-auth-action="start-login"]')!
+      .click();
+    await flushMicrotasks();
+
+    panel.element
+      .querySelector<HTMLButtonElement>('[data-harness-auth-action="toggle-callback"]')!
+      .click();
+
+    const input1 = panel.element.querySelector<HTMLInputElement>(
+      'input[data-harness-auth-field="callback-input"]',
+    )!;
+    input1.value = "4/0A-bad-try";
+    input1.dispatchEvent(new Event("input"));
+
+    // First submit fails -> draft must be preserved and controls restored for retry.
+    input1.closest("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await flushMicrotasks();
+
+    const inputAfterError = panel.element.querySelector<HTMLInputElement>(
+      'input[data-harness-auth-field="callback-input"]',
+    )!;
+    const submitAfterError = panel.element.querySelector<HTMLButtonElement>(
+      '[data-harness-auth-action="submit-callback"]',
+    )!;
+    expect(inputAfterError.value).toBe("4/0A-bad-try");
+    expect(inputAfterError.disabled).toBe(false);
+    expect(submitAfterError.disabled).toBe(false);
+    expect(submitAfterError.textContent).toBe("提交");
+    expect(panel.element.textContent).toContain("Temporary network error");
+    expect(panel.element.querySelector("[data-harness-auth-waiting]")?.textContent).toContain(
+      "等待确认…",
+    );
+
+    // Second submit stays in-flight -> input & submit button disabled with submitting/verifying feedback.
+    inputAfterError.value = "4/0A-good-code";
+    inputAfterError.dispatchEvent(new Event("input"));
+    inputAfterError.closest("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+
+    const inputInFlight = panel.element.querySelector<HTMLInputElement>(
+      'input[data-harness-auth-field="callback-input"]',
+    )!;
+    const submitInFlight = panel.element.querySelector<HTMLButtonElement>(
+      '[data-harness-auth-action="submit-callback"]',
+    )!;
+    expect(inputInFlight.disabled).toBe(true);
+    expect(submitInFlight.disabled).toBe(true);
+    expect(submitInFlight.textContent).toBe("提交中…");
+    expect(
+      panel.element.querySelector('[data-harness-auth-waiting="verifying"]')?.textContent,
+    ).toContain("已提交，正在验证并完成登录…");
+
+    // Backend accepts submission and returns waiting -> draft cleared, controls stay disabled, cancel stays enabled.
+    resolveSecondSubmit(pendingLogin);
+    await flushMicrotasks();
+
+    const inputVerifying = panel.element.querySelector<HTMLInputElement>(
+      'input[data-harness-auth-field="callback-input"]',
+    )!;
+    const submitVerifying = panel.element.querySelector<HTMLButtonElement>(
+      '[data-harness-auth-action="submit-callback"]',
+    )!;
+    const cancelBtn = panel.element.querySelector<HTMLButtonElement>(
+      '[data-harness-auth-action="cancel-login"]',
+    )!;
+    expect(inputVerifying.value).toBe("");
+    expect(inputVerifying.disabled).toBe(true);
+    expect(submitVerifying.disabled).toBe(true);
+    expect(submitVerifying.textContent).toBe("验证中…");
+    expect(cancelBtn.disabled).toBe(false);
+    expect(
+      panel.element.querySelector('[data-harness-auth-waiting="verifying"]')?.textContent,
+    ).toContain("已提交，正在验证并完成登录…");
+    expect(onLoginSuccess).not.toHaveBeenCalled();
+
+    // Duplicate form submit while verifying must be ignored.
+    inputVerifying.closest("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    expect(submitAttempt).toBe(2);
+
+    // Subsequent loginStatus poll succeeds -> triggers onLoginSuccess and clears submitted state.
+    await vi.advanceTimersByTimeAsync(1_500);
+    await flushMicrotasks();
+
+    expect(onAuthChanged).toHaveBeenCalledTimes(1);
+    expect(onLoginSuccess).toHaveBeenCalledTimes(1);
+    expect(panel.element.querySelector('[data-harness-auth-waiting="verifying"]')).toBeNull();
+    controller.abort();
+  });
+
   it("renders qr-image primitive with white quiet zone, refresh, and cancel", async () => {
     const doc = makeDoc("qr-image");
     const root = doc.createElement("div");
@@ -2283,6 +2466,9 @@ describe("Harness Auth client bridge and unified UI", () => {
     let harnessAccountsListener: (() => void) | null = null;
 
     const harnessAuth = vi.fn((params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.harnessId !== ("antigravity" as HarnessId)) {
+        return Promise.reject(Object.assign(new Error("Auth unsupported"), { code: -32078 }));
+      }
       if (params.action === "status") {
         statusCalls += 1;
         return new Promise((resolve) => {

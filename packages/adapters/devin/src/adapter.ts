@@ -219,13 +219,13 @@ export class DevinAdapter implements HarnessAdapter {
           error: failure,
         };
       } finally {
-        await transport?.close();
+        await transport?.close().catch(() => undefined);
       }
     })();
     // Keep results, including failures, until explicit refresh or Adapter shutdown.
     this.#inspections.set(key, result);
     this.#inspectionTasks.add(result);
-    void result.finally(() => this.#inspectionTasks.delete(result));
+    void result.finally(() => this.#inspectionTasks.delete(result)).catch(() => undefined);
     return result;
   }
   async open(input: OpenSessionInput): Promise<HarnessResult<HarnessSession>> {

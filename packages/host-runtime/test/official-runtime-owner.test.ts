@@ -1342,6 +1342,68 @@ describe("single official runtime owner", () => {
     }
   });
 
+  it("strips stale start config.model_reasoning_effort before backend-restart restore after thread/settings/updated", async () => {
+    const f = fixture();
+    const a = f.attach();
+    try {
+      await f.owner.start();
+      await a.client.initialize(initialization);
+      f.gate.initialized();
+      f.connection(0).setResponse((request) => ({
+        id: request.id ?? null,
+        result:
+          request.method === "thread/start"
+            ? {
+                thread: { id: "effort-thread" },
+                model: "gpt-5.4",
+                reasoningEffort: "low",
+              }
+            : {},
+      }));
+      await a.client.request("thread/start", {
+        cwd: "/repo",
+        model: "gpt-5.4",
+        config: { model_reasoning_effort: "low", futureSetting: true },
+      });
+      f.connection(0).emit({
+        method: "thread/settings/updated",
+        params: {
+          threadId: "effort-thread",
+          threadSettings: {
+            model: "gpt-5.4",
+            effort: "high",
+          },
+        },
+      });
+      await vi.waitFor(() =>
+        expect(a.output.some((msg) => msg.method === "thread/settings/updated")).toBe(true),
+      );
+      await f.owner.stop();
+      await f.owner.start();
+      f.gate.initialized();
+      f.connection(1).setResponse((request) => ({
+        id: request.id ?? null,
+        result:
+          request.method === "thread/resume"
+            ? { thread: { id: "effort-thread" }, model: "gpt-5.4", reasoningEffort: "high" }
+            : { turn: { id: "turn-2" } },
+      }));
+      await a.client.request("turn/start", { threadId: "effort-thread", input: [] });
+      const restoreResume = f
+        .connection(1)
+        .requests.find((request) => request.method === "thread/resume");
+      expect(restoreResume?.params).toEqual({
+        threadId: "effort-thread",
+        excludeTurns: true,
+        cwd: "/repo",
+        model: "gpt-5.4",
+        config: { futureSetting: true },
+      });
+    } finally {
+      await f.owner.stop();
+    }
+  });
+
   it("isolates one Thread restoration failure and does not resume for metadata writes", async () => {
     const f = fixture();
     const a = f.attach();

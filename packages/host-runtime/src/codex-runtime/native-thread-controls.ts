@@ -44,13 +44,19 @@ export function nativeCollaborationSettingsMatch(requested: JsonObject, applied:
     isRecord(actual.settings) &&
     actual.mode === expected.mode &&
     actual.settings.model === expected.settings.model &&
-    (actual.settings.reasoning_effort ?? null) === (expected.settings.reasoning_effort ?? null)
+    (Object.hasOwn(expected.settings, "reasoning_effort")
+      ? (actual.settings.reasoning_effort ?? null) === (expected.settings.reasoning_effort ?? null)
+      : true)
   );
 }
 
 export function nativeThreadConfiguration(settings: JsonObject) {
   const permissionModeId = nativePermissionModeId(settings);
-  const effort = settings.effort ?? settings.reasoningEffort;
+  const collaborationEffort =
+    isRecord(settings.collaborationMode) && isRecord(settings.collaborationMode.settings)
+      ? settings.collaborationMode.settings.reasoning_effort
+      : undefined;
+  const effort = settings.effort ?? settings.reasoningEffort ?? collaborationEffort;
   return harnessConfigurationStateSchema.parse({
     ...(typeof settings.model === "string"
       ? {

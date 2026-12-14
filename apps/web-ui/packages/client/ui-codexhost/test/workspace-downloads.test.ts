@@ -523,48 +523,55 @@ describe("WorkspaceDownloadManager", () => {
     mgr.dispose();
   });
 
-  test("Relay v2 No-SW streams oversized files via showSaveFilePicker instead of native handoff", async () => {
-    const written: Uint8Array[] = [];
-    let closed = false;
-    const triggerNative = vi.fn();
-    const picker = vi.fn(async () => ({
-      createWritable: async () => ({
-        write: async (chunk: Uint8Array<ArrayBuffer> | Blob) => {
-          written.push(chunk instanceof Blob ? new Uint8Array(await chunk.arrayBuffer()) : chunk);
-        },
-        close: async () => {
-          closed = true;
-        },
-      }),
-    }));
-    const fetchSpy = vi.fn(async () =>
-      makeStreamResponse([new Uint8Array([1, 2, 3]), new Uint8Array([4, 5])], {
-        "content-length": "5",
-      }),
-    );
+  test.each([false, true])(
+    "streams to the picker for oversized No-SW files or explicit Save As (saveAs=%s)",
+    async (saveAs) => {
+      const written: Uint8Array[] = [];
+      let closed = false;
+      const triggerNative = vi.fn();
+      const picker = vi.fn(async () => ({
+        createWritable: async () => ({
+          write: async (chunk: Uint8Array<ArrayBuffer> | Blob) => {
+            written.push(chunk instanceof Blob ? new Uint8Array(await chunk.arrayBuffer()) : chunk);
+          },
+          close: async () => {
+            closed = true;
+          },
+        }),
+      }));
+      const fetchSpy = vi.fn(async () =>
+        makeStreamResponse([new Uint8Array([1, 2, 3]), new Uint8Array([4, 5])], {
+          "content-length": "5",
+        }),
+      );
 
-    const mgr = new WorkspaceDownloadManager({
-      desktopBridge: null,
-      fetchImpl: fetchSpy as unknown as typeof fetch,
-      isIosPwa: () => false,
-      isMobileBrowser: () => false,
-      isRelayV2NoSw: () => true,
-      memoryLimitBytes: 2,
-      showSaveFilePicker: picker,
-      triggerNativeDownload: triggerNative,
-      saveBlob: vi.fn(),
-    });
+      const mgr = new WorkspaceDownloadManager({
+        desktopBridge: null,
+        fetchImpl: fetchSpy as unknown as typeof fetch,
+        isIosPwa: () => false,
+        isMobileBrowser: () => false,
+        isRelayV2NoSw: () => !saveAs,
+        memoryLimitBytes: 2,
+        showSaveFilePicker: picker,
+        triggerNativeDownload: triggerNative,
+        saveBlob: vi.fn(),
+      });
 
-    mgr.start({ sessionId: "s1", filePath: "big.bin", sizeBytes: 5 });
-    await vi.waitFor(() => {
-      expect(mgr.getSnapshot().items[0]?.phase).toBe("completed");
-    });
-    expect(triggerNative).not.toHaveBeenCalled();
-    expect(picker).toHaveBeenCalledWith({ suggestedName: "big.bin" });
-    expect(closed).toBe(true);
-    expect(written.reduce((sum, part) => sum + part.byteLength, 0)).toBe(5);
-    mgr.dispose();
-  });
+      mgr.start(
+        saveAs
+          ? { sessionId: "web-remote:example", filePath: "/repo/测试.pdf", saveAs: true }
+          : { sessionId: "s1", filePath: "big.bin", sizeBytes: 5 },
+      );
+      expect(picker).toHaveBeenCalledWith({ suggestedName: saveAs ? "测试.pdf" : "big.bin" });
+      await vi.waitFor(() => {
+        expect(mgr.getSnapshot().items[0]?.phase).toBe("completed");
+      });
+      expect(triggerNative).not.toHaveBeenCalled();
+      expect(closed).toBe(true);
+      expect(written.reduce((sum, part) => sum + part.byteLength, 0)).toBe(5);
+      mgr.dispose();
+    },
+  );
 
   test("Relay v2 No-SW without showSaveFilePicker fails with too_large instead of escaping tunnel", async () => {
     const triggerNative = vi.fn();

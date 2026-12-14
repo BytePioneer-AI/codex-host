@@ -92,4 +92,8 @@ export const packageMetadata = {
   contractVersion: WORKSPACE_CONTRACT_VERSION,
 } as const;
 export { requestDesktopRemoteConnections } from "./remote-connections-control.js";
-export { requestRemoteSession, RemoteSessionError } from "./remote-session-client.js";
+export {
+  desktopSshConnection,
+  requestRemoteSession,
+  RemoteSessionError,
+} from "./remote-session-client.js";

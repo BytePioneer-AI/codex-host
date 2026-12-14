@@ -2,6 +2,7 @@
 import { createSnapshotStore, type SnapshotStore } from "@deepseek-ai/dsh-client-store";
 import type {
   AgentRole,
+  HarnessPluginDescriptor,
   RolesCatalogResult,
   RolesLikeResult,
   RolesListResult,
@@ -245,12 +246,22 @@ export function createDesktopStores(
 
   setRoleAvatarUrlResolver((avatar) => resolveBuiltinRoleAvatarUrl(avatar));
 
-  const iconByHarness = new Map<string, string>();
-  if (codexDefaultIcon) iconByHarness.set("codex", codexDefaultIcon);
+  const iconByHarness = new Map<
+    string,
+    {
+      readonly src: string;
+      readonly presentation?: HarnessPluginDescriptor["iconStyle"] | undefined;
+    }
+  >();
+  if (codexDefaultIcon) iconByHarness.set("codex", { src: codexDefaultIcon });
   setHarnessIconSourceResolver((harnessId) => {
-    const dataUrl = iconByHarness.get(harnessId);
-    if (!dataUrl) return undefined;
-    return { src: dataUrl, presentationUrl: "" };
+    const icon = iconByHarness.get(harnessId);
+    if (!icon) return undefined;
+    return {
+      src: icon.src,
+      presentationUrl: "",
+      ...(icon.presentation !== undefined ? { presentation: icon.presentation } : {}),
+    };
   });
 
   const sessionsList = createSnapshotStore<SessionListState>(buildSessionSnapshots([]).list);
@@ -413,9 +424,14 @@ export function createDesktopStores(
     status: "loading" | "ready",
   ): void => {
     iconByHarness.clear();
-    if (codexDefaultIcon) iconByHarness.set("codex", codexDefaultIcon);
+    if (codexDefaultIcon) iconByHarness.set("codex", { src: codexDefaultIcon });
     for (const item of harnesses) {
-      if (item.iconDataUrl) iconByHarness.set(item.id, item.iconDataUrl);
+      if (item.iconDataUrl || item.iconStyle !== undefined) {
+        iconByHarness.set(item.id, {
+          src: item.iconDataUrl ?? "",
+          ...(item.iconStyle !== undefined ? { presentation: item.iconStyle } : {}),
+        });
+      }
     }
     harnessCatalog.set({ value: buildModelCatalog(harnesses), status, error: null });
   };

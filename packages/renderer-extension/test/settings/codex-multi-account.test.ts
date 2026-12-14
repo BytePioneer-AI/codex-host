@@ -25,18 +25,18 @@ const CLAUDE_ID = "claude-code" as HarnessId;
 
 const CODEX_METHODS: HarnessAuthStatus["methods"] = [
   {
+    id: "chatgpt-browser",
+    label: "ChatGPT (Browser OAuth)",
+    primitive: "browser-oauth",
+    supportsAddSlot: true,
+    remoteSupported: true,
+  },
+  {
     id: "chatgpt-device-code",
     label: "ChatGPT (Device Code)",
     primitive: "device-code",
     supportsAddSlot: true,
     remoteSupported: true,
-  },
-  {
-    id: "chatgpt-browser",
-    label: "ChatGPT (Browser OAuth)",
-    primitive: "browser-oauth",
-    supportsAddSlot: true,
-    remoteSupported: false,
   },
   {
     id: "api-key",
@@ -301,10 +301,19 @@ describe("Codex multi-account settings page UI", () => {
             activeLogin: {
               loginId: "codex-login-1",
               methodId: params.methodId,
-              primitive: "device-code",
+              primitive:
+                params.methodId === "chatgpt-device-code" ? "device-code" : "browser-oauth",
               state: "waiting",
-              userCode: "ABCD-1234",
-              verificationUri: "https://auth.openai.com/codex/device",
+              ...(params.methodId === "chatgpt-device-code"
+                ? {
+                    userCode: "ABCD-1234",
+                    verificationUri: "https://auth.openai.com/codex/device",
+                  }
+                : {
+                    verificationUri:
+                      "https://auth.openai.com/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback",
+                    canSubmitCallback: true,
+                  }),
             },
           });
         }
@@ -360,6 +369,16 @@ describe("Codex multi-account settings page UI", () => {
         ).toBeTruthy();
       });
 
+      const methodTabs = [
+        ...mounted.content.querySelectorAll<HTMLButtonElement>("[data-harness-auth-method-tab]"),
+      ];
+      expect(methodTabs.map((el) => el.dataset.harnessAuthMethodTab)).toEqual([
+        "chatgpt-browser",
+        "chatgpt-device-code",
+        "api-key",
+      ]);
+      expect(methodTabs[0]?.getAttribute("aria-selected")).toBe("true");
+
       mounted.content
         .querySelector<HTMLButtonElement>('[data-harness-auth-action="start-login"]')!
         .click();
@@ -368,7 +387,7 @@ describe("Codex multi-account settings page UI", () => {
         expect(harnessAuth).toHaveBeenCalledWith({
           harnessId: CODEX_ID,
           action: "loginStart",
-          methodId: "chatgpt-device-code",
+          methodId: "chatgpt-browser",
           addAsNewSlot: true,
         });
       });

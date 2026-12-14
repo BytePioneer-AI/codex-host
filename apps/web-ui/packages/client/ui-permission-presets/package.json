@@ -18,7 +18,7 @@
   },
   "dependencies": {
     "@deepseek-ai/dsh-client-store": "*",
-    "react": "^18.2.0",
+    "react": "^19.0.0",
     "@deepseek-ai/dsh-client-ui-primitives": "*",
     "clsx": "^2.0.0"
   },

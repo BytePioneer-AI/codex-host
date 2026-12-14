@@ -1,5 +1,5 @@
 /** Clean host-agnostic adapter contract for mounting React surfaces inside Codex Desktop. */
-import type { AgentRole } from "@codexhost/shared-contracts";
+import type { AgentRole, HarnessPluginDescriptor } from "@codexhost/shared-contracts";
 import type { ExtensionsHostAdapter } from "../extensions-host-adapter.ts";
 import type { DesktopConnectDevicesBridge } from "../connect-devices-host-adapter.ts";
 import type { SessionImportHostAdapter } from "../session-import-host-adapter.ts";
@@ -23,6 +23,7 @@ export interface DesktopHarnessOption {
   readonly name: string;
   readonly installed?: boolean | undefined;
   readonly iconDataUrl?: string | undefined;
+  readonly iconStyle?: HarnessPluginDescriptor["iconStyle"] | undefined;
   readonly models?:
     | readonly {
         readonly id: string;

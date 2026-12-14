@@ -70,6 +70,7 @@ export interface GroupQueuedMessage {
   readonly attachments: readonly GroupAttachment[];
   readonly annotations: readonly GroupDraftAnnotation[];
   readonly replyToSeq?: number | undefined;
+  readonly private?: boolean | undefined;
   readonly createdAt: number;
   readonly sending?: boolean | undefined;
   readonly error?: string | null | undefined;
@@ -82,6 +83,7 @@ export interface GroupQueuedMessageInput {
   readonly attachments?: readonly GroupAttachment[] | undefined;
   readonly annotations?: readonly GroupDraftAnnotation[] | undefined;
   readonly replyToSeq?: number | undefined;
+  readonly private?: boolean | undefined;
 }
 
 export interface GroupRoomQueueSnapshot {
@@ -388,6 +390,7 @@ export class GroupMessageQueueStore {
       attachments: input.attachments ? [...input.attachments] : [],
       annotations: input.annotations ? [...input.annotations] : [],
       ...(input.replyToSeq === undefined ? {} : { replyToSeq: input.replyToSeq }),
+      ...(input.private === true ? { private: true } : {}),
       createdAt: Date.now(),
       sending: false,
       error: null,

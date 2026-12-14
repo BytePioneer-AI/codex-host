@@ -12,6 +12,7 @@ import {
   harnessModelRefKey,
   sameHarnessModelRef,
   type AgentRole,
+  type HarnessPluginDescriptor,
   type HostThreadId,
 } from "@codexhost/shared-contracts";
 import {
@@ -106,6 +107,7 @@ interface DesktopHarnessItem {
   name: string;
   installed?: boolean | undefined;
   iconDataUrl?: string | undefined;
+  iconStyle?: HarnessPluginDescriptor["iconStyle"] | undefined;
   models?: DesktopHarnessModelItem[] | undefined;
 }
 
@@ -1056,6 +1058,7 @@ export function installDesktopSurfacesLifecycle(
                 name: plugin.name || plugin.id,
                 installed: false,
                 ...(iconDataUrl !== undefined ? { iconDataUrl } : {}),
+                ...(plugin.iconStyle !== undefined ? { iconStyle: plugin.iconStyle } : {}),
               };
               try {
                 // Bulk catalog inspection uses background priority so it does not compete with

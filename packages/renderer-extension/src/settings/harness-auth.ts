@@ -58,7 +58,7 @@ const PRIMARY_BUTTON_CLASS =
   "inline-flex min-h-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-transparent bg-settings-primary px-3 text-xs font-medium text-settings-primary-text no-underline transition-opacity hover:opacity-90 disabled:cursor-default disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-settings-focus";
 
 const SECONDARY_BUTTON_CLASS =
-  "inline-flex min-h-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-settings-border bg-settings-surface px-3 text-xs font-medium text-settings-text transition-colors hover:bg-settings-hover disabled:cursor-default disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-settings-focus";
+  "inline-flex min-h-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-settings-border bg-settings-surface px-3 text-xs font-medium text-settings-text no-underline transition-colors hover:bg-settings-hover disabled:cursor-default disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-settings-focus";
 
 const COMPACT_BUTTON_CLASS =
   "inline-flex min-h-7 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-md border border-settings-border bg-settings-surface px-2.5 text-[11px] leading-4 font-medium text-settings-text transition-colors hover:bg-settings-hover disabled:cursor-default disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-settings-focus";
@@ -75,10 +75,48 @@ const INPUT_CLASS =
 const SELECT_CLASS =
   "h-8 w-full min-w-0 rounded-lg border border-settings-border bg-settings-panel px-2.5 text-xs text-settings-text focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-settings-focus disabled:opacity-50";
 
+const WAITING_BANNER_BASE_CLASS =
+  "flex min-w-0 items-center gap-2 rounded-lg border border-settings-border bg-settings-panel px-2.5 py-2 text-xs leading-[18px] text-settings-muted";
+
+const WAITING_BANNER_ACTIVE_CLASS =
+  "flex min-w-0 items-center gap-2 rounded-lg border border-settings-focus/40 bg-settings-panel px-2.5 py-2 text-xs leading-[18px] font-medium text-settings-text";
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function createWaitingSpinner(document: Document): SVGElement {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("width", "14");
+  svg.setAttribute("height", "14");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  svg.setAttribute("class", "size-3.5 shrink-0 text-settings-focus motion-safe:animate-spin");
+
+  const track = document.createElementNS(SVG_NS, "circle");
+  track.setAttribute("cx", "8");
+  track.setAttribute("cy", "8");
+  track.setAttribute("r", "6");
+  track.setAttribute("fill", "none");
+  track.setAttribute("stroke", "currentColor");
+  track.setAttribute("stroke-width", "1.75");
+  track.setAttribute("opacity", "0.22");
+
+  const arc = document.createElementNS(SVG_NS, "path");
+  arc.setAttribute("d", "M 8 2 A 6 6 0 0 1 14 8");
+  arc.setAttribute("fill", "none");
+  arc.setAttribute("stroke", "currentColor");
+  arc.setAttribute("stroke-width", "1.75");
+  arc.setAttribute("stroke-linecap", "round");
+
+  svg.append(track, arc);
+  return svg;
+}
+
 interface HarnessAuthCacheEntry {
   status: HarnessAuthStatus | null;
   unavailable: boolean;
   activeLoginId: string | null;
+  openedLoginId: string | null;
   submittedLoginId: string | null;
   selectedMethodId: string | null;
   addingAccount: boolean;
@@ -106,6 +144,7 @@ function getAuthCacheEntry(
       status: null,
       unavailable: false,
       activeLoginId: null,
+      openedLoginId: null,
       submittedLoginId: null,
       selectedMethodId: null,
       addingAccount: false,
@@ -193,6 +232,9 @@ export function writeHarnessAuthCachedStatus(
   const nextActiveLoginId =
     next?.activeLogin && isLoginPending(next.activeLogin) ? next.activeLogin.loginId : null;
   entry.activeLoginId = nextActiveLoginId;
+  if (entry.openedLoginId !== nextActiveLoginId) {
+    entry.openedLoginId = null;
+  }
   if (entry.submittedLoginId !== nextActiveLoginId) {
     entry.submittedLoginId = null;
   }
@@ -353,12 +395,16 @@ export function mountHarnessAuthPanel(
     cache.unavailable = false;
     if (next.activeLogin && isLoginPending(next.activeLogin)) {
       cache.activeLoginId = next.activeLogin.loginId;
+      if (cache.openedLoginId !== next.activeLogin.loginId) {
+        cache.openedLoginId = null;
+      }
       if (cache.submittedLoginId !== next.activeLogin.loginId) {
         cache.submittedLoginId = null;
       }
       cache.addingAccount = false;
     } else {
       cache.activeLoginId = null;
+      cache.openedLoginId = null;
       cache.submittedLoginId = null;
       callbackExpanded = false;
       callbackDraft = "";
@@ -375,6 +421,7 @@ export function mountHarnessAuthPanel(
     cache.unavailable = true;
     cache.status = null;
     cache.activeLoginId = null;
+    cache.openedLoginId = null;
     cache.submittedLoginId = null;
     cache.addingAccount = false;
     cache.addAsNewSlot = false;
@@ -515,6 +562,7 @@ export function mountHarnessAuthPanel(
       applyStatus(next);
       transientError = extractStatusError(next);
       if (params.action === "loginCancel") {
+        cache.openedLoginId = null;
         cache.submittedLoginId = null;
       } else if (params.action === "loginSubmit" && !transientError) {
         callbackDraft = "";
@@ -950,11 +998,44 @@ export function mountHarnessAuthPanel(
   const renderActiveLogin = (active: HarnessAuthActiveLogin): HTMLElement => {
     const isSubmitting = busyAction === "submit";
     const isSubmitted = cache.submittedLoginId === active.loginId;
+    const isOpened = cache.openedLoginId === active.loginId;
     const panel = document.createElement("div");
     panel.dataset.harnessAuthPrimitive = active.primitive;
     panel.dataset.harnessAuthLoginId = active.loginId;
     panel.className =
       "min-w-0 space-y-2.5 rounded-lg border border-settings-border bg-settings-inset p-3";
+
+    const waitingRow = document.createElement("div");
+    waitingRow.setAttribute("role", "status");
+    const waitingLabel = document.createElement("span");
+    waitingLabel.className = "min-w-0 flex-1";
+    waitingRow.append(createWaitingSpinner(document), waitingLabel);
+
+    const updateWaitingBanner = (
+      state: "waiting" | "opened" | "verifying",
+      labelText: string,
+    ): void => {
+      waitingRow.dataset.harnessAuthWaiting = state;
+      waitingRow.className =
+        state === "waiting" ? WAITING_BANNER_BASE_CLASS : WAITING_BANNER_ACTIVE_CLASS;
+      waitingLabel.textContent = labelText;
+    };
+
+    const initialWaitingState: "waiting" | "opened" | "verifying" =
+      isSubmitting || isSubmitted
+        ? "verifying"
+        : active.primitive === "browser-oauth" && isOpened
+          ? "opened"
+          : "waiting";
+    const initialWaitingText =
+      initialWaitingState === "verifying"
+        ? messages.verifyingSubmission
+        : initialWaitingState === "opened"
+          ? messages.browserOAuthOpenedStatus
+          : active.primitive === "browser-oauth"
+            ? messages.waitingBrowserOAuth
+            : messages.waitingConfirmation;
+    updateWaitingBanner(initialWaitingState, initialWaitingText);
 
     const cancelBtn = document.createElement("button");
     cancelBtn.type = "button";
@@ -1063,8 +1144,24 @@ export function mountHarnessAuthPanel(
         link.href = active.verificationUri;
         link.target = "_blank";
         link.rel = "noreferrer noopener";
-        link.className = PRIMARY_BUTTON_CLASS;
-        link.append(createRendererSettingsIcon("external-link", 13), messages.openAuthPage);
+        link.dataset.harnessAuthAction = "open-auth-page";
+        link.className = isOpened ? SECONDARY_BUTTON_CLASS : PRIMARY_BUTTON_CLASS;
+        link.append(
+          createRendererSettingsIcon("external-link", 13),
+          isOpened ? messages.reopenAuthPage : messages.openAuthPage,
+        );
+        link.addEventListener("click", () => {
+          if (cache.openedLoginId === active.loginId) return;
+          cache.openedLoginId = active.loginId;
+          link.className = SECONDARY_BUTTON_CLASS;
+          link.replaceChildren(
+            createRendererSettingsIcon("external-link", 13),
+            messages.reopenAuthPage,
+          );
+          if (!isSubmitting && !isSubmitted) {
+            updateWaitingBanner("opened", messages.browserOAuthOpenedStatus);
+          }
+        });
         controls.append(link);
       }
       controls.append(cancelBtn);
@@ -1164,15 +1261,6 @@ export function mountHarnessAuthPanel(
       panel.append(hint, controls);
     }
 
-    const waitingRow = document.createElement("div");
-    waitingRow.dataset.harnessAuthWaiting = isSubmitting || isSubmitted ? "verifying" : "waiting";
-    waitingRow.className = "flex items-center gap-1.5 text-[11px] leading-4 text-settings-muted";
-    const pulse = document.createElement("span");
-    pulse.className = "size-1.5 animate-pulse rounded-full bg-settings-focus";
-    waitingRow.append(
-      pulse,
-      isSubmitting || isSubmitted ? messages.verifyingSubmission : messages.waitingConfirmation,
-    );
     panel.append(waitingRow);
 
     return panel;
@@ -1304,6 +1392,7 @@ export function mountHarnessAuthPanel(
       closeBtn.addEventListener("click", () => {
         clearAllDrafts();
         pendingForceMutation = null;
+        cache.openedLoginId = null;
         cache.submittedLoginId = null;
         cache.addingAccount = false;
         cache.addAsNewSlot = false;
@@ -1527,6 +1616,7 @@ export function mountHarnessAuthPanel(
       closeBtn.textContent = messages.cancel;
       closeBtn.addEventListener("click", () => {
         pendingForceMutation = null;
+        cache.openedLoginId = null;
         cache.submittedLoginId = null;
         cache.addingAccount = false;
         cache.addAsNewSlot = false;
@@ -1905,11 +1995,15 @@ export function mountHarnessAuthAccountsSection(
           entry.unavailable = false;
           if (next.activeLogin && isLoginPending(next.activeLogin)) {
             entry.activeLoginId = next.activeLogin.loginId;
+            if (entry.openedLoginId !== next.activeLogin.loginId) {
+              entry.openedLoginId = null;
+            }
             if (entry.submittedLoginId !== next.activeLogin.loginId) {
               entry.submittedLoginId = null;
             }
           } else {
             entry.activeLoginId = null;
+            entry.openedLoginId = null;
             entry.submittedLoginId = null;
           }
           if (!supported.has(candidate.id)) changed = true;
@@ -1920,6 +2014,7 @@ export function mountHarnessAuthAccountsSection(
             entry.unavailable = true;
             entry.status = null;
             entry.activeLoginId = null;
+            entry.openedLoginId = null;
             entry.submittedLoginId = null;
             if (supported.delete(candidate.id)) changed = true;
           }

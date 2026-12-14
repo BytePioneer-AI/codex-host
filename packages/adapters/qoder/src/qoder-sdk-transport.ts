@@ -520,13 +520,20 @@ export class QoderSession implements HarnessSession {
     completedAtMs?: number;
   }): void {
     if (this.#emittedUsageRequestIds.has(input.requestId)) return;
-    const outputStartedAtMs = input.firstOutputAtMs ?? input.requestStartedAtMs;
+    const hasOutputTiming =
+      input.firstOutputAtMs !== undefined &&
+      input.completedAtMs !== undefined &&
+      Number.isSafeInteger(input.firstOutputAtMs) &&
+      Number.isSafeInteger(input.completedAtMs) &&
+      input.firstOutputAtMs >= 0 &&
+      input.completedAtMs >= input.firstOutputAtMs;
     const request = buildQoderUsageRequest({
       requestId: input.requestId,
       ...(input.model ? { model: input.model } : {}),
       rawUsage: input.rawUsage,
-      ...(outputStartedAtMs !== undefined ? { startedAtMs: outputStartedAtMs } : {}),
-      ...(input.completedAtMs !== undefined ? { completedAtMs: input.completedAtMs } : {}),
+      ...(hasOutputTiming
+        ? { startedAtMs: input.firstOutputAtMs, completedAtMs: input.completedAtMs }
+        : {}),
     });
     if (!request) return;
     this.#emittedUsageRequestIds.add(input.requestId);

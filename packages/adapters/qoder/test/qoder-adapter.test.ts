@@ -3350,5 +3350,111 @@ describe("QoderAdapter", () => {
         vi.useRealTimers();
       }
     });
+
+    it("emits usage.request tokens without timing when no text or thinking delta was observed", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(1_700_000_000_000);
+      const fakeQuery = new FakeQoderQuery();
+      const adapter = new QoderAdapter({
+        getAvailableModels: async () => [],
+        resolveExecutable: () => "/test/qodercli",
+        queryFactory: () => fakeQuery,
+      });
+      const opened = await adapter.open({ kind: "create", cwd: "/workspace" });
+      if (!opened.ok) throw new Error("open failed");
+      const collector = new OutputCollector(opened.value.outputs);
+
+      try {
+        const turnId = hostTurnIdSchema.parse("turn-meter-tool-only");
+        await opened.value.execute({
+          type: "turn.start",
+          turnId,
+          input: [{ type: "text", text: "Run a tool" }],
+        });
+
+        fakeQuery.push({
+          type: "stream_event",
+          parent_tool_use_id: null,
+          event: {
+            type: "message_start",
+            message: {
+              id: "msg-tool-1",
+              model: "smodel",
+              usage: {
+                request_id: "req-tool-only-1",
+                input_tokens: 0,
+                output_tokens: 0,
+              },
+            },
+          },
+        } as unknown as SDKMessage);
+        await new Promise((resolve) => setImmediate(resolve));
+
+        // Tool-call input JSON delta only: no text_delta or thinking_delta, so firstOutputAtMs stays unset.
+        vi.setSystemTime(1_700_000_001_500);
+        fakeQuery.push({
+          type: "stream_event",
+          parent_tool_use_id: null,
+          event: {
+            type: "content_block_delta",
+            delta: { type: "input_json_delta", partial_json: '{"cmd":"ls"}' },
+          },
+        } as unknown as SDKMessage);
+
+        vi.setSystemTime(1_700_000_002_000);
+        fakeQuery.push({
+          type: "stream_event",
+          parent_tool_use_id: null,
+          event: {
+            type: "message_delta",
+            usage: {
+              request_id: "req-tool-only-1",
+              input_tokens: 1_500,
+              output_tokens: 80,
+            },
+          },
+        } as unknown as SDKMessage);
+
+        fakeQuery.push({
+          type: "result",
+          subtype: "success",
+          usage: {
+            input_tokens: 1_500,
+            output_tokens: 80,
+          },
+        } as unknown as SDKMessage);
+
+        await collector.waitFor(
+          (event) => event.kind === "event" && event.event.type === "turn.completed",
+          1000,
+        );
+
+        const requestEvents = collector.outputs.flatMap((output) =>
+          output.kind === "event" && output.event.type === "usage.request" ? [output.event] : [],
+        );
+        const timingEvents = collector.outputs.flatMap((output) =>
+          output.kind === "event" && output.event.type === "usage.request.timing"
+            ? [output.event]
+            : [],
+        );
+
+        expect(requestEvents).toEqual([
+          {
+            type: "usage.request",
+            request: {
+              requestId: "req-tool-only-1",
+              model: "smodel",
+              inputTokens: 1_500,
+              outputTokens: 80,
+            },
+          },
+        ]);
+        expect(timingEvents).toEqual([]);
+      } finally {
+        await opened.value.close();
+        await adapter.close();
+        vi.useRealTimers();
+      }
+    });
   });
 });

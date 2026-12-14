@@ -327,7 +327,13 @@ describe("QoderAdapter auth (global & cn)", () => {
       const probeGate = new Promise<void>((resolve) => {
         releaseProbe = resolve;
       });
-      const queryFactory = vi.fn((): QoderQuery => {
+      const queryFactory = vi.fn((input): QoderQuery => {
+        const expectedExposeVar =
+          variant === "cn" ? "QODERCN_EXPOSE_TOKEN_USAGE" : "QODER_EXPOSE_TOKEN_USAGE";
+        const unexpectedExposeVar =
+          variant === "cn" ? "QODER_EXPOSE_TOKEN_USAGE" : "QODERCN_EXPOSE_TOKEN_USAGE";
+        expect(input.options?.env?.[expectedExposeVar]).toBe("1");
+        expect(input.options?.env?.[unexpectedExposeVar]).toBeUndefined();
         return {
           getUsageInfo: async () => {
             await probeGate;
@@ -385,17 +391,22 @@ describe("QoderAdapter auth (global & cn)", () => {
       await adapter.close();
 
       // Reuses native identity collected by inspectAccount() without spawning a second probe.
-      const inspectQueryFactory = vi.fn(
-        (): QoderQuery =>
-          ({
-            getUsageInfo: async () => ({
-              userType: "pro",
-              userQuota: { used: 5, total: 50, percentage: 10 },
-            }),
-            accountInfo: async () => ({ email: `cached-${rawHarnessId}@example.com` }),
-            close: async () => undefined,
-          }) as unknown as QoderQuery,
-      );
+      const inspectQueryFactory = vi.fn((input): QoderQuery => {
+        const expectedExposeVar =
+          variant === "cn" ? "QODERCN_EXPOSE_TOKEN_USAGE" : "QODER_EXPOSE_TOKEN_USAGE";
+        const unexpectedExposeVar =
+          variant === "cn" ? "QODER_EXPOSE_TOKEN_USAGE" : "QODERCN_EXPOSE_TOKEN_USAGE";
+        expect(input.options?.env?.[expectedExposeVar]).toBe("1");
+        expect(input.options?.env?.[unexpectedExposeVar]).toBeUndefined();
+        return {
+          getUsageInfo: async () => ({
+            userType: "pro",
+            userQuota: { used: 5, total: 50, percentage: 10 },
+          }),
+          accountInfo: async () => ({ email: `cached-${rawHarnessId}@example.com` }),
+          close: async () => undefined,
+        } as unknown as QoderQuery;
+      });
       const cachedAdapter = new QoderAdapter({
         variant,
         authSlotsDir: slotsDir,

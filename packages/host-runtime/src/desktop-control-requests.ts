@@ -766,8 +766,7 @@ export class DesktopControlRequests {
             const authChanged =
               params.data.action === "switchAccount" ||
               params.data.action === "logout" ||
-              params.data.action === "loginSubmit" ||
-              (params.data.action === "loginStart" &&
+              ((params.data.action === "loginStart" || params.data.action === "loginSubmit") &&
                 (!result.activeLogin || result.activeLogin.state === "succeeded")) ||
               (params.data.action === "loginStatus" &&
                 (result.activeLogin?.state === "succeeded" ||

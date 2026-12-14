@@ -39,6 +39,7 @@ import { registerDroppedFolders } from "./dropped-folders.ts";
 import { registerThreadReferenceAction } from "./thread-reference-action.ts";
 import { registerSplitPaneSidebarAction } from "./split-pane-action.tsx";
 import { registerCopyConversationMarkdownAction } from "./copy-conversation-markdown-action.tsx";
+import { registerPreviewFloatingChat } from "./preview-floating-chat/register.ts";
 import { GIT_TAB_KIND, registerGitSidebar } from "./git/register-git-sidebar.ts";
 import { LazyGitWorkbenchStore } from "./git/git-store-loader.ts";
 import {
@@ -764,6 +765,7 @@ export function apply(ctx: ClientContext): void {
   ctx.inject(["conversation", "uiSession", "layout"], registerSplitPaneSidebarAction);
   const summaryController = createSessionSummaryIslandController();
   registerCopyConversationMarkdownAction(ctx);
+  registerPreviewFloatingChat(ctx);
   ctx.inject(["sidebarRight", "sidebarRightTabs"], (scope) => {
     registerGitSidebar(scope, gitStore);
     relatedController = registerRelatedThreads(scope, relatedStore);
@@ -802,6 +804,9 @@ export function apply(ctx: ClientContext): void {
     const openRelatedList = (sessionId: SessionId): void => {
       relatedController?.openList(sessionId);
     };
+    const openSideChat = (sessionId: SessionId): void => {
+      relatedController?.openSideChat(sessionId);
+    };
     const summaryInject: SessionSummaryIslandInjected = {
       gitStore,
       relatedStore,
@@ -809,6 +814,7 @@ export function apply(ctx: ClientContext): void {
       rightSidebarExpanded: scope.sidebarRight.expanded,
       openGitChanges,
       openRelatedList,
+      openSideChat,
       openSession: (targetSessionId) => {
         scope.layout.selectPanel(null);
         scope.uiWorkspace.openSession(targetSessionId);
@@ -1583,15 +1589,14 @@ export function apply(ctx: ClientContext): void {
     },
     resolve: Object.assign(
       (href: string) => {
-        const target = localTarget(href);
-        if (target === undefined) return;
+        const threadId = localThreadId(href);
+        if (threadId === undefined) return;
+        const sessionId = threadId as SessionId;
         const destination = new URL(window.location.href);
-        destination.searchParams.set("session", target.sessionId);
+        destination.searchParams.set("session", sessionId);
         return {
           href: destination.href,
-          open: () => {
-            if (localTarget(href) !== undefined) ctx.uiWorkspace.openSession(target.sessionId);
-          },
+          open: () => ctx.uiWorkspace.openSession(sessionId),
         };
       },
       {
@@ -2199,6 +2204,14 @@ export function apply(ctx: ClientContext): void {
     url.searchParams.delete("session");
     url.searchParams.delete("relatedKind");
     url.searchParams.delete("relatedChild");
+    if (url.hash.startsWith("#")) {
+      const hashParams = new URLSearchParams(url.hash.slice(1));
+      if (hashParams.has("sidechat")) {
+        hashParams.delete("sidechat");
+        const remainingHash = hashParams.toString();
+        url.hash = remainingHash.length > 0 ? `#${remainingHash}` : "";
+      }
+    }
     window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
     if (parsed.kind === "room") {
       openGroupRoom(parsed.roomId);

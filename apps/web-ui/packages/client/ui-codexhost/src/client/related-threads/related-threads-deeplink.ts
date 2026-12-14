@@ -12,16 +12,29 @@ export type ParsedDeepLink =
   | { readonly kind: "invalid-related" }
   | { readonly kind: "session"; readonly sessionId: string };
 
+function isValidLocalDeepLinkId(value: string | null): value is string {
+  return (
+    value !== null &&
+    value.length > 0 &&
+    !value.startsWith("web-remote:") &&
+    !value.startsWith("draft-")
+  );
+}
+
 /**
- * Parse URL query parameters for Group rooms, explicit related-thread links, and ordinary/legacy session links.
- * Any presence of `relatedKind` or `relatedChild` enforces full explicit validation so partial or
- * malformed related links never silently open the parent conversation.
+ * Parse URL query parameters and `#sidechat=<id>` hash links for Group rooms, explicit
+ * related-thread links, and ordinary/legacy session links. Any presence of `relatedKind`,
+ * `relatedChild`, or `#sidechat=` enforces full explicit validation so partial or malformed
+ * related links never silently open the parent conversation.
  */
 export function parseRelatedDeepLink(url: URL): ParsedDeepLink {
   const roomId = url.searchParams.get("room");
   const sessionId = url.searchParams.get("session");
   const relatedKind = url.searchParams.get("relatedKind");
   const relatedChild = url.searchParams.get("relatedChild");
+  const hashSidechat = url.hash.startsWith("#")
+    ? new URLSearchParams(url.hash.slice(1)).get("sidechat")
+    : null;
 
   if (roomId !== null && roomId.length > 0) {
     return { kind: "room", roomId };
@@ -29,15 +42,9 @@ export function parseRelatedDeepLink(url: URL): ParsedDeepLink {
 
   if (relatedKind !== null || relatedChild !== null) {
     if (
-      sessionId !== null &&
-      sessionId.length > 0 &&
-      !sessionId.startsWith("web-remote:") &&
-      !sessionId.startsWith("draft-") &&
+      isValidLocalDeepLinkId(sessionId) &&
       (relatedKind === "subagent" || relatedKind === "sidechat") &&
-      relatedChild !== null &&
-      relatedChild.length > 0 &&
-      !relatedChild.startsWith("web-remote:") &&
-      !relatedChild.startsWith("draft-") &&
+      isValidLocalDeepLinkId(relatedChild) &&
       relatedChild !== sessionId
     ) {
       return {
@@ -47,6 +54,25 @@ export function parseRelatedDeepLink(url: URL): ParsedDeepLink {
           parentId: sessionId,
           childId: relatedChild,
           kind: relatedKind,
+        },
+      };
+    }
+    return { kind: "invalid-related" };
+  }
+
+  if (hashSidechat !== null) {
+    if (
+      isValidLocalDeepLinkId(sessionId) &&
+      isValidLocalDeepLinkId(hashSidechat) &&
+      hashSidechat !== sessionId
+    ) {
+      return {
+        kind: "explicit-related",
+        target: {
+          hostId: "local",
+          parentId: sessionId,
+          childId: hashSidechat,
+          kind: "sidechat",
         },
       };
     }

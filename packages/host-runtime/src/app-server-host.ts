@@ -10493,6 +10493,14 @@ export class AppServerHost {
     let cwd = params.cwd;
     let projectlessWorkspace: StoredThreadRecordV1["projectlessWorkspace"] =
       group?.projectlessWorkspace;
+    if (
+      params.attachedToThreadId !== undefined &&
+      (params.projectlessWorkspace !== undefined || projectlessWorkspace !== undefined)
+    ) {
+      this.#routeObservationTracker.rejectCreate(request.id);
+      await write(rpcError(request, -32602, "Invalid attachedToThreadId option"));
+      return;
+    }
     if (params.projectlessWorkspace !== undefined) {
       const choice = clientProjectlessWorkspaceSchema.safeParse(params.projectlessWorkspace);
       if (!choice.success || cwd !== undefined || params.ephemeral === true) {
@@ -10534,6 +10542,35 @@ export class AppServerHost {
       await write(rpcError(request, -32602, "Project is unavailable"));
       return;
     }
+    let attachedToThreadId: HostThreadId | undefined;
+    if (params.attachedToThreadId !== undefined) {
+      const parsedParent = hostThreadIdSchema.safeParse(params.attachedToThreadId);
+      if (
+        !parsedParent.success ||
+        prewarm ||
+        params.ephemeral === true ||
+        params.historyMode !== "paginated" ||
+        projectId !== undefined ||
+        projectlessWorkspace !== undefined
+      ) {
+        this.#routeObservationTracker.rejectCreate(request.id);
+        await write(rpcError(request, -32602, "Invalid attachedToThreadId option"));
+        return;
+      }
+      const externalParent = await this.#repository.find(parsedParent.data);
+      if (
+        externalParent &&
+        (externalParent.archived ||
+          externalParent.ephemeral ||
+          externalParent.subagent ||
+          externalParent.attachedToThreadId)
+      ) {
+        this.#routeObservationTracker.rejectCreate(request.id);
+        await write(rpcError(request, -32602, "attachedToThreadId requires a visible parent"));
+        return;
+      }
+      attachedToThreadId = parsedParent.data;
+    }
 
     const recordInput = createExternalThreadRecordInput({
       harnessId: adapter.harnessId,
@@ -10541,6 +10578,7 @@ export class AppServerHost {
       transportModelId,
       ...(projectId === undefined ? {} : { projectId }),
       ...(projectlessWorkspace ? { projectlessWorkspace } : {}),
+      ...(attachedToThreadId ? { attachedToThreadId, inheritedTurnCount: 0 } : {}),
       ephemeral: params.ephemeral === true,
       historyMode: params.historyMode === "paginated" ? "paginated" : "legacy",
       ...(group ? { title: group.title } : {}),
@@ -10639,6 +10677,14 @@ export class AppServerHost {
           (record.state === "ready" || (record.pendingInjectedText?.length ?? 0) > 0)
         ) {
           await this.#notifyExternalThreadStarted(thread);
+        }
+        if (attachedToThreadId && record.ephemeral !== true) {
+          this.#client.noteExternalThread(externalThread.id);
+          this.#client.clientEvents.relatedThreadsChanged(
+            attachedToThreadId,
+            "sidechat",
+            externalThread.id,
+          );
         }
       } catch {
         this.#externalRuntime.remove(record.hostThreadId);

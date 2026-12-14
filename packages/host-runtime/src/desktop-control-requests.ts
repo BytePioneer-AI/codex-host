@@ -5,7 +5,7 @@ import {
   harnessEnablementSetParamsSchema,
 } from "@codexhost/shared-contracts";
 import { HarnessEnablementError, type HarnessEnablement } from "./harness-enablement.js";
-import type { HarnessAdapter, HarnessAuthCapability } from "@codexhost/harness-adapter";
+import type { HarnessAdapter } from "@codexhost/harness-adapter";
 import {
   HarnessPreferenceConflict,
   type HarnessLaunchSettingsStore,
@@ -94,6 +94,7 @@ import {
   type SessionsRecycleResult,
 } from "@codexhost/shared-contracts";
 
+import type { CodexAuthCapability } from "./account/codex-auth.js";
 import { storedPreferenceModelMigration } from "./stored-harness-preferences.js";
 import { DelegationControlError } from "./delegation-types.js";
 import { handleRoleRequest, isRoleMethod } from "./roles-host.js";
@@ -150,7 +151,7 @@ export interface DesktopControlRequestHost {
   readonly modelPrices: ModelPriceCatalog;
   readonly usageStatistics: UsageStatistics | undefined;
   readonly externalAdapters: ReadonlyMap<ExternalHarnessId, HarnessAdapter>;
-  readonly codexAuth?: HarnessAuthCapability;
+  readonly codexAuth?: CodexAuthCapability;
   readonly codexEngine?: CodexEngineController;
   pluginDescriptors(): readonly HarnessPluginDescriptor[];
   listLoadedSessions(): LoadedSession[];
@@ -217,6 +218,29 @@ function sanitizeAuthErrorMessage(error: unknown, params: HarnessAuthParams): st
   }
   sanitized = sanitized.slice(0, 512).trim();
   return sanitized || "Harness authentication operation failed";
+}
+
+function inferFallbackCodexAuthOutcome(
+  params: HarnessAuthParams,
+  result: HarnessAuthStatus,
+): { readonly authChanged: boolean; readonly liveChanged: boolean } {
+  if (params.action === "switchAccount") {
+    return { authChanged: true, liveChanged: true };
+  }
+  if (params.action === "logout") {
+    return { authChanged: true, liveChanged: !params.accountId || !result.authenticated };
+  }
+  if (params.action === "loginStart") {
+    const instantCompleted = !result.activeLogin || result.activeLogin.state === "succeeded";
+    const isPureStandby =
+      params.addAsNewSlot === true && result.authenticated && result.accounts.length > 1;
+    return { authChanged: instantCompleted, liveChanged: instantCompleted && !isPureStandby };
+  }
+  if (params.action === "loginStatus") {
+    const completed = result.activeLogin?.state === "succeeded";
+    return { authChanged: completed, liveChanged: completed };
+  }
+  return { authChanged: false, liveChanged: false };
 }
 
 function shouldPrepareAuthSessionInterrupt(
@@ -718,62 +742,21 @@ export class DesktopControlRequests {
               params.data.action === "switchAccount" ||
               params.data.action === "logout" ||
               params.data.action === "loginStart" ||
-              params.data.action === "loginSubmit" ||
               params.data.action === "loginCancel";
             const executeCodexAuth = async (): Promise<void> => {
-              const handled = await codexAuth.handle(params.data);
-              const result = harnessAuthStatusSchema.parse(handled);
-              const previousAuthenticated = this.#authAuthenticated.get(harnessId);
-              const previousActiveAccountId = this.#authActiveAccountId.get(harnessId);
-              this.#authAuthenticated.set(harnessId, result.authenticated);
-              this.#authActiveAccountId.set(harnessId, result.activeAccountId);
-
-              let authChanged = false;
-              let liveChanged = false;
-              if (params.data.action === "switchAccount") {
-                const wasNoOp =
-                  previousAuthenticated === true &&
-                  result.authenticated &&
-                  previousActiveAccountId !== undefined &&
-                  previousActiveAccountId === result.activeAccountId;
-                authChanged = !wasNoOp;
-                liveChanged = !wasNoOp;
-              } else if (params.data.action === "logout") {
-                authChanged = true;
-                liveChanged = !params.data.accountId
-                  ? true
-                  : previousActiveAccountId !== undefined
-                    ? previousActiveAccountId === params.data.accountId ||
-                      previousActiveAccountId !== result.activeAccountId ||
-                      previousAuthenticated !== result.authenticated
-                    : !result.authenticated;
-              } else if (params.data.action === "loginSubmit") {
-                authChanged = true;
-                liveChanged = true;
-              } else if (params.data.action === "loginStart") {
-                const instantCompleted =
-                  !result.activeLogin || result.activeLogin.state === "succeeded";
-                authChanged = instantCompleted;
-                const isPureStandby =
-                  params.data.addAsNewSlot === true &&
-                  result.authenticated &&
-                  (previousAuthenticated === true
-                    ? previousActiveAccountId === result.activeAccountId
-                    : result.accounts.length > 1);
-                liveChanged = instantCompleted && !isPureStandby;
-              } else if (params.data.action === "loginStatus") {
-                const completed =
-                  result.activeLogin?.state === "succeeded" ||
-                  (previousAuthenticated !== undefined &&
-                    previousAuthenticated !== result.authenticated) ||
-                  (!result.activeLogin && result.authenticated && previousAuthenticated !== true);
-                authChanged = completed;
-                const isPureStandby =
-                  previousAuthenticated === true &&
-                  result.authenticated &&
-                  previousActiveAccountId !== undefined &&
-                  previousActiveAccountId === result.activeAccountId;
-                liveChanged = completed && !isPureStandby;
+              let result: HarnessAuthStatus;
+              let authChanged: boolean;
+              let liveChanged: boolean;
+              if (codexAuth.handleWithOutcome) {
+                const outcome = await codexAuth.handleWithOutcome(params.data);
+                result = harnessAuthStatusSchema.parse(outcome.status);
+                authChanged = outcome.authChanged;
+                liveChanged = outcome.liveChanged;
+              } else {
+                result = harnessAuthStatusSchema.parse(await codexAuth.handle(params.data));
+                const inferred = inferFallbackCodexAuthOutcome(params.data, result);
+                authChanged = inferred.authChanged;
+                liveChanged = inferred.liveChanged;
               }
 
               if (authChanged) {

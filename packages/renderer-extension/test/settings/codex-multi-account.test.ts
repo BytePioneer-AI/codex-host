@@ -792,4 +792,74 @@ describe("Codex multi-account settings page UI", () => {
       keyringMounted.dispose();
     }
   });
+
+  it("still triggers onCodexLiveAccountMutated when the page unmounts before Codex switchAccount resolves", async () => {
+    const onCodexLiveAccountMutated = vi.fn();
+    const listCodexAccounts = vi.fn(async () => createLiveCodexList());
+    const switchDeferred = Promise.withResolvers<HarnessAuthStatus>();
+    const initialStatus = createCodexMultiSlotStatus();
+    const switchedStatus = createCodexMultiSlotStatus({
+      activeAccountId: "chatgpt-bob",
+      accounts: [
+        { ...initialStatus.accounts[0]!, active: false, switchable: true },
+        { ...initialStatus.accounts[1]!, active: true, switchable: false },
+      ],
+    });
+
+    const harnessAuth = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.harnessId !== CODEX_ID) {
+        throw Object.assign(new Error("unsupported"), { code: -32078 });
+      }
+      if (params.action === "switchAccount") {
+        return switchDeferred.promise;
+      }
+      return initialStatus;
+    });
+
+    const mounted = mountPage(
+      {
+        listCodexAccounts,
+        harnessAuth,
+      },
+      { pageOptions: { onCodexLiveAccountMutated } },
+    );
+
+    try {
+      await vi.waitFor(() => {
+        expect(
+          mounted.content.querySelector(
+            '[data-accounts-switch-harness="codex"][data-accounts-switch-slot="chatgpt-bob"]',
+          ),
+        ).toBeTruthy();
+      });
+
+      const listCallsBeforeSwitch = listCodexAccounts.mock.calls.length;
+      mounted.content
+        .querySelector<HTMLButtonElement>(
+          '[data-accounts-switch-harness="codex"][data-accounts-switch-slot="chatgpt-bob"]',
+        )!
+        .click();
+
+      await vi.waitFor(() => {
+        expect(harnessAuth).toHaveBeenCalledWith({
+          harnessId: CODEX_ID,
+          action: "switchAccount",
+          accountId: "chatgpt-bob",
+        });
+      });
+      expect(onCodexLiveAccountMutated).not.toHaveBeenCalled();
+
+      // Unmount (abort signal + detach DOM) while switchAccount RPC is still in flight.
+      mounted.dispose();
+
+      // Resolving after unmount must still fire onCodexLiveAccountMutated without reloading the unmounted page.
+      switchDeferred.resolve(switchedStatus);
+      await vi.waitFor(() => {
+        expect(onCodexLiveAccountMutated).toHaveBeenCalledTimes(1);
+      });
+      expect(listCodexAccounts).toHaveBeenCalledTimes(listCallsBeforeSwitch);
+    } finally {
+      mounted.dispose();
+    }
+  });
 });

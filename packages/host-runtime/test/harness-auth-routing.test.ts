@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -20,6 +20,11 @@ import {
 import type { JsonObject } from "@codexhost/protocol-core";
 
 import { SingleNativeCodexAccount } from "../src/account/codex-account-control.js";
+import {
+  CODEX_API_KEY_METHOD_ID,
+  CodexAuthController,
+  type CodexAuthScope,
+} from "../src/account/codex-auth.js";
 
 import { HarnessAvailabilityCache } from "../src/availability-cache.js";
 import { HarnessAccountInspectionCache } from "../src/harness-accounts.js";
@@ -1115,6 +1120,278 @@ describe("Host HARNESS_AUTH_METHOD routing", () => {
       ).toMatchObject({ result: { account: { label: "After Cleared Submit" } } });
     } finally {
       await stopFixture(fixture);
+    }
+  });
+
+  it("clears caches and broadcasts when re-logging in the same active Codex account with addAsNewSlot: false", async () => {
+    const dir = await makeTempDir("cx-codex-relogin-same-");
+    const codexHome = path.join(dir, "codex-home");
+    const authSlotsDir = path.join(dir, "auth-slots");
+    await mkdir(codexHome, { recursive: true });
+    const apiKey = "sk-active-relogin-1234";
+    await writeFile(
+      path.join(codexHome, "auth.json"),
+      `${JSON.stringify({ OPENAI_API_KEY: apiKey }, null, 2)}\n`,
+      { mode: 0o600 },
+    );
+
+    let running = true;
+    const scope: CodexAuthScope = {
+      get closed() {
+        return false;
+      },
+      owner: {
+        get running() {
+          return running;
+        },
+        get activeThreadIds() {
+          return [];
+        },
+        activeTurnId: () => undefined,
+        controlRequest: async (method) => {
+          if (method === "account/read") {
+            return { result: { account: { type: "apiKey" }, requiresOpenaiAuth: true } };
+          }
+          return { result: {} };
+        },
+        onTurnCompleted: () => () => undefined,
+      },
+      start: async () => {
+        running = true;
+      },
+      stop: async () => {
+        running = false;
+      },
+    };
+    const codexAuth = new CodexAuthController({
+      codexHome,
+      authSlotsDir,
+      scope,
+      environment: () => ({}),
+      resolveCodexExecutable: () => "/usr/local/bin/codex",
+    });
+
+    const accountRefresh = vi.fn(async (): Promise<CodexAccountListResult> => ({
+      version: 2,
+      currentAccountId: "apikey-active",
+      phase: "ready",
+      revision: 2,
+      accounts: [{ accountId: "apikey-active", label: "API Key (…1234)" }],
+    }));
+    const accountControl = new SingleNativeCodexAccount(
+      () => ({
+        version: 2,
+        currentAccountId: "apikey-active",
+        phase: "ready",
+        revision: 1,
+        accounts: [{ accountId: "apikey-active", label: "API Key (…1234)" }],
+      }),
+      accountRefresh,
+    );
+
+    const fixture = createFixture({ accountControl, codexAuth });
+    const clientChannelEvents: ClientChannelEvent[] = [];
+    const unsubscribeClient = fixture.host.clientEvents.subscribe((event) => {
+      clientChannelEvents.push(event);
+    });
+    let officialBuffer = "";
+    fixture.official.stdin.on("data", (chunk: Buffer) => {
+      officialBuffer += chunk.toString("utf8");
+      let idx: number;
+      while ((idx = officialBuffer.indexOf("\n")) >= 0) {
+        const line = officialBuffer.slice(0, idx);
+        officialBuffer = officialBuffer.slice(idx + 1);
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line) as JsonObject;
+        if (msg.method === "account/rateLimits/read") {
+          fixture.official.stdout.write(`${JSON.stringify({ id: msg.id, result: {} })}\n`);
+        }
+      }
+    });
+
+    try {
+      await fixture.ready;
+
+      const before = await fixture.host.handleConsoleRequest(HARNESS_AUTH_METHOD, {
+        harnessId: "codex",
+        action: "status",
+      });
+      const activeSlotId = (before as { result: HarnessAuthStatus }).result.activeAccountId;
+      expect(activeSlotId).toBeDefined();
+      expect(accountRefresh).not.toHaveBeenCalled();
+
+      // Re-login the exact same active account with addAsNewSlot: false.
+      const relogged = await fixture.host.handleConsoleRequest(HARNESS_AUTH_METHOD, {
+        harnessId: "codex",
+        action: "loginStart",
+        methodId: CODEX_API_KEY_METHOD_ID,
+        secrets: { apiKey },
+        addAsNewSlot: false,
+      });
+      expect((relogged as { result: HarnessAuthStatus }).result.activeAccountId).toBe(activeSlotId);
+
+      await fixture.collector.waitFor((m) => m.method === "codexhost/account/changed");
+      await fixture.collector.waitFor(
+        (m) =>
+          m.method === HARNESS_ACCOUNTS_CHANGED_METHOD &&
+          (m.params as { harnessId?: string } | undefined)?.harnessId === "codex",
+      );
+      expect(accountRefresh).toHaveBeenCalledTimes(1);
+      expect(
+        clientChannelEvents.some(
+          (e) => e.type === "harness-inspection-changed" && e.harnessId === "codex",
+        ),
+      ).toBe(true);
+    } finally {
+      unsubscribeClient();
+      await codexAuth.dispose();
+      await stopFixture(fixture);
+    }
+  });
+
+  it("does not misjudge alternating Codex account switches across two connections as no-op", async () => {
+    const dir = await makeTempDir("cx-codex-dual-conn-");
+    const codexHome = path.join(dir, "codex-home");
+    const authSlotsDir = path.join(dir, "auth-slots");
+    await mkdir(codexHome, { recursive: true });
+
+    const authA = `${JSON.stringify({ OPENAI_API_KEY: "sk-account-a-1111" }, null, 2)}\n`;
+    const authB = `${JSON.stringify({ OPENAI_API_KEY: "sk-account-b-2222" }, null, 2)}\n`;
+
+    let running = true;
+    const scope: CodexAuthScope = {
+      get closed() {
+        return false;
+      },
+      owner: {
+        get running() {
+          return running;
+        },
+        get activeThreadIds() {
+          return [];
+        },
+        activeTurnId: () => undefined,
+        controlRequest: async (method) => {
+          if (method === "account/read") {
+            return { result: { account: { type: "apiKey" }, requiresOpenaiAuth: true } };
+          }
+          return { result: {} };
+        },
+        onTurnCompleted: () => () => undefined,
+      },
+      start: async () => {
+        running = true;
+      },
+      stop: async () => {
+        running = false;
+      },
+    };
+    const sharedCodexAuth = new CodexAuthController({
+      codexHome,
+      authSlotsDir,
+      scope,
+      environment: () => ({}),
+      resolveCodexExecutable: () => "/usr/local/bin/codex",
+    });
+
+    await writeFile(path.join(codexHome, "auth.json"), authB, { mode: 0o600 });
+    const slotBId = (
+      await sharedCodexAuth.handle({ harnessId: harnessIdSchema.parse("codex"), action: "status" })
+    ).activeAccountId!;
+    await writeFile(path.join(codexHome, "auth.json"), authA, { mode: 0o600 });
+    const slotAId = (
+      await sharedCodexAuth.handle({ harnessId: harnessIdSchema.parse("codex"), action: "status" })
+    ).activeAccountId!;
+
+    const refresh1 = vi.fn(async (): Promise<CodexAccountListResult> => ({
+      version: 2,
+      currentAccountId: "acct-1",
+      phase: "ready",
+      revision: 2,
+      accounts: [{ accountId: "acct-1", label: "acct-1" }],
+    }));
+    const refresh2 = vi.fn(async (): Promise<CodexAccountListResult> => ({
+      version: 2,
+      currentAccountId: "acct-2",
+      phase: "ready",
+      revision: 2,
+      accounts: [{ accountId: "acct-2", label: "acct-2" }],
+    }));
+
+    const fixture1 = createFixture({
+      accountControl: new SingleNativeCodexAccount(
+        () => ({
+          version: 2,
+          currentAccountId: "acct-1",
+          phase: "ready",
+          revision: 1,
+          accounts: [{ accountId: "acct-1", label: "acct-1" }],
+        }),
+        refresh1,
+      ),
+      codexAuth: sharedCodexAuth,
+    });
+    const fixture2 = createFixture({
+      accountControl: new SingleNativeCodexAccount(
+        () => ({
+          version: 2,
+          currentAccountId: "acct-2",
+          phase: "ready",
+          revision: 1,
+          accounts: [{ accountId: "acct-2", label: "acct-2" }],
+        }),
+        refresh2,
+      ),
+      codexAuth: sharedCodexAuth,
+    });
+
+    try {
+      await Promise.all([fixture1.ready, fixture2.ready]);
+
+      // Connection 1 observes slotA active.
+      const status1 = await fixture1.host.handleConsoleRequest(HARNESS_AUTH_METHOD, {
+        harnessId: "codex",
+        action: "status",
+      });
+      expect((status1 as { result: HarnessAuthStatus }).result.activeAccountId).toBe(slotAId);
+
+      // Connection 2 switches active slot from A -> B.
+      const switchOn2 = await fixture2.host.handleConsoleRequest(HARNESS_AUTH_METHOD, {
+        harnessId: "codex",
+        action: "switchAccount",
+        accountId: slotBId,
+      });
+      expect((switchOn2 as { result: HarnessAuthStatus }).result.activeAccountId).toBe(slotBId);
+      await fixture2.collector.waitFor((m) => m.method === "codexhost/account/changed");
+      expect(refresh2).toHaveBeenCalledTimes(1);
+
+      // Connection 1 now switches B -> A. Even though Connection 1 last observed slotA,
+      // the shared controller performed a real switch so Connection 1 must refresh and broadcast.
+      const switchBackOn1 = await fixture1.host.handleConsoleRequest(HARNESS_AUTH_METHOD, {
+        harnessId: "codex",
+        action: "switchAccount",
+        accountId: slotAId,
+      });
+      expect((switchBackOn1 as { result: HarnessAuthStatus }).result.activeAccountId).toBe(slotAId);
+      await fixture1.collector.waitFor((m) => m.method === "codexhost/account/changed");
+      await fixture1.collector.waitFor(
+        (m) =>
+          m.method === HARNESS_ACCOUNTS_CHANGED_METHOD &&
+          (m.params as { harnessId?: string } | undefined)?.harnessId === "codex",
+      );
+      expect(refresh1).toHaveBeenCalledTimes(1);
+
+      // Switching Connection 1 to slotA again is a true no-op and must not re-trigger refresh.
+      const noopOn1 = await fixture1.host.handleConsoleRequest(HARNESS_AUTH_METHOD, {
+        harnessId: "codex",
+        action: "switchAccount",
+        accountId: slotAId,
+      });
+      expect((noopOn1 as { result: HarnessAuthStatus }).result.activeAccountId).toBe(slotAId);
+      expect(refresh1).toHaveBeenCalledTimes(1);
+    } finally {
+      await sharedCodexAuth.dispose();
+      await Promise.all([stopFixture(fixture1), stopFixture(fixture2)]);
     }
   });
 });

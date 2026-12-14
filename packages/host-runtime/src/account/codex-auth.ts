@@ -120,11 +120,27 @@ export interface CodexAuthRuntimeOwner {
   onTurnCompleted(listener: (threadId: string, turn: JsonObject) => void): () => void;
 }
 
+export interface CodexAuthMaintenanceControl {
+  start(): Promise<void>;
+  stop(): Promise<void>;
+}
+
 export interface CodexAuthScope {
   readonly owner: CodexAuthRuntimeOwner;
   readonly closed: boolean;
   start(): Promise<void>;
   stop(): Promise<void>;
+  withMaintenance?<T>(operation: (control: CodexAuthMaintenanceControl) => Promise<T>): Promise<T>;
+}
+
+export interface CodexAuthHandleOutcome {
+  readonly status: HarnessAuthStatus;
+  readonly authChanged: boolean;
+  readonly liveChanged: boolean;
+}
+
+export interface CodexAuthCapability extends HarnessAuthCapability {
+  handleWithOutcome?(params: HarnessAuthParams): Promise<CodexAuthHandleOutcome>;
 }
 
 export interface CodexAuthControllerOptions {
@@ -184,6 +200,9 @@ interface ActiveCodexLogin {
   userCode?: string;
   error?: string;
   interruptedTurnCount?: number;
+  authChanged: boolean;
+  liveChanged: boolean;
+  outcomeReported: boolean;
   cancelled: boolean;
   closed: boolean;
   finalizing?: Promise<void>;
@@ -498,7 +517,7 @@ function sanitizeLoginFailureMessage(raw: unknown, fallback: string): string {
  * Manages isolated credential slots under `<authSlotsDir>/codex` and swaps live
  * `$CODEX_HOME/auth.json` atomically around `OfficialRuntimeScope` restarts.
  */
-export class CodexAuthController implements HarnessAuthCapability {
+export class CodexAuthController implements CodexAuthCapability {
   readonly #codexHome: string;
   readonly #authJsonPath: string;
   readonly #store: AuthSlotStore;
@@ -585,12 +604,21 @@ export class CodexAuthController implements HarnessAuthCapability {
   }
 
   async handle(params: HarnessAuthParams): Promise<HarnessAuthStatus> {
+    const outcome = await this.handleWithOutcome(params);
+    return outcome.status;
+  }
+
+  async handleWithOutcome(params: HarnessAuthParams): Promise<CodexAuthHandleOutcome> {
     if (this.#disposed) {
       throw new Error("Codex authentication controller has been disposed");
     }
     switch (params.action) {
       case "status":
-        return this.#store.withLock(() => this.#buildStatusLocked());
+        return {
+          status: await this.#store.withLock(() => this.#buildStatusLocked()),
+          authChanged: false,
+          liveChanged: false,
+        };
       case "switchAccount":
         return this.#store.withLock(() =>
           this.#switchAccountLocked(params.accountId, params.force === true),
@@ -604,7 +632,11 @@ export class CodexAuthController implements HarnessAuthCapability {
       case "loginStatus":
         return this.#handleLoginStatus(params.loginId);
       case "loginCancel":
-        return this.#handleLoginCancel(params.loginId);
+        return {
+          status: await this.#handleLoginCancel(params.loginId),
+          authChanged: false,
+          liveChanged: false,
+        };
       case "loginSubmit":
         throw new Error("Codex authentication does not accept manual login code submission");
     }
@@ -933,12 +965,39 @@ export class CodexAuthController implements HarnessAuthCapability {
     await this.#store.writeIndex(index);
   }
 
-  async #switchAccountLocked(targetSlotId: string, force: boolean): Promise<HarnessAuthStatus> {
-    const interruptedTurnCount = await this.#switchSlotCoreLocked(targetSlotId, force);
-    return this.#buildStatusLocked({ interruptedTurnCount });
+  #runWithMaintenance<T>(
+    operation: (control: CodexAuthMaintenanceControl) => Promise<T>,
+  ): Promise<T> {
+    if (this.#scope.withMaintenance) {
+      return this.#scope.withMaintenance(operation);
+    }
+    return operation({
+      start: () => this.#scope.start(),
+      stop: () => this.#scope.stop(),
+    });
   }
 
-  async #switchSlotCoreLocked(targetSlotId: string, force: boolean): Promise<number> {
+  async #switchAccountLocked(
+    targetSlotId: string,
+    force: boolean,
+  ): Promise<CodexAuthHandleOutcome> {
+    const { interruptedTurnCount, mutatedLive } = await this.#switchSlotCoreLocked(
+      targetSlotId,
+      force,
+    );
+    const status = await this.#buildStatusLocked({ interruptedTurnCount });
+    return {
+      status,
+      authChanged: mutatedLive,
+      liveChanged: mutatedLive,
+    };
+  }
+
+  async #switchSlotCoreLocked(
+    targetSlotId: string,
+    force: boolean,
+    options?: { readonly allowNoOp?: boolean },
+  ): Promise<{ readonly interruptedTurnCount: number; readonly mutatedLive: boolean }> {
     // Step 1: Precondition guards + external conflict check.
     const storeMode = await readCodexCredentialStoreMode(this.#codexHome);
     if (storeMode !== "file") {
@@ -966,11 +1025,12 @@ export class CodexAuthController implements HarnessAuthCapability {
     const initialLiveAuth = initialLiveRaw ? parseCodexAuthBytes(initialLiveRaw) : null;
 
     if (
+      options?.allowNoOp !== false &&
       index.activeSlotId === targetSlotId &&
       initialLiveAuth?.slotId === targetSlotId &&
       initialLiveRaw?.equals(targetRaw)
     ) {
-      return 0;
+      return { interruptedTurnCount: 0, mutatedLive: false };
     }
 
     await this.#assertNoExternalConflict(force, index.activeSlotId, initialLiveAuth);
@@ -988,37 +1048,43 @@ export class CodexAuthController implements HarnessAuthCapability {
       }
     }
 
-    await this.#scope.stop();
+    const verified = await this.#runWithMaintenance(async (control) => {
+      await control.stop();
 
-    const postStopRaw = await this.#readLiveAuthRaw();
-    const backupRaw = postStopRaw ?? preStopRaw;
-    if (postStopRaw) {
-      const postStopAuth = parseCodexAuthBytes(postStopRaw);
-      if (postStopAuth && postStopAuth.slotId !== targetSlotId) {
-        await this.#persistSlotSnapshotLocked(index, postStopRaw, postStopAuth, quotaSnapshot);
-      }
-    }
+      let backupRaw: Buffer | null = preStopRaw;
+      let wroteLiveAuth = false;
+      try {
+        const postStopRaw = await this.#readLiveAuthRaw();
+        backupRaw = postStopRaw ?? preStopRaw;
+        if (postStopRaw) {
+          const postStopAuth = parseCodexAuthBytes(postStopRaw);
+          if (postStopAuth && postStopAuth.slotId !== targetSlotId) {
+            await this.#persistSlotSnapshotLocked(index, postStopRaw, postStopAuth, quotaSnapshot);
+          }
+        }
 
-    // Step 4: Atomically write target auth.json, restart scope, verify with account/read.
-    let verified: { readonly email?: string; readonly plan?: string };
-    try {
-      await atomicWritePrivateFile(this.#authJsonPath, targetRaw);
-      await this.#scope.start();
-      const readResponse = await this.#scope.owner.controlRequest("account/read", {
-        refreshToken: false,
-      });
-      verified = this.#verifyOfficialAccountMatchesTarget(readResponse, targetAuth);
-    } catch (error) {
-      // Step 5: Roll back live auth.json and restart scope on any failure.
-      await this.#scope.stop().catch(() => undefined);
-      if (backupRaw !== null) {
-        await atomicWritePrivateFile(this.#authJsonPath, backupRaw).catch(() => undefined);
-      } else {
-        await rm(this.#authJsonPath, { force: true }).catch(() => undefined);
+        // Step 4: Atomically write target auth.json, restart scope, verify with account/read.
+        await atomicWritePrivateFile(this.#authJsonPath, targetRaw);
+        wroteLiveAuth = true;
+        await control.start();
+        const readResponse = await this.#scope.owner.controlRequest("account/read", {
+          refreshToken: false,
+        });
+        return this.#verifyOfficialAccountMatchesTarget(readResponse, targetAuth);
+      } catch (error) {
+        // Step 5: Restore runtime before throwing; roll back live auth.json only if overwritten.
+        if (wroteLiveAuth) {
+          await control.stop().catch(() => undefined);
+          if (backupRaw !== null) {
+            await atomicWritePrivateFile(this.#authJsonPath, backupRaw).catch(() => undefined);
+          } else {
+            await rm(this.#authJsonPath, { force: true }).catch(() => undefined);
+          }
+        }
+        await control.start().catch(() => undefined);
+        throw new Error(sanitizeLoginFailureMessage(error, "Failed to switch Codex account"));
       }
-      await this.#scope.start().catch(() => undefined);
-      throw new Error(sanitizeLoginFailureMessage(error, "Failed to switch Codex account"));
-    }
+    });
 
     // Commit active slot in index after live verification succeeds.
     const targetPosition = index.slots.findIndex((entry) => entry.id === targetSlotId);
@@ -1033,10 +1099,13 @@ export class CodexAuthController implements HarnessAuthCapability {
     }
     index.activeSlotId = targetSlotId;
     await this.#store.writeIndex(index);
-    return interruptedTurnCount;
+    return { interruptedTurnCount, mutatedLive: true };
   }
 
-  async #logoutLocked(accountId: string | undefined, force: boolean): Promise<HarnessAuthStatus> {
+  async #logoutLocked(
+    accountId: string | undefined,
+    force: boolean,
+  ): Promise<CodexAuthHandleOutcome> {
     const storeMode = await readCodexCredentialStoreMode(this.#codexHome);
     if (storeMode !== "file") {
       throw new Error(unsupportedStoreErrorMessage(storeMode));
@@ -1050,7 +1119,11 @@ export class CodexAuthController implements HarnessAuthCapability {
     // Standby slot removal: zero interruption, delete only slot files and index entry.
     if (accountId && accountId !== activeSlotId) {
       await this.#deleteSlotFilesAndEntryLocked(index, accountId);
-      return this.#buildStatusLocked();
+      return {
+        status: await this.#buildStatusLocked(),
+        authChanged: true,
+        liveChanged: false,
+      };
     }
 
     // Active slot logout: guard env/conflict, interrupt turns, stop scope, clear live auth.json, restart.
@@ -1058,19 +1131,34 @@ export class CodexAuthController implements HarnessAuthCapability {
     await this.#assertNoExternalConflict(force, index.activeSlotId, liveAuth);
 
     const interruptedTurnCount = await this.#interruptActiveTurns();
-    await this.#scope.stop();
-    await rm(this.#authJsonPath, { force: true });
+    await this.#runWithMaintenance(async (control) => {
+      await control.stop();
+      let failed = false;
+      try {
+        await rm(this.#authJsonPath, { force: true });
 
-    const slotToDelete = accountId ?? activeSlotId;
-    if (slotToDelete) {
-      await this.#deleteSlotFilesAndEntryLocked(index, slotToDelete);
-    } else if (index.activeSlotId !== undefined) {
-      delete index.activeSlotId;
-      await this.#store.writeIndex(index);
-    }
-
-    await this.#scope.start();
-    return this.#buildStatusLocked({ interruptedTurnCount });
+        const slotToDelete = accountId ?? activeSlotId;
+        if (slotToDelete) {
+          await this.#deleteSlotFilesAndEntryLocked(index, slotToDelete);
+        } else if (index.activeSlotId !== undefined) {
+          delete index.activeSlotId;
+          await this.#store.writeIndex(index);
+        }
+      } catch (error) {
+        failed = true;
+        throw error;
+      } finally {
+        if (failed) {
+          await control.start().catch(() => undefined);
+        }
+      }
+      await control.start();
+    });
+    return {
+      status: await this.#buildStatusLocked({ interruptedTurnCount }),
+      authChanged: true,
+      liveChanged: true,
+    };
   }
 
   async #deleteSlotFilesAndEntryLocked(index: AuthSlotIndex, slotId: string): Promise<void> {
@@ -1093,7 +1181,7 @@ export class CodexAuthController implements HarnessAuthCapability {
 
   async #handleLoginStart(
     params: Extract<HarnessAuthParams, { action: "loginStart" }>,
-  ): Promise<HarnessAuthStatus> {
+  ): Promise<CodexAuthHandleOutcome> {
     const storeMode = await readCodexCredentialStoreMode(this.#codexHome);
     if (storeMode !== "file") {
       throw new Error(unsupportedStoreErrorMessage(storeMode));
@@ -1117,7 +1205,7 @@ export class CodexAuthController implements HarnessAuthCapability {
 
   async #handleApiKeyLoginLocked(
     params: Extract<HarnessAuthParams, { action: "loginStart" }>,
-  ): Promise<HarnessAuthStatus> {
+  ): Promise<CodexAuthHandleOutcome> {
     const apiKey = nonEmptyString(params.secrets?.apiKey);
     if (!apiKey) {
       throw new Error("OpenAI API key is required");
@@ -1139,21 +1227,30 @@ export class CodexAuthController implements HarnessAuthCapability {
     await this.#persistSlotSnapshotLocked(index, raw, parsed);
 
     if (!willActivate) {
-      return this.#buildStatusLocked();
+      return {
+        status: await this.#buildStatusLocked(),
+        authChanged: true,
+        liveChanged: false,
+      };
     }
 
-    const interruptedTurnCount = await this.#switchSlotCoreLocked(
+    const { interruptedTurnCount, mutatedLive } = await this.#switchSlotCoreLocked(
       parsed.slotId,
       params.force === true,
+      { allowNoOp: false },
     );
-    return this.#buildStatusLocked({ interruptedTurnCount });
+    return {
+      status: await this.#buildStatusLocked({ interruptedTurnCount }),
+      authChanged: true,
+      liveChanged: mutatedLive,
+    };
   }
 
   async #startIsolatedChatGptLogin(
     methodId: typeof CODEX_DEVICE_CODE_METHOD_ID | typeof CODEX_BROWSER_OAUTH_METHOD_ID,
     addAsNewSlot: boolean,
     force: boolean,
-  ): Promise<HarnessAuthStatus> {
+  ): Promise<CodexAuthHandleOutcome> {
     // Validate preflight guards before spawning subprocess when activation will mutate live auth.
     await this.#store.withLock(async () => {
       const storeMode = await readCodexCredentialStoreMode(this.#codexHome);
@@ -1207,10 +1304,9 @@ export class CodexAuthController implements HarnessAuthCapability {
     };
 
     const earlyCompletions: Array<z.infer<typeof loginCompletedParamsSchema>> = [];
-    let session!: ActiveCodexLogin;
 
     const handleCompletionEvent = (event: z.infer<typeof loginCompletedParamsSchema>): void => {
-      if (!session || session.cancelled || session.finalizing) return;
+      if (session.cancelled || session.finalizing) return;
       if (session.serverLoginId === undefined) {
         earlyCompletions.push(event);
         return;
@@ -1236,7 +1332,7 @@ export class CodexAuthController implements HarnessAuthCapability {
         },
       }),
       onClosed: (error) => {
-        if (!session || session.cancelled || session.closed || session.finalizing) return;
+        if (session.cancelled || session.closed || session.finalizing) return;
         if (session.state === "waiting" || session.state === "starting") {
           session.state = "failed";
           session.error = sanitizeLoginFailureMessage(
@@ -1256,7 +1352,7 @@ export class CodexAuthController implements HarnessAuthCapability {
 
     const expiresAt = new Date(this.#now().getTime() + this.#loginTimeoutMs).toISOString();
     const timeout = setTimeout(() => {
-      if (!session || session.cancelled || session.finalizing) return;
+      if (session.cancelled || session.finalizing) return;
       if (session.state === "starting" || session.state === "waiting") {
         session.state = "failed";
         session.error = "Codex login timed out";
@@ -1265,7 +1361,7 @@ export class CodexAuthController implements HarnessAuthCapability {
     }, this.#loginTimeoutMs);
     timeout.unref();
 
-    session = {
+    const session: ActiveCodexLogin = {
       loginId,
       methodId,
       primitive: methodId === CODEX_DEVICE_CODE_METHOD_ID ? "device-code" : "browser-oauth",
@@ -1276,6 +1372,9 @@ export class CodexAuthController implements HarnessAuthCapability {
       runtime,
       timeout,
       state: "starting",
+      authChanged: false,
+      liveChanged: false,
+      outcomeReported: false,
       cancelled: false,
       closed: false,
     };
@@ -1343,13 +1442,16 @@ export class CodexAuthController implements HarnessAuthCapability {
         await session.finalizing;
       }
 
-      return this.#store.withLock(() =>
+      const { authChanged, liveChanged } = this.#consumeLoginOutcome(session);
+
+      const status = await this.#store.withLock(() =>
         this.#buildStatusLocked({
           ...(session.interruptedTurnCount !== undefined
             ? { interruptedTurnCount: session.interruptedTurnCount }
             : {}),
         }),
       );
+      return { status, authChanged, liveChanged };
     } catch (error) {
       session.cancelled = true;
       if (this.#activeLogin === session) {
@@ -1397,12 +1499,16 @@ export class CodexAuthController implements HarnessAuthCapability {
         await this.#persistSlotSnapshotLocked(index, rawAuth, parsed);
 
         const shouldActivate = liveAuth === null || !session.addAsNewSlot;
+        let mutatedLive = false;
         if (shouldActivate) {
-          session.interruptedTurnCount = await this.#switchSlotCoreLocked(
-            parsed.slotId,
-            session.force,
-          );
+          const switched = await this.#switchSlotCoreLocked(parsed.slotId, session.force, {
+            allowNoOp: false,
+          });
+          session.interruptedTurnCount = switched.interruptedTurnCount;
+          mutatedLive = switched.mutatedLive;
         }
+        session.authChanged = true;
+        session.liveChanged = mutatedLive;
       });
       session.state = "succeeded";
     } catch (error) {
@@ -1428,7 +1534,21 @@ export class CodexAuthController implements HarnessAuthCapability {
     await rm(session.tmpDir, { recursive: true, force: true }).catch(() => undefined);
   }
 
-  async #handleLoginStatus(loginId: string): Promise<HarnessAuthStatus> {
+  #consumeLoginOutcome(login: ActiveCodexLogin): {
+    readonly authChanged: boolean;
+    readonly liveChanged: boolean;
+  } {
+    if (login.state !== "succeeded" || login.outcomeReported) {
+      return { authChanged: false, liveChanged: false };
+    }
+    login.outcomeReported = true;
+    return {
+      authChanged: login.authChanged,
+      liveChanged: login.liveChanged,
+    };
+  }
+
+  async #handleLoginStatus(loginId: string): Promise<CodexAuthHandleOutcome> {
     const login = this.#activeLogin;
     if (login && login.loginId === loginId && login.finalizing) {
       await login.finalizing;
@@ -1437,6 +1557,10 @@ export class CodexAuthController implements HarnessAuthCapability {
       login && login.loginId === loginId ? this.#projectActiveLogin(login) : undefined;
     const interruptedTurnCount =
       login && login.loginId === loginId ? login.interruptedTurnCount : undefined;
+    const { authChanged, liveChanged } =
+      login && login.loginId === loginId
+        ? this.#consumeLoginOutcome(login)
+        : { authChanged: false, liveChanged: false };
     if (
       login &&
       login.loginId === loginId &&
@@ -1444,12 +1568,13 @@ export class CodexAuthController implements HarnessAuthCapability {
     ) {
       this.#activeLogin = undefined;
     }
-    return this.#store.withLock(() =>
+    const status = await this.#store.withLock(() =>
       this.#buildStatusLocked({
         ...(activeLoginSnapshot ? { activeLoginOverride: activeLoginSnapshot } : {}),
         ...(interruptedTurnCount !== undefined ? { interruptedTurnCount } : {}),
       }),
     );
+    return { status, authChanged, liveChanged };
   }
 
   async #handleLoginCancel(loginId: string): Promise<HarnessAuthStatus> {

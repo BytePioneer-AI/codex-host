@@ -2377,6 +2377,22 @@
     height: 32px;
     opacity: 1;
   }
+
+  .settings-account-group__count-btn {
+    position: relative;
+  }
+
+  .settings-account-group__count-btn::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    min-width: 44px;
+    min-height: 44px;
+    width: 100%;
+    height: 100%;
+    transform: translate(-50%, -50%);
+  }
 }
 
 @keyframes accounts-popover-in {
@@ -2422,7 +2438,9 @@
   .settings-account-switcher,
   .settings-account-switch-btn,
   .settings-account-remove-btn,
-  .settings-account-add-btn {
+  .settings-account-add-btn,
+  .settings-account-group__count-btn,
+  .settings-account-group__chevron {
     transition: none;
   }
 }

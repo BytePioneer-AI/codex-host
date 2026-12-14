@@ -679,9 +679,10 @@ export function createAccountsSettingsPage(
         usageRefreshTokens.clear();
         expandedResetAccounts.clear();
         if (options?.onCodexLiveAccountMutated) {
-          loadMessage = loadMessage
-            ? `${loadMessage} ${messages.harnessAuth.codexReloadingWindow}`
-            : messages.harnessAuth.codexReloadingWindow;
+          loadMessage =
+            loadMessage && loadMessageTone === "info"
+              ? `${loadMessage} ${messages.harnessAuth.codexReloadingWindow}`
+              : messages.harnessAuth.codexReloadingWindow;
           loadMessageTone = "info";
           options.onCodexLiveAccountMutated();
         }
@@ -707,7 +708,27 @@ export function createAccountsSettingsPage(
         render();
         try {
           const next = await activeClient.harnessAuth(params);
-          if (context.signal.aborted) return;
+          let codexLiveMutated = false;
+          if (harnessId === CODEX_HARNESS_ID && !next.error) {
+            const prevActiveId = prevStatus?.activeAccountId ?? null;
+            const prevAuthenticated = prevStatus?.authenticated ?? false;
+            const nextActiveId = next.activeAccountId ?? null;
+            const nextAuthenticated = next.authenticated;
+            const liveChanged =
+              nextAuthenticated !== prevAuthenticated || nextActiveId !== prevActiveId;
+            const isActiveSwitch = params.action === "switchAccount" && liveChanged;
+            const isActiveLogout =
+              params.action === "logout" &&
+              (!params.accountId || params.accountId === prevActiveId) &&
+              liveChanged;
+            codexLiveMutated = isActiveSwitch || isActiveLogout;
+          }
+          if (context.signal.aborted) {
+            if (codexLiveMutated) {
+              options?.onCodexLiveAccountMutated?.();
+            }
+            return;
+          }
           bumpAuthGeneration(harnessId);
           authByHarness.set(harnessId, next);
           writeHarnessAuthCachedStatus(document, "local", harnessId, next, false);
@@ -739,18 +760,7 @@ export function createAccountsSettingsPage(
             }
           }
           if (harnessId === CODEX_HARNESS_ID) {
-            const prevActiveId = prevStatus?.activeAccountId ?? null;
-            const prevAuthenticated = prevStatus?.authenticated ?? false;
-            const nextActiveId = next.activeAccountId ?? null;
-            const nextAuthenticated = next.authenticated;
-            const liveChanged =
-              nextAuthenticated !== prevAuthenticated || nextActiveId !== prevActiveId;
-            const isActiveSwitch = params.action === "switchAccount" && liveChanged;
-            const isActiveLogout =
-              params.action === "logout" &&
-              (!params.accountId || params.accountId === prevActiveId) &&
-              liveChanged;
-            if (!next.error && (isActiveSwitch || isActiveLogout)) {
+            if (codexLiveMutated) {
               notifyCodexLiveAccountMutated();
             }
           } else {

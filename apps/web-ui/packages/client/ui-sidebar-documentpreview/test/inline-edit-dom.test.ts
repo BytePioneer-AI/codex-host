@@ -38,6 +38,16 @@ async function flushMicrotasks(): Promise<void> {
   });
 }
 
+async function waitForSelector<T extends Element>(root: ParentNode, selector: string): Promise<T> {
+  let found: T | null = null;
+  await vi.waitFor(async () => {
+    await flushMicrotasks();
+    found = root.querySelector<T>(selector);
+    expect(found).not.toBeNull();
+  });
+  return found!;
+}
+
 describe("Inline edit & TOC DOM regressions", () => {
   let host: HTMLDivElement;
   let root: Root | null = null;
@@ -182,13 +192,13 @@ describe("Inline edit & TOC DOM regressions", () => {
     await act(async () => {
       editTab?.click();
     });
-    await flushMicrotasks();
-
+    const textarea = await waitForSelector<HTMLTextAreaElement>(
+      host,
+      "[data-inline-editor-textarea]",
+    );
     // Must fetch exact bytes via readAllBytes rather than reusing cutPage preview text.
     expect(readAllBytes).toHaveBeenCalledTimes(1);
-    const textarea = host.querySelector<HTMLTextAreaElement>("[data-inline-editor-textarea]");
-    expect(textarea).not.toBeNull();
-    expect(textarea?.value).toBe("\uFEFFalpha\nbeta\n");
+    expect(textarea.value).toBe("\uFEFFalpha\nbeta\n");
 
     // Edit draft inside textarea.
     await act(async () => {
@@ -367,9 +377,10 @@ describe("Inline edit & TOC DOM regressions", () => {
     await act(async () => {
       editTab?.click();
     });
-    await flushMicrotasks();
-
-    const textarea = host.querySelector<HTMLTextAreaElement>("[data-inline-editor-textarea]")!;
+    const textarea = await waitForSelector<HTMLTextAreaElement>(
+      host,
+      "[data-inline-editor-textarea]",
+    );
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
       setter?.call(textarea, "local edit\n");
@@ -674,9 +685,10 @@ describe("Inline edit & TOC DOM regressions", () => {
     await act(async () => {
       host.querySelector<HTMLButtonElement>('[role="tab"]:nth-of-type(2)')?.click();
     });
-    await flushMicrotasks();
-
-    const textarea = host.querySelector<HTMLTextAreaElement>("[data-inline-editor-textarea]")!;
+    const textarea = await waitForSelector<HTMLTextAreaElement>(
+      host,
+      "[data-inline-editor-textarea]",
+    );
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
       setter?.call(textarea, "my local edit\n");
@@ -685,12 +697,14 @@ describe("Inline edit & TOC DOM regressions", () => {
     await act(async () => {
       host.querySelector<HTMLButtonElement>("[data-textpreview-save]")?.click();
     });
-    await flushMicrotasks();
-
-    const reloadBtn = host.querySelector<HTMLButtonElement>("[data-textpreview-conflict-reload]")!;
-    const overwriteBtn = host.querySelector<HTMLButtonElement>(
+    const reloadBtn = await waitForSelector<HTMLButtonElement>(
+      host,
+      "[data-textpreview-conflict-reload]",
+    );
+    const overwriteBtn = await waitForSelector<HTMLButtonElement>(
+      host,
       "[data-textpreview-conflict-overwrite]",
-    )!;
+    );
     expect(reloadBtn.disabled).toBe(false);
     expect(overwriteBtn.disabled).toBe(false);
 
@@ -762,7 +776,10 @@ describe("Inline edit & TOC DOM regressions", () => {
     await flushMicrotasks();
 
     // User types and saves v3 before the background v2 load resolves.
-    const editorB = host.querySelector<HTMLTextAreaElement>("[data-inline-editor-textarea]")!;
+    const editorB = await waitForSelector<HTMLTextAreaElement>(
+      host,
+      "[data-inline-editor-textarea]",
+    );
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
       setter?.call(editorB, "saved v3\n");
@@ -900,12 +917,10 @@ describe("Inline edit & TOC DOM regressions", () => {
       await act(async () => {
         host.querySelector<HTMLButtonElement>('[role="tab"]:nth-of-type(2)')?.click();
       });
-      await flushMicrotasks();
-
-      const textareaBefore = host.querySelector<HTMLTextAreaElement>(
+      const textareaBefore = await waitForSelector<HTMLTextAreaElement>(
+        host,
         "[data-inline-editor-textarea]",
-      )!;
-      expect(textareaBefore).not.toBeNull();
+      );
       textareaBefore.scrollTop = 120;
       textareaBefore.setSelectionRange(2, 7);
 

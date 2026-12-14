@@ -726,12 +726,12 @@ function contextLinesToSplitRows(lines: readonly DiffLine[]): SplitDiffRow[] {
 }
 
 function formatScopeLabel(
-  scope: "staged" | "unstaged" | "commit",
+  scope: "staged" | "unstaged" | "commit" | "head",
   commitSha: string | undefined,
   labels: GitDiffViewLabels,
 ): string {
   if (scope === "staged") return labels.scopeStaged;
-  if (scope === "unstaged") return labels.scopeUnstaged;
+  if (scope === "unstaged" || scope === "head") return labels.scopeUnstaged;
   return commitSha ? `${labels.scopeCommit} ${commitSha.slice(0, 7)}` : labels.scopeCommit;
 }
 

@@ -334,6 +334,8 @@ interface ActiveTurn {
   cancellation: "none" | "requesting" | "accepted" | "abandoned";
   cancellationTimeout: NodeJS.Timeout | null;
   abortPromise: Promise<void> | null;
+  /** Resolves or rejects only after the terminal get_state confirms this Turn. */
+  settled: Promise<PiTurnResult> | null;
 }
 
 function nativeMessageIdentity(active: ActiveTurn): { nativeMessageIdentity?: PiMessageIdentity } {
@@ -1361,7 +1363,11 @@ export class PiRpcSession {
   async #rejectPendingSteerUnknown(pending: PendingSteer, reason: string): Promise<void> {
     // An unknown queue cannot be left alive: wait for this owned process to stop before returning,
     // so direct callers get exit, not just a fault. Keep the terminal history when it is readable.
+    const turnSettled = this.#activeTurn?.settled;
     const history = await this.getEntries().catch(() => undefined);
+    // get_entries can finish before the terminal get_state. Closing first would reject the still
+    // running Turn and replace its natural result; let settlement confirm before stopping the process.
+    await turnSettled?.catch(() => undefined);
     if (history) {
       pending.reject(new PiRpcSteerTargetEndedError(history));
       await this.close().catch(() => undefined);
@@ -1411,9 +1417,11 @@ export class PiRpcSession {
         cancellation: "none",
         cancellationTimeout: null,
         abortPromise: null,
+        settled: null,
       };
     });
     const active = this.#activeTurn;
+    if (active) active.settled = settled;
     try {
       this.#drainProgress(onEvent);
       await this.#send("prompt", { message: text });
@@ -1943,6 +1951,7 @@ export class PiRpcSession {
       cancellation: "none",
       cancellationTimeout: null,
       abortPromise: null,
+      settled: null,
     };
     this.#activeTurn = active;
     this.#autonomousLifecycleHandler?.({ type: "started", runId });

@@ -636,6 +636,25 @@ describe("Pi RPC steer", () => {
     },
   );
 
+  it("keeps the completed Turn result when history resolves before terminal state", async () => {
+    const fake = new FakePiProcess();
+    fake.steerOutcome = "no-queue";
+    const rpc = new PiRpcSession(
+      { cwd: process.cwd(), commandTimeoutMs: 2_000, closeTimeoutMs: 500 },
+      { spawn: () => fake as unknown as ChildProcessWithoutNullStreams },
+    );
+    await rpc.start();
+    const running = rpc.runTurn("run the tool", () => undefined);
+    // get_entries answers immediately; the terminal get_state lands after it.
+    fake.stateDelayMs = 100;
+    const failure = await rpc.steer("reply pong").catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(PiRpcSteerTargetEndedError);
+    await expect(running).resolves.toMatchObject({ text: "original answer", cancelled: false });
+    expect(fake.stdin.writable).toBe(false);
+    expect(fake.exitCode).toBe(0);
+    await rpc.close();
+  });
+
   it("closes a late native queue without reporting acceptance or corrupting the completed run", async () => {
     const fake = new FakePiProcess();
     fake.steerReceipt = "after-settled";
@@ -735,6 +754,8 @@ class FakePiProcess extends EventEmitter {
   rejectSteer: string | null = null;
   steerRejectDelayMs = 0;
   entriesError: string | null = null;
+  /** Delay terminal get_state so get_entries can finish first in the unknown-steer cleanup race. */
+  stateDelayMs = 0;
   steerReceipt = "queued";
   /** Simulate Pi's input hooks, skill expansion, or prompt templates changing the queued text. */
   steerTransform: ((text: string) => string) | null = null;
@@ -897,13 +918,18 @@ class FakePiProcess extends EventEmitter {
       this.#respond(command, { steering, followUp: [] });
       return;
     }
-    this.#respond(command, {
+    const state = {
       sessionId: "pi-session",
       sessionFile: null,
       model: { provider: "synthetic", id: "model" },
       thinkingLevel: "off",
       isStreaming: false,
-    });
+    };
+    if (command.type === "get_state" && this.stateDelayMs > 0) {
+      setTimeout(() => this.#respond(command, state), this.stateDelayMs);
+      return;
+    }
+    this.#respond(command, state);
   }
 
   #respond(command: Record<string, unknown>, data?: unknown): void {

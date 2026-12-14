@@ -769,4 +769,143 @@ describe("Host HARNESS_AUTH_METHOD routing", () => {
       await stopFixture(fixture);
     }
   });
+
+  it("broadcasts authChanged for loginSubmit only when activeLogin succeeds or clears, not while waiting", async () => {
+    const fixture = createFixture();
+    let accountLabel = "Before Submit";
+    const inspectAccount = vi.fn(async () => ({
+      label: accountLabel,
+      credits: { usedPercent: 10, periodType: "five_hour" as const },
+    }));
+    const authHandle = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.action === "loginSubmit" && params.input === "waiting-code") {
+        accountLabel = "Should Stay Cached";
+        return {
+          harnessId: harnessIdSchema.parse("pi"),
+          mode: "single-slot",
+          authenticated: false,
+          accounts: [],
+          methods: [],
+          activeLogin: {
+            loginId: params.loginId,
+            methodId: "oauth",
+            primitive: "browser-oauth",
+            state: "waiting",
+          },
+        };
+      }
+      if (params.action === "loginSubmit" && params.input === "succeeded-code") {
+        accountLabel = "After Succeeded Submit";
+        return {
+          harnessId: harnessIdSchema.parse("pi"),
+          mode: "single-slot",
+          authenticated: true,
+          activeAccountId: "slot-1",
+          accounts: [
+            { id: "slot-1", label: "After Succeeded Submit", authKind: "oauth", active: true },
+          ],
+          methods: [],
+          activeLogin: {
+            loginId: params.loginId,
+            methodId: "oauth",
+            primitive: "browser-oauth",
+            state: "succeeded",
+          },
+        };
+      }
+      if (params.action === "loginSubmit" && params.input === "cleared-code") {
+        accountLabel = "After Cleared Submit";
+        return {
+          harnessId: harnessIdSchema.parse("pi"),
+          mode: "single-slot",
+          authenticated: true,
+          activeAccountId: "slot-2",
+          accounts: [
+            { id: "slot-2", label: "After Cleared Submit", authKind: "oauth", active: true },
+          ],
+          methods: [],
+        };
+      }
+      return {
+        harnessId: harnessIdSchema.parse("pi"),
+        mode: "single-slot",
+        authenticated: false,
+        accounts: [],
+        methods: [],
+      };
+    });
+
+    Object.assign(fixture.adapter, {
+      auth: { handle: authHandle },
+      inspectAccount,
+    });
+
+    try {
+      await fixture.ready;
+
+      // Prime account inspection cache.
+      expect(
+        await fixture.host.handleConsoleRequest("codexhost/harness/accounts/inspect", {
+          harnessId: "pi",
+        }),
+      ).toMatchObject({ result: { account: { label: "Before Submit" } } });
+
+      // 1. loginSubmit returning waiting must NOT emit authChanged or invalidate account cache.
+      await fixture.host.handleConsoleRequest(HARNESS_AUTH_METHOD, {
+        harnessId: "pi",
+        action: "loginSubmit",
+        loginId: "login-1",
+        input: "waiting-code",
+      });
+      expect(
+        fixture.collector.messages.filter((m) => m.method === HARNESS_INSPECTION_CHANGED_METHOD),
+      ).toHaveLength(0);
+      expect(
+        await fixture.host.handleConsoleRequest("codexhost/harness/accounts/inspect", {
+          harnessId: "pi",
+        }),
+      ).toMatchObject({ result: { account: { label: "Before Submit" } } });
+
+      // 2. loginSubmit returning succeeded emits authChanged and invalidates account cache.
+      await fixture.host.handleConsoleRequest(HARNESS_AUTH_METHOD, {
+        harnessId: "pi",
+        action: "loginSubmit",
+        loginId: "login-1",
+        input: "succeeded-code",
+      });
+      await fixture.collector.waitFor(
+        (m) =>
+          m.method === HARNESS_INSPECTION_CHANGED_METHOD &&
+          (m.params as { harnessId?: string } | undefined)?.harnessId === "pi",
+      );
+      expect(
+        await fixture.host.handleConsoleRequest("codexhost/harness/accounts/inspect", {
+          harnessId: "pi",
+        }),
+      ).toMatchObject({ result: { account: { label: "After Succeeded Submit" } } });
+
+      // 3. loginSubmit returning no activeLogin also emits authChanged and invalidates account cache.
+      const beforeClearedCount = fixture.collector.messages.filter(
+        (m) => m.method === HARNESS_INSPECTION_CHANGED_METHOD,
+      ).length;
+      await fixture.host.handleConsoleRequest(HARNESS_AUTH_METHOD, {
+        harnessId: "pi",
+        action: "loginSubmit",
+        loginId: "login-2",
+        input: "cleared-code",
+      });
+      await fixture.collector.waitFor(
+        () =>
+          fixture.collector.messages.filter((m) => m.method === HARNESS_INSPECTION_CHANGED_METHOD)
+            .length > beforeClearedCount,
+      );
+      expect(
+        await fixture.host.handleConsoleRequest("codexhost/harness/accounts/inspect", {
+          harnessId: "pi",
+        }),
+      ).toMatchObject({ result: { account: { label: "After Cleared Submit" } } });
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
 });

@@ -79,6 +79,7 @@ interface HarnessAuthCacheEntry {
   status: HarnessAuthStatus | null;
   unavailable: boolean;
   activeLoginId: string | null;
+  submittedLoginId: string | null;
   selectedMethodId: string | null;
   addingAccount: boolean;
   addAsNewSlot: boolean;
@@ -105,6 +106,7 @@ function getAuthCacheEntry(
       status: null,
       unavailable: false,
       activeLoginId: null,
+      submittedLoginId: null,
       selectedMethodId: null,
       addingAccount: false,
       addAsNewSlot: false,
@@ -168,8 +170,12 @@ export function writeHarnessAuthCachedStatus(
   const entry = getAuthCacheEntry(document, hostId, harnessId);
   entry.status = next;
   entry.unavailable = unavailable;
-  entry.activeLoginId =
+  const nextActiveLoginId =
     next?.activeLogin && isLoginPending(next.activeLogin) ? next.activeLogin.loginId : null;
+  entry.activeLoginId = nextActiveLoginId;
+  if (entry.submittedLoginId !== nextActiveLoginId) {
+    entry.submittedLoginId = null;
+  }
 }
 
 function authFingerprint(status: HarnessAuthStatus | null): string {
@@ -327,9 +333,13 @@ export function mountHarnessAuthPanel(
     cache.unavailable = false;
     if (next.activeLogin && isLoginPending(next.activeLogin)) {
       cache.activeLoginId = next.activeLogin.loginId;
+      if (cache.submittedLoginId !== next.activeLogin.loginId) {
+        cache.submittedLoginId = null;
+      }
       cache.addingAccount = false;
     } else {
       cache.activeLoginId = null;
+      cache.submittedLoginId = null;
       callbackExpanded = false;
       callbackDraft = "";
       if (next.activeLogin?.state === "succeeded") {
@@ -345,6 +355,7 @@ export function mountHarnessAuthPanel(
     cache.unavailable = true;
     cache.status = null;
     cache.activeLoginId = null;
+    cache.submittedLoginId = null;
     cache.addingAccount = false;
     cache.addAsNewSlot = false;
     status = null;
@@ -482,6 +493,14 @@ export function mountHarnessAuthPanel(
       if (disposed || signal.aborted || epoch !== stateEpoch) return;
       applyStatus(next);
       transientError = extractStatusError(next);
+      if (params.action === "loginCancel") {
+        cache.submittedLoginId = null;
+      } else if (params.action === "loginSubmit" && !transientError) {
+        callbackDraft = "";
+        if (next.activeLogin && isLoginPending(next.activeLogin)) {
+          cache.submittedLoginId = next.activeLogin.loginId;
+        }
+      }
       if (opts.closeAddPanel && !isLoginPending(next.activeLogin) && !transientError) {
         cache.addingAccount = false;
         cache.addAsNewSlot = false;
@@ -904,6 +923,8 @@ export function mountHarnessAuthPanel(
   };
 
   const renderActiveLogin = (active: HarnessAuthActiveLogin): HTMLElement => {
+    const isSubmitting = busyAction === "submit";
+    const isSubmitted = cache.submittedLoginId === active.loginId;
     const panel = document.createElement("div");
     panel.dataset.harnessAuthPrimitive = active.primitive;
     panel.dataset.harnessAuthLoginId = active.loginId;
@@ -1065,6 +1086,7 @@ export function mountHarnessAuthPanel(
           input.value = callbackDraft;
           input.placeholder = placeholder;
           input.className = `${INPUT_CLASS} flex-1 sm:min-w-[180px]`;
+          input.disabled = busyAction !== null || isSubmitted;
           input.addEventListener("input", () => {
             callbackDraft = input.value;
           });
@@ -1077,14 +1099,17 @@ export function mountHarnessAuthPanel(
           submitBtn.type = "submit";
           submitBtn.dataset.harnessAuthAction = "submit-callback";
           submitBtn.className = PRIMARY_BUTTON_CLASS;
-          submitBtn.disabled = busyAction !== null;
-          submitBtn.textContent = busyAction === "submit" ? messages.submitting : messages.submit;
+          submitBtn.disabled = busyAction !== null || isSubmitted;
+          submitBtn.textContent = isSubmitting
+            ? messages.submitting
+            : isSubmitted
+              ? messages.verifying
+              : messages.submit;
           form.addEventListener("submit", (event) => {
             event.preventDefault();
+            if (busyAction !== null || isSubmitted) return;
             const trimmed = callbackDraft.trim();
             if (!trimmed) return;
-            callbackDraft = "";
-            input.value = "";
             void runMutation(
               { harnessId, action: "loginSubmit", loginId: active.loginId, input: trimmed },
               "submit",
@@ -1115,10 +1140,14 @@ export function mountHarnessAuthPanel(
     }
 
     const waitingRow = document.createElement("div");
+    waitingRow.dataset.harnessAuthWaiting = isSubmitting || isSubmitted ? "verifying" : "waiting";
     waitingRow.className = "flex items-center gap-1.5 text-[11px] leading-4 text-settings-muted";
     const pulse = document.createElement("span");
     pulse.className = "size-1.5 animate-pulse rounded-full bg-settings-focus";
-    waitingRow.append(pulse, messages.waitingConfirmation);
+    waitingRow.append(
+      pulse,
+      isSubmitting || isSubmitted ? messages.verifyingSubmission : messages.waitingConfirmation,
+    );
     panel.append(waitingRow);
 
     return panel;
@@ -1250,6 +1279,7 @@ export function mountHarnessAuthPanel(
       closeBtn.addEventListener("click", () => {
         clearAllDrafts();
         pendingForceMutation = null;
+        cache.submittedLoginId = null;
         cache.addingAccount = false;
         cache.addAsNewSlot = false;
         transientError = null;
@@ -1472,6 +1502,7 @@ export function mountHarnessAuthPanel(
       closeBtn.textContent = messages.cancel;
       closeBtn.addEventListener("click", () => {
         pendingForceMutation = null;
+        cache.submittedLoginId = null;
         cache.addingAccount = false;
         cache.addAsNewSlot = false;
         transientError = null;
@@ -1605,7 +1636,7 @@ export function mountHarnessAuthPanel(
       const input = body.querySelector<HTMLInputElement>(
         'input[data-harness-auth-field="callback-input"]',
       );
-      if (input) {
+      if (input && !input.disabled) {
         input.focus({ preventScroll: true });
         if (restoreCallbackFocus.start !== null && restoreCallbackFocus.end !== null) {
           input.setSelectionRange(restoreCallbackFocus.start, restoreCallbackFocus.end);
@@ -1849,8 +1880,12 @@ export function mountHarnessAuthAccountsSection(
           entry.unavailable = false;
           if (next.activeLogin && isLoginPending(next.activeLogin)) {
             entry.activeLoginId = next.activeLogin.loginId;
+            if (entry.submittedLoginId !== next.activeLogin.loginId) {
+              entry.submittedLoginId = null;
+            }
           } else {
             entry.activeLoginId = null;
+            entry.submittedLoginId = null;
           }
           if (!supported.has(candidate.id)) changed = true;
           supported.set(candidate.id, next);
@@ -1860,6 +1895,7 @@ export function mountHarnessAuthAccountsSection(
             entry.unavailable = true;
             entry.status = null;
             entry.activeLoginId = null;
+            entry.submittedLoginId = null;
             if (supported.delete(candidate.id)) changed = true;
           }
         }

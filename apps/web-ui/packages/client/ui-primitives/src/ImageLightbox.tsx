@@ -101,9 +101,10 @@ export function ImageLightbox({
   useBackDismiss(closeRef, true, onClose);
 
   useEffect(() => {
+    // Keep the gesture state when a thumbnail is replaced by the original image.
     if (viewRef.current && imageRef.current)
       return bindTouchZoom(viewRef.current, imageRef.current);
-  }, [src]);
+  }, []);
 
   useEffect(() => {
     restoreRef.current =

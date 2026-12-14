@@ -6476,4 +6476,153 @@ describe("native session titles", () => {
       events(outputs).filter((event) => event.type === "session.title.changed").length,
     ).toBeLessThanOrEqual(1);
   });
+  it.each(["immediate", "delayed"] as const)(
+    "discovers live invoke_subagent native identity from SQLite (%s commit) when ACP omits rawOutput",
+    async (timing) => {
+      const home = await homeFixture();
+      const parentId = randomUUID();
+      const childId = randomUUID();
+      const toolCallId = "call_17202114470638498018";
+      const nativeOutput = `Created the following subagent:\n{\n  "conversationId": "${childId}"\n}\nThe subagent will send you a message when it has completed its task.`;
+      const genericStepPayload = Buffer.concat([
+        bytes(5, bytes(4, textField(1, toolCallId))),
+        bytes(140, bytes(2, textField(1, nativeOutput))),
+      ]);
+
+      const parentDb = await createNativeHistoryDatabase(home, parentId);
+      try {
+        userStep(parentDb, 0, "Inspect repo with subagent");
+      } finally {
+        parentDb.close();
+      }
+
+      const summariesPath = path.join(
+        home,
+        ".gemini",
+        "antigravity-cli",
+        "conversation_summaries.db",
+      );
+      const summaryDb = new DatabaseSync(summariesPath);
+      try {
+        summaryDb.exec(
+          "CREATE TABLE IF NOT EXISTS conversation_summaries (conversation_id TEXT PRIMARY KEY, parent_conversation_id TEXT, status TEXT)",
+        );
+        summaryDb
+          .prepare("INSERT OR REPLACE INTO conversation_summaries VALUES (?, ?, ?)")
+          .run(childId, parentId, "CASCADE_RUN_STATUS_RUNNING");
+      } finally {
+        summaryDb.close();
+      }
+      const childTranscriptPath = path.join(
+        home,
+        ".gemini",
+        "antigravity-cli",
+        "brain",
+        childId,
+        ".system_generated",
+        "logs",
+        "transcript.jsonl",
+      );
+      await mkdir(path.dirname(childTranscriptPath), { recursive: true });
+      await writeFile(
+        childTranscriptPath,
+        `${JSON.stringify({ step_index: 0, source: "USER", type: "USER_INPUT", status: "DONE", content: "Audit" })}\n`,
+      );
+
+      const { adapter, transports } = fixture({
+        environment: { HOME: home, USERPROFILE: home },
+        subagentObservationTimeoutMs: 5_000,
+      });
+      const { session, outputs } = await sessionOf(
+        await adapter.open({ kind: "resume", cwd: home, nativeRef: ref(parentId) }),
+      );
+      try {
+        const transport = await start(session, transports);
+        const writeGenericStep = () => {
+          const liveDb = new DatabaseSync(
+            nativeBoundaries.nativeConversationDbPath(parentId, home),
+          );
+          try {
+            liveDb
+              .prepare("INSERT INTO steps VALUES (?, ?, ?, ?)")
+              .run(1, 132, 3, genericStepPayload);
+          } finally {
+            liveDb.close();
+          }
+        };
+        transport.handler?.onEvent({
+          type: "tool.call",
+          toolCallId,
+          name: "invoke_subagent",
+          args: {
+            Model: "flash",
+            Role: "C1 Diff Auditor",
+            TypeName: "research",
+            Prompt: "Audit uncommitted changes.",
+          },
+        });
+        if (timing === "immediate") writeGenericStep();
+        transport.handler?.onEvent({
+          type: "tool.update",
+          toolCallId,
+          status: "completed",
+        });
+        if (timing === "delayed") writeGenericStep();
+
+        await vi.waitFor(() => {
+          expect(events(outputs)).toContainEqual(
+            expect.objectContaining({
+              type: "item.completed",
+              snapshot: expect.objectContaining({
+                item: expect.objectContaining({
+                  type: "subagentDelegation",
+                  subagents: [
+                    expect.objectContaining({
+                      subagentId: childId,
+                      nativeSubagentId: childId,
+                      description: "C1 Diff Auditor",
+                      role: "research",
+                      model: "flash",
+                      background: true,
+                      status: "running",
+                    }),
+                  ],
+                }),
+              }),
+            }),
+          );
+        });
+
+        // Finish the child while the parent turn is still open and verify live completion tracking.
+        const doneDb = new DatabaseSync(summariesPath);
+        try {
+          doneDb
+            .prepare(
+              "UPDATE conversation_summaries SET status = 'CASCADE_RUN_STATUS_IDLE' WHERE conversation_id = ?",
+            )
+            .run(childId);
+        } finally {
+          doneDb.close();
+        }
+        await writeFile(
+          childTranscriptPath,
+          `${JSON.stringify({ step_index: 0, source: "USER", type: "USER_INPUT", status: "DONE", content: "Audit" })}\n${JSON.stringify({ step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "Audit finished" })}\n`,
+        );
+
+        await vi.waitFor(() => {
+          expect(events(outputs)).toContainEqual({
+            type: "subagent.state.changed",
+            nativeSubagentId: childId,
+            status: "completed",
+            resultSummary: "Audit finished",
+          });
+        });
+
+        transport.result.resolve({ stopReason: "end_turn" });
+        await completed(outputs);
+      } finally {
+        await session.close();
+      }
+    },
+  );
 });

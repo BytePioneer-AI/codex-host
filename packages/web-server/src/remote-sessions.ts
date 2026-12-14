@@ -4457,11 +4457,12 @@ export class RemoteSessions {
     if (!draft.target.hostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX)) {
       throw new RpcError("command/unavailable", "Commands are unavailable for this remote host.");
     }
-    if (draft.selection?.provider !== "codex") {
+    const harnessId = draft.selection?.provider;
+    if (!harnessId) {
       return { commands: [] };
     }
     const peerSource = this.requireOnlinePeerSource(draft.target.hostId);
-    return peerSource.inspectHarnessCommands("codex", draft.target.cwd);
+    return peerSource.inspectHarnessCommands(harnessId, draft.target.cwd);
   }
   private async peerCommandThread(id: string, hostId: string): Promise<PeerThreadSource> {
     let source = this.requireOnlinePeerSource(hostId);

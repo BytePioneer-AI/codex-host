@@ -7,7 +7,10 @@ import {
   formatDelegationMentionLink,
   harnessCommandMentionPath,
   harnessCommandReferences,
+  parseDelegationMentionFooter,
+  restoreDelegationMentionCarriers,
   restoreHarnessCommandMentions,
+  stripDelegationMentionFooter,
   stripDelegationMentions,
 } from "../src/index.js";
 
@@ -108,6 +111,60 @@ describe("delegation mention carrier", () => {
       "[@bad](subagent://codexhost-remote/local>)",
     ]) {
       expect(stripDelegationMentions(invalid)).toEqual({ text: invalid, mentions: [] });
+    }
+  });
+
+  it("parses, strips, and restores local, Role, remote, and mixed delegation footers", () => {
+    const localFooter =
+      "[codexhost delegation] The user mentioned @Codex (Harness `codex`). Use the codexhost-delegation skill to delegate this request to that Harness with `delegate start --harness <id>` through the executable in CODEXHOST_CLI_PATH, instead of doing the task yourself.";
+    const cjkPrompt = `你叫@Codex 审查一下 没问题就执行\n\n${localFooter}`;
+    expect(parseDelegationMentionFooter(cjkPrompt)).toEqual({
+      request: "你叫@Codex 审查一下 没问题就执行",
+      mentions: [{ harnessId: "codex", label: "Codex" }],
+    });
+    expect(stripDelegationMentionFooter(cjkPrompt)).toBe("你叫@Codex 审查一下 没问题就执行");
+    expect(restoreDelegationMentionCarriers(cjkPrompt)).toBe(
+      "你叫[@Codex](subagent://codexhost.codex) 审查一下 没问题就执行",
+    );
+
+    const mixedFooter = [
+      "[codexhost delegation] The user mentioned @代码审查员 (Role `reviewer`: 严格审查 (安全, 性能)), @Mac Studio · Pi (remote Host `remote-peer:studio`, Harness `pi`), @Mac Studio (remote Host `remote-peer:studio`, Harness unspecified), @Claude Code (Harness `claude-code`).",
+      "Use the codexhost-delegation skill to delegate this request to each mentioned target through the executable in CODEXHOST_CLI_PATH, instead of doing the task yourself.",
+      "For Role targets, run `delegate start --role reviewer`, respecting the user's requested order and dependencies.",
+      "For remote targets with a Harness, run `delegate start --host <hostId> --harness <id> --cwd <remote-path>` (use `project list --host <hostId>` first if the user did not specify a remote path).",
+      "For remote targets without a specified Harness, inspect available Harnesses with `harness list --host <hostId>` to choose an appropriate Harness, then run `delegate start --host <hostId> --harness <id> --cwd <remote-path>` (use `project list --host <hostId>` first if the user did not specify a remote path).",
+      "For local targets, run `delegate start --harness <id>`.",
+    ].join(" ");
+    const mixedPrompt = `先让@代码审查员 看，再叫 @Mac Studio · Pi 和 @Mac Studio 与 @Claude Code（忽略 user@Claude Code 和 @CodexHost）\n\n${mixedFooter}`;
+    expect(parseDelegationMentionFooter(mixedPrompt)?.mentions).toEqual([
+      { roleSlug: "reviewer", label: "代码审查员" },
+      { hostId: "remote-peer:studio", harnessId: "pi", label: "Mac Studio · Pi" },
+      { hostId: "remote-peer:studio", label: "Mac Studio" },
+      { harnessId: "claude-code", label: "Claude Code" },
+    ]);
+    expect(restoreDelegationMentionCarriers(mixedPrompt)).toBe(
+      "先让[@代码审查员](subagent://codexhost-role/reviewer) 看，再叫 [@Mac Studio · Pi](subagent://codexhost-remote/remote-peer%3Astudio/pi) 和 [@Mac Studio](subagent://codexhost-remote/remote-peer%3Astudio) 与 [@Claude Code](subagent://codexhost.claude-code)（忽略 user@Claude Code 和 @CodexHost）",
+    );
+
+    // Ambiguous duplicate labels strip the footer without guessing which target an inline @Label meant.
+    const dupFooter = [
+      "[codexhost delegation] The user mentioned @Reviewer (Role `reviewer`), @Reviewer (Harness `codex`).",
+      "Use the codexhost-delegation skill to delegate this request to each mentioned target through the executable in CODEXHOST_CLI_PATH, instead of doing the task yourself.",
+      "For Role targets, run `delegate start --role reviewer`, respecting the user's requested order and dependencies.",
+      "For local targets, run `delegate start --harness <id>`.",
+    ].join(" ");
+    expect(restoreDelegationMentionCarriers(`Ask @Reviewer\n\n${dupFooter}`)).toBe("Ask @Reviewer");
+
+    // Quoted prose, missing inline @Label, malformed tails, or future flags stay untouched.
+    for (const untouched of [
+      `Explain this footer:\n\n${localFooter}\nTrailing note`,
+      `No inline mention here\n\n${localFooter}`,
+      localFooter,
+      `你叫@Codex\n\n[codexhost delegation] The user mentioned @Codex (Harness \`codex\`, Model \`gpt-5\`). Use the codexhost-delegation skill to delegate this request to that Harness with \`delegate start --harness <id>\` through the executable in CODEXHOST_CLI_PATH, instead of doing the task yourself.`,
+    ]) {
+      expect(parseDelegationMentionFooter(untouched)).toBeNull();
+      expect(stripDelegationMentionFooter(untouched)).toBe(untouched);
+      expect(restoreDelegationMentionCarriers(untouched)).toBe(untouched);
     }
   });
 });

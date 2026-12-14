@@ -264,7 +264,7 @@ export function apply(ctx: Context): void {
             !isRemoteSession &&
             ctx.sessions.subagentAddress(sessionId) === undefined;
           const openSessionById = (targetSessionId: string): void => {
-            ctx.uiWorkspace.openSession(targetSessionId as SessionId, undefined, true);
+            ctx.uiWorkspace.openSession(targetSessionId as SessionId);
           };
           return {
             connection: ctx.get("connection") as ConnectionHandle,

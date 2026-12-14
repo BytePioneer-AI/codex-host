@@ -346,13 +346,20 @@
 
 .resetCreditsFooter {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  flex-direction: column;
   gap: 8px;
   margin-top: 11px;
   padding-top: 10px;
   border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent);
   font-size: 12px;
+}
+
+.resetCreditsHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
 }
 
 .resetCreditsLeft {
@@ -400,6 +407,142 @@
   color: color-mix(in srgb, var(--reset-credits-color) 86%, currentColor);
   background: color-mix(in srgb, var(--reset-credits-color) 16%, transparent);
   border: 1px solid color-mix(in srgb, var(--reset-credits-color) 28%, transparent);
+}
+
+.resetCreditsUseButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 10px;
+  border-radius: var(--dsw-radius-md, 8px);
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  color: var(--dsw-alias-label-primary, currentColor);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.3;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.resetCreditsUseButton:hover:not(:disabled) {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  border-color: color-mix(in srgb, currentColor 28%, transparent);
+}
+
+.resetCreditsUseButton:focus-visible,
+.resetCreditsCancelButton:focus-visible,
+.resetCreditsConfirmButton:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.resetCreditsUseButton:disabled,
+.resetCreditsCancelButton:disabled,
+.resetCreditsConfirmButton:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+.resetCreditsConfirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--dsw-radius-md, 8px);
+  border: 1px solid color-mix(in srgb, #c9a227 36%, transparent);
+  background: color-mix(in srgb, #c9a227 10%, transparent);
+}
+
+.resetCreditsConfirmText {
+  margin: 0;
+  color: var(--dsw-alias-label-primary, currentColor);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.resetCreditsConfirmActions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.resetCreditsCancelButton,
+.resetCreditsConfirmButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: var(--dsw-radius-sm, 6px);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.resetCreditsCancelButton {
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, currentColor);
+}
+
+.resetCreditsCancelButton:hover:not(:disabled) {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.resetCreditsConfirmButton {
+  border: 1px solid transparent;
+  background: var(--dsw-alias-label-primary, currentColor);
+  color: var(--dsw-alias-label-primary-foreground, var(--dsw-alias-bg-base));
+}
+
+.resetCreditsConfirmButton:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.resetCreditsFeedback {
+  margin-top: 8px;
+  padding: 6px 9px;
+  border-radius: var(--dsw-radius-sm, 6px);
+  font-size: 11.5px;
+  line-height: 1.4;
+  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  color: var(--dsw-alias-label-primary, currentColor);
+}
+
+.resetCreditsFeedback[data-tone="success"] {
+  border-color: color-mix(in srgb, #3d9a64 34%, transparent);
+  background: color-mix(in srgb, #3d9a64 12%, transparent);
+}
+
+.resetCreditsFeedback[data-tone="warning"] {
+  border-color: color-mix(in srgb, #c9a227 36%, transparent);
+  background: color-mix(in srgb, #c9a227 12%, transparent);
+}
+
+.resetCreditsFeedback[data-tone="error"] {
+  border-color: color-mix(in srgb, #c45c4a 38%, transparent);
+  background: color-mix(in srgb, #c45c4a 12%, transparent);
+}
+
+@media (pointer: coarse) {
+  .resetCreditsUseButton,
+  .resetCreditsCancelButton,
+  .resetCreditsConfirmButton {
+    min-height: 44px;
+  }
 }
 
 @media (max-width: 640px) {

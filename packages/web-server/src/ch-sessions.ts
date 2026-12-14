@@ -1713,7 +1713,7 @@ export class ChSessions {
               inspection.capabilities.history.rollbackLastTurn &&
               !view.thread.parentThreadId &&
               view.thread.canAcceptDirectInput !== false &&
-              editedNativeInput(target.input, "")
+              editedNativeInput(target.input, "", target.turnId)
                 ? target.seq
                 : null,
           });
@@ -2484,25 +2484,33 @@ export class ChSessions {
           !(error instanceof RpcError) ||
           error.code !== "host/rejected" ||
           !("hostCode" in error.details) ||
-          error.details.hostCode !== -32600 ||
-          error.message !== `no rollout found for thread id ${id}`
+          error.details.hostCode !== -32600
         )
           throw error;
-        // Drain older catalog merges before the final, native-only confirmation.
-        await this.refreshing?.catch(() => undefined);
-        if (this.archiveOperations.get(id) !== operation) throw error;
-        const confirmation = await this.host
-          .request(THREAD_ARCHIVE_CONFIRM_METHOD, { threadId: id })
-          .then((value) => threadArchiveConfirmResultSchema.safeParse(value))
-          .catch(() => undefined);
-        if (
-          !confirmation?.success ||
-          !confirmation.data.confirmed ||
-          this.archiveOperations.get(id) !== operation
-        )
-          throw error;
-        this.updateArchive(id, true);
-        return "archived";
+        if (error.message === `no rollout found for thread id ${id}`) {
+          // Drain older catalog merges before the final, native-only confirmation.
+          await this.refreshing?.catch(() => undefined);
+          if (this.archiveOperations.get(id) !== operation) throw error;
+          const confirmation = await this.host
+            .request(THREAD_ARCHIVE_CONFIRM_METHOD, { threadId: id })
+            .then((value) => threadArchiveConfirmResultSchema.safeParse(value))
+            .catch(() => undefined);
+          if (
+            !confirmation?.success ||
+            !confirmation.data.confirmed ||
+            this.archiveOperations.get(id) !== operation
+          )
+            throw error;
+          this.updateArchive(id, true);
+          return "archived";
+        }
+        if (error.message !== `thread not loaded: ${id}`) throw error;
+        // The Host owns this Thread but cannot load it, so the row may be stale. Archive
+        // counts as "nothing to archive" only when read-only probes agree the Thread is
+        // gone from every catalog branch; anything unconfirmed keeps surfacing the rejection.
+        if (!(await this.confirmedVanishedRow(id, operation))) throw error;
+        this.forgetDeleted(id);
+        return "deleted";
       }
       if (
         archived &&
@@ -2524,6 +2532,77 @@ export class ChSessions {
       return archived && !this.threads.hasHarness(id) ? "deleted" : "superseded";
     } finally {
       if (this.archiveOperations.get(id) === operation) this.archiveOperations.delete(id);
+    }
+  }
+
+  /**
+   * Read-only absence check for a `thread not loaded` archive rejection: the Host must reject
+   * the read with that same shape and both official catalog branches must be scanned to their
+   * end without listing the Thread before a stale row may be forgotten. A successful read, a
+   * partial scan, or any other failure keeps the row.
+   */
+  private async confirmedVanishedRow(id: string, operation: symbol): Promise<boolean> {
+    const absent = await this.host
+      .request("thread/read", { threadId: id, includeTurns: false })
+      .then(
+        () => false,
+        (error: unknown) =>
+          error instanceof RpcError &&
+          error.code === "host/rejected" &&
+          "hostCode" in error.details &&
+          error.details.hostCode === -32600 &&
+          error.message === `thread not loaded: ${id}`,
+      );
+    if (!absent || this.archiveOperations.get(id) !== operation) return false;
+    // Drain older catalog merges, then re-check the operation identity before concluding.
+    await this.refreshing?.catch(() => undefined);
+    if (this.archiveOperations.get(id) !== operation) return false;
+    try {
+      const listed = await this.catalogBeyondFirstPageLists(id);
+      // The scan is unbounded, so the operation identity is checked again after the last wait.
+      return !listed && this.archiveOperations.get(id) === operation;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Full scan of both official catalog branches; absence only holds once neither branch lists
+   * the Thread. Repeated cursors and incomplete scans fail closed (like archive IDs in the
+   * thread tree).
+   */
+  private async catalogBeyondFirstPageLists(id: string): Promise<boolean> {
+    const seen: { live: Set<string>; archived: Set<string> } = {
+      live: new Set(),
+      archived: new Set(),
+    };
+    let cursors: { live: string | null; archived: string | null } | undefined;
+    for (;;) {
+      const params =
+        cursors === undefined
+          ? { includeArchived: true }
+          : {
+              includeArchived: true,
+              officialCursor: { live: cursors.live, archived: cursors.archived },
+            };
+      const page = await this.host.request<{
+        threads: Array<{ id: unknown }>;
+        officialCursor?: { live: string | null; archived?: string | null };
+      }>("codexhost/thread/catalog/read", params);
+      if (page.threads.some((row) => row.id === id)) return true;
+      if (page.officialCursor === undefined)
+        throw new RpcError("host/catalog-invalid", "Host catalog cursor is missing.");
+      const live = page.officialCursor.live ?? null;
+      const archived = page.officialCursor.archived ?? null;
+      for (const branch of ["live", "archived"] as const) {
+        const next = branch === "live" ? live : archived;
+        if (next == null) continue;
+        if (seen[branch].has(next))
+          throw new RpcError("host/catalog-invalid", "Host catalog cursor did not advance.");
+        seen[branch].add(next);
+      }
+      cursors = { live, archived };
+      if (live === null && archived === null) return false;
     }
   }
 
@@ -4140,11 +4219,13 @@ export class ChSessions {
     rpc.register("codexhost/threadCommands", (args) => {
       const { sessionId } = requestOf<{ sessionId: string }>(args);
       const draft = this.drafts.get(sessionId);
-      // Only official Codex lists a draft's Skills; other Harnesses use the Skill Library.
-      if (draft && !draft.canonicalId && draft.selection.provider === "codex") {
+      if (draft && !draft.canonicalId) {
+        const harnessId = draft.selection.provider;
+        if (!harnessId)
+          throw new RpcError("command/unavailable", "Select an Agent before inspecting commands.");
         if (this.closed || !this.hostOnline)
           throw new RpcError("host/offline", "The Host is disconnected.");
-        return native.inspectDraft("codex", draft.cwd);
+        return native.inspectDraft(harnessId, draft.cwd);
       }
       return native.inspect(sessionId);
     });

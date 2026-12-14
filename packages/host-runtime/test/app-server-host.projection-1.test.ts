@@ -779,6 +779,104 @@ describe("AppServerHost HarnessAdapter projection", () => {
     await stopFixture(fixture);
   });
 
+  it("emits related-threads-changed when snapshot alignment retroactively materializes a subagent", async () => {
+    const adapter = Object.assign(new FakeHarnessAdapter(harnessIdSchema.parse("pi")), {
+      subagents: { readSnapshot: async () => ({ ok: true as const, value: { turns: [] } }) },
+    });
+    const fixture = createFixture({
+      externalAdapters: new Map([["pi", adapter]]) as ReadonlyMap<
+        ExternalHarnessId,
+        FakeHarnessAdapter
+      >,
+    });
+    const relatedEvents: Array<{ parentId?: string; kind?: string; childId?: string }> = [];
+    const unsubscribe = fixture.host.clientEvents.subscribe((event) => {
+      if (event.type === "related-threads-changed") {
+        relatedEvents.push({
+          parentId: event.parentId,
+          kind: event.kind,
+          childId: event.childId,
+        });
+      }
+    });
+    try {
+      const threadId = await startPiThread(fixture);
+      const turnId = await startPiTurn(fixture, threadId);
+      const session = adapter.sessions[0];
+      if (!session) throw new Error("Fake Session was not opened");
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/started", turnId));
+      // Simulate a live spawn that omitted nativeSubagentId, followed by history replay that has it.
+      const nativeSessionId = session.initialState.nativeRef?.nativeSessionId;
+      if (!nativeSessionId) throw new Error("Missing native session ID");
+      vi.spyOn(session, "readSnapshot").mockResolvedValue({
+        ok: true,
+        value: {
+          turns: [
+            {
+              nativeTurnRef: {
+                harnessId: harnessIdSchema.parse("pi"),
+                nativeSessionId,
+                nativeTurnKey: "retro-turn-1",
+                formatVersion: 1,
+              },
+              input: [{ type: "text", text: "Run child" }],
+              items: [
+                {
+                  item: {
+                    type: "subagentDelegation",
+                    itemId: hostItemIdSchema.parse("retro-spawn"),
+                    operation: "spawn",
+                    subagents: [
+                      {
+                        subagentId: "native-retro-child",
+                        nativeSubagentId: "native-retro-child",
+                        description: "Retroactive Child",
+                        role: "research",
+                        background: true,
+                        status: "completed",
+                      },
+                    ],
+                  },
+                  outcome: { status: "succeeded" },
+                },
+              ],
+              outcome: { status: "succeeded" },
+            },
+          ],
+        },
+      });
+      session.succeedTurn();
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
+
+      writeRequest(fixture.desktopInput, {
+        id: 201,
+        method: "thread/read",
+        params: { threadId, includeTurns: true },
+      });
+      await fixture.collector.waitFor((message) => requestId(message, 201));
+
+      expect(relatedEvents).toEqual([
+        {
+          parentId: threadId,
+          kind: "subagent",
+          childId: expect.any(String),
+        },
+      ]);
+
+      // A second read of the same snapshot must not emit a duplicate notification.
+      writeRequest(fixture.desktopInput, {
+        id: 202,
+        method: "thread/read",
+        params: { threadId, includeTurns: true },
+      });
+      await fixture.collector.waitFor((message) => requestId(message, 202));
+      expect(relatedEvents).toHaveLength(1);
+    } finally {
+      unsubscribe();
+      await stopFixture(fixture);
+    }
+  });
+
   it("accepts confirmed graceful EOF shutdown without signaling the exited process", async () => {
     const fixture = createFixture();
     const exited = vi.fn();

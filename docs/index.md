@@ -17,6 +17,7 @@
 | 文档 | 内容与阅读时机 |
 | --- | --- |
 | [`architecture/harness-plugin-runtime.md`](architecture/harness-plugin-runtime.md) | 当前 Cordis 生命周期、动态目录、插件本地化与额度契约、预装发行及安全边界；修改插件系统时首先阅读。 |
+| [`architecture/harness-in-app-auth.md`](architecture/harness-in-app-auth.md) | 外部 Harness 统一站内登录与非反代账号槽位切换：`codexhost/harness/auth`、5 种交互原语、3 种账号模式、Keychain/文件槽位安全约束与 22 个 Harness 覆盖矩阵；修改认证或换号能力时阅读。 |
 | [`architecture/harness-plugin-architecture.md`](architecture/harness-plugin-architecture.md) | 插件化目标架构与未完成迁移方案；规划后续解耦时阅读，接口示例不代表当前 API。 |
 | [`architecture/harness-command-integration.md`](architecture/harness-command-integration.md) | Harness 原生命令的 Adapter、Host、Renderer 边界；新增命令能力时阅读。 |
 | [`architecture/skill-library.md`](architecture/skill-library.md) | Host 统一发现全局与项目 Skill 的目录清单、扫描与刷新、`codexhost/skills/list` 接口，以及 Web/Desktop 以带路径文本引用选用 Skill；修改 Skill 发现或选用时阅读。 |

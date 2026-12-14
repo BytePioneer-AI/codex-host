@@ -16,6 +16,7 @@ import {
   type HarnessThinkingOption,
 } from "@codexhost/shared-contracts";
 import {
+  HermesNativeTurnError,
   HermesTransportError,
   type HermesOpenResult,
   type HermesNativeCommand,
@@ -70,6 +71,8 @@ type Active = {
   toolIds: Set<string>;
   /** The admission this turn submitted; turn events settle only their own admission. */
   admissionId: string | null;
+  submissionId?: string;
+  beforeSubmitAck?: GatewayRecord[];
 };
 
 function question(entry: GatewayRecord, fallbackId: string): HostQuestion {
@@ -576,10 +579,12 @@ export class HermesGatewaySessionTransport implements HermesSessionTransport {
           this.#surfaceGuidance,
           this.#delegationGuidance,
         );
+        active.beforeSubmitAck = [];
+        active.submissionId = `codexhost-turn-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
         const submitted = await this.transport.request("prompt.submit", {
           session_id: this.sessionId,
           text,
-          submission_id: `codexhost-turn-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          submission_id: active.submissionId,
           clarify_batch: true,
           ...(apiText ? { api_text: apiText } : {}),
         });
@@ -590,6 +595,11 @@ export class HermesGatewaySessionTransport implements HermesSessionTransport {
           this.#delegationGuidance = null;
           if (active.admissionId === null && typeof submitted.admission_id === "string")
             active.admissionId = submitted.admission_id;
+          const early = active.beforeSubmitAck;
+          delete active.beforeSubmitAck;
+          for (const event of early)
+            if ((gatewayString(event.admission_id) || null) === active.admissionId)
+              this.#event(event);
         }
       }
     } catch (error) {
@@ -687,8 +697,22 @@ export class HermesGatewaySessionTransport implements HermesSessionTransport {
     // settle this Host turn (its text would surface as the final answer).
     const eventAdmission = gatewayString(event.admission_id);
     const eventType = gatewayString(event.type);
+    const turnOutput = eventType.startsWith("message.") || eventType.startsWith("reasoning.");
+    if (turnOutput && active.beforeSubmitAck) {
+      // The gateway can emit before answering prompt.submit. Keep a bounded
+      // window, preferentially retaining terminal frames over streamed deltas.
+      const early = active.beforeSubmitAck;
+      if (early.length === 32) {
+        const delta = early.findIndex((frame) => frame.type !== "message.complete");
+        if (delta >= 0) early.splice(delta, 1);
+        else if (eventType === "message.complete") early.shift();
+        else return;
+      }
+      early.push(event);
+      return;
+    }
     if (eventAdmission && active.admissionId && eventAdmission !== active.admissionId) {
-      if (eventType.startsWith("message.") || eventType.startsWith("reasoning.")) return;
+      if (turnOutput) return;
     }
     const text = gatewayString(payload.text);
     if (event.type === "message.delta") {
@@ -771,19 +795,33 @@ export class HermesGatewaySessionTransport implements HermesSessionTransport {
       const usage = gatewayRecord(payload.usage);
       const terminalUsage = projectGatewayUsage(usage);
       this.#usage(usage);
+      const persistedTurn = gatewayRecord(payload.persisted_turn);
+      const userRowId = persistedTurn.user_row_id;
+      const completion = {
+        ...(active.submissionId ? { submissionId: active.submissionId } : {}),
+        ...(eventAdmission &&
+        eventAdmission === active.admissionId &&
+        typeof userRowId === "number" &&
+        Number.isSafeInteger(userRowId) &&
+        userRowId > 0
+          ? { persistedTurn: { userRowId, complete: persistedTurn.complete === true } }
+          : {}),
+        ...(terminalUsage ? { usage: terminalUsage } : {}),
+      };
       if (payload.status === "error")
         active.reject(
-          new Error(
+          new HermesNativeTurnError(
             gatewayString(payload.error) ||
               gatewayString(payload.failure_reason) ||
               "Hermes turn failed",
+            completion,
           ),
         );
       else
         active.resolve({
+          ...completion,
           stopReason: payload.status === "interrupted" ? "cancelled" : "end_turn",
           ...(payload.status === "complete" && text.trim() ? { finalAnswerText: text } : {}),
-          ...(terminalUsage ? { usage: terminalUsage } : {}),
         });
     } else if (event.type === "error")
       active.reject(new Error(gatewayString(payload.message) || "Hermes gateway failed"));

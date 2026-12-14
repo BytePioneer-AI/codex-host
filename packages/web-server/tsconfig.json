@@ -24,6 +24,9 @@
       "path": "../shared-contracts/tsconfig.json"
     },
     {
+      "path": "../update-manager/tsconfig.json"
+    },
+    {
       "path": "../../apps/web-ui/packages/host/dsh-web-backend/tsconfig.build.json"
     }
   ],

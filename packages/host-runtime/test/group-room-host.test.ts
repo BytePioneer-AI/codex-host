@@ -66,6 +66,7 @@ import {
   type JsonObject,
 } from "@codexhost/shared-contracts";
 import { afterEach, expect, it, vi } from "vitest";
+import type { HarnessOutput } from "@codexhost/harness-adapter";
 import { DelegationControlError } from "../src/delegation-types.js";
 import {
   delegationWorktreeTarget,
@@ -358,6 +359,157 @@ it("serves mixed member CRUD over the client channel and preserves underlying Th
   });
   expect(await fixture.mappingStore.getThread(pi!.threadId)).toMatchObject({ archived: false });
   expect(events).toContainEqual(expect.objectContaining({ type: "groups-changed", roomId }));
+});
+
+it("releases a never-run room draft on removal and keeps standalone, failed, and run Threads", async () => {
+  const adapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+  // Model an Adapter that reports its identity only on the first submitted Turn.
+  const open = adapter.open.bind(adapter);
+  vi.spyOn(adapter, "open").mockImplementation(async (input) => {
+    const result = await open(input);
+    if (result.ok) {
+      const state = result.value.initialState;
+      Object.defineProperty(result.value, "initialState", {
+        value: { ...state, nativeRef: undefined },
+      });
+      const outputs = result.value.outputs;
+      Object.defineProperty(result.value, "outputs", {
+        value: (async function* (): AsyncGenerator<HarnessOutput> {
+          for await (const output of outputs) {
+            if (output.kind === "event" && output.event.type === "turn.started")
+              yield { kind: "event", event: { type: "session.state.changed", state } };
+            yield output;
+          }
+        })(),
+      });
+    }
+    return result;
+  });
+  const { fixture, call, create, post, started, answer } = await setup({
+    externalAdapters: new Map([["pi", adapter]]),
+  });
+  const {
+    roomId,
+    members: [ran, draft, failed, draft2, draft3],
+  } = await create([
+    { kind: "harness", harnessId: "pi" },
+    { kind: "harness", harnessId: "pi" },
+    { kind: "harness", harnessId: "pi" },
+    { kind: "harness", harnessId: "pi" },
+    { kind: "harness", harnessId: "pi" },
+  ]);
+  expect(await fixture.mappingStore.getThread(draft!.threadId)).toMatchObject({
+    state: "creating",
+    turnMappings: [],
+  });
+  // A user-created standalone draft added to the room stays untouched on removal.
+  const standalone = await startExternalThread(fixture, "codexhost/pi-native", 71);
+  expect(await fixture.mappingStore.getThread(hostThreadIdSchema.parse(standalone))).toMatchObject({
+    state: "creating",
+  });
+  await call(GROUPS_ADD_MEMBER_METHOD, {
+    roomId,
+    member: { kind: "existing", threadId: hostThreadIdSchema.parse(standalone) },
+  });
+  // A first Turn that failed before the Native identity existed keeps its failed record.
+  await fixture.mappingStore.saveFailedTurn(failed!.threadId, {
+    hostTurnId: hostTurnIdSchema.parse(`turn-${failed!.memberId}`),
+    error: "executionFailed",
+  });
+  expect(await fixture.mappingStore.getThread(failed!.threadId)).toMatchObject({
+    state: "creating",
+  });
+  await post(roomId, `${formatGroupMemberMentionLink("pi", ran!.memberId)} Run the first member`);
+  await answer(await started(ran!.threadId), 0, "Ran");
+  expect(await fixture.mappingStore.getThread(ran!.threadId)).toMatchObject({ state: "ready" });
+
+  const removed = async (room: { roomId: string }, threadId: string) =>
+    groupsGetResultSchema
+      .parse(await call(GROUPS_GET_METHOD, { roomId: room.roomId }))
+      .room!.members.find((m) => m.threadId === threadId)!.memberId;
+
+  await call(GROUPS_REMOVE_MEMBER_METHOD, {
+    roomId,
+    memberId: await removed({ roomId }, hostThreadIdSchema.parse(standalone)),
+  });
+  expect(await fixture.mappingStore.getThread(hostThreadIdSchema.parse(standalone))).toMatchObject({
+    state: "creating",
+  });
+  await call(GROUPS_REMOVE_MEMBER_METHOD, {
+    roomId,
+    memberId: await removed({ roomId }, failed!.threadId),
+  });
+  expect(await fixture.mappingStore.getThread(failed!.threadId)).toMatchObject({
+    state: "creating",
+  });
+
+  // The room-owning member is removed while the same draft Thread also sits in another
+  // room: the cross-room binding check runs and that room keeps it bound.
+  const second = await create([{ kind: "existing", threadId: draft2!.threadId }]);
+  await call(GROUPS_REMOVE_MEMBER_METHOD, {
+    roomId,
+    memberId: await removed({ roomId }, draft2!.threadId),
+  });
+  expect(await fixture.mappingStore.getThread(draft2!.threadId)).toMatchObject({
+    state: "creating",
+  });
+  // The second room added the draft as an existing Thread (no reclaim marker), so its
+  // removal short-circuits before the cross-room check and keeps the Thread regardless.
+  await call(GROUPS_REMOVE_MEMBER_METHOD, {
+    roomId: second.roomId,
+    memberId: await removed(second, draft2!.threadId),
+  });
+  expect(await fixture.mappingStore.getThread(draft2!.threadId)).toMatchObject({
+    state: "creating",
+  });
+  // A failed room read is not evidence that the Thread is unbound elsewhere.
+  const listRooms = vi
+    .spyOn(fixture.mappingStore, "listGroupRooms")
+    .mockRejectedValueOnce(new Error("store offline"));
+  await call(GROUPS_REMOVE_MEMBER_METHOD, { roomId, memberId: draft!.memberId });
+  expect(listRooms).toHaveBeenCalled();
+  expect(await fixture.mappingStore.getThread(draft!.threadId)).toMatchObject({
+    state: "creating",
+  });
+  await call(GROUPS_REMOVE_MEMBER_METHOD, { roomId, memberId: draft3!.memberId });
+  expect(await fixture.mappingStore.getThread(draft3!.threadId)).toBeNull();
+  expect(fixture.collector.messages).toContainEqual(
+    expect.objectContaining({
+      method: "thread/deleted",
+      params: expect.objectContaining({ threadId: draft3!.threadId }),
+    }),
+  );
+  await call(GROUPS_REMOVE_MEMBER_METHOD, { roomId, memberId: ran!.memberId });
+  expect(await fixture.mappingStore.getThread(ran!.threadId)).toMatchObject({ archived: false });
+});
+
+it("keeps a rebound independent draft when a room-created member is removed", async () => {
+  const { fixture, call, create } = await setup({});
+  const {
+    roomId,
+    members: [roomCreated],
+  } = await create([{ kind: "harness", harnessId: "pi" }]);
+  const memberOf = async (
+    threadId: string,
+  ): Promise<{ memberId: string; threadCreatedByRoom?: boolean }> =>
+    groupsGetResultSchema
+      .parse(await call(GROUPS_GET_METHOD, { roomId }))
+      .room!.members.find((member) => member.threadId === threadId)!;
+  // A room-created seat starts with the reclaim marker.
+  expect((await memberOf(roomCreated!.threadId)).threadCreatedByRoom).toBe(true);
+  // An independent user draft the room never created.
+  const standalone = await startExternalThread(fixture, "codexhost/pi-native", 81);
+  const standaloneId = hostThreadIdSchema.parse(standalone);
+  const memberId = (await memberOf(roomCreated!.threadId)).memberId;
+  await call(GROUPS_REBIND_MEMBER_METHOD, { roomId, memberId, threadId: standalone });
+  // The marker follows the seat's binding: a user draft is never a room reclaim candidate.
+  expect((await memberOf(standaloneId)).threadCreatedByRoom).toBeUndefined();
+  await call(GROUPS_REMOVE_MEMBER_METHOD, { roomId, memberId });
+  // Removal therefore keeps the user's draft (rebinding itself moves the record out of its
+  // creating state, and removal must not delete it).
+  expect(await fixture.mappingStore.getThread(standaloneId)).toMatchObject({
+    state: "ready",
+  });
 });
 
 it("keeps the pinned reply default between messages, explicit mentions, and mute changes", async () => {

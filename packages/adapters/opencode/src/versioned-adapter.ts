@@ -1,8 +1,14 @@
 import { isDeepStrictEqual } from "node:util";
-import type { HarnessModelRef } from "@codexhost/shared-contracts";
+import {
+  harnessAuthStatusSchema,
+  type HarnessAuthParams,
+  type HarnessAuthStatus,
+  type HarnessModelRef,
+} from "@codexhost/shared-contracts";
 import { createOpenCodeUsageStatistics } from "./usage-statistics.js";
 import type {
   HarnessAdapter,
+  HarnessAuthCapability,
   HarnessInspection,
   HarnessResult,
   HarnessSession,
@@ -19,6 +25,7 @@ import {
 import { OpenCodeExecutableError } from "./command.js";
 import { detectOpenCode } from "./version.js";
 import { V2Adapter } from "./v2/adapter.js";
+import { createOpenCodeV2Auth, type V2AuthConnection } from "./v2/auth.js";
 import {
   normalizeStoredOpenCodeModelRef,
   type OpenCodeModelCatalogSnapshot,
@@ -44,14 +51,117 @@ export class OpenCodeAdapter implements HarnessAdapter {
     return match;
   };
   readonly #adapters = new Set<HarnessAdapter>();
+  #v2Auth: HarnessAuthCapability | undefined;
+  #v2AuthExecutable: string | undefined;
   #closed = false;
   readonly usageStatistics: HarnessUsageStatisticsCapability;
+  readonly auth: HarnessAuthCapability;
   constructor(
     readonly options: OpenCodeAdapterOptions = {},
-    readonly dependencies?: OpenCodeAdapterDependencies,
+    readonly dependencies?: OpenCodeAdapterDependencies & {
+      createV2AuthConnection?: (options: OpenCodeAdapterOptions, cwd: string) => V2AuthConnection;
+    },
   ) {
     // Read-only over OpenCode's database for both protocol versions; no CLI is started.
     this.usageStatistics = createOpenCodeUsageStatistics(options.environment ?? process.env);
+    this.auth = {
+      handle: (params) => this.#handleAuth(params),
+      dispose: () => this.#disposeAuth(),
+    };
+  }
+
+  async #handleAuth(params: HarnessAuthParams): Promise<HarnessAuthStatus> {
+    if (this.#closed) {
+      return harnessAuthStatusSchema.parse({
+        harnessId,
+        mode: "coexistence",
+        authenticated: false,
+        accounts: [],
+        methods: [],
+        error: "OpenCode Adapter is closed",
+      });
+    }
+    if (
+      this.#v2Auth &&
+      (params.action === "loginStatus" ||
+        params.action === "loginSubmit" ||
+        params.action === "loginCancel")
+    ) {
+      return this.#v2Auth.handle(params);
+    }
+    const baseOptions: OpenCodeAdapterOptions = {
+      ...this.options,
+      environment: { ...(this.options.environment ?? process.env) },
+    };
+    let detected: { executable: string | undefined; major: 1 | 2 };
+    try {
+      detected =
+        this.dependencies && !this.dependencies.createV2AuthConnection
+          ? { executable: baseOptions.command, major: 1 as const }
+          : await detectOpenCode(baseOptions);
+    } catch (error) {
+      const message =
+        error instanceof OpenCodeExecutableError
+          ? error.message
+          : error instanceof Error
+            ? error.message
+            : String(error);
+      return harnessAuthStatusSchema.parse({
+        harnessId,
+        mode: "coexistence",
+        authenticated: false,
+        accounts: [],
+        methods: [],
+        error: message.slice(0, 1024),
+      });
+    }
+    if (this.#closed) {
+      return harnessAuthStatusSchema.parse({
+        harnessId,
+        mode: "coexistence",
+        authenticated: false,
+        accounts: [],
+        methods: [],
+        error: "OpenCode Adapter is closed",
+      });
+    }
+    if (detected.major !== 2) {
+      await this.#disposeAuth();
+      return harnessAuthStatusSchema.parse({
+        harnessId,
+        mode: "coexistence",
+        authenticated: false,
+        accounts: [],
+        methods: [],
+        error:
+          "In-app OpenCode authentication requires OpenCode v2. Upgrade OpenCode CLI to v2 to manage providers and accounts here.",
+      });
+    }
+    if (!this.#v2Auth || this.#v2AuthExecutable !== detected.executable) {
+      await this.#disposeAuth();
+      const pinned: OpenCodeAdapterOptions = {
+        ...baseOptions,
+        ...(detected.executable ? { command: detected.executable } : {}),
+      };
+      this.#v2AuthExecutable = detected.executable;
+      this.#v2Auth = createOpenCodeV2Auth({
+        serverOptions: pinned,
+        onMutated: () => {
+          this.#inspectedModels.clear();
+        },
+        ...(this.dependencies?.createV2AuthConnection
+          ? { createConnection: this.dependencies.createV2AuthConnection }
+          : {}),
+      });
+    }
+    return this.#v2Auth.handle(params);
+  }
+
+  async #disposeAuth(): Promise<void> {
+    const auth = this.#v2Auth;
+    this.#v2Auth = undefined;
+    this.#v2AuthExecutable = undefined;
+    await auth?.dispose?.();
   }
 
   async #select(environment?: NodeJS.ProcessEnv, input?: OpenSessionInput) {
@@ -171,6 +281,7 @@ export class OpenCodeAdapter implements HarnessAdapter {
   async close() {
     this.#closed = true;
     this.#inspectedModels.clear();
+    await this.#disposeAuth();
     await Promise.all([...this.#adapters].map((adapter) => adapter.close()));
     this.#adapters.clear();
   }

@@ -26,7 +26,10 @@ function count(value: unknown): number | null {
 
 /** Grok Build's folder: `$GROK_HOME`, else `~/.grok`. */
 export function grokHome(environment: NodeJS.ProcessEnv): string {
-  return environment.GROK_HOME || path.join(environment.HOME || os.homedir(), ".grok");
+  return (
+    environment.GROK_HOME?.trim() ||
+    path.join(environment.HOME?.trim() || environment.USERPROFILE?.trim() || os.homedir(), ".grok")
+  );
 }
 
 /** When a forked or restored session was made; its earlier turns are copies of its source's. */

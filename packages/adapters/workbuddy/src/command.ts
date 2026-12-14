@@ -60,14 +60,14 @@ interface WorkBuddyInvocationDependencies {
   isFile?: (candidate: string) => boolean;
 }
 
-const WORKBUDDY_PRODUCT_CONFIG_PATH_ENV = "ACC_PRODUCT_CONFIG_PATH";
-const WORKBUDDY_PRODUCT_CONFIG_INLINE_ENVS = [
+export const WORKBUDDY_PRODUCT_CONFIG_PATH_ENV = "ACC_PRODUCT_CONFIG_PATH";
+export const WORKBUDDY_PRODUCT_CONFIG_INLINE_ENVS = [
   "ACC_PRODUCT_CONFIG_V3",
   "ACC_PRODUCT_CONFIG_V2",
   "ACC_PRODUCT_CONFIG",
 ] as const;
 
-function platformEnvironmentValue(
+export function platformEnvironmentValue(
   environment: NodeJS.ProcessEnv,
   name: string,
   platform: NodeJS.Platform,

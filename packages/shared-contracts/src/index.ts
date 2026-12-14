@@ -5,6 +5,7 @@ export * from "./thread-catalog.js";
 export * from "./related-threads.js";
 export * from "./watch-sets.js";
 export * from "./thread-tree-watch.js";
+export * from "./thread-groups-watch.js";
 export * from "./desktop-extensions.js";
 export * from "./web-native-extensions.js";
 export * from "./host-extensions.js";

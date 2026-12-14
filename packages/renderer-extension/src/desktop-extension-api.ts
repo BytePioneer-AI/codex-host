@@ -2,9 +2,15 @@ import type {
   DesktopExtensionApiV1,
   DesktopSidebarRow,
   DesktopThreadUnreadSnapshot,
+  GroupsListResult,
+  ThreadGroupsSnapshot,
   ThreadTreeSnapshot,
 } from "@codexhost/shared-contracts";
-import { hostThreadIdSchema, THREAD_TREE_MAX_NODES } from "@codexhost/shared-contracts";
+import {
+  buildThreadGroupsSnapshot,
+  hostThreadIdSchema,
+  THREAD_TREE_MAX_NODES,
+} from "@codexhost/shared-contracts";
 import type { SidebarAgentIconRow } from "./renderer-sidebar-agent-icons.js";
 import type { RendererSettingsIconName } from "./settings/icons.js";
 import type { RendererSettingsLocale } from "./settings/localization.js";
@@ -16,6 +22,15 @@ type ObservableSidebarRow = Pick<
 
 type ReceiveTree = (snapshot: ThreadTreeSnapshot) => void;
 type WatchTree = (receive: ReceiveTree) => () => void;
+type ReceiveGroups = (snapshot: ThreadGroupsSnapshot) => void;
+type WatchGroups = (receive: ReceiveGroups) => () => void;
+
+export interface DesktopGroupsClient {
+  /** Stable reference identifying the underlying Host client across route updates. */
+  identity?: unknown;
+  listGroups(): Promise<GroupsListResult>;
+  subscribeGroupsChanged(listener: () => void): () => void;
+}
 
 // IDs and marker names both allow '-', so different extensions can spell the
 // same attribute. Claim each attribute on each element before writing it.
@@ -66,6 +81,7 @@ export interface DesktopExtensionBridge {
   ready(): boolean;
   sidebar: { rows(): readonly ObservableSidebarRow[]; observe(onChange: () => void): () => void };
   watchTree: WatchTree;
+  watchGroups?: WatchGroups;
   watchUnread?(
     threadIds: readonly string[],
     receive: (snapshot: DesktopThreadUnreadSnapshot) => void,
@@ -130,6 +146,104 @@ export function createDesktopTreeRelay(watch: WatchTree) {
     reconnect() {
       disconnect();
       if (subscribers.size) connect();
+    },
+  };
+}
+
+/** On-demand Group Chat relay shared across all enabled Desktop extensions. */
+export function createDesktopGroupsRelay(getClient: () => DesktopGroupsClient | null) {
+  const subscribers = new Set<ReceiveGroups>();
+  let unsubscribeChanged: (() => void) | undefined;
+  let activeIdentity: unknown = undefined;
+  let latest: ThreadGroupsSnapshot | undefined;
+  let lastFingerprint: string | undefined;
+  let inFlight = false;
+  let pending = false;
+  let generation = 0;
+
+  const refresh = async (client: DesktopGroupsClient, currentGen: number): Promise<void> => {
+    if (currentGen !== generation || subscribers.size === 0) return;
+    if (inFlight) {
+      pending = true;
+      return;
+    }
+    inFlight = true;
+    try {
+      do {
+        pending = false;
+        const result = await client.listGroups();
+        if (currentGen !== generation || subscribers.size === 0) break;
+        const snapshot = buildThreadGroupsSnapshot(result.rooms);
+        const fingerprint = JSON.stringify(snapshot);
+        if (fingerprint !== lastFingerprint) {
+          lastFingerprint = fingerprint;
+          latest = snapshot;
+          for (const receive of [...subscribers]) {
+            if (currentGen !== generation) break;
+            try {
+              receive(structuredClone(snapshot));
+            } catch {
+              // Individual extension delivery errors are isolated by createDesktopExtensionApi.
+            }
+          }
+        }
+      } while (pending && currentGen === generation && subscribers.size > 0);
+    } catch {
+      // Transient Host unavailability is recovered on the next change event or reconnect.
+    } finally {
+      inFlight = false;
+    }
+  };
+
+  const connectWith = (client: DesktopGroupsClient | null) => {
+    const currentGen = ++generation;
+    if (!client) return;
+    unsubscribeChanged = client.subscribeGroupsChanged(() => {
+      void refresh(client, currentGen);
+    });
+    activeIdentity = client.identity ?? client;
+    void refresh(client, currentGen);
+  };
+
+  const disconnect = () => {
+    generation++;
+    unsubscribeChanged?.();
+    unsubscribeChanged = undefined;
+    activeIdentity = undefined;
+    inFlight = false;
+    pending = false;
+    latest = undefined;
+    lastFingerprint = undefined;
+  };
+
+  return {
+    subscribe(receive: ReceiveGroups): () => void {
+      subscribers.add(receive);
+      try {
+        if (subscribers.size === 1) connectWith(getClient());
+        else if (latest) receive(structuredClone(latest));
+      } catch (error) {
+        subscribers.delete(receive);
+        if (!subscribers.size) disconnect();
+        throw error;
+      }
+      return () => {
+        subscribers.delete(receive);
+        if (!subscribers.size) disconnect();
+      };
+    },
+    syncClient() {
+      if (!subscribers.size) return;
+      const next = getClient();
+      const nextIdentity = next ? (next.identity ?? next) : undefined;
+      if (unsubscribeChanged && nextIdentity === activeIdentity) return;
+      if (!unsubscribeChanged && !next) return;
+      disconnect();
+      if (next) connectWith(next);
+    },
+    reconnect() {
+      disconnect();
+      if (subscribers.size) connectWith(getClient());
     },
   };
 }
@@ -263,6 +377,19 @@ export function createDesktopExtensionApi(
         guard();
         return track(bridge.watchTree((snapshot) => delivery(callback, snapshot)));
       },
+      ...(bridge.watchGroups
+        ? {
+            watchGroups(callback: (snapshot: ThreadGroupsSnapshot) => void) {
+              guard();
+              if (typeof callback !== "function") {
+                throw new Error("Desktop extension threads.watchGroups requires a function");
+              }
+              return track(
+                bridge.watchGroups!((snapshot) => delivery(callback, structuredClone(snapshot))),
+              );
+            },
+          }
+        : {}),
       ...(bridge.watchUnread
         ? {
             watchUnread(

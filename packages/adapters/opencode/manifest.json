@@ -28,21 +28,16 @@
   },
   "iconStyle": {
     "vector": {
-      "viewBox": "0 0 74 74",
-      "color": "#FFFFFF",
+      "viewBox": "14.2 14.2 45.6 45.6",
+      "color": "currentColor",
       "paths": [
         {
-          "d": "M5 5H69V69H5Z",
-          "fill": "#131010"
-        },
-        {
           "d": "M21 17H53V57H21ZM29 25V49H45V25Z",
-          "fillRule": "evenodd",
-          "fill": "#FFFFFF"
+          "fillRule": "evenodd"
         },
         {
           "d": "M29 33H45V49H29Z",
-          "fill": "#5A5858"
+          "fill": "#8A8888"
         }
       ]
     }

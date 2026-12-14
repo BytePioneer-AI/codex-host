@@ -58,6 +58,8 @@ export interface ZoomViewportProps {
   readonly preference: ZoomPreference;
   readonly intrinsicWidth: number | undefined;
   readonly horizontalInset?: number;
+  /** Keep two-finger zoom inside this document and leave one-finger panning native. */
+  readonly touchZoom?: boolean;
   readonly labels: ZoomLabels;
   readonly signal: AbortSignal;
   readonly scrollportRef: RefCallback<HTMLElement>;
@@ -82,8 +84,9 @@ export function ZoomViewport(props: ZoomViewportProps): ReactNode {
   const frame = useRef<HTMLElement | null>(null);
   const scrollport = useRef<HTMLDivElement | null>(null);
   const controls = useRef<ZoomControlsHandle>(null);
-  const pinchTimer = useRef<ReturnType<typeof setTimeout>>();
-  const controlsHideTimer = useRef<ReturnType<typeof setTimeout>>();
+  const pinchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const touchZooming = useRef(false);
+  const controlsHideTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const pointerInRevealZone = useRef(false);
   const controlsActive = useRef(false);
   const clearControlsHide = useCallback((): void => {
@@ -199,7 +202,9 @@ export function ZoomViewport(props: ZoomViewportProps): ReactNode {
     };
   }, []);
   useEffect(() => {
-    if (pinchTimer.current !== undefined) return;
+    // A scrollbar can change the measured width mid-gesture. Do not reapply
+    // the previous fit-width preference until the gesture has settled.
+    if (pinchTimer.current !== undefined || touchZooming.current) return;
     zoomRef.current = zoom;
     modeRef.current = props.preference.kind;
     frame.current?.setAttribute("data-document-zoom-mode", props.preference.kind);
@@ -207,6 +212,58 @@ export function ZoomViewport(props: ZoomViewportProps): ReactNode {
     controls.current?.showZoom(zoom);
     props.onRenderZoom?.(zoom);
   }, [props.onRenderZoom, props.preference.kind, zoom]);
+  useEffect(() => {
+    const node = scrollport.current;
+    if (!node || !props.touchZoom || props.signal.aborted) return;
+    let pinch: { distance: number; initial: number } | undefined;
+    const finish = (): void => {
+      if (!pinch) return;
+      const moved = touchZooming.current;
+      touchZooming.current = false;
+      pinch = undefined;
+      if (moved && !props.signal.aborted) setZoom(zoomRef.current);
+      scheduleControlsHide();
+    };
+    const handleTouch = (event: TouchEvent): void => {
+      if (props.signal.aborted) return;
+      const [a, b] = event.touches;
+      if (
+        event.touches.length !== 2 ||
+        !a ||
+        !b ||
+        !(a.target instanceof Node && node.contains(a.target)) ||
+        !(b.target instanceof Node && node.contains(b.target))
+      ) {
+        finish();
+        return;
+      }
+      const distance = Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY);
+      if (distance === 0) return;
+      if (event.cancelable) event.preventDefault();
+      if (!pinch) {
+        pinch = { distance, initial: zoomRef.current };
+        showControls();
+        return;
+      }
+      showZoom(
+        (pinch.initial * distance) / pinch.distance,
+        (a.clientX + b.clientX) / 2,
+        (a.clientY + b.clientY) / 2,
+      );
+      if (zoomRef.current !== pinch.initial) touchZooming.current = true;
+    };
+    node.addEventListener("touchstart", handleTouch, { passive: false });
+    node.addEventListener("touchmove", handleTouch, { passive: false });
+    node.addEventListener("touchend", finish);
+    node.addEventListener("touchcancel", finish);
+    return () => {
+      touchZooming.current = false;
+      node.removeEventListener("touchstart", handleTouch);
+      node.removeEventListener("touchmove", handleTouch);
+      node.removeEventListener("touchend", finish);
+      node.removeEventListener("touchcancel", finish);
+    };
+  }, [props.touchZoom, props.signal, setZoom, showZoom, showControls, scheduleControlsHide]);
   useEffect(() => {
     const node = scrollport.current as HTMLDivElement;
     const clearPendingPinch = (): void => {
@@ -254,6 +311,7 @@ export function ZoomViewport(props: ZoomViewportProps): ReactNode {
       ref={attachFrame}
       className={css.frame}
       data-document-zoom-frame
+      data-document-touch-zoom={props.touchZoom || undefined}
       data-document-zoom-mode={modeRef.current}
       style={
         {

@@ -30,6 +30,13 @@
 | `starPromptEvents` | 侧边栏开源 Star 引导卡片的漏斗事件（`shown`、`clicked`、`starred-gh`、`opened-browser`、`dismissed`），本地终身去重、不含任何账号或仓库标识 | 否 |
 | `country` *(仅服务端)* | 仅在 `dailyActive: true` 时由 Cloudflare 边缘读取 2 位国家/地区码并累加计数；**绝不记录或存储客户端 IP 地址** | 否 |
 
+## 官方安装包下载完成匿名计数（`POST /v1/downloads/ping`）
+
+当官方发行版完成一次官方 `BytePioneer-AI/codex-host` 更新安装包下载并通过 SHA-256 校验后，客户端会异步（3 秒超时、失败静默忽略、不阻塞更新）向 `POST https://ext-stats.chost.dev/v1/downloads/ping` 发送一次零 ID 下载计数，用于统计 GitHub 与 CNB 镜像的下载分布与可用性：
+
+- 仅包含严格白名单字段：`version`、`source`（`"github"` 或 `"cnb"`）、`asset`、`platform`、`channel`（`"app"`），**绝不含任何设备 ID 或未知字段**；
+- 严格遵循与上方完全一致的关闭控制：仅官方发行构建启用，自动跳过源码开发构建（`development`）、CI 环境及非官方自定义仓库，并受 `CODEXHOST_TELEMETRY=0`、`DO_NOT_TRACK=1`、`CODEXHOST_TELEMETRY_URL=off`、`$CODEXHOST_DATA_DIR/telemetry-v1.json` 中 `"enabled": false` 立即关闭（零出站请求）；设置 `CODEXHOST_TELEMETRY_DEBUG=1` 时同样在 `stderr` 打印完整 URL 与 JSON 正文。
+
 ## 绝不采集的内容
 
 - 任何设备 ID、UUID、硬件序列号、MAC 地址、用户名或账号哈希；

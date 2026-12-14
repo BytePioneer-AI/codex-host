@@ -1,0 +1,123 @@
+export type RedirectHostPolicy = "github" | "cnb";
+
+export interface SafeRedirectFetchOptions {
+  fetch?: typeof fetch;
+  policy?: RedirectHostPolicy;
+  headers?: Record<string, string>;
+  signal?: AbortSignal;
+  maxRedirects?: number;
+}
+
+export interface SafeRedirectFetchResult {
+  response: Response;
+  finalUrl: string;
+}
+
+const DEFAULT_MAX_REDIRECTS = 5;
+const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
+const ALWAYS_STRIPPED_HEADERS = new Set(["authorization", "cookie", "proxy-authorization"]);
+const CROSS_ORIGIN_STRIPPED_HEADERS = new Set([
+  "authorization",
+  "cookie",
+  "proxy-authorization",
+  "if-none-match",
+  "x-github-api-version",
+]);
+
+export function isAllowedGitHubHost(hostname: string): boolean {
+  const normalized = hostname.toLowerCase();
+  return (
+    normalized === "github.com" ||
+    normalized === "api.github.com" ||
+    (normalized.endsWith(".githubusercontent.com") &&
+      normalized.length > ".githubusercontent.com".length)
+  );
+}
+
+export function isAllowedCnbHost(hostname: string): boolean {
+  const normalized = hostname.toLowerCase();
+  return normalized === "cnb.cool" || normalized === "asset.cnb.cool";
+}
+
+export function inferRedirectPolicy(rawUrl: string | URL): RedirectHostPolicy {
+  const url = typeof rawUrl === "string" ? new URL(rawUrl) : rawUrl;
+  if (isAllowedGitHubHost(url.hostname)) return "github";
+  if (isAllowedCnbHost(url.hostname)) return "cnb";
+  throw new Error(`disallowed update host: ${url.hostname}`);
+}
+
+export function validateAllowedHttpsUrl(rawUrl: string | URL, policy: RedirectHostPolicy): URL {
+  const url = typeof rawUrl === "string" ? new URL(rawUrl) : new URL(rawUrl.toString());
+  if (url.protocol !== "https:" || url.username || url.password || url.port !== "") {
+    throw new Error(`update URL must use standard HTTPS without credentials: ${url.protocol}`);
+  }
+  const allowed =
+    policy === "github" ? isAllowedGitHubHost(url.hostname) : isAllowedCnbHost(url.hostname);
+  if (!allowed) {
+    throw new Error(`update URL host '${url.hostname}' is not allowed for ${policy}`);
+  }
+  return url;
+}
+
+function sanitizeHeaders(
+  headers: Record<string, string> | undefined,
+  stripSet: ReadonlySet<string>,
+): Record<string, string> {
+  if (!headers) return {};
+  const result: Record<string, string> = {};
+  for (const [key, value] of Object.entries(headers)) {
+    if (!stripSet.has(key.toLowerCase())) {
+      result[key] = value;
+    }
+  }
+  return result;
+}
+
+export async function fetchWithAllowedRedirects(
+  rawUrl: string,
+  options: SafeRedirectFetchOptions = {},
+): Promise<SafeRedirectFetchResult> {
+  const fetchImpl = options.fetch ?? fetch;
+  const maxRedirects = options.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
+  const initialParsed = new URL(rawUrl);
+  const policy = options.policy ?? inferRedirectPolicy(initialParsed);
+  let currentUrl = validateAllowedHttpsUrl(initialParsed, policy);
+  let currentHeaders = sanitizeHeaders(options.headers, ALWAYS_STRIPPED_HEADERS);
+
+  for (let hop = 0; hop <= maxRedirects; hop += 1) {
+    options.signal?.throwIfAborted();
+    const response = await fetchImpl(currentUrl.toString(), {
+      method: "GET",
+      headers: currentHeaders,
+      redirect: "manual",
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
+
+    if (REDIRECT_STATUS_CODES.has(response.status)) {
+      await response.body?.cancel().catch(() => undefined);
+      if (hop >= maxRedirects) {
+        throw new Error(`update request exceeded ${maxRedirects} redirects`);
+      }
+      const location = response.headers.get("location");
+      if (!location) {
+        throw new Error(`update redirect HTTP ${response.status} missing Location header`);
+      }
+      const nextUrl = validateAllowedHttpsUrl(new URL(location, currentUrl), policy);
+      if (nextUrl.origin !== currentUrl.origin) {
+        currentHeaders = sanitizeHeaders(currentHeaders, CROSS_ORIGIN_STRIPPED_HEADERS);
+      } else {
+        currentHeaders = sanitizeHeaders(currentHeaders, ALWAYS_STRIPPED_HEADERS);
+      }
+      currentUrl = nextUrl;
+      continue;
+    }
+
+    if (response.url) {
+      const observedUrl = validateAllowedHttpsUrl(response.url, policy);
+      return { response, finalUrl: observedUrl.toString() };
+    }
+    return { response, finalUrl: currentUrl.toString() };
+  }
+
+  throw new Error(`update request exceeded ${maxRedirects} redirects`);
+}

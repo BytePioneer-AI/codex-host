@@ -2,11 +2,13 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { z } from "zod";
+import { raceVersionedCatalog } from "@codexhost/harness-plugin-files";
 import {
   ROLE_AVATAR_FILENAME_PATTERN,
   ROLE_CATALOG_ASSET_BASE_URLS,
+  ROLE_CATALOG_MIRROR_URLS,
   ROLE_CATALOG_STATS_URL,
-  ROLE_CATALOG_URLS,
+  ROLE_CATALOG_URL,
   ROLE_LIKES_MAX_PER_ROLE,
   materializedCatalogAvatar,
   roleCatalogDocumentSchema,
@@ -23,6 +25,7 @@ import { errorMessage } from "./desktop-rpc.js";
 const CACHE_TTL_MS = 5 * 60 * 1_000;
 const STALE_FALLBACK_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1_000;
 const FETCH_TIMEOUT_MS = 8_000;
+const PRIMARY_GRACE_MS = 2_000;
 const LIKES_FETCH_TIMEOUT_MS = 4_000;
 const LIKES_ATTACH_BUDGET_MS = 4_000;
 const LOCAL_LIKES_SCHEMA_VERSION = 2;
@@ -87,6 +90,8 @@ type CachedCatalog = z.infer<typeof diskCacheSchema>;
 
 export interface RoleCatalogServiceOptions {
   readonly codexhostHome: string;
+  readonly primaryUrl?: string;
+  readonly mirrorUrls?: readonly string[];
   readonly urls?: readonly string[];
   readonly assetBaseUrls?: readonly string[];
   readonly statsUrl?: string | null;
@@ -94,8 +99,14 @@ export interface RoleCatalogServiceOptions {
   readonly cacheTtlMs?: number;
   readonly staleMaxAgeMs?: number;
   readonly timeoutMs?: number;
+  readonly preferPrimaryGraceMs?: number;
   readonly now?: () => number;
   readonly diagnose?: (message: string) => void;
+}
+
+function catalogGeneratedAtMs(document: RoleCatalogDocument): number {
+  const parsed = Date.parse(document.generatedAt);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
 }
 
 async function atomicWrite(file: string, content: string | Uint8Array): Promise<void> {
@@ -181,17 +192,23 @@ export class RoleCatalogService {
   readonly #likesFile: string;
   readonly #catalogAvatarsDir: string;
   readonly #customAvatarsDir: string;
-  readonly #urls: readonly string[];
+  readonly #primaryUrl: string | undefined;
+  readonly #mirrorUrls: readonly string[];
   readonly #assetBaseUrls: readonly string[];
   readonly #statsUrl: string | undefined;
   readonly #fetch: typeof fetch;
   readonly #cacheTtlMs: number;
   readonly #staleMaxAgeMs: number;
   readonly #timeoutMs: number;
+  readonly #preferPrimaryGraceMs: number;
   readonly #now: () => number;
   readonly #diagnose: (message: string) => void;
   #memoryCache: CachedCatalog | undefined;
-  #inflight: Promise<RolesCatalogResult> | undefined;
+  #inflight:
+    { readonly refresh: boolean; readonly promise: Promise<RolesCatalogResult> } | undefined;
+  #catalogGeneration = 0;
+  #cacheWrittenGeneration = 0;
+  #diskWriteQueue: Promise<void> = Promise.resolve();
   #remoteLikes:
     { readonly likes: Record<string, number>; readonly fetchedAtMs: number } | undefined;
   #likesInflight: Promise<Record<string, number> | undefined> | undefined;
@@ -203,7 +220,16 @@ export class RoleCatalogService {
     this.#likesFile = join(options.codexhostHome, "roles", LOCAL_LIKES_FILENAME);
     this.#catalogAvatarsDir = join(options.codexhostHome, "roles", CATALOG_AVATARS_DIR);
     this.#customAvatarsDir = join(options.codexhostHome, CUSTOM_AVATARS_DIR);
-    this.#urls = options.urls ?? ROLE_CATALOG_URLS;
+    if (options.primaryUrl !== undefined) {
+      this.#primaryUrl = options.primaryUrl;
+      this.#mirrorUrls = options.mirrorUrls ?? [];
+    } else if (options.urls !== undefined) {
+      this.#primaryUrl = options.urls[0];
+      this.#mirrorUrls = options.urls.slice(1);
+    } else {
+      this.#primaryUrl = ROLE_CATALOG_URL;
+      this.#mirrorUrls = options.mirrorUrls ?? ROLE_CATALOG_MIRROR_URLS;
+    }
     this.#assetBaseUrls = (options.assetBaseUrls ?? ROLE_CATALOG_ASSET_BASE_URLS).map((url) =>
       url.replace(/\/+$/u, ""),
     );
@@ -215,6 +241,7 @@ export class RoleCatalogService {
     this.#cacheTtlMs = options.cacheTtlMs ?? CACHE_TTL_MS;
     this.#staleMaxAgeMs = options.staleMaxAgeMs ?? STALE_FALLBACK_MAX_AGE_MS;
     this.#timeoutMs = options.timeoutMs ?? FETCH_TIMEOUT_MS;
+    this.#preferPrimaryGraceMs = options.preferPrimaryGraceMs ?? PRIMARY_GRACE_MS;
     this.#now = options.now ?? Date.now;
     this.#diagnose = options.diagnose ?? (() => undefined);
   }
@@ -329,26 +356,27 @@ export class RoleCatalogService {
       }
       const disk = await this.#readDiskCache();
       if (disk) {
-        this.#memoryCache = disk;
-        if (this.#ageMs(disk, nowMs) < this.#cacheTtlMs) {
+        this.#adoptMemoryCacheIfFresher(disk);
+        const current = this.#memoryCache ?? disk;
+        if (this.#ageMs(current, nowMs) < this.#cacheTtlMs) {
           return {
-            roles: disk.document.roles,
-            fetchedAt: disk.fetchedAt,
+            roles: current.document.roles,
+            fetchedAt: current.fetchedAt,
           };
         }
       }
     }
 
-    if (this.#inflight) {
-      return this.#inflight;
+    if (this.#inflight && (!refresh || this.#inflight.refresh)) {
+      return this.#inflight.promise;
     }
 
-    const run = this.#fetchWithFallback().finally(() => {
-      if (this.#inflight === run) {
+    const run = this.#fetchWithFallback(refresh).finally(() => {
+      if (this.#inflight?.promise === run) {
         this.#inflight = undefined;
       }
     });
-    this.#inflight = run;
+    this.#inflight = { refresh, promise: run };
     return run;
   }
 
@@ -439,26 +467,124 @@ export class RoleCatalogService {
     return Math.max(0, nowMs - parsed);
   }
 
-  async #fetchWithFallback(): Promise<RolesCatalogResult> {
-    try {
-      const document = await raceUrls(this.#urls, this.#timeoutMs, (url, signal) =>
-        this.#fetchOne(url, signal),
+  #isFallbackEligible(entry: CachedCatalog, nowMs: number): boolean {
+    return this.#ageMs(entry, nowMs) <= this.#staleMaxAgeMs;
+  }
+
+  #adoptMemoryCacheIfFresher(candidate: CachedCatalog): void {
+    const nowMs = this.#now();
+    const current =
+      this.#memoryCache && this.#isFallbackEligible(this.#memoryCache, nowMs)
+        ? this.#memoryCache
+        : undefined;
+    const currentMs = current ? catalogGeneratedAtMs(current.document) : 0;
+    const candidateMs = catalogGeneratedAtMs(candidate.document);
+    if (currentMs > 0 && candidateMs < currentMs) {
+      return;
+    }
+    this.#memoryCache = candidate;
+  }
+
+  #pickFresherCache(
+    first: CachedCatalog | undefined,
+    second: CachedCatalog | undefined,
+  ): CachedCatalog | undefined {
+    if (!first) return second;
+    if (!second) return first;
+    return catalogGeneratedAtMs(second.document) > catalogGeneratedAtMs(first.document)
+      ? second
+      : first;
+  }
+
+  async #fetchWithFallback(refresh: boolean): Promise<RolesCatalogResult> {
+    const generation = ++this.#catalogGeneration;
+    const startNowMs = this.#now();
+    const eligibleMemory =
+      this.#memoryCache && this.#isFallbackEligible(this.#memoryCache, startNowMs)
+        ? this.#memoryCache
+        : undefined;
+    const diskCache = await this.#readDiskCache();
+    const eligibleDisk =
+      diskCache && this.#isFallbackEligible(diskCache, startNowMs) ? diskCache : undefined;
+    const baselineGeneratedAtMs = Math.max(
+      eligibleMemory ? catalogGeneratedAtMs(eligibleMemory.document) : 0,
+      eligibleDisk ? catalogGeneratedAtMs(eligibleDisk.document) : 0,
+    );
+    const knownGeneratedAtMs = () => {
+      const currentMemory =
+        this.#memoryCache && this.#isFallbackEligible(this.#memoryCache, this.#now())
+          ? this.#memoryCache
+          : undefined;
+      return Math.max(
+        baselineGeneratedAtMs,
+        currentMemory ? catalogGeneratedAtMs(currentMemory.document) : 0,
       );
-      const fetchedAt = new Date(this.#now()).toISOString();
-      const cached: CachedCatalog = { fetchedAt, document };
+    };
+
+    const commitCache = async (
+      document: RoleCatalogDocument,
+    ): Promise<CachedCatalog | undefined> => {
+      const candidateMs = catalogGeneratedAtMs(document);
+      const knownMs = knownGeneratedAtMs();
+      if (knownMs > 0 && candidateMs < knownMs) {
+        return undefined;
+      }
+      const isStrictlyNewer = candidateMs > knownMs;
+      if (generation < this.#cacheWrittenGeneration && !isStrictlyNewer) {
+        return undefined;
+      }
+      this.#cacheWrittenGeneration = Math.max(this.#cacheWrittenGeneration, generation);
+      const cached: CachedCatalog = {
+        fetchedAt: new Date(this.#now()).toISOString(),
+        document,
+      };
       this.#memoryCache = cached;
-      await this.#writeDiskCache(cached);
+      await this.#enqueueDiskCacheWrite(cached);
+      return cached;
+    };
+
+    try {
+      if (!this.#primaryUrl) {
+        throw new Error("No catalog URLs configured");
+      }
+      const { result: document } = await raceVersionedCatalog({
+        primaryUrl: this.#primaryUrl,
+        mirrorUrls: this.#mirrorUrls,
+        fetcher: (url, signal) => this.#fetchOne(url, signal, refresh),
+        getTimestampMs: catalogGeneratedAtMs,
+        minTimestampMs: knownGeneratedAtMs,
+        preferPrimaryGraceMs: refresh ? this.#preferPrimaryGraceMs : 0,
+        timeoutMs: this.#timeoutMs,
+        onPrimaryFresher: (fresherDocument) => {
+          void commitCache(fresherDocument);
+        },
+      });
+      const committed = await commitCache(document);
+      const active = committed ?? this.#memoryCache;
+      if (active) {
+        return {
+          roles: active.document.roles,
+          fetchedAt: active.fetchedAt,
+        };
+      }
       return {
         roles: document.roles,
-        fetchedAt,
+        fetchedAt: new Date(this.#now()).toISOString(),
       };
     } catch (error) {
       const summary = errorMessage(error) || "No catalog URLs configured";
       this.#diagnose(`Role catalog fetch failed: ${summary}`);
 
-      const fallback = this.#memoryCache ?? (await this.#readDiskCache());
-      if (fallback && this.#ageMs(fallback, this.#now()) <= this.#staleMaxAgeMs) {
-        this.#memoryCache = fallback;
+      const nowMs = this.#now();
+      const latestDisk = await this.#readDiskCache();
+      const fallback = this.#pickFresherCache(
+        this.#memoryCache && this.#isFallbackEligible(this.#memoryCache, nowMs)
+          ? this.#memoryCache
+          : undefined,
+        latestDisk && this.#isFallbackEligible(latestDisk, nowMs) ? latestDisk : eligibleDisk,
+      );
+      if (fallback && this.#isFallbackEligible(fallback, nowMs)) {
+        this.#adoptMemoryCacheIfFresher(fallback);
         return {
           roles: fallback.document.roles,
           fetchedAt: fallback.fetchedAt,
@@ -469,18 +595,23 @@ export class RoleCatalogService {
 
       return {
         roles: [],
-        fetchedAt: new Date(this.#now()).toISOString(),
+        fetchedAt: new Date(nowMs).toISOString(),
         error: summary,
       };
     }
   }
 
-  async #fetchOne(url: string, signal: AbortSignal): Promise<RoleCatalogDocument> {
+  async #fetchOne(
+    url: string,
+    signal: AbortSignal,
+    refresh: boolean,
+  ): Promise<RoleCatalogDocument> {
     const response = await this.#fetch(url, {
       method: "GET",
       headers: {
         accept: "application/json",
         "user-agent": "codexhost-role-catalog",
+        ...(refresh ? { "cache-control": "no-cache" } : {}),
       },
       signal,
     });
@@ -510,7 +641,22 @@ export class RoleCatalogService {
     }
   }
 
+  #enqueueDiskCacheWrite(cached: CachedCatalog): Promise<void> {
+    const run = this.#diskWriteQueue.then(() => this.#writeDiskCache(cached));
+    this.#diskWriteQueue = run.catch(() => undefined);
+    return run;
+  }
+
   async #writeDiskCache(cached: CachedCatalog): Promise<void> {
+    const nextMs = catalogGeneratedAtMs(cached.document);
+    const existing = await this.#readDiskCache();
+    const existingMs =
+      existing && this.#isFallbackEligible(existing, this.#now())
+        ? catalogGeneratedAtMs(existing.document)
+        : 0;
+    if (existingMs > 0 && nextMs < existingMs) {
+      return;
+    }
     try {
       await atomicWrite(this.#cacheFile, `${JSON.stringify(cached, null, 2)}\n`);
     } catch (error) {

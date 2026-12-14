@@ -78,11 +78,16 @@ import {
   type RuntimeStatus,
 } from "@codexhost/shared-contracts";
 import {
+  CODEX_RESET_CREDITS_CONSUME_METHOD,
   CODEX_STATUS_METHOD,
+  codexResetCreditsConsumeParamsSchema,
+  codexResetCreditsConsumeResultSchema,
   codexStatusParamsSchema,
   codexStatusResultSchema,
   type CodexInstallationParams,
   type CodexInstallationState,
+  type CodexResetCreditsConsumeParams,
+  type CodexResetCreditsConsumeResult,
   type CodexStatusParams,
   type CodexStatusResult,
   type HarnessInstallationParams,
@@ -261,10 +266,16 @@ import {
   credentialImportsParamsSchema,
   credentialImportsResultSchema,
   HARNESS_ACCOUNTS_CHANGED_METHOD,
+  HARNESS_AUTH_METHOD,
+  HARNESS_AUTH_MUTATION_TIMEOUT_MS,
   harnessAccountsChangedSchema,
+  harnessAuthParamsSchema,
+  harnessAuthStatusSchema,
   type CredentialImportsRequest,
   type CredentialImportsResult,
   type HarnessAccountsChanged,
+  type HarnessAuthParams,
+  type HarnessAuthStatus,
 } from "@codexhost/shared-contracts";
 
 export { HARNESS_ACCOUNTS_CHANGED_METHOD };
@@ -489,6 +500,9 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   ): Promise<WebConnectDevicesRequestResult>;
   openDesktopShell?(): Promise<DesktopShellOpenResult>;
   inspectCodexAccountUsage?(input: CodexAccountUsageParams): Promise<CodexAccountUsageResult>;
+  consumeCodexResetCredit?(
+    input: CodexResetCreditsConsumeParams,
+  ): Promise<CodexResetCreditsConsumeResult>;
   listHarnessAccountSources?(): Promise<HarnessAccountSourceListResult>;
   inspectHarnessAccount?(input: HarnessAccountInspectParams): Promise<HarnessAccountInspectResult>;
   listHarnessAccounts?(input?: HarnessAccountListParams): Promise<HarnessAccountListResult>;
@@ -496,6 +510,7 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
     request: CredentialImportsRequest,
     targetHarnessId?: string,
   ): Promise<CredentialImportsResult>;
+  harnessAuth?(params: HarnessAuthParams): Promise<HarnessAuthStatus>;
   listCodexAccounts(): Promise<CodexAccountListResult>;
   refreshCodexAccounts(): Promise<CodexAccountListResult>;
   subscribeCodexAccounts?(listener: (state: CodexAccountChanged) => void): () => void;
@@ -1378,6 +1393,15 @@ export function createRendererModelClient(
       );
       return codexAccountUsageResultSchema.parse(result);
     },
+    async consumeCodexResetCredit(
+      input: CodexResetCreditsConsumeParams,
+    ): Promise<CodexResetCreditsConsumeResult> {
+      const result = await manager.sendRequest(
+        CODEX_RESET_CREDITS_CONSUME_METHOD,
+        codexResetCreditsConsumeParamsSchema.parse(input),
+      );
+      return codexResetCreditsConsumeResultSchema.parse(result);
+    },
     async listHarnessAccountSources(): Promise<HarnessAccountSourceListResult> {
       return harnessAccountSourceListResultSchema.parse(
         await manager.sendRequest(HARNESS_ACCOUNT_SOURCES_METHOD, {}),
@@ -1403,6 +1427,20 @@ export function createRendererModelClient(
           credentialImportsParamsSchema.parse({ request, targetHarnessId }),
         ),
       );
+    },
+    async harnessAuth(params: HarnessAuthParams): Promise<HarnessAuthStatus> {
+      const parsed = harnessAuthParamsSchema.parse(params);
+      const isReadOnly =
+        parsed.action === "status" ||
+        parsed.action === "loginStatus" ||
+        parsed.action === "loginCancel";
+      const result = isReadOnly
+        ? await manager.sendRequest(HARNESS_AUTH_METHOD, parsed)
+        : await manager.sendRequest(HARNESS_AUTH_METHOD, parsed, {
+            priority: "interactive",
+            timeoutMs: HARNESS_AUTH_MUTATION_TIMEOUT_MS,
+          });
+      return harnessAuthStatusSchema.parse(result);
     },
     async listHarnessAccounts(
       input: HarnessAccountListParams = {},

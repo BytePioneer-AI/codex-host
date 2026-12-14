@@ -97,8 +97,13 @@ import {
   roomIdFromGroupVoiceKey,
   VoiceTray,
 } from "./voice-status-store.ts";
-import type { VoiceActivityFace, VoiceFace, VoiceInputFace } from "./VoiceInput.tsx";
-import { LazyVoiceActivity, LazyVoiceInputButton, LazyVoiceNotice } from "./LazyVoiceControls.tsx";
+import type { VoiceActivityFace, VoiceFace } from "./VoiceInput.tsx";
+import {
+  LazyVoiceActivity,
+  LazyVoiceInputButton,
+  LazyVoiceNotice,
+  type VoiceButtonFace,
+} from "./LazyVoiceControls.tsx";
 import { ImportIcon } from "./ImportIcon.tsx";
 import { registerMediaPreview } from "./MediaPreview.tsx";
 import {
@@ -230,11 +235,14 @@ import {
   LazyGroupChatsVisibilityRow,
   LazyNotificationsRow,
   LazyOpsPreferencesRow,
+  LazyProjectlessWorkspaceRow,
   LazyPwaInstallRow,
   LazyShellZoomRow,
   LazyVoiceSettingsRow,
   LazyWallpaperRow,
 } from "./LazyGeneralSettingsRows.tsx";
+import type { ProjectlessWorkspaceRowFace } from "./ProjectlessWorkspaceRow.tsx";
+import { normalizeLocalDirectoryListing } from "./create-workspace-model.ts";
 import type {} from "@deepseek-ai/dsh-client-ui-theme/client";
 import type {} from "@deepseek-ai/dsh-client-shortcuts/client";
 import { en, zh, type ImportLocaleKey } from "./locales.ts";
@@ -713,7 +721,7 @@ export function apply(ctx: ClientContext): void {
     );
   };
   const openRelated = (target: RelatedThreadTarget, navigation: AbortSignal): void => {
-    ctx.uiWorkspace.openSession(target.parentId as SessionId, navigation, true);
+    ctx.uiWorkspace.openSession(target.parentId as SessionId, navigation);
     if (relatedController === undefined) pendingRelatedAside = { target, navigation };
     else relatedController.openWhenParentReady(target, navigation);
   };
@@ -842,10 +850,12 @@ export function apply(ctx: ClientContext): void {
         conversation.releaseDraftAttachments(created as readonly ComposerAttachment[]),
     };
     scope.effect(() => () => screenshot.close(), "ui-codexhost: release desktop screenshot");
+    const registerSource: VoiceButtonFace["registerSource"] = (source) =>
+      scope.inputTriggers.registerSource(source);
     const screenshotButton: DesktopScreenshotButtonFace = {
       screenshot,
       drafts,
-      registerSource: (source) => scope.inputTriggers.registerSource(source),
+      registerSource,
     };
     scope.slots.inject("conversation.input.right", () =>
       scope.slots.register(
@@ -875,7 +885,12 @@ export function apply(ctx: ClientContext): void {
           name: "conversation.input.right",
           id: "codexhost.voice",
           locale: NS,
-          inject: (): VoiceInputFace => ({ voice, blocks: scope.conversation.blocks, tray }),
+          inject: (): VoiceButtonFace => ({
+            voice,
+            blocks: scope.conversation.blocks,
+            tray,
+            registerSource,
+          }),
         },
         LazyVoiceInputButton,
       ),
@@ -1535,6 +1550,10 @@ export function apply(ctx: ClientContext): void {
     return { sessionId, title: reference.title };
   };
   ctx.provide("chatLinks", {
+    saveAs: async (sessionId, filePath) => {
+      const manager = downloads.peek() ?? (await downloads.load());
+      manager?.start({ sessionId, filePath, saveAs: true });
+    },
     describe: (href) => {
       const target = localTarget(href);
       if (target === undefined) return;
@@ -1857,6 +1876,22 @@ export function apply(ctx: ClientContext): void {
         locale: NS,
       },
       LazyVoiceSettingsRow,
+    ),
+  );
+  ctx.slots.inject("settings.general.item", () =>
+    ctx.slots.register(
+      {
+        name: "settings.general.item",
+        id: "codexhost.projectless-workspace-root",
+        order: 200,
+        locale: NS,
+        inject: (): ProjectlessWorkspaceRowFace => ({
+          listDirs: async (path, signal) =>
+            normalizeLocalDirectoryListing(await ctx.uiWorkspace.listDirectory(path, signal)),
+          createDir: (path, name) => ctx.uiWorkspace.createDirectory(path, name),
+        }),
+      },
+      LazyProjectlessWorkspaceRow,
     ),
   );
   const codexDesktopBridge = getCodexDesktopBridge();

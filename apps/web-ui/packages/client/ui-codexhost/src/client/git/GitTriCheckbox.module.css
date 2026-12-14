@@ -1,0 +1,73 @@
+.root {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.root[data-size="sm"] {
+  width: 18px;
+  height: 18px;
+}
+
+.root:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.root:focus-visible .box {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline-offset: 1px;
+}
+
+.box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  color: var(--dsw-static-neutral-00, #fff);
+  background: var(--dsw-alias-bg-base);
+  border: 1px solid var(--dsw-alias-border-l3);
+  border-radius: 3.5px;
+  transition:
+    background-color 110ms ease,
+    border-color 110ms ease;
+}
+
+.root[data-size="sm"] .box {
+  width: 13px;
+  height: 13px;
+  border-radius: 3px;
+}
+
+.root:not(:disabled):hover .box {
+  border-color: var(--dsw-alias-state-business-primary);
+}
+
+.root[data-state="checked"] .box,
+.root[data-state="partial"] .box {
+  background: var(--dsw-static-deepseek-500);
+  border-color: var(--dsw-static-deepseek-500);
+}
+
+.glyph {
+  width: 10px;
+  height: 10px;
+}
+
+@media (pointer: coarse) {
+  .root::after {
+    content: "";
+    position: absolute;
+    inset: -12px;
+  }
+}

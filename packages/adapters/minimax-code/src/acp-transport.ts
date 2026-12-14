@@ -1,4 +1,5 @@
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
 import { Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -11,13 +12,30 @@ import {
 } from "@agentclientprotocol/sdk";
 import {
   parseHostUsage,
+  sanitizeDiagnosticTail,
   type HostUsage,
   type LiveHarnessCommand,
 } from "@codexhost/harness-adapter";
 import type { Invocation } from "./installation.js";
 import { HARNESS_ID, MiniMaxError, nativeId, record } from "./native.js";
 
+export class AcpRequestTimeoutError extends MiniMaxError {
+  constructor(stderrTail?: string) {
+    super("unavailable", "MiniMax Code ACP request timed out", stderrTail);
+  }
+}
+
 const MAX_FRAME = 8 * 1024 * 1024;
+// Raw stderr is kept unredacted so a credential split across chunks still matches; sanitation runs
+// on the accumulated text and caps the exposed tail. Drop whole leading lines when trimming so a
+// credential key is never cut from its value.
+const STDERR_BUFFER_MAX = 32 * 1024;
+
+function trimStderr(value: string): string {
+  if (value.length <= STDERR_BUFFER_MAX) return value;
+  const start = value.indexOf("\n", value.length - STDERR_BUFFER_MAX);
+  return start === -1 ? value.slice(-STDERR_BUFFER_MAX) : value.slice(start + 1);
+}
 
 type MiniMaxCommand = LiveHarnessCommand & { input?: { hint: string } };
 
@@ -143,6 +161,7 @@ export class AcpTransport {
   readonly #pending = new Set<(error: MiniMaxError) => void>();
   #closing?: Promise<void>;
   #failure?: MiniMaxError;
+  #stderr = "";
   readonly #reportFault;
 
   constructor(
@@ -164,6 +183,8 @@ export class AcpTransport {
     this.#reportFault = (error: MiniMaxError) => {
       if (this.#failure) return;
       this.#failure = error;
+      const tail = this.stderrTail;
+      if (tail) error.stderrTail = tail;
       for (const reject of this.#pending) reject(error);
       if (!this.#closing) onFault(error);
     };
@@ -178,13 +199,29 @@ export class AcpTransport {
     });
     child.once("close", exited);
     child.stdin.on("error", exited);
-    child.stderr.resume();
+    // Keep the last stderr segment for fault diagnostics only; the raw buffer is redacted and
+    // length-capped on read by sanitizeDiagnosticTail. A streaming decoder keeps multi-byte
+    // characters intact when a chunk boundary splits them.
+    const stderrDecoder = new StringDecoder("utf8");
+    const recordStderr = (text: string) => {
+      if (!text) return;
+      this.#stderr = trimStderr(`${this.#stderr}${text}`);
+      if (this.#failure) this.#failure.stderrTail = this.stderrTail;
+    };
+    child.stderr.on("data", (chunk: Buffer | string) => {
+      recordStderr(typeof chunk === "string" ? chunk : stderrDecoder.write(chunk));
+    });
+    child.once("close", () => recordStderr(stderrDecoder.end()));
     this.connection = new ClientSideConnection(() => handler, acpStream(child, this.#reportFault));
     void this.connection.closed.then(exited, exited);
   }
 
   get failure(): MiniMaxError | undefined {
     return this.#failure;
+  }
+
+  get stderrTail(): string {
+    return sanitizeDiagnosticTail(this.#stderr);
   }
 
   get pid(): number | undefined {
@@ -204,7 +241,7 @@ export class AcpTransport {
       else this.#pending.add(reject);
       if (timeoutMs !== undefined) {
         timer = setTimeout(
-          () => reject(new MiniMaxError("unavailable", "MiniMax Code ACP request timed out")),
+          () => reject(new AcpRequestTimeoutError(this.stderrTail || undefined)),
           timeoutMs,
         );
       }

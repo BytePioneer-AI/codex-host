@@ -4,6 +4,12 @@ import {
   splitAnnotatedMessage,
   type ResponseAnnotation,
 } from "@codexhost/shared-contracts/annotations";
+import {
+  projectDelegationMentionParts,
+  restoreDelegationMentionCarriersForEdit,
+  unresolvedDelegationLabels,
+  stripDelegationMentions,
+} from "@codexhost/shared-contracts/mentions";
 import type { PendingSubmissionAttachment } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { FileAttachmentRef, ImageAttachmentRef } from "@deepseek-ai/dsh-attachment";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
@@ -51,9 +57,16 @@ declare module "@deepseek-ai/dsh-session-projection/types" {
 function truncatePreview(text: string): string {
   const flat = text.replace(/\s+/g, " ").trim();
   const chars = Array.from(flat);
-  return chars.length > QUEUE_PREVIEW_CHARS
-    ? `${chars.slice(0, QUEUE_PREVIEW_CHARS).join("")}…`
-    : flat;
+  if (chars.length <= QUEUE_PREVIEW_CHARS) return flat;
+  const prefix = chars.slice(0, QUEUE_PREVIEW_CHARS).join("");
+  // A partial carrier cannot render as a chip and would expose its internal URI.
+  const start = prefix.lastIndexOf("[");
+  if (start !== -1 && flat.startsWith("[@", start)) {
+    const end = flat.indexOf(")", start);
+    if (end >= prefix.length && stripDelegationMentions(flat.slice(start, end + 1)).mentions.length)
+      return `${prefix.slice(0, start)}…`;
+  }
+  return `${prefix}…`;
 }
 
 interface QueueRowDisplay {
@@ -61,15 +74,26 @@ interface QueueRowDisplay {
   readonly preview: string;
   readonly fallbackPreview: string;
   readonly annotationTooltip: string;
+  readonly ambiguousDelegation: boolean;
+  readonly labels: readonly string[];
 }
 
 function buildRowDisplay(
   annotations: readonly ResponseAnnotation[],
   rawPreview: string,
+  ambiguousDelegation: boolean,
+  labels: readonly string[],
 ): QueueRowDisplay {
   const preview = truncatePreview(rawPreview);
   if (annotations.length === 0) {
-    return { annotations, preview, fallbackPreview: "", annotationTooltip: "" };
+    return {
+      annotations,
+      preview,
+      fallbackPreview: "",
+      annotationTooltip: "",
+      ambiguousDelegation,
+      labels,
+    };
   }
   const first = annotations[0]!;
   const fallbackPreview = preview === "" ? truncatePreview(first.annotation ?? first.text) : "";
@@ -78,28 +102,33 @@ function buildRowDisplay(
       (entry, index) => `${String(index + 1)}. ${truncatePreview(entry.annotation ?? entry.text)}`,
     )
     .join("\n");
-  return { annotations, preview, fallbackPreview, annotationTooltip };
+  return { annotations, preview, fallbackPreview, annotationTooltip, ambiguousDelegation, labels };
 }
 
 function queueDisplayOf(content: InboxState["next-turn"][number]["content"]): QueueRowDisplay {
   const annotations: ResponseAnnotation[] = [];
-  const parts: string[] = [];
+  const texts: string[] = [];
+  const parts: Array<string | number> = [];
   for (const block of content) {
     if (block.type === "image" || block.type === "file") continue;
     if (block.type === "text") {
       const split = splitAnnotatedMessage(block.text);
       annotations.push(...split.annotations);
-      if (split.body !== "") parts.push(split.body);
+      parts.push(texts.length);
+      texts.push(split.body);
     } else {
       parts.push(`[${block.type}]`);
     }
   }
-  return buildRowDisplay(annotations, parts.join(" "));
-}
-
-function queueTextDisplayOf(text: string): QueueRowDisplay {
-  const split = splitAnnotatedMessage(text);
-  return buildRowDisplay(split.annotations, split.body);
+  // The Host appends one footer to the last text block. Keep non-text
+  // placeholders in their original positions, outside footer matching.
+  const { parts: restored, unresolvedDelegationLabels: unresolved } =
+    projectDelegationMentionParts(texts);
+  const preview = parts.map((part) => (typeof part === "number" ? restored[part] : part)).join(" ");
+  const labels = unresolved ?? unresolvedDelegationLabels(content);
+  const ambiguous =
+    labels.length > 0 || restoreDelegationMentionCarriersForEdit(texts.join("\n\n")) === null;
+  return buildRowDisplay(annotations, preview, ambiguous, labels);
 }
 
 function QueueRowPreview({ display, t }: { display: QueueRowDisplay; t: QueueDockProps["t"] }) {
@@ -121,7 +150,9 @@ function QueueRowPreview({ display, t }: { display: QueueRowDisplay; t: QueueDoc
             : css.preview
         }
       >
-        {display.preview !== "" ? projectUserText(display.preview, []) : display.fallbackPreview}
+        {display.preview === ""
+          ? display.fallbackPreview
+          : projectUserText(display.preview, [], [], "skill", undefined, false, display.labels)}
       </span>
     </>
   );
@@ -129,7 +160,17 @@ function QueueRowPreview({ display, t }: { display: QueueRowDisplay; t: QueueDoc
 
 function textOf(content: InboxState["next-turn"][number]["content"]): string | null {
   if (!content.every((block) => block.type === "text")) return null;
-  return content.map((block) => block.text).join("");
+  const parts = content.map((block) => block.text);
+  // Legacy drafts cannot retain the separate native text blocks of a delegation.
+  if (parts.length > 1) {
+    const joined = parts.join("\n\n");
+    if (restoreDelegationMentionCarriersForEdit(joined) !== joined) return null;
+  }
+  const text = parts.join("");
+  // Legacy queues delete first and have no server-side editability check.
+  return restoreDelegationMentionCarriersForEdit(splitAnnotatedMessage(text).body) === null
+    ? null
+    : text;
 }
 
 export type QueueEditTarget =
@@ -373,7 +414,7 @@ export function QueueDock({
                     ...(rpcId === undefined ? {} : { rpcId }),
                   };
             })();
-        const canEdit = editTarget !== null;
+        const canEdit = editTarget !== null && !display.ambiguousDelegation;
         const content = (
           <>
             {attachments.length > 0 && (
@@ -413,7 +454,7 @@ export function QueueDock({
                         aria-label={t("queue.edit")}
                         disabled={busy !== null || !canEdit}
                         onClick={() => {
-                          if (editTarget !== null)
+                          if (canEdit)
                             void applyAction(
                               row.id,
                               () => editQueue(row.id, editTarget),
@@ -486,7 +527,7 @@ export function QueueDock({
         );
       })}
       {pendingQueue.map((submission) => {
-        const display = queueTextDisplayOf(submission.text);
+        const display = queueDisplayOf([{ type: "text", text: submission.text }]);
         return (
           <li
             key={submission.requestId}

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { it, type TestContext } from "node:test";
 import {
   decodeHarnessPluginRoute,
+  harnessModelRefKey,
   harnessModelSelectionStateSchema,
 } from "@codexhost/shared-contracts";
 import { ChSessions } from "../src/ch-sessions.ts";
@@ -655,5 +656,181 @@ it("publishes updated modelSelection projection when /permission clears stale dr
         seq: 0,
       },
     ],
+  );
+});
+
+it("matches Role fastModel in catalog and does not send thinkingOptionId: null unless explicitly cleared", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-role-fast-thinking-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = new FakeChChannel();
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/roles/get" && params.slug === "fast-codex-role") {
+      return {
+        role: {
+          slug: "fast-codex-role",
+          name: "Fast Codex Role",
+          description: "Uses fast tier with unsupported thinking",
+          avatar: "builtin:reviewer-otter",
+          accentColor: "sage",
+          harnessId: "fake",
+          model: "gpt-5.4~fast",
+          thinkingOptionId: "xhigh",
+          instructions: "Be fast.",
+          updatedAt: "2026-12-08T00:00:00.000Z",
+        },
+      } as T;
+    }
+    if (method === "codexhost/roles/get" && params.slug === "codex-role") {
+      return {
+        role: {
+          slug: "codex-role",
+          name: "Codex Role",
+          description: "Has thinking option",
+          avatar: "builtin:reviewer-otter",
+          accentColor: "sage",
+          harnessId: "fake",
+          model: "gpt-5.4",
+          thinkingOptionId: "high",
+          instructions: "Think.",
+          updatedAt: "2026-12-08T00:00:00.000Z",
+        },
+      } as T;
+    }
+    if (method === "codexhost/harness/inspect") {
+      return {
+        status: "ready",
+        catalog: {
+          models: [
+            {
+              ref: { id: "gpt-5.4" },
+              label: "GPT-5.4",
+              fastModel: { id: "gpt-5.4", serviceTier: "priority" },
+              supportedThinkingOptionIds: ["low", "high"],
+            },
+          ],
+          defaultModel: { id: "gpt-5.4" },
+          thinkingOptions: [
+            { id: "low", label: "Low" },
+            { id: "high", label: "High" },
+          ],
+          defaultThinkingOptionId: "high",
+        },
+        capabilities: {
+          configuration: {
+            selectModel: true,
+            selectThinkingOption: true,
+            selectPermissionMode: false,
+            permissionModeScope: "live",
+          },
+          history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+        },
+      } as T;
+    }
+    return request<T>(method, params);
+  };
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+  );
+  t.after(() => sessions.close());
+  const rpc = new RpcRegistry();
+  sessions.register(rpc, new Streams());
+
+  // 1. Role referencing fastModel matches candidate.fastModel and validates supported efforts.
+  const fastCreated = await rpc.dispatch("session/create", {
+    args: { request: { cwd: root, roleSlug: "fast-codex-role" } },
+  });
+  assert.ok(fastCreated.ok);
+  const fastId = (fastCreated.value as { sessionId: string }).sessionId;
+  const fastProj = await rpc.dispatch("session/projections", { args: { sessionId: fastId } });
+  assert.ok(fastProj.ok);
+  assert.deepEqual(
+    (
+      (fastProj.value as { values: Record<string, unknown> }).values.modelSelection as {
+        next: unknown;
+      }
+    ).next,
+    {
+      provider: "fake",
+      model: harnessModelRefKey({ id: "gpt-5.4", serviceTier: "priority" }),
+    },
+  );
+
+  // 2. Binding a Role onto a plain draft without reasoningEffort must NOT send thinkingOptionId: null.
+  const plainCreated = await rpc.dispatch("session/create", {
+    args: { request: { cwd: root } },
+  });
+  assert.ok(plainCreated.ok);
+  const plainId = (plainCreated.value as { sessionId: string }).sessionId;
+  const bound = await rpc.dispatch("session/selectModel", {
+    args: {
+      request: { sessionId: plainId, provider: "fake", model: "gpt-5.4", roleSlug: "codex-role" },
+    },
+  });
+  assert.ok(bound.ok);
+  const sent = await rpc.dispatch("session/prompt", {
+    args: { request: { sessionId: plainId, content: [{ type: "text", text: "Hello" }] } },
+  });
+  assert.ok(sent.ok, sent.ok ? undefined : sent.error.message);
+  const start = host.requests.find((entry) => entry.method === "thread/start");
+  assert.equal(start?.params.roleSlug, "codex-role");
+  assert.equal(Object.hasOwn(start?.params ?? {}, "thinkingOptionId"), false);
+});
+
+it("does not wipe confirmed ownerConfigurations when a subsequent snapshot carries an empty configuration", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-owner-config-empty-snapshot-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = new FakeChChannel();
+  host.add("codex-thread", root);
+  let snapshotConfiguration: Record<string, unknown> = {
+    effectiveModel: { id: "gpt-5.4" },
+    effectiveThinkingOptionId: "high",
+    effectivePermissionModeId: ":workspace",
+  };
+  const origSnapshot = host.realtime.snapshot.bind(host.realtime);
+  host.realtime.snapshot = async (threadId, options) => {
+    const snap = await origSnapshot(threadId, options);
+    return {
+      ...snap,
+      configuration: snapshotConfiguration,
+    };
+  };
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+  );
+  t.after(() => sessions.close());
+  const rpc = new RpcRegistry();
+  sessions.register(rpc, new Streams());
+
+  const first = await rpc.dispatch("session/projections", {
+    args: { sessionId: "codex-thread" },
+  });
+  assert.ok(first.ok);
+  assert.deepEqual(
+    (
+      (first.value as { values: Record<string, unknown> }).values.modelSelection as {
+        next: unknown;
+      }
+    ).next,
+    { provider: "fake", model: "gpt-5.4", reasoningEffort: "high" },
+  );
+
+  // Subsequent empty snapshot (e.g., unloaded readOnly snapshot) must not wipe confirmed config.
+  snapshotConfiguration = {};
+  const second = await rpc.dispatch("session/projections", {
+    args: { sessionId: "codex-thread" },
+  });
+  assert.ok(second.ok);
+  assert.deepEqual(
+    (
+      (second.value as { values: Record<string, unknown> }).values.modelSelection as {
+        next: unknown;
+      }
+    ).next,
+    { provider: "fake", model: "gpt-5.4", reasoningEffort: "high" },
   );
 });

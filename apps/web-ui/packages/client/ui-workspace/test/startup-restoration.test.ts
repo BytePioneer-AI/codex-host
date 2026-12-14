@@ -1067,7 +1067,7 @@ it("does not eagerly retain never-visited running sessions and bounds visited ba
   }
 });
 
-it("redirects re-opening a handed-off source session to its continuation target unless original is requested", async () => {
+it("opens a handed-off source session itself and restores it on startup without redirecting", async () => {
   const source = SessionId("agy-source");
   const successor = SessionId("codex-successor");
   const summary = (id: SessionId, handoffTarget?: SessionId) => ({
@@ -1082,6 +1082,7 @@ it("redirects re-opening a handed-off source session to its continuation target 
       : {}),
   });
 
+  // 1. Direct startup restoration of a saved handed-off source session restores source itself.
   const h = createHarness({
     savedSessionId: source,
     initialSessions: {
@@ -1091,488 +1092,115 @@ it("redirects re-opening a handed-off source session to its continuation target 
     loadSummary: async () => {},
   });
   await flushMicrotasks();
-
-  // 1. Startup restoration of saved source session opens the successor directly.
-  assert.equal(h.retainedMain.at(-1), successor);
-
-  // 2. Opening the original source with `original = true` (HandoffDivider link) opens source itself.
-  h.service.openSession(source, undefined, true);
-  await flushMicrotasks();
   assert.equal(h.retainedMain.at(-1), source);
 
-  // 3. Re-opening the source entry normally (sidebar / link) redirects back to the continuing successor
-  //    while keeping the explicitly opened source tab intact in the tab bar.
-  h.service.openSession(source);
+  // 2. Switching to successor and clicking/opening source opens source itself without redirecting.
+  h.service.openSession(successor);
   await flushMicrotasks();
   assert.equal(h.retainedMain.at(-1), successor);
+
+  h.service.openSession(source);
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), source);
   assert.deepEqual(
     h.service.recentVisits.entries.getSnapshot().map((entry) => entry.sessionId),
-    [successor, source],
+    [source, successor],
   );
 
-  // 4. Switching back to an explicitly opened source tab from the tab bar keeps source open.
-  h.service.openRecentTab(source);
+  // 3. restoreSelection startup path also restores a handed-off source session itself.
+  const deferredRestore = createHarness({
+    savedSessionId: source,
+    initialWorkspacesPhase: "pending",
+    initialSessions: {
+      [source]: { ...summary(source, successor), blank: true },
+      [successor]: summary(successor),
+    },
+    loadSummary: async () => {},
+  });
+  await flushMicrotasks(2);
+  deferredRestore.listStore.update((draft) => {
+    draft.byId[source] = summary(source, successor);
+  });
+  deferredRestore.workspacesStore.set({
+    ...deferredRestore.workspacesStore.getSnapshot(),
+    phase: "ready",
+  });
   await flushMicrotasks();
-  assert.equal(h.retainedMain.at(-1), source);
-
-  // 5. After closing the source tab (and with successor not in open tabs), stale tab clicks redirect.
-  h.service.closeSessionTab(source);
-  h.service.openRecentTab(source);
-  await flushMicrotasks();
-  assert.equal(h.retainedMain.at(-1), successor);
-
-  // 6. A handed-off source waiting on a pendingInteraction opens directly even when not running.
-  h.statusStore.set(
-    new Map([
-      [
-        source,
-        {
-          running: false,
-          completionUnread: false,
-          pendingInteraction: { kind: "question" },
-        },
-      ],
-    ]),
-  );
-  h.service.openSession(source);
-  await flushMicrotasks();
-  assert.equal(h.retainedMain.at(-1), source);
+  assert.equal(deferredRestore.retainedMain.at(-1), source);
 });
 
-it("re-checks handoff continuation after async summary loads and restores source on transient startup target failure", async () => {
+it("continues a confirmed handoff in-place in the current tab via continueSession", async () => {
+  const before = SessionId("tab-before");
   const source = SessionId("handoff-src");
-  const targetB = SessionId("handoff-b");
-  const targetC = SessionId("handoff-c");
-  const summary = (id: SessionId, handoffTarget?: SessionId) => ({
+  const after = SessionId("tab-after");
+  const warmTarget = SessionId("handoff-warm");
+  const coldTarget = SessionId("handoff-cold");
+  const ignoredTarget = SessionId("handoff-ignored");
+  const summary = (id: SessionId) => ({
     id,
     displayTitle: id,
     running: false,
     blank: false,
     updatedAt: 1,
     retainedBy: {},
-    ...(handoffTarget !== undefined
-      ? { projectionValues: { codexhostHandoffTarget: handoffTarget } }
-      : {}),
   });
 
-  // 1. Startup with confirmed source A and cold target B that fails transiently:
-  //    immediately restores A while preserving error + retryOpening() to switch to B once available.
-  let failB = true;
-  const startup = createHarness({
-    savedSessionId: source,
-    initialSessions: { [source]: summary(source, targetB) },
-    loadSummary: async (id, listStore) => {
-      if (id === targetB) {
-        if (failB) throw remoteError("host/rejected", "Shared Thread Host is disconnected");
-        listStore.update((draft) => {
-          draft.byId[targetB] = summary(targetB);
-          if (!draft.ids.includes(targetB)) draft.ids.push(targetB);
-        });
-      }
-    },
-  });
-  await flushMicrotasks();
-  assert.equal(startup.retainedMain.at(-1), source);
-  assert.deepEqual(
-    startup.service.recentVisits.entries.getSnapshot().map((entry) => entry.sessionId),
-    [source],
-  );
-  assert.equal(startup.service.opening.getSnapshot().state, "error");
-  assert.equal(
-    startup.service.opening.getSnapshot().state === "error"
-      ? startup.service.opening.getSnapshot().sessionId
-      : undefined,
-    targetB,
-  );
-
-  // Retrying once B becomes resolvable replaces A's tab with B and clears the opening banner.
-  failB = false;
-  startup.service.retryOpening();
-  await flushMicrotasks();
-  assert.equal(startup.retainedMain.at(-1), targetB);
-  assert.deepEqual(
-    startup.service.recentVisits.entries.getSnapshot().map((entry) => entry.sessionId),
-    [targetB],
-  );
-  assert.deepEqual(startup.service.opening.getSnapshot(), { state: "idle" });
-
-  // 1b. Retrying after A gained a pendingInteraction keeps A open and clears the opening banner.
-  let failB2 = true;
-  const startupInvalidated = createHarness({
-    savedSessionId: source,
-    initialSessions: { [source]: summary(source, targetB) },
-    loadSummary: async (id, listStore) => {
-      if (id === targetB) {
-        if (failB2) throw remoteError("host/rejected", "Shared Thread Host is disconnected");
-        listStore.update((draft) => {
-          draft.byId[targetB] = summary(targetB);
-          if (!draft.ids.includes(targetB)) draft.ids.push(targetB);
-        });
-      }
-    },
-  });
-  await flushMicrotasks();
-  assert.equal(startupInvalidated.retainedMain.at(-1), source);
-  assert.equal(startupInvalidated.service.opening.getSnapshot().state, "error");
-  startupInvalidated.statusStore.set(
-    new Map([
-      [
-        source,
-        {
-          running: false,
-          completionUnread: false,
-          pendingInteraction: { kind: "question" },
-        },
-      ],
-    ]),
-  );
-  failB2 = false;
-  startupInvalidated.service.retryOpening();
-  await flushMicrotasks();
-  assert.equal(startupInvalidated.retainedMain.at(-1), source);
-  assert.deepEqual(startupInvalidated.service.opening.getSnapshot(), { state: "idle" });
-
-  // 2. Async openSession(A) -> cold B:
-  //    - if A gains a pendingInteraction while B is loading, opens A instead of B;
-  //    - if A's continuation retargets B -> C while B is loading, follows to C.
-  const other = SessionId("other-session");
-  let resolveBLoad: (() => void) | undefined;
-  let bRetarget = false;
-  const raceOpen = createHarness({
-    savedSessionId: other,
+  const h = createHarness({
+    savedSessionId: before,
     initialSessions: {
-      [other]: summary(other),
-      [source]: summary(source, targetB),
-    },
-    loadSummary: async (id, listStore) => {
-      if (id === targetB) {
-        await new Promise<void>((resolve) => {
-          resolveBLoad = resolve;
-        });
-        listStore.update((draft) => {
-          draft.byId[targetB] = summary(targetB, bRetarget ? targetC : undefined);
-          if (bRetarget) draft.byId[source] = summary(source, targetC);
-          if (!draft.ids.includes(targetB)) draft.ids.push(targetB);
-        });
-      } else if (id === targetC) {
-        listStore.update((draft) => {
-          draft.byId[targetC] = summary(targetC);
-          if (!draft.ids.includes(targetC)) draft.ids.push(targetC);
-        });
-      }
-    },
-  });
-  await flushMicrotasks();
-  raceOpen.service.openSession(source);
-  await flushMicrotasks(2);
-  raceOpen.statusStore.set(
-    new Map([
-      [
-        source,
-        {
-          running: false,
-          completionUnread: false,
-          pendingInteraction: { kind: "question" },
-        },
-      ],
-    ]),
-  );
-  resolveBLoad?.();
-  await flushMicrotasks();
-  assert.equal(raceOpen.retainedMain.at(-1), source);
-
-  // Reset source to idle and drop targetB from cache to test B -> C retargeting during openSession(A).
-  raceOpen.statusStore.set(new Map());
-  raceOpen.listStore.update((draft) => {
-    delete draft.byId[targetB];
-    draft.ids = draft.ids.filter((id) => id !== targetB);
-  });
-  bRetarget = true;
-  raceOpen.service.openSession(source);
-  await flushMicrotasks(2);
-  resolveBLoad?.();
-  await flushMicrotasks();
-  assert.equal(raceOpen.retainedMain.at(-1), targetC);
-
-  // 3. Async startup continuation where target changes from B to C while loading B:
-  //    follows latest handoffContinuation(A) to C rather than committing stale B.
-  let resolveStartupB: (() => void) | undefined;
-  const retargeted = createHarness({
-    savedSessionId: source,
-    initialSessions: { [source]: summary(source, targetB) },
-    loadSummary: async (id, listStore) => {
-      if (id === targetB) {
-        await new Promise<void>((resolve) => {
-          resolveStartupB = resolve;
-        });
-        listStore.update((draft) => {
-          draft.byId[targetB] = summary(targetB, targetC);
-          draft.byId[source] = summary(source, targetC);
-          if (!draft.ids.includes(targetB)) draft.ids.push(targetB);
-        });
-      } else if (id === targetC) {
-        listStore.update((draft) => {
-          draft.byId[targetC] = summary(targetC);
-          if (!draft.ids.includes(targetC)) draft.ids.push(targetC);
-        });
-      }
-    },
-  });
-  await flushMicrotasks(2);
-  resolveStartupB?.();
-  await flushMicrotasks();
-  assert.equal(retargeted.retainedMain.at(-1), targetC);
-
-  // 4. Async startup continuation where B is archived while loading B:
-  //    re-checks handoffContinuation(A) and restores A instead of opening archived B.
-  let resolveArchivedB: (() => void) | undefined;
-  const archivedRace = createHarness({
-    savedSessionId: source,
-    initialSessions: { [source]: summary(source, targetB) },
-    loadSummary: async (id, listStore) => {
-      if (id === targetB) {
-        await new Promise<void>((resolve) => {
-          resolveArchivedB = resolve;
-        });
-        listStore.update((draft) => {
-          draft.byId[targetB] = summary(targetB);
-          if (!draft.ids.includes(targetB)) draft.ids.push(targetB);
-        });
-      }
-    },
-  });
-  await flushMicrotasks(2);
-  archivedRace.workspacesStore.update((draft) => {
-    draft.archivedSessionIds = [targetB];
-  });
-  resolveArchivedB?.();
-  await flushMicrotasks();
-  assert.equal(archivedRace.retainedMain.at(-1), source);
-
-  // 5. Ordinary (non-explicit) old source tab [A] is still replaced in-place by [B] on normal openSession(A).
-  const replaceOrdinary = createHarness({
-    savedSessionId: source,
-    initialSessions: {
+      [before]: summary(before),
       [source]: summary(source),
-      [targetB]: summary(targetB),
-    },
-    loadSummary: async () => {},
-  });
-  await flushMicrotasks();
-  assert.deepEqual(
-    replaceOrdinary.service.recentVisits.entries.getSnapshot().map((entry) => entry.sessionId),
-    [source],
-  );
-  replaceOrdinary.listStore.update((draft) => {
-    draft.byId[source] = summary(source, targetB);
-  });
-  replaceOrdinary.service.openSession(source);
-  await flushMicrotasks();
-  assert.equal(replaceOrdinary.retainedMain.at(-1), targetB);
-  assert.deepEqual(
-    replaceOrdinary.service.recentVisits.entries.getSnapshot().map((entry) => entry.sessionId),
-    [targetB],
-  );
-
-  // 6. After page reload (empty in-memory explicitSourceTabs), tabs [B, A] present in recentVisits
-  //    keep A open when normal openSession(A) switches to B.
-  const postReload = createHarness({
-    savedSessionId: targetB,
-    initialSessions: {
-      [source]: summary(source, targetB),
-      [targetB]: summary(targetB),
-    },
-    loadSummary: async () => {},
-  });
-  await flushMicrotasks();
-  postReload.service.recentVisits.visit(source, source);
-  postReload.service.recentVisits.visit(targetB, targetB);
-  assert.deepEqual(
-    postReload.service.recentVisits.entries.getSnapshot().map((entry) => entry.sessionId),
-    [targetB, source],
-  );
-  postReload.service.openSession(source);
-  await flushMicrotasks();
-  assert.equal(postReload.retainedMain.at(-1), targetB);
-  assert.deepEqual(
-    postReload.service.recentVisits.entries.getSnapshot().map((entry) => entry.sessionId),
-    [targetB, source],
-  );
-
-  // 7. restoreSelection cold continuation branch also re-checks handoffContinuation(A) after awaiting loadSummary(B).
-  let resolveRestoreSelectionB: (() => void) | undefined;
-  const restoreSelectionRace = createHarness({
-    savedSessionId: source,
-    initialWorkspacesPhase: "loading",
-    initialSessions: {
-      [source]: { ...summary(source, targetB), blank: true },
+      [after]: summary(after),
+      [warmTarget]: summary(warmTarget),
+      [ignoredTarget]: summary(ignoredTarget),
     },
     loadSummary: async (id, listStore) => {
-      if (id === targetB) {
-        await new Promise<void>((resolve) => {
-          resolveRestoreSelectionB = resolve;
-        });
+      if (id === coldTarget) {
         listStore.update((draft) => {
-          draft.byId[targetB] = summary(targetB);
-          if (!draft.ids.includes(targetB)) draft.ids.push(targetB);
+          draft.byId[coldTarget] = summary(coldTarget);
+          if (!draft.ids.includes(coldTarget)) draft.ids.push(coldTarget);
         });
       }
     },
   });
-  await flushMicrotasks(2);
-  restoreSelectionRace.listStore.update((draft) => {
-    draft.byId[source] = summary(source, targetB);
-  });
-  restoreSelectionRace.workspacesStore.update((draft) => {
-    draft.phase = "ready";
-  });
-  await flushMicrotasks(2);
-  restoreSelectionRace.workspacesStore.update((draft) => {
-    draft.archivedSessionIds = [targetB];
-  });
-  resolveRestoreSelectionB?.();
   await flushMicrotasks();
-  assert.equal(restoreSelectionRace.retainedMain.at(-1), source);
 
-  // 8. restoreSelection cold continuation transient failure restores A with retryable opening error,
-  //    then retries to B (or follows changed condition B -> C / invalidated pendingInteraction).
-  let failRestoreSelectionB = true;
-  const restoreSelectionRetry = createHarness({
-    savedSessionId: source,
-    initialWorkspacesPhase: "loading",
-    initialSessions: {
-      [source]: { ...summary(source, targetB), blank: true },
-    },
-    loadSummary: async (id, listStore) => {
-      if (id === targetB) {
-        if (failRestoreSelectionB) {
-          throw remoteError("host/rejected", "Shared Thread Host is disconnected");
-        }
-        listStore.update((draft) => {
-          draft.byId[targetB] = summary(targetB);
-          if (!draft.ids.includes(targetB)) draft.ids.push(targetB);
-        });
-      }
-    },
-  });
-  await flushMicrotasks(2);
-  restoreSelectionRetry.listStore.update((draft) => {
-    draft.byId[source] = summary(source, targetB);
-  });
-  restoreSelectionRetry.workspacesStore.update((draft) => {
-    draft.phase = "ready";
-  });
+  h.service.openSession(source);
+  h.service.openSession(after);
+  h.service.openSession(source);
   await flushMicrotasks();
-  assert.equal(restoreSelectionRetry.retainedMain.at(-1), source);
+  assert.equal(h.retainedMain.at(-1), source);
   assert.deepEqual(
-    restoreSelectionRetry.service.recentVisits.entries
-      .getSnapshot()
-      .map((entry) => entry.sessionId),
-    [source],
+    h.service.recentVisits.entries.getSnapshot().map((entry) => entry.sessionId),
+    [before, source, after],
   );
-  assert.equal(restoreSelectionRetry.service.opening.getSnapshot().state, "error");
-  assert.equal(
-    restoreSelectionRetry.service.opening.getSnapshot().state === "error"
-      ? restoreSelectionRetry.service.opening.getSnapshot().sessionId
-      : undefined,
-    targetB,
-  );
-  failRestoreSelectionB = false;
-  restoreSelectionRetry.service.retryOpening();
+
+  // 1. Warm continuation replaces source in-place without disturbing adjacent tabs.
+  await h.service.continueSession(source, warmTarget);
   await flushMicrotasks();
-  assert.equal(restoreSelectionRetry.retainedMain.at(-1), targetB);
+  assert.equal(h.retainedMain.at(-1), warmTarget);
   assert.deepEqual(
-    restoreSelectionRetry.service.recentVisits.entries
-      .getSnapshot()
-      .map((entry) => entry.sessionId),
-    [targetB],
+    h.service.recentVisits.entries.getSnapshot().map((entry) => entry.sessionId),
+    [before, warmTarget, after],
   );
-  assert.deepEqual(restoreSelectionRetry.service.opening.getSnapshot(), { state: "idle" });
 
-  // 8b. restoreSelection retry after condition changes (A -> C retarget, or A gains pendingInteraction):
-  let failRestoreSelectionRetarget = true;
-  const restoreSelectionChanged = createHarness({
-    savedSessionId: source,
-    initialWorkspacesPhase: "loading",
-    initialSessions: {
-      [source]: { ...summary(source, targetB), blank: true },
-    },
-    loadSummary: async (id, listStore) => {
-      if (id === targetB && failRestoreSelectionRetarget) {
-        throw remoteError("host/rejected", "Shared Thread Host is disconnected");
-      }
-      if (id === targetC) {
-        listStore.update((draft) => {
-          draft.byId[targetC] = summary(targetC);
-          if (!draft.ids.includes(targetC)) draft.ids.push(targetC);
-        });
-      }
-    },
-  });
-  await flushMicrotasks(2);
-  restoreSelectionChanged.listStore.update((draft) => {
-    draft.byId[source] = summary(source, targetB);
-  });
-  restoreSelectionChanged.workspacesStore.update((draft) => {
-    draft.phase = "ready";
-  });
+  // 2. Cold continuation loads target summary and replaces the active tab in-place.
+  await h.service.continueSession(warmTarget, coldTarget);
   await flushMicrotasks();
-  assert.equal(restoreSelectionChanged.retainedMain.at(-1), source);
-  assert.equal(restoreSelectionChanged.service.opening.getSnapshot().state, "error");
-  failRestoreSelectionRetarget = false;
-  restoreSelectionChanged.listStore.update((draft) => {
-    draft.byId[source] = summary(source, targetC);
-  });
-  restoreSelectionChanged.service.retryOpening();
-  await flushMicrotasks();
-  assert.equal(restoreSelectionChanged.retainedMain.at(-1), targetC);
-  assert.deepEqual(restoreSelectionChanged.service.opening.getSnapshot(), { state: "idle" });
-
-  // 8c. restoreSelection retry after A gains pendingInteraction keeps A open and clears opening banner.
-  let failRestoreSelectionInvalidated = true;
-  const restoreSelectionInvalidated = createHarness({
-    savedSessionId: source,
-    initialWorkspacesPhase: "loading",
-    initialSessions: {
-      [source]: { ...summary(source, targetB), blank: true },
-    },
-    loadSummary: async (id, listStore) => {
-      if (id === targetB) {
-        if (failRestoreSelectionInvalidated) {
-          throw remoteError("host/rejected", "Shared Thread Host is disconnected");
-        }
-        listStore.update((draft) => {
-          draft.byId[targetB] = summary(targetB);
-          if (!draft.ids.includes(targetB)) draft.ids.push(targetB);
-        });
-      }
-    },
-  });
-  await flushMicrotasks(2);
-  restoreSelectionInvalidated.listStore.update((draft) => {
-    draft.byId[source] = summary(source, targetB);
-  });
-  restoreSelectionInvalidated.workspacesStore.update((draft) => {
-    draft.phase = "ready";
-  });
-  await flushMicrotasks();
-  assert.equal(restoreSelectionInvalidated.retainedMain.at(-1), source);
-  assert.equal(restoreSelectionInvalidated.service.opening.getSnapshot().state, "error");
-  failRestoreSelectionInvalidated = false;
-  restoreSelectionInvalidated.statusStore.set(
-    new Map([
-      [
-        source,
-        {
-          running: false,
-          completionUnread: false,
-          pendingInteraction: { kind: "question" },
-        },
-      ],
-    ]),
+  assert.equal(h.retainedMain.at(-1), coldTarget);
+  assert.deepEqual(
+    h.service.recentVisits.entries.getSnapshot().map((entry) => entry.sessionId),
+    [before, coldTarget, after],
   );
-  restoreSelectionInvalidated.service.retryOpening();
+
+  // 3. Continuation is a no-op if the user is no longer viewing sourceId.
+  h.service.openSession(before);
   await flushMicrotasks();
-  assert.equal(restoreSelectionInvalidated.retainedMain.at(-1), source);
-  assert.deepEqual(restoreSelectionInvalidated.service.opening.getSnapshot(), { state: "idle" });
+  await h.service.continueSession(coldTarget, ignoredTarget);
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), before);
+  assert.deepEqual(
+    h.service.recentVisits.entries.getSnapshot().map((entry) => entry.sessionId),
+    [before, coldTarget, after],
+  );
 });

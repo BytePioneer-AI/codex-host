@@ -170,6 +170,96 @@ it.each([
   expect(ids).toEqual(expectedModelIds);
 });
 
+it.each([
+  {
+    name: "populates catalog defaultThinkingOptionId from config/read model_reasoning_effort",
+    configReply: {
+      result: { config: { model: "gpt-5.4", model_reasoning_effort: "high" }, origins: {} },
+    },
+    expectedDefaultThinking: "high",
+  },
+  {
+    name: "falls back to default model's defaultReasoningEffort when config/read omits model_reasoning_effort",
+    configReply: { result: { config: { model: null, model_reasoning_effort: null }, origins: {} } },
+    expectedDefaultThinking: "medium",
+  },
+  {
+    name: "falls back to model defaultReasoningEffort when config/read model_reasoning_effort is unsupported by the default model",
+    configReply: {
+      result: { config: { model: "o3-mini", model_reasoning_effort: "xhigh" }, origins: {} },
+    },
+    expectedDefaultThinking: "low",
+  },
+  {
+    name: "falls back to default model's defaultReasoningEffort when config/read returns an error",
+    configReply: { error: { code: -32601, message: "Method not found" } },
+    expectedDefaultThinking: "medium",
+  },
+])("$name", async ({ configReply, expectedDefaultThinking }) => {
+  const fixture = createFixture();
+  cleanup.push(() => stopFixture(fixture));
+  await fixture.ready;
+  let buffer = "";
+  fixture.official.stdin.on("data", (chunk: Buffer) => {
+    buffer += chunk.toString();
+    let end: number;
+    while ((end = buffer.indexOf("\n")) >= 0) {
+      const request = JSON.parse(buffer.slice(0, end));
+      buffer = buffer.slice(end + 1);
+      if (request.method === "model/list") {
+        fixture.official.stdout.write(
+          `${JSON.stringify({
+            id: request.id,
+            result: {
+              data: [
+                {
+                  model: "gpt-5.4",
+                  displayName: "GPT-5.4",
+                  isDefault: true,
+                  defaultReasoningEffort: "medium",
+                  supportedReasoningEfforts: [
+                    { reasoningEffort: "low" },
+                    { reasoningEffort: "medium" },
+                    { reasoningEffort: "high" },
+                    { reasoningEffort: "xhigh" },
+                  ],
+                },
+                {
+                  model: "o3-mini",
+                  displayName: "o3-mini",
+                  isDefault: false,
+                  defaultReasoningEffort: "low",
+                  supportedReasoningEfforts: [
+                    { reasoningEffort: "low" },
+                    { reasoningEffort: "medium" },
+                  ],
+                },
+              ],
+            },
+          })}\n`,
+        );
+      } else if (request.method === "config/read") {
+        fixture.official.stdout.write(`${JSON.stringify({ id: request.id, ...configReply })}\n`);
+      } else {
+        fixture.official.stdout.write(
+          `${JSON.stringify({ id: request.id, result: { data: [] } })}\n`,
+        );
+      }
+    }
+  });
+  const reply = await fixture.host.handleClientRequest("codexhost/harness/inspect", {
+    harnessId: "codex",
+  });
+  expect(reply).toMatchObject({
+    result: {
+      status: "ready",
+      catalog: {
+        defaultThinkingOptionId: expectedDefaultThinking,
+      },
+    },
+  });
+});
+
 it("changes the native speed tier only after matching confirmation, preserving Thinking", async () => {
   const fixture = createFixture();
   cleanup.push(() => stopFixture(fixture));

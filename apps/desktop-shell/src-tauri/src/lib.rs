@@ -15,6 +15,7 @@ mod preview_window;
 mod readiness;
 mod sidebar_webview;
 mod startup_log;
+mod system_fonts;
 mod tray;
 mod visibility;
 mod web_content_recovery;
@@ -1455,6 +1456,17 @@ fn sidebar_browser_close(
     shell.sidebar_browser.close(&app, &tab_id)
 }
 
+#[tauri::command]
+async fn list_system_fonts(
+    webview: tauri::Webview,
+    shell: State<'_, Shell>,
+) -> Result<Vec<String>, String> {
+    require_live_web_window(&webview, &shell)?;
+    tauri::async_runtime::spawn_blocking(system_fonts::list_system_font_families)
+        .await
+        .map_err(|error| format!("System font enumeration task failed: {error}"))?
+}
+
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--extension-window")) {
         return extension_window::run();
@@ -1584,7 +1596,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             sidebar_browser_navigate,
             sidebar_browser_set_bounds,
             sidebar_browser_nav_action,
-            sidebar_browser_close
+            sidebar_browser_close,
+            list_system_fonts
         ])
         .on_window_event(|window, event| {
             if window.label() != MAIN {
@@ -1802,6 +1815,37 @@ mod tests {
         assert!(
             include_str!("../build.rs").contains("\"startup_diagnostic_report\""),
             "the command must be listed for the generated permission"
+        );
+    }
+
+    #[test]
+    fn declares_system_fonts_for_the_main_web_window_only() {
+        let capabilities: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/system-fonts.json")).unwrap();
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+
+        assert_eq!(capabilities["webviews"], serde_json::json!([crate::MAIN]));
+        assert_eq!(
+            capabilities["permissions"],
+            serde_json::json!(["allow-list-system-fonts"])
+        );
+        assert_eq!(capabilities["local"], serde_json::json!(false));
+        assert_eq!(
+            capabilities["remote"]["urls"],
+            serde_json::json!(["http://127.0.0.1:*/*", "http://localhost:*/*"])
+        );
+        assert!(
+            config["app"]["security"]["capabilities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item == "system-fonts"),
+            "tauri.conf.json must enable the system-fonts capability"
+        );
+        assert!(
+            include_str!("../build.rs").contains("\"list_system_fonts\""),
+            "list_system_fonts must be listed for the generated permission"
         );
     }
 

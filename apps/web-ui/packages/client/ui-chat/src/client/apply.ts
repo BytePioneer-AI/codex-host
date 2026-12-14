@@ -259,12 +259,13 @@ export function apply(ctx: Context): void {
             String(sessionId).startsWith("web-remote:") ||
             ctx.sessions.list.getSnapshot().byId[sessionId]?.projectionValues?.remoteHost != null;
           const canFork = !isRemoteSession;
+          const saveAs = ctx.get("chatLinks")?.saveAs;
           const canHandoff =
             chatHandoff !== undefined &&
             !isRemoteSession &&
             ctx.sessions.subagentAddress(sessionId) === undefined;
           const openSessionById = (targetSessionId: string): void => {
-            ctx.uiWorkspace.openSession(targetSessionId as SessionId, undefined, true);
+            ctx.uiWorkspace.openSession(targetSessionId as SessionId);
           };
           return {
             connection: ctx.get("connection") as ConnectionHandle,
@@ -316,6 +317,7 @@ export function apply(ctx: Context): void {
                 .openReference("skill", { ref: `/${name}` });
             },
             resolveLink: ctx.get("chatLinks")?.resolve,
+            saveFileAs: saveAs ? (path: string) => saveAs(sessionId, path) : undefined,
             openLinkInSidebar,
             openExternalLink: (url) => {
               if (linkOpening.getSnapshot() === "sidebar" && openLinkInSidebar(url)) return;

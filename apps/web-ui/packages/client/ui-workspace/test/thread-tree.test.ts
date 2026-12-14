@@ -1323,7 +1323,7 @@ it("suppresses parent completed status while an unarchived delegated child is ru
   assert.equal(deepForest.find((node) => node.id === id("gp"))?.completed, false);
 });
 
-it("keeps a handed-off source row visible while it has a pending interaction, and hides it once idle", () => {
+it("keeps both handed-off source and target rows visible independently in the sidebar", () => {
   const source = {
     ...row("handoff-source"),
     projectionValues: { codexhostHandoffTarget: id("handoff-target") },
@@ -1339,44 +1339,10 @@ it("keeps a handed-off source row visible while it has a pending interaction, an
   const idleForest = deriveThreadForest(list, state, new Map());
   assert.deepEqual(
     idleForest.map((node) => node.id),
-    [id("handoff-target")],
-  );
-
-  const waitingStatuses = new Map([
-    [
-      id("handoff-source"),
-      {
-        running: false,
-        completionUnread: false,
-        pendingInteraction: { kind: "question" as const },
-      },
-    ],
-  ]);
-  const waitingForest = deriveThreadForest(list, state, waitingStatuses);
-  assert.deepEqual(
-    waitingForest.map((node) => node.id),
     [id("handoff-source"), id("handoff-target")],
   );
 
-  // A handed-off source with server-reported unloaded descendants keeps its expandable sidebar entry.
-  const withServerChildren = catalog(
-    {
-      ...source,
-      projectionValues: {
-        codexhostHandoffTarget: id("handoff-target"),
-        threadTreeDescendantCount: 3,
-      },
-    },
-    target,
-  );
-  const serverChildrenForest = deriveThreadForest(withServerChildren, state, new Map());
-  assert.deepEqual(
-    serverChildrenForest.map((node) => node.id),
-    [id("handoff-source"), id("handoff-target")],
-  );
-  assert.equal(serverChildrenForest[0]?.serverDescendantCount, 3);
-
-  // A handed-off source with loaded visible delegated children keeps its subtree intact instead of promoting children to root.
+  // A handed-off source with loaded visible delegated children keeps its subtree intact alongside the target.
   const child = row("delegated-child", "handoff-source");
   const loadedChildrenForest = deriveThreadForest(catalog(source, child, target), state, new Map());
   assert.deepEqual(
@@ -1388,7 +1354,7 @@ it("keeps a handed-off source row visible while it has a pending interaction, an
     [id("delegated-child")],
   );
 
-  // When all delegated children are archived under the default filter, an idle handed-off source is still hidden.
+  // Even when delegated children are archived under the default filter, the handed-off source stays visible.
   const archivedChildForest = deriveThreadForest(
     catalog(source, child, target),
     { ...state, archivedSessionIds: [id("delegated-child")] },
@@ -1396,6 +1362,6 @@ it("keeps a handed-off source row visible while it has a pending interaction, an
   );
   assert.deepEqual(
     archivedChildForest.map((node) => node.id),
-    [id("handoff-target")],
+    [id("handoff-source"), id("handoff-target")],
   );
 });

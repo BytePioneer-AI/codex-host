@@ -1,45 +1,66 @@
-/** VS Code-style Source Control panel: single-repo or stacked multi-repo sections. */
+/**
+ * JetBrains-style "提交" (Commit) panel:
+ * - Compact icon toolbar (refresh, rollback checked, stash checked, expand/collapse all, tree/flat, filter, add repo)
+ * - Hierarchical change tree with tri-state checkboxes synchronized with the Git index
+ * - Collapsible "Untracked Files" group with tri-state checkbox
+ * - Fixed bottom Commit area (`GitCommitBox`)
+ */
 import {
-  useEffect,
-  useLayoutEffect,
+  useCallback,
   useMemo,
   useRef,
   useState,
-  type KeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-locale/client";
-import { FileTypeIcon, Tooltip, classifyFileType } from "@deepseek-ai/dsh-client-ui-primitives";
+import { FileTypeIcon, Menu, Tooltip, type MenuEntry } from "@deepseek-ai/dsh-client-ui-primitives";
+import { GitCommitBox } from "./GitCommitBox.tsx";
+import { GitStashPanel } from "./GitStashPanel.tsx";
+import { GitTriCheckbox } from "./GitTriCheckbox.tsx";
 import type { GitBusyAction } from "./git-store.ts";
 import {
-  CheckIcon,
+  buildRepoUnifiedChanges,
+  collectTreeDirKeys,
+  combineTriStates,
+  computeDiffStatBlocks,
+  formatCompactDirHint,
+  type ChangeTreeNode,
+  type RepoUnifiedChanges,
+  type UnifiedChangeFile,
+} from "./git-tree-model.ts";
+import {
   ChevronDownIcon,
+  ChevronRightIcon,
   ClearIcon,
-  CloseIcon,
+  CollapseAllIcon,
+  CopyIcon,
   DiscardIcon,
+  ExpandAllIcon,
   FlatViewIcon,
   FolderIcon,
   FolderOpenIcon,
   FolderPlusIcon,
   GitBranchIcon,
   GitEmptyIcon,
-  PullIcon,
-  PushIcon,
+  MoreHorizontalIcon,
+  RefreshIcon,
   RepoIcon,
   SearchIcon,
-  SparkleIcon,
   StageIcon,
+  StashIcon,
   TreeViewIcon,
   UnstageIcon,
 } from "./git-workbench-icons.tsx";
 import type {
+  GitCommitNode,
   GitDiffTarget,
-  GitDiffTotals,
   GitFileEntry,
   GitFileStatus,
   GitFileViewMode,
   GitRepoDescriptor,
-  GitRepoKind,
+  GitStashEntry,
+  WebGitCommitFilesResult,
   WebGitStatusResult,
 } from "./git-workbench-types.ts";
 import css from "./GitSourceControl.module.css";
@@ -58,20 +79,22 @@ export interface GitSourceControlProps {
   readonly busyAction: GitBusyAction | undefined;
   readonly busyRepoRoot: string | undefined;
   readonly canAddRepo: boolean;
-  readonly keyboardNavDisabled?: boolean;
+  readonly latestCommit?: GitCommitNode;
+  readonly stashes: readonly GitStashEntry[];
+  readonly stashesLoading: boolean;
+  readonly stashesError: string | undefined;
+  readonly expandedStashSha: string | undefined;
+  readonly loadingStashSha: string | undefined;
+  readonly stashFilesBySha: Readonly<Record<string, WebGitCommitFilesResult | undefined>>;
+  readonly selectedStashFile?: { readonly sha: string; readonly path: string };
   readonly t: TranslateNS<"codexhostGit">;
   readonly onFileViewModeChange: (mode: GitFileViewMode) => void;
   readonly onToggleRepoExpanded: (repoRoot: string) => void;
   readonly onActivateRepo: (repoRoot: string) => void;
   readonly onOpenAddRepo: () => void;
   readonly onRemoveRepo: (repo: GitRepoDescriptor) => void;
-  readonly onPullRepo: (repoRoot: string) => void;
-  readonly onPushRepo: (repoRoot: string) => void;
-  readonly onSelectFile: (
-    scope: "staged" | "unstaged",
-    entry: GitFileEntry,
-    repoRoot?: string,
-  ) => void;
+  readonly onRefresh: () => void;
+  readonly onSelectFile: (file: UnifiedChangeFile, repoRoot?: string) => void;
   readonly onStageFiles: (paths?: readonly string[], repoRoot?: string) => void;
   readonly onUnstageFiles: (paths?: readonly string[], repoRoot?: string) => void;
   readonly onDiscardFiles: (
@@ -79,447 +102,64 @@ export interface GitSourceControlProps {
     includeUntracked: boolean,
     repoRoot?: string,
   ) => void;
+  readonly onStashFiles: (
+    paths: readonly string[],
+    includeUntracked: boolean,
+    repoRoot?: string,
+  ) => void;
+  readonly onRefreshStashes: () => void;
+  readonly onToggleStash: (sha: string) => void;
+  readonly onSelectStashFile: (sha: string, file: GitFileEntry, stashRef: string) => void;
+  readonly onCreateStash: (options: {
+    readonly message?: string;
+    readonly paths?: readonly string[];
+    readonly includeUntracked?: boolean;
+  }) => Promise<boolean>;
+  readonly onApplyStash: (ref: string) => void;
+  readonly onPopStash: (ref: string) => void;
+  readonly onDropStash: (ref: string) => void;
   readonly onCommit: (
     message: string,
-    options?: {
-      readonly amend?: boolean;
-      readonly push?: boolean;
-      readonly repoRoot?: string;
-    },
+    options?: { readonly amend?: boolean; readonly push?: boolean; readonly repoRoot?: string },
   ) => Promise<boolean>;
+  readonly onRequestLatestCommit?: (repoRoot?: string) => Promise<GitCommitNode | undefined>;
   readonly onDraftCommitMessageWithAi: (repo?: GitRepoDescriptor) => void;
+  readonly onCopyNotice?: (kind: "path" | "name") => void;
   readonly onRetry: () => void;
 }
 
-const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform ?? "");
-const COMMIT_SHORTCUT_LABEL = isMac ? "⌘↵" : "Ctrl+↵";
-const MIN_COMMIT_TEXTAREA_HEIGHT = 32;
-const MIN_COMPACT_COMMIT_TEXTAREA_HEIGHT = 30;
-const MAX_COMMIT_TEXTAREA_HEIGHT = 112;
-
-interface NavigableFileItem {
-  readonly key: string;
-  readonly repoRoot: string | undefined;
-  readonly scope: "staged" | "unstaged";
-  readonly entry: GitFileEntry;
+interface PendingRollback {
+  readonly repoRoot?: string;
+  readonly paths: readonly string[];
+  readonly includeUntracked: boolean;
+  readonly singlePath?: string;
 }
 
-function makeFileNavKey(
-  repoRoot: string | undefined,
-  scope: "staged" | "unstaged",
-  filePath: string,
-): string {
-  return `${repoRoot ?? ""}\0${scope}\0${filePath}`;
-}
-
-function isEditableElement(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName;
-  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
-  return target.isContentEditable || target.closest('[contenteditable="true"]') !== null;
-}
-
-function collectVisibleTreeFiles(
-  nodes: readonly FileTreeNode[],
-  repoRoot: string | undefined,
-  scope: "staged" | "unstaged",
-  collapsedDirs: ReadonlySet<string>,
-  out: NavigableFileItem[],
-): void {
-  for (const node of nodes) {
-    if (node.kind === "file") {
-      out.push({
-        key: makeFileNavKey(repoRoot, scope, node.entry.path),
-        repoRoot,
-        scope,
-        entry: node.entry,
-      });
-      continue;
-    }
-    const dirKey = `${repoRoot ?? ""}:${scope}:dir:${node.path}`;
-    if (!collapsedDirs.has(dirKey)) {
-      collectVisibleTreeFiles(node.children, repoRoot, scope, collapsedDirs, out);
-    }
-  }
-}
-
-interface FileTreeDirNode {
-  readonly kind: "dir";
-  readonly path: string;
-  readonly name: string;
-  readonly children: FileTreeNode[];
-}
-
-interface FileTreeFileNode {
-  readonly kind: "file";
-  readonly name: string;
-  readonly entry: GitFileEntry;
-}
-
-type FileTreeNode = FileTreeDirNode | FileTreeFileNode;
-
-const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
-
-function splitDirAndName(filePath: string): { readonly dir: string; readonly name: string } {
-  const index = filePath.lastIndexOf("/");
-  if (index === -1) return { dir: "", name: filePath };
-  return { dir: filePath.slice(0, index), name: filePath.slice(index + 1) };
-}
-
-function buildFileTree(entries: readonly GitFileEntry[]): readonly FileTreeNode[] {
-  const rootChildren: FileTreeNode[] = [];
-  const dirMap = new Map<string, FileTreeDirNode>();
-
-  const ensureDir = (dirPath: string): FileTreeDirNode => {
-    const existing = dirMap.get(dirPath);
-    if (existing) return existing;
-    const { dir: parentPath, name } = splitDirAndName(dirPath);
-    const node: FileTreeDirNode = { kind: "dir", path: dirPath, name, children: [] };
-    dirMap.set(dirPath, node);
-    if (parentPath) {
-      ensureDir(parentPath).children.push(node);
-    } else {
-      rootChildren.push(node);
-    }
-    return node;
-  };
-
-  for (const entry of entries) {
-    const { dir, name } = splitDirAndName(entry.path);
-    const fileNode: FileTreeFileNode = { kind: "file", name, entry };
-    if (dir) {
-      ensureDir(dir).children.push(fileNode);
-    } else {
-      rootChildren.push(fileNode);
-    }
-  }
-
-  const compactAndSort = (nodes: FileTreeNode[]): FileTreeNode[] => {
-    const mapped = nodes.map((node): FileTreeNode => {
-      if (node.kind === "file") return node;
-      let current: FileTreeDirNode = {
-        ...node,
-        children: compactAndSort(node.children),
-      };
-      while (current.children.length === 1 && current.children[0].kind === "dir") {
-        const onlyChild = current.children[0];
-        current = {
-          kind: "dir",
-          path: onlyChild.path,
-          name: `${current.name}/${onlyChild.name}`,
-          children: onlyChild.children,
-        };
-      }
-      return current;
-    });
-    mapped.sort((left, right) => {
-      if (left.kind !== right.kind) return left.kind === "dir" ? -1 : 1;
-      return collator.compare(left.name, right.name);
-    });
-    return mapped;
-  };
-
-  return compactAndSort(rootChildren);
-}
-
-function statusLetter(status: GitFileStatus): string {
-  switch (status) {
-    case "added":
-      return "A";
-    case "modified":
-      return "M";
-    case "deleted":
-      return "D";
-    case "renamed":
-      return "R";
-    case "copied":
-      return "C";
-    case "untracked":
-      return "U";
-    case "conflicted":
-      return "!";
-  }
+interface FileContextMenuState {
+  readonly file: UnifiedChangeFile;
+  readonly repoRoot?: string;
+  readonly canWrite: boolean;
+  readonly anchorRect: DOMRect;
 }
 
 function statusClassName(status: GitFileStatus): string {
   switch (status) {
     case "added":
+      return css.statusAdded;
     case "untracked":
-      return css.badgeAdded;
+      return css.statusUntracked;
     case "deleted":
-      return css.badgeDeleted;
+      return css.statusDeleted;
     case "renamed":
     case "copied":
-      return css.badgeRenamed;
+      return css.statusRenamed;
     case "conflicted":
-      return css.badgeConflicted;
+      return css.statusConflicted;
     case "modified":
     default:
-      return css.badgeModified;
+      return css.statusModified;
   }
 }
-
-function statusLabelKey(status: GitFileStatus) {
-  switch (status) {
-    case "added":
-      return "status.added" as const;
-    case "modified":
-      return "status.modified" as const;
-    case "deleted":
-      return "status.deleted" as const;
-    case "renamed":
-      return "status.renamed" as const;
-    case "copied":
-      return "status.copied" as const;
-    case "untracked":
-      return "status.untracked" as const;
-    case "conflicted":
-      return "status.conflicted" as const;
-  }
-}
-
-function repoKindBadgeText(kind: GitRepoKind, t: TranslateNS<"codexhostGit">): string | undefined {
-  switch (kind) {
-    case "worktree":
-      return t("repos.kindWorktree");
-    case "subrepo":
-      return t("repos.kindSubrepo");
-    case "manual":
-      return t("repos.kindManual");
-    case "current":
-      return undefined;
-  }
-}
-
-function countRepoChanges(status: WebGitStatusResult | undefined): number {
-  if (!status || !status.isGitRepo) return 0;
-  return status.staged.length + status.unstaged.length + status.conflicted.length;
-}
-
-type PendingDiscard =
-  | {
-      readonly kind: "all";
-      readonly repoRoot?: string;
-      readonly paths: readonly string[];
-      readonly includeUntracked: boolean;
-    }
-  | {
-      readonly kind: "file";
-      readonly repoRoot?: string;
-      readonly path: string;
-      readonly includeUntracked: boolean;
-    };
-
-function renderIndentGuides(depth: number): ReactNode {
-  if (depth <= 0) return null;
-  const guides: ReactNode[] = [];
-  for (let level = 0; level < depth; level++) {
-    guides.push(
-      <span
-        key={level}
-        className={css.indentGuide}
-        style={{ left: `${14 + level * 14}px` }}
-        aria-hidden="true"
-      />,
-    );
-  }
-  return guides;
-}
-
-/* ── Reusable Borderless Soft-Fill Commit Composer ───────────────────────── */
-
-interface RepoCommitComposerProps {
-  readonly message: string;
-  readonly canWrite: boolean;
-  readonly isBusy: boolean;
-  readonly hasStaged: boolean;
-  readonly isClean: boolean;
-  readonly compact?: boolean;
-  readonly t: TranslateNS<"codexhostGit">;
-  readonly onActivate?: () => void;
-  readonly onChangeMessage: (value: string) => void;
-  readonly onCommit: (
-    message: string,
-    options?: { readonly amend?: boolean; readonly push?: boolean },
-  ) => Promise<boolean>;
-  readonly onDraftWithAi: () => void;
-}
-
-function RepoCommitComposer({
-  message,
-  canWrite,
-  isBusy,
-  hasStaged,
-  isClean,
-  compact = false,
-  t,
-  onActivate,
-  onChangeMessage,
-  onCommit,
-  onDraftWithAi,
-}: RepoCommitComposerProps): ReactNode {
-  const [commitMenuOpen, setCommitMenuOpen] = useState(false);
-  const [focused, setFocused] = useState(false);
-  const commitMenuRef = useRef<HTMLDivElement | null>(null);
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const composingRef = useRef(false);
-
-  useLayoutEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    const minHeight = compact ? MIN_COMPACT_COMMIT_TEXTAREA_HEIGHT : MIN_COMMIT_TEXTAREA_HEIGHT;
-    el.style.height = "auto";
-    const nextHeight = Math.max(minHeight, Math.min(MAX_COMMIT_TEXTAREA_HEIGHT, el.scrollHeight));
-    el.style.height = `${nextHeight}px`;
-  }, [message, compact]);
-
-  useEffect(() => {
-    if (!commitMenuOpen) return;
-    const onPointerDown = (event: PointerEvent): void => {
-      if (event.target instanceof Node && commitMenuRef.current?.contains(event.target)) return;
-      setCommitMenuOpen(false);
-    };
-    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
-      if (event.key === "Escape") setCommitMenuOpen(false);
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [commitMenuOpen]);
-
-  const trimmedMessage = message.trim();
-  const canCommit = canWrite && !isBusy && trimmedMessage.length > 0 && hasStaged;
-  const showSplitButton =
-    !compact || focused || trimmedMessage.length > 0 || hasStaged || commitMenuOpen;
-
-  const submitCommit = async (options?: {
-    readonly amend?: boolean;
-    readonly push?: boolean;
-  }): Promise<void> => {
-    setCommitMenuOpen(false);
-    if (!canWrite || isBusy) return;
-    if (!options?.amend && trimmedMessage.length === 0) return;
-    if (!options?.amend && !hasStaged) return;
-    const ok = await onCommit(trimmedMessage, options);
-    if (ok) onChangeMessage("");
-  };
-
-  const handleTextareaKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
-    if (composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
-    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-      event.preventDefault();
-      if (canCommit) {
-        void submitCommit();
-      }
-    }
-  };
-
-  return (
-    <div
-      className={compact ? `${css.commitBox} ${css.commitBoxCompact}` : css.commitBox}
-      onFocus={() => {
-        setFocused(true);
-        onActivate?.();
-      }}
-      onBlur={(event) => {
-        const nextTarget = event.relatedTarget;
-        if (nextTarget instanceof Node && event.currentTarget.contains(nextTarget)) return;
-        setFocused(false);
-      }}
-    >
-      <div className={css.commitInputCard}>
-        <textarea
-          ref={textareaRef}
-          className={css.commitInput}
-          rows={1}
-          value={message}
-          disabled={!canWrite || isBusy}
-          placeholder={t("commit.placeholder", { shortcut: COMMIT_SHORTCUT_LABEL })}
-          onChange={(event) => onChangeMessage(event.target.value)}
-          onCompositionStart={() => {
-            composingRef.current = true;
-          }}
-          onCompositionEnd={() => {
-            composingRef.current = false;
-          }}
-          onKeyDown={handleTextareaKeyDown}
-        />
-        <Tooltip portal side="top" label={t("commit.draftWithAi")}>
-          <button
-            type="button"
-            className={css.aiDraftIconButton}
-            aria-label={t("commit.draftWithAi")}
-            disabled={isClean}
-            onClick={onDraftWithAi}
-          >
-            <SparkleIcon size={14} />
-          </button>
-        </Tooltip>
-      </div>
-
-      {showSplitButton && (
-        <div
-          className={css.splitButton}
-          data-ready={canCommit ? "true" : "false"}
-          ref={commitMenuRef}
-          onMouseDown={(event) => {
-            event.preventDefault();
-          }}
-        >
-          <button
-            type="button"
-            className={css.commitPrimary}
-            disabled={!canCommit}
-            onClick={() => void submitCommit()}
-          >
-            <CheckIcon size={13} className={css.commitCheckIcon} />
-            <span>{t("commit.button")}</span>
-          </button>
-          <span className={css.splitDivider} aria-hidden="true" />
-          <button
-            type="button"
-            className={css.commitChevron}
-            aria-label={t("commit.more")}
-            aria-expanded={commitMenuOpen}
-            disabled={!canWrite || isBusy}
-            onClick={() => setCommitMenuOpen((prev) => !prev)}
-          >
-            <ChevronDownIcon size={13} />
-          </button>
-
-          {commitMenuOpen && (
-            <div className={css.commitMenu} role="menu">
-              <button
-                type="button"
-                role="menuitem"
-                className={css.commitMenuItem}
-                disabled={!canCommit}
-                onClick={() => void submitCommit({ push: true })}
-              >
-                {t("commit.commitAndPush")}
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                className={css.commitMenuItem}
-                disabled={!canWrite || isBusy}
-                onClick={() => void submitCommit({ amend: true })}
-              >
-                <span>{t("commit.amend")}</span>
-                <span className={css.commitMenuHint}>{t("commit.amendHint")}</span>
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-/* ── Main GitSourceControl Component ─────────────────────────────────────── */
 
 export function GitSourceControl({
   repos,
@@ -533,960 +173,948 @@ export function GitSourceControl({
   selectedTarget,
   fileViewMode,
   busyAction,
-  busyRepoRoot,
   canAddRepo,
-  keyboardNavDisabled = false,
+  latestCommit,
+  stashes,
+  stashesLoading,
+  stashesError,
+  expandedStashSha,
+  loadingStashSha,
+  stashFilesBySha,
+  selectedStashFile,
   t,
   onFileViewModeChange,
   onToggleRepoExpanded,
   onActivateRepo,
   onOpenAddRepo,
-  onRemoveRepo,
-  onPullRepo,
-  onPushRepo,
+  onRefresh,
   onSelectFile,
   onStageFiles,
   onUnstageFiles,
   onDiscardFiles,
+  onStashFiles,
+  onRefreshStashes,
+  onToggleStash,
+  onSelectStashFile,
+  onCreateStash,
+  onApplyStash,
+  onPopStash,
+  onDropStash,
   onCommit,
+  onRequestLatestCommit,
   onDraftCommitMessageWithAi,
+  onCopyNotice,
   onRetry,
 }: GitSourceControlProps): ReactNode {
-  const [messagesByRepo, setMessagesByRepo] = useState<Readonly<Record<string, string>>>({});
+  const [filterOpen, setFilterOpen] = useState(false);
   const [filterQuery, setFilterQuery] = useState("");
-  const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(() => new Set());
+  const [changesExpanded, setChangesExpanded] = useState(true);
+  const [untrackedExpanded, setUntrackedExpanded] = useState(false);
+  const [stashExpanded, setStashExpanded] = useState(false);
   const [collapsedDirs, setCollapsedDirs] = useState<ReadonlySet<string>>(() => new Set());
-  const [pendingDiscard, setPendingDiscard] = useState<PendingDiscard | null>(null);
-  const rootRef = useRef<HTMLDivElement | null>(null);
-  const fileRowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const [pendingRollback, setPendingRollback] = useState<PendingRollback | null>(null);
+  const [fileMenu, setFileMenu] = useState<FileContextMenuState | null>(null);
+  const stashSectionRef = useRef<HTMLDivElement | null>(null);
 
-  const normalizedFilter = filterQuery.trim().toLowerCase();
   const isMultiRepo = repos.length >= 2;
+  const isBusy = busyAction !== undefined;
+  const trimmedFilter = filterQuery.trim();
+
+  const repoModels = useMemo<
+    readonly { readonly repo?: GitRepoDescriptor; readonly model: RepoUnifiedChanges }[]
+  >(() => {
+    if (repos.length > 0) {
+      return repos.map((repo) => ({
+        repo,
+        model: buildRepoUnifiedChanges(statusByRepo[repo.repoRoot], repo.repoRoot, trimmedFilter),
+      }));
+    }
+    return [
+      {
+        model: buildRepoUnifiedChanges(status, status?.repoRoot, trimmedFilter),
+      },
+    ];
+  }, [repos, statusByRepo, status, trimmedFilter]);
+
+  const activeRepo = useMemo(
+    () => repos.find((r) => r.repoRoot === activeRepoRoot) ?? repos[0],
+    [repos, activeRepoRoot],
+  );
+  const activeModel = useMemo(
+    () =>
+      repoModels.find((item) => item.repo?.repoRoot === activeRepo?.repoRoot)?.model ??
+      repoModels[0]?.model,
+    [repoModels, activeRepo],
+  );
+
+  const allTrackedCount = useMemo(
+    () => repoModels.reduce((sum, item) => sum + item.model.tracked.length, 0),
+    [repoModels],
+  );
+  const allUntrackedCount = useMemo(
+    () => repoModels.reduce((sum, item) => sum + item.model.untracked.length, 0),
+    [repoModels],
+  );
+  const allTrackedState = useMemo(
+    () =>
+      combineTriStates(repoModels.flatMap((item) => item.model.tracked.map((f) => f.stagedState))),
+    [repoModels],
+  );
+  const allUntrackedState = useMemo(
+    () =>
+      combineTriStates(
+        repoModels.flatMap((item) => item.model.untracked.map((f) => f.stagedState)),
+      ),
+    [repoModels],
+  );
+
+  const canWriteActive = (activeRepo ? activeRepo.canWrite : status?.canWrite) === true;
+
+  // Determine non-repo / loading / error states.
+  const isRemote =
+    statusErrorCode === "git/remote-unsupported" || status?.reason === "remote-unsupported";
   const hasAnyRepo = repos.length > 0 || status?.isGitRepo === true;
 
-  const navigableFiles = useMemo<readonly NavigableFileItem[]>(() => {
-    if (!hasAnyRepo) return [];
-    const result: NavigableFileItem[] = [];
-
-    const appendRepoFiles = (
-      repoRoot: string | undefined,
-      repoStatus: WebGitStatusResult | undefined,
-    ): void => {
-      if (!repoStatus || !repoStatus.isGitRepo) return;
-      const stagedKey = `${repoRoot ?? ""}:staged`;
-      if (repoStatus.staged.length > 0 && !collapsedGroups.has(stagedKey)) {
-        const filteredStaged = normalizedFilter
-          ? repoStatus.staged.filter((item) => item.path.toLowerCase().includes(normalizedFilter))
-          : repoStatus.staged;
-        if (fileViewMode === "tree") {
-          collectVisibleTreeFiles(
-            buildFileTree(filteredStaged),
-            repoRoot,
-            "staged",
-            collapsedDirs,
-            result,
-          );
-        } else {
-          for (const entry of filteredStaged) {
-            result.push({
-              key: makeFileNavKey(repoRoot, "staged", entry.path),
-              repoRoot,
-              scope: "staged",
-              entry,
-            });
-          }
-        }
-      }
-
-      const unstagedKey = `${repoRoot ?? ""}:unstaged`;
-      if (repoStatus.unstaged.length > 0 && !collapsedGroups.has(unstagedKey)) {
-        const filteredUnstaged = normalizedFilter
-          ? repoStatus.unstaged.filter((item) => item.path.toLowerCase().includes(normalizedFilter))
-          : repoStatus.unstaged;
-        if (fileViewMode === "tree") {
-          collectVisibleTreeFiles(
-            buildFileTree(filteredUnstaged),
-            repoRoot,
-            "unstaged",
-            collapsedDirs,
-            result,
-          );
-        } else {
-          for (const entry of filteredUnstaged) {
-            result.push({
-              key: makeFileNavKey(repoRoot, "unstaged", entry.path),
-              repoRoot,
-              scope: "unstaged",
-              entry,
-            });
-          }
-        }
-      }
-    };
-
-    if (isMultiRepo) {
-      const expandedSet = new Set(expandedRepos);
-      for (const repo of repos) {
-        if (!expandedSet.has(repo.repoRoot)) continue;
-        appendRepoFiles(repo.repoRoot, statusByRepo[repo.repoRoot]);
-      }
-    } else {
-      const singleRoot = repos[0]?.repoRoot ?? status?.repoRoot;
-      const singleStatus = (singleRoot ? statusByRepo[singleRoot] : undefined) ?? status;
-      appendRepoFiles(singleRoot, singleStatus);
-    }
-
-    return result;
-  }, [
-    hasAnyRepo,
-    isMultiRepo,
-    repos,
-    expandedRepos,
-    statusByRepo,
-    status,
-    collapsedGroups,
-    collapsedDirs,
-    fileViewMode,
-    normalizedFilter,
-  ]);
-
-  const navStateRef = useRef({
-    navigableFiles,
-    selectedTarget,
-    onSelectFile,
-    keyboardNavDisabled,
-    hasPendingDiscard: pendingDiscard !== null,
-  });
-  navStateRef.current = {
-    navigableFiles,
-    selectedTarget,
-    onSelectFile,
-    keyboardNavDisabled,
-    hasPendingDiscard: pendingDiscard !== null,
-  };
-
-  useEffect(() => {
-    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
-      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-      if (
-        event.defaultPrevented ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.altKey ||
-        event.shiftKey ||
-        event.isComposing
-      ) {
-        return;
-      }
-
-      const current = navStateRef.current;
-      if (
-        current.keyboardNavDisabled ||
-        current.hasPendingDiscard ||
-        current.navigableFiles.length === 0
-      ) {
-        return;
-      }
-      if (isEditableElement(document.activeElement) || isEditableElement(event.target)) {
-        return;
-      }
-
-      // Skip when any menu/listbox/modal dialog or Git popover is open.
-      if (document.querySelector('[role="menu"], [role="listbox"], [aria-modal="true"]')) {
-        return;
-      }
-      const workbenchRoot = rootRef.current?.closest("[data-git-layout]");
-      const activeEl = document.activeElement;
-      if (
-        activeEl instanceof Element &&
-        activeEl !== document.body &&
-        activeEl !== document.documentElement &&
-        (!workbenchRoot || !workbenchRoot.contains(activeEl))
-      ) {
-        return;
-      }
-      if (workbenchRoot?.querySelector('[role="dialog"]')) {
-        return;
-      }
-
-      const files = current.navigableFiles;
-      const sel = current.selectedTarget;
-      const currentIndex =
-        sel && sel.scope !== "commit"
-          ? files.findIndex((item) => {
-              const matchesRepo =
-                item.repoRoot === undefined ||
-                sel.repoRoot === undefined ||
-                item.repoRoot === sel.repoRoot;
-              return item.scope === sel.scope && item.entry.path === sel.path && matchesRepo;
-            })
-          : -1;
-
-      const nextIndex =
-        event.key === "ArrowDown"
-          ? currentIndex === -1
-            ? 0
-            : Math.min(files.length - 1, currentIndex + 1)
-          : currentIndex === -1
-            ? files.length - 1
-            : Math.max(0, currentIndex - 1);
-
-      event.preventDefault();
-      if (nextIndex === currentIndex) return;
-
-      const nextItem = files[nextIndex]!;
-      const wasRowFocused =
-        document.activeElement instanceof HTMLElement &&
-        rootRef.current?.contains(document.activeElement) === true &&
-        document.activeElement.getAttribute("role") === "button";
-
-      current.onSelectFile(nextItem.scope, nextItem.entry, nextItem.repoRoot);
-      const nextEl = fileRowRefs.current.get(nextItem.key);
-      nextEl?.scrollIntoView({ block: "nearest" });
-      if (wasRowFocused) {
-        nextEl?.focus({ preventScroll: true });
-      }
-    };
-
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
-
-  const setRepoMessage = (repoKey: string, value: string): void => {
-    setMessagesByRepo((prev) => (prev[repoKey] === value ? prev : { ...prev, [repoKey]: value }));
-  };
-
-  const toggleGroup = (key: string): void => {
-    setCollapsedGroups((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  };
-
-  const toggleDir = (key: string): void => {
+  const toggleDir = useCallback((dirKey: string) => {
     setCollapsedDirs((prev) => {
       const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
+      if (next.has(dirKey)) next.delete(dirKey);
+      else next.add(dirKey);
       return next;
     });
+  }, []);
+
+  const handleExpandAll = useCallback(() => {
+    setChangesExpanded(true);
+    setUntrackedExpanded(true);
+    setCollapsedDirs(new Set());
+  }, []);
+
+  const handleCollapseAll = useCallback(() => {
+    const allKeys: string[] = [];
+    for (const item of repoModels) {
+      const prefix = item.repo?.repoRoot ?? "";
+      collectTreeDirKeys(item.model.trackedTree, `${prefix}:tracked`, allKeys);
+      collectTreeDirKeys(item.model.untrackedTree, `${prefix}:untracked`, allKeys);
+    }
+    setCollapsedDirs(new Set(allKeys));
+    setUntrackedExpanded(false);
+  }, [repoModels]);
+
+  const handleTogglePaths = useCallback(
+    (paths: readonly string[], nextChecked: boolean, repoRoot?: string) => {
+      if (paths.length === 0) return;
+      if (repoRoot) onActivateRepo(repoRoot);
+      if (nextChecked) {
+        onStageFiles(paths, repoRoot);
+      } else {
+        onUnstageFiles(paths, repoRoot);
+      }
+    },
+    [onActivateRepo, onStageFiles, onUnstageFiles],
+  );
+
+  const handleToggleAllTracked = useCallback(
+    (nextChecked: boolean) => {
+      for (const item of repoModels) {
+        if (item.model.tracked.length === 0) continue;
+        const paths = item.model.tracked.map((f) => f.path);
+        if (nextChecked) onStageFiles(paths, item.repo?.repoRoot);
+        else onUnstageFiles(paths, item.repo?.repoRoot);
+      }
+    },
+    [repoModels, onStageFiles, onUnstageFiles],
+  );
+
+  const handleToggleAllUntracked = useCallback(
+    (nextChecked: boolean) => {
+      for (const item of repoModels) {
+        if (item.model.untracked.length === 0) continue;
+        const paths = item.model.untracked.map((f) => f.path);
+        if (nextChecked) onStageFiles(paths, item.repo?.repoRoot);
+        else onUnstageFiles(paths, item.repo?.repoRoot);
+      }
+    },
+    [repoModels, onStageFiles, onUnstageFiles],
+  );
+
+  const handleToolbarRollback = useCallback(() => {
+    if (!activeModel) return;
+    const checked = activeModel.stagedPaths;
+    const targetFiles = checked.length > 0 ? checked : activeModel.tracked.map((f) => f.path);
+    if (targetFiles.length === 0) return;
+    setPendingRollback({
+      ...(activeModel.repoRoot ? { repoRoot: activeModel.repoRoot } : {}),
+      paths: targetFiles,
+      includeUntracked: false,
+    });
+  }, [activeModel]);
+
+  const handleToolbarStash = useCallback(() => {
+    setStashExpanded((prev) => {
+      const next = !prev;
+      if (next) {
+        requestAnimationFrame(() => {
+          stashSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        });
+      }
+      return next;
+    });
+  }, []);
+
+  const openFileMenuAtRect = useCallback(
+    (
+      file: UnifiedChangeFile,
+      repoRoot: string | undefined,
+      canWrite: boolean,
+      anchorRect: DOMRect,
+    ) => {
+      setFileMenu({
+        file,
+        ...(repoRoot ? { repoRoot } : {}),
+        canWrite,
+        anchorRect,
+      });
+    },
+    [],
+  );
+
+  const handleFileContextMenu = useCallback(
+    (
+      event: ReactMouseEvent<HTMLDivElement>,
+      file: UnifiedChangeFile,
+      repoRoot: string | undefined,
+      canWrite: boolean,
+    ) => {
+      event.preventDefault();
+      event.stopPropagation();
+      openFileMenuAtRect(file, repoRoot, canWrite, new DOMRect(event.clientX, event.clientY, 0, 0));
+    },
+    [openFileMenuAtRect],
+  );
+
+  const fileMenuItems = useMemo<MenuEntry[]>(() => {
+    if (!fileMenu) return [];
+    const { file, canWrite } = fileMenu;
+    const writeDisabled = !canWrite || isBusy || file.isConflicted;
+    const items: MenuEntry[] = [];
+
+    if (file.stagedState !== "checked") {
+      items.push({
+        id: "stage",
+        label: t("file.stage"),
+        icon: <StageIcon size={13} />,
+        disabled: writeDisabled,
+      });
+    }
+    if (file.stagedState !== "unchecked") {
+      items.push({
+        id: "unstage",
+        label: t("file.unstage"),
+        icon: <UnstageIcon size={13} />,
+        disabled: writeDisabled,
+      });
+    }
+    items.push({
+      id: "discard",
+      label: t("file.discard"),
+      icon: <DiscardIcon size={13} />,
+      danger: true,
+      disabled: writeDisabled,
+    });
+    items.push({
+      id: "stash",
+      label: t("file.stashFile"),
+      icon: <StashIcon size={13} />,
+      disabled: writeDisabled,
+    });
+    items.push({ type: "separator", id: "sep-copy" });
+    items.push({
+      id: "copyPath",
+      label: t("file.copyPath"),
+      icon: <CopyIcon size={13} />,
+    });
+    items.push({
+      id: "copyName",
+      label: t("file.copyName"),
+      icon: <CopyIcon size={13} />,
+    });
+    return items;
+  }, [fileMenu, isBusy, t]);
+
+  const handleFileMenuSelect = useCallback(
+    (id: string) => {
+      const current = fileMenu;
+      setFileMenu(null);
+      if (!current) return;
+      const { file, repoRoot } = current;
+
+      if (id === "stage") {
+        handleTogglePaths([file.path], true, repoRoot);
+      } else if (id === "unstage") {
+        handleTogglePaths([file.path], false, repoRoot);
+      } else if (id === "discard") {
+        setPendingRollback({
+          ...(repoRoot ? { repoRoot } : {}),
+          paths: [file.path],
+          includeUntracked: file.isUntracked,
+          singlePath: file.path,
+        });
+      } else if (id === "stash") {
+        if (repoRoot) onActivateRepo(repoRoot);
+        onStashFiles([file.path], file.isUntracked, repoRoot);
+      } else if (id === "copyPath") {
+        void navigator.clipboard?.writeText(file.path);
+        onCopyNotice?.("path");
+      } else if (id === "copyName") {
+        const slash = file.path.lastIndexOf("/");
+        const baseName = slash === -1 ? file.path : file.path.slice(slash + 1);
+        void navigator.clipboard?.writeText(baseName);
+        onCopyNotice?.("name");
+      }
+    },
+    [fileMenu, handleTogglePaths, onActivateRepo, onCopyNotice, onStashFiles],
+  );
+
+  const isFileSelected = (file: UnifiedChangeFile, repoRoot?: string): boolean => {
+    if (!selectedTarget || selectedTarget.scope === "commit") return false;
+    if (selectedTarget.path !== file.path) return false;
+    if (repoRoot && selectedTarget.repoRoot && selectedTarget.repoRoot !== repoRoot) return false;
+    return true;
   };
-
-  const confirmDiscard = (): void => {
-    if (!pendingDiscard) return;
-    if (pendingDiscard.kind === "all") {
-      onDiscardFiles(
-        pendingDiscard.paths,
-        pendingDiscard.includeUntracked,
-        pendingDiscard.repoRoot,
-      );
-    } else {
-      onDiscardFiles(
-        [pendingDiscard.path],
-        pendingDiscard.includeUntracked,
-        pendingDiscard.repoRoot,
-      );
-    }
-    setPendingDiscard(null);
-  };
-
-  // Loading / Remote / No-workspace / Not-repo / Error states (only when 0 repos discovered).
-  if (!hasAnyRepo) {
-    if (statusLoading && status === undefined) {
-      return (
-        <div className={css.stateBox}>
-          <p className={css.stateDescription}>{t("state.loading")}</p>
-        </div>
-      );
-    }
-
-    if (statusErrorCode === "git/remote-unsupported" || status?.reason === "remote-unsupported") {
-      return (
-        <div className={css.stateBox}>
-          <div className={css.stateIconBadge} aria-hidden="true">
-            <GitEmptyIcon size={20} />
-          </div>
-          <p className={css.stateTitle}>{t("state.remoteUnsupportedTitle")}</p>
-          <p className={css.stateDescription}>{t("state.remoteUnsupportedDescription")}</p>
-        </div>
-      );
-    }
-
-    if (status?.reason === "no-workspace") {
-      return (
-        <div className={css.stateBox}>
-          <div className={css.stateIconBadge} aria-hidden="true">
-            <FolderIcon size={20} />
-          </div>
-          <p className={css.stateTitle}>{t("state.noWorkspaceTitle")}</p>
-          <p className={css.stateDescription}>{t("state.noWorkspaceDescription")}</p>
-        </div>
-      );
-    }
-
-    if (statusError && status === undefined) {
-      return (
-        <div className={css.stateBox}>
-          <p className={css.stateError}>{statusError}</p>
-          <button type="button" className={css.retryButton} onClick={onRetry}>
-            {t("state.retry")}
-          </button>
-        </div>
-      );
-    }
-
-    if (statusErrorCode === "git/not-repo" || (status !== undefined && !status.isGitRepo)) {
-      return (
-        <div className={css.stateBox}>
-          <div className={css.stateIconBadge} aria-hidden="true">
-            <GitBranchIcon size={20} />
-          </div>
-          <p className={css.stateTitle}>{t("state.notRepoTitle")}</p>
-          <p className={css.stateDescription}>{t("state.notRepoDescription")}</p>
-          {canAddRepo && (
-            <button type="button" className={css.addRepoCta} onClick={onOpenAddRepo}>
-              <FolderPlusIcon size={14} />
-              <span>{t("repos.add")}</span>
-            </button>
-          )}
-        </div>
-      );
-    }
-
-    return null;
-  }
-
-  const isBusyGlobal = busyAction !== undefined;
 
   const renderFileRow = (
-    repoRoot: string | undefined,
-    scope: "staged" | "unstaged",
-    entry: GitFileEntry,
+    file: UnifiedChangeFile,
     depth: number,
-    showDirInline: boolean,
+    repoRoot: string | undefined,
     canWrite: boolean,
+    showDirHint: boolean,
   ): ReactNode => {
-    const { dir, name } = splitDirAndName(entry.path);
-    const targetMatchesRepo =
-      repoRoot === undefined ||
-      selectedTarget?.repoRoot === undefined ||
-      selectedTarget.repoRoot === repoRoot;
-    const selected =
-      selectedTarget?.scope === scope && selectedTarget.path === entry.path && targetMatchesRepo;
-    const isUntracked = entry.status === "untracked";
-    const rowPaddingLeft = depth > 0 ? 10 + depth * 14 : undefined;
-    const navKey = makeFileNavKey(repoRoot, scope, entry.path);
+    const selected = isFileSelected(file, repoRoot);
+    const slash = file.path.lastIndexOf("/");
+    const name = slash === -1 ? file.path : file.path.slice(slash + 1);
+    const dirHint = showDirHint ? formatCompactDirHint(file.path, 2) : "";
+    const blocks = computeDiffStatBlocks(file.additions, file.deletions, 5);
+    const hasStats = file.additions > 0 || file.deletions > 0;
+    const isMenuOpen =
+      fileMenu !== null &&
+      fileMenu.file.path === file.path &&
+      (fileMenu.repoRoot ?? "") === (repoRoot ?? "");
 
     return (
       <div
-        key={`${repoRoot ?? ""}:${scope}:${entry.path}`}
-        ref={(el) => {
-          const map = fileRowRefs.current;
-          if (el) map.set(navKey, el);
-          else map.delete(navKey);
-        }}
+        key={`${repoRoot ?? ""}:${file.path}`}
         className={selected ? `${css.fileRow} ${css.fileRowSelected}` : css.fileRow}
-        style={rowPaddingLeft !== undefined ? { paddingLeft: `${rowPaddingLeft}px` } : undefined}
-        role="button"
+        data-menu-open={isMenuOpen ? "true" : undefined}
+        style={{ paddingLeft: `${depth * 14 + 8}px` }}
+        role="treeitem"
+        aria-selected={selected}
         tabIndex={0}
-        title={entry.path}
-        onClick={() => onSelectFile(scope, entry, repoRoot)}
+        title={file.path}
+        onClick={() => onSelectFile(file, repoRoot)}
+        onContextMenu={(event) => handleFileContextMenu(event, file, repoRoot, canWrite)}
         onKeyDown={(event) => {
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
-            onSelectFile(scope, entry, repoRoot);
+            onSelectFile(file, repoRoot);
           }
         }}
       >
-        {!showDirInline && renderIndentGuides(depth)}
-        <FileTypeIcon kind={classifyFileType(entry.path)} size={15} className={css.fileIcon} />
-        <span className={css.fileMain}>
-          <span className={css.fileName}>{name}</span>
-          {showDirInline && dir && <span className={css.fileDir}>{dir}</span>}
-        </span>
-
-        <span className={css.fileMeta}>
-          {((entry.additions ?? 0) > 0 || (entry.deletions ?? 0) > 0) && (
-            <span className={css.diffStats}>
-              {(entry.additions ?? 0) > 0 && (
-                <span className={css.statAdd}>+{entry.additions}</span>
-              )}
-              {(entry.deletions ?? 0) > 0 && (
-                <span className={css.statDel}>-{entry.deletions}</span>
-              )}
+        <GitTriCheckbox
+          state={file.stagedState}
+          disabled={!canWrite || isBusy || file.isConflicted}
+          ariaLabel={file.stagedState === "checked" ? t("file.unstage") : t("file.stage")}
+          size="sm"
+          onToggle={(nextChecked) => handleTogglePaths([file.path], nextChecked, repoRoot)}
+        />
+        <FileTypeIcon path={file.path} size={14} className={css.fileIcon} />
+        <span className={`${css.fileName} ${statusClassName(file.status)}`}>{name}</span>
+        {dirHint && <span className={css.fileDir}>{dirHint}</span>}
+        <span className={css.fileRight}>
+          {hasStats && (
+            <span className={css.fileStats}>
+              {file.additions > 0 && <span className={css.statAdd}>+{file.additions}</span>}
+              {file.deletions > 0 && <span className={css.statDel}>-{file.deletions}</span>}
+              <span className={css.statBar} aria-hidden="true">
+                {Array.from({ length: blocks.added }, (_, i) => (
+                  <span key={`a-${i}`} className={`${css.statBlock} ${css.statBlockAdd}`} />
+                ))}
+                {Array.from({ length: blocks.deleted }, (_, i) => (
+                  <span key={`d-${i}`} className={`${css.statBlock} ${css.statBlockDel}`} />
+                ))}
+                {Array.from({ length: blocks.neutral }, (_, i) => (
+                  <span key={`n-${i}`} className={`${css.statBlock} ${css.statBlockNeutral}`} />
+                ))}
+              </span>
             </span>
           )}
-
-          {canWrite && (
-            <span className={css.rowActions} onClick={(event) => event.stopPropagation()}>
-              {scope === "staged" ? (
-                <Tooltip portal side="top" label={t("file.unstage")}>
-                  <button
-                    type="button"
-                    className={css.rowActionButton}
-                    aria-label={t("file.unstage")}
-                    disabled={isBusyGlobal}
-                    onClick={() => onUnstageFiles([entry.path], repoRoot)}
-                  >
-                    <UnstageIcon size={13} />
-                  </button>
-                </Tooltip>
-              ) : (
-                <>
-                  <Tooltip portal side="top" label={t("file.discard")}>
-                    <button
-                      type="button"
-                      className={`${css.rowActionButton} ${css.rowActionDanger}`}
-                      aria-label={t("file.discard")}
-                      disabled={isBusyGlobal}
-                      onClick={() =>
-                        setPendingDiscard({
-                          kind: "file",
-                          ...(repoRoot ? { repoRoot } : {}),
-                          path: entry.path,
-                          includeUntracked: isUntracked,
-                        })
-                      }
-                    >
-                      <DiscardIcon size={13} />
-                    </button>
-                  </Tooltip>
-                  <Tooltip portal side="top" label={t("file.stage")}>
-                    <button
-                      type="button"
-                      className={css.rowActionButton}
-                      aria-label={t("file.stage")}
-                      disabled={isBusyGlobal}
-                      onClick={() => onStageFiles([entry.path], repoRoot)}
-                    >
-                      <StageIcon size={13} />
-                    </button>
-                  </Tooltip>
-                </>
-              )}
-            </span>
-          )}
-
-          <Tooltip portal side="left" label={t(statusLabelKey(entry.status))}>
-            <span className={`${css.statusBadge} ${statusClassName(entry.status)}`}>
-              {statusLetter(entry.status)}
-            </span>
-          </Tooltip>
+          <span className={css.rowActions}>
+            {canWrite && !file.isConflicted && (
+              <Tooltip label={t("file.discard")} side="top" portal>
+                <button
+                  type="button"
+                  className={css.rowActionBtn}
+                  disabled={isBusy}
+                  aria-label={t("file.discard")}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setPendingRollback({
+                      ...(repoRoot ? { repoRoot } : {}),
+                      paths: [file.path],
+                      includeUntracked: file.isUntracked,
+                      singlePath: file.path,
+                    });
+                  }}
+                >
+                  <DiscardIcon size={12} />
+                </button>
+              </Tooltip>
+            )}
+            <Tooltip label={t("file.moreActions")} side="top" portal>
+              <button
+                type="button"
+                className={`${css.rowActionBtn} ${css.moreActionBtn}`}
+                aria-label={t("file.moreActions")}
+                aria-haspopup="menu"
+                aria-expanded={isMenuOpen}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  openFileMenuAtRect(
+                    file,
+                    repoRoot,
+                    canWrite,
+                    event.currentTarget.getBoundingClientRect(),
+                  );
+                }}
+              >
+                <MoreHorizontalIcon size={13} />
+              </button>
+            </Tooltip>
+          </span>
         </span>
       </div>
     );
   };
 
   const renderTreeNodes = (
-    repoRoot: string | undefined,
-    scope: "staged" | "unstaged",
-    nodes: readonly FileTreeNode[],
+    nodes: readonly ChangeTreeNode[],
     depth: number,
+    prefix: string,
+    repoRoot: string | undefined,
     canWrite: boolean,
-  ): ReactNode => {
-    return nodes.map((node) => {
+  ): ReactNode =>
+    nodes.map((node) => {
       if (node.kind === "file") {
-        return renderFileRow(repoRoot, scope, node.entry, depth, false, canWrite);
+        return renderFileRow(node.file, depth, repoRoot, canWrite, false);
       }
-      const key = `${repoRoot ?? ""}:${scope}:dir:${node.path}`;
-      const collapsed = collapsedDirs.has(key);
+      const dirKey = `${prefix}:${node.path}`;
+      const expanded = !collapsedDirs.has(dirKey);
       return (
-        <div key={key} className={css.treeBranch}>
-          <button
-            type="button"
+        <div key={dirKey} className={css.dirGroup}>
+          <div
             className={css.dirRow}
-            style={depth > 0 ? { paddingLeft: `${8 + depth * 14}px` } : undefined}
-            aria-expanded={!collapsed}
-            title={node.path}
-            onClick={() => toggleDir(key)}
+            style={{ paddingLeft: `${depth * 14 + 6}px` }}
+            role="treeitem"
+            aria-expanded={expanded}
+            onClick={() => toggleDir(dirKey)}
           >
-            {renderIndentGuides(depth)}
-            <ChevronDownIcon
-              size={12}
-              className={collapsed ? `${css.caret} ${css.caretCollapsed}` : css.caret}
+            <span className={css.chevron}>
+              {expanded ? <ChevronDownIcon size={12} /> : <ChevronRightIcon size={12} />}
+            </span>
+            <GitTriCheckbox
+              state={node.checkState}
+              disabled={!canWrite || isBusy}
+              ariaLabel={node.name}
+              size="sm"
+              onToggle={(nextChecked) => handleTogglePaths(node.filePaths, nextChecked, repoRoot)}
             />
-            {collapsed ? (
-              <FolderIcon size={13.5} className={css.folderIcon} />
-            ) : (
-              <FolderOpenIcon size={13.5} className={css.folderIcon} />
-            )}
-            <span className={css.dirName}>{node.name}</span>
-          </button>
-          {!collapsed && renderTreeNodes(repoRoot, scope, node.children, depth + 1, canWrite)}
+            <span className={css.folderIcon}>
+              {expanded ? <FolderOpenIcon size={14} /> : <FolderIcon size={14} />}
+            </span>
+            <span className={css.dirName} title={node.path}>
+              {node.name}
+            </span>
+            <span className={css.countLabel}>
+              {t("repos.fileCount", { count: String(node.fileCount) })}
+            </span>
+          </div>
+          {expanded && renderTreeNodes(node.children, depth + 1, prefix, repoRoot, canWrite)}
         </div>
       );
     });
-  };
 
-  const renderRepoChangeGroups = (
-    repoRoot: string | undefined,
-    repoStatus: WebGitStatusResult,
-    inlineCleanMode: boolean,
-  ): ReactNode => {
-    const canWrite = repoStatus.canWrite;
-    const hasStaged = repoStatus.staged.length > 0;
-    const hasUnstaged = repoStatus.unstaged.length > 0;
-    const hasConflicts = repoStatus.conflicted.length > 0;
-    const isClean = !hasStaged && !hasUnstaged && !hasConflicts;
+  // Render empty/non-repo states.
+  if (statusLoading && !hasAnyRepo) {
+    return <div className={css.stateContainer}>{t("state.loading")}</div>;
+  }
 
-    const filteredStaged = normalizedFilter
-      ? repoStatus.staged.filter((item) => item.path.toLowerCase().includes(normalizedFilter))
-      : repoStatus.staged;
-    const filteredUnstaged = normalizedFilter
-      ? repoStatus.unstaged.filter((item) => item.path.toLowerCase().includes(normalizedFilter))
-      : repoStatus.unstaged;
-
-    const stagedKey = `${repoRoot ?? ""}:staged`;
-    const unstagedKey = `${repoRoot ?? ""}:unstaged`;
-    const stagedOpen = !collapsedGroups.has(stagedKey);
-    const changesOpen = !collapsedGroups.has(unstagedKey);
-
-    if (isClean) {
-      if (inlineCleanMode) {
-        return <div className={css.repoCleanInline}>{t("repos.cleanInline")}</div>;
-      }
-      return (
-        <div className={css.cleanState}>
-          <div className={css.cleanIconBadge} aria-hidden="true">
-            <CheckIcon size={19} />
-          </div>
-          <p className={css.stateTitle}>{t("state.cleanTitle")}</p>
-          <p className={css.stateDescription}>{t("state.cleanDescription")}</p>
-        </div>
-      );
-    }
-
-    const stagedTree = fileViewMode === "tree" ? buildFileTree(filteredStaged) : [];
-    const unstagedTree = fileViewMode === "tree" ? buildFileTree(filteredUnstaged) : [];
-
+  if (statusError && !hasAnyRepo) {
     return (
-      <>
-        {hasConflicts && (
-          <div className={css.conflictBanner} role="alert">
-            <div className={css.conflictTitle}>
-              {t("group.conflicts")} ({repoStatus.conflicted.length})
-            </div>
-            <p className={css.conflictHint}>
-              {t("group.conflictsHint", { count: String(repoStatus.conflicted.length) })}
-            </p>
-            <div className={css.conflictList}>
-              {repoStatus.conflicted.map((entry) => (
-                <button
-                  key={`${repoRoot ?? ""}:conflict:${entry.path}`}
-                  type="button"
-                  className={css.conflictFileButton}
-                  onClick={() => onSelectFile("unstaged", entry, repoRoot)}
-                >
-                  <span className={`${css.statusBadge} ${css.badgeConflicted}`}>!</span>
-                  <span className={css.conflictPath}>{entry.path}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {hasStaged && (
-          <section className={css.group}>
-            <GroupHeader
-              title={t("group.staged")}
-              count={filteredStaged.length}
-              totals={repoStatus.stagedTotals}
-              expanded={stagedOpen}
-              onToggle={() => toggleGroup(stagedKey)}
-              actions={
-                canWrite ? (
-                  <Tooltip portal side="top" label={t("group.unstageAll")}>
-                    <button
-                      type="button"
-                      className={css.groupActionButton}
-                      aria-label={t("group.unstageAll")}
-                      disabled={isBusyGlobal}
-                      onClick={() => onUnstageFiles(undefined, repoRoot)}
-                    >
-                      <UnstageIcon size={13.5} />
-                    </button>
-                  </Tooltip>
-                ) : null
-              }
-            />
-            {stagedOpen && (
-              <div className={css.groupList}>
-                {filteredStaged.length === 0 ? (
-                  <div className={css.noMatches}>{t("file.noMatches")}</div>
-                ) : fileViewMode === "tree" ? (
-                  renderTreeNodes(repoRoot, "staged", stagedTree, 0, canWrite)
-                ) : (
-                  filteredStaged.map((entry) =>
-                    renderFileRow(repoRoot, "staged", entry, 0, true, canWrite),
-                  )
-                )}
-              </div>
-            )}
-          </section>
-        )}
-
-        {(hasUnstaged || !inlineCleanMode) && (
-          <section className={css.group}>
-            <GroupHeader
-              title={t("group.changes")}
-              count={filteredUnstaged.length}
-              totals={repoStatus.unstagedTotals}
-              expanded={changesOpen}
-              onToggle={() => toggleGroup(unstagedKey)}
-              actions={
-                canWrite && hasUnstaged ? (
-                  <>
-                    <Tooltip portal side="top" label={t("group.discardAll")}>
-                      <button
-                        type="button"
-                        className={`${css.groupActionButton} ${css.rowActionDanger}`}
-                        aria-label={t("group.discardAll")}
-                        disabled={isBusyGlobal}
-                        onClick={() =>
-                          setPendingDiscard({
-                            kind: "all",
-                            ...(repoRoot ? { repoRoot } : {}),
-                            paths: repoStatus.unstaged.map((item) => item.path),
-                            includeUntracked: repoStatus.unstaged.some(
-                              (item) => item.status === "untracked",
-                            ),
-                          })
-                        }
-                      >
-                        <DiscardIcon size={13.5} />
-                      </button>
-                    </Tooltip>
-                    <Tooltip portal side="top" label={t("group.stageAll")}>
-                      <button
-                        type="button"
-                        className={css.groupActionButton}
-                        aria-label={t("group.stageAll")}
-                        disabled={isBusyGlobal}
-                        onClick={() => onStageFiles(undefined, repoRoot)}
-                      >
-                        <StageIcon size={13.5} />
-                      </button>
-                    </Tooltip>
-                  </>
-                ) : null
-              }
-            />
-            {changesOpen && (
-              <div className={css.groupList}>
-                {filteredUnstaged.length === 0 ? (
-                  <div className={css.noMatches}>
-                    {normalizedFilter ? t("file.noMatches") : "—"}
-                  </div>
-                ) : fileViewMode === "tree" ? (
-                  renderTreeNodes(repoRoot, "unstaged", unstagedTree, 0, canWrite)
-                ) : (
-                  filteredUnstaged.map((entry) =>
-                    renderFileRow(repoRoot, "unstaged", entry, 0, true, canWrite),
-                  )
-                )}
-              </div>
-            )}
-          </section>
-        )}
-      </>
-    );
-  };
-
-  const renderFilterBar = (): ReactNode => (
-    <div className={css.filterRow}>
-      <div className={css.filterInputWrap}>
-        <SearchIcon size={13} className={css.filterSearchIcon} />
-        <input
-          type="text"
-          className={css.filterInput}
-          value={filterQuery}
-          onChange={(event) => setFilterQuery(event.target.value)}
-          placeholder={t("filter.placeholder")}
-        />
-        {filterQuery && (
-          <button
-            type="button"
-            className={css.clearFilter}
-            aria-label={t("filter.clear")}
-            onClick={() => setFilterQuery("")}
-          >
-            <ClearIcon size={12} />
+      <div className={css.stateContainer}>
+        <GitEmptyIcon size={28} className={css.emptyIcon} />
+        <div className={css.stateTitle}>
+          {isRemote ? t("state.remoteUnsupportedTitle") : statusError}
+        </div>
+        {isRemote ? (
+          <div className={css.stateDesc}>{t("state.remoteUnsupportedDescription")}</div>
+        ) : (
+          <button type="button" className={css.retryBtn} onClick={onRetry}>
+            {t("state.retry")}
           </button>
         )}
-      </div>
-      <Tooltip
-        portal
-        side="bottom"
-        label={fileViewMode === "tree" ? t("view.flat") : t("view.tree")}
-      >
-        <button
-          type="button"
-          className={css.viewModeButton}
-          aria-label={fileViewMode === "tree" ? t("view.flat") : t("view.tree")}
-          onClick={() => onFileViewModeChange(fileViewMode === "tree" ? "flat" : "tree")}
-        >
-          {fileViewMode === "tree" ? <TreeViewIcon size={14} /> : <FlatViewIcon size={14} />}
-        </button>
-      </Tooltip>
-    </div>
-  );
-
-  const renderDiscardBanner = (): ReactNode => {
-    if (!pendingDiscard) return null;
-    return (
-      <div className={css.confirmBanner} role="alertdialog">
-        <p className={css.confirmText}>
-          {pendingDiscard.kind === "all"
-            ? t("group.discardAllConfirm", { count: String(pendingDiscard.paths.length) })
-            : t("file.discardConfirm", { path: pendingDiscard.path })}
-        </p>
-        <div className={css.confirmActions}>
-          <button
-            type="button"
-            className={css.confirmCancel}
-            onClick={() => setPendingDiscard(null)}
-          >
-            {t("group.cancel")}
-          </button>
-          <button
-            type="button"
-            className={css.confirmDanger}
-            disabled={isBusyGlobal}
-            onClick={confirmDiscard}
-          >
-            {t("group.confirm")}
-          </button>
-        </div>
-      </div>
-    );
-  };
-
-  /* ── Multi-Repo VS Code Stacked Flat Sections (≥ 2 repos) ─────────────── */
-  if (isMultiRepo) {
-    const expandedSet = new Set(expandedRepos);
-    return (
-      <div ref={rootRef} className={css.root}>
-        <div className={css.multiFilterWrap}>{renderFilterBar()}</div>
-        {renderDiscardBanner()}
-
-        <div className={css.groupsScroll}>
-          {repos.map((repo, index) => {
-            const repoStatus = statusByRepo[repo.repoRoot];
-            const isExpanded = expandedSet.has(repo.repoRoot);
-            const isActive = activeRepoRoot === repo.repoRoot;
-            const repoChangeCount = countRepoChanges(repoStatus);
-            const kindLabel = repoKindBadgeText(repo.kind, t);
-            const branchText = repo.detached
-              ? (repo.headSha ?? "").slice(0, 7) || "HEAD"
-              : repo.branch || "";
-            const isRepoBusy = isBusyGlobal && busyRepoRoot === repo.repoRoot;
-            const hasStaged = (repoStatus?.staged.length ?? 0) > 0;
-            const isClean = repoChangeCount === 0;
-            const canWrite = repoStatus?.canWrite ?? repo.canWrite;
-
-            return (
-              <section
-                key={repo.repoRoot}
-                className={
-                  index > 0 ? `${css.repoSection} ${css.repoSectionSeparated}` : css.repoSection
-                }
-                data-repo-active={isActive || undefined}
-              >
-                <div className={css.repoHeader}>
-                  <button
-                    type="button"
-                    className={css.repoToggle}
-                    aria-expanded={isExpanded}
-                    title={repo.displayPath}
-                    onClick={() => {
-                      onActivateRepo(repo.repoRoot);
-                      onToggleRepoExpanded(repo.repoRoot);
-                    }}
-                  >
-                    <ChevronDownIcon
-                      size={12}
-                      className={isExpanded ? css.caret : `${css.caret} ${css.caretCollapsed}`}
-                    />
-                    <RepoIcon size={13} className={css.repoIcon} />
-                    <span className={css.repoName}>{repo.name}</span>
-                    {kindLabel && <span className={css.repoKindPill}>{kindLabel}</span>}
-                    {branchText && (
-                      <span className={css.repoBranch}>
-                        <GitBranchIcon size={11} className={css.repoBranchIcon} />
-                        <span className={css.repoBranchText}>{branchText}</span>
-                      </span>
-                    )}
-                  </button>
-
-                  <div className={css.repoHeaderRight}>
-                    <div className={css.repoQuickActions}>
-                      {canWrite && (
-                        <>
-                          <Tooltip portal side="top" label={t("branch.pull")}>
-                            <button
-                              type="button"
-                              className={css.repoMiniBtn}
-                              aria-label={t("branch.pull")}
-                              disabled={isBusyGlobal}
-                              onClick={() => onPullRepo(repo.repoRoot)}
-                            >
-                              <PullIcon size={12.5} />
-                              {(repoStatus?.behind ?? 0) > 0 && (
-                                <span className={css.miniCounter}>{repoStatus?.behind}</span>
-                              )}
-                            </button>
-                          </Tooltip>
-                          <Tooltip portal side="top" label={t("branch.push")}>
-                            <button
-                              type="button"
-                              className={css.repoMiniBtn}
-                              aria-label={t("branch.push")}
-                              disabled={isBusyGlobal}
-                              onClick={() => onPushRepo(repo.repoRoot)}
-                            >
-                              <PushIcon size={12.5} />
-                              {(repoStatus?.ahead ?? 0) > 0 && (
-                                <span className={css.miniCounter}>{repoStatus?.ahead}</span>
-                              )}
-                            </button>
-                          </Tooltip>
-                        </>
-                      )}
-                      {repo.removable && (
-                        <Tooltip portal side="top" label={t("repos.remove")}>
-                          <button
-                            type="button"
-                            className={`${css.repoMiniBtn} ${css.rowActionDanger}`}
-                            aria-label={t("repos.remove")}
-                            disabled={isBusyGlobal}
-                            onClick={() => onRemoveRepo(repo)}
-                          >
-                            <CloseIcon size={11.5} />
-                          </button>
-                        </Tooltip>
-                      )}
-                    </div>
-
-                    {repoChangeCount > 0 && (
-                      <span className={css.groupCount}>{repoChangeCount}</span>
-                    )}
-                  </div>
-                </div>
-
-                {isExpanded && (
-                  <div className={css.repoBody}>
-                    {repoStatus && !isClean && (
-                      <RepoCommitComposer
-                        message={messagesByRepo[repo.repoRoot] ?? ""}
-                        canWrite={canWrite}
-                        isBusy={isRepoBusy || isBusyGlobal}
-                        hasStaged={hasStaged}
-                        isClean={isClean}
-                        compact
-                        t={t}
-                        onActivate={() => onActivateRepo(repo.repoRoot)}
-                        onChangeMessage={(val) => setRepoMessage(repo.repoRoot, val)}
-                        onCommit={(msg, opts) =>
-                          onCommit(msg, { ...opts, repoRoot: repo.repoRoot })
-                        }
-                        onDraftWithAi={() => onDraftCommitMessageWithAi(repo)}
-                      />
-                    )}
-                    {repoStatus ? (
-                      renderRepoChangeGroups(repo.repoRoot, repoStatus, true)
-                    ) : (
-                      <div className={css.repoCleanInline}>{t("state.loading")}</div>
-                    )}
-                  </div>
-                )}
-              </section>
-            );
-          })}
-        </div>
       </div>
     );
   }
 
-  /* ── Single-Repo V3 Layout (100% preserved) ───────────────────────────── */
-  const singleRepo = repos[0];
-  const singleRoot = singleRepo?.repoRoot ?? status?.repoRoot;
-  const singleStatus = (singleRoot ? statusByRepo[singleRoot] : undefined) ?? status;
-  if (!singleStatus) return null;
+  if (!hasAnyRepo) {
+    const noWs = status?.reason === "no-workspace";
+    return (
+      <div className={css.stateContainer}>
+        <GitEmptyIcon size={28} className={css.emptyIcon} />
+        <div className={css.stateTitle}>
+          {isRemote
+            ? t("state.remoteUnsupportedTitle")
+            : noWs
+              ? t("state.noWorkspaceTitle")
+              : t("state.notRepoTitle")}
+        </div>
+        <div className={css.stateDesc}>
+          {isRemote
+            ? t("state.remoteUnsupportedDescription")
+            : noWs
+              ? t("state.noWorkspaceDescription")
+              : t("state.notRepoDescription")}
+        </div>
+        {canAddRepo && (
+          <button type="button" className={css.addRepoBtn} onClick={onOpenAddRepo}>
+            <FolderPlusIcon size={14} />
+            <span>{t("repos.add")}</span>
+          </button>
+        )}
+      </div>
+    );
+  }
 
-  const canWrite = singleStatus.canWrite;
-  const hasStaged = singleStatus.staged.length > 0;
-  const hasUnstaged = singleStatus.unstaged.length > 0;
-  const hasConflicts = singleStatus.conflicted.length > 0;
-  const isClean = !hasStaged && !hasUnstaged && !hasConflicts;
-  const singleMsgKey = singleRoot ?? "__default__";
+  const hasAnyVisibleFiles = allTrackedCount > 0 || allUntrackedCount > 0;
+  const effectiveUntrackedExpanded =
+    untrackedExpanded || (allTrackedCount === 0 && allUntrackedCount > 0);
 
   return (
-    <div ref={rootRef} className={css.root}>
-      {!canWrite && (
-        <div className={css.readOnlyBanner}>{singleStatus.reason || t("state.readOnlyBanner")}</div>
+    <div className={css.root}>
+      {/* JetBrains-style compact top icon toolbar */}
+      <div className={css.toolbar} role="toolbar" aria-label={t("tabs.changes")}>
+        <Tooltip label={t("toolbar.refresh")} side="bottom" portal>
+          <button
+            type="button"
+            className={css.toolBtn}
+            disabled={statusLoading || isBusy}
+            aria-label={t("toolbar.refresh")}
+            onClick={onRefresh}
+          >
+            <RefreshIcon size={14} />
+          </button>
+        </Tooltip>
+
+        <Tooltip label={t("toolbar.rollbackChecked")} side="bottom" portal>
+          <button
+            type="button"
+            className={css.toolBtn}
+            disabled={!canWriteActive || isBusy || (activeModel?.tracked.length ?? 0) === 0}
+            aria-label={t("toolbar.rollbackChecked")}
+            onClick={handleToolbarRollback}
+          >
+            <DiscardIcon size={14} />
+          </button>
+        </Tooltip>
+
+        <Tooltip label={t("toolbar.stashChecked")} side="bottom" portal>
+          <button
+            type="button"
+            className={stashExpanded ? `${css.toolBtn} ${css.toolBtnActive}` : css.toolBtn}
+            aria-label={t("toolbar.stashChecked")}
+            aria-expanded={stashExpanded}
+            onClick={handleToolbarStash}
+          >
+            <StashIcon size={14} />
+          </button>
+        </Tooltip>
+
+        <span className={css.toolSep} aria-hidden="true" />
+
+        <Tooltip label={t("toolbar.expandAll")} side="bottom" portal>
+          <button
+            type="button"
+            className={css.toolBtn}
+            aria-label={t("toolbar.expandAll")}
+            onClick={handleExpandAll}
+          >
+            <ExpandAllIcon size={14} />
+          </button>
+        </Tooltip>
+
+        <Tooltip label={t("toolbar.collapseAll")} side="bottom" portal>
+          <button
+            type="button"
+            className={css.toolBtn}
+            aria-label={t("toolbar.collapseAll")}
+            onClick={handleCollapseAll}
+          >
+            <CollapseAllIcon size={14} />
+          </button>
+        </Tooltip>
+
+        <Tooltip
+          label={fileViewMode === "tree" ? t("view.flat") : t("view.tree")}
+          side="bottom"
+          portal
+        >
+          <button
+            type="button"
+            className={
+              fileViewMode === "tree" ? `${css.toolBtn} ${css.toolBtnActive}` : css.toolBtn
+            }
+            aria-label={fileViewMode === "tree" ? t("view.flat") : t("view.tree")}
+            onClick={() => onFileViewModeChange(fileViewMode === "tree" ? "flat" : "tree")}
+          >
+            {fileViewMode === "tree" ? <TreeViewIcon size={14} /> : <FlatViewIcon size={14} />}
+          </button>
+        </Tooltip>
+
+        <Tooltip label={t("toolbar.toggleFilter")} side="bottom" portal>
+          <button
+            type="button"
+            className={
+              filterOpen || filterQuery ? `${css.toolBtn} ${css.toolBtnActive}` : css.toolBtn
+            }
+            aria-label={t("toolbar.toggleFilter")}
+            onClick={() => {
+              setFilterOpen((prev) => {
+                if (prev) setFilterQuery("");
+                return !prev;
+              });
+            }}
+          >
+            <SearchIcon size={14} />
+          </button>
+        </Tooltip>
+
+        {canAddRepo && (
+          <Tooltip label={t("repos.add")} side="bottom" portal>
+            <button
+              type="button"
+              className={css.toolBtn}
+              aria-label={t("repos.add")}
+              onClick={onOpenAddRepo}
+            >
+              <FolderPlusIcon size={14} />
+            </button>
+          </Tooltip>
+        )}
+      </div>
+
+      {filterOpen && (
+        <div className={css.filterBar}>
+          <SearchIcon size={13} className={css.filterIcon} />
+          <input
+            type="text"
+            className={css.filterInput}
+            value={filterQuery}
+            placeholder={t("filter.placeholder")}
+            aria-label={t("filter.placeholder")}
+            autoFocus
+            onChange={(event) => setFilterQuery(event.target.value)}
+          />
+          {filterQuery && (
+            <button
+              type="button"
+              className={css.filterClear}
+              aria-label={t("filter.clear")}
+              onClick={() => setFilterQuery("")}
+            >
+              <ClearIcon size={12} />
+            </button>
+          )}
+        </div>
       )}
 
-      <RepoCommitComposer
-        message={messagesByRepo[singleMsgKey] ?? ""}
-        canWrite={canWrite}
-        isBusy={isBusyGlobal}
-        hasStaged={hasStaged}
-        isClean={isClean}
+      {!canWriteActive && <div className={css.readOnlyBanner}>{t("state.readOnlyBanner")}</div>}
+
+      {pendingRollback && (
+        <div className={css.confirmBar} role="alert">
+          <div className={css.confirmText}>
+            {pendingRollback.singlePath
+              ? t("file.discardConfirm", { path: pendingRollback.singlePath })
+              : t("group.discardAllConfirm", { count: String(pendingRollback.paths.length) })}
+          </div>
+          <div className={css.confirmActions}>
+            <button
+              type="button"
+              className={css.confirmDangerBtn}
+              disabled={isBusy}
+              onClick={() => {
+                const payload = pendingRollback;
+                setPendingRollback(null);
+                onDiscardFiles(payload.paths, payload.includeUntracked, payload.repoRoot);
+              }}
+            >
+              {t("group.confirm")}
+            </button>
+            <button
+              type="button"
+              className={css.confirmCancelBtn}
+              onClick={() => setPendingRollback(null)}
+            >
+              {t("group.cancel")}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Scrollable hierarchical changes tree */}
+      <div className={css.treeScroll} role="tree" aria-label={t("group.changes")}>
+        {!hasAnyVisibleFiles ? (
+          <div
+            className={
+              stashes.length > 0 || stashExpanded
+                ? `${css.cleanState} ${css.cleanStateCompact}`
+                : css.cleanState
+            }
+          >
+            {trimmedFilter ? t("file.noMatches") : t("state.cleanTitle")}
+          </div>
+        ) : (
+          <>
+            {/* Tracked Changes root node: `更改 N 个文件` */}
+            {allTrackedCount > 0 && (
+              <div className={css.sectionBlock}>
+                <div
+                  className={css.rootGroupRow}
+                  role="treeitem"
+                  aria-expanded={changesExpanded}
+                  onClick={() => setChangesExpanded((prev) => !prev)}
+                >
+                  <span className={css.chevron}>
+                    {changesExpanded ? (
+                      <ChevronDownIcon size={12} />
+                    ) : (
+                      <ChevronRightIcon size={12} />
+                    )}
+                  </span>
+                  <GitTriCheckbox
+                    state={allTrackedState}
+                    disabled={!canWriteActive || isBusy}
+                    ariaLabel={t("group.changes")}
+                    onToggle={handleToggleAllTracked}
+                  />
+                  <span className={css.rootGroupTitle}>{t("group.changes")}</span>
+                  <span className={css.countLabel}>
+                    {t("repos.fileCount", { count: String(allTrackedCount) })}
+                  </span>
+                </div>
+
+                {changesExpanded &&
+                  repoModels.map(({ repo, model }) => {
+                    if (model.tracked.length === 0) return null;
+                    const repoRoot = repo?.repoRoot;
+                    const repoCanWrite = repo ? repo.canWrite : status?.canWrite === true;
+                    const repoExpanded = !repoRoot || expandedRepos.includes(repoRoot);
+                    const prefix = `${repoRoot ?? ""}:tracked`;
+
+                    if (!isMultiRepo) {
+                      return (
+                        <div key={prefix}>
+                          {fileViewMode === "tree"
+                            ? renderTreeNodes(model.trackedTree, 1, prefix, repoRoot, repoCanWrite)
+                            : model.tracked.map((f) =>
+                                renderFileRow(f, 1, repoRoot, repoCanWrite, true),
+                              )}
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <div key={prefix} className={css.repoBlock}>
+                        <div
+                          className={
+                            repoRoot === activeRepoRoot
+                              ? `${css.repoRow} ${css.repoRowActive}`
+                              : css.repoRow
+                          }
+                          style={{ paddingLeft: "20px" }}
+                          role="treeitem"
+                          aria-expanded={repoExpanded}
+                          onClick={() => {
+                            if (repoRoot) {
+                              onActivateRepo(repoRoot);
+                              onToggleRepoExpanded(repoRoot);
+                            }
+                          }}
+                        >
+                          <span className={css.chevron}>
+                            {repoExpanded ? (
+                              <ChevronDownIcon size={12} />
+                            ) : (
+                              <ChevronRightIcon size={12} />
+                            )}
+                          </span>
+                          <GitTriCheckbox
+                            state={model.trackedCheckState}
+                            disabled={!repoCanWrite || isBusy}
+                            ariaLabel={repo?.name ?? t("group.changes")}
+                            size="sm"
+                            onToggle={(nextChecked) =>
+                              handleTogglePaths(
+                                model.tracked.map((f) => f.path),
+                                nextChecked,
+                                repoRoot,
+                              )
+                            }
+                          />
+                          <RepoIcon size={13} className={css.repoIcon} />
+                          <span className={css.repoName}>{repo?.name}</span>
+                          <span className={css.countLabel}>
+                            {t("repos.fileCount", { count: String(model.tracked.length) })}
+                          </span>
+                          {repo?.branch && (
+                            <span className={css.repoBranch}>
+                              <GitBranchIcon size={11} />
+                              <span>{repo.branch}</span>
+                            </span>
+                          )}
+                        </div>
+                        {repoExpanded &&
+                          (fileViewMode === "tree"
+                            ? renderTreeNodes(model.trackedTree, 2, prefix, repoRoot, repoCanWrite)
+                            : model.tracked.map((f) =>
+                                renderFileRow(f, 2, repoRoot, repoCanWrite, true),
+                              ))}
+                      </div>
+                    );
+                  })}
+              </div>
+            )}
+
+            {/* Untracked Files collapsible group: `未跟踪的文件 M 个文件` */}
+            {allUntrackedCount > 0 && (
+              <div className={css.sectionBlock}>
+                <div
+                  className={css.rootGroupRow}
+                  role="treeitem"
+                  aria-expanded={effectiveUntrackedExpanded}
+                  onClick={() => setUntrackedExpanded((prev) => !prev)}
+                >
+                  <span className={css.chevron}>
+                    {effectiveUntrackedExpanded ? (
+                      <ChevronDownIcon size={12} />
+                    ) : (
+                      <ChevronRightIcon size={12} />
+                    )}
+                  </span>
+                  <GitTriCheckbox
+                    state={allUntrackedState}
+                    disabled={!canWriteActive || isBusy}
+                    ariaLabel={t("group.untracked")}
+                    onToggle={handleToggleAllUntracked}
+                  />
+                  <span className={css.rootGroupTitle}>{t("group.untracked")}</span>
+                  <span className={css.countLabel}>
+                    {t("repos.fileCount", { count: String(allUntrackedCount) })}
+                  </span>
+                </div>
+
+                {effectiveUntrackedExpanded &&
+                  repoModels.map(({ repo, model }) => {
+                    if (model.untracked.length === 0) return null;
+                    const repoRoot = repo?.repoRoot;
+                    const repoCanWrite = repo ? repo.canWrite : status?.canWrite === true;
+                    const prefix = `${repoRoot ?? ""}:untracked`;
+                    return (
+                      <div key={prefix}>
+                        {fileViewMode === "tree"
+                          ? renderTreeNodes(model.untrackedTree, 1, prefix, repoRoot, repoCanWrite)
+                          : model.untracked.map((f) =>
+                              renderFileRow(f, 1, repoRoot, repoCanWrite, true),
+                            )}
+                      </div>
+                    );
+                  })}
+              </div>
+            )}
+          </>
+        )}
+
+        {/* Collapsible Stashed Changes section (shown when stashes exist or toolbar toggled) */}
+        {(stashes.length > 0 || stashExpanded) && (
+          <div ref={stashSectionRef} className={`${css.sectionBlock} ${css.stashSection}`}>
+            <div
+              className={css.rootGroupRow}
+              role="treeitem"
+              aria-expanded={stashExpanded}
+              onClick={() => setStashExpanded((prev) => !prev)}
+            >
+              <span className={css.chevron}>
+                {stashExpanded ? <ChevronDownIcon size={12} /> : <ChevronRightIcon size={12} />}
+              </span>
+              <StashIcon size={13} className={css.stashHeaderIcon} />
+              <span className={css.rootGroupTitle}>{t("stash.title")}</span>
+              {stashes.length > 0 && <span className={css.stashBadge}>{stashes.length}</span>}
+            </div>
+
+            {stashExpanded && (
+              <GitStashPanel
+                entries={stashes}
+                loading={stashesLoading}
+                error={stashesError}
+                expandedStashSha={expandedStashSha}
+                loadingStashSha={loadingStashSha}
+                stashFilesBySha={stashFilesBySha}
+                selectedStashFile={selectedStashFile}
+                canWrite={canWriteActive}
+                busyAction={busyAction}
+                hasChanges={
+                  (activeModel?.tracked.length ?? 0) + (activeModel?.untracked.length ?? 0) > 0
+                }
+                checkedPaths={activeModel?.stagedPaths ?? []}
+                t={t}
+                onRefresh={onRefreshStashes}
+                onToggleStash={onToggleStash}
+                onSelectStashFile={onSelectStashFile}
+                onCreateStash={onCreateStash}
+                onApplyStash={onApplyStash}
+                onPopStash={onPopStash}
+                onDropStash={onDropStash}
+              />
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Fixed bottom JetBrains-style Commit area */}
+      <GitCommitBox
+        canWrite={canWriteActive}
+        checkedCount={activeModel?.checkedCount ?? 0}
+        busyAction={busyAction}
+        repoRoot={activeRepo?.repoRoot}
+        repoLabel={isMultiRepo ? activeRepo?.name : undefined}
+        latestCommit={latestCommit}
         t={t}
-        onChangeMessage={(val) => setRepoMessage(singleMsgKey, val)}
-        onCommit={(msg, opts) =>
-          onCommit(msg, { ...opts, ...(singleRoot ? { repoRoot: singleRoot } : {}) })
-        }
-        onDraftWithAi={() => onDraftCommitMessageWithAi(singleRepo)}
+        onRequestLatestCommit={onRequestLatestCommit}
+        onCommit={onCommit}
+        onDraftWithAi={() => onDraftCommitMessageWithAi(activeRepo)}
       />
 
-      {renderDiscardBanner()}
-
-      {!isClean && renderFilterBar()}
-
-      <div className={css.groupsScroll}>
-        {renderRepoChangeGroups(singleRoot, singleStatus, false)}
-      </div>
-    </div>
-  );
-}
-
-function GroupHeader({
-  title,
-  count,
-  totals,
-  expanded,
-  onToggle,
-  actions,
-}: {
-  readonly title: string;
-  readonly count: number;
-  readonly totals: GitDiffTotals;
-  readonly expanded: boolean;
-  readonly onToggle: () => void;
-  readonly actions: ReactNode;
-}): ReactNode {
-  return (
-    <div className={css.groupHeader}>
-      <button type="button" className={css.groupToggle} aria-expanded={expanded} onClick={onToggle}>
-        <ChevronDownIcon
-          size={12}
-          className={expanded ? css.caret : `${css.caret} ${css.caretCollapsed}`}
-        />
-        <span className={css.groupTitle}>{title}</span>
-        {(totals.additions > 0 || totals.deletions > 0) && (
-          <span className={css.groupTotals}>
-            {totals.additions > 0 && <span className={css.statAdd}>+{totals.additions}</span>}
-            {totals.deletions > 0 && <span className={css.statDel}>-{totals.deletions}</span>}
-          </span>
-        )}
-      </button>
-      <div className={css.groupRight}>
-        {actions && <div className={css.groupActions}>{actions}</div>}
-        <span className={css.groupCount}>{count}</span>
-      </div>
+      <Menu
+        open={fileMenu !== null}
+        anchor={null}
+        portal
+        dense
+        align="end"
+        side="bottom"
+        getAnchorRect={() => fileMenu?.anchorRect ?? null}
+        items={fileMenuItems}
+        onSelect={handleFileMenuSelect}
+        onClose={() => setFileMenu(null)}
+      />
     </div>
   );
 }

@@ -57,6 +57,16 @@ export class HarnessInstallationTasks {
     return task.state;
   }
 
+  activeAction(harnessId: string): "install" | "update" | undefined {
+    this.#prune();
+    for (const action of ["install", "update"] as const) {
+      const activeId = this.#active.get(JSON.stringify([harnessId, action]));
+      const active = activeId ? this.#tasks.get(activeId) : undefined;
+      if (active?.state.status === "running") return action;
+    }
+    return undefined;
+  }
+
   status(params: unknown): HarnessInstallationTask {
     const parsed = harnessInstallationTaskParamsSchema.safeParse(params);
     if (!parsed.success)

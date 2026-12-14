@@ -490,11 +490,16 @@ export async function runHostRuntime(input: {
             arguments: remoteControlPlan?.officialArguments ?? input.arguments,
             environment: delegationEnvironment,
             diagnosticOutput: process.stderr,
+            authSlotsDir: path.join(codexhostDataDirectory(delegationEnvironment), "auth-slots"),
           });
           const shared = {
             officialRuntimeScope: official.officialRuntimeScope,
             codexRuntimeControl: official.codexRuntimeControl,
             accountControl: official.accountControl,
+            officialRateLimits: official.accountRateLimits,
+            ...(official.codexAuth ? { codexAuth: official.codexAuth } : {}),
+            subscribeCodexAuthChanged: official.subscribeCodexAuthChanged,
+            broadcastCodexAuthChanged: official.broadcastCodexAuthChanged,
           };
           if (!remoteControlPlan) {
             const availabilityCache = new HarnessAvailabilityCache(

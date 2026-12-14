@@ -25,6 +25,7 @@ import {
   planLimitFromAccountCredits,
   projectClaudePlanLimitToCredits,
 } from "../src/claude-code-adapter.js";
+import { probeClaudeCustomProviderAccounts } from "../src/custom-provider-quota.js";
 import { ClaudeCodeExecutableError } from "../src/command.js";
 import { ClaudeUltracodeUnavailableError } from "../src/ultracode.js";
 import {
@@ -8873,19 +8874,30 @@ describe("Claude Code HarnessAdapter", () => {
     }
   });
 
-  it("falls back to native SDK on confirmed empty probe and preserves prepaid balance across transient failures", async () => {
+  it("falls back to native SDK only when unconfigured, skips native SDK on confirmed empty custom Provider, and preserves prepaid balance across transient failures", async () => {
     vi.useFakeTimers();
     try {
+      const unconfigured = fixture({}, { accountCreditsSupported: true });
+      unconfigured.dependencies.probeCustomProviderAccounts = vi.fn(async () => ({
+        status: "unconfigured" as const,
+        accounts: [] as const,
+      }));
+      await expect(unconfigured.adapter.refreshCredits()).resolves.toEqual({
+        usedPercent: 10,
+        periodType: "five_hour",
+      });
+      expect(unconfigured.dependencies.createInspector).toHaveBeenCalledOnce();
+      await unconfigured.adapter.close();
+
       const confirmedEmpty = fixture({}, { accountCreditsSupported: true });
       confirmedEmpty.dependencies.probeCustomProviderAccounts = vi.fn(async () => ({
         status: "empty" as const,
         accounts: [] as const,
       }));
-      await expect(confirmedEmpty.adapter.refreshCredits()).resolves.toEqual({
-        usedPercent: 10,
-        periodType: "five_hour",
-      });
-      expect(confirmedEmpty.dependencies.createInspector).toHaveBeenCalledOnce();
+      await expect(confirmedEmpty.adapter.refreshCredits()).resolves.toBeNull();
+      await expect(confirmedEmpty.adapter.inspectAccounts()).resolves.toEqual([]);
+      expect(confirmedEmpty.adapter.credits()).toBeNull();
+      expect(confirmedEmpty.dependencies.createInspector).not.toHaveBeenCalled();
       await confirmedEmpty.adapter.close();
 
       // Prepaid balance retries on cold-start transient failure and stays preserved on refresh failure.
@@ -9109,6 +9121,124 @@ describe("Claude Code HarnessAdapter", () => {
       await seats.adapter.close();
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("skips official account inspection for non-official ANTHROPIC_BASE_URL without compatible quota and preserves official or custom quota paths", async () => {
+    const configDir = await mkdtemp(path.join(tmpdir(), "claude-base-url-quota-"));
+    try {
+      // 1. Non-official local gateway returning 404 skips official inspector.inspectAccount().
+      const notFoundFetch = vi.fn<typeof fetch>(
+        async () => new Response("Not Found", { status: 404 }),
+      );
+      const localGateway = fixture({}, { accountCreditsSupported: true });
+      localGateway.dependencies.probeCustomProviderAccounts = (signal) =>
+        probeClaudeCustomProviderAccounts({
+          environment: {
+            CLAUDE_CONFIG_DIR: configDir,
+            ANTHROPIC_BASE_URL: "http://127.0.0.1:8317",
+            ANTHROPIC_AUTH_TOKEN: "sk-local",
+          },
+          fetch: notFoundFetch,
+          ...(signal ? { signal } : {}),
+        });
+      await expect(localGateway.adapter.inspectAccounts()).resolves.toEqual([]);
+      await expect(localGateway.adapter.refreshCredits()).resolves.toBeNull();
+      expect(localGateway.adapter.credits()).toBeNull();
+      expect(localGateway.dependencies.createInspector).not.toHaveBeenCalled();
+      expect(notFoundFetch).toHaveBeenCalledTimes(2);
+      await localGateway.adapter.close();
+
+      // 2. Non-official relay with compatible quota endpoint returns custom quota and skips official inspector.
+      const compatibleFetch = vi.fn<typeof fetch>(async (url) => {
+        if (String(url).endsWith("/quota-api/seats")) {
+          return new Response(
+            JSON.stringify({
+              object: "key_seats",
+              name: "RELAY",
+              seats: [{ no: 1, tier: "Max 5x", w5h: { used: 0.35 } }],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response("Not Found", { status: 404 });
+      });
+      const compatibleRelay = fixture({}, { accountCreditsSupported: true });
+      compatibleRelay.dependencies.probeCustomProviderAccounts = (signal) =>
+        probeClaudeCustomProviderAccounts({
+          environment: {
+            CLAUDE_CONFIG_DIR: configDir,
+            ANTHROPIC_BASE_URL: "  https://relay.example.test/v1/  ",
+            ANTHROPIC_AUTH_TOKEN: "sk-relay",
+          },
+          fetch: compatibleFetch,
+          ...(signal ? { signal } : {}),
+        });
+      await expect(compatibleRelay.adapter.inspectAccounts()).resolves.toEqual([
+        {
+          label: "RELAY",
+          plan: "Max 5x",
+          credits: { usedPercent: 35, periodType: "five_hour" },
+        },
+      ]);
+      expect(compatibleRelay.dependencies.createInspector).not.toHaveBeenCalled();
+      await compatibleRelay.adapter.close();
+
+      // 3. Unset or official ANTHROPIC_BASE_URL probes official inspector, and switching settings.json
+      // to a non-official gateway without compatible quota clears stale official credits without probing again.
+      const switching = fixture({}, { accountCreditsSupported: true });
+      const switchingFetch = vi.fn<typeof fetch>(
+        async () => new Response("Not Found", { status: 404 }),
+      );
+      let currentEnv: NodeJS.ProcessEnv = { CLAUDE_CONFIG_DIR: configDir };
+      switching.dependencies.probeCustomProviderAccounts = (signal) =>
+        probeClaudeCustomProviderAccounts({
+          environment: currentEnv,
+          fetch: switchingFetch,
+          ...(signal ? { signal } : {}),
+        });
+      const session = await openSession(switching.adapter);
+      const iterator = session.outputs[Symbol.asyncIterator]();
+
+      await expect(switching.adapter.inspectAccount()).resolves.toEqual({
+        credits: { usedPercent: 10, periodType: "five_hour" },
+      });
+      expect(switching.dependencies.createInspector).toHaveBeenCalledTimes(1);
+      expect(await nextEvent(iterator)).toMatchObject({
+        type: "session.usage.changed",
+        usage: { planFiveHourUsedPercent: 10 },
+      });
+
+      currentEnv = {
+        CLAUDE_CONFIG_DIR: configDir,
+        ANTHROPIC_BASE_URL: "  https://api.anthropic.com/  ",
+      };
+      await expect(switching.adapter.inspectAccount()).resolves.toEqual({
+        credits: { usedPercent: 10, periodType: "five_hour" },
+      });
+      expect(switching.dependencies.createInspector).toHaveBeenCalledTimes(2);
+      expect(switchingFetch).not.toHaveBeenCalled();
+
+      await writeFile(
+        path.join(configDir, "settings.json"),
+        JSON.stringify({
+          env: {
+            ANTHROPIC_BASE_URL: "http://127.0.0.1:8317/",
+          },
+        }),
+      );
+      await expect(switching.adapter.inspectAccounts()).resolves.toEqual([]);
+      expect(switching.adapter.credits()).toBeNull();
+      expect(switching.dependencies.createInspector).toHaveBeenCalledTimes(2);
+      expect(await nextEvent(iterator)).toEqual({
+        type: "session.usage.changed",
+        usage: null,
+      });
+
+      await session.close();
+      await switching.adapter.close();
+    } finally {
+      await rm(configDir, { recursive: true, force: true });
     }
   });
 

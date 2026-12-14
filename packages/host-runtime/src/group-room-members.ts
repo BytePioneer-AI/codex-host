@@ -262,6 +262,7 @@ export async function planGroupMember(
       ? { projectless: true }
       : {}),
     showInSidebar: input.kind === "existing",
+    ...(input.kind !== "existing" ? { threadCreatedByRoom: true } : {}),
     joinedAtSeq: room.lastSeq,
     lastDeliveredSeq:
       input.kind === "existing" && input.includeRecentHistory !== false ? 0 : room.lastSeq,

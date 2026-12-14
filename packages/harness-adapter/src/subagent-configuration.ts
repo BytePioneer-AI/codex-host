@@ -8,9 +8,14 @@ export function subagentConfiguration(value: unknown): SubagentConfiguration {
   const row = value as Record<string, unknown>;
   const text = (value: unknown): string | undefined =>
     typeof value === "string" && value.trim() ? value : undefined;
-  const model = row.model === "inherit" ? undefined : text(row.model);
+  const rawModel = row.model !== undefined ? text(row.model) : text(row.Model);
+  const model = rawModel?.toLowerCase() === "inherit" ? undefined : rawModel;
   const reasoningEffort =
-    text(row.reasoningEffort) ?? text(row.reasoning_effort) ?? text(row.thinking);
+    text(row.reasoningEffort) ??
+    text(row.reasoning_effort) ??
+    text(row.thinking) ??
+    text(row.ReasoningEffort) ??
+    text(row.Thinking);
   return { ...(model ? { model } : {}), ...(reasoningEffort ? { reasoningEffort } : {}) };
 }
 

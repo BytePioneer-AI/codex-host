@@ -12,6 +12,7 @@ import {
   harnessModelRefKey,
   sameHarnessModelRef,
   type AgentRole,
+  type HarnessPluginDescriptor,
   type HostThreadId,
 } from "@codexhost/shared-contracts";
 import {
@@ -60,6 +61,21 @@ const RAIL_ICON_HOVER_BACKGROUND =
   "var(--color-background-secondary-ghost-hover, light-dark(rgba(26, 28, 31, 0.06), rgba(255, 255, 255, 0.09)))";
 const RAIL_ICON_FOCUS_RING = "2px solid var(--color-border-focus, light-dark(#0b75d1, #66aaf9))";
 
+const CODEX_THINKING_OPTION_LABELS: Readonly<Record<string, string>> = {
+  none: "None",
+  minimal: "Minimal",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra High",
+  max: "Max",
+  ultra: "Ultra",
+};
+
+function formatCodexThinkingOptionLabel(optionId: string): string {
+  return CODEX_THINKING_OPTION_LABELS[optionId.trim().toLowerCase()] ?? optionId;
+}
+
 type DesktopSurfaceKind = "groups" | "roles" | "group-modal";
 
 interface DesktopGroupReturnTarget {
@@ -91,6 +107,7 @@ interface DesktopHarnessItem {
   name: string;
   installed?: boolean | undefined;
   iconDataUrl?: string | undefined;
+  iconStyle?: HarnessPluginDescriptor["iconStyle"] | undefined;
   models?: DesktopHarnessModelItem[] | undefined;
 }
 
@@ -954,7 +971,7 @@ export function installDesktopSurfacesLifecycle(
                 if (!optId) return null;
                 return {
                   id: optId,
-                  label: optId,
+                  label: formatCodexThinkingOptionLabel(optId),
                   ...(optId === defaultEffort ? { isDefault: true } : {}),
                 };
               })
@@ -1041,6 +1058,7 @@ export function installDesktopSurfacesLifecycle(
                 name: plugin.name || plugin.id,
                 installed: false,
                 ...(iconDataUrl !== undefined ? { iconDataUrl } : {}),
+                ...(plugin.iconStyle !== undefined ? { iconStyle: plugin.iconStyle } : {}),
               };
               try {
                 // Bulk catalog inspection uses background priority so it does not compete with
@@ -1425,6 +1443,10 @@ export function installDesktopSurfacesLifecycle(
 
   const refresh = (): boolean => {
     if (disposed) return false;
+    const activeRoot = rolesTrigger?.root ?? null;
+    for (const existing of doc.querySelectorAll(`[${ROLES_TRIGGER_ATTRIBUTE}]`)) {
+      if (existing !== activeRoot) existing.remove();
+    }
     const insertionPoint = findSidebarNavListInsertionPoint(doc);
     let mountedAny = false;
     if (insertionPoint) {

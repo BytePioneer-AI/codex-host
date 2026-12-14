@@ -195,11 +195,22 @@ export function InlineTextEditor({
           textarea.selectionEnd,
           event.shiftKey,
         );
-        pendingSelectionRef.current = {
-          start: result.selectionStart,
-          end: result.selectionEnd,
-        };
-        onChange(result.value);
+        if (result.value !== textarea.value) {
+          pendingSelectionRef.current = {
+            start: result.selectionStart,
+            end: result.selectionEnd,
+          };
+          onChange(result.value);
+        } else {
+          pendingSelectionRef.current = null;
+          if (
+            textarea.selectionStart !== result.selectionStart ||
+            textarea.selectionEnd !== result.selectionEnd
+          ) {
+            textarea.setSelectionRange(result.selectionStart, result.selectionEnd);
+          }
+          setCursor(cursorPositionOf(textarea.value, result.selectionStart));
+        }
       }
     },
     [disabled, onChange, onSave],
@@ -240,6 +251,7 @@ export function InlineTextEditor({
           aria-label={t("editor.ariaLabel")}
           data-inline-editor-textarea
           onChange={(event) => {
+            pendingSelectionRef.current = null;
             onChange(event.target.value);
             setCursor(cursorPositionOf(event.target.value, event.target.selectionStart));
           }}

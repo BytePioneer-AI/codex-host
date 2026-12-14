@@ -55,6 +55,7 @@ import {
   type WriteWorkspaceFile,
 } from "./rpc.ts";
 import type { TextStore } from "./store.ts";
+import { editDocumentKey } from "./store.ts";
 import type { DocumentContent } from "./document/contract.ts";
 import { binaryDocumentPath, matchingDocumentPreviews } from "./document/registry.ts";
 import type { DocumentPreviewDefinition } from "./document/registry.ts";
@@ -77,6 +78,7 @@ import {
   isEditDirty,
   isFileInlineEditable,
   observeExternalVersion,
+  restoreLineEnding,
   toggleSplitPreview,
   updateDraft,
   utf8ByteLength,
@@ -128,10 +130,100 @@ function scrollRatioOf(element: HTMLElement | null): number {
   return Math.max(0, Math.min(1, element.scrollTop / maxScroll));
 }
 
-function decodeUtf8Text(data: Uint8Array): string | undefined {
+const EMPTY_EDIT_SESSION = createEditSession();
+
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+function sha256FallbackHex(bytes: Uint8Array): string {
+  const bitLen = bytes.byteLength * 8;
+  const paddedLen = Math.ceil((bytes.byteLength + 9) / 64) * 64;
+  const padded = new Uint8Array(paddedLen);
+  padded.set(bytes);
+  padded[bytes.byteLength] = 0x80;
+  const view = new DataView(padded.buffer);
+  view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+  view.setUint32(paddedLen - 4, bitLen >>> 0, false);
+
+  const h = new Uint32Array([
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+  ]);
+  const w = new Uint32Array(64);
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    for (let i = 0; i < 16; i += 1) w[i] = view.getUint32(offset + i * 4, false);
+    for (let i = 16; i < 64; i += 1) {
+      const s0 =
+        ((w[i - 15]! >>> 7) | (w[i - 15]! << 25)) ^
+        ((w[i - 15]! >>> 18) | (w[i - 15]! << 14)) ^
+        (w[i - 15]! >>> 3);
+      const s1 =
+        ((w[i - 2]! >>> 17) | (w[i - 2]! << 15)) ^
+        ((w[i - 2]! >>> 19) | (w[i - 2]! << 13)) ^
+        (w[i - 2]! >>> 10);
+      w[i] = (w[i - 16]! + s0 + w[i - 7]! + s1) >>> 0;
+    }
+    let [a, b, c, d, e, f, g, hh] = h as unknown as [
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+    ];
+    for (let i = 0; i < 64; i += 1) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (hh + S1 + ch + SHA256_K[i]! + w[i]!) >>> 0;
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) >>> 0;
+      hh = g;
+      g = f;
+      f = e;
+      e = (d + temp1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (temp1 + temp2) >>> 0;
+    }
+    h[0] = (h[0]! + a) >>> 0;
+    h[1] = (h[1]! + b) >>> 0;
+    h[2] = (h[2]! + c) >>> 0;
+    h[3] = (h[3]! + d) >>> 0;
+    h[4] = (h[4]! + e) >>> 0;
+    h[5] = (h[5]! + f) >>> 0;
+    h[6] = (h[6]! + g) >>> 0;
+    h[7] = (h[7]! + hh) >>> 0;
+  }
+  return Array.from(h, (word) => word.toString(16).padStart(8, "0")).join("");
+}
+
+export async function computeSha256Hex(data: Uint8Array): Promise<string> {
+  if (typeof crypto !== "undefined" && crypto.subtle !== undefined) {
+    try {
+      const digest = await crypto.subtle.digest("SHA-256", Uint8Array.from(data).buffer);
+      return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+    } catch {
+      // Fallback for restricted contexts.
+    }
+  }
+  return sha256FallbackHex(data);
+}
+
+export function decodeUtf8Text(data: Uint8Array): string | undefined {
   if (data.byteLength > MAX_INLINE_EDIT_BYTES) return undefined;
   try {
-    const decoded = new TextDecoder("utf-8", { fatal: true }).decode(data);
+    const decoded = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data);
     return decoded.includes("\0") ? undefined : decoded;
   } catch {
     return undefined;
@@ -263,6 +355,7 @@ export function TextPreview({
   const scrollportRef = useRef<HTMLElement | null>(null);
   const splitPreviewRef = useRef<HTMLDivElement | null>(null);
   const editorTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const tocButtonRef = useRef<HTMLButtonElement | null>(null);
   const storedScrollTopRef = useRef(0);
   const pendingPreviewScrollRatioRef = useRef<number | null>(null);
   const [editorInitialScrollRatio, setEditorInitialScrollRatio] = useState<number | undefined>(
@@ -274,12 +367,32 @@ export function TextPreview({
   const [openError, setOpenError] = useState<string>();
   const [tocOpen, setTocOpen] = useState(false);
   const [activeHeadingIndex, setActiveHeadingIndex] = useState(0);
-  const [editState, setEditState] = useState<EditSessionState>(() => createEditSession());
+  const docKey = useMemo(
+    () => editDocumentKey(file.sessionId, file.path),
+    [file.sessionId, file.path],
+  );
+  const persistedEdit = useStore((s) => s.edits[docKey]);
+  const [localCleanEdit, setLocalCleanEdit] = useState<EditSessionState | undefined>(undefined);
+  const editState = persistedEdit ?? localCleanEdit ?? EMPTY_EDIT_SESSION;
   const [loadingEditSource, setLoadingEditSource] = useState(false);
   const [pendingLeaveAction, setPendingLeaveAction] = useState<PendingLeaveAction>(null);
   const savedBadgeTimerRef = useRef<number | undefined>(undefined);
   const editStateRef = useRef(editState);
   editStateRef.current = editState;
+
+  const applyEditTransition = useCallback(
+    (updater: (prev: EditSessionState) => EditSessionState): void => {
+      const next = updater(editStateRef.current);
+      editStateRef.current = next;
+      setLocalCleanEdit(undefined);
+      if (next.mode === "edit") {
+        actions.setEditSession(docKey, next);
+      } else {
+        actions.clearEditSession(docKey);
+      }
+    },
+    [actions, docKey],
+  );
 
   // Observe preview pane width to switch TOC docked/overlay and enable wide split preview.
   useEffect(() => {
@@ -295,16 +408,16 @@ export function TextPreview({
     return () => observer.disconnect();
   }, []);
 
-  // Reset transient editing/TOC state if this tab switches to another resource address.
+  // Reset component-local UI state when this tab switches to another document while keeping store drafts.
   useEffect(() => {
-    setEditState(createEditSession());
+    setLocalCleanEdit(undefined);
     setTocOpen(false);
     setActiveHeadingIndex(0);
     setPendingLeaveAction(null);
     setLoadingEditSource(false);
     setEditorInitialScrollRatio(undefined);
     pendingPreviewScrollRatioRef.current = null;
-  }, [tab.contentId]);
+  }, [docKey]);
 
   useEffect(() => {
     return () => {
@@ -719,16 +832,34 @@ export function TextPreview({
     [splitActive],
   );
 
-  // Fetch complete UTF-8 text from disk (used when reloading disk version or editing multi-page files).
+  // Fetch complete UTF-8 bytes from disk to preserve trailing newlines, BOM, line endings, and exact SHA-256.
   const loadDiskText = useCallback(async (): Promise<
-    { readonly text: string; readonly version: string } | undefined
+    { readonly text: string; readonly version: string; readonly sha256: string } | undefined
   > => {
     const result = await readAllBytes(file, signal);
     if (signal.aborted || !result.ok) return undefined;
     const decoded = decodeUtf8Text(result.value.data);
     if (decoded === undefined) return undefined;
-    return { text: decoded, version: result.value.version };
+    const sha256 = await computeSha256Hex(result.value.data);
+    if (signal.aborted) return undefined;
+    return { text: decoded, version: result.value.version, sha256 };
   }, [file, readAllBytes, signal]);
+
+  const acceptCleanDiskSnapshot = useCallback(
+    (snapshot: {
+      readonly content: string;
+      readonly version: string;
+      readonly sha256: string;
+    }): void => {
+      const next = acceptDiskVersion(editStateRef.current, snapshot);
+      editStateRef.current = next;
+      actions.clearEditSession(docKey);
+      setLocalCleanEdit(next);
+      actions.saved(tab.id, snapshot.content, snapshot.version);
+      syncSavedVersion(tab.id, signal, snapshot.version);
+    },
+    [actions, docKey, signal, syncSavedVersion, tab.id],
+  );
 
   // Reconcile external version changes while editing.
   useEffect(() => {
@@ -738,7 +869,7 @@ export function TextPreview({
       observedVersion,
     );
     if (next !== editStateRef.current) {
-      setEditState(next);
+      applyEditTransition(() => next);
     }
     if (shouldAutoReload && state?.autoRefresh && meta.status === "live") {
       void loadDiskText().then((disk) => {
@@ -746,11 +877,17 @@ export function TextPreview({
         // Re-check dirty state after async fetch so edits typed during the fetch are never overwritten.
         if (isEditDirty(editStateRef.current)) {
           const reconciled = observeExternalVersion(editStateRef.current, disk.version);
-          if (reconciled.state !== editStateRef.current) setEditState(reconciled.state);
+          if (reconciled.state !== editStateRef.current) {
+            applyEditTransition(() => reconciled.state);
+          }
           return;
         }
-        setEditState((prev) =>
-          acceptDiskVersion(prev, { content: disk.text, version: disk.version }),
+        applyEditTransition((prev) =>
+          acceptDiskVersion(prev, {
+            content: disk.text,
+            version: disk.version,
+            sha256: disk.sha256,
+          }),
         );
         actions.saved(tab.id, disk.text, disk.version);
         syncSavedVersion(tab.id, signal, disk.version);
@@ -762,6 +899,7 @@ export function TextPreview({
     state?.autoRefresh,
     meta.status,
     loadDiskText,
+    applyEditTransition,
     actions,
     syncSavedVersion,
     tab.id,
@@ -770,23 +908,22 @@ export function TextPreview({
 
   const handleEnterEdit = useCallback(async () => {
     if (!canEdit || isEditing || loadingEditSource) return;
+    setOpenError(undefined);
     setEditorInitialScrollRatio(scrollRatioOf(scrollportRef.current));
-    if (mode === "text-pages" && current?.eof === true && content?.kind === "text") {
-      setEditState((prev) =>
-        enterEditMode(prev, {
-          content: content.text,
-          version: current.version ?? observedVersion,
-        }),
-      );
-      return;
-    }
-    if (mode === "bytes-complete" && current?.complete !== undefined) {
+    if (
+      mode === "bytes-complete" &&
+      current?.complete !== undefined &&
+      (observedVersion === undefined || current.complete.version === observedVersion)
+    ) {
       const decoded = decodeUtf8Text(current.complete.data);
       if (decoded !== undefined) {
-        setEditState((prev) =>
+        const sha256 = await computeSha256Hex(current.complete.data);
+        if (signal.aborted) return;
+        applyEditTransition((prev) =>
           enterEditMode(prev, {
             content: decoded,
             version: current.complete?.version ?? observedVersion,
+            sha256,
           }),
         );
         return;
@@ -797,10 +934,16 @@ export function TextPreview({
       const disk = await loadDiskText();
       if (signal.aborted) return;
       if (disk === undefined) {
-        setEditState((prev) => applySaveError(prev, t("saveError.notText")));
+        setOpenError(t("saveError.notText"));
         return;
       }
-      setEditState((prev) => enterEditMode(prev, { content: disk.text, version: disk.version }));
+      applyEditTransition((prev) =>
+        enterEditMode(prev, {
+          content: disk.text,
+          version: disk.version,
+          sha256: disk.sha256,
+        }),
+      );
     } finally {
       if (!signal.aborted) setLoadingEditSource(false);
     }
@@ -809,11 +952,9 @@ export function TextPreview({
     isEditing,
     loadingEditSource,
     mode,
-    current?.eof,
-    current?.version,
     current?.complete,
-    content,
     observedVersion,
+    applyEditTransition,
     loadDiskText,
     signal,
     t,
@@ -821,23 +962,23 @@ export function TextPreview({
 
   const completeExitToPreview = useCallback(() => {
     pendingPreviewScrollRatioRef.current = scrollRatioOf(editorTextareaRef.current);
-    setEditState((prev) => exitEditMode(prev));
-  }, []);
+    applyEditTransition((prev) => exitEditMode(prev));
+  }, [applyEditTransition]);
 
   const handleSave = useCallback(
     async (force = false): Promise<boolean> => {
       const snapshot = editStateRef.current;
       if (snapshot.mode !== "edit" || snapshot.saveStatus === "saving") return false;
-      const contentToSave = snapshot.draftContent;
+      const contentToSave = restoreLineEnding(snapshot.draftContent, snapshot.lineEnding);
       if (contentToSave.includes("\0")) {
-        setEditState((prev) => applySaveError(prev, t("saveError.notText")));
+        applyEditTransition((prev) => applySaveError(prev, t("saveError.notText")));
         return false;
       }
       if (utf8ByteLength(contentToSave) > MAX_INLINE_EDIT_BYTES) {
-        setEditState((prev) => applySaveError(prev, t("saveError.tooLarge")));
+        applyEditTransition((prev) => applySaveError(prev, t("saveError.tooLarge")));
         return false;
       }
-      setEditState((prev) => beginSave(prev));
+      applyEditTransition((prev) => beginSave(prev));
       try {
         const result = await writeFile(
           {
@@ -852,61 +993,74 @@ export function TextPreview({
         );
         if (signal.aborted) return false;
         if (!result.ok) {
-          setEditState((prev) => applySaveConflict(prev, result));
+          applyEditTransition((prev) => applySaveConflict(prev, result));
           return false;
         }
-        setEditState((prev) =>
-          applySaveSuccess(prev, {
-            savedContent: contentToSave,
-            version: result.version,
-            sha256: result.sha256,
-          }),
-        );
+        const next = applySaveSuccess(editStateRef.current, {
+          savedContent: snapshot.draftContent,
+          version: result.version,
+          sha256: result.sha256,
+        });
+        editStateRef.current = next;
+        if (isEditDirty(next)) {
+          setLocalCleanEdit(undefined);
+          actions.setEditSession(docKey, next);
+        } else {
+          actions.clearEditSession(docKey);
+          setLocalCleanEdit(next);
+        }
         actions.saved(tab.id, contentToSave, result.version);
         syncSavedVersion(tab.id, signal, result.version);
         if (savedBadgeTimerRef.current !== undefined) {
           window.clearTimeout(savedBadgeTimerRef.current);
         }
         savedBadgeTimerRef.current = window.setTimeout(() => {
-          setEditState((prev) => clearSavedBadge(prev));
+          setLocalCleanEdit((prev) => (prev !== undefined ? clearSavedBadge(prev) : undefined));
         }, 2400);
         return true;
       } catch (error: unknown) {
         if (signal.aborted) return false;
-        setEditState((prev) => applySaveError(prev, saveErrorMessage(t, error)));
+        applyEditTransition((prev) => applySaveError(prev, saveErrorMessage(t, error)));
         return false;
       }
     },
-    [actions, file.path, file.sessionId, signal, syncSavedVersion, t, tab.id, writeFile],
+    [
+      actions,
+      applyEditTransition,
+      docKey,
+      file.path,
+      file.sessionId,
+      signal,
+      syncSavedVersion,
+      t,
+      tab.id,
+      writeFile,
+    ],
   );
 
   const handleReloadDiskVersion = useCallback(async () => {
     const conflict = editStateRef.current.conflict;
     if (conflict?.kind === "save-conflict" && conflict.currentContent !== undefined) {
-      setEditState((prev) =>
-        acceptDiskVersion(prev, {
-          content: conflict.currentContent!,
-          version: conflict.currentVersion,
-          sha256: conflict.currentSha256,
-        }),
-      );
-      actions.saved(tab.id, conflict.currentContent, conflict.currentVersion);
-      syncSavedVersion(tab.id, signal, conflict.currentVersion);
+      acceptCleanDiskSnapshot({
+        content: conflict.currentContent,
+        version: conflict.currentVersion,
+        sha256: conflict.currentSha256,
+      });
       return;
     }
     setLoadingEditSource(true);
     try {
       const disk = await loadDiskText();
       if (!disk || signal.aborted) return;
-      setEditState((prev) =>
-        acceptDiskVersion(prev, { content: disk.text, version: disk.version }),
-      );
-      actions.saved(tab.id, disk.text, disk.version);
-      syncSavedVersion(tab.id, signal, disk.version);
+      acceptCleanDiskSnapshot({
+        content: disk.text,
+        version: disk.version,
+        sha256: disk.sha256,
+      });
     } finally {
       if (!signal.aborted) setLoadingEditSource(false);
     }
-  }, [actions, loadDiskText, signal, syncSavedVersion, tab.id]);
+  }, [acceptCleanDiskSnapshot, loadDiskText, signal]);
 
   const handleModeSwitch = useCallback(
     (nextMode: DocumentPaneMode) => {
@@ -954,10 +1108,20 @@ export function TextPreview({
       if (editStateRef.current.conflict !== undefined) {
         void handleReloadDiskVersion();
       } else {
-        setEditState((prev) => discardDraft(prev));
+        const next = discardDraft(editStateRef.current);
+        editStateRef.current = next;
+        actions.clearEditSession(docKey);
+        setLocalCleanEdit(next);
       }
     }
-  }, [completeExitToPreview, handleReloadDiskVersion, navigation.revision, pendingLeaveAction]);
+  }, [
+    actions,
+    completeExitToPreview,
+    docKey,
+    handleReloadDiskVersion,
+    navigation.revision,
+    pendingLeaveAction,
+  ]);
 
   const executePendingSave = useCallback(async () => {
     const action = pendingLeaveAction;
@@ -1053,7 +1217,7 @@ export function TextPreview({
         data-textpreview-state="changes"
         data-textpreview-url={tab.contentId}
       >
-        <div className={css.header}>
+        <div className={clsx(css.header, compactHeader && css.headerCompact)}>
           {pathLabel}
           <div className={css.headerControls}>
             {viewTabs}
@@ -1076,7 +1240,7 @@ export function TextPreview({
         data-textpreview-state="unsupported"
         data-textpreview-url={tab.contentId}
       >
-        <div className={css.header}>
+        <div className={clsx(css.header, compactHeader && css.headerCompact)}>
           {pathLabel}
           <div className={css.headerControls}>
             {viewTabs}
@@ -1111,7 +1275,7 @@ export function TextPreview({
         data-textpreview-state="text"
         data-textpreview-url={tab.contentId}
       >
-        <div className={css.header}>
+        <div className={clsx(css.header, compactHeader && css.headerCompact)}>
           {pathLabel}
           <div className={css.headerControls}>{viewTabs}</div>
         </div>
@@ -1132,7 +1296,7 @@ export function TextPreview({
   if (state === undefined || selected === undefined) {
     return (
       <div ref={previewRef} className={css.preview} data-textpreview-state="loading">
-        <div className={css.header}>
+        <div className={clsx(css.header, compactHeader && css.headerCompact)}>
           {pathLabel}
           <div className={css.headerControls}>{viewTabs}</div>
         </div>
@@ -1186,12 +1350,13 @@ export function TextPreview({
           </p>
         )
       )}
-      <div className={css.header}>
+      <div className={clsx(css.header, compactHeader && css.headerCompact)}>
         {pathLabel}
         <div className={css.headerControls}>
           {showTocControl && (
             <Tooltip label={t("toc.toggle")} side="bottom" delayMs={400}>
               <button
+                ref={tocButtonRef}
                 type="button"
                 className={clsx(css.tocButton, compactHeader && css.tocButtonCompact)}
                 aria-label={t("toc.toggle")}
@@ -1230,7 +1395,7 @@ export function TextPreview({
                     aria-label={t("edit.splitPreview")}
                     aria-pressed={editState.splitPreview}
                     data-textpreview-tool="split-preview"
-                    onClick={() => setEditState((prev) => toggleSplitPreview(prev))}
+                    onClick={() => applyEditTransition((prev) => toggleSplitPreview(prev))}
                   >
                     <IconCompareSplitOutlineRegular size={15} />
                   </button>
@@ -1430,6 +1595,7 @@ export function TextPreview({
             headings={tocHeadings}
             activeIndex={activeHeadingIndex}
             mode={tocMode}
+            triggerRef={tocButtonRef}
             onSelect={handleSelectTocHeading}
             onClose={() => setTocOpen(false)}
             t={t}
@@ -1446,7 +1612,7 @@ export function TextPreview({
               <div className={css.splitPane}>
                 <InlineTextEditor
                   value={editState.draftContent}
-                  onChange={(value) => setEditState((prev) => updateDraft(prev, value))}
+                  onChange={(value) => applyEditTransition((prev) => updateDraft(prev, value))}
                   onSave={() => {
                     void handleSave(false);
                   }}
@@ -1485,7 +1651,7 @@ export function TextPreview({
           ) : (
             <InlineTextEditor
               value={editState.draftContent}
-              onChange={(value) => setEditState((prev) => updateDraft(prev, value))}
+              onChange={(value) => applyEditTransition((prev) => updateDraft(prev, value))}
               onSave={() => {
                 void handleSave(false);
               }}

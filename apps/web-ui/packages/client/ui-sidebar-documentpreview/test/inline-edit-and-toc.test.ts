@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   buildMarkdownTocTree,
   extractMarkdownHeadings,
@@ -14,16 +14,20 @@ import {
   beginSave,
   canEnableSplitPreview,
   createEditSession,
+  detectLineEnding,
   discardDraft,
   enterEditMode,
   exitEditMode,
   isEditDirty,
   isFileInlineEditable,
+  normalizeTextForEditor,
   observeExternalVersion,
+  restoreLineEnding,
   toggleSplitPreview,
   updateDraft,
 } from "../src/client/edit-state.ts";
 import { applyTabIndentation } from "../src/client/InlineTextEditor.tsx";
+import { createTextStore, editDocumentKey } from "../src/client/store.ts";
 import { en, zh } from "../src/client/locales.ts";
 
 describe("Markdown TOC extraction and tree building", () => {
@@ -223,5 +227,124 @@ describe("Inline edit session state machine (save, conflict, external changes, d
 
   it("keeps zh and en locale key sets strictly aligned", () => {
     expect(Object.keys(en).sort()).toEqual(Object.keys(zh).sort());
+  });
+
+  it("detects CRLF, normalizes editor text to LF, and restores CRLF and BOM on save", () => {
+    expect(detectLineEnding("plain")).toBe("lf");
+    expect(detectLineEnding("a\nb\n")).toBe("lf");
+    expect(detectLineEnding("a\r\nb\r\n")).toBe("crlf");
+
+    const raw = "\uFEFFline 1\r\nline 2\r\n";
+    let session = enterEditMode(createEditSession(), {
+      content: raw,
+      version: "v1",
+      sha256: "sha-1",
+    });
+    expect(session.lineEnding).toBe("crlf");
+    expect(session.baseContent).toBe("\uFEFFline 1\nline 2\n");
+    expect(session.draftContent).toBe("\uFEFFline 1\nline 2\n");
+    expect(isEditDirty(session)).toBe(false);
+
+    session = updateDraft(session, "\uFEFFline 1\nline 2 edited\n");
+    expect(restoreLineEnding(session.draftContent, session.lineEnding)).toBe(
+      "\uFEFFline 1\r\nline 2 edited\r\n",
+    );
+    expect(restoreLineEnding("a\nb\n", "lf")).toBe("a\nb\n");
+  });
+});
+
+describe("TextStore edit persistence across remount and session switches", () => {
+  const originalStorage = globalThis.localStorage;
+
+  afterEach(() => {
+    Object.defineProperty(globalThis, "localStorage", {
+      value: originalStorage,
+      configurable: true,
+    });
+  });
+
+  function installMemoryStorage(): Map<string, string> {
+    const map = new Map<string, string>();
+    Object.defineProperty(globalThis, "localStorage", {
+      value: {
+        getItem: (key: string) => map.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          map.set(key, value);
+        },
+        removeItem: (key: string) => {
+          map.delete(key);
+        },
+      },
+      configurable: true,
+    });
+    return map;
+  }
+
+  it("persists edit drafts & conflicts keyed by host + session + path and cleans up on save/discard", () => {
+    const storage = installMemoryStorage();
+    const handle = createTextStore();
+
+    const docA = editDocumentKey("session-1", "docs/README.md", "local");
+    const docB = editDocumentKey("session-1", "docs/README.md", "remote-host-2");
+    const docC = editDocumentKey("session-2", "docs/README.md", "local");
+    expect(new Set([docA, docB, docC]).size).toBe(3);
+
+    const store1 = handle.create("session-1");
+    let draft = enterEditMode(createEditSession(), {
+      content: "# Draft\r\n",
+      version: "v1",
+      sha256: "sha-v1",
+    });
+    draft = updateDraft(draft, "# Draft modified\n");
+    draft = applySaveConflict(beginSave(draft), {
+      currentVersion: "v2",
+      currentSha256: "sha-v2",
+      currentContent: "# Disk\r\n",
+      bytes: 8,
+      mtimeMs: 123,
+    });
+    // Simulate in-flight saving interrupted during unmount/switch.
+    draft = beginSave(draft);
+    store1.actions.setEditSession(docA, draft);
+
+    // Re-create store instance for the same session scope (simulates session switch away and back).
+    const restored = handle.create("session-1");
+    const recovered = restored.getSnapshot().edits[docA];
+    expect(recovered).toBeDefined();
+    expect(recovered?.mode).toBe("edit");
+    expect(recovered?.draftContent).toBe("# Draft modified\n");
+    expect(recovered?.lineEnding).toBe("crlf");
+    expect(recovered?.conflict?.kind).toBe("save-conflict");
+    expect(recovered?.saveStatus).toBe("idle");
+
+    // Different session scope remains isolated.
+    const otherSessionStore = handle.create("session-2");
+    expect(otherSessionStore.getSnapshot().edits[docA]).toBeUndefined();
+
+    // Clearing the entry removes both in-memory entry and localStorage key.
+    restored.actions.clearEditSession(docA);
+    expect(restored.getSnapshot().edits[docA]).toBeUndefined();
+    expect(storage.size).toBe(0);
+  });
+
+  it("caps retained edit drafts to prevent unbounded growth", () => {
+    installMemoryStorage();
+    const store = createTextStore().create("session-cap");
+    for (let i = 0; i < 25; i += 1) {
+      const key = editDocumentKey("session-cap", `file-${String(i)}.md`, "local");
+      const edit = enterEditMode(createEditSession(), {
+        content: `content-${String(i)}`,
+        version: `v${String(i)}`,
+      });
+      store.actions.setEditSession(key, edit);
+    }
+    const keys = Object.keys(store.getSnapshot().edits);
+    expect(keys.length).toBe(20);
+    expect(
+      store.getSnapshot().edits[editDocumentKey("session-cap", "file-0.md", "local")],
+    ).toBeUndefined();
+    expect(
+      store.getSnapshot().edits[editDocumentKey("session-cap", "file-24.md", "local")],
+    ).toBeDefined();
   });
 });

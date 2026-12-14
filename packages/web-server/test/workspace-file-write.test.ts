@@ -284,3 +284,53 @@ test("RPC handler rejects remote sessions with remote/write-unsupported and serv
     await cleanup();
   }
 });
+
+test("preserves UTF-8 BOM and CRLF bytes on conflict snapshots and successful saves", async () => {
+  const { root, cleanup } = await createTempWorkspace();
+  try {
+    const filePath = join(root, "bom-crlf.md");
+    const initialRaw = Buffer.concat([
+      Buffer.from([0xef, 0xbb, 0xbf]),
+      Buffer.from("# Heading\r\nLine 1\r\n", "utf8"),
+    ]);
+    await writeFile(filePath, initialRaw);
+
+    const v1Stat = await lstat(filePath, { bigint: true });
+    const v1Version = workspaceFileVersionOf(v1Stat);
+    const v1Sha = createHash("sha256").update(initialRaw).digest("hex");
+
+    // External update also starts with UTF-8 BOM and CRLF.
+    const externalRaw = Buffer.concat([
+      Buffer.from([0xef, 0xbb, 0xbf]),
+      Buffer.from("# Heading\r\nExternal\r\n", "utf8"),
+    ]);
+    await writeFile(filePath, externalRaw);
+    const v2Sha = createHash("sha256").update(externalRaw).digest("hex");
+
+    const conflict = await writeConfinedWorkspaceFile({
+      workspaceRoot: root,
+      path: "bom-crlf.md",
+      content: "\uFEFF# Heading\r\nMine\r\n",
+      expectedVersion: v1Version,
+      expectedSha256: v1Sha,
+    });
+    assert.equal(conflict.ok, false);
+    assert.equal(conflict.conflict, true);
+    assert.equal(conflict.currentSha256, v2Sha);
+    assert.equal(conflict.currentContent, "\uFEFF# Heading\r\nExternal\r\n");
+
+    const saved = await writeConfinedWorkspaceFile({
+      workspaceRoot: root,
+      path: "bom-crlf.md",
+      content: "\uFEFF# Heading\r\nSaved\r\n",
+      expectedVersion: conflict.currentVersion,
+      expectedSha256: conflict.currentSha256,
+    });
+    assert.equal(saved.ok, true);
+    const writtenBytes = await readFile(filePath);
+    assert.deepEqual(writtenBytes.subarray(0, 3), Buffer.from([0xef, 0xbb, 0xbf]));
+    assert.equal(writtenBytes.toString("utf8"), "\uFEFF# Heading\r\nSaved\r\n");
+  } finally {
+    await cleanup();
+  }
+});

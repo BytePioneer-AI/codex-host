@@ -6,6 +6,7 @@
   flex: 1 1 auto;
   flex-direction: column;
   height: 100%;
+  min-width: 0;
   min-height: 0;
 }
 
@@ -23,10 +24,20 @@
   gap: 6px;
   align-items: center;
   box-sizing: border-box;
+  min-height: 38px;
   height: 38px;
+  max-width: 100%;
   padding: 0 8px 0 12px;
   border-bottom: 0.5px solid var(--dsw-alias-border-l3);
   overflow: hidden;
+}
+
+.headerCompact {
+  flex-wrap: wrap;
+  height: auto;
+  padding: 6px 8px 6px 12px;
+  gap: 6px 8px;
+  overflow: visible;
 }
 
 .pathGroup {
@@ -35,6 +46,10 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
+}
+
+.headerCompact .pathGroup {
+  flex: 1 1 120px;
 }
 
 .pathButton {
@@ -104,13 +119,28 @@
   align-items: center;
   gap: 4px;
   min-width: 0;
+  max-width: 100%;
+}
+
+.headerCompact .headerControls {
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
 }
 
 .modeSwitch {
   flex: none;
-  height: 26px;
-  min-height: 26px;
+  max-width: 100%;
   font-size: 12px;
+}
+
+.modeSwitch [role="tab"],
+.headerCompact [role="tab"] {
+  height: 22px;
+  padding: 0 10px;
+  font-size: 12px;
+  line-height: 20px;
 }
 
 .tocButton {
@@ -155,8 +185,10 @@
 .editActionGroup {
   display: inline-flex;
   flex: none;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
+  max-width: 100%;
 }
 
 .discardButton {
@@ -684,10 +716,46 @@
   text-overflow: ellipsis;
 }
 
-/* Touch: hold the 46px open-with split button (DocumentOpenWith .split) and >=44px hit targets inside the row. */
+@media (max-width: 600px) {
+  .header {
+    flex-wrap: wrap;
+    height: auto;
+    padding: 6px 8px 6px 12px;
+    gap: 6px 8px;
+    overflow: visible;
+  }
+
+  .pathGroup {
+    flex: 1 1 120px;
+  }
+
+  .headerControls {
+    flex: 1 1 auto;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 6px;
+  }
+}
+
+/* Touch: hold >=44px hit targets inside the header without clipping wrapped narrow rows. */
 @media (pointer: coarse) {
   .header {
-    height: 47px;
+    height: auto;
+    min-height: 48px;
+    flex-wrap: wrap;
+    padding: 4px 8px 4px 12px;
+    overflow: visible;
+  }
+
+  .pathGroup {
+    flex: 1 1 120px;
+  }
+
+  .headerControls {
+    flex: 1 1 auto;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 6px;
   }
 
   .pathButton,
@@ -695,11 +763,27 @@
   .tocButton,
   .discardButton,
   .saveButton {
-    min-height: 40px;
+    min-height: 44px;
   }
 
   .tool {
-    min-width: 40px;
+    min-width: 44px;
+  }
+
+  .tocButtonCompact {
+    width: auto;
+    min-width: 44px;
+    padding: 0 10px;
+  }
+
+  .modeSwitch [role="tab"],
+  .headerCompact [role="tab"] {
+    height: 36px;
+    padding: 0 12px;
+  }
+
+  .action {
+    min-height: 44px;
   }
 
   .modalDanger {

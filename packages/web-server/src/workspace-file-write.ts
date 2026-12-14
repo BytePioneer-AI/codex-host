@@ -413,7 +413,7 @@ async function readCurrentFileSnapshot(
     if (captureText) {
       const full = Buffer.concat(chunks, total);
       try {
-        const decoded = new TextDecoder("utf-8", { fatal: true }).decode(full);
+        const decoded = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(full);
         if (!decoded.includes("\0")) utf8Text = decoded;
       } catch {
         // Non-UTF-8 current disk file: omit `currentContent` on conflict rather than failing conflict reporting.

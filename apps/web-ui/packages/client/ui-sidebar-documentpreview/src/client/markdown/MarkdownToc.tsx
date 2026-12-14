@@ -1,6 +1,6 @@
 /** Collapsible Markdown Table of Contents panel with filtering and active-section sync. */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties, ReactNode } from "react";
+import type { CSSProperties, ReactNode, RefObject } from "react";
 import clsx from "clsx";
 import {
   IconCloseOutlineRegular,
@@ -17,6 +17,7 @@ export interface MarkdownTocProps {
   readonly headings: readonly MarkdownHeading[];
   readonly activeIndex: number;
   readonly mode: "docked" | "overlay";
+  readonly triggerRef?: RefObject<HTMLElement | null>;
   readonly onSelect: (heading: MarkdownHeading) => void;
   readonly onClose: () => void;
   readonly t: Translate;
@@ -26,12 +27,14 @@ export function MarkdownToc({
   headings,
   activeIndex,
   mode,
+  triggerRef,
   onSelect,
   onClose,
   t,
 }: MarkdownTocProps): ReactNode {
   const [query, setQuery] = useState("");
   const panelRef = useRef<HTMLElement | null>(null);
+  const fallbackTriggerRef = useRef<HTMLElement | null>(null);
   const activeItemRef = useRef<HTMLButtonElement | null>(null);
 
   const handleDismiss = useCallback(
@@ -41,7 +44,12 @@ export function MarkdownToc({
     [onClose],
   );
 
-  useDismissOnOutsidePointer(panelRef, mode === "overlay", handleDismiss);
+  useDismissOnOutsidePointer(
+    triggerRef ?? fallbackTriggerRef,
+    mode === "overlay",
+    handleDismiss,
+    panelRef,
+  );
 
   useEffect(() => {
     if (mode !== "overlay") return;

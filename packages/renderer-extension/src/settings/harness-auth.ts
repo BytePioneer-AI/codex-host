@@ -144,6 +144,26 @@ function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
 }
 
+/** Localizes well-known Codex multi-account guard messages while preserving other sanitized errors. */
+export function formatHarnessAuthError(
+  rawError: string,
+  messages: HarnessAuthMessages,
+  harnessId?: HarnessId,
+): string {
+  if (harnessId !== "codex") return rawError;
+  const storeMatch = /Codex credential storage is configured as "([^"]+)" in config\.toml/iu.exec(
+    rawError,
+  );
+  if (storeMatch?.[1]) {
+    return messages.codexStoreModeUnsupported.replace("{mode}", storeMatch[1]);
+  }
+  const envMatch = /environment variable override \(([^)]+)\)/iu.exec(rawError);
+  if (envMatch?.[1]) {
+    return messages.codexEnvOverrideNotice.replace("{vars}", envMatch[1]);
+  }
+  return rawError;
+}
+
 export function isHarnessAuthLoginPending(active: HarnessAuthActiveLogin | undefined): boolean {
   return active?.state === "starting" || active?.state === "waiting";
 }
@@ -377,9 +397,10 @@ export function mountHarnessAuthPanel(
 
   const extractStatusError = (next: HarnessAuthStatus): string | null => {
     if (next.activeLogin?.state === "failed") {
-      return next.activeLogin.error ?? next.error ?? messages.loginFailedFallback;
+      const raw = next.activeLogin.error ?? next.error;
+      return raw ? formatHarnessAuthError(raw, messages, harnessId) : messages.loginFailedFallback;
     }
-    return next.error ?? null;
+    return next.error ? formatHarnessAuthError(next.error, messages, harnessId) : null;
   };
 
   const isLoginCompleted = (next: HarnessAuthStatus, prevFingerprint: string): boolean =>
@@ -534,7 +555,11 @@ export function mountHarnessAuthPanel(
       ) {
         pendingForceMutation = { params, actionKey, opts };
       } else {
-        transientError = errorMessage(error, messages.errorFallback);
+        transientError = formatHarnessAuthError(
+          errorMessage(error, messages.errorFallback),
+          messages,
+          harnessId,
+        );
       }
     } finally {
       if (epoch === stateEpoch) {

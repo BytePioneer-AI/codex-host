@@ -36,7 +36,7 @@ import {
 import { requestDesktopRemoteConnections } from "@codexhost/desktop-control";
 import { CodexEngineController } from "./codex-engine.js";
 import { invalidateHarnessInstallationCache } from "./harness-installation.js";
-import type { OfficialCodexRuntimeControl } from "./native-account-host.js";
+import type { CodexAuthChangedEvent, OfficialCodexRuntimeControl } from "./native-account-host.js";
 import type { RuntimeMaintenance } from "./runtime-maintenance.js";
 import { readThreadCatalog } from "./thread-catalog.js";
 import { readOfficialImportTimes, type OfficialImportTimes } from "./official-import-duplicates.js";
@@ -216,6 +216,7 @@ import type { Readable, Writable } from "node:stream";
 
 import type {
   HarnessAdapter,
+  HarnessAuthCapability,
   HarnessOutput,
   HarnessSession,
   HarnessSessionCapabilities,
@@ -728,6 +729,14 @@ export interface AppServerHostOptions {
   createOfficialConnection?: () =>
     OfficialAppServerConnection | Promise<OfficialAppServerConnection>;
   accountControl?: CodexAccountControl;
+  /** Shared official Codex rate-limit cache across Hosts sharing one PreparedLocalCodex. */
+  officialRateLimits?: AccountRateLimits;
+  /** Native Codex multi-account authentication capability (local non-SSH only). */
+  codexAuth?: HarnessAuthCapability;
+  /** Subscribe to Codex auth changes emitted by sibling Hosts sharing one PreparedLocalCodex. */
+  subscribeCodexAuthChanged?: (listener: (event: CodexAuthChangedEvent) => void) => () => void;
+  /** Broadcast Codex auth changes to sibling Hosts sharing one PreparedLocalCodex. */
+  broadcastCodexAuthChanged?: (event: CodexAuthChangedEvent) => void;
   /** Shared by all Desktop/Remote Control sessions belonging to one Host. */
   officialRuntimeScope?: OfficialRuntimeScope;
   /** SSH can negotiate its transport while the listener starts and recovers the shared Scope. */
@@ -1372,6 +1381,7 @@ export class AppServerHost {
   readonly #accountInspections: HarnessAccountInspectionCache;
   #unsubscribeAvailability: (() => void) | undefined;
   #unsubscribeAccountInspections: (() => void) | undefined;
+  #unsubscribeCodexAuthChanged: (() => void) | undefined;
   readonly #coldHistoryLookups = new Map<
     ExternalHarnessId,
     Promise<HarnessSessionCapabilities["history"] | undefined>
@@ -1430,7 +1440,7 @@ export class AppServerHost {
   /** Desktop `thread/delete` requests forwarded to the official runtime, by request ID. */
   #pendingOfficialDeletes = new Map<string | number, string>();
   #pendingOfficialTerminalStatuses = new Map<string, DelegationStartResult["status"]>();
-  readonly #officialRateLimits = new AccountRateLimits();
+  readonly #officialRateLimits: AccountRateLimits;
   #routeObservationTracker = new RequestRouteObservationTracker();
   #officialServerRequests = new Map<JsonRpcId, JsonRpcId>();
   #officialBlockingRequests = new Map<JsonRpcId, string>();
@@ -1691,6 +1701,7 @@ export class AppServerHost {
     this.#launchSettings = new HarnessLaunchSettingsStore(
       this.#options.pluginContext?.environment ?? environment,
     );
+    this.#officialRateLimits = options.officialRateLimits ?? new AccountRateLimits();
     this.#accountControl =
       options.accountControl ??
       new SingleNativeCodexAccount(() => ({
@@ -2463,6 +2474,7 @@ export class AppServerHost {
       modelPrices: this.#modelPrices,
       usageStatistics: this.#options.usageStatistics,
       externalAdapters: this.#externalAdapters,
+      ...(this.#options.codexAuth ? { codexAuth: this.#options.codexAuth } : {}),
       codexEngine: this.#codexEngine,
       pluginDescriptors: () => this.#pluginDescriptors,
       listLoadedSessions: () => [
@@ -2475,6 +2487,7 @@ export class AppServerHost {
         this.#inspectHarnessAccount(adapter, refresh, allowCredentialRefresh),
       notifyHarnessAuthChanged: (harnessId, options) =>
         this.notifyHarnessAuthChanged(harnessId, options),
+      notifyCodexAuthChanged: (options) => this.#notifyCodexAuthChanged(options, true),
       prepareHarnessAuthMutation: (harnessId) => this.#prepareHarnessAuthMutation(harnessId),
       recycleSessions: (params) => this.recycleSessions(params),
       releaseAnnouncement: options.releaseAnnouncement,
@@ -2751,6 +2764,8 @@ export class AppServerHost {
     this.#unsubscribeAvailability = undefined;
     this.#unsubscribeAccountInspections?.();
     this.#unsubscribeAccountInspections = undefined;
+    this.#unsubscribeCodexAuthChanged?.();
+    this.#unsubscribeCodexAuthChanged = undefined;
     this.#displaySettings.close();
     await this.#preferences.close();
     await this.#observedSessionUsage.close();
@@ -2799,6 +2814,80 @@ export class AppServerHost {
         this.#groups.markTurnInterrupted(threadId, turnId);
       },
     );
+  }
+
+  #notifyCodexAuthChanged(
+    options: { readonly liveChanged: boolean },
+    broadcastToSiblings: boolean,
+  ): void {
+    const codexId = harnessIdSchema.parse("codex");
+    if (!options.liveChanged) {
+      this.clientEvents.harnessAccountsChanged(codexId);
+      if (!this.#options.externalOnly) {
+        void this.#writer
+          .json({ method: HARNESS_ACCOUNTS_CHANGED_METHOD, params: { harnessId: "codex" } })
+          .catch((error: unknown) => this.#diagnose(error));
+      }
+      if (broadcastToSiblings) {
+        this.#options.broadcastCodexAuthChanged?.({ liveChanged: false, source: this });
+      }
+      return;
+    }
+
+    this.#officialRateLimits.clear();
+    void this.#options.availabilityCache?.invalidate("codex");
+    this.#memberHarnessInspector?.invalidate(codexId);
+    this.clientEvents.harnessAccountsChanged(codexId);
+    this.clientEvents.harnessInspectionChanged("codex");
+
+    if (!this.#options.externalOnly) {
+      void this.#writer
+        .json({ method: HARNESS_ACCOUNTS_CHANGED_METHOD, params: { harnessId: "codex" } })
+        .catch((error: unknown) => this.#diagnose(error));
+      void this.#writer
+        .json({ method: HARNESS_INSPECTION_CHANGED_METHOD, params: { harnessId: "codex" } })
+        .catch((error: unknown) => this.#diagnose(error));
+    }
+
+    void (async () => {
+      const snapshot = await this.#codexAccountSnapshot(true).catch(() =>
+        this.#accountControl.snapshot(),
+      );
+      if (!this.#options.externalOnly) {
+        await this.#writer
+          .json({ method: "codexhost/account/changed", params: jsonValueSchema.parse(snapshot) })
+          .catch((error: unknown) => this.#diagnose(error));
+      }
+      if (!this.#officialRuntimeScope.owner.running) return;
+      const rateLimitsResponse = await (
+        this.#options.externalOnly
+          ? this.#officialRuntimeScope.owner.controlRequest("account/rateLimits/read", {})
+          : this.#officialRuntime.request("account/rateLimits/read", {})
+      ).catch(() => null);
+      if (
+        !rateLimitsResponse ||
+        !isRecord(rateLimitsResponse.result) ||
+        !isRecord(rateLimitsResponse.result.rateLimits)
+      ) {
+        return;
+      }
+      const rawRateLimits = rateLimitsResponse.result.rateLimits;
+      const currentAccountId = snapshot.currentAccountId ?? this.#accountControl.currentAccountId();
+      if (currentAccountId) {
+        await this.#officialRateLimits
+          .refresh(currentAccountId, async () => rateLimitsResponse, true)
+          .catch(() => undefined);
+      }
+      if (!this.#options.externalOnly) {
+        await this.#writer
+          .json({ method: "account/rateLimits/updated", params: { rateLimits: rawRateLimits } })
+          .catch((error: unknown) => this.#diagnose(error));
+      }
+    })().catch((error: unknown) => this.#diagnose(error));
+
+    if (broadcastToSiblings) {
+      this.#options.broadcastCodexAuthChanged?.({ liveChanged: true, source: this });
+    }
   }
 
   notifyHarnessAuthChanged(
@@ -2855,6 +2944,10 @@ export class AppServerHost {
         void this.#writer
           .json({ method: HARNESS_ACCOUNTS_CHANGED_METHOD, params: { harnessId } })
           .catch((error) => this.#diagnose(error));
+      });
+      this.#unsubscribeCodexAuthChanged = this.#options.subscribeCodexAuthChanged?.((event) => {
+        if (event.source === this) return;
+        this.#notifyCodexAuthChanged({ liveChanged: event.liveChanged }, false);
       });
       await this.#repository.initialize();
       await this.#displaySettings

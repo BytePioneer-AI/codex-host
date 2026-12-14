@@ -362,11 +362,23 @@ export function renderCodexAccountRow(
     quotaProbePaused?: boolean;
     probeKey?: string;
     onToggleQuotaProbe?: () => void;
+    grouped?: boolean;
+    activeSlotId?: string;
+    busy?: boolean;
+    notice?: string | null;
+    onOpenOverflow?: (anchor: HTMLButtonElement) => void;
   },
 ): HTMLElement {
   const row = document.createElement("article");
-  row.className = "settings-account-row";
+  row.className = input.grouped
+    ? "settings-account-row settings-account-slot"
+    : "settings-account-row";
   row.dataset.accountId = account.accountId;
+  if (input.grouped || input.activeSlotId || input.onOpenOverflow) {
+    row.dataset.harnessId = "codex";
+  }
+  if (input.activeSlotId) row.dataset.accountSlotId = input.activeSlotId;
+  if (input.grouped && input.current) row.dataset.active = "true";
   row.dataset.accountFocus = `${account.accountId}:row`;
   if (input.quotaProbePaused) row.dataset.quotaPaused = "true";
   row.tabIndex = -1;
@@ -376,11 +388,14 @@ export function renderCodexAccountRow(
   const grid = document.createElement("div");
   grid.className = "settings-account-row__grid";
 
-  const mark = document.createElement("div");
-  mark.className = "settings-harness-account__logo";
-  mark.dataset.agent = "codex";
-  mark.setAttribute("aria-hidden", "true");
-  mark.append(createRendererAgentIcon("codex", 20, document));
+  let mark: HTMLElement | null = null;
+  if (!input.grouped) {
+    mark = document.createElement("div");
+    mark.className = "settings-harness-account__logo";
+    mark.dataset.agent = "codex";
+    mark.setAttribute("aria-hidden", "true");
+    mark.append(createRendererAgentIcon("codex", 20, document));
+  }
 
   const reset =
     input.usage?.status === "ready"
@@ -398,6 +413,23 @@ export function renderCodexAccountRow(
         )
       : null;
 
+  const hasOverflow = Boolean(!input.grouped && input.onOpenOverflow);
+  let inlineResume: HTMLButtonElement | null = null;
+  if (
+    hasOverflow &&
+    input.quotaProbePaused &&
+    input.usage?.status === "ready" &&
+    input.onToggleQuotaProbe
+  ) {
+    inlineResume = document.createElement("button");
+    inlineResume.type = "button";
+    inlineResume.className = "settings-account-resume-btn";
+    inlineResume.textContent = messages.harnessAuth.resumeQuotaProbe;
+    inlineResume.addEventListener("click", () => {
+      input.onToggleQuotaProbe?.();
+    });
+  }
+
   const person = createAccountPerson(document, messages, {
     name,
     agent: "Codex",
@@ -407,7 +439,8 @@ export function renderCodexAccountRow(
     activeHint: messages.accountDefaultHint,
     quotaPaused: Boolean(input.quotaProbePaused),
     mark,
-    extras: [reset?.summary, input.importAction],
+    hideAgentLabel: Boolean(input.grouped),
+    extras: [reset?.summary, input.importAction, inlineResume],
   });
 
   // Codex Pro 20x exposes extra model-scoped limits; show its generic weekly allowance here.
@@ -425,12 +458,27 @@ export function renderCodexAccountRow(
 
   const actions = document.createElement("div");
   actions.className = "settings-account-row__actions";
-  if (input.onToggleQuotaProbe && input.probeKey) {
+  if (hasOverflow && input.onOpenOverflow) {
+    actions.append(
+      buildOverflowButton(
+        document,
+        {
+          harnessId: "codex" as HarnessId,
+          harnessName: "Codex",
+          key: `codex:${account.accountId}`,
+        },
+        messages,
+        Boolean(input.busy),
+        input.onOpenOverflow,
+      ),
+    );
+  } else if (input.onToggleQuotaProbe && input.probeKey) {
     actions.append(
       buildProbeToggleButton(document, messages, {
         paused: Boolean(input.quotaProbePaused),
         shownName: name,
         probeKey: input.probeKey,
+        disabled: Boolean(input.busy),
         onToggle: input.onToggleQuotaProbe,
       }),
     );
@@ -440,6 +488,10 @@ export function renderCodexAccountRow(
 
   grid.append(person, quota, actions);
   row.append(grid);
+
+  if (input.notice && !input.grouped) {
+    row.append(createCodexNoticeBanner(document, input.notice));
+  }
 
   if (reset) {
     const details = document.createElement("div");
@@ -459,6 +511,18 @@ export function renderCodexAccountRow(
   }
 
   return row;
+}
+
+function createCodexNoticeBanner(document: Document, notice: string): HTMLElement {
+  const banner = document.createElement("div");
+  banner.className = "settings-account-codex-notice";
+  banner.dataset.codexAuthNotice = "true";
+  banner.setAttribute("role", "status");
+  banner.append(createRendererSettingsIcon("alert", 13));
+  const text = document.createElement("span");
+  text.textContent = notice;
+  banner.append(text);
+  return banner;
 }
 
 function buildExternalQuotaElement(
@@ -544,6 +608,7 @@ function buildSlotControls(
 
   const showRefresh = Boolean(
     !input.quotaProbePaused &&
+    item.harnessId !== "codex" &&
     item.isSecondarySlot &&
     authStatus.mode === "single-slot" &&
     input.onRefreshAccount,
@@ -552,7 +617,7 @@ function buildSlotControls(
   const showRemove = Boolean(
     item.canRemove &&
     input.onRemoveAccount &&
-    (item.isSecondarySlot || authStatus.mode === "coexistence"),
+    (item.isSecondarySlot || !item.isCurrent || authStatus.mode === "coexistence"),
   );
   if (!showRefresh && !showSwitch && !showRemove) return null;
 
@@ -642,7 +707,7 @@ function buildSlotControls(
 
 function buildOverflowButton(
   document: Document,
-  item: UnifiedExternalAccountRow,
+  item: Pick<UnifiedExternalAccountRow, "harnessId" | "harnessName" | "key">,
   messages: RendererSettingsMessages,
   busy: boolean,
   onOpenOverflow: (anchor: HTMLButtonElement) => void,
@@ -897,5 +962,136 @@ export function renderExternalAccountGroup(
   });
 
   group.append(head, slots);
+  return group;
+}
+
+export function renderCodexAccountGroup(
+  document: Document,
+  messages: RendererSettingsMessages,
+  input: {
+    totalCount: number;
+    collapsed: boolean;
+    busy: boolean;
+    notice?: string | null;
+    activeRows: readonly HTMLElement[];
+    standbyItems: readonly UnifiedExternalAccountRow[];
+    display: AccountUsageDisplay;
+    hideEmails: boolean;
+    onToggleCollapsed?: () => void;
+    onSwitchAccount?: (accountId: string) => void;
+    onRemoveAccount?: (accountId: string) => void;
+    onOpenOverflow?: (anchor: HTMLButtonElement) => void;
+  },
+): HTMLElement {
+  const group = document.createElement("section");
+  group.className = "settings-account-group";
+  group.dataset.harnessGroup = "codex";
+  if (input.collapsed) group.dataset.collapsed = "true";
+  group.setAttribute("aria-label", "Codex");
+
+  const head = document.createElement("div");
+  head.className = "settings-account-group__head";
+
+  const identity = document.createElement("div");
+  identity.className = "settings-account-group__identity";
+
+  const logo = document.createElement("div");
+  logo.className = "settings-harness-account__logo";
+  logo.dataset.agent = "codex";
+  logo.setAttribute("aria-hidden", "true");
+  logo.append(createRendererAgentIcon("codex", 20, document));
+
+  const titleWrap = document.createElement("div");
+  titleWrap.className = "settings-account-group__title";
+  const nameEl = document.createElement("strong");
+  nameEl.className = "settings-account-group__name";
+  nameEl.textContent = "Codex";
+  nameEl.translate = false;
+  titleWrap.append(nameEl);
+
+  const countText = messages.harnessAuth.accountsCountBadge.replace(
+    "{count}",
+    String(input.totalCount),
+  );
+  if (input.onToggleCollapsed && input.standbyItems.length > 0) {
+    const toggleBtn = document.createElement("button");
+    toggleBtn.type = "button";
+    toggleBtn.className = "settings-account-group__count settings-account-group__count-btn";
+    toggleBtn.dataset.codexSlotsToggle = "true";
+    toggleBtn.dataset.accountFocus = "codex:group:toggle";
+    toggleBtn.setAttribute("aria-expanded", String(!input.collapsed));
+    toggleBtn.setAttribute(
+      "aria-label",
+      input.collapsed
+        ? messages.harnessAuth.codexSlotsExpand
+        : messages.harnessAuth.codexSlotsCollapse,
+    );
+    const labelSpan = document.createElement("span");
+    labelSpan.textContent = countText;
+    const chevron = createRendererSettingsIcon("chevron-down", 11);
+    chevron.classList.add("settings-account-group__chevron");
+    toggleBtn.append(labelSpan, chevron);
+    toggleBtn.addEventListener("click", () => {
+      input.onToggleCollapsed?.();
+    });
+    titleWrap.append(toggleBtn);
+  } else {
+    const countEl = document.createElement("span");
+    countEl.className = "settings-account-group__count";
+    countEl.textContent = countText;
+    titleWrap.append(countEl);
+  }
+
+  identity.append(logo, titleWrap);
+
+  const actions = document.createElement("div");
+  actions.className = "settings-account-row__actions";
+  if (input.onOpenOverflow) {
+    actions.append(
+      buildOverflowButton(
+        document,
+        { harnessId: "codex" as HarnessId, harnessName: "Codex", key: "codex:group" },
+        messages,
+        input.busy,
+        input.onOpenOverflow,
+      ),
+    );
+  } else {
+    actions.setAttribute("aria-hidden", "true");
+  }
+
+  head.append(identity, actions);
+  group.append(head);
+
+  if (input.notice) {
+    group.append(createCodexNoticeBanner(document, input.notice));
+  }
+
+  const slots = document.createElement("div");
+  slots.className = "settings-account-group__slots";
+
+  for (const row of input.activeRows) {
+    slots.append(row);
+  }
+
+  if (!input.collapsed) {
+    input.standbyItems.forEach((item, index) => {
+      slots.append(
+        renderExternalAccountRow(document, item, messages, {
+          display: input.display,
+          hideEmails: input.hideEmails,
+          busy: input.busy,
+          isSibling: input.activeRows.length > 0 || index > 0,
+          grouped: true,
+          ...(input.onSwitchAccount ? { onSwitchAccount: input.onSwitchAccount } : {}),
+          ...(input.onRemoveAccount ? { onRemoveAccount: input.onRemoveAccount } : {}),
+        }),
+      );
+    });
+  }
+
+  if (slots.childElementCount > 0) {
+    group.append(slots);
+  }
   return group;
 }

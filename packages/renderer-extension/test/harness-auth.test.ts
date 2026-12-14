@@ -2466,6 +2466,9 @@ describe("Harness Auth client bridge and unified UI", () => {
     let harnessAccountsListener: (() => void) | null = null;
 
     const harnessAuth = vi.fn((params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.harnessId !== ("antigravity" as HarnessId)) {
+        return Promise.reject(Object.assign(new Error("Auth unsupported"), { code: -32078 }));
+      }
       if (params.action === "status") {
         statusCalls += 1;
         return new Promise((resolve) => {

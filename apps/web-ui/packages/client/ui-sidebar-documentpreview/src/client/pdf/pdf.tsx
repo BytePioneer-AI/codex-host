@@ -180,6 +180,7 @@ export function PdfBody(props: PdfBodyProps & { readonly loading: ReactNode }): 
   );
   return (
     <ZoomViewport
+      touchZoom
       preference={preference}
       intrinsicWidth={pageWidth}
       horizontalInset={24}

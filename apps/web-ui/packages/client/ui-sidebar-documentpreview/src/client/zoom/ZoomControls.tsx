@@ -160,6 +160,24 @@ export const ZoomControls = forwardRef<
           </Button>
         </span>
       </Tooltip>
+      <Button
+        size="sm"
+        className={css.fitWidth}
+        aria-label={labels.fitWidth}
+        aria-pressed={fitWidth}
+        onClick={onFitWidth}
+      >
+        <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true">
+          <path
+            d="M2 3v14M18 3v14M5 10h10M8 7l-3 3 3 3M12 7l3 3-3 3"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      </Button>
     </div>
   );
 });

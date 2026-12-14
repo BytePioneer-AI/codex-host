@@ -10,6 +10,10 @@
   overflow: auto;
 }
 
+.frame[data-document-touch-zoom] .scrollport {
+  touch-action: pan-x pan-y;
+}
+
 .surface {
   max-width: none;
 }

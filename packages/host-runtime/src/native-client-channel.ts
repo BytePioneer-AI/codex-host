@@ -4,6 +4,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { JsonObject, JsonValue } from "@codexhost/protocol-core";
 import {
   clientThreadSnapshotSchema,
+  type ComposerSuggestionInput,
   jsonValueSchema,
   NATIVE_CODEX_GOAL_METHOD,
   type ClientInteraction,
@@ -29,6 +30,7 @@ import {
   updateNativeThreadSettings,
 } from "./codex-runtime/native-thread-controls.js";
 import { requestNativeGoal } from "./codex-runtime/native-goal.js";
+import { ComposerSuggestions } from "./codex-runtime/composer-suggestions.js";
 import { sendNativeQueuedMessage } from "./native-queued-steering.js";
 import { submitNativeQueuedInput } from "./native-queued-input.js";
 import { NativeClientItems } from "./native-client-items.js";
@@ -65,6 +67,7 @@ export interface NativeClientChannelDependencies {
   readonly events: ClientChannelEvents;
   readonly asyncQuestions?: NativeAsyncQuestions;
   refreshBeforeRequest?(): Promise<void> | undefined;
+  currentAccountId?(): string | null;
   request(method: string, params: JsonObject): Promise<NativeClientReply>;
   respond(
     requestId: string | number,
@@ -508,6 +511,7 @@ export class NativeClientChannel {
     { parentId: string; kind: "subagent" | "sidechat" }
   >();
   #generationToken = 0;
+  #suggestions = new ComposerSuggestions();
 
   constructor(host: NativeClientChannelDependencies) {
     this.#host = host;
@@ -522,6 +526,11 @@ export class NativeClientChannel {
   observeMessage(value: JsonValue): void {
     if (!isRecord(value) || typeof value.method !== "string") return;
     const params = isRecord(value.params) ? (value.params as JsonObject) : {};
+    if (
+      value.method === "account/updated" ||
+      (value.method === "account/login/completed" && params.success === true)
+    )
+      this.#suggestions = new ComposerSuggestions();
     this.#items.observe(value.method, params);
     for (const listener of this.#settingsListeners) listener(value);
     const threadId = threadIdFromParams(params);
@@ -828,6 +837,37 @@ export class NativeClientChannel {
           if (related) this.#relatedChildren.set(item.id, related);
         }
       }
+    }
+  }
+
+  async composerSuggestion(input: ComposerSuggestionInput): Promise<NativeClientReply> {
+    try {
+      await this.#host.refreshBeforeRequest?.();
+      const { threadId } = input;
+      const service = this.#suggestions;
+      const accountId = this.#host.currentAccountId?.() ?? null;
+      const current = () =>
+        service === this.#suggestions && accountId === (this.#host.currentAccountId?.() ?? null);
+      const busy = () =>
+        this.#sending.has(threadId) ||
+        this.#reverts.has(threadId) ||
+        [...this.#pending.values()].some((item) => item.threadId === threadId);
+      if (busy()) return { result: { status: "busy" } };
+      // Never hold the per-Thread operation lock while waiting for an optional sample.
+      const result = await service.get(
+        input,
+        async (method, params) => {
+          if (!current() || busy()) throw new Error("Thread changed");
+          const reply = await this.#request(method, params);
+          if (!current() || busy()) throw new Error("Thread changed");
+          return reply;
+        },
+        accountId,
+        () => this.#resumedThreads.has(threadId),
+      );
+      return { result: current() && !busy() ? result : { status: "stale" } };
+    } catch {
+      return { result: { status: "unavailable" } };
     }
   }
 
@@ -1634,6 +1674,7 @@ export class NativeClientChannel {
   resetGeneration(): void {
     const threads = [...this.#knownThreads];
     this.#generationToken += 1;
+    this.#suggestions = new ComposerSuggestions();
     this.#knownThreads.clear();
     this.#resumedThreads.clear();
     this.#startedThreads.clear();

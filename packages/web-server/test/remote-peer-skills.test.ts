@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { it } from "node:test";
 import type { HostClientUpdate } from "@codexhost/desktop-control";
+import { COMPOSER_SUGGESTION_METHOD } from "@codexhost/shared-contracts";
 import { PeerChHostClient, type PeerChTransport } from "../src/peer-ch-host-client.ts";
 import { PeerThreadSource } from "../src/peer-thread-source.ts";
 import { RemoteSessions, remoteSessionId } from "../src/remote-sessions.ts";
@@ -594,6 +595,41 @@ it("discovers commands for submitted Peer Threads and drafts without giving draf
   await fx.remote.read(codexId);
   assert.deepEqual(await listCommands(codexId), { ok: true, value: [] });
   assert.deepEqual(await listCommands(draftId), { ok: true, value: [] });
+  assert.deepEqual(fx.localCalls, []);
+});
+
+it("routes suggestions to the owning Peer and drops results on reconnect", async (t) => {
+  const input = { threadId: "codex-thread", action: "status" as const };
+  let reconnect = false;
+  const fx = createFixture({
+    onPeerRpc(method, params) {
+      if (method !== COMPOSER_SUGGESTION_METHOD) return undefined;
+      assert.deepEqual(params, input);
+      if (reconnect)
+        fx.emitPeerUpdate({
+          type: "hello",
+          version: 1,
+          cursor: { epoch: randomUUID(), sequence: 1 },
+          reset: true,
+        });
+      return { status: "empty" };
+    },
+  });
+  t.after(() => fx.close());
+  await fx.remote.refresh();
+  const get = (hostId: string) =>
+    fx.remote.composerSuggestion(remoteSessionId(hostId, input.threadId), input);
+  assert.deepEqual(await get(fx.sshHostId), { status: "unsupported" });
+  assert.deepEqual(
+    await fx.remote.composerSuggestion(remoteSessionId(fx.peerHostId, "ext-thread"), {
+      threadId: "ext-thread",
+      action: "status",
+    }),
+    { status: "unsupported" },
+  );
+  assert.deepEqual(await get(fx.peerHostId), { status: "empty" });
+  reconnect = true;
+  assert.deepEqual(await get(fx.peerHostId), { status: "stale" });
   assert.deepEqual(fx.localCalls, []);
 });
 

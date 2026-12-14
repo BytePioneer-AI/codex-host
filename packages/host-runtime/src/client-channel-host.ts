@@ -9,6 +9,8 @@ import {
 import {
   CLIENT_CHANNEL_METHODS,
   NATIVE_CODEX_GOAL_METHOD,
+  COMPOSER_SUGGESTION_METHOD,
+  composerSuggestionInputSchema,
   THREAD_ARCHIVE_CONFIRM_METHOD,
   VOICE_CONFIG_GET_METHOD,
   VOICE_CONFIG_SET_METHOD,
@@ -298,6 +300,17 @@ export class ClientChannelHost {
       if (!confirm.success)
         return { error: { code: -32602, message: "Invalid archive confirmation params" } };
       return this.#host.submit(method, confirm.data, undefined);
+    }
+    if (method === COMPOSER_SUGGESTION_METHOD) {
+      const parsedInput = composerSuggestionInputSchema.safeParse(params);
+      if (!parsedInput.success)
+        return { error: { code: -32602, message: "Invalid composer suggestion input" } };
+      if (
+        !this.#native ||
+        (await this.#host.locateExternalThread(parsedInput.data.threadId)).kind !== "official"
+      )
+        return { result: { status: "unsupported" } };
+      return this.#native.composerSuggestion(parsedInput.data);
     }
     if (method === "codexhost/thread/title/generate") {
       const title = threadTitleInputSchema.safeParse(params);

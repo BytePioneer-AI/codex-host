@@ -1,7 +1,11 @@
 import { expect, it, vi } from "vitest";
 
 import type { JsonObject } from "@codexhost/protocol-core";
-import { NATIVE_CODEX_GOAL_METHOD } from "@codexhost/shared-contracts";
+import {
+  NATIVE_CODEX_GOAL_METHOD,
+  composerSuggestionSchema,
+  type ComposerSuggestionInput,
+} from "@codexhost/shared-contracts";
 
 import { ClientChannelEvents } from "../src/client-channel-events.js";
 import { CODEX_APPROVE_FOR_ME_MODE } from "../src/codex-runtime/native-permission-presets.js";
@@ -30,6 +34,170 @@ const paginatedThreadsUnsupportedError = {
   code: -32601,
   message: "paginated_threads is not supported yet",
 };
+
+function suggestionFixture(sample: (params: JsonObject) => Promise<NativeClientReply>) {
+  const state = {
+    turn: "last",
+    queued: false,
+    account: "first",
+    workspace: "Team A",
+    thread: { ...thread },
+  };
+  const channel = new NativeClientChannel({
+    events: new ClientChannelEvents(),
+    currentAccountId: () => state.account,
+    async respond() {},
+    async request(method, params): Promise<NativeClientReply> {
+      if (method === "thread/read" || method === "thread/resume")
+        return { result: { thread: state.thread } };
+      if (method === "thread/turns/list")
+        return { result: { data: [{ id: state.turn, status: "completed" }] } };
+      if (method === "thread/queue/list")
+        return { result: { data: state.queued ? [{ id: "next" }] : [] } };
+      if (method === "account/read")
+        return {
+          result: {
+            account: {
+              type: "chatgpt",
+              email: "user@example.invalid",
+              planType: "team",
+              workspaceName: state.workspace,
+            },
+          },
+        };
+      if (method === "thread/sample") return sample(params);
+      throw new Error("Unexpected native request");
+    },
+  });
+  const get = async (
+    input: ComposerSuggestionInput = { threadId: "native-thread", action: "status" },
+  ) => {
+    const reply = await channel.composerSuggestion(input);
+    if ("error" in reply) throw new Error(reply.error.message);
+    return composerSuggestionSchema.parse(reply.result);
+  };
+  const generate = async () => {
+    const idle = await get();
+    if (idle.status !== "idle") throw new Error("Expected idle Thread");
+    return {
+      threadId: "native-thread",
+      action: "generate" as const,
+      scope: idle.scope,
+      sourceTurnId: idle.sourceTurnId,
+    };
+  };
+  return { state, get, generate, channel };
+}
+
+it.each([
+  { attachedToThreadId: "main" },
+  { ephemeral: true },
+  { path: "/synthetic/archived_sessions/rollout.jsonl" },
+])("does not offer suggestions for an ineligible thread %o", async (metadata) => {
+  const { state, get } = suggestionFixture(async () => ({ result: null }));
+  Object.assign(state.thread, metadata);
+  expect(await get()).toEqual({ status: "unsupported" });
+});
+
+it("shares an in-flight suggestion and rejects outdated retries and account scopes", async () => {
+  const started = Promise.withResolvers<JsonObject>();
+  const first = Promise.withResolvers<NativeClientReply>();
+  const { get, generate, state } = suggestionFixture(async (params) => {
+    started.resolve(params);
+    return first.promise;
+  });
+  const input = await generate();
+  const generating = get(input);
+  expect(await started.promise).toMatchObject({
+    threadId: "native-thread",
+    expectedTurnId: "last",
+    disableMcp: true,
+  });
+  expect(await get(input)).toMatchObject({ status: "pending" });
+  first.resolve({
+    result: { responseId: "sample", sourceTurnId: "last", text: '{"suggestion":null}' },
+  });
+  const skipped = await generating;
+  if (skipped.status !== "skipped") throw new Error("Missing opt-out");
+  const retry = { ...input, action: "retry" as const, revision: skipped.revision };
+  const retried = await get(retry);
+  expect(retried).toMatchObject({ status: "skipped" });
+  expect(retried).not.toEqual(skipped);
+  expect(await get(retry)).toEqual(retried);
+  state.queued = true;
+  expect(await get()).toEqual({ status: "busy" });
+  state.queued = false;
+  state.account = "second";
+  expect(await get(input)).toEqual({ status: "stale" });
+  expect(await get()).toMatchObject({ status: "idle" });
+});
+
+it("does not resample after a timeout while the original native request is unresolved", async () => {
+  vi.useFakeTimers();
+  try {
+    const native = Promise.withResolvers<NativeClientReply>();
+    const { get, generate } = suggestionFixture(() => native.promise);
+    const input = await generate();
+    const waiting = get(input);
+    await vi.advanceTimersByTimeAsync(60_001);
+    const failure = await waiting;
+    if (failure.status !== "failed") throw new Error("Expected a timeout");
+    const retry = { ...input, action: "retry" as const, revision: failure.revision };
+    expect(await get(retry)).toEqual({ status: "busy" });
+    native.resolve({ result: { responseId: "sample", sourceTurnId: "last", text: null } });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await get(retry)).toMatchObject({ status: "skipped" });
+    await vi.advanceTimersByTimeAsync(15 * 60_000);
+    expect(await get()).toMatchObject({ status: "idle", scope: input.scope });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(["turn", "account", "workspace", "notification", "login", "generation"])(
+  "drops a sampled reply after a %s change",
+  async (change) => {
+    const { get, generate, state, channel } = suggestionFixture(async () => {
+      if (change === "turn") state.turn = "later";
+      else if (change === "account") state.account = "second";
+      else if (change === "workspace") state.workspace = "Team B";
+      else if (change === "notification") channel.observeMessage({ method: "account/updated" });
+      else if (change === "login")
+        channel.observeMessage({ method: "account/login/completed", params: { success: true } });
+      else channel.resetGeneration();
+      return {
+        result: {
+          responseId: "sample",
+          sourceTurnId: "last",
+          text: '{"suggestion":"Old context"}',
+        },
+      };
+    });
+    expect(await get(await generate())).toEqual({ status: "stale" });
+    expect(await get()).toMatchObject({ status: "idle" });
+  },
+);
+
+it("retains only plain editable suggestions, without forwarding raw failures", async () => {
+  const { get, generate, state } = suggestionFixture(async () =>
+    state.turn === "last"
+      ? {
+          result: {
+            responseId: "sample",
+            sourceTurnId: "last",
+            text: '{"suggestion":"Show me an example."}',
+          },
+        }
+      : { error: { code: -32603, message: "sensitive diagnostic" } },
+  );
+  const ready = await get(await generate());
+  expect(ready).toMatchObject({ status: "ready", text: "Show me an example." });
+  expect(await get()).toEqual(ready);
+  state.turn = "later";
+  const failed = await get(await generate());
+  expect(failed).toMatchObject({ status: "failed" });
+  expect(JSON.stringify(failed)).not.toContain("sensitive diagnostic");
+});
 
 it.each([
   ["auto_review", "on-request", true, false],

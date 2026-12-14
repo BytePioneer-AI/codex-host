@@ -1639,6 +1639,7 @@ export class AppServerHost {
               events: this.clientEvents,
               asyncQuestions: this.#asyncQuestions,
               refreshBeforeRequest: () => this.#officialRuntimeScope.refreshBeforeRequest(),
+              currentAccountId: () => this.#accountControl.currentAccountId(),
               request: (method: string, params: JsonObject) =>
                 this.#requestClientNative(method, params),
               respond: (

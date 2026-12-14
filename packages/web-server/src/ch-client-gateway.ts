@@ -4,6 +4,8 @@ import {
   clientChannelResponseSchema,
   clientSnapshotRequestSchema,
   CLIENT_REQUEST_LIMIT_BYTES,
+  COMPOSER_SUGGESTION_METHOD,
+  COMPOSER_SUGGESTION_TIMEOUT_MS,
   AGENT_ROLES_CAPABILITY,
   GROUP_ROOMS_CAPABILITY,
   GROUP_TURN_NOTIFICATIONS_CAPABILITY,
@@ -285,7 +287,20 @@ export async function serveChClientGateway(
         });
         return;
       }
-      const result = await channel.request(input.method, input.params as Record<string, unknown>);
+      if (input.method === COMPOSER_SUGGESTION_METHOD && (!authenticated || safeMode)) {
+        await reply(403, {
+          error: {
+            code: -32000,
+            message: "Composer suggestions require authentication outside safe mode.",
+          },
+        });
+        return;
+      }
+      const result = await channel.request(
+        input.method,
+        input.params as Record<string, unknown>,
+        input.method === COMPOSER_SUGGESTION_METHOD ? COMPOSER_SUGGESTION_TIMEOUT_MS : undefined,
+      );
       if (input.method === HARNESS_ENABLEMENT_GET_METHOD) {
         const inventory = harnessEnablementGetResultSchema.parse(result);
         await reply(200, {

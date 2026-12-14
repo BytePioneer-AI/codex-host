@@ -10,6 +10,8 @@ import { it } from "node:test";
 import { gunzipSync } from "node:zlib";
 import {
   AGENT_ROLES_CAPABILITY,
+  COMPOSER_SUGGESTION_METHOD,
+  COMPOSER_SUGGESTION_PATH,
   EXTENSION_STAR_BACKFILL_GET_METHOD,
   EXTENSION_STAR_BACKFILL_SET_METHOD,
   GITHUB_STAR_ADD_METHOD,
@@ -65,6 +67,10 @@ it(
     let githubStarHostCalls = 0;
     t.mock.method(host, "request", (method: string, params: Record<string, unknown>) => {
       if (method === HOST_EXTENSIONS_RPC.list) return Promise.resolve(list);
+      if (method === COMPOSER_SUGGESTION_METHOD) {
+        assert.deepEqual(params, { threadId: "shared", action: "status" });
+        return Promise.resolve({ status: "empty" });
+      }
       if (
         method === GITHUB_STAR_STATUS_METHOD ||
         method === GITHUB_STAR_ADD_METHOD ||
@@ -151,6 +157,28 @@ it(
     });
     assert.equal(listed.status, 200);
     assert.deepEqual(await listed.json(), { result: list });
+    const suggestion = (params: object, requestHeaders: Record<string, string> = headers) =>
+      fetch(origin + COMPOSER_SUGGESTION_PATH, {
+        method: "POST",
+        headers: requestHeaders,
+        body: JSON.stringify({ sessionId: "shared", action: "status", ...params }),
+      });
+    assert.equal((await suggestion({}, {})).status, 401);
+    assert.equal(
+      (await suggestion({}, { ...headers, origin: "https://other.invalid" })).status,
+      403,
+    );
+    for (const params of [
+      { prompt: "override" },
+      { threadId: "other" },
+      { action: "generate" },
+      { sessionId: "web-remote:broken" },
+    ])
+      assert.equal((await suggestion(params)).status, 400);
+    assert.equal((await suggestion({ sessionId: "a".repeat(4097) })).status, 413);
+    const status = await suggestion({});
+    assert.equal(status.headers.get("cache-control"), "no-store");
+    assert.deepEqual(await status.json(), { status: "empty" });
     const deniedRelatedRead = await fetch(origin + "/api/ch/v1/rpc", {
       method: "POST",
       headers,
@@ -915,6 +943,14 @@ it("allows enablement reads and guards mutations at the Web gateway", async (t) 
     assert.equal(result.writable, authenticated && !safeMode && writable);
     assert.equal(result.harnesses[0].plugin.id, "fake");
     if (!authenticated || safeMode) assert.equal((await send("set")).status, 403);
+    const suggestion = await fetch(url, {
+      method: "POST",
+      body: JSON.stringify({
+        method: COMPOSER_SUGGESTION_METHOD,
+        params: { threadId: "shared", action: "status" },
+      }),
+    });
+    assert.equal(suggestion.status, authenticated && !safeMode ? 200 : 403);
   }
   assert.deepEqual(await (await send("set")).json(), { result: { enabled: false } });
 });

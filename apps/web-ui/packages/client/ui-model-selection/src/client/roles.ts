@@ -8,6 +8,7 @@ import { createSnapshotStore, type SnapshotStore } from "@deepseek-ai/dsh-client
 import { publishRoleAvatars } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ModelProviderGroup, ModelSelection } from "@deepseek-ai/dsh-api-remotes/client";
 import { roleModelToSelectionKey } from "@codexhost/shared-contracts/roles";
+import { isModelRoute } from "./fast-model.ts";
 import type {
   AgentRole,
   RoleAvatar,
@@ -205,16 +206,28 @@ export function roleModelSelection(
   remembered?: ModelSelection,
 ): ModelSelection | undefined {
   const models = group?.models ?? [];
+  const findCatalogModel = (modelKey: string) =>
+    models.find((m) => m.id === modelKey) ?? models.find((m) => isModelRoute(m, modelKey));
   const roleModelKey = role.model === undefined ? undefined : roleModelToSelectionKey(role.model);
-  const catalogModel =
-    roleModelKey === undefined ? undefined : models.find((m) => m.id === roleModelKey);
-  const model =
-    catalogModel ??
-    (roleModelKey === undefined ? undefined : { id: roleModelKey, reasoning: undefined }) ??
-    models.find((m) => m.id === remembered?.model) ??
-    models[0];
-  if (model === undefined) return undefined;
-  const efforts = model.reasoning?.efforts ?? [];
+  const catalogModel = roleModelKey === undefined ? undefined : findCatalogModel(roleModelKey);
+  const rememberedModelKey = remembered?.model;
+  const rememberedCatalogModel =
+    rememberedModelKey === undefined ? undefined : findCatalogModel(rememberedModelKey);
+  const defaultModelKey = group?.defaultModelId;
+  const defaultCatalogModel =
+    defaultModelKey === undefined ? undefined : findCatalogModel(defaultModelKey);
+  const resolved =
+    roleModelKey !== undefined
+      ? { id: roleModelKey, reasoning: catalogModel?.reasoning }
+      : rememberedCatalogModel !== undefined && rememberedModelKey !== undefined
+        ? { id: rememberedModelKey, reasoning: rememberedCatalogModel.reasoning }
+        : defaultCatalogModel !== undefined && defaultModelKey !== undefined
+          ? { id: defaultModelKey, reasoning: defaultCatalogModel.reasoning }
+          : models[0] !== undefined
+            ? { id: models[0].id, reasoning: models[0].reasoning }
+            : undefined;
+  if (resolved === undefined) return undefined;
+  const efforts = resolved.reasoning?.efforts ?? [];
   const roleThinking =
     role.thinkingOptionId !== undefined &&
     ((catalogModel === undefined && roleModelKey !== undefined) ||
@@ -226,10 +239,10 @@ export function roleModelSelection(
     (efforts.some((option) => option.id === remembered?.reasoningEffort)
       ? remembered?.reasoningEffort
       : undefined) ??
-    model.reasoning?.defaultEffort;
+    resolved.reasoning?.defaultEffort;
   return {
     provider: role.harnessId,
-    model: model.id,
+    model: resolved.id,
     ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
   };
 }

@@ -32,9 +32,16 @@ import type {
 } from "../contract/input.ts";
 import type { ComposerKeyboard } from "../contract/draft-editor.ts";
 import type { InputSubmitMode } from "../contract/composer-submission.ts";
+import type { ComposerAttachment } from "../contract/slots.ts";
 import type { PopupDismissFace } from "./facade.ts";
 import { SessionInputShell } from "./facade.ts";
+import {
+  CancelledPromptRecovery,
+  type CancelWatchHandle,
+  type RestoredCancelledPrompt,
+} from "./cancelled-prompt-recovery.ts";
 import type { PendingDraftBuffer } from "./pending-draft.ts";
+import { restoreQueuedTextAndAnnotations } from "../queue/edit-queue.ts";
 import { reportMessageSubmission } from "./submission-analytics.ts";
 import { readConversationDraft, writeConversationDraft } from "../stores.ts";
 
@@ -59,15 +66,19 @@ interface ConversationAttachmentFace {
     signal?: AbortSignal,
     onRequestId?: (requestId: string) => void,
   ): Promise<SubmitOutcome>;
+  resolveDraftAttachments(ids: readonly DraftAttachmentId[]): readonly ComposerAttachment[];
+  createDrafts(sessionId: SessionId, files: readonly File[]): readonly ComposerAttachment[];
   serializeDraftAttachments(
     attachmentIds: readonly DraftAttachmentId[],
   ): Promise<DraftAttachmentSerializationResult>;
   releaseDraftAttachment(id: DraftAttachmentId): void;
+  releaseDraftAttachments(attachments: readonly ComposerAttachment[]): void;
 }
 
 /** Session-addressed input facade registry (SessionInputResolver face + composer-layer extras). */
 export class InputHub implements SessionInputResolver {
   private readonly shells = new WeakMap<SessionBinding, SessionInputShell>();
+  private readonly cancelledRecovery = new CancelledPromptRecovery();
 
   /**
    * @param ctx - client root context (services resolved lazily per call — boot order stays free).
@@ -253,6 +264,25 @@ export class InputHub implements SessionInputResolver {
         const target = sessions.subagentAddress?.(binding.sessionId) ?? binding.sessionId;
         return sessions.retain(target, { source: "controllerOperation" });
       },
+      onSubmissionRegistered: (requestId, snapshot) => {
+        const conversation = this.rootCtx.get("conversation") as
+          ConversationAttachmentFace | undefined;
+        const localFiles: File[] = [];
+        if (snapshot.attachmentIds.length > 0 && conversation !== undefined) {
+          for (const attachment of conversation.resolveDraftAttachments(snapshot.attachmentIds)) {
+            if ("file" in attachment) localFiles.push(attachment.file);
+          }
+        }
+        this.cancelledRecovery.remember(requestId, {
+          draft: snapshot.draft,
+          occurrences: snapshot.occurrences,
+          responseAnnotations: snapshot.responseAnnotations,
+          localFiles,
+        });
+      },
+      onSubmissionFailed: (requestId) => {
+        this.cancelledRecovery.markFailed(requestId);
+      },
     });
     this.shells.set(binding, shell);
     // The one teardown axis: listeners, shell, and map entries all ride the
@@ -271,9 +301,23 @@ export class InputHub implements SessionInputResolver {
         actx.on("slash/input-insert-text", (req) =>
           shell.insertText(req.text, req.span, req.continue === true) ? true : undefined,
         ),
+        binding.eventSource.subscribe(() => {
+          const snap = binding.eventSource.getSnapshot();
+          if (snap.change.kind !== "append") return;
+          const settledCleanly = snap.change.entries.some(
+            (entry) =>
+              entry.type === "event" &&
+              entry.event.type === "turn/end" &&
+              entry.event.data.reason.kind !== "aborted",
+          );
+          if (settledCleanly) {
+            this.cancelledRecovery.observeCompletedEntries(binding.sessionId, snap.entries);
+          }
+        }),
       ];
       return () => {
         for (const off of offs) off();
+        this.cancelledRecovery.clearWatch(binding.sessionId);
         const drafts = shell.dispose();
         this.shells.delete(binding);
         const conversation = this.rootCtx.get("conversation") as
@@ -348,6 +392,55 @@ export class InputHub implements SessionInputResolver {
   }
 
   /**
+   * Arm cancelled-prompt recovery before calling `session.cancel()`. If the
+   * interrupted turn never committed to native history and vanishes on history
+   * resync, the prompt returns to that Session's composer.
+   */
+  watchCancel(sessionId: SessionId): CancelWatchHandle {
+    const binding = this.sessions().binding(sessionId);
+    if (binding === undefined) return { confirmAccepted() {}, abort() {} };
+    return this.cancelledRecovery.beginCancel(binding, (restored) => {
+      this.applyCancelledRestore(binding, restored);
+    });
+  }
+
+  /** Release pending cancel watches and retained local File handles. */
+  dispose(): void {
+    this.cancelledRecovery.dispose();
+  }
+
+  private applyCancelledRestore(
+    binding: SessionBinding,
+    restored: readonly RestoredCancelledPrompt[],
+  ): void {
+    if (this.sessions().binding(binding.sessionId) !== binding) return;
+    const shell = this.shellFor(binding);
+    if (shell.isDisposed || shell.snapshot.phase !== "plain") return;
+    const conversation = this.rootCtx.get("conversation") as ConversationAttachmentFace | undefined;
+    for (const item of restored) {
+      if (item.kind === "lossless") {
+        const staged =
+          item.submission.localFiles.length > 0 && conversation !== undefined
+            ? conversation.createDrafts(binding.sessionId, item.submission.localFiles)
+            : [];
+        const applied = shell.restoreCancelledDraft({
+          text: item.submission.draft,
+          occurrences: item.submission.occurrences,
+          responseAnnotations: item.submission.responseAnnotations,
+          attachmentIds: staged.map((attachment) => attachment.id),
+        });
+        if (!applied) {
+          if (staged.length > 0) conversation?.releaseDraftAttachments(staged);
+          return;
+        }
+        continue;
+      }
+      restoreQueuedTextAndAnnotations(shell, item.text, item.rpcId);
+      shell.actions.persistDraft();
+    }
+  }
+
+  /**
    * Default sink: optimistic clear + prompt. The session is always a real
    * host entity (materialized when its workspace was picked), so there is
    * exactly one path; a failed first prompt is an ordinary prompt failure
@@ -362,6 +455,7 @@ export class InputHub implements SessionInputResolver {
     onRequestId?: (requestId: string) => void,
   ): Promise<SubmitOutcome> {
     if (text === "" && attachmentIds.length === 0) return Promise.resolve({ kind: "success" });
+    this.cancelledRecovery.clearWatch(session.sessionId);
     return this.conversation().sendSession(session, text, attachmentIds, mode, signal, onRequestId);
   }
 

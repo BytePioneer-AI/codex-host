@@ -54,16 +54,20 @@ it.runIf(enabled)(
       }
       throw new Error(`Timed out: ${label}`);
     };
-    const replies = (source: HostEvent[]): string =>
+    const replies = (source: HostEvent[], turnId: string): string =>
       source
         .flatMap((event) =>
-          event.type === "item.completed" && event.snapshot.item.type === "agentMessage"
+          event.type === "item.completed" &&
+          event.turnId === turnId &&
+          event.snapshot.item.type === "agentMessage"
             ? [event.snapshot.item.text]
             : [],
         )
         .join("\n");
     const turnStarts = (source: HostEvent[], turnId: string): number =>
       source.filter((event) => event.type === "turn.started" && event.turnId === turnId).length;
+    const allTurnStarts = (source: HostEvent[]): number =>
+      source.filter((event) => event.type === "turn.started").length;
 
     try {
       const opened = await adapter.open({ kind: "create", cwd });
@@ -120,8 +124,9 @@ it.runIf(enabled)(
         assert.ok(terminal.type === "turn.completed");
         assert.equal(terminal.outcome.status, "succeeded", JSON.stringify(terminal.outcome));
         assert.equal(turnStarts(events.slice(from), turnId), 1, "G1 steer opened a second Turn");
+        assert.equal(allTurnStarts(events.slice(from)), 1, "G1 opened an unrelated Turn");
         assert.ok(
-          replies(events.slice(from)).includes(marker),
+          replies(events.slice(from), turnId).includes(marker),
           "G1 steer was not used in its Turn",
         );
         report.scenarios = [
@@ -159,6 +164,7 @@ it.runIf(enabled)(
         assert.ok(terminal.type === "turn.completed");
         assert.equal(terminal.outcome.status, "succeeded", JSON.stringify(terminal.outcome));
         assert.equal(turnStarts(events.slice(from), turnId), 1, "G2 steer opened a second Turn");
+        assert.equal(allTurnStarts(events.slice(from)), 1, "G2 opened an unrelated Turn");
         const snapshot = await session.readSnapshot();
         assert.ok(snapshot.ok);
         const stored = snapshot.value.turns.flatMap((turn) =>
@@ -168,7 +174,10 @@ it.runIf(enabled)(
           assert.equal(stored, 0, "G2 refused steer leaked into native history");
         } else {
           assert.equal(stored, 1, "G2 accepted steer must be stored exactly once");
-          assert.ok(replies(events.slice(from)).includes(marker), "G2 accepted steer was unused");
+          assert.ok(
+            replies(events.slice(from), turnId).includes(marker),
+            "G2 accepted steer was unused",
+          );
         }
         report.scenarios = [
           ...(report.scenarios as unknown[]),
@@ -211,8 +220,9 @@ it.runIf(enabled)(
         assert.ok(terminal.type === "turn.completed");
         assert.equal(terminal.outcome.status, "succeeded", JSON.stringify(terminal.outcome));
         assert.equal(turnStarts(events.slice(from), turnId), 1, "G3 steer opened a second Turn");
+        assert.equal(allTurnStarts(events.slice(from)), 1, "G3 opened an unrelated Turn");
         assert.ok(
-          replies(events.slice(from)).includes(marker),
+          replies(events.slice(from), turnId).includes(marker),
           "G3 steer was not used in its Turn",
         );
         report.scenarios = [
@@ -339,13 +349,13 @@ it.runIf(lateEnabled)(
       );
       assert.ok(terminal, "Late steered Turn never completed");
       assert.equal(terminal.type === "turn.completed" && terminal.outcome.status, "succeeded");
-      const turnStarts = events.filter(
-        (event) => event.type === "turn.started" && event.turnId === turnId,
-      ).length;
+      const turnStarts = events.filter((event) => event.type === "turn.started").length;
       assert.equal(turnStarts, 1, "Late steer opened a second Turn");
       const replies = events
         .flatMap((event) =>
-          event.type === "item.completed" && event.snapshot.item.type === "agentMessage"
+          event.type === "item.completed" &&
+          event.turnId === turnId &&
+          event.snapshot.item.type === "agentMessage"
             ? [event.snapshot.item.text]
             : [],
         )

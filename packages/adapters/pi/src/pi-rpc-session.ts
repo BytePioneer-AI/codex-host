@@ -1201,6 +1201,10 @@ export class PiRpcSession {
       // withdrawal until this command answered, so decide now.
       if (target.settlement !== "pending") await this.#settlePendingSteer();
       await pending.promise;
+    } catch (error) {
+      // A later steer waits on this promise; settle it even when admission fails before awaiting.
+      pending.reject(error instanceof Error ? error : new Error(String(error)));
+      throw error;
     } finally {
       if (this.#pendingSteer === pending) this.#pendingSteer = null;
     }
@@ -1355,16 +1359,16 @@ export class PiRpcSession {
   }
 
   async #rejectPendingSteerUnknown(pending: PendingSteer, reason: string): Promise<void> {
-    // Keep the terminal history: the adapter completes this Turn from it and then faults, which
-    // closes this owned process (and with it any queue still holding the message). Without a
-    // history the process is still alive with an unknown queue: fault it here, or the unaccounted
-    // input may be drained into the next run.
+    // An unknown queue cannot be left alive: wait for this owned process to stop before returning,
+    // so direct callers get exit, not just a fault. Keep the terminal history when it is readable.
     const history = await this.getEntries().catch(() => undefined);
     if (history) {
       pending.reject(new PiRpcSteerTargetEndedError(history));
+      await this.close().catch(() => undefined);
       return;
     }
     this.#fail(new PiRpcFaultError("protocolError", reason));
+    await this.close().catch(() => undefined);
   }
 
   async runTurn(text: string, onEvent: (event: PiTurnEvent) => void): Promise<PiTurnResult> {

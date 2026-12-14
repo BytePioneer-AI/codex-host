@@ -702,6 +702,25 @@ describe("Pi RPC steer", () => {
     await rpc.close();
     await running;
   });
+
+  it("wakes a second steer when the first admission fails before awaiting its slot", async () => {
+    const fake = new FakePiProcess();
+    fake.rejectSteer = "Agent is busy";
+    fake.steerRejectDelayMs = 100;
+    const rpc = new PiRpcSession(
+      { cwd: process.cwd(), commandTimeoutMs: 2_000, closeTimeoutMs: 500 },
+      { spawn: () => fake as unknown as ChildProcessWithoutNullStreams },
+    );
+    await rpc.start();
+    const running = rpc.runTurn("run the tool", () => undefined).catch(() => undefined);
+    const first = rpc.steer("first");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const second = rpc.steer("second");
+    await expect(first).rejects.toBeInstanceOf(PiRpcSteerRejectedError);
+    await expect(second).rejects.toBeInstanceOf(PiRpcSteerRejectedError);
+    await rpc.close();
+    await running;
+  });
 });
 
 class FakePiProcess extends EventEmitter {
@@ -714,6 +733,7 @@ class FakePiProcess extends EventEmitter {
   readonly steered: string[] = [];
   clearQueueRequests = 0;
   rejectSteer: string | null = null;
+  steerRejectDelayMs = 0;
   entriesError: string | null = null;
   steerReceipt = "queued";
   /** Simulate Pi's input hooks, skill expansion, or prompt templates changing the queued text. */
@@ -789,13 +809,16 @@ class FakePiProcess extends EventEmitter {
     }
     if (command.type === "steer") {
       if (this.rejectSteer) {
-        this.#output({
-          id: command.id,
-          type: "response",
-          command: "steer",
-          success: false,
-          error: this.rejectSteer,
-        });
+        const reject = () =>
+          this.#output({
+            id: command.id,
+            type: "response",
+            command: "steer",
+            success: false,
+            error: this.rejectSteer,
+          });
+        if (this.steerRejectDelayMs > 0) setTimeout(reject, this.steerRejectDelayMs);
+        else reject();
         return;
       }
       if (typeof command.message === "string") this.steered.push(command.message);

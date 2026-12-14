@@ -13,6 +13,7 @@ import {
   type AuthSlotIndex,
   type AuthSlotStore,
   type HarnessAuthCapability,
+  type HarnessAuthPreflightResult,
 } from "@codexhost/harness-adapter";
 import { commandInvocation } from "@codexhost/harness-discovery";
 import {
@@ -636,7 +637,12 @@ export class KiroAuthController implements HarnessAuthCapability {
   #activeEnvOverride: NodeJS.ProcessEnv = {};
   #envLoadPromise: Promise<void> | undefined;
   #activeLogin: ActiveKiroLogin | undefined;
+  #lastOwnSessionClosedAtMs: number | undefined;
   #disposed = false;
+
+  noteSessionClosed(): void {
+    this.#lastOwnSessionClosedAtMs = this.#now().getTime();
+  }
 
   constructor(options: KiroAuthOptions) {
     this.#baseEnvironment = { ...options.baseEnvironment };
@@ -730,16 +736,22 @@ export class KiroAuthController implements HarnessAuthCapability {
     }
   }
 
-  async preflightMutation(params: HarnessAuthParams): Promise<void> {
+  async preflightMutation(params: HarnessAuthParams): Promise<HarnessAuthPreflightResult | void> {
     if (this.#disposed) {
       throw new Error("Kiro auth capability is disposed");
     }
     await this.ensureEnvironmentLoaded();
     const sqliteFile = this.#sqlitePath(this.effectiveEnvironment());
     // All kiro-cli processes share a single data.sqlite3-wal file. While CodexHost holds open
-    // Kiro sessions (which preflight must not close), a recent non-empty WAL may belong to our
-    // own session; defer the active-WAL check to #assertSafeToMutateSqlite after closing sessions.
-    const allowActiveWal = this.#hasOpenSessions();
+    // Kiro sessions, a recent non-empty WAL may belong to our own session. After our own sessions
+    // close, only WAL frames written at or before close are exempted; newer writes belong to an
+    // external Kiro CLI client and must still raise -32089 unless forced.
+    const walSessionContext = {
+      hasOpenSessions: this.#hasOpenSessions(),
+      ...(this.#lastOwnSessionClosedAtMs !== undefined
+        ? { ownSessionClosedAtMs: this.#lastOwnSessionClosedAtMs }
+        : {}),
+    };
 
     if (params.action === "switchAccount") {
       if (!this.#store) {
@@ -752,21 +764,32 @@ export class KiroAuthController implements HarnessAuthCapability {
       if (index.activeSlotId === params.accountId) {
         return;
       }
-      await this.#assertWalSafe(sqliteFile, { force: params.force === true, allowActiveWal });
+      await this.#assertWalSafe(sqliteFile, { ...walSessionContext, force: params.force === true });
       return;
     }
 
-    if (params.action === "logout" && !params.accountId) {
+    if (params.action === "logout") {
       if (this.#store) {
         const index = await this.#store.readIndex();
+        if (params.accountId && params.accountId !== index.activeSlotId) {
+          return;
+        }
         const activeSlot = index.activeSlotId
           ? index.slots.find((entry) => entry.id === index.activeSlotId)
           : undefined;
         if (activeSlot?.authKind === "api-key") {
           return;
         }
+      } else if (params.accountId) {
+        return;
       }
-      await this.#assertWalSafe(sqliteFile, { force: params.force === true, allowActiveWal });
+      await this.#assertWalSafe(sqliteFile, { ...walSessionContext, force: params.force === true });
+      return;
+    }
+
+    if (params.action === "loginStart") {
+      await this.#assertWalSafe(sqliteFile, { ...walSessionContext, force: params.force === true });
+      return { mutatesLiveCredential: true };
     }
   }
 
@@ -786,7 +809,11 @@ export class KiroAuthController implements HarnessAuthCapability {
 
   async #assertWalSafe(
     sqliteFile: string,
-    options?: { readonly force?: boolean; readonly allowActiveWal?: boolean },
+    options?: {
+      readonly force?: boolean;
+      readonly hasOpenSessions?: boolean;
+      readonly ownSessionClosedAtMs?: number;
+    },
   ): Promise<void> {
     const walPath = `${sqliteFile}-wal`;
     try {
@@ -794,9 +821,14 @@ export class KiroAuthController implements HarnessAuthCapability {
       if (info.isSymbolicLink()) {
         throw new Error(`Refusing symlinked Kiro SQLite WAL file: ${path.basename(walPath)}`);
       }
-      if (!options?.force && !options?.allowActiveWal && info.isFile() && info.size > 0) {
-        const ageMs = this.#now().getTime() - info.mtimeMs;
-        if (ageMs <= EXTERNAL_WAL_ACTIVE_WINDOW_MS) {
+      if (!options?.force && !options?.hasOpenSessions && info.isFile() && info.size > 0) {
+        const nowMs = this.#now().getTime();
+        const ageMs = nowMs - info.mtimeMs;
+        const fromOwnClosedSession =
+          options?.ownSessionClosedAtMs !== undefined &&
+          nowMs - options.ownSessionClosedAtMs <= EXTERNAL_WAL_ACTIVE_WINDOW_MS &&
+          info.mtimeMs <= options.ownSessionClosedAtMs;
+        if (ageMs <= EXTERNAL_WAL_ACTIVE_WINDOW_MS && !fromOwnClosedSession) {
           throw new KiroExternalClientConflictError();
         }
       }
@@ -811,13 +843,15 @@ export class KiroAuthController implements HarnessAuthCapability {
     sqliteFile: string,
     options?: { readonly force?: boolean },
   ): Promise<void> {
-    if (!options?.force && this.#hasActiveTurn()) {
-      throw new Error(
-        "Cannot switch or modify Kiro account while a Turn is running; wait for active Turns to finish.",
-      );
-    }
+    const hadOwnSessions = this.#hasOpenSessions();
     await this.#closeIdleSessions();
-    await this.#assertWalSafe(sqliteFile, options);
+    const ownSessionClosedAtMs = hadOwnSessions
+      ? Math.max(this.#lastOwnSessionClosedAtMs ?? 0, this.#now().getTime())
+      : this.#lastOwnSessionClosedAtMs;
+    await this.#assertWalSafe(sqliteFile, {
+      ...options,
+      ...(ownSessionClosedAtMs !== undefined ? { ownSessionClosedAtMs } : {}),
+    });
   }
 
   async #syncActiveSlotEnv(): Promise<void> {
@@ -1043,7 +1077,7 @@ export class KiroAuthController implements HarnessAuthCapability {
     await this.#cancelExistingLoginAndRestore();
 
     const sqliteFile = this.#sqlitePath(this.effectiveEnvironment());
-    await this.#assertSafeToMutateSqlite(sqliteFile);
+    await this.#assertSafeToMutateSqlite(sqliteFile, { force: params.force === true });
 
     // Kiro CLI gives local data.sqlite3 higher precedence than KIRO_API_KEY.
     // Always back up live SQLite credentials to their slot and remove live files first.
@@ -1084,7 +1118,7 @@ export class KiroAuthController implements HarnessAuthCapability {
     await this.#cancelExistingLoginAndRestore();
 
     const sqliteFile = this.#sqlitePath(loginEnv);
-    await this.#assertSafeToMutateSqlite(sqliteFile);
+    await this.#assertSafeToMutateSqlite(sqliteFile, { force: params.force === true });
 
     const addAsNewSlot = params.addAsNewSlot === true;
     const backup = await this.#backupLiveSqlite({ removeLive: addAsNewSlot });

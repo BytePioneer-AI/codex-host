@@ -12,6 +12,7 @@ describe("workflow and form contracts", () => {
     ".github/workflows/ci.yml",
     ".github/workflows/repository-maintenance.yml",
     ".github/workflows/release-packages.yml",
+    ".github/workflows/sync-cnb-release.yml",
     ".github/ISSUE_TEMPLATE/bug_report.yml",
     ".github/ISSUE_TEMPLATE/feature_request.yml",
     ".github/ISSUE_TEMPLATE/question.yml",
@@ -110,6 +111,7 @@ describe("workflow and form contracts", () => {
     for (const file of [
       ".github/workflows/repository-maintenance.yml",
       ".github/workflows/release-packages.yml",
+      ".github/workflows/sync-cnb-release.yml",
     ]) {
       const workflow = await read(file);
       for (const [, reference] of workflow.matchAll(/uses: (\S+)/gu))
@@ -122,7 +124,7 @@ describe("workflow and form contracts", () => {
     );
     expect(
       workflow.match(/ref: \$\{\{ needs\.prepare\.outputs\.automation_sha \}\}/gu),
-    ).toHaveLength(2);
+    ).toHaveLength(3);
     expect(workflow.match(/await verifyRelease\(/gu)).toHaveLength(2);
     expect(workflow).toContain("release-evidence.json");
     expect(workflow).toContain("timeout-minutes: 35");

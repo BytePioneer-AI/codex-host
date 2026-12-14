@@ -76,7 +76,7 @@ function resolveAgentThreadId(
   api: Pick<GroupCliApi, "activeNativeThreadIds">,
   auth: Extract<DelegationCallerAuthContext, { kind: "agent" }>,
   callerThreadId: unknown,
-  action: "list" | "post" | "memoryRead" | "memoryUpdate" | "memberReset",
+  action: "list" | "read" | "post" | "memoryRead" | "memoryUpdate" | "memberReset",
 ): string {
   let threadId = auth.boundThreadId;
   if (!threadId && typeof callerThreadId === "string") {
@@ -88,9 +88,11 @@ function resolveAgentThreadId(
           ? "Multiple native Codex Threads are active; reply normally in your turn instead of calling group post"
           : action === "list"
             ? "Multiple native Codex Threads are active; group list requires an unambiguous Thread identity"
-            : action === "memberReset"
-              ? "Multiple native Codex Threads are active; group member reset requires an unambiguous Thread identity"
-              : "Multiple native Codex Threads are active; group memory requires an unambiguous Thread identity",
+            : action === "read"
+              ? "Multiple native Codex Threads are active; group read requires an unambiguous Thread identity"
+              : action === "memberReset"
+                ? "Multiple native Codex Threads are active; group member reset requires an unambiguous Thread identity"
+                : "Multiple native Codex Threads are active; group memory requires an unambiguous Thread identity",
       );
     }
     if (activeNative.length === 1 && activeNative[0] === callerThreadId) {
@@ -104,9 +106,11 @@ function resolveAgentThreadId(
         ? "Group posting from a managed session requires an active Thread identity"
         : action === "list"
           ? "Group listing from a managed session requires an active Thread identity"
-          : action === "memberReset"
-            ? "Group member reset from a managed session requires an active Thread identity"
-            : "Group memory access from a managed session requires an active Thread identity",
+          : action === "read"
+            ? "Group reading from a managed session requires an active Thread identity"
+            : action === "memberReset"
+              ? "Group member reset from a managed session requires an active Thread identity"
+              : "Group memory access from a managed session requires an active Thread identity",
     );
   }
   return threadId;
@@ -140,9 +144,12 @@ export function routeGroupCliRequest(
     return api.listForThread(parsed.data.threadId, agentThreadId);
   }
   if (route === GROUP_CLI_READ) {
-    const parsed = groupsReadMessagesParamsSchema.safeParse(body);
+    const { callerThreadId, ...readParams } = body;
+    const parsed = groupsReadMessagesParamsSchema.safeParse(readParams);
     if (!parsed.success) throw invalid("Invalid group read parameters");
-    return api.read(parsed.data);
+    const agentThreadId =
+      auth?.kind === "agent" ? resolveAgentThreadId(api, auth, callerThreadId, "read") : undefined;
+    return api.read(parsed.data, agentThreadId);
   }
   if (route === GROUP_CLI_MEMBER_REBIND) {
     if (auth?.kind === "agent") {
@@ -205,6 +212,9 @@ export function routeGroupCliRequest(
   if (auth?.kind === "agent" && post.notice === true) {
     throw new DelegationControlError("FORBIDDEN", "Group members cannot post system notices");
   }
+  if (auth?.kind === "agent" && post.private === true) {
+    throw new DelegationControlError("FORBIDDEN", "Group members cannot start private whispers");
+  }
   const parsed = groupsPostMessageParamsSchema.safeParse(post);
   if (
     !parsed.success ||
@@ -227,7 +237,8 @@ export function routeGroupCliRequest(
 
 function formatMessage(message: GroupMessage): string {
   const sender = message.senderHandle ? `@${message.senderHandle}` : message.senderType;
-  return `[${message.seq}] ${sender} (${message.senderType}): ${message.content}`;
+  const privacy = message.visibleToMemberIds !== undefined ? " [private]" : "";
+  return `[${message.seq}] ${sender} (${message.senderType})${privacy}: ${message.content}`;
 }
 
 function formatRoomEntry(entry: GroupCliListEntry): string {
@@ -515,7 +526,10 @@ export async function runGroupCli(input: {
   });
   if (!params.success) throw invalid("--limit must be a positive integer");
   const result = groupsReadMessagesResultSchema.parse(
-    await input.request(GROUP_CLI_READ, params.data),
+    await input.request(GROUP_CLI_READ, {
+      ...params.data,
+      ...(input.callerThreadId ? { callerThreadId: input.callerThreadId } : {}),
+    }),
   );
   return renderOutput(format, result, result.messages.map(formatMessage).join("\n"));
 }

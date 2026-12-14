@@ -147,7 +147,7 @@ export class CursorAdapter implements HarnessAdapter {
       } catch (error) {
         return { ok: false, error: cursorError(error) };
       } finally {
-        await replay?.close();
+        await replay?.close().catch(() => undefined);
       }
     },
   };
@@ -201,9 +201,10 @@ export class CursorAdapter implements HarnessAdapter {
     const current = this.#inspections.get(cwd);
     if (current) return current;
     const result = (async (): Promise<HarnessInspection> => {
-      if (this.options.authSlotsDir) await this.auth.ensureEnvironmentLoaded();
-      const transport = new CursorTransport(this.transportOptions(cwd));
+      let transport: CursorTransport | undefined;
       try {
+        if (this.options.authSlotsDir) await this.auth.ensureEnvironmentLoaded();
+        transport = new CursorTransport(this.transportOptions(cwd));
         const info = await transport.open();
         return {
           status: "ready",
@@ -218,13 +219,13 @@ export class CursorAdapter implements HarnessAdapter {
           error: failure,
         };
       } finally {
-        await transport.close();
+        await transport?.close().catch(() => undefined);
       }
     })();
     // Keep results, including failures, until explicit refresh or Adapter shutdown.
     this.#inspections.set(cwd, result);
     this.#inspectionTasks.add(result);
-    void result.finally(() => this.#inspectionTasks.delete(result));
+    void result.finally(() => this.#inspectionTasks.delete(result)).catch(() => undefined);
     return result;
   }
   async open(input: OpenSessionInput): Promise<HarnessResult<HarnessSession>> {
@@ -330,7 +331,7 @@ export class CursorAdapter implements HarnessAdapter {
       this.#sessions.add(session);
       return { ok: true, value: session };
     } catch (error) {
-      await transport.close();
+      await transport.close().catch(() => undefined);
       return { ok: false, error: cursorError(error) };
     }
   }
@@ -467,8 +468,8 @@ export class CursorAdapter implements HarnessAdapter {
       derived.commit();
       return { ok: true, value: session };
     } catch (error) {
-      await session?.close();
-      await transport?.close();
+      await session?.close().catch(() => undefined);
+      await transport?.close().catch(() => undefined);
       await derived?.discard();
       return { ok: false, error: cursorError(error) };
     } finally {

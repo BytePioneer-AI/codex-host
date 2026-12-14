@@ -1,16 +1,18 @@
-# 外部 Harness 站内登录与账号槽位切换
+# 站内登录与账号槽位切换
 
-本文档描述 `codexhost` 统一的外部 Harness 免终端站内登录与非反代账号切换架构、安全约束及全部 22 个外部 Harness 的接入边界。官方 Codex 账号管理路径保持独立，不在本文档范围内。
+本文档描述 `codexhost` 统一的免终端站内登录与非反代账号切换架构、安全约束，覆盖 22 个外部 Harness 以及本机文件型官方 Codex（`harnessId: "codex"`）。
 
 ## 架构概览
 
-`codexhost` 通过单一公共 JSON-RPC 接口 `codexhost/harness/auth` 将外部 Harness 的登录与账号管理接入 Codex Desktop、Standalone Web 与 macOS Aqua Broker，所有流量保持直连官方 Provider，不引入反代服务器或第三方凭据代理。
+`codexhost` 通过单一公共 JSON-RPC 接口 `codexhost/harness/auth` 将本机官方 Codex 与外部 Harness 的登录与账号管理接入 Codex Desktop、Standalone Web 与 macOS Aqua Broker，所有流量保持直连官方 Provider，不引入反代服务器或第三方凭据代理。
 
-- **共享契约（`packages/shared-contracts/src/harness-auth.ts`）**：定义 `HARNESS_AUTH_METHOD`、7 个动作（`status` / `loginStart` / `loginStatus` / `loginSubmit` / `loginCancel` / `switchAccount` / `logout`）、5 种交互原语、3 种账号模式及脱敏后的 `HarnessAuthAccount` / `HarnessAuthStatus` schema，绝不传输明文凭据。
+- **共享契约（`packages/shared-contracts/src/harness-auth.ts`）**：定义 `HARNESS_AUTH_METHOD`、7 个动作（`status` / `loginStart` / `loginStatus` / `loginSubmit` / `loginCancel` / `switchAccount` / `logout`）、5 种交互原语、3 种账号模式及脱敏后的 `HarnessAuthAccount` / `HarnessAuthStatus` schema，绝不传输明文凭据。`harnessIdSchema` 允许 `"codex"`，而 `harnessPluginIdSchema` 严格限定为外部插件。
 - **Adapter 能力与槽位存储（`packages/harness-adapter/src/auth.ts`）**：定义 `HarnessAuthCapability` 接口与通用 `AuthSlotStore`（位于 `<dataDir>/auth-slots/<harnessId>/`，权限 `0o700`/`0o600`，`open("wx")` + `fsync` + `rename` 原子落盘，按 `harnessId` 串行加锁），同时提供 `saveBeforeSwitch`、`validateLoopbackCallbackUrl` 与 `readValidatedQrPngDataUrl` 公共工具。
-- **Host 路由与缓存失效（`packages/host-runtime`）**：通用分发 `codexhost/harness/auth` 到对应 `adapter.auth.handle()`；写操作完成后触发 `HarnessAvailabilityCache.invalidate(harnessId)`、`HarnessAccountInspectionCache.invalidate(harnessId)`、`AppServerHost.notifyHarnessAuthChanged()`，并自动调用 `recycleSessions({ harnessId, refreshAccount: true })` 回收该 Harness 的未认领预热与空闲外部 Session、强制刷新账号/额度缓存并向 Desktop 账号页与 Web 额度悬浮球广播 `codexhost/harness/accounts/changed`，同时对抛出的异常消息统一脱敏。
+- **Host 路由与缓存失效（`packages/host-runtime`）**：
+  - 外部 Harness 分发到对应 `adapter.auth.handle()`；写操作完成后触发 `HarnessAvailabilityCache.invalidate(harnessId)`、`HarnessAccountInspectionCache.invalidate(harnessId)`、`AppServerHost.notifyHarnessAuthChanged()`，并自动调用 `recycleSessions({ harnessId, refreshAccount: true })` 回收该 Harness 的未认领预热与空闲外部 Session、强制刷新账号/额度缓存并向 Desktop 账号页与 Web 额度悬浮球广播 `codexhost/harness/accounts/changed`，同时对抛出的异常消息统一脱敏。
+  - 官方 Codex（`harnessId === "codex"`）走独立的 `CodexAuthController`（`packages/host-runtime/src/account/codex-auth.ts`），不注册进 `externalAdapters`。仅在本地 Host 且 `$CODEX_HOME/config.toml` 为 `cli_auth_credentials_store = "file"` 时支持写操作（SSH 远端返回 `-32078`）；切号/登出/覆盖登录后由 `AppServerHost` 刷新官方账号与额度缓存并广播 `account/updated`、`account/rateLimits/updated` 与 `codexhost/account/changed`。
 - **Broker 透传（`packages/harness-broker`）**：`adapter.auth.handle` 独立于会话串行队列执行，不阻塞流式 Turn；`activeAuthLogins` 纳入 Broker `busy()` 判定；客户端断开或 Broker 关闭时自动取消未完成登录并调用 `auth.dispose()`。
-- **共享设置 UI（`packages/renderer-extension/src/settings/harness-auth.ts`）**：在「Agent 与引擎」Inspector（`authenticationRequired`、`configurationRequired`、`credentialAccessRequired` 与 `ready` 状态）及「账号与额度」设置页统一挂载，自动响应 `hideEmails` 隐私脱敏开关，并以 `Document` 级缓存保留跨页签切换时的进行中 `loginId`。
+- **共享设置 UI（`packages/renderer-extension/src/settings/`）**：在「Agent 与引擎」Inspector（`authenticationRequired`、`configurationRequired`、`credentialAccessRequired` 与 `ready` 状态）及「账号与额度」设置页统一挂载，自动响应 `hideEmails` 隐私脱敏开关，并以 `Document` 级缓存保留跨页签切换时的进行中 `loginId`。Codex 在「+ 添加账号」弹窗中排在外部 Harness 之前；活跃 Codex 登录态真正变化时，Standalone Web 与控制台自动无重载更新，Codex Desktop 通过宿主回调触发窗口重载（休眠槽增删与外部 Harness 变更不触发重载）。
 
 ## 交互原语与账号模式
 
@@ -19,7 +21,7 @@
 | 原语 | 适用场景 | 远程 Web 兼容方式 |
 | --- | --- | --- |
 | `device-code` | 设备码登录（Kimi、Grok、Copilot、Kiro、Hermes 等） | 展示等宽短码、一键复制与验证链接，1.5s 轮询 `loginStatus` |
-| `browser-oauth` | 浏览器 OAuth 登录（Claude Code、Antigravity、OpenCode、Cursor 等） | 展示授权链接，并提供可折叠的回调链接 / 授权码提交框 |
+| `browser-oauth` | 浏览器 OAuth 登录（Codex、Claude Code、Antigravity、OpenCode、Cursor 等） | 展示授权链接，并提供可折叠的回调链接 / 授权码提交框 |
 | `qr-image` | 二维码扫码登录（Doubao） | 内存读取经路径与魔数校验的 PNG，居中白底静区展示并轮询状态 |
 | `secret-form` | API Key / PAT / 网关 Token 录入 | 表单提交瞬间同步清空 DOM 与内存草稿，密钥仅走环境变量 / stdin / `0o600` 文件 |
 | `external-app-handoff` | 强绑定官方桌面端加密态（WorkBuddy、ZCode） | 本机拉起官方应用并在完成后重新检测，不绕过原生加密 |
@@ -40,6 +42,12 @@
    - `antigravity`：Keyring `(service="gemini", account="antigravity")` 采用 `go-keyring-base64:` 编解码；切槽前检测环境变量覆盖、拒绝活跃 Turn 与 60 秒内非空 `*.db-wal` 外部写入、关闭空闲 ACP 会话，并在写入后回读校验 `email` 与 `refresh_token`，不一致即回滚。
    - `kiro-cli`：切槽前同样检查活跃 Turn、关闭空闲会话并拒绝 60 秒内非空 `-wal`；严格校验 `startUrl`（仅允许无凭据的公网 `https:`）与 `region` 格式。
 5. **外部应用安全启动**：Windows 平台直接 `spawn(executable, [])` 启动目标可执行文件，不经过 `cmd.exe /c start`。
+6. **官方 Codex 文件型槽位与隔离登录约束**：
+   - 仅在 `$CODEX_HOME/config.toml` 的 `cli_auth_credentials_store` 为 `"file"`（缺省值）且无 `OPENAI_API_KEY` / `CODEX_API_KEY` / `CODEX_AUTH_TOKEN` / `CODEX_ACCESS_TOKEN` 覆盖时允许修改活跃凭据；绝不读写系统 Keychain，也不读取或迁移历史 `.codexhost-native-accounts`。
+   - 槽位原样保存 `$CODEX_HOME/auth.json` 原始字节，不修改 `state_5.sqlite`、`config.toml`、MCP 或 Skills；按 ChatGPT `(issuer, sub, accountId)` 或 API Key SHA-256 派生稳定 `slotId`，元数据仅保留脱敏展示字段。
+   - 隔离新增登录默认首选 `chatgpt-browser`（`browser-oauth`，`remoteSupported: true`，支持本机自动回环回调与远程 Web 经 `validateLoopbackCallbackUrl` 校验后手动提交回调 URL），同时保留 `chatgpt-device-code`（`device-code`）与 `api-key`（`secret-form`）；ChatGPT 登录在临时隔离 `CODEX_HOME` 下启动短命 `codex app-server`，`addAsNewSlot: true` 且已有活跃号时落槽即销毁临时目录，不中断当前账号。
+   - 切号先检测外部冲突（`-32089`，支持 `force: true`；不对自身托管的 `codex app-server` 误报），再中断活跃原生 Turn（宽限 1.5s 并上报 `interruptedTurnCount`）、保存旧槽缓存额度快照（`cachedCredits` / `cachedQuotaUpdatedAt`）与停机后最新 `auth.json`、原子写入目标槽并重启校验身份，任一步失败即停机回滚。
+   - 休眠 Codex 槽位不发起后台 OAuth 刷新或实时额度探测，仅展示上次切出时的缓存额度快照。
 
 ## 22 个外部 Harness 覆盖矩阵
 

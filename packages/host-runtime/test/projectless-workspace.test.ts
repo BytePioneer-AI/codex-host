@@ -364,6 +364,54 @@ describe("owner-allocated projectless execution directories", () => {
     expect(await readFile(stateFile, "utf8")).toBe(state);
   });
 
+  it("falls back to Desktop global state when codex rejects project/list with -32600 unknown variant", async () => {
+    const home = await homeDirectory();
+    const legacy = { id: "legacy", name: "Desktop", rootPaths: [home] };
+    const stateFile = path.join(home, ".codex-global-state.json");
+    const state = JSON.stringify({
+      "project-order": [legacy.id],
+      "local-projects": { [legacy.id]: legacy },
+      "pinned-project-ids": [legacy.id],
+    });
+    await writeFile(stateFile, state);
+    const fixture = createFixture({
+      externalOnly: true,
+      environment: { CODEX_HOME: home },
+      mappingStoreDirectory: path.join(home, "store"),
+    });
+    cleanup.push(() => stopFixture(fixture));
+    const official = new JsonLineCollector(fixture.official.stdin);
+    fixture.official.stdin.on("data", () => {
+      for (const { id, method } of official.messages.splice(0)) {
+        if (id === undefined) continue;
+        fixture.official.stdout.write(
+          `${JSON.stringify(
+            method === "project/list"
+              ? {
+                  id,
+                  error: {
+                    code: -32600,
+                    message:
+                      "Invalid request: unknown variant `project/list`, expected one of `initialize`, `server/diagnostics`, `thread/start`",
+                  },
+                }
+              : { id, result: {} },
+          )}\n`,
+        );
+      }
+    });
+    await vi.waitFor(async () => expect(await fixture.mappingStore.listThreads()).toEqual([]));
+
+    const reply = await fixture.host.handleClientRequest("codexhost/workspace/read", {
+      nativeProjects: true,
+    });
+    expect(reply).toMatchObject({
+      result: { projects: [legacy], pinnedProjects: [legacy.id] },
+    });
+    expect(reply).not.toHaveProperty("result.nativeProjects");
+    expect(await readFile(stateFile, "utf8")).toBe(state);
+  });
+
   it("reads section projects, assignments and projectless IDs from SQLite after migration", async () => {
     const home = await homeDirectory();
     const nativeProject = { id: "native-project", name: "Project", rootPaths: [home] };

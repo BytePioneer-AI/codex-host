@@ -61,7 +61,7 @@ describe("macOS Aqua Harness broker", () => {
     await client.close();
   });
 
-  it("forwards availability inspection purpose and rejects unsupported fields", async () => {
+  it("forwards inspection options and rejects unsupported fields", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "cx-broker-inspect-"));
     roots.push(root);
     const descriptorPath = path.join(root, "broker.json");
@@ -77,8 +77,14 @@ describe("macOS Aqua Harness broker", () => {
       const input = { cwd: root, refresh: true, purpose: "availability" as const };
       await expect(client.inspect(input)).resolves.toMatchObject({ status: "ready" });
       expect(inspect).toHaveBeenLastCalledWith(input);
+      for (const credentialAccess of ["allow", "retry"] as const) {
+        const request = { cwd: root, refresh: credentialAccess === "retry", credentialAccess };
+        await expect(client.inspect(request)).resolves.toMatchObject({ status: "ready" });
+        expect(inspect).toHaveBeenLastCalledWith(request);
+      }
       await expect(client.inspect({ cwd: root })).resolves.toMatchObject({ status: "ready" });
       expect(inspect).toHaveBeenLastCalledWith({ cwd: root });
+      inspect.mockClear();
       await expect(
         // @ts-expect-error Invalid wire values must still be rejected at runtime.
         client.inspect({ purpose: "unsupported" }),
@@ -87,7 +93,11 @@ describe("macOS Aqua Harness broker", () => {
         // @ts-expect-error Unknown wire fields must not reach the native Adapter.
         client.inspect({ unknown: true }),
       ).resolves.toMatchObject({ status: "unavailable" });
-      expect(inspect).toHaveBeenCalledTimes(2);
+      await expect(
+        // @ts-expect-error Unsupported credential access must not reach the native Adapter.
+        client.inspect({ credentialAccess: "unsupported" }),
+      ).resolves.toMatchObject({ status: "unavailable" });
+      expect(inspect).not.toHaveBeenCalled();
     } finally {
       await client.close();
       await server.close();

@@ -41,10 +41,13 @@ import {
   computeSummaryIslandLayout,
   deriveGitChangesSummary,
   deriveRelatedSubagentsSummary,
+  extractDelegatedSubsessionIdentity,
   resolveSummaryIslandState,
+  sameSubsessionIdentity,
   summaryIslandPreferenceStore,
   type SummaryIslandLayout,
   type SummaryIslandSubagentsSectionData,
+  type SummaryIslandSubsessionIdentity,
   type SummaryIslandSubsessionItem,
   type SummaryIslandSubsessionStatus,
 } from "./model.ts";
@@ -236,7 +239,7 @@ function useRelatedSubagentsSummary(
   );
 }
 
-interface DescendantDescriptor {
+export interface DescendantDescriptor extends SummaryIslandSubsessionIdentity {
   readonly id: SessionId;
   readonly title: string;
   readonly running: boolean;
@@ -291,7 +294,7 @@ function isDescendantSummary(
   return false;
 }
 
-function selectSessionDescendants(
+export function selectSessionDescendants(
   sessionList: SessionListState,
   rootSessionId: SessionId | undefined,
 ): readonly DescendantDescriptor[] {
@@ -318,12 +321,13 @@ function selectSessionDescendants(
       title: sessionTitleOf(summary),
       running: summary.running ?? false,
       updatedAt: summary.updatedAt,
+      ...extractDelegatedSubsessionIdentity(summary),
     });
   }
   return descendants ?? EMPTY_DESCENDANTS;
 }
 
-function sameDescendantDescriptors(
+export function sameDescendantDescriptors(
   left: readonly DescendantDescriptor[],
   right: readonly DescendantDescriptor[],
 ): boolean {
@@ -336,7 +340,8 @@ function sameDescendantDescriptors(
       a.id !== b.id ||
       a.title !== b.title ||
       a.running !== b.running ||
-      a.updatedAt !== b.updatedAt
+      a.updatedAt !== b.updatedAt ||
+      !sameSubsessionIdentity(a, b)
     ) {
       return false;
     }
@@ -349,7 +354,7 @@ const ACTIVE_SUBSESSION_RANK: Record<SummaryIslandSubsessionStatus, number> = {
   running: 1,
 };
 
-function selectActiveSubsessionsForDescendants(
+export function selectActiveSubsessionsForDescendants(
   descendants: readonly DescendantDescriptor[],
   statuses: SessionStatusSnapshot,
 ): readonly SummaryIslandSubsessionItem[] {
@@ -370,6 +375,13 @@ function selectActiveSubsessionsForDescendants(
       title: desc.title,
       status,
       updatedAt: desc.updatedAt,
+      ...(desc.delegated !== undefined ? { delegated: desc.delegated } : {}),
+      ...(desc.harnessId !== undefined ? { harnessId: desc.harnessId } : {}),
+      ...(desc.harnessName !== undefined ? { harnessName: desc.harnessName } : {}),
+      ...(desc.roleSnapshot !== undefined ? { roleSnapshot: desc.roleSnapshot } : {}),
+      ...(desc.draftRoleSlug !== undefined ? { draftRoleSlug: desc.draftRoleSlug } : {}),
+      ...(desc.hostId !== undefined ? { hostId: desc.hostId } : {}),
+      ...(desc.hostOnline !== undefined ? { hostOnline: desc.hostOnline } : {}),
     });
   }
   if (active.length === 0) return EMPTY_ACTIVE_SUBSESSIONS;
@@ -382,7 +394,7 @@ function selectActiveSubsessionsForDescendants(
   return active;
 }
 
-function sameActiveSubsessions(
+export function sameActiveSubsessions(
   left: readonly SummaryIslandSubsessionItem[],
   right: readonly SummaryIslandSubsessionItem[],
 ): boolean {
@@ -395,7 +407,8 @@ function sameActiveSubsessions(
       a.threadId !== b.threadId ||
       a.title !== b.title ||
       a.status !== b.status ||
-      a.updatedAt !== b.updatedAt
+      a.updatedAt !== b.updatedAt ||
+      !sameSubsessionIdentity(a, b)
     ) {
       return false;
     }

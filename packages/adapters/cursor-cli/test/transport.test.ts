@@ -2,6 +2,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { AcpProcess } from "@codexhost/adapter-acp";
 import { CursorTransport, type CursorCallbacks } from "../src/transport.js";
 import { CursorAdapter } from "../src/adapter.js";
 import { cursorSnapshot } from "../src/projection.js";
@@ -178,6 +179,18 @@ it.each([undefined, "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"])(
     await expect(transport().open(sessionId)).rejects.toThrow("Authentication required");
   },
 );
+
+it("preserves the open error when cleanup close rejects", async () => {
+  state.scenario = "unauthenticated";
+  const close = vi
+    .spyOn(AcpProcess.prototype, "close")
+    .mockRejectedValue(new Error("taskkill failed (code=128, killed=false)"));
+  try {
+    await expect(transport().open()).rejects.toThrow("Authentication required");
+  } finally {
+    close.mockRestore();
+  }
+});
 
 it("reports authenticationRequired during inspection without requesting login", async () => {
   state.scenario = "unauthenticated";

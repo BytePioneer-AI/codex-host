@@ -29,7 +29,7 @@ import {
 } from "./common.js";
 import {
   capabilitiesForProfile,
-  configuration,
+  openedConfiguration,
   normalizeStoredCodeBuddyModelRef,
 } from "./configuration.js";
 import { deriveCodeBuddySession } from "./derivation.js";
@@ -134,10 +134,17 @@ export class CodeBuddyAdapter implements HarnessAdapter {
     if (input.refresh) this.#cache.clear();
     const cached = this.#cache.get(cwd);
     if (input.purpose === "availability") {
-      if (cached) return cached.availability;
-      const availability = this.#inspect(cwd);
-      this.#cache.set(cwd, { availability });
-      return availability;
+      const availability = cached?.availability ?? this.#inspect(cwd);
+      if (!cached) this.#cache.set(cwd, { availability });
+      const supplemental = this.#profile.supplementalModels;
+      if (!supplemental) return availability;
+      return availability.then(async (inspection) => {
+        if (inspection.status !== "ready") return inspection;
+        return harnessInspectionSchema.parse({
+          ...inspection,
+          catalog: await supplemental.extend(inspection.catalog, []),
+        });
+      });
     }
     if (cached?.full) return cached.full;
     // Share the handshake with availability callers while the full inspection loads Models.
@@ -187,17 +194,21 @@ export class CodeBuddyAdapter implements HarnessAdapter {
           history: capabilitiesForProfile(this.#profile).history,
         },
       });
+      const supplemental = this.#profile.supplementalModels;
       if (!reportAvailability) return availability;
       reportAvailability(availability);
       const opened = await client.open(cwd);
-      const config = configuration(
+      const config = await openedConfiguration(
         opened.configOptions,
         this.#profile,
+        environment,
         record(opened.models).availableModels,
       );
       return harnessInspectionSchema.parse({
         status: "ready",
-        catalog: config.catalog,
+        catalog: supplemental
+          ? await supplemental.extend(config.catalog, config.listedIds)
+          : config.catalog,
         permissionModes: config.permissionModes,
         capabilities: capabilitiesForProfile(this.#profile),
       });

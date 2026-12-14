@@ -114,6 +114,8 @@ npm 发布受阻时，可从默认分支手动运行 `Release packages`，指定
 
 标签推送使用标签提交里的工作流定义，新校验不会追溯改写旧标签的发布逻辑。这不是不可绕过的权限控制；未设置分支、标签或发布环境保护。
 
+`publish-release` 在上传 GitHub Release 资产时同步生成并附带 `release-manifest.json`（含各安装包的字节大小与 SHA-256 摘要以及完整 Release Notes）。随后的独立 job `sync-cnb-release`（`continue-on-error: true`）在配置了 `CNB_TOKEN`（需 `repo-release:rw` 权限）与 `CNB_REPO_SLUG`（格式 `<org>/<repo>`）时自动将安装包与 `release-manifest.json` 镜像到 CNB（先传全部安装包、最后上传 `release-manifest.json`，并仅保留最近 15 个正式版本）；未配置时自动跳过。维护者也可通过 `.github/workflows/sync-cnb-release.yml` 手动将任意已发布的 GitHub Release 同步到 CNB。
+
 ## 验证
 
 ```bash

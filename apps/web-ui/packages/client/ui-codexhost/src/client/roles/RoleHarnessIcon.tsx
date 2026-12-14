@@ -44,6 +44,7 @@ export function RoleHarnessIcon({
       id={harnessId}
       src={icon.src}
       presentationUrl={icon.presentationUrl}
+      presentation={icon.presentation}
       size={size}
       {...(className === undefined ? {} : { className })}
       fallback={<IconDataOutlineRegular size={size} className={className} />}

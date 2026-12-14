@@ -122,6 +122,7 @@ import { WebHarnessDisplaySettings } from "./harness-display-settings.ts";
 import { WebHarnessPreferences } from "./harness-preferences.ts";
 import { createChHostClient } from "./ch-host-client.ts";
 import { RemoteSessions, remoteSessionId } from "./remote-sessions.ts";
+import { DesktopSshFiles } from "./desktop-ssh-files.ts";
 import { isLocalOwnerRequest, serveChClientGateway } from "./ch-client-gateway.ts";
 import { DshWebServices, type WebPluginRuntime } from "./dsh-web-services.ts";
 import { createOfficeEngine } from "./office-engine.ts";
@@ -764,6 +765,7 @@ const remoteSessions = new RemoteSessions(
   workspaces,
   peerManager,
   peerAttachments,
+  new DesktopSshFiles(events, localPeerNodeId),
 );
 const bridgePort = (() => {
   const parsed = peerDelegationBridge?.descriptor.endpoint

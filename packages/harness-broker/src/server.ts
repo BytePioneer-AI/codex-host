@@ -588,9 +588,11 @@ export async function startHarnessBrokerServer(input: {
           throw new Error("Harness authentication request belongs to another Harness");
         }
         retireWhenIdle = false;
-        await auth.preflightMutation?.(params);
+        const preflight = await auth.preflightMutation?.(params);
         scheduleIdle();
-        return null;
+        return preflight && typeof preflight.mutatesLiveCredential === "boolean"
+          ? { mutatesLiveCredential: preflight.mutatesLiveCredential }
+          : null;
       }
       if (request.method === "adapter.auth.handle") {
         const auth = input.adapter.auth;
@@ -643,6 +645,9 @@ export async function startHarnessBrokerServer(input: {
           ...(parsed.cwd ? { cwd: parsed.cwd } : {}),
           ...(parsed.refresh !== undefined ? { refresh: parsed.refresh } : {}),
           ...(parsed.purpose !== undefined ? { purpose: parsed.purpose } : {}),
+          ...(parsed.credentialAccess !== undefined
+            ? { credentialAccess: parsed.credentialAccess }
+            : {}),
         });
         // An unusable Harness gains nothing from a resident broker; exit once idle.
         retireWhenIdle = inspection.status !== "ready";

@@ -1,4 +1,5 @@
 import type { HarnessPluginContext } from "@codexhost/harness-adapter/plugin";
+import { createHarnessInstaller } from "@codexhost/harness-discovery";
 import { CopilotAdapter } from "./adapter.js";
 import { createCopilotInstallation } from "./installation.js";
 
@@ -10,6 +11,7 @@ export function createHarnessAdapter(context: HarnessPluginContext): CopilotAdap
     }),
     {
       installation: createCopilotInstallation(environment),
+      install: createHarnessInstaller(environment, { npm: "@github/copilot" }),
     },
   );
 }

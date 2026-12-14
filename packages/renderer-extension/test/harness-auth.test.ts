@@ -287,6 +287,312 @@ describe("Harness Auth client bridge and unified UI", () => {
     controller.abort();
   });
 
+  it("keeps browser-oauth submission feedback active while verifying, preserves draft on error, and completes on loginStatus poll", async () => {
+    vi.useFakeTimers();
+    const doc = makeDoc("browser-oauth-submit-feedback");
+    const root = doc.createElement("div");
+    const controller = new AbortController();
+    const onAuthChanged = vi.fn();
+    const onLoginSuccess = vi.fn();
+
+    const pendingLogin: HarnessAuthStatus = {
+      harnessId: "antigravity" as HarnessId,
+      mode: "single-slot",
+      authenticated: true,
+      activeAccountId: "slot-1",
+      accounts: [
+        {
+          id: "slot-1",
+          label: "alice@example.com",
+          email: "alice@example.com",
+          authKind: "oauth",
+          active: true,
+        },
+      ],
+      methods: [{ id: "agy-oauth", label: "Google OAuth", primitive: "browser-oauth" }],
+      activeLogin: {
+        loginId: "agy-login-1",
+        methodId: "agy-oauth",
+        primitive: "browser-oauth",
+        state: "waiting",
+        verificationUri: "https://accounts.google.com/o/oauth2/v2/auth",
+        canSubmitCode: true,
+        canSubmitCallback: true,
+      },
+    };
+
+    let submitAttempt = 0;
+    let resolveSecondSubmit!: (status: HarnessAuthStatus) => void;
+    const harnessAuth = vi.fn((params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.action === "loginStart") {
+        return Promise.resolve(pendingLogin);
+      }
+      if (params.action === "loginSubmit") {
+        submitAttempt += 1;
+        if (submitAttempt === 1) {
+          return Promise.reject(new Error("Temporary network error"));
+        }
+        return new Promise((resolve) => {
+          resolveSecondSubmit = resolve;
+        });
+      }
+      if (params.action === "loginStatus") {
+        return Promise.resolve({
+          ...pendingLogin,
+          accounts: [
+            ...pendingLogin.accounts,
+            {
+              id: "slot-2",
+              label: "bob@example.com",
+              email: "bob@example.com",
+              authKind: "oauth",
+              active: false,
+            },
+          ],
+          activeLogin: {
+            loginId: "agy-login-1",
+            methodId: "agy-oauth",
+            primitive: "browser-oauth",
+            state: "succeeded",
+          },
+        });
+      }
+      return Promise.resolve({
+        ...pendingLogin,
+        activeLogin: undefined,
+      });
+    });
+
+    const panel = mountHarnessAuthPanel(
+      root,
+      controller.signal,
+      () => ({ harnessAuth }),
+      harnessAuthChinese,
+      {
+        harnessId: "antigravity" as HarnessId,
+        embedded: true,
+        hideAccountsList: true,
+        initialAddingAccount: true,
+        initialAddAsNewSlot: true,
+        onAuthChanged,
+        onLoginSuccess,
+      },
+    );
+    root.append(panel.element);
+    await panel.refresh();
+
+    panel.element
+      .querySelector<HTMLButtonElement>('[data-harness-auth-action="start-login"]')!
+      .click();
+    await flushMicrotasks();
+
+    panel.element
+      .querySelector<HTMLButtonElement>('[data-harness-auth-action="toggle-callback"]')!
+      .click();
+
+    const input1 = panel.element.querySelector<HTMLInputElement>(
+      'input[data-harness-auth-field="callback-input"]',
+    )!;
+    input1.value = "4/0A-bad-try";
+    input1.dispatchEvent(new Event("input"));
+
+    // First submit fails -> draft must be preserved and controls restored for retry.
+    input1.closest("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await flushMicrotasks();
+
+    const inputAfterError = panel.element.querySelector<HTMLInputElement>(
+      'input[data-harness-auth-field="callback-input"]',
+    )!;
+    const submitAfterError = panel.element.querySelector<HTMLButtonElement>(
+      '[data-harness-auth-action="submit-callback"]',
+    )!;
+    expect(inputAfterError.value).toBe("4/0A-bad-try");
+    expect(inputAfterError.disabled).toBe(false);
+    expect(submitAfterError.disabled).toBe(false);
+    expect(submitAfterError.textContent).toBe("提交");
+    expect(panel.element.textContent).toContain("Temporary network error");
+    expect(
+      panel.element.querySelector('[data-harness-auth-waiting="waiting"]')?.textContent,
+    ).toContain("等待在浏览器中完成授权…");
+
+    // Second submit stays in-flight -> input & submit button disabled with submitting/verifying feedback.
+    inputAfterError.value = "4/0A-good-code";
+    inputAfterError.dispatchEvent(new Event("input"));
+    inputAfterError.closest("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+
+    const inputInFlight = panel.element.querySelector<HTMLInputElement>(
+      'input[data-harness-auth-field="callback-input"]',
+    )!;
+    const submitInFlight = panel.element.querySelector<HTMLButtonElement>(
+      '[data-harness-auth-action="submit-callback"]',
+    )!;
+    expect(inputInFlight.disabled).toBe(true);
+    expect(submitInFlight.disabled).toBe(true);
+    expect(submitInFlight.textContent).toBe("提交中…");
+    expect(
+      panel.element.querySelector('[data-harness-auth-waiting="verifying"]')?.textContent,
+    ).toContain("正在验证登录，请稍候…");
+
+    // Backend accepts submission and returns waiting -> draft cleared, controls stay disabled, cancel stays enabled.
+    resolveSecondSubmit(pendingLogin);
+    await flushMicrotasks();
+
+    const inputVerifying = panel.element.querySelector<HTMLInputElement>(
+      'input[data-harness-auth-field="callback-input"]',
+    )!;
+    const submitVerifying = panel.element.querySelector<HTMLButtonElement>(
+      '[data-harness-auth-action="submit-callback"]',
+    )!;
+    const cancelBtn = panel.element.querySelector<HTMLButtonElement>(
+      '[data-harness-auth-action="cancel-login"]',
+    )!;
+    expect(inputVerifying.value).toBe("");
+    expect(inputVerifying.disabled).toBe(true);
+    expect(submitVerifying.disabled).toBe(true);
+    expect(submitVerifying.textContent).toBe("验证中…");
+    expect(cancelBtn.disabled).toBe(false);
+    expect(
+      panel.element.querySelector('[data-harness-auth-waiting="verifying"]')?.textContent,
+    ).toContain("正在验证登录，请稍候…");
+    expect(onLoginSuccess).not.toHaveBeenCalled();
+
+    // Duplicate form submit while verifying must be ignored.
+    inputVerifying.closest("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    expect(submitAttempt).toBe(2);
+
+    // Subsequent loginStatus poll succeeds -> triggers onLoginSuccess and clears submitted state.
+    await vi.advanceTimersByTimeAsync(1_500);
+    await flushMicrotasks();
+
+    expect(onAuthChanged).toHaveBeenCalledTimes(1);
+    expect(onLoginSuccess).toHaveBeenCalledTimes(1);
+    expect(panel.element.querySelector('[data-harness-auth-waiting="verifying"]')).toBeNull();
+    controller.abort();
+  });
+
+  it("tracks browser-oauth open-auth-page state across polls and resets on cancel", async () => {
+    vi.useFakeTimers();
+    const doc = makeDoc("browser-oauth-opened-state");
+    const root = doc.createElement("div");
+    const controller = new AbortController();
+
+    let loginSeq = 0;
+    const makePending = (loginId: string): HarnessAuthStatus => ({
+      harnessId: "codex" as HarnessId,
+      mode: "single-slot",
+      authenticated: false,
+      accounts: [],
+      methods: [
+        {
+          id: "chatgpt-browser",
+          label: "ChatGPT (Browser OAuth)",
+          primitive: "browser-oauth",
+          remoteSupported: true,
+        },
+      ],
+      activeLogin: {
+        loginId,
+        methodId: "chatgpt-browser",
+        primitive: "browser-oauth",
+        state: "waiting",
+        verificationUri: "https://auth.openai.com/oauth/authorize?state=abc",
+        canSubmitCallback: true,
+      },
+    });
+
+    const idleStatus: HarnessAuthStatus = {
+      harnessId: "codex" as HarnessId,
+      mode: "single-slot",
+      authenticated: false,
+      accounts: [],
+      methods: [
+        {
+          id: "chatgpt-browser",
+          label: "ChatGPT (Browser OAuth)",
+          primitive: "browser-oauth",
+          remoteSupported: true,
+        },
+      ],
+    };
+
+    let currentLoginId = "";
+    const harnessAuth = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.action === "loginStart") {
+        loginSeq += 1;
+        currentLoginId = `codex-oauth-${loginSeq}`;
+        return makePending(currentLoginId);
+      }
+      if (params.action === "loginStatus") {
+        return makePending(params.loginId);
+      }
+      if (params.action === "loginCancel") {
+        currentLoginId = "";
+        return idleStatus;
+      }
+      return idleStatus;
+    });
+
+    const panel = mountHarnessAuthPanel(
+      root,
+      controller.signal,
+      () => ({ harnessAuth }),
+      harnessAuthChinese,
+      { harnessId: "codex" as HarnessId },
+    );
+    root.append(panel.element);
+    await panel.refresh();
+
+    panel.element
+      .querySelector<HTMLButtonElement>('[data-harness-auth-action="start-login"]')!
+      .click();
+    await flushMicrotasks();
+
+    // Stage 1: default waiting banner before opening auth page.
+    const authLink = panel.element.querySelector<HTMLAnchorElement>(
+      'a[data-harness-auth-action="open-auth-page"]',
+    )!;
+    expect(authLink.textContent).toContain("打开授权页");
+    expect(
+      panel.element.querySelector('[data-harness-auth-waiting="waiting"]')?.textContent,
+    ).toContain("等待在浏览器中完成授权…");
+
+    // Stage 2: clicking open-auth-page transitions immediately to opened banner + reopen label.
+    authLink.addEventListener("click", (event) => event.preventDefault());
+    authLink.click();
+    expect(authLink.textContent).toContain("重新打开授权页");
+    expect(
+      panel.element.querySelector('[data-harness-auth-waiting="opened"]')?.textContent,
+    ).toContain("已打开授权页，请在浏览器完成登录后返回此页…");
+
+    // Opened state persists across 1.5s loginStatus poll re-render.
+    await vi.advanceTimersByTimeAsync(1_500);
+    await flushMicrotasks();
+    expect(
+      panel.element.querySelector('[data-harness-auth-waiting="opened"]')?.textContent,
+    ).toContain("已打开授权页，请在浏览器完成登录后返回此页…");
+    expect(
+      panel.element.querySelector('a[data-harness-auth-action="open-auth-page"]')?.textContent,
+    ).toContain("重新打开授权页");
+
+    // Cancelling and starting a fresh login resets opened state back to waiting.
+    panel.element
+      .querySelector<HTMLButtonElement>('[data-harness-auth-action="cancel-login"]')!
+      .click();
+    await flushMicrotasks();
+    panel.element
+      .querySelector<HTMLButtonElement>('[data-harness-auth-action="start-login"]')!
+      .click();
+    await flushMicrotasks();
+
+    expect(
+      panel.element.querySelector('[data-harness-auth-waiting="waiting"]')?.textContent,
+    ).toContain("等待在浏览器中完成授权…");
+    expect(
+      panel.element.querySelector('a[data-harness-auth-action="open-auth-page"]')?.textContent,
+    ).toContain("打开授权页");
+    controller.abort();
+  });
+
   it("renders qr-image primitive with white quiet zone, refresh, and cancel", async () => {
     const doc = makeDoc("qr-image");
     const root = doc.createElement("div");
@@ -2076,6 +2382,7 @@ describe("Harness Auth client bridge and unified UI", () => {
     c2.abort();
 
     // Case 3: Resumed login fails with activeLogin.error only (no top-level status.error).
+    // Notifies onAuthChanged so parent state clears any pending-login banner, without calling onLoginSuccess.
     writeHarnessAuthCachedStatus(doc, "local", "grok" as HarnessId, pendingStatus("resume-fail"));
     const onAuthChanged3 = vi.fn();
     const onLoginSuccess3 = vi.fn();
@@ -2108,7 +2415,12 @@ describe("Harness Auth client bridge and unified UI", () => {
     );
     root.append(p3.element);
     await p3.refresh(false);
-    expect(onAuthChanged3).not.toHaveBeenCalled();
+    expect(onAuthChanged3).toHaveBeenCalledTimes(1);
+    expect(onAuthChanged3).toHaveBeenCalledWith(
+      expect.objectContaining({
+        activeLogin: expect.objectContaining({ state: "failed" }),
+      }),
+    );
     expect(onLoginSuccess3).not.toHaveBeenCalled();
     expect(p3.element.querySelector('[role="alert"]')?.textContent).toBe(
       "Browser sign-in was denied",
@@ -2277,6 +2589,9 @@ describe("Harness Auth client bridge and unified UI", () => {
     let harnessAccountsListener: (() => void) | null = null;
 
     const harnessAuth = vi.fn((params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.harnessId !== ("antigravity" as HarnessId)) {
+        return Promise.reject(Object.assign(new Error("Auth unsupported"), { code: -32078 }));
+      }
       if (params.action === "status") {
         statusCalls += 1;
         return new Promise((resolve) => {
@@ -2431,5 +2746,465 @@ describe("Harness Auth client bridge and unified UI", () => {
     clearPausedAccountProbes(document);
     cleanup?.();
     controller.abort();
+  });
+
+  it("stops Escape propagation in nested Add Account dialog so outer Web Settings modal stays open", async () => {
+    clearAccountsPageSnapshot(document);
+    clearPausedAccountProbes(document);
+
+    const doc = makeDoc("nested-dialog-escape");
+    const content = doc.createElement("div");
+    doc.body.append(content);
+    const controller = new AbortController();
+
+    const outerEscapeListener = vi.fn((event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+    });
+    const outerHandledEscape = vi.fn();
+    const onOuterDocKeyDown = (event: KeyboardEvent): void => {
+      outerEscapeListener(event);
+      if (event.key === "Escape" && !event.defaultPrevented) {
+        outerHandledEscape();
+      }
+    };
+    doc.addEventListener("keydown", onOuterDocKeyDown);
+
+    const harnessAuth = vi.fn(async (): Promise<HarnessAuthStatus> => ({
+      harnessId: "claude-code" as HarnessId,
+      mode: "single-slot",
+      authenticated: false,
+      accounts: [],
+      methods: [{ id: "oauth", label: "Claude OAuth", primitive: "browser-oauth" }],
+    }));
+
+    const page = createAccountsSettingsPage(
+      rendererSettingsMessages("en"),
+      () => ({
+        listCodexAccounts: async () => ({
+          version: 2 as const,
+          accounts: [],
+          currentAccountId: null,
+          phase: "ready" as const,
+          revision: 1,
+          instanceId: "host-1",
+        }),
+        listHarnessAccounts: async () => ({ accounts: [] }),
+        harnessAuth,
+      }),
+      () => ({
+        snapshot: () => ({
+          adapter: { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+          hosts: [
+            {
+              hostId: "local",
+              active: true,
+              agents: [{ agent: "claude-code", availability: "ready" as const, error: null }],
+            },
+          ],
+        }),
+        refresh: async () => undefined,
+        subscribe: () => () => undefined,
+      }),
+    );
+
+    const cleanup = page.mount({
+      content,
+      signal: controller.signal,
+      runLatest: async (task, handlers) => {
+        try {
+          handlers.success(await task());
+        } catch (error) {
+          handlers.failure(error);
+        }
+      },
+    });
+
+    await vi.waitFor(() => {
+      const addBtn = content.querySelector<HTMLButtonElement>(
+        '[data-accounts-action="add-account"]',
+      );
+      expect(addBtn && !addBtn.hidden).toBe(true);
+    });
+
+    // 1. Picker step: pressing Escape in search input closes only the inner dialog.
+    const addBtn = content.querySelector<HTMLButtonElement>('[data-accounts-action="add-account"]');
+    addBtn!.click();
+    const pickerDialog = content.querySelector<HTMLDialogElement>(
+      'dialog[data-accounts-add-dialog="true"]',
+    );
+    expect(pickerDialog).toBeTruthy();
+    const searchInput = pickerDialog!.querySelector<HTMLInputElement>("input.accounts-cmd__input");
+    expect(searchInput).toBeTruthy();
+
+    const firstEscape = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    });
+    searchInput!.dispatchEvent(firstEscape);
+    expect(firstEscape.defaultPrevented).toBe(true);
+    expect(content.querySelector('dialog[data-accounts-add-dialog="true"]')).toBeNull();
+    expect(outerHandledEscape).not.toHaveBeenCalled();
+
+    // 2. Pressing Escape again once the nested dialog is gone reaches the outer modal listener.
+    const secondEscape = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    });
+    doc.body.dispatchEvent(secondEscape);
+    expect(outerHandledEscape).toHaveBeenCalledTimes(1);
+
+    // 3. Auth step: pressing Escape even when focus falls to document.body closes only the inner dialog.
+    addBtn!.click();
+    const row = content.querySelector<HTMLButtonElement>(
+      '[data-accounts-picker-harness="claude-code"]',
+    );
+    expect(row).toBeTruthy();
+    row!.click();
+    expect(
+      content.querySelector(
+        'dialog[data-accounts-add-dialog="true"][data-accounts-dialog-step="auth"]',
+      ),
+    ).toBeTruthy();
+
+    const authEscape = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    });
+    doc.body.dispatchEvent(authEscape);
+    expect(authEscape.defaultPrevented).toBe(true);
+    expect(content.querySelector('dialog[data-accounts-add-dialog="true"]')).toBeNull();
+    expect(outerHandledEscape).toHaveBeenCalledTimes(1);
+
+    doc.removeEventListener("keydown", onOuterDocKeyDown);
+    clearAccountsPageSnapshot(document);
+    clearPausedAccountProbes(document);
+    cleanup?.();
+    controller.abort();
+  });
+
+  it("clears the active-login banner when a resumed pending login transitions to failed during polling", async () => {
+    vi.useFakeTimers();
+    clearAccountsPageSnapshot(document);
+    clearPausedAccountProbes(document);
+
+    const content = document.createElement("div");
+    document.body.append(content);
+    const controller = new AbortController();
+
+    const waitingStatus: HarnessAuthStatus = {
+      harnessId: "claude-code" as HarnessId,
+      mode: "single-slot",
+      authenticated: false,
+      accounts: [],
+      methods: [{ id: "oauth", label: "Claude OAuth", primitive: "browser-oauth" }],
+      activeLogin: {
+        loginId: "pending-login-1",
+        methodId: "oauth",
+        primitive: "browser-oauth",
+        state: "waiting",
+        verificationUri: "https://example.com/oauth",
+      },
+    };
+    const failedStatus: HarnessAuthStatus = {
+      harnessId: "claude-code" as HarnessId,
+      mode: "single-slot",
+      authenticated: false,
+      accounts: [],
+      methods: [{ id: "oauth", label: "Claude OAuth", primitive: "browser-oauth" }],
+      activeLogin: {
+        loginId: "pending-login-1",
+        methodId: "oauth",
+        primitive: "browser-oauth",
+        state: "failed",
+        error: "OAuth session expired",
+      },
+    };
+
+    let loginStatusCalls = 0;
+    const harnessAuth = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.action === "loginStatus") {
+        loginStatusCalls += 1;
+        return loginStatusCalls === 1 ? waitingStatus : failedStatus;
+      }
+      return waitingStatus;
+    });
+
+    const page = createAccountsSettingsPage(
+      rendererSettingsMessages("zh-CN"),
+      () => ({
+        listCodexAccounts: async () => ({
+          version: 2 as const,
+          accounts: [],
+          currentAccountId: null,
+          phase: "ready" as const,
+          revision: 1,
+          instanceId: "host-1",
+        }),
+        listHarnessAccounts: async () => ({ accounts: [] }),
+        harnessAuth,
+      }),
+      () => ({
+        snapshot: () => ({
+          adapter: { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+          hosts: [
+            {
+              hostId: "local",
+              active: true,
+              agents: [{ agent: "claude-code", availability: "ready" as const, error: null }],
+            },
+          ],
+        }),
+        refresh: async () => undefined,
+        subscribe: () => () => undefined,
+      }),
+    );
+
+    const cleanup = page.mount({
+      content,
+      signal: controller.signal,
+      runLatest: async (task, handlers) => {
+        try {
+          handlers.success(await task());
+        } catch (error) {
+          handlers.failure(error);
+        }
+      },
+    });
+
+    await flushMicrotasks();
+    await flushMicrotasks();
+
+    const banner = content.querySelector<HTMLElement>(".settings-account-login-banner");
+    expect(banner?.hidden).toBe(false);
+
+    // Click Continue to resume the pending login dialog.
+    const continueBtn = banner!.querySelector<HTMLButtonElement>(
+      ".settings-account-banner-btn--primary",
+    );
+    expect(continueBtn).toBeTruthy();
+    continueBtn!.click();
+    await flushMicrotasks();
+    await flushMicrotasks();
+
+    expect(loginStatusCalls).toBe(1);
+    const dialog = content.querySelector<HTMLDialogElement>(
+      'dialog[data-accounts-add-dialog="true"]',
+    );
+    expect(dialog).toBeTruthy();
+
+    // Advance timer so pollLoginStatus receives activeLogin.state === "failed".
+    await vi.advanceTimersByTimeAsync(1_500);
+    await flushMicrotasks();
+
+    expect(loginStatusCalls).toBe(2);
+    // Dialog remains open displaying the failure alert (onLoginSuccess was not called).
+    expect(content.querySelector('dialog[data-accounts-add-dialog="true"]')).toBe(dialog);
+    expect(dialog!.querySelector('[role="alert"]')?.textContent).toBe("OAuth session expired");
+
+    // Closing the dialog must NOT resurface the stale pending-login banner.
+    const closeBtn = dialog!.querySelector<HTMLButtonElement>(".accounts-cmd__close");
+    expect(closeBtn).toBeTruthy();
+    closeBtn!.click();
+
+    expect(content.querySelector('dialog[data-accounts-add-dialog="true"]')).toBeNull();
+    expect(banner?.hidden).toBe(true);
+    expect(
+      readHarnessAuthCachedStatus(document, "local", "claude-code" as HarnessId)?.activeLogin
+        ?.state,
+    ).toBe("failed");
+
+    content.remove();
+    clearAccountsPageSnapshot(document);
+    clearPausedAccountProbes(document);
+    cleanup?.();
+    controller.abort();
+  });
+
+  it("mountHarnessAuthPanel renders localized -32089 external conflict confirmation and retries with force: true", async () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const controller = new AbortController();
+    const initialStatus: HarnessAuthStatus = {
+      harnessId: "antigravity" as HarnessId,
+      mode: "single-slot",
+      authenticated: true,
+      activeAccountId: "ag-1",
+      accounts: [
+        { id: "ag-1", label: "a@example.com", authKind: "oauth", active: true, switchable: true },
+        { id: "ag-2", label: "b@example.com", authKind: "oauth", active: false, switchable: true },
+      ],
+      methods: [{ id: "agy-oauth", label: "Google OAuth", primitive: "browser-oauth" }],
+    };
+    const harnessAuth = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.action === "status") return initialStatus;
+      if (params.action === "switchAccount" && !params.force) {
+        throw Object.assign(new Error("External IDE writer active"), { code: -32089 });
+      }
+      return {
+        ...initialStatus,
+        activeAccountId: "ag-2",
+        accounts: initialStatus.accounts.map((a) => ({ ...a, active: a.id === "ag-2" })),
+      };
+    });
+
+    writeHarnessAuthCachedStatus(document, "local", "antigravity" as HarnessId, null, false);
+    const panel = mountHarnessAuthPanel(
+      root,
+      controller.signal,
+      () => ({ harnessAuth }),
+      rendererSettingsMessages("zh-CN").harnessAuth,
+      {
+        harnessId: "antigravity" as HarnessId,
+        harnessName: "Antigravity CLI",
+      },
+    );
+    root.append(panel.element);
+    await panel.refresh(true);
+    await flushMicrotasks();
+
+    const switchBtn = panel.element.querySelector<HTMLButtonElement>(
+      '[data-harness-auth-action="switch"]',
+    );
+    expect(switchBtn).toBeTruthy();
+    switchBtn!.click();
+    await flushMicrotasks();
+
+    const conflictBox = panel.element.querySelector<HTMLElement>(
+      '[data-harness-auth-conflict="switchAccount"]',
+    );
+    expect(conflictBox?.textContent).toContain("检测到外部 Antigravity CLI 客户端正在活动");
+    const forceBtn = conflictBox?.querySelector<HTMLButtonElement>(
+      '[data-harness-auth-action="force-confirm"]',
+    );
+    expect(forceBtn?.textContent).toBe("仍要切换");
+    forceBtn!.click();
+    await flushMicrotasks();
+
+    expect(harnessAuth).toHaveBeenCalledWith({
+      harnessId: "antigravity",
+      action: "switchAccount",
+      accountId: "ag-2",
+      force: true,
+    });
+    expect(panel.element.querySelector("[data-harness-auth-conflict]")).toBeNull();
+
+    panel.dispose();
+    controller.abort();
+    root.remove();
+  });
+
+  it("mountHarnessAuthPanel clears pendingForceMutation on method tab switch, close add-account form, refresh, openAddAccountFlow, and dispose", async () => {
+    const doc = makeDoc("conflict-clear-paths");
+    const root = doc.createElement("div");
+    doc.body.append(root);
+    const controller = new AbortController();
+
+    const baseStatus: HarnessAuthStatus = {
+      harnessId: "kiro-cli" as HarnessId,
+      mode: "single-slot",
+      authenticated: true,
+      activeAccountId: "slot-1",
+      accounts: [
+        { id: "slot-1", label: "Kiro 1", authKind: "device-code", active: true, switchable: false },
+        { id: "slot-2", label: "Kiro 2", authKind: "device-code", active: false, switchable: true },
+      ],
+      methods: [
+        {
+          id: "kiro-api-key",
+          label: "API Key",
+          primitive: "secret-form",
+          supportsAddSlot: true,
+          fields: [{ id: "apiKey", label: "API Key", type: "secret", required: true }],
+        },
+        {
+          id: "kiro-device",
+          label: "Device Login",
+          primitive: "device-code",
+          supportsAddSlot: true,
+        },
+      ],
+    };
+
+    const harnessAuth = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.action === "status") return baseStatus;
+      if (!params.force) {
+        throw Object.assign(new Error("External Kiro WAL active"), { code: -32089 });
+      }
+      return baseStatus;
+    });
+
+    const panel = mountHarnessAuthPanel(
+      root,
+      controller.signal,
+      () => ({ harnessAuth }),
+      rendererSettingsMessages("zh-CN").harnessAuth,
+      { harnessId: "kiro-cli" as HarnessId, harnessName: "Kiro CLI" },
+    );
+    root.append(panel.element);
+    await panel.refresh(true);
+    await flushMicrotasks();
+
+    const triggerSecretFormConflict = async (): Promise<void> => {
+      const apiKeyInput = panel.element.querySelector<HTMLInputElement>(
+        'input[data-harness-auth-field="apiKey"]',
+      );
+      expect(apiKeyInput).toBeTruthy();
+      apiKeyInput!.value = "ksk_super_secret_should_be_cleared";
+      const form = panel.element.querySelector<HTMLFormElement>(
+        'form[data-harness-auth-method="kiro-api-key"]',
+      )!;
+      form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+      await flushMicrotasks();
+      expect(panel.element.querySelector('[data-harness-auth-conflict="loginStart"]')).toBeTruthy();
+    };
+
+    // 1. Open add-account form -> trigger secret-form conflict -> switching method tab clears it.
+    panel.element
+      .querySelector<HTMLButtonElement>('[data-harness-auth-action="add-account"]')!
+      .click();
+    await triggerSecretFormConflict();
+    panel.element
+      .querySelector<HTMLButtonElement>('[data-harness-auth-method-tab="kiro-device"]')!
+      .click();
+    expect(panel.element.querySelector("[data-harness-auth-conflict]")).toBeNull();
+
+    // 2. Switch back to secret-form -> trigger conflict -> closing add-account form clears it.
+    panel.element
+      .querySelector<HTMLButtonElement>('[data-harness-auth-method-tab="kiro-api-key"]')!
+      .click();
+    await triggerSecretFormConflict();
+    panel.element
+      .querySelector<HTMLButtonElement>('[data-harness-auth-action="close-add-account"]')!
+      .click();
+    expect(panel.element.querySelector("[data-harness-auth-conflict]")).toBeNull();
+
+    // 3. Trigger switch conflict -> opening add-account flow clears it.
+    panel.element.querySelector<HTMLButtonElement>('[data-harness-auth-action="switch"]')!.click();
+    await flushMicrotasks();
+    expect(
+      panel.element.querySelector('[data-harness-auth-conflict="switchAccount"]'),
+    ).toBeTruthy();
+    panel.element
+      .querySelector<HTMLButtonElement>('[data-harness-auth-action="add-account"]')!
+      .click();
+    expect(panel.element.querySelector("[data-harness-auth-conflict]")).toBeNull();
+
+    // 4. Trigger conflict inside add-account form -> refresh() clears it even when status is unchanged.
+    await triggerSecretFormConflict();
+    await panel.refresh(true);
+    await flushMicrotasks();
+    expect(panel.element.querySelector("[data-harness-auth-conflict]")).toBeNull();
+
+    // 5. Trigger conflict -> dispose() clears pendingForceMutation cleanly.
+    await triggerSecretFormConflict();
+    panel.dispose();
+    panel.render();
+    expect(panel.element.querySelector("[data-harness-auth-conflict]")).toBeNull();
+
+    controller.abort();
+    root.remove();
   });
 });

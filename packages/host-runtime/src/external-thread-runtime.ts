@@ -710,7 +710,7 @@ export class ExternalThreadRuntime {
     const cancelGraceMs = 1_500;
     const results = await Promise.allSettled(
       targets.map(async (thread) => {
-        const activeTurnId = thread.activeTurnId;
+        const activeTurnId = thread.activeTurnId ?? thread.admittingTurnId;
         if (activeTurnId !== null) {
           interruptedTurnCount += 1;
           onInterruptTurn?.(thread.id, activeTurnId);

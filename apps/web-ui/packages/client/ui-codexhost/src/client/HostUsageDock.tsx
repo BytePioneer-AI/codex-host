@@ -32,6 +32,7 @@ import { HostRpcError, opsStripApi } from "./api.ts";
 import {
   getLiveQuotaEntry,
   publishSessionLiveQuota,
+  readOrbLiveQuotaCredits,
   subscribeLiveQuota,
 } from "./live-quota-store.ts";
 import type { HostAccountCredits, HostThreadUsage } from "./usage.ts";
@@ -670,8 +671,8 @@ export function HostUsageDock({ useProjection, t }: HostUsageDockProps) {
   const projectedAccount = projection?.accountCredits;
   const harnessId = harness?.id;
   const harnessName = harness?.name;
-  const [orbSyncedAccount, setOrbSyncedAccount] = useState<HostAccountCredits | undefined>(
-    undefined,
+  const [orbSyncedAccount, setOrbSyncedAccount] = useState<HostAccountCredits | undefined>(() =>
+    projectedAccount === undefined ? readOrbLiveQuotaCredits(harnessId) : undefined,
   );
   const [redeemedAccount, setRedeemedAccount] = useState<HostAccountCredits | undefined>(undefined);
   const [resetPhase, setResetPhase] = useState<ResetRedeemPhase>("idle");
@@ -679,14 +680,22 @@ export function HostUsageDock({ useProjection, t }: HostUsageDockProps) {
   const resetKeyRef = useRef<string | null>(null);
   const resetAbortRef = useRef<AbortController | null>(null);
   const refreshAbortRef = useRef<AbortController | null>(null);
+  const lastSessionHarnessRef = useRef<string | undefined>(harnessId);
   const lastSessionSeqRef = useRef(0);
 
   // Publish live session quota changes into the shared store so the floating orb updates in lockstep.
   useEffect(() => {
-    setOrbSyncedAccount(undefined);
+    if (lastSessionHarnessRef.current !== harnessId) {
+      lastSessionHarnessRef.current = harnessId;
+      lastSessionSeqRef.current = 0;
+    }
     setRedeemedAccount(undefined);
-    if (!harnessId) return;
+    if (!harnessId) {
+      setOrbSyncedAccount(undefined);
+      return;
+    }
     if (projectedAccount !== undefined) {
+      setOrbSyncedAccount(undefined);
       publishSessionLiveQuota({
         harnessId,
         ...(harnessName ? { harnessName } : {}),
@@ -698,12 +707,15 @@ export function HostUsageDock({ useProjection, t }: HostUsageDockProps) {
       usage !== null &&
       (usage.planFiveHourUsedPercent !== undefined || usage.planSevenDayUsedPercent !== undefined)
     ) {
+      setOrbSyncedAccount(undefined);
       publishSessionLiveQuota({
         harnessId,
         ...(harnessName ? { harnessName } : {}),
         fallbackUsage: usage,
       });
       lastSessionSeqRef.current = getLiveQuotaEntry(harnessId)?.seq ?? lastSessionSeqRef.current;
+    } else {
+      setOrbSyncedAccount(readOrbLiveQuotaCredits(harnessId));
     }
   }, [harnessId, harnessName, projectedAccount, usage]);
 

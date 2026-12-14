@@ -16,7 +16,13 @@ import {
 
 import { createHostUpdateCoordinator } from "../src/update-coordinator.js";
 
-const discovery = vi.hoisted(() => ({ cli: vi.fn(), http: vi.fn() }));
+const discovery = vi.hoisted(() => ({
+  cli: vi.fn(),
+  http: vi.fn(),
+  cnb: vi.fn(async (): Promise<CodexhostLatestRelease> => {
+    throw new Error("CNB mirror unavailable in default mock");
+  }),
+}));
 // The user's npm and its registry are external: every npm release is installable by default.
 const npmRegistry = vi.hoisted(() => ({
   installable: vi.fn(async (): Promise<boolean> => true),
@@ -33,6 +39,7 @@ vi.mock("@codexhost/update-manager", async (importOriginal) => {
     ...original,
     fetchLatestGitHubReleaseWithGitHubCli: discovery.cli,
     fetchLatestGitHubRelease: discovery.http,
+    fetchLatestCnbRelease: discovery.cnb,
     createNpmReleaseAvailability: () => ({ installable: npmRegistry.installable }),
     fetchLatestNpmRelease: npmRegistry.latest,
     createBackgroundUpdateManager: (
@@ -273,6 +280,169 @@ describe("Host update coordinator", () => {
     );
   });
 
+  it("discovers updates purely via CNB mirror when GitHub CLI and API are unreachable", async () => {
+    const fixture = await macFixture();
+    const bytes = Buffer.from("cnb-dmg-bytes");
+    discovery.cli.mockResolvedValue(null);
+    discovery.http.mockRejectedValue(new Error("ECONNREFUSED api.github.com"));
+    discovery.cnb.mockResolvedValueOnce({
+      version: "1.2.3",
+      tagName: "v1.2.3",
+      publishedAt: "2026-12-13T00:00:00.000Z",
+      releaseNotes: "CNB Release 1.2.3",
+      releaseNotesUrl: "https://github.com/BytePioneer-AI/codex-host/releases/tag/v1.2.3",
+      assets: [
+        {
+          name: "codexhost-1.2.3-macos-arm64.dmg",
+          size: bytes.length,
+          digest: `sha256:${digest(bytes)}`,
+          downloadUrl:
+            "https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v1.2.3/codexhost-1.2.3-macos-arm64.dmg",
+          alternateDownloadUrls: [
+            "https://github.com/BytePioneer-AI/codex-host/releases/download/v1.2.3/codexhost-1.2.3-macos-arm64.dmg",
+          ],
+        },
+      ],
+    });
+    const coordinator = createHostUpdateCoordinator({
+      ...fixture,
+      platform: "darwin",
+      architecture: "arm64",
+    });
+    const result = await coordinator.check();
+    expect(updateCheckResultSchema.parse(result)).toMatchObject({
+      currentVersion: "1.2.2",
+      installation: "macos-dmg",
+      latestVersion: "1.2.3",
+      updateAvailable: true,
+      installationAvailable: true,
+      releaseNotes: "CNB Release 1.2.3",
+      error: null,
+    });
+  });
+
+  it("uses candidate.version as freshness baseline in start() so lagging CNB does not mark candidate stale", async () => {
+    const fixture = await npmFixture();
+    // Installed = 1.2.2, CNB = 1.2.5 (lagging), GitHub = 1.3.0 (newest).
+    discovery.cli.mockResolvedValue(null);
+    discovery.http.mockResolvedValueOnce(release("1.3.0"));
+    discovery.cnb.mockRejectedValueOnce(new Error("CNB temporarily unavailable"));
+
+    const coordinator = createHostUpdateCoordinator({
+      ...fixture,
+      platform: "darwin",
+      architecture: "arm64",
+    });
+
+    const checked = await coordinator.check();
+    expect(checked).toMatchObject({
+      currentVersion: "1.2.2",
+      latestVersion: "1.3.0",
+      updateAvailable: true,
+      installationAvailable: true,
+    });
+
+    // During start(), CNB responds immediately with 1.2.5 (> installed 1.2.2, < candidate 1.3.0)
+    // while GitHub responds slightly slower with 1.3.0.
+    discovery.cnb.mockResolvedValueOnce(release("1.2.5"));
+    discovery.http.mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      return release("1.3.0");
+    });
+
+    const started = await coordinator.start();
+    expect(started.status).toMatchObject({
+      version: "1.3.0",
+      installation: "npm",
+    });
+    await vi.waitFor(async () => {
+      expect((await coordinator.status()).status?.phase).toBe("prepared");
+    });
+  });
+
+  it("converges check() and start() symmetrically even when GitHub returns an older version faster than CNB", async () => {
+    const fixture = await npmFixture();
+    // Installed = 1.2.2, GitHub = 1.2.2 (faster), CNB = 1.3.0 (slightly slower).
+    discovery.cli.mockResolvedValue(null);
+    discovery.http.mockResolvedValueOnce(release("1.2.2")).mockResolvedValueOnce(release("1.2.2"));
+    const slowCnb = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      return release("1.3.0");
+    };
+    discovery.cnb.mockImplementationOnce(slowCnb).mockImplementationOnce(slowCnb);
+
+    const coordinator = createHostUpdateCoordinator({
+      ...fixture,
+      platform: "darwin",
+      architecture: "arm64",
+    });
+
+    await expect(coordinator.check()).resolves.toMatchObject({
+      currentVersion: "1.2.2",
+      latestVersion: "1.3.0",
+      updateAvailable: true,
+      installationAvailable: true,
+    });
+
+    const started = await coordinator.start();
+    expect(started.status).toMatchObject({
+      version: "1.3.0",
+      installation: "npm",
+    });
+    await vi.waitFor(async () => {
+      expect((await coordinator.status()).status?.phase).toBe("prepared");
+    });
+  });
+
+  it("does not fall back to npm dist-tags.latest when CNB returns a formal release equal to the installed version", async () => {
+    const fixture = await npmFixture();
+    discovery.cli.mockResolvedValue(null);
+    discovery.http.mockRejectedValue(
+      new Error("GitHub latest Release request failed with HTTP 403"),
+    );
+    discovery.cnb.mockResolvedValueOnce(release("1.2.2"));
+    npmRegistry.latest.mockImplementationOnce((nodePath, npmCliPath) =>
+      npmRegistry.realLatest!(nodePath, npmCliPath, async () => ({
+        code: 0,
+        stdout: "1.3.0\n",
+        stderr: "",
+      })),
+    );
+    try {
+      const coordinator = createHostUpdateCoordinator({
+        ...fixture,
+        platform: "darwin",
+        architecture: "arm64",
+      });
+      const result = await coordinator.check();
+      expect(updateCheckResultSchema.parse(result)).toMatchObject({
+        currentVersion: "1.2.2",
+        installation: "npm",
+        latestVersion: "1.2.2",
+        updateAvailable: false,
+        installationAvailable: false,
+        error: null,
+      });
+      expect(npmRegistry.latest).not.toHaveBeenCalled();
+
+      // When BOTH GitHub and CNB fail, npm fallback still resolves the release.
+      discovery.cnb.mockRejectedValueOnce(new Error("CNB unavailable"));
+      const fallbackResult = await coordinator.check();
+      expect(updateCheckResultSchema.parse(fallbackResult)).toMatchObject({
+        currentVersion: "1.2.2",
+        installation: "npm",
+        latestVersion: "1.3.0",
+        updateAvailable: true,
+        installationAvailable: true,
+        error: null,
+      });
+      expect(npmRegistry.latest).toHaveBeenCalledOnce();
+    } finally {
+      npmRegistry.latest.mockReset();
+      npmRegistry.latest.mockResolvedValue(null);
+    }
+  });
+
   it("does not fall back to the npm registry for native installations", async () => {
     const fixture = await macFixture();
     discovery.cli.mockResolvedValue(null);
@@ -310,6 +480,50 @@ describe("Host update coordinator", () => {
       error: expect.any(String),
     });
     expect(discovery.http).not.toHaveBeenCalled();
+  });
+
+  it("coalesces concurrent check() calls into a single in-flight discovery and respects shared abort signals", async () => {
+    const fixture = await npmFixture();
+    const firstGate = Promise.withResolvers<CodexhostLatestRelease | null>();
+    let cliSignal: AbortSignal | undefined;
+    discovery.cli
+      .mockImplementationOnce(async ({ signal }: { signal: AbortSignal }) => {
+        cliSignal = signal;
+        return firstGate.promise;
+      })
+      .mockResolvedValueOnce(release("1.2.4"));
+
+    const coordinator = createHostUpdateCoordinator({
+      ...fixture,
+      platform: "darwin",
+      architecture: "arm64",
+    });
+
+    const abortedCaller = new AbortController();
+    const pending = [
+      coordinator.check(abortedCaller.signal),
+      coordinator.check(),
+      coordinator.check(),
+    ];
+    await vi.waitFor(() => expect(discovery.cli).toHaveBeenCalledTimes(1));
+
+    // Aborting one caller must not abort the shared flight while other callers are waiting.
+    abortedCaller.abort();
+    expect(cliSignal?.aborted).toBe(false);
+
+    firstGate.resolve(release("1.2.3"));
+    const results = await Promise.all(pending);
+    expect(discovery.cli).toHaveBeenCalledTimes(1);
+    for (const result of results) {
+      expect(result).toMatchObject({ latestVersion: "1.2.3", error: null });
+    }
+
+    // After the in-flight check settles, a subsequent check triggers a fresh discovery.
+    await expect(coordinator.check()).resolves.toMatchObject({
+      latestVersion: "1.2.4",
+      error: null,
+    });
+    expect(discovery.cli).toHaveBeenCalledTimes(2);
   });
 
   it("hands a macOS update to Launcher without starting the Helper", async () => {
@@ -481,9 +695,13 @@ describe("Host update coordinator", () => {
       "request-v1.json",
     );
     await vi.waitFor(async () => expect(await readFile(requestPath, "utf8")).not.toEqual(""));
-    await expect(coordinator.status()).resolves.toMatchObject({
-      status: { phase: "prepared", version: "1.2.3", installation: "macos-dmg" },
-    });
+    await vi.waitFor(async () =>
+      expect((await coordinator.status()).status).toMatchObject({
+        phase: "prepared",
+        version: "1.2.3",
+        installation: "macos-dmg",
+      }),
+    );
     expect(spawnUpdater).not.toHaveBeenCalled();
   });
 

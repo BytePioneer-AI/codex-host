@@ -48,7 +48,12 @@ function makeJwtWithEmail(email: string): string {
 
 interface MockKeyring {
   items: Map<string, string>;
-  writeCalls: Array<{ command: string; args: readonly string[]; stdin?: string }>;
+  writeCalls: Array<{
+    command: string;
+    args: readonly string[];
+    stdin?: string;
+    service?: string;
+  }>;
   forcedReadErrorCode?: number;
   tamperReadAfterNextLiveWrite?: () => string;
   runner: AntigravityProcessRunner;
@@ -56,7 +61,12 @@ interface MockKeyring {
 
 function createMockMacKeyring(): MockKeyring {
   const items = new Map<string, string>();
-  const writeCalls: Array<{ command: string; args: readonly string[]; stdin?: string }> = [];
+  const writeCalls: Array<{
+    command: string;
+    args: readonly string[];
+    stdin?: string;
+    service?: string;
+  }> = [];
   let armedTamper: (() => string) | undefined;
 
   const state: MockKeyring = {
@@ -89,15 +99,17 @@ function createMockMacKeyring(): MockKeyring {
         return { exitCode: 0, stdout: `${value}\n`, stderr: "" };
       }
       if (command === "/usr/bin/security" && args[0] === "-i") {
-        writeCalls.push({
-          command,
-          args,
-          ...(options.stdin !== undefined ? { stdin: options.stdin } : {}),
-        });
         const line = (options.stdin ?? "").trim();
         const match = /^add-generic-password -U -s '([^']+)' -a '([^']+)' -w '([^']+)'$/u.exec(
           line,
         );
+        const matchedService = match?.[1];
+        writeCalls.push({
+          command,
+          args,
+          ...(options.stdin !== undefined ? { stdin: options.stdin } : {}),
+          ...(matchedService !== undefined ? { service: matchedService } : {}),
+        });
         if (!match) {
           return { exitCode: 1, stdout: "", stderr: "security: syntax error" };
         }
@@ -359,16 +371,31 @@ describe("AntigravityAuthController 6-step switch & zero-PTY login", () => {
     keyring.items.set(liveKey, encodeGoKeyringBase64(payloadA));
     await controller.handle({ harnessId: agyId, action: "status" });
 
-    // Guard 1: Active Turn blocks switch
+    // Guard 1 (Plan A): Switching while a Turn is active closes sessions and succeeds cleanly,
+    // and recent non-empty WAL files in shared ~/.gemini/antigravity-cli/conversations (own
+    // `agy acp` multi-DB / subagent / residual WALs) never false-positive trigger -32089.
+    const cliWalDir = path.join(home, ".gemini", "antigravity-cli", "conversations");
+    await mkdir(cliWalDir, { recursive: true });
+    await writeFile(path.join(cliWalDir, "subagent-1.db-wal"), Buffer.from("own-cli-wal-1"));
+    await writeFile(path.join(cliWalDir, "historical-2.db-wal"), Buffer.from("own-cli-wal-2"));
     hasActiveTurn = true;
-    await expect(
-      controller.handle({ harnessId: agyId, action: "switchAccount", accountId: slotBId }),
-    ).rejects.toThrow(/Turn is running/iu);
-    expect(closeIdleSessions).not.toHaveBeenCalled();
+    const switchedDuringTurn = await controller.handle({
+      harnessId: agyId,
+      action: "switchAccount",
+      accountId: slotBId,
+    });
+    expect(switchedDuringTurn.activeAccountId).toBe(slotBId);
+    expect(closeIdleSessions).toHaveBeenCalledTimes(1);
     hasActiveTurn = false;
+    await controller.handle({
+      harnessId: agyId,
+      action: "switchAccount",
+      accountId: slotAId,
+    });
+    closeIdleSessions.mockClear();
 
-    // Guard 2: Active non-empty external WAL blocks switch with conflict code -32089,
-    // while force: true explicitly overrides it.
+    // Guard 2: Active non-empty external IDE WAL (~/.gemini/antigravity/conversations) still blocks
+    // switch with conflict code -32089, while force: true explicitly overrides it.
     const walDir = path.join(home, ".gemini", "antigravity", "conversations");
     await mkdir(walDir, { recursive: true });
     const walPath = path.join(walDir, "external.db-wal");
@@ -597,28 +624,45 @@ describe("AntigravityAuthController 6-step switch & zero-PTY login", () => {
         payload.id_token_email === "unified-b@example.com" ? "Google AI Pro" : "Google AI Ultra",
     }));
 
+    const closeIdleSessions = vi.fn(async () => undefined);
+    const onAuthChanged = vi.fn();
+    let capturedIsolatedHome: string | undefined;
+    let capturedEnv: NodeJS.ProcessEnv | undefined;
+
     const controller = new AntigravityAuthController({
       environment: { HOME: home },
       authSlotsDir: slotsDir,
-      hasActiveTurn: () => false,
-      closeIdleSessions: async () => undefined,
-      onAuthChanged: () => undefined,
+      hasActiveTurn: () => true,
+      closeIdleSessions,
+      onAuthChanged,
       dependencies: {
         storage: { platform: "darwin", homeDirectory: home, runCommand: keyring.runner },
         resolveExecutable: () => "/fake/agy",
         inspectSlotQuota,
         initialUrlWaitMs: 500,
         submitSettleWaitMs: 500,
-        spawnLoginProcess: (_exec, args) => {
+        spawnLoginProcess: (_exec, args, opts) => {
           expect(args).toEqual(["login", "--no-browser"]);
+          capturedEnv = opts.env;
+          capturedIsolatedHome = opts.env.HOME;
           const child = new FakeChildProcess();
           let buf = "";
           child.stdin.setEncoding("utf8");
           child.stdin.on("data", (chunk: string) => {
             buf += chunk;
             if (buf.includes("code-b\n")) {
-              keyring.items.set(unifiedLiveKey, encodeGoKeyringBase64(payloadB));
-              child.finish(0);
+              const targetHome = opts.env.HOME!;
+              void (async () => {
+                const geminiDir = path.join(targetHome, ".gemini");
+                const cliDir = path.join(geminiDir, "antigravity-cli");
+                await mkdir(cliDir, { recursive: true });
+                await writeFile(path.join(geminiDir, "antigravity-unified-session"), "");
+                await writeFile(
+                  path.join(cliDir, "antigravity-oauth-token-unified"),
+                  JSON.stringify(payloadB),
+                );
+                child.finish(0);
+              })();
             }
           });
           setImmediate(() => {
@@ -637,6 +681,16 @@ describe("AntigravityAuthController 6-step switch & zero-PTY login", () => {
     expect(initial.accounts[0]!.email).toBe("unified-a@example.com");
     const slotAId = initial.accounts[0]!.id;
 
+    // Even with an active turn and an external IDE WAL, adding a standby slot runs in an isolated
+    // temp HOME with SSH_CONNECTION and never closes sessions or touches live Keyring.
+    const ideWalDir = path.join(home, ".gemini", "antigravity", "conversations");
+    await mkdir(ideWalDir, { recursive: true });
+    const ideWalPath = path.join(ideWalDir, "ide-active.db-wal");
+    await writeFile(ideWalPath, Buffer.from("ide-wal"));
+    const liveWritesBeforeAdd = keyring.writeCalls.filter(
+      (call) => call.service === ANTIGRAVITY_KEYRING_SERVICE,
+    ).length;
+
     const started = await controller.handle({
       harnessId: agyId,
       action: "loginStart",
@@ -644,21 +698,58 @@ describe("AntigravityAuthController 6-step switch & zero-PTY login", () => {
       addAsNewSlot: true,
     });
     expect(started.activeLogin?.state).toBe("waiting");
+    expect(capturedIsolatedHome).toBeDefined();
+    expect(capturedIsolatedHome).not.toBe(home);
+    expect(capturedEnv?.SSH_CONNECTION).toBe("127.0.0.1 0 127.0.0.1 0");
+    expect(closeIdleSessions).not.toHaveBeenCalled();
+
+    // Cancelling an isolated standby login must clean up temp HOME and NEVER write live Keyring.
+    const cancelledTempHome = capturedIsolatedHome!;
+    await controller.handle({
+      harnessId: agyId,
+      action: "loginCancel",
+      loginId: started.activeLogin!.loginId,
+    });
+    expect(
+      keyring.writeCalls.filter((call) => call.service === ANTIGRAVITY_KEYRING_SERVICE),
+    ).toHaveLength(liveWritesBeforeAdd);
+    await expect(stat(cancelledTempHome)).rejects.toThrow();
+
+    // Start again and complete isolated standby login.
+    const startedAgain = await controller.handle({
+      harnessId: agyId,
+      action: "loginStart",
+      methodId: ANTIGRAVITY_OAUTH_METHOD_ID,
+      addAsNewSlot: true,
+    });
+    expect(startedAgain.activeLogin?.state).toBe("waiting");
 
     const afterAdd = await controller.handle({
       harnessId: agyId,
       action: "loginSubmit",
-      loginId: started.activeLogin!.loginId,
+      loginId: startedAgain.activeLogin!.loginId,
       input: "code-b",
     });
     expect(afterAdd.accounts).toHaveLength(2);
-    // addAsNewSlot keeps Account A active, restores A to live Keyring, and captures standby B's structured quota snapshot
+    // addAsNewSlot keeps Account A active, never writes live Keyring, cleans up isolated temp HOME,
+    // and captures standby B's structured quota snapshot.
     expect(afterAdd.activeAccountId).toBe(slotAId);
     expect(afterAdd.accounts.find((a) => a.active)?.email).toBe("unified-a@example.com");
+    expect(
+      keyring.writeCalls.filter((call) => call.service === ANTIGRAVITY_KEYRING_SERVICE),
+    ).toHaveLength(liveWritesBeforeAdd);
+    expect(onAuthChanged).not.toHaveBeenCalled();
+    await expect(stat(capturedIsolatedHome!)).rejects.toThrow();
+    await rm(ideWalPath, { force: true });
     const slotB = afterAdd.accounts.find((a) => a.email === "unified-b@example.com")!;
-    expect(slotB.cachedCredits?.usedPercent).toBe(25);
-    expect(slotB.cachedQuotaUpdatedAt).toBe("2026-12-12T16:30:00.000Z");
-    expect(slotB.plan).toBe("Google AI Pro");
+    expect(afterAdd.activeLogin?.state).toBe("succeeded");
+    await vi.waitFor(async () => {
+      const latest = await controller.handle({ harnessId: agyId, action: "status" });
+      const hydratedB = latest.accounts.find((a) => a.id === slotB.id);
+      expect(hydratedB?.cachedCredits?.usedPercent).toBe(25);
+      expect(hydratedB?.cachedQuotaUpdatedAt).toBe("2026-12-12T16:30:00.000Z");
+      expect(hydratedB?.plan).toBe("Google AI Pro");
+    });
     expect(formatAntigravityTierPlan({ id: "g1-ultra-tier", name: "Google AI Ultra" })).toBe(
       "Ultra 20x",
     );
@@ -1201,6 +1292,46 @@ describe("AntigravityAuthController 6-step switch & zero-PTY login", () => {
       await expect(
         controller.preflightMutation({ harnessId: agyId, action: "logout" }),
       ).rejects.toMatchObject({ code: -32089 });
+      await expect(
+        controller.preflightMutation({ harnessId: agyId, action: "logout", accountId: slotAId }),
+      ).rejects.toMatchObject({ code: -32089 });
+      await expect(
+        controller.preflightMutation({
+          harnessId: agyId,
+          action: "loginStart",
+          methodId: ANTIGRAVITY_OAUTH_METHOD_ID,
+        }),
+      ).rejects.toMatchObject({ code: -32089 });
+      await expect(
+        controller.preflightMutation({
+          harnessId: agyId,
+          action: "loginStart",
+          methodId: ANTIGRAVITY_OAUTH_METHOD_ID,
+          addAsNewSlot: true,
+        }),
+      ).resolves.toEqual({ mutatesLiveCredential: false });
+
+      // When live Keyring is empty despite stale index.activeSlotId, addAsNewSlot falls back to
+      // mutating live Keyring and must surface external WAL conflicts (-32089) unless forced.
+      keyring.items.delete(liveKey);
+      await expect(
+        controller.preflightMutation({
+          harnessId: agyId,
+          action: "loginStart",
+          methodId: ANTIGRAVITY_OAUTH_METHOD_ID,
+          addAsNewSlot: true,
+        }),
+      ).rejects.toMatchObject({ code: -32089 });
+      await expect(
+        controller.preflightMutation({
+          harnessId: agyId,
+          action: "loginStart",
+          methodId: ANTIGRAVITY_OAUTH_METHOD_ID,
+          addAsNewSlot: true,
+          force: true,
+        }),
+      ).resolves.toEqual({ mutatesLiveCredential: true });
+      keyring.items.set(liveKey, encodeGoKeyringBase64(payloadA));
 
       // force: true overrides external WAL conflict; standby slot logout & no-op switch are allowed.
       await expect(
@@ -1316,6 +1447,337 @@ describe("AntigravityAuthController 6-step switch & zero-PTY login", () => {
         true,
       );
       expect(decodeAntigravityKeyringPayload(keyring.items.get(liveKey)!)).toEqual(payloadB);
+    } finally {
+      await controller.dispose();
+    }
+  });
+
+  it("writes live Keyring and authenticates when addAsNewSlot login runs with stale activeSlotId but empty live Keyring", async () => {
+    const home = await makeTempDir("cx-agy-stale-active-");
+    const slotsDir = await makeTempDir("cx-agy-stale-active-slots-");
+    const keyring = createMockMacKeyring();
+    const liveKey = `${ANTIGRAVITY_KEYRING_SERVICE}\0${ANTIGRAVITY_KEYRING_ACCOUNT}`;
+    const payloadA: AntigravityOAuthTokenPayload = {
+      id_token_email: "alice@example.com",
+      token: { access_token: "acc-a", refresh_token: "ref-a" },
+    };
+    const payloadB: AntigravityOAuthTokenPayload = {
+      id_token_email: "bob@example.com",
+      token: { access_token: "acc-b", refresh_token: "ref-b" },
+    };
+    keyring.items.set(liveKey, encodeGoKeyringBase64(payloadA));
+
+    let spawnedChild: FakeChildProcess | undefined;
+    let spawnedEnv: NodeJS.ProcessEnv | undefined;
+    let authChangedCount = 0;
+
+    const controller = new AntigravityAuthController({
+      environment: { HOME: home },
+      authSlotsDir: slotsDir,
+      hasActiveTurn: () => false,
+      closeIdleSessions: async () => undefined,
+      onAuthChanged: () => {
+        authChangedCount += 1;
+      },
+      dependencies: {
+        storage: { platform: "darwin", homeDirectory: home, runCommand: keyring.runner },
+        resolveExecutable: () => "/fake/agy",
+        initialUrlWaitMs: 50,
+        submitSettleWaitMs: 200,
+        spawnLoginProcess: (_exec, _args, options) => {
+          spawnedEnv = options.env;
+          spawnedChild = new FakeChildProcess();
+          setImmediate(() => {
+            spawnedChild?.stdout.write(
+              "Open https://accounts.google.com/o/oauth2/auth?client_id=agy\n",
+            );
+          });
+          return spawnedChild as unknown as ChildProcess;
+        },
+      },
+    });
+
+    try {
+      // Seed slot A into index.json as activeSlotId, then externally remove live Keyring (e.g. `agy logout`).
+      const initial = await controller.handle({ harnessId: agyId, action: "status" });
+      expect(initial.authenticated).toBe(true);
+      expect(initial.activeAccountId).toBeDefined();
+
+      keyring.items.delete(liveKey);
+      const loggedOutExternally = await controller.handle({ harnessId: agyId, action: "status" });
+      expect(loggedOutExternally.authenticated).toBe(false);
+      expect(loggedOutExternally.accounts).toHaveLength(1);
+
+      // UI sends addAsNewSlot: true because accounts.length > 0. Without a live credential, login
+      // must NOT run in an isolated temp HOME; it must write live Keyring and authenticate.
+      const started = await controller.handle({
+        harnessId: agyId,
+        action: "loginStart",
+        methodId: ANTIGRAVITY_OAUTH_METHOD_ID,
+        addAsNewSlot: true,
+      });
+      expect(spawnedEnv?.HOME).toBe(home);
+      expect(spawnedEnv?.SSH_CONNECTION).toBeUndefined();
+
+      keyring.items.set(liveKey, encodeGoKeyringBase64(payloadB));
+      spawnedChild!.finish(0);
+      await vi.waitFor(() => {
+        expect(authChangedCount).toBeGreaterThan(0);
+      });
+
+      const finished = await controller.handle({
+        harnessId: agyId,
+        action: "loginStatus",
+        loginId: started.activeLogin!.loginId,
+      });
+      expect(finished.authenticated).toBe(true);
+      expect(finished.activeLogin?.state).toBe("succeeded");
+      const bobSlot = finished.accounts.find((a) => a.email === "bob@example.com");
+      expect(bobSlot).toBeDefined();
+      expect(finished.activeAccountId).toBe(bobSlot!.id);
+      expect(decodeAntigravityKeyringPayload(keyring.items.get(liveKey)!)).toEqual(payloadB);
+    } finally {
+      await controller.dispose();
+    }
+  });
+
+  it("completes standby login immediately without waiting for quota inspection, persists quota asynchronously, and stops safely on dispose", async () => {
+    const home = await makeTempDir("cx-agy-async-quota-");
+    const slotsDir = await makeTempDir("cx-agy-async-quota-slots-");
+    const keyring = createMockMacKeyring();
+    const liveKey = `${ANTIGRAVITY_KEYRING_SERVICE}\0${ANTIGRAVITY_KEYRING_ACCOUNT}`;
+    const payloadA: AntigravityOAuthTokenPayload = {
+      id_token_email: "alice@example.com",
+      token: { access_token: "acc-a", refresh_token: "ref-a" },
+    };
+    const payloadB: AntigravityOAuthTokenPayload = {
+      id_token_email: "bob@example.com",
+      token: { access_token: "acc-b", refresh_token: "ref-b" },
+    };
+    const payloadC: AntigravityOAuthTokenPayload = {
+      id_token_email: "carol@example.com",
+      token: { access_token: "acc-c", refresh_token: "ref-c" },
+    };
+    keyring.items.set(liveKey, encodeGoKeyringBase64(payloadA));
+
+    const quotaResolvers = new Map<
+      string,
+      PromiseWithResolvers<{
+        credits: { label: string; usedPercent: number; periodType: "five_hour" };
+        observedAt: string;
+        plan: string;
+      } | null>
+    >();
+    const inspectSlotQuota = vi.fn((payload: AntigravityOAuthTokenPayload) => {
+      const email = payload.id_token_email ?? "unknown";
+      const deferred = Promise.withResolvers<{
+        credits: { label: string; usedPercent: number; periodType: "five_hour" };
+        observedAt: string;
+        plan: string;
+      } | null>();
+      quotaResolvers.set(email, deferred);
+      return deferred.promise;
+    });
+
+    const controller = new AntigravityAuthController({
+      environment: { HOME: home },
+      authSlotsDir: slotsDir,
+      hasActiveTurn: () => false,
+      closeIdleSessions: async () => undefined,
+      onAuthChanged: () => undefined,
+      dependencies: {
+        storage: { platform: "darwin", homeDirectory: home, runCommand: keyring.runner },
+        resolveExecutable: () => "/fake/agy",
+        inspectSlotQuota,
+        initialUrlWaitMs: 500,
+        submitSettleWaitMs: 500,
+        spawnLoginProcess: (_exec, _args, opts) => {
+          const child = new FakeChildProcess();
+          let buf = "";
+          child.stdin.setEncoding("utf8");
+          child.stdin.on("data", (chunk: string) => {
+            buf += chunk;
+            const payload = buf.includes("code-b\n")
+              ? payloadB
+              : buf.includes("code-c\n")
+                ? payloadC
+                : null;
+            if (!payload) return;
+            const targetHome = opts.env.HOME!;
+            void (async () => {
+              const cliDir = path.join(targetHome, ".gemini", "antigravity-cli");
+              await mkdir(cliDir, { recursive: true });
+              await writeFile(
+                path.join(cliDir, "antigravity-oauth-token"),
+                JSON.stringify(payload),
+              );
+              child.finish(0);
+            })();
+          });
+          setImmediate(() => {
+            child.stdout.write("Open https://accounts.google.com/o/oauth2/auth?client_id=agy\n");
+          });
+          return child as unknown as ChildProcess;
+        },
+      },
+    });
+
+    try {
+      await controller.handle({ harnessId: agyId, action: "status" });
+
+      // 1. Standby login for Bob returns succeeded immediately while quota probe is still pending.
+      const startedB = await controller.handle({
+        harnessId: agyId,
+        action: "loginStart",
+        methodId: ANTIGRAVITY_OAUTH_METHOD_ID,
+        addAsNewSlot: true,
+      });
+      const submittedB = await controller.handle({
+        harnessId: agyId,
+        action: "loginSubmit",
+        loginId: startedB.activeLogin!.loginId,
+        input: "code-b",
+      });
+      expect(submittedB.activeLogin?.state).toBe("succeeded");
+      const bobBefore = submittedB.accounts.find((a) => a.email === "bob@example.com");
+      expect(bobBefore).toBeDefined();
+      expect(bobBefore?.cachedCredits).toBeUndefined();
+      expect(quotaResolvers.has("bob@example.com")).toBe(true);
+
+      // Resolving the background probe writes cachedCredits and plan asynchronously.
+      quotaResolvers.get("bob@example.com")!.resolve({
+        credits: {
+          label: "Gemini Models · 5-hour window",
+          usedPercent: 40,
+          periodType: "five_hour",
+        },
+        observedAt: "2026-12-14T10:00:00.000Z",
+        plan: "AI Pro",
+      });
+      await vi.waitFor(async () => {
+        const latest = await controller.handle({ harnessId: agyId, action: "status" });
+        const bobAfter = latest.accounts.find((a) => a.email === "bob@example.com");
+        expect(bobAfter?.cachedCredits?.usedPercent).toBe(40);
+        expect(bobAfter?.plan).toBe("AI Pro");
+      });
+
+      // 2. Standby login for Carol followed by immediate dispose() must not hang or write after dispose.
+      const startedC = await controller.handle({
+        harnessId: agyId,
+        action: "loginStart",
+        methodId: ANTIGRAVITY_OAUTH_METHOD_ID,
+        addAsNewSlot: true,
+      });
+      const submittedC = await controller.handle({
+        harnessId: agyId,
+        action: "loginSubmit",
+        loginId: startedC.activeLogin!.loginId,
+        input: "code-c",
+      });
+      expect(submittedC.activeLogin?.state).toBe("succeeded");
+      expect(quotaResolvers.has("carol@example.com")).toBe(true);
+
+      await controller.dispose();
+      quotaResolvers.get("carol@example.com")!.resolve({
+        credits: {
+          label: "Gemini Models · 5-hour window",
+          usedPercent: 90,
+          periodType: "five_hour",
+        },
+        observedAt: "2026-12-14T10:05:00.000Z",
+        plan: "Ultra 20x",
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      const rawIndex = JSON.parse(
+        await readFile(path.join(slotsDir, "antigravity", "index.json"), "utf8"),
+      ) as { slots: Array<{ email?: string; cachedCredits?: unknown; plan?: string }> };
+      const carolPersisted = rawIndex.slots.find((slot) => slot.email === "carol@example.com");
+      expect(carolPersisted).toBeDefined();
+      expect(carolPersisted?.cachedCredits).toBeUndefined();
+      expect(carolPersisted?.plan).toBeUndefined();
+    } finally {
+      await controller.dispose();
+    }
+  });
+
+  it("sets canSubmitCode and canSubmitCallback to false once stdin is closed, child exits, or code was already submitted", async () => {
+    const home = await makeTempDir("cx-agy-cansubmit-");
+    const slotsDir = await makeTempDir("cx-agy-cansubmit-slots-");
+    const keyring = createMockMacKeyring();
+
+    let spawnedChild: FakeChildProcess | undefined;
+    const controller = new AntigravityAuthController({
+      environment: { HOME: home },
+      authSlotsDir: slotsDir,
+      hasActiveTurn: () => false,
+      closeIdleSessions: async () => undefined,
+      onAuthChanged: () => undefined,
+      dependencies: {
+        storage: { platform: "darwin", homeDirectory: home, runCommand: keyring.runner },
+        resolveExecutable: () => "/fake/agy",
+        initialUrlWaitMs: 200,
+        submitSettleWaitMs: 30,
+        spawnLoginProcess: () => {
+          spawnedChild = new FakeChildProcess();
+          setImmediate(() => {
+            spawnedChild?.stdout.write(
+              "Open https://accounts.google.com/o/oauth2/auth?client_id=agy\n",
+            );
+          });
+          return spawnedChild as unknown as ChildProcess;
+        },
+      },
+    });
+
+    try {
+      // 1. Destroying stdin disables manual submission immediately.
+      const started1 = await controller.handle({
+        harnessId: agyId,
+        action: "loginStart",
+        methodId: ANTIGRAVITY_OAUTH_METHOD_ID,
+      });
+      expect(started1.activeLogin?.canSubmitCode).toBe(true);
+      expect(started1.activeLogin?.canSubmitCallback).toBe(true);
+
+      spawnedChild!.stdin.destroy();
+      const afterDestroy = await controller.handle({
+        harnessId: agyId,
+        action: "loginStatus",
+        loginId: started1.activeLogin!.loginId,
+      });
+      expect(afterDestroy.activeLogin?.canSubmitCode).toBe(false);
+      expect(afterDestroy.activeLogin?.canSubmitCallback).toBe(false);
+
+      // 2. Child exiting before close/finalization disables manual submission.
+      const started2 = await controller.handle({
+        harnessId: agyId,
+        action: "loginStart",
+        methodId: ANTIGRAVITY_OAUTH_METHOD_ID,
+      });
+      spawnedChild!.exitCode = 0;
+      const afterExit = await controller.handle({
+        harnessId: agyId,
+        action: "status",
+      });
+      expect(afterExit.activeLogin?.canSubmitCode).toBe(false);
+      expect(afterExit.activeLogin?.canSubmitCallback).toBe(false);
+
+      // 3. Submitting once disables further submission while still waiting for subprocess completion.
+      const started3 = await controller.handle({
+        harnessId: agyId,
+        action: "loginStart",
+        methodId: ANTIGRAVITY_OAUTH_METHOD_ID,
+      });
+      const afterSubmit = await controller.handle({
+        harnessId: agyId,
+        action: "loginSubmit",
+        loginId: started3.activeLogin!.loginId,
+        input: "slow-code",
+      });
+      expect(afterSubmit.activeLogin?.state).toBe("waiting");
+      expect(afterSubmit.activeLogin?.canSubmitCode).toBe(false);
+      expect(afterSubmit.activeLogin?.canSubmitCallback).toBe(false);
     } finally {
       await controller.dispose();
     }

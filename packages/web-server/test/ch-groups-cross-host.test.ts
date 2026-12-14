@@ -1372,6 +1372,93 @@ it("legacy createThread enforces Harness owner confirmation and distinguishes ar
   assert.equal(unknownOwner.error.details?.archived, true);
 });
 
+it("legacy createThread persists and verifies Codex thinkingOptionId via thinking/select and thread/resume", async () => {
+  const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const callLegacyCodex = (resumeEffort: string | null) =>
+    handlePeerGroupMemberBridgeRequest(
+      {
+        operation: "createThread",
+        hostId: "remote-peer:peer-legacy-codex" as RemotePeerHostId,
+        input: {
+          harnessId: "codex",
+          cwd: "/srv/repo",
+          title: "Codex Member",
+          model: "gpt-5.4",
+          thinkingOptionId: "high",
+        },
+      },
+      {
+        peerManager: {
+          client: () =>
+            ({
+              record: { enabled: true, name: "Legacy Codex Peer" },
+              isHttpReady: true,
+              manifest: {},
+            }) as never,
+          peerHost: () =>
+            ({
+              request: async (method: string, params: Record<string, unknown>) => {
+                calls.push({ method, params });
+                if (method === GROUPS_CREATE_MEMBER_THREAD_METHOD) {
+                  throw Object.assign(new Error("Method not found"), { code: -32601 });
+                }
+                if (method === "thread/start") {
+                  return {
+                    thread: { id: "legacy-codex-1", cwd: "/srv/repo" },
+                    model: "gpt-5.4",
+                    reasoningEffort: resumeEffort,
+                  };
+                }
+                if (method === "codexhost/thread/inspect") {
+                  return { owner: "codex" };
+                }
+                if (method === "thread/name/set") {
+                  return {};
+                }
+                if (method === "codexhost/thread/thinking/select") {
+                  return {
+                    effectiveModel: { id: "gpt-5.4" },
+                    effectiveThinkingOptionId: resumeEffort,
+                  };
+                }
+                if (method === "thread/resume") {
+                  return {
+                    thread: { id: "legacy-codex-1", cwd: "/srv/repo" },
+                    model: "gpt-5.4",
+                    reasoningEffort: resumeEffort,
+                  };
+                }
+                if (method === "thread/archive") {
+                  return {};
+                }
+                return {};
+              },
+            }) as never,
+        },
+      },
+    );
+
+  // 1. Persisted effort confirmed via thinking/select + thread/resume succeeds.
+  const ok = await callLegacyCodex("high");
+  assert.equal(ok.ok, true);
+  assert.ok(
+    calls.some(
+      (entry) =>
+        entry.method === "codexhost/thread/thinking/select" &&
+        entry.params.thinkingOptionId === "high",
+    ),
+  );
+  assert.ok(calls.some((entry) => entry.method === "thread/resume"));
+
+  // 2. Unconfirmed / null reasoningEffort on resume archives the Thread and fails instead of silently passing.
+  calls.length = 0;
+  const rejected = await callLegacyCodex(null);
+  assert.equal(rejected.ok, false);
+  assert.equal(rejected.error.code, "DELEGATION_FAILED");
+  assert.equal(rejected.error.details?.archived, true);
+  assert.ok(calls.some((entry) => entry.method === "thread/archive"));
+});
+
 it("startTurn with attachments returns confirmed turnId or accepted:true instead of forcing unknown error (#16)", async () => {
   const dir = mkdtempSync(join(tmpdir(), "codexhost-att-ok-"));
   try {

@@ -6,6 +6,7 @@ import {
   composeAnnotatedMessage,
   formatResponseAnnotations,
   groupMemberThreadKey,
+  isGroupMessageVisibleToMember,
   maskGroupMentionCode,
   parseAnnotatedMessage,
   splitAnnotatedMessage,
@@ -252,8 +253,9 @@ const MAX_TRUNCATED_FROM_BYTES = 128;
 
 function messageParts(message: GroupMessage, fromOverride?: string) {
   const from = fromOverride ?? (message.senderName || message.senderHandle || "user");
+  const privateAttr = message.visibleToMemberIds !== undefined ? ' private="true"' : "";
   return [
-    `<msg seq="${message.seq}"${attribute("from", from)} sender_type="${message.senderType}">`,
+    `<msg seq="${message.seq}"${attribute("from", from)} sender_type="${message.senderType}"${privateAttr}>`,
     "</msg>\n",
   ] as const;
 }
@@ -823,6 +825,8 @@ function serializeUnreadMessage(
 
 const MAX_GROUP_TURN_IMAGES = 8;
 const MIN_MESSAGES_BUDGET_BYTES = 512;
+const PRIVATE_WHISPER_NOTE =
+  "<note>Messages marked private are visible only to you and the user; your reply in this turn will also stay private between you and the user and will not wake other members.</note>\n";
 
 export function packGroupContextWithImages(
   room: GroupRoom,
@@ -835,11 +839,23 @@ export function packGroupContextWithImages(
   memoryDelivered: boolean;
   packedMessageCount: number;
   unreadMessageCount: number;
+  hasPrivateMessages: boolean;
 } {
   const isRemoteMember = member.hostId !== undefined;
   const isFirstWake = member.lastRosterVersion === 0;
   const includeRules = isFirstWake || options?.forceRules === true;
   const rosterChanged = member.lastRosterVersion !== room.rosterVersion;
+  const memberThreadKey = groupMemberThreadKey(member.hostId, member.threadId);
+  const unread = messages.filter(
+    (msg) =>
+      msg.seq > member.lastDeliveredSeq &&
+      (msg.senderThreadId === undefined ||
+        groupMemberThreadKey(msg.senderHostId, msg.senderThreadId) !== memberThreadKey) &&
+      msg.senderMemberId !== member.memberId &&
+      msg.senderType !== "system" &&
+      isGroupMessageVisibleToMember(msg, member.memberId),
+  );
+  const hasPrivateMessages = unread.some((msg) => msg.visibleToMemberIds !== undefined);
   const envelopeOverhead = bytes("<messages>\n") + bytes(suffix);
   const omissionOverhead = bytes(omission(room, Number.MAX_SAFE_INTEGER, isRemoteMember));
   const prefixFits = (candidate: string) =>
@@ -883,6 +899,18 @@ export function packGroupContextWithImages(
       GROUP_CONTEXT_MAX_BYTES
       ? rawSupersededNote
       : "";
+  const rawPrivateNote = hasPrivateMessages ? PRIVATE_WHISPER_NOTE : "";
+  const privateNote =
+    rawPrivateNote.length > 0 &&
+    bytes(basePrefix) +
+      bytes(supersededNote) +
+      bytes(rawPrivateNote) +
+      envelopeOverhead +
+      omissionOverhead +
+      MIN_MESSAGES_BUDGET_BYTES <=
+      GROUP_CONTEXT_MAX_BYTES
+      ? rawPrivateNote
+      : "";
   const includeMemory =
     options?.includeMemory ??
     (options?.memory !== undefined &&
@@ -892,6 +920,7 @@ export function packGroupContextWithImages(
     GROUP_CONTEXT_MAX_BYTES -
       bytes(basePrefix) -
       bytes(supersededNote) -
+      bytes(privateNote) -
       envelopeOverhead -
       omissionOverhead -
       MIN_MESSAGES_BUDGET_BYTES,
@@ -908,17 +937,8 @@ export function packGroupContextWithImages(
     options?.memory !== undefined &&
     (options.memory.content.trim().length > 0 || options.memory.version > 0);
   const memoryDelivered = !memoryExpected || memorySection.length > 0;
-  const prefix = `${basePrefix}${memorySection}${supersededNote}`;
+  const prefix = `${basePrefix}${memorySection}${supersededNote}${privateNote}`;
   const available = GROUP_CONTEXT_MAX_BYTES - bytes(prefix) - envelopeOverhead;
-  const memberThreadKey = groupMemberThreadKey(member.hostId, member.threadId);
-  const unread = messages.filter(
-    (msg) =>
-      msg.seq > member.lastDeliveredSeq &&
-      (msg.senderThreadId === undefined ||
-        groupMemberThreadKey(msg.senderHostId, msg.senderThreadId) !== memberThreadKey) &&
-      msg.senderMemberId !== member.memberId &&
-      msg.senderType !== "system",
-  );
   const packed: string[] = [];
   const packedMessages: GroupMessage[] = [];
   let remaining = available;
@@ -975,6 +995,7 @@ export function packGroupContextWithImages(
     memoryDelivered,
     packedMessageCount: packedMessages.length,
     unreadMessageCount: unread.length,
+    hasPrivateMessages,
   };
 }
 

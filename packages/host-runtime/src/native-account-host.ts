@@ -162,6 +162,8 @@ export async function prepareLocalCodex(input: {
     desktopAttached,
   });
   let runningRemoteControlDisabled = false;
+  const registrationChanged = () =>
+    runningRemoteControlDisabled !== needsOfficialRemoteControlDisabled(remoteControlScope());
   let startupQueue = Promise.resolve();
   let running: NativeStartup | undefined;
   let startupConfigured = false;
@@ -175,7 +177,7 @@ export async function prepareLocalCodex(input: {
       running !== undefined &&
       ((input.deferStart && desktopContextChanged(running, nextStartup())) ||
         codexRuntimeFilesChanged(backendFiles) ||
-        runningRemoteControlDisabled !== needsOfficialRemoteControlDisabled(remoteControlScope())),
+        registrationChanged()),
     createBackend: () => {
       try {
         const next = nextStartup();
@@ -297,15 +299,21 @@ export async function prepareLocalCodex(input: {
     startupFromDesktop = isCodexDesktopPath(next.stockCodexPath) || !input.remoteControl;
     if (desktopStartups.has(attachment)) desktopStartups.delete(attachment);
     else {
-      attachment.addEventListener("abort", () => desktopStartups.delete(attachment), {
-        once: true,
-      });
+      attachment.addEventListener(
+        "abort",
+        () => {
+          if (desktopStartups.delete(attachment) && desktopStartups.size === 0)
+            reconcileRegistration();
+        },
+        { once: true },
+      );
     }
     desktopStartups.set(attachment, next);
     // The running generation owns the files it started with.
     if (scope.owner.running && (!changed || scope.owner.hasActiveWork))
       assertCodexRuntimeFilesPresent(backendFiles);
     if (changed && scope.owner.generation > 0 && scope.owner.hasActiveWork) {
+      if (registrationChanged()) reconcileRegistration();
       input.diagnosticOutput.write(
         "codexhost: Desktop startup differs; preserving active official Codex work\n",
       );
@@ -359,6 +367,31 @@ export async function prepareLocalCodex(input: {
     );
     return result;
   };
+
+  // A resident host may receive no further requests after Desktop disconnects.
+  // Turn completion alone does not cover pending RPCs or thread status changes.
+  let registrationRetry: NodeJS.Timeout | undefined;
+  let closing = false;
+  function reconcileRegistration(): void {
+    void enqueue(async () => {
+      clearTimeout(registrationRetry);
+      if (closing || scope.closed || !scope.owner.running || !registrationChanged()) return;
+      if (scope.owner.hasActiveWork) {
+        registrationRetry = setTimeout(reconcileRegistration, 250);
+        registrationRetry.unref();
+        return;
+      }
+      await scope.stop();
+      // Standalone Web can start lazily; an attached Desktop needs registration now.
+      if (!closing && !scope.closed && desktopStartups.size > 0) await scope.start();
+    }).catch(() => {
+      input.diagnosticOutput.write("codexhost: could not refresh Remote Control registration\n");
+    });
+  }
+  // An attachment can also change while the backend is still initializing.
+  const unsubscribeRegistration = scope.gate.subscribe(() => {
+    if (scope.gate.phase === "ready" && registrationChanged()) reconcileRegistration();
+  });
 
   const codexRuntimeControl: OfficialCodexRuntimeControl = {
     currentStartup() {
@@ -440,6 +473,9 @@ export async function prepareLocalCodex(input: {
     configureStartup: (configuration, attachment) =>
       enqueue(() => applyStartup(configuration, attachment)),
     close: async () => {
+      closing = true;
+      clearTimeout(registrationRetry);
+      unsubscribeRegistration();
       desktopStartups.clear();
       codexAuthListeners.clear();
       await codexAuth?.dispose();

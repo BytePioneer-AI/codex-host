@@ -60,15 +60,20 @@ export type GitDiffMode = "unified" | "split";
 
 export type GitFileViewMode = "tree" | "flat";
 
-export type GitWorkbenchSection = "changes" | "commits";
+export type GitWorkbenchSection = "changes" | "stash" | "commits";
 
 export type GitDiffTarget =
-  | { readonly scope: "staged" | "unstaged"; readonly path: string; readonly repoRoot?: string }
+  | {
+      readonly scope: "head" | "staged" | "unstaged";
+      readonly path: string;
+      readonly repoRoot?: string;
+    }
   | {
       readonly scope: "commit";
       readonly sha: string;
       readonly path: string;
       readonly repoRoot?: string;
+      readonly stashRef?: string;
     };
 
 export interface GitDirectoryEntry {
@@ -111,9 +116,33 @@ export interface GitDiffViewLabels {
   readonly cancel?: string;
   readonly stagedBadge?: string;
   readonly unstagedBadge?: string;
+  readonly headBadge?: string;
   readonly commitBadge?: string;
   readonly prevChange?: string;
   readonly nextChange?: string;
+  readonly prevFile?: string;
+  readonly nextFile?: string;
+  readonly fileProgress?: (current: number, total: number) => string;
+  readonly whitespaceNone?: string;
+  readonly whitespaceTrim?: string;
+  readonly whitespaceChanges?: string;
+  readonly whitespaceAll?: string;
+  readonly highlightWords?: string;
+  readonly highlightLines?: string;
+  readonly highlightNone?: string;
+  readonly syncScroll?: string;
+  readonly refresh?: string;
+  readonly diffSummary?: (count: number) => string;
+  readonly movedSummary?: (count: number) => string;
+  readonly unchangedLines?: (count: number) => string;
+  readonly revertHunk?: string;
+  readonly stageHunk?: string;
+  readonly unstageHunk?: string;
+  readonly stageFile?: string;
+  readonly unstageFile?: string;
+  readonly yourVersion?: string;
+  readonly movedFrom?: (line: number) => string;
+  readonly movedTo?: (line: number) => string;
 }
 
 export interface GitDiffViewProps {
@@ -126,6 +155,17 @@ export interface GitDiffViewProps {
   readonly onSendCommentToChat?: (comment: GitDiffLineComment) => void;
   readonly onBack?: () => void;
   readonly compactHeader?: boolean;
+  readonly headSha?: string;
+  readonly canWrite?: boolean;
+  readonly busy?: boolean;
+  readonly fileStagedState?: "checked" | "unchecked" | "partial";
+  readonly fileIndex?: number;
+  readonly fileCount?: number;
+  readonly onPrevFile?: () => void;
+  readonly onNextFile?: () => void;
+  readonly onToggleFileStage?: (stage: boolean) => void;
+  readonly onApplyPatch?: (patch: string, mode: "stage" | "unstage" | "revert") => void;
+  readonly onRefresh?: () => void;
   readonly labels?: Partial<GitDiffViewLabels>;
 }
 

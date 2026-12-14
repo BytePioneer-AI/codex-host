@@ -27,14 +27,21 @@ import {
 import { GitAddRepoModal } from "./GitAddRepoModal.tsx";
 import { GitBranchMenu } from "./GitBranchMenu.tsx";
 import { GitSourceControl } from "./GitSourceControl.tsx";
+import { GitStashPanel } from "./GitStashPanel.tsx";
+import {
+  buildRepoUnifiedChanges,
+  flattenAllChangeTargets,
+  lookupFileStagingState,
+  type UnifiedChangeFile,
+} from "./git-tree-model.ts";
 import { GitCommitGraphSlot, GitDiffViewSlot } from "./git-view-slots.tsx";
 import { CloseIcon, RepoIcon } from "./git-workbench-icons.tsx";
+import { buildGitCommitGraphLabels, buildGitDiffViewLabels } from "./git-locales.ts";
 import type { AddRepoOutcome, GitWorkbenchStore } from "./git-store.ts";
 import type {
-  GitCommitGraphLabels,
+  GitApplyPatchMode,
   GitDiffLineComment,
   GitDiffTarget,
-  GitDiffViewLabels,
   GitDirectoryListing,
   GitFileEntry,
   GitFileStatus,
@@ -73,19 +80,21 @@ function totalChangesAcrossRepos(
   statusByRepo: Readonly<Record<string, WebGitStatusResult | undefined>>,
   fallbackStatus: WebGitStatusResult | undefined,
 ): number {
+  const countUnique = (st: WebGitStatusResult | undefined): number => {
+    if (!st || !st.isGitRepo) return 0;
+    const set = new Set<string>();
+    for (const f of st.staged) set.add(f.path);
+    for (const f of st.unstaged) set.add(f.path);
+    for (const f of st.conflicted) set.add(f.path);
+    return set.size;
+  };
   const entries = Object.values(statusByRepo);
   if (entries.length > 0) {
     let total = 0;
-    for (const st of entries) {
-      if (!st || !st.isGitRepo) continue;
-      total += st.staged.length + st.unstaged.length + st.conflicted.length;
-    }
+    for (const st of entries) total += countUnique(st);
     return total;
   }
-  if (!fallbackStatus || !fallbackStatus.isGitRepo) return 0;
-  return (
-    fallbackStatus.staged.length + fallbackStatus.unstaged.length + fallbackStatus.conflicted.length
-  );
+  return countUnique(fallbackStatus);
 }
 
 function findFirstWorkingTargetAcrossRepos(
@@ -93,33 +102,8 @@ function findFirstWorkingTargetAcrossRepos(
   statusByRepo: Readonly<Record<string, WebGitStatusResult | undefined>>,
   fallbackStatus: WebGitStatusResult | undefined,
 ): GitDiffTarget | undefined {
-  for (const repo of repos) {
-    const st = statusByRepo[repo.repoRoot];
-    if (!st || !st.isGitRepo) continue;
-    const firstUnstaged = st.unstaged[0];
-    if (firstUnstaged)
-      return { scope: "unstaged", path: firstUnstaged.path, repoRoot: repo.repoRoot };
-    const firstStaged = st.staged[0];
-    if (firstStaged) return { scope: "staged", path: firstStaged.path, repoRoot: repo.repoRoot };
-  }
-  if (!fallbackStatus || !fallbackStatus.isGitRepo) return undefined;
-  const firstUnstaged = fallbackStatus.unstaged[0];
-  if (firstUnstaged) {
-    return {
-      scope: "unstaged",
-      path: firstUnstaged.path,
-      ...(fallbackStatus.repoRoot ? { repoRoot: fallbackStatus.repoRoot } : {}),
-    };
-  }
-  const firstStaged = fallbackStatus.staged[0];
-  if (firstStaged) {
-    return {
-      scope: "staged",
-      path: firstStaged.path,
-      ...(fallbackStatus.repoRoot ? { repoRoot: fallbackStatus.repoRoot } : {}),
-    };
-  }
-  return undefined;
+  const all = flattenAllChangeTargets(repos, statusByRepo, fallbackStatus);
+  return all[0];
 }
 
 function lookupTargetStatus(
@@ -127,10 +111,13 @@ function lookupTargetStatus(
   statusByRepo: Readonly<Record<string, WebGitStatusResult | undefined>>,
   fallbackStatus: WebGitStatusResult | undefined,
   commitFilesBySha: Readonly<Record<string, WebGitCommitFilesResult | undefined>>,
+  stashFilesBySha: Readonly<Record<string, WebGitCommitFilesResult | undefined>>,
   fallbackEntryStatus?: GitFileStatus,
 ): GitFileStatus | undefined {
   if (target.scope === "commit") {
-    const file = commitFilesBySha[target.sha]?.files.find((item) => item.path === target.path);
+    const file =
+      commitFilesBySha[target.sha]?.files.find((item) => item.path === target.path) ??
+      stashFilesBySha[target.sha]?.files.find((item) => item.path === target.path);
     return file?.status ?? fallbackEntryStatus;
   }
   const status = target.repoRoot ? statusByRepo[target.repoRoot] : fallbackStatus;
@@ -140,6 +127,7 @@ function lookupTargetStatus(
   }
   return (
     status.unstaged.find((item) => item.path === target.path)?.status ??
+    status.staged.find((item) => item.path === target.path)?.status ??
     status.conflicted.find((item) => item.path === target.path)?.status ??
     fallbackEntryStatus
   );
@@ -153,6 +141,13 @@ function workingTabExists(
   if (target.scope === "commit") return true;
   const status = target.repoRoot ? statusByRepo[target.repoRoot] : fallbackStatus;
   if (!status || !status.isGitRepo) return false;
+  if (target.scope === "head") {
+    return (
+      status.staged.some((item) => item.path === target.path) ||
+      status.unstaged.some((item) => item.path === target.path) ||
+      status.conflicted.some((item) => item.path === target.path)
+    );
+  }
   if (target.scope === "staged") {
     return status.staged.some((item) => item.path === target.path);
   }
@@ -160,52 +155,6 @@ function workingTabExists(
     status.unstaged.some((item) => item.path === target.path) ||
     status.conflicted.some((item) => item.path === target.path)
   );
-}
-
-function buildGitDiffViewLabels(t: TranslateNS<"codexhostGit">): GitDiffViewLabels {
-  return {
-    back: t("diff.back"),
-    unified: t("diff.unified"),
-    split: t("diff.split"),
-    loading: t("diff.loading"),
-    empty: t("diff.empty"),
-    binaryFile: t("diff.binaryFile"),
-    tooLargeTitle: t("diff.tooLargeTitle", { lines: "{lines}" }),
-    tooLargeDescription: t("diff.tooLargeDescription"),
-    forceLoad: t("diff.forceLoad"),
-    expandContext: t("diff.expandContext"),
-    addComment: t("diff.addComment"),
-    commentRangeHint: t("diff.commentRangeHint"),
-    commentPlaceholder: t("diff.commentPlaceholder"),
-    sendToChat: t("diff.sendToChat"),
-    cancel: t("diff.cancel"),
-    stagedBadge: t("diff.stagedBadge"),
-    unstagedBadge: t("diff.unstagedBadge"),
-    commitBadge: t("diff.commitBadge"),
-    prevChange: t("diff.prevChange"),
-    nextChange: t("diff.nextChange"),
-  };
-}
-
-function buildGitCommitGraphLabels(t: TranslateNS<"codexhostGit">): GitCommitGraphLabels {
-  return {
-    loading: t("commits.loading"),
-    empty: t("commits.empty"),
-    loadMore: t("commits.loadMore"),
-    loadingMore: t("commits.loadingMore"),
-    loadingFiles: t("commits.loadingFiles"),
-    noFiles: t("commits.noFiles"),
-    filesChanged: (count: number) => t("commits.filesChanged", { count: String(count) }),
-    mergeCommit: t("commits.mergeCommit"),
-    copySha: t("commits.copySha"),
-    copiedSha: t("commits.copiedSha"),
-    relativeNow: t("commits.relativeNow"),
-    relativeMinutes: (n: number) => t("commits.relativeMinutes", { n: String(n) }),
-    relativeHours: (n: number) => t("commits.relativeHours", { n: String(n) }),
-    relativeDays: (n: number) => t("commits.relativeDays", { n: String(n) }),
-    relativeMonths: (n: number) => t("commits.relativeMonths", { n: String(n) }),
-    relativeYears: (n: number) => t("commits.relativeYears", { n: String(n) }),
-  };
 }
 
 export interface GitWorkbenchInjected {
@@ -384,6 +333,7 @@ export function GitWorkbench({
       state.statusByRepo,
       state.status,
       state.commitFilesBySha,
+      state.stashFilesBySha,
       state.diff?.path === target.path ? state.diff.status : undefined,
     );
 
@@ -400,7 +350,14 @@ export function GitWorkbench({
       if (next.length <= MAX_OPEN_TABS) return next;
       return next.slice(next.length - MAX_OPEN_TABS);
     });
-  }, [state.selectedTarget, state.statusByRepo, state.status, state.commitFilesBySha, state.diff]);
+  }, [
+    state.selectedTarget,
+    state.statusByRepo,
+    state.status,
+    state.commitFilesBySha,
+    state.stashFilesBySha,
+    state.diff,
+  ]);
 
   // Prune stale working-tree tabs after stage/unstage/commit/discard/removeRepo.
   useEffect(() => {
@@ -427,6 +384,7 @@ export function GitWorkbench({
           state.statusByRepo,
           state.status,
           state.commitFilesBySha,
+          state.stashFilesBySha,
           item.status,
         );
         if (refreshedStatus !== item.status) {
@@ -438,18 +396,37 @@ export function GitWorkbench({
       }
       return changed ? next : prev;
     });
-  }, [state.status, state.statusByRepo, state.repos, state.commitFilesBySha, repoByRoot]);
+  }, [
+    state.status,
+    state.statusByRepo,
+    state.repos,
+    state.commitFilesBySha,
+    state.stashFilesBySha,
+    repoByRoot,
+  ]);
 
   // Initial fetch & fetch when the Git tab becomes visible.
   useEffect(() => {
     if (!isVisible) return;
     const current = store.getSnapshot(sessionId);
-    void store.refreshStatus(sessionId, {
-      silent: current.status !== undefined,
-      refreshDiff: current.selectedTarget !== undefined,
-    });
+    void store
+      .refreshStatus(sessionId, {
+        silent: current.status !== undefined,
+        refreshDiff: current.selectedTarget !== undefined,
+      })
+      .then((st) => {
+        if (st?.isGitRepo && !store.getSnapshot(sessionId).stashesLoaded) {
+          void store.loadStashes(sessionId, { silent: true });
+        }
+      });
     if (current.activeSection === "commits" && !current.commitsLoaded && !current.commitsLoading) {
       void store.loadCommits(sessionId);
+    } else if (
+      current.activeSection === "stash" &&
+      !current.stashesLoaded &&
+      !current.stashesLoading
+    ) {
+      void store.loadStashes(sessionId);
     }
   }, [isVisible, sessionId, store]);
 
@@ -549,12 +526,12 @@ export function GitWorkbench({
   );
 
   const handleSelectWorkingFile = useCallback(
-    (scope: "staged" | "unstaged", entry: GitFileEntry, repoRoot?: string) => {
+    (file: UnifiedChangeFile, repoRoot?: string) => {
       suppressAutoSelectRef.current = false;
       if (repoRoot) store.setActiveRepo(sessionId, repoRoot);
       void store.selectTarget(sessionId, {
-        scope,
-        path: entry.path,
+        scope: "head",
+        path: file.path,
         ...(repoRoot ? { repoRoot } : {}),
       });
       if (!isWide) setMobileShowingDiff(true);
@@ -569,6 +546,102 @@ export function GitWorkbench({
       if (!isWide) setMobileShowingDiff(true);
     },
     [store, sessionId, isWide, state.activeRepoRoot],
+  );
+
+  const handleSelectStashFile = useCallback(
+    (sha: string, file: GitFileEntry, stashRef: string) => {
+      suppressAutoSelectRef.current = false;
+      void store.selectStashFile(sessionId, sha, file, {
+        stashRef,
+        ...(state.activeRepoRoot ? { repoRoot: state.activeRepoRoot } : {}),
+      });
+      if (!isWide) setMobileShowingDiff(true);
+    },
+    [store, sessionId, isWide, state.activeRepoRoot],
+  );
+
+  const handleStashFiles = useCallback(
+    (paths: readonly string[], includeUntracked: boolean, repoRoot?: string) => {
+      void store
+        .stashPush(sessionId, {
+          ...(paths.length > 0 ? { paths } : {}),
+          ...(includeUntracked ? { includeUntracked: true } : {}),
+          ...(repoRoot ? { repoRoot } : {}),
+        })
+        .then((ok) => {
+          if (ok) store.showNotice(sessionId, "success", t("stash.created"));
+        });
+    },
+    [store, sessionId, t],
+  );
+
+  const handleCreateStash = useCallback(
+    async (options: {
+      readonly message?: string;
+      readonly paths?: readonly string[];
+      readonly includeUntracked?: boolean;
+    }): Promise<boolean> => {
+      const ok = await store.stashPush(sessionId, {
+        ...options,
+        ...(state.activeRepoRoot ? { repoRoot: state.activeRepoRoot } : {}),
+      });
+      if (ok) store.showNotice(sessionId, "success", t("stash.created"));
+      return ok;
+    },
+    [store, sessionId, state.activeRepoRoot, t],
+  );
+
+  const handleApplyStash = useCallback(
+    (ref: string) => {
+      void store.stashApply(sessionId, ref, state.activeRepoRoot).then((ok) => {
+        if (ok) store.showNotice(sessionId, "success", t("stash.applied"));
+      });
+    },
+    [store, sessionId, state.activeRepoRoot, t],
+  );
+
+  const handlePopStash = useCallback(
+    (ref: string) => {
+      void store.stashPop(sessionId, ref, state.activeRepoRoot).then((ok) => {
+        if (ok) store.showNotice(sessionId, "success", t("stash.popped"));
+      });
+    },
+    [store, sessionId, state.activeRepoRoot, t],
+  );
+
+  const handleDropStash = useCallback(
+    (ref: string) => {
+      void store.stashDrop(sessionId, ref, state.activeRepoRoot).then((ok) => {
+        if (ok) store.showNotice(sessionId, "info", t("stash.dropped"));
+      });
+    },
+    [store, sessionId, state.activeRepoRoot, t],
+  );
+
+  const handleApplyPatch = useCallback(
+    (patch: string, mode: GitApplyPatchMode) => {
+      const targetRoot = state.selectedTarget?.repoRoot ?? state.activeRepoRoot;
+      void store.applyPatch(sessionId, patch, mode, targetRoot).then((ok) => {
+        if (ok && mode === "revert") {
+          store.showNotice(sessionId, "info", t("notice.hunkReverted"));
+        }
+      });
+    },
+    [store, sessionId, state.selectedTarget?.repoRoot, state.activeRepoRoot, t],
+  );
+
+  const handleToggleCurrentFileStage = useCallback(
+    (nextStage: boolean) => {
+      const target = state.selectedTarget;
+      if (!target || target.scope === "commit") return;
+      const targetRoot = target.repoRoot ?? state.activeRepoRoot;
+      if (nextStage) {
+        void store.stage(sessionId, [target.path], targetRoot);
+      } else {
+        void store.unstage(sessionId, [target.path], targetRoot);
+      }
+    },
+    [store, sessionId, state.selectedTarget, state.activeRepoRoot],
   );
 
   const handleActivateOpenTab = useCallback(
@@ -728,7 +801,85 @@ export function GitWorkbench({
   const diffLabels = useMemo(() => buildGitDiffViewLabels(t), [t]);
   const commitLabels = useMemo(() => buildGitCommitGraphLabels(t), [t]);
   const changeCount = totalChangesAcrossRepos(state.statusByRepo, state.status);
+  const stashCount = state.stashes.length;
+
+  const activeRepoUnified = useMemo(() => {
+    const activeStatus = state.activeRepoRoot
+      ? state.statusByRepo[state.activeRepoRoot]
+      : state.status;
+    return buildRepoUnifiedChanges(activeStatus, state.activeRepoRoot);
+  }, [state.activeRepoRoot, state.statusByRepo, state.status]);
+
+  const navigableTargets = useMemo(() => {
+    const target = state.selectedTarget;
+    if (target?.scope === "commit") {
+      const files =
+        state.commitFilesBySha[target.sha]?.files ?? state.stashFilesBySha[target.sha]?.files ?? [];
+      return files.map((file): GitDiffTarget => ({
+        scope: "commit",
+        sha: target.sha,
+        path: file.path,
+        ...(target.repoRoot ? { repoRoot: target.repoRoot } : {}),
+        ...(target.stashRef ? { stashRef: target.stashRef } : {}),
+      }));
+    }
+    return flattenAllChangeTargets(state.repos, state.statusByRepo, state.status);
+  }, [
+    state.selectedTarget,
+    state.commitFilesBySha,
+    state.stashFilesBySha,
+    state.repos,
+    state.statusByRepo,
+    state.status,
+  ]);
+
+  const currentFileIndex = useMemo(() => {
+    const target = state.selectedTarget;
+    if (!target) return -1;
+    const idx = navigableTargets.findIndex(
+      (item) => item.path === target.path && (item.repoRoot ?? "") === (target.repoRoot ?? ""),
+    );
+    return idx;
+  }, [navigableTargets, state.selectedTarget]);
+
+  const handlePrevFile = useCallback(() => {
+    if (currentFileIndex <= 0) return;
+    const prevTarget = navigableTargets[currentFileIndex - 1];
+    if (prevTarget) {
+      if (prevTarget.repoRoot) store.setActiveRepo(sessionId, prevTarget.repoRoot);
+      void store.selectTarget(sessionId, prevTarget);
+    }
+  }, [currentFileIndex, navigableTargets, sessionId, store]);
+
+  const handleNextFile = useCallback(() => {
+    if (currentFileIndex < 0 || currentFileIndex >= navigableTargets.length - 1) return;
+    const nextTarget = navigableTargets[currentFileIndex + 1];
+    if (nextTarget) {
+      if (nextTarget.repoRoot) store.setActiveRepo(sessionId, nextTarget.repoRoot);
+      void store.selectTarget(sessionId, nextTarget);
+    }
+  }, [currentFileIndex, navigableTargets, sessionId, store]);
+
+  const selectedTargetStatusObj = state.selectedTarget?.repoRoot
+    ? state.statusByRepo[state.selectedTarget.repoRoot]
+    : state.status;
+  const currentFileStagedState =
+    state.selectedTarget && state.selectedTarget.scope !== "commit"
+      ? lookupFileStagingState(selectedTargetStatusObj, state.selectedTarget.path)
+      : undefined;
+  const currentDiffCanWrite =
+    state.selectedTarget?.scope !== "commit" && selectedTargetStatusObj?.canWrite === true;
+  const currentDiffHeadSha = selectedTargetStatusObj?.headSha;
+
   const selectedCommitFile =
+    state.selectedTarget?.scope === "commit" &&
+    !state.selectedTarget.stashRef &&
+    (state.selectedTarget.repoRoot === undefined ||
+      state.selectedTarget.repoRoot === state.activeRepoRoot)
+      ? { sha: state.selectedTarget.sha, path: state.selectedTarget.path }
+      : undefined;
+
+  const selectedStashFile =
     state.selectedTarget?.scope === "commit" &&
     (state.selectedTarget.repoRoot === undefined ||
       state.selectedTarget.repoRoot === state.activeRepoRoot)
@@ -855,6 +1006,20 @@ export function GitWorkbench({
           <button
             type="button"
             role="tab"
+            aria-selected={state.activeSection === "stash"}
+            className={
+              state.activeSection === "stash"
+                ? `${css.sectionTab} ${css.sectionTabActive}`
+                : css.sectionTab
+            }
+            onClick={() => store.setActiveSection(sessionId, "stash")}
+          >
+            <span>{t("tabs.stash")}</span>
+            {stashCount > 0 && <span className={css.tabBadge}>{stashCount}</span>}
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={state.activeSection === "commits"}
             className={
               state.activeSection === "commits"
@@ -885,23 +1050,62 @@ export function GitWorkbench({
           busyAction={state.busyAction}
           busyRepoRoot={state.busyRepoRoot}
           canAddRepo={canAddRepo}
-          keyboardNavDisabled={!isVisible || addRepoOpen}
           t={t}
           onFileViewModeChange={(mode) => store.setFileViewMode(mode)}
           onToggleRepoExpanded={(repoRoot) => store.toggleRepoExpanded(sessionId, repoRoot)}
           onActivateRepo={(repoRoot) => store.setActiveRepo(sessionId, repoRoot)}
           onOpenAddRepo={() => setAddRepoOpen(true)}
           onRemoveRepo={handleRemoveRepo}
-          onPullRepo={(repoRoot) => handlePull(repoRoot)}
-          onPushRepo={(repoRoot) => handlePush(repoRoot)}
+          onRefresh={handleRefresh}
           onSelectFile={handleSelectWorkingFile}
           onStageFiles={(paths, repoRoot) => void store.stage(sessionId, paths, repoRoot)}
           onUnstageFiles={(paths, repoRoot) => void store.unstage(sessionId, paths, repoRoot)}
           onDiscardFiles={handleDiscard}
+          onStashFiles={handleStashFiles}
           onCommit={handleCommit}
           onDraftCommitMessageWithAi={handleDraftCommitMessageWithAi}
           onRetry={() => void store.refreshStatus(sessionId)}
         />
+      ) : state.activeSection === "stash" ? (
+        <div className={css.commitsPane}>
+          {isMultiRepo && (
+            <div className={css.commitsRepoBar}>
+              <SelectField
+                value={state.activeRepoRoot ?? state.repos[0]?.repoRoot ?? ""}
+                options={commitRepoOptions}
+                onChange={(nextRepoRoot) => store.setActiveRepo(sessionId, nextRepoRoot)}
+                placeholder={t("repos.selectPlaceholder")}
+                ariaLabel={t("repos.selectPlaceholder")}
+                leadingIcon={<RepoIcon size={13} />}
+                size="sm"
+                portal={false}
+                className={css.commitsRepoSelect}
+                menuClassName={css.commitsRepoMenu}
+              />
+            </div>
+          )}
+          <GitStashPanel
+            entries={state.stashes}
+            loading={state.stashesLoading}
+            error={state.stashesError}
+            expandedStashSha={state.expandedStashSha}
+            loadingStashSha={state.loadingStashSha}
+            stashFilesBySha={state.stashFilesBySha}
+            selectedStashFile={selectedStashFile}
+            canWrite={state.status?.canWrite === true}
+            busyAction={state.busyAction}
+            hasChanges={activeRepoUnified.tracked.length + activeRepoUnified.untracked.length > 0}
+            checkedPaths={activeRepoUnified.stagedPaths}
+            t={t}
+            onRefresh={() => void store.loadStashes(sessionId)}
+            onToggleStash={(sha) => void store.toggleStash(sessionId, sha)}
+            onSelectStashFile={handleSelectStashFile}
+            onCreateStash={handleCreateStash}
+            onApplyStash={handleApplyStash}
+            onPopStash={handlePopStash}
+            onDropStash={handleDropStash}
+          />
+        </div>
       ) : (
         <div className={css.commitsPane}>
           {isMultiRepo && (
@@ -955,22 +1159,28 @@ export function GitWorkbench({
 
             const scopeHint =
               item.target.scope === "commit"
-                ? repoName
-                  ? `${repoName} · ${item.target.sha.slice(0, 7)}`
-                  : item.target.sha.slice(0, 7)
-                : repoName
-                  ? needsDisambiguation
-                    ? `${repoName} · ${
-                        item.target.scope === "staged"
-                          ? t("diff.stagedBadge")
-                          : t("diff.unstagedBadge")
-                      }`
-                    : repoName
-                  : needsDisambiguation
-                    ? item.target.scope === "staged"
-                      ? t("diff.stagedBadge")
-                      : t("diff.unstagedBadge")
-                    : undefined;
+                ? item.target.stashRef
+                  ? item.target.stashRef
+                  : repoName
+                    ? `${repoName} · ${item.target.sha.slice(0, 7)}`
+                    : item.target.sha.slice(0, 7)
+                : item.target.scope === "head"
+                  ? repoName
+                    ? `${repoName} · ${t("diff.headBadge")}`
+                    : `(${t("diff.headBadge")})`
+                  : repoName
+                    ? needsDisambiguation
+                      ? `${repoName} · ${
+                          item.target.scope === "staged"
+                            ? t("diff.stagedBadge")
+                            : t("diff.unstagedBadge")
+                        }`
+                      : repoName
+                    : needsDisambiguation
+                      ? item.target.scope === "staged"
+                        ? t("diff.stagedBadge")
+                        : t("diff.unstagedBadge")
+                      : undefined;
 
             const onAuxClick = (event: ReactMouseEvent<HTMLDivElement>): void => {
               if (event.button === 1) {
@@ -1025,12 +1235,27 @@ export function GitWorkbench({
         diff={state.diff}
         loading={state.diffLoading}
         error={state.diffError}
-        mode={prefs.diffMode}
+        mode={isWide ? prefs.diffMode : "unified"}
         onModeChange={(mode) => store.setDiffMode(mode)}
         onForceLoad={() => void store.forceLoadCurrentDiff(sessionId)}
         onSendCommentToChat={handleSendCommentToChat}
         onBack={isWide ? undefined : () => setMobileShowingDiff(false)}
         compactHeader={isWide && openTabs.length > 0}
+        headSha={currentDiffHeadSha}
+        canWrite={currentDiffCanWrite}
+        busy={state.busyAction !== undefined}
+        fileStagedState={currentFileStagedState}
+        fileIndex={currentFileIndex >= 0 ? currentFileIndex : undefined}
+        fileCount={navigableTargets.length > 0 ? navigableTargets.length : undefined}
+        onPrevFile={currentFileIndex > 0 ? handlePrevFile : undefined}
+        onNextFile={
+          currentFileIndex >= 0 && currentFileIndex < navigableTargets.length - 1
+            ? handleNextFile
+            : undefined
+        }
+        onToggleFileStage={currentDiffCanWrite ? handleToggleCurrentFileStage : undefined}
+        onApplyPatch={currentDiffCanWrite ? handleApplyPatch : undefined}
+        onRefresh={handleRefresh}
         labels={diffLabels}
       />
     </div>

@@ -216,7 +216,7 @@
   flex: 0 0 auto;
   gap: 5px;
   align-items: center;
-  max-width: 192px;
+  max-width: 290px;
   height: 34px;
   padding: 0 6px 0 8px;
   color: var(--dsw-alias-label-tertiary);

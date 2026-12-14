@@ -45,7 +45,10 @@ function makeStatus(overrides: Partial<WebGitStatusResult> = {}): WebGitStatusRe
   };
 }
 
-function makeDiff(path: string, scope: "staged" | "unstaged" | "commit"): WebGitDiffResult {
+function makeDiff(
+  path: string,
+  scope: "head" | "staged" | "unstaged" | "commit",
+): WebGitDiffResult {
   return {
     path,
     status: "modified",
@@ -107,6 +110,7 @@ function createFakeApi(overrides: Partial<GitApi> = {}): GitApi {
     stage: vi.fn(async () => ({ ok: true as const })),
     unstage: vi.fn(async () => ({ ok: true as const })),
     discard: vi.fn(async () => ({ ok: true as const })),
+    applyPatch: vi.fn(async () => ({ ok: true as const })),
     commit: vi.fn(async () => ({
       sha: "abcdef1234567890",
       shortSha: "abcdef1",
@@ -115,6 +119,11 @@ function createFakeApi(overrides: Partial<GitApi> = {}): GitApi {
     push: vi.fn(async () => ({ output: "ok" })),
     pull: vi.fn(async () => ({ output: "ok" })),
     checkout: vi.fn(async (params) => ({ branch: params.branch })),
+    stashList: vi.fn(async () => ({ entries: [] })),
+    stashPush: vi.fn(async () => ({ ok: true as const })),
+    stashApply: vi.fn(async () => ({ ok: true as const })),
+    stashPop: vi.fn(async () => ({ ok: true as const })),
+    stashDrop: vi.fn(async () => ({ ok: true as const })),
     ...overrides,
   };
 }
@@ -224,7 +233,7 @@ describe("GitWorkbenchStore", () => {
     });
   });
 
-  it("persists diffMode preference to storage", () => {
+  it("defaults diffMode to split and persists unified selection to storage", () => {
     const map = new Map<string, string>();
     const storage = {
       getItem: (key: string) => map.get(key) ?? null,
@@ -233,14 +242,14 @@ describe("GitWorkbenchStore", () => {
       },
     };
     const store1 = new GitWorkbenchStore({ api: createFakeApi(), storage });
-    expect(store1.getPreferences().diffMode).toBe("unified");
-    store1.setDiffMode("split");
+    expect(store1.getPreferences().diffMode).toBe("split");
+    store1.setDiffMode("unified");
 
     const store2 = new GitWorkbenchStore({ api: createFakeApi(), storage });
-    expect(store2.getPreferences().diffMode).toBe("split");
+    expect(store2.getPreferences().diffMode).toBe("unified");
   });
 
-  it("defaults fileViewMode to flat and persists tree mode selection", () => {
+  it("defaults fileViewMode to tree and persists flat mode selection", () => {
     const map = new Map<string, string>();
     const storage = {
       getItem: (key: string) => map.get(key) ?? null,
@@ -249,11 +258,71 @@ describe("GitWorkbenchStore", () => {
       },
     };
     const store1 = new GitWorkbenchStore({ api: createFakeApi(), storage });
-    expect(store1.getPreferences().fileViewMode).toBe("flat");
-    store1.setFileViewMode("tree");
+    expect(store1.getPreferences().fileViewMode).toBe("tree");
+    store1.setFileViewMode("flat");
 
     const store2 = new GitWorkbenchStore({ api: createFakeApi(), storage });
-    expect(store2.getPreferences().fileViewMode).toBe("tree");
+    expect(store2.getPreferences().fileViewMode).toBe("flat");
+  });
+
+  it("applies hunk patches and manages stash list/push/apply/pop/drop lifecycle", async () => {
+    const stashes = [
+      {
+        ref: "stash@{0}",
+        index: 0,
+        sha: "aaaa1111bbbb2222",
+        shortSha: "aaaa111",
+        message: "WIP: experiment",
+        branch: "main",
+        authoredAt: "2026-12-14T10:00:00Z",
+      },
+    ];
+    const applyPatchSpy = vi.fn(async () => ({ ok: true as const }));
+    const stashPushSpy = vi.fn(async () => ({ ok: true as const }));
+    const stashApplySpy = vi.fn(async () => ({ ok: true as const }));
+    const stashPopSpy = vi.fn(async () => ({ ok: true as const }));
+    const stashDropSpy = vi.fn(async () => ({ ok: true as const }));
+    const api = createFakeApi({
+      applyPatch: applyPatchSpy,
+      stashList: vi.fn(async () => ({ entries: [...stashes] })),
+      stashPush: stashPushSpy,
+      stashApply: stashApplySpy,
+      stashPop: stashPopSpy,
+      stashDrop: stashDropSpy,
+    });
+    const store = new GitWorkbenchStore({ api, storage: null });
+    await store.refreshStatus("s1");
+    await store.selectTarget("s1", { scope: "head", path: "src/app.ts", repoRoot: "/repo" });
+
+    const patched = await store.applyPatch(
+      "s1",
+      "diff --git a/src/app.ts b/src/app.ts\n",
+      "stage",
+      "/repo",
+    );
+    expect(patched).toBe(true);
+    expect(applyPatchSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: "s1", mode: "stage", repoPath: "/repo" }),
+    );
+    expect(store.getSnapshot("s1").selectedTarget?.scope).toBe("head");
+
+    store.setActiveSection("s1", "stash");
+    await store.loadStashes("s1");
+    expect(store.getSnapshot("s1").stashes.length).toBe(1);
+
+    await store.toggleStash("s1", "aaaa1111bbbb2222");
+    expect(store.getSnapshot("s1").expandedStashSha).toBe("aaaa1111bbbb2222");
+
+    expect(await store.stashPush("s1", { message: "save wip", includeUntracked: true })).toBe(true);
+    expect(stashPushSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "save wip", includeUntracked: true }),
+    );
+    expect(await store.stashApply("s1", "stash@{0}")).toBe(true);
+    expect(await store.stashPop("s1", "stash@{0}")).toBe(true);
+    expect(await store.stashDrop("s1", "stash@{0}")).toBe(true);
+    expect(stashApplySpy).toHaveBeenCalledTimes(1);
+    expect(stashPopSpy).toHaveBeenCalledTimes(1);
+    expect(stashDropSpy).toHaveBeenCalledTimes(1);
   });
 
   it("discovers multiple repositories, aggregates change counts, and routes stage/commit by repoRoot", async () => {

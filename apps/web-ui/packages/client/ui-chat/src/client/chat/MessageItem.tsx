@@ -437,6 +437,7 @@ function UserStyleBubble({
                         references,
                         true,
                         unresolvedDelegationLabels(content),
+                        links?.resolve.autoLinkPattern,
                       )}
                   {rest.map((block, i) => (
                     <JsonBlock

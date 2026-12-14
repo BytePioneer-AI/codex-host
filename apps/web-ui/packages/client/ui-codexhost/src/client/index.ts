@@ -1583,15 +1583,14 @@ export function apply(ctx: ClientContext): void {
     },
     resolve: Object.assign(
       (href: string) => {
-        const target = localTarget(href);
-        if (target === undefined) return;
+        const threadId = localThreadId(href);
+        if (threadId === undefined) return;
+        const sessionId = threadId as SessionId;
         const destination = new URL(window.location.href);
-        destination.searchParams.set("session", target.sessionId);
+        destination.searchParams.set("session", sessionId);
         return {
           href: destination.href,
-          open: () => {
-            if (localTarget(href) !== undefined) ctx.uiWorkspace.openSession(target.sessionId);
-          },
+          open: () => ctx.uiWorkspace.openSession(sessionId),
         };
       },
       {

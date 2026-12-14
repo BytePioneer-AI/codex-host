@@ -56,6 +56,7 @@ import {
   worstQuotaTone,
   type OpsAccountQuota,
   type OpsQuotaPeriodLabels,
+  type OpsQuotaWindow,
 } from "../src/client/ops-strip-model.ts";
 
 const ZH_LABELS: OpsQuotaPeriodLabels = {
@@ -288,7 +289,12 @@ describe("ops-strip-model", () => {
     expect(accounts[0]?.tightest?.remainingPercent).toBe(60);
     expect(accounts[0]?.tightest?.tone).toBe("normal");
     expect(accounts[0]?.windows).toHaveLength(4);
-    expect(accounts.map(selectOrbWindowPair)).toEqual([undefined]);
+    expect(accounts.map(selectOrbWindowPair)).toEqual([
+      {
+        outer: expect.objectContaining({ scopeLabel: "Gemini 模型", period: "five_hour" }),
+        inner: expect.objectContaining({ scopeLabel: "Gemini 模型", period: "weekly" }),
+      },
+    ]);
   });
 
   it.each(["weekly", "monthly"] as const)(
@@ -306,7 +312,7 @@ describe("ops-strip-model", () => {
               credits: {
                 label: "Daily limit",
                 localizations: { "zh-CN": { label: "日额度" } },
-                periodType: "unknown",
+                periodType: "daily",
                 usedPercent: 95,
                 productUsage: [{ product: "Other limit", periodType, usagePercent: 20 }],
               },
@@ -372,7 +378,7 @@ describe("ops-strip-model", () => {
             credits: {
               label: "Daily limit",
               localizations: { "zh-CN": { label: "日额度" } },
-              periodType: "unknown",
+              periodType: "daily",
               usedPercent: 83,
               productUsage: [{ product: "Weekly", periodType: "weekly", usagePercent: 30 }],
             },
@@ -467,7 +473,7 @@ describe("ops-strip-model", () => {
           account: {
             credits: {
               label: "Daily limit",
-              periodType: "unknown",
+              periodType: "daily",
               usedPercent: 80,
               productUsage: [{ product: "Weekly", periodType: "weekly", usagePercent: 25 }],
             },
@@ -519,7 +525,7 @@ describe("ops-strip-model", () => {
     { monthlyUsed: 97, remaining: 3 },
     { monthlyUsed: 20, remaining: 25 },
   ])(
-    "keeps a single ring with three windows when monthly usage is $monthlyUsed%",
+    "pairs the 5-hour ring with the longest period when monthly usage is $monthlyUsed%",
     ({ monthlyUsed, remaining }) => {
       const [account] = summarizeAccountQuotas({
         locale: "en-US",
@@ -545,7 +551,10 @@ describe("ops-strip-model", () => {
       if (!account) throw new Error("Expected a quota account");
       expect(account.windows).toHaveLength(3);
       expect(account.tightest?.remainingPercent).toBe(remaining);
-      expect(selectOrbWindowPair(account)).toBeUndefined();
+      expect(selectOrbWindowPair(account)).toEqual({
+        outer: expect.objectContaining({ period: "five_hour" }),
+        inner: expect.objectContaining({ period: "monthly" }),
+      });
     },
   );
 
@@ -1058,6 +1067,204 @@ describe("ops-preferences-store", () => {
     expect(cache.getCodex()).toBeUndefined();
     expect(summarizeCachedCliUpdates(cache)).toEqual([]);
     unsubscribe();
+  });
+});
+
+describe("selectOrbWindowPair", () => {
+  const quotaWindow = (
+    overrides: Partial<OpsQuotaWindow> & { label: string; usedPercent: number },
+  ): OpsQuotaWindow => ({
+    remainingPercent: 100 - overrides.usedPercent,
+    tone: "normal",
+    ...overrides,
+  });
+
+  const asAccount = (windows: OpsQuotaWindow[]): OpsAccountQuota =>
+    ({ windows }) as OpsAccountQuota;
+
+  it("pairs the 5-hour and account-level 7-day windows for zhipu-style accounts", () => {
+    const account = asAccount([
+      quotaWindow({ label: "5-hour window", period: "five_hour", usedPercent: 15 }),
+      quotaWindow({ label: "7 天额度", period: "seven_day", usedPercent: 90 }),
+      quotaWindow({
+        label: "Monthly tool calls",
+        period: "monthly",
+        scopeLabel: "Tool calls",
+        usedPercent: 6.3,
+      }),
+    ]);
+    expect(selectOrbWindowPair(account)).toEqual({
+      outer: expect.objectContaining({ period: "five_hour" }),
+      inner: expect.objectContaining({ period: "seven_day" }),
+    });
+  });
+
+  it("pairs model-scoped windows after the account-level 7-day window", () => {
+    const account = asAccount([
+      quotaWindow({ label: "5-hour window", period: "five_hour", usedPercent: 15 }),
+      quotaWindow({ label: "7 天额度", period: "seven_day", usedPercent: 90 }),
+      quotaWindow({
+        label: "Opus · 7 天",
+        period: "seven_day",
+        scopeLabel: "Opus",
+        usedPercent: 40,
+      }),
+      quotaWindow({
+        label: "Sonnet · 7 天",
+        period: "seven_day",
+        scopeLabel: "Sonnet",
+        usedPercent: 55,
+      }),
+    ]);
+    expect(selectOrbWindowPair(account)).toEqual({
+      outer: expect.objectContaining({ label: "5-hour window" }),
+      inner: expect.objectContaining({ label: "7 天额度" }),
+    });
+  });
+
+  it("maps periods over arrival order (kimi-style reversed detail order)", () => {
+    const account = asAccount([
+      quotaWindow({ label: "周额度", period: "weekly", usedPercent: 25 }),
+      quotaWindow({ label: "5 小时额度", period: "five_hour", usedPercent: 75 }),
+    ]);
+    expect(selectOrbWindowPair(account)).toEqual({
+      outer: expect.objectContaining({ period: "five_hour" }),
+      inner: expect.objectContaining({ period: "weekly" }),
+    });
+  });
+
+  it("pairs the longest period when no 7-day window exists", () => {
+    const account = asAccount([
+      quotaWindow({ label: "5-hour window", period: "five_hour", usedPercent: 15 }),
+      quotaWindow({ label: "Weekly", period: "weekly", usedPercent: 40 }),
+      quotaWindow({
+        label: "Monthly tool calls",
+        period: "monthly",
+        scopeLabel: "Tool calls",
+        usedPercent: 6.3,
+      }),
+    ]);
+    expect(selectOrbWindowPair(account)).toEqual({
+      outer: expect.objectContaining({ period: "five_hour" }),
+      inner: expect.objectContaining({ period: "monthly" }),
+    });
+  });
+
+  it("keeps detail order when every candidate shares one period band", () => {
+    const account = asAccount([
+      quotaWindow({ label: "Auto", period: "monthly", usedPercent: 10 }),
+      quotaWindow({ label: "API", period: "monthly", usedPercent: 80 }),
+    ]);
+    expect(selectOrbWindowPair(account)).toEqual({
+      outer: expect.objectContaining({ label: "Auto" }),
+      inner: expect.objectContaining({ label: "API" }),
+    });
+  });
+
+  it("pairs the 7-day window with monthly when no shorter window exists", () => {
+    const account = asAccount([
+      quotaWindow({ label: "7 天额度", period: "seven_day", usedPercent: 90 }),
+      quotaWindow({ label: "Monthly", period: "monthly", usedPercent: 40 }),
+    ]);
+    expect(selectOrbWindowPair(account)).toEqual({
+      outer: expect.objectContaining({ period: "seven_day" }),
+      inner: expect.objectContaining({ period: "monthly" }),
+    });
+  });
+
+  it("keeps monthly inside when a second 7-day window follows the outer one", () => {
+    const account = asAccount([
+      quotaWindow({ label: "7 天额度", period: "seven_day", usedPercent: 90 }),
+      quotaWindow({ label: "Bonus · 7 天", period: "seven_day", usedPercent: 20 }),
+      quotaWindow({ label: "Monthly", period: "monthly", usedPercent: 40 }),
+    ]);
+    expect(selectOrbWindowPair(account)).toEqual({
+      outer: expect.objectContaining({ label: "7 天额度" }),
+      inner: expect.objectContaining({ label: "Monthly" }),
+    });
+  });
+
+  it("never lets an unknown period take the outer ring", () => {
+    // Copilot-style adapters emit the literal "unknown" periodType.
+    expect(
+      selectOrbWindowPair(
+        asAccount([
+          quotaWindow({ label: "Pool", period: "unknown", usedPercent: 70 }),
+          quotaWindow({ label: "Monthly", period: "monthly", usedPercent: 40 }),
+        ]),
+      ),
+    ).toEqual({
+      outer: expect.objectContaining({ period: "monthly" }),
+      inner: expect.objectContaining({ label: "Pool" }),
+    });
+    expect(
+      selectOrbWindowPair(
+        asAccount([
+          quotaWindow({ label: "7 天额度", period: "seven_day", usedPercent: 90 }),
+          quotaWindow({ label: "Monthly", period: "monthly", usedPercent: 40 }),
+          quotaWindow({ label: "Pool", period: "unknown", usedPercent: 70 }),
+        ]),
+      ),
+    ).toEqual({
+      outer: expect.objectContaining({ period: "seven_day" }),
+      inner: expect.objectContaining({ period: "monthly" }),
+    });
+  });
+
+  it("treats a missing period like an unknown one", () => {
+    expect(
+      selectOrbWindowPair(
+        asAccount([
+          quotaWindow({ label: "Monthly", period: "monthly", usedPercent: 40 }),
+          quotaWindow({ label: "Pool", usedPercent: 70 }),
+        ]),
+      ),
+    ).toEqual({
+      outer: expect.objectContaining({ period: "monthly" }),
+      inner: expect.objectContaining({ label: "Pool" }),
+    });
+    expect(
+      selectOrbWindowPair(
+        asAccount([
+          quotaWindow({ label: "Pool A", usedPercent: 10 }),
+          quotaWindow({ label: "Pool B", usedPercent: 70 }),
+        ]),
+      ),
+    ).toEqual({
+      outer: expect.objectContaining({ label: "Pool A" }),
+      inner: expect.objectContaining({ label: "Pool B" }),
+    });
+  });
+
+  it("ranks daily above the weekly band", () => {
+    const account = asAccount([
+      quotaWindow({ label: "Daily", period: "daily", usedPercent: 30 }),
+      quotaWindow({ label: "Weekly", period: "seven_day", usedPercent: 60 }),
+    ]);
+    expect(selectOrbWindowPair(account)).toEqual({
+      outer: expect.objectContaining({ period: "daily" }),
+      inner: expect.objectContaining({ period: "seven_day" }),
+    });
+  });
+
+  it("returns undefined when three pools share one period band", () => {
+    expect(
+      selectOrbWindowPair(
+        asAccount([
+          quotaWindow({ label: "Pool A", period: "unknown", usedPercent: 10 }),
+          quotaWindow({ label: "Pool B", period: "unknown", usedPercent: 70 }),
+          quotaWindow({ label: "Pool C", period: "unknown", usedPercent: 40 }),
+        ]),
+      ),
+    ).toBeUndefined();
+  });
+
+  it("returns undefined for a single window", () => {
+    expect(
+      selectOrbWindowPair(
+        asAccount([quotaWindow({ label: "5-hour window", period: "five_hour", usedPercent: 15 })]),
+      ),
+    ).toBeUndefined();
   });
 });
 

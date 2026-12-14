@@ -14,6 +14,8 @@ export interface OpsQuotaWindow {
   readonly label: string;
   readonly compactLabel?: string;
   readonly scopeLabel?: string;
+  /** Native period of the quota window; drives the orb ring pairing. */
+  readonly period?: AccountCreditsSnapshot["periodType"];
   readonly usedPercent: number;
   readonly remainingPercent: number;
   readonly tone: QuotaTone;
@@ -197,7 +199,10 @@ function compactCustomPeriodLabel(label: string, fallback?: string): string {
     const stripped = trimmed.slice(0, -2).trim();
     if (stripped) return stripped;
   }
-  const withoutLimit = trimmed.replace(/\s+limit$/iu, "").trim();
+  const withoutLimit = trimmed
+    .replace(/\s+limit$/iu, "")
+    .replace(/\s+window$/iu, "")
+    .trim();
   if (/^5[\s-]*hour$/iu.test(withoutLimit)) return "5h";
   if (/^7[\s-]*day$/iu.test(withoutLimit)) return "7d";
   return withoutLimit || trimmed;
@@ -261,6 +266,7 @@ function extractCreditsWindows(
         label: item.label,
         ...(compactLabel !== item.label ? { compactLabel } : {}),
         ...(scopeLabel ? { scopeLabel } : {}),
+        ...(item.periodType === undefined ? {} : { period: item.periodType }),
         usedPercent: emptyCap ? 100 : item.usedPercent,
         remainingPercent: emptyCap ? 0 : remainingPercent(item.usedPercent),
         tone: emptyCap ? "normal" : quotaTone(item.usedPercent),
@@ -285,6 +291,7 @@ function extractCodexFallbackWindows(
     windows.push({
       label: labels.fiveHour,
       ...(compactLabel !== labels.fiveHour ? { compactLabel } : {}),
+      period: "five_hour",
       usedPercent: usage.planFiveHourUsedPercent,
       remainingPercent: remainingPercent(usage.planFiveHourUsedPercent),
       tone: quotaTone(usage.planFiveHourUsedPercent),
@@ -298,6 +305,7 @@ function extractCodexFallbackWindows(
     windows.push({
       label: labels.sevenDay,
       ...(compactLabel !== labels.sevenDay ? { compactLabel } : {}),
+      period: "seven_day",
       usedPercent: usage.planSevenDayUsedPercent,
       remainingPercent: remainingPercent(usage.planSevenDayUsedPercent),
       tone: quotaTone(usage.planSevenDayUsedPercent),
@@ -328,11 +336,57 @@ function pickTightestWindow(windows: readonly OpsQuotaWindow[]): OpsQuotaWindow 
   return tightest;
 }
 
-/** Use detail order so each ring stays with its window as the percentages change. */
+/**
+ * Ring pairing by period, not detail order: the outer ring is the shortest
+ * period (the 5-hour window when present) and the inner ring prefers a
+ * distinct 7-day window, falling back to the longest known period. Windows
+ * scoped to a specific model are not filtered out — every adapter projects
+ * account-level windows ahead of model-scoped ones, so "first seven_day
+ * window" lands on the account-level entry. Same-band candidates pair only
+ * when exactly two remain: single-period accounts (e.g. Cursor Auto/API)
+ * keep detail order, while three or more pools stay on the single tightest
+ * ring.
+ */
 export function selectOrbWindowPair(account: OpsAccountQuota) {
   const windows = account.windows.filter((window) => !window.emptyCap);
-  const [outer, inner] = windows;
-  return windows.length === 2 && outer && inner ? { outer, inner } : undefined;
+  const candidates = windows.some((window) => window.primaryScope === true)
+    ? windows.filter((window) => window.primaryScope === true)
+    : windows;
+  if (candidates.length < 2) return undefined;
+  // Shortest to longest known period; a literal "unknown" period (what real
+  // adapters emit) and a missing period both rank last so they never take the
+  // outer ring.
+  const unknownRank = 4;
+  const rankOf = (window: OpsQuotaWindow): number => {
+    if (window.period === "five_hour") return 0;
+    if (window.period === "daily") return 1;
+    if (window.period === "seven_day" || window.period === "weekly") return 2;
+    if (window.period === "monthly") return 3;
+    return unknownRank;
+  };
+  const firstOfBand = new Map<number, OpsQuotaWindow>();
+  for (const window of candidates) {
+    const rank = rankOf(window);
+    if (!firstOfBand.has(rank)) firstOfBand.set(rank, window);
+  }
+  const ranks = [...firstOfBand.keys()].sort((left, right) => left - right);
+  if (ranks.length === 1) {
+    // One shared period band: exactly two windows pair in detail order, three
+    // or more keep the single tightest ring.
+    return candidates.length === 2 ? { outer: candidates[0]!, inner: candidates[1]! } : undefined;
+  }
+  const outer = firstOfBand.get(ranks[0]!)!;
+  // The two rings never repeat one window: when the outer ring already
+  // occupies the 7-day band, the inner ring falls to the longest known band,
+  // and an unknown-period window only fills in when no known band remains
+  // beyond the outer one.
+  const knownRanks = ranks.filter((rank) => rank !== unknownRank);
+  const inner =
+    (rankOf(outer) === 2
+      ? undefined
+      : candidates.find((window) => window.period === "seven_day")) ??
+    firstOfBand.get(knownRanks.length > 1 ? knownRanks[knownRanks.length - 1]! : unknownRank)!;
+  return inner === outer ? undefined : { outer, inner };
 }
 
 function normalizeLabelKey(value: string | undefined): string {

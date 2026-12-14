@@ -16,6 +16,7 @@ import {
   webGitLogResultSchema,
   webGitOkResultSchema,
   webGitReposResultSchema,
+  webGitStashListResultSchema,
   webGitStatusResultSchema,
   webGitSyncResultSchema,
 } from "@codexhost/shared-contracts";
@@ -893,5 +894,538 @@ test("supports manual addRepo/removeRepo persisted across DataDir instances and 
     await rm(unregisteredRepo, { recursive: true, force: true });
     await rm(nonGitDir, { recursive: true, force: true });
     await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test("diff(scope: 'head') returns HEAD vs worktree patch with indexContent across modified, untracked, deleted, renamed, and unborn repos", async () => {
+  const repo = await initTempRepo("ch-web-git-head-diff-");
+  const unbornRepo = await initTempRepo("ch-web-git-unborn-");
+  try {
+    await writeFile(join(repo, "mod.txt"), "line1\nline2\nline3\n", "utf8");
+    await writeFile(join(repo, "del-unstaged.txt"), "to-delete-unstaged\n", "utf8");
+    await writeFile(join(repo, "del-staged.txt"), "to-delete-staged\n", "utf8");
+    await writeFile(
+      join(repo, "old-name.txt"),
+      "rename-body-1\nrename-body-2\nrename-body-3\n",
+      "utf8",
+    );
+    await runGit(repo, ["add", "-A"]);
+    await runGit(repo, ["commit", "-m", "base commit"]);
+
+    // Staged + further modified in worktree
+    await writeFile(join(repo, "mod.txt"), "line1\nstaged-line\nline3\n", "utf8");
+    await runGit(repo, ["add", "mod.txt"]);
+    await writeFile(join(repo, "mod.txt"), "line1\nstaged-line\nline3\nworktree-line\n", "utf8");
+
+    // Untracked file
+    await writeFile(join(repo, "untracked.txt"), "brand new\n", "utf8");
+
+    // Unstaged deletion vs staged deletion
+    await rm(join(repo, "del-unstaged.txt"));
+    await runGit(repo, ["rm", "del-staged.txt"]);
+
+    // Staged rename + worktree tweak
+    await runGit(repo, ["mv", "old-name.txt", "new-name.txt"]);
+    await writeFile(
+      join(repo, "new-name.txt"),
+      "rename-body-1\nrename-body-2\nrename-body-3\nrenamed-extra\n",
+      "utf8",
+    );
+
+    const { call } = createHarness({ s1: repo, s2: unbornRepo });
+
+    // 1. Staged + worktree modification
+    const modRes = await call(WEB_GIT_METHODS.diff, {
+      sessionId: "s1",
+      path: "mod.txt",
+      scope: "head",
+    });
+    assert.equal(modRes.ok, true);
+    const modDiff = webGitDiffResultSchema.parse(modRes.value);
+    assert.equal(modDiff.scope, "head");
+    assert.equal(modDiff.status, "modified");
+    assert.equal(modDiff.oldContent, "line1\nline2\nline3\n");
+    assert.equal(modDiff.indexContent, "line1\nstaged-line\nline3\n");
+    assert.equal(modDiff.newContent, "line1\nstaged-line\nline3\nworktree-line\n");
+    assert.match(modDiff.patch, /\+staged-line/);
+    assert.match(modDiff.patch, /\+worktree-line/);
+
+    // 2. Untracked file under scope: "head"
+    const untrackedRes = await call(WEB_GIT_METHODS.diff, {
+      sessionId: "s1",
+      path: "untracked.txt",
+      scope: "head",
+    });
+    assert.equal(untrackedRes.ok, true);
+    const untrackedDiff = webGitDiffResultSchema.parse(untrackedRes.value);
+    assert.equal(untrackedDiff.scope, "head");
+    assert.equal(untrackedDiff.status, "untracked");
+    assert.equal(untrackedDiff.oldContent, "");
+    assert.equal(untrackedDiff.indexContent, undefined);
+    assert.equal(untrackedDiff.newContent, "brand new\n");
+    assert.match(untrackedDiff.patch, /\+brand new/);
+
+    // 3. Unstaged deletion (still present in index)
+    const delUnstagedRes = await call(WEB_GIT_METHODS.diff, {
+      sessionId: "s1",
+      path: "del-unstaged.txt",
+      scope: "head",
+    });
+    assert.equal(delUnstagedRes.ok, true);
+    const delUnstagedDiff = webGitDiffResultSchema.parse(delUnstagedRes.value);
+    assert.equal(delUnstagedDiff.scope, "head");
+    assert.equal(delUnstagedDiff.status, "deleted");
+    assert.equal(delUnstagedDiff.oldContent, "to-delete-unstaged\n");
+    assert.equal(delUnstagedDiff.indexContent, "to-delete-unstaged\n");
+    assert.equal(delUnstagedDiff.newContent, "");
+
+    // 4. Staged deletion (removed from index)
+    const delStagedRes = await call(WEB_GIT_METHODS.diff, {
+      sessionId: "s1",
+      path: "del-staged.txt",
+      scope: "head",
+    });
+    assert.equal(delStagedRes.ok, true);
+    const delStagedDiff = webGitDiffResultSchema.parse(delStagedRes.value);
+    assert.equal(delStagedDiff.scope, "head");
+    assert.equal(delStagedDiff.status, "deleted");
+    assert.equal(delStagedDiff.oldContent, "to-delete-staged\n");
+    assert.equal(delStagedDiff.indexContent, "");
+    assert.equal(delStagedDiff.newContent, "");
+
+    // 5. Renamed file
+    const renamedRes = await call(WEB_GIT_METHODS.diff, {
+      sessionId: "s1",
+      path: "new-name.txt",
+      scope: "head",
+    });
+    assert.equal(renamedRes.ok, true);
+    const renamedDiff = webGitDiffResultSchema.parse(renamedRes.value);
+    assert.equal(renamedDiff.scope, "head");
+    assert.equal(renamedDiff.status, "renamed");
+    assert.equal(renamedDiff.originalPath, "old-name.txt");
+    assert.equal(renamedDiff.oldContent, "rename-body-1\nrename-body-2\nrename-body-3\n");
+    assert.equal(renamedDiff.indexContent, "rename-body-1\nrename-body-2\nrename-body-3\n");
+    assert.equal(
+      renamedDiff.newContent,
+      "rename-body-1\nrename-body-2\nrename-body-3\nrenamed-extra\n",
+    );
+
+    // 6. Unborn repository (no HEAD commit yet) with staged added file + further worktree edit
+    await writeFile(join(unbornRepo, "init.txt"), "staged-first\n", "utf8");
+    await runGit(unbornRepo, ["add", "init.txt"]);
+    await writeFile(join(unbornRepo, "init.txt"), "staged-first\nunstaged-second\n", "utf8");
+    const unbornRes = await call(WEB_GIT_METHODS.diff, {
+      sessionId: "s2",
+      path: "init.txt",
+      scope: "head",
+    });
+    assert.equal(unbornRes.ok, true);
+    const unbornDiff = webGitDiffResultSchema.parse(unbornRes.value);
+    assert.equal(unbornDiff.scope, "head");
+    assert.equal(unbornDiff.status, "added");
+    assert.equal(unbornDiff.oldContent, "");
+    assert.equal(unbornDiff.indexContent, "staged-first\n");
+    assert.equal(unbornDiff.newContent, "staged-first\nunstaged-second\n");
+    assert.match(unbornDiff.patch, /\+unstaged-second/);
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+    await rm(unbornRepo, { recursive: true, force: true });
+  }
+});
+
+test("applyPatch supports single-hunk stage, unstage, worktree revert, and rejects unsafe or unauthorized patches", async () => {
+  const repo = await initTempRepo("ch-web-git-apply-patch-");
+  const outside = await mkdtemp(join(tmpdir(), "ch-web-git-patch-outside-"));
+  const nonRepo = await mkdtemp(join(tmpdir(), "ch-web-git-patch-nonrepo-"));
+  try {
+    const baseLines = [
+      "line 1",
+      "line 2",
+      "line 3",
+      "line 4",
+      "line 5",
+      "line 6",
+      "line 7",
+      "line 8",
+      "line 9",
+      "line 10",
+    ];
+    await writeFile(join(repo, "multi.txt"), `${baseLines.join("\n")}\n`, "utf8");
+    await runGit(repo, ["add", "multi.txt"]);
+    await runGit(repo, ["commit", "-m", "init multi"]);
+
+    await writeFile(join(outside, "secret.txt"), "untouched\n", "utf8");
+    await symlink(outside, join(repo, "escape-link"));
+
+    // Modify two separated hunks: line 1 and line 10
+    const modifiedLines = [...baseLines];
+    modifiedLines[0] = "line 1 changed";
+    modifiedLines[9] = "line 10 changed";
+    await writeFile(join(repo, "multi.txt"), `${modifiedLines.join("\n")}\n`, "utf8");
+
+    const hunk1Patch = [
+      "diff --git a/multi.txt b/multi.txt",
+      "--- a/multi.txt",
+      "+++ b/multi.txt",
+      "@@ -1,1 +1,1 @@",
+      "-line 1",
+      "+line 1 changed",
+      "",
+    ].join("\n");
+
+    const hunk2Patch = [
+      "diff --git a/multi.txt b/multi.txt",
+      "--- a/multi.txt",
+      "+++ b/multi.txt",
+      "@@ -10,1 +10,1 @@",
+      "-line 10",
+      "+line 10 changed",
+      "",
+    ].join("\n");
+
+    const { call } = createHarness({ s1: repo, s2: nonRepo });
+
+    // 1. Stage only hunk 1
+    const stageRes = await call(WEB_GIT_METHODS.applyPatch, {
+      sessionId: "s1",
+      patch: hunk1Patch,
+      mode: "stage",
+    });
+    assert.equal(stageRes.ok, true);
+    assert.equal(webGitOkResultSchema.parse(stageRes.value).ok, true);
+
+    const stagedContent = await runGit(repo, ["show", ":multi.txt"]);
+    assert.ok(stagedContent.includes("line 1 changed"));
+    assert.ok(!stagedContent.includes("line 10 changed"));
+
+    // 2. Unstage hunk 1
+    const unstageRes = await call(WEB_GIT_METHODS.applyPatch, {
+      sessionId: "s1",
+      patch: hunk1Patch,
+      mode: "unstage",
+    });
+    assert.equal(unstageRes.ok, true);
+    const unstagedIndex = await runGit(repo, ["show", ":multi.txt"]);
+    assert.ok(!unstagedIndex.includes("line 1 changed"));
+
+    // 3. Revert hunk 2 in worktree (hunk 1 remains modified)
+    const revertRes = await call(WEB_GIT_METHODS.applyPatch, {
+      sessionId: "s1",
+      patch: hunk2Patch,
+      mode: "revert",
+    });
+    assert.equal(revertRes.ok, true);
+    const worktreeAfterRevert = await readFile(join(repo, "multi.txt"), "utf8");
+    assert.ok(worktreeAfterRevert.includes("line 1 changed"));
+    assert.ok(!worktreeAfterRevert.includes("line 10 changed"));
+    assert.ok(worktreeAfterRevert.includes("line 10\n"));
+
+    // 4. Security boundaries: traversal, .git, fake -p1 prefix, absolute path, symlink escape, rename escape
+    const unsafePatches = [
+      [
+        "diff --git a/../outside.txt b/../outside.txt",
+        "--- a/../outside.txt",
+        "+++ b/../outside.txt",
+        "@@ -0,0 +1,1 @@",
+        "+pwned",
+      ].join("\n"),
+      [
+        "diff --git a/.git/config b/.git/config",
+        "--- a/.git/config",
+        "+++ b/.git/config",
+        "@@ -1,1 +1,1 @@",
+        "+[core]",
+      ].join("\n"),
+      ["--- x/.git/config", "+++ x/.git/config", "@@ -1,1 +1,1 @@", "+[core]"].join("\n"),
+      ["--- /etc/passwd", "+++ /etc/passwd", "@@ -1,1 +1,1 @@", "+root"].join("\n"),
+      [
+        "diff --git a/escape-link/secret.txt b/escape-link/secret.txt",
+        "--- a/escape-link/secret.txt",
+        "+++ b/escape-link/secret.txt",
+        "@@ -1,1 +1,1 @@",
+        "-untouched",
+        "+hacked",
+      ].join("\n"),
+      [
+        "diff --git a/multi.txt b/multi.txt",
+        "rename from multi.txt",
+        "rename to ../outside.txt",
+      ].join("\n"),
+    ];
+
+    for (const badPatch of unsafePatches) {
+      const res = await call(WEB_GIT_METHODS.applyPatch, {
+        sessionId: "s1",
+        patch: badPatch,
+        mode: "stage",
+      });
+      assert.equal(res.ok, false, `applyPatch should reject unsafe patch: ${badPatch}`);
+      assert.equal(res.error.code, WEB_GIT_ERROR_CODES.invalidPath);
+    }
+
+    // Verify outside file was never modified
+    assert.equal(await readFile(join(outside, "secret.txt"), "utf8"), "untouched\n");
+
+    // 5. Reject oversized patch (> 1 MiB) and whitespace-only patch
+    const oversizedPatch = `${hunk1Patch}\n${"a".repeat(1024 * 1024 + 16)}`;
+    const oversizedRes = await call(WEB_GIT_METHODS.applyPatch, {
+      sessionId: "s1",
+      patch: oversizedPatch,
+      mode: "stage",
+    });
+    assert.equal(oversizedRes.ok, false);
+    assert.equal(oversizedRes.error.code, WEB_GIT_ERROR_CODES.invalidRequest);
+
+    const emptyPatchRes = await call(WEB_GIT_METHODS.applyPatch, {
+      sessionId: "s1",
+      patch: "   \n  ",
+      mode: "stage",
+    });
+    assert.equal(emptyPatchRes.ok, false);
+    assert.equal(emptyPatchRes.error.code, WEB_GIT_ERROR_CODES.invalidRequest);
+
+    // 6. Reject remote/read-only session and non-repo workspace
+    const remoteRes = await call(WEB_GIT_METHODS.applyPatch, {
+      sessionId: "web-remote:peer-1:thread-1",
+      patch: hunk1Patch,
+      mode: "stage",
+    });
+    assert.equal(remoteRes.ok, false);
+    assert.equal(remoteRes.error.code, WEB_GIT_ERROR_CODES.remoteUnsupported);
+
+    const nonRepoRes = await call(WEB_GIT_METHODS.applyPatch, {
+      sessionId: "s2",
+      patch: hunk1Patch,
+      mode: "stage",
+    });
+    assert.equal(nonRepoRes.ok, false);
+    assert.equal(nonRepoRes.error.code, WEB_GIT_ERROR_CODES.notRepo);
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
+    await rm(nonRepo, { recursive: true, force: true });
+  }
+});
+
+test("stashList, stashPush (paths + includeUntracked), commitFiles/diff on stash SHA, stashApply, stashPop, stashDrop, and ref validation", async () => {
+  const repo = await initTempRepo("ch-web-git-stash-");
+  try {
+    await writeFile(join(repo, "a.txt"), "alpha base\n", "utf8");
+    await writeFile(join(repo, "b.txt"), "beta base\n", "utf8");
+    await runGit(repo, ["add", "-A"]);
+    await runGit(repo, ["commit", "-m", "initial"]);
+
+    const { call } = createHarness({ s1: repo });
+
+    // Empty stash list initially
+    const emptyRes = await call(WEB_GIT_METHODS.stashList, { sessionId: "s1" });
+    assert.equal(emptyRes.ok, true);
+    assert.deepEqual(webGitStashListResultSchema.parse(emptyRes.value).entries, []);
+
+    // Edit a.txt, b.txt, and create an untracked file c.txt
+    await writeFile(join(repo, "a.txt"), "alpha stashed\n", "utf8");
+    await writeFile(join(repo, "b.txt"), "beta kept\n", "utf8");
+    await writeFile(join(repo, "c.txt"), "untracked stashed\n", "utf8");
+
+    // Stash only a.txt and untracked c.txt (leaving b.txt dirty in worktree)
+    const pushRes = await call(WEB_GIT_METHODS.stashPush, {
+      sessionId: "s1",
+      message: "save alpha and c",
+      paths: ["a.txt", "c.txt"],
+      includeUntracked: true,
+    });
+    assert.equal(pushRes.ok, true);
+    assert.equal(webGitOkResultSchema.parse(pushRes.value).ok, true);
+
+    assert.equal(await readFile(join(repo, "a.txt"), "utf8"), "alpha base\n");
+    assert.equal(await readFile(join(repo, "b.txt"), "utf8"), "beta kept\n");
+
+    // stashList reflects the new entry with branch and custom message
+    const listRes = await call(WEB_GIT_METHODS.stashList, { sessionId: "s1" });
+    assert.equal(listRes.ok, true);
+    const list = webGitStashListResultSchema.parse(listRes.value);
+    assert.equal(list.entries.length, 1);
+    const entry = list.entries[0]!;
+    assert.equal(entry.ref, "stash@{0}");
+    assert.equal(entry.index, 0);
+    assert.equal(entry.branch, "main");
+    assert.equal(entry.message, "save alpha and c");
+    assert.ok(entry.sha.length >= 40);
+    assert.ok(entry.authoredAt.length > 0);
+
+    // commitFiles on the stash SHA includes both tracked a.txt and untracked c.txt
+    const stashFilesRes = await call(WEB_GIT_METHODS.commitFiles, {
+      sessionId: "s1",
+      sha: entry.sha,
+    });
+    assert.equal(stashFilesRes.ok, true);
+    const stashFiles = webGitCommitFilesResultSchema.parse(stashFilesRes.value);
+    assert.equal(
+      stashFiles.files.some((f) => f.path === "a.txt" && f.status === "modified"),
+      true,
+    );
+    assert.equal(
+      stashFiles.files.some((f) => f.path === "c.txt" && f.status === "added"),
+      true,
+    );
+
+    // diff(scope: "commit") on stash SHA works for both tracked and untracked stashed files
+    const stashTrackedDiffRes = await call(WEB_GIT_METHODS.diff, {
+      sessionId: "s1",
+      path: "a.txt",
+      scope: "commit",
+      commitSha: entry.sha,
+    });
+    assert.equal(stashTrackedDiffRes.ok, true);
+    const stashTrackedDiff = webGitDiffResultSchema.parse(stashTrackedDiffRes.value);
+    assert.match(stashTrackedDiff.patch, /\+alpha stashed/);
+    assert.equal(stashTrackedDiff.oldContent, "alpha base\n");
+    assert.equal(stashTrackedDiff.newContent, "alpha stashed\n");
+
+    const stashUntrackedDiffRes = await call(WEB_GIT_METHODS.diff, {
+      sessionId: "s1",
+      path: "c.txt",
+      scope: "commit",
+      commitSha: entry.sha,
+    });
+    assert.equal(stashUntrackedDiffRes.ok, true);
+    const stashUntrackedDiff = webGitDiffResultSchema.parse(stashUntrackedDiffRes.value);
+    assert.equal(stashUntrackedDiff.status, "added");
+    assert.match(stashUntrackedDiff.patch, /\+untracked stashed/);
+    assert.equal(stashUntrackedDiff.oldContent, "");
+    assert.equal(stashUntrackedDiff.newContent, "untracked stashed\n");
+
+    // stashApply restores a.txt and c.txt while keeping stash@{0}
+    const applyRes = await call(WEB_GIT_METHODS.stashApply, {
+      sessionId: "s1",
+      ref: "stash@{0}",
+    });
+    assert.equal(applyRes.ok, true);
+    assert.equal(await readFile(join(repo, "a.txt"), "utf8"), "alpha stashed\n");
+    assert.equal(await readFile(join(repo, "c.txt"), "utf8"), "untracked stashed\n");
+    const listAfterApply = webGitStashListResultSchema.parse(
+      (await call(WEB_GIT_METHODS.stashList, { sessionId: "s1" })).value,
+    );
+    assert.equal(listAfterApply.entries.length, 1);
+
+    // stashDrop removes stash@{0}
+    const dropRes = await call(WEB_GIT_METHODS.stashDrop, {
+      sessionId: "s1",
+      ref: "stash@{0}",
+    });
+    assert.equal(dropRes.ok, true);
+    assert.equal(
+      webGitStashListResultSchema.parse(
+        (await call(WEB_GIT_METHODS.stashList, { sessionId: "s1" })).value,
+      ).entries.length,
+      0,
+    );
+
+    // Push a second stash and verify stashPop restores and removes it
+    await call(WEB_GIT_METHODS.stashPush, {
+      sessionId: "s1",
+      message: "pop me",
+      includeUntracked: true,
+    });
+    assert.equal(await readFile(join(repo, "b.txt"), "utf8"), "beta base\n");
+    const popRes = await call(WEB_GIT_METHODS.stashPop, {
+      sessionId: "s1",
+      ref: "stash@{0}",
+    });
+    assert.equal(popRes.ok, true);
+    assert.equal(await readFile(join(repo, "b.txt"), "utf8"), "beta kept\n");
+    assert.equal(
+      webGitStashListResultSchema.parse(
+        (await call(WEB_GIT_METHODS.stashList, { sessionId: "s1" })).value,
+      ).entries.length,
+      0,
+    );
+
+    // Security: invalid stash refs rejected by schema
+    for (const badRef of ["--exec=id", "HEAD", "stash@{0} --index", "stash@{abc}", "../0"]) {
+      for (const method of [
+        WEB_GIT_METHODS.stashApply,
+        WEB_GIT_METHODS.stashPop,
+        WEB_GIT_METHODS.stashDrop,
+      ]) {
+        const res = await call(method, { sessionId: "s1", ref: badRef });
+        assert.equal(res.ok, false, `${method} should reject ${badRef}`);
+        assert.equal(res.error.code, WEB_GIT_ERROR_CODES.invalidRequest);
+      }
+    }
+
+    // Security: stashPush rejects path traversal and remote session
+    const badPathPush = await call(WEB_GIT_METHODS.stashPush, {
+      sessionId: "s1",
+      paths: ["../outside.txt"],
+    });
+    assert.equal(badPathPush.ok, false);
+    assert.equal(badPathPush.error.code, WEB_GIT_ERROR_CODES.invalidPath);
+
+    const remotePush = await call(WEB_GIT_METHODS.stashPush, {
+      sessionId: "web-remote:peer-1:thread-1",
+    });
+    assert.equal(remotePush.ok, false);
+    assert.equal(remotePush.error.code, WEB_GIT_ERROR_CODES.remoteUnsupported);
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+  }
+});
+
+test("status detects in-progress merge conflicts and abortOperation cleanly restores or errors when idle", async () => {
+  const repo = await initTempRepo("ch-web-git-abort-op-");
+  try {
+    await writeFile(join(repo, "conflict.txt"), "base\n", "utf8");
+    await runGit(repo, ["add", "conflict.txt"]);
+    await runGit(repo, ["commit", "-m", "base"]);
+
+    await runGit(repo, ["checkout", "-b", "side"]);
+    await writeFile(join(repo, "conflict.txt"), "side change\n", "utf8");
+    await runGit(repo, ["add", "conflict.txt"]);
+    await runGit(repo, ["commit", "-m", "side commit"]);
+
+    await runGit(repo, ["checkout", "main"]);
+    await writeFile(join(repo, "conflict.txt"), "main change\n", "utf8");
+    await runGit(repo, ["add", "conflict.txt"]);
+    await runGit(repo, ["commit", "-m", "main commit"]);
+
+    const { call } = createHarness({ s1: repo });
+
+    // No operation in progress -> status omits inProgressOperation, abortOperation returns commandFailed
+    const idleStatus = webGitStatusResultSchema.parse(
+      (await call(WEB_GIT_METHODS.status, { sessionId: "s1" })).value,
+    );
+    assert.equal(idleStatus.inProgressOperation, undefined);
+    assert.equal(idleStatus.conflicted.length, 0);
+
+    const idleAbort = await call(WEB_GIT_METHODS.abortOperation, { sessionId: "s1" });
+    assert.equal(idleAbort.ok, false);
+    assert.equal(idleAbort.error.code, WEB_GIT_ERROR_CODES.commandFailed);
+    assert.equal(idleAbort.error.message, "No merge, rebase, cherry-pick, or revert in progress.");
+
+    // Trigger a merge conflict
+    await assert.rejects(runGit(repo, ["merge", "side"]));
+
+    const conflictStatus = webGitStatusResultSchema.parse(
+      (await call(WEB_GIT_METHODS.status, { sessionId: "s1" })).value,
+    );
+    assert.equal(conflictStatus.inProgressOperation, "merge");
+    assert.ok(conflictStatus.conflicted.length > 0);
+    assert.equal(conflictStatus.conflicted[0]?.path, "conflict.txt");
+
+    // Abort the conflicted merge
+    const abortRes = await call(WEB_GIT_METHODS.abortOperation, { sessionId: "s1" });
+    assert.equal(abortRes.ok, true);
+    assert.equal(webGitOkResultSchema.parse(abortRes.value).ok, true);
+
+    const recoveredStatus = webGitStatusResultSchema.parse(
+      (await call(WEB_GIT_METHODS.status, { sessionId: "s1" })).value,
+    );
+    assert.equal(recoveredStatus.inProgressOperation, undefined);
+    assert.equal(recoveredStatus.conflicted.length, 0);
+    assert.equal(await readFile(join(repo, "conflict.txt"), "utf8"), "main change\n");
+  } finally {
+    await rm(repo, { recursive: true, force: true });
   }
 });

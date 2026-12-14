@@ -63,7 +63,11 @@ export type AppFrameProps = PropsRuntime<"root"> &
 
 /** Center column grid item (session-body building block). */
 function CenterColumn(props: { children?: ReactNode }) {
-  return <div className={css.centerCol}>{props.children}</div>;
+  return (
+    <div className={css.centerCol} data-layout-center-col>
+      {props.children}
+    </div>
+  );
 }
 
 /** Subscribe to the main key without subscribing the column frame to each panel id. */

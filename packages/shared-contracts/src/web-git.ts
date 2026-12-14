@@ -12,10 +12,17 @@ export const WEB_GIT_METHODS = {
   stage: "codexhost/git/stage",
   unstage: "codexhost/git/unstage",
   discard: "codexhost/git/discard",
+  applyPatch: "codexhost/git/applyPatch",
   commit: "codexhost/git/commit",
   push: "codexhost/git/push",
   pull: "codexhost/git/pull",
   checkout: "codexhost/git/checkout",
+  stashList: "codexhost/git/stashList",
+  stashPush: "codexhost/git/stashPush",
+  stashApply: "codexhost/git/stashApply",
+  stashPop: "codexhost/git/stashPop",
+  stashDrop: "codexhost/git/stashDrop",
+  abortOperation: "codexhost/git/abortOperation",
 } as const;
 
 export type WebGitMethod = (typeof WEB_GIT_METHODS)[keyof typeof WEB_GIT_METHODS];
@@ -100,6 +107,9 @@ export const gitDiffTotalsSchema = z.object({
 });
 export type GitDiffTotals = z.infer<typeof gitDiffTotalsSchema>;
 
+export const gitInProgressOperationSchema = z.enum(["merge", "rebase", "cherry-pick", "revert"]);
+export type GitInProgressOperation = z.infer<typeof gitInProgressOperationSchema>;
+
 export const webGitStatusParamsSchema = z.object({
   sessionId: z.string().min(1),
   repoPath: z.string().min(1).optional(),
@@ -122,10 +132,11 @@ export const webGitStatusResultSchema = z.object({
   unstagedTotals: gitDiffTotalsSchema,
   canWrite: z.boolean(),
   reason: z.string().optional(),
+  inProgressOperation: gitInProgressOperationSchema.optional(),
 });
 export type WebGitStatusResult = z.infer<typeof webGitStatusResultSchema>;
 
-export const gitDiffScopeSchema = z.enum(["staged", "unstaged", "commit"]);
+export const gitDiffScopeSchema = z.enum(["staged", "unstaged", "commit", "head"]);
 export type GitDiffScope = z.infer<typeof gitDiffScopeSchema>;
 
 export const webGitDiffParamsSchema = z.object({
@@ -151,6 +162,7 @@ export const webGitDiffResultSchema = z.object({
   deletions: z.number().int().nonnegative(),
   patch: z.string(),
   oldContent: z.string().optional(),
+  indexContent: z.string().optional(),
   newContent: z.string().optional(),
   truncatedReason: z.string().optional(),
 });
@@ -259,6 +271,17 @@ export const webGitDiscardParamsSchema = z.object({
 });
 export type WebGitDiscardParams = z.infer<typeof webGitDiscardParamsSchema>;
 
+export const gitApplyPatchModeSchema = z.enum(["stage", "unstage", "revert"]);
+export type GitApplyPatchMode = z.infer<typeof gitApplyPatchModeSchema>;
+
+export const webGitApplyPatchParamsSchema = z.object({
+  sessionId: z.string().min(1),
+  repoPath: z.string().min(1).optional(),
+  patch: z.string().min(1),
+  mode: gitApplyPatchModeSchema,
+});
+export type WebGitApplyPatchParams = z.infer<typeof webGitApplyPatchParamsSchema>;
+
 export const webGitCommitParamsSchema = z.object({
   sessionId: z.string().min(1),
   repoPath: z.string().min(1).optional(),
@@ -304,6 +327,51 @@ export const webGitCheckoutResultSchema = z.object({
   branch: z.string(),
 });
 export type WebGitCheckoutResult = z.infer<typeof webGitCheckoutResultSchema>;
+
+export const gitStashEntrySchema = z.object({
+  ref: z.string(),
+  index: z.number().int().nonnegative(),
+  sha: z.string(),
+  shortSha: z.string(),
+  message: z.string(),
+  branch: z.string().optional(),
+  authoredAt: z.string(),
+});
+export type GitStashEntry = z.infer<typeof gitStashEntrySchema>;
+
+export const webGitStashListParamsSchema = z.object({
+  sessionId: z.string().min(1),
+  repoPath: z.string().min(1).optional(),
+});
+export type WebGitStashListParams = z.infer<typeof webGitStashListParamsSchema>;
+
+export const webGitStashListResultSchema = z.object({
+  entries: z.array(gitStashEntrySchema),
+});
+export type WebGitStashListResult = z.infer<typeof webGitStashListResultSchema>;
+
+export const webGitStashPushParamsSchema = z.object({
+  sessionId: z.string().min(1),
+  repoPath: z.string().min(1).optional(),
+  message: z.string().optional(),
+  paths: z.array(z.string()).optional(),
+  includeUntracked: z.boolean().optional(),
+  keepIndex: z.boolean().optional(),
+});
+export type WebGitStashPushParams = z.infer<typeof webGitStashPushParamsSchema>;
+
+export const webGitStashRefParamsSchema = z.object({
+  sessionId: z.string().min(1),
+  repoPath: z.string().min(1).optional(),
+  ref: z.string().regex(/^stash@\{\d+\}$/u),
+});
+export type WebGitStashRefParams = z.infer<typeof webGitStashRefParamsSchema>;
+
+export const webGitAbortOperationParamsSchema = z.object({
+  sessionId: z.string().min(1),
+  repoPath: z.string().min(1).optional(),
+});
+export type WebGitAbortOperationParams = z.infer<typeof webGitAbortOperationParamsSchema>;
 
 export const webGitOkResultSchema = z.object({
   ok: z.literal(true),

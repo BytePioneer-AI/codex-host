@@ -23,8 +23,8 @@ const MID_Y = ROW_HEIGHT / 2;
 const LANE_SPACING = 12;
 const PAD_X = 11;
 const STROKE_WIDTH = 1.75;
-const MAX_INLINE_REFS_WIDE = 2;
-const MAX_INLINE_REFS_NARROW = 1;
+const MAX_INLINE_REFS_WIDE = 3;
+const MAX_INLINE_REFS_NARROW = 2;
 const NARROW_GRAPH_WIDTH = 360;
 
 const LANE_COLORS: readonly string[] = Array.from(
@@ -109,13 +109,13 @@ function splitFilePath(path: string): { name: string; dir: string } {
   return { name: path.slice(idx + 1), dir: path.slice(0, idx) };
 }
 
-interface DisplayCommitRef {
+export interface DisplayCommitRef {
   readonly kind: GitCommitRef["kind"];
   readonly label: string;
   readonly title: string;
 }
 
-function normalizeDisplayRefs(
+export function normalizeDisplayRefs(
   refs: readonly GitCommitRef[],
   headFallbackLabel: string,
 ): readonly DisplayCommitRef[] {
@@ -145,8 +145,8 @@ function normalizeDisplayRefs(
 
   const priority: Readonly<Record<GitCommitRef["kind"], number>> = {
     head: 0,
-    branch: 1,
-    tag: 2,
+    tag: 1,
+    branch: 2,
     remote: 3,
   };
   collapsed.sort((a, b) => priority[a.kind] - priority[b.kind]);
@@ -493,33 +493,32 @@ const CommitGraphRowItem = memo(function CommitGraphRowItem({
       </span>
 
       <span className={css.commitLine}>
+        {visibleRefs.length > 0 && (
+          <span className={css.refs}>
+            {visibleRefs.map((ref) => (
+              <span
+                key={`${ref.kind}:${ref.title}`}
+                className={css.refPill}
+                data-kind={ref.kind}
+                title={ref.title}
+              >
+                <span className={css.refPillText}>{ref.label}</span>
+              </span>
+            ))}
+            {overflowCount > 0 && (
+              <span
+                className={css.refOverflow}
+                title={hiddenRefs.map((ref) => ref.title).join(", ")}
+              >
+                +{overflowCount}
+              </span>
+            )}
+          </span>
+        )}
+
         <span className={css.subject}>{commit.subject}</span>
 
-        <span className={css.commitRight}>
-          {visibleRefs.length > 0 && (
-            <span className={css.refs}>
-              {visibleRefs.map((ref) => (
-                <span
-                  key={`${ref.kind}:${ref.title}`}
-                  className={css.refPill}
-                  data-kind={ref.kind}
-                  title={ref.title}
-                >
-                  <span className={css.refPillText}>{ref.label}</span>
-                </span>
-              ))}
-              {overflowCount > 0 && (
-                <span
-                  className={css.refOverflow}
-                  title={hiddenRefs.map((ref) => ref.title).join(", ")}
-                >
-                  +{overflowCount}
-                </span>
-              )}
-            </span>
-          )}
-          <span className={css.time}>{timeText}</span>
-        </span>
+        <span className={css.time}>{timeText}</span>
       </span>
     </button>
   );

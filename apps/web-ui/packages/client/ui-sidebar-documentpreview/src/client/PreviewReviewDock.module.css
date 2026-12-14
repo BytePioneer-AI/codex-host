@@ -1,0 +1,491 @@
+/* Floating selection toolbar & inline comment composer */
+.selectionBar {
+  position: fixed;
+  z-index: 62;
+  display: inline-flex;
+  gap: 2px;
+  align-items: center;
+  padding: 4px;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-1);
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md);
+  box-shadow: var(
+    --dsw-elevation-medium,
+    0 8px 24px color-mix(in srgb, var(--dsw-alias-label-primary) 14%, transparent)
+  );
+  white-space: nowrap;
+}
+
+.selectionRangeBadge {
+  flex: 0 0 auto;
+  padding: 2px 6px;
+  color: var(--dsw-alias-state-business-primary);
+  font-family: var(--dsw-font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
+  border-radius: var(--dsw-radius-xs, 4px);
+}
+
+.selectionAction {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  height: 28px;
+  padding: 0 9px;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  background: transparent;
+  border: 0;
+  border-radius: calc(var(--dsw-radius-md) - 2px);
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.selectionAction:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.selectionDivider {
+  width: 0.5px;
+  height: 16px;
+  margin: 0 2px;
+  background: var(--dsw-alias-border-l2);
+}
+
+.commentPopover {
+  position: fixed;
+  z-index: 64;
+  width: min(320px, calc(100vw - 20px));
+  padding: 10px;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-1);
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-lg, 12px);
+  box-shadow: var(
+    --dsw-elevation-medium,
+    0 10px 28px color-mix(in srgb, var(--dsw-alias-label-primary) 16%, transparent)
+  );
+}
+
+.commentForm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.commentFormHeader {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+
+.commentFormPath {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.commentExcerpt {
+  display: block;
+  overflow: hidden;
+  padding: 4px 8px;
+  color: var(--dsw-alias-label-secondary);
+  font-family: var(--dsw-font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+  font-variant-ligatures: none;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  background: var(--dsw-alias-bg-layer-2);
+  border-radius: var(--dsw-radius-sm);
+}
+
+.commentTextarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 64px;
+  padding: 7px 9px;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.5;
+  background: var(--dsw-alias-bg-base);
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md);
+  resize: vertical;
+  outline: none;
+}
+
+.commentTextarea:focus {
+  border-color: var(--dsw-alias-state-business-primary);
+}
+
+.commentFormFooter {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.ghostButton,
+.primaryButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 10px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: var(--dsw-radius-sm);
+  cursor: pointer;
+}
+
+.ghostButton {
+  color: var(--dsw-alias-label-secondary);
+  background: transparent;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.ghostButton:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.primaryButton {
+  color: var(--dsw-alias-bg-base);
+  background: var(--dsw-alias-state-business-primary);
+  border: 0;
+}
+
+.primaryButton:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* Bottom collapsible multi-file Review Dock */
+.dock {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  max-height: 44%;
+  color: var(--dsw-alias-label-primary);
+  font-family: var(--dsw-font-family);
+  background: var(--dsw-alias-bg-layer-1);
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.dockHeader {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+  padding: 6px 10px;
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.dockToggle {
+  display: inline-flex;
+  flex: 1 1 auto;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+  padding: 2px 4px;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  background: transparent;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  cursor: pointer;
+}
+
+.dockToggle:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.dockChevron {
+  display: inline-flex;
+  flex: 0 0 auto;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.dockTitle {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.dockCount {
+  flex: 0 0 auto;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  color: var(--dsw-alias-state-business-primary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
+  text-align: center;
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 13%, transparent);
+  border-radius: 999px;
+}
+
+.dockFileCount {
+  flex: 0 0 auto;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11.5px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.dockActions {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+}
+
+.dockGhostAction,
+.dockSecondaryAction,
+.dockPrimaryAction {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 8px;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  border-radius: var(--dsw-radius-sm);
+  cursor: pointer;
+}
+
+.dockGhostAction {
+  color: var(--dsw-alias-label-tertiary);
+  background: transparent;
+  border: 0;
+}
+
+.dockGhostAction:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.dockSecondaryAction {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-base);
+  border: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.dockSecondaryAction:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.dockPrimaryAction {
+  color: var(--dsw-alias-bg-base);
+  background: var(--dsw-alias-state-business-primary);
+  border: 0;
+}
+
+.dockPrimaryAction:hover {
+  opacity: 0.92;
+}
+
+.dockNotice {
+  margin: 0;
+  padding: 5px 10px;
+  color: var(--dsw-alias-state-error-primary);
+  font-size: 11.5px;
+  background: var(--dsw-alias-interactive-bg-hover-danger);
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.dockBody {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 6px 8px 8px;
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.fileGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.fileGroup + .fileGroup {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 0.5px solid var(--dsw-alias-border-l1);
+}
+
+.fileGroupHeader {
+  display: flex;
+  min-width: 0;
+}
+
+.fileGroupButton {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  max-width: 100%;
+  min-width: 0;
+  padding: 2px 4px;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  background: transparent;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  cursor: pointer;
+}
+
+.fileGroupButton:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.fileIcon {
+  flex: 0 0 auto;
+}
+
+.fileGroupPath {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.fileGroupCount {
+  flex: 0 0 auto;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.commentList {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.commentItem {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  background: var(--dsw-alias-bg-base);
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md);
+}
+
+.commentMeta {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+
+.lineJumpButton {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  color: var(--dsw-alias-state-business-primary);
+  font-family: var(--dsw-font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 11%, transparent);
+  border: 0;
+  border-radius: var(--dsw-radius-xs, 4px);
+  cursor: pointer;
+}
+
+.lineJumpButton:hover {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 18%, transparent);
+}
+
+.itemExcerpt {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dsw-alias-label-tertiary);
+  font-family: var(--dsw-font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  font-variant-ligatures: none;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.removeItemButton {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  color: var(--dsw-alias-label-tertiary);
+  background: transparent;
+  border: 0;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.removeItemButton:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.commentText {
+  margin: 0;
+  color: var(--dsw-alias-label-primary);
+  font-size: 12.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+@media (pointer: coarse) {
+  .selectionAction,
+  .ghostButton,
+  .primaryButton,
+  .dockGhostAction,
+  .dockSecondaryAction,
+  .dockPrimaryAction {
+    min-height: 44px;
+    padding: 0 12px;
+  }
+
+  .commentTextarea {
+    font-size: 16px;
+  }
+
+  .removeItemButton {
+    width: 44px;
+    height: 44px;
+  }
+}
+
+@media (max-width: 600px) {
+  .commentTextarea {
+    font-size: 16px;
+  }
+}

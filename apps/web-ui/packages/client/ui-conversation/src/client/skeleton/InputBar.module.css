@@ -195,6 +195,43 @@
   color: var(--dsw-alias-state-business-primary);
 }
 
+.cardWorkspaceFileDrop {
+  --dsw-elevation-stroke-color: var(--dsw-alias-state-business-primary);
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-business-primary) 55%, transparent),
+    var(--dsw-elevation-soft);
+}
+
+.cardWorkspaceFileDrop::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  border: 1.5px dashed var(--dsw-alias-state-business-primary);
+  border-radius: var(--dsw-radius-panel);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 6%, transparent);
+  pointer-events: none;
+}
+
+.workspaceFileDropHint {
+  position: absolute;
+  top: -28px;
+  left: 14px;
+  z-index: 4;
+  padding: 2px 10px;
+  color: var(--dsw-alias-state-business-primary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 20px;
+  background: var(--dsw-alias-bg-base);
+  border: 1px solid
+    color-mix(in srgb, var(--dsw-alias-state-business-primary) 42%, var(--dsw-alias-border-l2));
+  border-radius: 999px;
+  box-shadow: var(--dsw-elevation-soft);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
 /* Keep both this wrapper and the slot anchor out of the card's flex layout.
    Only visible notices should consume a gap. This also lets Safari show
    late notices without relying on :has() to reveal the wrapper. */

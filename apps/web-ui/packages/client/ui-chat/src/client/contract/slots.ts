@@ -9,7 +9,11 @@ import type {
   ThreadHandoffMetadata,
   ThreadHandoffReboundGroup,
 } from "@codexhost/shared-contracts";
-import type { ModelCatalog } from "@deepseek-ai/dsh-api-remotes/client";
+import type { ModelCatalog, RemoteResult } from "@deepseek-ai/dsh-api-remotes/client";
+import type {
+  WorkspaceFileRange,
+  WorkspaceFileText,
+} from "@deepseek-ai/dsh-api-workspace-files/types";
 import type { SessionId, SessionSeq } from "@deepseek-ai/dsh-session/types";
 import type {
   CommandNode,
@@ -439,6 +443,14 @@ export interface ChatViewInjected {
   /** Resolve product-specific message links without exposing their protocols to Chat. */
   resolveLink?: MarkdownLinkResolver | undefined;
   openFile: (path: string, options?: OpenFileOptions) => Promise<void>;
+  /** Bounded workspace file line-window read for inline hover previews. */
+  readFilePreview?:
+    | ((
+        path: string,
+        range: WorkspaceFileRange,
+        signal?: AbortSignal,
+      ) => Promise<RemoteResult<WorkspaceFileText>>)
+    | undefined;
   retryOpen?: (() => void) | undefined;
   loadOlder: () => void;
   /** Jump loader: page history back through seq; resolves when the window covers it. */

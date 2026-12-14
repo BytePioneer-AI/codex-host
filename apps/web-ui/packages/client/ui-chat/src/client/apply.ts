@@ -280,6 +280,8 @@ export function apply(ctx: Context): void {
             },
             fileMentions: (owner: TurnTailOwnerProps) =>
               ctx.get("chatFileMentions")?.forClosing(owner, sessionId),
+            readFilePreview: (path, range, signal) =>
+              ctx.remote.workspaceFiles.read(sessionId, path, range, signal),
             openFile: async (path, options) => {
               const cwd = ctx.sessions.list.getSnapshot().byId[sessionId]?.cwd;
               if (options?.external || options?.reveal) {

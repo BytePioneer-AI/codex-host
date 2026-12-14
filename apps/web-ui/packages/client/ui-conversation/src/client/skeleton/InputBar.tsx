@@ -56,6 +56,12 @@ import { ContextMeter } from "./ContextMeter.tsx";
 import rootCss from "./ConversationRoot.module.css";
 import { observeControlRow, type ControlRowLayout } from "./control-row-layout.ts";
 import { shouldAutoFocusSplitPane, useSplitPaneContext } from "../split/context.ts";
+import {
+  WORKSPACE_FILE_DRAG_MIME,
+  formatMentionInsertionText,
+  formatWorkspaceFileDropMention,
+  parseWorkspaceFileDrag,
+} from "../workspace-file-drag.ts";
 import css from "./InputBar.module.css";
 
 export type InputBarProps = ComposerBarProps;
@@ -166,8 +172,10 @@ export const InputBar = memo(function InputBar({
   const commandMenuOpen = useMenuLauncher((source) => source === "command");
   void useLexicon; // hook seat stays bound by the inject compartment; text-ref decoration rides the shell's editor transforms
   const [activity, setActivity] = useState(false);
+  const [workspaceFileDropActive, setWorkspaceFileDropActive] = useState(false);
   useEffect(() => {
     setActivity(false);
+    setWorkspaceFileDropActive(false);
   }, [sessionId]);
   const promptError = useSession((s) => s.promptError) ?? null;
   const running = useSession((s) => s.running) ?? false;
@@ -608,6 +616,124 @@ export const InputBar = memo(function InputBar({
     });
   }, [registerFileIntake]);
 
+  const workspaceDropRef = useRef({
+    editable,
+    locked,
+    machineBusy,
+    pendingCreation,
+    pendingDraft,
+    inputActions,
+    editor,
+    revealSelection,
+  });
+  workspaceDropRef.current = {
+    editable,
+    locked,
+    machineBusy,
+    pendingCreation,
+    pendingDraft,
+    inputActions,
+    editor,
+    revealSelection,
+  };
+
+  useEffect(() => {
+    const card = cardRef.current;
+    if (card === null) return;
+    const isWorkspaceFileDrag = (transfer: DataTransfer | null): boolean =>
+      transfer !== null &&
+      transfer.types.includes(WORKSPACE_FILE_DRAG_MIME) &&
+      !transfer.types.includes("Files");
+    const canDrop = (): boolean => {
+      const current = workspaceDropRef.current;
+      return current.editable && !current.locked && !current.machineBusy;
+    };
+    const clear = (): void => {
+      setWorkspaceFileDropActive(false);
+    };
+    const onDragEnter = (event: DragEvent): void => {
+      if (!isWorkspaceFileDrag(event.dataTransfer)) return;
+      if (!canDrop()) {
+        clear();
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.dataTransfer !== null) event.dataTransfer.dropEffect = "copy";
+      setWorkspaceFileDropActive(true);
+    };
+    const onDragOver = (event: DragEvent): void => {
+      if (!isWorkspaceFileDrag(event.dataTransfer)) return;
+      if (!canDrop()) {
+        clear();
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.dataTransfer !== null) event.dataTransfer.dropEffect = "copy";
+      setWorkspaceFileDropActive(true);
+    };
+    const onDragLeave = (event: DragEvent): void => {
+      if (!isWorkspaceFileDrag(event.dataTransfer)) return;
+      if (event.relatedTarget instanceof Node && card.contains(event.relatedTarget)) return;
+      const bounds = card.getBoundingClientRect();
+      if (
+        event.relatedTarget !== null ||
+        event.target === card ||
+        event.clientX <= bounds.left ||
+        event.clientX >= bounds.right ||
+        event.clientY <= bounds.top ||
+        event.clientY >= bounds.bottom
+      ) {
+        clear();
+      }
+    };
+    const onDrop = (event: DragEvent): void => {
+      if (!isWorkspaceFileDrag(event.dataTransfer)) return;
+      clear();
+      event.preventDefault();
+      event.stopPropagation();
+      if (!canDrop() || event.dataTransfer === null) return;
+      const payload = parseWorkspaceFileDrag(event.dataTransfer.getData(WORKSPACE_FILE_DRAG_MIME));
+      if (payload === undefined) return;
+      const mention = formatWorkspaceFileDropMention(payload);
+      if (mention === undefined) return;
+      const current = workspaceDropRef.current;
+      if (current.pendingCreation && current.pendingDraft !== undefined) {
+        current.pendingDraft.paste(`${mention} `);
+        if (current.editor !== null) focusDraftEditor(current.editor, current.revealSelection);
+        return;
+      }
+      if (current.inputActions === undefined) return;
+      const span = current.inputActions.captureInsertion();
+      const draftText = current.editor?.getRootElement()?.textContent ?? "";
+      const text = formatMentionInsertionText(draftText, span.start, mention);
+      const inserted = current.inputActions.insertText(text, span);
+      if (inserted && current.editor !== null) {
+        focusDraftEditor(current.editor, current.revealSelection);
+      }
+    };
+    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (event.key === "Escape") clear();
+    };
+    card.addEventListener("dragenter", onDragEnter, true);
+    card.addEventListener("dragover", onDragOver, true);
+    card.addEventListener("dragleave", onDragLeave, true);
+    card.addEventListener("drop", onDrop, true);
+    window.addEventListener("dragend", clear);
+    window.addEventListener("blur", clear);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      card.removeEventListener("dragenter", onDragEnter, true);
+      card.removeEventListener("dragover", onDragOver, true);
+      card.removeEventListener("dragleave", onDragLeave, true);
+      card.removeEventListener("drop", onDrop, true);
+      window.removeEventListener("dragend", clear);
+      window.removeEventListener("blur", clear);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, []);
+
   useEffect(() => {
     if (keyboard === undefined) return;
     return installDraftFilePicker(keyboard, gate, fileInputRef);
@@ -822,8 +948,13 @@ export const InputBar = memo(function InputBar({
         )}
         <div
           ref={cardRef}
-          className={clsx(css.card, workspaceTrigger && css.cardWorkspaceTrigger)}
+          className={clsx(
+            css.card,
+            workspaceTrigger && css.cardWorkspaceTrigger,
+            workspaceFileDropActive && css.cardWorkspaceFileDrop,
+          )}
           data-composer-card
+          data-workspace-file-drop={workspaceFileDropActive ? "true" : undefined}
           onClick={workspaceTrigger ? onRequestWorkspace : undefined}
           onPointerDown={
             workspaceTrigger
@@ -833,6 +964,11 @@ export const InputBar = memo(function InputBar({
               : undefined
           }
         >
+          {workspaceFileDropActive && (
+            <div className={css.workspaceFileDropHint} role="status" aria-live="polite">
+              {t("workspaceFile.dropTitle")}
+            </div>
+          )}
           {sessionId !== undefined && (
             <div className={css.overlayAnchor}>{renderSlot("conversation.input.overlay", {})}</div>
           )}

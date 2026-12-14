@@ -32,8 +32,11 @@ import {
   Tooltip,
   classifyFileType,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { pathPartsOf } from "@deepseek-ai/dsh-util-workspace-path";
+import { fileAddressFor, pathPartsOf, relativizeToCwd } from "@deepseek-ai/dsh-util-workspace-path";
 import type { TextInjected } from "./face.ts";
+import { PreviewReviewDock } from "./PreviewReviewDock.tsx";
+import { PreviewSelectionToolbar } from "./PreviewSelectionToolbar.tsx";
+import { sharedReviewDockStore } from "./review-dock-store.ts";
 import {
   emptyFailureRecourse,
   failureLine,
@@ -95,33 +98,59 @@ export type TextPreviewProps = PropsRuntime<"sidebar.right.pane.tab"> &
   InjectFace<TextPreviewInjected> &
   PropsLocale<"sidebarDocumentPreview">;
 
+/** Minimal structural bridge to session-provided composer input actions. */
+interface ComposerInputBridge {
+  captureInsertion(placement?: "end"): {
+    readonly start: number;
+    readonly end: number;
+    readonly draftRev: number;
+  };
+  insertText(
+    text: string,
+    span: { readonly start: number; readonly end: number; readonly draftRev: number },
+  ): boolean;
+  focus?(placement?: "end"): void;
+  submit(): void;
+}
+
+function focusFallbackComposer(): void {
+  const editable = document.querySelector<HTMLElement>(
+    '[data-composer-card] [contenteditable="true"]',
+  );
+  editable?.focus();
+}
+
 /**
  * The text type's body, registered under `sidebar.right.pane.tab` as `text`.
  * @param props - composed slot props.
  * @returns the content read so far with its controls, or a progress line.
  */
-export function TextPreview({
-  useTabInfo,
-  useSessions,
-  useResource,
-  useStore,
-  actions,
-  loadPage,
-  reloadPages,
-  loadAll,
-  reloadAll,
-  prepareRenderer,
-  useDocumentPreviews,
-  renderSlot,
-  t,
-  addResource,
-  setResources,
-  openExternal,
-}: TextPreviewProps): ReactNode {
+export function TextPreview(props: TextPreviewProps): ReactNode {
+  const {
+    useTabInfo,
+    useSessions,
+    useResource,
+    useStore,
+    actions,
+    loadPage,
+    reloadPages,
+    loadAll,
+    reloadAll,
+    prepareRenderer,
+    useDocumentPreviews,
+    renderSlot,
+    t,
+    addResource,
+    setResources,
+    openExternal,
+  } = props;
+  const inputActions = (props as unknown as { readonly inputActions?: ComposerInputBridge })
+    .inputActions;
   const { tab } = useTabInfo();
   const { navigation, signal } = tab;
   const meta = useResource<"file">(tab.contentId);
   const file = useMemo(() => hostFileOf(tab.contentId), [tab.contentId]);
+  const cwd = useSessions((s) => s.byId[file.sessionId]?.cwd || undefined);
   const remoteHost = useSessions(
     (s) =>
       (
@@ -175,6 +204,55 @@ export function TextPreview({
   const [menuOpen, setMenuOpen] = useState(false);
   const absolutePath = meta.value?.absolutePath ?? current?.complete?.absolutePath;
   const displayPath = absolutePath ?? file.path;
+  const reviewFilePath = useMemo(() => relativizeToCwd(displayPath, cwd), [displayPath, cwd]);
+  const deliverToComposer = useCallback(
+    (payload: string, autoSubmit: boolean): boolean => {
+      if (inputActions === undefined) return false;
+      const span = inputActions.captureInsertion("end");
+      const text = span.start > 0 ? `\n\n${payload}` : payload;
+      const inserted = inputActions.insertText(text, span);
+      if (!inserted) return false;
+      if (autoSubmit) {
+        inputActions.submit();
+      } else if (typeof inputActions.focus === "function") {
+        inputActions.focus("end");
+      } else {
+        focusFallbackComposer();
+      }
+      return true;
+    },
+    [inputActions],
+  );
+  const openReviewLocation = useCallback(
+    (targetPath: string, targetLine?: number) => {
+      tab.actions.openResource(
+        fileAddressFor(file.sessionId, cwd, targetPath),
+        targetLine === undefined ? undefined : { params: { line: targetLine } },
+      );
+    },
+    [tab.actions, file.sessionId, cwd],
+  );
+  const handleAddReviewComment = useCallback(
+    (input: Parameters<typeof sharedReviewDockStore.addComment>[1]) => {
+      sharedReviewDockStore.addComment(file.sessionId, input);
+    },
+    [file.sessionId],
+  );
+  const handleFallbackQuoteAsk = useCallback(
+    (prompt: string) => {
+      deliverToComposer(prompt, false);
+    },
+    [deliverToComposer],
+  );
+  const reviewDock = (
+    <PreviewReviewDock
+      sessionId={file.sessionId}
+      onOpenLocation={openReviewLocation}
+      onInsertAll={(payload) => deliverToComposer(payload, false)}
+      onSendAll={(payload) => deliverToComposer(payload, true)}
+      t={t}
+    />
+  );
   const [openError, setOpenError] = useState<string>();
   const isRemoteSession = file.sessionId.startsWith("web-remote:");
   const pathLabel = (
@@ -430,6 +508,7 @@ export function TextPreview({
           {renderSlot("sidebar.right.tab.document.actions", fileOwner)}
         </div>
         <FileChangeDiffView change={change} t={t} />
+        {reviewDock}
       </div>
     );
   }
@@ -768,6 +847,16 @@ export function TextPreview({
             </button>
           )}
       </div>
+      <PreviewSelectionToolbar
+        containerRef={bodyRef}
+        filePath={reviewFilePath}
+        fullText={content?.kind === "text" ? content.text : undefined}
+        enabled={mode === "text-pages" && content?.kind === "text"}
+        onFallbackQuoteAsk={handleFallbackQuoteAsk}
+        onAddReviewComment={handleAddReviewComment}
+        t={t}
+      />
+      {reviewDock}
     </div>
   );
 }

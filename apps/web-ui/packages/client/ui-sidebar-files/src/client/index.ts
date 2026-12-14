@@ -136,7 +136,32 @@ export function apply(ctx: ClientContext): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), "ui-sidebar-files: dictionaries");
 
   const store = createFilesStore();
-  const inject = filesFace(createList(ctx.remote), createWatch(ctx.remote));
+  const searchPaths = (
+    id: Parameters<typeof fileMentionAccess>[0],
+    query: string,
+    signal: AbortSignal,
+  ) => {
+    const fileRefs = (
+      ctx.remote as unknown as {
+        readonly fileReferences?: {
+          list: (
+            sessionId: typeof id,
+            query: string,
+            signal?: AbortSignal,
+          ) => Promise<
+            import("@deepseek-ai/dsh-api-remotes/client").RemoteResult<
+              readonly import("@deepseek-ai/dsh-file-reference/types").FileReferenceCandidate[]
+            >
+          >;
+        };
+      }
+    ).fileReferences;
+    if (fileRefs === undefined) {
+      return Promise.resolve({ ok: true as const, value: [] });
+    }
+    return fileRefs.list(id, query, signal);
+  };
+  const inject = filesFace(createList(ctx.remote), createWatch(ctx.remote), searchPaths);
   ctx.effect(
     () =>
       ctx.slots.inject("sidebar.right.pane.tab", () =>

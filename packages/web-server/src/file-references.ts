@@ -1,5 +1,10 @@
 /** Web file discovery uses server-owned workspace identities and DSH's path index. */
+import {
+  WORKSPACE_CONTENT_SEARCH_METHOD,
+  workspaceContentSearchParamsSchema,
+} from "@codexhost/shared-contracts";
 import { isRemoteWorkspaceScopeId } from "./remote-peer-workspace-files.ts";
+import { searchWorkspaceContent } from "./workspace-content-search.ts";
 import { WorkspaceFileSearchCache, type FileReferenceCandidate } from "./workspace-file-search.ts";
 import { RpcError, type RpcRegistry } from "./transport.ts";
 
@@ -49,6 +54,40 @@ export class WebFileReferences {
       if (!root)
         throw new RpcError("gateway/lookup-not-found", "This session has no local workspace.");
       return this.cache.list(root, args.query, signal);
+    });
+    rpc.register(WORKSPACE_CONTENT_SEARCH_METHOD, async (args, context) => {
+      const raw =
+        typeof args.request === "object" && args.request !== null && !Array.isArray(args.request)
+          ? args.request
+          : args;
+      const parsed = workspaceContentSearchParamsSchema.safeParse(raw);
+      if (!parsed.success) {
+        throw new RpcError(
+          "gateway/bad-request",
+          "A session and non-empty search query are required.",
+        );
+      }
+      this.lifetime.signal.throwIfAborted();
+      const signal = context.signal
+        ? AbortSignal.any([this.lifetime.signal, context.signal])
+        : this.lifetime.signal;
+      if (isRemoteWorkspaceScopeId(parsed.data.sessionId)) {
+        throw new RpcError(
+          "remote/workspace-files-unsupported",
+          "Remote workspace content search is unavailable.",
+        );
+      }
+      const root = this.workspace(parsed.data.sessionId);
+      if (!root) {
+        throw new RpcError("gateway/lookup-not-found", "This session has no local workspace.");
+      }
+      return searchWorkspaceContent(root, parsed.data.query, {
+        ...(parsed.data.maxResults === undefined ? {} : { maxResults: parsed.data.maxResults }),
+        ...(parsed.data.caseSensitive === undefined
+          ? {}
+          : { caseSensitive: parsed.data.caseSensitive }),
+        signal,
+      });
     });
   }
 

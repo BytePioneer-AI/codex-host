@@ -24,7 +24,7 @@ export function ScreenshotTextBar({
   onFocusChange: (focused: boolean) => void;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
-  const blurTimer = useRef<ReturnType<typeof setTimeout>>();
+  const blurTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   useEffect(() => {
     inputRef.current?.focus();

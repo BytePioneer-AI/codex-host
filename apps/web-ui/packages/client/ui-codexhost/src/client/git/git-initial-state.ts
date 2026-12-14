@@ -9,6 +9,7 @@ import type {
   GitDiffTarget,
   GitFileViewMode,
   GitRepoDescriptor,
+  GitStashEntry,
   GitWorkbenchSection,
   WebGitBranchesResult,
   WebGitCommitFilesResult,
@@ -17,7 +18,20 @@ import type {
 } from "./git-workbench-types.ts";
 
 export type GitBusyAction =
-  "stage" | "unstage" | "discard" | "commit" | "commitAndPush" | "push" | "pull" | "checkout";
+  | "stage"
+  | "unstage"
+  | "discard"
+  | "applyPatch"
+  | "commit"
+  | "commitAndPush"
+  | "push"
+  | "pull"
+  | "checkout"
+  | "stashPush"
+  | "stashApply"
+  | "stashPop"
+  | "stashDrop"
+  | "abort";
 
 export interface GitNotice {
   readonly id: number;
@@ -37,6 +51,16 @@ export interface GitRepoCommitsState {
   readonly commitFilesBySha: Readonly<Record<string, WebGitCommitFilesResult | undefined>>;
 }
 
+export interface GitRepoStashesState {
+  readonly entries: readonly GitStashEntry[];
+  readonly loading: boolean;
+  readonly loaded: boolean;
+  readonly error: string | undefined;
+  readonly expandedStashSha: string | undefined;
+  readonly loadingStashSha: string | undefined;
+  readonly stashFilesBySha: Readonly<Record<string, WebGitCommitFilesResult | undefined>>;
+}
+
 export const EMPTY_REPO_COMMITS_STATE: GitRepoCommitsState = Object.freeze({
   commits: [],
   hasMore: false,
@@ -47,6 +71,16 @@ export const EMPTY_REPO_COMMITS_STATE: GitRepoCommitsState = Object.freeze({
   expandedCommitSha: undefined,
   loadingCommitSha: undefined,
   commitFilesBySha: {},
+});
+
+export const EMPTY_REPO_STASHES_STATE: GitRepoStashesState = Object.freeze({
+  entries: [],
+  loading: false,
+  loaded: false,
+  error: undefined,
+  expandedStashSha: undefined,
+  loadingStashSha: undefined,
+  stashFilesBySha: {},
 });
 
 export interface GitSessionState {
@@ -60,6 +94,7 @@ export interface GitSessionState {
   readonly expandedRepos: readonly string[];
   readonly branchesByRepo: Readonly<Record<string, WebGitBranchesResult | undefined>>;
   readonly commitsByRepo: Readonly<Record<string, GitRepoCommitsState | undefined>>;
+  readonly stashesByRepo: Readonly<Record<string, GitRepoStashesState | undefined>>;
   readonly status: WebGitStatusResult | undefined;
   readonly statusLoading: boolean;
   readonly statusError: string | undefined;
@@ -80,6 +115,13 @@ export interface GitSessionState {
   readonly expandedCommitSha: string | undefined;
   readonly loadingCommitSha: string | undefined;
   readonly commitFilesBySha: Readonly<Record<string, WebGitCommitFilesResult | undefined>>;
+  readonly stashes: readonly GitStashEntry[];
+  readonly stashesLoading: boolean;
+  readonly stashesLoaded: boolean;
+  readonly stashesError: string | undefined;
+  readonly expandedStashSha: string | undefined;
+  readonly loadingStashSha: string | undefined;
+  readonly stashFilesBySha: Readonly<Record<string, WebGitCommitFilesResult | undefined>>;
   readonly activeSection: GitWorkbenchSection;
   readonly busyAction: GitBusyAction | undefined;
   readonly busyRepoRoot: string | undefined;
@@ -106,6 +148,7 @@ export const INITIAL_GIT_SESSION_STATE: GitSessionState = Object.freeze({
   expandedRepos: [],
   branchesByRepo: {},
   commitsByRepo: {},
+  stashesByRepo: {},
   status: undefined,
   statusLoading: false,
   statusError: undefined,
@@ -126,6 +169,13 @@ export const INITIAL_GIT_SESSION_STATE: GitSessionState = Object.freeze({
   expandedCommitSha: undefined,
   loadingCommitSha: undefined,
   commitFilesBySha: {},
+  stashes: [],
+  stashesLoading: false,
+  stashesLoaded: false,
+  stashesError: undefined,
+  expandedStashSha: undefined,
+  loadingStashSha: undefined,
+  stashFilesBySha: {},
   activeSection: "changes",
   busyAction: undefined,
   busyRepoRoot: undefined,

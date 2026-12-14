@@ -15,6 +15,7 @@ import { PeerHostManager, createCompositeRemoteCall } from "../src/peer-host-man
 import { PeerHostStore } from "../src/peer-host-store.ts";
 import { peerEndpoint } from "../src/peer-manifest.ts";
 import { RemotePeerAttachments } from "../src/remote-peer-attachments.ts";
+import { RemotePeerWorkspaceFiles } from "../src/remote-peer-workspace-files.ts";
 import { RemoteSessions, remoteSessionId } from "../src/remote-sessions.ts";
 import { DataDir } from "../src/store.ts";
 import { EventHub, RpcError, RpcRegistry, StreamRegistry } from "../src/transport.ts";
@@ -23,6 +24,25 @@ import { WebImages, WEB_IMAGE_LIMITS } from "../src/web-images.ts";
 import { Workspaces } from "../src/workspaces.ts";
 import { defined } from "./support/defined.ts";
 import { PNG } from "./support/image.ts";
+
+const readyHarness = {
+  status: "ready",
+  capabilities: {
+    configuration: {
+      selectModel: true,
+      selectThinkingOption: true,
+      selectPermissionMode: false,
+      permissionModeScope: "live",
+    },
+    history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+  },
+  catalog: {
+    defaultModel: { id: "gpt-5" },
+    models: [{ ref: { id: "gpt-5" }, label: "GPT-5", supportedThinkingOptionIds: ["medium"] }],
+    thinkingOptions: [{ id: "medium", label: "Medium" }],
+    defaultThinkingOptionId: "medium",
+  },
+};
 
 const PNG_BYTES = Buffer.from(PNG, "base64");
 
@@ -158,7 +178,7 @@ async function startRealPeerServer(options: MockPeerHarnessOptions) {
           peerRpc,
           epoch,
           "1.2.3",
-          { attachments: options.attachmentsEnabled },
+          { attachments: options.attachmentsEnabled, workspaceFiles: options.attachmentsEnabled },
         );
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(result));
         return;
@@ -243,26 +263,7 @@ async function startRealPeerServer(options: MockPeerHarnessOptions) {
             sendResult({ harnesses: [] });
             return;
           case "codexhost/harness/inspect":
-            sendResult({
-              status: "ready",
-              capabilities: {
-                configuration: {
-                  selectModel: true,
-                  selectThinkingOption: true,
-                  selectPermissionMode: false,
-                  permissionModeScope: "live",
-                },
-                history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
-              },
-              catalog: {
-                defaultModel: { id: "gpt-5" },
-                models: [
-                  { ref: { id: "gpt-5" }, label: "GPT-5", supportedThinkingOptionIds: ["medium"] },
-                ],
-                thinkingOptions: [{ id: "medium", label: "Medium" }],
-                defaultThinkingOptionId: "medium",
-              },
-            });
+            sendResult(readyHarness);
             return;
           case "codexhost/thread/inspect":
             sendResult({
@@ -343,6 +344,7 @@ async function startRealPeerServer(options: MockPeerHarnessOptions) {
   const port = (server.address() as { port: number }).port;
   return {
     origin: `http://127.0.0.1:${port}`,
+    token: options.token,
     threads,
     promptHistory,
     uploadLengths,
@@ -464,7 +466,7 @@ it("executes end-to-end Peer attachment upload, prompt, draft retry, preview, le
       peerId: "modern",
       name: "Modern Peer",
       origin: modernPeer.origin,
-      token: "modern-token",
+      token: modernPeer.token,
       enabled: true,
       createdAt: now,
       updatedAt: now,
@@ -473,7 +475,7 @@ it("executes end-to-end Peer attachment upload, prompt, draft retry, preview, le
       peerId: "legacy",
       name: "Legacy Peer",
       origin: legacyPeer.origin,
-      token: "legacy-token",
+      token: legacyPeer.token,
       enabled: true,
       createdAt: now,
       updatedAt: now,
@@ -490,6 +492,7 @@ it("executes end-to-end Peer attachment upload, prompt, draft retry, preview, le
   const modernHostId = c.remotePeerHostId("modern");
   const legacyHostId = c.remotePeerHostId("legacy");
   const desktopHostId = "remote-control:desktop-1";
+  const sshHostId = "remote-ssh-discovered:build";
   await waitForConnected(peerManager, [modernHostId, legacyHostId]);
 
   const desktopRow: ChThread = {
@@ -502,14 +505,54 @@ it("executes end-to-end Peer attachment upload, prompt, draft retry, preview, le
     status: { type: "idle" },
     turns: [],
   };
+  const sshPrompts: string[] = [];
+  let sshReplyEpoch = "ssh-epoch";
+  let supportsDelivery = false;
   const desktopCall = async (op: c.RemoteSessionOperation): Promise<unknown> => {
     if (op.kind === "hosts") {
-      return [{ hostId: desktopHostId, online: true, epoch: "desk-epoch", displayName: "Desktop" }];
+      return [
+        { hostId: desktopHostId, online: true, epoch: "desk-epoch", displayName: "Desktop" },
+        {
+          hostId: sshHostId,
+          online: true,
+          epoch: "ssh-epoch",
+          displayName: "Build",
+          projects: [{ id: "build", name: "Build Project", path: desktopRow.cwd, threadIds: [] }],
+        },
+      ];
     }
     if (op.kind === "list") {
+      if (op.hostId === sshHostId)
+        return { data: [{ ...desktopRow, id: "existing-1" }], nextCursor: null };
       return { data: [desktopRow], nextCursor: null };
     }
+    if (op.hostId === sshHostId && op.kind === "projectHarnesses") return [];
+    if (op.hostId === sshHostId && op.kind === "inspectHarness") return readyHarness;
+    if (op.hostId === sshHostId && op.kind === "startSelected")
+      return { thread: { ...desktopRow, id: "new-ssh" } };
+    if (op.hostId === sshHostId && op.kind === "status")
+      return {
+        threadId: op.threadId,
+        status: "idle",
+        turnId: null,
+        epoch: sshReplyEpoch,
+        ...(supportsDelivery ? { supportsDelivery: true } : {}),
+      };
+    if (op.hostId === sshHostId && op.kind === "delivery") {
+      if ("text" in op.action) sshPrompts.push(op.action.text);
+      return { accepted: true };
+    }
+    if (op.hostId === sshHostId && op.kind === "prompt") {
+      sshPrompts.push(op.text);
+      return { turn: { id: "ssh-turn" } };
+    }
     if (op.kind === "read") {
+      if (op.hostId === sshHostId)
+        return {
+          result: { thread: { ...desktopRow, id: op.threadId } },
+          epoch: sshReplyEpoch,
+          requests: [],
+        };
       return { result: { thread: desktopRow }, epoch: "desk-epoch", requests: [] };
     }
     if (op.kind === "queue") return { available: false };
@@ -523,6 +566,17 @@ it("executes end-to-end Peer attachment upload, prompt, draft retry, preview, le
     hubWorkspaces,
     peerManager,
     peerAttachments,
+    {
+      async connect(hostId, epoch) {
+        assert.equal(hostId, sshHostId);
+        assert.equal(epoch, "ssh-epoch");
+        return Object.assign(defined(peerManager.client(modernHostId)), {
+          dataDir: "/home/example/web",
+        });
+      },
+      retain() {},
+      close() {},
+    },
   );
   t.after(() => remoteSessions.close());
 
@@ -559,6 +613,13 @@ it("executes end-to-end Peer attachment upload, prompt, draft retry, preview, le
   const modernItem = defined(listItems.find((item) => item.sessionId === modernSessionId));
   const legacyItem = defined(listItems.find((item) => item.sessionId === legacySessionId));
   const desktopItem = defined(listItems.find((item) => item.sessionId === desktopSessionId));
+  const sshId = remoteSessionId(sshHostId, "existing-1");
+  const sshItem = defined(listItems.find((item) => item.sessionId === sshId));
+  assert.deepEqual(sshItem.projections.values.attachmentInput, { enabled: true });
+  assert.equal(
+    (sshItem.projections.values.remoteHost as { workspaceFiles: boolean }).workspaceFiles,
+    true,
+  );
 
   assert.deepEqual(modernItem.projections.values.attachmentInput, { enabled: true });
   assert.deepEqual(modernItem.projections.values.imageLimits, WEB_IMAGE_LIMITS);
@@ -1008,6 +1069,115 @@ it("executes end-to-end Peer attachment upload, prompt, draft retry, preview, le
     })}`,
   );
   assert.equal(desktopPreview.status, 404);
+
+  // Desktop SSH uses the file transport only for a Thread in its own catalog.
+  const files = new RemotePeerWorkspaceFiles(remoteSessions);
+  const target = await files.resolveTarget(sshId);
+  assert.equal(target.kind, "peer");
+  assert.equal(target.threadId, "existing-1");
+  assert.equal(target.canonicalId, sshId);
+  for (const unknown of [
+    remoteSessionId(sshHostId, "missing"),
+    remoteSessionId("remote-ssh-discovered:other", "existing-1"),
+  ]) {
+    assert.equal((await files.resolveTarget(unknown)).kind, "error");
+    await assert.rejects(
+      remoteSessions.uploadFile(
+        unknown,
+        (async function* () {
+          yield PNG_BYTES;
+        })(),
+        "bad.png",
+      ),
+    );
+  }
+  const uploaded = await remoteSessions.uploadFile(
+    sshId,
+    (async function* () {
+      yield PNG_BYTES;
+    })(),
+    "截图.png",
+    "image/png",
+    PNG_BYTES.length,
+  );
+  const document = await remoteSessions.uploadFile(
+    sshId,
+    (async function* () {
+      yield Buffer.from("document");
+    })(),
+    "双向 测试.txt",
+  );
+  const sendSsh = (queued = true) =>
+    hubRpc.dispatch("session/prompt", {
+      args: {
+        request: {
+          sessionId: sshId,
+          ...(queued ? { mode: "queue", sendWhenIdle: true } : {}),
+          content: [
+            { type: "file", receiptId: uploaded.receiptId },
+            { type: "file", receiptId: document.receiptId },
+            { type: "text", text: "SSH upload" },
+          ],
+        },
+      },
+    });
+  // The catalog still reports the upload connection, but Desktop has already reconnected.
+  sshReplyEpoch = "reconnected";
+  const idle = await sendSsh();
+  supportsDelivery = true;
+  const queued = await sendSsh();
+  const direct = await sendSsh(false);
+  assert.equal(sshPrompts.length, 0, "No attachment may reach the reconnected Desktop");
+  for (const result of [idle, queued, direct]) {
+    assert.equal(result.ok, false);
+    assert.equal(result.error.code, "session/attachment-invalid");
+    assert.deepEqual(result.error.details, { reason: "FILE_NOT_STAGED" });
+  }
+  sshReplyEpoch = "ssh-epoch";
+  supportsDelivery = false;
+  const [submitted, duplicate] = await Promise.all([sendSsh(), sendSsh()]);
+  assert.deepEqual(submitted, { ok: true, value: { accepted: true } });
+  assert.equal(sshPrompts.length, 1);
+  assert.equal(duplicate.ok, false);
+  assert.equal((await sendSsh()).ok, false);
+  assert.match(
+    sshPrompts[0]!,
+    /双向 测试\.txt: \/home\/example\/web\/attachments\/files\/[a-f0-9]{64}\/双向 测试\.txt/,
+  );
+  assert.match(
+    sshPrompts[0]!,
+    /\/home\/example\/web\/attachments\/images\/[a-f0-9]{64}\.png\nImage attachment: true/,
+  );
+  assert.ok(sshPrompts[0]!.endsWith("SSH upload"));
+
+  // The new Thread has no rollout on the file service. Desktop alone must receive the first turn.
+  const sshWorkspace = defined(
+    hubWorkspaces.list().find((w) => w.remote?.hostId === sshHostId && w.title === "Build Project"),
+  );
+  const created = await hubRpc.dispatch("session/create", {
+    args: { request: { workspaceId: sshWorkspace.workspaceId } },
+  });
+  assert.ok(created.ok);
+  const draftId = (created.value as { sessionId: string }).sessionId;
+  const staged = await remoteSessions.uploadFile(
+    draftId,
+    (async function* () {
+      yield Buffer.from("first");
+    })(),
+    "first.txt",
+  );
+  const sendDraft = (sessionId: string) =>
+    hubRpc.dispatch("session/prompt", {
+      args: { request: { sessionId, content: [{ type: "file", receiptId: staged.receiptId }] } },
+    });
+  assert.equal((await sendDraft(sshId)).ok, false);
+  assert.deepEqual(await sendDraft(draftId), { ok: true, value: { accepted: true } });
+  assert.equal(
+    remoteSessions.resolveDraftCanonicalId(draftId).canonicalId,
+    remoteSessionId(sshHostId, "new-ssh"),
+  );
+  assert.equal(sshPrompts.length, 2);
+  assert.match(sshPrompts[1]!, /first\.txt: \/home\/example\/web\/attachments\/files\//);
 
   // -------------------------------------------------------------------------
   // 6. Encoded image part (type: "image") rejected as REMOTE_ENCODED_IMAGE_UNSUPPORTED

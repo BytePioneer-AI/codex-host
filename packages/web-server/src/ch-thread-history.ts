@@ -75,6 +75,7 @@ export class ChThreadHistory extends ChThreadView {
       projectImage,
       {
         ...(options?.projectText ? { projectText: options.projectText } : {}),
+        generatedImages: harnessId === "codex" && projectImage !== undefined,
         compactToolOutputs: true,
         loadTurn: (turnId) => this.readTurn(turnId),
       },

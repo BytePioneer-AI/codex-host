@@ -6,6 +6,7 @@ import type { JsonObject } from "@codexhost/protocol-core";
 import type { StoredDelegationRecordV1 } from "@codexhost/mapping-store";
 import {
   THREAD_CATALOG_READ_METHOD,
+  harnessIdSchema,
   hostThreadIdSchema,
   threadCatalogReadResultSchema,
 } from "@codexhost/shared-contracts";
@@ -52,7 +53,7 @@ async function catalogThread(fixture: Fixture, threadId: string): Promise<JsonOb
   return thread;
 }
 
-it("projects a running Delegation as active, then idle once it settles, through the real Host catalog entry", async () => {
+it("projects a running Delegation as active, then stops projecting active once it settles, through the real Host catalog entry", async () => {
   stubEmptyOfficialList();
   const registration = Promise.withResolvers<DelegationControlApi>();
   const fixture = createFixture({
@@ -100,6 +101,49 @@ it("projects a running Delegation as active, then idle once it settles, through 
     hostThreadIdSchema.parse(started.threadId),
   );
   expect(settled).toMatchObject({ status: "completed" });
+
+  // A ready child can be listed before this Host registers its runtime. The busy Delegation
+  // fallback must still project it as running, and drop that once the record is terminal.
+  const unregisteredChildId = hostThreadIdSchema.parse("delegation-unregistered-child");
+  const unregisteredDelegationId = hostThreadIdSchema.parse("delegation-unregistered");
+  const piHarnessId = harnessIdSchema.parse("pi");
+  await fixture.mappingStore.createProvisional({
+    hostThreadId: unregisteredChildId,
+    createRequestId: "unregistered-delegation-child",
+    harnessId: piHarnessId,
+    cwd: "/synthetic",
+    transportModelId: "codexhost/pi-native",
+    ephemeral: false,
+    historyMode: "legacy",
+  });
+  await fixture.mappingStore.commitReady({
+    hostThreadId: unregisteredChildId,
+    nativeSessionRef: {
+      harnessId: piHarnessId,
+      nativeSessionId: "unregistered-native-session",
+      locator: { sessionFile: "/synthetic/unregistered.jsonl" },
+      formatVersion: 1,
+    },
+  });
+  await fixture.mappingStore.createDelegation({
+    delegationId: unregisteredDelegationId,
+    parentHostThreadId: hostThreadIdSchema.parse(parentThreadId),
+    childHostThreadId: unregisteredChildId,
+    sourceHarnessId: piHarnessId,
+    targetHarnessId: piHarnessId,
+    taskDigest: "b".repeat(64),
+    status: "running",
+  });
+  await expect(catalogThread(fixture, unregisteredChildId)).resolves.toMatchObject({
+    status: { type: "active" },
+  });
+
+  await fixture.mappingStore.setDelegationStatus(unregisteredDelegationId, "completed");
+  // Without a runtime the list row stays notLoaded (its Turns were never loaded), but the busy
+  // fallback must not leave it stuck on active after the Delegation record is terminal.
+  await expect(catalogThread(fixture, unregisteredChildId)).resolves.toMatchObject({
+    status: { type: "notLoaded" },
+  });
 });
 
 it("converges a previous-process busy Delegation to interrupted instead of projecting running after restart", async () => {

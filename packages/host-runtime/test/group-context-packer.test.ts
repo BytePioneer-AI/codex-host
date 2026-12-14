@@ -13,6 +13,7 @@ import {
   packGroupContext,
   packGroupContextWithImages,
 } from "../src/group-context-packer.js";
+import { validateGroupRoster } from "../src/group-room-members.js";
 import { groupMember, groupMessage, groupRoom } from "./group-chat-fixture.js";
 
 it("packs only unread public messages from other Threads and includes rules and roster only when needed", () => {
@@ -601,6 +602,47 @@ it("marks the group leader in <roster> and injects role-specific leader-mode gui
     leaderClearedRosterVersion: 2,
   });
   expect(groupRosterFits(tightClearedRoom)).toBe(true);
+
+  // The optional reset hint must not shrink the maximum valid roster size: find the exact ceiling
+  // with a remote leader (which never gets the reset hint, so the bound is governed by the local
+  // worker), then verify the identical room with a local leader still validates and packs within
+  // GROUP_CONTEXT_MAX_BYTES by omitting the reset hint.
+  const tightLocalLead = groupMember("tight-lead", {
+    displayName: "Lead",
+    lastRosterVersion: 0,
+  });
+  const tightWorker = groupMember("tight-worker", {
+    displayName: "Worker",
+    lastRosterVersion: 0,
+  });
+  let workerLo = 0;
+  let workerHi = GROUP_CONTEXT_MAX_BYTES;
+  while (workerLo < workerHi) {
+    const mid = Math.ceil((workerLo + workerHi) / 2);
+    const probe = groupRoom(
+      [
+        { ...tightLocalLead, hostId: "remote-peer:lab" },
+        { ...tightWorker, note: "n".repeat(mid) },
+      ],
+      { roomId: room.roomId, leaderMemberId: tightLocalLead.memberId },
+    );
+    if (groupRosterFits(probe)) workerLo = mid;
+    else workerHi = mid - 1;
+  }
+  const tightLocalLeaderRoom = groupRoom(
+    [tightLocalLead, { ...tightWorker, note: "n".repeat(workerLo) }],
+    { roomId: room.roomId, leaderMemberId: tightLocalLead.memberId },
+  );
+  expect(() => validateGroupRoster(tightLocalLeaderRoom)).not.toThrow();
+  const tightLeadPacked = packGroupContextWithImages(tightLocalLeaderRoom, tightLocalLead, [
+    groupMessage(tightLocalLeaderRoom.roomId, 1, "m".repeat(1_000)),
+  ]);
+  expect(Buffer.byteLength(tightLeadPacked.context, "utf8")).toBeLessThanOrEqual(
+    GROUP_CONTEXT_MAX_BYTES,
+  );
+  expect(tightLeadPacked.context).toContain("Leader mode: you are the group leader.");
+  expect(tightLeadPacked.context).not.toContain("group member reset");
+  expect(tightLeadPacked.packedMessageCount).toBe(1);
 });
 
 it("XML-escapes leader display names in first-wake rules and mid-room <leader_mode> blocks without double escaping", () => {

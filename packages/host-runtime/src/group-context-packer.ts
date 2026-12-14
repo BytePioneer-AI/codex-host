@@ -62,6 +62,7 @@ function leaderRuleSentence(
     hostId?: string | undefined;
     lastRosterVersion?: number | undefined;
   },
+  includeResetHint = true,
 ): string {
   if (room.leaderMemberId === undefined) {
     const lastRosterVersion = self.lastRosterVersion ?? 0;
@@ -83,7 +84,7 @@ function leaderRuleSentence(
     // reach its own Host, which does not hold the seat. Kept free of quotes, angle brackets and
     // ampersands so escape() leaves it readable in both the rules block and <leader_mode>.
     const resetHint =
-      self.hostId === undefined
+      includeResetHint && self.hostId === undefined
         ? ` You may reset an idle teammate session between topics using codexhost group member reset ${room.roomId} --member @handle.`
         : "";
     return (
@@ -110,8 +111,9 @@ function rulesBlock(
     hostId?: string | undefined;
     lastRosterVersion?: number | undefined;
   },
+  includeResetHint = true,
 ): string {
-  const leaderRule = leaderRuleSentence(room, self);
+  const leaderRule = leaderRuleSentence(room, self, includeResetHint);
   if (self.hostId !== undefined) {
     return (
       `Public cross-host group chat: reply directly in your response to post back to the group. Write plain @Name (no backticks) ONLY when they must act next; drop @ when quoting, thanking, or reporting. ` +
@@ -197,10 +199,11 @@ function header(
   includeRules: boolean,
   includeRoster: boolean,
   activities?: readonly GroupMemberActivity[],
+  includeResetHint = true,
 ): string {
   let result = `<codexhost_group${attribute("room", room.title)}${attribute("you", self.displayName)}>\n`;
   if (includeRules) {
-    result += rulesBlock(room, self);
+    result += rulesBlock(room, self, includeResetHint);
   }
   result += activityBlock(room, self.memberId, activities);
   if (!includeRoster) return result;
@@ -216,7 +219,7 @@ function header(
   }
   result += "</roster>\n";
   if (!includeRules) {
-    const leaderRule = leaderRuleSentence(room, self);
+    const leaderRule = leaderRuleSentence(room, self, includeResetHint);
     if (leaderRule) {
       result += `<leader_mode>${escape(leaderRule)}</leader_mode>\n`;
     }
@@ -232,8 +235,10 @@ export function groupRosterFits(room: GroupRoom): boolean {
   > = activeMembers.length > 0 ? activeMembers : [{ displayName: "member" }];
   let maxHeaderBytes = 0;
   for (const self of candidates) {
-    const withRules = bytes(header(room, self, true, true));
-    const withoutRules = bytes(header(room, self, false, true));
+    // Exclude the optional leader reset hint here; packGroupContextWithImages drops it when the
+    // header would otherwise exceed the context budget.
+    const withRules = bytes(header(room, self, true, true, undefined, false));
+    const withoutRules = bytes(header(room, self, false, true, undefined, false));
     const candidateMax = Math.max(withRules, withoutRules);
     if (candidateMax > maxHeaderBytes) maxHeaderBytes = candidateMax;
   }
@@ -837,18 +842,33 @@ export function packGroupContextWithImages(
   const rosterChanged = member.lastRosterVersion !== room.rosterVersion;
   const envelopeOverhead = bytes("<messages>\n") + bytes(suffix);
   const omissionOverhead = bytes(omission(room, Number.MAX_SAFE_INTEGER, isRemoteMember));
-  const basePrefixWithoutActivity = header(room, member, includeRules, rosterChanged);
-  const basePrefixWithActivity = options?.activities?.length
-    ? header(room, member, includeRules, rosterChanged, options.activities)
-    : basePrefixWithoutActivity;
-  const basePrefix =
-    bytes(basePrefixWithActivity) +
-      envelopeOverhead +
-      omissionOverhead +
-      MIN_MESSAGES_BUDGET_BYTES <=
-    GROUP_CONTEXT_MAX_BYTES
-      ? basePrefixWithActivity
-      : basePrefixWithoutActivity;
+  const prefixFits = (candidate: string) =>
+    bytes(candidate) + envelopeOverhead + omissionOverhead + MIN_MESSAGES_BUDGET_BYTES <=
+    GROUP_CONTEXT_MAX_BYTES;
+  const buildBasePrefix = (includeResetHint: boolean): string => {
+    const withoutActivity = header(
+      room,
+      member,
+      includeRules,
+      rosterChanged,
+      undefined,
+      includeResetHint,
+    );
+    if (!options?.activities?.length) return withoutActivity;
+    const withActivity = header(
+      room,
+      member,
+      includeRules,
+      rosterChanged,
+      options.activities,
+      includeResetHint,
+    );
+    return prefixFits(withActivity) ? withActivity : withoutActivity;
+  };
+  let basePrefix = buildBasePrefix(true);
+  if (!prefixFits(basePrefix)) {
+    basePrefix = buildBasePrefix(false);
+  }
   const rawSupersededNote =
     options?.supersededBySelfSeq !== undefined
       ? `<note>${escape(`These messages arrived before your latest reply (seq ${options.supersededBySelfSeq}). If your reply already covers them, output only ${GROUP_NO_REPLY_MARKER}.`)}</note>\n`

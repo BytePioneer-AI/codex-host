@@ -506,6 +506,8 @@ it("executes end-to-end Peer attachment upload, prompt, draft retry, preview, le
     turns: [],
   };
   const sshPrompts: string[] = [];
+  let sshReplyEpoch = "ssh-epoch";
+  let supportsDelivery = false;
   const desktopCall = async (op: c.RemoteSessionOperation): Promise<unknown> => {
     if (op.kind === "hosts") {
       return [
@@ -529,7 +531,17 @@ it("executes end-to-end Peer attachment upload, prompt, draft retry, preview, le
     if (op.hostId === sshHostId && op.kind === "startSelected")
       return { thread: { ...desktopRow, id: "new-ssh" } };
     if (op.hostId === sshHostId && op.kind === "status")
-      return { threadId: op.threadId, status: "idle", turnId: null, epoch: "ssh-epoch" };
+      return {
+        threadId: op.threadId,
+        status: "idle",
+        turnId: null,
+        epoch: sshReplyEpoch,
+        ...(supportsDelivery ? { supportsDelivery: true } : {}),
+      };
+    if (op.hostId === sshHostId && op.kind === "delivery") {
+      if ("text" in op.action) sshPrompts.push(op.action.text);
+      return { accepted: true };
+    }
     if (op.hostId === sshHostId && op.kind === "prompt") {
       sshPrompts.push(op.text);
       return { turn: { id: "ssh-turn" } };
@@ -538,7 +550,7 @@ it("executes end-to-end Peer attachment upload, prompt, draft retry, preview, le
       if (op.hostId === sshHostId)
         return {
           result: { thread: { ...desktopRow, id: op.threadId } },
-          epoch: "ssh-epoch",
+          epoch: sshReplyEpoch,
           requests: [],
         };
       return { result: { thread: desktopRow }, epoch: "desk-epoch", requests: [] };
@@ -1095,13 +1107,12 @@ it("executes end-to-end Peer attachment upload, prompt, draft retry, preview, le
     })(),
     "双向 测试.txt",
   );
-  const sendSsh = () =>
+  const sendSsh = (queued = true) =>
     hubRpc.dispatch("session/prompt", {
       args: {
         request: {
           sessionId: sshId,
-          mode: "queue",
-          sendWhenIdle: true,
+          ...(queued ? { mode: "queue", sendWhenIdle: true } : {}),
           content: [
             { type: "file", receiptId: uploaded.receiptId },
             { type: "file", receiptId: document.receiptId },
@@ -1110,6 +1121,20 @@ it("executes end-to-end Peer attachment upload, prompt, draft retry, preview, le
         },
       },
     });
+  // The catalog still reports the upload connection, but Desktop has already reconnected.
+  sshReplyEpoch = "reconnected";
+  const idle = await sendSsh();
+  supportsDelivery = true;
+  const queued = await sendSsh();
+  const direct = await sendSsh(false);
+  assert.equal(sshPrompts.length, 0, "No attachment may reach the reconnected Desktop");
+  for (const result of [idle, queued, direct]) {
+    assert.equal(result.ok, false);
+    assert.equal(result.error.code, "session/attachment-invalid");
+    assert.deepEqual(result.error.details, { reason: "FILE_NOT_STAGED" });
+  }
+  sshReplyEpoch = "ssh-epoch";
+  supportsDelivery = false;
   const [submitted, duplicate] = await Promise.all([sendSsh(), sendSsh()]);
   assert.deepEqual(submitted, { ok: true, value: { accepted: true } });
   assert.equal(sshPrompts.length, 1);

@@ -4320,17 +4320,24 @@ export class RemoteSessions {
       }
       if (method === "session/prompt") {
         const pending = this.pendingFirstTurns.get(id);
-        const target = pending ?? draft;
-        const hostId = target?.target.hostId ?? this.entries.get(id)?.identity.hostId;
+        const firstTurnDraft = pending ?? draft;
+        const hostId = firstTurnDraft?.target.hostId ?? this.entries.get(id)?.identity.hostId;
         const input = request as Record<string, unknown>;
         if (hostId && this.usesSshFiles(hostId) && hasContentPartType(input.content, "file")) {
           const host = this.hosts.get(hostId);
-          if (!host?.online || (!target && !this.entries.get(id)?.online))
+          if (!host?.online || (!firstTurnDraft && !this.entries.get(id)?.online))
             throw new RpcError("remote/offline", "Reconnect this SSH project in Desktop.");
-          return this.sshUploads.submit(target?.id ?? id, host.epoch, input.content, (text) => {
-            const prompt = { ...input, content: [{ type: "text", text }] };
-            return target ? this.firstTurn(target, prompt) : this.handle(method, id, prompt);
-          });
+          return this.sshUploads.submit(
+            firstTurnDraft?.id ?? id,
+            host.epoch,
+            input.content,
+            (text, assertEpoch) => {
+              const prompt = { ...input, content: [{ type: "text", text }] };
+              if (!firstTurnDraft) return this.handle(method, id, prompt, assertEpoch);
+              assertEpoch(firstTurnDraft.target.epoch);
+              return this.firstTurn(firstTurnDraft, prompt);
+            },
+          );
         }
         if (pending) return this.firstTurn(pending, request as Record<string, unknown>);
       }
@@ -4638,6 +4645,7 @@ export class RemoteSessions {
     method: string,
     id: string,
     request: Record<string, unknown>,
+    assertAttachmentEpoch?: (epoch: string) => void,
   ): Promise<unknown> {
     if (method === "codexhost/turnDiffs") {
       const parsed = webTurnDiffsRequestSchema.safeParse(request);
@@ -4773,6 +4781,8 @@ export class RemoteSessions {
       const invoke = (operation: RemoteSessionOperation) => {
         if (this.entries.get(id) !== entry)
           throw new RpcError("remote/connection-changed", "Remote Thread changed before dispatch.");
+        if (operation.kind === "delivery" || operation.kind === "prompt")
+          assertAttachmentEpoch?.(operation.epoch);
         return this.invoke(operation);
       };
       const deliveryRequest =
@@ -5066,6 +5076,7 @@ export class RemoteSessions {
     let operation: RemoteSessionOperation;
     switch (method) {
       case "session/prompt": {
+        assertAttachmentEpoch?.(base.epoch);
         const text = this.translatePeerOutboundText(
           entry.identity.hostId,
           remotePromptText(request.content),

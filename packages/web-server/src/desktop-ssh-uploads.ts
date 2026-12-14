@@ -113,7 +113,7 @@ export class DesktopSshUploads {
     sessionId: string,
     epoch: string | undefined,
     content: unknown,
-    send: (text: string) => Promise<unknown>,
+    send: (text: string, assertEpoch: (current: string) => void) => Promise<unknown>,
   ) {
     const parts = remotePeerPromptParamsSchema.shape.content.safeParse(content);
     if (!parts.success) invalid();
@@ -152,7 +152,10 @@ export class DesktopSshUploads {
     }
     for (const receipt of used.values()) receipt.submitting = true;
     try {
-      const result = await send(filePrompt(entries.join(""), texts.join("\n")));
+      // Desktop can reconnect while the caller awaits Thread status or history.
+      const result = await send(filePrompt(entries.join(""), texts.join("\n")), (current) => {
+        if (current !== epoch) invalid();
+      });
       for (const id of used.keys()) this.receipts.delete(id);
       return result;
     } finally {

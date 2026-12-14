@@ -12,6 +12,7 @@ import {
 
 import {
   CODEX_API_KEY_METHOD_ID,
+  CODEX_AUTH_METHODS,
   CODEX_BROWSER_OAUTH_METHOD_ID,
   CODEX_DEVICE_CODE_METHOD_ID,
   CodexAuthController,
@@ -1221,5 +1222,200 @@ describe("CodexAuthController", () => {
     expect(fakeScope.stop).toHaveBeenCalledTimes(1);
     expect(fakeScope.start).toHaveBeenCalledTimes(1);
     expect(fakeScope.running).toBe(true);
+  });
+
+  it("defaults CODEX_AUTH_METHODS to remote-capable browser-oauth while retaining device-code fallback", async () => {
+    expect(CODEX_AUTH_METHODS.map((m) => m.id)).toEqual([
+      CODEX_BROWSER_OAUTH_METHOD_ID,
+      CODEX_DEVICE_CODE_METHOD_ID,
+      CODEX_API_KEY_METHOD_ID,
+    ]);
+    expect(CODEX_AUTH_METHODS[0]).toMatchObject({
+      id: CODEX_BROWSER_OAUTH_METHOD_ID,
+      primitive: "browser-oauth",
+      remoteSupported: true,
+    });
+    expect(CODEX_AUTH_METHODS[1]).toMatchObject({
+      id: CODEX_DEVICE_CODE_METHOD_ID,
+      primitive: "device-code",
+      remoteSupported: true,
+    });
+  });
+
+  it("exposes canSubmitCallback for loopback browser-oauth and forwards validated loginSubmit while enforcing SSRF and state guards", async () => {
+    const root = await makeTempDir("cx-codex-callback-submit-");
+    const codexHome = path.join(root, "codex-home");
+    const authSlotsDir = path.join(root, "auth-slots");
+    await mkdir(codexHome, { recursive: true });
+
+    const authActive = makeChatGptAuthJson({
+      email: "active@example.com",
+      sub: "u-active",
+      accountId: "acc-active",
+    });
+    const authManual = makeChatGptAuthJson({
+      email: "manual@example.com",
+      sub: "u-manual",
+      accountId: "acc-manual",
+      plan: "plus",
+    });
+    await writeFile(path.join(codexHome, "auth.json"), authActive, { mode: 0o600 });
+
+    const fakeScope = createFakeScope({
+      type: "chatgpt",
+      email: "active@example.com",
+    });
+    const spawner = createFakeLoginSpawner((request) => {
+      if (request.method === "account/login/start") {
+        const type = (request.params as JsonObject | undefined)?.type;
+        if (type === "chatgptDeviceCode") {
+          return {
+            result: {
+              type: "chatgptDeviceCode",
+              loginId: "srv-dev-submit",
+              verificationUrl: "https://auth.openai.com/codex/device",
+              userCode: "DEV-9999",
+            },
+          };
+        }
+        if (type === "chatgpt") {
+          return {
+            result: {
+              type: "chatgpt",
+              loginId: "srv-browser-cb",
+              authUrl:
+                "https://auth.openai.com/oauth/authorize?client_id=app_codex&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&state=st-1",
+            },
+          };
+        }
+      }
+      return { result: {} };
+    });
+
+    const fetchedCalls: Array<{ url: string; init?: RequestInit }> = [];
+    let nextFetchStatus = 200;
+    let completeOnFetch: (() => Promise<void>) | undefined;
+    const fakeFetch: typeof globalThis.fetch = vi.fn(async (input, init) => {
+      fetchedCalls.push({ url: String(input), ...(init ? { init } : {}) });
+      const status = nextFetchStatus;
+      if (status < 400 && completeOnFetch) {
+        await completeOnFetch();
+      }
+      return new Response("ok", { status });
+    });
+
+    const controller = new CodexAuthController({
+      codexHome,
+      authSlotsDir,
+      scope: fakeScope.scope,
+      environment: () => ({ PATH: process.env.PATH ?? "" }),
+      resolveCodexExecutable: () => "/usr/local/bin/codex",
+      spawnLoginConnection: spawner.spawn,
+      fetch: fakeFetch,
+      callbackSettleWaitMs: 50,
+    });
+    controllers.push(controller);
+
+    // 1. Unknown loginId is rejected when no login is active.
+    await expect(
+      controller.handle({
+        harnessId: CODEX_ID,
+        action: "loginSubmit",
+        loginId: "non-existent",
+        input: "http://localhost:1455/auth/callback?code=abc",
+      }),
+    ).rejects.toThrow(/No active Codex login/u);
+
+    // 2. Device-code session does not advertise canSubmitCallback and rejects loginSubmit.
+    const startedDevice = await controller.handle({
+      harnessId: CODEX_ID,
+      action: "loginStart",
+      methodId: CODEX_DEVICE_CODE_METHOD_ID,
+      addAsNewSlot: true,
+    });
+    expect(startedDevice.activeLogin?.canSubmitCallback).toBeUndefined();
+    await expect(
+      controller.handle({
+        harnessId: CODEX_ID,
+        action: "loginSubmit",
+        loginId: startedDevice.activeLogin!.loginId,
+        input: "http://localhost:1455/auth/callback?code=abc",
+      }),
+    ).rejects.toThrow(/browser OAuth/u);
+
+    // 3. Browser OAuth with loopback redirect_uri advertises canSubmitCallback: true.
+    const startedBrowser = await controller.handle({
+      harnessId: CODEX_ID,
+      action: "loginStart",
+      methodId: CODEX_BROWSER_OAUTH_METHOD_ID,
+      addAsNewSlot: true,
+    });
+    const loginId = startedBrowser.activeLogin!.loginId;
+    expect(startedBrowser.activeLogin).toMatchObject({
+      methodId: CODEX_BROWSER_OAUTH_METHOD_ID,
+      primitive: "browser-oauth",
+      state: "waiting",
+      canSubmitCallback: true,
+    });
+
+    // 4. SSRF & mismatch guards reject non-loopback host, wrong port, and wrong path without calling fetch.
+    for (const badUrl of [
+      "https://evil.example/auth/callback?code=abc",
+      "http://169.254.169.254:1455/auth/callback?code=abc",
+      "http://localhost:9999/auth/callback?code=abc",
+      "http://localhost:1455/other/path?code=abc",
+      "http://user:pass@localhost:1455/auth/callback?code=abc",
+    ]) {
+      await expect(
+        controller.handle({
+          harnessId: CODEX_ID,
+          action: "loginSubmit",
+          loginId,
+          input: badUrl,
+        }),
+      ).rejects.toThrow();
+    }
+    expect(fetchedCalls).toHaveLength(0);
+
+    // 5. Local callback listener returning HTTP >= 400 surfaces a clear error.
+    nextFetchStatus = 400;
+    await expect(
+      controller.handle({
+        harnessId: CODEX_ID,
+        action: "loginSubmit",
+        loginId,
+        input: "http://localhost:1455/auth/callback?code=bad",
+      }),
+    ).rejects.toThrow(/HTTP 400/u);
+    expect(fetchedCalls).toHaveLength(1);
+    expect(fetchedCalls[0]!.url).toBe("http://127.0.0.1:1455/auth/callback?code=bad");
+    expect(fetchedCalls[0]!.init).toMatchObject({ method: "GET", redirect: "manual" });
+
+    // 6. Valid callback forwards to 127.0.0.1, settles completion, saves standby slot, and clears activeLogin.
+    const browserProc = spawner.processes[1]!;
+    nextFetchStatus = 200;
+    completeOnFetch = async () => {
+      await writeFile(path.join(browserProc.cwd, "auth.json"), authManual, { mode: 0o600 });
+      browserProc.emitCompleted("srv-browser-cb", true);
+    };
+
+    const outcome = await controller.handleWithOutcome({
+      harnessId: CODEX_ID,
+      action: "loginSubmit",
+      loginId,
+      input: "http://localhost:1455/auth/callback?code=good&state=st-1",
+    });
+    expect(fetchedCalls).toHaveLength(2);
+    expect(fetchedCalls[1]!.url).toBe("http://127.0.0.1:1455/auth/callback?code=good&state=st-1");
+    expect(outcome.authChanged).toBe(true);
+    expect(outcome.liveChanged).toBe(false);
+    expect(outcome.status.activeLogin?.state).toBe("succeeded");
+    expect(outcome.status.accounts.some((account) => account.email === "manual@example.com")).toBe(
+      true,
+    );
+
+    // Active login is cleared after terminal state is returned.
+    const afterStatus = await controller.handle({ harnessId: CODEX_ID, action: "status" });
+    expect(afterStatus.activeLogin).toBeUndefined();
   });
 });

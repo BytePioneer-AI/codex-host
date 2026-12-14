@@ -236,7 +236,7 @@ function inferFallbackCodexAuthOutcome(
       params.addAsNewSlot === true && result.authenticated && result.accounts.length > 1;
     return { authChanged: instantCompleted, liveChanged: instantCompleted && !isPureStandby };
   }
-  if (params.action === "loginStatus") {
+  if (params.action === "loginStatus" || params.action === "loginSubmit") {
     const completed = result.activeLogin?.state === "succeeded";
     return { authChanged: completed, liveChanged: completed };
   }
@@ -742,6 +742,7 @@ export class DesktopControlRequests {
               params.data.action === "switchAccount" ||
               params.data.action === "logout" ||
               params.data.action === "loginStart" ||
+              params.data.action === "loginSubmit" ||
               params.data.action === "loginCancel";
             const executeCodexAuth = async (): Promise<void> => {
               let result: HarnessAuthStatus;

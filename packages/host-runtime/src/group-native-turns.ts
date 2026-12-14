@@ -94,12 +94,19 @@ export async function createOfficialGroupThread(
       // Naming materializes the rollout. An explicit setting then records the entire native
       // configuration, so subsequent user changes (including downgrades) always win.
       if (typeof created.model !== "string") throw new Error("Missing native group member Model");
-      result(await request("thread/settings/update", { threadId, model: created.model }));
+      result(
+        await request("thread/settings/update", {
+          threadId,
+          model: created.model,
+          ...(input.thinkingOptionId ? { effort: input.thinkingOptionId } : {}),
+        }),
+      );
       // The empty update reply only acknowledges submission. A serialized resume reads it back.
       const confirmed = result(await request("thread/resume", { threadId, excludeTurns: true }));
       if (
         !object(confirmed.thread) ||
         confirmed.thread.id !== threadId ||
+        (input.thinkingOptionId && confirmed.reasoningEffort !== input.thinkingOptionId) ||
         ![
           "model",
           "modelProvider",
@@ -111,7 +118,14 @@ export async function createOfficialGroupThread(
           "sandbox",
           "approvalPolicy",
           "approvalsReviewer",
-        ].every((key) => isDeepStrictEqual(created[key] ?? null, confirmed[key] ?? null))
+        ].every((key) =>
+          isDeepStrictEqual(
+            key === "reasoningEffort" && input.thinkingOptionId
+              ? input.thinkingOptionId
+              : (created[key] ?? null),
+            confirmed[key] ?? null,
+          ),
+        )
       )
         throw new Error("Codex did not confirm the new group member Thread settings");
     }

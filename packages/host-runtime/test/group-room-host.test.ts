@@ -680,6 +680,7 @@ it("starts official Codex Turns natively and reads only the matching completed T
   expect(await nativeReply("thread/settings/update", {})).toMatchObject({
     threadId: "native-member",
     model: "codex-test",
+    effort: "high",
   });
   await nativeReply("thread/resume", nativeSettings);
   const { roomId } = await creating;
@@ -732,6 +733,34 @@ it("starts official Codex Turns natively and reads only the matching completed T
       { senderType: "agent", sourceTurnId: "group-turn", content: "native public answer" },
     ]),
   );
+});
+
+it("rejects native Codex group member creation when confirmed reasoningEffort is null for a requested thinkingOptionId", async () => {
+  const { create, nativeInitialize, nativeReply } = await setup();
+  await nativeInitialize();
+  const creating = create([
+    {
+      kind: "harness",
+      harnessId: "codex",
+      model: "codex-test",
+      thinkingOptionId: "high",
+    },
+  ]);
+  const unconfirmedSettings = {
+    thread: { id: "native-null-effort" },
+    model: "codex-test",
+    reasoningEffort: null,
+    modelProvider: "openai",
+    cwd: "/synthetic",
+  };
+  await nativeReply("thread/start", unconfirmedSettings);
+  await nativeReply("thread/name/set", {});
+  await nativeReply("thread/settings/update", {});
+  await nativeReply("thread/resume", unconfirmedSettings);
+  expect(await nativeReply("thread/delete", {})).toEqual({ threadId: "native-null-effort" });
+  await expect(creating).rejects.toMatchObject({
+    message: expect.stringContaining("Codex did not confirm the new group member Thread settings"),
+  });
 });
 
 it.each(

@@ -720,8 +720,10 @@ export class OfficialRuntimeOwner {
         client.threads.delete(value.params.threadId);
         this.#threadModelSettings.delete(value.params.threadId);
       }
-      if (value.method === "thread/settings/updated" && object(value.params.threadSettings))
+      if (value.method === "thread/settings/updated" && object(value.params.threadSettings)) {
         this.#rememberModelSettings(value.params.threadId, value.params.threadSettings);
+        this.#clearStaleResumeReasoningEffort(value.params.threadId);
+      }
     }
     if (value.method === "serverRequest/resolved" && object(value.params)) {
       const nativeId = value.params.requestId;
@@ -1067,6 +1069,21 @@ export class OfficialRuntimeOwner {
     else if (effort === undefined && sameModel && previous?.effort !== undefined)
       confirmed.effort = previous.effort;
     this.#threadModelSettings.set(threadId, confirmed);
+  }
+
+  #clearStaleResumeReasoningEffort(threadId: string): void {
+    for (const attached of this.#clients) {
+      const subscription = attached.threads.get(threadId);
+      if (!subscription || !object(subscription.params.config)) continue;
+      if (!Object.hasOwn(subscription.params.config, "model_reasoning_effort")) continue;
+      const nextConfig: JsonObject = { ...subscription.params.config };
+      delete nextConfig.model_reasoning_effort;
+      if (Object.keys(nextConfig).length > 0) {
+        subscription.params.config = nextConfig;
+      } else {
+        delete subscription.params.config;
+      }
+    }
   }
 
   #forkParams(params: JsonObject): JsonObject {

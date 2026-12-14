@@ -445,6 +445,7 @@ if (process.argv.includes("--version")) {
           },
           agentCapabilities: { loadSession: true, sessionCapabilities: { close: {} } },
         });
+        if (existsSync("prewarm-config")) mode = "auto";
         if (existsSync("prewarm-config") || existsSync("prewarm-stale")) {
           const options = configOptions().map((option) =>
             option.id === "permissionMode" ? { ...option, currentValue: "auto" } : option,

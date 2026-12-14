@@ -111,6 +111,30 @@ test("keeps a multi-byte stderr character split across chunks", async () => {
   }
 });
 
+test("redacts a credential split across stderr chunks", async () => {
+  const transport = new AcpTransport(
+    {
+      executable: process.execPath,
+      args: [
+        "-e",
+        `process.stderr.write("Bearer abc");
+         setTimeout(() => process.stderr.write("def\\n"), 50);
+         setInterval(() => {}, 1000);`,
+      ],
+    },
+    process.cwd(),
+    process.env,
+    handler,
+    () => {},
+  );
+  try {
+    await vi.waitFor(() => expect(transport.stderrTail).toContain("Bearer [redacted]"));
+    expect(transport.stderrTail).not.toContain("abcdef");
+  } finally {
+    await transport.close();
+  }
+});
+
 test("closes the ACP launcher and its running descendant", async () => {
   const transport = launch(`
     const child = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true });

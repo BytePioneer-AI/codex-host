@@ -26,6 +26,9 @@ export class AcpRequestTimeoutError extends MiniMaxError {
 }
 
 const MAX_FRAME = 8 * 1024 * 1024;
+// Raw stderr is kept unredacted so a credential split across chunks still matches; sanitation runs
+// on the accumulated text and caps the exposed tail.
+const STDERR_BUFFER_MAX = 32 * 1024;
 
 type MiniMaxCommand = LiveHarnessCommand & { input?: { hint: string } };
 
@@ -151,7 +154,7 @@ export class AcpTransport {
   readonly #pending = new Set<(error: MiniMaxError) => void>();
   #closing?: Promise<void>;
   #failure?: MiniMaxError;
-  #stderrTail = "";
+  #stderr = "";
   readonly #reportFault;
 
   constructor(
@@ -173,7 +176,8 @@ export class AcpTransport {
     this.#reportFault = (error: MiniMaxError) => {
       if (this.#failure) return;
       this.#failure = error;
-      if (this.#stderrTail) error.stderrTail = this.#stderrTail;
+      const tail = this.stderrTail;
+      if (tail) error.stderrTail = tail;
       for (const reject of this.#pending) reject(error);
       if (!this.#closing) onFault(error);
     };
@@ -188,15 +192,14 @@ export class AcpTransport {
     });
     child.once("close", exited);
     child.stdin.on("error", exited);
-    // Keep the last stderr segment for fault diagnostics only; the tail is
-    // redacted and length-capped by sanitizeDiagnosticTail and never enters
-    // the normal turn path. A streaming decoder keeps multi-byte characters
-    // intact when a chunk boundary splits them.
+    // Keep the last stderr segment for fault diagnostics only; the raw buffer is redacted and
+    // length-capped on read by sanitizeDiagnosticTail. A streaming decoder keeps multi-byte
+    // characters intact when a chunk boundary splits them.
     const stderrDecoder = new StringDecoder("utf8");
     const recordStderr = (text: string) => {
       if (!text) return;
-      this.#stderrTail = sanitizeDiagnosticTail(`${this.#stderrTail}${text}`);
-      if (this.#failure) this.#failure.stderrTail = this.#stderrTail;
+      this.#stderr = `${this.#stderr}${text}`.slice(-STDERR_BUFFER_MAX);
+      if (this.#failure) this.#failure.stderrTail = this.stderrTail;
     };
     child.stderr.on("data", (chunk: Buffer | string) => {
       recordStderr(typeof chunk === "string" ? chunk : stderrDecoder.write(chunk));
@@ -211,7 +214,7 @@ export class AcpTransport {
   }
 
   get stderrTail(): string {
-    return this.#stderrTail;
+    return sanitizeDiagnosticTail(this.#stderr);
   }
 
   get pid(): number | undefined {
@@ -231,7 +234,7 @@ export class AcpTransport {
       else this.#pending.add(reject);
       if (timeoutMs !== undefined) {
         timer = setTimeout(
-          () => reject(new AcpRequestTimeoutError(this.#stderrTail || undefined)),
+          () => reject(new AcpRequestTimeoutError(this.stderrTail || undefined)),
           timeoutMs,
         );
       }

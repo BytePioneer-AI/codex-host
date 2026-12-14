@@ -762,7 +762,7 @@ export type ComposerAttachmentsProps = PropsRuntime<"conversation.input.attachme
 /** Owner share common to blank-session Workspace pickers. */
 export interface EmptyWorkspaceOwnerProps {
   open: boolean;
-  anchorRef?: RefObject<HTMLElement>;
+  anchorRef?: RefObject<HTMLElement | null>;
   /** Currently selected Workspace, when available. */
   selectedId?: WorkspaceId | undefined;
   /** Optional fallback display title while the workspace list is still hydrating. */

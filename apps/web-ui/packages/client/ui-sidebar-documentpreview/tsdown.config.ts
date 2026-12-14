@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { Rolldown, type UserConfig } from "tsdown";
 import { clientBundle } from "../tsdown.client.ts";
+import { pdfCollections } from "./pdf-collections.ts";
 
 const bundle = clientBundle(
   "@deepseek-ai/dsh-client-ui-sidebar-documentpreview",
@@ -18,7 +19,7 @@ const bundle = clientBundle(
 );
 const require = createRequire(import.meta.url);
 const PLUGIN_ID = "@deepseek-ai/dsh-client-ui-sidebar-documentpreview";
-const pdfWorkerSpecifier = "pdfjs-dist/build/pdf.worker.min.mjs?url";
+const pdfWorkerSpecifier = "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
 const pdfWorkerModule = "\0dsh-pdf-worker-url.mjs";
 const excelWorkerSpecifier = "./worker.ts?worker&url";
 const excelWorkerModule = "\0dsh-excel-worker-url.mjs";
@@ -127,7 +128,7 @@ const pdfWorker: NonNullable<UserConfig["plugins"]> = [
     },
     load(id) {
       if (id !== pdfWorkerModule) return null;
-      const workerPath = require.resolve("pdfjs-dist/build/pdf.worker.min.mjs");
+      const workerPath = require.resolve("pdfjs-dist/legacy/build/pdf.worker.min.mjs");
       this.addWatchFile(workerPath);
       this.emitFile({
         type: "asset",
@@ -211,7 +212,7 @@ export default (options: Parameters<typeof bundle>[0]): UserConfig[] =>
               aliasFields: [["browser"]],
             },
           },
-          plugins: [config.plugins, pdfWorker, excelWorker, excelLodashCompat],
+          plugins: [config.plugins, pdfCollections, pdfWorker, excelWorker, excelLodashCompat],
           define: {
             ...config.define,
             __DSH_PDFJS_CMAPS__: JSON.stringify(pdfAssetGroup("cmaps")),

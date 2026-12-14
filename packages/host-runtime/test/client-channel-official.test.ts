@@ -106,6 +106,7 @@ it("routes official and external fork, metadata, queue, configuration, command, 
   );
   for (const method of [
     "thread/fork",
+    "thread/inject_items",
     "thread/metadata/update",
     "thread/queue/list",
     "thread/queue/add",
@@ -120,9 +121,19 @@ it("routes official and external fork, metadata, queue, configuration, command, 
       threadId: "official",
       ...(method === "thread/fork"
         ? { lastTurnId: "native-cut", excludeTurns: true }
-        : method === "thread/metadata/update"
-          ? { projectId: "next-project" }
-          : { queuedSubmissionId: "queued" }),
+        : method === "thread/inject_items"
+          ? {
+              items: [
+                {
+                  type: "message",
+                  role: "user",
+                  content: [{ type: "input_text", text: "boundary" }],
+                },
+              ],
+            }
+          : method === "thread/metadata/update"
+            ? { projectId: "next-project" }
+            : { queuedSubmissionId: "queued" }),
     };
     await host.handleClientRequest(method, params);
     expect(request).toHaveBeenLastCalledWith(method, params);
@@ -130,6 +141,9 @@ it("routes official and external fork, metadata, queue, configuration, command, 
     await host.handleClientRequest(method, { ...params, threadId: external });
     expect(submit).toHaveBeenLastCalledWith(method, { ...params, threadId: external }, undefined);
   }
+  expect(
+    await host.handleClientRequest("thread/inject_items", { threadId: "official", items: [{}] }),
+  ).toMatchObject({ error: { code: -32602 } });
   expect(await host.handleClientRequest("thread/fork", {})).toMatchObject({
     error: { code: -32602, message: "threadId is required" },
   });

@@ -7,7 +7,8 @@ Desktop 打开侧边聊天时，先用 `thread/fork` 从主对话 Fork 出子 Th
 | 请求 | Host 行为 |
 | --- | --- |
 | `thread/fork` + `attachToSource` | 按原有方式 Fork 来源的 Native Session，并记录 `attachedToThreadId` 和继承的 Turn 数。与官方一致：来源须为分页历史，不能与 `ephemeral` 同时使用。来源本身是临时 Thread 时同样拒绝。与官方一致，挂靠 Fork 不发 `thread/started`，否则 Desktop 会把侧边聊天当普通对话列在侧边栏。 |
-| `thread/inject_items` | 只接受纯文本的 user message，文本暂存在 Thread 记录中，由下一个 Turn 带入，最多暂存 64 条，超过时报错并保留原有暂存。其他条目返回 `-32602`，Subagent Thread 返回 `-32076`。 |
+| `thread/inject_items` | 只接受纯文本的 user message，文本暂存在 Thread 记录中，由下一个 Turn 带入，最多暂存 64 条，超过时报错并保留原有暂存。其他条目返回 `-32602`，Subagent Thread 返回 `-32076`。独立 Host 客户端通道同样放行并按原生/外部归属校验与路由。 |
+| `thread/start` + `attachedToThreadId` | 创建挂靠在可见主会话下的外部持久侧边聊天（须 `historyMode: "paginated"`、`ephemeral: false`，并在分配任何无项目工作区目录前拒绝与 `projectlessWorkspace` 的冲突组合）。 |
 | `thread/list` | 带 `attachedToThreadId` 时只返回挂在该 Thread 下的侧边聊天。其他列表不含挂靠的侧边聊天，带 `includeAttachedThreads` 的搜索除外。`attachedToThreadId` 不能与 `parentThreadId`、`ancestorThreadId` 同时使用。 |
 | `codexhost/thread/catalog/read` | Web 目录与 Desktop 侧边栏一样，不列出临时侧边聊天（`ephemeral: true`），归档 ID 列表也不包含这些 Thread。Native Session 可用时，仍可通过 `thread/read` 按 ID 直接读取。 |
 | `thread/read`、`thread/turns/list`、`thread/items/list` | 侧边聊天带 `attachedToThreadId`，只列出自己的 Turn，预览也取自己的第一条用户消息；继承的 Turn 留在 Native Session 中作为上下文。 |
@@ -37,4 +38,5 @@ Desktop 打开侧边聊天时不指定边界 Turn：持久侧边聊天带 `attac
 
 - 其他 Fork 行为不变：边界 Turn 没有 Native Checkpoint 时返回 `-32080`。最后一个完成的 Turn 没有 Native Checkpoint 时，侧边聊天同样返回 `-32080`。
 - 新增的记录字段读取失败时按缺省处理，不隔离整个 Thread。旧版 Host 会保留这些字段，但会把侧边聊天显示在普通列表中。
-- 独立 Web 与 CodexHost 桌面壳在本机 Host 上通过父会话作用域的 `codexhost/relatedThreads/*`（`kind: "sidechat"`）按需调用 `thread/list({ attachedToThreadId })` 并在右栏只读查看持久侧边聊天（仅展示侧聊自身 Turns，不进入 `ChSessions.rows`、左侧栏或全局 `subagentCatalog`）；`ephemeral: true` 临时侧边聊天继续被排除。
+- 独立 Web 与 CodexHost 桌面壳在本机 Host 上通过父会话作用域的 `codexhost/relatedThreads/*`（`kind: "sidechat"`）按需调用 `thread/list({ attachedToThreadId })` 并在右栏独立的「旁路问答」标签页（`codexhost-side-chat`）查看与交互持久侧边聊天（仅展示侧聊自身 Turns，不进入 `ChSessions.rows`、左侧栏或全局 `subagentCatalog`）；`ephemeral: true` 临时侧边聊天继续被排除。
+- 独立 Web 创建侧边聊天时优先走同引擎 `thread/fork`（`attachToSource: true, excludeTurns: true`）；若同引擎外部会话不支持 Fork 或跨引擎（仅限非 Codex 主会话或从主会话切往外部 Harness）则降级为 `thread/start({ attachedToThreadId, historyMode: "paginated" })` 并通过 `thread/inject_items` 注入主会话最近已完成的回合摘要。若 `thread/inject_items` 失败则如实降级为 `contextMode: "empty"`；若 `thread/fork` 后置模型设置失败则清理新分叉而不误建第二条会话。支持发送（含引用片段）、中断当前回合及在面板内直接响应审批、方案确认与提问交互。

@@ -616,3 +616,81 @@ it("watches groups on demand, clones snapshots, delivers live updates, isolates 
   relay.reconnect();
   expect(listGroups).toHaveBeenCalledTimes(2);
 });
+
+it("groups relay syncClient rebinds when local Host client identity changes and stays dormant without subscribers", async () => {
+  const createClient = (roomId: string, title: string, threadId: string) => {
+    const token = {};
+    const listeners = new Set<() => void>();
+    const stop = vi.fn();
+    const listGroups = vi.fn(async () => ({
+      rooms: [
+        createGroupRoomFixture(roomId, title, [
+          {
+            memberId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            threadId,
+            displayName: title,
+          },
+        ]),
+      ],
+    }));
+    const subscribeGroupsChanged = vi.fn((listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+        stop();
+      };
+    });
+    return {
+      token,
+      listeners,
+      stop,
+      listGroups,
+      subscribeGroupsChanged,
+      asGroupsClient: () => ({
+        identity: token,
+        listGroups,
+        subscribeGroupsChanged,
+      }),
+    };
+  };
+
+  let activeClient: ReturnType<typeof createClient> | null = null;
+  const getClient = vi.fn(() => activeClient?.asGroupsClient() ?? null);
+  const relay = createDesktopGroupsRelay(getClient);
+
+  // Dormant when no subscribers exist.
+  relay.syncClient();
+  expect(getClient).not.toHaveBeenCalled();
+
+  const received: ThreadGroupsSnapshot[] = [];
+  const unsubscribe = relay.subscribe((snapshot) => {
+    received.push(snapshot);
+  });
+
+  // Transitions from null -> clientA when local client becomes available.
+  const clientA = createClient("11111111-1111-4111-8111-111111111111", "Room A", "t-a");
+  activeClient = clientA;
+  relay.syncClient();
+  await vi.waitFor(() => expect(received).toHaveLength(1));
+  expect(received[0]?.groups["11111111-1111-4111-8111-111111111111"]?.title).toBe("Room A");
+
+  // Same client identity is a no-op (no unsubscribe or duplicate RPC).
+  relay.syncClient();
+  expect(clientA.stop).not.toHaveBeenCalled();
+  expect(clientA.listGroups).toHaveBeenCalledTimes(1);
+
+  // Route replacement switches identity -> releases clientA, binds clientB, refreshes snapshot.
+  const clientB = createClient("22222222-2222-4222-8222-222222222222", "Room B", "t-b");
+  activeClient = clientB;
+  relay.syncClient();
+  expect(clientA.stop).toHaveBeenCalledOnce();
+  expect(clientA.listeners.size).toBe(0);
+  await vi.waitFor(() => expect(received).toHaveLength(2));
+  expect(received[1]?.groups["22222222-2222-4222-8222-222222222222"]?.title).toBe("Room B");
+  expect(clientB.listGroups).toHaveBeenCalledTimes(1);
+
+  unsubscribe();
+  expect(clientB.stop).toHaveBeenCalledOnce();
+  relay.syncClient();
+  expect(clientB.listGroups).toHaveBeenCalledTimes(1);
+});

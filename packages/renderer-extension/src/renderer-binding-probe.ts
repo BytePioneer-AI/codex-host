@@ -1190,6 +1190,7 @@ export function installRendererBindingProbe(
     disposed: () => disposed,
   });
   let desktopSurfaces: DesktopSurfacesLifecycleControl | null = null;
+  let groupsRelay: ReturnType<typeof createDesktopGroupsRelay> | null = null;
   const settingsLifecycle = installRendererSettingsLifecycle(window, {
     harnessSchedules: {
       openSchedules: (signal) => openCodexSchedules(signal),
@@ -5028,6 +5029,7 @@ export function installRendererBindingProbe(
   });
   const onHostRouteChange = (): void => {
     desktopSurfaces?.syncLocalHostClient();
+    groupsRelay?.syncClient();
     // Reapply each draft's selection after its native connection changes.
     // Do this before rebinding Hosts: an old local draft is not a remote choice.
     for (const mounted of mountedByComposer.values()) {
@@ -5069,6 +5071,7 @@ export function installRendererBindingProbe(
   };
   const onAdapterStatus = () => {
     desktopSurfaces?.syncLocalHostClient();
+    groupsRelay?.syncClient();
     publishConnectionStatus();
     if (shouldRefreshCodexAccountsForAdapterState(adapterStatus.state)) {
       reconcileHarnessAvailabilityHost();
@@ -5328,10 +5331,11 @@ export function installRendererBindingProbe(
   const treeRelay = createDesktopTreeRelay(
     (callback) => modelClientForHost("local")?.watchThreadTree?.(callback) ?? (() => undefined),
   );
-  const groupsRelay = createDesktopGroupsRelay(() => {
+  groupsRelay = createDesktopGroupsRelay(() => {
     const client = modelClientForHost("local");
     if (!client?.sendDesktopSurfaceRequest || !client.subscribeGroupsChanged) return null;
     return {
+      identity: client,
       listGroups: () => client.sendDesktopSurfaceRequest!<GroupsListResult>(GROUPS_LIST_METHOD, {}),
       subscribeGroupsChanged: (listener) => client.subscribeGroupsChanged!(() => listener()),
     };
@@ -5478,7 +5482,7 @@ export function installRendererBindingProbe(
       adapterStatus = status;
       widgets.refresh();
       treeRelay.reconnect();
-      groupsRelay.reconnect();
+      groupsRelay?.reconnect();
       publishConnectionStatus();
       const installedModelControl = modelControl;
       queueMicrotask(() => {

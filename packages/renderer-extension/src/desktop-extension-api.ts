@@ -26,6 +26,8 @@ type ReceiveGroups = (snapshot: ThreadGroupsSnapshot) => void;
 type WatchGroups = (receive: ReceiveGroups) => () => void;
 
 export interface DesktopGroupsClient {
+  /** Stable reference identifying the underlying Host client across route updates. */
+  identity?: unknown;
   listGroups(): Promise<GroupsListResult>;
   subscribeGroupsChanged(listener: () => void): () => void;
 }
@@ -152,6 +154,7 @@ export function createDesktopTreeRelay(watch: WatchTree) {
 export function createDesktopGroupsRelay(getClient: () => DesktopGroupsClient | null) {
   const subscribers = new Set<ReceiveGroups>();
   let unsubscribeChanged: (() => void) | undefined;
+  let activeIdentity: unknown = undefined;
   let latest: ThreadGroupsSnapshot | undefined;
   let lastFingerprint: string | undefined;
   let inFlight = false;
@@ -192,13 +195,13 @@ export function createDesktopGroupsRelay(getClient: () => DesktopGroupsClient | 
     }
   };
 
-  const connect = () => {
+  const connectWith = (client: DesktopGroupsClient | null) => {
     const currentGen = ++generation;
-    const client = getClient();
     if (!client) return;
     unsubscribeChanged = client.subscribeGroupsChanged(() => {
       void refresh(client, currentGen);
     });
+    activeIdentity = client.identity ?? client;
     void refresh(client, currentGen);
   };
 
@@ -206,6 +209,7 @@ export function createDesktopGroupsRelay(getClient: () => DesktopGroupsClient | 
     generation++;
     unsubscribeChanged?.();
     unsubscribeChanged = undefined;
+    activeIdentity = undefined;
     inFlight = false;
     pending = false;
     latest = undefined;
@@ -216,7 +220,7 @@ export function createDesktopGroupsRelay(getClient: () => DesktopGroupsClient | 
     subscribe(receive: ReceiveGroups): () => void {
       subscribers.add(receive);
       try {
-        if (subscribers.size === 1) connect();
+        if (subscribers.size === 1) connectWith(getClient());
         else if (latest) receive(structuredClone(latest));
       } catch (error) {
         subscribers.delete(receive);
@@ -228,9 +232,18 @@ export function createDesktopGroupsRelay(getClient: () => DesktopGroupsClient | 
         if (!subscribers.size) disconnect();
       };
     },
+    syncClient() {
+      if (!subscribers.size) return;
+      const next = getClient();
+      const nextIdentity = next ? (next.identity ?? next) : undefined;
+      if (unsubscribeChanged && nextIdentity === activeIdentity) return;
+      if (!unsubscribeChanged && !next) return;
+      disconnect();
+      if (next) connectWith(next);
+    },
     reconnect() {
       disconnect();
-      if (subscribers.size) connect();
+      if (subscribers.size) connectWith(getClient());
     },
   };
 }

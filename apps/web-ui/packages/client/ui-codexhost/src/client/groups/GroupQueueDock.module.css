@@ -280,6 +280,27 @@
   white-space: nowrap;
 }
 
+.privateTag {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 30%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 10%, transparent);
+  color: var(--dsw-alias-state-warn-label);
+  font-size: 10.5px;
+  font-weight: 550;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+:global(body[data-ds-dark-theme]) .privateTag {
+  color: var(--dsw-alias-state-warn-secondary);
+}
+
 .preview {
   flex: 1 1 auto;
   min-width: 0;
@@ -644,6 +665,14 @@
   white-space: nowrap;
   color: var(--dsw-alias-label-tertiary);
   font-size: 11px;
+}
+
+.editHintWarn {
+  color: var(--dsw-alias-state-warn-label);
+}
+
+:global(body[data-ds-dark-theme]) .editHintWarn {
+  color: var(--dsw-alias-state-warn-secondary);
 }
 
 .editActions {

@@ -887,3 +887,73 @@ it("protects <response-annotations> JSON and preserves the user request body und
   });
   expect(unpacked.body).toContain(userBody);
 });
+
+it("filters private whispers by visibleToMemberIds, marks visible ones private, and adds a privacy note", () => {
+  const alice = groupMember("alice", { displayName: "Alice", lastRosterVersion: 1 });
+  const bob = groupMember("bob", { displayName: "Bob", lastRosterVersion: 1 });
+  const carol = groupMember("carol", { displayName: "Carol", lastRosterVersion: 1 });
+  const room = groupRoom([alice, bob, carol]);
+  const messages = [
+    groupMessage(room.roomId, 1, "public kickoff"),
+    groupMessage(room.roomId, 2, "whisper to Alice and Bob", {
+      visibleToMemberIds: [alice.memberId, bob.memberId],
+      mentionedMemberIds: [alice.memberId, bob.memberId],
+    }),
+    groupMessage(room.roomId, 3, "Alice private reply", {
+      senderType: "agent",
+      senderMemberId: alice.memberId,
+      senderHandle: alice.handle,
+      senderName: alice.displayName,
+      senderThreadId: alice.threadId,
+      visibleToMemberIds: [alice.memberId],
+    }),
+    groupMessage(room.roomId, 4, "public follow-up"),
+  ];
+
+  const bobPacked = packGroupContextWithImages(room, bob, messages);
+  expect(bobPacked.hasPrivateMessages).toBe(true);
+  expect(bobPacked.unreadMessageCount).toBe(3);
+  expect(bobPacked.packedMessageCount).toBe(3);
+  expect(bobPacked.context).toContain(
+    '<msg seq="1" from="user" sender_type="user">public kickoff</msg>',
+  );
+  expect(bobPacked.context).toContain(
+    '<msg seq="2" from="user" sender_type="user" private="true">whisper to Alice and Bob</msg>',
+  );
+  expect(bobPacked.context).not.toContain("Alice private reply");
+  expect(bobPacked.context).toContain(
+    '<msg seq="4" from="user" sender_type="user">public follow-up</msg>',
+  );
+  expect(bobPacked.context).toContain(
+    "<note>Messages marked private are visible only to you and the user; your reply in this turn will also stay private between you and the user and will not wake other members.</note>",
+  );
+  expect(parseGroupContextMessage(bobPacked.context)).toMatchObject({
+    messages: [
+      { seq: 1, content: "public kickoff" },
+      { seq: 2, private: true, content: "whisper to Alice and Bob" },
+      { seq: 4, content: "public follow-up" },
+    ],
+  });
+
+  // Carol only sees public messages (no private note) and isn't stalled by hidden private seqs.
+  const carolPacked = packGroupContextWithImages(room, carol, messages);
+  expect(carolPacked.hasPrivateMessages).toBe(false);
+  expect(carolPacked.unreadMessageCount).toBe(2);
+  expect(carolPacked.packedMessageCount).toBe(2);
+  expect(carolPacked.context).toContain("public kickoff");
+  expect(carolPacked.context).toContain("public follow-up");
+  expect(carolPacked.context).not.toContain("whisper to Alice and Bob");
+  expect(carolPacked.context).not.toContain("Alice private reply");
+  expect(carolPacked.context).not.toContain('private="true"');
+  expect(carolPacked.context).not.toContain("Messages marked private");
+
+  // When only invisible private messages remain after lastDeliveredSeq, unreadMessageCount is 0.
+  const carolCaughtUp = packGroupContextWithImages(
+    room,
+    { ...carol, lastDeliveredSeq: 1 },
+    messages.slice(0, 3),
+  );
+  expect(carolCaughtUp.hasPrivateMessages).toBe(false);
+  expect(carolCaughtUp.unreadMessageCount).toBe(0);
+  expect(carolCaughtUp.packedMessageCount).toBe(0);
+});

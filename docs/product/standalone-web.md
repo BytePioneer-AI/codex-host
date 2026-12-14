@@ -332,6 +332,8 @@ Codex Desktop 的 codexhost 设置提供独立的“手机与浏览器”菜单�
 
 **已查看图片：** Web 根据当前 Thread、Turn 和原生 `imageView` 项核对附件身份。首次投影时记录图片的 SHA-256 指纹，并在内存中保留最近 64 次成功查看的图片，总量最多 50 MiB。即使工具随后覆盖或删除了源文件，展开时仍可显示缓存的原图。缓存淘汰后，只有源文件与记录的指纹一致才能显示。首次投影失败的图片保留占位。相邻的已查看图片可一起展开。
 
+**生成图片** 会直接显示在 Codex 答复中。Web 仅展示已完成且无失败标记的 `imageGeneration` 内联结果，支持 PNG、JPEG、WebP 和 GIF，沿用单张 50 MiB、6400 万像素的限制。读取时核对当前 Thread、Turn、Item、已展示的附件和内容指纹。Peer 需要在线且支持附件。缺少有效图片数据时保留其余答复，不访问路径或外部链接。
+
 ## Web 数据目录
 
 Web 网关自有数据默认位于 `~/.codexhost/web/`，源码入口与打包预览使用相同默认值；指定 `--ch-data <root>` 或对应的 `--ch-control-directory <root>/client-hosts` 时，默认跟随为 `<root>/web`。显式 `--data`（直接 server 入口也支持 `CODEXHOST_WEB_DATA`）仍可选择独立目录，不修改 Host 的 Mapping Store 位置。

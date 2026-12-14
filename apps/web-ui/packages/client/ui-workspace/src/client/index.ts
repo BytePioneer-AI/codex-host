@@ -722,6 +722,16 @@ export function apply(ctx: Context): void {
       notify({ kind: "archivedNotOpenable" });
     },
     setWorkspacePinned: workspaces.setWorkspacePinned?.bind(workspaces),
+    reorderPinnedSession: workspaces.reorderPinnedSession
+      ? async (request) => {
+          try {
+            await workspaces.reorderPinnedSession?.(request);
+          } catch {
+            notify({ kind: "pinReorderFailed" });
+            void sessions.refresh();
+          }
+        }
+      : undefined,
     moveWorkspaceToSection: workspaces.moveWorkspaceToSection?.bind(workspaces),
     renameWorkspace: async (workspaceId, title) => {
       await workspaces.rename(workspaceId, title);

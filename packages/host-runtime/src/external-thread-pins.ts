@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { JsonObject } from "@codexhost/protocol-core";
+import type { ClientThreadPinReorder } from "@codexhost/shared-contracts";
 import type { StoredSectionPlacementV1, StoredThreadSummaryV1 } from "@codexhost/mapping-store";
 import type { ExternalThreadRepository } from "./external-thread-repository.js";
 import {
@@ -9,6 +10,7 @@ import {
   mergeSectionOrder,
   moveThreadSection,
   sectionOrder,
+  type SectionMoveOutcome,
   ThreadSectionError,
 } from "./external-thread-sections.js";
 
@@ -144,6 +146,10 @@ export class ThreadPins {
   }
 
   async list(options?: { forceRefresh?: boolean; allowCache?: boolean }): Promise<string[]> {
+    return (await this.snapshot(options)).ids;
+  }
+
+  private async snapshot(options?: { forceRefresh?: boolean; allowCache?: boolean }) {
     const allowCache =
       options?.forceRefresh !== true &&
       (options?.allowCache === true || cachedPinReadContext.getStore() === true);
@@ -154,11 +160,11 @@ export class ThreadPins {
     ]);
     const externalIds = new Set(placements.map((entry) => String(entry.hostThreadId)));
     const visible = new Set(externalPinIds(records, placements));
-    const order = mergeSectionOrder(
+    const fullOrder = mergeSectionOrder(
       official.ids,
       placements.filter((entry) => entry.section.id === PINNED_THREAD_SECTION_ID),
     );
-    const ids = order.filter((id) => !externalIds.has(id) || visible.has(id));
+    const ids = fullOrder.filter((id) => !externalIds.has(id) || visible.has(id));
     if (official.epoch >= this.observedEpoch) {
       const next = new Set(ids);
       const previous = this.observedIds;
@@ -182,7 +188,69 @@ export class ThreadPins {
         this.onPinsChanged?.();
       }
     }
-    return ids;
+    return { ids, fullOrder, records, placements, nativeIds: official.ids };
+  }
+
+  /** Runs inside the same section queue as native Desktop moves and pin membership writes. */
+  async reorder(input: ClientThreadPinReorder) {
+    const { threadId, targetThreadId, expectedThreadIds, position } = input;
+    const {
+      ids: order,
+      fullOrder,
+      records,
+      placements,
+      nativeIds,
+    } = await this.snapshot({ forceRefresh: true });
+    const visible = new Set(expectedThreadIds);
+    const current = order.filter((id) => visible.has(id));
+    if (
+      current.length !== expectedThreadIds.length ||
+      current.some((id, i) => id !== expectedThreadIds[i])
+    ) {
+      throw new ThreadSectionError("Pinned Threads changed. Refresh before moving again.");
+    }
+    // Filtering and pagination must not turn a visible target into the end of the section.
+    const next = order.filter((id) => id !== threadId);
+    const index = next.indexOf(targetThreadId) + (position === "after" ? 1 : 0);
+    const beforeThreadId = next[index] ?? null;
+    next.splice(index, 0, threadId);
+    if (order.indexOf(threadId) === index)
+      return { threadIds: order, changed: false, nativeMoved: false };
+
+    const external = new Set<string>(records.map((entry) => entry.hostThreadId));
+    const nextNative = next.filter((id) => !external.has(id));
+    const nativeMoved = nativeIds.some((id, i) => id !== nextNative[i]);
+    const sectionId = PINNED_THREAD_SECTION_ID;
+    const outcome = await moveThreadSection({
+      move: { threadId, sectionId, beforeThreadId },
+      custom: { currentSectionId: sectionId, expectedOrder: fullOrder },
+      movingExternal: external.has(threadId),
+      externalThreadIds: external,
+      placements,
+      requestOfficial: this.requestOfficial,
+      savePlacements: (updated) => this.repository.replaceSectionPlacements(updated),
+      now: new Date(),
+    });
+    if (outcome.kind === "error") throw new ThreadSectionError(String(outcome.error.message));
+    if (outcome.kind === "forward") throw new ThreadSectionError("Expected an exact section move");
+    if (outcome.kind === "needs-readback") await this.confirmMove(outcome);
+    bumpSectionMutationEpoch();
+    this.invalidate();
+    const threadIds = await this.list({ forceRefresh: true });
+    if (threadIds.length !== next.length || threadIds.some((id, i) => id !== next[i]))
+      throw new ThreadSectionError("Pinned order was not confirmed. Refresh before moving again.");
+    return { threadIds, changed: true, nativeMoved };
+  }
+
+  private async confirmMove(outcome: Extract<SectionMoveOutcome, { kind: "needs-readback" }>) {
+    const recovered = await outcome
+      .recover(() => this.repository.listSectionPlacements())
+      .catch(() => false);
+    if (!recovered) {
+      throw new Error("Native pin change outcome is unknown; refresh before retrying", {
+        cause: outcome.cause,
+      });
+    }
   }
 
   async set(threadId: string, pinned: boolean): Promise<string[]> {
@@ -243,14 +311,7 @@ export class ThreadPins {
     } else if (outcome.kind === "error") {
       throw new ThreadSectionError(String(outcome.error.message ?? "Native pin change failed"));
     } else if (outcome.kind === "needs-readback") {
-      const recovered = await outcome
-        .recover(() => this.repository.listSectionPlacements())
-        .catch(() => false);
-      if (!recovered) {
-        throw new Error("Native pin change outcome is unknown; refresh before retrying", {
-          cause: outcome.cause,
-        });
-      }
+      await this.confirmMove(outcome);
     }
     bumpSectionMutationEpoch();
     this.invalidate();

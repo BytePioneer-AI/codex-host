@@ -187,6 +187,7 @@ function WorkspaceHoverContent({
  * row where the pointer released so the owner can resolve an insert anchor.
  */
 export interface RowDragProps {
+  touchDragging?: boolean;
   /** Whether this row may initiate a drag (defaults to true when drag wiring is supplied). */
   canDrag?: boolean;
   /** Start dragging this row. */
@@ -869,6 +870,7 @@ export const SessionNodeItem = memo(
         data-thread-depth={depth}
         data-thread-sortable={String(reorderable)}
         data-thread-pinned={String(node.pinned)}
+        data-touch-dragging={drag?.touchDragging || undefined}
         data-section-moving={sectionMoving ? "true" : undefined}
         style={{ "--dsh-thread-indent": `${Math.min(depth, 3) * 24}px` } as CSSProperties}
         className={clsx(

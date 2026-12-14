@@ -207,6 +207,52 @@ it("moves official pins around External anchors without changing either owner's 
   expect(await fixture.mappingStore.listThreads()).toHaveLength(1);
 });
 
+it("moves a single pin against the complete order and rejects stale or invalid drags", async () => {
+  const a = "official-a",
+    b = "official-b",
+    hidden = "official-hidden";
+  const { fixture, threadId: external, native } = await setup([a, hidden, b]);
+  await set(fixture, external, true);
+  const move = (
+    threadId: string,
+    targetThreadId: string,
+    position: string,
+    expectedThreadIds: string[],
+  ) =>
+    fixture.host.handleClientRequest("codexhost/thread/pins/reorder", {
+      threadId,
+      targetThreadId,
+      position,
+      expectedThreadIds,
+    });
+  const projection = [external, a, b];
+  expect(await move(b, a, "after", projection)).toEqual({
+    result: { threadIds: [external, a, b, hidden] },
+  });
+  expect(await move(external, b, "after", projection)).toEqual({
+    result: { threadIds: [a, b, external, hidden] },
+  });
+  expect(await move(a, external, "before", projection)).toHaveProperty("error");
+  expect(await move(a, b, "before", [a, b, external])).toEqual({
+    result: { threadIds: [a, b, external, hidden] },
+  });
+  for (const invalid of [
+    [a, b, b],
+    [a, external],
+    [a, b, "official-missing"],
+  ]) {
+    expect(await move(a, b, "after", invalid)).toHaveProperty("error");
+  }
+  expect(await move(a, a, "before", [a, b])).toHaveProperty("error");
+  expect(await move(a, b, "over", [a, b])).toHaveProperty("error");
+  expect(
+    native.requests.filter((r) => r.method === "thread/section/move").map((r) => r.params),
+  ).toEqual([{ threadId: b, sectionId: PINNED, beforeThreadId: hidden }]);
+  native.failMoves();
+  expect(await move(b, a, "before", [a, b])).toHaveProperty("error");
+  expect(await read(fixture)).toEqual({ result: { threadIds: [a, b, external, hidden] } });
+});
+
 it("does not expose orphan External placements as official pins", async () => {
   const { fixture, threadId } = await setup(["official"]);
   await set(fixture, threadId, true);

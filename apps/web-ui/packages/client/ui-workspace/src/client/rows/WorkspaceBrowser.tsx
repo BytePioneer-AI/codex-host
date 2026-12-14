@@ -571,6 +571,7 @@ type SessionTreeProps = Pick<
   | "moveWorkspaceToSection"
   | "moveSessionToProject"
   | "setWorkspacePinned"
+  | "reorderPinnedSession"
   | "loadMoreSessions"
   | "t"
   | "usePanelInfo"
@@ -732,6 +733,7 @@ function SessionTree({
   nativeThreadIds,
   useMovingSectionSessions,
   moveSessionToSection,
+  reorderPinnedSession,
   moveSessionToProject,
   finePointer,
   manageThreadSection,
@@ -1864,6 +1866,7 @@ function SessionTree({
       >
         <PinnedSection
           rows={pinnedRows}
+          reorderPinnedSession={workspaceReady ? reorderPinnedSession : undefined}
           hasWorkspaces={pinnedGroups.length > 0}
           hasExtraItems={pinnedGroupRooms.length > 0}
           leadingChildren={
@@ -2129,6 +2132,7 @@ function FlatList({
   nativeThreadIds,
   useMovingSectionSessions,
   moveSessionToSection,
+  reorderPinnedSession,
   finePointer,
   manageThreadSection,
   onSectionNewSession,
@@ -2175,6 +2179,7 @@ function FlatList({
   | "nativeThreadIds"
   | "useMovingSectionSessions"
   | "moveSessionToSection"
+  | "reorderPinnedSession"
   | "finePointer"
   | "manageThreadSection"
   | "onSectionNewSession"
@@ -2374,6 +2379,7 @@ function FlatList({
       >
         <PinnedSection
           rows={pinnedRows}
+          reorderPinnedSession={workspaceReady ? reorderPinnedSession : undefined}
           hasExtraItems={pinnedGroupRooms.length > 0}
           leadingChildren={
             pinnedGroupRooms.length > 0
@@ -2743,6 +2749,7 @@ function WorkspaceBrowserContent({
   createWorkspace,
   requestManageThreadSection,
   moveSessionToSection,
+  reorderPinnedSession,
   moveSessionToProject,
   setScopedSessionIds,
   setHostScopeFilter,
@@ -4198,6 +4205,7 @@ function WorkspaceBrowserContent({
               nativeThreadIds={nativeThreadIds}
               useMovingSectionSessions={useMovingSectionSessions}
               moveSessionToSection={moveSessionToSection}
+              reorderPinnedSession={reorderPinnedSession}
               finePointer={finePointer && canManageThreadSections}
               manageThreadSection={manageThreadSection}
               onSectionNewSession={onSectionNewSession}
@@ -4257,6 +4265,7 @@ function WorkspaceBrowserContent({
               nativeThreadIds={nativeThreadIds}
               useMovingSectionSessions={useMovingSectionSessions}
               moveSessionToSection={moveSessionToSection}
+              reorderPinnedSession={reorderPinnedSession}
               finePointer={finePointer && canManageThreadSections}
               manageThreadSection={manageThreadSection}
               onSectionNewSession={onSectionNewSession}

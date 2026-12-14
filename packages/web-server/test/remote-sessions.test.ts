@@ -6369,6 +6369,16 @@ it("forwards and syncs remote Peer pins bidirectionally, isolates Desktop remote
         }
         return { threadIds: [...peerPinned] } as T;
       }
+      if (method === "codexhost/thread/pins/reorder") {
+        assert.deepEqual(params, {
+          threadId: "t-2",
+          targetThreadId: "t-1",
+          position: "before",
+          expectedThreadIds: ["t-1", "t-2"],
+        });
+        peerPinned = ["t-2", "t-1"];
+        return { threadIds: [...peerPinned] } as T;
+      }
       if (method === "codexhost/thread/pins/set") {
         if (peerPinsUnsupported) {
           throw new RpcError("remote/request-failed", "Method not found", { hostCode: -32601 });
@@ -6403,6 +6413,8 @@ it("forwards and syncs remote Peer pins bidirectionally, isolates Desktop remote
   const rpc = new RpcRegistry();
   const streams = new StreamRegistry();
   workspaces.register(rpc, streams);
+  // The gateway checks registration before routing. The local owner must never receive Peer moves.
+  rpc.register("workspace/reorderPinnedSession", () => assert.fail("Unexpected local pin move"));
 
   const peerProvider: RemotePeerProvider = {
     source: () => undefined,
@@ -6502,6 +6514,28 @@ it("forwards and syncs remote Peer pins bidirectionally, isolates Desktop remote
     value: { pinnedSessionIds: ["local-1", peerSid1, peerSid2] },
   });
   assert.deepEqual(peerPinned, ["t-1", "t-2"]);
+
+  const movePin = (targetSessionId: string) =>
+    rpc.dispatch("workspace/reorderPinnedSession", {
+      args: {
+        request: {
+          sessionId: peerSid2,
+          targetSessionId,
+          position: "before",
+          expectedSessionIds: [peerSid1, peerSid2],
+        },
+      },
+    });
+  for (const other of ["local-1", desktopSid, remoteSessionId("remote-peer:other", "t-1")]) {
+    const rejected = await movePin(other);
+    assert.ok(!rejected.ok);
+    assert.equal(rejected.error.code, "workspace/invalid-pin-move");
+  }
+  assert.deepEqual(await movePin(peerSid1), {
+    ok: true,
+    value: { pinnedSessionIds: ["local-1", peerSid2, peerSid1] },
+  });
+  assert.deepEqual(peerPinned, ["t-2", "t-1"]);
 
   // 3. Unpinning a Peer thread forwards and updates Hub projection.
   const unpinReply = await rpc.dispatch("workspace/unpinSession", {

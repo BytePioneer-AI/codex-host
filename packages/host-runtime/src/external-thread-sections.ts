@@ -538,7 +538,11 @@ export function bumpSectionMutationEpoch(): void {
  */
 export async function moveThreadSection(input: {
   move: DecodedThreadSectionMoveRequest;
-  custom?: { currentSectionId: string | null; destination?: StoredThreadSection };
+  custom?: {
+    currentSectionId: string | null;
+    destination?: StoredThreadSection;
+    expectedOrder?: readonly string[];
+  };
   movingExternal: boolean;
   externalThreadIds: ReadonlySet<string>;
   placements: readonly StoredSectionPlacementV1[];
@@ -633,6 +637,11 @@ export async function moveThreadSection(input: {
     }
     if (custom && currentSectionId !== null) {
       const order = orders.get(currentSectionId) ?? [];
+      if (custom.expectedOrder) {
+        const expected = custom.expectedOrder;
+        if (order.length !== expected.length || order.some((id, i) => id !== expected[i]))
+          throw new ThreadSectionError("Section order changed before the move");
+      }
       const index = order.indexOf(move.threadId);
       if (index < 0) throw new ThreadSectionError("Moved Thread is missing from the section order");
       if (currentSectionId === move.sectionId) {

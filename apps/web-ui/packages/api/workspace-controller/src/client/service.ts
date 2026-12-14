@@ -7,6 +7,7 @@ import type { WorkspaceId } from "@deepseek-ai/dsh-workspace/types";
 import type {
   WorkspaceCreateThreadSectionValue,
   WorkspaceDeleteThreadSectionValue,
+  WorkspaceReorderPinnedSessionRequest,
   WorkspaceThreadSectionMutationValue,
   WorkspaceUpdateThreadSectionValue,
   WorkspaceView,
@@ -106,6 +107,8 @@ export interface IWorkspaces {
    * @param sessionId - Session to pin.
    */
   pinSession(sessionId: SessionId): Promise<void>;
+  /** Move a pinned Session relative to another pin without changing membership. */
+  reorderPinnedSession?(request: WorkspaceReorderPinnedSessionRequest): Promise<void>;
   /**
    * Remove a Session's pin without changing its saved Session order.
    * @param sessionId - Session to unpin.
@@ -212,6 +215,11 @@ export class WorkspaceController extends Service implements IWorkspaces {
   async pinSession(sessionId: SessionId): Promise<void> {
     const result = await this.model.pinSession(sessionId);
     if (!result.ok) throw commandError("session pin", result.error);
+  }
+
+  async reorderPinnedSession(request: WorkspaceReorderPinnedSessionRequest): Promise<void> {
+    const result = await this.model.reorderPinnedSession(request);
+    if (!result.ok) throw commandError("pinned session reorder", result.error);
   }
 
   async moveSessionToSection(

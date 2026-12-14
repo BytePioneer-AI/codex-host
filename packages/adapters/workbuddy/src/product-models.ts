@@ -6,16 +6,16 @@ import {
   HARNESS_MODEL_LABEL_MAX_LENGTH,
   harnessModelCatalogSchema,
 } from "@codexhost/shared-contracts";
-import { workBuddyInvocation } from "./command.js";
+import {
+  platformEnvironmentValue,
+  WORKBUDDY_PRODUCT_CONFIG_INLINE_ENVS,
+  WORKBUDDY_PRODUCT_CONFIG_PATH_ENV,
+  workBuddyInvocation,
+} from "./command.js";
 import { workBuddyDistributionOfProduct, type WorkBuddyDistribution } from "./distribution.js";
 
 const MAX_PRODUCT_SNAPSHOT_BYTES = 8 * 1024 * 1024;
-const PRODUCT_CONFIG_PATH_ENV = "ACC_PRODUCT_CONFIG_PATH";
-const PRODUCT_CONFIG_INLINE_ENVS = [
-  "ACC_PRODUCT_CONFIG_V3",
-  "ACC_PRODUCT_CONFIG_V2",
-  "ACC_PRODUCT_CONFIG",
-] as const;
+
 export interface WorkBuddyProductModel {
   id: string;
   name: string;
@@ -136,8 +136,9 @@ export async function loadWorkBuddyProductModels(
   distribution: WorkBuddyDistribution,
 ): Promise<WorkBuddyProductModel[]> {
   const invocation = workBuddyInvocation(environment, true, { distribution });
-  const productEnvironment = invocation.environment;
-  const configuredPath = nonBlank(productEnvironment[PRODUCT_CONFIG_PATH_ENV]);
+  const configured = (name: string) =>
+    nonBlank(platformEnvironmentValue(invocation.environment, name, process.platform));
+  const configuredPath = configured(WORKBUDDY_PRODUCT_CONFIG_PATH_ENV);
   if (configuredPath) {
     try {
       return parseWorkBuddyProductModels(await readProductJson(configuredPath));
@@ -145,8 +146,8 @@ export async function loadWorkBuddyProductModels(
       return [];
     }
   }
-  for (const name of PRODUCT_CONFIG_INLINE_ENVS) {
-    const inline = nonBlank(productEnvironment[name]);
+  for (const name of WORKBUDDY_PRODUCT_CONFIG_INLINE_ENVS) {
+    const inline = configured(name);
     if (!inline) continue;
     try {
       return parseWorkBuddyProductModels(JSON.parse(inline));
@@ -167,8 +168,19 @@ export async function loadWorkBuddyProductModels(
 export function mergeWorkBuddyProductModels(
   catalog: HarnessModelCatalog,
   productModels: readonly WorkBuddyProductModel[],
+  listedIds?: readonly string[],
 ): HarnessModelCatalog {
-  const refs = new Set(catalog.models.map((model) => model.ref.id));
+  // A currentValue outside the options has only a synthetic label. Keep its
+  // native Thinking support but restore its position and label from the bundle.
+  const current = catalog.models.find(
+    (model) =>
+      model.ref.id === catalog.defaultModel?.id &&
+      listedIds &&
+      !listedIds.includes(model.ref.id) &&
+      productModels.some((product) => product.bundledCandidate && product.id === model.ref.id),
+  );
+  const native = catalog.models.filter((model) => model !== current);
+  const refs = new Set(native.map((model) => model.ref.id));
   const models: HarnessModelCatalog["models"] = [];
   for (const productModel of productModels) {
     const ref = modelRef(productModel.id);
@@ -189,6 +201,7 @@ export function mergeWorkBuddyProductModels(
     const name = duplicate ? productModel.id : productModel.name;
     const annotatedLabel = suffix ? `${name} · ${suffix}` : name;
     models.push({
+      ...(current?.ref.id === ref.id ? current : {}),
       ref,
       label:
         annotatedLabel.length <= HARNESS_MODEL_LABEL_MAX_LENGTH
@@ -203,7 +216,7 @@ export function mergeWorkBuddyProductModels(
     ...catalog,
     thinkingOptionsScope: "activeModel",
     models: [
-      ...catalog.models.map((model) =>
+      ...native.map((model) =>
         catalog.thinkingOptionsScope === "activeModel" ||
         model.supportedThinkingOptionIds !== undefined
           ? model

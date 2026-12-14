@@ -110,11 +110,17 @@ export function configuration(
   });
   const currentModelRef = modelRef(text(model.currentValue));
   const listedIds = models.map((item) => item.ref.id);
-  const supplemental = profile.supplementalModels?.enabled(listedIds);
+  // A reply can replace the option list while still confirming the validated
+  // selection. Keep its exact echo as state, never as a new selectable option.
+  const matchesKnownModel = preferredModel === currentModelRef.id;
+  const supplemental = profile.supplementalModels?.acceptsUnlistedCurrent(
+    listedIds,
+    matchesKnownModel,
+  );
   let currentModel = models.find((item) => item.ref.id === currentModelRef.id);
   if (
     !currentModel &&
-    (!supplemental || preferredModel !== currentModelRef.id) &&
+    (!supplemental || !matchesKnownModel) &&
     !currentModelRef.id.startsWith(CUSTOM_LOCAL_MODEL_PREFIX)
   ) {
     currentModel = models.find(

@@ -36,7 +36,7 @@ export interface CodeBuddyRuntimeProfile {
       catalog: HarnessModelCatalog,
       listed: readonly string[],
     ) => Promise<HarnessModelCatalog>;
-    enabled: (listed: readonly string[]) => boolean;
+    acceptsUnlistedCurrent: (listed: readonly string[], matchesKnownModel: boolean) => boolean;
     includes: (
       id: string,
       listed: readonly string[],

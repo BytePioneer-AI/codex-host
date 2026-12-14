@@ -118,7 +118,9 @@ ACP 的 `configOptions` 决定原生可选目录。Windows 还会从传给当前
 
 ACP 模型标签使用 `models.availableModels[*]._meta.credits` 的倍率，缺失时读取该模型 `configOptions` 选项的 `description`；只识别 `x数字`（可带 `credits` 后缀），零值显示 `Free`，非零值显示倍率。它们是原生产品的消耗倍率，不是美元价格或可用性承诺。每模型 `_meta.effortOptions` 限定其 Thinking 档位，`supportsReasoning: false` 的模型不展示 Thinking。原生 `thought_level` 提供的 `enabled` 作为 `On (default)` 保留，并通过已有默认项契约传递，避免额外的合成 Default；缺少每模型元数据时沿用 ACP 当前会话的选项。配置回复或通知未重复发送模型元数据时，复用该原生会话已收到的目录。追加的产品模型缺少可靠的 Thinking 选项，目录以 `activeModel` 范围交由 Adapter 在选择后校验；原生模型已知的支持或不支持信息保持明确，未追加模型时保留原目录范围。Web 的外部模型选择始终等待 Host 确认保存成功；模型与原生已确认状态相同时，Host 跳过原生模型重选，仍保存当前配置。仅切换 Thinking 不会重选原生模型，保存失败后重试同一模型也会再次尝试落盘。
 
-选择原生列表之外的模型前，插件依据当前会话的环境重新核对补充目录，并等待 ACP 返回相同 ID 的 `currentValue`。真正的模型请求、账号授权、服务可用性和计费由原生 Turn 决定。Host 不重写路由。WorkBuddy 升级后需复核上述兼容行为，尤其是 App 只在进程内传递小快照时，独立启动的 CodexHost 无法取得 App 的完整动态目录。
+选择原生列表之外的模型前，插件依据当前会话的环境重新核对补充目录，并等待 ACP 返回相同 ID 的 `currentValue`。如果国际版在确认时同时更新了选项列表，已通过校验且回显一致的 ID 仍是当前模型。后续选择按新目录校验。回显不匹配时返回协议错误。
+
+真正的模型请求、账号授权、服务可用性和计费由原生 Turn 决定。Host 不重写路由。WorkBuddy 升级后需复核上述兼容行为，尤其是 App 只在进程内传递小快照时，独立启动的 CodexHost 无法取得 App 的完整动态目录。
 
 ## Desktop 私有运行时边界
 

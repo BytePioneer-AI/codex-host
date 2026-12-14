@@ -48,6 +48,11 @@ describe("WorkBuddy product Model metadata", () => {
       expect(await loadWorkBuddyProductModels(environment, "global")).toEqual([
         { id: "glm-5.2", name: "GLM-5.2" },
       ]);
+      // Match the launcher's case-insensitive Windows override lookup.
+      invocation.environment[
+        platform === "win32" ? "acc_product_config_v3" : "ACC_PRODUCT_CONFIG_V3"
+      ] = JSON.stringify({ dataFolderName: ".workbuddy-ai", agents: [], models: [] });
+      expect(await loadWorkBuddyProductModels(environment, "global")).toEqual([]);
     } finally {
       vi.restoreAllMocks();
       await rm(root, { recursive: true, force: true });

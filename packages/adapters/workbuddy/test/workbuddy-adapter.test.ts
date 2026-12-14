@@ -491,6 +491,7 @@ describe("WorkBuddy Adapter identity", () => {
         inspection.catalog.models.map((m) => m.ref.id),
       );
       expect(refreshed.catalog.defaultModel?.id).toBe("extra");
+      expect(refreshed.catalog.models.at(-2)?.label).toBe("Extra · Bundled");
       const select = (id: string) =>
         opened.value.execute({ type: "model.select", model: modelRef(id) });
       expect(await select("unknown")).toMatchObject({
@@ -517,6 +518,42 @@ describe("WorkBuddy Adapter identity", () => {
       });
     },
   );
+
+  it("checks the exact Model echo when ACP replaces the tier list during a switch back", async () => {
+    const tiers = ["fast-model", "balanced-model", "primary-model", "deep-model"];
+    const options = (currentValue: string, ids: string[]) => [
+      { id: "model", currentValue, options: ids.map((value) => ({ value, name: value })) },
+      ...configOptions.slice(1),
+    ];
+    const configure = vi
+      .fn<CodeBuddyClient["configure"]>()
+      .mockResolvedValueOnce({ configOptions: options("extra", tiers) })
+      .mockResolvedValueOnce({ configOptions: options("extra", tiers) })
+      .mockResolvedValueOnce({ configOptions: options("fast-model", ["extra", "native"]) });
+    const adapter = new WorkBuddyAdapter({
+      platform: "darwin",
+      environment: {},
+      productModels: async () => [{ id: "extra", name: "Extra", bundledCandidate: true }],
+      clientFactory: (context) => ({
+        ...fakeFactory()(context),
+        open: async () => ({ sessionId: "tiers", configOptions: options("fast-model", tiers) }),
+        configure,
+      }),
+    });
+    adapters.push(adapter);
+    const opened = await adapter.open({
+      kind: "create",
+      cwd: process.cwd(),
+      model: modelRef("extra"),
+    });
+    if (!opened.ok) throw Error(opened.error.message);
+    const select = (id: string) =>
+      opened.value.execute({ type: "model.select", model: modelRef(id) });
+    expect(await select("fast-model")).toMatchObject({ error: { code: "protocolError" } });
+    expect(await select("fast-model")).toMatchObject({ ok: true });
+    expect(await select("deep-model")).toMatchObject({ error: { code: "invalidRequest" } });
+    expect(configure).toHaveBeenCalledTimes(3);
+  });
 
   it("adds deduplicated WorkBuddy product-file Models to the selectable catalog", async () => {
     const adapter = new WorkBuddyAdapter({

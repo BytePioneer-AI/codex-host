@@ -56,9 +56,12 @@ export class WorkBuddyAdapter extends CodeBuddyAdapter {
     const profile: CodeBuddyRuntimeProfile = {
       ...baseProfile,
       supplementalModels: {
-        enabled: (listed) => platform === "win32" || tierFallback(listed),
+        acceptsUnlistedCurrent: (listed, matchesKnownModel) =>
+          platform === "win32" ||
+          tierFallback(listed) ||
+          (distribution === "global" && matchesKnownModel),
         extend: async (catalog, listed) =>
-          mergeWorkBuddyProductModels(catalog, await supplement(listed)),
+          mergeWorkBuddyProductModels(catalog, await supplement(listed), listed),
         includes: async (id, listed, env) =>
           (await supplement(listed, env)).some((model) => model.id === id),
       },

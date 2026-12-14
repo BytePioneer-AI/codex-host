@@ -1,5 +1,5 @@
 /** Collapsible Markdown Table of Contents panel with filtering and active-section sync. */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import clsx from "clsx";
 import {
@@ -34,7 +34,14 @@ export function MarkdownToc({
   const panelRef = useRef<HTMLElement | null>(null);
   const activeItemRef = useRef<HTMLButtonElement | null>(null);
 
-  useDismissOnOutsidePointer(mode === "overlay", [panelRef], onClose);
+  const handleDismiss = useCallback(
+    (nextOpen: boolean) => {
+      if (!nextOpen) onClose();
+    },
+    [onClose],
+  );
+
+  useDismissOnOutsidePointer(panelRef, mode === "overlay", handleDismiss);
 
   useEffect(() => {
     if (mode !== "overlay") return;

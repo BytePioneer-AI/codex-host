@@ -428,6 +428,7 @@
 .modelMenuList {
   min-width: 220px;
   max-width: 300px;
+  max-height: min(320px, 44vh);
 }
 
 .modelItemRow {

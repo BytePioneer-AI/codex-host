@@ -38,4 +38,21 @@ describe("hasOpenOverlay", () => {
     shadow.innerHTML = '<div role="dialog" aria-modal="true"></div>';
     expect(hasOpenOverlay(shadow, document)).toBe(true);
   });
+
+  it.each([
+    ["sidebar groups menu", "data-codexhost-sidebar-portal-host", '<div role="menu"></div>'],
+    [
+      "release announcement",
+      "data-codexhost-release-announcement-dialog",
+      "<dialog open></dialog>",
+    ],
+  ])("finds an open %s in a sibling shadow root on document.body", (_name, attribute, html) => {
+    const host = document.createElement("div");
+    host.setAttribute(attribute, "");
+    const shadow = host.attachShadow({ mode: "open" });
+    document.body.append(host);
+    expect(hasOpenOverlay(document)).toBe(false);
+    shadow.innerHTML = html;
+    expect(hasOpenOverlay(document)).toBe(true);
+  });
 });

@@ -19,6 +19,19 @@ function isOpenOverlay(element: Element): boolean {
   return typeof checkVisibility === "function" ? checkVisibility.call(element) : true;
 }
 
+// CodexHost overlays that render in their own ShadowRoot on `document.body`: the sidebar groups
+// menu layer and the release announcement dialog. A query on `document` does not enter them.
+const SIBLING_OVERLAY_HOST_SELECTOR =
+  "[data-codexhost-sidebar-portal-host], [data-codexhost-release-announcement-dialog]";
+
+function siblingShadowRoots(root: ParentNode): ShadowRoot[] {
+  return [...root.querySelectorAll(SIBLING_OVERLAY_HOST_SELECTOR)].flatMap((host) =>
+    host.shadowRoot ? [host.shadowRoot] : [],
+  );
+}
+
 export function hasOpenOverlay(...roots: readonly ParentNode[]): boolean {
-  return roots.some((root) => [...root.querySelectorAll(OVERLAY_SELECTOR)].some(isOpenOverlay));
+  return roots
+    .flatMap((root) => [root, ...siblingShadowRoots(root)])
+    .some((root) => [...root.querySelectorAll(OVERLAY_SELECTOR)].some(isOpenOverlay));
 }

@@ -25,6 +25,7 @@ import {
   lookupFileStagingState,
 } from "../src/client/git/git-tree-model.ts";
 import { resolveSyncBannerKind } from "../src/client/git/GitSyncBanner.tsx";
+import { normalizeDisplayRefs } from "../src/client/git/GitCommitGraph.tsx";
 import {
   analyzeCommitMessage,
   formatCommitMessage,
@@ -463,6 +464,38 @@ describe("Git workbench UX helpers (sync banner, commit box, branch menu)", () =
         conflicted: [{ path: "a.ts", status: "conflicted" }],
       }),
     ).toBe("conflict");
+    expect(
+      resolveSyncBannerKind({
+        ...base,
+        inProgressOperation: "rebase",
+      }),
+    ).toBe("conflict");
+    expect(
+      resolveSyncBannerKind({
+        ...base,
+        inProgressOperation: "cherry-pick",
+      }),
+    ).toBe("conflict");
+  });
+
+  it("orders commit graph refs with priority head > tag > branch > remote", () => {
+    const ordered = normalizeDisplayRefs(
+      [
+        { kind: "remote", name: "origin/main" },
+        { kind: "branch", name: "release-1.0" },
+        { kind: "tag", name: "v1.2.0" },
+        { kind: "branch", name: "main" },
+        { kind: "head", name: "HEAD" },
+      ],
+      "HEAD",
+    );
+
+    expect(ordered.map((r) => `${r.kind}:${r.label}`)).toEqual([
+      "head:release-1.0",
+      "tag:v1.2.0",
+      "branch:main",
+      "remote:origin/main",
+    ]);
   });
 
   it("formats Amend messages, counts subject length, and inserts missing blank second line", () => {

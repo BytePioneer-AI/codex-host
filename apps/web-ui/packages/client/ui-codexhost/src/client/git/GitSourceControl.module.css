@@ -180,6 +180,40 @@
   text-align: center;
 }
 
+.cleanStateCompact {
+  height: auto;
+  min-height: 84px;
+  padding: 18px 16px;
+}
+
+.stashSection {
+  margin-top: 4px;
+  border-top: 0.5px solid color-mix(in srgb, var(--dsw-alias-border-l3) 55%, transparent);
+  padding-top: 2px;
+}
+
+.stashHeaderIcon {
+  flex: 0 0 auto;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.stashBadge {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 16px;
+  padding: 0 5px;
+  margin-left: 2px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent);
+  border-radius: 999px;
+}
+
 .sectionBlock {
   display: flex;
   flex-direction: column;

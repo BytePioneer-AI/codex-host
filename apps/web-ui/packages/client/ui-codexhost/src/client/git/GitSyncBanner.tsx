@@ -1,20 +1,27 @@
 /**
  * Compact status banner shown below the left sidebar tabs only when the active
- * repository needs attention: merge conflicts, branch divergence, or unpushed /
- * unpublished commits. Renders `null` (zero height) when everything is in sync.
+ * repository needs attention: merge/rebase/cherry-pick/revert conflicts or
+ * in-progress operations, branch divergence, or unpushed / unpublished commits.
+ * Renders `null` (zero height) when everything is in sync.
  */
 import type { ReactNode } from "react";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-locale/client";
 import type { GitBusyAction } from "./git-store.ts";
-import { AlertTriangleIcon, PullIcon, PushIcon, SparkleIcon } from "./git-workbench-icons.tsx";
-import type { WebGitStatusResult } from "./git-workbench-types.ts";
+import {
+  AlertTriangleIcon,
+  DiscardIcon,
+  PullIcon,
+  PushIcon,
+  SparkleIcon,
+} from "./git-workbench-icons.tsx";
+import type { GitInProgressOperation, WebGitStatusResult } from "./git-workbench-types.ts";
 import css from "./GitSyncBanner.module.css";
 
 export type GitSyncBannerKind = "conflict" | "diverged" | "ahead" | "noUpstream" | null;
 
 export function resolveSyncBannerKind(status: WebGitStatusResult | undefined): GitSyncBannerKind {
   if (!status || !status.isGitRepo) return null;
-  if (status.conflicted.length > 0) return "conflict";
+  if (status.conflicted.length > 0 || status.inProgressOperation !== undefined) return "conflict";
   if (status.ahead > 0 && status.behind > 0) return "diverged";
   if (status.ahead > 0) return "ahead";
   if (!status.upstream && !status.detached && Boolean(status.headSha) && Boolean(status.branch)) {
@@ -23,12 +30,42 @@ export function resolveSyncBannerKind(status: WebGitStatusResult | undefined): G
   return null;
 }
 
+function abortActionLabel(op: GitInProgressOperation, t: TranslateNS<"codexhostGit">): string {
+  switch (op) {
+    case "merge":
+      return t("sync.abortMerge");
+    case "rebase":
+      return t("sync.abortRebase");
+    case "cherry-pick":
+      return t("sync.abortCherryPick");
+    case "revert":
+      return t("sync.abortRevert");
+  }
+}
+
+function inProgressSummaryLabel(
+  op: GitInProgressOperation,
+  t: TranslateNS<"codexhostGit">,
+): string {
+  switch (op) {
+    case "merge":
+      return t("sync.inProgressMerge");
+    case "rebase":
+      return t("sync.inProgressRebase");
+    case "cherry-pick":
+      return t("sync.inProgressCherryPick");
+    case "revert":
+      return t("sync.inProgressRevert");
+  }
+}
+
 export interface GitSyncBannerProps {
   readonly status: WebGitStatusResult | undefined;
   readonly busyAction: GitBusyAction | undefined;
   readonly t: TranslateNS<"codexhostGit">;
   readonly onPull: () => void;
   readonly onPush: () => void;
+  readonly onAbortOperation?: () => void;
   readonly onHandOffConflict: () => void;
   readonly onHandOffDiverged: () => void;
 }
@@ -39,6 +76,7 @@ export function GitSyncBanner({
   t,
   onPull,
   onPush,
+  onAbortOperation,
   onHandOffConflict,
   onHandOffDiverged,
 }: GitSyncBannerProps): ReactNode {
@@ -49,13 +87,19 @@ export function GitSyncBanner({
   const isBusy = busyAction !== undefined;
 
   if (kind === "conflict") {
+    const op = status.inProgressOperation;
+    const summaryText =
+      status.conflicted.length > 0
+        ? t("sync.conflicts", { count: String(status.conflicted.length) })
+        : op
+          ? inProgressSummaryLabel(op, t)
+          : t("sync.conflicts", { count: "0" });
+
     return (
       <div className={`${css.banner} ${css.conflict}`} role="status">
         <div className={css.summary}>
           <AlertTriangleIcon size={13} className={css.icon} />
-          <span className={css.text}>
-            {t("sync.conflicts", { count: String(status.conflicted.length) })}
-          </span>
+          <span className={css.text}>{summaryText}</span>
         </div>
         <div className={css.actions}>
           <button
@@ -66,6 +110,17 @@ export function GitSyncBanner({
             <SparkleIcon size={12} />
             <span>{t("sync.handOffConflict")}</span>
           </button>
+          {op !== undefined && onAbortOperation && (
+            <button
+              type="button"
+              className={css.actionBtn}
+              disabled={!canWrite || isBusy}
+              onClick={onAbortOperation}
+            >
+              <DiscardIcon size={12} />
+              <span>{abortActionLabel(op, t)}</span>
+            </button>
+          )}
         </div>
       </div>
     );

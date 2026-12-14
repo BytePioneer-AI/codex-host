@@ -2,6 +2,7 @@
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import {
   WEB_GIT_METHODS,
+  type WebGitAbortOperationParams,
   type WebGitAddRepoParams,
   type WebGitApplyPatchParams,
   type WebGitBranchesParams,
@@ -103,6 +104,10 @@ export interface GitApi {
   stashApply(params: WebGitStashRefParams, options?: GitRpcOptions): Promise<WebGitOkResult>;
   stashPop(params: WebGitStashRefParams, options?: GitRpcOptions): Promise<WebGitOkResult>;
   stashDrop(params: WebGitStashRefParams, options?: GitRpcOptions): Promise<WebGitOkResult>;
+  abortOperation(
+    params: WebGitAbortOperationParams,
+    options?: GitRpcOptions,
+  ): Promise<WebGitOkResult>;
 }
 
 export const gitApi: GitApi = {
@@ -142,6 +147,8 @@ export const gitApi: GitApi = {
     callGitRpc<WebGitOkResult>(WEB_GIT_METHODS.stashPop, params, options),
   stashDrop: (params, options) =>
     callGitRpc<WebGitOkResult>(WEB_GIT_METHODS.stashDrop, params, options),
+  abortOperation: (params, options) =>
+    callGitRpc<WebGitOkResult>(WEB_GIT_METHODS.abortOperation, params, options),
 };
 
 export function isAbortError(error: unknown): boolean {

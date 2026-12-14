@@ -8,6 +8,7 @@
 import {
   useCallback,
   useMemo,
+  useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
@@ -15,6 +16,7 @@ import {
 import type { TranslateNS } from "@deepseek-ai/dsh-client-locale/client";
 import { FileTypeIcon, Menu, Tooltip, type MenuEntry } from "@deepseek-ai/dsh-client-ui-primitives";
 import { GitCommitBox } from "./GitCommitBox.tsx";
+import { GitStashPanel } from "./GitStashPanel.tsx";
 import { GitTriCheckbox } from "./GitTriCheckbox.tsx";
 import type { GitBusyAction } from "./git-store.ts";
 import {
@@ -53,9 +55,12 @@ import {
 import type {
   GitCommitNode,
   GitDiffTarget,
+  GitFileEntry,
   GitFileStatus,
   GitFileViewMode,
   GitRepoDescriptor,
+  GitStashEntry,
+  WebGitCommitFilesResult,
   WebGitStatusResult,
 } from "./git-workbench-types.ts";
 import css from "./GitSourceControl.module.css";
@@ -75,6 +80,13 @@ export interface GitSourceControlProps {
   readonly busyRepoRoot: string | undefined;
   readonly canAddRepo: boolean;
   readonly latestCommit?: GitCommitNode;
+  readonly stashes: readonly GitStashEntry[];
+  readonly stashesLoading: boolean;
+  readonly stashesError: string | undefined;
+  readonly expandedStashSha: string | undefined;
+  readonly loadingStashSha: string | undefined;
+  readonly stashFilesBySha: Readonly<Record<string, WebGitCommitFilesResult | undefined>>;
+  readonly selectedStashFile?: { readonly sha: string; readonly path: string };
   readonly t: TranslateNS<"codexhostGit">;
   readonly onFileViewModeChange: (mode: GitFileViewMode) => void;
   readonly onToggleRepoExpanded: (repoRoot: string) => void;
@@ -95,6 +107,17 @@ export interface GitSourceControlProps {
     includeUntracked: boolean,
     repoRoot?: string,
   ) => void;
+  readonly onRefreshStashes: () => void;
+  readonly onToggleStash: (sha: string) => void;
+  readonly onSelectStashFile: (sha: string, file: GitFileEntry, stashRef: string) => void;
+  readonly onCreateStash: (options: {
+    readonly message?: string;
+    readonly paths?: readonly string[];
+    readonly includeUntracked?: boolean;
+  }) => Promise<boolean>;
+  readonly onApplyStash: (ref: string) => void;
+  readonly onPopStash: (ref: string) => void;
+  readonly onDropStash: (ref: string) => void;
   readonly onCommit: (
     message: string,
     options?: { readonly amend?: boolean; readonly push?: boolean; readonly repoRoot?: string },
@@ -152,6 +175,13 @@ export function GitSourceControl({
   busyAction,
   canAddRepo,
   latestCommit,
+  stashes,
+  stashesLoading,
+  stashesError,
+  expandedStashSha,
+  loadingStashSha,
+  stashFilesBySha,
+  selectedStashFile,
   t,
   onFileViewModeChange,
   onToggleRepoExpanded,
@@ -163,6 +193,13 @@ export function GitSourceControl({
   onUnstageFiles,
   onDiscardFiles,
   onStashFiles,
+  onRefreshStashes,
+  onToggleStash,
+  onSelectStashFile,
+  onCreateStash,
+  onApplyStash,
+  onPopStash,
+  onDropStash,
   onCommit,
   onRequestLatestCommit,
   onDraftCommitMessageWithAi,
@@ -173,9 +210,11 @@ export function GitSourceControl({
   const [filterQuery, setFilterQuery] = useState("");
   const [changesExpanded, setChangesExpanded] = useState(true);
   const [untrackedExpanded, setUntrackedExpanded] = useState(false);
+  const [stashExpanded, setStashExpanded] = useState(false);
   const [collapsedDirs, setCollapsedDirs] = useState<ReadonlySet<string>>(() => new Set());
   const [pendingRollback, setPendingRollback] = useState<PendingRollback | null>(null);
   const [fileMenu, setFileMenu] = useState<FileContextMenuState | null>(null);
+  const stashSectionRef = useRef<HTMLDivElement | null>(null);
 
   const isMultiRepo = repos.length >= 2;
   const isBusy = busyAction !== undefined;
@@ -312,14 +351,16 @@ export function GitSourceControl({
   }, [activeModel]);
 
   const handleToolbarStash = useCallback(() => {
-    if (!activeModel) return;
-    const checked = activeModel.stagedPaths;
-    if (checked.length > 0) {
-      onStashFiles(checked, false, activeModel.repoRoot);
-    } else if (activeModel.tracked.length > 0 || activeModel.untracked.length > 0) {
-      onStashFiles([], activeModel.untracked.length > 0, activeModel.repoRoot);
-    }
-  }, [activeModel, onStashFiles]);
+    setStashExpanded((prev) => {
+      const next = !prev;
+      if (next) {
+        requestAnimationFrame(() => {
+          stashSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        });
+      }
+      return next;
+    });
+  }, []);
 
   const openFileMenuAtRect = useCallback(
     (
@@ -655,10 +696,6 @@ export function GitSourceControl({
   }
 
   const hasAnyVisibleFiles = allTrackedCount > 0 || allUntrackedCount > 0;
-  const totalChangesAllRepos = repoModels.reduce(
-    (sum, item) => sum + item.model.tracked.length + item.model.untracked.length,
-    0,
-  );
   const effectiveUntrackedExpanded =
     untrackedExpanded || (allTrackedCount === 0 && allUntrackedCount > 0);
 
@@ -693,9 +730,9 @@ export function GitSourceControl({
         <Tooltip label={t("toolbar.stashChecked")} side="bottom" portal>
           <button
             type="button"
-            className={css.toolBtn}
-            disabled={!canWriteActive || isBusy || totalChangesAllRepos === 0}
+            className={stashExpanded ? `${css.toolBtn} ${css.toolBtnActive}` : css.toolBtn}
             aria-label={t("toolbar.stashChecked")}
+            aria-expanded={stashExpanded}
             onClick={handleToolbarStash}
           >
             <StashIcon size={14} />
@@ -836,7 +873,13 @@ export function GitSourceControl({
       {/* Scrollable hierarchical changes tree */}
       <div className={css.treeScroll} role="tree" aria-label={t("group.changes")}>
         {!hasAnyVisibleFiles ? (
-          <div className={css.cleanState}>
+          <div
+            className={
+              stashes.length > 0 || stashExpanded
+                ? `${css.cleanState} ${css.cleanStateCompact}`
+                : css.cleanState
+            }
+          >
             {trimmedFilter ? t("file.noMatches") : t("state.cleanTitle")}
           </div>
         ) : (
@@ -998,6 +1041,51 @@ export function GitSourceControl({
               </div>
             )}
           </>
+        )}
+
+        {/* Collapsible Stashed Changes section (shown when stashes exist or toolbar toggled) */}
+        {(stashes.length > 0 || stashExpanded) && (
+          <div ref={stashSectionRef} className={`${css.sectionBlock} ${css.stashSection}`}>
+            <div
+              className={css.rootGroupRow}
+              role="treeitem"
+              aria-expanded={stashExpanded}
+              onClick={() => setStashExpanded((prev) => !prev)}
+            >
+              <span className={css.chevron}>
+                {stashExpanded ? <ChevronDownIcon size={12} /> : <ChevronRightIcon size={12} />}
+              </span>
+              <StashIcon size={13} className={css.stashHeaderIcon} />
+              <span className={css.rootGroupTitle}>{t("stash.title")}</span>
+              {stashes.length > 0 && <span className={css.stashBadge}>{stashes.length}</span>}
+            </div>
+
+            {stashExpanded && (
+              <GitStashPanel
+                entries={stashes}
+                loading={stashesLoading}
+                error={stashesError}
+                expandedStashSha={expandedStashSha}
+                loadingStashSha={loadingStashSha}
+                stashFilesBySha={stashFilesBySha}
+                selectedStashFile={selectedStashFile}
+                canWrite={canWriteActive}
+                busyAction={busyAction}
+                hasChanges={
+                  (activeModel?.tracked.length ?? 0) + (activeModel?.untracked.length ?? 0) > 0
+                }
+                checkedPaths={activeModel?.stagedPaths ?? []}
+                t={t}
+                onRefresh={onRefreshStashes}
+                onToggleStash={onToggleStash}
+                onSelectStashFile={onSelectStashFile}
+                onCreateStash={onCreateStash}
+                onApplyStash={onApplyStash}
+                onPopStash={onPopStash}
+                onDropStash={onDropStash}
+              />
+            )}
+          </div>
         )}
       </div>
 

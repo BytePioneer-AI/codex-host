@@ -1372,3 +1372,60 @@ test("stashList, stashPush (paths + includeUntracked), commitFiles/diff on stash
     await rm(repo, { recursive: true, force: true });
   }
 });
+
+test("status detects in-progress merge conflicts and abortOperation cleanly restores or errors when idle", async () => {
+  const repo = await initTempRepo("ch-web-git-abort-op-");
+  try {
+    await writeFile(join(repo, "conflict.txt"), "base\n", "utf8");
+    await runGit(repo, ["add", "conflict.txt"]);
+    await runGit(repo, ["commit", "-m", "base"]);
+
+    await runGit(repo, ["checkout", "-b", "side"]);
+    await writeFile(join(repo, "conflict.txt"), "side change\n", "utf8");
+    await runGit(repo, ["add", "conflict.txt"]);
+    await runGit(repo, ["commit", "-m", "side commit"]);
+
+    await runGit(repo, ["checkout", "main"]);
+    await writeFile(join(repo, "conflict.txt"), "main change\n", "utf8");
+    await runGit(repo, ["add", "conflict.txt"]);
+    await runGit(repo, ["commit", "-m", "main commit"]);
+
+    const { call } = createHarness({ s1: repo });
+
+    // No operation in progress -> status omits inProgressOperation, abortOperation returns commandFailed
+    const idleStatus = webGitStatusResultSchema.parse(
+      (await call(WEB_GIT_METHODS.status, { sessionId: "s1" })).value,
+    );
+    assert.equal(idleStatus.inProgressOperation, undefined);
+    assert.equal(idleStatus.conflicted.length, 0);
+
+    const idleAbort = await call(WEB_GIT_METHODS.abortOperation, { sessionId: "s1" });
+    assert.equal(idleAbort.ok, false);
+    assert.equal(idleAbort.error.code, WEB_GIT_ERROR_CODES.commandFailed);
+    assert.equal(idleAbort.error.message, "No merge, rebase, cherry-pick, or revert in progress.");
+
+    // Trigger a merge conflict
+    await assert.rejects(runGit(repo, ["merge", "side"]));
+
+    const conflictStatus = webGitStatusResultSchema.parse(
+      (await call(WEB_GIT_METHODS.status, { sessionId: "s1" })).value,
+    );
+    assert.equal(conflictStatus.inProgressOperation, "merge");
+    assert.ok(conflictStatus.conflicted.length > 0);
+    assert.equal(conflictStatus.conflicted[0]?.path, "conflict.txt");
+
+    // Abort the conflicted merge
+    const abortRes = await call(WEB_GIT_METHODS.abortOperation, { sessionId: "s1" });
+    assert.equal(abortRes.ok, true);
+    assert.equal(webGitOkResultSchema.parse(abortRes.value).ok, true);
+
+    const recoveredStatus = webGitStatusResultSchema.parse(
+      (await call(WEB_GIT_METHODS.status, { sessionId: "s1" })).value,
+    );
+    assert.equal(recoveredStatus.inProgressOperation, undefined);
+    assert.equal(recoveredStatus.conflicted.length, 0);
+    assert.equal(await readFile(join(repo, "conflict.txt"), "utf8"), "main change\n");
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+  }
+});

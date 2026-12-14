@@ -12,6 +12,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import {
   WEB_GIT_ERROR_CODES,
   WEB_GIT_METHODS,
+  webGitAbortOperationParamsSchema,
   webGitAddRepoParamsSchema,
   webGitApplyPatchParamsSchema,
   webGitBranchesParamsSchema,
@@ -39,6 +40,7 @@ import {
   type GitDiffTotals,
   type GitFileEntry,
   type GitFileStatus,
+  type GitInProgressOperation,
   type GitRepoDescriptor,
   type GitRepoKind,
   type WebGitBranchesResult,
@@ -402,7 +404,7 @@ function parsePorcelainV2Status(
     }
 
     if (token.startsWith("u ")) {
-      const match = token.match(/^u (..) \S+ \S+ \S+ \S+ \S+ \S+ \S+ \S+ \S+ (.+)$/su);
+      const match = token.match(/^u (..) \S+ \S+ \S+ \S+ \S+ \S+ \S+ \S+ (.+)$/su);
       if (!match) continue;
       const filePath = match[2] ?? "";
       conflicted.push({ path: filePath, status: "conflicted" });
@@ -712,6 +714,9 @@ export class WebGit {
     );
     bind(WEB_GIT_METHODS.stashDrop, webGitStashRefParamsSchema, (p, ctx) =>
       this.stashDrop(p, ctx.signal),
+    );
+    bind(WEB_GIT_METHODS.abortOperation, webGitAbortOperationParamsSchema, (p, ctx) =>
+      this.abortOperation(p, ctx.signal),
     );
   }
 
@@ -1587,21 +1592,54 @@ export class WebGit {
     return this.computeStatus(resolved.repoRoot);
   }
 
+  private async detectInProgressOperation(
+    repoRoot: string,
+    signal?: AbortSignal,
+  ): Promise<GitInProgressOperation | undefined> {
+    const probes: ReadonlyArray<readonly [string, GitInProgressOperation]> = [
+      ["MERGE_HEAD", "merge"],
+      ["rebase-merge", "rebase"],
+      ["rebase-apply", "rebase"],
+      ["CHERRY_PICK_HEAD", "cherry-pick"],
+      ["REVERT_HEAD", "revert"],
+    ];
+    const gitPathsRaw = await this.execGit(
+      repoRoot,
+      ["rev-parse", ...probes.flatMap(([marker]) => ["--git-path", marker])],
+      { mode: "read", signal, allowNonZero: true },
+    );
+    if (gitPathsRaw.exitCode !== 0) return undefined;
+    const resolvedPaths = gitPathsRaw.stdout.toString("utf8").split(/\r?\n/u);
+    for (let i = 0; i < probes.length; i += 1) {
+      const rawPath = resolvedPaths[i]?.trim();
+      if (!rawPath) continue;
+      try {
+        await lstat(resolve(repoRoot, rawPath));
+        return probes[i]![1];
+      } catch {
+        // Marker does not exist.
+      }
+    }
+    return undefined;
+  }
+
   private async computeStatus(repoRoot: string): Promise<WebGitStatusResult> {
-    const [porcelain, stagedNumstatRaw, unstagedNumstatRaw] = await Promise.all([
-      this.execGit(repoRoot, ["status", "--porcelain=v2", "--branch", "-z", "-uall"], {
-        mode: "read",
-      }),
-      this.execGit(
-        repoRoot,
-        ["diff", "--numstat", "--cached", "-z", "--no-ext-diff", "--no-textconv"],
-        { mode: "read", allowNonZero: true },
-      ),
-      this.execGit(repoRoot, ["diff", "--numstat", "-z", "--no-ext-diff", "--no-textconv"], {
-        mode: "read",
-        allowNonZero: true,
-      }),
-    ]);
+    const [porcelain, stagedNumstatRaw, unstagedNumstatRaw, inProgressOperation] =
+      await Promise.all([
+        this.execGit(repoRoot, ["status", "--porcelain=v2", "--branch", "-z", "-uall"], {
+          mode: "read",
+        }),
+        this.execGit(
+          repoRoot,
+          ["diff", "--numstat", "--cached", "-z", "--no-ext-diff", "--no-textconv"],
+          { mode: "read", allowNonZero: true },
+        ),
+        this.execGit(repoRoot, ["diff", "--numstat", "-z", "--no-ext-diff", "--no-textconv"], {
+          mode: "read",
+          allowNonZero: true,
+        }),
+        this.detectInProgressOperation(repoRoot),
+      ]);
 
     const stagedNumstat =
       stagedNumstatRaw.exitCode === 0
@@ -1612,12 +1650,13 @@ export class WebGit {
         ? parseNumstat(unstagedNumstatRaw.stdout.toString("utf8"))
         : new Map<string, GitNumstatEntry>();
 
-    return parsePorcelainV2Status(
+    const status = parsePorcelainV2Status(
       porcelain.stdout.toString("utf8"),
       stagedNumstat,
       unstagedNumstat,
       repoRoot,
     );
+    return inProgressOperation === undefined ? status : { ...status, inProgressOperation };
   }
 
   async diff(
@@ -3156,6 +3195,25 @@ export class WebGit {
     const repoRoot = await this.requireRepoRoot(params.sessionId, params.repoPath, signal);
     const ref = this.validateStashRef(params.ref);
     await this.execGit(repoRoot, ["stash", "drop", ref], { mode: "write", signal });
+    return { ok: true };
+  }
+
+  async abortOperation(
+    params: {
+      readonly sessionId: string;
+      readonly repoPath?: string | undefined;
+    },
+    signal?: AbortSignal,
+  ): Promise<WebGitOkResult> {
+    const repoRoot = await this.requireRepoRoot(params.sessionId, params.repoPath, signal);
+    const operation = await this.detectInProgressOperation(repoRoot, signal);
+    if (!operation) {
+      throw new RpcError(
+        WEB_GIT_ERROR_CODES.commandFailed,
+        "No merge, rebase, cherry-pick, or revert in progress.",
+      );
+    }
+    await this.execGit(repoRoot, [operation, "--abort"], { mode: "write", signal });
     return { ok: true };
   }
 }

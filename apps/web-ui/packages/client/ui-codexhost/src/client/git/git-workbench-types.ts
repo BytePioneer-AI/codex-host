@@ -19,9 +19,11 @@ export {
   type GitDiffTotals,
   type GitFileEntry,
   type GitFileStatus,
+  type GitInProgressOperation,
   type GitRepoDescriptor,
   type GitRepoKind,
   type GitStashEntry,
+  type WebGitAbortOperationParams,
   type WebGitAddRepoParams,
   type WebGitApplyPatchParams,
   type WebGitBranchesParams,
@@ -60,7 +62,7 @@ export type GitDiffMode = "unified" | "split";
 
 export type GitFileViewMode = "tree" | "flat";
 
-export type GitWorkbenchSection = "changes" | "stash" | "commits";
+export type GitWorkbenchSection = "changes" | "commits";
 
 export type GitDiffTarget =
   | {

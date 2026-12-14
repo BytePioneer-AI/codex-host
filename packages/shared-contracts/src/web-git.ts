@@ -22,6 +22,7 @@ export const WEB_GIT_METHODS = {
   stashApply: "codexhost/git/stashApply",
   stashPop: "codexhost/git/stashPop",
   stashDrop: "codexhost/git/stashDrop",
+  abortOperation: "codexhost/git/abortOperation",
 } as const;
 
 export type WebGitMethod = (typeof WEB_GIT_METHODS)[keyof typeof WEB_GIT_METHODS];
@@ -106,6 +107,9 @@ export const gitDiffTotalsSchema = z.object({
 });
 export type GitDiffTotals = z.infer<typeof gitDiffTotalsSchema>;
 
+export const gitInProgressOperationSchema = z.enum(["merge", "rebase", "cherry-pick", "revert"]);
+export type GitInProgressOperation = z.infer<typeof gitInProgressOperationSchema>;
+
 export const webGitStatusParamsSchema = z.object({
   sessionId: z.string().min(1),
   repoPath: z.string().min(1).optional(),
@@ -128,6 +132,7 @@ export const webGitStatusResultSchema = z.object({
   unstagedTotals: gitDiffTotalsSchema,
   canWrite: z.boolean(),
   reason: z.string().optional(),
+  inProgressOperation: gitInProgressOperationSchema.optional(),
 });
 export type WebGitStatusResult = z.infer<typeof webGitStatusResultSchema>;
 
@@ -361,6 +366,12 @@ export const webGitStashRefParamsSchema = z.object({
   ref: z.string().regex(/^stash@\{\d+\}$/u),
 });
 export type WebGitStashRefParams = z.infer<typeof webGitStashRefParamsSchema>;
+
+export const webGitAbortOperationParamsSchema = z.object({
+  sessionId: z.string().min(1),
+  repoPath: z.string().min(1).optional(),
+});
+export type WebGitAbortOperationParams = z.infer<typeof webGitAbortOperationParamsSchema>;
 
 export const webGitOkResultSchema = z.object({
   ok: z.literal(true),

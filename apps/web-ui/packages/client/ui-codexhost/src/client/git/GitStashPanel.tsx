@@ -1,28 +1,37 @@
 /**
- * JetBrains-style "贮藏" (Stash) panel:
- * - Quick create stash bar (optional message, include untracked, checked-only toggle)
- * - Stash entries list with branch tag, relative timestamp, short SHA
- * - Click entry to expand/load files via `commitFiles(sha)`, click file to open diff
- * - Per-entry Apply, Pop, Drop (with inline confirmation before Drop)
+ * Embedded collapsible "临时收起的改动" (Stashed Changes) drawer shown at the
+ * bottom of the Commit panel file-tree area:
+ * - Plain-language helper copy and explicit "收起当前改动" action
+ * - Per-entry explicit "恢复" button (safe Apply) + "⋯" menu (Restore & keep /
+ *   Restore & remove / Delete with inline confirmation)
+ * - Clicking an entry expands its changed files via `commitFiles(sha)` to view diffs
  */
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-locale/client";
 import {
   Checkbox,
   FileTypeIcon,
+  Menu,
   Tooltip,
   observeComposition,
+  type MenuEntry,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { GitBusyAction } from "./git-store.ts";
 import {
-  ApplyStashIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   GitBranchIcon,
-  PopStashIcon,
+  MoreHorizontalIcon,
   RefreshIcon,
   StashIcon,
-  TrashIcon,
 } from "./git-workbench-icons.tsx";
 import type {
   GitFileEntry,
@@ -56,6 +65,11 @@ export interface GitStashPanelProps {
   readonly onApplyStash: (ref: string) => void;
   readonly onPopStash: (ref: string) => void;
   readonly onDropStash: (ref: string) => void;
+}
+
+interface StashMenuState {
+  readonly entry: GitStashEntry;
+  readonly anchorRect: DOMRect;
 }
 
 function formatRelativeTime(iso: string, t: TranslateNS<"codexhostGit">): string {
@@ -118,6 +132,7 @@ export function GitStashPanel({
   const [includeUntracked, setIncludeUntracked] = useState(true);
   const [onlyChecked, setOnlyChecked] = useState(false);
   const [pendingDropRef, setPendingDropRef] = useState<string | null>(null);
+  const [entryMenu, setEntryMenu] = useState<StashMenuState | null>(null);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const compositionRef = useRef<ReturnType<typeof observeComposition> | null>(null);
@@ -132,13 +147,15 @@ export function GitStashPanel({
   }, []);
 
   const isBusy = busyAction !== undefined;
-  const canCreate = canWrite && !isBusy && (onlyChecked ? checkedPaths.length > 0 : hasChanges);
+  const effectiveOnlyChecked = onlyChecked && checkedPaths.length > 0;
+  const canCreate =
+    canWrite && !isBusy && (effectiveOnlyChecked ? checkedPaths.length > 0 : hasChanges);
 
   const submitStash = async (): Promise<void> => {
     if (!canCreate) return;
     const ok = await onCreateStash({
       ...(message.trim() ? { message: message.trim() } : {}),
-      ...(onlyChecked ? { paths: checkedPaths } : { includeUntracked }),
+      ...(effectiveOnlyChecked ? { paths: checkedPaths } : { includeUntracked }),
     });
     if (ok) {
       setMessage("");
@@ -153,8 +170,37 @@ export function GitStashPanel({
     }
   };
 
+  const entryMenuItems = useMemo<MenuEntry[]>(() => {
+    if (!entryMenu) return [];
+    const disabled = !canWrite || isBusy;
+    return [
+      { id: "apply", label: t("stash.restoreKeep"), disabled },
+      { id: "pop", label: t("stash.restoreAndRemove"), disabled },
+      { type: "separator", id: "sep-drop" },
+      { id: "drop", label: t("stash.deleteBackup"), danger: true, disabled },
+    ];
+  }, [canWrite, entryMenu, isBusy, t]);
+
+  const handleEntryMenuSelect = useCallback(
+    (id: string) => {
+      const current = entryMenu;
+      setEntryMenu(null);
+      if (!current) return;
+      if (id === "apply") {
+        onApplyStash(current.entry.ref);
+      } else if (id === "pop") {
+        onPopStash(current.entry.ref);
+      } else if (id === "drop") {
+        setPendingDropRef(current.entry.ref);
+      }
+    },
+    [entryMenu, onApplyStash, onPopStash],
+  );
+
   return (
     <div className={css.root}>
+      <p className={css.introHint}>{t("stash.intro")}</p>
+
       <div className={css.createBox}>
         <div className={css.createInputRow}>
           <input
@@ -168,16 +214,23 @@ export function GitStashPanel({
             onChange={(event) => setMessage(event.target.value)}
             onKeyDown={handleKeyDown}
           />
-          <button
-            type="button"
-            className={css.createBtn}
-            disabled={!canCreate}
-            onClick={() => void submitStash()}
+          <Tooltip
+            label={t("stash.nothingToStash")}
+            disabled={canCreate || !canWrite || isBusy}
+            side="top"
+            portal
           >
-            <StashIcon size={13} />
-            <span>{t("stash.createAction")}</span>
-          </button>
-          <Tooltip label={t("toolbar.refresh")} side="bottom" portal>
+            <button
+              type="button"
+              className={css.createBtn}
+              disabled={!canCreate}
+              onClick={() => void submitStash()}
+            >
+              <StashIcon size={12} />
+              <span>{t("stash.createAction")}</span>
+            </button>
+          </Tooltip>
+          <Tooltip label={t("toolbar.refresh")} side="top" portal>
             <button
               type="button"
               className={css.iconBtn}
@@ -192,14 +245,14 @@ export function GitStashPanel({
         <div className={css.createOptions}>
           <Checkbox
             checked={includeUntracked}
-            disabled={!canWrite || isBusy || onlyChecked}
+            disabled={!canWrite || isBusy || effectiveOnlyChecked}
             label={t("stash.includeUntracked")}
             className={css.optionCheck}
             onChange={setIncludeUntracked}
           />
           {checkedPaths.length > 0 && (
             <Checkbox
-              checked={onlyChecked}
+              checked={effectiveOnlyChecked}
               disabled={!canWrite || isBusy}
               label={`${t("stash.onlyChecked")} (${checkedPaths.length})`}
               className={css.optionCheck}
@@ -209,7 +262,7 @@ export function GitStashPanel({
         </div>
       </div>
 
-      <div className={css.listScroll}>
+      <div className={css.listBody}>
         {loading && entries.length === 0 ? (
           <div className={css.stateBox}>{t("stash.loading")}</div>
         ) : error ? (
@@ -221,7 +274,6 @@ export function GitStashPanel({
           </div>
         ) : entries.length === 0 ? (
           <div className={css.stateBox}>
-            <StashIcon size={24} className={css.emptyIcon} />
             <div className={css.emptyTitle}>{t("stash.empty")}</div>
             <div className={css.emptyHint}>{t("stash.emptyHint")}</div>
           </div>
@@ -233,6 +285,7 @@ export function GitStashPanel({
               const details = stashFilesBySha[entry.sha];
               const confirmingDrop = pendingDropRef === entry.ref;
               const relTime = formatRelativeTime(entry.authoredAt, t);
+              const isMenuOpen = entryMenu?.entry.ref === entry.ref;
 
               return (
                 <div key={entry.sha} className={css.item} role="listitem">
@@ -270,37 +323,32 @@ export function GitStashPanel({
 
                     {canWrite && (
                       <div className={css.itemActions} onClick={(event) => event.stopPropagation()}>
-                        <Tooltip label={t("stash.apply")} side="top" portal>
+                        <Tooltip label={t("stash.restoreKeep")} side="top" portal>
                           <button
                             type="button"
-                            className={css.actionBtn}
+                            className={css.restoreBtn}
                             disabled={isBusy}
-                            aria-label={t("stash.apply")}
                             onClick={() => onApplyStash(entry.ref)}
                           >
-                            <ApplyStashIcon size={13} />
+                            {t("stash.restore")}
                           </button>
                         </Tooltip>
-                        <Tooltip label={t("stash.pop")} side="top" portal>
+                        <Tooltip label={t("stash.moreActions")} side="top" portal>
                           <button
                             type="button"
-                            className={css.actionBtn}
+                            className={css.moreBtn}
                             disabled={isBusy}
-                            aria-label={t("stash.pop")}
-                            onClick={() => onPopStash(entry.ref)}
+                            aria-label={t("stash.moreActions")}
+                            aria-haspopup="menu"
+                            aria-expanded={isMenuOpen}
+                            onClick={(event) => {
+                              setEntryMenu({
+                                entry,
+                                anchorRect: event.currentTarget.getBoundingClientRect(),
+                              });
+                            }}
                           >
-                            <PopStashIcon size={13} />
-                          </button>
-                        </Tooltip>
-                        <Tooltip label={t("stash.drop")} side="top" portal>
-                          <button
-                            type="button"
-                            className={`${css.actionBtn} ${css.actionBtnDanger}`}
-                            disabled={isBusy}
-                            aria-label={t("stash.drop")}
-                            onClick={() => setPendingDropRef(entry.ref)}
-                          >
-                            <TrashIcon size={13} />
+                            <MoreHorizontalIcon size={13} />
                           </button>
                         </Tooltip>
                       </div>
@@ -380,6 +428,19 @@ export function GitStashPanel({
           </div>
         )}
       </div>
+
+      <Menu
+        open={entryMenu !== null}
+        anchor={null}
+        portal
+        dense
+        align="end"
+        side="bottom"
+        getAnchorRect={() => entryMenu?.anchorRect ?? null}
+        items={entryMenuItems}
+        onSelect={handleEntryMenuSelect}
+        onClose={() => setEntryMenu(null)}
+      />
     </div>
   );
 }

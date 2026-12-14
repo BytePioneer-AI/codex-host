@@ -124,6 +124,7 @@ function createFakeApi(overrides: Partial<GitApi> = {}): GitApi {
     stashApply: vi.fn(async () => ({ ok: true as const })),
     stashPop: vi.fn(async () => ({ ok: true as const })),
     stashDrop: vi.fn(async () => ({ ok: true as const })),
+    abortOperation: vi.fn(async () => ({ ok: true as const })),
     ...overrides,
   };
 }
@@ -688,5 +689,62 @@ describe("GitWorkbenchStore", () => {
     const cached = await store.ensureLatestCommit("amend-s1");
     expect(cached?.sha).toBe("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
     expect(api.log).toHaveBeenCalledTimes(1);
+  });
+
+  it("refreshes status when pull/stashApply/checkout fail and supports abortOperation", async () => {
+    let conflictActive = false;
+    const api = createFakeApi({
+      status: vi.fn(async () =>
+        makeStatus(
+          conflictActive
+            ? {
+                conflicted: [{ path: "src/app.ts", status: "conflicted" }],
+                inProgressOperation: "merge",
+              }
+            : {},
+        ),
+      ),
+      pull: vi.fn(async () => {
+        conflictActive = true;
+        throw new Error("CONFLICT (content): Merge conflict in src/app.ts");
+      }),
+      abortOperation: vi.fn(async () => {
+        conflictActive = false;
+        return { ok: true as const };
+      }),
+      log: vi.fn(async () => ({ commits: [], hasMore: false })),
+    });
+
+    const store = new GitWorkbenchStore({ api, storage: null });
+    await store.refreshStatus("conflict-s1");
+    await store.loadCommits("conflict-s1", { reset: true });
+    expect(store.getSnapshot("conflict-s1").status?.conflicted).toHaveLength(0);
+
+    // Pull fails with merge conflict -> status must be refreshed immediately.
+    const pullOk = await store.pull("conflict-s1");
+    expect(pullOk).toBe(false);
+    expect(store.getSnapshot("conflict-s1").notice?.tone).toBe("error");
+    expect(store.getSnapshot("conflict-s1").status?.inProgressOperation).toBe("merge");
+    expect(store.getSnapshot("conflict-s1").status?.conflicted.map((f) => f.path)).toEqual([
+      "src/app.ts",
+    ]);
+
+    // Abort clears conflict + inProgressOperation and reloads loaded commits.
+    const logCallsBeforeAbort = (api.log as ReturnType<typeof vi.fn>).mock.calls.length;
+    const abortOk = await store.abortOperation("conflict-s1");
+    expect(abortOk).toBe(true);
+    expect(api.abortOperation).toHaveBeenCalledWith({
+      sessionId: "conflict-s1",
+      repoPath: "/repo",
+    });
+    expect(store.getSnapshot("conflict-s1").status?.inProgressOperation).toBeUndefined();
+    expect(store.getSnapshot("conflict-s1").status?.conflicted).toHaveLength(0);
+    expect((api.log as ReturnType<typeof vi.fn>).mock.calls.length).toBe(logCallsBeforeAbort + 1);
+
+    // Legacy stash section falls back cleanly to changes.
+    store.setActiveSection("conflict-s1", "commits");
+    expect(store.getSnapshot("conflict-s1").activeSection).toBe("commits");
+    store.setActiveSection("conflict-s1", "stashes");
+    expect(store.getSnapshot("conflict-s1").activeSection).toBe("changes");
   });
 });

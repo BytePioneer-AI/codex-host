@@ -30,7 +30,8 @@ export type GitBusyAction =
   | "stashPush"
   | "stashApply"
   | "stashPop"
-  | "stashDrop";
+  | "stashDrop"
+  | "abort";
 
 export interface GitNotice {
   readonly id: number;

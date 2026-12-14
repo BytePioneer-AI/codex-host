@@ -27,10 +27,8 @@ import {
 import { GitAddRepoModal } from "./GitAddRepoModal.tsx";
 import { GitBranchMenu } from "./GitBranchMenu.tsx";
 import { GitSourceControl } from "./GitSourceControl.tsx";
-import { GitStashPanel } from "./GitStashPanel.tsx";
 import { GitSyncBanner } from "./GitSyncBanner.tsx";
 import {
-  buildRepoUnifiedChanges,
   flattenAllChangeTargets,
   lookupFileStagingState,
   type UnifiedChangeFile,
@@ -422,12 +420,6 @@ export function GitWorkbench({
       });
     if (current.activeSection === "commits" && !current.commitsLoaded && !current.commitsLoading) {
       void store.loadCommits(sessionId);
-    } else if (
-      current.activeSection === "stash" &&
-      !current.stashesLoaded &&
-      !current.stashesLoading
-    ) {
-      void store.loadStashes(sessionId);
     }
   }, [isVisible, sessionId, store]);
 
@@ -777,21 +769,36 @@ export function GitWorkbench({
 
   const handleHandOffConflict = useCallback(() => {
     const activeStatus = state.status;
-    if (!activeStatus || activeStatus.conflicted.length === 0) return;
-    const files = activeStatus.conflicted.map((f) => `- \`${f.path}\``).join("\n");
+    if (!activeStatus) return;
     const activeRepo = state.activeRepoRoot ? repoByRoot.get(state.activeRepoRoot) : undefined;
-    const prompt =
-      isMultiRepo && activeRepo
-        ? t("sync.conflictPromptRepo", {
-            repo: activeRepo.name,
-            path: activeRepo.displayPath,
-            count: String(activeStatus.conflicted.length),
-            files,
-          })
-        : t("sync.conflictPrompt", {
-            count: String(activeStatus.conflicted.length),
-            files,
-          });
+    let prompt: string;
+    if (activeStatus.conflicted.length > 0) {
+      const files = activeStatus.conflicted.map((f) => `- \`${f.path}\``).join("\n");
+      prompt =
+        isMultiRepo && activeRepo
+          ? t("sync.conflictPromptRepo", {
+              repo: activeRepo.name,
+              path: activeRepo.displayPath,
+              count: String(activeStatus.conflicted.length),
+              files,
+            })
+          : t("sync.conflictPrompt", {
+              count: String(activeStatus.conflicted.length),
+              files,
+            });
+    } else if (activeStatus.inProgressOperation) {
+      const op = activeStatus.inProgressOperation;
+      prompt =
+        isMultiRepo && activeRepo
+          ? t("sync.operationPromptRepo", {
+              repo: activeRepo.name,
+              path: activeRepo.displayPath,
+              op,
+            })
+          : t("sync.operationPrompt", { op });
+    } else {
+      return;
+    }
     const ok = insertTextToChat(sessionId, prompt);
     store.showNotice(
       sessionId,
@@ -808,6 +815,24 @@ export function GitWorkbench({
     store,
     t,
   ]);
+
+  const handleAbortOperation = useCallback(() => {
+    const op = state.status?.inProgressOperation;
+    void store.abortOperation(sessionId).then((ok) => {
+      if (!ok) return;
+      const noticeKey =
+        op === "merge"
+          ? "notice.abortedMerge"
+          : op === "rebase"
+            ? "notice.abortedRebase"
+            : op === "cherry-pick"
+              ? "notice.abortedCherryPick"
+              : op === "revert"
+                ? "notice.abortedRevert"
+                : "notice.abortedOperation";
+      store.showNotice(sessionId, "success", t(noticeKey));
+    });
+  }, [sessionId, state.status?.inProgressOperation, store, t]);
 
   const handleHandOffDiverged = useCallback(() => {
     const activeStatus = state.status;
@@ -907,14 +932,6 @@ export function GitWorkbench({
   const diffLabels = useMemo(() => buildGitDiffViewLabels(t), [t]);
   const commitLabels = useMemo(() => buildGitCommitGraphLabels(t), [t]);
   const changeCount = totalChangesAcrossRepos(state.statusByRepo, state.status);
-  const stashCount = state.stashes.length;
-
-  const activeRepoUnified = useMemo(() => {
-    const activeStatus = state.activeRepoRoot
-      ? state.statusByRepo[state.activeRepoRoot]
-      : state.status;
-    return buildRepoUnifiedChanges(activeStatus, state.activeRepoRoot);
-  }, [state.activeRepoRoot, state.statusByRepo, state.status]);
 
   const navigableTargets = useMemo(() => {
     const target = state.selectedTarget;
@@ -1101,9 +1118,9 @@ export function GitWorkbench({
           <button
             type="button"
             role="tab"
-            aria-selected={state.activeSection === "changes"}
+            aria-selected={state.activeSection !== "commits"}
             className={
-              state.activeSection === "changes"
+              state.activeSection !== "commits"
                 ? `${css.sectionTab} ${css.sectionTabActive}`
                 : css.sectionTab
             }
@@ -1111,20 +1128,6 @@ export function GitWorkbench({
           >
             <span>{t("tabs.changes")}</span>
             {changeCount > 0 && <span className={css.tabBadge}>{changeCount}</span>}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={state.activeSection === "stash"}
-            className={
-              state.activeSection === "stash"
-                ? `${css.sectionTab} ${css.sectionTabActive}`
-                : css.sectionTab
-            }
-            onClick={() => store.setActiveSection(sessionId, "stash")}
-          >
-            <span>{t("tabs.stash")}</span>
-            {stashCount > 0 && <span className={css.tabBadge}>{stashCount}</span>}
           </button>
           <button
             type="button"
@@ -1149,6 +1152,7 @@ export function GitWorkbench({
           t={t}
           onPull={() => handlePull()}
           onPush={() => handlePush()}
+          onAbortOperation={handleAbortOperation}
           onHandOffConflict={handleHandOffConflict}
           onHandOffDiverged={handleHandOffDiverged}
         />
@@ -1156,7 +1160,7 @@ export function GitWorkbench({
 
       {renderNoticeBar()}
 
-      {!hasAnyRepo || state.activeSection === "changes" ? (
+      {!hasAnyRepo || state.activeSection !== "commits" ? (
         <GitSourceControl
           repos={state.repos}
           activeRepoRoot={state.activeRepoRoot}
@@ -1172,6 +1176,13 @@ export function GitWorkbench({
           busyRepoRoot={state.busyRepoRoot}
           canAddRepo={canAddRepo}
           latestCommit={activeLatestCommit}
+          stashes={state.stashes}
+          stashesLoading={state.stashesLoading}
+          stashesError={state.stashesError}
+          expandedStashSha={state.expandedStashSha}
+          loadingStashSha={state.loadingStashSha}
+          stashFilesBySha={state.stashFilesBySha}
+          selectedStashFile={selectedStashFile}
           t={t}
           onFileViewModeChange={(mode) => store.setFileViewMode(mode)}
           onToggleRepoExpanded={(repoRoot) => store.toggleRepoExpanded(sessionId, repoRoot)}
@@ -1184,52 +1195,19 @@ export function GitWorkbench({
           onUnstageFiles={(paths, repoRoot) => void store.unstage(sessionId, paths, repoRoot)}
           onDiscardFiles={handleDiscard}
           onStashFiles={handleStashFiles}
+          onRefreshStashes={() => void store.loadStashes(sessionId)}
+          onToggleStash={(sha) => void store.toggleStash(sessionId, sha)}
+          onSelectStashFile={handleSelectStashFile}
+          onCreateStash={handleCreateStash}
+          onApplyStash={handleApplyStash}
+          onPopStash={handlePopStash}
+          onDropStash={handleDropStash}
           onCommit={handleCommit}
           onRequestLatestCommit={handleRequestLatestCommit}
           onDraftCommitMessageWithAi={handleDraftCommitMessageWithAi}
           onCopyNotice={handleCopyNotice}
           onRetry={() => void store.refreshStatus(sessionId)}
         />
-      ) : state.activeSection === "stash" ? (
-        <div className={css.commitsPane}>
-          {isMultiRepo && (
-            <div className={css.commitsRepoBar}>
-              <SelectField
-                value={state.activeRepoRoot ?? state.repos[0]?.repoRoot ?? ""}
-                options={commitRepoOptions}
-                onChange={(nextRepoRoot) => store.setActiveRepo(sessionId, nextRepoRoot)}
-                placeholder={t("repos.selectPlaceholder")}
-                ariaLabel={t("repos.selectPlaceholder")}
-                leadingIcon={<RepoIcon size={13} />}
-                size="sm"
-                portal={false}
-                className={css.commitsRepoSelect}
-                menuClassName={css.commitsRepoMenu}
-              />
-            </div>
-          )}
-          <GitStashPanel
-            entries={state.stashes}
-            loading={state.stashesLoading}
-            error={state.stashesError}
-            expandedStashSha={state.expandedStashSha}
-            loadingStashSha={state.loadingStashSha}
-            stashFilesBySha={state.stashFilesBySha}
-            selectedStashFile={selectedStashFile}
-            canWrite={state.status?.canWrite === true}
-            busyAction={state.busyAction}
-            hasChanges={activeRepoUnified.tracked.length + activeRepoUnified.untracked.length > 0}
-            checkedPaths={activeRepoUnified.stagedPaths}
-            t={t}
-            onRefresh={() => void store.loadStashes(sessionId)}
-            onToggleStash={(sha) => void store.toggleStash(sessionId, sha)}
-            onSelectStashFile={handleSelectStashFile}
-            onCreateStash={handleCreateStash}
-            onApplyStash={handleApplyStash}
-            onPopStash={handlePopStash}
-            onDropStash={handleDropStash}
-          />
-        </div>
       ) : (
         <div className={css.commitsPane}>
           {isMultiRepo && (

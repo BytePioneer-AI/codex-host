@@ -74,6 +74,15 @@ export function isRemoteGroupMember(
   return member !== undefined && (member.hostId !== undefined || member.remote !== undefined);
 }
 
+/** True when a room message is visible to the given member (public messages are visible to all). */
+export function isGroupMessageVisibleToMember(
+  message: { readonly visibleToMemberIds?: readonly string[] | undefined },
+  memberId: string | undefined,
+): boolean {
+  if (message.visibleToMemberIds === undefined) return true;
+  return memberId !== undefined && message.visibleToMemberIds.includes(memberId);
+}
+
 let cachedUtf8Encoder: TextEncoder | null | undefined;
 export function groupUtf8ByteLength(text: string): number {
   if (cachedUtf8Encoder === undefined) {
@@ -330,6 +339,7 @@ export interface ParsedGroupContextEntry {
   readonly seq?: number;
   readonly from: string;
   readonly senderType?: "user" | "agent" | "system";
+  readonly private?: boolean;
   readonly content: string;
 }
 
@@ -401,10 +411,12 @@ export function parseGroupContextMessage(text: string): ParsedGroupContextMessag
         : from === "user"
           ? "user"
           : "agent";
+    const isPrivate = readXmlAttribute(attrs, "private") === "true";
     messages.push({
       ...(seq === undefined ? {} : { seq }),
       from,
       senderType,
+      ...(isPrivate ? { private: true } : {}),
       content: unescapeGroupXml(rawContent),
     });
   }

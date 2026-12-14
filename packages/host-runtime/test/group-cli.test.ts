@@ -3,11 +3,13 @@ import { PassThrough, Readable } from "node:stream";
 import {
   GROUPS_CREATE_METHOD,
   GROUPS_GET_METHOD,
+  GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
   GROUPS_UPDATE_METHOD,
   GROUP_MEMORY_HARD_MAX_BYTES,
   ROLES_SAVE_METHOD,
+  formatGroupMemberMentionLink,
   groupsCreateResultSchema,
   groupsGetResultSchema,
   groupsReadMessagesResultSchema,
@@ -935,4 +937,131 @@ it("rejects unbound shared runtime token posting when multiple native Codex Thre
     ),
   ).toThrow(/Multiple native Codex Threads are active/u);
   expect(api.postFromCli).not.toHaveBeenCalled();
+});
+
+it("filters private whispers in agent group read while keeping full visibility for users and own whispers for target members", async () => {
+  const registry = new DelegationControlRegistry();
+  const fixture = createFixture({
+    onDelegationApi: (api) => registry.register(api, { harnessCatalog: true }),
+  });
+  const environment = {
+    HOME: fixture.mappingStoreDirectory,
+    CODEXHOST_DATA_DIR: fixture.mappingStoreDirectory,
+  };
+  const token = "test-control-token";
+  const localToken = `chc_${"a".repeat(43)}`;
+  const internal = await startDelegationControlServer({ api: registry, token });
+  const local = await startExternalClientServer({
+    port: 0,
+    route: externalClientRouter({ api: registry }),
+    descriptorPath: externalClientDescriptorPath(environment),
+    clients: new ExternalClientRegistry(
+      path.join(fixture.mappingStoreDirectory, "clients.json"),
+      localToken,
+    ),
+    cliCredentials: { path: cliCredentialsPath(environment), token: localToken },
+  });
+  try {
+    expect(local).toBeDefined();
+    await fixture.ready;
+    const created = await fixture.host.handleClientRequest(GROUPS_CREATE_METHOD, {
+      defaultCwd: "/synthetic",
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "alice", displayName: "Alice" },
+        { kind: "harness", harnessId: "pi", handle: "bob", displayName: "Bob" },
+        { kind: "harness", harnessId: "pi", handle: "carol", displayName: "Carol" },
+      ],
+    });
+    if ("error" in created) throw new Error(created.error.message);
+    const {
+      roomId,
+      members: [alice, bob, carol],
+    } = groupsCreateResultSchema.parse(created.result).room;
+    const outsiderThreadId = await startExternalThread(fixture, "codexhost/pi-native", 99);
+
+    // 1. Public message.
+    const pub = await fixture.host.handleClientRequest(GROUPS_POST_MESSAGE_METHOD, {
+      roomId,
+      content: "public hello",
+    });
+    if ("error" in pub) throw new Error(pub.error.message);
+
+    // 2. Private whisper to @Alice and @Bob.
+    const whisper = await fixture.host.handleClientRequest(GROUPS_POST_MESSAGE_METHOD, {
+      roomId,
+      content: `${formatGroupMemberMentionLink("Alice", alice!.memberId)} ${formatGroupMemberMentionLink("Bob", bob!.memberId)} secret prompt`,
+      private: true,
+    });
+    if ("error" in whisper) throw new Error(whisper.error.message);
+
+    await vi.waitFor(async () => {
+      const current = await fixture.host.handleClientRequest(GROUPS_GET_METHOD, { roomId });
+      if ("error" in current) throw new Error(current.error.message);
+      const room = groupsGetResultSchema.parse(current.result).room!;
+      expect(room.members[0]?.lastDeliveredSeq).toBe(2);
+      expect(room.members[1]?.lastDeliveredSeq).toBe(2);
+    });
+
+    // Complete Alice and Bob private turns.
+    fixture.adapter.sessions[0]!.appendText("alice private reply");
+    fixture.adapter.sessions[0]!.succeedTurn();
+    fixture.adapter.sessions[1]!.appendText("bob private reply");
+    fixture.adapter.sessions[1]!.succeedTurn();
+
+    await vi.waitFor(async () => {
+      const current = await fixture.host.handleClientRequest(GROUPS_GET_METHOD, { roomId });
+      if ("error" in current) throw new Error(current.error.message);
+      expect(groupsGetResultSchema.parse(current.result).room?.lastSeq).toBe(4);
+    });
+
+    const agentEnv = (threadId: string) => ({
+      ...environment,
+      CODEXHOST_RUNTIME_ENDPOINT: internal.endpoint,
+      CODEXHOST_RUNTIME_TOKEN: boundDelegationToken(token, threadId),
+    });
+
+    // User / external CLI read sees all 4 messages including visibleToMemberIds.
+    const userRead = await cli(environment, ["group", "read", roomId]);
+    expect(userRead.code, userRead.error).toBe(0);
+    const userMessages = groupsReadMessagesResultSchema.parse(JSON.parse(userRead.output)).messages;
+    expect(userMessages).toHaveLength(4);
+    expect(userMessages[1]?.visibleToMemberIds).toEqual([alice!.memberId, bob!.memberId]);
+
+    // Alice sees public + user whisper + Alice's own private reply, but NOT Bob's private reply.
+    const aliceRead = await cli(agentEnv(alice!.threadId), ["group", "read", roomId]);
+    expect(aliceRead.code, aliceRead.error).toBe(0);
+    const aliceContents = groupsReadMessagesResultSchema
+      .parse(JSON.parse(aliceRead.output))
+      .messages.map((m) => m.content);
+    expect(aliceContents).toContain("public hello");
+    expect(aliceContents.some((c) => c.includes("secret prompt"))).toBe(true);
+    expect(aliceContents).toContain("alice private reply");
+    expect(aliceContents).not.toContain("bob private reply");
+
+    // Carol sees ONLY the public message (none of the whispers or private replies), even with --limit 1.
+    const carolRead = await cli(agentEnv(carol!.threadId), [
+      "group",
+      "read",
+      roomId,
+      "--limit",
+      "1",
+    ]);
+    expect(carolRead.code, carolRead.error).toBe(0);
+    const carolContents = groupsReadMessagesResultSchema
+      .parse(JSON.parse(carolRead.output))
+      .messages.map((m) => m.content);
+    expect(carolContents).toEqual(["public hello"]);
+
+    // Non-member agent calling group read also sees only public messages (all private messages filtered).
+    const outsiderRead = await cli(agentEnv(outsiderThreadId), ["group", "read", roomId]);
+    expect(outsiderRead.code, outsiderRead.error).toBe(0);
+    const outsiderContents = groupsReadMessagesResultSchema
+      .parse(JSON.parse(outsiderRead.output))
+      .messages.map((m) => m.content);
+    expect(outsiderContents).toEqual(["public hello"]);
+  } finally {
+    await local?.close();
+    await internal.close();
+    await stopFixture(fixture);
+  }
 });

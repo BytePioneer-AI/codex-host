@@ -67,6 +67,14 @@ export interface SessionMessageSearchOptions {
   readonly onRejectedSession?: (sessionId: string) => void;
 }
 
+const PRIVATE_GROUP_MESSAGE_RE =
+  /<msg\b(?:[^>"']|"[^"]*"|'[^']*')*\bprivate\s*=\s*(?:"true"|'true')(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/msg>/gu;
+
+/** Strip private group whisper blocks (`<msg ... private="true">...</msg>`) before indexing. */
+export function stripPrivateGroupMessages(raw: string): string {
+  return raw.replace(PRIVATE_GROUP_MESSAGE_RE, " ");
+}
+
 /** Collapse whitespace runs and strip NUL bytes for displayable message storage. */
 export function normalizeMessageBody(raw: string): string {
   return raw.replaceAll("\0", "").replace(/\s+/gu, " ").trim();
@@ -132,7 +140,7 @@ export function extractIndexableMessages(events: readonly WireEvent[]): IndexedS
   for (const event of events) {
     if (event.type === "user/message") {
       if (!isRecord(event.data)) continue;
-      const rawText = extractPlainTextBlocks(event.data.content);
+      const rawText = stripPrivateGroupMessages(extractPlainTextBlocks(event.data.content));
       const normalized = truncateUtf8Safe(normalizeMessageBody(rawText), MAX_INDEXED_MESSAGE_BYTES);
       if (normalized.length === 0) continue;
       const messageId =
@@ -146,7 +154,7 @@ export function extractIndexableMessages(events: readonly WireEvent[]): IndexedS
       });
     } else if (event.type === "assistant/message") {
       if (!isRecord(event.data) || !isRecord(event.data.message)) continue;
-      const rawText = extractPlainTextBlocks(event.data.message.content);
+      const rawText = stripPrivateGroupMessages(extractPlainTextBlocks(event.data.message.content));
       const normalized = truncateUtf8Safe(normalizeMessageBody(rawText), MAX_INDEXED_MESSAGE_BYTES);
       if (normalized.length === 0) continue;
       const messageId =
@@ -196,14 +204,17 @@ export function buildMatchSnippet(
 
   const leadingContext = Math.min(48, Math.floor(maxCodePoints * 0.25));
   let start = Math.max(0, matchCpIndex - leadingContext);
-  let end = start + maxCodePoints;
-  if (end > chars.length) {
-    end = chars.length;
-    start = Math.max(0, end - maxCodePoints);
-  }
 
   const prefix = start > 0 ? "…" : "";
-  const suffix = end < chars.length ? "…" : "";
+  const tailBudget = Math.max(1, maxCodePoints - prefix.length);
+  if (start + tailBudget >= chars.length) {
+    start = Math.max(0, chars.length - tailBudget);
+    const effectivePrefix = start > 0 ? "…" : "";
+    const slice = chars.slice(start, chars.length).join("").trim();
+    return `${effectivePrefix}${slice}`;
+  }
+
+  const suffix = "…";
   const available = Math.max(1, maxCodePoints - prefix.length - suffix.length);
   const windowEnd = Math.min(chars.length, start + available);
   const slice = chars.slice(start, windowEnd).join("").trim();
@@ -243,8 +254,8 @@ function isCorruptionError(error: unknown): boolean {
   const err = error as { errcode?: unknown; code?: unknown; message?: unknown } | null;
   if (err && typeof err === "object") {
     const code = err.errcode;
-    // SQLITE_CORRUPT (11) or SQLITE_NOTADB (26)
-    if (code === 11 || code === 26) return true;
+    // SQLITE_CORRUPT (11), SQLITE_CORRUPT_VTAB (267 -> 11), or SQLITE_NOTADB (26)
+    if (typeof code === "number" && ((code & 0xff) === 11 || (code & 0xff) === 26)) return true;
     const msg = typeof err.message === "string" ? err.message.toLowerCase() : "";
     if (
       msg.includes("malformed") ||
@@ -392,8 +403,22 @@ function verifyExistingSchema(db: DatabaseSync): boolean {
     return false;
   }
 
-  // Probe FTS5 virtual table readability so hidden corruption is caught immediately.
+  // Probe FTS5 virtual table readability and external-content consistency so hidden corruption
+  // or content-table desync is caught immediately.
   db.prepare("SELECT rowid FROM message_fts LIMIT 1").get();
+  try {
+    db.exec("INSERT INTO message_fts(message_fts, rank) VALUES('integrity-check', 1);");
+  } catch (error) {
+    const code = (error as { errcode?: unknown } | null)?.errcode;
+    // Preserve transient permission/locking errors without deleting the DB.
+    if (
+      typeof code === "number" &&
+      ((code & 0xff) === 3 || (code & 0xff) === 5 || (code & 0xff) === 6 || (code & 0xff) === 8)
+    ) {
+      throw error;
+    }
+    return false;
+  }
   return true;
 }
 
@@ -529,11 +554,35 @@ export class SessionMessageSearchIndex {
     updatedAt = Date.now(),
     metadata: IndexedSessionMetadata = {},
   ): void {
+    this.syncSession(sessionId, messages, updatedAt, metadata, "replace");
+  }
+
+  /**
+   * Incrementally merge a partial tail page into the session's existing index without deleting
+   * older paginated messages. Rows are matched by `message_id` (or `(seq, role)` when absent).
+   */
+  mergeSession(
+    sessionId: string,
+    messages: readonly IndexedSessionMessage[],
+    updatedAt = Date.now(),
+    metadata: IndexedSessionMetadata = {},
+  ): void {
+    this.syncSession(sessionId, messages, updatedAt, metadata, "merge");
+  }
+
+  private syncSession(
+    sessionId: string,
+    messages: readonly IndexedSessionMessage[],
+    updatedAt: number,
+    metadata: IndexedSessionMetadata,
+    mode: "replace" | "merge",
+  ): void {
     if (this.closed || sessionId.length === 0) return;
 
     const prepared = messages
       .map((msg) => {
-        const body = truncateUtf8Safe(normalizeMessageBody(msg.body), MAX_INDEXED_MESSAGE_BYTES);
+        const cleaned = stripPrivateGroupMessages(msg.body);
+        const body = truncateUtf8Safe(normalizeMessageBody(cleaned), MAX_INDEXED_MESSAGE_BYTES);
         return {
           seq: msg.seq,
           role: msg.role,
@@ -562,10 +611,43 @@ export class SessionMessageSearchIndex {
     const archivedFlag = metadata.archived === true ? 1 : 0;
     const normalizedUpdatedAt = Number.isFinite(updatedAt) ? Math.trunc(updatedAt) : Date.now();
 
+    const updateSourceMetaIfChanged = (
+      db: DatabaseSync,
+      existing: {
+        session_title?: string;
+        archived?: number;
+        updated_at?: number;
+      },
+    ): void => {
+      if (
+        existing.session_title !== sessionTitle ||
+        existing.archived !== archivedFlag ||
+        existing.updated_at !== normalizedUpdatedAt
+      ) {
+        db.prepare(
+          `UPDATE source
+           SET session_title = ?, archived = ?, updated_at = ?
+           WHERE session_id = ?`,
+        ).run(sessionTitle, archivedFlag, normalizedUpdatedAt, sessionId);
+      }
+    };
+
     const run = (db: DatabaseSync): void => {
       if (prepared.length === 0) {
-        const existing = db.prepare("SELECT 1 FROM source WHERE session_id = ?").get(sessionId);
+        const existing = db
+          .prepare("SELECT session_title, archived, updated_at FROM source WHERE session_id = ?")
+          .get(sessionId) as
+          | {
+              session_title?: string;
+              archived?: number;
+              updated_at?: number;
+            }
+          | undefined;
         if (existing === undefined) return;
+        if (mode === "merge") {
+          updateSourceMetaIfChanged(db, existing);
+          return;
+        }
         db.exec("BEGIN IMMEDIATE");
         try {
           db.prepare("DELETE FROM message WHERE session_id = ?").run(sessionId);
@@ -587,7 +669,8 @@ export class SessionMessageSearchIndex {
         return;
       }
 
-      const contentHash = hashMessages(prepared);
+      const rawHash = hashMessages(prepared);
+      const contentHash = mode === "merge" ? `merge:${rawHash}` : rawHash;
       const existing = db
         .prepare(
           "SELECT content_hash, session_title, archived, updated_at FROM source WHERE session_id = ?",
@@ -601,54 +684,142 @@ export class SessionMessageSearchIndex {
           }
         | undefined;
       if (existing?.content_hash === contentHash) {
-        if (
-          existing.session_title !== sessionTitle ||
-          existing.archived !== archivedFlag ||
-          existing.updated_at !== normalizedUpdatedAt
-        ) {
-          db.prepare(
-            `UPDATE source
-             SET session_title = ?, archived = ?, updated_at = ?
-             WHERE session_id = ?`,
-          ).run(sessionTitle, archivedFlag, normalizedUpdatedAt, sessionId);
-        }
+        updateSourceMetaIfChanged(db, existing);
         return;
       }
 
       db.exec("BEGIN IMMEDIATE");
       try {
-        db.prepare("DELETE FROM message WHERE session_id = ?").run(sessionId);
-        db.prepare(
-          `INSERT INTO source(session_id, content_hash, session_title, archived, updated_at, message_count)
-           VALUES (?, ?, ?, ?, ?, ?)
-           ON CONFLICT(session_id) DO UPDATE SET
-             content_hash = excluded.content_hash,
-             session_title = excluded.session_title,
-             archived = excluded.archived,
-             updated_at = excluded.updated_at,
-             message_count = excluded.message_count`,
-        ).run(
-          sessionId,
-          contentHash,
-          sessionTitle,
-          archivedFlag,
-          normalizedUpdatedAt,
-          prepared.length,
-        );
-
-        const insertMessage = db.prepare(
-          `INSERT INTO message(session_id, message_id, seq, role, body, folded, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        );
-        for (const msg of prepared) {
-          insertMessage.run(
+        if (mode === "replace") {
+          db.prepare("DELETE FROM message WHERE session_id = ?").run(sessionId);
+          db.prepare(
+            `INSERT INTO source(session_id, content_hash, session_title, archived, updated_at, message_count)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(session_id) DO UPDATE SET
+               content_hash = excluded.content_hash,
+               session_title = excluded.session_title,
+               archived = excluded.archived,
+               updated_at = excluded.updated_at,
+               message_count = excluded.message_count`,
+          ).run(
             sessionId,
-            msg.messageId ?? null,
-            msg.seq,
-            msg.role,
-            msg.body,
-            msg.folded,
-            Math.trunc(msg.createdAt),
+            contentHash,
+            sessionTitle,
+            archivedFlag,
+            normalizedUpdatedAt,
+            prepared.length,
+          );
+
+          const insertMessage = db.prepare(
+            `INSERT INTO message(session_id, message_id, seq, role, body, folded, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          );
+          for (const msg of prepared) {
+            insertMessage.run(
+              sessionId,
+              msg.messageId ?? null,
+              msg.seq,
+              msg.role,
+              msg.body,
+              msg.folded,
+              Math.trunc(msg.createdAt),
+            );
+          }
+        } else {
+          db.prepare(
+            `INSERT INTO source(session_id, content_hash, session_title, archived, updated_at, message_count)
+             VALUES (?, ?, ?, ?, ?, 0)
+             ON CONFLICT(session_id) DO NOTHING`,
+          ).run(sessionId, contentHash, sessionTitle, archivedFlag, normalizedUpdatedAt);
+
+          interface ExistingMessageRow {
+            readonly id: number;
+            readonly message_id: string | null;
+            readonly seq: number;
+            readonly role: string;
+            readonly body: string;
+            readonly created_at: number;
+          }
+          const existingRows = db
+            .prepare(
+              "SELECT id, message_id, seq, role, body, created_at FROM message WHERE session_id = ?",
+            )
+            .all(sessionId) as unknown as ExistingMessageRow[];
+          const byMessageId = new Map<string, ExistingMessageRow>();
+          const bySeqRole = new Map<string, ExistingMessageRow>();
+          for (const row of existingRows) {
+            if (typeof row.message_id === "string" && row.message_id.length > 0) {
+              byMessageId.set(row.message_id, row);
+            } else {
+              bySeqRole.set(`${row.seq}\0${row.role}`, row);
+            }
+          }
+
+          const updateMessage = db.prepare(
+            `UPDATE message
+             SET seq = ?, role = ?, body = ?, folded = ?, created_at = ?
+             WHERE id = ?`,
+          );
+          const insertMessage = db.prepare(
+            `INSERT INTO message(session_id, message_id, seq, role, body, folded, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          );
+
+          for (const msg of prepared) {
+            const createdAt = Math.trunc(msg.createdAt);
+            const matched =
+              msg.messageId !== undefined
+                ? byMessageId.get(msg.messageId)
+                : bySeqRole.get(`${msg.seq}\0${msg.role}`);
+            if (matched !== undefined) {
+              if (
+                matched.seq !== msg.seq ||
+                matched.role !== msg.role ||
+                matched.body !== msg.body ||
+                matched.created_at !== createdAt
+              ) {
+                updateMessage.run(msg.seq, msg.role, msg.body, msg.folded, createdAt, matched.id);
+              }
+            } else {
+              const info = insertMessage.run(
+                sessionId,
+                msg.messageId ?? null,
+                msg.seq,
+                msg.role,
+                msg.body,
+                msg.folded,
+                createdAt,
+              );
+              const insertedRow: ExistingMessageRow = {
+                id: Number(info.lastInsertRowid),
+                message_id: msg.messageId ?? null,
+                seq: msg.seq,
+                role: msg.role,
+                body: msg.body,
+                created_at: createdAt,
+              };
+              if (msg.messageId !== undefined) {
+                byMessageId.set(msg.messageId, insertedRow);
+              } else {
+                bySeqRole.set(`${msg.seq}\0${msg.role}`, insertedRow);
+              }
+            }
+          }
+
+          const countRow = db
+            .prepare("SELECT COUNT(*) AS cnt FROM message WHERE session_id = ?")
+            .get(sessionId) as { cnt: number };
+          db.prepare(
+            `UPDATE source
+             SET content_hash = ?, session_title = ?, archived = ?, updated_at = ?, message_count = ?
+             WHERE session_id = ?`,
+          ).run(
+            contentHash,
+            sessionTitle,
+            archivedFlag,
+            normalizedUpdatedAt,
+            countRow.cnt,
+            sessionId,
           );
         }
         db.exec("COMMIT");

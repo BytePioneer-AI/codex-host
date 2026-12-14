@@ -90,11 +90,7 @@ import {
   classifyThreadVisibility,
   guardHiddenDirectSessionLookup,
 } from "./related-threads-relation.ts";
-import {
-  SEARCH_INDEX_FILENAME,
-  SessionMessageSearchIndex,
-  extractIndexableMessages,
-} from "./session-message-search.ts";
+import { SessionMessageSearchIndex, extractIndexableMessages } from "./session-message-search.ts";
 import { ChThreadTree } from "./ch-thread-tree.ts";
 import { type WebImages, WEB_IMAGE_INPUT, WEB_IMAGE_LIMITS } from "./web-images.ts";
 import { ChAttachments } from "./ch-attachments.ts";
@@ -466,10 +462,15 @@ export class ChSessions {
       row.archived === true ||
       view.thread.archived === true ||
       this.workspaces.localArchivedSessionIds().includes(id);
-    this.messageSearch.replaceSession(id, messages, threadRecencyMs(row), {
+    const metadata = {
       sessionTitle: threadListTitle(row),
       archived,
-    });
+    };
+    if (view.hasMoreHistory) {
+      this.messageSearch.mergeSession(id, messages, threadRecencyMs(row), metadata);
+    } else {
+      this.messageSearch.replaceSession(id, messages, threadRecencyMs(row), metadata);
+    }
   }
 
   private buildCountNodes(
@@ -4040,17 +4041,20 @@ export class ChSessions {
       }
 
       const needle = rawQuery.toLowerCase();
-      const seen = new Set(messageHits.map((item) => item.sessionId));
       const titleHits: SessionSearchItemPayload[] = [];
+      const titleSeen = new Set<string>();
       for (const row of this.rows.values()) {
-        if (seen.has(row.id)) continue;
         if (!this.isIndexableMainThread(row)) continue;
         const snippet = threadListTitle(row);
         if (snippet.toLowerCase().includes(needle)) {
+          titleSeen.add(row.id);
           titleHits.push({ sessionId: row.id, snippet });
         }
       }
-      const combined = [...messageHits, ...titleHits];
+      const combined = [
+        ...titleHits,
+        ...messageHits.filter((item) => !titleSeen.has(item.sessionId)),
+      ];
       return {
         items: combined.slice(0, limit),
         hasMore: messageHasMore || combined.length > limit,

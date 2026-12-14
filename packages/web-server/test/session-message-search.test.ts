@@ -13,11 +13,13 @@ import {
   MAX_SEARCH_SNIPPET_CODE_POINTS,
   SEARCH_INDEX_FILENAME,
   SessionMessageSearchIndex,
+  buildMatchSnippet,
   extractIndexableMessages,
   truncateUtf8Safe,
 } from "../src/session-message-search.ts";
 import { DataDir } from "../src/store.ts";
 import { EventHub, RpcRegistry, StreamRegistry } from "../src/transport.ts";
+import { IDLE_VIEW_MS } from "../src/web-thread-state.ts";
 import { Workspaces } from "../src/workspaces.ts";
 import type { WireEvent } from "../src/session-log.ts";
 import type { ChThread } from "../src/ch-thread-view.ts";
@@ -273,6 +275,7 @@ it("self-heals automatically on corrupt SQLite file or mismatched schema version
 
 it("integrates incrementally with ChSessions and RemoteSessions without cold scanning, excluding ephemeral/sidechat, retaining archives, and cleaning up on delete", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "ch-msg-search-e2e-"));
+  const dbPath = join(root, SEARCH_INDEX_FILENAME);
   const host = new FakeChHost();
   const mainThread = host.add("main-thread", root, "Auth service");
   mainThread.turns.push({
@@ -342,6 +345,15 @@ it("integrates incrementally with ChSessions and RemoteSessions without cold sca
     host,
     new Workspaces(new DataDir(root), root),
     new EventHub(root),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    dbPath,
   );
   const remote = new RemoteSessions(new EventHub(root), async (op) => {
     if (op.kind === "hosts") {
@@ -480,6 +492,38 @@ it("integrates incrementally with ChSessions and RemoteSessions without cold sca
   });
   assert.ok(afterDelete.ok);
   assert.deepEqual(afterDelete.value, { items: [], hasMore: false });
+
+  await sessions.close();
+  const inspectDb = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const excludedSourceCount = inspectDb
+      .prepare(
+        "SELECT COUNT(*) AS cnt FROM source WHERE session_id IN ('ephemeral-thread', 'sidechat-thread', 'cold-thread')",
+      )
+      .get() as { cnt: number };
+    const excludedMessageCount = inspectDb
+      .prepare(
+        "SELECT COUNT(*) AS cnt FROM message WHERE session_id IN ('ephemeral-thread', 'sidechat-thread', 'cold-thread')",
+      )
+      .get() as { cnt: number };
+    assert.equal(excludedSourceCount.cnt, 0);
+    assert.equal(excludedMessageCount.cnt, 0);
+
+    const deletedSourceCount = inspectDb
+      .prepare("SELECT COUNT(*) AS cnt FROM source WHERE session_id = 'main-thread'")
+      .get() as { cnt: number };
+    const deletedMessageCount = inspectDb
+      .prepare("SELECT COUNT(*) AS cnt FROM message WHERE session_id = 'main-thread'")
+      .get() as { cnt: number };
+    const deletedFtsCount = inspectDb
+      .prepare("SELECT COUNT(*) AS cnt FROM message_fts WHERE message_fts MATCH 'webhook'")
+      .get() as { cnt: number };
+    assert.equal(deletedSourceCount.cnt, 0);
+    assert.equal(deletedMessageCount.cnt, 0);
+    assert.equal(deletedFtsCount.cnt, 0);
+  } finally {
+    inspectDb.close();
+  }
 });
 
 it("avoids >160 single-session truncation, supports FTS5 special symbols, sets incremental auto_vacuum, and hard-deletes SQLite rows", (t) => {
@@ -888,4 +932,386 @@ it("does not delete or rebuild the database on non-corruption transient errors",
   } finally {
     reopened.close();
   }
+});
+
+it('strips private group whisper blocks (<msg ... private="true">) before indexing and searching', async (t) => {
+  const events: WireEvent[] = [
+    {
+      type: "user/message",
+      seq: 1,
+      time: 1000,
+      data: {
+        role: "user",
+        id: "u-whisper-only",
+        content: [
+          {
+            type: "text",
+            text: '<msg seq="2" from="Alice" sender_type="user" private="true">whisper_secret_only</msg>',
+          },
+        ],
+      },
+    },
+    {
+      type: "user/message",
+      seq: 2,
+      time: 2000,
+      data: {
+        role: "user",
+        id: "u-mixed",
+        content: [
+          {
+            type: "text",
+            text: [
+              '<codexhost_group room="Dev" you="Bob">',
+              "<messages>",
+              '<msg seq="3" from="user" sender_type="user">public_group_topic</msg>',
+              '<msg seq="4" from="Alice" sender_type="user" private="true">whisper_secret_mixed\nsecond line</msg>',
+              "</messages>",
+              "</codexhost_group>",
+            ].join("\n"),
+          },
+        ],
+      },
+    },
+  ];
+
+  const extracted = extractIndexableMessages(events);
+  assert.equal(extracted.length, 1);
+  assert.equal(extracted[0]?.messageId, "u-mixed");
+  assert.ok(extracted[0]?.body.includes("public_group_topic"));
+  assert.ok(!extracted[0]?.body.includes("whisper_secret_only"));
+  assert.ok(!extracted[0]?.body.includes("whisper_secret_mixed"));
+
+  const root = mkdtempSync(join(tmpdir(), "ch-msg-search-whisper-"));
+  const host = new FakeChHost();
+  const thread = host.add("bound-session", root, "Bound Local Session");
+  thread.turns.push({
+    id: "turn-whisper",
+    status: "completed",
+    items: [
+      {
+        id: "u-1",
+        type: "userMessage",
+        content: [
+          {
+            type: "text",
+            text: '<msg seq="5" from="user" sender_type="user" private="true">whisper_end_to_end_secret</msg>',
+          },
+        ],
+      },
+      {
+        id: "u-2",
+        type: "userMessage",
+        content: [
+          {
+            type: "text",
+            text: '<msg seq="6" from="user" sender_type="user">public_end_to_end_note</msg><msg seq="7" from="user" sender_type="user" private="true">another_private_whisper</msg>',
+          },
+        ],
+      },
+    ],
+  });
+
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+  );
+  t.after(async () => {
+    await sessions.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const rpc = new RpcRegistry();
+  const streams = new StreamRegistry();
+  streams.routeSessions = () => {};
+  sessions.register(rpc, streams);
+
+  await rpc.dispatch("session/projections", { args: { request: { sessionId: "bound-session" } } });
+
+  for (const secret of ["whisper_end_to_end_secret", "another_private_whisper"]) {
+    const hit = await rpc.dispatch("session/search", {
+      args: { request: { query: secret, scope: "messages" } },
+    });
+    assert.ok(hit.ok);
+    assert.deepEqual(hit.value, { items: [], hasMore: false });
+  }
+
+  const publicHit = await rpc.dispatch("session/search", {
+    args: { request: { query: "public_end_to_end_note", scope: "messages" } },
+  });
+  assert.ok(publicHit.ok);
+  assert.equal(
+    (publicHit.value as { items: Array<{ sessionId: string }> }).items[0]?.sessionId,
+    "bound-session",
+  );
+});
+
+it("preserves previously indexed older pages on mergeSession and after idle view eviction reopen", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-msg-search-evict-"));
+  const dbPath = join(root, SEARCH_INDEX_FILENAME);
+  const index = new SessionMessageSearchIndex(dbPath);
+  t.after(() => {
+    index.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  // Unit check: mergeSession upserts by messageId without wiping earlier pages.
+  index.replaceSession(
+    "sess-merge",
+    [
+      { seq: 1, role: "user", messageId: "m-1", body: "older_page_alpha", createdAt: 100 },
+      { seq: 2, role: "assistant", messageId: "m-2", body: "latest_page_v1", createdAt: 200 },
+    ],
+    200,
+    { sessionTitle: "Merge Session", archived: false },
+  );
+  index.mergeSession(
+    "sess-merge",
+    [
+      { seq: 2, role: "assistant", messageId: "m-2", body: "latest_page_v2", createdAt: 200 },
+      { seq: 3, role: "user", messageId: "m-3", body: "newest_page_omega", createdAt: 300 },
+    ],
+    300,
+    { sessionTitle: "Merge Session", archived: false },
+  );
+  // Empty partial batch must not wipe existing indexed rows.
+  index.mergeSession("sess-merge", [], 350, { sessionTitle: "Merge Session", archived: false });
+
+  assert.equal(index.search("older_page_alpha").items[0]?.sessionId, "sess-merge");
+  assert.equal(index.search("latest_page_v1").items.length, 0);
+  assert.equal(index.search("latest_page_v2").items[0]?.sessionId, "sess-merge");
+  assert.equal(index.search("newest_page_omega").items[0]?.sessionId, "sess-merge");
+  index.close();
+
+  const inspectMergeDb = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const countRow = inspectMergeDb
+      .prepare("SELECT COUNT(*) AS cnt FROM message WHERE session_id = 'sess-merge'")
+      .get() as { cnt: number };
+    assert.equal(countRow.cnt, 3);
+  } finally {
+    inspectMergeDb.close();
+  }
+
+  // End-to-end idle eviction + partial reopen check with ChSessions.
+  t.mock.timers.enable({ apis: ["setInterval", "Date"] });
+  const host = new FakeChHost();
+  const thread = host.add("paged-evict", root, "Paged Eviction Thread");
+  thread.turns = Array.from({ length: 8 }, (_, idx) => ({
+    id: `turn-${idx + 1}`,
+    status: "completed",
+    items: [
+      {
+        id: `u-${idx + 1}`,
+        type: "userMessage",
+        content: [
+          {
+            type: "text",
+            text:
+              idx === 0
+                ? "ancient_eviction_token from turn 1"
+                : idx === 7
+                  ? "recent_eviction_token from turn 8"
+                  : `middle_turn_${idx + 1}`,
+          },
+        ],
+      },
+    ],
+  }));
+
+  const e2eDbPath = join(root, "e2e-evict.sqlite");
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    e2eDbPath,
+  );
+  t.after(async () => {
+    await sessions.close();
+  });
+
+  const rpc = new RpcRegistry();
+  const streams = new StreamRegistry();
+  streams.routeSessions = () => {};
+  sessions.register(rpc, streams);
+
+  // 1. Initial open loads only latest 5 turns (turns 4..8, hasMoreHistory = true).
+  const proj1 = await rpc.dispatch("session/projections", {
+    args: { request: { sessionId: "paged-evict" } },
+  });
+  assert.ok(proj1.ok);
+  assert.deepEqual(
+    (
+      await rpc.dispatch("session/search", {
+        args: { request: { query: "ancient_eviction_token", scope: "messages" } },
+      })
+    ).value,
+    { items: [], hasMore: false },
+  );
+
+  // 2. Paginate older turns (turns 1..3) -> ancient_eviction_token is now indexed.
+  const pageRes = await rpc.dispatch("session/page", {
+    args: {
+      request: {
+        address: { sessionId: "paged-evict" },
+        throughSeq: Number.MAX_SAFE_INTEGER,
+        beforeSeq: 0,
+      },
+    },
+  });
+  assert.ok(pageRes.ok);
+  const beforeEvict = await rpc.dispatch("session/search", {
+    args: { request: { query: "ancient_eviction_token", scope: "messages" } },
+  });
+  assert.ok(beforeEvict.ok);
+  assert.equal(
+    (beforeEvict.value as { items: Array<{ sessionId: string }> }).items[0]?.sessionId,
+    "paged-evict",
+  );
+
+  // 3. Trigger idle eviction and reopen via session/projections (only latest 5 turns loaded, hasMoreHistory = true).
+  t.mock.timers.tick(IDLE_VIEW_MS + 60_000);
+  const proj2 = await rpc.dispatch("session/projections", {
+    args: { request: { sessionId: "paged-evict" } },
+  });
+  assert.ok(proj2.ok);
+
+  // 4. Older page message must still be preserved and searchable alongside the latest page.
+  const afterEvictAncient = await rpc.dispatch("session/search", {
+    args: { request: { query: "ancient_eviction_token", scope: "messages" } },
+  });
+  assert.ok(afterEvictAncient.ok);
+  assert.equal(
+    (afterEvictAncient.value as { items: Array<{ sessionId: string }> }).items[0]?.sessionId,
+    "paged-evict",
+  );
+  const afterEvictRecent = await rpc.dispatch("session/search", {
+    args: { request: { query: "recent_eviction_token", scope: "messages" } },
+  });
+  assert.ok(afterEvictRecent.ok);
+  assert.equal(
+    (afterEvictRecent.value as { items: Array<{ sessionId: string }> }).items[0]?.sessionId,
+    "paged-evict",
+  );
+});
+
+it("prioritizes titleHits ahead of 20 messageHits in unscoped session/search", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-msg-search-title-prio-"));
+  const host = new FakeChHost();
+
+  for (let i = 0; i < 20; i += 1) {
+    const thr = host.add(`body-only-${i}`, root, `Unrelated Session ${i}`);
+    thr.turns.push({
+      id: `t-body-${i}`,
+      status: "completed",
+      items: [
+        {
+          id: `u-body-${i}`,
+          type: "userMessage",
+          content: [{ type: "text", text: `priority_probe message body ${i}` }],
+        },
+      ],
+    });
+  }
+
+  const titleTarget = host.add("title-target", root, "priority_probe");
+  titleTarget.turns.push({
+    id: "t-title-target",
+    status: "completed",
+    items: [
+      {
+        id: "u-title-target",
+        type: "userMessage",
+        content: [{ type: "text", text: "priority_probe inside body too" }],
+      },
+    ],
+  });
+
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+  );
+  t.after(async () => {
+    await sessions.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const rpc = new RpcRegistry();
+  const streams = new StreamRegistry();
+  streams.routeSessions = () => {};
+  sessions.register(rpc, streams);
+
+  await rpc.dispatch("session/list", { args: {} });
+  for (let i = 0; i < 20; i += 1) {
+    await rpc.dispatch("session/projections", {
+      args: { request: { sessionId: `body-only-${i}` } },
+    });
+  }
+  await rpc.dispatch("session/projections", { args: { request: { sessionId: "title-target" } } });
+
+  const res = await rpc.dispatch("session/search", {
+    args: { request: { query: "priority_probe" } },
+  });
+  assert.ok(res.ok);
+  const val = res.value as {
+    items: Array<{ sessionId: string; snippet: string }>;
+    hasMore: boolean;
+  };
+  assert.equal(val.items.length, 20);
+  assert.equal(val.hasMore, true);
+  assert.equal(val.items[0]?.sessionId, "title-target");
+  assert.equal(val.items[0]?.snippet, "priority_probe");
+});
+
+it("keeps trailing characters in buildMatchSnippet at end of long text and rebuilds on FTS5 integrity-check failure", (t) => {
+  // Minor #4: match at the very end of an oversized body must not drop the final character.
+  const longTrailingBody = `${"a".repeat(300)} needle_tail`;
+  const snippet = buildMatchSnippet(longTrailingBody, ["needle_tail"]);
+  assert.ok(snippet.startsWith("…"));
+  assert.ok(snippet.endsWith("needle_tail"), `expected trailing token intact, got: ${snippet}`);
+  assert.ok(Array.from(snippet).length <= MAX_SEARCH_SNIPPET_CODE_POINTS);
+
+  // Minor #5: FTS5 integrity-check catches content/FTS desync and triggers clean rebuild.
+  const root = mkdtempSync(join(tmpdir(), "ch-msg-search-fts-integrity-"));
+  const dbPath = join(root, SEARCH_INDEX_FILENAME);
+  let activeIndex: SessionMessageSearchIndex | undefined;
+  t.after(() => {
+    activeIndex?.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  activeIndex = new SessionMessageSearchIndex(dbPath);
+  activeIndex.replaceSession(
+    "seed-1",
+    [{ seq: 1, role: "user", body: "original indexed token", createdAt: 100 }],
+    100,
+  );
+  activeIndex.close();
+  activeIndex = undefined;
+
+  // Corrupt external-content consistency by deleting triggers and modifying `message` directly.
+  const raw = new DatabaseSync(dbPath);
+  raw.exec(
+    "DROP TRIGGER message_au; UPDATE message SET folded = 'desynced_body' WHERE session_id = 'seed-1';",
+  );
+  raw.close();
+
+  activeIndex = new SessionMessageSearchIndex(dbPath);
+  assert.deepEqual(activeIndex.search("original"), { items: [], hasMore: false });
+  activeIndex.replaceSession(
+    "seed-2",
+    [{ seq: 1, role: "user", body: "rebuilt healthy token", createdAt: 200 }],
+    200,
+  );
+  assert.equal(activeIndex.search("rebuilt").items[0]?.sessionId, "seed-2");
 });

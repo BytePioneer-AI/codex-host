@@ -154,6 +154,7 @@ export type QuotaNoticeHostProps = PropsRuntime<"shell.overlay"> &
 /** Product-owned application links and their directory presentation. */
 export interface ChatLinks {
   resolve: MarkdownLinkResolver;
+  saveAs?: (sessionId: SessionId, path: string) => Promise<void>;
   describe?: (href: string) => { title: string; icon: ReactNode } | undefined;
   /** Resolve a Thread watch notice target on `hostId` (or `sessionId`'s host when omitted), loading its summary on demand when absent from the list. */
   watchTarget?: (
@@ -451,6 +452,7 @@ export interface ChatViewInjected {
         signal?: AbortSignal,
       ) => Promise<RemoteResult<WorkspaceFileText>>)
     | undefined;
+  saveFileAs?: ((path: string) => Promise<void>) | undefined;
   retryOpen?: (() => void) | undefined;
   loadOlder: () => void;
   /** Jump loader: page history back through seq; resolves when the window covers it. */

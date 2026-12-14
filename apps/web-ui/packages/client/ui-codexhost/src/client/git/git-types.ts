@@ -54,12 +54,40 @@ export interface GitDiffViewLabels {
   readonly cancel: string;
   readonly scopeStaged: string;
   readonly scopeUnstaged: string;
+  readonly scopeHead: string;
   readonly scopeCommit: string;
   readonly statusLabels: Readonly<Record<GitFileStatus, string>>;
   readonly oldSideLabel: string;
   readonly newSideLabel: string;
   readonly prevChange: string;
   readonly nextChange: string;
+  readonly prevFile: string;
+  readonly nextFile: string;
+  readonly fileProgress: (current: number, total: number) => string;
+  readonly whitespaceNone: string;
+  readonly whitespaceTrim: string;
+  readonly whitespaceChanges: string;
+  readonly whitespaceAll: string;
+  readonly highlightWords: string;
+  readonly highlightLines: string;
+  readonly highlightNone: string;
+  readonly syncScroll: string;
+  readonly refresh: string;
+  readonly diffSummary: (count: number) => string;
+  readonly movedSummary: (count: number) => string;
+  readonly unchangedLines: (count: number) => string;
+  readonly expandAllUnchanged: string;
+  readonly collapseAllUnchanged: string;
+  readonly revertHunk: string;
+  readonly confirmRevertHunk: string;
+  readonly revertHunkConfirm: string;
+  readonly stageHunk: string;
+  readonly unstageHunk: string;
+  readonly stageFile: string;
+  readonly unstageFile: string;
+  readonly yourVersion: string;
+  readonly movedFrom: (line: number) => string;
+  readonly movedTo: (line: number) => string;
 }
 
 export interface GitDiffViewProps {
@@ -72,6 +100,17 @@ export interface GitDiffViewProps {
   readonly onSendCommentToChat?: (comment: GitDiffCommentPayload) => void;
   readonly onBack?: () => void;
   readonly compactHeader?: boolean;
+  readonly headSha?: string;
+  readonly canWrite?: boolean;
+  readonly busy?: boolean;
+  readonly fileStagedState?: "checked" | "unchecked" | "partial";
+  readonly fileIndex?: number;
+  readonly fileCount?: number;
+  readonly onPrevFile?: () => void;
+  readonly onNextFile?: () => void;
+  readonly onToggleFileStage?: (stage: boolean) => void;
+  readonly onApplyPatch?: (patch: string, mode: "stage" | "unstage" | "revert") => void;
+  readonly onRefresh?: () => void;
   readonly labels?: Partial<GitDiffViewLabels>;
 }
 

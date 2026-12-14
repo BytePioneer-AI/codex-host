@@ -227,7 +227,7 @@ export const DisclosureRow = memo(function DisclosureRow({
           className={css.panel}
           data-phase={phase}
           aria-hidden={isClosing || undefined}
-          {...(isClosing ? { inert: "" } : {})}
+          inert={isClosing || undefined}
           onTransitionEnd={handlePanelTransitionEnd}
         >
           <div className={css.panelInner}>{panelContent}</div>

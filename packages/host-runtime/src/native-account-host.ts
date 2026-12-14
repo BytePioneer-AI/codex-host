@@ -17,6 +17,10 @@ import { OfficialRuntimeScope } from "./codex-runtime/official-runtime-scope.js"
 import { createOwnedLoopbackBackend } from "./codex-runtime/owned-official-backends.js";
 import { isCodexDesktopPath, resolveOfficialCodexExecutable } from "./codex-runtime/command.js";
 import {
+  needsOfficialRemoteControlDisabled,
+  officialAppServerEnvironment,
+} from "./official-remote-control.js";
+import {
   DESKTOP_CONTEXT_ENV,
   desktopBrowserMcpArguments,
   withoutDesktopContext,
@@ -105,6 +109,7 @@ export async function prepareLocalCodex(input: {
   /** Optional auth slots directory for local Codex multi-account management. */
   authSlotsDir?: string;
 }): Promise<PreparedLocalCodex> {
+  const sharedCodexHome = await canonicalCodexHome(path.join(homedir(), ".codex"));
   const home = await canonicalCodexHome(
     input.environment.CODEX_HOME ?? path.join(homedir(), ".codex"),
   );
@@ -150,6 +155,13 @@ export async function prepareLocalCodex(input: {
   if (!startup.stockCodexPath) startupFromDesktop = false;
   const desktopStartups = new Map<AbortSignal, NativeStartup>();
   const nextStartup = () => [...desktopStartups.values()].at(-1) ?? startup;
+  const remoteControlScope = (desktopAttached = desktopStartups.size > 0) => ({
+    codexHome: home,
+    sharedCodexHome,
+    remoteControlBridge: input.remoteControl === true,
+    desktopAttached,
+  });
+  let runningRemoteControlDisabled = false;
   let startupQueue = Promise.resolve();
   let running: NativeStartup | undefined;
   let startupConfigured = false;
@@ -162,7 +174,8 @@ export async function prepareLocalCodex(input: {
     shouldReplaceIdleBackend: () =>
       running !== undefined &&
       ((input.deferStart && desktopContextChanged(running, nextStartup())) ||
-        codexRuntimeFilesChanged(backendFiles)),
+        codexRuntimeFilesChanged(backendFiles) ||
+        runningRemoteControlDisabled !== needsOfficialRemoteControlDisabled(remoteControlScope())),
     createBackend: () => {
       try {
         const next = nextStartup();
@@ -175,6 +188,12 @@ export async function prepareLocalCodex(input: {
           throw new OfficialStartupError("no compatible Codex executable found");
         backendFiles = captureCodexRuntimeFiles(configuration.stockCodexPath);
         running = configuration;
+        const registration = remoteControlScope();
+        runningRemoteControlDisabled = needsOfficialRemoteControlDisabled(registration);
+        const childEnvironment = officialAppServerEnvironment(
+          { ...officialEnvironment(configuration.environment), CODEX_HOME: home },
+          registration,
+        );
         const backend = createOwnedLoopbackBackend({
           stockCodexPath: configuration.stockCodexPath,
           cwd: home,
@@ -182,7 +201,7 @@ export async function prepareLocalCodex(input: {
             ...configuration.arguments,
             ...desktopBrowserMcpArguments(configuration.environment),
           ],
-          environment: { ...officialEnvironment(configuration.environment), CODEX_HOME: home },
+          environment: childEnvironment,
         });
         startupConfigured = true;
         // Before the first successful start, a failed backend may release this provisional choice.
@@ -270,6 +289,9 @@ export async function prepareLocalCodex(input: {
       current.stockCodexPath !== next.stockCodexPath ||
       JSON.stringify(current.arguments) !== JSON.stringify(next.arguments) ||
       desktopContextChanged(current, next) ||
+      (scope.owner.running &&
+        runningRemoteControlDisabled !==
+          needsOfficialRemoteControlDisabled(remoteControlScope(true))) ||
       (scope.owner.running && codexRuntimeFilesChanged(backendFiles));
     startup = { ...next, environment: withoutDesktopContext(next.environment) };
     startupFromDesktop = isCodexDesktopPath(next.stockCodexPath) || !input.remoteControl;

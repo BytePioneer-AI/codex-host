@@ -491,6 +491,7 @@ export async function runHostRuntime(input: {
             environment: delegationEnvironment,
             diagnosticOutput: process.stderr,
             authSlotsDir: path.join(codexhostDataDirectory(delegationEnvironment), "auth-slots"),
+            remoteControl: remoteControlPlan !== null,
           });
           const shared = {
             officialRuntimeScope: official.officialRuntimeScope,

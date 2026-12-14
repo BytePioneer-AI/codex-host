@@ -983,4 +983,83 @@ describe("local Codex read-only identity startup", () => {
     ).toBe(true);
     expect(f.connect).toHaveBeenCalledOnce();
   });
+
+  it("restores Remote Control while Desktop is attached to an otherwise identical shared backend", async () => {
+    const fakeHome = await mkdtemp(path.join(os.tmpdir(), "codexhost-rc-attach-"));
+    temporaryDirectories.add(fakeHome);
+    vi.stubEnv("HOME", fakeHome);
+    vi.stubEnv("USERPROFILE", fakeHome);
+    try {
+      const startup = {
+        stockCodexPath: "/synthetic/codex",
+        arguments: ["-c", "features.code_mode_host=true", "app-server"],
+        environment: {},
+      };
+      const local = await prepareLocalCodex({
+        ...startup,
+        diagnosticOutput: new PassThrough(),
+        deferStart: true,
+      });
+      prepared.add(local);
+      const scope = local.officialRuntimeScope;
+      const disabled = () =>
+        vi.mocked(createOwnedLoopbackBackend).mock.lastCall?.[0].environment
+          .CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED;
+      const web = nativeFixture();
+      await scope.start();
+      expect(disabled()).toBe("1");
+      const first = new AbortController();
+      await configureStartup(local, startup, first.signal);
+      expect(web.stop).toHaveBeenCalledOnce();
+      const desktop = nativeFixture();
+      await scope.start();
+      expect(disabled()).toBeUndefined();
+      const second = new AbortController();
+      await configureStartup(local, startup, second.signal);
+      first.abort();
+      await scope.refreshBeforeRequest();
+      expect(desktop.stop).not.toHaveBeenCalled();
+      await scope.stop();
+      const restarted = nativeFixture();
+      await scope.start();
+      expect(disabled()).toBeUndefined();
+      second.abort();
+      nativeFixture();
+      await scope.refreshBeforeRequest();
+      expect(restarted.stop).toHaveBeenCalledOnce();
+      expect(disabled()).toBe("1");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([
+    ["default ~/.codex", false, undefined, "1"],
+    ["default ~/.codex with remoteControl: false", false, false, "1"],
+    ["default ~/.codex with remoteControl: true", false, true, undefined],
+    ["custom CODEX_HOME", true, undefined, undefined],
+  ] as const)(
+    "wires Remote Control disable env for %s",
+    async (_label, customHome, remoteControl, disabled) => {
+      nativeFixture();
+      const fakeHome = await mkdtemp(path.join(os.tmpdir(), "codexhost-rc-env-"));
+      temporaryDirectories.add(fakeHome);
+      vi.stubEnv("HOME", fakeHome);
+      vi.stubEnv("USERPROFILE", fakeHome);
+      try {
+        const local = await prepareLocalCodex({
+          stockCodexPath: "/synthetic/codex",
+          arguments: ["app-server"],
+          environment: customHome ? { CODEX_HOME: path.join(fakeHome, "custom") } : {},
+          diagnosticOutput: new PassThrough(),
+          ...(remoteControl !== undefined ? { remoteControl } : {}),
+        });
+        prepared.add(local);
+        const env = vi.mocked(createOwnedLoopbackBackend).mock.lastCall?.[0].environment;
+        expect(env?.CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED).toBe(disabled);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 });

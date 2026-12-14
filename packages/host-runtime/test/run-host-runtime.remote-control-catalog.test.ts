@@ -17,6 +17,7 @@ const state = vi.hoisted(() => ({
   api: undefined as DelegationControlApi | undefined,
   hosts: [] as AppServerHostOptions[],
   lists: [] as ReturnType<typeof vi.fn>[],
+  prepareInput: undefined as { remoteControl?: boolean } | undefined,
   result: undefined as DelegationThreadListResult | undefined,
   store: { initialize: vi.fn(async () => {}), close: vi.fn(async () => {}) },
   scope: {},
@@ -43,11 +44,14 @@ vi.mock("../src/app-server-host.js", () => ({
   officialEnvironment: (environment: NodeJS.ProcessEnv) => environment,
 }));
 vi.mock("../src/native-account-host.js", () => ({
-  prepareLocalCodex: async () => ({
-    officialRuntimeScope: state.scope,
-    accountControl: {},
-    close: async () => {},
-  }),
+  prepareLocalCodex: async (input: { remoteControl?: boolean }) => {
+    state.prepareInput = input;
+    return {
+      officialRuntimeScope: state.scope,
+      accountControl: {},
+      close: async () => {},
+    };
+  },
 }));
 vi.mock("../src/delegation-control-server.js", () => ({
   startDelegationControlServer: async ({ api }: { api: DelegationControlApi }) => {
@@ -111,6 +115,7 @@ it("registers the primary Remote Control Host as the catalog for its attached se
       },
     }),
   ).toBe(0);
+  expect(state.prepareInput?.remoteControl).toBe(true);
   expect(state.hosts).toHaveLength(2);
   for (const host of state.hosts) {
     expect(host.mappingStore).toBe(state.store);

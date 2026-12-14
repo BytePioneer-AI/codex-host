@@ -59,12 +59,14 @@ historical reference.
 - Claude Code: Anthropic's official `anthropic.claude-code` VS Code extension.
 - DeepSeek Harness: official web favicon / `FishLogo.tsx`, blue `#4D6BFE`.
 - OMP: Oh My Pi `packages/collab-web/public/favicon.svg`.
-- OpenCode: official square mark with dark outer plate.
-- Grok: cropped first-party `grok.com` mark with transparent rounded corners.
+- OpenCode: official two-tone geometric `O` mark (`currentColor` outer frame with `#8A8888` inner block).
+- Grok: first-party `grok.com` slash-circle glyph rendered with `currentColor`.
 - Kiro: official `https://kiro.dev/icon.svg`.
 - CodeBuddy and WorkBuddy: captured first-party `10001.svg` assets; original
   backgrounds, marks, viewBoxes and clipping are preserved.
-- Cursor: official `https://cursor.com/favicon.svg` Cube with its dark plate.
+- Cursor: official `https://cursor.com/favicon.svg` 3D cube rendered with `currentColor`.
+- Qoder / Qoder CN: official Q glyph rendered with `currentColor` (without the light-gray tile plate).
+- Kimi Code: official `K` (`currentColor`) with `#1783FF` accent dot.
 - Hermes: the original cropped/resized website favicon, unchanged; its existing light plate,
   padding and rounded corners are declared by the plugin rather than baked into the artwork.
 - ZCode: upstream codex-host integration snapshot `b66013bb`.

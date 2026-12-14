@@ -5,14 +5,18 @@
  * and caching the latest stable release version with TTL + ETag revalidation.
  */
 import * as c from "@codexhost/shared-contracts";
-
-const CODEXHOST_LATEST_RELEASE_URL =
-  "https://api.github.com/repos/BytePioneer-AI/codex-host/releases/latest";
+import {
+  CODEXHOST_LATEST_RELEASE_URL,
+  compareSemanticVersions,
+  fetchLatestCnbRelease,
+  raceReleaseDiscovery,
+} from "@codexhost/update-manager";
 
 const DEFAULT_TTL_MS = 10 * 60_000;
 const DEFAULT_FAILURE_TTL_MS = 60_000;
 const DEFAULT_FORCE_COOLDOWN_MS = 30_000;
 const DEFAULT_FETCH_TIMEOUT_MS = 8_000;
+const DEFAULT_CNB_FRESHNESS_WAIT_MS = 1_500;
 
 function normalizeStableVersion(raw: string | null | undefined): string | null {
   const parsed = c.parseStrictSemver(raw);
@@ -37,12 +41,15 @@ export interface PeerLatestReleaseCacheOptions {
   forceCooldownMs?: number;
   /** Clock override for tests. */
   now?: () => number;
+  /** Maximum wait (ms) for GitHub when CNB responds first (defaults to 1500ms). */
+  freshnessWaitMs?: number;
   /** Invoked whenever an asynchronous refresh resolves a different `latestVersion`. */
   onUpdated?: (latestVersion: string | null) => void;
 }
 
 export class PeerLatestReleaseCache {
   private cachedVersion: string | null = null;
+  private confirmedVersion: string | null = null;
   private localInstalledVersion: string | null = null;
   private lastResolvedAt = 0;
   private lastAttemptAt = 0;
@@ -126,6 +133,18 @@ export class PeerLatestReleaseCache {
     let resolved: string | null = null;
     let succeeded = false;
 
+    const acceptConfirmedCandidate = (candidate: string): void => {
+      if (
+        this.confirmedVersion !== null &&
+        compareSemanticVersions(candidate, this.confirmedVersion) < 0
+      ) {
+        return;
+      }
+      resolved = candidate;
+      this.confirmedVersion = candidate;
+      succeeded = true;
+    };
+
     // 1. Primary source: reuse local Host Runtime's update check (shares gh auth, ETag, npm fallback).
     if (this.options.checkLocalUpdate) {
       try {
@@ -139,8 +158,7 @@ export class PeerLatestReleaseCache {
           }
           const latest = normalizeStableVersion(local.latestVersion);
           if (latest !== null) {
-            resolved = latest;
-            succeeded = true;
+            acceptConfirmedCandidate(latest);
           }
         }
       } catch {
@@ -148,13 +166,12 @@ export class PeerLatestReleaseCache {
       }
     }
 
-    // 2. Fallback: single cached GitHub Releases latest endpoint (covers source checkouts / legacy local host).
+    // 2. Fallback: dual-source GitHub Releases + CNB manifest race (covers source checkouts / legacy local host).
     if (resolved === null && !this.options.disableGitHubFallback) {
       try {
-        const fetched = await this.fetchGitHubLatestVersion();
+        const fetched = await this.fetchRemoteLatestVersion();
         if (fetched !== null) {
-          resolved = fetched;
-          succeeded = true;
+          acceptConfirmedCandidate(fetched);
         }
       } catch {
         // Fall through to local installed version lower bound.
@@ -179,8 +196,38 @@ export class PeerLatestReleaseCache {
     return this.cachedVersion;
   }
 
-  private async fetchGitHubLatestVersion(): Promise<string | null> {
+  private async fetchRemoteLatestVersion(): Promise<string | null> {
     const fetchImpl = this.options.fetchImpl ?? fetch;
+    try {
+      return await raceReleaseDiscovery<string>({
+        timeoutMs: DEFAULT_FETCH_TIMEOUT_MS,
+        freshnessWaitMs: this.options.freshnessWaitMs ?? DEFAULT_CNB_FRESHNESS_WAIT_MS,
+        getVersion: (version) => version,
+        fetchGitHub: async (signal) => {
+          const version = await this.fetchGitHubLatestVersion(fetchImpl, signal);
+          if (version === null) {
+            throw new Error("GitHub latest release returned no usable stable version");
+          }
+          return version;
+        },
+        fetchCnb: async (signal) => {
+          const release = await fetchLatestCnbRelease({ fetch: fetchImpl, signal });
+          const version = normalizeStableVersion(release.version);
+          if (version === null) {
+            throw new Error("CNB latest release returned no usable stable version");
+          }
+          return version;
+        },
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  private async fetchGitHubLatestVersion(
+    fetchImpl: typeof fetch,
+    signal: AbortSignal,
+  ): Promise<string | null> {
     const headers: Record<string, string> = {
       accept: "application/vnd.github+json",
       "user-agent": "codexhost-remote-peers",
@@ -192,7 +239,7 @@ export class PeerLatestReleaseCache {
     const response = await fetchImpl(CODEXHOST_LATEST_RELEASE_URL, {
       headers,
       redirect: "error",
-      signal: AbortSignal.timeout(DEFAULT_FETCH_TIMEOUT_MS),
+      signal,
     });
     if (response.status === 304 && this.lastGitHubVersion) {
       const nextEtag = response.headers.get("etag");

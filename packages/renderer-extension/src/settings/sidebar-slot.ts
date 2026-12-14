@@ -1,6 +1,7 @@
 const NAVIGATION_RAIL_SELECTOR = "nav[data-app-navigation-rail]";
 const RAIL_DESTINATION_SELECTOR = "[data-sidebar-destination]";
 const SIDEBAR_NAVIGATION_ROOT_SELECTOR = "[data-sidebar-navigation-root]";
+const SIDEBAR_NAV_LIST_SELECTOR = "[data-sidebar-nav-list]";
 const SIDEBAR_SCROLL_SELECTOR = "[data-app-action-sidebar-scroll]";
 const TITLEBAR_SELECTOR = "header[data-app-shell-titlebar]";
 const TITLEBAR_MAIN_SELECTOR = "[data-app-shell-main-titlebar]";
@@ -14,7 +15,7 @@ const ACTIVE_PAGE_SELECTOR = '[data-app-shell-active-page="true"]';
 const INACTIVE_PAGE_SELECTOR =
   '[data-app-shell-active-page="false"], [hidden], [inert], [aria-hidden="true"]';
 const CODEXHOST_TRIGGER_SELECTOR =
-  "[data-codexhost-settings-trigger], [data-codexhost-roles-trigger], [data-codexhost-groups-trigger]";
+  "[data-codexhost-settings-trigger], [data-codexhost-roles-trigger], [data-codexhost-groups-trigger], [data-codexhost-return-group-banner]";
 
 export type SidebarActionMountMode =
   "rail" | "titlebar-end" | "sidebar-nav-list" | "sidebar-footer" | "sidebar-header";
@@ -337,29 +338,109 @@ function isHiddenWithin(element: Element, boundary: Element): boolean {
   return false;
 }
 
+function directChildContaining(container: HTMLElement, descendant: Element): HTMLElement | null {
+  if (!container.contains(descendant) || descendant === container) return null;
+  let current: Element | null = descendant;
+  while (current && current.parentElement !== container) {
+    current = current.parentElement;
+  }
+  return current instanceof HTMLElement ? current : null;
+}
+
+function isHorizontalRowContainer(element: HTMLElement): boolean {
+  if (element.classList.contains("sidebar-item")) return true;
+  const view = element.ownerDocument?.defaultView;
+  const computed =
+    view && typeof view.getComputedStyle === "function" ? view.getComputedStyle(element) : null;
+  const display = computed?.display || element.style.display;
+  const flexDirection = computed?.flexDirection || element.style.flexDirection;
+  if (display === "flex" || display === "inline-flex") {
+    return flexDirection !== "column" && flexDirection !== "column-reverse";
+  }
+  if (
+    (element.classList.contains("flex") || element.classList.contains("inline-flex")) &&
+    !element.classList.contains("flex-col") &&
+    !element.classList.contains("flex-col-reverse")
+  ) {
+    return flexDirection !== "column" && flexDirection !== "column-reverse";
+  }
+  return false;
+}
+
+function findLowestCommonAncestorWithin(
+  first: Element,
+  second: Element,
+  boundary: HTMLElement,
+): HTMLElement | null {
+  let current: HTMLElement | null = first.parentElement;
+  while (current && boundary.contains(current)) {
+    if (current.contains(second)) return current;
+    if (current === boundary) break;
+    current = current.parentElement;
+  }
+  return null;
+}
+
+function collectVisibleDestinations(scope: HTMLElement): HTMLElement[] {
+  return [...scope.querySelectorAll<HTMLElement>(RAIL_DESTINATION_SELECTOR)].filter(
+    (element) => !element.closest(CODEXHOST_TRIGGER_SELECTOR) && !isHiddenWithin(element, scope),
+  );
+}
+
+function buildNavListInsertionPoint(
+  container: HTMLElement,
+  destinations: readonly HTMLElement[],
+): SidebarActionInsertionPoint | null {
+  let lastRow: HTMLElement | null = null;
+  for (const destination of destinations) {
+    const row = directChildContaining(container, destination);
+    if (row) lastRow = row;
+  }
+  if (!lastRow) return null;
+  let before: ChildNode | null = lastRow.nextSibling;
+  while (before instanceof Element && before.matches(CODEXHOST_TRIGGER_SELECTOR)) {
+    before = before.nextSibling;
+  }
+  return { parent: container, before, mode: "sidebar-nav-list" };
+}
+
 function findNavListInsertionPoint(navRoot: HTMLElement): SidebarActionInsertionPoint | null {
   if (!isVisibleBox(navRoot) || navRoot.closest(INACTIVE_PAGE_SELECTOR)) return null;
+
+  for (const navList of navRoot.querySelectorAll<HTMLElement>(SIDEBAR_NAV_LIST_SELECTOR)) {
+    if (isHiddenWithin(navList, navRoot)) continue;
+    const destinations = collectVisibleDestinations(navList);
+    if (destinations.length === 0) continue;
+    const slot = buildNavListInsertionPoint(navList, destinations);
+    if (slot) return slot;
+  }
+
   for (const scroll of navRoot.querySelectorAll<HTMLElement>(SIDEBAR_SCROLL_SELECTOR)) {
     if (isHiddenWithin(scroll, navRoot)) continue;
-    const destinations = [
-      ...scroll.querySelectorAll<HTMLElement>(RAIL_DESTINATION_SELECTOR),
-    ].filter(
-      (element) => !element.closest(CODEXHOST_TRIGGER_SELECTOR) && !isHiddenWithin(element, scroll),
-    );
+    const destinations = collectVisibleDestinations(scroll);
     if (destinations.length === 0) continue;
-    const parent = destinations[0]!.parentElement;
-    if (!parent || !scroll.contains(parent)) continue;
-    let lastDestination = destinations[0]!;
-    for (const destination of destinations) {
-      if (destination.parentElement === parent) {
-        lastDestination = destination;
+
+    let parent: HTMLElement | null = destinations[0]!.parentElement;
+    if (destinations.length >= 2) {
+      const commonAncestor = findLowestCommonAncestorWithin(
+        destinations[0]!,
+        destinations[1]!,
+        scroll,
+      );
+      if (commonAncestor) parent = commonAncestor;
+    }
+
+    while (parent && scroll.contains(parent) && isHorizontalRowContainer(parent)) {
+      if (parent === scroll) {
+        parent = null;
+        break;
       }
+      parent = parent.parentElement;
     }
-    let before: ChildNode | null = lastDestination.nextSibling;
-    while (before instanceof Element && before.matches(CODEXHOST_TRIGGER_SELECTOR)) {
-      before = before.nextSibling;
-    }
-    return { parent, before, mode: "sidebar-nav-list" };
+
+    if (!parent || !scroll.contains(parent)) continue;
+    const slot = buildNavListInsertionPoint(parent, destinations);
+    if (slot) return slot;
   }
   return null;
 }

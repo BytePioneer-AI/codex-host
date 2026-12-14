@@ -2669,7 +2669,7 @@ function SearchResults({
     query: string;
     remote: RemoteSearchState;
     resultLimit: number;
-    treeRef: RefObject<HTMLDivElement>;
+    treeRef: RefObject<HTMLDivElement | null>;
   }) {
   const panelActive = usePanelInfo((info) => info.activePanelId !== null);
   const list = useSessions((s) => s);
@@ -2824,7 +2824,10 @@ function WorkspaceBrowserContent({
   const home = useHostInfo((info) => info.home);
   const phoneSidebar = usePhoneSidebar();
   const shortcuts = useShortcuts((rows) => rows);
-  const searchShortcut = shortcuts.find((row) => row.id === "session.search");
+  const globalSearchShortcut = shortcuts.find((row) => row.id === "commandPalette.open");
+  const hasGlobalSearch = globalSearchShortcut !== undefined;
+  const searchShortcut =
+    globalSearchShortcut ?? shortcuts.find((row) => row.id === "session.search");
   const activityShortcut = shortcuts.find((row) => row.id === "session.activityView");
   const addShortcut = shortcuts.find((row) => row.id === "workspace.add");
   const shortcutState = useWorkspaceShortcuts((state) => state);
@@ -3525,7 +3528,7 @@ function WorkspaceBrowserContent({
     (normalizedQuery === "" ||
       (remoteSearch.query === normalizedQuery && remoteSearch.status !== "loading"));
   const scrollRef = useRef<HTMLDivElement>(null);
-  const scrollPositions = useRef<Map<string, number>>();
+  const scrollPositions = useRef<Map<string, number> | undefined>(undefined);
   const scrollState = useRef<{ key: string; node: HTMLDivElement; pending: boolean } | null>(null);
 
   useLayoutEffect(() => {
@@ -3992,8 +3995,19 @@ function WorkspaceBrowserContent({
             <div
               ref={searchRoot}
               className={clsx(css.search, searchExpanded && css.searchExpanded)}
-              onClick={() => {
+              onClick={(e) => {
+                if (
+                  searchExpanded ||
+                  (e.target instanceof Node && searchInput.current?.contains(e.target))
+                ) {
+                  return;
+                }
                 closeAddWorkspace();
+                if (hasGlobalSearch) {
+                  if (phoneSidebar?.open) phoneSidebar.close();
+                  requestSearch();
+                  return;
+                }
                 setSearchExpanded(true);
                 searchInput.current?.focus();
               }}
@@ -4011,7 +4025,10 @@ function WorkspaceBrowserContent({
                   aria-label={t("search.sessions.aria")}
                   aria-keyshortcuts={searchShortcut?.aria}
                   aria-expanded={searchExpanded}
-                  onClick={() => {
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    closeAddWorkspace();
+                    if (hasGlobalSearch && phoneSidebar?.open) phoneSidebar.close();
                     requestSearch();
                   }}
                 >
@@ -4167,6 +4184,8 @@ function WorkspaceBrowserContent({
               aria-label={t("search.sessions.aria")}
               aria-keyshortcuts={searchShortcut?.aria}
               onClick={() => {
+                closeAddWorkspace();
+                if (hasGlobalSearch && phoneSidebar?.open) phoneSidebar.close();
                 requestSearch();
               }}
             >

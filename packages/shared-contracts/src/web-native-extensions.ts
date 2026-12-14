@@ -4,6 +4,7 @@ import type {
   DesktopExtensionDispose,
 } from "./desktop-extensions.js";
 import type { JsonObject, JsonValue } from "./json-value.js";
+import type { ThreadGroupsSnapshot } from "./thread-groups-watch.js";
 import type { ThreadTreeSnapshot } from "./thread-tree-watch.js";
 
 export const WEB_EXTENSION_REGIONS = [
@@ -119,6 +120,8 @@ export interface WebExtensionApi {
   threads?: {
     /** Subscribe to read-only delegation and context handoff relationships across local Threads. */
     watchTree(callback: (tree: ThreadTreeSnapshot) => void): () => void;
+    /** Subscribe to read-only local Group Chat memberships across Threads. Older hosts may omit this method. */
+    watchGroups?(callback: (snapshot: ThreadGroupsSnapshot) => void): () => void;
   };
   navigate?: {
     /** Navigate CH Web to a local or known Thread, loading its summary if needed. */

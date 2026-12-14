@@ -1,7 +1,9 @@
 import { z } from "zod";
 
 import {
+  harnessAuthParamsSchema,
   harnessConfigurationStateSchema,
+  harnessInspectParamsSchema,
   harnessSessionImportCandidateSchema,
   harnessSessionImportIdSchema,
   harnessModelRefSchema,
@@ -89,8 +91,11 @@ export const brokerInspectInputSchema = z
     cwd: cwdSchema.optional(),
     refresh: z.boolean().optional(),
     purpose: z.literal("availability").optional(),
+    credentialAccess: harnessInspectParamsSchema.shape.credentialAccess,
   })
   .strict();
+
+export const brokerAuthHandleParamsSchema = harnessAuthParamsSchema;
 
 export const brokerNormalizeStoredModelRefSchema = z.strictObject({
   ref: harnessModelRefSchema,
@@ -237,6 +242,8 @@ export const harnessErrorSchema = z
       "notInstalled",
       "unavailable",
       "authenticationRequired",
+      "configurationRequired",
+      "credentialAccessRequired",
       "rateLimited",
       "quotaExhausted",
       "sessionNotFound",
@@ -427,9 +434,14 @@ const terminalOutcomes = [
   z.strictObject({ status: z.literal("failed"), error: harnessErrorSchema }),
   z.strictObject({ status: z.literal("cancelled"), reason: z.string().optional() }),
 ] as const;
+const submissionIdSchema = z.string().min(1);
+const identityPendingSchema = z
+  .union([z.literal(true), z.strictObject({ submissionId: submissionIdSchema })])
+  .optional();
 const autonomousSnapshotSchema = z
   .strictObject({
     nativeTurnRef: nativeTurnRefSchema,
+    submissionId: submissionIdSchema.optional(),
     checkpoint: nativeCheckpointRefSchema.optional(),
     input: z.array(textInputSchema),
     items: z.array(
@@ -514,7 +526,7 @@ export const harnessOutputSchema = z.custom<HarnessOutput>((value) => {
     if (event.type === "turn.completed")
       return (
         (event.ephemeral === undefined || event.ephemeral === true) &&
-        (event.identityPending === undefined || event.identityPending === true)
+        identityPendingSchema.safeParse(event.identityPending).success
       );
     return true;
   }

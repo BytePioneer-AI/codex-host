@@ -946,6 +946,15 @@ export function installCurrentRendererAdapter(): {
       if (!client.inspectCodexAccountUsage) throw new Error("Codex Account Usage is unavailable");
       return client.inspectCodexAccountUsage(input);
     },
+    consumeCodexResetCredit: (
+      input: Parameters<NonNullable<RendererModelClient["consumeCodexResetCredit"]>>[0],
+    ) => {
+      const client = settingsModelClient();
+      if (!client.consumeCodexResetCredit) {
+        throw new Error("Codex reset card redemption is unavailable");
+      }
+      return client.consumeCodexResetCredit(input);
+    },
     listHarnessAccountSources: () => {
       const client = settingsModelClient();
       if (!client.listHarnessAccountSources) {
@@ -976,6 +985,16 @@ export function installCurrentRendererAdapter(): {
       const client = settingsModelClient();
       if (!client.credentialImports) throw new Error("Credential imports are unavailable");
       return client.credentialImports(request, targetHarnessId);
+    },
+    harnessAuth: (params: Parameters<NonNullable<RendererModelClient["harnessAuth"]>>[0]) => {
+      const client = settingsModelClient();
+      if (!client.harnessAuth) throw new Error("Harness authentication is unavailable");
+      return client.harnessAuth(params);
+    },
+    installation: (input: Parameters<NonNullable<RendererModelClient["installation"]>>[0]) => {
+      const client = settingsModelClient();
+      if (!client.installation) throw new Error("Harness installation is unavailable");
+      return client.installation(input);
     },
     listCodexAccounts: () => settingsModelClient().listCodexAccounts(),
     refreshCodexAccounts: () => {

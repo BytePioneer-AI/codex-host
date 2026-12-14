@@ -113,6 +113,7 @@ export class OfficialRuntimeOwner {
   readonly #clients = new Set<Client>();
   readonly #roleStores = new Set<PendingRoleStore>();
   readonly #turnCompletedListeners = new Set<(threadId: string, turn: JsonObject) => void>();
+  readonly #clientRequestSentListeners = new Set<(method: string, params: JsonObject) => void>();
   /** Observed active official Turns per Thread, keyed by Turn ID -> live observer clients. */
   readonly #activeTurns = new Map<string, Map<string | null, Set<Client>>>();
   readonly #executionHosts = new WeakMap<Set<Client>, string>();
@@ -163,6 +164,11 @@ export class OfficialRuntimeOwner {
   onTurnCompleted(listener: (threadId: string, turn: JsonObject) => void): () => void {
     this.#turnCompletedListeners.add(listener);
     return () => this.#turnCompletedListeners.delete(listener);
+  }
+
+  onClientRequestSent(listener: (method: string, params: JsonObject) => void): () => void {
+    this.#clientRequestSentListeners.add(listener);
+    return () => this.#clientRequestSentListeners.delete(listener);
   }
 
   hasPendingTurnStart(threadId: string): boolean {
@@ -587,6 +593,7 @@ export class OfficialRuntimeOwner {
           finish,
         });
       }
+      for (const listener of this.#clientRequestSentListeners) listener(method, params);
       await runtime.send(value);
       if (!pendingKey) finish();
     } catch (error) {
@@ -713,8 +720,10 @@ export class OfficialRuntimeOwner {
         client.threads.delete(value.params.threadId);
         this.#threadModelSettings.delete(value.params.threadId);
       }
-      if (value.method === "thread/settings/updated" && object(value.params.threadSettings))
+      if (value.method === "thread/settings/updated" && object(value.params.threadSettings)) {
         this.#rememberModelSettings(value.params.threadId, value.params.threadSettings);
+        this.#clearStaleResumeReasoningEffort(value.params.threadId);
+      }
     }
     if (value.method === "serverRequest/resolved" && object(value.params)) {
       const nativeId = value.params.requestId;
@@ -1060,6 +1069,21 @@ export class OfficialRuntimeOwner {
     else if (effort === undefined && sameModel && previous?.effort !== undefined)
       confirmed.effort = previous.effort;
     this.#threadModelSettings.set(threadId, confirmed);
+  }
+
+  #clearStaleResumeReasoningEffort(threadId: string): void {
+    for (const attached of this.#clients) {
+      const subscription = attached.threads.get(threadId);
+      if (!subscription || !object(subscription.params.config)) continue;
+      if (!Object.hasOwn(subscription.params.config, "model_reasoning_effort")) continue;
+      const nextConfig: JsonObject = { ...subscription.params.config };
+      delete nextConfig.model_reasoning_effort;
+      if (Object.keys(nextConfig).length > 0) {
+        subscription.params.config = nextConfig;
+      } else {
+        delete subscription.params.config;
+      }
+    }
   }
 
   #forkParams(params: JsonObject): JsonObject {

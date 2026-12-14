@@ -598,6 +598,107 @@ async function legacyCreateRemoteThread(
     await peerHost.request("thread/name/set", { threadId, name: title }).catch(() => undefined);
   }
 
+  if (harnessId === "codex" && thinkingOptionId !== undefined) {
+    const archiveAndFail = async (reason: string): Promise<never> => {
+      let archived = false;
+      try {
+        await peerHost.request("thread/archive", { threadId });
+        archived = true;
+      } catch {
+        archived = false;
+      }
+      throw new BridgeError(
+        "DELEGATION_FAILED",
+        archived
+          ? `Created Thread '${threadId}' on remote peer "${client.record.name}", but ${reason}; the Thread was archived.`
+          : `Created Thread '${threadId}' on remote peer "${client.record.name}", but ${reason} and cleanup could not be confirmed; archive or remove it on that Host.`,
+        archived
+          ? { createdThreadId: threadId, archived: true }
+          : { createdThreadId: threadId, cleanupUnconfirmed: true },
+      );
+    };
+
+    const isNoRolloutError = (error: unknown): boolean =>
+      sanitizeBridgeMessage(error, "").toLowerCase().includes("no rollout found");
+
+    let selectedEffort: string | undefined;
+    let selectUnsupported = false;
+    let missingRolloutWithoutTitle = false;
+    try {
+      const selected = await peerHost.request("codexhost/thread/thinking/select", {
+        threadId,
+        thinkingOptionId,
+      });
+      if (isPlainRecord(selected)) {
+        selectedEffort = parseOptionalString(selected.effectiveThinkingOptionId);
+      }
+    } catch (error) {
+      if (isUnsupportedRpcError(error)) {
+        selectUnsupported = true;
+      } else if (!title && isNoRolloutError(error)) {
+        missingRolloutWithoutTitle = true;
+      } else {
+        await archiveAndFail(
+          `could not persist Thinking option '${thinkingOptionId}' (${sanitizeBridgeMessage(error, "thinking select failed")})`,
+        );
+      }
+    }
+
+    if (missingRolloutWithoutTitle) {
+      if (
+        isPlainRecord(startedRaw) &&
+        Object.hasOwn(startedRaw, "reasoningEffort") &&
+        parseOptionalString(startedRaw.reasoningEffort) !== thinkingOptionId
+      ) {
+        await archiveAndFail(
+          `Codex did not confirm Thinking option '${thinkingOptionId}' on the new Thread`,
+        );
+      }
+    } else {
+      let confirmedRaw: unknown;
+      let resumeUnsupported = false;
+      try {
+        confirmedRaw = await peerHost.request("thread/resume", { threadId, excludeTurns: true });
+      } catch (error) {
+        if (isUnsupportedRpcError(error)) {
+          resumeUnsupported = true;
+        } else {
+          await archiveAndFail(
+            `could not verify persisted Thinking option '${thinkingOptionId}' (${sanitizeBridgeMessage(error, "resume failed")})`,
+          );
+        }
+      }
+      if (!resumeUnsupported) {
+        const confirmedThread =
+          isPlainRecord(confirmedRaw) && isPlainRecord(confirmedRaw.thread)
+            ? confirmedRaw.thread
+            : undefined;
+        const confirmedEffort = isPlainRecord(confirmedRaw)
+          ? parseOptionalString(confirmedRaw.reasoningEffort)
+          : undefined;
+        if (confirmedThread?.id !== threadId || confirmedEffort !== thinkingOptionId) {
+          await archiveAndFail(
+            `Codex did not confirm persisted Thinking option '${thinkingOptionId}' on the new Thread`,
+          );
+        }
+      } else if (selectUnsupported) {
+        if (
+          isPlainRecord(startedRaw) &&
+          Object.hasOwn(startedRaw, "reasoningEffort") &&
+          parseOptionalString(startedRaw.reasoningEffort) !== thinkingOptionId
+        ) {
+          await archiveAndFail(
+            `Codex did not confirm Thinking option '${thinkingOptionId}' on the new Thread`,
+          );
+        }
+      } else if (selectedEffort !== thinkingOptionId) {
+        await archiveAndFail(
+          `Codex did not confirm Thinking option '${thinkingOptionId}' on the new Thread`,
+        );
+      }
+    }
+  }
+
   const roleSnapshot = role
     ? {
         slug: role.slug,

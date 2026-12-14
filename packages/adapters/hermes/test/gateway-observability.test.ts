@@ -176,7 +176,7 @@ describe("Hermes native Usage refresh", () => {
     await pause();
     f.state.usage = { input: 8, context_used: 9, context_max: 100 };
     await f.session.refreshUsage();
-    f.emit("session.usage", { usage: { context_used: 4, cache_hit_pct: 25 } });
+    f.emit("session.usage", { usage: { context_used: 4, context_max: 100, cache_hit_pct: 25 } });
     await f.session.close();
     const outputs = await collectAll(f.session.outputs);
     expect(
@@ -211,15 +211,18 @@ describe("Hermes native Usage refresh", () => {
     f.state.usage = pending.promise;
     const first = f.session.refreshUsage();
     expect(f.session.refreshUsage()).toBe(first);
-    f.emit("session.usage", { usage: { input: 20, context_used: 15 } });
-    pending.resolve({ input: 2, context_used: 99 });
+    f.emit("session.usage", { usage: { input: 20, context_used: 15, context_max: 100 } });
+    pending.resolve({ input: 2, context_used: 99, context_max: 100 });
     await first;
     expect(f.request.mock.calls.filter(([method]) => method === "session.usage")).toHaveLength(1);
     await f.session.close();
     const outputs = await collectAll(f.session.outputs);
     expect(outputs).toMatchObject([
       {
-        event: { type: "session.usage.changed", usage: { inputTokens: 20, contextUsedTokens: 15 } },
+        event: {
+          type: "session.usage.changed",
+          usage: { inputTokens: 20, contextUsedTokens: 15, contextWindowTokens: 100 },
+        },
       },
     ]);
   });

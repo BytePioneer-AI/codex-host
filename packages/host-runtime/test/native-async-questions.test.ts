@@ -2,7 +2,10 @@ import { expect, it, vi } from "vitest";
 import type { JsonObject } from "@codexhost/protocol-core";
 import { ClientChannelEvents } from "../src/client-channel-events.js";
 import { NativeClientChannel, type NativeClientReply } from "../src/native-client-channel.js";
-import { NativeAsyncQuestions } from "../src/native-async-questions.js";
+import {
+  NativeAsyncQuestions,
+  type NativeAsyncHistoryOptions,
+} from "../src/native-async-questions.js";
 
 const threadId = "native-thread";
 function defined<T>(value: T | undefined): T {
@@ -352,3 +355,294 @@ it("ignores ordinary or malformed messages and invalidates IDs after a Host rese
   observe(question);
   expect(channel.interactions(threadId)[0]?.requestId).not.toBe(pending.requestId);
 });
+
+const windowPage = (last: JsonObject, count = 5): JsonObject[] => [
+  ...Array.from({ length: count - 1 }, (_, index) => ({
+    id: `window-turn-${index}`,
+    status: "completed",
+    items: [],
+  })),
+  last,
+];
+const activeWindow = (): JsonObject[] =>
+  windowPage({ id: "window-last", status: "inProgress", items: [] });
+const asyncAnswer = { answers: { [questionId()]: { answers: ["Keep"] } } };
+const observeIn = (owner: NativeAsyncQuestions, turn: string, item: JsonObject) =>
+  owner.observe("item/completed", { threadId, turnId: turn, item });
+
+function ownerFixture() {
+  const owner = new NativeAsyncQuestions();
+  const request = vi.fn(async (method: string, params: JsonObject): Promise<NativeClientReply> => {
+    if (method === "thread/turns/list") return { result: { data: activeWindow() } };
+    if (method === "turn/steer") return { result: { turnId: params.expectedTurnId ?? null } };
+    return { result: { turn: { id: "started-turn", status: "inProgress" } } };
+  });
+  return { owner, request };
+}
+
+it.each([
+  { name: "a full window of Turn IDs", turns: 5, removed: 1, dropId: false },
+  { name: "a partial page", turns: 4, removed: 0, dropId: false },
+  { name: "a full-length page whose last Turn has no ID", turns: 5, removed: 0, dropId: true },
+])("expires questions outside the newest window only for $name", ({ turns, removed, dropId }) => {
+  const owner = new NativeAsyncQuestions();
+  observeIn(owner, "older-turn", structuredClone(question));
+  const last: JsonObject = dropId
+    ? { status: "completed", items: [] }
+    : { id: "window-last", status: "completed", items: [] };
+  expect(owner.captureHistory(threadId)(windowPage(last, turns), { newestWindow: true })).toEqual({
+    applied: true,
+    removed,
+  });
+  expect(owner.pending(threadId, "delegate:")).toHaveLength(removed === 1 ? 0 : 1);
+});
+
+it("expires only Turns the delegation history proves sit before the newest window", () => {
+  const owner = new NativeAsyncQuestions();
+  observeIn(owner, "evicted-turn", structuredClone(question));
+  observeIn(owner, "running-turn", { ...structuredClone(question), id: "running-call" });
+  observeIn(owner, "window-last", { ...structuredClone(question), id: "window-call" });
+  // A duplicate ID the window still lists is not an eviction: the window wins.
+  const evictedTurnIds = new Set(["evicted-turn", "window-last"]);
+  const history = owner.captureHistory(threadId)(
+    windowPage({ id: "window-last", status: "completed", items: [] }),
+    { evictedTurnIds },
+  );
+  expect(history).toEqual({ applied: true, removed: 1 });
+  expect(owner.pending(threadId, "delegate:").map(({ question: item }) => item.id)).toEqual([
+    JSON.stringify(["request_user_input_async", "running-call", 0]),
+    JSON.stringify(["request_user_input_async", "window-call", 0]),
+  ]);
+});
+
+it("keeps a question observed live while the history read it races with", () => {
+  const owner = new NativeAsyncQuestions();
+  observeIn(owner, "older-turn", structuredClone(question));
+  const apply = owner.captureHistory(threadId);
+  observeIn(owner, "fresh-turn", { ...structuredClone(question), id: "fresh-call" });
+  // The window expires the older question but not the one that arrived mid-read.
+  expect(
+    apply(windowPage({ id: "window-last", status: "completed", items: [] }), {
+      newestWindow: true,
+    }),
+  ).toEqual({ applied: true, removed: 1 });
+  expect(owner.pending(threadId, "delegate:").map(({ question: item }) => item.id)).toEqual([
+    JSON.stringify(["request_user_input_async", "fresh-call", 0]),
+  ]);
+});
+
+it("does not treat a history replay as a live observation", () => {
+  const owner = new NativeAsyncQuestions();
+  const replayed = [{ id: "older-turn", status: "completed", items: [structuredClone(question)] }];
+  expect(owner.captureHistory(threadId)(replayed)).toEqual({ applied: true, removed: 0 });
+  expect(owner.pending(threadId, "delegate:")).toHaveLength(1);
+  // No live observation ever stamped it, so a later full window still expires it.
+  const newest = windowPage({ id: "window-last", status: "completed", items: [] });
+  expect(owner.captureHistory(threadId)(newest, { newestWindow: true })).toEqual({
+    applied: true,
+    removed: 1,
+  });
+  expect(owner.pending(threadId, "delegate:")).toEqual([]);
+});
+
+it("drops a late history read that a newer one already superseded", () => {
+  const owner = new NativeAsyncQuestions();
+  observeIn(owner, "older-turn", structuredClone(question));
+  const newest = windowPage({ id: "window-last", status: "completed", items: [] });
+  // The late page still carries the question: replaying it would resurrect the expired item.
+  const stale = windowPage({
+    id: "older-turn",
+    status: "completed",
+    items: [structuredClone(question)],
+  });
+  const early = owner.captureHistory(threadId);
+  const late = owner.captureHistory(threadId);
+  expect(late(newest, { newestWindow: true, updatedAt: 200 })).toEqual({
+    applied: true,
+    removed: 1,
+  });
+  expect(early(stale, { newestWindow: true, updatedAt: 100 })).toEqual({
+    applied: false,
+    reason: "superseded",
+    removed: 0,
+  });
+  // The stale page neither resurrects the expired question nor rolls the sync stamp back.
+  expect(owner.pending(threadId, "delegate:")).toEqual([]);
+  expect(owner.hasFreshHistorySync(threadId, 60_000, 200)).toBe(true);
+  expect(owner.hasFreshHistorySync(threadId, 60_000, 100)).toBe(false);
+});
+
+it("retries once and delivers when a concurrent read wins the reconcile", async () => {
+  const { owner, request } = ownerFixture();
+  observeIn(owner, "window-last", structuredClone(question));
+  const asked = defined(owner.pending(threadId, "delegate:")[0]);
+  const original = defined(request.getMockImplementation());
+  let racing = true;
+  request.mockImplementation(async (method, params) => {
+    if (method === "thread/turns/list" && racing) {
+      racing = false;
+      owner.captureHistory(threadId)(activeWindow(), { newestWindow: true });
+    }
+    return original(method, params);
+  });
+  await expect(
+    owner.respond(asked.requestId, threadId, asyncAnswer, "delegate:", request),
+  ).resolves.toBe(true);
+  expect(request.mock.calls.filter(([method]) => method === "turn/steer")).toHaveLength(1);
+  expect(owner.pending(threadId, "delegate:")).toEqual([]);
+});
+
+it("refuses retryably instead of dropping an answer every concurrent read wins", async () => {
+  const { owner, request } = ownerFixture();
+  observeIn(owner, "window-last", structuredClone(question));
+  const asked = defined(owner.pending(threadId, "delegate:")[0]);
+  const original = defined(request.getMockImplementation());
+  request.mockImplementation(async (method, params) => {
+    if (method === "thread/turns/list")
+      owner.captureHistory(threadId)(activeWindow(), { newestWindow: true });
+    return original(method, params);
+  });
+  await expect(
+    owner.respond(asked.requestId, threadId, asyncAnswer, "delegate:", request),
+  ).rejects.toMatchObject({ code: -32078 });
+  expect(request.mock.calls.some(([method]) => method === "turn/steer")).toBe(false);
+  expect(owner.pending(threadId, "delegate:")).toHaveLength(1);
+  // No claim leaked from the refusals, so a clean retry still delivers.
+  request.mockImplementation(original);
+  await expect(
+    owner.respond(asked.requestId, threadId, asyncAnswer, "delegate:", request),
+  ).resolves.toBe(true);
+});
+
+it("returns false without delivering when a concurrent read expires the question", async () => {
+  const { owner, request } = ownerFixture();
+  observeIn(owner, "window-last", structuredClone(question));
+  const asked = defined(owner.pending(threadId, "delegate:")[0]);
+  const original = defined(request.getMockImplementation());
+  request.mockImplementation(async (method, params) => {
+    if (method === "thread/turns/list") {
+      // A newer read returns a window that no longer lists this question's Turn.
+      const movedOn = windowPage({ id: "other-last", status: "completed", items: [] });
+      owner.captureHistory(threadId)(movedOn, { newestWindow: true });
+    }
+    return original(method, params);
+  });
+  await expect(
+    owner.respond(asked.requestId, threadId, asyncAnswer, "delegate:", request),
+  ).resolves.toBe(false);
+  expect(
+    request.mock.calls.filter(([method]) => method === "turn/steer" || method === "turn/start"),
+  ).toEqual([]);
+  expect(owner.pending(threadId, "delegate:")).toEqual([]);
+});
+
+it("keeps an in-flight answer alive when a full window read lands mid-delivery", async () => {
+  const { owner, request } = ownerFixture();
+  observeIn(owner, "window-last", structuredClone(question));
+  const asked = defined(owner.pending(threadId, "delegate:")[0]);
+  const original = defined(request.getMockImplementation());
+  const delivering = Promise.withResolvers<void>();
+  request.mockImplementation(async (method, params) => {
+    if (method === "turn/steer") await delivering.promise;
+    return original(method, params);
+  });
+  const answering = owner.respond(asked.requestId, threadId, asyncAnswer, "delegate:", request);
+  await vi.waitFor(() =>
+    expect(request.mock.calls.some(([method]) => method === "turn/steer")).toBe(true),
+  );
+  // The claim is unconfirmed, so a window that no longer lists its Turn cannot withdraw it.
+  expect(
+    owner.captureHistory(threadId)(
+      windowPage({ id: "other-last", status: "inProgress", items: [] }),
+      { newestWindow: true },
+    ),
+  ).toEqual({ applied: true, removed: 0 });
+  delivering.resolve();
+  await expect(answering).resolves.toBe(true);
+  expect(owner.pending(threadId, "delegate:")).toEqual([]);
+});
+
+it("keeps a question a revert restored to pending past the newest window", () => {
+  const owner = new NativeAsyncQuestions();
+  observeIn(owner, "turn-1", structuredClone(question));
+  observeIn(owner, "turn-8", reply());
+  expect(owner.pending(threadId, "delegate:")).toEqual([]);
+  expect(owner.revertLastTurn(threadId, "turn-8")).toBe(true);
+  expect(owner.pending(threadId, "delegate:")).toHaveLength(1);
+  // The revert restored it, so the immediate post-revert Five-Turn window keeps it pending.
+  const newest = windowPage({ id: "window-last", status: "completed", items: [] });
+  expect(owner.captureHistory(threadId)(newest, { newestWindow: true })).toEqual({
+    applied: true,
+    removed: 0,
+  });
+  expect(owner.pending(threadId, "delegate:")).toHaveLength(1);
+  // Answering it again and reverting again restores the same protection.
+  observeIn(owner, "turn-9", reply());
+  expect(owner.pending(threadId, "delegate:")).toEqual([]);
+  expect(owner.revertLastTurn(threadId, "turn-9")).toBe(true);
+  expect(owner.pending(threadId, "delegate:")).toHaveLength(1);
+});
+
+it("expires a reopened question once its own Turn slides out of the newest window", () => {
+  const owner = new NativeAsyncQuestions();
+  observeIn(owner, "turn-6", structuredClone(question));
+  observeIn(owner, "turn-7", reply());
+  expect(owner.pending(threadId, "delegate:")).toEqual([]);
+  expect(owner.revertLastTurn(threadId, "turn-7")).toBe(true);
+  // The window after revert still lists turn-6, so the question returns to ordinary window rules.
+  const sync = (ids: string[], options?: NativeAsyncHistoryOptions) =>
+    owner.captureHistory(threadId)(
+      ids.map((id) => ({ id, status: "completed", items: [] })),
+      options,
+    );
+  expect(sync(["turn-6", "turn-5", "turn-4", "turn-3", "turn-2"], { newestWindow: true })).toEqual({
+    applied: true,
+    removed: 0,
+  });
+  expect(owner.pending(threadId, "delegate:")).toHaveLength(1);
+  // Five newer Turns push turn-6 out, so the reopened question expires like any other.
+  expect(
+    sync(["turn-12", "turn-11", "turn-10", "turn-9", "turn-8"], { newestWindow: true }),
+  ).toEqual({
+    applied: true,
+    removed: 1,
+  });
+  expect(owner.pending(threadId, "delegate:")).toEqual([]);
+});
+
+it.each(["newestWindow", "evictedTurnIds"])(
+  "keeps a reopened out-of-window question until the reopening window is pushed out (%s)",
+  (mode) => {
+    const owner = new NativeAsyncQuestions();
+    observeIn(owner, "turn-1", structuredClone(question));
+    observeIn(owner, "turn-8", reply());
+    expect(owner.pending(threadId, "delegate:")).toEqual([]);
+    expect(owner.revertLastTurn(threadId, "turn-8")).toBe(true);
+    expect(owner.pending(threadId, "delegate:")).toHaveLength(1);
+    const sync = (ids: string[]) => {
+      const window = ids.map((id) => ({ id, status: "completed", items: [] }));
+      const inWindow = new Set(ids);
+      // Delegation lists every surviving Turn before the newest window as provably evicted.
+      const evictedTurnIds = new Set(
+        ["turn-1", "turn-2", "turn-3", "turn-4", "turn-5", "turn-6", "turn-7"].filter(
+          (id) => !inWindow.has(id),
+        ),
+      );
+      return owner.captureHistory(threadId)(
+        window,
+        mode === "newestWindow" ? { newestWindow: true } : { evictedTurnIds },
+      );
+    };
+    // The window at the moment of the revert does not list turn-1, but keeps the question.
+    expect(sync(["turn-7", "turn-6", "turn-5", "turn-4", "turn-3"])).toMatchObject({ removed: 0 });
+    expect(owner.pending(threadId, "delegate:")).toHaveLength(1);
+    // A single newer Turn still leaves that whole window reachable.
+    expect(sync(["turn-9", "turn-7", "turn-6", "turn-5", "turn-4"])).toMatchObject({ removed: 0 });
+    expect(owner.pending(threadId, "delegate:")).toHaveLength(1);
+    // Five newer Turns push the reopening window out, so the grace ends with it.
+    expect(sync(["turn-13", "turn-12", "turn-11", "turn-10", "turn-9"])).toMatchObject({
+      removed: 1,
+    });
+    expect(owner.pending(threadId, "delegate:")).toEqual([]);
+  },
+);

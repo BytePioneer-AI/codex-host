@@ -1,0 +1,829 @@
+import assert from "node:assert/strict";
+import { tmpdir } from "node:os";
+import { it } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import {
+  RELATED_THREADS_CHANGED_EVENT,
+  RELATED_THREADS_FOLLOW_METHOD,
+  RELATED_THREADS_HOST_READ_METHOD,
+  RELATED_THREADS_SIDE_CHAT_CREATE_METHOD,
+  RELATED_THREADS_SIDE_CHAT_INTERRUPT_METHOD,
+  RELATED_THREADS_SIDE_CHAT_SEND_METHOD,
+  type RelatedSideChatCreateResponse,
+  type RelatedSideChatInterruptResponse,
+  type RelatedSideChatSendResponse,
+  type RelatedThreadFollowFrame,
+} from "@codexhost/shared-contracts";
+import type { HostClientUpdate } from "@codexhost/desktop-control";
+import type { ChHostClient } from "../src/ch-host-client.ts";
+import type { ChThread, ChTurn } from "../src/ch-thread-view.ts";
+import { RelatedThreadsService } from "../src/related-threads.ts";
+import {
+  buildParentSideChatContext,
+  composeSideChatPrompt,
+} from "../src/related-threads-side-chat.ts";
+import {
+  RpcError,
+  RpcRegistry,
+  StreamRegistry,
+  type StreamHandler,
+  type StreamSink,
+} from "../src/transport.ts";
+
+async function callRpc<T>(
+  rpc: RpcRegistry,
+  method: string,
+  args: Record<string, unknown>,
+): Promise<T> {
+  const result = await rpc.dispatch(method, { args });
+  if (!result.ok) {
+    throw new RpcError(result.error.code, result.error.message, result.error.details);
+  }
+  return result.value as T;
+}
+
+interface MockThread extends ChThread {
+  owner: "codex" | "external";
+  harnessId?: string;
+}
+
+class CapturingStreams extends StreamRegistry {
+  readonly handlers = new Map<string, StreamHandler>();
+  override register(name: string, handler: StreamHandler): void {
+    super.register(name, handler);
+    this.handlers.set(name, handler);
+  }
+}
+
+function makeSink() {
+  const frames: RelatedThreadFollowFrame[] = [];
+  const onCloseListeners: Array<() => void> = [];
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    for (const fn of onCloseListeners) fn();
+  };
+  const sink: StreamSink = {
+    id: "sink-side-chat",
+    get closed() {
+      return closed;
+    },
+    push(value) {
+      if (!closed) frames.push(value as RelatedThreadFollowFrame);
+    },
+    end() {
+      close();
+    },
+    fail() {
+      close();
+    },
+    onClose(fn) {
+      onCloseListeners.push(fn);
+    },
+  };
+  return { sink, frames, close };
+}
+
+async function waitUntil(check: () => boolean, timeoutMs = 2_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error("Timed out waiting for condition");
+    await delay(10);
+  }
+}
+
+function createInteractiveMockHost(options?: {
+  externalForkUnsupported?: boolean;
+  rejectInjectItems?: boolean;
+  rejectModelSelect?: boolean;
+}) {
+  const threads = new Map<string, MockThread>();
+  const requests: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const listeners = new Set<(event: HostClientUpdate) => void>();
+  let seq = 0;
+
+  const emit = (event: HostClientUpdate) => {
+    for (const listener of listeners) listener(event);
+  };
+
+  const add = (id: string, overrides: Partial<MockThread> = {}): MockThread => {
+    const owner = overrides.owner ?? "codex";
+    const row: MockThread = {
+      id,
+      cwd: tmpdir(),
+      modelProvider: owner === "external" ? "codexhost" : "openai",
+      name: overrides.name ?? `Thread ${id}`,
+      preview: overrides.preview ?? `Preview ${id}`,
+      createdAt: 1_700_000_000,
+      updatedAt: 1_700_000_100,
+      recencyAt: 1_700_000_100,
+      status: { type: "idle" },
+      historyMode: "paginated",
+      archived: false,
+      turns: [],
+      owner,
+      ...(owner === "external" ? { harnessId: overrides.harnessId ?? "claude" } : {}),
+      ...overrides,
+    };
+    threads.set(id, row);
+    return row;
+  };
+
+  const host: ChHostClient = {
+    async request<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+      requests.push({ method, params });
+
+      if (method === "codexhost/thread/ownership/list") {
+        const ids = (params.threadIds as string[] | undefined) ?? [];
+        return {
+          threads: ids
+            .map((id) => threads.get(id))
+            .filter((row): row is MockThread => row !== undefined)
+            .map((row) =>
+              row.owner === "external"
+                ? {
+                    threadId: row.id,
+                    owner: "external",
+                    harnessId: row.harnessId ?? "claude",
+                  }
+                : { threadId: row.id, owner: "codex" },
+            ),
+        } as T;
+      }
+
+      if (method === "thread/read") {
+        const row = threads.get(String(params.threadId));
+        if (!row) throw new RpcError("host/rejected", "Thread not found");
+        return {
+          thread: params.includeTurns ? row : { ...row, turns: [] },
+        } as T;
+      }
+
+      if (method === "thread/turns/list") {
+        const row = threads.get(String(params.threadId));
+        if (!row) throw new RpcError("host/rejected", "Thread not found");
+        const desc = [...(row.turns ?? [])].reverse();
+        const limit = typeof params.limit === "number" ? params.limit : 10;
+        return { data: desc.slice(0, limit), nextCursor: null } as T;
+      }
+
+      if (method === RELATED_THREADS_HOST_READ_METHOD) {
+        const child = threads.get(String(params.childId));
+        const mode = String(params.mode);
+        if (mode === "verifyExternalRelation") {
+          const verified =
+            child?.owner === "external" &&
+            child.ephemeral !== true &&
+            (params.kind === "sidechat"
+              ? child.attachedToThreadId === params.parentId
+              : child.parentThreadId === params.parentId);
+          return {
+            mode,
+            owner: child?.owner ?? "codex",
+            verified,
+            ...(child?.harnessId ? { harnessId: child.harnessId } : {}),
+            ...(params.kind === "sidechat" ? { inheritedBoundaryKnown: true } : {}),
+          } as T;
+        }
+        return {
+          mode: "readHistory",
+          owner: "external",
+          bodyAvailable: true,
+          data: [...(child?.turns ?? [])].reverse(),
+          nextCursor: null,
+        } as T;
+      }
+
+      if (method === "thread/fork") {
+        const source = threads.get(String(params.threadId));
+        if (!source) throw new RpcError("host/rejected", "Parent not found");
+        if (source.owner === "external" && options?.externalForkUnsupported) {
+          throw new RpcError("host/rejected", "External Harness does not support fork", {
+            hostCode: -32076,
+          });
+        }
+        const childId = `side-${String(++seq)}`;
+        const derived = add(childId, {
+          owner: source.owner,
+          ...(source.harnessId ? { harnessId: source.harnessId } : {}),
+          attachedToThreadId: params.attachToSource === true ? source.id : undefined,
+          model: typeof params.model === "string" ? params.model : source.model,
+          turns: [],
+        });
+        return { thread: derived } as T;
+      }
+
+      if (method === "thread/start") {
+        const modelStr = String(params.model ?? "");
+        const isPlugin = modelStr.startsWith("codexhost/plugin-v1@");
+        const childId = `side-ext-${String(++seq)}`;
+        let harnessId = "claude";
+        if (isPlugin) {
+          const hex = modelStr.slice("codexhost/plugin-v1@".length);
+          const parsed = JSON.parse(Buffer.from(hex, "hex").toString("utf8")) as {
+            harnessId?: string;
+            model?: { id?: string };
+          };
+          harnessId = parsed.harnessId ?? "claude";
+          const created = add(childId, {
+            owner: "external",
+            harnessId,
+            ...(parsed.model?.id ? { model: parsed.model.id } : {}),
+            ...(typeof params.attachedToThreadId === "string"
+              ? { attachedToThreadId: params.attachedToThreadId }
+              : {}),
+            turns: [],
+          });
+          return { thread: created } as T;
+        }
+        const created = add(childId, { owner: "codex", turns: [] });
+        return { thread: created } as T;
+      }
+
+      if (method === "codexhost/thread/model/select") {
+        if (options?.rejectModelSelect) {
+          throw new RpcError("host/rejected", "Model selection failed after fork");
+        }
+        const row = threads.get(String(params.threadId));
+        const model = params.model as { id?: string } | undefined;
+        if (row && model?.id) row.model = model.id;
+        return {} as T;
+      }
+
+      if (method === "thread/delete") {
+        threads.delete(String(params.threadId));
+        return {} as T;
+      }
+
+      if (method === "thread/inject_items") {
+        if (options?.rejectInjectItems) {
+          throw new RpcError("host/rejected", "Method not found", { hostCode: -32601 });
+        }
+        return {} as T;
+      }
+
+      if (method === "codexhost/thread/thinking/select") {
+        return {} as T;
+      }
+
+      if (method === "turn/start") {
+        const row = threads.get(String(params.threadId));
+        if (!row) throw new RpcError("host/rejected", "Thread not found");
+        const turnId = `turn-${String(++seq)}`;
+        const input = (params.input as Array<{ text?: string }>) ?? [];
+        const text = input.map((part) => part.text ?? "").join("\n");
+        const turn: ChTurn = {
+          id: turnId,
+          status: "inProgress",
+          items: [
+            {
+              id: `item-u-${turnId}`,
+              type: "userMessage",
+              content: [{ type: "text", text }],
+            },
+          ],
+        };
+        row.turns = [...(row.turns ?? []), turn];
+        row.status = { type: "active" };
+        emit({ type: "changed", threadId: row.id, method: "turn/started" });
+        return { turn: { id: turnId } } as T;
+      }
+
+      if (method === "turn/interrupt") {
+        const row = threads.get(String(params.threadId));
+        if (row) {
+          row.status = { type: "interrupted" };
+          row.turns = (row.turns ?? []).map((turn) =>
+            turn.id === params.turnId ? { ...turn, status: "interrupted" } : turn,
+          );
+          emit({ type: "changed", threadId: row.id, method: "turn/completed" });
+        }
+        return {} as T;
+      }
+
+      throw new Error(`Unexpected RPC method: ${method}`);
+    },
+    async projects() {
+      return { projects: [], assignments: {}, projectless: [] };
+    },
+    async pins() {
+      return [];
+    },
+    close() {},
+    realtime: {
+      subscribe(listener) {
+        listeners.add(listener);
+        listener({ type: "hello", cursor: { epoch: "epoch-1", seq: 0 }, reset: false });
+        return () => listeners.delete(listener);
+      },
+      async followThread() {},
+      request() {
+        throw new Error("unused");
+      },
+      snapshot() {
+        throw new Error("unused");
+      },
+      respond() {
+        throw new Error("unused");
+      },
+    },
+  };
+
+  return { host, threads, requests, add, emit };
+}
+
+it("composeSideChatPrompt formats structured quotes cleanly before the question", () => {
+  const composed = composeSideChatPrompt("Why does this branch loop?", [
+    { text: "line 1\nline 2", source: "main.ts:10" },
+  ]);
+  assert.equal(composed, "> **main.ts:10**\n> line 1\n> line 2\n\nWhy does this branch loop?");
+});
+
+it("creates an attached Codex Side Chat with custom model, streams replies on send, and interrupts active turn", async () => {
+  const mock = createInteractiveMockHost();
+  mock.add("parent-codex", { owner: "codex", model: "gpt-5.4" });
+  const changedEvents: unknown[] = [];
+  const events = {
+    emit(event: string, payload?: unknown) {
+      if (event === RELATED_THREADS_CHANGED_EVENT) changedEvents.push(payload);
+    },
+  };
+
+  const rpc = new RpcRegistry();
+  const streams = new CapturingStreams();
+  const service = new RelatedThreadsService({ host: mock.host, events, debounceMs: 5 });
+  service.register(rpc, streams);
+
+  try {
+    const created = await callRpc<RelatedSideChatCreateResponse>(
+      rpc,
+      RELATED_THREADS_SIDE_CHAT_CREATE_METHOD,
+      {
+        hostId: "local",
+        parentId: "parent-codex",
+        harnessId: "codex",
+        model: "gpt-5.4-mini",
+        reasoningEffort: "low",
+      },
+    );
+
+    assert.equal(created.kind, "sidechat");
+    assert.equal(created.parentId, "parent-codex");
+    assert.equal(created.contextMode, "fork");
+    assert.equal(created.summary.model, "gpt-5.4-mini");
+
+    const forkCall = mock.requests.find((entry) => entry.method === "thread/fork");
+    assert.deepEqual(forkCall?.params, {
+      threadId: "parent-codex",
+      attachToSource: true,
+      excludeTurns: true,
+      model: "gpt-5.4-mini",
+      serviceTier: null,
+      config: { model_reasoning_effort: "low" },
+    });
+
+    const follow = makeSink();
+    const followHandler = streams.handlers.get(RELATED_THREADS_FOLLOW_METHOD)!;
+    await followHandler(
+      {
+        hostId: "local",
+        parentId: "parent-codex",
+        childId: created.childId,
+        kind: "sidechat",
+      },
+      follow.sink,
+    );
+    await waitUntil(() => follow.frames.some((frame) => frame.type === "snapshot"));
+
+    const sent = await callRpc<RelatedSideChatSendResponse>(
+      rpc,
+      RELATED_THREADS_SIDE_CHAT_SEND_METHOD,
+      {
+        hostId: "local",
+        parentId: "parent-codex",
+        childId: created.childId,
+        text: "Explain this diff",
+        quotes: [{ text: "const x = 1;" }],
+      },
+    );
+    assert.equal(sent.accepted, true);
+    assert.ok(sent.turnId);
+
+    await waitUntil(() =>
+      follow.frames.some(
+        (frame) =>
+          frame.type === "snapshot" &&
+          frame.turns.some((turn) => turn.id === sent.turnId && turn.status === "inProgress"),
+      ),
+    );
+
+    const interrupted = await callRpc<RelatedSideChatInterruptResponse>(
+      rpc,
+      RELATED_THREADS_SIDE_CHAT_INTERRUPT_METHOD,
+      {
+        hostId: "local",
+        parentId: "parent-codex",
+        childId: created.childId,
+      },
+    );
+    assert.equal(interrupted.accepted, true);
+
+    const interruptCall = mock.requests.find((entry) => entry.method === "turn/interrupt");
+    assert.deepEqual(interruptCall?.params, {
+      threadId: created.childId,
+      turnId: sent.turnId,
+    });
+
+    await waitUntil(() => changedEvents.length > 0);
+    follow.close();
+  } finally {
+    service.close();
+  }
+});
+
+it("degrades gracefully to a summary-seeded attached external Side Chat on cross-Harness or non-forkable external parents", async () => {
+  const mock = createInteractiveMockHost({ externalForkUnsupported: true });
+  mock.add("parent-ext", {
+    owner: "external",
+    harnessId: "pi",
+    turns: [
+      {
+        id: "t-1",
+        status: "completed",
+        items: [
+          { id: "u-1", type: "userMessage", content: [{ type: "text", text: "Fix build error" }] },
+          { id: "a-1", type: "agentMessage", text: "Updated tsconfig paths." },
+        ],
+      },
+    ],
+  });
+  mock.add("parent-codex", {
+    owner: "codex",
+    turns: [
+      {
+        id: "t-c1",
+        status: "completed",
+        items: [
+          { id: "u-c1", type: "userMessage", content: [{ type: "text", text: "Review PR" }] },
+          { id: "a-c1", type: "agentMessage", text: "Looks good overall." },
+        ],
+      },
+    ],
+  });
+
+  const rpc = new RpcRegistry();
+  const streams = new CapturingStreams();
+  const service = new RelatedThreadsService({ host: mock.host, debounceMs: 5 });
+  service.register(rpc, streams);
+
+  try {
+    const fallbackSame = await callRpc<RelatedSideChatCreateResponse>(
+      rpc,
+      RELATED_THREADS_SIDE_CHAT_CREATE_METHOD,
+      {
+        hostId: "local",
+        parentId: "parent-ext",
+        harnessId: "pi",
+        model: "pi-fast",
+      },
+    );
+    assert.equal(fallbackSame.contextMode, "summary");
+    assert.ok(fallbackSame.fallbackNotice);
+
+    const injected = mock.requests.filter((entry) => entry.method === "thread/inject_items");
+    assert.ok(injected.length >= 1);
+    const injectedJson = JSON.stringify(injected[0]?.params);
+    assert.match(injectedJson, /<side_chat_context>/u);
+    assert.match(injectedJson, /Fix build error/u);
+
+    const crossHarness = await callRpc<RelatedSideChatCreateResponse>(
+      rpc,
+      RELATED_THREADS_SIDE_CHAT_CREATE_METHOD,
+      {
+        hostId: "local",
+        parentId: "parent-codex",
+        harnessId: "claude",
+        model: "claude-haiku",
+      },
+    );
+    assert.equal(crossHarness.contextMode, "summary");
+    assert.equal(crossHarness.summary.harnessId, "claude");
+    assert.ok(crossHarness.fallbackNotice);
+
+    await assert.rejects(
+      () =>
+        callRpc(rpc, RELATED_THREADS_SIDE_CHAT_CREATE_METHOD, {
+          hostId: "local",
+          parentId: "parent-ext",
+          harnessId: "codex",
+        }),
+      (error: unknown) =>
+        error instanceof RpcError && error.code === "related-thread/cross-harness-unsupported",
+    );
+  } finally {
+    service.close();
+  }
+});
+
+it("strictly rejects sending or interrupting subagents, wrong parents, ordinary threads, or archived sidechats", async () => {
+  const mock = createInteractiveMockHost();
+  mock.add("parent-a", { owner: "codex" });
+  mock.add("parent-b", { owner: "codex" });
+  mock.add("ordinary-thread", { owner: "codex" });
+  mock.add("subagent-a", {
+    owner: "codex",
+    parentThreadId: "parent-a",
+    threadSource: "subAgentThreadSpawn",
+  });
+  mock.add("sidechat-b", {
+    owner: "codex",
+    attachedToThreadId: "parent-b",
+  });
+  mock.add("sidechat-archived", {
+    owner: "codex",
+    attachedToThreadId: "parent-a",
+    archived: true,
+  });
+
+  const rpc = new RpcRegistry();
+  const streams = new CapturingStreams();
+  const service = new RelatedThreadsService({ host: mock.host, debounceMs: 5 });
+  service.register(rpc, streams);
+
+  try {
+    await assert.rejects(
+      () =>
+        callRpc(rpc, RELATED_THREADS_SIDE_CHAT_SEND_METHOD, {
+          hostId: "local",
+          parentId: "parent-a",
+          childId: "subagent-a",
+          text: "Should not write to subagent",
+        }),
+      (error: unknown) =>
+        error instanceof RpcError && error.code === "related-thread/kind-mismatch",
+    );
+
+    await assert.rejects(
+      () =>
+        callRpc(rpc, RELATED_THREADS_SIDE_CHAT_INTERRUPT_METHOD, {
+          hostId: "local",
+          parentId: "parent-a",
+          childId: "subagent-a",
+        }),
+      (error: unknown) =>
+        error instanceof RpcError && error.code === "related-thread/kind-mismatch",
+    );
+
+    await assert.rejects(
+      () =>
+        callRpc(rpc, RELATED_THREADS_SIDE_CHAT_SEND_METHOD, {
+          hostId: "local",
+          parentId: "parent-a",
+          childId: "sidechat-b",
+          text: "Wrong parent",
+        }),
+      (error: unknown) =>
+        error instanceof RpcError && error.code === "related-thread/relation-mismatch",
+    );
+
+    await assert.rejects(
+      () =>
+        callRpc(rpc, RELATED_THREADS_SIDE_CHAT_SEND_METHOD, {
+          hostId: "local",
+          parentId: "parent-a",
+          childId: "ordinary-thread",
+          text: "Not a sidechat",
+        }),
+      (error: unknown) =>
+        error instanceof RpcError && error.code === "related-thread/relation-mismatch",
+    );
+
+    await assert.rejects(
+      () =>
+        callRpc(rpc, RELATED_THREADS_SIDE_CHAT_SEND_METHOD, {
+          hostId: "local",
+          parentId: "parent-a",
+          childId: "sidechat-archived",
+          text: "Archived sidechat",
+        }),
+      (error: unknown) => error instanceof RpcError && error.code === "related-thread/archived",
+    );
+
+    assert.equal(
+      mock.requests.some(
+        (entry) => entry.method === "turn/start" || entry.method === "turn/interrupt",
+      ),
+      false,
+    );
+  } finally {
+    service.close();
+  }
+});
+
+it("does not report contextMode 'summary' when thread/inject_items fails", async () => {
+  const mock = createInteractiveMockHost({ rejectInjectItems: true });
+  mock.add("parent-codex", {
+    owner: "codex",
+    turns: [
+      {
+        id: "t-1",
+        status: "completed",
+        items: [
+          { id: "u-1", type: "userMessage", content: [{ type: "text", text: "Fix issue" }] },
+          { id: "a-1", type: "agentMessage", text: "Done." },
+        ],
+      },
+    ],
+  });
+
+  const rpc = new RpcRegistry();
+  const streams = new CapturingStreams();
+  const service = new RelatedThreadsService({ host: mock.host, debounceMs: 5 });
+  service.register(rpc, streams);
+
+  try {
+    const created = await callRpc<RelatedSideChatCreateResponse>(
+      rpc,
+      RELATED_THREADS_SIDE_CHAT_CREATE_METHOD,
+      {
+        hostId: "local",
+        parentId: "parent-codex",
+        harnessId: "claude",
+        model: "claude-haiku",
+      },
+    );
+    assert.equal(created.contextMode, "empty");
+    assert.match(created.fallbackNotice ?? "", /context injection failed/i);
+  } finally {
+    service.close();
+  }
+});
+
+it("buildParentSideChatContext selects only completed newest turns within char budget in chronological order", async () => {
+  const mock = createInteractiveMockHost();
+  const longText = "A".repeat(880);
+  const parent = mock.add("parent-ctx", {
+    owner: "codex",
+    turns: [
+      {
+        id: "turn-oldest",
+        status: "completed",
+        items: [
+          {
+            id: "u-1",
+            type: "userMessage",
+            content: [{ type: "text", text: `oldest ${longText}` }],
+          },
+        ],
+      },
+      {
+        id: "turn-mid-1",
+        status: "completed",
+        items: [
+          {
+            id: "u-2",
+            type: "userMessage",
+            content: [{ type: "text", text: `mid-1 ${longText}` }],
+          },
+          { id: "a-2", type: "agentMessage", text: `ans-1 ${longText}` },
+        ],
+      },
+      {
+        id: "turn-mid-2",
+        status: "completed",
+        items: [
+          {
+            id: "u-3",
+            type: "userMessage",
+            content: [{ type: "text", text: `mid-2 ${longText}` }],
+          },
+          { id: "a-3", type: "agentMessage", text: `ans-2 ${longText}` },
+        ],
+      },
+      {
+        id: "turn-newest-completed",
+        status: "completed",
+        items: [
+          {
+            id: "u-4",
+            type: "userMessage",
+            content: [{ type: "text", text: `newest ${longText}` }],
+          },
+          { id: "a-4", type: "agentMessage", text: `ans-4 ${longText}` },
+        ],
+      },
+      {
+        id: "turn-in-progress",
+        status: "inProgress",
+        items: [
+          { id: "u-5", type: "userMessage", content: [{ type: "text", text: "IN_PROGRESS_SKIP" }] },
+        ],
+      },
+    ],
+  });
+
+  const result = await buildParentSideChatContext(mock.host, parent, { owner: "codex" });
+  assert.doesNotMatch(result.text, /IN_PROGRESS_SKIP/u);
+  assert.match(result.text, /newest /u);
+  assert.doesNotMatch(result.text, /oldest /u);
+  const mid1Pos = result.text.indexOf("mid-1 ");
+  const newestPos = result.text.indexOf("newest ");
+  assert.ok(mid1Pos > 0 && newestPos > mid1Pos);
+});
+
+it("rejects interrupting an archived Side Chat and cleans up failed post-fork model selection without fallback", async () => {
+  const mock = createInteractiveMockHost({ rejectModelSelect: true });
+  mock.add("parent-ext", { owner: "external", harnessId: "pi" });
+  mock.add("archived-side", {
+    owner: "codex",
+    attachedToThreadId: "parent-ext",
+    archived: true,
+    status: { type: "active" },
+  });
+
+  const rpc = new RpcRegistry();
+  const streams = new CapturingStreams();
+  const service = new RelatedThreadsService({ host: mock.host, debounceMs: 5 });
+  service.register(rpc, streams);
+
+  try {
+    await assert.rejects(
+      () =>
+        callRpc(rpc, RELATED_THREADS_SIDE_CHAT_INTERRUPT_METHOD, {
+          hostId: "local",
+          parentId: "parent-ext",
+          childId: "archived-side",
+        }),
+      (error: unknown) => error instanceof RpcError && error.code === "related-thread/archived",
+    );
+
+    await assert.rejects(
+      () =>
+        callRpc(rpc, RELATED_THREADS_SIDE_CHAT_CREATE_METHOD, {
+          hostId: "local",
+          parentId: "parent-ext",
+          harnessId: "pi",
+          model: "pi-fast",
+        }),
+      (error: unknown) =>
+        error instanceof RpcError && /Model selection failed after fork/.test(error.message),
+    );
+    assert.equal(
+      mock.requests.some((entry) => entry.method === "thread/start"),
+      false,
+    );
+    assert.equal(
+      mock.requests.some((entry) => entry.method === "thread/delete"),
+      true,
+    );
+  } finally {
+    service.close();
+  }
+});
+
+it("reconciles pending interactions for active followed Side Chats and interaction events", async () => {
+  const mock = createInteractiveMockHost();
+  mock.add("parent-1", { owner: "codex" });
+  mock.add("side-active", {
+    owner: "codex",
+    attachedToThreadId: "parent-1",
+    status: { type: "active" },
+  });
+  const reconciled: string[] = [];
+
+  const rpc = new RpcRegistry();
+  const streams = new CapturingStreams();
+  const service = new RelatedThreadsService({
+    host: mock.host,
+    debounceMs: 5,
+    reconcileInteractions: (threadId) => reconciled.push(threadId),
+  });
+  service.register(rpc, streams);
+
+  try {
+    const follow = makeSink();
+    const followHandler = streams.handlers.get(RELATED_THREADS_FOLLOW_METHOD)!;
+    await followHandler(
+      {
+        hostId: "local",
+        parentId: "parent-1",
+        childId: "side-active",
+        kind: "sidechat",
+      },
+      follow.sink,
+    );
+    await waitUntil(() => reconciled.includes("side-active"));
+
+    reconciled.length = 0;
+    mock.emit({
+      type: "changed",
+      threadId: "side-active",
+      method: "item/commandExecution/requestApproval",
+    });
+    await waitUntil(() => reconciled.includes("side-active"));
+    follow.close();
+  } finally {
+    service.close();
+  }
+});

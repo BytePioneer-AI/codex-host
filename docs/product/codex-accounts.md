@@ -1,12 +1,22 @@
 # 账号与额度设置
 
-在 codexhost 的「设置 → 账号」查看当前 Codex 身份与额度，以及其他 Harness 的 `inspectAccount()` 快照。CodexHost 不管理多个原生 Codex 登录：不提供添加/登录/切换/退出/删除/恢复，也不消耗重置卡。官方 Desktop 登录与退出仍由官方后端处理。用户可以显式确认，将兼容的本地授权一次性复制到 Pi 的独立 Provider 配置；这是对原先全页只读边界的有限扩展，不建立 Host 凭据库，也不改变原生登录。
+在 codexhost 的「设置 → 账号」查看与管理本地 Codex 账号及实时额度，并查看其他 Harness 的 `inspectAccount()` 快照与站内认证槽位。当本机 `$CODEX_HOME/config.toml` 使用文件凭据模式（`cli_auth_credentials_store = "file"`，默认）时，Codex 支持自动纳管当前登录、隔离新增账号（设备码 / 浏览器 OAuth / API Key）、非破坏式切号、登出与移除休眠槽，同时完整保留 `$CODEX_HOME` 下的历史 Thread（`state_5.sqlite`）、项目分配、MCP、Skills 与 `config.toml`。非 `file` 存储模式（如 `keyring` / `auto` / `ephemeral`）、存在环境变量覆盖或 SSH 远端场景下，Codex 维持只读单账号展示，不触碰系统 Keychain。用户可以在显式二次确认后手动使用当前 Codex 账号的可用重置卡，也可以显式确认将兼容的本地授权一次性复制到 Pi 的独立 Provider 配置。
 
-本地 `.codexhost-native-accounts` 文件若仍存在，启动和刷新都不会读取、改写或回收。
+本地 `.codexhost-native-accounts` 文件若存在，启动、刷新与多账号管理均不读取、不迁移、不改写或回收。
 
 ## 账号列表
 
-页面使用「账号 / 剩余额度（或已用额度）」表格，两个表头居中，额度区域保留两列并共用不绑定周期的表头；下方是「Pi 中的账号」专区。导入 Pi 的入口放在账号信息下方的次级行（与「重置卡」同一行），不再单独占用「用于 Harness」列。全局刷新在工具栏，原生管理边界以身份的悬停提示保留。窄窗口下每个账号独立排列，两个额度窗口并排，单个额度横跨整个额度区域，最窄布局再纵向堆叠。视觉沿用原设置外壳：无边框搜索、全局额度刷新。所有账号行统一使用各自的产品 Logo。工具栏的「账号」数量包含当前 Codex 账号和实际返回的其他 Harness 账号，不随搜索筛选改变。
+页面使用「账号 / 剩余额度（或已用额度）」表格，两个表头居中，额度区域保留两列并共用不绑定周期的表头；下方是「Pi 中的账号」专区。导入 Pi 的入口放在当前活跃账号信息下方的次级行（与「重置卡」同一行），不单独占用「用于 Harness」列。工具栏包含账号总数、隐私脱敏切换、搜索框、已用/剩余切换、全局额度刷新与「+ 添加账号」入口。窄窗口（含 390px 移动端）下每个账号独立排列，两个额度窗口并排并在更窄宽度下纵向堆叠。所有账号行统一使用各自的产品 Logo。工具栏的「账号」数量包含全部 Codex 槽位与外部 Harness 账号，不随搜索筛选改变。
+
+- **Codex 多账号槽位**：
+  - 当 Codex 存在多个槽位时，使用与外部 `single-slot` Harness 一致的分组卡片展示：组头提供折叠/展开开关与「更多操作」菜单（添加新账号、刷新、重新登录、退出当前账号）；搜索时自动展开匹配的休眠槽。仅存在单个活跃 Codex 账号时以单行展示并保留「更多操作」菜单；Host 不支持 Codex 多账号（如 SSH 远端返回 `-32078`）时静默呈现为只读单账号行。
+  - **当前活跃 Codex 行**保留实时官方额度条、倒计时、重置卡抽屉与「使用重置卡」入口、导入到 Pi 入口与暂停/恢复额度探查开关。
+  - **休眠 Codex 槽位**展示邮箱/标签、套餐（如有）与上次切出时记录的缓存额度快照（`cachedCredits` / `cachedQuotaUpdatedAt`；无缓存时标注备用状态，不编造 0%），提供「切换」与二次确认「移除」操作；不对休眠槽发起任何后台实时额度探测或 Token 刷新。
+  - **未登录状态**下若存在已保存的 Codex 槽位，仍支持直接切换回任一已保存槽位、移除槽位或通过「+ 添加账号」登录。
+  - **「+ 添加账号」弹窗**将 Codex 排在外部 Harness 之前，支持设备码、浏览器 OAuth 与 OpenAI API Key 登录；当已有活跃 Codex 账号时默认以 `addAsNewSlot: true` 在隔离临时 `CODEX_HOME` 中新增休眠槽，零中断当前账号。
+  - 当 `config.toml` 配置了非 `file` 存储模式或进程存在 `OPENAI_API_KEY` / `CODEX_API_KEY` / `CODEX_AUTH_TOKEN` / `CODEX_ACCESS_TOKEN` 覆盖时，Codex 区域与弹窗给出可读提示，且不影响当前活跃行的只读额度展示、重置卡与导入 Pi 入口。
+  - 遇到外部客户端写冲突（`-32089`）时展示二次确认条，用户确认后携带 `force: true` 重试；切号或退出若中断了运行中的原生 Codex 任务，状态栏会提示已中断的任务数。
+  - **切号生效方式**：Standalone Web 与本地控制台在活跃 Codex 登录变化后自动无重载刷新；Codex Desktop 在活跃 Codex 登录态真正变化（切号、登出活跃槽、首次或覆盖登录成功）后短暂提示并自动重载窗口，休眠槽增删及外部 Harness 操作不触发窗口重载。
 
 - 工具栏「已用/剩余」与刷新之间有眼睛图标按钮，默认显示完整邮箱；点击后整页（账号表、「Pi 中的账号」专区、导入对话框，以及悬停提示和辅助技术名称）把邮箱本地部分的中间替换为固定 4 个 `*`，保留前后各两位与完整域名（如 `zh****ng@163.com`；本地部分 4 位及以下只保留首尾各一位），非邮箱名称不变。这只是显示层处理，不改变搜索（仍按真实邮箱匹配）、导入请求或任何存储数据；状态仅在当前页面保持，重新打开设置页恢复显示。
 - 主标题显示完整邮箱或账号名称，单行省略并可悬停查看完整身份；Agent 名称、真实套餐与「Codex 当前」标记作为次级信息，不显示本地 `CODEX_HOME` 路径。
@@ -18,7 +28,7 @@
 - Codex 当前额度来自官方 `account/rateLimits/read`。加载、读取失败、暂无数据分别展示；失败可重试，未知数据不按 0% 处理。页面关闭后的响应不会更新页面。
 - Codex 套餐类型来自官方当前身份。`prolite` 按当前产品对应关系高亮显示为 Pro 5x，`pro` 高亮显示为 Pro 20x；Plus、Team 等保持普通标签，`unknown` 不显示。5x/20x 是展示层映射，不改变协议原值。官方接口不提供订阅续期时间，因此不显示续期日期。
 
-菜单栏 / 任务栏的当前 Codex 额度展示保持现有行为。独立 Web 应用另在视口右侧边缘提供可收起、可上下拖动的「账号额度悬浮球」，复用相同的只读账号额度接口展示当前 Codex 与其他 Harness 的剩余额度。有效的百分比额度有两项时，按详情顺序显示双圈。只有一项或有三项及以上时，单圈显示最紧缺窗口。仅有预付费余额时显示余额。页面可见时每 12 分钟自动刷新，关闭设置后及点击弹窗刷新按钮（显式传 `refresh: true` 绕过 Host 15 秒缓存）时更新；瞬态 RPC 失败保留已有额度且不推进刷新时间戳；显示开关与垂直位置保存在当前浏览器的 `localStorage`，可在弹窗底部隐藏或在「设置 → 外观 → 侧边栏与会话」重新开启。Host 强制刷新外部 Harness 账号缓存后会通知悬浮球只读补拉（该通知触发的补拉不传 `refresh: true`）；设置页打开或页面不可见期间到达的通知延后到关闭设置或页面重新可见时补拉一次。
+菜单栏 / 任务栏的当前 Codex 额度展示保持现有行为。独立 Web 应用另在视口右侧边缘提供可收起、可上下拖动的「账号额度悬浮球」，复用相同的只读账号额度接口展示当前 Codex 与其他 Harness 的剩余额度。有效的百分比额度窗口按周期配对显示双圈：外圈取最短周期（有 5 小时窗口时即 5 小时），内圈优先取 7 天窗口，没有 7 天窗口时退最长周期；两圈不会取同一窗口，周期未知的窗口不占外圈。同一周期恰好两个窗口时按详情顺序双圈；只有一个窗口或同一周期有三个及以上窗口时，单圈显示最紧缺窗口；其余窗口留在弹窗明细。仅有预付费余额时显示余额。弹窗内每个账号可单独开关「在悬浮球显示」，隐藏的账号收进弹窗底部折叠区，可随时恢复；全部账号隐藏时保留一个中性管理球作为恢复入口。被隐藏的账号不参与被动额度探测（初始拉取、12 分钟轮询、切回可见刷新），手动刷新与重新启用会照常探测。页面可见时每 12 分钟自动刷新，关闭设置后及点击弹窗刷新按钮（显式传 `refresh: true` 绕过 Host 15 秒缓存）时更新；瞬态 RPC 失败保留已有额度且不推进刷新时间戳；显示开关、停靠位置与逐账号显隐偏好保存在当前浏览器的 `localStorage`，悬浮球可在弹窗底部隐藏或在「设置 → 外观 → 侧边栏与会话」重新开启。Host 强制刷新外部 Harness 账号缓存后会通知悬浮球只读补拉（该通知触发的补拉不传 `refresh: true`）；设置页打开或页面不可见期间到达的通知延后到关闭设置或页面重新可见时补拉一次。
 
 ## Codex 额度与外部 Harness 发送
 
@@ -50,7 +60,7 @@ ChatGPT 登录的 Codex 订阅额度耗尽时，Desktop 在 Renderer 中用两�
 - Grok Build 复用原生 xAI OAuth 认证和 billing 查询，展示周期、重置时间及产品用量；设置页查询时并行读取原生 CLI 使用的 `/v1/settings`，以其中的 `subscription_tier_display`（如 X Premium）作为套餐名，最多等待 2 秒，失败、超时或字段无效时只省略套餐，不影响身份和额度；对话框额度轮询不发起该请求。不将其他 issuer 的 Token 发到 xAI。套餐使用比例优先读取 `creditUsagePercent`；省略时按原生规则使用旧版套餐额度 `monthlyLimit` / `used`，没有正数套餐上限但有可识别的周/月周期及有效重置时间时，按原生零用量语义展示已用 0% / 剩余 100%，保留账号行。请求失败、空配置或异常用量字段不补成 0%；不使用 `onDemandCap` / `onDemandUsed` 的按需消费金额替代套餐比例。显式配置 `XAI_API_KEY`、`GROK_API_KEY` 或 `GROK_TOKEN` 时保守地不展示保存的 OAuth 账号。此页展示 Harness 账号额度，不判定某个 Thread 的逐模型凭据或实际 Billing Source。
 - agy 执行原生 `usage --output-format stream-json`（CLI 1.5.22+），由 CLI 静默认证并展示实际模型组与窗口。认证或网络失败、旧版 CLI 不支持该子命令时，额度读取失败并沿用缓存与退避规则，不回退到可能打开浏览器授权页的 `--print=/usage`；登录仍由用户在原生 CLI 中发起。当前该输出不提供账号邮箱或套餐，以 Harness 名称为主标题。agy Thread 的输入框额度以当前模型所属的模型组为主额度（模型 ID 首段如 `claude`、`gpt`、`gemini` 出现在组名中即归属该组），其他组作为附属窗口保留；切换模型后立即更新，无匹配组时回退到账号级排序。
 - Claude Code 使用 Agent SDK 0.3.220 的 `usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET()` 主动查询，并通过 `accountInfo()` 读取身份。仅投影 `rate_limits_available` 为真且有效的套餐窗口，包括原生返回的模型独立窗口；不将 session Token、会话花费或额外用量金额混为额度百分比。当前不展示 `extra_usage` 金额。旧 SDK/CLI 不支持该实验性操作时不展示。
-- Claude Code 配置了非官方 HTTP(S) `ANTHROPIC_BASE_URL` 与 `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY`（读取进程环境及 `$CLAUDE_CONFIG_DIR/settings.json` 的 `env`，`settings.json` 优先）时，会向该站点自己的 origin 发起只读查询（不向官方 Anthropic 域名发送，也不跟随重定向）：供应商主机为 `open.bigmodel.cn` 或 `api.z.ai`（智谱）时改查该站点自己的 `GET /api/monitor/usage/quota/limit`（`Authorization` 使用原始 Key 不带 Bearer，投影 Coding Plan 的 5 小时窗口与周窗口、月度工具调用次数；`success: false` 或无有效窗口视为空），并跳过座位与 Key 配额端点；其余站点优先读取 `GET /quota-api/seats`（`object: "key_seats"`，最多投影八个绑定号及其 5 小时/7 天/模型独立窗口），无绑定号或接口不可用时回退到 `GET /v1/me/quota`（`object: "api_key_quota"`，仅在存在明确正数美元上限时投影窗口百分比或剩余美元余额，不限额、已过期或响应格式不符时不展示）。命中自定义 Provider 额度时直接返回，不再额外启动短命 Claude CLI 进程；对话框额度胶囊同步复用同一缓存，最多每 60 秒按需刷新一次。超时、网络/流断连、HTTP 408/429/5xx 等瞬态失败不会锁死冷启动种子，也不会触发原生 SDK 回退，而是按退避间隔（15s → 30s → 60s）自动重试；仅在站点与凭据身份未变时保留对话框已有额度/余额缓存，若配置已切换为其他站点或凭据则先清空旧账号缓存再退避；设置页显式查询遇到瞬态失败仍返回空列表，不展示过期账号行。未配置自定义站点，或确认返回空额度／非瞬态错误（如 401/404、不限额或已过期）时，按既有规则清空旧缓存（冷启动与显式检查时回退到原生 SDK 查询，后台定时刷新继续按 60 秒间隔重查）。
+- Claude Code 配置了非官方 HTTP(S) `ANTHROPIC_BASE_URL` 与 `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY`（读取进程环境及 `$CLAUDE_CONFIG_DIR/settings.json` 的 `env`，`settings.json` 优先）时，会向该站点自己的 origin 发起只读查询（不向官方 Anthropic 域名发送，也不跟随重定向）：供应商主机为 `open.bigmodel.cn` 或 `api.z.ai`（智谱）时改查该站点自己的 `GET /api/monitor/usage/quota/limit`（`Authorization` 使用原始 Key 不带 Bearer，投影 Coding Plan 的 5 小时窗口与周窗口、月度工具调用次数；`success: false` 或无有效窗口视为空），并跳过座位与 Key 配额端点；其余站点优先读取 `GET /quota-api/seats`（`object: "key_seats"`，最多投影八个绑定号及其 5 小时/7 天/模型独立窗口），无绑定号或接口不可用时回退到 `GET /v1/me/quota`（`object: "api_key_quota"`，仅在存在明确正数美元上限时投影窗口百分比或剩余美元余额，不限额、已过期或响应格式不符时不展示）。命中自定义 Provider 额度时直接返回，不再额外启动短命 Claude CLI 进程；对话框额度胶囊同步复用同一缓存，最多每 60 秒按需刷新一次。超时、网络/流断连、HTTP 408/429/5xx 等瞬态失败不会锁死冷启动种子，也不会触发原生 SDK 回退，而是按退避间隔（15s → 30s → 60s）自动重试；仅在站点与凭据身份未变时保留对话框已有额度/余额缓存，若配置已切换为其他站点或凭据则先清空旧账号缓存再退避；设置页显式查询遇到瞬态失败仍返回空列表，不展示过期账号行。未配置 `ANTHROPIC_BASE_URL` 或指向官方 Anthropic 域名（如 `https://api.anthropic.com`）时，清空旧自定义缓存并走原生 SDK 查询官方订阅额度；配置了非官方自定义 `ANTHROPIC_BASE_URL` 但未提供兼容额度响应（如 401/404、空响应、不限额、已过期，或未配置 API Key）时，清空旧缓存并返回空列表，不回退到原生 SDK 查询官方订阅额度（已命中过自定义额度后的后台定时刷新继续按 60 秒间隔重查）。
 - 查询不需要已有 Thread，不发起 Model Turn；Claude SDK 检查使用空输入流、无工具且不持久化 Session，并在成功、失败、超时后关闭检查进程。Broker 路径转发同一个只读能力。
 
 公共数据链路是 `HarnessAdapter.inspectAccount()` / `inspectAccounts()` → `codexhost/harness/accounts/sources` / `codexhost/harness/accounts/inspect` → 设置页；旧 Host 仍可回退到聚合的 `codexhost/harness/accounts/list`。`inspectAccounts()` 只用于一个 Harness 同时报告多个 Billing Source，兼容字段 `account` 始终保留第一项。渐进式与聚合路由共享同一份按 Harness 的 15 秒缓存和在途请求；允许与禁止刷新凭据的读取分别缓存，禁止方可以读到允许方强制刷新后的快照，反之不成立。账号快照只有可展示身份、套餐、额度或余额，无凭据、原生路径或原始 SDK 对象；Host 不直接依赖具体 Adapter。仅查询当前 Host 已加载插件，单插件失败或超时不会阻断其他账号的返回与展示。
@@ -72,13 +82,21 @@ CLI 读取的是同一份快照：`codexhost harness account list [<harness>] [-
 
 ## 重置卡
 
-有重置卡快照时，在 Codex 行的账号信息下显示「重置卡 N 张」入口，点击可展开最近到期时间以及接口提供的逐张到期清单。不单独占用表格列；没有重置卡数据时不显示入口，也不推断为零张。CodexHost 不提供「使用重置」，也不调用官方消耗接口。额度重置时间与重置卡到期时间是两类独立信息。
+有重置卡快照时，在 Codex 行的账号信息下显示「重置卡 N 张」入口，点击可展开最近到期时间以及接口提供的逐张到期清单；不单独占用表格列，没有可用重置卡时隐藏入口，也不推断为零张。额度重置时间与重置卡到期时间是两类独立信息。
 
-## 官方认证
+当当前 Codex 账号存在可用重置卡（`availableCount > 0`）时，在「设置 → 账号」的重置卡详情区以及独立桌面/Web 会话额度弹窗的重置卡行提供「使用重置卡」操作：
 
-Desktop `account/login/*` 和 `account/logout` 原样交给官方后端。Host 不建立凭据收藏库；仅用户确认的导入写入目标 Harness 自己的存储。不替换 loginId，不重建原生结果。官方认证完成后，设置页可更新当前身份与额度展示。
+- 操作需显式二次确认（设置页使用模态确认弹窗，会话额度弹窗内使用内联确认条），提示消耗 1 张重置卡且不可撤销；提交期间禁用防连点，Host 按账号并发互斥。
+- 统一通过 `codexhost/codex/reset-credits/consume`（带 `idempotencyKey`）执行：主路径调用官方 `codex app-server` 的 `account/rateLimitResetCredit/consume`；仅当旧版 `codex` 返回 `-32601` 或 `-32600`（`unknown variant`）时，自动降级读取本地文件型 ChatGPT OAuth 凭据（`$CODEX_HOME/auth.json`）直连官方重置卡接口（10 秒超时、不跟随重定向、不做 `refresh_token` 刷新）。
+- 消耗接口返回（`reset` / `nothingToReset` / `noCredit` / `alreadyRedeemed`）后，Host 立即强制刷新 `account/rateLimits/read` 并返回/同步最新额度与剩余张数快照；所有认证失败、权限不足、限流或超时均返回脱敏错误码与可读提示，不向浏览器暴露凭据或原始认证头。
 
-SSH 维持远端原生单账号，不传输本地凭据。
+## 官方认证与本地文件槽位
+
+本地 Codex 多账号复用统一 `codexhost/harness/auth` 接口（`harnessId: "codex"`，`mode: "single-slot"`），以 `<dataDir>/auth-slots/codex/` 串行锁与 `0o700`/`0o600` 原子文件保存原始 `auth.json` 字节，磁盘 `$CODEX_HOME/auth.json` 始终是当前活跃账号的唯一权威拷贝。仅支持 `cli_auth_credentials_store = "file"`，不触碰系统 Keychain；切号时按序中断活跃原生 Turn、保存旧槽额度与最新 `auth.json`、停启官方 `codex app-server` 并校验生效身份，失败时自动回滚并广播 `account/updated` 与 `account/rateLimits/updated`。
+
+Desktop 原生 `account/login/*` 和 `account/logout` 仍由官方后端处理；官方认证完成后，设置页与本地槽位索引同步更新当前身份与额度展示。
+
+SSH 维持远端原生只读单账号，不传输本地凭据，也不开放远端 Codex 多账号写操作。
 
 ## 用量浮窗
 
@@ -88,22 +106,23 @@ SSH 维持远端原生单账号，不传输本地凭据。
 
 ## 实现与验证
 
-- `docs/product/codex-native-account-switching-design.md`：多账号能力已删除后的只读额度边界。
-- `openspec/changes/remove-codex-multi-account/`：删除 Host 多账号管理的产品契约。
+- `packages/host-runtime/src/account/codex-auth.ts`：本地文件型 Codex 多账号槽位控制器（`CodexAuthController`）、原子切号、隔离新增登录与冲突保护。
 - `packages/host-runtime/src/account/codex-account-control.ts`：当前官方身份的只读投影。
+- `packages/host-runtime/src/account/codex-reset-credits.ts`：Codex 重置卡官方 RPC 消耗、`-32601` HTTP 降级与错误脱敏。
 - `packages/host-runtime/src/native-account-host.ts`：本地当前身份读取。
-- `packages/host-runtime/src/native-account-observer.ts`：原生认证后更新显示身份，不收藏凭据。
-- `packages/renderer-extension/src/settings/accounts-page.ts`：身份、额度与导入入口挂载。
+- `packages/host-runtime/src/native-account-observer.ts`：原生认证后更新显示身份（兼容 ChatGPT 与 API Key）。
+- `packages/renderer-extension/src/settings/accounts-page.ts`：身份、额度、Codex 多槽位切换与导入入口挂载。
+- `packages/renderer-extension/src/renderer-settings-lifecycle.ts`：Codex Desktop 宿主在活跃 Codex 账号变化后触发窗口重载。
 - `packages/renderer-extension/src/settings/credential-imports.ts`：Pi 导入标签、来源选择对话框与「Pi 中的账号」专区。
 - `packages/adapters/pi/src/pi-credential-imports.ts`：Pi 原生存储和导入配置所有权管理。
 - `packages/host-runtime/src/credential-imports.ts`：通过公共 Adapter 契约路由后端凭证转移。
-- `packages/renderer-extension/src/settings/accounts-list.ts`：统一账号行与重置卡数量展开。
-- `packages/renderer-extension/src/settings/account-privacy.ts`：邮箱中间位遮挡。
+- `packages/renderer-extension/src/settings/accounts-list.ts`：统一账号行、Codex 分组槽位与重置卡数量展开。
+- `packages/renderer-extension/src/settings/account-privacy.ts`：邮箱中间位遮挡（覆盖活跃槽与休眠槽）。
 - `packages/renderer-extension/src/settings/accounts-usage.ts`：额度窗口分列、额外具名额度和重置卡详情。
 - `packages/renderer-extension/src/settings/accounts-reset-time.ts`：紧凑重置时间与页面本地倒计时。
 - `packages/renderer-extension/src/settings/harness-accounts.ts`：其他 Harness 只读账号查询状态。
 - `packages/host-runtime/src/harness-accounts.ts`：公共只读账号聚合与校验。
 - `packages/shared-contracts/src/harness-accounts.ts`：浏览器安全的只读快照与请求契约。
-- `packages/renderer-extension/src/settings/accounts.css`：明暗主题及窄窗口布局。
+- `packages/renderer-extension/src/settings/accounts.css`：明暗主题、分组竖轨及 390px 窄窗口布局。
 - `apps/web-ui/packages/client/ui-codexhost/src/client/QuotaFloatingOrb.tsx`：独立 Web 可自由拖动与四边吸附半收起的账号额度悬浮球、统一展开列表、弹窗与刷新控制。
-- `packages/renderer-extension/test/settings/`：设置页及额度单元测试。
+- `packages/renderer-extension/test/settings/codex-multi-account.test.ts` 与 `packages/host-runtime/test/codex-auth.test.ts`：Codex 多账号前后端聚焦单元测试。

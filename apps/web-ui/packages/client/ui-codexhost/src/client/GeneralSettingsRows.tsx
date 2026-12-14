@@ -7,3 +7,4 @@ export { ShellZoomRow } from "./ShellZoomRow.tsx";
 export { OpsPreferencesRow } from "./OpsPreferencesRow.tsx";
 export { CodexDesktopRow } from "./CodexDesktopRow.tsx";
 export { GroupChatsVisibilityRow } from "./groups/GroupChatsVisibilityRow.tsx";
+export { ProjectlessWorkspaceRow } from "./ProjectlessWorkspaceRow.tsx";

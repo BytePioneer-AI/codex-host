@@ -94,6 +94,8 @@ export class HarnessAvailabilityCache {
   readonly #waitingForSlot: Array<() => void> = [];
   #activeProbes = 0;
   #loadPromise: Promise<void> | undefined;
+  #loaded = false;
+  readonly #invalidatedBeforeLoad = new Set<string>();
   #flushTimer: ReturnType<typeof setTimeout> | undefined;
   #writeChain: Promise<void> = Promise.resolve();
 
@@ -111,6 +113,21 @@ export class HarnessAvailabilityCache {
     return () => {
       this.#listeners.delete(listener);
     };
+  }
+
+  /** Drops any cached answer and cancels cache writes from in-flight probes for `harnessId`. */
+  async invalidate(harnessId: string): Promise<void> {
+    this.#generations.set(harnessId, (this.#generations.get(harnessId) ?? 0) + 1);
+    this.#forget(harnessId);
+    const prefix = `${harnessId}\u0000`;
+    for (const key of [...this.#probes.keys()]) {
+      if (key.startsWith(prefix)) this.#probes.delete(key);
+    }
+    if (!this.#loaded) {
+      this.#invalidatedBeforeLoad.add(harnessId);
+    }
+    await this.#ensureLoaded();
+    this.#forget(harnessId);
   }
 
   /**
@@ -165,15 +182,6 @@ export class HarnessAvailabilityCache {
     return { inspection: structuredClone(entry.inspection), fresh };
   }
 
-  async invalidate(harnessId: string): Promise<void> {
-    this.#generations.set(harnessId, (this.#generations.get(harnessId) ?? 0) + 1);
-    for (const key of this.#probes.keys()) {
-      if (key.startsWith(`${harnessId}\u0000`)) this.#probes.delete(key);
-    }
-    await this.#ensureLoaded();
-    this.#forget(harnessId);
-  }
-
   #startProbe(
     key: string,
     request: AvailabilityRequest,
@@ -222,7 +230,7 @@ export class HarnessAvailabilityCache {
     // Background callers observe failures through the change notification.
     result.catch(() => undefined);
     const run: ProbeRun = { result, overdue: overdue.promise, timeoutMs };
-    this.#probes.set(key, run);
+    if (isAdmitted()) this.#probes.set(key, run);
     return run;
   }
 
@@ -309,6 +317,7 @@ export class HarnessAvailabilityCache {
         }
         const parsedInspection = harnessInspectionSchema.safeParse(entry.inspection);
         if (!parsedInspection.success || !isDurable(parsedInspection.data)) continue;
+        if (this.#invalidatedBeforeLoad.has(harnessId)) continue;
         this.#entries.set(harnessId, {
           updatedAtMs: entry.updatedAtMs,
           inspection: parsedInspection.data,
@@ -316,6 +325,12 @@ export class HarnessAvailabilityCache {
       }
     } catch {
       /* Missing, unreadable, or corrupt cache falls back cleanly to live inspection. */
+    } finally {
+      this.#loaded = true;
+      if (this.#invalidatedBeforeLoad.size > 0) {
+        this.#invalidatedBeforeLoad.clear();
+        this.#scheduleFlush();
+      }
     }
   }
 

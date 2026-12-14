@@ -12,7 +12,7 @@ const { pdfWorkerCreateMock, getDocumentMock } = vi.hoisted(() => ({
   getDocumentMock: vi.fn(),
 }));
 
-vi.mock("pdfjs-dist/build/pdf.worker.min.mjs?url", () => ({
+vi.mock("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url", () => ({
   default: () => "http://localhost:3000/plugins/docpreview/client.pdf-worker.js?rev=abc123",
 }));
 

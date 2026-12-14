@@ -3,8 +3,17 @@ import {
   RELATED_THREADS_FOLLOW_METHOD,
   RELATED_THREADS_LIST_METHOD,
   RELATED_THREADS_READ_METHOD,
+  RELATED_THREADS_SIDE_CHAT_CREATE_METHOD,
+  RELATED_THREADS_SIDE_CHAT_INTERRUPT_METHOD,
+  RELATED_THREADS_SIDE_CHAT_SEND_METHOD,
 } from "@codexhost/shared-contracts/constants";
 import type {
+  RelatedSideChatCreateRequest,
+  RelatedSideChatCreateResponse,
+  RelatedSideChatInterruptRequest,
+  RelatedSideChatInterruptResponse,
+  RelatedSideChatSendRequest,
+  RelatedSideChatSendResponse,
   RelatedThreadFollowFrame,
   RelatedThreadFollowRequest,
   RelatedThreadListRequest,
@@ -115,6 +124,75 @@ export function probeHiddenRelatedThread(
     { hostId: "local", childId, probe: true },
     signal,
   );
+}
+
+export function createSideChat(
+  request: RelatedSideChatCreateRequest,
+  signal?: AbortSignal,
+): Promise<RelatedSideChatCreateResponse> {
+  return callRelatedRpc<RelatedSideChatCreateResponse>(
+    RELATED_THREADS_SIDE_CHAT_CREATE_METHOD,
+    request as unknown as Record<string, unknown>,
+    signal,
+  );
+}
+
+export function sendSideChatMessage(
+  request: RelatedSideChatSendRequest,
+  signal?: AbortSignal,
+): Promise<RelatedSideChatSendResponse> {
+  return callRelatedRpc<RelatedSideChatSendResponse>(
+    RELATED_THREADS_SIDE_CHAT_SEND_METHOD,
+    request as unknown as Record<string, unknown>,
+    signal,
+  );
+}
+
+export function interruptSideChat(
+  request: RelatedSideChatInterruptRequest,
+  signal?: AbortSignal,
+): Promise<RelatedSideChatInterruptResponse> {
+  return callRelatedRpc<RelatedSideChatInterruptResponse>(
+    RELATED_THREADS_SIDE_CHAT_INTERRUPT_METHOD,
+    request as unknown as Record<string, unknown>,
+    signal,
+  );
+}
+
+export interface SideChatModelOption {
+  readonly id: string;
+  readonly name: string;
+  readonly description?: string;
+}
+
+export interface SideChatModelGroup {
+  readonly id: string;
+  readonly name: string;
+  readonly defaultModelId?: string;
+  readonly defaultModelLabel?: string;
+  readonly models: readonly SideChatModelOption[];
+}
+
+export interface SideChatModelCatalog {
+  readonly groups: readonly SideChatModelGroup[];
+  readonly default?: { readonly provider: string; readonly model: string };
+}
+
+export async function loadSideChatModelCatalog(
+  signal?: AbortSignal,
+): Promise<SideChatModelCatalog> {
+  try {
+    return await callRelatedRpc<SideChatModelCatalog>(
+      "session/modelCatalog",
+      { hostId: "local" },
+      signal,
+    );
+  } catch (error) {
+    if (error instanceof RelatedThreadsApiError && error.code === "host/no-harness") {
+      return { groups: [] };
+    }
+    throw error;
+  }
 }
 
 function resolveMuxWebSocketUrl(): string {

@@ -849,7 +849,7 @@ function MarkdownFileLink({
   children,
 }: {
   readonly href: string;
-  readonly file: { path: string; line?: number };
+  readonly file: { path: string; line?: number; endLine?: number };
   readonly glyph: boolean;
   readonly children: ReactNode[];
 }): ReactNode {
@@ -870,6 +870,11 @@ function MarkdownFileLink({
       tabIndex={0}
       className={clsx(css.fileMention, css.fileLink)}
       title={src === undefined ? file.path : undefined}
+      data-file-path={src === undefined ? file.path : undefined}
+      data-file-line={src === undefined && file.line !== undefined ? String(file.line) : undefined}
+      data-file-end-line={
+        src === undefined && file.endLine !== undefined ? String(file.endLine) : undefined
+      }
       {...linkContextMenuProps(onLinkContextMenu, { kind: "file", href, ...file })}
       onClick={(event) => {
         if (event.currentTarget.ownerDocument.getSelection()?.isCollapsed === false) return;

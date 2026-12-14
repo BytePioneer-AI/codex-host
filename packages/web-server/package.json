@@ -20,6 +20,7 @@
     "@codexhost/remote-relay": "0.0.0",
     "@codexhost/session-runtime": "0.0.0",
     "@codexhost/shared-contracts": "0.0.0",
+    "@codexhost/update-manager": "0.0.0",
     "@deepseek-ai/dsh-file-reference": "*",
     "@peculiar/x509": "1.14.3",
     "acme-client": "5.4.0",

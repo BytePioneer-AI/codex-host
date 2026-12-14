@@ -20,6 +20,7 @@ import type {
   PropsRuntime,
   PropsStore,
 } from "@deepseek-ai/dsh-client-ui-slots";
+import type {} from "@deepseek-ai/dsh-client-ui-conversation/client";
 import {
   FileTypeIcon,
   IconNowrapFillRegular,
@@ -29,11 +30,15 @@ import {
   IconWrapFillRegular,
   Menu,
   PathLabel,
+  SelectionActions,
   Tooltip,
   classifyFileType,
+  restoreResponseAnnotationRange,
+  type SelectionAnnotationDraft,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { pathPartsOf } from "@deepseek-ai/dsh-util-workspace-path";
+import { pathPartsOf, relativizeToCwd } from "@deepseek-ai/dsh-util-workspace-path";
 import type { TextInjected } from "./face.ts";
+import { deliverPreviewSelection, resolvePreviewSelectionLineRange } from "./preview-selection.ts";
 import {
   emptyFailureRecourse,
   failureLine,
@@ -100,28 +105,31 @@ export type TextPreviewProps = PropsRuntime<"sidebar.right.pane.tab"> &
  * @param props - composed slot props.
  * @returns the content read so far with its controls, or a progress line.
  */
-export function TextPreview({
-  useTabInfo,
-  useSessions,
-  useResource,
-  useStore,
-  actions,
-  loadPage,
-  reloadPages,
-  loadAll,
-  reloadAll,
-  prepareRenderer,
-  useDocumentPreviews,
-  renderSlot,
-  t,
-  addResource,
-  setResources,
-  openExternal,
-}: TextPreviewProps): ReactNode {
+export function TextPreview(props: TextPreviewProps): ReactNode {
+  const {
+    useTabInfo,
+    useSessions,
+    useResource,
+    useStore,
+    actions,
+    loadPage,
+    reloadPages,
+    loadAll,
+    reloadAll,
+    prepareRenderer,
+    useDocumentPreviews,
+    renderSlot,
+    t,
+    addResource,
+    setResources,
+    openExternal,
+    inputActions,
+  } = props;
   const { tab } = useTabInfo();
   const { navigation, signal } = tab;
   const meta = useResource<"file">(tab.contentId);
   const file = useMemo(() => hostFileOf(tab.contentId), [tab.contentId]);
+  const cwd = useSessions((s) => s.byId[file.sessionId]?.cwd || undefined);
   const remoteHost = useSessions(
     (s) =>
       (
@@ -175,6 +183,7 @@ export function TextPreview({
   const [menuOpen, setMenuOpen] = useState(false);
   const absolutePath = meta.value?.absolutePath ?? current?.complete?.absolutePath;
   const displayPath = absolutePath ?? file.path;
+  const previewFilePath = useMemo(() => relativizeToCwd(displayPath, cwd), [displayPath, cwd]);
   const [openError, setOpenError] = useState<string>();
   const isRemoteSession = file.sessionId.startsWith("web-remote:");
   const pathLabel = (
@@ -417,6 +426,50 @@ export function TextPreview({
     tab.id,
   ]);
 
+  const fullText = content?.kind === "text" ? content.text : undefined;
+  const selectionEnabled = mode === "text-pages" && content?.kind === "text";
+  const selectionLabels = useMemo(
+    () => ({
+      addToChat: t("selection.addToChat"),
+      comment: t("selection.comment"),
+      placeholder: t("selection.commentPlaceholder"),
+      submit: t("selection.commentSubmit"),
+      cancel: t("selection.commentCancel"),
+      unavailable: t("selection.commentUnavailable"),
+    }),
+    [t],
+  );
+  const handleSelectionAdd = useCallback(
+    (draft: SelectionAnnotationDraft, host: Element): boolean => {
+      let range: Range | undefined;
+      if (draft.anchor !== undefined) {
+        range = restoreResponseAnnotationRange(host, draft.anchor, draft.text);
+      }
+      if (range === undefined && typeof window !== "undefined") {
+        const live = window.getSelection();
+        if (live !== null && live.rangeCount > 0 && !live.isCollapsed) {
+          const candidate = live.getRangeAt(0);
+          if (host.contains(candidate.startContainer) && host.contains(candidate.endContainer)) {
+            range = candidate;
+          }
+        }
+      }
+      const lineRange = resolvePreviewSelectionLineRange(
+        host instanceof HTMLElement ? host : bodyRef.current,
+        range,
+        draft.text,
+        fullText,
+      );
+      return deliverPreviewSelection({
+        draft,
+        filePath: previewFilePath,
+        range: lineRange,
+        inputActions,
+      });
+    },
+    [previewFilePath, fullText, inputActions],
+  );
+
   if (change !== undefined && change.diffs.length > 0 && fileViewMode === "changes") {
     return (
       <div
@@ -658,6 +711,7 @@ export function TextPreview({
         ref={bindBody}
         className={clsx(css.body, state.wrap && css.wrap)}
         data-textpreview-body
+        data-selection-answer={selectionEnabled ? "preview-document" : undefined}
         data-textpreview-wrap={state.wrap ? "" : undefined}
         onScrollCapture={(event) => {
           const body = scrollportRef.current;
@@ -768,6 +822,14 @@ export function TextPreview({
             </button>
           )}
       </div>
+      {selectionEnabled && (
+        <SelectionActions
+          key={`${tab.id}:${selected.id}`}
+          labels={selectionLabels}
+          onAdd={handleSelectionAdd}
+          container={bodyRef}
+        />
+      )}
     </div>
   );
 }

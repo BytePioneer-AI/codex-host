@@ -105,6 +105,45 @@ it.each(["", "profiles/web"])("does not query through a custom DSH profile (%s)"
   expect(fetchMock).not.toHaveBeenCalled();
 });
 
+it("still queries official balance when cordis.patch.yml only holds UI or default-model settings", async () => {
+  const profile = path.join(home, "profiles", "web");
+  await mkdir(profile, { recursive: true });
+  await writeFile(
+    path.join(profile, "cordis.patch.yml"),
+    [
+      "# Default DSH patch",
+      "- id: ui-settings-general",
+      '  name: "@deepseek-ai/dsh-client-ui-settings-general"',
+      "  config:",
+      "    welcomeNoticeVersion: 2026-09-28.1",
+      "- id: agent-default-model",
+      '  name: "@deepseek-ai/dsh-agent-default-model"',
+      "  config:",
+      "    provider: deepseek-official",
+      "    model: deepseek-flash",
+      "",
+    ].join("\n"),
+  );
+  const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(
+    Response.json({
+      is_available: true,
+      balance_infos: [{ currency: "CNY", total_balance: "42.50" }],
+    }),
+  );
+  expect(
+    await fetchDeepSeekBalances({
+      environment: { DSH_HOME: home, DEEPSEEK_API_KEY: "sk-official" },
+      fetch: fetchMock,
+    }),
+  ).toEqual([
+    {
+      label: "DeepSeek API",
+      balance: { amount: 42.5, currency: "CNY", label: "DeepSeek API" },
+    },
+  ]);
+  expect(fetchMock).toHaveBeenCalledWith(DEEPSEEK_BALANCE_ENDPOINT, expect.anything());
+});
+
 it("projects funded currencies and keeps an exhausted key visible as zero", () => {
   expect(
     projectDeepSeekBalances({

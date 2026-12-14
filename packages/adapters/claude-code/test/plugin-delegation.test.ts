@@ -8,10 +8,20 @@ import { startHarnessBrokerServer } from "@codexhost/harness-broker";
 import { harnessIdSchema } from "@codexhost/shared-contracts";
 import { createHarnessAdapter } from "../src/plugin.js";
 
-it("the managed Mac Claude plugin forwards scoped CLI credentials through its real broker", async () => {
+const hosts = [
+  { host: "managed remote", managedRemoteHost: true, environment: {} },
+  {
+    host: "SSH shared",
+    managedRemoteHost: false,
+    environment: { CODEXHOST_UPDATE_SERVICE: "1", SSH_CONNECTION: "10.0.0.1 50000 10.0.0.2 22" },
+  },
+];
+
+it.each(hosts)("routes $host Claude inspection and sessions through Aqua", async (host) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "cx-claude-delegation-"));
   const descriptorPath = path.join(root, "broker.json");
   const native = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
+  const inspect = vi.spyOn(native, "inspect");
   const open = vi.spyOn(native, "open");
   const server = await startHarnessBrokerServer({
     adapter: native,
@@ -23,9 +33,12 @@ it("the managed Mac Claude plugin forwards scoped CLI credentials through its re
   });
   const adapter = await createHarnessAdapter({
     platform: "darwin",
-    managedRemoteHost: true,
+    managedRemoteHost: host.managedRemoteHost,
     brokerDescriptorPath: descriptorPath,
-    environment: {},
+    environment: {
+      ...host.environment,
+      CODEXHOST_CLAUDE_COMMAND: path.join(root, "missing-claude"),
+    },
   });
   const scoped = {
     CODEXHOST_CLI_PATH: "/synthetic/codexhost",
@@ -35,6 +48,9 @@ it("the managed Mac Claude plugin forwards scoped CLI credentials through its re
     CODEXHOST_THREAD_ID: "parent",
   };
   try {
+    const request = { cwd: root, refresh: true, credentialAccess: "retry" as const };
+    await expect(adapter.inspect(request)).resolves.toMatchObject({ status: "ready" });
+    expect(inspect).toHaveBeenCalledWith(request);
     const result = await adapter.open({
       kind: "create",
       cwd: root,

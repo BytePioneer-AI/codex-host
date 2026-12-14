@@ -158,6 +158,72 @@ describe("ModelDirectory non-blank projection handling", () => {
     });
   });
 
+  it("matches Fast Role models against fastModel routes and resolves defaultModelId when Role model is unset", () => {
+    const codexGroup = {
+      id: "codex",
+      name: "Codex",
+      defaultModelId: "gpt-6.2-sol",
+      models: [
+        { id: "o3-mini", name: "o3-mini" },
+        {
+          id: "gpt-6.2-sol",
+          name: "GPT-6.2-Sol",
+          fastModel: "gpt-6.2-sol\u001fpriority",
+          reasoning: {
+            efforts: [
+              { id: "low", name: "Low" },
+              { id: "medium", name: "Medium" },
+              { id: "high", name: "High" },
+            ],
+            defaultEffort: "medium",
+          },
+        },
+      ],
+    };
+
+    // Fast role keeps Fast selection key AND its supported thinkingOptionId.
+    expect(
+      roleModelSelection(
+        { harnessId: "codex", model: "gpt-6.2-sol~fast", thinkingOptionId: "high" },
+        codexGroup,
+      ),
+    ).toEqual({
+      provider: "codex",
+      model: "gpt-6.2-sol\u001fpriority",
+      reasoningEffort: "high",
+    });
+
+    // Fast role without explicit thinkingOptionId inherits base model's defaultEffort.
+    expect(
+      roleModelSelection({ harnessId: "codex", model: "gpt-6.2-sol~fast" }, codexGroup),
+    ).toEqual({
+      provider: "codex",
+      model: "gpt-6.2-sol\u001fpriority",
+      reasoningEffort: "medium",
+    });
+
+    // Fast role with unsupported thinkingOptionId drops it and falls back to defaultEffort.
+    expect(
+      roleModelSelection(
+        { harnessId: "codex", model: "gpt-6.2-sol~fast", thinkingOptionId: "xhigh" },
+        codexGroup,
+      ),
+    ).toEqual({
+      provider: "codex",
+      model: "gpt-6.2-sol\u001fpriority",
+      reasoningEffort: "medium",
+    });
+
+    // Role with default model (unset) resolves via group.defaultModelId instead of models[0].
+    expect(
+      roleModelSelection({ harnessId: "codex", thinkingOptionId: "high" }, codexGroup),
+    ).toEqual({
+      provider: "codex",
+      model: "gpt-6.2-sol",
+      reasoningEffort: "high",
+    });
+  });
+
   it("drops retainedEffort when the selected model is routable without reasoning metadata, and keeps it only when unroutable", () => {
     const withUnreasoned: ModelCatalog = {
       ...catalogValue,

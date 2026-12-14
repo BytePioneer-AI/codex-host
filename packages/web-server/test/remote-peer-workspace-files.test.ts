@@ -827,6 +827,77 @@ test("Hub enforces JSON size cap, rpcId matching, concurrency limit, stream idle
   }
 });
 
+test(
+  "disconnects during shared SSH setup skip preview, ticket HEAD and download without cancelling another reader",
+  { timeout: 10000 },
+  async (t) => {
+    const received: string[] = [];
+    const peer = await startHttpServer((req, res) => {
+      received.push(
+        `${req.method} ${new URL(req.url!, "http://localhost").searchParams.get("path")}`,
+      );
+      res.writeHead(200, { [PEER_WORKSPACE_FILES_HEADER]: "1" }).end("file");
+    });
+    t.after(peer.close);
+    const endpoint = Promise.withResolvers<PeerWorkspaceFileEndpoint>();
+    const waiting = Promise.withResolvers<void>();
+    const disconnected = Promise.withResolvers<void>();
+    let started = 0,
+      closed = 0;
+    const proxy = new RemotePeerWorkspaceFiles({
+      resolveDraftCanonicalId: () => ({ isDraft: false }),
+      peerClient: () => undefined,
+      fileEndpoint: () => {
+        if (++started === 4) waiting.resolve();
+        return endpoint.promise;
+      },
+    });
+    const sessionId = remoteSessionId("remote-ssh-discovered:build", "t1");
+    const handlers: Promise<boolean>[] = [];
+    const hub = await startHttpServer((req, res) => {
+      const url = new URL(req.url!, "http://localhost");
+      res.once("close", () => {
+        if (!res.writableEnded && ++closed === 3) disconnected.resolve();
+      });
+      if (url.pathname === "/preview") {
+        const body = JSON.stringify({
+          method: "officeToPdf/render",
+          payload: { args: { workspaceFileScopeId: sessionId, path: "report.docx" } },
+        });
+        handlers.push(proxy.handleApiRequest(req, body, res));
+      } else if (url.pathname === "/ticket") {
+        handlers.push(
+          proxy.issueDownloadTicket(
+            res,
+            sessionId,
+            "ticket.pdf",
+            new WorkspaceDownloadTickets(),
+            undefined,
+            req,
+          ),
+        );
+      } else {
+        url.searchParams.set("sessionId", sessionId);
+        handlers.push(proxy.downloadFile(req, res, url));
+      }
+    });
+    t.after(hub.close);
+    const abort = new AbortController();
+    const cancelled = ["/preview", "/ticket", "/download?path=cancel.pdf"].map((path) =>
+      fetch(hub.url + path, { signal: abort.signal }).catch((error: Error) => error.name),
+    );
+    const surviving = fetch(hub.url + "/download?path=keep.pdf");
+    await waiting.promise;
+    abort.abort();
+    await disconnected.promise;
+    endpoint.resolve(makePeer(peer.url));
+    assert.equal(await (await surviving).text(), "file");
+    await Promise.all(handlers);
+    assert.deepEqual(await Promise.all(cancelled), ["AbortError", "AbortError", "AbortError"]);
+    assert.deepEqual(received, ["GET keep.pdf"]);
+  },
+);
+
 test("WS workspaceFiles/changes degrades cleanly for remote sessions and leaves local sessions untouched", () => {
   const proxy = new RemotePeerWorkspaceFiles({
     resolveDraftCanonicalId: () => ({ isDraft: false }),

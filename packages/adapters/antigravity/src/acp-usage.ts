@@ -628,9 +628,22 @@ export class AntigravitySessionUsageTracker {
           parsed.fileComplete = false;
           continue;
         }
+        if (
+          record.status === "CANCELED" &&
+          record.input_tokens === undefined &&
+          record.output_tokens === undefined &&
+          record.cache_read_tokens === undefined &&
+          record.cache_write_tokens === undefined
+        ) {
+          // Canceled before the model returned any usage; drop any prior in-flight entry.
+          parsed.steps.delete(record.step_index);
+          parsed.toolCallSteps.delete(record.step_index);
+          continue;
+        }
         let request: HostUsageRequest | null = null;
         try {
-          if (record.status !== "DONE" && record.status !== "ERROR") throw new Error();
+          if (record.status !== "DONE" && record.status !== "ERROR" && record.status !== "CANCELED")
+            throw new Error();
           const identity = normalizeAntigravityUsageModel(record.model);
           const cacheRead = count(record.cache_read_tokens) ? record.cache_read_tokens : undefined;
           const cacheWrite = count(record.cache_write_tokens)

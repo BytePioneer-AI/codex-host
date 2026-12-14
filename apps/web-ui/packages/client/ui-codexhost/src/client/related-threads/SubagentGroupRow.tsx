@@ -6,7 +6,6 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type ReactElement,
   type ReactNode,
 } from "react";
 import type { RelatedThreadCollabItem, RelatedThreadTarget } from "@codexhost/shared-contracts";
@@ -194,7 +193,7 @@ function renderExpandedRow(
     if (!modelTooltip) return labelNode;
     return (
       <Tooltip label={modelTooltip} side="top" portal>
-        {labelNode as ReactElement}
+        {labelNode}
       </Tooltip>
     );
   };

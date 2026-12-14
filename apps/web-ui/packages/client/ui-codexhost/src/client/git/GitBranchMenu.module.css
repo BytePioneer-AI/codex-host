@@ -88,7 +88,7 @@
   z-index: 40;
   display: flex;
   flex-direction: column;
-  width: min(296px, calc(100vw - 24px));
+  width: min(340px, calc(100vw - 24px));
   max-height: 380px;
   overflow: hidden;
   background: var(--dsw-specific-menu, var(--dsw-alias-bg-layer-2));
@@ -99,7 +99,8 @@
 }
 
 .searchRow {
-  padding: 8px 8px 6px;
+  padding: 8px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l3);
 }
 
 .searchInputWrap {
@@ -169,47 +170,61 @@
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
-.createForm {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding: 6px 8px 8px;
-  border-bottom: 0.5px solid var(--dsw-alias-border-l3);
+.createFooter {
+  flex: 0 0 auto;
+  padding: 5px;
+  border-top: 0.5px solid var(--dsw-alias-border-l3);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 4%, transparent);
 }
 
-.createLabel {
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 11px;
-  font-weight: 500;
-}
-
-.createRow {
+.createActionRow {
   display: flex;
   gap: 6px;
   align-items: center;
-}
-
-.createButton {
-  flex: 0 0 auto;
-  height: 28px;
-  padding: 0 10px;
-  color: var(--dsw-alias-label-primary-foreground);
-  font-size: 12px;
+  width: 100%;
+  min-height: 30px;
+  padding: 0 8px;
+  color: var(--dsw-alias-state-business-primary);
+  font: inherit;
+  font-size: 12.5px;
   font-weight: 500;
-  background: var(--dsw-alias-button-primary-fill);
+  text-align: left;
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent);
   border: none;
   border-radius: 6px;
   cursor: pointer;
-  transition: opacity 120ms ease;
+  transition: background-color 110ms ease;
 }
 
-.createButton:hover:not(:disabled) {
-  opacity: 0.88;
+.createActionRow:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);
 }
 
-.createButton:disabled {
-  opacity: 0.35;
-  cursor: default;
+.createActionRow:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.createActionIcon {
+  flex: 0 0 auto;
+}
+
+.createActionText {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.worktreeBadge {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  color: var(--dsw-alias-state-business-primary);
+  font-size: 10px;
+  font-weight: 500;
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
+  border-radius: 4px;
 }
 
 .branchList {
@@ -377,5 +392,31 @@
   }
   50% {
     opacity: 0.45;
+  }
+}
+
+@media (max-width: 679px), (pointer: coarse) {
+  .searchInput {
+    height: 36px;
+    font-size: 16px;
+  }
+
+  .branchItem,
+  .createActionRow {
+    min-height: 36px;
+  }
+}
+
+@media (pointer: coarse) {
+  .branchButton,
+  .syncButton,
+  .branchItem,
+  .createActionRow {
+    min-height: 44px;
+  }
+
+  .iconButton {
+    min-width: 44px;
+    min-height: 44px;
   }
 }

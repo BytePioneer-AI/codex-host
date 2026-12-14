@@ -5,6 +5,7 @@
 import {
   HOST_EXTENSIONS_RPC,
   hostExtensionsRpcSchemas,
+  type GroupsListResult,
   type HostExtensionManagementMethod,
   type HostExtensionSettings,
   type HostExtensionsRpcParams,
@@ -14,6 +15,7 @@ import {
   type JsonValue,
   type ThreadTreeSnapshot,
 } from "@codexhost/shared-contracts";
+import { groupsApi } from "../groups/api.ts";
 
 /** Structured RPC failure preserving the server's error code. */
 export class WebExtensionRpcError extends Error {
@@ -100,6 +102,7 @@ export interface WebNativeExtensionRpcClient {
     signal?: AbortSignal,
   ): Promise<JsonValue>;
   threadTree?(signal?: AbortSignal): Promise<ThreadTreeSnapshot>;
+  groupsList?(signal?: AbortSignal): Promise<GroupsListResult>;
 }
 
 /** Default same-origin RPC client backed by `HOST_EXTENSIONS_RPC` on `POST api/ch/v1/rpc`. */
@@ -127,4 +130,5 @@ export const webNativeExtensionRpcClient: WebNativeExtensionRpcClient = {
     return reply.result;
   },
   threadTree: (signal) => callHostExtensionsRpc(HOST_EXTENSIONS_RPC.threadTree, {}, signal),
+  groupsList: (signal) => groupsApi.list({}, signal === undefined ? undefined : { signal }),
 };

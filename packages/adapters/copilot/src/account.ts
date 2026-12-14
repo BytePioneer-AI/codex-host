@@ -26,7 +26,15 @@ export class CopilotAccount {
   private closing: Promise<void> | undefined;
   private closed = false;
 
-  constructor(private readonly environment: NodeJS.ProcessEnv) {}
+  private readonly getEnvironment: () => NodeJS.ProcessEnv;
+
+  constructor(environment: NodeJS.ProcessEnv | (() => NodeJS.ProcessEnv)) {
+    this.getEnvironment = typeof environment === "function" ? environment : () => environment;
+  }
+
+  invalidate(): void {
+    this.cached = undefined;
+  }
 
   credits(): AccountCreditsSnapshot | null {
     if (this.closed || !this.cached || Date.now() - this.cached.at >= CACHE_MS) return null;
@@ -66,9 +74,10 @@ export class CopilotAccount {
         await bounded(this.client.forceStop(), 5_000);
         this.client = undefined;
       }
+      const environment = this.getEnvironment();
       client = createCopilotClient({
-        cwd: this.environment.HOME ?? this.environment.USERPROFILE ?? os.homedir(),
-        environment: this.environment,
+        cwd: environment.HOME ?? environment.USERPROFILE ?? os.homedir(),
+        environment,
       });
       this.client = client;
       await bounded(client.start(), 8_000);
@@ -149,9 +158,10 @@ export class CopilotAccount {
       this.client = undefined;
     }
     if (!this.pendingDrafts.size) return;
+    const environment = this.getEnvironment();
     const client = createCopilotClient({
-      cwd: this.environment.HOME ?? this.environment.USERPROFILE ?? os.homedir(),
-      environment: this.environment,
+      cwd: environment.HOME ?? environment.USERPROFILE ?? os.homedir(),
+      environment,
     });
     this.client = client;
     try {

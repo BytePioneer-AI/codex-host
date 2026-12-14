@@ -154,6 +154,7 @@ import {
 } from "./omp-permission-modes.js";
 import { OmpSubagentLifecycle } from "./omp-subagent-lifecycle.js";
 import { projectOmpToolItem } from "./omp-tool-presentation.js";
+import { OmpAuthController, type OmpAuthDependencies } from "./omp-auth.js";
 
 export interface OmpAdapterOptions {
   command?: string;
@@ -163,6 +164,7 @@ export interface OmpAdapterOptions {
   cancelTimeoutMs?: number;
   closeTimeoutMs?: number;
   toolOutputLimit?: number;
+  authDependencies?: OmpAuthDependencies;
 }
 
 export interface OmpTurnTransport {
@@ -3094,6 +3096,7 @@ export class OmpAdapter implements HarnessAdapter {
     },
   };
   readonly #closeTimeoutMs: number;
+  readonly auth: OmpAuthController;
   readonly #accountCredits: OmpAccountCredits;
   readonly #accountCommand: string | undefined;
   readonly #environment: NodeJS.ProcessEnv;
@@ -3133,6 +3136,16 @@ export class OmpAdapter implements HarnessAdapter {
       });
     this.sessionImport = new OmpSessionImport({ ...process.env, ...options.environment });
     this.usageStatistics = createOmpUsageStatistics({ ...process.env, ...options.environment });
+    this.auth = new OmpAuthController({
+      command: options.command,
+      environment: this.#environment,
+      dependencies: options.authDependencies,
+      onAuthChanged: () => {
+        this.#inspectionCache.clear();
+        this.#inspectionInFlight.clear();
+        this.#availabilityInFlight.clear();
+      },
+    });
     this.#closeTimeoutMs = options.closeTimeoutMs ?? 2_000;
     this.#toolOutputLimit = options.toolOutputLimit ?? DEFAULT_TOOL_OUTPUT_LIMIT;
   }
@@ -3648,6 +3661,7 @@ export class OmpAdapter implements HarnessAdapter {
   close(): Promise<void> {
     if (!this.#closePromise) {
       for (const listing of this.#availabilityListings) listing.abort();
+      this.auth.dispose();
       this.#closePromise = Promise.all([
         this.sessionImport.close(),
         ...[...this.#inspections].map((transport) => transport.close()),

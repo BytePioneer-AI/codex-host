@@ -116,18 +116,11 @@ jobs:
     name: Build ${{ matrix.target }}
     needs: prepare
     runs-on: ${{ matrix.runner }}
-    permissions:
-      actions: read
-      contents: read
     env:
       # Skip rust-toolchain.toml component installs (rustfmt/clippy); they conflict with the
       # runner-provided toolchain on Linux ARM64 and the release build does not need them.
       RUSTUP_TOOLCHAIN: 1.97.1
       NODE_OPTIONS: --max-old-space-size=4096
-      SIGNPATH_ORGANIZATION_ID: dbf57498-fa81-4e2e-b059-cc7e8cf83a55
-      SIGNPATH_PROJECT_SLUG: codex-host
-      SIGNPATH_ARTIFACT_CONFIG_SLUG: windows-pe-zip
-      SIGNPATH_RELEASE_SIGNING_POLICY: ${{ vars.SIGNPATH_RELEASE_SIGNING_POLICY }}
     strategy:
       fail-fast: false
       matrix:
@@ -189,96 +182,8 @@ jobs:
         run: npm run build:typescript
 
       - name: Build installer package
-        if: runner.os != 'Linux' && (runner.os != 'Windows' || env.SIGNPATH_RELEASE_SIGNING_POLICY == '')
+        if: runner.os != 'Linux'
         run: npm run release:package -- --target ${{ matrix.target }}
-
-      - name: Prepare Windows payload for SignPath
-        if: runner.os == 'Windows' && env.SIGNPATH_RELEASE_SIGNING_POLICY != ''
-        run: npm run release:package -- --target ${{ matrix.target }} --prepare-only
-
-      - name: Stage Windows executables for SignPath
-        if: runner.os == 'Windows' && env.SIGNPATH_RELEASE_SIGNING_POLICY != ''
-        shell: pwsh
-        run: >-
-          pwsh -NoProfile -File scripts/release/windows/sign-stage.ps1
-          -Action stage-inner
-          -Target ${{ matrix.target }}
-          -Version ${{ needs.prepare.outputs.version }}
-          -StageDir "${{ runner.temp }}/signpath-inner-unsigned"
-
-      - name: Upload unsigned Windows executables for SignPath
-        if: runner.os == 'Windows' && env.SIGNPATH_RELEASE_SIGNING_POLICY != ''
-        id: upload-unsigned-inner
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: unsigned-inner-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/signpath-inner-unsigned
-          if-no-files-found: error
-          retention-days: 1
-
-      - name: Sign Windows executables with SignPath
-        if: runner.os == 'Windows' && env.SIGNPATH_RELEASE_SIGNING_POLICY != ''
-        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3
-        with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ env.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: ${{ env.SIGNPATH_PROJECT_SLUG }}
-          signing-policy-slug: ${{ env.SIGNPATH_RELEASE_SIGNING_POLICY }}
-          artifact-configuration-slug: ${{ env.SIGNPATH_ARTIFACT_CONFIG_SLUG }}
-          github-artifact-id: ${{ steps.upload-unsigned-inner.outputs.artifact-id }}
-          wait-for-completion: true
-          wait-for-completion-timeout-in-seconds: 3600
-          output-artifact-directory: ${{ runner.temp }}/signpath-inner-signed
-
-      - name: Apply and verify signed Windows executables
-        if: runner.os == 'Windows' && env.SIGNPATH_RELEASE_SIGNING_POLICY != ''
-        shell: pwsh
-        run: >-
-          pwsh -NoProfile -File scripts/release/windows/sign-stage.ps1
-          -Action apply-inner
-          -Target ${{ matrix.target }}
-          -Version ${{ needs.prepare.outputs.version }}
-          -SignedDir "${{ runner.temp }}/signpath-inner-signed"
-          -SigningPolicy ${{ env.SIGNPATH_RELEASE_SIGNING_POLICY }}
-
-      - name: Package signed Windows installer
-        if: runner.os == 'Windows' && env.SIGNPATH_RELEASE_SIGNING_POLICY != ''
-        run: npm run release:package -- --target ${{ matrix.target }} --package-only
-
-      - name: Upload unsigned Windows installer for SignPath
-        if: runner.os == 'Windows' && env.SIGNPATH_RELEASE_SIGNING_POLICY != ''
-        id: upload-unsigned-installer
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: unsigned-installer-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: build/release/${{ needs.prepare.outputs.version }}/${{ matrix.target }}/codexhost-${{ needs.prepare.outputs.version }}-${{ matrix.target }}.exe
-          if-no-files-found: error
-          retention-days: 1
-
-      - name: Sign Windows installer with SignPath
-        if: runner.os == 'Windows' && env.SIGNPATH_RELEASE_SIGNING_POLICY != ''
-        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3
-        with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ env.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: ${{ env.SIGNPATH_PROJECT_SLUG }}
-          signing-policy-slug: ${{ env.SIGNPATH_RELEASE_SIGNING_POLICY }}
-          artifact-configuration-slug: ${{ env.SIGNPATH_ARTIFACT_CONFIG_SLUG }}
-          github-artifact-id: ${{ steps.upload-unsigned-installer.outputs.artifact-id }}
-          wait-for-completion: true
-          wait-for-completion-timeout-in-seconds: 3600
-          output-artifact-directory: ${{ runner.temp }}/signpath-installer-signed
-
-      - name: Apply and verify signed Windows installer
-        if: runner.os == 'Windows' && env.SIGNPATH_RELEASE_SIGNING_POLICY != ''
-        shell: pwsh
-        run: >-
-          pwsh -NoProfile -File scripts/release/windows/sign-stage.ps1
-          -Action apply-installer
-          -Target ${{ matrix.target }}
-          -Version ${{ needs.prepare.outputs.version }}
-          -SignedDir "${{ runner.temp }}/signpath-installer-signed"
-          -SigningPolicy ${{ env.SIGNPATH_RELEASE_SIGNING_POLICY }}
 
       - name: Build npm package from installer outputs
         if: runner.os != 'Linux'
@@ -627,7 +532,14 @@ jobs:
           ref: ${{ needs.prepare.outputs.automation_sha }}
           path: .release-automation
           persist-credentials: false
-          sparse-checkout: packages/repository-automation
+          sparse-checkout: |
+            packages/repository-automation
+            scripts/release
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .node-version
 
       - name: Download packaged artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -701,7 +613,26 @@ jobs:
             exit 1
           fi
 
-          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+          RELEASE_EXISTS="false"
+          MANIFEST_PRERELEASE="$PRERELEASE"
+          if EXISTING_PRERELEASE="$(gh release view "$TAG" --repo "${{ github.repository }}" --json isPrerelease --jq .isPrerelease 2>/dev/null)"; then
+            RELEASE_EXISTS="true"
+            if [[ "$EXISTING_PRERELEASE" == "true" || "$EXISTING_PRERELEASE" == "false" ]]; then
+              MANIFEST_PRERELEASE="$EXISTING_PRERELEASE"
+            fi
+          fi
+
+          node .release-automation/scripts/release/release-manifest.mjs \
+            --tag "$TAG" \
+            --version "$VERSION" \
+            --name "codexhost ${VERSION}" \
+            --notes-file release-metadata/release-notes.md \
+            --prerelease "$MANIFEST_PRERELEASE" \
+            --output release-metadata/release-manifest.json \
+            "${files[@]}"
+          files+=("release-metadata/release-manifest.json")
+
+          if [[ "$RELEASE_EXISTS" == "true" ]]; then
             gh release upload "$TAG" "${files[@]}" --clobber --repo "${{ github.repository }}"
           else
             flags=(
@@ -717,3 +648,77 @@ jobs:
             fi
             gh release create "$TAG" "${files[@]}" "${flags[@]}"
           fi
+
+      - name: Upload release manifest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-manifest
+          path: release-metadata/release-manifest.json
+          if-no-files-found: error
+          retention-days: 7
+
+  sync-cnb-release:
+    name: Sync CNB Release mirror
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' && needs.publish-release.result == 'success' &&
+      needs.prepare.outputs.npm_tag != 'test'
+    needs: [prepare, publish-release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check CNB sync secrets
+        id: check
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+          CNB_REPO_SLUG: ${{ secrets.CNB_REPO_SLUG || vars.CNB_REPO_SLUG }}
+        run: |
+          if [[ -n "$CNB_TOKEN" && -n "$CNB_REPO_SLUG" ]]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "CNB_TOKEN or CNB_REPO_SLUG is not configured; skipping CNB release mirror sync."
+          fi
+
+      - name: Checkout pinned release sync scripts
+        if: steps.check.outputs.configured == 'true'
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.prepare.outputs.automation_sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/release
+
+      - name: Setup Node.js
+        if: steps.check.outputs.configured == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .node-version
+
+      - name: Download packaged artifacts
+        if: steps.check.outputs.configured == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: codexhost-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Download release manifest
+        if: steps.check.outputs.configured == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-manifest
+          path: release-metadata
+
+      - name: Sync release assets to CNB
+        if: steps.check.outputs.configured == 'true'
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+          CNB_REPO_SLUG: ${{ secrets.CNB_REPO_SLUG || vars.CNB_REPO_SLUG }}
+        run: >-
+          node scripts/release/sync-cnb.mjs
+          --dir release-assets
+          --manifest release-metadata/release-manifest.json
+          --keep 15

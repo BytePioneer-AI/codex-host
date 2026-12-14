@@ -277,6 +277,7 @@ export function apply(ctx: Context): void {
   };
   const pickerFlowSource = flowSource("conversation.hero.workspace.directoryFlow");
   const openSession: WorkspaceBrowserInjected["open"] = (sessionId, options) => {
+    ctx.layout.dismissSidebarPeek?.();
     if (options?.split === true) {
       const conversation = ctx.get("conversation");
       const maxPanes = conversation?.splitMaxPanes?.getSnapshot() ?? 1;
@@ -749,7 +750,9 @@ export function apply(ctx: Context): void {
       scopedSessionIdsStore.set(ids);
     },
     setHostScopeFilter,
-    requestSearch: shortcutControls.search,
+    requestSearch: () => {
+      if (!uiWorkspace.openGlobalSearch()) shortcutControls.search();
+    },
     requestAddWorkspace: shortcutControls.add,
     closeAddWorkspace: shortcutControls.closeAdd,
     setDirectoryBusy: shortcutControls.directoryBusy,

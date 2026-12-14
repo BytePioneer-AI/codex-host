@@ -25,6 +25,7 @@ import { mapQoderSnapshot } from "./qoder-history.js";
 import {
   normalizeStoredQoderModelRef,
   parseQoderModelCatalog,
+  parseQoderModelContextWindows,
   qoderModelValue,
 } from "./qoder-models.js";
 import {
@@ -129,6 +130,7 @@ export class QoderAdapter implements HarnessAdapter {
 
   readonly #sessions = new Set<HarnessSession>();
   readonly #inspections = new Map<string, Extract<HarnessInspection, { status: "ready" }>>();
+  readonly #modelContextWindows = new Map<string, Readonly<Record<string, number>>>();
   readonly #inFlightInspections = new Map<string, Promise<QoderInspection>>();
   readonly #inspectionTasks = new Set<Promise<QoderInspection>>();
   readonly #daemons: QoderDaemonPool | undefined;
@@ -141,7 +143,7 @@ export class QoderAdapter implements HarnessAdapter {
     this.harnessId = harnessIdSchema.parse(runtime.harnessId);
     this.#commandOverride =
       options.commandOverride ?? options.environment?.[runtime.commandEnvironmentVariable];
-    this.#environment = qoderEnvironment(options.environment);
+    this.#environment = qoderEnvironment(options.environment, this.#variant);
     this.usageStatistics = createQoderUsageStatistics(
       { ...process.env, ...options.environment },
       this.#variant,
@@ -182,6 +184,7 @@ export class QoderAdapter implements HarnessAdapter {
       ...(options.runLogout ? { runLogout: options.runLogout } : {}),
       onAuthChanged: () => {
         this.#inspections.clear();
+        this.#modelContextWindows.clear();
         this.#inFlightInspections.clear();
       },
     });
@@ -222,7 +225,10 @@ export class QoderAdapter implements HarnessAdapter {
     let lease: QoderDaemonLease | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const environment = qoderEnvironment(await this.#auth.resolveEnvironment(this.#environment));
+      const environment = qoderEnvironment(
+        await this.#auth.resolveEnvironment(this.#environment),
+        this.#variant,
+      );
       const executable = this.#resolveExecutable({
         ...(this.#commandOverride ? { command: this.#commandOverride } : {}),
         environment: environment as NodeJS.ProcessEnv,
@@ -271,6 +277,7 @@ export class QoderAdapter implements HarnessAdapter {
 
     if (input?.refresh) {
       this.#inspections.clear();
+      this.#modelContextWindows.clear();
       this.#inFlightInspections.clear();
     } else {
       const cached = this.#inspections.get(cacheKey);
@@ -284,6 +291,7 @@ export class QoderAdapter implements HarnessAdapter {
       try {
         const environment = qoderEnvironment(
           await this.#auth.resolveEnvironment(this.#environment),
+          this.#variant,
         );
         const executable = this.#resolveExecutable({
           ...(this.#commandOverride ? { command: this.#commandOverride } : {}),
@@ -368,6 +376,7 @@ export class QoderAdapter implements HarnessAdapter {
         }
 
         const catalog = parseQoderModelCatalog(rawModels);
+        const catalogContextWindows = parseQoderModelContextWindows(rawModels);
         const result: Extract<HarnessInspection, { status: "ready" }> = {
           status: "ready",
           catalog,
@@ -389,6 +398,7 @@ export class QoderAdapter implements HarnessAdapter {
 
         if (!this.#closed && this.#inFlightInspections.get(cacheKey) === task) {
           this.#inspections.set(cacheKey, result);
+          this.#modelContextWindows.set(cacheKey, catalogContextWindows);
         }
         return result;
       } catch {
@@ -451,6 +461,7 @@ export class QoderAdapter implements HarnessAdapter {
     }
     const environment = qoderEnvironment(
       await this.#auth.resolveEnvironment(this.#environment, input.environment),
+      this.#variant,
     );
     let pathToQoderCLIExecutable: string | undefined;
     try {
@@ -648,6 +659,7 @@ export class QoderAdapter implements HarnessAdapter {
     const inspection = await this.inspect({ cwd: input.cwd });
     if (inspection.status !== "ready") return { ok: false, error: inspection.error };
     const catalog = inspection.catalog;
+    const catalogContextWindows = this.#modelContextWindows.get(input.cwd);
 
     let session: QoderSession;
     let lease: QoderDaemonLease | undefined;
@@ -670,6 +682,9 @@ export class QoderAdapter implements HarnessAdapter {
           ? { thinkingOptionId: input.thinkingOptionId }
           : {}),
         ...(catalog ? { catalog } : {}),
+        ...(catalogContextWindows && Object.keys(catalogContextWindows).length > 0
+          ? { catalogContextWindows }
+          : {}),
         ...(openResumeId ? { resume: openResumeId } : {}),
         queryFactory: this.#queryFactory,
         getSessionMessages: this.#getSessionMessages,
@@ -696,6 +711,7 @@ export class QoderAdapter implements HarnessAdapter {
     const sessions = [...this.#sessions];
     this.#sessions.clear();
     this.#inspections.clear();
+    this.#modelContextWindows.clear();
     this.#inFlightInspections.clear();
     await Promise.all([
       this.sessionImport.close(),

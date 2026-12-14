@@ -143,13 +143,17 @@ export function ZoomViewport(props: ZoomViewportProps): ReactNode {
     [props.scrollportRef],
   );
   const showZoom = useCallback(
-    (next: number, clientX?: number, clientY?: number): number => {
+    (next: number, clientX?: number, clientY?: number, panX = 0, panY = 0): number => {
       const node = scrollport.current as HTMLDivElement;
       const previous = zoomRef.current;
       // A wide page can fit below the first preset. Never zoom in on a pinch inward.
       const fit = fitWidthZoom(node.clientWidth, props.intrinsicWidth, props.horizontalInset);
       next = Math.min(MAX_FIXED_ZOOM, Math.max(Math.min(MIN_FIXED_ZOOM, fit, previous), next));
-      if (next === previous) return previous;
+      if (next === previous) {
+        if (panX) node.scrollLeft += panX;
+        if (panY) node.scrollTop += panY;
+        return previous;
+      }
       const bounds = node.getBoundingClientRect();
       const x = clientX === undefined ? node.clientWidth / 2 : clientX - bounds.left;
       const y = clientY === undefined ? node.clientHeight / 2 : clientY - bounds.top;
@@ -162,13 +166,14 @@ export function ZoomViewport(props: ZoomViewportProps): ReactNode {
       frame.current?.setAttribute("data-document-zoom-mode", "fixed");
       frame.current?.style.setProperty("--document-zoom", String(next));
       controls.current?.showZoom(next);
+      // Combine zoom and pan before the browser clamps each axis at the scroll boundary.
       if (anchor === undefined) {
-        node.scrollLeft = (previousScrollLeft + x) * ratio - x;
-        node.scrollTop = (previousScrollTop + y) * ratio - y;
+        node.scrollLeft = (previousScrollLeft + x) * ratio - x + panX;
+        node.scrollTop = (previousScrollTop + y) * ratio - y + panY;
       } else {
         const nextBounds = anchor.surface.getBoundingClientRect();
-        node.scrollLeft += nextBounds.left + anchor.x * ratio - anchor.clientX;
-        node.scrollTop += nextBounds.top + anchor.y * ratio - anchor.clientY;
+        node.scrollLeft += nextBounds.left + anchor.x * ratio - anchor.clientX + panX;
+        node.scrollTop += nextBounds.top + anchor.y * ratio - anchor.clientY + panY;
       }
       return next;
     },
@@ -253,10 +258,13 @@ export function ZoomViewport(props: ZoomViewportProps): ReactNode {
         showControls();
         return;
       }
-      // Scale around the previous midpoint, then follow both fingers even at constant scale.
-      showZoom(pinch.initial * (distance / pinch.distance), pinch.x, pinch.y);
-      node.scrollLeft += pinch.x - x;
-      node.scrollTop += pinch.y - y;
+      showZoom(
+        pinch.initial * (distance / pinch.distance),
+        pinch.x,
+        pinch.y,
+        pinch.x - x,
+        pinch.y - y,
+      );
       pinch.x = x;
       pinch.y = y;
       if (zoomRef.current !== pinch.initial) touchZooming.current = true;

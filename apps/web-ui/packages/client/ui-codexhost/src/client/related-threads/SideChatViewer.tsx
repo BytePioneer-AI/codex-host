@@ -44,7 +44,7 @@ export interface SideChatViewerInjected {
 }
 
 export type SideChatViewerProps = PropsRuntime<"sidebar.right.pane.tab"> &
-  PropsRenderSlots<"conversation.chat.readonly"> &
+  PropsRenderSlots<"conversation.chat.readonly.sidechat"> &
   SideChatViewerInjected &
   PropsLocale<typeof RELATED_THREADS_LOCALE_NS>;
 
@@ -640,7 +640,7 @@ function SideChatDetailView({
         target={target}
         snapshot={snapshot}
         store={store}
-        renderSlot={renderSlot}
+        renderSlot={(_slotName, props) => renderSlot("conversation.chat.readonly.sidechat", props)}
         t={t}
       />
 

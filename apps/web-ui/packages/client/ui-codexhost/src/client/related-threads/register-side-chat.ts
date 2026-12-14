@@ -99,7 +99,7 @@ export function registerSideChat(
             key: SIDE_CHAT_TAB_ID,
             locale: RELATED_THREADS_LOCALE_NS,
             children: {
-              "conversation.chat.readonly": { kind: "single", scope: "session" },
+              "conversation.chat.readonly.sidechat": { kind: "single", scope: "session" },
             },
             inject: (): SideChatViewerInjected => viewerInject,
           },

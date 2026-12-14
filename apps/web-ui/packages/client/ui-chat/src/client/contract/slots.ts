@@ -567,6 +567,12 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
       scope: "session";
       owner: ReadOnlyChatOwnerProps;
     };
+    /** Dedicated read-only transcript slot for the standalone Side Chat right-sidebar tab. */
+    "conversation.chat.readonly.sidechat": {
+      kind: "single";
+      scope: "session";
+      owner: ReadOnlyChatOwnerProps;
+    };
     /**
      * Frame-wide quota notice chain. The Chat-owned host in `shell.overlay`
      * offers the one live notice; the first entry whose selector claims its

@@ -9,6 +9,7 @@ import type { TabId } from "@deepseek-ai/dsh-client-ui-dockkit";
 import { InlineTextEditor } from "../src/client/InlineTextEditor.tsx";
 import { MarkdownToc } from "../src/client/markdown/MarkdownToc.tsx";
 import { en, type SidebarDocumentPreviewKey } from "../src/client/locales.ts";
+import { MARKDOWN_BODY_ID } from "../src/client/markdown/index.ts";
 import { PLAIN_BODY_ID } from "../src/client/text/index.ts";
 import { createTextStore, editDocumentKey, type TextStore } from "../src/client/store.ts";
 import { TextPreview } from "../src/client/TextPreview.tsx";
@@ -518,5 +519,433 @@ describe("Inline edit & TOC DOM regressions", () => {
     expect(textarea.value).toBe("Zalpha\nbeta");
     expect(textarea.selectionStart).toBe(1);
     expect(textarea.selectionEnd).toBe(1);
+  });
+
+  it("disables conflict overwrite while reloading disk text and drops stale async disk snapshots after save or doc switch", async () => {
+    const sessionId = "session-local-3" as SessionId;
+    const tabId = "tab-3" as TabId;
+    const fileA = "docs/race-a.txt";
+    const fileB = "docs/race-b.txt";
+    const v1Bytes = Uint8Array.from(Buffer.from("v1 text\n", "utf8"));
+    const storeHandle = createTextStore();
+    const storeInstance = storeHandle.create(sessionId);
+    const controller = new AbortController();
+
+    let deferredReloadResolve:
+      | ((res: {
+          ok: true;
+          value: {
+            absolutePath: string;
+            version: string;
+            offset: number;
+            eof: boolean;
+            bytes: number;
+            data: Uint8Array;
+          };
+        }) => void)
+      | undefined;
+    let readCount = 0;
+    const readAllBytes = vi.fn(() => {
+      readCount += 1;
+      if (readCount === 1) {
+        return Promise.resolve({
+          ok: true as const,
+          value: {
+            absolutePath: `/workspace/${fileA}`,
+            version: "v1",
+            offset: 0,
+            eof: true,
+            bytes: v1Bytes.byteLength,
+            data: v1Bytes,
+          },
+        });
+      }
+      return new Promise((resolve) => {
+        deferredReloadResolve = resolve as typeof deferredReloadResolve;
+      });
+    });
+
+    const writeFile = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: false as const,
+        conflict: true as const,
+        currentVersion: "v2",
+        currentSha256: "sha-v2",
+        bytes: 12,
+        mtimeMs: 1_700_000_000_000,
+      })
+      .mockResolvedValueOnce({
+        ok: true as const,
+        version: "v3",
+        sha256: "sha-v3",
+        bytes: 10,
+        mtimeMs: 1_700_000_000_100,
+      });
+
+    const syncSavedVersion = vi.fn();
+
+    function seed(path: string, version: string): void {
+      storeInstance.actions.loading(tabId, "text-pages", version);
+      storeInstance.actions.page(tabId, {
+        absolutePath: `/workspace/${path}`,
+        version,
+        offset: 1,
+        lines: 1,
+        text: "v1 text",
+        eof: true,
+      });
+    }
+    seed(fileA, "v1");
+
+    function Harness({
+      filePath,
+      resourceVersion,
+    }: {
+      readonly filePath: string;
+      readonly resourceVersion: string;
+    }) {
+      const useStore = <Selected>(
+        selector: (state: ReturnType<typeof storeInstance.getSnapshot>) => Selected,
+      ): Selected =>
+        useSyncExternalStore(
+          storeInstance.subscribe,
+          () => selector(storeInstance.getSnapshot()),
+          () => selector(storeInstance.getSnapshot()),
+        );
+
+      return createElement(TextPreview, {
+        useTabInfo: (() => ({
+          tab: {
+            id: tabId,
+            kind: "text",
+            contentId: `dsh-resource://file/session/${sessionId}/${filePath}`,
+            title: filePath,
+            navigation: { revision: 1, params: undefined },
+            signal: controller.signal,
+            actions: { bindCommands: () => () => {} },
+          },
+        })) as never,
+        useSessions: () => undefined as never,
+        useResource: () => ({
+          status: "live" as const,
+          value: {
+            absolutePath: `/workspace/${filePath}`,
+            version: resourceVersion,
+            bytes: v1Bytes.byteLength,
+          },
+          failure: undefined,
+        }),
+        useStore: useStore as never,
+        actions: storeInstance.actions as never,
+        loadPage: vi.fn(),
+        reloadPages: vi.fn(),
+        loadAll: vi.fn(),
+        reloadAll: vi.fn(),
+        prepareRenderer: vi.fn(),
+        syncSavedVersion,
+        useDocumentPreviews: (selector: (defs: readonly unknown[]) => unknown) =>
+          selector([
+            {
+              id: PLAIN_BODY_ID,
+              extensions: ["txt"],
+              loading: "text-pages",
+              title: () => "Text",
+              sourceLines: true,
+              wrap: true,
+            },
+          ]) as never,
+        renderSlot: () => null,
+        t: translate as never,
+        addResource: vi.fn(),
+        setResources: vi.fn(),
+        openExternal: vi.fn(async () => {}),
+        writeFile: writeFile as never,
+        readAllBytes: readAllBytes as never,
+      });
+    }
+
+    root = createRoot(host);
+    await act(async () => {
+      root?.render(createElement(Harness, { filePath: fileA, resourceVersion: "v1" }));
+    });
+
+    // Enter edit mode, dirty draft, and trigger save-conflict without inline currentContent.
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[role="tab"]:nth-of-type(2)')?.click();
+    });
+    await flushMicrotasks();
+
+    const textarea = host.querySelector<HTMLTextAreaElement>("[data-inline-editor-textarea]")!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+      setter?.call(textarea, "my local edit\n");
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>("[data-textpreview-save]")?.click();
+    });
+    await flushMicrotasks();
+
+    const reloadBtn = host.querySelector<HTMLButtonElement>("[data-textpreview-conflict-reload]")!;
+    const overwriteBtn = host.querySelector<HTMLButtonElement>(
+      "[data-textpreview-conflict-overwrite]",
+    )!;
+    expect(reloadBtn.disabled).toBe(false);
+    expect(overwriteBtn.disabled).toBe(false);
+
+    // Start async disk reload: both buttons must become disabled immediately and block overwrite.
+    await act(async () => {
+      reloadBtn.click();
+    });
+    expect(
+      host.querySelector<HTMLButtonElement>("[data-textpreview-conflict-reload]")?.disabled,
+    ).toBe(true);
+    expect(
+      host.querySelector<HTMLButtonElement>("[data-textpreview-conflict-overwrite]")?.disabled,
+    ).toBe(true);
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>("[data-textpreview-conflict-overwrite]")?.click();
+    });
+    expect(writeFile).toHaveBeenCalledTimes(1);
+
+    // Switch document before the in-flight reload resolves; stale response must be discarded.
+    seed(fileB, "v1");
+    await act(async () => {
+      root?.render(createElement(Harness, { filePath: fileB, resourceVersion: "v1" }));
+    });
+    await act(async () => {
+      deferredReloadResolve?.({
+        ok: true,
+        value: {
+          absolutePath: `/workspace/${fileA}`,
+          version: "v2",
+          offset: 0,
+          eof: true,
+          bytes: 12,
+          data: Uint8Array.from(Buffer.from("stale v2\n", "utf8")),
+        },
+      });
+    });
+    await flushMicrotasks();
+    expect(syncSavedVersion).not.toHaveBeenCalled();
+
+    // Also verify auto-reload in-flight fetch cannot overwrite a newer successful save.
+    storeInstance.actions.toggledAutoRefresh(tabId);
+    await act(async () => {
+      root?.render(createElement(Harness, { filePath: fileB, resourceVersion: "v1" }));
+    });
+    await flushMicrotasks();
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[role="tab"]:nth-of-type(2)')?.click();
+    });
+    await flushMicrotasks();
+    await act(async () => {
+      deferredReloadResolve?.({
+        ok: true,
+        value: {
+          absolutePath: `/workspace/${fileB}`,
+          version: "v1",
+          offset: 0,
+          eof: true,
+          bytes: v1Bytes.byteLength,
+          data: v1Bytes,
+        },
+      });
+    });
+    await flushMicrotasks();
+
+    // External version bump while clean & autoRefresh=true starts background loadDiskText.
+    await act(async () => {
+      root?.render(createElement(Harness, { filePath: fileB, resourceVersion: "v2" }));
+    });
+    await flushMicrotasks();
+
+    // User types and saves v3 before the background v2 load resolves.
+    const editorB = host.querySelector<HTMLTextAreaElement>("[data-inline-editor-textarea]")!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+      setter?.call(editorB, "saved v3\n");
+      editorB.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>("[data-textpreview-save]")?.click();
+    });
+    await flushMicrotasks();
+    expect(writeFile).toHaveBeenCalledTimes(2);
+
+    // Late v2 disk snapshot arrives; editor must keep "saved v3\n".
+    await act(async () => {
+      deferredReloadResolve?.({
+        ok: true,
+        value: {
+          absolutePath: `/workspace/${fileB}`,
+          version: "v2",
+          offset: 0,
+          eof: true,
+          bytes: 12,
+          data: Uint8Array.from(Buffer.from("stale v2\n", "utf8")),
+        },
+      });
+    });
+    await flushMicrotasks();
+    expect(host.querySelector<HTMLTextAreaElement>("[data-inline-editor-textarea]")?.value).toBe(
+      "saved v3\n",
+    );
+  });
+
+  it("keeps InlineTextEditor mounted and preserves scrollTop and selection across split-preview toggles", async () => {
+    const clientWidthDescriptor = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "clientWidth",
+    );
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+      configurable: true,
+      get: () => 1000,
+    });
+    try {
+      const sessionId = "session-local-split" as SessionId;
+      const tabId = "tab-split" as TabId;
+      const filePath = "docs/guide.md";
+      const mdBytes = Uint8Array.from(Buffer.from("# Title\n\nBody paragraph\n", "utf8"));
+      const storeHandle = createTextStore();
+      const storeInstance = storeHandle.create(sessionId);
+      const controller = new AbortController();
+
+      storeInstance.actions.loading(tabId, "text-pages", "v1");
+      storeInstance.actions.page(tabId, {
+        absolutePath: `/workspace/${filePath}`,
+        version: "v1",
+        offset: 1,
+        lines: 3,
+        text: "# Title\n\nBody paragraph",
+        eof: true,
+      });
+
+      function Harness() {
+        const useStore = <Selected>(
+          selector: (state: ReturnType<typeof storeInstance.getSnapshot>) => Selected,
+        ): Selected =>
+          useSyncExternalStore(
+            storeInstance.subscribe,
+            () => selector(storeInstance.getSnapshot()),
+            () => selector(storeInstance.getSnapshot()),
+          );
+
+        return createElement(TextPreview, {
+          useTabInfo: (() => ({
+            tab: {
+              id: tabId,
+              kind: "text",
+              contentId: `dsh-resource://file/session/${sessionId}/${filePath}`,
+              title: "guide.md",
+              navigation: { revision: 1, params: undefined },
+              signal: controller.signal,
+              actions: { bindCommands: () => () => {} },
+            },
+          })) as never,
+          useSessions: () => undefined as never,
+          useResource: () => ({
+            status: "live" as const,
+            value: {
+              absolutePath: `/workspace/${filePath}`,
+              version: "v1",
+              bytes: mdBytes.byteLength,
+            },
+            failure: undefined,
+          }),
+          useStore: useStore as never,
+          actions: storeInstance.actions as never,
+          loadPage: vi.fn(),
+          reloadPages: vi.fn(),
+          loadAll: vi.fn(),
+          reloadAll: vi.fn(),
+          prepareRenderer: vi.fn(),
+          syncSavedVersion: vi.fn(),
+          useDocumentPreviews: (selector: (defs: readonly unknown[]) => unknown) =>
+            selector([
+              {
+                id: MARKDOWN_BODY_ID,
+                extensions: ["md"],
+                loading: "text-pages",
+                title: () => "Markdown",
+                sourceLines: true,
+                wrap: true,
+              },
+            ]) as never,
+          renderSlot: () => createElement("div", { "data-mock-md-preview": "true" }, "Preview"),
+          t: translate as never,
+          addResource: vi.fn(),
+          setResources: vi.fn(),
+          openExternal: vi.fn(async () => {}),
+          writeFile: vi.fn() as never,
+          readAllBytes: vi.fn(async () => ({
+            ok: true as const,
+            value: {
+              absolutePath: `/workspace/${filePath}`,
+              version: "v1",
+              offset: 0,
+              eof: true,
+              bytes: mdBytes.byteLength,
+              data: mdBytes,
+            },
+          })) as never,
+        });
+      }
+
+      root = createRoot(host);
+      await act(async () => {
+        root?.render(createElement(Harness));
+      });
+      await act(async () => {
+        host.querySelector<HTMLButtonElement>('[role="tab"]:nth-of-type(2)')?.click();
+      });
+      await flushMicrotasks();
+
+      const textareaBefore = host.querySelector<HTMLTextAreaElement>(
+        "[data-inline-editor-textarea]",
+      )!;
+      expect(textareaBefore).not.toBeNull();
+      textareaBefore.scrollTop = 120;
+      textareaBefore.setSelectionRange(2, 7);
+
+      const splitToggle = host.querySelector<HTMLButtonElement>(
+        '[data-textpreview-tool="split-preview"]',
+      )!;
+      expect(splitToggle).not.toBeNull();
+
+      // Enable split preview: textarea DOM node, scrollTop, and selection must be preserved.
+      await act(async () => {
+        splitToggle.click();
+      });
+      expect(host.querySelector("[data-textpreview-split]")).not.toBeNull();
+      expect(host.querySelector("[data-textpreview-split-preview]")).not.toBeNull();
+      const textareaDuringSplit = host.querySelector<HTMLTextAreaElement>(
+        "[data-inline-editor-textarea]",
+      );
+      expect(textareaDuringSplit).toBe(textareaBefore);
+      expect(textareaDuringSplit?.scrollTop).toBe(120);
+      expect(textareaDuringSplit?.selectionStart).toBe(2);
+      expect(textareaDuringSplit?.selectionEnd).toBe(7);
+
+      // Disable split preview: still the same mounted instance and state.
+      await act(async () => {
+        splitToggle.click();
+      });
+      expect(host.querySelector("[data-textpreview-split-preview]")).toBeNull();
+      const textareaAfter = host.querySelector<HTMLTextAreaElement>(
+        "[data-inline-editor-textarea]",
+      );
+      expect(textareaAfter).toBe(textareaBefore);
+      expect(textareaAfter?.scrollTop).toBe(120);
+      expect(textareaAfter?.selectionStart).toBe(2);
+      expect(textareaAfter?.selectionEnd).toBe(7);
+    } finally {
+      if (clientWidthDescriptor) {
+        Object.defineProperty(HTMLElement.prototype, "clientWidth", clientWidthDescriptor);
+      } else {
+        delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
+      }
+    }
   });
 });

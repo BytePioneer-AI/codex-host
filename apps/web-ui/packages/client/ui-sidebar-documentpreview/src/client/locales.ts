@@ -91,6 +91,12 @@ export const zh = {
   "saveError.notText": "内容包含二进制 NUL 字节，无法作为文本保存",
   "saveError.notFound": "文件不存在或工作区不可用",
   "saveError.generic": "保存失败：{message}",
+  "selection.addToChat": "添加到对话",
+  "selection.comment": "添加批注",
+  "selection.commentPlaceholder": "写下你的批注…",
+  "selection.commentSubmit": "添加",
+  "selection.commentCancel": "取消",
+  "selection.commentUnavailable": "当前无法添加批注，请稍后重试。",
 } satisfies Record<string, string>;
 
 /** Text-preview dictionary key union. */
@@ -185,4 +191,10 @@ export const en = {
   "saveError.notText": "Content contains binary NUL bytes and cannot be saved as text.",
   "saveError.notFound": "File not found or workspace unavailable.",
   "saveError.generic": "Save failed: {message}",
+  "selection.addToChat": "Add to chat",
+  "selection.comment": "Add comment",
+  "selection.commentPlaceholder": "Add a comment…",
+  "selection.commentSubmit": "Add",
+  "selection.commentCancel": "Cancel",
+  "selection.commentUnavailable": "Could not add the comment. Try again in a moment.",
 } satisfies Record<SidebarDocumentPreviewKey, string>;

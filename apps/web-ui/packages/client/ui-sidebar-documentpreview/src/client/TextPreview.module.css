@@ -286,13 +286,17 @@
   overflow: hidden;
 }
 
-.splitPane {
+.editorPane {
   display: flex;
-  flex: 1 1 50%;
+  flex: 1 1 auto;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+}
+
+.splitPane {
+  flex: 1 1 50%;
 }
 
 .splitPreviewPane {

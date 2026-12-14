@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmod, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -11,6 +21,7 @@ import {
   registerWorkspaceFileWrite,
   workspaceFileVersionOf,
   writeConfinedWorkspaceFile,
+  type WorkspaceFileWriteFsOps,
   type WorkspaceFileWriteResult,
 } from "../src/workspace-file-write.ts";
 
@@ -330,6 +341,235 @@ test("preserves UTF-8 BOM and CRLF bytes on conflict snapshots and successful sa
     const writtenBytes = await readFile(filePath);
     assert.deepEqual(writtenBytes.subarray(0, 3), Buffer.from([0xef, 0xbb, 0xbf]));
     assert.equal(writtenBytes.toString("utf8"), "\uFEFF# Heading\r\nSaved\r\n");
+  } finally {
+    await cleanup();
+  }
+});
+
+test("propagates real datasync/sync failures, falls back only on unsupported errnos, and cleans temp files", async () => {
+  const { root, cleanup } = await createTempWorkspace();
+  try {
+    const filePath = join(root, "sync.md");
+    await writeFile(filePath, "original\n", "utf8");
+    const fsPromises = await import("node:fs/promises");
+
+    // 1. Real EIO from datasync() must abort before rename and clean temp files.
+    let renameCalled = false;
+    const eioFsOps: WorkspaceFileWriteFsOps = {
+      lstat: fsPromises.lstat,
+      realpath: fsPromises.realpath,
+      unlink: fsPromises.unlink,
+      platform: process.platform,
+      rename: async (from, to) => {
+        renameCalled = true;
+        return fsPromises.rename(from, to);
+      },
+      open: async (path, flags, mode) => {
+        const handle = await fsPromises.open(path, flags, mode);
+        if (String(path).includes(".codexhost-write-")) {
+          handle.datasync = async () => {
+            throw Object.assign(new Error("I/O failure"), { code: "EIO" });
+          };
+          handle.sync = async () => {
+            throw new Error("sync should not be called after EIO");
+          };
+        }
+        return handle;
+      },
+    };
+
+    await assert.rejects(
+      writeConfinedWorkspaceFile({
+        workspaceRoot: root,
+        path: "sync.md",
+        content: "should not land\n",
+        fsOps: eioFsOps,
+      }),
+      { code: "EIO" },
+    );
+    assert.equal(renameCalled, false);
+    assert.equal(await readFile(filePath, "utf8"), "original\n");
+    assert.deepEqual(await readdir(root), ["sync.md"]);
+
+    // 2. ENOSYS from datasync() falls back to sync(); ENOSPC from sync() must abort before rename.
+    let syncCalled = false;
+    const enospcFallbackOps: WorkspaceFileWriteFsOps = {
+      ...eioFsOps,
+      rename: async (from, to) => {
+        renameCalled = true;
+        return fsPromises.rename(from, to);
+      },
+      open: async (path, flags, mode) => {
+        const handle = await fsPromises.open(path, flags, mode);
+        if (String(path).includes(".codexhost-write-")) {
+          handle.datasync = async () => {
+            throw Object.assign(new Error("not implemented"), { code: "ENOSYS" });
+          };
+          handle.sync = async () => {
+            syncCalled = true;
+            throw Object.assign(new Error("no space left"), { code: "ENOSPC" });
+          };
+        }
+        return handle;
+      },
+    };
+
+    await assert.rejects(
+      writeConfinedWorkspaceFile({
+        workspaceRoot: root,
+        path: "sync.md",
+        content: "should not land either\n",
+        fsOps: enospcFallbackOps,
+      }),
+      { code: "ENOSPC" },
+    );
+    assert.equal(syncCalled, true);
+    assert.equal(renameCalled, false);
+    assert.equal(await readFile(filePath, "utf8"), "original\n");
+    assert.deepEqual(await readdir(root), ["sync.md"]);
+
+    // 3. ENOTSUP from datasync() with succeeding sync() commits atomically.
+    syncCalled = false;
+    const supportedFallbackOps: WorkspaceFileWriteFsOps = {
+      ...eioFsOps,
+      rename: fsPromises.rename,
+      open: async (path, flags, mode) => {
+        const handle = await fsPromises.open(path, flags, mode);
+        if (String(path).includes(".codexhost-write-")) {
+          handle.datasync = async () => {
+            throw Object.assign(new Error("unsupported"), { code: "ENOTSUP" });
+          };
+          handle.sync = async () => {
+            syncCalled = true;
+          };
+        }
+        return handle;
+      },
+    };
+
+    const ok = await writeConfinedWorkspaceFile({
+      workspaceRoot: root,
+      path: "sync.md",
+      content: "synced via fallback\n",
+      fsOps: supportedFallbackOps,
+    });
+    assert.equal(ok.ok, true);
+    assert.equal(syncCalled, true);
+    assert.equal(await readFile(filePath, "utf8"), "synced via fallback\n");
+  } finally {
+    await cleanup();
+  }
+});
+
+test("stops reading oversized files at the 2 MiB cap and blocks force overwrite on oversized or non-UTF-8 targets", async () => {
+  const { root, cleanup } = await createTempWorkspace();
+  try {
+    const fsPromises = await import("node:fs/promises");
+
+    // 1. Streaming read must break as soon as bytes read exceed WORKSPACE_FILE_WRITE_MAX_BYTES.
+    const streamedPath = join(root, "growing.txt");
+    await writeFile(streamedPath, "seed\n", "utf8");
+    const seedStat = await lstat(streamedPath, { bigint: true });
+    let readCalls = 0;
+    const boundedReadOps: WorkspaceFileWriteFsOps = {
+      lstat: fsPromises.lstat,
+      realpath: fsPromises.realpath,
+      rename: fsPromises.rename,
+      unlink: fsPromises.unlink,
+      platform: process.platform,
+      open: async (path, flags, mode) => {
+        const handle = await fsPromises.open(path, flags, mode);
+        if (path === (await fsPromises.realpath(streamedPath))) {
+          const origStat = handle.stat.bind(handle);
+          handle.stat = (async (opts?: unknown) => {
+            const st = await origStat(opts as never);
+            // Report small stat size to exercise the read-loop cap break.
+            return Object.assign(Object.create(Object.getPrototypeOf(st)), st, {
+              size: typeof st.size === "bigint" ? 128n : 128,
+            });
+          }) as typeof handle.stat;
+          handle.read = (async (buffer: Buffer) => {
+            readCalls += 1;
+            buffer.fill(0x61);
+            return { bytesRead: buffer.length, buffer };
+          }) as typeof handle.read;
+        }
+        return handle;
+      },
+    };
+
+    const maxExpectedReads = Math.floor(WORKSPACE_FILE_WRITE_MAX_BYTES / (64 * 1024)) + 1;
+    const conflict = await writeConfinedWorkspaceFile({
+      workspaceRoot: root,
+      path: "growing.txt",
+      content: "mine\n",
+      expectedVersion: "stale-version",
+      fsOps: boundedReadOps,
+    });
+    assert.equal(conflict.ok, false);
+    assert.equal(conflict.conflict, true);
+    assert.equal(conflict.currentContent, undefined);
+    assert.equal(readCalls, maxExpectedReads);
+
+    // 2. Real oversized file on disk rejects force overwrite with workspace-file/too-large.
+    const hugePath = join(root, "huge.txt");
+    const hugePayload = Buffer.alloc(WORKSPACE_FILE_WRITE_MAX_BYTES + 16, 0x41);
+    await writeFile(hugePath, hugePayload);
+    await assert.rejects(
+      writeConfinedWorkspaceFile({
+        workspaceRoot: root,
+        path: "huge.txt",
+        content: "overwrite\n",
+        force: true,
+      }),
+      (err: { code?: string; details?: { reason?: string } }) =>
+        err.code === "workspace-file/too-large" && err.details?.reason === "too_large",
+    );
+    assert.equal((await lstat(hugePath)).size, hugePayload.byteLength);
+
+    // 3. Binary NUL and invalid UTF-8 targets (including mid-save replacement) reject force overwrite.
+    const binPath = join(root, "blob.dat");
+    const nulBytes = Buffer.from([0x41, 0x00, 0x42]);
+    await writeFile(binPath, nulBytes);
+    await assert.rejects(
+      writeConfinedWorkspaceFile({
+        workspaceRoot: root,
+        path: "blob.dat",
+        content: "overwrite\n",
+        force: true,
+      }),
+      (err: { code?: string; details?: { reason?: string } }) =>
+        err.code === "workspace-file/not-text" && err.details?.reason === "binary_or_non_utf8",
+    );
+    assert.deepEqual(await readFile(binPath), nulBytes);
+
+    const racePath = join(root, "raced.txt");
+    await writeFile(racePath, "initial utf8\n", "utf8");
+    const v1 = workspaceFileVersionOf(await lstat(racePath, { bigint: true }));
+    const invalidUtf8 = Buffer.from([0xff, 0xfe, 0x80, 0x81]);
+    await assert.rejects(
+      writeConfinedWorkspaceFile({
+        workspaceRoot: root,
+        path: "raced.txt",
+        content: "forced edit\n",
+        expectedVersion: v1,
+        force: true,
+        fsOps: {
+          lstat: fsPromises.lstat,
+          open: fsPromises.open,
+          realpath: fsPromises.realpath,
+          rename: fsPromises.rename,
+          unlink: fsPromises.unlink,
+          platform: process.platform,
+          beforeWrite: async (realPath) => {
+            await writeFile(realPath, invalidUtf8);
+          },
+        },
+      }),
+      (err: { code?: string; details?: { reason?: string } }) =>
+        err.code === "workspace-file/not-text" && err.details?.reason === "binary_or_non_utf8",
+    );
+    assert.deepEqual(await readFile(racePath), invalidUtf8);
   } finally {
     await cleanup();
   }

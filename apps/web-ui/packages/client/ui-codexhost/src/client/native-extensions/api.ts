@@ -7,10 +7,12 @@
 import type { Context as ClientContext } from "@deepseek-ai/cordis";
 import {
   WEB_EXTENSION_REGIONS,
+  buildThreadGroupsSnapshot,
   hostExtensionAssetUrl,
   type HostExtensionRuntimeEntry,
   type JsonObject,
   type JsonValue,
+  type ThreadGroupsSnapshot,
   type ThreadTreeSnapshot,
   type WebExtensionActiveSession,
   type WebExtensionApi,
@@ -244,11 +246,11 @@ export function cloneJsonObject(values: JsonObject): JsonObject {
   }
 }
 
-function cloneThreadTreeSnapshot(snapshot: ThreadTreeSnapshot): ThreadTreeSnapshot {
+function cloneSnapshot<T>(snapshot: T): T {
   try {
     return structuredClone(snapshot);
   } catch {
-    return JSON.parse(JSON.stringify(snapshot)) as ThreadTreeSnapshot;
+    return JSON.parse(JSON.stringify(snapshot)) as T;
   }
 }
 
@@ -321,6 +323,8 @@ export interface CreateWebExtensionApiOptions {
   readonly rpc: WebNativeExtensionRpcClient;
   readonly watchThreadTree?:
     ((listener: (tree: ThreadTreeSnapshot) => void) => () => void) | undefined;
+  readonly watchThreadGroups?:
+    ((listener: (groups: ThreadGroupsSnapshot) => void) => () => void) | undefined;
   readonly onSettingsRevisionObserved: (revision: number) => void;
 }
 
@@ -328,7 +332,15 @@ export interface CreateWebExtensionApiOptions {
 export function createWebExtensionApi(
   options: CreateWebExtensionApiOptions,
 ): ManagedWebExtensionResources {
-  const { ctx, document: doc, entry, rpc, watchThreadTree, onSettingsRevisionObserved } = options;
+  const {
+    ctx,
+    document: doc,
+    entry,
+    rpc,
+    watchThreadTree,
+    watchThreadGroups,
+    onSettingsRevisionObserved,
+  } = options;
   const { id, activationId, digest } = entry;
   const hasBackend = Boolean(entry.manifest.backend);
   const controller = new AbortController();
@@ -736,7 +748,12 @@ export function createWebExtensionApi(
         const deliver = (tree: ThreadTreeSnapshot): void => {
           if (!active || stopping || controller.signal.aborted) return;
           try {
-            listener(cloneThreadTreeSnapshot(tree));
+            void Promise.resolve(listener(cloneSnapshot(tree))).catch((error: unknown) => {
+              console.error(
+                `[web-native-extensions] threads.watchTree listener failed (${id})`,
+                error,
+              );
+            });
           } catch (error) {
             console.error(
               `[web-native-extensions] threads.watchTree listener failed (${id})`,
@@ -749,6 +766,47 @@ export function createWebExtensionApi(
           unsubscribe = watchThreadTree(deliver);
         } else if (rpc.threadTree !== undefined) {
           void rpc.threadTree(controller.signal).then(deliver, () => undefined);
+        }
+        const dispose = (): void => {
+          if (!active) return;
+          active = false;
+          trackedDisposers.delete(dispose);
+          unsubscribe?.();
+          unsubscribe = undefined;
+        };
+        trackedDisposers.add(dispose);
+        return dispose;
+      },
+      watchGroups(listener: (groups: ThreadGroupsSnapshot) => void): () => void {
+        guard();
+        if (typeof listener !== "function") {
+          throw new Error(`Web extension "${id}" threads.watchGroups requires a function`);
+        }
+        let active = true;
+        const deliver = (groups: ThreadGroupsSnapshot): void => {
+          if (!active || stopping || controller.signal.aborted) return;
+          try {
+            void Promise.resolve(listener(cloneSnapshot(groups))).catch((error: unknown) => {
+              console.error(
+                `[web-native-extensions] threads.watchGroups listener failed (${id})`,
+                error,
+              );
+            });
+          } catch (error) {
+            console.error(
+              `[web-native-extensions] threads.watchGroups listener failed (${id})`,
+              error,
+            );
+          }
+        };
+        let unsubscribe: (() => void) | undefined;
+        if (watchThreadGroups !== undefined) {
+          unsubscribe = watchThreadGroups(deliver);
+        } else if (rpc.groupsList !== undefined) {
+          void rpc.groupsList(controller.signal).then(
+            (result) => deliver(buildThreadGroupsSnapshot(result.rooms)),
+            () => undefined,
+          );
         }
         const dispose = (): void => {
           if (!active) return;

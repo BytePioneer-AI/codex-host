@@ -10,6 +10,7 @@ export const WORKSPACE_FILE_WRITE_MAX_BYTES = 2 * 1024 * 1024;
 
 const MAX_PATH_LENGTH = 8192;
 const READ_CHUNK_BYTES = 64 * 1024;
+const UNSUPPORTED_SYNC_ERRNOS = ["ENOSYS", "EINVAL", "ENOTSUP", "EOPNOTSUPP"] as const;
 const OPEN_READONLY_FLAGS =
   constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 const OPEN_TEMP_WRITE_FLAGS =
@@ -352,17 +353,45 @@ async function resolveConfinedWritableFile(input: {
   return { realRoot, realPath };
 }
 
+interface FileSnapshot {
+  readonly stat: BigIntStats;
+  readonly version: string;
+  readonly sha256: string;
+  readonly tooLarge: boolean;
+  readonly utf8Text?: string;
+}
+
+function assertEditableTextTarget(snapshot: FileSnapshot, displayPath: string): void {
+  if (snapshot.tooLarge) {
+    throw new RpcError(
+      "workspace-file/too-large",
+      `"${displayPath}" exceeds the ${WORKSPACE_FILE_WRITE_MAX_BYTES} byte limit`,
+      {
+        path: displayPath,
+        limit: WORKSPACE_FILE_WRITE_MAX_BYTES,
+        bytes: Number(snapshot.stat.size),
+        reason: "too_large",
+      },
+    );
+  }
+  if (snapshot.utf8Text === undefined) {
+    throw new RpcError(
+      "workspace-file/not-text",
+      `"${displayPath}" is binary or non-UTF-8 text and cannot be overwritten`,
+      {
+        path: displayPath,
+        reason: "binary_or_non_utf8",
+      },
+    );
+  }
+}
+
 async function readCurrentFileSnapshot(
   realPath: string,
   displayPath: string,
   fsOps: WorkspaceFileWriteFsOps,
   signal?: AbortSignal,
-): Promise<{
-  readonly stat: BigIntStats;
-  readonly version: string;
-  readonly sha256: string;
-  readonly utf8Text?: string;
-}> {
+): Promise<FileSnapshot> {
   let handle: FileHandle | undefined;
   try {
     const preStat = await fsOps.lstat(realPath, { bigint: true });
@@ -383,10 +412,19 @@ async function readCurrentFileSnapshot(
       );
     }
 
+    if (openedStat.size > BigInt(WORKSPACE_FILE_WRITE_MAX_BYTES)) {
+      return {
+        stat: openedStat,
+        version: workspaceFileVersionOf(openedStat),
+        sha256: "",
+        tooLarge: true,
+      };
+    }
+
     const digest = createHash("sha256");
     const chunks: Buffer[] = [];
     let total = 0;
-    let captureText = true;
+    let tooLarge = false;
     const buf = Buffer.allocUnsafe(READ_CHUNK_BYTES);
     let position = 0;
     for (;;) {
@@ -396,21 +434,19 @@ async function readCurrentFileSnapshot(
       const { bytesRead } = await handle.read(buf, 0, buf.length, position);
       if (bytesRead === 0) break;
       position += bytesRead;
+      total += bytesRead;
+      if (total > WORKSPACE_FILE_WRITE_MAX_BYTES) {
+        tooLarge = true;
+        chunks.length = 0;
+        break;
+      }
       const slice = buf.subarray(0, bytesRead);
       digest.update(slice);
-      total += bytesRead;
-      if (captureText) {
-        if (total > WORKSPACE_FILE_WRITE_MAX_BYTES) {
-          captureText = false;
-          chunks.length = 0;
-        } else {
-          chunks.push(Buffer.from(slice));
-        }
-      }
+      chunks.push(Buffer.from(slice));
     }
 
     let utf8Text: string | undefined;
-    if (captureText) {
+    if (!tooLarge) {
       const full = Buffer.concat(chunks, total);
       try {
         const decoded = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(full);
@@ -423,7 +459,8 @@ async function readCurrentFileSnapshot(
     return {
       stat: openedStat,
       version: workspaceFileVersionOf(openedStat),
-      sha256: digest.digest("hex"),
+      sha256: tooLarge ? "" : digest.digest("hex"),
+      tooLarge,
       ...(utf8Text !== undefined ? { utf8Text } : {}),
     };
   } catch (error) {
@@ -477,7 +514,20 @@ async function writeAtomicFile(
     if (fsOps.platform !== "win32") {
       await handle.chmod(effectiveMode).catch(() => undefined);
     }
-    await handle.datasync().catch(() => handle?.sync().catch(() => undefined));
+    try {
+      await handle.datasync();
+    } catch (error) {
+      if (!isErrnoCode(error, ...UNSUPPORTED_SYNC_ERRNOS)) {
+        throw error;
+      }
+      try {
+        await handle.sync();
+      } catch (syncError) {
+        if (!isErrnoCode(syncError, ...UNSUPPORTED_SYNC_ERRNOS)) {
+          throw syncError;
+        }
+      }
+    }
     await handle.close();
     handle = undefined;
 
@@ -584,7 +634,8 @@ export async function writeConfinedWorkspaceFile(input: {
     const versionMismatch =
       input.expectedVersion !== undefined && input.expectedVersion !== current.version;
     const shaMismatch =
-      input.expectedSha256 !== undefined && input.expectedSha256 !== current.sha256;
+      input.expectedSha256 !== undefined &&
+      (current.tooLarge || input.expectedSha256 !== current.sha256);
     if (versionMismatch || shaMismatch) {
       return {
         ok: false,
@@ -618,6 +669,7 @@ export async function writeConfinedWorkspaceFile(input: {
       mtimeMs: Number(preCommit.stat.mtimeMs),
     };
   }
+  assertEditableTextTarget(preCommit, input.path);
 
   const afterStat = await writeAtomicFile(
     realPath,

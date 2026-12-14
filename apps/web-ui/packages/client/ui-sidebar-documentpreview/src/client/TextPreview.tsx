@@ -17,6 +17,7 @@ import type {
   PropsRuntime,
   PropsStore,
 } from "@deepseek-ai/dsh-client-ui-slots";
+import type {} from "@deepseek-ai/dsh-client-ui-conversation/client";
 import {
   Button,
   FileTypeIcon,
@@ -34,12 +35,16 @@ import {
   Modal,
   PathLabel,
   SegmentedControl,
+  SelectionActions,
   Tooltip,
   classifyFileType,
+  restoreResponseAnnotationRange,
   useCopyFeedback,
+  type SelectionAnnotationDraft,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { pathPartsOf } from "@deepseek-ai/dsh-util-workspace-path";
+import { pathPartsOf, relativizeToCwd } from "@deepseek-ai/dsh-util-workspace-path";
 import type { TextInjected } from "./face.ts";
+import { deliverPreviewSelection, resolvePreviewSelectionLineRange } from "./preview-selection.ts";
 import {
   emptyFailureRecourse,
   failureLine,
@@ -287,31 +292,34 @@ export type TextPreviewProps = PropsRuntime<"sidebar.right.pane.tab"> &
  * @param props - composed slot props.
  * @returns the content read so far with its controls, or a progress line.
  */
-export function TextPreview({
-  useTabInfo,
-  useSessions,
-  useResource,
-  useStore,
-  actions,
-  loadPage,
-  reloadPages,
-  loadAll,
-  reloadAll,
-  prepareRenderer,
-  syncSavedVersion,
-  useDocumentPreviews,
-  renderSlot,
-  t,
-  addResource,
-  setResources,
-  openExternal,
-  writeFile,
-  readAllBytes,
-}: TextPreviewProps): ReactNode {
+export function TextPreview(props: TextPreviewProps): ReactNode {
+  const {
+    useTabInfo,
+    useSessions,
+    useResource,
+    useStore,
+    actions,
+    loadPage,
+    reloadPages,
+    loadAll,
+    reloadAll,
+    prepareRenderer,
+    syncSavedVersion,
+    useDocumentPreviews,
+    renderSlot,
+    t,
+    addResource,
+    setResources,
+    openExternal,
+    writeFile,
+    readAllBytes,
+    inputActions,
+  } = props;
   const { tab } = useTabInfo();
   const { navigation, signal } = tab;
   const meta = useResource<"file">(tab.contentId);
   const file = useMemo(() => hostFileOf(tab.contentId), [tab.contentId]);
+  const cwd = useSessions((s) => s.byId[file.sessionId]?.cwd || undefined);
   const remoteHost = useSessions(
     (s) =>
       (
@@ -375,6 +383,8 @@ export function TextPreview({
   const [localCleanEdit, setLocalCleanEdit] = useState<EditSessionState | undefined>(undefined);
   const editState = persistedEdit ?? localCleanEdit ?? EMPTY_EDIT_SESSION;
   const [loadingEditSource, setLoadingEditSource] = useState(false);
+  const loadingEditSourceRef = useRef(false);
+  const diskLoadGenRef = useRef(0);
   const [pendingLeaveAction, setPendingLeaveAction] = useState<PendingLeaveAction>(null);
   const savedBadgeTimerRef = useRef<number | undefined>(undefined);
   const editStateRef = useRef(editState);
@@ -410,6 +420,8 @@ export function TextPreview({
 
   // Reset component-local UI state when this tab switches to another document while keeping store drafts.
   useEffect(() => {
+    diskLoadGenRef.current += 1;
+    loadingEditSourceRef.current = false;
     setLocalCleanEdit(undefined);
     setTocOpen(false);
     setActiveHeadingIndex(0);
@@ -445,12 +457,12 @@ export function TextPreview({
 
   const absolutePath = meta.value?.absolutePath ?? current?.complete?.absolutePath;
   const displayPath = absolutePath ?? file.path;
+  const previewFilePath = useMemo(() => relativizeToCwd(displayPath, cwd), [displayPath, cwd]);
   const isRemoteSession =
     file.sessionId.startsWith("web-remote:") || file.sessionId.startsWith("remote-control:");
   const { copied: pathCopied, onCopy: copyRelativePath } = useCopyFeedback(file.path);
   const dirty = isEditDirty(editState);
   const isEditing = editState.mode === "edit";
-
   const pathLabel = (
     <div className={css.pathGroup}>
       <Tooltip label={pathCopied ? t("path.copied") : t("path.copy")} side="bottom" delayMs={350}>
@@ -721,6 +733,49 @@ export function TextPreview({
   ]);
 
   const previewText = content?.kind === "text" ? content.text : undefined;
+  const fullText = previewText;
+  const selectionEnabled = !isEditing && mode === "text-pages" && content?.kind === "text";
+  const selectionLabels = useMemo(
+    () => ({
+      addToChat: t("selection.addToChat"),
+      comment: t("selection.comment"),
+      placeholder: t("selection.commentPlaceholder"),
+      submit: t("selection.commentSubmit"),
+      cancel: t("selection.commentCancel"),
+      unavailable: t("selection.commentUnavailable"),
+    }),
+    [t],
+  );
+  const handleSelectionAdd = useCallback(
+    (draft: SelectionAnnotationDraft, host: Element): boolean => {
+      let range: Range | undefined;
+      if (draft.anchor !== undefined) {
+        range = restoreResponseAnnotationRange(host, draft.anchor, draft.text);
+      }
+      if (range === undefined && typeof window !== "undefined") {
+        const live = window.getSelection();
+        if (live !== null && live.rangeCount > 0 && !live.isCollapsed) {
+          const candidate = live.getRangeAt(0);
+          if (host.contains(candidate.startContainer) && host.contains(candidate.endContainer)) {
+            range = candidate;
+          }
+        }
+      }
+      const lineRange = resolvePreviewSelectionLineRange(
+        host instanceof HTMLElement ? host : bodyRef.current,
+        range,
+        draft.text,
+        fullText,
+      );
+      return deliverPreviewSelection({
+        draft,
+        filePath: previewFilePath,
+        range: lineRange,
+        inputActions,
+      });
+    },
+    [previewFilePath, fullText, inputActions],
+  );
   const previewTextBytes = useMemo(
     () => (previewText !== undefined ? utf8ByteLength(previewText) : undefined),
     [previewText],
@@ -871,9 +926,24 @@ export function TextPreview({
     if (next !== editStateRef.current) {
       applyEditTransition(() => next);
     }
-    if (shouldAutoReload && state?.autoRefresh && meta.status === "live") {
+    if (
+      shouldAutoReload &&
+      state?.autoRefresh &&
+      meta.status === "live" &&
+      !loadingEditSourceRef.current &&
+      editStateRef.current.saveStatus !== "saving"
+    ) {
+      const gen = ++diskLoadGenRef.current;
       void loadDiskText().then((disk) => {
-        if (!disk || signal.aborted) return;
+        if (
+          !disk ||
+          signal.aborted ||
+          diskLoadGenRef.current !== gen ||
+          editStateRef.current.mode !== "edit" ||
+          editStateRef.current.saveStatus === "saving"
+        ) {
+          return;
+        }
         // Re-check dirty state after async fetch so edits typed during the fetch are never overwritten.
         if (isEditDirty(editStateRef.current)) {
           const reconciled = observeExternalVersion(editStateRef.current, disk.version);
@@ -907,7 +977,8 @@ export function TextPreview({
   ]);
 
   const handleEnterEdit = useCallback(async () => {
-    if (!canEdit || isEditing || loadingEditSource) return;
+    if (!canEdit || isEditing || loadingEditSourceRef.current) return;
+    const gen = ++diskLoadGenRef.current;
     setOpenError(undefined);
     setEditorInitialScrollRatio(scrollRatioOf(scrollportRef.current));
     if (
@@ -918,7 +989,7 @@ export function TextPreview({
       const decoded = decodeUtf8Text(current.complete.data);
       if (decoded !== undefined) {
         const sha256 = await computeSha256Hex(current.complete.data);
-        if (signal.aborted) return;
+        if (signal.aborted || diskLoadGenRef.current !== gen) return;
         applyEditTransition((prev) =>
           enterEditMode(prev, {
             content: decoded,
@@ -929,10 +1000,11 @@ export function TextPreview({
         return;
       }
     }
+    loadingEditSourceRef.current = true;
     setLoadingEditSource(true);
     try {
       const disk = await loadDiskText();
-      if (signal.aborted) return;
+      if (signal.aborted || diskLoadGenRef.current !== gen) return;
       if (disk === undefined) {
         setOpenError(t("saveError.notText"));
         return;
@@ -945,12 +1017,14 @@ export function TextPreview({
         }),
       );
     } finally {
-      if (!signal.aborted) setLoadingEditSource(false);
+      if (!signal.aborted && diskLoadGenRef.current === gen) {
+        loadingEditSourceRef.current = false;
+        setLoadingEditSource(false);
+      }
     }
   }, [
     canEdit,
     isEditing,
-    loadingEditSource,
     mode,
     current?.complete,
     observedVersion,
@@ -961,6 +1035,9 @@ export function TextPreview({
   ]);
 
   const completeExitToPreview = useCallback(() => {
+    diskLoadGenRef.current += 1;
+    loadingEditSourceRef.current = false;
+    setLoadingEditSource(false);
     pendingPreviewScrollRatioRef.current = scrollRatioOf(editorTextareaRef.current);
     applyEditTransition((prev) => exitEditMode(prev));
   }, [applyEditTransition]);
@@ -968,7 +1045,13 @@ export function TextPreview({
   const handleSave = useCallback(
     async (force = false): Promise<boolean> => {
       const snapshot = editStateRef.current;
-      if (snapshot.mode !== "edit" || snapshot.saveStatus === "saving") return false;
+      if (
+        snapshot.mode !== "edit" ||
+        snapshot.saveStatus === "saving" ||
+        loadingEditSourceRef.current
+      ) {
+        return false;
+      }
       const contentToSave = restoreLineEnding(snapshot.draftContent, snapshot.lineEnding);
       if (contentToSave.includes("\0")) {
         applyEditTransition((prev) => applySaveError(prev, t("saveError.notText")));
@@ -978,6 +1061,7 @@ export function TextPreview({
         applyEditTransition((prev) => applySaveError(prev, t("saveError.tooLarge")));
         return false;
       }
+      const saveGen = ++diskLoadGenRef.current;
       applyEditTransition((prev) => beginSave(prev));
       try {
         const result = await writeFile(
@@ -991,7 +1075,7 @@ export function TextPreview({
           },
           signal,
         );
-        if (signal.aborted) return false;
+        if (signal.aborted || diskLoadGenRef.current !== saveGen) return false;
         if (!result.ok) {
           applyEditTransition((prev) => applySaveConflict(prev, result));
           return false;
@@ -1019,7 +1103,7 @@ export function TextPreview({
         }, 2400);
         return true;
       } catch (error: unknown) {
-        if (signal.aborted) return false;
+        if (signal.aborted || diskLoadGenRef.current !== saveGen) return false;
         applyEditTransition((prev) => applySaveError(prev, saveErrorMessage(t, error)));
         return false;
       }
@@ -1039,8 +1123,10 @@ export function TextPreview({
   );
 
   const handleReloadDiskVersion = useCallback(async () => {
+    if (editStateRef.current.saveStatus === "saving" || loadingEditSourceRef.current) return;
     const conflict = editStateRef.current.conflict;
     if (conflict?.kind === "save-conflict" && conflict.currentContent !== undefined) {
+      diskLoadGenRef.current += 1;
       acceptCleanDiskSnapshot({
         content: conflict.currentContent,
         version: conflict.currentVersion,
@@ -1048,17 +1134,29 @@ export function TextPreview({
       });
       return;
     }
+    const gen = ++diskLoadGenRef.current;
+    loadingEditSourceRef.current = true;
     setLoadingEditSource(true);
     try {
       const disk = await loadDiskText();
-      if (!disk || signal.aborted) return;
+      if (
+        !disk ||
+        signal.aborted ||
+        diskLoadGenRef.current !== gen ||
+        editStateRef.current.mode !== "edit"
+      ) {
+        return;
+      }
       acceptCleanDiskSnapshot({
         content: disk.text,
         version: disk.version,
         sha256: disk.sha256,
       });
     } finally {
-      if (!signal.aborted) setLoadingEditSource(false);
+      if (!signal.aborted && diskLoadGenRef.current === gen) {
+        loadingEditSourceRef.current = false;
+        setLoadingEditSource(false);
+      }
     }
   }, [acceptCleanDiskSnapshot, loadDiskText, signal]);
 
@@ -1195,7 +1293,7 @@ export function TextPreview({
             <Button
               variant="primary"
               size="sm"
-              disabled={editState.saveStatus === "saving"}
+              disabled={editState.saveStatus === "saving" || loadingEditSource}
               data-textpreview-unsaved-save
               onClick={() => {
                 void executePendingSave();
@@ -1405,7 +1503,7 @@ export function TextPreview({
                 <button
                   type="button"
                   className={css.discardButton}
-                  disabled={editState.saveStatus === "saving"}
+                  disabled={loadingEditSource || editState.saveStatus === "saving"}
                   data-textpreview-discard
                   onClick={handleRequestDiscard}
                 >
@@ -1421,7 +1519,7 @@ export function TextPreview({
                 <button
                   type="button"
                   className={css.saveButton}
-                  disabled={!dirty || editState.saveStatus === "saving"}
+                  disabled={!dirty || loadingEditSource || editState.saveStatus === "saving"}
                   data-textpreview-save
                   onClick={() => {
                     void handleSave(false);
@@ -1571,7 +1669,7 @@ export function TextPreview({
             <button
               type="button"
               className={css.saveButton}
-              disabled={editState.saveStatus === "saving"}
+              disabled={loadingEditSource || editState.saveStatus === "saving"}
               data-textpreview-conflict-overwrite
               onClick={() => {
                 void handleSave(true);
@@ -1607,24 +1705,24 @@ export function TextPreview({
             <LoadingIndicator label={t("edit.loadingFull")} />
           </div>
         ) : isEditing ? (
-          splitActive ? (
-            <div className={css.splitContainer} data-textpreview-split>
-              <div className={css.splitPane}>
-                <InlineTextEditor
-                  value={editState.draftContent}
-                  onChange={(value) => applyEditTransition((prev) => updateDraft(prev, value))}
-                  onSave={() => {
-                    void handleSave(false);
-                  }}
-                  disabled={editState.saveStatus === "saving"}
-                  dirty={dirty}
-                  saveStatus={editState.saveStatus}
-                  saveError={editState.saveError}
-                  initialScrollRatio={editorInitialScrollRatio}
-                  textareaRef={editorTextareaRef}
-                  t={t}
-                />
-              </div>
+          <div className={css.splitContainer} data-textpreview-split={splitActive ? "" : undefined}>
+            <div className={clsx(css.editorPane, splitActive && css.splitPane)}>
+              <InlineTextEditor
+                value={editState.draftContent}
+                onChange={(value) => applyEditTransition((prev) => updateDraft(prev, value))}
+                onSave={() => {
+                  void handleSave(false);
+                }}
+                disabled={editState.saveStatus === "saving"}
+                dirty={dirty}
+                saveStatus={editState.saveStatus}
+                saveError={editState.saveError}
+                initialScrollRatio={editorInitialScrollRatio}
+                textareaRef={editorTextareaRef}
+                t={t}
+              />
+            </div>
+            {splitActive && (
               <div
                 ref={splitPreviewRef}
                 className={css.splitPreviewPane}
@@ -1647,28 +1745,14 @@ export function TextPreview({
                   },
                 )}
               </div>
-            </div>
-          ) : (
-            <InlineTextEditor
-              value={editState.draftContent}
-              onChange={(value) => applyEditTransition((prev) => updateDraft(prev, value))}
-              onSave={() => {
-                void handleSave(false);
-              }}
-              disabled={editState.saveStatus === "saving"}
-              dirty={dirty}
-              saveStatus={editState.saveStatus}
-              saveError={editState.saveError}
-              initialScrollRatio={editorInitialScrollRatio}
-              textareaRef={editorTextareaRef}
-              t={t}
-            />
-          )
+            )}
+          </div>
         ) : (
           <div
             ref={bindBody}
             className={clsx(css.body, state.wrap && css.wrap)}
             data-textpreview-body
+            data-selection-answer={selectionEnabled ? "preview-document" : undefined}
             data-textpreview-wrap={state.wrap ? "" : undefined}
             onScrollCapture={(event) => {
               const body = scrollportRef.current;
@@ -1791,6 +1875,14 @@ export function TextPreview({
         )}
       </div>
       {unsavedModal}
+      {selectionEnabled && (
+        <SelectionActions
+          key={`${tab.id}:${selected.id}`}
+          labels={selectionLabels}
+          onAdd={handleSelectionAdd}
+          container={bodyRef}
+        />
+      )}
     </div>
   );
 }

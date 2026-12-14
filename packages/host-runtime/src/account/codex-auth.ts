@@ -5,6 +5,7 @@ import { Writable } from "node:stream";
 
 import {
   createAuthSlotStore,
+  validateLoopbackCallbackUrl,
   type AuthSlotIndex,
   type AuthSlotMetadata,
   type AuthSlotStore,
@@ -43,6 +44,10 @@ const DEFAULT_ISSUER = "https://auth.openai.com";
 const DEFAULT_INTERRUPT_GRACE_MS = 1_500;
 const DEFAULT_LOGIN_TIMEOUT_MS = 10 * 60_000;
 const DEFAULT_WAL_CONFLICT_WINDOW_MS = 60_000;
+const DEFAULT_CALLBACK_SETTLE_WAIT_MS = 3_000;
+const CALLBACK_FETCH_TIMEOUT_MS = 10_000;
+const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
+const ALLOWED_SUCCESS_REDIRECT_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 
 const CONFLICTING_ENV_KEYS = [
   "OPENAI_API_KEY",
@@ -72,6 +77,15 @@ const ISOLATED_LOGIN_ENV_ALLOWLIST = new Set([
 
 export const CODEX_AUTH_METHODS: readonly HarnessAuthMethod[] = [
   {
+    id: CODEX_BROWSER_OAUTH_METHOD_ID,
+    label: "ChatGPT (Browser OAuth)",
+    description:
+      "Sign in with a ChatGPT account in your browser. Works locally via automatic loopback callback, or paste the callback URL over remote Web.",
+    primitive: "browser-oauth",
+    supportsAddSlot: true,
+    remoteSupported: true,
+  },
+  {
     id: CODEX_DEVICE_CODE_METHOD_ID,
     label: "ChatGPT (Device Code)",
     description:
@@ -79,14 +93,6 @@ export const CODEX_AUTH_METHODS: readonly HarnessAuthMethod[] = [
     primitive: "device-code",
     supportsAddSlot: true,
     remoteSupported: true,
-  },
-  {
-    id: CODEX_BROWSER_OAUTH_METHOD_ID,
-    label: "ChatGPT (Browser OAuth)",
-    description: "Sign in with a ChatGPT account in your local browser.",
-    primitive: "browser-oauth",
-    supportsAddSlot: true,
-    remoteSupported: false,
   },
   {
     id: CODEX_API_KEY_METHOD_ID,
@@ -157,7 +163,9 @@ export interface CodexAuthControllerOptions {
     environment: NodeJS.ProcessEnv;
   }) => OfficialAppServerConnection;
   readonly now?: () => Date;
+  readonly fetch?: typeof globalThis.fetch;
   readonly loginTimeoutMs?: number;
+  readonly callbackSettleWaitMs?: number;
   readonly interruptGraceMs?: number;
   readonly externalWalConflictWindowMs?: number;
 }
@@ -194,9 +202,12 @@ interface ActiveCodexLogin {
   readonly expiresAt: string;
   readonly runtime: CodexRuntime;
   readonly timeout: ReturnType<typeof setTimeout>;
+  readonly completionPromise: Promise<void>;
+  readonly resolveCompletion: () => void;
   state: HarnessAuthActiveLogin["state"];
   serverLoginId?: string;
   verificationUri?: string;
+  expectedRedirectUri?: string;
   userCode?: string;
   error?: string;
   interruptedTurnCount?: number;
@@ -269,6 +280,65 @@ function parseValidatedLoginUrl(candidate: unknown): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+function extractLoopbackRedirectUri(authUrl: string): string | undefined {
+  try {
+    const parsed = new URL(authUrl);
+    const redirectUri = nonEmptyString(parsed.searchParams.get("redirect_uri"));
+    if (!redirectUri) return undefined;
+    const redirect = new URL(redirectUri);
+    const host = redirect.hostname.toLowerCase();
+    if (
+      redirect.protocol === "http:" &&
+      (host === "localhost" || host === "127.0.0.1") &&
+      redirect.username === "" &&
+      redirect.password === ""
+    ) {
+      return redirect.toString();
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function effectiveHttpPort(url: URL): string {
+  return url.port || (url.protocol === "http:" ? "80" : "");
+}
+
+function resolveLoopbackSuccessRedirectUrl(locationHeader: string | null, callbackUrl: URL): URL {
+  const rawLocation = locationHeader?.trim() ?? "";
+  if (!rawLocation) {
+    throw new Error("Local OAuth callback redirect is missing a Location header");
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(rawLocation, callbackUrl);
+  } catch {
+    throw new Error("Local OAuth callback redirect Location is invalid");
+  }
+  if (parsed.protocol !== "http:") {
+    throw new Error("Local OAuth callback redirect must use the http scheme");
+  }
+  if (parsed.username !== "" || parsed.password !== "") {
+    throw new Error("Local OAuth callback redirect must not include credentials");
+  }
+  if (!ALLOWED_SUCCESS_REDIRECT_HOSTS.has(parsed.hostname.toLowerCase())) {
+    throw new Error("Local OAuth callback redirect must target a loopback host");
+  }
+  if (effectiveHttpPort(parsed) !== effectiveHttpPort(callbackUrl)) {
+    throw new Error("Local OAuth callback redirect port does not match the active login listener");
+  }
+  if (parsed.pathname !== "/success") {
+    throw new Error("Local OAuth callback redirect path must be /success");
+  }
+  const target = new URL(callbackUrl.origin);
+  target.hostname = "127.0.0.1";
+  target.pathname = "/success";
+  target.search = parsed.search;
+  target.hash = "";
+  return target;
 }
 
 function createExternalConflictError(message: string): Error & { code: number } {
@@ -527,7 +597,9 @@ export class CodexAuthController implements CodexAuthCapability {
   readonly #readObservedQuota: (() => CodexAuthQuotaSnapshot | null | undefined) | undefined;
   readonly #spawnLoginConnection: CodexAuthControllerOptions["spawnLoginConnection"];
   readonly #now: () => Date;
+  readonly #fetch: typeof globalThis.fetch;
   readonly #loginTimeoutMs: number;
+  readonly #callbackSettleWaitMs: number;
   readonly #interruptGraceMs: number;
   readonly #externalWalConflictWindowMs: number;
   #activeLogin: ActiveCodexLogin | undefined;
@@ -537,6 +609,7 @@ export class CodexAuthController implements CodexAuthCapability {
     this.#codexHome = path.resolve(options.codexHome);
     this.#authJsonPath = path.join(this.#codexHome, AUTH_FILE_NAME);
     this.#now = options.now ?? (() => new Date());
+    this.#fetch = options.fetch ?? globalThis.fetch;
     this.#store = createAuthSlotStore({
       harnessId: CODEX_HARNESS_ID,
       authSlotsDir: options.authSlotsDir,
@@ -548,6 +621,7 @@ export class CodexAuthController implements CodexAuthCapability {
     this.#readObservedQuota = options.readObservedQuota;
     this.#spawnLoginConnection = options.spawnLoginConnection;
     this.#loginTimeoutMs = options.loginTimeoutMs ?? DEFAULT_LOGIN_TIMEOUT_MS;
+    this.#callbackSettleWaitMs = options.callbackSettleWaitMs ?? DEFAULT_CALLBACK_SETTLE_WAIT_MS;
     this.#interruptGraceMs = options.interruptGraceMs ?? DEFAULT_INTERRUPT_GRACE_MS;
     this.#externalWalConflictWindowMs =
       options.externalWalConflictWindowMs ?? DEFAULT_WAL_CONFLICT_WINDOW_MS;
@@ -638,7 +712,7 @@ export class CodexAuthController implements CodexAuthCapability {
           liveChanged: false,
         };
       case "loginSubmit":
-        throw new Error("Codex authentication does not accept manual login code submission");
+        return this.#handleLoginSubmit(params.loginId, params.input);
     }
   }
 
@@ -649,6 +723,7 @@ export class CodexAuthController implements CodexAuthCapability {
     if (login) {
       login.cancelled = true;
       await this.#cleanupLogin(login);
+      login.resolveCompletion();
     }
   }
 
@@ -857,6 +932,9 @@ export class CodexAuthController implements CodexAuthCapability {
       primitive: login.primitive,
       state: login.state,
       ...(login.verificationUri ? { verificationUri: login.verificationUri } : {}),
+      ...(login.primitive === "browser-oauth" && login.expectedRedirectUri
+        ? { canSubmitCallback: true }
+        : {}),
       ...(login.userCode ? { userCode: login.userCode } : {}),
       expiresAt: login.expiresAt,
       ...(login.error ? { error: login.error } : {}),
@@ -1273,6 +1351,7 @@ export class CodexAuthController implements CodexAuthCapability {
       this.#activeLogin = undefined;
       previous.cancelled = true;
       await this.#cleanupLogin(previous);
+      previous.resolveCompletion();
     }
 
     const stockCodexPath = await this.#resolveCodexExecutable();
@@ -1339,7 +1418,9 @@ export class CodexAuthController implements CodexAuthCapability {
             error,
             "Codex login process exited before completing authentication",
           );
-          session.finalizing = this.#cleanupLogin(session);
+          session.finalizing = this.#cleanupLogin(session).finally(() => {
+            session.resolveCompletion();
+          });
         }
       },
       onOutput: async ({ value }) => {
@@ -1356,11 +1437,14 @@ export class CodexAuthController implements CodexAuthCapability {
       if (session.state === "starting" || session.state === "waiting") {
         session.state = "failed";
         session.error = "Codex login timed out";
-        session.finalizing = this.#cleanupLogin(session);
+        session.finalizing = this.#cleanupLogin(session).finally(() => {
+          session.resolveCompletion();
+        });
       }
     }, this.#loginTimeoutMs);
     timeout.unref();
 
+    const completion = Promise.withResolvers<void>();
     const session: ActiveCodexLogin = {
       loginId,
       methodId,
@@ -1371,6 +1455,8 @@ export class CodexAuthController implements CodexAuthCapability {
       expiresAt,
       runtime,
       timeout,
+      completionPromise: completion.promise,
+      resolveCompletion: completion.resolve,
       state: "starting",
       authChanged: false,
       liveChanged: false,
@@ -1427,6 +1513,10 @@ export class CodexAuthController implements CodexAuthCapability {
           throw new Error("Codex browser OAuth response is missing authorization URL");
         }
         session.verificationUri = authUrl;
+        const expectedRedirectUri = extractLoopbackRedirectUri(authUrl);
+        if (expectedRedirectUri) {
+          session.expectedRedirectUri = expectedRedirectUri;
+        }
       }
 
       session.serverLoginId = serverLoginId;
@@ -1458,6 +1548,7 @@ export class CodexAuthController implements CodexAuthCapability {
         this.#activeLogin = undefined;
       }
       await this.#cleanupLogin(session);
+      session.resolveCompletion();
       throw new Error(sanitizeLoginFailureMessage(error, "Failed to start Codex login"));
     }
   }
@@ -1468,52 +1559,56 @@ export class CodexAuthController implements CodexAuthCapability {
     errorMessage?: string | null,
   ): Promise<void> {
     clearTimeout(session.timeout);
-    if (!success) {
-      session.state = "failed";
-      session.error = sanitizeLoginFailureMessage(errorMessage, "Codex login failed");
-      await this.#cleanupLogin(session);
-      return;
-    }
-
-    let rawAuth: Buffer;
     try {
-      rawAuth = await readFile(path.join(session.tmpDir, AUTH_FILE_NAME));
-    } catch {
-      session.state = "failed";
-      session.error = "Codex login completed without writing auth.json";
+      if (!success) {
+        session.state = "failed";
+        session.error = sanitizeLoginFailureMessage(errorMessage, "Codex login failed");
+        await this.#cleanupLogin(session);
+        return;
+      }
+
+      let rawAuth: Buffer;
+      try {
+        rawAuth = await readFile(path.join(session.tmpDir, AUTH_FILE_NAME));
+      } catch {
+        session.state = "failed";
+        session.error = "Codex login completed without writing auth.json";
+        await this.#cleanupLogin(session);
+        return;
+      }
+
       await this.#cleanupLogin(session);
-      return;
-    }
 
-    await this.#cleanupLogin(session);
+      if (session.cancelled || this.#disposed) return;
 
-    if (session.cancelled || this.#disposed) return;
+      try {
+        await this.#store.withLock(async () => {
+          const parsed = parseCodexAuthBytes(rawAuth);
+          if (!parsed) {
+            throw new Error("Codex login produced empty credentials");
+          }
+          const { index, liveAuth } = await this.#syncLiveAuthLocked();
+          await this.#persistSlotSnapshotLocked(index, rawAuth, parsed);
 
-    try {
-      await this.#store.withLock(async () => {
-        const parsed = parseCodexAuthBytes(rawAuth);
-        if (!parsed) {
-          throw new Error("Codex login produced empty credentials");
-        }
-        const { index, liveAuth } = await this.#syncLiveAuthLocked();
-        await this.#persistSlotSnapshotLocked(index, rawAuth, parsed);
-
-        const shouldActivate = liveAuth === null || !session.addAsNewSlot;
-        let mutatedLive = false;
-        if (shouldActivate) {
-          const switched = await this.#switchSlotCoreLocked(parsed.slotId, session.force, {
-            allowNoOp: false,
-          });
-          session.interruptedTurnCount = switched.interruptedTurnCount;
-          mutatedLive = switched.mutatedLive;
-        }
-        session.authChanged = true;
-        session.liveChanged = mutatedLive;
-      });
-      session.state = "succeeded";
-    } catch (error) {
-      session.state = "failed";
-      session.error = sanitizeLoginFailureMessage(error, "Failed to save Codex account");
+          const shouldActivate = liveAuth === null || !session.addAsNewSlot;
+          let mutatedLive = false;
+          if (shouldActivate) {
+            const switched = await this.#switchSlotCoreLocked(parsed.slotId, session.force, {
+              allowNoOp: false,
+            });
+            session.interruptedTurnCount = switched.interruptedTurnCount;
+            mutatedLive = switched.mutatedLive;
+          }
+          session.authChanged = true;
+          session.liveChanged = mutatedLive;
+        });
+        session.state = "succeeded";
+      } catch (error) {
+        session.state = "failed";
+        session.error = sanitizeLoginFailureMessage(error, "Failed to save Codex account");
+      }
+    } finally {
+      session.resolveCompletion();
     }
   }
 
@@ -1577,12 +1672,81 @@ export class CodexAuthController implements CodexAuthCapability {
     return { status, authChanged, liveChanged };
   }
 
+  async #handleLoginSubmit(loginId: string, input: string): Promise<CodexAuthHandleOutcome> {
+    const active = this.#activeLogin;
+    if (!active || active.loginId !== loginId) {
+      throw new Error("No active Codex login matches the requested loginId");
+    }
+    if (active.primitive !== "browser-oauth") {
+      throw new Error("Only Codex browser OAuth login accepts callback URL submission");
+    }
+    if (active.state !== "waiting" && active.state !== "starting") {
+      throw new Error("The active Codex login is no longer accepting callback submissions");
+    }
+    if (!active.expectedRedirectUri) {
+      throw new Error(
+        "Codex browser OAuth login did not advertise a loopback redirect URI for manual callback submission",
+      );
+    }
+
+    const validatedUrl = validateLoopbackCallbackUrl(input, active.expectedRedirectUri);
+    validatedUrl.hostname = "127.0.0.1";
+    const deadline = performance.now() + CALLBACK_FETCH_TIMEOUT_MS;
+    const response = await this.#fetch(validatedUrl.toString(), {
+      method: "GET",
+      redirect: "manual",
+      signal: AbortSignal.timeout(CALLBACK_FETCH_TIMEOUT_MS),
+    });
+    await response.body?.cancel().catch(() => undefined);
+    if (REDIRECT_STATUS_CODES.has(response.status)) {
+      const successUrl = resolveLoopbackSuccessRedirectUrl(
+        response.headers.get("location"),
+        validatedUrl,
+      );
+      const remainingMs = Math.floor(deadline - performance.now());
+      if (remainingMs <= 0) {
+        throw new Error("Local OAuth callback /success handshake timed out");
+      }
+      const successResponse = await this.#fetch(successUrl.toString(), {
+        method: "GET",
+        redirect: "manual",
+        signal: AbortSignal.timeout(remainingMs),
+      });
+      await successResponse.body?.cancel().catch(() => undefined);
+      if (successResponse.status >= 300 && successResponse.status < 400) {
+        throw new Error(
+          `Local OAuth callback /success handshake returned unexpected redirect (HTTP ${successResponse.status})`,
+        );
+      }
+      if (successResponse.status >= 400) {
+        throw new Error(
+          `Local OAuth callback /success handshake failed (HTTP ${successResponse.status})`,
+        );
+      }
+    } else if (response.status >= 300) {
+      throw new Error(`Local OAuth callback listener rejected the URL (HTTP ${response.status})`);
+    }
+
+    if (this.#callbackSettleWaitMs > 0) {
+      await Promise.race([
+        active.completionPromise,
+        new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, this.#callbackSettleWaitMs);
+          timer.unref?.();
+        }),
+      ]);
+    }
+
+    return this.#handleLoginStatus(loginId);
+  }
+
   async #handleLoginCancel(loginId: string): Promise<HarnessAuthStatus> {
     const login = this.#activeLogin;
     if (login && login.loginId === loginId) {
       login.cancelled = true;
       this.#activeLogin = undefined;
       await this.#cleanupLogin(login);
+      login.resolveCompletion();
     }
     return this.#store.withLock(() => this.#buildStatusLocked());
   }

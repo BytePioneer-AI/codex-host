@@ -27,8 +27,15 @@ export class AcpRequestTimeoutError extends MiniMaxError {
 
 const MAX_FRAME = 8 * 1024 * 1024;
 // Raw stderr is kept unredacted so a credential split across chunks still matches; sanitation runs
-// on the accumulated text and caps the exposed tail.
+// on the accumulated text and caps the exposed tail. Drop whole leading lines when trimming so a
+// credential key is never cut from its value.
 const STDERR_BUFFER_MAX = 32 * 1024;
+
+function trimStderr(value: string): string {
+  if (value.length <= STDERR_BUFFER_MAX) return value;
+  const start = value.indexOf("\n", value.length - STDERR_BUFFER_MAX);
+  return start === -1 ? value.slice(-STDERR_BUFFER_MAX) : value.slice(start + 1);
+}
 
 type MiniMaxCommand = LiveHarnessCommand & { input?: { hint: string } };
 
@@ -198,7 +205,7 @@ export class AcpTransport {
     const stderrDecoder = new StringDecoder("utf8");
     const recordStderr = (text: string) => {
       if (!text) return;
-      this.#stderr = `${this.#stderr}${text}`.slice(-STDERR_BUFFER_MAX);
+      this.#stderr = trimStderr(`${this.#stderr}${text}`);
       if (this.#failure) this.#failure.stderrTail = this.stderrTail;
     };
     child.stderr.on("data", (chunk: Buffer | string) => {

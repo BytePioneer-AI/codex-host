@@ -119,6 +119,7 @@ test("redacts a credential split across stderr chunks", async () => {
         "-e",
         `process.stderr.write("Bearer abc");
          setTimeout(() => process.stderr.write("def\\n"), 50);
+         setTimeout(() => process.stderr.write("END\\n"), 150);
          setInterval(() => {}, 1000);`,
       ],
     },
@@ -128,8 +129,34 @@ test("redacts a credential split across stderr chunks", async () => {
     () => {},
   );
   try {
-    await vi.waitFor(() => expect(transport.stderrTail).toContain("Bearer [redacted]"));
-    expect(transport.stderrTail).not.toContain("abcdef");
+    await vi.waitFor(() => expect(transport.stderrTail).toContain("END"));
+    expect(transport.stderrTail).toBe("Bearer [redacted]\nEND\n");
+  } finally {
+    await transport.close();
+  }
+});
+
+test("does not cut a credential key away from its value when the stderr window trims", async () => {
+  const transport = new AcpTransport(
+    {
+      executable: process.execPath,
+      args: [
+        "-e",
+        `process.stderr.write("api_key=secret-value\\n");
+         const line = "access_token=" + "x".repeat(100) + "\\n";
+         for (let i = 0; i < 280; i += 1) process.stderr.write(line);
+         process.stderr.write("z".repeat(832) + "\\nEND-WINDOW\\n");
+         setInterval(() => {}, 1000);`,
+      ],
+    },
+    process.cwd(),
+    process.env,
+    handler,
+    () => {},
+  );
+  try {
+    await vi.waitFor(() => expect(transport.stderrTail).toContain("END-WINDOW"));
+    expect(transport.stderrTail).not.toContain("secret-value");
   } finally {
     await transport.close();
   }

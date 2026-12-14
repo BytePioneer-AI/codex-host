@@ -3,6 +3,7 @@ import {
   type AccountCreditsSnapshot,
   type HarnessAccountSnapshot,
 } from "@codexhost/shared-contracts";
+import type { QoderNativeAuthInfo } from "./qoder-auth.js";
 
 import { MAX_REASONABLE_RESET_TIMESTAMP_MS } from "./qoder-usage.js";
 
@@ -149,4 +150,26 @@ export function projectQoderAccount(
     },
   });
   return result.success ? result.data : null;
+}
+
+export function extractQoderNativeAuth(
+  usage: unknown,
+  identity: unknown,
+): QoderNativeAuthInfo | null {
+  const data = record(usage);
+  const account = record(identity);
+  const email = nonEmptyString(account.email);
+  const plan = nonEmptyString(account.subscriptionType) ?? nonEmptyString(data.userType);
+  const hasIdentity = Boolean(
+    email ||
+    nonEmptyString(account.userId) ||
+    nonEmptyString(account.name) ||
+    nonEmptyString(account.subscriptionType),
+  );
+  const hasQuota = projectQoderAccount(usage, identity) !== null;
+  if (!hasIdentity && !hasQuota) return null;
+  return {
+    ...(email ? { email } : {}),
+    ...(plan ? { plan } : {}),
+  };
 }

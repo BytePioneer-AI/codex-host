@@ -5,6 +5,8 @@ export {
   QODER_PAT_METHOD_ID,
   resolveQoderCommandInvocation,
   type QoderLoginProcess,
+  type QoderNativeAuthInfo,
+  type QoderProbeNativeAuth,
   type QoderRunLogout,
   type QoderSpawnLogin,
 } from "./qoder-auth.js";

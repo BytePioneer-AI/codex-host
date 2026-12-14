@@ -17,13 +17,13 @@
     "./package.json": "./package.json"
   },
   "dependencies": {
-    "react": "^18.2.0",
+    "react": "^19.0.0",
     "@deepseek-ai/dsh-client-ui-dockkit": "*",
     "@deepseek-ai/dsh-client-store": "*",
     "zod": "^4.4.3",
     "picomatch": "^4.0.4",
     "@deepseek-ai/dsh-util-crypto": "*",
-    "react-dom": "^18.2.0",
+    "react-dom": "^19.0.0",
     "@deepseek-ai/dsh-client-ui-primitives": "*"
   },
   "dsh": {

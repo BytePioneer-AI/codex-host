@@ -13,10 +13,10 @@ import {
 import type {
   FocusEventHandler,
   MouseEventHandler,
-  MutableRefObject,
   PointerEventHandler,
   ReactElement,
   Ref,
+  RefObject,
 } from "react";
 import { createPortal } from "react-dom";
 import { usePortalContainer } from "./PortalContainer.tsx";
@@ -128,14 +128,23 @@ export function Tooltip({
   const hasShortcut = !phone && Boolean(shortcutKeys?.length);
   const [pinned, setPinned] = useState(false);
   const anchor = useRef<HTMLElement | null>(null);
-  // React 18 keeps the element's ref outside props; forward it so wrapping an
-  // anchor in Tooltip never silently severs the owner's ref.
-  const childRef = (children as ReactElement<AnchorProps> & { ref?: Ref<HTMLElement> }).ref;
+  // Forward the child's ref so wrapping an anchor in Tooltip never silently
+  // severs the owner's ref.
+  const childRef = children.props.ref;
   const mergedRef = useCallback(
     (el: HTMLElement | null) => {
       anchor.current = el;
-      if (typeof childRef === "function") childRef(el);
-      else if (childRef != null) (childRef as MutableRefObject<HTMLElement | null>).current = el;
+      if (typeof childRef === "function") {
+        const cleanup = childRef(el);
+        if (typeof cleanup === "function") {
+          return () => {
+            anchor.current = null;
+            cleanup();
+          };
+        }
+        return;
+      }
+      if (childRef != null) (childRef as RefObject<HTMLElement | null>).current = el;
     },
     [childRef],
   );

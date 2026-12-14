@@ -79,70 +79,141 @@ export function formatPreviewAnnotationDraft(params: {
     : { text };
 }
 
-/** Resolve the 1-based line span of a selection inside `TextBody`, `CodeBody`, or plain text. */
+function elementOf(node: Node): Element | null {
+  return node.nodeType === 1 ? (node as Element) : node.parentElement;
+}
+
+function isRangeEndAtElementStart(el: Element, range: Range): boolean {
+  if (range.endOffset !== 0) return false;
+  let node: Node | null = range.endContainer;
+  while (node !== null && node !== el) {
+    if (node.previousSibling !== null) return false;
+    node = node.parentNode;
+  }
+  return node === el;
+}
+
+function isRangeStartAtElementEnd(el: Element, range: Range): boolean {
+  const endLimit =
+    range.startContainer.nodeType === 3
+      ? (range.startContainer.nodeValue?.length ?? 0)
+      : range.startContainer.childNodes.length;
+  if (range.startOffset < endLimit) return false;
+  let node: Node | null = range.startContainer;
+  while (node !== null && node !== el) {
+    if (node.nextSibling !== null) return false;
+    node = node.parentNode;
+  }
+  return node === el;
+}
+
+function isMarkdownPreviewContainer(container: HTMLElement | null, range?: Range | null): boolean {
+  if (container === null) return false;
+  if (
+    container.matches("[data-document-markdown]") ||
+    container.querySelector("[data-document-markdown]") !== null
+  ) {
+    return true;
+  }
+  if (range === null || range === undefined) return false;
+  const startEl = elementOf(range.startContainer);
+  const endEl = elementOf(range.endContainer);
+  return (
+    (startEl?.closest("[data-document-markdown]") !== null &&
+      startEl?.closest("[data-document-markdown]") !== undefined) ||
+    (endEl?.closest("[data-document-markdown]") !== null &&
+      endEl?.closest("[data-document-markdown]") !== undefined)
+  );
+}
+
+/** Resolve the 1-based line span of a selection inside `TextBody` or `CodeBody` (omitted for rendered `MarkdownBody`). */
 export function resolvePreviewSelectionLineRange(
   container: HTMLElement | null,
   range: Range | null | undefined,
   selectedText: string,
   fullText?: string,
 ): PreviewLineRange | undefined {
-  if (container !== null && range !== null && range !== undefined) {
-    const elementOf = (node: Node): Element | null =>
-      node.nodeType === 1 ? (node as Element) : node.parentElement;
+  // Rendered Markdown has no 1-to-1 DOM-to-source line mapping (fenced code blocks
+  // inside Markdown would otherwise report fence-local `.line` indices).
+  if (isMarkdownPreviewContainer(container, range)) {
+    return undefined;
+  }
 
+  if (container !== null && range !== null && range !== undefined) {
     const startEl = elementOf(range.startContainer);
     const endEl = elementOf(range.endContainer);
 
     // 1. Plain TextBody exposes `[data-textpreview-line="N"]`.
-    const plainStart = startEl?.closest<HTMLElement>("[data-textpreview-line]");
-    const plainEnd = endEl?.closest<HTMLElement>("[data-textpreview-line]");
-    if (plainStart !== null && plainStart !== undefined) {
-      const startNum = Number(plainStart.getAttribute("data-textpreview-line"));
-      const endNum =
-        plainEnd !== null && plainEnd !== undefined
-          ? Number(plainEnd.getAttribute("data-textpreview-line"))
-          : startNum;
-      if (Number.isSafeInteger(startNum) && startNum >= 1) {
-        const normalizedEnd =
-          Number.isSafeInteger(endNum) && endNum >= startNum ? endNum : startNum;
-        return { startLine: startNum, endLine: normalizedEnd };
+    const plainLines = Array.from(
+      container.querySelectorAll<HTMLElement>("[data-textpreview-line]"),
+    );
+    if (plainLines.length > 0) {
+      const plainStart = startEl?.closest<HTMLElement>("[data-textpreview-line]") ?? null;
+      const plainEnd = endEl?.closest<HTMLElement>("[data-textpreview-line]") ?? null;
+      let first = Infinity;
+      let last = -Infinity;
+      for (const el of plainLines) {
+        if (!range.intersectsNode(el)) continue;
+        if (el === plainStart && plainStart !== plainEnd && isRangeStartAtElementEnd(el, range)) {
+          continue;
+        }
+        if (el === plainEnd && plainStart !== plainEnd && isRangeEndAtElementStart(el, range)) {
+          continue;
+        }
+        const lineNum = Number(el.getAttribute("data-textpreview-line"));
+        if (Number.isSafeInteger(lineNum) && lineNum >= 1) {
+          if (lineNum < first) first = lineNum;
+          if (lineNum > last) last = lineNum;
+        }
+      }
+      if (Number.isFinite(first) && Number.isFinite(last)) {
+        return { startLine: first, endLine: Math.max(first, last) };
       }
     }
 
-    // 2. CodeBody (CodeBlock) renders one `<span class="line">` per source line.
-    const pre = container.querySelector("pre");
+    // 2. Full-source CodeBody (`[data-code-preview]`) renders one `<span class="line">` per source line.
+    const codeRoot = container.matches("[data-code-preview]")
+      ? container
+      : container.querySelector<HTMLElement>("[data-code-preview]");
+    const pre = codeRoot?.querySelector("pre") ?? null;
     if (pre !== null) {
       const lineEls = Array.from(pre.querySelectorAll<HTMLElement>(".line"));
       if (lineEls.length > 0) {
         const startLineEl = startEl?.closest<HTMLElement>(".line") ?? null;
         const endLineEl = endEl?.closest<HTMLElement>(".line") ?? null;
-        const startIdx = startLineEl === null ? -1 : lineEls.indexOf(startLineEl);
-        const endIdx = endLineEl === null ? -1 : lineEls.indexOf(endLineEl);
-        if (startIdx >= 0) {
-          const startLine = startIdx + 1;
-          const endLine = endIdx >= startIdx ? endIdx + 1 : startLine;
-          return { startLine, endLine };
-        }
         let first = -1;
         let last = -1;
         for (let i = 0; i < lineEls.length; i += 1) {
           const lineEl = lineEls[i];
-          if (lineEl !== undefined && range.intersectsNode(lineEl)) {
-            if (first < 0) first = i + 1;
-            last = i + 1;
+          if (lineEl === undefined || !range.intersectsNode(lineEl)) continue;
+          if (
+            lineEl === startLineEl &&
+            startLineEl !== endLineEl &&
+            isRangeStartAtElementEnd(lineEl, range)
+          ) {
+            continue;
           }
+          if (
+            lineEl === endLineEl &&
+            startLineEl !== endLineEl &&
+            isRangeEndAtElementStart(lineEl, range)
+          ) {
+            continue;
+          }
+          if (first < 0) first = i + 1;
+          last = i + 1;
         }
         if (first > 0) return { startLine: first, endLine: Math.max(first, last) };
       }
     }
   }
 
-  // 3. Fallback: match selected text verbatim inside the loaded document text.
+  // 3. Fallback: match selected text only when it occurs unambiguously once in the loaded source.
   const normalizedSelected = selectedText.replace(/\r\n?/gu, "\n").trim();
   if (fullText !== undefined && normalizedSelected !== "") {
     const normalizedFull = fullText.replace(/\r\n?/gu, "\n");
     const idx = normalizedFull.indexOf(normalizedSelected);
-    if (idx >= 0) {
+    if (idx >= 0 && normalizedFull.indexOf(normalizedSelected, idx + 1) < 0) {
       const startLine = normalizedFull.slice(0, idx).split("\n").length;
       const lineSpan = normalizedSelected.split("\n").length;
       return { startLine, endLine: startLine + Math.max(0, lineSpan - 1) };

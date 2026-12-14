@@ -1,6 +1,9 @@
+import { JSDOM } from "jsdom";
 import { describe, expect, it } from "vitest";
 import {
   computeHoverPreviewWindow,
+  extractHoverTargetFromElement,
+  hoverPreviewErrorKey,
   parseInlineFileLocation,
 } from "../src/client/chat/inline-file-hover.ts";
 
@@ -27,6 +30,41 @@ describe("inline file hover target parsing and preview window math", () => {
       startLine: 24,
       endLine: 30,
     });
+    expect(parseInlineFileLocation("/repo/c#proj/Program.cs")).toEqual({
+      path: "/repo/c#proj/Program.cs",
+    });
+    expect(parseInlineFileLocation("/repo/c#proj/Program.cs#L12-L34")).toEqual({
+      path: "/repo/c#proj/Program.cs",
+      startLine: 12,
+      endLine: 34,
+    });
+  });
+
+  it("extracts structured data-file-* attributes from MarkdownFileLink elements", () => {
+    const dom = new JSDOM(
+      `<!doctype html><span role="button" title="/repo/c#proj/Program.cs" data-file-path="/repo/c#proj/Program.cs" data-file-line="12" data-file-end-line="34"><span>see Program</span></span>`,
+    );
+    const span = dom.window.document.querySelector("span[role='button']")!;
+    const inner = span.firstElementChild!;
+    expect(extractHoverTargetFromElement(inner)).toEqual({
+      anchor: span,
+      target: {
+        path: "/repo/c#proj/Program.cs",
+        startLine: 12,
+        endLine: 34,
+      },
+    });
+  });
+
+  it("maps error codes to localized keys without leaking raw server strings", () => {
+    expect(hoverPreviewErrorKey("workspace-file/not-found")).toBe("fileHover.notFound");
+    expect(hoverPreviewErrorKey("workspace-file/outside-workspace")).toBe(
+      "fileHover.outsideWorkspace",
+    );
+    expect(hoverPreviewErrorKey("workspace-file/not-text")).toBe("fileHover.notText");
+    expect(hoverPreviewErrorKey("remote/offline")).toBe("fileHover.remoteOffline");
+    expect(hoverPreviewErrorKey("unknown/code")).toBe("fileHover.unavailable");
+    expect(hoverPreviewErrorKey()).toBe("fileHover.unavailable");
   });
 
   it("rejects URLs, directories, and image files", () => {

@@ -2,7 +2,7 @@
  * The file workbench body: tri-state workspace filter (All / Changed / This Turn),
  * quick path & `?`-prefixed full-text search, and draggable file/directory rows.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { DragEvent, ReactNode } from "react";
 import clsx from "clsx";
 import type { WebTurnFileSummary, WorkspaceContentSearchMatch } from "@codexhost/shared-contracts";
@@ -26,8 +26,10 @@ import {
   IconPlayOutlineRegular,
   IconRefreshOutlineRegular,
   IconSearchOutlineRegular,
+  SegmentedTabs,
   Tooltip,
   classifyFileType,
+  type SegmentedTab,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { fileAddressFor } from "@deepseek-ai/dsh-util-workspace-path";
 import type { WorkspaceDirectoryEntry } from "@deepseek-ai/dsh-api-workspace-files/types";
@@ -42,6 +44,7 @@ import {
   normalizeGitChangedFiles,
   parseFilesSearchQuery,
   relativePathFor,
+  resolveGitChangedEntry,
   resolvePathUnderRoot,
   serializeWorkspaceFileDrag,
   type FilesFilterMode,
@@ -107,8 +110,16 @@ function startWorkspaceFileDrag(
   path: string,
   relativePath: string,
   kind: "file" | "directory",
+  workspaceRoot: string | undefined,
+  sessionId: string,
 ): void {
-  const payload = { path, relativePath, kind } as const;
+  const payload = {
+    path,
+    relativePath,
+    kind,
+    ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
+    sessionId,
+  } as const;
   event.dataTransfer.effectAllowed = "copy";
   event.dataTransfer.setData(WORKSPACE_FILE_DRAG_MIME, serializeWorkspaceFileDrag(payload));
   const mention = formatFileMention({ path: relativePath, kind }, false);
@@ -141,12 +152,17 @@ type GitChangedState =
   | { readonly kind: "not-repo" }
   | { readonly kind: "remote-unsupported" }
   | { readonly kind: "error"; readonly message: string }
-  | { readonly kind: "ready"; readonly files: readonly GitChangedFileItem[] };
+  | {
+      readonly kind: "ready";
+      readonly repoRoot: string | undefined;
+      readonly files: readonly GitChangedFileItem[];
+    };
 
 type PathSearchState =
   | { readonly kind: "idle" }
   | { readonly kind: "loading" }
   | { readonly kind: "ready"; readonly results: readonly FileReferenceCandidate[] }
+  | { readonly kind: "unsupported" }
   | { readonly kind: "error"; readonly message: string };
 
 type ContentSearchState =
@@ -164,6 +180,9 @@ type ContentSearchState =
 /** What every level shares: the tab's tree, status maps, and row gestures. */
 interface TreeContext {
   readonly state: FilesTabState;
+  readonly workspaceRoot: string | undefined;
+  readonly dragWorkspaceRoot: string | undefined;
+  readonly sessionId: string;
   readonly selectedPath: string | null;
   readonly gitStatusByRel: ReadonlyMap<string, GitChangedFileItem>;
   readonly turnPathsRel: ReadonlySet<string>;
@@ -183,7 +202,7 @@ function Entry({
   tree: TreeContext;
 }): ReactNode {
   const path = childPath(parent, entry.name);
-  const rel = relativePathFor(tree.state.root, path);
+  const rel = relativePathFor(tree.workspaceRoot, path);
   if (entry.type === "directory") {
     const expanded = tree.state.expanded.includes(path);
     return (
@@ -199,7 +218,14 @@ function Entry({
           className={clsx(css.row, css.directoryRow)}
           aria-expanded={expanded}
           onDragStart={(event) => {
-            startWorkspaceFileDrag(event, path, rel, "directory");
+            startWorkspaceFileDrag(
+              event,
+              path,
+              rel,
+              "directory",
+              tree.dragWorkspaceRoot,
+              tree.sessionId,
+            );
           }}
           onClick={() => {
             tree.onToggle(parent, path);
@@ -235,7 +261,14 @@ function Entry({
           className={clsx(css.row, selected && css.rowSelected)}
           data-files-selected={selected || undefined}
           onDragStart={(event) => {
-            startWorkspaceFileDrag(event, path, rel, "file");
+            startWorkspaceFileDrag(
+              event,
+              path,
+              rel,
+              "file",
+              tree.dragWorkspaceRoot,
+              tree.sessionId,
+            );
           }}
           onClick={() => {
             tree.onOpen(path);
@@ -314,6 +347,8 @@ function Level({ path, tree }: { path: string; tree: TreeContext }): ReactNode {
 function FlatFileList({
   items,
   selectedPath,
+  dragWorkspaceRoot,
+  sessionId,
   onOpen,
   emptyMessage,
 }: {
@@ -326,6 +361,8 @@ function FlatFileList({
     readonly removed?: number;
   }[];
   readonly selectedPath: string | null;
+  readonly dragWorkspaceRoot: string | undefined;
+  readonly sessionId: string;
   readonly onOpen: (path: string, kind: "file" | "directory") => void;
   readonly emptyMessage: string;
 }): ReactNode {
@@ -355,7 +392,14 @@ function FlatFileList({
               data-files-selected={selected || undefined}
               title={item.relativePath}
               onDragStart={(event) => {
-                startWorkspaceFileDrag(event, item.path, item.relativePath, item.kind);
+                startWorkspaceFileDrag(
+                  event,
+                  item.path,
+                  item.relativePath,
+                  item.kind,
+                  dragWorkspaceRoot,
+                  sessionId,
+                );
               }}
               onClick={() => {
                 onOpen(item.path, item.kind);
@@ -436,11 +480,18 @@ export function FilesBody({
   );
   const remoteFilesReady =
     remoteHost != null && remoteHost.state === "connected" && remoteHost.workspaceFiles === true;
+  const workspaceRoot = cwd ?? (remoteFilesReady ? "." : undefined);
+  const dragWorkspaceRoot = cwd;
+  const filterTabsId = useId();
+  const bodyPanelId = `${filterTabsId}-panel`;
   const params = tab.navigation.params;
   const directory = params !== undefined && "directory" in params ? params.directory : undefined;
   const root = filesRoot(cwd, directory, remoteFilesReady);
   const stored = useStore((store) => store.byTab[tab.id]);
   const state = stored?.root === root ? stored : undefined;
+  const stateLevelsRef = useRef(state?.levels);
+  stateLevelsRef.current = state?.levels;
+  const remoteSearchSupportRef = useRef<Map<string, boolean>>(new Map());
   const bodyRef = useRef<HTMLDivElement>(null);
   const scrollTopRef = useRef(0);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
@@ -467,8 +518,8 @@ export function FilesBody({
   const isContentSearchPrefix = searchInput.trimStart().startsWith("?");
 
   const turnFiles = useMemo<readonly TurnChangedFileItem[]>(
-    () => extractLatestTurnChangedFiles(turnChangesProjection, root),
-    [turnChangesProjection, root],
+    () => extractLatestTurnChangedFiles(turnChangesProjection, workspaceRoot),
+    [turnChangesProjection, workspaceRoot],
   );
   const turnPathsRel = useMemo(
     () => new Set(turnFiles.map((item) => item.relativePath)),
@@ -498,7 +549,11 @@ export function FilesBody({
           setGitState({ kind: "not-repo" });
           return;
         }
-        setGitState({ kind: "ready", files: normalizeGitChangedFiles(result) });
+        setGitState({
+          kind: "ready",
+          repoRoot: result.repoRoot,
+          files: normalizeGitChangedFiles(result),
+        });
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
@@ -534,11 +589,20 @@ export function FilesBody({
   }, [turnFingerprint]);
 
   const gitFiles = gitState.kind === "ready" ? gitState.files : [];
+  const gitRepoRoot = gitState.kind === "ready" ? gitState.repoRoot : undefined;
+  const resolvedGitEntries = useMemo(
+    () =>
+      gitFiles.map((item) => ({
+        item,
+        ...resolveGitChangedEntry(gitRepoRoot, workspaceRoot, item.path),
+      })),
+    [gitFiles, gitRepoRoot, workspaceRoot],
+  );
   const gitStatusByRel = useMemo(() => {
     const map = new Map<string, GitChangedFileItem>();
-    for (const item of gitFiles) map.set(item.path, item);
+    for (const entry of resolvedGitEntries) map.set(entry.relativePath, entry.item);
     return map;
-  }, [gitFiles]);
+  }, [resolvedGitEntries]);
 
   // Path fuzzy search (when filter === "all" and query is non-empty without `?`).
   useEffect(() => {
@@ -552,6 +616,15 @@ export function FilesBody({
       setPathSearchState({ kind: "idle" });
       return;
     }
+    if (remoteHost != null && !remoteFilesReady) {
+      setPathSearchState({ kind: "unsupported" });
+      return;
+    }
+    const supportKey = `${sessionId}:${remoteHost?.hostId ?? ""}`;
+    if (remoteHost != null && remoteSearchSupportRef.current.get(supportKey) === false) {
+      setPathSearchState({ kind: "unsupported" });
+      return;
+    }
     const controller = new AbortController();
     const onAbort = (): void => {
       controller.abort();
@@ -560,13 +633,50 @@ export function FilesBody({
     setPathSearchState({ kind: "loading" });
     const timer = setTimeout(() => {
       void searchPaths(parsedSearch.needle, controller.signal)
-        .then((result) => {
+        .then(async (result) => {
           if (controller.signal.aborted) return;
           if (!result.ok) {
+            const errorCode: string = result.error.code;
+            if (errorCode === "remote/workspace-files-unsupported") {
+              if (remoteHost != null) remoteSearchSupportRef.current.set(supportKey, false);
+              setPathSearchState({ kind: "unsupported" });
+              return;
+            }
             setPathSearchState({ kind: "error", message: result.error.message });
             return;
           }
-          setPathSearchState({ kind: "ready", results: result.value });
+          if (result.value.length > 0) {
+            if (remoteHost != null) remoteSearchSupportRef.current.set(supportKey, true);
+            setPathSearchState({ kind: "ready", results: result.value });
+            return;
+          }
+          if (remoteHost == null || remoteSearchSupportRef.current.get(supportKey) === true) {
+            setPathSearchState({ kind: "ready", results: [] });
+            return;
+          }
+          // Probe empty query once per remote connection to distinguish legacy peers
+          // lacking `/search` (which return `[]` unconditionally) from genuine 0 results.
+          const probe = await searchPaths("", controller.signal).catch(() => undefined);
+          if (controller.signal.aborted) return;
+          if (probe === undefined || !probe.ok) {
+            remoteSearchSupportRef.current.set(supportKey, false);
+            setPathSearchState({ kind: "unsupported" });
+            return;
+          }
+          if (probe.value.length > 0) {
+            remoteSearchSupportRef.current.set(supportKey, true);
+            setPathSearchState({ kind: "ready", results: [] });
+            return;
+          }
+          const hasLoadedEntries = Object.values(stateLevelsRef.current ?? {}).some(
+            (level) => level.kind === "ready" && level.level.entries.length > 0,
+          );
+          if (hasLoadedEntries) {
+            remoteSearchSupportRef.current.set(supportKey, false);
+            setPathSearchState({ kind: "unsupported" });
+            return;
+          }
+          setPathSearchState({ kind: "ready", results: [] });
         })
         .catch((error: unknown) => {
           if (controller.signal.aborted) return;
@@ -581,7 +691,17 @@ export function FilesBody({
       signal.removeEventListener("abort", onAbort);
       controller.abort();
     };
-  }, [root, parsedSearch.mode, parsedSearch.needle, filterMode, searchPaths, signal]);
+  }, [
+    root,
+    sessionId,
+    remoteHost,
+    remoteFilesReady,
+    parsedSearch.mode,
+    parsedSearch.needle,
+    filterMode,
+    searchPaths,
+    signal,
+  ]);
 
   // Content search (`?` prefix).
   useEffect(() => {
@@ -633,6 +753,7 @@ export function FilesBody({
   }, [sessionId, root, remoteHost, parsedSearch.mode, parsedSearch.needle, signal]);
 
   const refreshAll = useCallback(() => {
+    remoteSearchSupportRef.current.clear();
     refresh(tab.id);
     setGitRefreshSeq((seq) => seq + 1);
   }, [refresh, tab.id]);
@@ -710,6 +831,9 @@ export function FilesBody({
 
   const tree: TreeContext = {
     state,
+    workspaceRoot,
+    dragWorkspaceRoot,
+    sessionId,
     selectedPath,
     gitStatusByRel,
     turnPathsRel,
@@ -732,18 +856,19 @@ export function FilesBody({
 
   const rootLevel = state.levels[state.root];
   const rootCount = rootLevel?.kind === "ready" ? rootLevel.level.entries.length : undefined;
+  const searchBaseRoot = workspaceRoot ?? state.root;
 
   const filteredGitItems = filterItemsByPath(
-    gitFiles,
-    (item) => item.path,
+    resolvedGitEntries,
+    (entry) => entry.relativePath,
     parsedSearch.mode === "path" ? parsedSearch.needle : "",
-  ).map((item) => ({
-    path: resolvePathUnderRoot(state.root, item.path),
-    relativePath: item.path,
+  ).map((entry) => ({
+    path: entry.path,
+    relativePath: entry.relativePath,
     kind: "file" as const,
-    status: item.status,
-    added: item.additions,
-    removed: item.deletions,
+    status: entry.item.status,
+    added: entry.item.additions,
+    removed: entry.item.deletions,
   }));
 
   const filteredTurnItems = filterItemsByPath(
@@ -751,7 +876,10 @@ export function FilesBody({
     (item) => item.relativePath,
     parsedSearch.mode === "path" ? parsedSearch.needle : "",
   ).map((item) => ({
-    path: resolvePathUnderRoot(state.root, item.relativePath),
+    path:
+      workspaceRoot !== undefined
+        ? resolvePathUnderRoot(workspaceRoot, item.relativePath)
+        : item.path,
     relativePath: item.relativePath,
     kind: "file" as const,
     status: gitStatusByRel.get(item.relativePath)?.status,
@@ -763,15 +891,19 @@ export function FilesBody({
     if (parsedSearch.mode !== "path" || filterMode !== "all") return [];
     if (pathSearchState.kind === "ready" && pathSearchState.results.length > 0) {
       return pathSearchState.results.map((candidate) => ({
-        path: resolvePathUnderRoot(state.root, candidate.path),
+        path: resolvePathUnderRoot(searchBaseRoot, candidate.path),
         relativePath: candidate.path,
         kind: candidate.kind,
         status: gitStatusByRel.get(candidate.path)?.status,
       }));
     }
-    if (searchPaths === undefined || pathSearchState.kind === "error") {
+    if (
+      searchPaths === undefined ||
+      pathSearchState.kind === "error" ||
+      pathSearchState.kind === "unsupported"
+    ) {
       return filterItemsByPath(
-        flattenLoadedTreeEntries(state.root, state.levels),
+        flattenLoadedTreeEntries(searchBaseRoot, state.levels),
         (item) => item.relativePath,
         parsedSearch.needle,
       ).map((item) => ({
@@ -820,9 +952,28 @@ export function FilesBody({
           </div>
         );
       }
+      const contentBanner = contentSearchState.timedOut
+        ? t("search.timedOut")
+        : contentSearchState.truncated
+          ? t("search.truncated")
+          : null;
       if (contentSearchState.matches.length === 0) {
         return (
-          <div className={css.emptyState} data-files-content-search="empty">
+          <div
+            className={css.emptyState}
+            data-files-content-search={
+              contentSearchState.timedOut
+                ? "timed-out"
+                : contentSearchState.truncated
+                  ? "truncated"
+                  : "empty"
+            }
+          >
+            {contentBanner !== null && (
+              <p className={css.searchBanner} role="status" data-files-content-banner="">
+                {contentBanner}
+              </p>
+            )}
             <p className={css.emptyLine}>{t("search.noResults")}</p>
           </div>
         );
@@ -831,7 +982,7 @@ export function FilesBody({
         <div className={css.searchResults} data-files-content-search="results">
           <ul className={css.flatList}>
             {contentSearchState.matches.map((match, idx) => {
-              const absPath = resolvePathUnderRoot(state.root, match.path);
+              const absPath = resolvePathUnderRoot(searchBaseRoot, match.path);
               const { name, dir } = splitDisplayPath(match.path);
               return (
                 <li
@@ -845,7 +996,14 @@ export function FilesBody({
                     className={clsx(css.row, css.matchRow)}
                     title={`${match.path}:${match.line}`}
                     onDragStart={(event) => {
-                      startWorkspaceFileDrag(event, absPath, match.path, "file");
+                      startWorkspaceFileDrag(
+                        event,
+                        absPath,
+                        match.path,
+                        "file",
+                        dragWorkspaceRoot,
+                        sessionId,
+                      );
                     }}
                     onClick={() => {
                       openFile(absPath, match.line);
@@ -867,11 +1025,11 @@ export function FilesBody({
               );
             })}
           </ul>
-          {contentSearchState.timedOut ? (
-            <p className={css.note}>{t("search.timedOut")}</p>
-          ) : contentSearchState.truncated ? (
-            <p className={css.note}>{t("search.truncated")}</p>
-          ) : null}
+          {contentBanner !== null && (
+            <p className={css.searchBanner} role="status" data-files-content-banner="">
+              {contentBanner}
+            </p>
+          )}
         </div>
       );
     }
@@ -910,6 +1068,8 @@ export function FilesBody({
         <FlatFileList
           items={filteredGitItems}
           selectedPath={selectedPath}
+          dragWorkspaceRoot={dragWorkspaceRoot}
+          sessionId={sessionId}
           onOpen={openEntry}
           emptyMessage={parsedSearch.mode === "path" ? t("search.noResults") : t("changed.empty")}
         />
@@ -922,6 +1082,8 @@ export function FilesBody({
         <FlatFileList
           items={filteredTurnItems}
           selectedPath={selectedPath}
+          dragWorkspaceRoot={dragWorkspaceRoot}
+          sessionId={sessionId}
           onOpen={openEntry}
           emptyMessage={parsedSearch.mode === "path" ? t("search.noResults") : t("turn.empty")}
         />
@@ -941,6 +1103,8 @@ export function FilesBody({
         <FlatFileList
           items={pathSearchItems}
           selectedPath={selectedPath}
+          dragWorkspaceRoot={dragWorkspaceRoot}
+          sessionId={sessionId}
           onOpen={openEntry}
           emptyMessage={t("search.noResults")}
         />
@@ -954,6 +1118,51 @@ export function FilesBody({
       </ul>
     );
   };
+
+  const filterTabItems: readonly [
+    SegmentedTab<FilesFilterMode>,
+    ...SegmentedTab<FilesFilterMode>[],
+  ] = [
+    {
+      value: "all",
+      id: `${filterTabsId}-all`,
+      panelId: bodyPanelId,
+      label: (
+        <span className={css.segmentContent} data-files-filter="all">
+          <span className={css.segmentLabel}>{t("filter.all")}</span>
+          {rootCount !== undefined && <span className={css.segmentCount}>{rootCount}</span>}
+        </span>
+      ),
+    },
+    {
+      value: "changed",
+      id: `${filterTabsId}-changed`,
+      panelId: bodyPanelId,
+      label: (
+        <span className={css.segmentContent} data-files-filter="changed">
+          <span className={css.segmentLabel}>{t("filter.changed")}</span>
+          {gitState.kind === "ready" && (
+            <span className={clsx(css.segmentCount, gitFiles.length > 0 && css.segmentCountAccent)}>
+              {gitFiles.length}
+            </span>
+          )}
+        </span>
+      ),
+    },
+    {
+      value: "turn",
+      id: `${filterTabsId}-turn`,
+      panelId: bodyPanelId,
+      label: (
+        <span className={css.segmentContent} data-files-filter="turn">
+          <span className={css.segmentLabel}>{t("filter.turn")}</span>
+          <span className={clsx(css.segmentCount, turnFiles.length > 0 && css.segmentCountAccent)}>
+            {turnFiles.length}
+          </span>
+        </span>
+      ),
+    },
+  ];
 
   return (
     <div className={css.root} data-files-state="tree" data-files-root={state.root}>
@@ -1006,50 +1215,14 @@ export function FilesBody({
       </div>
 
       <div className={css.workbenchBar} data-files-workbench-bar="">
-        <div
-          className={css.segmented}
-          role="tablist"
-          aria-label={t("filter.label")}
-          data-files-filter-tabs=""
-        >
-          {(
-            [
-              { id: "all", label: t("filter.all"), count: rootCount },
-              {
-                id: "changed",
-                label: t("filter.changed"),
-                count: gitState.kind === "ready" ? gitFiles.length : undefined,
-              },
-              { id: "turn", label: t("filter.turn"), count: turnFiles.length },
-            ] as const
-          ).map((segment) => {
-            const active = filterMode === segment.id;
-            return (
-              <button
-                key={segment.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                data-files-filter={segment.id}
-                className={clsx(css.segment, active && css.segmentActive)}
-                onClick={() => {
-                  setFilterMode(segment.id);
-                }}
-              >
-                <span className={css.segmentLabel}>{segment.label}</span>
-                {segment.count !== undefined && (
-                  <span
-                    className={clsx(
-                      css.segmentCount,
-                      segment.count > 0 && segment.id !== "all" && css.segmentCountAccent,
-                    )}
-                  >
-                    {segment.count}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+        <div className={css.filterTabsWrap} data-files-filter-tabs="">
+          <SegmentedTabs<FilesFilterMode>
+            className={css.filterTabs}
+            label={t("filter.label")}
+            items={filterTabItems}
+            value={filterMode}
+            onChange={setFilterMode}
+          />
         </div>
 
         <div
@@ -1102,7 +1275,7 @@ export function FilesBody({
                 ) {
                   event.preventDefault();
                   const first = contentSearchState.matches[0];
-                  openFile(resolvePathUnderRoot(state.root, first.path), first.line);
+                  openFile(resolvePathUnderRoot(searchBaseRoot, first.path), first.line);
                 } else if (parsedSearch.mode === "path") {
                   const candidate =
                     filterMode === "changed"
@@ -1133,6 +1306,9 @@ export function FilesBody({
 
       <div
         ref={bodyRef}
+        id={bodyPanelId}
+        role="tabpanel"
+        aria-labelledby={`${filterTabsId}-${filterMode}`}
         className={css.body}
         data-files-body
         onScroll={(event) => {

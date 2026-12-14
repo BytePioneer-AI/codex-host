@@ -101,3 +101,27 @@ test("WebFileReferences registers codexhost/workspaceFiles/searchContent RPC wit
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("searchWorkspaceContent maps case-insensitive column and preview offsets back to rawLine when lowercase expands length", async () => {
+  const root = await mkdtemp(join(tmpdir(), "ch-content-unicode-"));
+  try {
+    const longPrefix = "İ".repeat(20) + " ".repeat(175);
+    const line1 = "İprefix needleValue suffix";
+    const line2 = `${longPrefix}TargetHit_EndMarker`;
+    await writeFile(join(root, "unicode.txt"), `${line1}\n${line2}\n`, "utf8");
+
+    const res1 = await searchWorkspaceContent(root, "needlevalue");
+    assert.equal(res1.matches.length, 1);
+    assert.equal(res1.matches[0]?.line, 1);
+    // In rawLine, 'İ' is 1 code unit so "needleValue" starts at index 8 (1-based column 9).
+    assert.equal(res1.matches[0]?.column, line1.indexOf("needleValue") + 1);
+
+    const res2 = await searchWorkspaceContent(root, "targethit_endmarker");
+    assert.equal(res2.matches.length, 1);
+    assert.equal(res2.matches[0]?.line, 2);
+    assert.equal(res2.matches[0]?.column, line2.indexOf("TargetHit_EndMarker") + 1);
+    assert.equal(res2.matches[0]?.preview.includes("TargetHit_EndMarker"), true);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

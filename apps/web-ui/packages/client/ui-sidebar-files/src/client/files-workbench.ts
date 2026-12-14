@@ -15,6 +15,13 @@ export interface WorkspaceFileDragPayload {
   readonly path: string;
   readonly relativePath: string;
   readonly kind: "file" | "directory";
+  readonly workspaceRoot?: string;
+  readonly sessionId?: string;
+}
+
+export interface ResolvedGitEntryPaths {
+  readonly path: string;
+  readonly relativePath: string;
 }
 
 export interface FilesSearchQuery {
@@ -83,12 +90,55 @@ export function resolvePathUnderRoot(root: string, relativePath: string): string
   return `${root.replace(/[/\\]+$/u, "")}/${normalized}`;
 }
 
+/** Align macOS `/private/tmp` or `/private/var` realpaths with non-canonical `cwd` prefixes. */
+function alignSystemRootPrefix(path: string, referenceRoot: string | undefined): string {
+  if (referenceRoot === undefined) return path;
+  const cleanRef = normalizeSlashes(referenceRoot);
+  const cleanPath = normalizeSlashes(path);
+  if (
+    (cleanRef === "/tmp" || cleanRef.startsWith("/tmp/")) &&
+    cleanPath.startsWith("/private/tmp/")
+  ) {
+    return cleanPath.slice("/private".length);
+  }
+  if (
+    (cleanRef === "/var" || cleanRef.startsWith("/var/")) &&
+    cleanPath.startsWith("/private/var/")
+  ) {
+    return cleanPath.slice("/private".length);
+  }
+  return path;
+}
+
+/**
+ * Resolve one Git status path (relative to `repoRoot`) into both its
+ * addressable path (`path`) and its `workspaceRoot`-relative path (`relativePath`).
+ */
+export function resolveGitChangedEntry(
+  repoRoot: string | undefined,
+  workspaceRoot: string | undefined,
+  gitRelativePath: string,
+): ResolvedGitEntryPaths {
+  const base = repoRoot ?? workspaceRoot;
+  if (base === undefined) {
+    const normalized = normalizeSlashes(gitRelativePath).replace(/^\.\//u, "");
+    return { path: normalized, relativePath: normalized };
+  }
+  const alignedBase = alignSystemRootPrefix(base, workspaceRoot);
+  const absPath = resolvePathUnderRoot(alignedBase, gitRelativePath);
+  const relativePath =
+    workspaceRoot === undefined ? absPath : relativePathFor(workspaceRoot, absPath);
+  return { path: absPath, relativePath };
+}
+
 /** Serialize one workspace file or directory drag payload into JSON. */
 export function serializeWorkspaceFileDrag(payload: WorkspaceFileDragPayload): string {
   return JSON.stringify({
     path: payload.path,
     relativePath: payload.relativePath,
     kind: payload.kind,
+    ...(payload.workspaceRoot === undefined ? {} : { workspaceRoot: payload.workspaceRoot }),
+    ...(payload.sessionId === undefined ? {} : { sessionId: payload.sessionId }),
   });
 }
 
@@ -99,20 +149,37 @@ export function parseWorkspaceFileDrag(raw: string): WorkspaceFileDragPayload | 
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null) return undefined;
     const candidate = parsed as Record<string, unknown>;
-    const path = typeof candidate.path === "string" ? candidate.path.trim() : "";
-    const relativePath =
-      typeof candidate.relativePath === "string" ? candidate.relativePath.trim() : "";
+    const path = typeof candidate.path === "string" ? candidate.path : "";
+    const relativePath = typeof candidate.relativePath === "string" ? candidate.relativePath : "";
     const kind = candidate.kind;
     if (
-      path === "" ||
-      relativePath === "" ||
+      path.trim() === "" ||
+      relativePath.trim() === "" ||
       CONTROL_CHARS_RE.test(path) ||
       CONTROL_CHARS_RE.test(relativePath) ||
       (kind !== "file" && kind !== "directory")
     ) {
       return undefined;
     }
-    return { path, relativePath, kind };
+    const workspaceRoot =
+      typeof candidate.workspaceRoot === "string" &&
+      candidate.workspaceRoot.trim() !== "" &&
+      !CONTROL_CHARS_RE.test(candidate.workspaceRoot)
+        ? candidate.workspaceRoot
+        : undefined;
+    const sessionId =
+      typeof candidate.sessionId === "string" &&
+      candidate.sessionId.trim() !== "" &&
+      !CONTROL_CHARS_RE.test(candidate.sessionId)
+        ? candidate.sessionId
+        : undefined;
+    return {
+      path,
+      relativePath,
+      kind,
+      ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
+      ...(sessionId === undefined ? {} : { sessionId }),
+    };
   } catch {
     return undefined;
   }

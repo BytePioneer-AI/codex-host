@@ -65,6 +65,38 @@ function parseRangeFromText(
   return undefined;
 }
 
+export type HoverPreviewErrorKey =
+  | "fileHover.notFound"
+  | "fileHover.outsideWorkspace"
+  | "fileHover.notText"
+  | "fileHover.tooLarge"
+  | "fileHover.notFile"
+  | "fileHover.remoteOffline"
+  | "fileHover.remoteUnsupported"
+  | "fileHover.unavailable";
+
+/** Map a `workspaceFiles.read` failure code to a concise localized status key. */
+export function hoverPreviewErrorKey(code?: string): HoverPreviewErrorKey {
+  switch (code) {
+    case "workspace-file/not-found":
+      return "fileHover.notFound";
+    case "workspace-file/outside-workspace":
+      return "fileHover.outsideWorkspace";
+    case "workspace-file/not-text":
+      return "fileHover.notText";
+    case "workspace-file/too-large":
+      return "fileHover.tooLarge";
+    case "workspace-file/not-regular-file":
+      return "fileHover.notFile";
+    case "remote/offline":
+      return "fileHover.remoteOffline";
+    case "remote/workspace-files-unsupported":
+      return "fileHover.remoteUnsupported";
+    default:
+      return "fileHover.unavailable";
+  }
+}
+
 /**
  * Parse a workspace file path and optional 1-based line range from an inline
  * mention's `title` and visible label text.
@@ -89,10 +121,14 @@ export function parseInlineFileLocation(
   }
 
   let range: { readonly startLine: number; readonly endLine: number } | undefined;
-  const hashIndex = candidate.indexOf("#");
-  if (hashIndex > 0) {
-    range = parseRangeFromText(candidate.slice(hashIndex));
-    candidate = candidate.slice(0, hashIndex);
+  const hashSuffix = /#L(\d+)(?:-L?(\d+))?$/iu.exec(candidate);
+  if (hashSuffix !== null && hashSuffix.index > 0 && hashSuffix[1] !== undefined) {
+    const start = Number(hashSuffix[1]);
+    const end = hashSuffix[2] === undefined ? start : Number(hashSuffix[2]);
+    if (Number.isSafeInteger(start) && Number.isSafeInteger(end) && start >= 1 && end >= start) {
+      range = { startLine: start, endLine: end };
+      candidate = candidate.slice(0, hashSuffix.index);
+    }
   } else {
     const colonSuffix = /:(\d+)(?:-(\d+)|:\d+)?$/u.exec(candidate);
     if (colonSuffix?.[1] !== undefined) {
@@ -144,11 +180,27 @@ export function extractHoverTargetFromElement(
 ): { readonly anchor: HTMLElement; readonly target: InlineFileHoverTarget } | undefined {
   if (element === null) return undefined;
   const candidate = element.closest<HTMLElement>(
-    'button[data-ref-chip="file"][title], code button[title], span[role="button"][aria-haspopup="menu"][title]',
+    'button[data-ref-chip="file"][title], code button[title], span[role="button"][data-file-path], span[role="button"][aria-haspopup="menu"][title]',
   );
   if (candidate === null) return undefined;
-  const title = candidate.getAttribute("title") ?? "";
-  const target = parseInlineFileLocation(title, candidate.textContent ?? "");
-  if (target === undefined) return undefined;
-  return { anchor: candidate, target };
+  const structuredPath = candidate.getAttribute("data-file-path");
+  const rawLocation = structuredPath ?? candidate.getAttribute("title") ?? "";
+  const parsed = parseInlineFileLocation(rawLocation, candidate.textContent ?? "");
+  if (parsed === undefined) return undefined;
+
+  const lineAttr = Number(candidate.getAttribute("data-file-line"));
+  if (Number.isSafeInteger(lineAttr) && lineAttr >= 1) {
+    const endLineAttr = Number(candidate.getAttribute("data-file-end-line"));
+    const endLine =
+      Number.isSafeInteger(endLineAttr) && endLineAttr >= lineAttr ? endLineAttr : lineAttr;
+    return {
+      anchor: candidate,
+      target: {
+        path: parsed.path,
+        startLine: lineAttr,
+        endLine,
+      },
+    };
+  }
+  return { anchor: candidate, target: parsed };
 }

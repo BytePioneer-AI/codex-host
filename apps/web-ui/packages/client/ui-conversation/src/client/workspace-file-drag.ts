@@ -7,9 +7,23 @@ export interface WorkspaceFileDragPayload {
   readonly path: string;
   readonly relativePath: string;
   readonly kind: "file" | "directory";
+  readonly workspaceRoot?: string;
+  readonly sessionId?: string;
+}
+
+export interface WorkspaceFileDropTarget {
+  readonly sessionId?: string | undefined;
+  readonly cwd?: string | undefined;
 }
 
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/u;
+
+function normalizeWorkspaceRoot(root: string | undefined): string | undefined {
+  if (root === undefined || root.trim() === "") return undefined;
+  const slashed = root.replaceAll("\\", "/");
+  const stripped = slashed.replace(/\/+$/u, "");
+  return stripped === "" && slashed !== "" ? "/" : stripped;
+}
 
 /** Parse and validate one JSON drag payload from `FilesBody`. */
 export function parseWorkspaceFileDrag(raw: string): WorkspaceFileDragPayload | undefined {
@@ -18,23 +32,66 @@ export function parseWorkspaceFileDrag(raw: string): WorkspaceFileDragPayload | 
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null) return undefined;
     const candidate = parsed as Record<string, unknown>;
-    const path = typeof candidate.path === "string" ? candidate.path.trim() : "";
-    const relativePath =
-      typeof candidate.relativePath === "string" ? candidate.relativePath.trim() : "";
+    const path = typeof candidate.path === "string" ? candidate.path : "";
+    const relativePath = typeof candidate.relativePath === "string" ? candidate.relativePath : "";
     const kind = candidate.kind;
     if (
-      path === "" ||
-      relativePath === "" ||
+      path.trim() === "" ||
+      relativePath.trim() === "" ||
       CONTROL_CHARS_RE.test(path) ||
       CONTROL_CHARS_RE.test(relativePath) ||
       (kind !== "file" && kind !== "directory")
     ) {
       return undefined;
     }
-    return { path, relativePath, kind };
+    const workspaceRoot =
+      typeof candidate.workspaceRoot === "string" &&
+      candidate.workspaceRoot.trim() !== "" &&
+      !CONTROL_CHARS_RE.test(candidate.workspaceRoot)
+        ? candidate.workspaceRoot
+        : undefined;
+    const sessionId =
+      typeof candidate.sessionId === "string" &&
+      candidate.sessionId.trim() !== "" &&
+      !CONTROL_CHARS_RE.test(candidate.sessionId)
+        ? candidate.sessionId
+        : undefined;
+    return {
+      path,
+      relativePath,
+      kind,
+      ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
+      ...(sessionId === undefined ? {} : { sessionId }),
+    };
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Check whether a dragged workspace item belongs to the target composer's workspace.
+ * Rejects payloads without origin metadata and rejects cross-workspace drops.
+ */
+export function isSameWorkspaceDropTarget(
+  payload: WorkspaceFileDragPayload,
+  target: WorkspaceFileDropTarget,
+): boolean {
+  const sourceRoot = normalizeWorkspaceRoot(payload.workspaceRoot);
+  const targetRoot = normalizeWorkspaceRoot(target.cwd);
+  if (sourceRoot !== undefined && targetRoot !== undefined) {
+    if (sourceRoot === "." || targetRoot === ".") {
+      return (
+        sourceRoot === targetRoot &&
+        payload.sessionId !== undefined &&
+        payload.sessionId === target.sessionId
+      );
+    }
+    return sourceRoot === targetRoot;
+  }
+  if (sourceRoot !== undefined || targetRoot !== undefined) {
+    return false;
+  }
+  return payload.sessionId !== undefined && payload.sessionId === target.sessionId;
 }
 
 /**

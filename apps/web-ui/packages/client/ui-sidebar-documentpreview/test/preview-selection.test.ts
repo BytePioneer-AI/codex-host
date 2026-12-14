@@ -61,15 +61,16 @@ describe("TextPreview native selection formatting and delivery", () => {
     });
   });
 
-  it("resolves 1-based line ranges from TextBody attributes, CodeBody .line spans, and fullText fallback", () => {
+  it("resolves 1-based line ranges for TextBody/CodeBody, handles inter-line newlines, and omits line numbers for Markdown or ambiguous selections", () => {
     const dom = new JSDOM(
       `<!doctype html><div id="plain">
         <div data-textpreview-line="5">alpha</div>
         <div data-textpreview-line="6">beta</div>
         <div data-textpreview-line="7">gamma</div>
       </div>
-      <div id="code"><pre><code><span class="line">one</span>\n<span class="line">two</span>\n<span class="line">three</span></code></pre></div>
-      <div id="markdown"><p>Rendered paragraph</p></div>`,
+      <div id="code" data-code-preview><pre><code><span class="line">one</span>\n<span class="line">two</span>\n<span class="line">three</span></code></pre></div>
+      <div id="markdown" data-document-markdown><p>Rendered paragraph</p><pre><code><span class="line">fenced line 1</span>\n<span class="line">fenced line 2</span></code></pre></div>
+      <div id="fallback"></div>`,
     );
     const { document } = dom.window;
 
@@ -94,10 +95,40 @@ describe("TextPreview native selection formatting and delivery", () => {
       endLine: 3,
     });
 
+    // Cross-line selection ending on the inter-line "\n" text node after line 2 must not collapse to line 1.
+    const codeEl = codeContainer.querySelector("code")!;
+    const newlineAfterTwo = codeEl.childNodes[3]!;
+    expect(newlineAfterTwo.nodeValue).toBe("\n");
+    const trailingNewlineRange = document.createRange();
+    trailingNewlineRange.setStart(codeLines[0]!.firstChild!, 0);
+    trailingNewlineRange.setEnd(newlineAfterTwo, 1);
+    expect(
+      resolvePreviewSelectionLineRange(codeContainer, trailingNewlineRange, "one\ntwo\n"),
+    ).toEqual({
+      startLine: 1,
+      endLine: 2,
+    });
+
+    // Rendered Markdown (including fenced code blocks inside MarkdownBody) omits line numbers.
     const mdContainer = document.getElementById("markdown")!;
+    const mdFenceLines = mdContainer.querySelectorAll(".line");
+    const mdFenceRange = document.createRange();
+    mdFenceRange.setStart(mdFenceLines[0]!.firstChild!, 0);
+    mdFenceRange.setEnd(mdFenceLines[1]!.firstChild!, 13);
     expect(
       resolvePreviewSelectionLineRange(
         mdContainer,
+        mdFenceRange,
+        "fenced line 1\nfenced line 2",
+        "# Heading\n\n```ts\nfenced line 1\nfenced line 2\n```\n",
+      ),
+    ).toBeUndefined();
+
+    // Unique fallback match resolves 1-based lines, while duplicate occurrences omit line numbers.
+    const fallbackContainer = document.getElementById("fallback")!;
+    expect(
+      resolvePreviewSelectionLineRange(
+        fallbackContainer,
         null,
         "second line\nthird line",
         "first line\nsecond line\nthird line\nfourth line",
@@ -109,10 +140,10 @@ describe("TextPreview native selection formatting and delivery", () => {
 
     expect(
       resolvePreviewSelectionLineRange(
-        mdContainer,
+        fallbackContainer,
         null,
-        "unmatched formatted text",
-        "raw **source**",
+        "repeated line",
+        "repeated line\nunique line\nrepeated line",
       ),
     ).toBeUndefined();
   });

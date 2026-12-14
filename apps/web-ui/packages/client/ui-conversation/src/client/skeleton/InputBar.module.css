@@ -197,6 +197,7 @@
 
 .cardWorkspaceFileDrop {
   --dsw-elevation-stroke-color: var(--dsw-alias-state-business-primary);
+
   box-shadow:
     0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-business-primary) 55%, transparent),
     var(--dsw-elevation-soft);

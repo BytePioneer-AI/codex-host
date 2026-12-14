@@ -9,6 +9,7 @@ import {
   parseFilesSearchQuery,
   parseWorkspaceFileDrag,
   relativePathFor,
+  resolveGitChangedEntry,
   resolvePathUnderRoot,
   serializeWorkspaceFileDrag,
 } from "../src/client/files-workbench.ts";
@@ -148,19 +149,26 @@ describe("files-workbench search & filter state", () => {
     expect(resolvePathUnderRoot("/repo", "src/FilesBody.tsx")).toBe("/repo/src/FilesBody.tsx");
   });
 
-  it("serializes and validates workspace file drag payloads", () => {
+  it("serializes and validates workspace file drag payloads with origin metadata and preserved spaces", () => {
     const raw = serializeWorkspaceFileDrag({
-      path: "/repo/src/app.ts",
-      relativePath: "src/app.ts",
+      path: "/repo/src/app ",
+      relativePath: "src/app ",
       kind: "file",
+      workspaceRoot: "/repo",
+      sessionId: "s1",
     });
     expect(parseWorkspaceFileDrag(raw)).toEqual({
-      path: "/repo/src/app.ts",
-      relativePath: "src/app.ts",
+      path: "/repo/src/app ",
+      relativePath: "src/app ",
       kind: "file",
+      workspaceRoot: "/repo",
+      sessionId: "s1",
     });
     expect(parseWorkspaceFileDrag("")).toBeUndefined();
     expect(parseWorkspaceFileDrag("{not-json")).toBeUndefined();
+    expect(
+      parseWorkspaceFileDrag(JSON.stringify({ path: "   ", relativePath: "a", kind: "file" })),
+    ).toBeUndefined();
     expect(
       parseWorkspaceFileDrag(
         JSON.stringify({ path: "/repo/a", relativePath: "a", kind: "symlink" }),
@@ -171,5 +179,31 @@ describe("files-workbench search & filter state", () => {
         JSON.stringify({ path: "/repo/a\nb", relativePath: "a", kind: "file" }),
       ),
     ).toBeUndefined();
+  });
+
+  it("aligns Git changed entries across repoRoot, cwd subdirectories, subrepos, and macOS /private/tmp symlinks", () => {
+    // 1. cwd is a subdirectory of repoRoot
+    expect(resolveGitChangedEntry("/repo", "/repo/apps/web", "apps/web/src/a.ts")).toEqual({
+      path: "/repo/apps/web/src/a.ts",
+      relativePath: "src/a.ts",
+    });
+    // Sibling file outside cwd keeps addressable repoRoot path
+    expect(resolveGitChangedEntry("/repo", "/repo/apps/web", "packages/core/c.ts")).toEqual({
+      path: "/repo/packages/core/c.ts",
+      relativePath: "/repo/packages/core/c.ts",
+    });
+    // 2. cwd contains a subrepo whose git status is relative to subrepo root
+    expect(resolveGitChangedEntry("/workspace/subrepo", "/workspace", "src/b.ts")).toEqual({
+      path: "/workspace/subrepo/src/b.ts",
+      relativePath: "subrepo/src/b.ts",
+    });
+    // 3. macOS /tmp vs /private/tmp realpath normalization
+    expect(resolveGitChangedEntry("/private/tmp/ws", "/tmp/ws", "src/a.ts")).toEqual({
+      path: "/tmp/ws/src/a.ts",
+      relativePath: "src/a.ts",
+    });
+    // 4. Browsing a subdirectory (state.root != cwd) still resolves mentions/search relative to cwd
+    expect(relativePathFor("/repo", "/repo/apps/web/src/a.ts")).toBe("apps/web/src/a.ts");
+    expect(resolvePathUnderRoot("/repo", "docs/readme.md")).toBe("/repo/docs/readme.md");
   });
 });

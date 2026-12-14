@@ -51,6 +51,44 @@ function formatLinePreview(line: string, matchIndex: number, matchLength: number
   return `${prefix}${clean.slice(sliceStart, tail).trimEnd()}${suffix}`;
 }
 
+/**
+ * Find the first match of `needle` inside `rawLine` and return its UTF-16 code-unit
+ * `[start, length)` in the original `rawLine`, accounting for characters whose
+ * `.toLowerCase()` expansion changes string length (such as `İ` -> `i\u0307`).
+ */
+function findLineMatchSpan(
+  rawLine: string,
+  needle: string,
+  caseSensitive: boolean,
+): { readonly index: number; readonly length: number } | undefined {
+  if (caseSensitive) {
+    const index = rawLine.indexOf(needle);
+    return index < 0 ? undefined : { index, length: needle.length };
+  }
+  const lowered = rawLine.toLowerCase();
+  const loweredIdx = lowered.indexOf(needle);
+  if (loweredIdx < 0) return undefined;
+  const loweredEnd = loweredIdx + needle.length;
+  let rawPos = 0;
+  let lowerPos = 0;
+  let rawStart: number | undefined;
+  let rawEnd: number | undefined;
+  for (const ch of rawLine) {
+    const lowerLen = ch.toLowerCase().length;
+    if (rawStart === undefined && loweredIdx < lowerPos + lowerLen) {
+      rawStart = rawPos;
+    }
+    rawPos += ch.length;
+    lowerPos += lowerLen;
+    if (loweredEnd <= lowerPos) {
+      rawEnd = rawPos;
+      break;
+    }
+  }
+  if (rawStart === undefined) return undefined;
+  return { index: rawStart, length: Math.max(1, (rawEnd ?? rawPos) - rawStart) };
+}
+
 async function readBoundedTextFile(
   absolutePath: string,
   maxBytes: number,
@@ -177,9 +215,8 @@ export async function searchWorkspaceContent(
       const lines = text.split("\n");
       for (let lineIdx = 0; lineIdx < lines.length; lineIdx += 1) {
         const rawLine = lines[lineIdx] ?? "";
-        const searchLine = caseSensitive ? rawLine : rawLine.toLowerCase();
-        const col = searchLine.indexOf(needle);
-        if (col < 0) continue;
+        const span = findLineMatchSpan(rawLine, needle, caseSensitive);
+        if (span === undefined) continue;
         if (matches.length >= maxResults) {
           truncated = true;
           break;
@@ -187,8 +224,8 @@ export async function searchWorkspaceContent(
         matches.push({
           path: relativePath,
           line: lineIdx + 1,
-          column: col + 1,
-          preview: formatLinePreview(rawLine, col, query.length),
+          column: span.index + 1,
+          preview: formatLinePreview(rawLine, span.index, span.length),
         });
       }
       if (truncated) break;

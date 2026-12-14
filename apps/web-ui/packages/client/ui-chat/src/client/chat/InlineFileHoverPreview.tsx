@@ -14,6 +14,8 @@ import {
   INLINE_FILE_HOVER_DELAY_MS,
   computeHoverPreviewWindow,
   extractHoverTargetFromElement,
+  hoverPreviewErrorKey,
+  type HoverPreviewErrorKey,
   type InlineFileHoverTarget,
 } from "./inline-file-hover.ts";
 import css from "./InlineFileHoverPreview.module.css";
@@ -33,7 +35,7 @@ type PreviewLoadState =
       readonly lines: readonly string[];
       readonly eof: boolean;
     }
-  | { readonly kind: "error"; readonly message: string };
+  | { readonly kind: "error"; readonly errorKey: HoverPreviewErrorKey };
 
 interface ActiveHover {
   readonly anchor: HTMLElement;
@@ -115,7 +117,9 @@ export function InlineFileHoverPreview({
       if (
         activeRef.current !== null &&
         activeRef.current.anchor === found.anchor &&
-        activeRef.current.target.path === found.target.path
+        activeRef.current.target.path === found.target.path &&
+        activeRef.current.target.startLine === found.target.startLine &&
+        activeRef.current.target.endLine === found.target.endLine
       ) {
         return;
       }
@@ -211,7 +215,7 @@ export function InlineFileHoverPreview({
       .then((result) => {
         if (controller.signal.aborted) return;
         if (!result.ok) {
-          setLoadState({ kind: "error", message: result.error.message });
+          setLoadState({ kind: "error", errorKey: hoverPreviewErrorKey(result.error.code) });
           return;
         }
         const lines = result.value.lines === 0 ? [] : result.value.text.split("\n");
@@ -235,11 +239,11 @@ export function InlineFileHoverPreview({
           eof: entry.eof,
         });
       })
-      .catch((error: unknown) => {
+      .catch(() => {
         if (controller.signal.aborted) return;
         setLoadState({
           kind: "error",
-          message: error instanceof Error ? error.message : String(error),
+          errorKey: "fileHover.unavailable",
         });
       });
 
@@ -346,12 +350,12 @@ export function InlineFileHoverPreview({
       </div>
       <div className={css.body}>
         {loadState.kind === "loading" && <p className={css.status}>{t("fileHover.loading")}</p>}
-        {loadState.kind === "error" && (
-          <p className={css.status}>{t("fileHover.unavailable", { message: loadState.message })}</p>
-        )}
+        {loadState.kind === "error" && <p className={css.status}>{t(loadState.errorKey)}</p>}
         {loadState.kind === "ready" &&
           (loadState.lines.length === 0 ? (
-            <p className={css.status}>{t("fileHover.empty")}</p>
+            <p className={css.status}>
+              {t(loadState.offset > 1 ? "fileHover.lineOutOfBounds" : "fileHover.empty")}
+            </p>
           ) : (
             <pre className={css.code}>
               <code>

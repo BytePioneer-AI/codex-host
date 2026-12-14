@@ -56,10 +56,12 @@ import { ContextMeter } from "./ContextMeter.tsx";
 import rootCss from "./ConversationRoot.module.css";
 import { observeControlRow, type ControlRowLayout } from "./control-row-layout.ts";
 import { shouldAutoFocusSplitPane, useSplitPaneContext } from "../split/context.ts";
+import { readEditorDetectText } from "../input/editor/projection.ts";
 import {
   WORKSPACE_FILE_DRAG_MIME,
   formatMentionInsertionText,
   formatWorkspaceFileDropMention,
+  isSameWorkspaceDropTarget,
   parseWorkspaceFileDrag,
 } from "../workspace-file-drag.ts";
 import css from "./InputBar.module.css";
@@ -71,6 +73,7 @@ const EMPTY_ANNOTATIONS: readonly DraftResponseAnnotation[] = [];
 
 export const InputBar = memo(function InputBar({
   useSession,
+  useSessions,
   useInput,
   inputActions,
   keyboard,
@@ -181,6 +184,9 @@ export const InputBar = memo(function InputBar({
   const running = useSession((s) => s.running) ?? false;
   const subagent = useSession((s) => s.subagent) ?? null;
   const removed = useSession((s) => s.removed) ?? false;
+  const targetCwd = useSessions((s) =>
+    sessionId === undefined ? undefined : s.byId[sessionId]?.cwd || undefined,
+  );
   // Plan mode swaps the composer placeholder (the projection is the folded
   // host value; owner-prop placeholders — hero, session-unavailable — win).
   const planActive = useProjection(
@@ -625,6 +631,10 @@ export const InputBar = memo(function InputBar({
     inputActions,
     editor,
     revealSelection,
+    sessionId,
+    targetCwd,
+    showToast,
+    t,
   });
   workspaceDropRef.current = {
     editable,
@@ -635,6 +645,10 @@ export const InputBar = memo(function InputBar({
     inputActions,
     editor,
     revealSelection,
+    sessionId,
+    targetCwd,
+    showToast,
+    t,
   };
 
   useEffect(() => {
@@ -696,17 +710,28 @@ export const InputBar = memo(function InputBar({
       if (!canDrop() || event.dataTransfer === null) return;
       const payload = parseWorkspaceFileDrag(event.dataTransfer.getData(WORKSPACE_FILE_DRAG_MIME));
       if (payload === undefined) return;
+      const current = workspaceDropRef.current;
+      if (
+        !isSameWorkspaceDropTarget(payload, {
+          sessionId: current.sessionId,
+          cwd: current.targetCwd,
+        })
+      ) {
+        current.showToast(current.t("workspaceFile.wrongWorkspace"));
+        return;
+      }
       const mention = formatWorkspaceFileDropMention(payload);
       if (mention === undefined) return;
-      const current = workspaceDropRef.current;
       if (current.pendingCreation && current.pendingDraft !== undefined) {
-        current.pendingDraft.paste(`${mention} `);
+        const pendingText = readEditorDetectText(current.pendingDraft.editor);
+        const text = formatMentionInsertionText(pendingText, pendingText.length, mention);
+        current.pendingDraft.paste(text);
         if (current.editor !== null) focusDraftEditor(current.editor, current.revealSelection);
         return;
       }
       if (current.inputActions === undefined) return;
       const span = current.inputActions.captureInsertion();
-      const draftText = current.editor?.getRootElement()?.textContent ?? "";
+      const draftText = current.editor !== null ? readEditorDetectText(current.editor) : "";
       const text = formatMentionInsertionText(draftText, span.start, mention);
       const inserted = current.inputActions.insertText(text, span);
       if (inserted && current.editor !== null) {

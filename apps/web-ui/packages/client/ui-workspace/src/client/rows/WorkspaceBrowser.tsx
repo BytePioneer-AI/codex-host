@@ -1,4 +1,4 @@
-import { partitionProjectGroupRooms } from "./project-group-rooms.ts";
+import { partitionProjectGroupRooms, recentGroupRoomRows } from "./project-group-rooms.ts";
 import { canReorderWorkspaces, resolveWorkspaceDropAnchor } from "./workspace-reorder.ts";
 import {
   computeWorkspaceParents,
@@ -1333,9 +1333,10 @@ function SessionTree({
       isRecentGroup && group.expanded
         ? recentSidebarWindow(
             group.sessions,
-            // Hidden members must be filtered out of Recents regardless of whether the
-            // Group Chats section interleaves unassigned rooms, so pass every room.
-            rowState.archivedFilter === "only" ? [] : groupRooms,
+            recentGroupRoomRows(projectGroupRooms.unassigned, {
+              showGroupsSection,
+              archivedOnly: rowState.archivedFilter === "only",
+            }),
             sessionLimits[group.key] ?? GROUP_INITIAL_ROWS,
             current,
             revealSessionId,

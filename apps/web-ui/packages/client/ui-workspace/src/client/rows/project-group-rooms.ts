@@ -53,3 +53,18 @@ export function partitionProjectGroupRooms(
   }
   return { byWorkspaceId, unassigned };
 }
+
+/**
+ * Rooms the Recents window may render as group rows.
+ *
+ * `recentSidebarWindow` turns every room it receives into a Recents entry, so this list must stay
+ * limited to rooms that do not already render elsewhere. Hidden group members are filtered
+ * through the window's explicit `hiddenMemberIds` option instead of widening this list.
+ */
+export function recentGroupRoomRows(
+  unassigned: readonly SidebarGroupRoomItem[],
+  options: { readonly showGroupsSection: boolean; readonly archivedOnly: boolean },
+): readonly SidebarGroupRoomItem[] {
+  if (options.archivedOnly) return [];
+  return options.showGroupsSection ? [] : unassigned;
+}

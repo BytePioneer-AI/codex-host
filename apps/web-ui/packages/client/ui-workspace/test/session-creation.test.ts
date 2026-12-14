@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { it } from "node:test";
+import { describe, expect, it } from "vitest";
 import { Context } from "@deepseek-ai/cordis";
 import type {
   ISessions,
@@ -289,17 +288,17 @@ function createHarness(options?: {
 it("switches immediately to creating state, hands off pending draft on success, and supports retry on failure", async () => {
   const h = createHarness();
   h.service.openSession(h.sessionA);
-  assert.deepEqual(h.retainedMain, [h.sessionA]);
+  expect(h.retainedMain).toEqual([h.sessionA]);
 
   // First attempt fails with host/no-harness.
   const first = deferred<SessionId>();
   h.createQueue.push(first);
   h.service.startSession();
 
-  assert.equal(h.releasedMain.includes(h.sessionA), true);
+  expect(h.releasedMain.includes(h.sessionA)).toBe(true);
   const creatingState = h.service.creating.getSnapshot();
-  assert.equal(creatingState.state, "creating");
-  assert.equal(creatingState.workspaceId, null);
+  expect(creatingState.state).toBe("creating");
+  expect(creatingState.workspaceId).toBe(null);
   const token = creatingState.token;
 
   const noHarnessError = Object.assign(new Error("no harness"), {
@@ -310,11 +309,11 @@ it("switches immediately to creating state, hands off pending draft on success, 
   await new Promise((r) => setTimeout(r, 0));
 
   const errorState = h.service.creating.getSnapshot();
-  assert.equal(errorState.state, "error");
-  assert.equal(errorState.reason, "no-harness");
-  assert.equal(errorState.message, undefined);
-  assert.equal(errorState.token, token);
-  assert.equal(h.toasts.length, 0);
+  expect(errorState.state).toBe("error");
+  expect(errorState.reason).toBe("no-harness");
+  expect(errorState.message).toBe(undefined);
+  expect(errorState.token).toBe(token);
+  expect(h.toasts.length).toBe(0);
 
   // Retry keeps the same token without flashing `idle` (which would clear the pending draft).
   const statesDuringRetry: string[] = [];
@@ -325,18 +324,18 @@ it("switches immediately to creating state, hands off pending draft on success, 
   h.createQueue.push(second);
   h.service.retryCreating();
   stopWatching();
-  assert.deepEqual(statesDuringRetry, ["creating"]);
+  expect(statesDuringRetry).toEqual(["creating"]);
   const retryingState = h.service.creating.getSnapshot();
-  assert.equal(retryingState.state, "creating");
-  assert.equal(retryingState.token, token);
+  expect(retryingState.state).toBe("creating");
+  expect(retryingState.token).toBe(token);
 
   const created = SessionId("new-1");
   second.resolve(created);
   await new Promise((r) => setTimeout(r, 0));
 
-  assert.equal(h.service.creating.getSnapshot().state, "idle");
-  assert.equal(h.retainedMain.at(-1), created);
-  assert.deepEqual(h.adopted, [{ sessionId: created }]);
+  expect(h.service.creating.getSnapshot().state).toBe("idle");
+  expect(h.retainedMain.at(-1)).toBe(created);
+  expect(h.adopted).toEqual([{ sessionId: created }]);
 });
 
 it("cancels in-flight creation when navigating to another session or starting again", async () => {
@@ -344,18 +343,18 @@ it("cancels in-flight creation when navigating to another session or starting ag
   const req1 = deferred<SessionId>();
   h.createQueue.push(req1);
   h.service.startSession();
-  assert.equal(h.service.creating.getSnapshot().state, "creating");
+  expect(h.service.creating.getSnapshot().state).toBe("creating");
 
   // User clicks an existing session before req1 resolves.
   h.service.openSession(h.sessionB);
-  assert.equal(h.service.creating.getSnapshot().state, "idle");
-  assert.equal(h.retainedMain.at(-1), h.sessionB);
+  expect(h.service.creating.getSnapshot().state).toBe("idle");
+  expect(h.retainedMain.at(-1)).toBe(h.sessionB);
 
   // Late response from req1 must not hijack the page.
   req1.resolve(SessionId("stale-new"));
   await new Promise((r) => setTimeout(r, 0));
-  assert.equal(h.retainedMain.at(-1), h.sessionB);
-  assert.equal(h.service.creating.getSnapshot().state, "idle");
+  expect(h.retainedMain.at(-1)).toBe(h.sessionB);
+  expect(h.service.creating.getSnapshot().state).toBe("idle");
 
   // Starting twice without a project cancels the first create and honors only the second.
   // A fresh harness: the abandoned blank above would otherwise be reused as the projectless draft.
@@ -365,35 +364,35 @@ it("cancels in-flight creation when navigating to another session or starting ag
   h2.createQueue.push(req2, req3);
   h2.service.startSession(undefined, { prompt: "first prompt" });
   const firstState = h2.service.creating.getSnapshot();
-  assert.equal(firstState.state, "creating");
-  assert.equal(firstState.workspaceId, null);
-  assert.equal(firstState.initialPrompt, "first prompt");
+  expect(firstState.state).toBe("creating");
+  expect(firstState.workspaceId).toBe(null);
+  expect(firstState.initialPrompt).toBe("first prompt");
 
   h2.service.startSession(undefined, { prompt: "second prompt" });
   req2.resolve(SessionId("stale-projectless"));
   await new Promise((r) => setTimeout(r, 0));
-  assert.equal(h2.service.creating.getSnapshot().state, "creating");
+  expect(h2.service.creating.getSnapshot().state).toBe("creating");
 
   const finalId = SessionId("final-projectless");
   req3.resolve(finalId);
   await new Promise((r) => setTimeout(r, 0));
-  assert.equal(h2.service.creating.getSnapshot().state, "idle");
-  assert.equal(h2.retainedMain.at(-1), finalId);
-  assert.deepEqual(h2.adopted, [{ sessionId: finalId, options: { prompt: "second prompt" } }]);
+  expect(h2.service.creating.getSnapshot().state).toBe("idle");
+  expect(h2.retainedMain.at(-1)).toBe(finalId);
+  expect(h2.adopted).toEqual([{ sessionId: finalId, options: { prompt: "second prompt" } }]);
 
   // Project-scoped startSession shares connectWorkspace inflight and surfaces workspaceId immediately.
   const reqWs = deferred<SessionId>();
   h.createQueue.push(reqWs);
   h.service.startSession(h.ws1, { prompt: "ws prompt" });
   const wsState = h.service.creating.getSnapshot();
-  assert.equal(wsState.state, "creating");
-  assert.equal(wsState.workspaceId, h.ws1);
+  expect(wsState.state).toBe("creating");
+  expect(wsState.workspaceId).toBe(h.ws1);
   const wsSession = SessionId("ws-session-1");
   reqWs.resolve(wsSession);
   await new Promise((r) => setTimeout(r, 0));
-  assert.equal(h.service.creating.getSnapshot().state, "idle");
-  assert.equal(h.retainedMain.at(-1), wsSession);
-  assert.deepEqual(h.adopted.at(-1), { sessionId: wsSession, options: { prompt: "ws prompt" } });
+  expect(h.service.creating.getSnapshot().state).toBe("idle");
+  expect(h.retainedMain.at(-1)).toBe(wsSession);
+  expect(h.adopted.at(-1)).toEqual({ sessionId: wsSession, options: { prompt: "ws prompt" } });
 });
 
 it("preserves failure detail for unknown creation errors without code prefixes", async () => {
@@ -411,9 +410,9 @@ it("preserves failure detail for unknown creation errors without code prefixes",
   );
   await new Promise((r) => setTimeout(r, 0));
   const refusedState = h.service.creating.getSnapshot();
-  assert.equal(refusedState.state, "error");
-  assert.equal(refusedState.reason, "unknown");
-  assert.equal(refusedState.message, "Too many open sessions");
+  expect(refusedState.state).toBe("error");
+  expect(refusedState.reason).toBe("unknown");
+  expect(refusedState.message).toBe("Too many open sessions");
 
   // Generic Error: keep error.message.
   const genericErr = deferred<SessionId>();
@@ -422,9 +421,9 @@ it("preserves failure detail for unknown creation errors without code prefixes",
   genericErr.reject(new Error("Network connection lost"));
   await new Promise((r) => setTimeout(r, 0));
   const genericState = h.service.creating.getSnapshot();
-  assert.equal(genericState.state, "error");
-  assert.equal(genericState.reason, "unknown");
-  assert.equal(genericState.message, "Network connection lost");
+  expect(genericState.state).toBe("error");
+  expect(genericState.reason).toBe("unknown");
+  expect(genericState.message).toBe("Network connection lost");
 
   // Blank message: leave message undefined so UI falls back to generic copy.
   const blankErr = deferred<SessionId>();
@@ -433,9 +432,9 @@ it("preserves failure detail for unknown creation errors without code prefixes",
   blankErr.reject(new Error("   "));
   await new Promise((r) => setTimeout(r, 0));
   const blankState = h.service.creating.getSnapshot();
-  assert.equal(blankState.state, "error");
-  assert.equal(blankState.reason, "unknown");
-  assert.equal(blankState.message, undefined);
+  expect(blankState.state).toBe("error");
+  expect(blankState.reason).toBe("unknown");
+  expect(blankState.message).toBe(undefined);
 });
 
 it("reuses the projectless blank Session so its unsent draft survives switching away", async () => {
@@ -446,16 +445,16 @@ it("reuses the projectless blank Session so its unsent draft survives switching 
   const blank = SessionId("draft-projectless");
   first.resolve(blank);
   await new Promise((r) => setTimeout(r, 0));
-  assert.equal(h.retainedMain.at(-1), blank);
+  expect(h.retainedMain.at(-1)).toBe(blank);
 
   // Switch to another Session, then start a New Session again without a project.
   h.service.openSession(h.sessionA);
   h.service.startSession();
   await new Promise((r) => setTimeout(r, 0));
 
-  assert.equal(h.createQueue.length, 0);
-  assert.deepEqual(h.reused, [blank]);
-  assert.equal(h.retainedMain.at(-1), blank);
+  expect(h.createQueue.length).toBe(0);
+  expect(h.reused).toEqual([blank]);
+  expect(h.retainedMain.at(-1)).toBe(blank);
 });
 
 it("reuses the opened projectless blank rather than one left by an abandoned creation", async () => {
@@ -471,14 +470,14 @@ it("reuses the opened projectless blank rather than one left by an abandoned cre
   const draft = SessionId("opened-projectless");
   opened.resolve(draft);
   await new Promise((r) => setTimeout(r, 0));
-  assert.equal(h.retainedMain.at(-1), draft);
+  expect(h.retainedMain.at(-1)).toBe(draft);
 
   h.service.openSession(h.sessionA);
   h.service.startSession();
   await new Promise((r) => setTimeout(r, 0));
 
-  assert.deepEqual(h.reused, [draft]);
-  assert.equal(h.retainedMain.at(-1), draft);
+  expect(h.reused).toEqual([draft]);
+  expect(h.retainedMain.at(-1)).toBe(draft);
 });
 
 it("clears main view when an open remote session is explicitly removed, without closing unpaged or local sessions", () => {
@@ -531,29 +530,29 @@ it("clears main view when an open remote session is explicitly removed, without 
 
   // 1. Open remoteSession1; omitting it from paginated list ids alone must NOT close it.
   h.service.openSession(remoteSession1);
-  assert.equal(h.retainedMain.at(-1), remoteSession1);
+  expect(h.retainedMain.at(-1)).toBe(remoteSession1);
   h.listStore.update((draft) => {
     draft.ids = draft.ids.filter((id) => id !== remoteSession1);
     delete draft.byId[remoteSession1];
   });
-  assert.equal(h.releasedMain.includes(remoteSession1), false);
+  expect(h.releasedMain.includes(remoteSession1)).toBe(false);
 
   // 2. Explicit api-session/removed closes the open remote session and clears main view.
   const panelCountBefore = h.panelSelections.length;
   h.emitRemoved(remoteSession1);
-  assert.equal(h.releasedMain.includes(remoteSession1), true);
-  assert.equal(h.panelSelections.length, panelCountBefore + 1);
-  assert.equal(h.panelSelections.at(-1), null);
+  expect(h.releasedMain.includes(remoteSession1)).toBe(true);
+  expect(h.panelSelections.length).toBe(panelCountBefore + 1);
+  expect(h.panelSelections.at(-1)).toBe(null);
 
   // 3. Resident Session snapshot `removed: true` also clears main view for remote sessions.
   h.service.openSession(remoteSession2);
   h.markSessionRemoved(remoteSession2);
-  assert.equal(h.releasedMain.includes(remoteSession2), true);
+  expect(h.releasedMain.includes(remoteSession2)).toBe(true);
 
   // 4. Local sessions are not auto-closed by api-session/removed.
   h.service.openSession(h.sessionA);
   h.emitRemoved(h.sessionA);
-  assert.equal(h.releasedMain.includes(h.sessionA), false);
+  expect(h.releasedMain.includes(h.sessionA)).toBe(false);
 });
 
 it("skips candidates returning session/busy during workspace blank reuse and falls back to creating a fresh draft", async () => {
@@ -604,9 +603,9 @@ it("skips candidates returning session/busy during workspace blank reuse and fal
   const connecting = h.service.connectWorkspace(h.ws1);
   created.resolve(fresh);
   const resolved = await connecting;
-  assert.equal(resolved, fresh);
-  assert.deepEqual(h.reused, [blank1, blank2]);
-  assert.deepEqual(matchFlags, [true, true]);
+  expect(resolved).toBe(fresh);
+  expect(h.reused).toEqual([blank1, blank2]);
+  expect(matchFlags).toEqual([true, true]);
 });
 
 it("preserves an explicitly selected draft Role and model when choosing a local workspace", async () => {
@@ -687,11 +686,9 @@ it("preserves an explicitly selected draft Role and model when choosing a local 
   created.resolve(wsDraft);
   await opening;
 
-  assert.deepEqual(reuseCalls, [
-    { sessionId: existingPlainWsBlank, roleSlug: "frontend-designer" },
-  ]);
-  assert.deepEqual(h.createdOpts, [{ workspaceId: h.ws1, roleSlug: "frontend-designer" }]);
-  assert.deepEqual(h.selectModelCalls, [
+  expect(reuseCalls).toEqual([{ sessionId: existingPlainWsBlank, roleSlug: "frontend-designer" }]);
+  expect(h.createdOpts).toEqual([{ workspaceId: h.ws1, roleSlug: "frontend-designer" }]);
+  expect(h.selectModelCalls).toEqual([
     {
       sessionId: wsDraft,
       provider: "antigravity-cli",
@@ -700,7 +697,7 @@ it("preserves an explicitly selected draft Role and model when choosing a local 
       roleSlug: "frontend-designer",
     },
   ]);
-  assert.equal(h.retainedMain.at(-1), wsDraft);
+  expect(h.retainedMain.at(-1)).toBe(wsDraft);
 });
 
 it("preserves an explicit Harness/Model switch on a draft without a Role, while clean drafts and sidebar New Session still use workspace defaults", async () => {
@@ -754,8 +751,8 @@ it("preserves an explicit Harness/Model switch on a draft without a Role, while 
   const openManual = h.service.openWorkspace(h.ws1);
   createdManual.resolve(wsManualDraft);
   await openManual;
-  assert.deepEqual(h.createdOpts.at(-1), { workspaceId: h.ws1 });
-  assert.deepEqual(h.selectModelCalls, [
+  expect(h.createdOpts.at(-1)).toEqual({ workspaceId: h.ws1 });
+  expect(h.selectModelCalls).toEqual([
     {
       sessionId: wsManualDraft,
       provider: "claude-code",
@@ -771,8 +768,8 @@ it("preserves an explicit Harness/Model switch on a draft without a Role, while 
   const openClean = h.service.openWorkspace(h.ws1);
   createdClean.resolve(wsDefaultDraft);
   await openClean;
-  assert.deepEqual(h.createdOpts.at(-1), { workspaceId: h.ws1 });
-  assert.equal(h.selectModelCalls.length, 1);
+  expect(h.createdOpts.at(-1)).toEqual({ workspaceId: h.ws1 });
+  expect(h.selectModelCalls.length).toBe(1);
 
   // 3. Starting a New Session directly on a workspace still uses workspace default.
   const createdSidebar = deferred<SessionId>();
@@ -780,8 +777,8 @@ it("preserves an explicit Harness/Model switch on a draft without a Role, while 
   h.service.startSession(h.ws1);
   createdSidebar.resolve(wsSidebarDraft);
   await new Promise<void>((resolve) => setTimeout(resolve, 10));
-  assert.deepEqual(h.createdOpts.at(-1), { workspaceId: h.ws1 });
-  assert.equal(h.selectModelCalls.length, 1);
+  expect(h.createdOpts.at(-1)).toEqual({ workspaceId: h.ws1 });
+  expect(h.selectModelCalls.length).toBe(1);
 });
 
 it("carries group draft binding across workspace switches without explicit model selection, scopes onPlainSessionStart, and keeps startSession(null) strictly projectless", async () => {
@@ -830,7 +827,7 @@ it("carries group draft binding across workspace switches without explicit model
   const switchOp = h.service.openWorkspace(h.ws1);
   createdSwitch.resolve(switchedDraft);
   await switchOp;
-  assert.deepEqual(switches, [{ from: initialDraft, to: switchedDraft, ws: h.ws1 }]);
+  expect(switches).toEqual([{ from: initialDraft, to: switchedDraft, ws: h.ws1 }]);
 
   // Plain startSession reports only the created/reused draft sessionId.
   const createdPlain = deferred<SessionId>();
@@ -838,7 +835,7 @@ it("carries group draft binding across workspace switches without explicit model
   h.service.startSession(h.ws1);
   createdPlain.resolve(plainDraft);
   await new Promise<void>((resolve) => setTimeout(resolve, 10));
-  assert.deepEqual(plainStarts, [plainDraft]);
+  expect(plainStarts).toEqual([plainDraft]);
 
   // Explicit `null` never silently falls back to an existing workspace when projectless is disabled.
   h.workspacesStore.update((draft) => {
@@ -847,5 +844,5 @@ it("carries group draft binding across workspace switches without explicit model
   const countBefore = h.createdOpts.length;
   h.service.startSession(null);
   await new Promise<void>((resolve) => setTimeout(resolve, 10));
-  assert.equal(h.createdOpts.length, countBefore);
+  expect(h.createdOpts.length).toBe(countBefore);
 });

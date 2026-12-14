@@ -97,14 +97,13 @@
   min-width: 0;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   padding-left: 3px;
 }
 
 .subject {
   flex: 1 1 auto;
-  min-width: 0;
+  min-width: 48px;
   font-size: 12.5px;
   font-weight: 450;
   color: var(--dsw-alias-label-primary);
@@ -117,21 +116,12 @@
   font-weight: 600;
 }
 
-.commitRight {
-  flex: 0 1 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 5px;
-  min-width: 0;
-  max-width: 60%;
-}
-
 .refs {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   flex: 0 1 auto;
+  max-width: 72%;
   min-width: 0;
 }
 
@@ -152,7 +142,7 @@
 
 .refPillText {
   display: block;
-  max-width: 96px;
+  max-width: 200px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -160,12 +150,12 @@
 
 .refPill[data-kind="head"] {
   flex: 0 0 auto;
-  background: var(--dsw-alias-state-business-primary);
-  color: #ffffff;
+  background: var(--dsw-static-deepseek-500);
+  color: var(--dsw-static-neutral-00, #fff);
 }
 
 .refPill[data-kind="head"] .refPillText {
-  max-width: 112px;
+  max-width: 220px;
 }
 
 .refPill[data-kind="branch"] {
@@ -199,6 +189,7 @@
 
 .time {
   flex: 0 0 auto;
+  margin-left: auto;
   font-size: 11px;
   color: var(--dsw-alias-label-tertiary);
   font-variant-numeric: tabular-nums;
@@ -536,5 +527,14 @@
   }
   50% {
     opacity: 1;
+  }
+}
+
+@media (pointer: coarse) {
+  .commitRow,
+  .fileRow,
+  .loadMoreBtn,
+  .copyShaBtn {
+    min-height: 44px;
   }
 }

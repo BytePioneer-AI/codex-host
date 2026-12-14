@@ -76,14 +76,17 @@ export function DesktopScreenshotPreview({
     shown.current = image.url;
     setOpen(true);
   }, [image]);
-  const drag = useRef<{
-    pointer: number;
-    dx: number;
-    dy: number;
-    x: number;
-    y: number;
-    moved: boolean;
-  }>();
+  const drag = useRef<
+    | {
+        pointer: number;
+        dx: number;
+        dy: number;
+        x: number;
+        y: number;
+        moved: boolean;
+      }
+    | undefined
+  >(undefined);
 
   useEffect(() => {
     const keepInView = (): void => setPosition((current) => clampPosition(current));

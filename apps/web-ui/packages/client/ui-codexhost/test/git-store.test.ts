@@ -45,7 +45,10 @@ function makeStatus(overrides: Partial<WebGitStatusResult> = {}): WebGitStatusRe
   };
 }
 
-function makeDiff(path: string, scope: "staged" | "unstaged" | "commit"): WebGitDiffResult {
+function makeDiff(
+  path: string,
+  scope: "head" | "staged" | "unstaged" | "commit",
+): WebGitDiffResult {
   return {
     path,
     status: "modified",
@@ -107,6 +110,7 @@ function createFakeApi(overrides: Partial<GitApi> = {}): GitApi {
     stage: vi.fn(async () => ({ ok: true as const })),
     unstage: vi.fn(async () => ({ ok: true as const })),
     discard: vi.fn(async () => ({ ok: true as const })),
+    applyPatch: vi.fn(async () => ({ ok: true as const })),
     commit: vi.fn(async () => ({
       sha: "abcdef1234567890",
       shortSha: "abcdef1",
@@ -115,6 +119,12 @@ function createFakeApi(overrides: Partial<GitApi> = {}): GitApi {
     push: vi.fn(async () => ({ output: "ok" })),
     pull: vi.fn(async () => ({ output: "ok" })),
     checkout: vi.fn(async (params) => ({ branch: params.branch })),
+    stashList: vi.fn(async () => ({ entries: [] })),
+    stashPush: vi.fn(async () => ({ ok: true as const })),
+    stashApply: vi.fn(async () => ({ ok: true as const })),
+    stashPop: vi.fn(async () => ({ ok: true as const })),
+    stashDrop: vi.fn(async () => ({ ok: true as const })),
+    abortOperation: vi.fn(async () => ({ ok: true as const })),
     ...overrides,
   };
 }
@@ -224,7 +234,7 @@ describe("GitWorkbenchStore", () => {
     });
   });
 
-  it("persists diffMode preference to storage", () => {
+  it("defaults diffMode to split and persists unified selection to storage", () => {
     const map = new Map<string, string>();
     const storage = {
       getItem: (key: string) => map.get(key) ?? null,
@@ -233,14 +243,14 @@ describe("GitWorkbenchStore", () => {
       },
     };
     const store1 = new GitWorkbenchStore({ api: createFakeApi(), storage });
-    expect(store1.getPreferences().diffMode).toBe("unified");
-    store1.setDiffMode("split");
+    expect(store1.getPreferences().diffMode).toBe("split");
+    store1.setDiffMode("unified");
 
     const store2 = new GitWorkbenchStore({ api: createFakeApi(), storage });
-    expect(store2.getPreferences().diffMode).toBe("split");
+    expect(store2.getPreferences().diffMode).toBe("unified");
   });
 
-  it("defaults fileViewMode to flat and persists tree mode selection", () => {
+  it("defaults fileViewMode to tree and persists flat mode selection", () => {
     const map = new Map<string, string>();
     const storage = {
       getItem: (key: string) => map.get(key) ?? null,
@@ -249,11 +259,71 @@ describe("GitWorkbenchStore", () => {
       },
     };
     const store1 = new GitWorkbenchStore({ api: createFakeApi(), storage });
-    expect(store1.getPreferences().fileViewMode).toBe("flat");
-    store1.setFileViewMode("tree");
+    expect(store1.getPreferences().fileViewMode).toBe("tree");
+    store1.setFileViewMode("flat");
 
     const store2 = new GitWorkbenchStore({ api: createFakeApi(), storage });
-    expect(store2.getPreferences().fileViewMode).toBe("tree");
+    expect(store2.getPreferences().fileViewMode).toBe("flat");
+  });
+
+  it("applies hunk patches and manages stash list/push/apply/pop/drop lifecycle", async () => {
+    const stashes = [
+      {
+        ref: "stash@{0}",
+        index: 0,
+        sha: "aaaa1111bbbb2222",
+        shortSha: "aaaa111",
+        message: "WIP: experiment",
+        branch: "main",
+        authoredAt: "2026-12-14T10:00:00Z",
+      },
+    ];
+    const applyPatchSpy = vi.fn(async () => ({ ok: true as const }));
+    const stashPushSpy = vi.fn(async () => ({ ok: true as const }));
+    const stashApplySpy = vi.fn(async () => ({ ok: true as const }));
+    const stashPopSpy = vi.fn(async () => ({ ok: true as const }));
+    const stashDropSpy = vi.fn(async () => ({ ok: true as const }));
+    const api = createFakeApi({
+      applyPatch: applyPatchSpy,
+      stashList: vi.fn(async () => ({ entries: [...stashes] })),
+      stashPush: stashPushSpy,
+      stashApply: stashApplySpy,
+      stashPop: stashPopSpy,
+      stashDrop: stashDropSpy,
+    });
+    const store = new GitWorkbenchStore({ api, storage: null });
+    await store.refreshStatus("s1");
+    await store.selectTarget("s1", { scope: "head", path: "src/app.ts", repoRoot: "/repo" });
+
+    const patched = await store.applyPatch(
+      "s1",
+      "diff --git a/src/app.ts b/src/app.ts\n",
+      "stage",
+      "/repo",
+    );
+    expect(patched).toBe(true);
+    expect(applyPatchSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: "s1", mode: "stage", repoPath: "/repo" }),
+    );
+    expect(store.getSnapshot("s1").selectedTarget?.scope).toBe("head");
+
+    store.setActiveSection("s1", "stash");
+    await store.loadStashes("s1");
+    expect(store.getSnapshot("s1").stashes.length).toBe(1);
+
+    await store.toggleStash("s1", "aaaa1111bbbb2222");
+    expect(store.getSnapshot("s1").expandedStashSha).toBe("aaaa1111bbbb2222");
+
+    expect(await store.stashPush("s1", { message: "save wip", includeUntracked: true })).toBe(true);
+    expect(stashPushSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "save wip", includeUntracked: true }),
+    );
+    expect(await store.stashApply("s1", "stash@{0}")).toBe(true);
+    expect(await store.stashPop("s1", "stash@{0}")).toBe(true);
+    expect(await store.stashDrop("s1", "stash@{0}")).toBe(true);
+    expect(stashApplySpy).toHaveBeenCalledTimes(1);
+    expect(stashPopSpy).toHaveBeenCalledTimes(1);
+    expect(stashDropSpy).toHaveBeenCalledTimes(1);
   });
 
   it("discovers multiple repositories, aggregates change counts, and routes stage/commit by repoRoot", async () => {
@@ -570,5 +640,245 @@ describe("GitWorkbenchStore", () => {
     expect(store.getSnapshot("b1").reposLoaded).toBe(false);
     unsubB2();
     unsubB3();
+  });
+
+  it("silently fetches and resolves the HEAD commit via ensureLatestCommit for Amend", async () => {
+    const api = createFakeApi({
+      status: vi.fn(async () =>
+        makeStatus({
+          headSha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        }),
+      ),
+      log: vi.fn(async () => ({
+        commits: [
+          {
+            sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            shortSha: "aaaaaaa",
+            parents: [],
+            subject: "other branch newer commit",
+            authorName: "Dev",
+            authoredAt: "2026-01-02T00:00:00Z",
+            refs: [{ kind: "branch" as const, name: "other" }],
+          },
+          {
+            sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            shortSha: "bbbbbbb",
+            parents: [],
+            subject: "current head subject",
+            body: "detailed body",
+            authorName: "Dev",
+            authoredAt: "2026-01-01T00:00:00Z",
+            refs: [{ kind: "head" as const, name: "main" }],
+          },
+        ],
+        hasMore: false,
+      })),
+    });
+
+    const store = new GitWorkbenchStore({ api, storage: null });
+    await store.refreshStatus("amend-s1");
+    expect(store.getSnapshot("amend-s1").commitsLoaded).toBe(false);
+
+    const latest = await store.ensureLatestCommit("amend-s1");
+    expect(latest?.sha).toBe("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    expect(latest?.subject).toBe("current head subject");
+    expect(latest?.body).toBe("detailed body");
+    expect(api.log).toHaveBeenCalledTimes(1);
+
+    // Second call uses the cached commit without refetching.
+    const cached = await store.ensureLatestCommit("amend-s1");
+    expect(cached?.sha).toBe("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    expect(api.log).toHaveBeenCalledTimes(1);
+  });
+
+  it("refreshes status when pull/stashApply/checkout fail and supports abortOperation", async () => {
+    let conflictActive = false;
+    const api = createFakeApi({
+      status: vi.fn(async () =>
+        makeStatus(
+          conflictActive
+            ? {
+                conflicted: [{ path: "src/app.ts", status: "conflicted" }],
+                inProgressOperation: "merge",
+              }
+            : {},
+        ),
+      ),
+      pull: vi.fn(async () => {
+        conflictActive = true;
+        throw new Error("CONFLICT (content): Merge conflict in src/app.ts");
+      }),
+      abortOperation: vi.fn(async () => {
+        conflictActive = false;
+        return { ok: true as const };
+      }),
+      log: vi.fn(async () => ({ commits: [], hasMore: false })),
+    });
+
+    const store = new GitWorkbenchStore({ api, storage: null });
+    await store.refreshStatus("conflict-s1");
+    await store.loadCommits("conflict-s1", { reset: true });
+    expect(store.getSnapshot("conflict-s1").status?.conflicted).toHaveLength(0);
+
+    // Pull fails with merge conflict -> status must be refreshed immediately.
+    const pullOk = await store.pull("conflict-s1");
+    expect(pullOk).toBe(false);
+    expect(store.getSnapshot("conflict-s1").notice?.tone).toBe("error");
+    expect(store.getSnapshot("conflict-s1").status?.inProgressOperation).toBe("merge");
+    expect(store.getSnapshot("conflict-s1").status?.conflicted.map((f) => f.path)).toEqual([
+      "src/app.ts",
+    ]);
+
+    // Abort clears conflict + inProgressOperation and reloads loaded commits.
+    const logCallsBeforeAbort = (api.log as ReturnType<typeof vi.fn>).mock.calls.length;
+    const abortOk = await store.abortOperation("conflict-s1");
+    expect(abortOk).toBe(true);
+    expect(api.abortOperation).toHaveBeenCalledWith({
+      sessionId: "conflict-s1",
+      repoPath: "/repo",
+    });
+    expect(store.getSnapshot("conflict-s1").status?.inProgressOperation).toBeUndefined();
+    expect(store.getSnapshot("conflict-s1").status?.conflicted).toHaveLength(0);
+    expect((api.log as ReturnType<typeof vi.fn>).mock.calls.length).toBe(logCallsBeforeAbort + 1);
+
+    // Legacy stash section falls back cleanly to changes.
+    store.setActiveSection("conflict-s1", "commits");
+    expect(store.getSnapshot("conflict-s1").activeSection).toBe("commits");
+    store.setActiveSection("conflict-s1", "stashes");
+    expect(store.getSnapshot("conflict-s1").activeSection).toBe("changes");
+  });
+
+  it("isolates stashesSeq and stashFilesSeq per repoKey across active repo switches", async () => {
+    let resolveStashListA!: (val: { entries: [] }) => void;
+    let resolveStashListB!: (val: { entries: [] }) => void;
+    let resolveStashFilesA!: (val: {
+      sha: string;
+      shortSha: string;
+      subject: string;
+      authorName: string;
+      authoredAt: string;
+      files: [];
+    }) => void;
+    let resolveStashFilesB!: (val: {
+      sha: string;
+      shortSha: string;
+      subject: string;
+      authorName: string;
+      authoredAt: string;
+      files: [];
+    }) => void;
+
+    const stashEntryA = {
+      ref: "stash@{0}",
+      index: 0,
+      sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      shortSha: "aaaaaaa",
+      branch: "main",
+      message: "WIP on repoA",
+      createdAt: "2026-01-01T00:00:00Z",
+    };
+    const stashEntryB = {
+      ref: "stash@{0}",
+      index: 0,
+      sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      shortSha: "bbbbbbb",
+      branch: "main",
+      message: "WIP on repoB",
+      createdAt: "2026-01-01T00:00:00Z",
+    };
+
+    const api = createFakeApi({
+      repos: vi.fn(async () => ({
+        workspaceRoot: "/repoA",
+        repos: [
+          makeRepo({ repoRoot: "/repoA", name: "repoA" }),
+          makeRepo({ repoRoot: "/repoB", name: "repoB", kind: "manual", removable: true }),
+        ],
+        defaultRepoRoot: "/repoA",
+      })),
+      stashList: vi.fn((params) => {
+        if (params.repoPath === "/repoA") {
+          return new Promise<{ entries: (typeof stashEntryA)[] }>((resolve) => {
+            resolveStashListA = resolve as unknown as (val: { entries: [] }) => void;
+          });
+        }
+        return new Promise<{ entries: (typeof stashEntryB)[] }>((resolve) => {
+          resolveStashListB = resolve as unknown as (val: { entries: [] }) => void;
+        });
+      }),
+      commitFiles: vi.fn((params) => {
+        if (params.repoPath === "/repoA") {
+          return new Promise((resolve) => {
+            resolveStashFilesA = resolve as unknown as typeof resolveStashFilesA;
+          });
+        }
+        return new Promise((resolve) => {
+          resolveStashFilesB = resolve as unknown as typeof resolveStashFilesB;
+        });
+      }),
+    });
+
+    const store = new GitWorkbenchStore({ api, storage: null });
+    await store.refreshStatus("seq-s1");
+
+    // Start loading stashes on repoA, then immediately switch to repoB (triggers repoB loadStashes).
+    const loadA = store.loadStashes("seq-s1", { repoRoot: "/repoA" });
+    expect(store.getSnapshot("seq-s1").stashesByRepo["/repoA"]?.loading).toBe(true);
+
+    store.setActiveRepo("seq-s1", "/repoB");
+    await Promise.resolve();
+    expect(store.getSnapshot("seq-s1").stashesByRepo["/repoB"]).toBeUndefined(); // silent: true
+
+    // Resolve repoB first, then repoA: repoA must NOT be dropped as stale!
+    (resolveStashListB as unknown as (v: { entries: (typeof stashEntryB)[] }) => void)({
+      entries: [stashEntryB],
+    });
+    (resolveStashListA as unknown as (v: { entries: (typeof stashEntryA)[] }) => void)({
+      entries: [stashEntryA],
+    });
+    await loadA;
+    await Promise.resolve();
+
+    expect(store.getSnapshot("seq-s1").stashesByRepo["/repoA"]?.loading).toBe(false);
+    expect(store.getSnapshot("seq-s1").stashesByRepo["/repoA"]?.loaded).toBe(true);
+    expect(store.getSnapshot("seq-s1").stashesByRepo["/repoA"]?.entries).toHaveLength(1);
+    expect(store.getSnapshot("seq-s1").stashesByRepo["/repoB"]?.loaded).toBe(true);
+
+    // Now test stashFilesSeq isolation across concurrent toggleStash on repoA & repoB.
+    const toggleA = store.toggleStash("seq-s1", stashEntryA.sha, "/repoA");
+    const toggleB = store.toggleStash("seq-s1", stashEntryB.sha, "/repoB");
+    expect(store.getSnapshot("seq-s1").stashesByRepo["/repoA"]?.loadingStashSha).toBe(
+      stashEntryA.sha,
+    );
+    expect(store.getSnapshot("seq-s1").stashesByRepo["/repoB"]?.loadingStashSha).toBe(
+      stashEntryB.sha,
+    );
+
+    resolveStashFilesB({
+      sha: stashEntryB.sha,
+      shortSha: "bbbbbbb",
+      subject: "WIP on repoB",
+      authorName: "Alice",
+      authoredAt: "2026-01-01T00:00:00Z",
+      files: [],
+    });
+    resolveStashFilesA({
+      sha: stashEntryA.sha,
+      shortSha: "aaaaaaa",
+      subject: "WIP on repoA",
+      authorName: "Alice",
+      authoredAt: "2026-01-01T00:00:00Z",
+      files: [],
+    });
+    await Promise.all([toggleA, toggleB]);
+
+    expect(store.getSnapshot("seq-s1").stashesByRepo["/repoA"]?.loadingStashSha).toBeUndefined();
+    expect(
+      store.getSnapshot("seq-s1").stashesByRepo["/repoA"]?.stashFilesBySha[stashEntryA.sha],
+    ).toBeDefined();
+    expect(store.getSnapshot("seq-s1").stashesByRepo["/repoB"]?.loadingStashSha).toBeUndefined();
+    expect(
+      store.getSnapshot("seq-s1").stashesByRepo["/repoB"]?.stashFilesBySha[stashEntryB.sha],
+    ).toBeDefined();
   });
 });

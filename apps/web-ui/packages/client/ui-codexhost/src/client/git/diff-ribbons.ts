@@ -931,3 +931,92 @@ export function buildHunkPatch(params: BuildHunkPatchParams): string | null {
 
   return `${[...header, ...bodyLines].join("\n")}\n`;
 }
+
+/* ── Unchanged Fold Expansion (Global Toggle + Stepwise +20 Lines) ─────────── */
+
+export const FOLD_EXPAND_STEP = 20;
+
+export interface FoldExpansionState {
+  /** Number of lines revealed downward from the top of the fold (below upper hunk). */
+  readonly top: number;
+  /** Number of lines revealed upward from the bottom of the fold (above lower hunk). */
+  readonly bottom: number;
+  /** True once the entire fold has been expanded. */
+  readonly all?: boolean;
+}
+
+export type FoldExpandDirection = "all" | "up" | "down";
+
+export interface EffectiveFoldSlice {
+  readonly fold: UnchangedFoldRegion;
+  readonly id: string;
+  readonly startLine1: number;
+  readonly endLine1: number;
+  readonly startLine2: number;
+  readonly endLine2: number;
+  readonly remainingLines: number;
+  /** Can reveal 20 lines upward from the bottom edge of the fold (above next hunk). */
+  readonly canExpandUp: boolean;
+  /** Can reveal 20 lines downward from the top edge of the fold (below previous hunk). */
+  readonly canExpandDown: boolean;
+}
+
+export function resolveActiveFolds(
+  folds: readonly UnchangedFoldRegion[],
+  expansions: Readonly<Record<string, FoldExpansionState | undefined>>,
+  expandAllUnchanged: boolean,
+  totalLines1: number,
+): readonly EffectiveFoldSlice[] {
+  if (expandAllUnchanged || folds.length === 0) return [];
+  const active: EffectiveFoldSlice[] = [];
+  for (const fold of folds) {
+    const exp = expansions[fold.id];
+    if (exp?.all) continue;
+    const top = Math.max(0, exp?.top ?? 0);
+    const bottom = Math.max(0, exp?.bottom ?? 0);
+    const remaining = fold.lineCount - top - bottom;
+    if (remaining <= 0) continue;
+
+    const startLine1 = fold.startLine1 + top;
+    const endLine1 = fold.endLine1 - bottom;
+    const startLine2 = fold.startLine2 + top;
+    const endLine2 = fold.endLine2 - bottom;
+    const allowSteps = remaining > FOLD_EXPAND_STEP;
+    const touchesStart = fold.startLine1 === 0;
+    const touchesEnd = fold.endLine1 >= totalLines1;
+
+    active.push({
+      fold,
+      id: fold.id,
+      startLine1,
+      endLine1,
+      startLine2,
+      endLine2,
+      remainingLines: remaining,
+      canExpandUp: allowSteps && !touchesEnd,
+      canExpandDown: allowSteps && !touchesStart,
+    });
+  }
+  return active;
+}
+
+export function stepExpandFold(
+  prev: Readonly<Record<string, FoldExpansionState | undefined>>,
+  fold: UnchangedFoldRegion,
+  direction: FoldExpandDirection,
+  step = FOLD_EXPAND_STEP,
+): Record<string, FoldExpansionState | undefined> {
+  const curr = prev[fold.id] ?? { top: 0, bottom: 0 };
+  if (direction === "all") {
+    return { ...prev, [fold.id]: { top: 0, bottom: 0, all: true } };
+  }
+  const nextTop = direction === "down" ? curr.top + step : curr.top;
+  const nextBottom = direction === "up" ? curr.bottom + step : curr.bottom;
+  if (nextTop + nextBottom >= fold.lineCount) {
+    return { ...prev, [fold.id]: { top: 0, bottom: 0, all: true } };
+  }
+  return {
+    ...prev,
+    [fold.id]: { top: nextTop, bottom: nextBottom },
+  };
+}

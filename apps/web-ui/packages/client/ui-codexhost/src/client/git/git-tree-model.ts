@@ -356,3 +356,51 @@ export function lookupFileStagingState(
   if (hasStaged && hasUnstaged) return "partial";
   return hasStaged ? "checked" : "unchecked";
 }
+
+/**
+ * Format a compact parent-directory hint for flat-list mode, showing at most
+ * the last `maxSegments` parent directories (prefixed with `…/` when truncated).
+ */
+export function formatCompactDirHint(filePath: string, maxSegments = 2): string {
+  const slash = filePath.lastIndexOf("/");
+  if (slash <= 0) return "";
+  const dir = filePath.slice(0, slash);
+  const parts = dir.split("/").filter(Boolean);
+  if (parts.length <= maxSegments) return parts.join("/");
+  return `…/${parts.slice(-maxSegments).join("/")}`;
+}
+
+export interface DiffStatBlocks {
+  readonly added: number;
+  readonly deleted: number;
+  readonly neutral: number;
+}
+
+/**
+ * Compute a 5-slot proportional green/red/neutral diffstat block distribution.
+ * Returns all zeros when both `additions` and `deletions` are 0.
+ */
+export function computeDiffStatBlocks(
+  additions: number,
+  deletions: number,
+  totalSlots = 5,
+): DiffStatBlocks {
+  const add = Math.max(0, Math.floor(additions));
+  const del = Math.max(0, Math.floor(deletions));
+  const total = add + del;
+  if (total === 0 || totalSlots <= 0) {
+    return { added: 0, deleted: 0, neutral: 0 };
+  }
+  if (total <= totalSlots) {
+    return { added: add, deleted: del, neutral: totalSlots - total };
+  }
+  if (add === 0) {
+    return { added: 0, deleted: totalSlots, neutral: 0 };
+  }
+  if (del === 0) {
+    return { added: totalSlots, deleted: 0, neutral: 0 };
+  }
+  let addedSlots = Math.round((add / total) * totalSlots);
+  addedSlots = Math.max(1, Math.min(totalSlots - 1, addedSlots));
+  return { added: addedSlots, deleted: totalSlots - addedSlots, neutral: 0 };
+}

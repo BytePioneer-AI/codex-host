@@ -1,6 +1,8 @@
 /**
  * Bottom fixed JetBrains-style Commit area:
- * - Amend checkbox, recent commit message history menu (localStorage, last 10), AI draft button
+ * - Amend checkbox with auto-fill of latest commit message (and clean auto-clear on uncheck)
+ * - Subject 50-char soft ruler (visible while typing) + one-click blank-line fix when line 2 is non-empty
+ * - Recent commit message history menu (localStorage, last 10) + AI draft button
  * - Multi-line commit textarea with CJK IME guard, Cmd/Ctrl+Enter submit, >=16px font on mobile
  * - Primary "Commit" + secondary "Commit & Push..." buttons
  */
@@ -23,10 +25,47 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { ClockHistoryIcon, SparkleIcon } from "./git-workbench-icons.tsx";
 import type { GitBusyAction } from "./git-store.ts";
+import type { GitCommitNode } from "./git-workbench-types.ts";
 import css from "./GitCommitBox.module.css";
 
 const HISTORY_STORAGE_KEY = "codexhost.git.commitMessageHistory";
 const MAX_HISTORY_ITEMS = 10;
+export const SUBJECT_RECOMMENDED_LIMIT = 50;
+
+export interface CommitMessageAnalysis {
+  readonly subjectLength: number;
+  readonly isOverSubjectLimit: boolean;
+  readonly needsBlankSecondLine: boolean;
+}
+
+export function formatCommitMessage(
+  commit: Pick<GitCommitNode, "subject" | "body"> | undefined,
+): string {
+  if (!commit) return "";
+  const subject = commit.subject.trimEnd();
+  const body = commit.body?.trim();
+  return body ? `${subject}\n\n${body}` : subject;
+}
+
+export function analyzeCommitMessage(message: string): CommitMessageAnalysis {
+  const lines = message.split(/\r?\n/);
+  const subject = lines[0] ?? "";
+  const subjectLength = subject.length;
+  const needsBlankSecondLine = lines.length >= 2 && (lines[1] ?? "").trim().length > 0;
+  return {
+    subjectLength,
+    isOverSubjectLimit: subjectLength > SUBJECT_RECOMMENDED_LIMIT,
+    needsBlankSecondLine,
+  };
+}
+
+export function insertBlankLineAfterSubject(message: string): string {
+  const lines = message.split(/\r?\n/);
+  if (lines.length < 2 || (lines[1] ?? "").trim().length === 0) {
+    return message;
+  }
+  return [lines[0], "", ...lines.slice(1)].join("\n");
+}
 
 function loadCommitHistory(): string[] {
   try {
@@ -60,7 +99,9 @@ export interface GitCommitBoxProps {
   readonly busyAction: GitBusyAction | undefined;
   readonly repoRoot?: string;
   readonly repoLabel?: string;
+  readonly latestCommit?: GitCommitNode;
   readonly t: TranslateNS<"codexhostGit">;
+  readonly onRequestLatestCommit?: (repoRoot?: string) => Promise<GitCommitNode | undefined>;
   readonly onCommit: (
     message: string,
     options?: { readonly amend?: boolean; readonly push?: boolean; readonly repoRoot?: string },
@@ -74,7 +115,9 @@ export function GitCommitBox({
   busyAction,
   repoRoot,
   repoLabel,
+  latestCommit,
   t,
+  onRequestLatestCommit,
   onCommit,
   onDraftWithAi,
 }: GitCommitBoxProps): ReactNode {
@@ -86,6 +129,12 @@ export function GitCommitBox({
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const compositionRef = useRef<ReturnType<typeof observeComposition> | null>(null);
+  const autoFilledRef = useRef<string | null>(null);
+  const amendRequestSeqRef = useRef(0);
+  const latestMessageRef = useRef(message);
+  latestMessageRef.current = message;
+  const amendRef = useRef(amend);
+  amendRef.current = amend;
 
   useEffect(() => {
     const tracker = observeComposition(document);
@@ -96,8 +145,58 @@ export function GitCommitBox({
     };
   }, []);
 
+  // Reset Amend auto-fill marker when switching active repository.
+  useEffect(() => {
+    autoFilledRef.current = null;
+    amendRequestSeqRef.current += 1;
+  }, [repoRoot]);
+
   const isBusy = busyAction !== undefined;
   const canCommitNow = canWrite && !isBusy && (checkedCount > 0 || amend);
+  const analysis = useMemo(() => analyzeCommitMessage(message), [message]);
+
+  const handleAmendChange = useCallback(
+    (next: boolean) => {
+      setAmend(next);
+      setValidationError(undefined);
+      const reqSeq = ++amendRequestSeqRef.current;
+
+      if (!next) {
+        if (autoFilledRef.current !== null && latestMessageRef.current === autoFilledRef.current) {
+          setMessage("");
+        }
+        autoFilledRef.current = null;
+        return;
+      }
+
+      const currentMsg = latestMessageRef.current;
+      const canAutoFill =
+        currentMsg.trim().length === 0 ||
+        (autoFilledRef.current !== null && currentMsg === autoFilledRef.current);
+      if (!canAutoFill) return;
+
+      const applyCommit = (commit: GitCommitNode | undefined): void => {
+        if (!commit || !amendRef.current || amendRequestSeqRef.current !== reqSeq) return;
+        const stillEligible =
+          latestMessageRef.current.trim().length === 0 ||
+          (autoFilledRef.current !== null && latestMessageRef.current === autoFilledRef.current);
+        if (!stillEligible) return;
+        const formatted = formatCommitMessage(commit);
+        if (!formatted) return;
+        autoFilledRef.current = formatted;
+        setMessage(formatted);
+      };
+
+      if (latestCommit) {
+        applyCommit(latestCommit);
+      } else if (onRequestLatestCommit) {
+        void onRequestLatestCommit(repoRoot).then((fetched) => {
+          applyCommit(fetched);
+        });
+      }
+    },
+    [latestCommit, onRequestLatestCommit, repoRoot],
+  );
 
   const submitCommit = useCallback(
     async (push: boolean): Promise<void> => {
@@ -122,6 +221,7 @@ export function GitCommitBox({
         setHistory((prev) => saveCommitHistory(trimmed, prev));
         setMessage("");
         setAmend(false);
+        autoFilledRef.current = null;
       }
     },
     [amend, canWrite, checkedCount, isBusy, message, onCommit, repoRoot, t],
@@ -154,6 +254,7 @@ export function GitCommitBox({
       const idx = Number.parseInt(id, 10);
       const chosen = history[idx];
       if (chosen) {
+        autoFilledRef.current = null;
         setMessage(chosen);
         setValidationError(undefined);
         textareaRef.current?.focus();
@@ -162,6 +263,11 @@ export function GitCommitBox({
     },
     [history],
   );
+
+  const handleInsertBlankLine = useCallback(() => {
+    setMessage((prev) => insertBlankLineAfterSubject(prev));
+    textareaRef.current?.focus();
+  }, []);
 
   return (
     <div className={css.root}>
@@ -173,10 +279,7 @@ export function GitCommitBox({
             label={t("commit.amend")}
             title={t("commit.amendHint")}
             className={css.amendCheckbox}
-            onChange={(next) => {
-              setAmend(next);
-              setValidationError(undefined);
-            }}
+            onChange={handleAmendChange}
           />
 
           <Menu
@@ -217,6 +320,23 @@ export function GitCommitBox({
         </div>
 
         <div className={css.topRight}>
+          {message.length > 0 && (
+            <Tooltip
+              label={t("commit.subjectLimitHint", { count: String(analysis.subjectLength) })}
+              side="top"
+              portal
+            >
+              <span
+                className={
+                  analysis.isOverSubjectLimit
+                    ? `${css.subjectCounter} ${css.subjectCounterWarn}`
+                    : css.subjectCounter
+                }
+              >
+                {analysis.subjectLength}/{SUBJECT_RECOMMENDED_LIMIT}
+              </span>
+            </Tooltip>
+          )}
           {repoLabel && (
             <span className={css.repoTag} title={repoLabel}>
               {repoLabel}
@@ -244,6 +364,15 @@ export function GitCommitBox({
         }}
         onKeyDown={handleKeyDown}
       />
+
+      {analysis.needsBlankSecondLine && (
+        <div className={css.blankLineRow}>
+          <span className={css.blankLineHint}>{t("commit.blankLineHint")}</span>
+          <button type="button" className={css.blankLineBtn} onClick={handleInsertBlankLine}>
+            {t("commit.insertBlankLine")}
+          </button>
+        </div>
+      )}
 
       {validationError && (
         <div className={css.validationError} role="alert">

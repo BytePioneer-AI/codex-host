@@ -1055,6 +1055,40 @@ export class GitWorkbenchStore {
     }
   }
 
+  /**
+   * Return the current HEAD commit (preferring exact `headSha` match or HEAD ref,
+   * falling back to `commits[0]`). Silently loads the commit log if not yet loaded.
+   */
+  async ensureLatestCommit(
+    sessionId: string,
+    repoRoot?: string,
+  ): Promise<GitCommitNode | undefined> {
+    const targetRepo = this.resolveRepoRootForAction(sessionId, repoRoot);
+    const repoKey = targetRepo ?? "";
+    const pickHeadCommit = (): GitCommitNode | undefined => {
+      const snap = this.getSnapshot(sessionId);
+      const cache = snap.commitsByRepo[repoKey];
+      const list = cache?.commits ?? [];
+      if (list.length === 0) return undefined;
+      const headSha = targetRepo ? snap.statusByRepo[targetRepo]?.headSha : snap.status?.headSha;
+      if (headSha) {
+        const exact = list.find((c) => c.sha === headSha);
+        if (exact) return exact;
+      }
+      return list.find((c) => c.refs.some((ref) => ref.kind === "head")) ?? list[0];
+    };
+
+    const cached = pickHeadCommit();
+    if (cached) return cached;
+
+    await this.loadCommits(sessionId, {
+      reset: true,
+      silent: true,
+      ...(targetRepo ? { repoRoot: targetRepo } : {}),
+    });
+    return pickHeadCommit();
+  }
+
   async toggleCommit(sessionId: string, sha: string, repoRoot?: string): Promise<void> {
     const record = this.ensureRecord(sessionId);
     const targetRepo = this.resolveRepoRootForAction(sessionId, repoRoot);

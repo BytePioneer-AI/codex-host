@@ -5,9 +5,15 @@
  * - Collapsible "Untracked Files" group with tri-state checkbox
  * - Fixed bottom Commit area (`GitCommitBox`)
  */
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useMemo,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from "react";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-locale/client";
-import { FileTypeIcon, Tooltip } from "@deepseek-ai/dsh-client-ui-primitives";
+import { FileTypeIcon, Menu, Tooltip, type MenuEntry } from "@deepseek-ai/dsh-client-ui-primitives";
 import { GitCommitBox } from "./GitCommitBox.tsx";
 import { GitTriCheckbox } from "./GitTriCheckbox.tsx";
 import type { GitBusyAction } from "./git-store.ts";
@@ -15,6 +21,8 @@ import {
   buildRepoUnifiedChanges,
   collectTreeDirKeys,
   combineTriStates,
+  computeDiffStatBlocks,
+  formatCompactDirHint,
   type ChangeTreeNode,
   type RepoUnifiedChanges,
   type UnifiedChangeFile,
@@ -24,6 +32,7 @@ import {
   ChevronRightIcon,
   ClearIcon,
   CollapseAllIcon,
+  CopyIcon,
   DiscardIcon,
   ExpandAllIcon,
   FlatViewIcon,
@@ -32,13 +41,17 @@ import {
   FolderPlusIcon,
   GitBranchIcon,
   GitEmptyIcon,
+  MoreHorizontalIcon,
   RefreshIcon,
   RepoIcon,
   SearchIcon,
+  StageIcon,
   StashIcon,
   TreeViewIcon,
+  UnstageIcon,
 } from "./git-workbench-icons.tsx";
 import type {
+  GitCommitNode,
   GitDiffTarget,
   GitFileStatus,
   GitFileViewMode,
@@ -61,6 +74,7 @@ export interface GitSourceControlProps {
   readonly busyAction: GitBusyAction | undefined;
   readonly busyRepoRoot: string | undefined;
   readonly canAddRepo: boolean;
+  readonly latestCommit?: GitCommitNode;
   readonly t: TranslateNS<"codexhostGit">;
   readonly onFileViewModeChange: (mode: GitFileViewMode) => void;
   readonly onToggleRepoExpanded: (repoRoot: string) => void;
@@ -85,7 +99,9 @@ export interface GitSourceControlProps {
     message: string,
     options?: { readonly amend?: boolean; readonly push?: boolean; readonly repoRoot?: string },
   ) => Promise<boolean>;
+  readonly onRequestLatestCommit?: (repoRoot?: string) => Promise<GitCommitNode | undefined>;
   readonly onDraftCommitMessageWithAi: (repo?: GitRepoDescriptor) => void;
+  readonly onCopyNotice?: (kind: "path" | "name") => void;
   readonly onRetry: () => void;
 }
 
@@ -94,6 +110,13 @@ interface PendingRollback {
   readonly paths: readonly string[];
   readonly includeUntracked: boolean;
   readonly singlePath?: string;
+}
+
+interface FileContextMenuState {
+  readonly file: UnifiedChangeFile;
+  readonly repoRoot?: string;
+  readonly canWrite: boolean;
+  readonly anchorRect: DOMRect;
 }
 
 function statusClassName(status: GitFileStatus): string {
@@ -128,6 +151,7 @@ export function GitSourceControl({
   fileViewMode,
   busyAction,
   canAddRepo,
+  latestCommit,
   t,
   onFileViewModeChange,
   onToggleRepoExpanded,
@@ -140,7 +164,9 @@ export function GitSourceControl({
   onDiscardFiles,
   onStashFiles,
   onCommit,
+  onRequestLatestCommit,
   onDraftCommitMessageWithAi,
+  onCopyNotice,
   onRetry,
 }: GitSourceControlProps): ReactNode {
   const [filterOpen, setFilterOpen] = useState(false);
@@ -149,6 +175,7 @@ export function GitSourceControl({
   const [untrackedExpanded, setUntrackedExpanded] = useState(false);
   const [collapsedDirs, setCollapsedDirs] = useState<ReadonlySet<string>>(() => new Set());
   const [pendingRollback, setPendingRollback] = useState<PendingRollback | null>(null);
+  const [fileMenu, setFileMenu] = useState<FileContextMenuState | null>(null);
 
   const isMultiRepo = repos.length >= 2;
   const isBusy = busyAction !== undefined;
@@ -294,6 +321,120 @@ export function GitSourceControl({
     }
   }, [activeModel, onStashFiles]);
 
+  const openFileMenuAtRect = useCallback(
+    (
+      file: UnifiedChangeFile,
+      repoRoot: string | undefined,
+      canWrite: boolean,
+      anchorRect: DOMRect,
+    ) => {
+      setFileMenu({
+        file,
+        ...(repoRoot ? { repoRoot } : {}),
+        canWrite,
+        anchorRect,
+      });
+    },
+    [],
+  );
+
+  const handleFileContextMenu = useCallback(
+    (
+      event: ReactMouseEvent<HTMLDivElement>,
+      file: UnifiedChangeFile,
+      repoRoot: string | undefined,
+      canWrite: boolean,
+    ) => {
+      event.preventDefault();
+      event.stopPropagation();
+      openFileMenuAtRect(file, repoRoot, canWrite, new DOMRect(event.clientX, event.clientY, 0, 0));
+    },
+    [openFileMenuAtRect],
+  );
+
+  const fileMenuItems = useMemo<MenuEntry[]>(() => {
+    if (!fileMenu) return [];
+    const { file, canWrite } = fileMenu;
+    const writeDisabled = !canWrite || isBusy || file.isConflicted;
+    const items: MenuEntry[] = [];
+
+    if (file.stagedState !== "checked") {
+      items.push({
+        id: "stage",
+        label: t("file.stage"),
+        icon: <StageIcon size={13} />,
+        disabled: writeDisabled,
+      });
+    }
+    if (file.stagedState !== "unchecked") {
+      items.push({
+        id: "unstage",
+        label: t("file.unstage"),
+        icon: <UnstageIcon size={13} />,
+        disabled: writeDisabled,
+      });
+    }
+    items.push({
+      id: "discard",
+      label: t("file.discard"),
+      icon: <DiscardIcon size={13} />,
+      danger: true,
+      disabled: writeDisabled,
+    });
+    items.push({
+      id: "stash",
+      label: t("file.stashFile"),
+      icon: <StashIcon size={13} />,
+      disabled: writeDisabled,
+    });
+    items.push({ type: "separator", id: "sep-copy" });
+    items.push({
+      id: "copyPath",
+      label: t("file.copyPath"),
+      icon: <CopyIcon size={13} />,
+    });
+    items.push({
+      id: "copyName",
+      label: t("file.copyName"),
+      icon: <CopyIcon size={13} />,
+    });
+    return items;
+  }, [fileMenu, isBusy, t]);
+
+  const handleFileMenuSelect = useCallback(
+    (id: string) => {
+      const current = fileMenu;
+      setFileMenu(null);
+      if (!current) return;
+      const { file, repoRoot } = current;
+
+      if (id === "stage") {
+        handleTogglePaths([file.path], true, repoRoot);
+      } else if (id === "unstage") {
+        handleTogglePaths([file.path], false, repoRoot);
+      } else if (id === "discard") {
+        setPendingRollback({
+          ...(repoRoot ? { repoRoot } : {}),
+          paths: [file.path],
+          includeUntracked: file.isUntracked,
+          singlePath: file.path,
+        });
+      } else if (id === "stash") {
+        if (repoRoot) onActivateRepo(repoRoot);
+        onStashFiles([file.path], file.isUntracked, repoRoot);
+      } else if (id === "copyPath") {
+        void navigator.clipboard?.writeText(file.path);
+        onCopyNotice?.("path");
+      } else if (id === "copyName") {
+        const slash = file.path.lastIndexOf("/");
+        const baseName = slash === -1 ? file.path : file.path.slice(slash + 1);
+        void navigator.clipboard?.writeText(baseName);
+        onCopyNotice?.("name");
+      }
+    },
+    [fileMenu, handleTogglePaths, onActivateRepo, onCopyNotice, onStashFiles],
+  );
+
   const isFileSelected = (file: UnifiedChangeFile, repoRoot?: string): boolean => {
     if (!selectedTarget || selectedTarget.scope === "commit") return false;
     if (selectedTarget.path !== file.path) return false;
@@ -311,18 +452,26 @@ export function GitSourceControl({
     const selected = isFileSelected(file, repoRoot);
     const slash = file.path.lastIndexOf("/");
     const name = slash === -1 ? file.path : file.path.slice(slash + 1);
-    const dir = slash === -1 ? "" : file.path.slice(0, slash);
+    const dirHint = showDirHint ? formatCompactDirHint(file.path, 2) : "";
+    const blocks = computeDiffStatBlocks(file.additions, file.deletions, 5);
+    const hasStats = file.additions > 0 || file.deletions > 0;
+    const isMenuOpen =
+      fileMenu !== null &&
+      fileMenu.file.path === file.path &&
+      (fileMenu.repoRoot ?? "") === (repoRoot ?? "");
 
     return (
       <div
         key={`${repoRoot ?? ""}:${file.path}`}
         className={selected ? `${css.fileRow} ${css.fileRowSelected}` : css.fileRow}
+        data-menu-open={isMenuOpen ? "true" : undefined}
         style={{ paddingLeft: `${depth * 14 + 8}px` }}
         role="treeitem"
         aria-selected={selected}
         tabIndex={0}
         title={file.path}
         onClick={() => onSelectFile(file, repoRoot)}
+        onContextMenu={(event) => handleFileContextMenu(event, file, repoRoot, canWrite)}
         onKeyDown={(event) => {
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
@@ -339,35 +488,68 @@ export function GitSourceControl({
         />
         <FileTypeIcon path={file.path} size={14} className={css.fileIcon} />
         <span className={`${css.fileName} ${statusClassName(file.status)}`}>{name}</span>
-        {showDirHint && dir && <span className={css.fileDir}>{dir}</span>}
+        {dirHint && <span className={css.fileDir}>{dirHint}</span>}
         <span className={css.fileRight}>
-          {(file.additions > 0 || file.deletions > 0) && (
+          {hasStats && (
             <span className={css.fileStats}>
               {file.additions > 0 && <span className={css.statAdd}>+{file.additions}</span>}
               {file.deletions > 0 && <span className={css.statDel}>-{file.deletions}</span>}
+              <span className={css.statBar} aria-hidden="true">
+                {Array.from({ length: blocks.added }, (_, i) => (
+                  <span key={`a-${i}`} className={`${css.statBlock} ${css.statBlockAdd}`} />
+                ))}
+                {Array.from({ length: blocks.deleted }, (_, i) => (
+                  <span key={`d-${i}`} className={`${css.statBlock} ${css.statBlockDel}`} />
+                ))}
+                {Array.from({ length: blocks.neutral }, (_, i) => (
+                  <span key={`n-${i}`} className={`${css.statBlock} ${css.statBlockNeutral}`} />
+                ))}
+              </span>
             </span>
           )}
-          {canWrite && !file.isConflicted && (
-            <Tooltip label={t("file.discard")} side="top" portal>
+          <span className={css.rowActions}>
+            {canWrite && !file.isConflicted && (
+              <Tooltip label={t("file.discard")} side="top" portal>
+                <button
+                  type="button"
+                  className={css.rowActionBtn}
+                  disabled={isBusy}
+                  aria-label={t("file.discard")}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setPendingRollback({
+                      ...(repoRoot ? { repoRoot } : {}),
+                      paths: [file.path],
+                      includeUntracked: file.isUntracked,
+                      singlePath: file.path,
+                    });
+                  }}
+                >
+                  <DiscardIcon size={12} />
+                </button>
+              </Tooltip>
+            )}
+            <Tooltip label={t("file.moreActions")} side="top" portal>
               <button
                 type="button"
-                className={css.rowActionBtn}
-                disabled={isBusy}
-                aria-label={t("file.discard")}
+                className={`${css.rowActionBtn} ${css.moreActionBtn}`}
+                aria-label={t("file.moreActions")}
+                aria-haspopup="menu"
+                aria-expanded={isMenuOpen}
                 onClick={(event) => {
                   event.stopPropagation();
-                  setPendingRollback({
-                    ...(repoRoot ? { repoRoot } : {}),
-                    paths: [file.path],
-                    includeUntracked: file.isUntracked,
-                    singlePath: file.path,
-                  });
+                  openFileMenuAtRect(
+                    file,
+                    repoRoot,
+                    canWrite,
+                    event.currentTarget.getBoundingClientRect(),
+                  );
                 }}
               >
-                <DiscardIcon size={12} />
+                <MoreHorizontalIcon size={13} />
               </button>
             </Tooltip>
-          )}
+          </span>
         </span>
       </div>
     );
@@ -826,9 +1008,24 @@ export function GitSourceControl({
         busyAction={busyAction}
         repoRoot={activeRepo?.repoRoot}
         repoLabel={isMultiRepo ? activeRepo?.name : undefined}
+        latestCommit={latestCommit}
         t={t}
+        onRequestLatestCommit={onRequestLatestCommit}
         onCommit={onCommit}
         onDraftWithAi={() => onDraftCommitMessageWithAi(activeRepo)}
+      />
+
+      <Menu
+        open={fileMenu !== null}
+        anchor={null}
+        portal
+        dense
+        align="end"
+        side="bottom"
+        getAnchorRect={() => fileMenu?.anchorRect ?? null}
+        items={fileMenuItems}
+        onSelect={handleFileMenuSelect}
+        onClose={() => setFileMenu(null)}
       />
     </div>
   );

@@ -561,39 +561,70 @@
 /* ── Compact JetBrains Hatched Unchanged Fold Bar ──────────────────────────── */
 
 .foldRow {
+  position: sticky;
+  left: 0;
   display: flex;
-  gap: 8px;
+  gap: 6px;
   align-items: center;
   width: 100%;
-  height: 22px;
-  padding: 0 10px;
+  min-height: 24px;
+  padding: 0 8px;
+  box-sizing: border-box;
   color: var(--dsw-alias-label-tertiary);
-  font-family: inherit;
+  font-family: var(--dsw-font-sans, system-ui, sans-serif);
   font-size: 11px;
   background: color-mix(in srgb, var(--dsw-alias-label-primary) 2.5%, var(--dsw-alias-bg-base));
-  border: none;
   border-top: 0.5px solid color-mix(in srgb, var(--dsw-alias-border-l3) 45%, transparent);
   border-bottom: 0.5px solid color-mix(in srgb, var(--dsw-alias-border-l3) 45%, transparent);
-  cursor: pointer;
-  text-align: left;
 }
 
-.foldRow:hover {
-  color: var(--dsw-alias-label-primary);
-  background: var(--dsw-alias-interactive-bg-hover);
-}
-
-.foldLabel {
+.foldMainBtn {
   display: inline-flex;
   flex: 0 0 auto;
   gap: 4px;
   align-items: center;
+  height: 20px;
+  padding: 0 5px;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.foldMainBtn:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.foldStepBtn {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  height: 18px;
+  padding: 0 5px;
+  color: var(--dsw-alias-label-tertiary);
+  font: inherit;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  background: var(--dsw-alias-bg-base);
+  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-border-l3) 65%, transparent);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.foldStepBtn:hover {
+  color: var(--dsw-alias-state-business-primary);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 45%, transparent);
 }
 
 .foldHatch {
   flex: 1 1 auto;
+  min-width: 12px;
   height: 7px;
   background-image: repeating-linear-gradient(
     -60deg,
@@ -603,6 +634,7 @@
     transparent 6px
   );
   opacity: 0.85;
+  cursor: pointer;
 }
 
 /* ── Right-Edge Overview Ruler (Minimap Strip) ─────────────────────────────── */

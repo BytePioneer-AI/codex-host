@@ -10,14 +10,31 @@ import {
   buildHunkPatch,
   computeFollowScrollTop,
   computeHunkStagingStates,
+  FOLD_EXPAND_STEP,
+  resolveActiveFolds,
+  stepExpandFold,
   transferY,
+  type FoldExpansionState,
+  type UnchangedFoldRegion,
 } from "../src/client/git/diff-ribbons.ts";
 import {
   buildRepoUnifiedChanges,
+  computeDiffStatBlocks,
   flattenAllChangeTargets,
+  formatCompactDirHint,
   lookupFileStagingState,
 } from "../src/client/git/git-tree-model.ts";
-import type { WebGitStatusResult } from "../src/client/git/git-workbench-types.ts";
+import { resolveSyncBannerKind } from "../src/client/git/GitSyncBanner.tsx";
+import {
+  analyzeCommitMessage,
+  formatCommitMessage,
+  insertBlankLineAfterSubject,
+} from "../src/client/git/GitCommitBox.tsx";
+import { findWorktreeForBranch, isValidNewBranchName } from "../src/client/git/GitBranchMenu.tsx";
+import type {
+  GitRepoDescriptor,
+  WebGitStatusResult,
+} from "../src/client/git/git-workbench-types.ts";
 
 const tempDirs: string[] = [];
 
@@ -362,5 +379,148 @@ describe("git-tree-model unified tri-state tree", () => {
       "head:src/c.ts",
       "head:notes/todo.md",
     ]);
+  });
+
+  it("denoises long flat-list directory paths and computes 5-block diffstat bars", () => {
+    expect(formatCompactDirHint("README.md")).toBe("");
+    expect(formatCompactDirHint("src/a.ts")).toBe("src");
+    expect(formatCompactDirHint("src/client/git/GitDiffView.tsx", 2)).toBe("…/client/git");
+    expect(formatCompactDirHint("a/b/c.ts", 2)).toBe("a/b");
+
+    expect(computeDiffStatBlocks(0, 0)).toEqual({ added: 0, deleted: 0, neutral: 0 });
+    expect(computeDiffStatBlocks(2, 1)).toEqual({ added: 2, deleted: 1, neutral: 2 });
+    expect(computeDiffStatBlocks(40, 5)).toEqual({ added: 4, deleted: 1, neutral: 0 });
+    expect(computeDiffStatBlocks(100, 1)).toEqual({ added: 4, deleted: 1, neutral: 0 });
+    expect(computeDiffStatBlocks(0, 12)).toEqual({ added: 0, deleted: 5, neutral: 0 });
+  });
+});
+
+describe("unchanged fold expansion (+20 step & global toggle)", () => {
+  it("steps +20 lines up/down respecting file edges and clears folds when expandAllUnchanged is on", () => {
+    const folds: readonly UnchangedFoldRegion[] = [
+      { id: "top", startLine1: 0, endLine1: 30, startLine2: 0, endLine2: 30, lineCount: 30 },
+      { id: "mid", startLine1: 35, endLine1: 85, startLine2: 35, endLine2: 85, lineCount: 50 },
+      { id: "bot", startLine1: 90, endLine1: 120, startLine2: 90, endLine2: 120, lineCount: 30 },
+    ];
+
+    const initial = resolveActiveFolds(folds, {}, false, 120);
+    expect(initial).toHaveLength(3);
+    expect(initial[0]!.canExpandUp).toBe(true);
+    expect(initial[0]!.canExpandDown).toBe(false);
+    expect(initial[1]!.canExpandUp).toBe(true);
+    expect(initial[1]!.canExpandDown).toBe(true);
+    expect(initial[2]!.canExpandUp).toBe(false);
+    expect(initial[2]!.canExpandDown).toBe(true);
+
+    // Step middle fold down (+20) and up (+20) -> 10 remaining -> no more step buttons.
+    let exp: Record<string, FoldExpansionState | undefined> = {};
+    exp = stepExpandFold(exp, folds[1]!, "down", FOLD_EXPAND_STEP);
+    exp = stepExpandFold(exp, folds[1]!, "up", FOLD_EXPAND_STEP);
+    const afterTwoSteps = resolveActiveFolds(folds, exp, false, 120);
+    const midSlice = afterTwoSteps.find((s) => s.id === "mid")!;
+    expect(midSlice.startLine1).toBe(55);
+    expect(midSlice.endLine1).toBe(65);
+    expect(midSlice.remainingLines).toBe(10);
+    expect(midSlice.canExpandUp).toBe(false);
+    expect(midSlice.canExpandDown).toBe(false);
+
+    // One more step finishes expanding the fold completely.
+    exp = stepExpandFold(exp, folds[1]!, "down", FOLD_EXPAND_STEP);
+    expect(resolveActiveFolds(folds, exp, false, 120).some((s) => s.id === "mid")).toBe(false);
+
+    // Global expand-all removes all fold slices.
+    expect(resolveActiveFolds(folds, {}, true, 120)).toEqual([]);
+  });
+});
+
+describe("Git workbench UX helpers (sync banner, commit box, branch menu)", () => {
+  it("resolves sync banner priority cleanly (conflict > diverged > ahead > noUpstream > null)", () => {
+    const base: WebGitStatusResult = {
+      isGitRepo: true,
+      repoRoot: "/repo",
+      branch: "main",
+      headSha: "abcdef1234567",
+      upstream: "origin/main",
+      ahead: 0,
+      behind: 0,
+      staged: [],
+      unstaged: [],
+      conflicted: [],
+      stagedTotals: { additions: 0, deletions: 0 },
+      unstagedTotals: { additions: 0, deletions: 0 },
+      canWrite: true,
+    };
+
+    expect(resolveSyncBannerKind(base)).toBeNull();
+    expect(resolveSyncBannerKind({ ...base, upstream: undefined })).toBe("noUpstream");
+    expect(resolveSyncBannerKind({ ...base, ahead: 2 })).toBe("ahead");
+    expect(resolveSyncBannerKind({ ...base, ahead: 2, behind: 3 })).toBe("diverged");
+    expect(
+      resolveSyncBannerKind({
+        ...base,
+        ahead: 2,
+        behind: 3,
+        conflicted: [{ path: "a.ts", status: "conflicted" }],
+      }),
+    ).toBe("conflict");
+  });
+
+  it("formats Amend messages, counts subject length, and inserts missing blank second line", () => {
+    expect(formatCommitMessage({ subject: "feat: add sync banner", body: "details here" })).toBe(
+      "feat: add sync banner\n\ndetails here",
+    );
+    expect(formatCommitMessage({ subject: "fix: typo" })).toBe("fix: typo");
+
+    const okAnalysis = analyzeCommitMessage("short subject\n\nbody line");
+    expect(okAnalysis).toEqual({
+      subjectLength: 13,
+      isOverSubjectLimit: false,
+      needsBlankSecondLine: false,
+    });
+
+    const longNoBlank = `${"x".repeat(55)}\nsecond line immediately`;
+    expect(analyzeCommitMessage(longNoBlank)).toEqual({
+      subjectLength: 55,
+      isOverSubjectLimit: true,
+      needsBlankSecondLine: true,
+    });
+    expect(insertBlankLineAfterSubject(longNoBlank)).toBe(
+      `${"x".repeat(55)}\n\nsecond line immediately`,
+    );
+  });
+
+  it("validates new branch names and resolves sibling Worktree repos", () => {
+    expect(isValidNewBranchName("feat/git-ux-polish")).toBe(true);
+    expect(isValidNewBranchName("")).toBe(false);
+    expect(isValidNewBranchName("-bad")).toBe(false);
+    expect(isValidNewBranchName("feat..bad")).toBe(false);
+    expect(isValidNewBranchName("has space")).toBe(false);
+    expect(isValidNewBranchName("branch.lock")).toBe(false);
+
+    const repos: readonly GitRepoDescriptor[] = [
+      {
+        repoRoot: "/repo",
+        name: "repo",
+        displayPath: "/repo",
+        kind: "current",
+        branch: "main",
+        isMainWorktree: true,
+        canWrite: true,
+        removable: false,
+      },
+      {
+        repoRoot: "/repo-wt",
+        name: "repo-wt",
+        displayPath: "/repo-wt",
+        kind: "worktree",
+        branch: "feat/demo",
+        canWrite: true,
+        removable: false,
+      },
+    ];
+
+    expect(findWorktreeForBranch(repos, "/repo", "feat/demo")?.repoRoot).toBe("/repo-wt");
+    expect(findWorktreeForBranch(repos, "/repo", "main")).toBeUndefined();
+    expect(findWorktreeForBranch(repos, "/repo-wt", "main")?.repoRoot).toBe("/repo");
   });
 });

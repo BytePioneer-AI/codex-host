@@ -640,4 +640,53 @@ describe("GitWorkbenchStore", () => {
     unsubB2();
     unsubB3();
   });
+
+  it("silently fetches and resolves the HEAD commit via ensureLatestCommit for Amend", async () => {
+    const api = createFakeApi({
+      status: vi.fn(async () =>
+        createStatus({
+          headSha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        }),
+      ),
+      log: vi.fn(async () => ({
+        commits: [
+          {
+            sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            shortSha: "aaaaaaa",
+            parents: [],
+            subject: "other branch newer commit",
+            author: "Dev",
+            committedAt: 20,
+            refs: [{ kind: "branch" as const, name: "other" }],
+          },
+          {
+            sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            shortSha: "bbbbbbb",
+            parents: [],
+            subject: "current head subject",
+            body: "detailed body",
+            author: "Dev",
+            committedAt: 10,
+            refs: [{ kind: "head" as const, name: "main" }],
+          },
+        ],
+        hasMore: false,
+      })),
+    });
+
+    const store = new GitWorkbenchStore({ api, storage: null });
+    await store.refreshStatus("amend-s1");
+    expect(store.getSnapshot("amend-s1").commitsLoaded).toBe(false);
+
+    const latest = await store.ensureLatestCommit("amend-s1");
+    expect(latest?.sha).toBe("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    expect(latest?.subject).toBe("current head subject");
+    expect(latest?.body).toBe("detailed body");
+    expect(api.log).toHaveBeenCalledTimes(1);
+
+    // Second call uses the cached commit without refetching.
+    const cached = await store.ensureLatestCommit("amend-s1");
+    expect(cached?.sha).toBe("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    expect(api.log).toHaveBeenCalledTimes(1);
+  });
 });

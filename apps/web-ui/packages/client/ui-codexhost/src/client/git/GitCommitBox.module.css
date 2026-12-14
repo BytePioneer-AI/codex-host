@@ -79,6 +79,65 @@
   white-space: nowrap;
 }
 
+.subjectCounter {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.subjectCounterWarn {
+  color: var(--dsw-alias-state-warn-label, #b45309);
+  font-weight: 600;
+}
+
+.blankLineRow {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 3px 7px;
+  font-size: 11px;
+  color: var(--dsw-alias-state-warn-label, #b45309);
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-warn-primary, #f59e0b) 10%,
+    var(--dsw-alias-bg-base)
+  );
+  border-radius: 5px;
+}
+
+.blankLineHint {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.blankLineBtn {
+  flex: 0 0 auto;
+  height: 20px;
+  padding: 0 7px;
+  color: var(--dsw-alias-state-warn-label, #b45309);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  background: var(--dsw-alias-bg-base);
+  border: 0.5px solid
+    color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f59e0b) 45%, transparent);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.blankLineBtn:hover {
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-warn-primary, #f59e0b) 14%,
+    var(--dsw-alias-bg-base)
+  );
+}
+
 .textarea {
   box-sizing: border-box;
   width: 100%;

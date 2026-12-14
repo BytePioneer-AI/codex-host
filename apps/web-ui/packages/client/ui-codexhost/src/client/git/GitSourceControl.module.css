@@ -299,6 +299,7 @@
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
+  font-weight: 500;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -311,6 +312,7 @@
   font-size: 11px;
   white-space: nowrap;
   text-overflow: ellipsis;
+  opacity: 0.85;
 }
 
 .statusModified {
@@ -350,6 +352,7 @@
 .fileStats {
   display: inline-flex;
   gap: 3px;
+  align-items: center;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
@@ -360,6 +363,50 @@
 
 .statDel {
   color: var(--dsw-alias-file-diff-deleted-marker, #dc2626);
+}
+
+.statBar {
+  display: inline-flex;
+  gap: 1.5px;
+  align-items: center;
+  margin-left: 2px;
+}
+
+.statBlock {
+  display: inline-block;
+  width: 3px;
+  height: 8px;
+  border-radius: 1px;
+}
+
+.statBlockAdd {
+  background: var(--dsw-alias-file-diff-added-marker, #16a34a);
+}
+
+.statBlockDel {
+  background: var(--dsw-alias-file-diff-deleted-marker, #dc2626);
+}
+
+.statBlockNeutral {
+  background: color-mix(in srgb, var(--dsw-alias-label-tertiary) 30%, transparent);
+}
+
+.rowActions {
+  display: none;
+  gap: 2px;
+  align-items: center;
+}
+
+.fileRow:hover .fileStats,
+.fileRow:focus-within .fileStats,
+.fileRow[data-menu-open="true"] .fileStats {
+  display: none;
+}
+
+.fileRow:hover .rowActions,
+.fileRow:focus-within .rowActions,
+.fileRow[data-menu-open="true"] .rowActions {
+  display: inline-flex;
 }
 
 .rowActionBtn {
@@ -374,21 +421,19 @@
   border: none;
   border-radius: 4px;
   cursor: pointer;
-  opacity: 0;
   transition:
-    opacity 100ms ease,
     background-color 100ms ease,
     color 100ms ease;
 }
 
-.fileRow:hover .rowActionBtn,
-.rowActionBtn:focus-visible {
-  opacity: 1;
-}
-
-.rowActionBtn:hover {
+.rowActionBtn:hover:not(:disabled) {
   color: var(--dsw-alias-label-primary);
   background: color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
+}
+
+.rowActionBtn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 .stateContainer {
@@ -468,9 +513,26 @@
     min-height: 34px;
   }
 
+  .rowActions {
+    display: inline-flex;
+  }
+
+  .fileRow:hover .fileStats,
+  .fileRow:focus-within .fileStats,
+  .fileRow[data-menu-open="true"] .fileStats {
+    display: inline-flex;
+  }
+
+  .statBar {
+    display: none;
+  }
+
   .rowActionBtn {
-    opacity: 0.75;
-    min-width: 30px;
-    min-height: 30px;
+    min-width: 32px;
+    min-height: 32px;
+  }
+
+  .rowActionBtn:not(.moreActionBtn) {
+    display: none;
   }
 }

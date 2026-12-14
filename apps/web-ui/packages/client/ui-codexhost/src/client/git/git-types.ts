@@ -76,6 +76,8 @@ export interface GitDiffViewLabels {
   readonly diffSummary: (count: number) => string;
   readonly movedSummary: (count: number) => string;
   readonly unchangedLines: (count: number) => string;
+  readonly expandAllUnchanged: string;
+  readonly collapseAllUnchanged: string;
   readonly revertHunk: string;
   readonly stageHunk: string;
   readonly unstageHunk: string;

@@ -26,9 +26,14 @@ import { Tooltip, type HighlightSpan } from "@deepseek-ai/dsh-client-ui-primitiv
 import {
   bandPath,
   computeFollowScrollTop,
+  FOLD_EXPAND_STEP,
+  resolveActiveFolds,
   type ComparisonHunk,
   type ComparisonModel,
   type DiffSide,
+  type EffectiveFoldSlice,
+  type FoldExpandDirection,
+  type FoldExpansionState,
   type FragmentExtent,
   type HighlightGranularity,
   type HunkStagingInfo,
@@ -62,6 +67,8 @@ export interface GitSplitDiffPaneProps {
   readonly newSyntaxMap: ReadonlyMap<number, readonly HighlightSpan[]>;
   readonly granularity: HighlightGranularity;
   readonly syncScroll: boolean;
+  readonly expandAllUnchanged: boolean;
+  readonly foldExpansions: Readonly<Record<string, FoldExpansionState | undefined>>;
   readonly leftHeaderLabel: string;
   readonly rightHeaderLabel: string;
   readonly canStageHunks: boolean;
@@ -71,6 +78,7 @@ export interface GitSplitDiffPaneProps {
   readonly activeHunkIndex: number;
   readonly commentSelection: CommentSelection | null;
   readonly labels: GitDiffViewLabels;
+  readonly onExpandFold: (fold: UnchangedFoldRegion, direction: FoldExpandDirection) => void;
   readonly onToggleFileStage?: (stage: boolean) => void;
   readonly onToggleHunkStage?: (hunkIndex: number, nextChecked: boolean) => void;
   readonly onRevertHunk?: (hunkIndex: number) => void;
@@ -85,27 +93,25 @@ export interface GitSplitDiffPaneProps {
 
 type PaneItem =
   | { readonly kind: "line"; readonly lineIdx: number }
-  | { readonly kind: "fold"; readonly fold: UnchangedFoldRegion };
+  | { readonly kind: "fold"; readonly slice: EffectiveFoldSlice };
 
 function buildPaneItems(
   totalLines: number,
-  folds: readonly UnchangedFoldRegion[],
-  expandedFolds: ReadonlySet<string>,
+  activeFolds: readonly EffectiveFoldSlice[],
   side: DiffSide,
 ): PaneItem[] {
-  const activeFolds = folds.filter((f) => !expandedFolds.has(f.id));
   const items: PaneItem[] = [];
   let cursor = 0;
 
-  for (const fold of activeFolds) {
-    const start = side === "a" ? fold.startLine1 : fold.startLine2;
-    const end = side === "a" ? fold.endLine1 : fold.endLine2;
+  for (const slice of activeFolds) {
+    const start = side === "a" ? slice.startLine1 : slice.startLine2;
+    const end = side === "a" ? slice.endLine1 : slice.endLine2;
     while (cursor < start && cursor < totalLines) {
       items.push({ kind: "line", lineIdx: cursor });
       cursor += 1;
     }
     if (end > start) {
-      items.push({ kind: "fold", fold });
+      items.push({ kind: "fold", slice });
       cursor = end;
     }
   }
@@ -123,8 +129,7 @@ function measureRangeExtent(
   startLine: number,
   endLine: number,
   totalLines: number,
-  folds: readonly UnchangedFoldRegion[],
-  expandedFolds: ReadonlySet<string>,
+  activeFolds: readonly EffectiveFoldSlice[],
   side: DiffSide,
 ): [number, number] {
   const queryLine = (idx: number): HTMLElement | null =>
@@ -153,12 +158,11 @@ function measureRangeExtent(
       }
     }
     // Check if boundary sits right against a collapsed fold.
-    for (const fold of folds) {
-      if (expandedFolds.has(fold.id)) continue;
-      const fStart = side === "a" ? fold.startLine1 : fold.startLine2;
-      const fEnd = side === "a" ? fold.endLine1 : fold.endLine2;
+    for (const slice of activeFolds) {
+      const fStart = side === "a" ? slice.startLine1 : slice.startLine2;
+      const fEnd = side === "a" ? slice.endLine1 : slice.endLine2;
       if (startLine >= fStart && startLine <= fEnd) {
-        const foldEl = paneEl.querySelector<HTMLElement>(`[data-fold-id="${fold.id}"]`);
+        const foldEl = paneEl.querySelector<HTMLElement>(`[data-fold-id="${slice.id}"]`);
         if (foldEl) {
           const y =
             startLine === fStart ? foldEl.offsetTop : foldEl.offsetTop + foldEl.offsetHeight;
@@ -180,6 +184,8 @@ export function GitSplitDiffPane({
   newSyntaxMap,
   granularity,
   syncScroll,
+  expandAllUnchanged,
+  foldExpansions,
   leftHeaderLabel,
   rightHeaderLabel,
   canStageHunks,
@@ -189,6 +195,7 @@ export function GitSplitDiffPane({
   activeHunkIndex,
   commentSelection,
   labels,
+  onExpandFold,
   onToggleFileStage,
   onToggleHunkStage,
   onRevertHunk,
@@ -196,7 +203,6 @@ export function GitSplitDiffPane({
   onSubmitComment,
   onCancelComment,
 }: GitSplitDiffPaneProps): ReactNode {
-  const [expandedFolds, setExpandedFolds] = useState<ReadonlySet<string>>(() => new Set());
   const [scrollState, setScrollState] = useState({
     leftTop: 0,
     rightTop: 0,
@@ -214,18 +220,19 @@ export function GitSplitDiffPane({
   const rafRef = useRef<number | null>(null);
   const echoRef = useRef<{ a: number | null; b: number | null }>({ a: null, b: null });
 
-  // Reset folded regions when switching files.
-  useEffect(() => {
-    setExpandedFolds(new Set());
-  }, [path, model]);
+  const activeFolds = useMemo(
+    () =>
+      resolveActiveFolds(model.folds, foldExpansions, expandAllUnchanged, model.oldLines.length),
+    [model.folds, foldExpansions, expandAllUnchanged, model.oldLines.length],
+  );
 
   const leftItems = useMemo(
-    () => buildPaneItems(model.oldLines.length, model.folds, expandedFolds, "a"),
-    [model.oldLines.length, model.folds, expandedFolds],
+    () => buildPaneItems(model.oldLines.length, activeFolds, "a"),
+    [model.oldLines.length, activeFolds],
   );
   const rightItems = useMemo(
-    () => buildPaneItems(model.newLines.length, model.folds, expandedFolds, "b"),
-    [model.newLines.length, model.folds, expandedFolds],
+    () => buildPaneItems(model.newLines.length, activeFolds, "b"),
+    [model.newLines.length, activeFolds],
   );
 
   // Fast O(1) lookup from 0-based line index to its owning hunk.
@@ -275,8 +282,7 @@ export function GitSplitDiffPane({
         hunk.startLine1,
         hunk.endLine1,
         model.oldLines.length,
-        model.folds,
-        expandedFolds,
+        activeFolds,
         "a",
       );
       const [b0, b1] = measureRangeExtent(
@@ -284,8 +290,7 @@ export function GitSplitDiffPane({
         hunk.startLine2,
         hunk.endLine2,
         model.newLines.length,
-        model.folds,
-        expandedFolds,
+        activeFolds,
         "b",
       );
       return { a0, a1, b0, b1 };
@@ -303,11 +308,11 @@ export function GitSplitDiffPane({
       viewportHeight: Math.max(1, rightEl.clientHeight),
       rightScrollHeight: Math.max(1, rightEl.scrollHeight),
     });
-  }, [model, expandedFolds]);
+  }, [model, activeFolds]);
 
   useLayoutEffect(() => {
     measureGeometry();
-  }, [measureGeometry, commentSelection]);
+  }, [measureGeometry, commentSelection, expandAllUnchanged, foldExpansions]);
 
   useEffect(() => {
     const leftEl = leftPaneRef.current;
@@ -393,33 +398,20 @@ export function GitSplitDiffPane({
     return () => divider.removeEventListener("wheel", onWheel);
   }, []);
 
-  const expandFold = useCallback((foldId: string) => {
-    setExpandedFolds((prev) => {
-      if (prev.has(foldId)) return prev;
-      const next = new Set(prev);
-      next.add(foldId);
-      return next;
-    });
-  }, []);
-
   const scrollToLinePair = useCallback(
     (line1: number, line2: number) => {
       const leftEl = leftPaneRef.current;
       const rightEl = rightPaneRef.current;
       if (!leftEl || !rightEl) return;
 
-      // Expand any fold that hides either target line.
-      const neededFolds = model.folds.filter(
-        (f) =>
-          (line1 >= f.startLine1 && line1 < f.endLine1) ||
-          (line2 >= f.startLine2 && line2 < f.endLine2),
+      // Expand any active fold slice that hides either target line.
+      const neededSlices = activeFolds.filter(
+        (s) =>
+          (line1 >= s.startLine1 && line1 < s.endLine1) ||
+          (line2 >= s.startLine2 && line2 < s.endLine2),
       );
-      if (neededFolds.length > 0) {
-        setExpandedFolds((prev) => {
-          const next = new Set(prev);
-          for (const f of neededFolds) next.add(f.id);
-          return next;
-        });
+      for (const slice of neededSlices) {
+        onExpandFold(slice.fold, "all");
       }
 
       requestAnimationFrame(() => {
@@ -442,7 +434,13 @@ export function GitSplitDiffPane({
         scheduleScrollSyncState();
       });
     },
-    [model.folds, model.newLines.length, model.oldLines.length, scheduleScrollSyncState],
+    [
+      activeFolds,
+      model.newLines.length,
+      model.oldLines.length,
+      onExpandFold,
+      scheduleScrollSyncState,
+    ],
   );
 
   useImperativeHandle(
@@ -553,20 +551,43 @@ export function GitSplitDiffPane({
           <div className={css.codePaneInner}>
             {leftItems.map((item) => {
               if (item.kind === "fold") {
+                const { slice } = item;
                 return (
-                  <button
-                    key={item.fold.id}
-                    type="button"
-                    data-fold-id={item.fold.id}
-                    className={css.foldRow}
-                    onClick={() => expandFold(item.fold.id)}
-                  >
-                    <span className={css.foldLabel}>
+                  <div key={slice.id} data-fold-id={slice.id} className={css.foldRow}>
+                    <button
+                      type="button"
+                      className={css.foldMainBtn}
+                      onClick={() => onExpandFold(slice.fold, "all")}
+                    >
                       <ChevronDownIcon size={12} />
-                      <span>{labels.unchangedLines(item.fold.lineCount)}</span>
-                    </span>
-                    <span className={css.foldHatch} aria-hidden="true" />
-                  </button>
+                      <span>{labels.unchangedLines(slice.remainingLines)}</span>
+                    </button>
+                    {slice.canExpandDown && (
+                      <button
+                        type="button"
+                        className={css.foldStepBtn}
+                        title={labels.expandDown(FOLD_EXPAND_STEP)}
+                        onClick={() => onExpandFold(slice.fold, "down")}
+                      >
+                        ↓ +{FOLD_EXPAND_STEP}
+                      </button>
+                    )}
+                    {slice.canExpandUp && (
+                      <button
+                        type="button"
+                        className={css.foldStepBtn}
+                        title={labels.expandUp(FOLD_EXPAND_STEP)}
+                        onClick={() => onExpandFold(slice.fold, "up")}
+                      >
+                        ↑ +{FOLD_EXPAND_STEP}
+                      </button>
+                    )}
+                    <span
+                      className={css.foldHatch}
+                      aria-hidden="true"
+                      onClick={() => onExpandFold(slice.fold, "all")}
+                    />
+                  </div>
                 );
               }
 
@@ -736,20 +757,43 @@ export function GitSplitDiffPane({
           <div className={css.codePaneInner}>
             {rightItems.map((item) => {
               if (item.kind === "fold") {
+                const { slice } = item;
                 return (
-                  <button
-                    key={item.fold.id}
-                    type="button"
-                    data-fold-id={item.fold.id}
-                    className={css.foldRow}
-                    onClick={() => expandFold(item.fold.id)}
-                  >
-                    <span className={css.foldLabel}>
+                  <div key={slice.id} data-fold-id={slice.id} className={css.foldRow}>
+                    <button
+                      type="button"
+                      className={css.foldMainBtn}
+                      onClick={() => onExpandFold(slice.fold, "all")}
+                    >
                       <ChevronDownIcon size={12} />
-                      <span>{labels.unchangedLines(item.fold.lineCount)}</span>
-                    </span>
-                    <span className={css.foldHatch} aria-hidden="true" />
-                  </button>
+                      <span>{labels.unchangedLines(slice.remainingLines)}</span>
+                    </button>
+                    {slice.canExpandDown && (
+                      <button
+                        type="button"
+                        className={css.foldStepBtn}
+                        title={labels.expandDown(FOLD_EXPAND_STEP)}
+                        onClick={() => onExpandFold(slice.fold, "down")}
+                      >
+                        ↓ +{FOLD_EXPAND_STEP}
+                      </button>
+                    )}
+                    {slice.canExpandUp && (
+                      <button
+                        type="button"
+                        className={css.foldStepBtn}
+                        title={labels.expandUp(FOLD_EXPAND_STEP)}
+                        onClick={() => onExpandFold(slice.fold, "up")}
+                      >
+                        ↑ +{FOLD_EXPAND_STEP}
+                      </button>
+                    )}
+                    <span
+                      className={css.foldHatch}
+                      aria-hidden="true"
+                      onClick={() => onExpandFold(slice.fold, "all")}
+                    />
+                  </div>
                 );
               }
 

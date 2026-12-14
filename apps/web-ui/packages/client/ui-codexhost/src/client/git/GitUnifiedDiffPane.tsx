@@ -9,22 +9,25 @@
  */
 import {
   useCallback,
-  useEffect,
   useImperativeHandle,
   useMemo,
   useRef,
-  useState,
   type MouseEvent,
   type ReactNode,
   type Ref,
 } from "react";
 import { Tooltip, type HighlightSpan } from "@deepseek-ai/dsh-client-ui-primitives";
-import type {
-  ComparisonHunk,
-  ComparisonModel,
-  HighlightGranularity,
-  HunkStagingInfo,
-  UnchangedFoldRegion,
+import {
+  FOLD_EXPAND_STEP,
+  resolveActiveFolds,
+  type ComparisonHunk,
+  type ComparisonModel,
+  type EffectiveFoldSlice,
+  type FoldExpandDirection,
+  type FoldExpansionState,
+  type HighlightGranularity,
+  type HunkStagingInfo,
+  type UnchangedFoldRegion,
 } from "./diff-ribbons.ts";
 import {
   InlineCommentComposer,
@@ -48,12 +51,15 @@ export interface GitUnifiedDiffPaneProps {
   readonly oldSyntaxMap: ReadonlyMap<number, readonly HighlightSpan[]>;
   readonly newSyntaxMap: ReadonlyMap<number, readonly HighlightSpan[]>;
   readonly granularity: HighlightGranularity;
+  readonly expandAllUnchanged: boolean;
+  readonly foldExpansions: Readonly<Record<string, FoldExpansionState | undefined>>;
   readonly canStageHunks: boolean;
   readonly canRevertHunks: boolean;
   readonly busy: boolean;
   readonly activeHunkIndex: number;
   readonly commentSelection: CommentSelection | null;
   readonly labels: GitDiffViewLabels;
+  readonly onExpandFold: (fold: UnchangedFoldRegion, direction: FoldExpandDirection) => void;
   readonly onToggleHunkStage?: (hunkIndex: number, nextChecked: boolean) => void;
   readonly onRevertHunk?: (hunkIndex: number) => void;
   readonly onSelectCommentLine?: (
@@ -66,7 +72,7 @@ export interface GitUnifiedDiffPaneProps {
 }
 
 type UnifiedRow =
-  | { readonly kind: "fold"; readonly fold: UnchangedFoldRegion }
+  | { readonly kind: "fold"; readonly slice: EffectiveFoldSlice }
   | {
       readonly kind: "context";
       readonly oldLine: number;
@@ -98,28 +104,31 @@ export function GitUnifiedDiffPane({
   oldSyntaxMap,
   newSyntaxMap,
   granularity,
+  expandAllUnchanged,
+  foldExpansions,
   canStageHunks,
   canRevertHunks,
   busy,
   activeHunkIndex,
   commentSelection,
   labels,
+  onExpandFold,
   onToggleHunkStage,
   onRevertHunk,
   onSelectCommentLine,
   onSubmitComment,
   onCancelComment,
 }: GitUnifiedDiffPaneProps): ReactNode {
-  const [expandedFolds, setExpandedFolds] = useState<ReadonlySet<string>>(() => new Set());
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    setExpandedFolds(new Set());
-  }, [path, model]);
+  const activeFolds = useMemo(
+    () =>
+      resolveActiveFolds(model.folds, foldExpansions, expandAllUnchanged, model.oldLines.length),
+    [model.folds, foldExpansions, expandAllUnchanged, model.oldLines.length],
+  );
 
   const rows = useMemo<UnifiedRow[]>(() => {
-    const activeFolds = model.folds.filter((f) => !expandedFolds.has(f.id));
-    const foldByOldStart = new Map<number, UnchangedFoldRegion>();
+    const foldByOldStart = new Map<number, EffectiveFoldSlice>();
     for (const f of activeFolds) foldByOldStart.set(f.startLine1, f);
 
     const out: UnifiedRow[] = [];
@@ -128,11 +137,11 @@ export function GitUnifiedDiffPane({
 
     const emitUnchanged = (targetA: number, targetB: number): void => {
       while (a < targetA && b < targetB) {
-        const fold = foldByOldStart.get(a);
-        if (fold && fold.endLine1 <= targetA && fold.endLine2 <= targetB) {
-          out.push({ kind: "fold", fold });
-          a = fold.endLine1;
-          b = fold.endLine2;
+        const slice = foldByOldStart.get(a);
+        if (slice && slice.endLine1 <= targetA && slice.endLine2 <= targetB) {
+          out.push({ kind: "fold", slice });
+          a = slice.endLine1;
+          b = slice.endLine2;
           continue;
         }
         out.push({
@@ -163,7 +172,7 @@ export function GitUnifiedDiffPane({
 
     emitUnchanged(model.oldLines.length, model.newLines.length);
     return out;
-  }, [model, expandedFolds, canStageHunks, canRevertHunks]);
+  }, [model, activeFolds, canStageHunks, canRevertHunks]);
 
   useImperativeHandle(
     ref,
@@ -179,14 +188,6 @@ export function GitUnifiedDiffPane({
     }),
     [],
   );
-
-  const expandFold = useCallback((foldId: string) => {
-    setExpandedFolds((prev) => {
-      const next = new Set(prev);
-      next.add(foldId);
-      return next;
-    });
-  }, []);
 
   const buildCommentSnippet = useCallback(
     (sel: CommentSelection): string => {
@@ -210,19 +211,43 @@ export function GitUnifiedDiffPane({
       <div className={css.unifiedInner}>
         {rows.map((row, idx) => {
           if (row.kind === "fold") {
+            const { slice } = row;
             return (
-              <button
-                key={row.fold.id}
-                type="button"
-                className={css.foldRow}
-                onClick={() => expandFold(row.fold.id)}
-              >
-                <span className={css.foldLabel}>
+              <div key={slice.id} data-fold-id={slice.id} className={css.foldRow}>
+                <button
+                  type="button"
+                  className={css.foldMainBtn}
+                  onClick={() => onExpandFold(slice.fold, "all")}
+                >
                   <ChevronDownIcon size={12} />
-                  <span>{labels.unchangedLines(row.fold.lineCount)}</span>
-                </span>
-                <span className={css.foldHatch} aria-hidden="true" />
-              </button>
+                  <span>{labels.unchangedLines(slice.remainingLines)}</span>
+                </button>
+                {slice.canExpandDown && (
+                  <button
+                    type="button"
+                    className={css.foldStepBtn}
+                    title={labels.expandDown(FOLD_EXPAND_STEP)}
+                    onClick={() => onExpandFold(slice.fold, "down")}
+                  >
+                    ↓ +{FOLD_EXPAND_STEP}
+                  </button>
+                )}
+                {slice.canExpandUp && (
+                  <button
+                    type="button"
+                    className={css.foldStepBtn}
+                    title={labels.expandUp(FOLD_EXPAND_STEP)}
+                    onClick={() => onExpandFold(slice.fold, "up")}
+                  >
+                    ↑ +{FOLD_EXPAND_STEP}
+                  </button>
+                )}
+                <span
+                  className={css.foldHatch}
+                  aria-hidden="true"
+                  onClick={() => onExpandFold(slice.fold, "all")}
+                />
+              </div>
             );
           }
 

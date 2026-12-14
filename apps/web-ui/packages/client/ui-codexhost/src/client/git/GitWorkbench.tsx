@@ -28,6 +28,7 @@ import { GitAddRepoModal } from "./GitAddRepoModal.tsx";
 import { GitBranchMenu } from "./GitBranchMenu.tsx";
 import { GitSourceControl } from "./GitSourceControl.tsx";
 import { GitStashPanel } from "./GitStashPanel.tsx";
+import { GitSyncBanner } from "./GitSyncBanner.tsx";
 import {
   buildRepoUnifiedChanges,
   flattenAllChangeTargets,
@@ -774,6 +775,111 @@ export function GitWorkbench({
     [insertTextToChat, isMultiRepo, sessionId, store, t],
   );
 
+  const handleHandOffConflict = useCallback(() => {
+    const activeStatus = state.status;
+    if (!activeStatus || activeStatus.conflicted.length === 0) return;
+    const files = activeStatus.conflicted.map((f) => `- \`${f.path}\``).join("\n");
+    const activeRepo = state.activeRepoRoot ? repoByRoot.get(state.activeRepoRoot) : undefined;
+    const prompt =
+      isMultiRepo && activeRepo
+        ? t("sync.conflictPromptRepo", {
+            repo: activeRepo.name,
+            path: activeRepo.displayPath,
+            count: String(activeStatus.conflicted.length),
+            files,
+          })
+        : t("sync.conflictPrompt", {
+            count: String(activeStatus.conflicted.length),
+            files,
+          });
+    const ok = insertTextToChat(sessionId, prompt);
+    store.showNotice(
+      sessionId,
+      ok ? "info" : "error",
+      t(ok ? "notice.addedToChat" : "notice.chatUnavailable"),
+    );
+  }, [
+    insertTextToChat,
+    isMultiRepo,
+    repoByRoot,
+    sessionId,
+    state.activeRepoRoot,
+    state.status,
+    store,
+    t,
+  ]);
+
+  const handleHandOffDiverged = useCallback(() => {
+    const activeStatus = state.status;
+    if (!activeStatus) return;
+    const branch = activeStatus.branch || activeStatus.headSha?.slice(0, 7) || "HEAD";
+    const activeRepo = state.activeRepoRoot ? repoByRoot.get(state.activeRepoRoot) : undefined;
+    const prompt =
+      isMultiRepo && activeRepo
+        ? t("sync.divergedPromptRepo", {
+            repo: activeRepo.name,
+            path: activeRepo.displayPath,
+            branch,
+            ahead: String(activeStatus.ahead),
+            behind: String(activeStatus.behind),
+          })
+        : t("sync.divergedPrompt", {
+            branch,
+            ahead: String(activeStatus.ahead),
+            behind: String(activeStatus.behind),
+          });
+    const ok = insertTextToChat(sessionId, prompt);
+    store.showNotice(
+      sessionId,
+      ok ? "info" : "error",
+      t(ok ? "notice.addedToChat" : "notice.chatUnavailable"),
+    );
+  }, [
+    insertTextToChat,
+    isMultiRepo,
+    repoByRoot,
+    sessionId,
+    state.activeRepoRoot,
+    state.status,
+    store,
+    t,
+  ]);
+
+  const handleSelectWorktree = useCallback(
+    (repo: GitRepoDescriptor) => {
+      store.setActiveRepo(sessionId, repo.repoRoot);
+      store.showNotice(sessionId, "info", t("notice.switchedWorktree", { name: repo.name }));
+    },
+    [sessionId, store, t],
+  );
+
+  const handleRequestLatestCommit = useCallback(
+    (repoRoot?: string) => store.ensureLatestCommit(sessionId, repoRoot),
+    [sessionId, store],
+  );
+
+  const handleCopyNotice = useCallback(
+    (kind: "path" | "name") => {
+      store.showNotice(
+        sessionId,
+        "info",
+        t(kind === "path" ? "notice.copiedPath" : "notice.copiedName"),
+      );
+    },
+    [sessionId, store, t],
+  );
+
+  const activeLatestCommit = useMemo(() => {
+    const list = state.commits;
+    if (list.length === 0) return undefined;
+    const headSha = state.status?.headSha;
+    if (headSha) {
+      const exact = list.find((c) => c.sha === headSha);
+      if (exact) return exact;
+    }
+    return list.find((c) => c.refs.some((ref) => ref.kind === "head")) ?? list[0];
+  }, [state.commits, state.status?.headSha]);
+
   const handleSendCommentToChat = useCallback(
     (comment: GitDiffLineComment) => {
       const targetRoot = state.selectedTarget?.repoRoot;
@@ -971,6 +1077,8 @@ export function GitWorkbench({
     >
       <GitBranchMenu
         status={state.status}
+        repos={state.repos}
+        activeRepoRoot={state.activeRepoRoot}
         activeRepoName={activeRepoName}
         branches={state.branches}
         branchesLoading={state.branchesLoading}
@@ -981,6 +1089,7 @@ export function GitWorkbench({
         t={t}
         onOpenBranches={handleOpenBranches}
         onOpenAddRepo={() => setAddRepoOpen(true)}
+        onSelectWorktree={handleSelectWorktree}
         onCheckout={handleCheckout}
         onPull={() => handlePull()}
         onPush={() => handlePush()}
@@ -1033,6 +1142,18 @@ export function GitWorkbench({
         </div>
       )}
 
+      {hasAnyRepo && (
+        <GitSyncBanner
+          status={state.status}
+          busyAction={state.busyAction}
+          t={t}
+          onPull={() => handlePull()}
+          onPush={() => handlePush()}
+          onHandOffConflict={handleHandOffConflict}
+          onHandOffDiverged={handleHandOffDiverged}
+        />
+      )}
+
       {renderNoticeBar()}
 
       {!hasAnyRepo || state.activeSection === "changes" ? (
@@ -1050,6 +1171,7 @@ export function GitWorkbench({
           busyAction={state.busyAction}
           busyRepoRoot={state.busyRepoRoot}
           canAddRepo={canAddRepo}
+          latestCommit={activeLatestCommit}
           t={t}
           onFileViewModeChange={(mode) => store.setFileViewMode(mode)}
           onToggleRepoExpanded={(repoRoot) => store.toggleRepoExpanded(sessionId, repoRoot)}
@@ -1063,7 +1185,9 @@ export function GitWorkbench({
           onDiscardFiles={handleDiscard}
           onStashFiles={handleStashFiles}
           onCommit={handleCommit}
+          onRequestLatestCommit={handleRequestLatestCommit}
           onDraftCommitMessageWithAi={handleDraftCommitMessageWithAi}
+          onCopyNotice={handleCopyNotice}
           onRetry={() => void store.refreshStatus(sessionId)}
         />
       ) : state.activeSection === "stash" ? (

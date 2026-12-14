@@ -19,7 +19,11 @@ import {
   buildComparisonModel,
   buildHunkPatch,
   computeHunkStagingStates,
+  stepExpandFold,
+  type FoldExpandDirection,
+  type FoldExpansionState,
   type HighlightGranularity,
+  type UnchangedFoldRegion,
   type WhitespaceIgnoreMode,
 } from "./diff-ribbons.ts";
 import { parseUnifiedPatch } from "./git-diff-parser.ts";
@@ -87,6 +91,8 @@ const DEFAULT_LABELS: GitDiffViewLabels = {
   diffSummary: (count) => `${count} differences`,
   movedSummary: (count) => `${count} moved block(s)`,
   unchangedLines: (count) => `${count} unchanged lines`,
+  expandAllUnchanged: "Expand all unchanged lines",
+  collapseAllUnchanged: "Collapse unchanged lines",
   revertHunk: "Revert this change",
   stageHunk: "Stage this hunk",
   unstageHunk: "Unstage this hunk",
@@ -157,6 +163,10 @@ export function GitDiffView({
   const [whitespace, setWhitespace] = useState<WhitespaceIgnoreMode>("none");
   const [granularity, setGranularity] = useState<HighlightGranularity>("words");
   const [syncScroll, setSyncScroll] = useState(true);
+  const [expandAllUnchanged, setExpandAllUnchanged] = useState(false);
+  const [foldExpansions, setFoldExpansions] = useState<
+    Readonly<Record<string, FoldExpansionState | undefined>>
+  >({});
   const [activeHunkIndex, setActiveHunkIndex] = useState<number>(0);
   const [activeMovedIdx, setActiveMovedIdx] = useState<number>(0);
   const [commentSelection, setCommentSelection] = useState<CommentSelection | null>(null);
@@ -164,12 +174,27 @@ export function GitDiffView({
   const splitRef = useRef<GitSplitDiffPaneHandle | null>(null);
   const unifiedRef = useRef<GitUnifiedDiffPaneHandle | null>(null);
 
-  // Reset hunk cursor & inline comment draft when switching files or scopes.
+  // Reset hunk cursor, per-fold step expansions & inline comment draft when switching files or scopes.
   useEffect(() => {
     setActiveHunkIndex(0);
     setActiveMovedIdx(0);
     setCommentSelection(null);
+    setFoldExpansions({});
   }, [diff?.path, diff?.scope, diff?.commitSha]);
+
+  const handleToggleExpandAllUnchanged = useCallback(() => {
+    setExpandAllUnchanged((prev) => {
+      if (prev) setFoldExpansions({});
+      return !prev;
+    });
+  }, []);
+
+  const handleExpandFold = useCallback(
+    (fold: UnchangedFoldRegion, direction: FoldExpandDirection) => {
+      setFoldExpansions((prev) => stepExpandFold(prev, fold, direction));
+    },
+    [],
+  );
 
   const lang = useMemo(() => (diff?.path ? languageForPath(diff.path) : undefined), [diff?.path]);
   const highlighter = useCodeHighlighter(lang);
@@ -441,6 +466,8 @@ export function GitDiffView({
         whitespace={whitespace}
         granularity={granularity}
         syncScroll={syncScroll}
+        expandAllUnchanged={expandAllUnchanged}
+        hasFolds={model.folds.length > 0}
         diffCount={model.hunks.length}
         activeHunkIndex={model.hunks.length > 0 ? activeHunkIndex : -1}
         movedCount={model.movedBlocks.length}
@@ -457,6 +484,7 @@ export function GitDiffView({
         onWhitespaceChange={setWhitespace}
         onGranularityChange={setGranularity}
         onToggleSyncScroll={() => setSyncScroll((prev) => !prev)}
+        onToggleExpandAllUnchanged={handleToggleExpandAllUnchanged}
         onJumpNextMoved={handleJumpNextMoved}
         onRefresh={onRefresh}
       />
@@ -497,6 +525,8 @@ export function GitDiffView({
           newSyntaxMap={newSyntaxMap}
           granularity={granularity}
           syncScroll={syncScroll}
+          expandAllUnchanged={expandAllUnchanged}
+          foldExpansions={foldExpansions}
           leftHeaderLabel={leftHeaderLabel}
           rightHeaderLabel={rightHeaderLabel}
           canStageHunks={canStageHunks}
@@ -506,6 +536,7 @@ export function GitDiffView({
           activeHunkIndex={activeHunkIndex}
           commentSelection={commentSelection}
           labels={labels}
+          onExpandFold={handleExpandFold}
           onToggleFileStage={onToggleFileStage}
           onToggleHunkStage={handleToggleHunkStage}
           onRevertHunk={handleRevertHunk}
@@ -522,12 +553,15 @@ export function GitDiffView({
           oldSyntaxMap={oldSyntaxMap}
           newSyntaxMap={newSyntaxMap}
           granularity={granularity}
+          expandAllUnchanged={expandAllUnchanged}
+          foldExpansions={foldExpansions}
           canStageHunks={canStageHunks}
           canRevertHunks={canRevertHunks}
           busy={busy}
           activeHunkIndex={activeHunkIndex}
           commentSelection={commentSelection}
           labels={labels}
+          onExpandFold={handleExpandFold}
           onToggleHunkStage={handleToggleHunkStage}
           onRevertHunk={handleRevertHunk}
           onSelectCommentLine={onSendCommentToChat ? handleSelectCommentLine : undefined}

@@ -17,11 +17,13 @@ import {
   ArrowLeftIcon,
   ArrowRightIcon,
   ChevronLeftIcon,
+  FoldAllIcon,
   LockIcon,
   NextHunkIcon,
   PrevHunkIcon,
   RefreshIcon,
   SplitPaneIcon,
+  UnfoldAllIcon,
   UnifiedPaneIcon,
   UnlockIcon,
 } from "./git-workbench-icons.tsx";
@@ -34,6 +36,8 @@ export interface GitDiffToolbarProps {
   readonly whitespace: WhitespaceIgnoreMode;
   readonly granularity: HighlightGranularity;
   readonly syncScroll: boolean;
+  readonly expandAllUnchanged: boolean;
+  readonly hasFolds: boolean;
   readonly diffCount: number;
   readonly activeHunkIndex: number;
   readonly movedCount: number;
@@ -50,6 +54,7 @@ export interface GitDiffToolbarProps {
   readonly onWhitespaceChange: (next: WhitespaceIgnoreMode) => void;
   readonly onGranularityChange: (next: HighlightGranularity) => void;
   readonly onToggleSyncScroll: () => void;
+  readonly onToggleExpandAllUnchanged: () => void;
   readonly onJumpNextMoved?: () => void;
   readonly onRefresh?: () => void;
 }
@@ -60,6 +65,8 @@ export function GitDiffToolbar({
   whitespace,
   granularity,
   syncScroll,
+  expandAllUnchanged,
+  hasFolds,
   diffCount,
   activeHunkIndex,
   movedCount,
@@ -76,6 +83,7 @@ export function GitDiffToolbar({
   onWhitespaceChange,
   onGranularityChange,
   onToggleSyncScroll,
+  onToggleExpandAllUnchanged,
   onJumpNextMoved,
   onRefresh,
 }: GitDiffToolbarProps): ReactNode {
@@ -219,6 +227,25 @@ export function GitDiffToolbar({
           size="sm"
           className={css.toolbarSelect}
         />
+
+        <Tooltip
+          label={expandAllUnchanged ? labels.collapseAllUnchanged : labels.expandAllUnchanged}
+          side="bottom"
+          portal
+        >
+          <button
+            type="button"
+            className={expandAllUnchanged ? `${css.iconBtn} ${css.iconBtnActive}` : css.iconBtn}
+            disabled={!hasFolds && !expandAllUnchanged}
+            aria-label={
+              expandAllUnchanged ? labels.collapseAllUnchanged : labels.expandAllUnchanged
+            }
+            aria-pressed={expandAllUnchanged}
+            onClick={onToggleExpandAllUnchanged}
+          >
+            {expandAllUnchanged ? <FoldAllIcon size={13} /> : <UnfoldAllIcon size={13} />}
+          </button>
+        </Tooltip>
 
         {mode === "split" && showModeToggle && (
           <Tooltip label={labels.syncScroll} side="bottom" portal>

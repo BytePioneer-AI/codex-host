@@ -899,6 +899,9 @@ export class KiroAuthController implements HarnessAuthCapability {
   }
 
   async #buildStatus(): Promise<HarnessAuthStatus> {
+    // Login completion is published after the slot index is written. Capture
+    // it before reading the index so an in-flight poll can't mix the two.
+    const activeLogin = this.#formatActiveLogin();
     const emptyIndex: AuthSlotIndex = { schemaVersion: 1, slots: [] };
     const index: AuthSlotIndex = this.#store
       ? await this.#store.readIndex().catch(() => emptyIndex)
@@ -947,7 +950,6 @@ export class KiroAuthController implements HarnessAuthCapability {
     }
 
     const finalActive = accounts.find((entry) => entry.active);
-    const activeLogin = this.#formatActiveLogin();
 
     return harnessAuthStatusSchema.parse({
       harnessId: KIRO_HARNESS_ID,
@@ -1381,15 +1383,19 @@ export class KiroAuthController implements HarnessAuthCapability {
   }
 
   async #handleLoginStatus(loginId: string): Promise<HarnessAuthStatus> {
-    if (this.#activeLogin && this.#activeLogin.loginId !== loginId) {
+    const login = this.#activeLogin;
+    if (login && login.loginId !== loginId) {
       throw new Error("No matching active Kiro login session");
     }
     const status = await this.#buildStatus();
+    const reported = status.activeLogin;
     if (
-      this.#activeLogin &&
-      (this.#activeLogin.state === "succeeded" || this.#activeLogin.state === "failed")
+      login &&
+      this.#activeLogin === login &&
+      reported?.loginId === login.loginId &&
+      (reported.state === "succeeded" || reported.state === "failed")
     ) {
-      const finished = this.#activeLogin;
+      const finished = login;
       setImmediate(() => {
         if (this.#activeLogin === finished) {
           this.#activeLogin = undefined;

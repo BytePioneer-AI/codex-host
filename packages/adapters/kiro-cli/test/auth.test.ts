@@ -17,6 +17,11 @@ import { KiroAcpTransport } from "../src/acp-transport.js";
 import { KiroAdapter, type KiroAcpTransportLike } from "../src/kiro-adapter.js";
 import { createHarnessAdapter } from "../src/plugin.js";
 
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...fs, readFile: vi.fn(fs.readFile) };
+});
+
 class FakeProcess extends EventEmitter implements KiroAuthProcess {
   readonly stdout = new PassThrough();
   readonly stderr = new PassThrough();
@@ -40,6 +45,16 @@ async function exists(filePath: string): Promise<boolean> {
   return access(filePath).then(
     () => true,
     () => false,
+  );
+}
+
+async function waitForDeviceSuccess(adapter: KiroAdapter): Promise<void> {
+  await vi.waitFor(
+    async () => {
+      const status = await adapter.auth.handle({ harnessId: "kiro-cli", action: "status" });
+      expect(status.activeLogin?.state).toBe("succeeded");
+    },
+    { timeout: 2_000 },
   );
 }
 
@@ -252,7 +267,7 @@ describe("KiroAdapter auth capability", () => {
       const staleTime = new Date(Date.now() - 120_000);
       await utimes(`${sqliteFile}-wal`, staleTime, staleTime);
       proc!.emit("exit", 0, null);
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await waitForDeviceSuccess(adapter);
 
       const afterDevice = harnessAuthStatusSchema.parse(
         await adapter.auth.handle({
@@ -372,7 +387,7 @@ describe("KiroAdapter auth capability", () => {
       await mkdir(path.dirname(sqliteFile), { recursive: true });
       await writeFile(sqliteFile, Buffer.from("SQLITE-PRO"));
       proc!.emit("exit", 0, null);
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await waitForDeviceSuccess(adapter);
       await adapter.auth.handle({
         harnessId: "kiro-cli",
         action: "loginStatus",
@@ -726,8 +741,36 @@ describe("KiroAdapter auth capability", () => {
       });
       await mkdir(path.dirname(sqliteFile), { recursive: true });
       await writeFile(sqliteFile, Buffer.from("ALICE-V1"));
-      proc!.emit("exit", 0, null);
+
+      // Pause a poll after its index read, then finish login before it reads the live SQLite file.
+      const resumeRead = Promise.withResolvers<void>();
+      const read = vi.mocked(readFile).getMockImplementation()!;
+      let paused = false;
+      const spy = vi.mocked(readFile).mockImplementation(async (file, options) => {
+        if (file === sqliteFile && !paused) {
+          paused = true;
+          await resumeRead.promise;
+        }
+        return read(file, options);
+      });
+      const firstPoll = adapter.auth.handle({
+        harnessId: "kiro-cli",
+        action: "loginStatus",
+        loginId: login1.activeLogin!.loginId,
+      });
+      try {
+        await vi.waitFor(() => expect(paused).toBe(true));
+        proc!.emit("exit", 0, null);
+        await waitForDeviceSuccess(adapter);
+      } finally {
+        resumeRead.resolve();
+        spy.mockReset();
+      }
+      expect((await firstPoll).activeLogin?.state).toBe(login1.activeLogin?.state);
+      await new Promise<void>((resolve) => setImmediate(resolve));
       const after1 = await waitForLoginDone(login1.activeLogin!.loginId);
+      expect(after1.activeLogin?.state).toBe("succeeded");
+      expect(after1.activeAccountId).not.toBe("kiro:native-sqlite");
       expect(after1.accounts).toHaveLength(1);
       const aliceSlotId = after1.activeAccountId!;
 

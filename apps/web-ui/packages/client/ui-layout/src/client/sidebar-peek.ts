@@ -8,8 +8,21 @@
 export const SIDEBAR_PEEK_STORAGE_KEY = "codexhost.sidebar.hoverPeek";
 export const SIDEBAR_PEEK_OPEN_DELAY_MS = 120;
 export const SIDEBAR_PEEK_CLOSE_DELAY_MS = 300;
+/** Native thread-reference drag MIME used by sidebar rows and split drop targets. */
+export const SIDEBAR_PEEK_THREAD_DRAG_MIME = "application/x-codexhost-thread-reference";
 
 export type SidebarPeekLockReason = "context-menu" | "focus-input" | "session-drag";
+
+export interface SidebarPeekRectLike {
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+  readonly bottom: number;
+}
+
+export type SidebarPeekDragEndOutcome =
+  | { readonly action: "close-immediate" }
+  | { readonly action: "unlock"; readonly pointerInside: boolean };
 
 export interface SidebarPeekSnapshot {
   readonly open: boolean;
@@ -77,6 +90,60 @@ export function writeSidebarPeekEnabled(
   } catch {
     // Ignore storage errors in restricted browser contexts.
   }
+}
+
+/**
+ * Determine whether a native `window` `dragstart` event should lock the Hover
+ * Peek overlay open until `dragend`. Matches native thread-reference drags
+ * (`THREAD_REFERENCE_MIME`) as well as any drag initiated inside the sidebar.
+ */
+export function isSidebarPeekDragStart(
+  event: Pick<DragEvent, "target" | "dataTransfer">,
+  sidebarContainer: Pick<Node, "contains"> | null,
+): boolean {
+  const types = event.dataTransfer?.types;
+  if (types !== undefined && Array.from(types).includes(SIDEBAR_PEEK_THREAD_DRAG_MIME)) {
+    return true;
+  }
+  if (sidebarContainer === null || event.target === null) {
+    return false;
+  }
+  if (typeof Node !== "undefined" && !(event.target instanceof Node)) {
+    return false;
+  }
+  return sidebarContainer.contains(event.target as Node);
+}
+
+/**
+ * Decide how Hover Peek should settle when a native `window` `dragend` fires:
+ * - A `copy` drop (native split drop or thread-reference drop into the main area)
+ *   retracts the floating peek immediately so the target pane is unobstructed.
+ * - Otherwise, test release coordinates against active sidebar bounds instead of
+ *   relying on `:hover`, which browsers often leave stale during HTML5 drags.
+ */
+export function resolveSidebarPeekDragEnd(params: {
+  readonly dropEffect: string | undefined;
+  readonly clientX: number;
+  readonly clientY: number;
+  readonly activeRects: readonly SidebarPeekRectLike[];
+}): SidebarPeekDragEndOutcome {
+  if (params.dropEffect === "copy") {
+    return { action: "close-immediate" };
+  }
+  const hasCoordinates = params.clientX !== 0 || params.clientY !== 0;
+  if (hasCoordinates) {
+    const inside = params.activeRects.some(
+      (rect) =>
+        rect.right > rect.left &&
+        rect.bottom > rect.top &&
+        params.clientX >= rect.left &&
+        params.clientX <= rect.right &&
+        params.clientY >= rect.top &&
+        params.clientY <= rect.bottom,
+    );
+    return { action: "unlock", pointerInside: inside };
+  }
+  return { action: "unlock", pointerInside: params.dropEffect === "move" };
 }
 
 /**

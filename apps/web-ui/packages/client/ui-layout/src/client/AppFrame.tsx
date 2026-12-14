@@ -48,7 +48,12 @@ import {
 import { DocumentTitle } from "./DocumentTitle.tsx";
 import type { RightbarOwnerProps } from "./index.ts";
 import { bindPhoneRightbarMotion } from "./phone-rightbar-motion.ts";
-import { createSidebarPeekMachine, type SidebarPeekMachine } from "./sidebar-peek.ts";
+import {
+  createSidebarPeekMachine,
+  isSidebarPeekDragStart,
+  resolveSidebarPeekDragEnd,
+  type SidebarPeekMachine,
+} from "./sidebar-peek.ts";
 import { usePhoneDrawerMotion } from "./use-phone-drawer-motion.ts";
 import { useMobileWebBack } from "./use-mobile-web-back.ts";
 import type { MainPanelId } from "./service.ts";
@@ -312,13 +317,30 @@ export function AppFrame({
     const onFocusChange = (): void => {
       queueMicrotask(syncOverlayLocks);
     };
+    // Bubble on `window` so React row `onDragStart` has already populated
+    // `THREAD_REFERENCE_MIME` in `dataTransfer`.
     const onDragStart = (event: DragEvent): void => {
-      if (event.target instanceof Node && sidebarColRef.current?.contains(event.target)) {
+      if (isSidebarPeekDragStart(event, sidebarColRef.current)) {
         peekMachine.setLock("session-drag", true);
       }
     };
-    const onDragFinish = (): void => {
-      peekMachine.setLock("session-drag", false, { pointerInside: isPointerHoveringSidebar() });
+    const onDragEnd = (event: DragEvent): void => {
+      if (!peekMachine.getSnapshot().locks.has("session-drag")) return;
+      const activeRects = [sidebarSurfaceRef.current, sidebarColRef.current, leadingSeatRef.current]
+        .filter((el): el is HTMLDivElement => el !== null)
+        .map((el) => el.getBoundingClientRect());
+      const outcome = resolveSidebarPeekDragEnd({
+        dropEffect: event.dataTransfer?.dropEffect,
+        clientX: event.clientX,
+        clientY: event.clientY,
+        activeRects,
+      });
+      if (outcome.action === "close-immediate") {
+        peekMachine.setLock("session-drag", false, { pointerInside: false });
+        peekMachine.closeImmediate();
+        return;
+      }
+      peekMachine.setLock("session-drag", false, { pointerInside: outcome.pointerInside });
     };
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
@@ -332,18 +354,17 @@ export function AppFrame({
     syncOverlayLocks();
     document.addEventListener("focusin", onFocusChange);
     document.addEventListener("focusout", onFocusChange);
-    document.addEventListener("dragstart", onDragStart);
-    window.addEventListener("dragend", onDragFinish);
-    window.addEventListener("drop", onDragFinish);
+    window.addEventListener("dragstart", onDragStart);
+    window.addEventListener("dragend", onDragEnd);
     window.addEventListener("keydown", onKeyDown);
     return () => {
       observer.disconnect();
       document.removeEventListener("focusin", onFocusChange);
       document.removeEventListener("focusout", onFocusChange);
-      document.removeEventListener("dragstart", onDragStart);
-      window.removeEventListener("dragend", onDragFinish);
-      window.removeEventListener("drop", onDragFinish);
+      window.removeEventListener("dragstart", onDragStart);
+      window.removeEventListener("dragend", onDragEnd);
       window.removeEventListener("keydown", onKeyDown);
+      peekMachine.setLock("session-drag", false);
     };
   }, [isPointerHoveringSidebar, peekMachine, peekOpen]);
 

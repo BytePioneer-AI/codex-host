@@ -23,7 +23,6 @@ import {
   type ThreadChildrenLoadState,
 } from "../thread-tree.ts";
 import { hasExplicitTreeStyle, type ThreadTreeCollapseStyle } from "../workspace-preferences.ts";
-import { canOpenSessionInSplit } from "./session-split-drag.ts";
 import { collectHiddenGroupMemberIds } from "./sidebar-window.ts";
 
 const EMPTY_EXPANSION: Readonly<Record<string, boolean>> = {};
@@ -62,7 +61,6 @@ const ThreadTreeContext = createContext<{
   isSidebarSelection: (id: SessionId) => boolean;
   prewarmSession: (id: SessionId) => void;
   cancelPrewarmSession: () => void;
-  canDragToSplit: (id: SessionId) => boolean;
 }>({
   t: (key) => key,
   forest: EMPTY_FOREST,
@@ -85,7 +83,6 @@ const ThreadTreeContext = createContext<{
   isSidebarSelection: () => false,
   prewarmSession: () => {},
   cancelPrewarmSession: () => {},
-  canDragToSplit: () => false,
 });
 
 export function useThreadTreeView() {
@@ -121,17 +118,6 @@ export function ThreadTreeViewProvider({
   const archivedSessionIds = useWorkspaces((state) => state.archivedSessionIds);
   const threadSections = useWorkspaces((state) => state.threadSections);
   const groupRooms = useGroupRooms((rooms) => rooms);
-  const splitMaxPanes = browser.useSplitMaxPanes?.((maxPanes) => maxPanes) ?? 1;
-  const archivedSet = useMemo(() => new Set(archivedSessionIds), [archivedSessionIds]);
-  const canDragToSplit = useCallback(
-    (id: SessionId): boolean =>
-      canOpenSessionInSplit({
-        maxPanes: splitMaxPanes,
-        archived: archivedSet.has(id),
-        session: list.byId[id],
-      }),
-    [archivedSet, list.byId, splitMaxPanes],
-  );
   const expansion = useStore((state) => state.threadExpansion ?? EMPTY_EXPANSION);
   const archivedFilter = useStore((state) => state.archivedFilter ?? "default");
   const hiddenGroupMemberIds = useMemo(
@@ -337,7 +323,6 @@ export function ThreadTreeViewProvider({
       isSidebarSelection,
       prewarmSession: browser.prewarmSession ?? (() => {}),
       cancelPrewarmSession: browser.cancelPrewarmSession ?? (() => {}),
-      canDragToSplit,
     }),
     [
       browser.t,
@@ -345,7 +330,6 @@ export function ThreadTreeViewProvider({
       browser.loadMoreChildren,
       browser.prewarmSession,
       browser.cancelPrewarmSession,
-      canDragToSplit,
       actions,
       forest,
       expansion,

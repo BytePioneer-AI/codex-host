@@ -123,6 +123,9 @@
 /* Desktop Hover Peek: floats over the main canvas without widening the
    collapsed grid track, so the center conversation column never reflows. */
 .sidebarSurface[data-peeking] {
+  --dsh-sidebar-peek-radius: 14px;
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l3);
+  --dsh-sidebar-peek-rim: color-mix(in srgb, var(--dsw-alias-bg-base) 65%, transparent);
   position: absolute;
   top: 0;
   bottom: 0;
@@ -131,21 +134,53 @@
   overflow: hidden;
   background: var(--dsw-specific-sidebar-fill);
   border-right: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 0 var(--dsh-main-seam-radius) var(--dsh-main-seam-radius) 0;
+  border-radius: 0 var(--dsh-sidebar-peek-radius) var(--dsh-sidebar-peek-radius) 0;
   corner-shape: round;
-  box-shadow: var(--dsw-elevation-prominent);
+  box-shadow:
+    var(--dsw-elevation-prominent),
+    var(--dsw-shadow-lv3),
+    inset -1px 0 0 0 var(--dsh-sidebar-peek-rim);
   animation: sidebarPeekIn 180ms var(--dsh-shell-ease);
   will-change: transform, opacity;
 }
 
 :global(body[data-ds-dark-theme]) .sidebarSurface[data-peeking] {
-  border-right-color: var(--dsw-alias-border-l1);
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l3);
+  --dsh-sidebar-peek-rim: color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
+  background: color-mix(in srgb, var(--dsw-specific-sidebar-fill) 78%, var(--dsw-alias-bg-layer-1));
+  border-right-color: var(--dsw-alias-border-l2);
+}
+
+@supports (backdrop-filter: blur(20px)) or (-webkit-backdrop-filter: blur(20px)) {
+  .sidebarSurface[data-peeking] {
+    background: color-mix(in srgb, var(--dsw-specific-sidebar-fill) 88%, transparent);
+    -webkit-backdrop-filter: blur(24px) saturate(150%);
+    backdrop-filter: blur(24px) saturate(150%);
+  }
+
+  :global(body[data-ds-dark-theme]) .sidebarSurface[data-peeking] {
+    background: color-mix(
+      in srgb,
+      color-mix(in srgb, var(--dsw-specific-sidebar-fill) 78%, var(--dsw-alias-bg-layer-1)) 90%,
+      transparent
+    );
+  }
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  .sidebarSurface[data-peeking],
+  :global(body[data-ds-dark-theme]) .sidebarSurface[data-peeking] {
+    background: var(--dsw-specific-sidebar-fill);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    border-right-color: var(--dsw-alias-border-l4);
+  }
 }
 
 @keyframes sidebarPeekIn {
   from {
-    opacity: 0.72;
-    transform: translateX(-16px);
+    opacity: 0.78;
+    transform: translateX(-12px);
   }
   to {
     opacity: 1;
@@ -159,10 +194,12 @@
   }
 }
 
-/* Windows fixed caption toggle sits inside the sidebar tree; avoid ancestor transform shift. */
+/* Windows fixed caption toggle sits inside the sidebar tree; avoid ancestor transform shift
+   and clip upward shadow bleed at the caption hairline. */
 :global([data-windows-titlebar]) .sidebarSurface[data-peeking] {
   animation: none;
   border-top-right-radius: 0;
+  clip-path: inset(0 -48px -48px 0);
 }
 
 .centerCol {

@@ -64,7 +64,6 @@ import {
   threadTreeSummary,
 } from "./thread-tree-presentation.ts";
 import { isSectionRowMoving } from "./section-dnd.ts";
-import { attachSessionDragPreview, SESSION_DRAG_MIME } from "./session-split-drag.ts";
 import { useTouchWorkspaceDrag } from "./use-touch-workspace-drag.ts";
 
 /**
@@ -658,48 +657,21 @@ export function SearchResultItem({
   onUnarchive: (id: SearchResultNode["id"]) => void;
   t: RowTranslate;
 }) {
-  const { canDragToSplit } = useThreadTreeView();
-  const [draggingSelf, setDraggingSelf] = useState(false);
-  const splitDraggable = canDragToSplit(result.id);
   const selected = result.id === currentId;
   const statuses = sessionStatuses(result, t);
   const primaryStatus = statuses[0];
-  const title = result.title || t("session.untitled");
   return (
     <div
       className={clsx(
         css.searchResultRow,
         selected && css.selected,
         result.archived && css.archived,
-        draggingSelf && css.draggingSession,
       )}
       role="treeitem"
       aria-selected={selected}
       aria-description={result.archived ? t("toast.archivedNotOpenable") : undefined}
       data-row-key={`search:${result.id}`}
-      data-session-id={result.id}
-      data-split-draggable={splitDraggable ? "true" : undefined}
-      data-dragging-session={draggingSelf ? "true" : undefined}
       tabIndex={-1}
-      draggable={splitDraggable}
-      onDragStart={
-        !splitDraggable
-          ? undefined
-          : (e) => {
-              setDraggingSelf(true);
-              e.dataTransfer.effectAllowed = "copy";
-              e.dataTransfer.setData("text/plain", result.id);
-              e.dataTransfer.setData(SESSION_DRAG_MIME, result.id);
-              attachSessionDragPreview(e.dataTransfer, title);
-            }
-      }
-      onDragEnd={
-        !splitDraggable
-          ? undefined
-          : () => {
-              setDraggingSelf(false);
-            }
-      }
       onClick={(e) => {
         onOpen(result.id, isSplitClickModifier(e) ? { split: true } : undefined);
       }}
@@ -812,7 +784,6 @@ export const SessionNodeItem = memo(
       collapseStyle,
       prewarmSession,
       cancelPrewarmSession,
-      canDragToSplit,
     } = useThreadTreeView();
     const childGroupId = useThreadChildGroup();
     const tree = node.tree;
@@ -850,9 +821,7 @@ export const SessionNodeItem = memo(
     const reorderable =
       drag !== undefined && drag.canDrag !== false && !sectionMoving && !row.blank && !row.archived;
     const reference = !row.blank ? row.reference : undefined;
-    const splitDraggable = canDragToSplit(node.id);
-    const draggable = reorderable || reference !== undefined || splitDraggable;
-    const [draggingSelf, setDraggingSelf] = useState(false);
+    const draggable = reorderable || reference !== undefined;
     const dragged = useRef(false);
     // See inverted-click.ts: recovers first presses whose events arrive in
     // inverted order in the macOS desktop shell.
@@ -896,9 +865,6 @@ export const SessionNodeItem = memo(
       <div
         ref={rowRef}
         data-row-key={rowKey}
-        data-session-id={node.id}
-        data-split-draggable={splitDraggable ? "true" : undefined}
-        data-dragging-session={draggingSelf ? "true" : undefined}
         data-thread-parent={node.tree?.parentId ?? undefined}
         data-thread-depth={depth}
         data-thread-sortable={String(reorderable)}
@@ -911,7 +877,6 @@ export const SessionNodeItem = memo(
           menuOpen && css.menuOpen,
           row.archived && css.archived,
           sectionMoving && css.sectionMoving,
-          draggingSelf && css.draggingSession,
           drag?.marker === "before" && css.dropBefore,
           drag?.marker === "after" && css.dropAfter,
         )}
@@ -1036,42 +1001,25 @@ export const SessionNodeItem = memo(
             ? undefined
             : (e) => {
                 dragged.current = true;
-                setDraggingSelf(true);
                 clearHoverPrewarm();
                 cancelPrewarmSession();
                 // A drag abandons the press: drop every pending pairing so the
                 // state machine cannot swallow the next inverted click.
                 clickGuard.current.cancel();
-                const copyCapable = reference !== undefined || splitDraggable;
-                e.dataTransfer.effectAllowed = !copyCapable
-                  ? "move"
-                  : reorderable
-                    ? "copyMove"
-                    : "copy";
+                e.dataTransfer.effectAllowed =
+                  reference === undefined ? "move" : reorderable ? "copyMove" : "copy";
                 e.dataTransfer.setData(
                   "text/plain",
                   reference === undefined
                     ? node.id
                     : threadReferenceInsert(reference).clipboardText,
                 );
-                if (reference !== undefined) {
+                if (reference !== undefined)
                   e.dataTransfer.setData(THREAD_REFERENCE_MIME, JSON.stringify(reference));
-                }
-                if (splitDraggable) {
-                  e.dataTransfer.setData(SESSION_DRAG_MIME, node.id);
-                  attachSessionDragPreview(e.dataTransfer, title);
-                }
                 if (reorderable) drag?.start();
               }
         }
-        onDragEnd={
-          !draggable
-            ? undefined
-            : (e) => {
-                setDraggingSelf(false);
-                drag?.end(e.dataTransfer.dropEffect === "copy");
-              }
-        }
+        onDragEnd={!draggable ? undefined : (e) => drag?.end(e.dataTransfer.dropEffect === "copy")}
         onDragOver={
           drag === undefined
             ? undefined
@@ -1255,7 +1203,7 @@ export const SessionNodeItem = memo(
           anchor={ownRow}
           content={<SessionHoverContent node={node} now={now} renderSlot={renderSlot} t={t} />}
           openDelayMs={800}
-          disabled={menuOpen || draggingSelf || drag?.active === true}
+          disabled={menuOpen || drag?.active === true}
           copyText={row.blank || row.title === "" ? undefined : row.title}
           copyLabel={t("copy")}
           copiedLabel={t("hover.copied")}

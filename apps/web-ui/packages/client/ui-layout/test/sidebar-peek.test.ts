@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createSidebarPeekMachine,
+  isSidebarPeekDragStart,
   readSidebarPeekEnabled,
+  resolveSidebarPeekDragEnd,
   SIDEBAR_PEEK_CLOSE_DELAY_MS,
   SIDEBAR_PEEK_OPEN_DELAY_MS,
   SIDEBAR_PEEK_STORAGE_KEY,
+  SIDEBAR_PEEK_THREAD_DRAG_MIME,
   writeSidebarPeekEnabled,
 } from "../src/client/sidebar-peek.ts";
 
@@ -189,5 +192,100 @@ describe("sidebar hover peek state machine", () => {
     writeSidebarPeekEnabled(true, storage);
     expect(store.get(SIDEBAR_PEEK_STORAGE_KEY)).toBe("true");
     expect(readSidebarPeekEnabled(storage)).toBe(true);
+  });
+
+  it("detects native thread-reference drags and sidebar-originated drags on dragstart", () => {
+    const insideTarget = {} as EventTarget;
+    const outsideTarget = {} as EventTarget;
+    const sidebarContainer = {
+      contains: (node: Node | null) => node === (insideTarget as unknown as Node),
+    };
+
+    // Matches native THREAD_REFERENCE_MIME even when target is not inside the sidebar ref.
+    expect(
+      isSidebarPeekDragStart(
+        {
+          target: outsideTarget,
+          dataTransfer: { types: ["text/plain", SIDEBAR_PEEK_THREAD_DRAG_MIME] } as DataTransfer,
+        },
+        sidebarContainer,
+      ),
+    ).toBe(true);
+
+    // Matches drags initiated inside the sidebar (e.g. thread reorder).
+    expect(
+      isSidebarPeekDragStart(
+        {
+          target: insideTarget,
+          dataTransfer: { types: ["text/plain"] } as DataTransfer,
+        },
+        sidebarContainer,
+      ),
+    ).toBe(true);
+
+    // Ignores unrelated drags outside the sidebar.
+    expect(
+      isSidebarPeekDragStart(
+        {
+          target: outsideTarget,
+          dataTransfer: { types: ["text/plain"] } as DataTransfer,
+        },
+        sidebarContainer,
+      ),
+    ).toBe(false);
+  });
+
+  it("closes peek immediately after main-area split/reference copy drops and unlocks accurately on dragend", () => {
+    const sidebarRect = { left: 0, right: 260, top: 0, bottom: 900 };
+
+    // Copy drop (PR #1703 split drop or thread-reference drop) retracts peek immediately.
+    expect(
+      resolveSidebarPeekDragEnd({
+        dropEffect: "copy",
+        clientX: 420,
+        clientY: 300,
+        activeRects: [sidebarRect],
+      }),
+    ).toEqual({ action: "close-immediate" });
+
+    // Even when a left-edge split drop overlaps the peek surface rect, copy still closes immediately.
+    expect(
+      resolveSidebarPeekDragEnd({
+        dropEffect: "copy",
+        clientX: 40,
+        clientY: 300,
+        activeRects: [sidebarRect],
+      }),
+    ).toEqual({ action: "close-immediate" });
+
+    // Reorder / move ending inside sidebar keeps pointerInside true so peek stays open.
+    expect(
+      resolveSidebarPeekDragEnd({
+        dropEffect: "move",
+        clientX: 120,
+        clientY: 200,
+        activeRects: [sidebarRect],
+      }),
+    ).toEqual({ action: "unlock", pointerInside: true });
+
+    // Cancelled drag released outside sidebar unlocks with pointerInside false -> resumes 300ms close.
+    expect(
+      resolveSidebarPeekDragEnd({
+        dropEffect: "none",
+        clientX: 520,
+        clientY: 300,
+        activeRects: [sidebarRect],
+      }),
+    ).toEqual({ action: "unlock", pointerInside: false });
+
+    // Zeroed dragend coordinates without move drop unlock with pointerInside false (never stuck).
+    expect(
+      resolveSidebarPeekDragEnd({
+        dropEffect: "none",
+        clientX: 0,
+        clientY: 0,
+        activeRects: [sidebarRect],
+      }),
+    ).toEqual({ action: "unlock", pointerInside: false });
   });
 });

@@ -908,15 +908,6 @@ export function apply(ctx: Context, config: Config = Config({})): void {
               openInSplit: (params) => {
                 splitController.openInSplit(params);
               },
-              openSessionInSplit: (sessionId, side) => {
-                scope.conversation.openSessionInSplit?.(sessionId, side);
-              },
-              openMainSession: (sessionId) => {
-                workspaceNavigation.openSession(sessionId);
-              },
-              dismissSidebarPeek: () => {
-                ctx.layout.dismissSidebarPeek?.();
-              },
               closePane: (paneId) => {
                 splitController.closePane(paneId);
               },

@@ -34,7 +34,6 @@ import {
 import { isEventInComposerZone } from "../split/composer-zone.ts";
 import { SplitPaneContext, type SplitPaneContextValue } from "../split/context.ts";
 import type { SplitPaneView, SplitPaneWorkspaceSnapshot } from "../split/controller.ts";
-import { SESSION_DRAG_MIME } from "../split/drop-zones.ts";
 import {
   canExecuteSplitDrop,
   isPointInsideRect,
@@ -44,7 +43,6 @@ import {
   type SplitDropIntent,
   type SplitPaneId,
 } from "../split/state.ts";
-import { SplitDropOverlay } from "./SplitDropOverlay.tsx";
 import css from "./SplitConversationLayout.module.css";
 
 /** Actions injected from the package-owned SplitPaneController into `ConversationPanel`. */
@@ -56,9 +54,6 @@ export interface SplitPanelActions {
     readonly intent: SplitDropIntent;
     readonly maxPanes: number;
   }) => void;
-  readonly openSessionInSplit?: (sessionId: SessionId, side: "split-left" | "split-right") => void;
-  readonly openMainSession?: (sessionId: SessionId) => void;
-  readonly dismissSidebarPeek?: () => void;
   readonly closePane: (paneId: SplitPaneId) => void;
   readonly resizeAdjacent: (
     leftIndex: number,
@@ -321,7 +316,6 @@ export function ConversationPanel({
   const [resizing, setResizing] = useState(false);
   const [dropOverlay, setDropOverlay] = useState<ActiveDropOverlay | null>(null);
   const [edgeHint, setEdgeHint] = useState<ActiveEdgeHint | null>(null);
-  const [sessionSplitOverlayActive, setSessionSplitOverlayActive] = useState(false);
   const suppressAutoFocusUntil = useRef(0);
 
   useLayoutEffect(() => {
@@ -389,9 +383,7 @@ export function ConversationPanel({
 
     const transferOf = (event: DragEvent): DataTransfer | null => {
       const transfer = event.dataTransfer;
-      return transfer?.types.includes(THREAD_REFERENCE_MIME) &&
-        !transfer.types.includes(SESSION_DRAG_MIME) &&
-        !transfer.types.includes("Files")
+      return transfer?.types.includes(THREAD_REFERENCE_MIME) && !transfer.types.includes("Files")
         ? transfer
         : null;
     };
@@ -764,56 +756,9 @@ export function ConversationPanel({
     return null;
   };
 
-  const handleSessionSplitDrop = useCallback(
-    (sessionId: SessionId, side: "split-left" | "split-right") => {
-      suppressAutoFocusUntil.current = performance.now() + 250;
-      if (splitActions.openSessionInSplit !== undefined) {
-        splitActions.openSessionInSplit(sessionId, side);
-        return;
-      }
-      splitActions.openInSplit({
-        sessionId,
-        targetPaneId: workspaceSnapshotRef.current.focusedPaneId,
-        intent: side,
-        maxPanes: maxPanesRef.current,
-      });
-    },
-    [splitActions],
-  );
-
-  const handleSessionCenterDrop = useCallback(
-    (sessionId: SessionId) => {
-      suppressAutoFocusUntil.current = performance.now() + 250;
-      if (splitActions.openMainSession !== undefined) {
-        splitActions.openMainSession(sessionId);
-        return;
-      }
-      splitActions.openInSplit({
-        sessionId,
-        targetPaneId: workspaceSnapshotRef.current.focusedPaneId,
-        intent: "replace",
-        maxPanes: maxPanesRef.current,
-      });
-    },
-    [splitActions],
-  );
-
-  const sessionSplitDropOverlay = (
-    <SplitDropOverlay
-      containerRef={workspaceRef}
-      maxPanes={maxPanes}
-      onOpenInSplit={handleSessionSplitDrop}
-      onOpenInCurrentPane={handleSessionCenterDrop}
-      onDismissPeek={splitActions.dismissSidebarPeek}
-      onActiveChange={setSessionSplitOverlayActive}
-      t={t}
-    />
-  );
-
   const solePane = visiblePanes[0];
   const solePaneId = solePane?.id ?? "pane-1";
-  const soleSplitDropActive =
-    sessionSplitOverlayActive || (dropOverlay !== null && dropOverlay.targetPaneId === solePaneId);
+  const soleSplitDropActive = dropOverlay !== null && dropOverlay.targetPaneId === solePaneId;
   const soleEdgeHintActive = edgeHint !== null && edgeHint.targetPaneId === solePaneId;
   const singleContext = useMemo<SplitPaneContextValue>(
     () => ({
@@ -874,7 +819,6 @@ export function ConversationPanel({
           </SplitPaneContext.Provider>
           {renderDropOverlay(solePaneId)}
         </div>
-        {sessionSplitDropOverlay}
       </div>
     );
   }
@@ -902,9 +846,7 @@ export function ConversationPanel({
                 visiblePanes.slice(0, index).reduce((sum, entry) => sum + entry.weight, 0) * 100,
               )
             : 0;
-        const paneSplitDropActive =
-          sessionSplitOverlayActive ||
-          (dropOverlay !== null && dropOverlay.targetPaneId === pane.id);
+        const paneSplitDropActive = dropOverlay !== null && dropOverlay.targetPaneId === pane.id;
         const paneEdgeHintActive = edgeHint !== null && edgeHint.targetPaneId === pane.id;
         const paneReplaceActive = paneSplitDropActive && dropOverlay.intent === "replace";
         const paneContext: SplitPaneContextValue = {
@@ -999,7 +941,6 @@ export function ConversationPanel({
           </Fragment>
         );
       })}
-      {sessionSplitDropOverlay}
     </div>
   );
 }

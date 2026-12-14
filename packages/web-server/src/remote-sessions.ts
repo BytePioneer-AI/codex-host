@@ -4558,16 +4558,36 @@ export class RemoteSessions {
   private async search(
     args: Record<string, unknown>,
     next: () => Promise<unknown>,
-  ): Promise<{ items: Array<{ sessionId: string; snippet: string }>; hasMore: boolean }> {
-    const req = requestOf<{ query?: unknown; hostId?: unknown }>(args);
+  ): Promise<{
+    items: Array<{ sessionId: string; snippet: string; [key: string]: unknown }>;
+    hasMore: boolean;
+  }> {
+    type SearchItem = { sessionId: string; snippet: string; [key: string]: unknown };
+    const req = requestOf<{ query?: unknown; hostId?: unknown; scope?: unknown }>(args);
     const rawQuery = req.query;
     const rawHostId = typeof req.hostId === "string" ? req.hostId.trim() : "";
+    const rawScope = typeof req.scope === "string" ? req.scope.trim() : "";
     const needle = typeof rawQuery === "string" ? rawQuery.toLowerCase() : "";
     const limit = 20;
 
+    if (rawScope === "messages") {
+      if (rawHostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX)) {
+        return { items: [], hasMore: false };
+      }
+      const local = (await next()) as {
+        items?: SearchItem[];
+        hasMore?: boolean;
+      };
+      const localItems = Array.isArray(local?.items) ? local.items : [];
+      return {
+        items: localItems.slice(0, limit),
+        hasMore: local?.hasMore === true || localItems.length > limit,
+      };
+    }
+
     if (rawHostId === "local") {
       const local = (await next()) as {
-        items?: Array<{ sessionId: string; snippet: string }>;
+        items?: SearchItem[];
         hasMore?: boolean;
       };
       const localItems = Array.isArray(local?.items) ? local.items : [];
@@ -4583,7 +4603,7 @@ export class RemoteSessions {
     const local =
       remoteHostFilter === undefined
         ? ((await next()) as {
-            items?: Array<{ sessionId: string; snippet: string }>;
+            items?: SearchItem[];
             hasMore?: boolean;
           })
         : undefined;
@@ -4626,9 +4646,17 @@ export class RemoteSessions {
         hasMore: localHasMore,
       };
     }
+    const minRemoteQuota = Math.min(remoteMatches.length, Math.floor(limit / 2));
+    const maxLocalQuota = limit - minRemoteQuota;
+    const localMessageCount = localItems.filter((item) => item.matchKind === "message").length;
     const localQuota = Math.min(
       localItems.length,
-      Math.max(Math.floor(limit / 2), limit - remoteMatches.length),
+      maxLocalQuota,
+      Math.max(
+        Math.min(localMessageCount, maxLocalQuota),
+        Math.floor(limit / 2),
+        limit - remoteMatches.length,
+      ),
     );
     const remoteQuota = Math.min(remoteMatches.length, limit - localQuota);
     return {

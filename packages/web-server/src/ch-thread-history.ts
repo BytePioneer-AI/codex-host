@@ -95,6 +95,10 @@ export class ChThreadHistory extends ChThreadView {
     return this.loaded;
   }
 
+  get hasMoreHistory(): boolean {
+    return this.pagination.cursor !== null;
+  }
+
   private rememberPageCursors(turns: readonly ChTurn[], cursor: string | null): void {
     for (const turn of turns) this.turnPageCursors.set(turn.id, cursor);
   }

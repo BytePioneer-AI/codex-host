@@ -750,7 +750,9 @@ export function apply(ctx: Context): void {
       scopedSessionIdsStore.set(ids);
     },
     setHostScopeFilter,
-    requestSearch: shortcutControls.search,
+    requestSearch: () => {
+      if (!uiWorkspace.openGlobalSearch()) shortcutControls.search();
+    },
     requestAddWorkspace: shortcutControls.add,
     closeAddWorkspace: shortcutControls.closeAdd,
     setDirectoryBusy: shortcutControls.directoryBusy,

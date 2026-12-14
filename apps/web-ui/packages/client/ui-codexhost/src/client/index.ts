@@ -246,6 +246,8 @@ import type { ProjectlessWorkspaceRowFace } from "./ProjectlessWorkspaceRow.tsx"
 import { normalizeLocalDirectoryListing } from "./create-workspace-model.ts";
 import type {} from "@deepseek-ai/dsh-client-ui-theme/client";
 import type {} from "@deepseek-ai/dsh-client-shortcuts/client";
+import { registerCommandPalette } from "./command-palette/register-command-palette.ts";
+import type { CommandPaletteLocaleKey } from "./command-palette/locales.ts";
 import { en, zh, type ImportLocaleKey } from "./locales.ts";
 
 declare module "@deepseek-ai/dsh-client-ui-slots" {
@@ -256,6 +258,8 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
     codexhostRoles: RolesLocaleKey;
     /** CodexHost Multi-Harness Group Chat copy. */
     codexhostGroups: GroupsLocaleKey;
+    /** CodexHost Global Command Palette copy. */
+    codexhostCommandPalette: CommandPaletteLocaleKey;
   }
 }
 
@@ -364,6 +368,11 @@ export function apply(ctx: ClientContext): void {
   );
   const t = ctx.locale.bind(NS);
   registerMediaPreview(ctx);
+  registerCommandPalette(ctx, {
+    rolesPanelId: ROLES_PANEL_ID,
+    groupChatPanelId: GROUP_CHAT_PANEL_ID,
+    importPanelId: PANEL_ID,
+  });
   const downloads = new LazyWorkspaceDownloadManager();
   ctx.effect(() => () => downloads.dispose(), "ui-codexhost: workspace downloads");
   ctx.slots.inject("shell.overlay", () =>

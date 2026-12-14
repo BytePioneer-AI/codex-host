@@ -482,6 +482,50 @@ describe("Host update coordinator", () => {
     expect(discovery.http).not.toHaveBeenCalled();
   });
 
+  it("coalesces concurrent check() calls into a single in-flight discovery and respects shared abort signals", async () => {
+    const fixture = await npmFixture();
+    const firstGate = Promise.withResolvers<CodexhostLatestRelease | null>();
+    let cliSignal: AbortSignal | undefined;
+    discovery.cli
+      .mockImplementationOnce(async ({ signal }: { signal: AbortSignal }) => {
+        cliSignal = signal;
+        return firstGate.promise;
+      })
+      .mockResolvedValueOnce(release("1.2.4"));
+
+    const coordinator = createHostUpdateCoordinator({
+      ...fixture,
+      platform: "darwin",
+      architecture: "arm64",
+    });
+
+    const abortedCaller = new AbortController();
+    const pending = [
+      coordinator.check(abortedCaller.signal),
+      coordinator.check(),
+      coordinator.check(),
+    ];
+    await vi.waitFor(() => expect(discovery.cli).toHaveBeenCalledTimes(1));
+
+    // Aborting one caller must not abort the shared flight while other callers are waiting.
+    abortedCaller.abort();
+    expect(cliSignal?.aborted).toBe(false);
+
+    firstGate.resolve(release("1.2.3"));
+    const results = await Promise.all(pending);
+    expect(discovery.cli).toHaveBeenCalledTimes(1);
+    for (const result of results) {
+      expect(result).toMatchObject({ latestVersion: "1.2.3", error: null });
+    }
+
+    // After the in-flight check settles, a subsequent check triggers a fresh discovery.
+    await expect(coordinator.check()).resolves.toMatchObject({
+      latestVersion: "1.2.4",
+      error: null,
+    });
+    expect(discovery.cli).toHaveBeenCalledTimes(2);
+  });
+
   it("hands a macOS update to Launcher without starting the Helper", async () => {
     const fixture = await npmFixture();
     const platformDownload = Promise.withResolvers<undefined>();

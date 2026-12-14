@@ -73,6 +73,18 @@ export function registerMultilineComposition(editor: LexicalEditor): () => void 
     $addUpdateTag(COMPOSITION_END_TAG);
     editor._inputState.compositionPhase = phase;
   };
+  const scheduleDeferredRelease = (phase: "ending-firefox" | "ending-safari"): void => {
+    const nextPhase = phase === "ending-firefox" ? "idle" : "ending-safari";
+    queueMicrotask(() => {
+      if (!ownsComposition || editor._inputState.compositionPhase !== phase) return;
+      const finish = (): void => {
+        if (!ownsComposition || editor._inputState.compositionPhase !== phase) return;
+        releaseComposition(nextPhase);
+      };
+      if (editor._updating) finish();
+      else editor.update(finish, { discrete: true });
+    });
+  };
   // Desktop WebKit stores ending-safari and skips COMPOSITION_END_COMMAND.
   // The following keydown drops KEY_DOWN_COMMAND while the composition key is set,
   // then consumes a confirming Backspace only if that phase is still set.
@@ -161,7 +173,15 @@ export function registerMultilineComposition(editor: LexicalEditor): () => void 
           return false;
         }
         const text = event.data?.replace(/\r\n?/gu, "\n");
-        if (pending === null) return ownsComposition && text === consumedText;
+        if (pending === null) {
+          if (!(ownsComposition && text === consumedText)) return false;
+          // Firefox can emit this duplicate after compositionend, with no new
+          // beforeinput. The bridge already ran while still composing.
+          const phase = editor._inputState.compositionPhase;
+          if (phase === "ending-firefox" || phase === "ending-safari")
+            scheduleDeferredRelease(phase);
+          return true;
+        }
         const snapshot = pending;
         pending = null;
         if (text !== snapshot.text) return false;
@@ -208,18 +228,7 @@ export function registerMultilineComposition(editor: LexicalEditor): () => void 
         // would also run on the node this update just created.
         // Firefox has already fired compositionend. Desktop WebKit may already be
         // ending-safari; keep that phase so the next keydown can consume Backspace.
-        if (phase === "ending-firefox" || phase === "ending-safari") {
-          const nextPhase = phase === "ending-firefox" ? "idle" : "ending-safari";
-          queueMicrotask(() => {
-            if (!ownsComposition || editor._inputState.compositionPhase !== phase) return;
-            const finish = (): void => {
-              if (!ownsComposition || editor._inputState.compositionPhase !== phase) return;
-              releaseComposition(nextPhase);
-            };
-            if (editor._updating) finish();
-            else editor.update(finish, { discrete: true });
-          });
-        }
+        if (phase === "ending-firefox" || phase === "ending-safari") scheduleDeferredRelease(phase);
         return true;
       },
       COMMAND_PRIORITY_CRITICAL,

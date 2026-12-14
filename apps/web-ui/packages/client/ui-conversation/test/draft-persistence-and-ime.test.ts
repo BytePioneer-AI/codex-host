@@ -464,6 +464,29 @@ describe("SessionInputShell draft persistence debouncing and IME trigger deferra
     }
   });
 
+  it("finishes Firefox composition on the duplicate input after compositionend", async () => {
+    const { shell, root } = mountEditor();
+    try {
+      shell.setDraft("原文");
+      const data = "第一段。\n第二段。";
+      bridgeMultiline(root, data);
+      expect(shell.snapshot.draft).toBe(data);
+      expect(shell.editor.isComposing()).toBe(true);
+      shell.editor._inputState.compositionPhase = "ending-firefox";
+      const text = root.querySelector("span")!.firstChild!;
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      dispatchCompositionText(root, range, data, "input");
+      await Promise.resolve();
+      expect(shell.snapshot.draft).toBe(data);
+      expect(shell.editor.isComposing()).toBe(false);
+      expect(shell.editor._inputState.compositionPhase).toBe("idle");
+      expectKeyDownDispatched(root, shell.editor);
+    } finally {
+      shell.dispose();
+    }
+  });
+
   it("clears the composition key when desktop WebKit defers composition end", () => {
     const { shell, root } = mountEditor();
     try {

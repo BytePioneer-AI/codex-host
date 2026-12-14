@@ -244,6 +244,148 @@ describe("SessionInputShell draft persistence debouncing and IME trigger deferra
     }
   });
 
+  it("preserves a multiline composition replacement after native DOM reconciliation, without duplicating input or closing punctuation", () => {
+    const { shell } = createShell();
+    const root = document.createElement("div");
+    root.contentEditable = "true";
+    document.body.append(root);
+    shell.editor.setRootElement(root);
+    try {
+      const original = "前缀原来的语音正文后缀";
+      shell.setDraft(original);
+      const text = root.querySelector("span")!.firstChild!;
+      const range = document.createRange();
+      range.setStart(text, 2);
+      range.setEnd(text, 9);
+      const replacement = "第一段。\n第二段。\n第三段。";
+      const before = new InputEvent("beforeinput", {
+        bubbles: true,
+        inputType: "insertCompositionText",
+        data: replacement,
+        isComposing: true,
+      });
+      Object.defineProperty(before, "getTargetRanges", { value: () => [range] });
+      root.dispatchEvent(before);
+      // Android's mutation reconciliation can retain the managed TextNode key
+      // while already replacing its original contents with just the final line.
+      shell.editor.update(
+        () => {
+          const leaf = $getRoot().getAllTextNodes()[0]!;
+          leaf.setTextContent("第三段。后缀");
+          leaf.select(0, 0);
+        },
+        { discrete: true },
+      );
+      const input = () =>
+        root.dispatchEvent(
+          new InputEvent("input", {
+            bubbles: true,
+            inputType: "insertCompositionText",
+            data: replacement,
+            isComposing: true,
+          }),
+        );
+      input();
+      input();
+      expect(shell.snapshot.draft).toBe(`前缀${replacement}后缀`);
+      root.dispatchEvent(
+        new CompositionEvent("compositionend", { bubbles: true, data: "第三段。\n\n" }),
+      );
+      expect(shell.snapshot.draft).toBe(`前缀${replacement}后缀`);
+      shell.editor.update(
+        () => {
+          shell.editor.dispatchCommand(UNDO_COMMAND, undefined);
+        },
+        { discrete: true },
+      );
+      expect(shell.snapshot.draft).toBe(original);
+    } finally {
+      shell.dispose();
+    }
+  });
+
+  it.each([true, false])(
+    "reconciles native paragraphs without foreign DOM (mutation observer first: %s)",
+    async (observerFirst) => {
+      const { shell } = createShell();
+      const root = document.createElement("div");
+      root.contentEditable = "true";
+      document.body.append(root);
+      shell.editor.setRootElement(root);
+      try {
+        shell.setDraft("原来的完整语音");
+        const span = root.querySelector("span")!;
+        const text = span.firstChild!;
+        const range = document.createRange();
+        range.selectNodeContents(text);
+        const replacement = "第一段。\n第二段。\n第三段。";
+        const before = new InputEvent("beforeinput", {
+          bubbles: true,
+          inputType: "insertCompositionText",
+          data: replacement,
+          isComposing: true,
+        });
+        Object.defineProperty(before, "getTargetRanges", { value: () => [range] });
+        root.dispatchEvent(before);
+        // The browser moves the managed span into the final paragraph while
+        // creating unregistered nodes for the earlier paragraphs.
+        const first = root.firstElementChild!;
+        for (const line of ["第一段。", "第二段。"]) {
+          const paragraph = document.createElement("p");
+          paragraph.textContent = line;
+          root.insertBefore(paragraph, first);
+        }
+        text.nodeValue = "第三段。";
+        const nativeSelection = document.getSelection()!;
+        nativeSelection.setBaseAndExtent(text, 4, text, 4);
+        if (observerFirst) await Promise.resolve();
+        root.dispatchEvent(
+          new InputEvent("input", {
+            bubbles: true,
+            inputType: "insertCompositionText",
+            data: replacement,
+            isComposing: true,
+          }),
+        );
+        await Promise.resolve();
+        expect(shell.snapshot.draft).toBe(replacement);
+        root.dispatchEvent(
+          new CompositionEvent("compositionend", { bubbles: true, data: replacement }),
+        );
+        await Promise.resolve();
+        expect(root.textContent).toBe(replacement.replaceAll("\n", ""));
+        expect(root.querySelectorAll("br")).toHaveLength(2);
+        // A later voice revision owns only the final line, not the earlier paragraphs.
+        const tail = root.querySelector("span:last-child")!.firstChild!;
+        const tailRange = document.createRange();
+        tailRange.selectNodeContents(tail);
+        const revisedTail = "第三段修订。\n附加一句。";
+        const next = new InputEvent("beforeinput", {
+          bubbles: true,
+          inputType: "insertCompositionText",
+          data: revisedTail,
+          isComposing: true,
+        });
+        Object.defineProperty(next, "getTargetRanges", { value: () => [tailRange] });
+        root.dispatchEvent(next);
+        root.dispatchEvent(
+          new InputEvent("input", {
+            bubbles: true,
+            inputType: "insertCompositionText",
+            data: revisedTail,
+            isComposing: true,
+          }),
+        );
+        root.dispatchEvent(
+          new CompositionEvent("compositionend", { bubbles: true, data: revisedTail }),
+        );
+        expect(shell.snapshot.draft).toBe(`第一段。\n第二段。\n${revisedTail}`);
+      } finally {
+        shell.dispose();
+      }
+    },
+  );
+
   it("persists background draft updates via fallbackPersistDraft and preserves saved view preferences", () => {
     const sessionId = "session-bg-voice" as SessionId;
     localStorage.setItem(

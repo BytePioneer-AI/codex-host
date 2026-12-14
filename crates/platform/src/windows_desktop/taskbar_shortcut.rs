@@ -1,20 +1,24 @@
-//! Opt-in Start menu entry for the unpackaged Desktop taskbar group.
+//! Managed Start menu entry for the unpackaged Desktop taskbar group.
 //! No window properties or changes to the independent shell's shortcut.
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+use sha2::{Digest, Sha256};
+use windows::Win32::Storage::EnhancedStorage::{
+    PKEY_AppUserModel_ExcludeFromShowInNewInstall, PKEY_AppUserModel_ID,
+};
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile};
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::Win32::UI::Shell::{
-    IShellLinkW, SHCNE_CREATE, SHCNE_DELETE, SHCNF_PATHW, SHChangeNotify, ShellLink,
+    IShellLinkW, SHCNE_CREATE, SHCNE_DELETE, SHCNE_ID, SHCNE_UPDATEITEM, SHCNF_PATHW,
+    SHChangeNotify, ShellLink,
 };
 use windows::core::{HSTRING, Interface};
 
 use super::{ComApartment, PlatformError, windows_error};
-use crate::installation::{registered_desktop_icon, sha256_file};
+use crate::installation::sha256_file;
 use crate::node_entrypoint_path;
 
 pub struct WindowsTaskbarShortcut {
@@ -23,29 +27,84 @@ pub struct WindowsTaskbarShortcut {
     cache: PathBuf,
 }
 
+struct ManagedFiles {
+    target_changed: bool,
+    link_hash: String,
+    icon_hash: Option<String>,
+}
+
 impl WindowsTaskbarShortcut {
-    pub fn new(menu: &Path, target: &Path) -> Result<Self, PlatformError> {
+    pub fn new(menu: &Path, launcher: &Path) -> Result<Self, PlatformError> {
         let local = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .filter(|dir| dir.is_absolute())
             .ok_or_else(|| PlatformError::Invalid("LOCALAPPDATA is unavailable".into()))?;
+        let launcher = node_entrypoint_path(launcher);
+        let start = launcher.with_file_name("codexhost-start.exe");
         Ok(Self {
             link: menu.join("ChatGPT (codexhost).lnk"),
-            target: node_entrypoint_path(target),
+            target: if start.is_file() { start } else { launcher },
             cache: local.join(r"codexhost\desktop-taskbar"),
         })
     }
 
-    pub fn install(&self) -> Result<(), PlatformError> {
-        if !self.target.is_file() {
-            return Err(PlatformError::NotFound(
-                "Requires the Windows installer with codexhost-start.exe".into(),
-            ));
+    /// Reuse the resolved executable for both Store and unpacked Desktop layouts.
+    pub fn sync(&self, desktop: &Path) -> Result<(), PlatformError> {
+        let source = desktop
+            .with_file_name("resources")
+            .join("chatgpt-app-light.ico");
+        let icon = fs::read(source)?;
+        if !icon.starts_with(&[0, 0, 1, 0]) {
+            return Err(PlatformError::Invalid("Invalid Desktop icon".into()));
         }
-        if self.link.try_exists()? && self.icon().try_exists()? {
-            return self.verify_ownership();
+        if !self.link.try_exists()? {
+            return self.create(&icon);
         }
-        self.create(&registered_desktop_icon()?)
+        let managed = self.verify_ownership()?;
+        if managed.target_changed {
+            return self.create(&icon);
+        }
+        let hash = format!("sha256:{:x}", Sha256::digest(&icon));
+        if managed.icon_hash.as_ref() == Some(&hash) {
+            return Ok(());
+        }
+
+        // Leave the working link in place. Accept either managed icon during
+        // replacement so an interrupted refresh can be retried safely.
+        let owner = self.owner_record(&managed.link_hash, &hash);
+        if let Some(old) = &managed.icon_hash {
+            self.replace("owner", format!("{owner}\n{old}").as_bytes())?;
+        } else {
+            self.replace("owner", owner.as_bytes())?;
+        }
+        self.replace("desktop.ico", &icon)?;
+        self.notify(SHCNE_UPDATEITEM);
+        if managed.icon_hash.is_some() {
+            self.replace("owner", owner.as_bytes())?;
+        }
+        Ok(())
+    }
+
+    fn replace(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        let temp = self
+            .cache
+            .join(format!("{name}.{}.tmp", std::process::id()));
+        let mut file = File::create_new(&temp)?;
+        let written = file.write_all(bytes);
+        drop(file);
+        let result = written.and_then(|()| fs::rename(&temp, self.cache.join(name)));
+        if result.is_err() {
+            let _ = fs::remove_file(temp);
+        }
+        result
+    }
+
+    fn owner_record(&self, link: &str, icon: &str) -> String {
+        format!(
+            "{}\n{}\n{link}\n{icon}",
+            self.target.display(),
+            self.link.display()
+        )
     }
 
     fn icon(&self) -> PathBuf {
@@ -58,18 +117,40 @@ impl WindowsTaskbarShortcut {
 
     // A manual workaround can have exactly the same name and AppID. Match the
     // installing launcher and both files, tolerating a manually deleted file.
-    fn verify_ownership(&self) -> Result<(), PlatformError> {
+    fn verify_ownership(&self) -> Result<ManagedFiles, PlatformError> {
         let owner = fs::read_to_string(self.cache.join("owner")).unwrap_or_default();
         let mut lines = owner.lines();
         let staged = self.staged_link();
-        if lines.next() == Some(self.target.to_string_lossy().as_ref())
+        // The GUI helper can appear or disappear during an in-place update.
+        // Never take over an entry belonging to another installation.
+        let target = Path::new(lines.next().unwrap_or_default());
+        let target_changed = target != self.target;
+        let same_install = target.parent() == self.target.parent()
+            && matches!(
+                target.file_name().and_then(|s| s.to_str()),
+                Some("codexhost.exe" | "codexhost-start.exe")
+            );
+        if (!target_changed || same_install)
             && lines.next() == Some(self.link.to_string_lossy().as_ref())
             && let (Some(link), Some(icon)) = (lines.next(), lines.next())
             && (!self.link.try_exists()? || sha256_file(&self.link)? == link)
-            && (!self.icon().try_exists()? || sha256_file(&self.icon())? == icon)
             && (!staged.try_exists()? || sha256_file(&staged)? == link)
         {
-            return Ok(());
+            let cached = self
+                .icon()
+                .try_exists()?
+                .then(|| sha256_file(&self.icon()))
+                .transpose()?;
+            if cached
+                .as_deref()
+                .is_none_or(|value| value == icon || Some(value) == lines.next())
+            {
+                return Ok(ManagedFiles {
+                    target_changed,
+                    link_hash: link.to_owned(),
+                    icon_hash: cached,
+                });
+            }
         }
         Err(PlatformError::Invalid(format!(
             "Refusing to change an unmanaged or modified shortcut: {}",
@@ -77,11 +158,7 @@ impl WindowsTaskbarShortcut {
         )))
     }
 
-    fn create(&self, source: &Path) -> Result<(), PlatformError> {
-        let icon = fs::read(source)?;
-        if !icon.starts_with(&[0, 0, 1, 0]) {
-            return Err(PlatformError::Invalid("Invalid Desktop icon".into()));
-        }
+    fn create(&self, icon: &[u8]) -> Result<(), PlatformError> {
         // Recover an incomplete pair only after locating the new package icon.
         self.remove()?;
         fs::create_dir_all(self.link.parent().expect("Start menu directory"))?;
@@ -91,13 +168,7 @@ impl WindowsTaskbarShortcut {
         let result = (|| {
             fs::write(self.icon(), icon)?;
             self.save_link(&staged)?;
-            let owner = format!(
-                "{}\n{}\n{}\n{}",
-                self.target.display(),
-                self.link.display(),
-                sha256_file(&staged)?,
-                sha256_file(&self.icon())?
-            );
+            let owner = self.owner_record(&sha256_file(&staged)?, &sha256_file(&self.icon())?);
             fs::write(self.cache.join("owner"), owner)?;
             let bytes = fs::read(&staged)?;
             let mut dest = File::create_new(&self.link)?;
@@ -112,7 +183,7 @@ impl WindowsTaskbarShortcut {
             let _ = self.clean_cache();
         } else {
             let _ = fs::remove_file(staged);
-            self.notify(true);
+            self.notify(SHCNE_CREATE);
         }
         result
     }
@@ -125,7 +196,7 @@ impl WindowsTaskbarShortcut {
         self.verify_ownership()?;
         if present {
             fs::remove_file(&self.link)?;
-            self.notify(false);
+            self.notify(SHCNE_DELETE);
         }
         self.clean_cache()?;
         Ok(true)
@@ -151,20 +222,32 @@ impl WindowsTaskbarShortcut {
     }
 
     fn save_link(&self, path: &Path) -> Result<(), PlatformError> {
-        let root = self.target.ancestors().nth(2).ok_or_else(|| {
+        let bin = self.target.parent().ok_or_else(|| {
             PlatformError::Invalid("Invalid codexhost installation directory".into())
         })?;
+        let root = bin.parent().unwrap_or(bin);
         let _apartment = ComApartment::initialize()?;
         let result = || -> windows::core::Result<()> {
             // SAFETY: COM is initialized and each HSTRING lives through the call.
             unsafe {
                 let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
                 link.SetPath(&HSTRING::from(self.target.as_os_str()))?;
+                if self
+                    .target
+                    .file_name()
+                    .is_some_and(|name| name != "codexhost-start.exe")
+                {
+                    link.SetArguments(&HSTRING::from("--start-menu"))?;
+                }
                 // Resolve relative to the final Start menu location, not the staging directory.
                 link.SetRelativePath(&HSTRING::from(self.link.as_os_str()), 0)?;
                 link.SetWorkingDirectory(&HSTRING::from(root.as_os_str()))?;
                 link.SetIconLocation(&HSTRING::from(self.icon().as_os_str()), 0)?;
                 let props: IPropertyStore = link.cast()?;
+                props.SetValue(
+                    &PKEY_AppUserModel_ExcludeFromShowInNewInstall,
+                    &PROPVARIANT::from(true),
+                )?;
                 props.SetValue(
                     &PKEY_AppUserModel_ID,
                     &PROPVARIANT::from("com.openai.codex"),
@@ -177,24 +260,23 @@ impl WindowsTaskbarShortcut {
         result().map_err(|e| windows_error("cannot create Desktop taskbar shortcut", e))
     }
 
-    fn notify(&self, created: bool) {
+    fn notify(&self, event: SHCNE_ID) {
         let path = HSTRING::from(self.link.as_os_str());
         // SAFETY: SHCNF_PATHW takes a null-terminated path valid during this call.
         unsafe {
-            SHChangeNotify(
-                if created { SHCNE_CREATE } else { SHCNE_DELETE },
-                SHCNF_PATHW,
-                Some(path.as_ptr().cast()),
-                None,
-            );
+            SHChangeNotify(event, SHCNF_PATHW, Some(path.as_ptr().cast()), None);
         }
     }
 }
 
 #[test]
 fn taskbar_shortcut_survives_package_removal_and_preserves_user_edits() {
+    use std::os::windows::fs::OpenOptionsExt;
+
     let root = crate::temporary_directory("desktop-taskbar");
-    let source = root.join("package.ico");
+    let desktop = root.join("ChatGPT.exe");
+    fs::create_dir(root.join("resources")).unwrap();
+    let source = root.join("resources/chatgpt-app-light.ico");
     let shortcut = WindowsTaskbarShortcut {
         link: root.join("menu/ChatGPT (codexhost).lnk"),
         target: std::env::current_exe().unwrap(),
@@ -202,7 +284,7 @@ fn taskbar_shortcut_survives_package_removal_and_preserves_user_edits() {
     };
     let icon = b"\0\0\x01\0fixture";
     fs::write(&source, icon).unwrap();
-    shortcut.create(&source).unwrap();
+    shortcut.sync(&desktop).unwrap();
     fs::remove_file(&source).unwrap();
     assert_eq!(fs::read(shortcut.icon()).unwrap(), icon);
     shortcut.verify_ownership().unwrap();
@@ -218,12 +300,34 @@ fn taskbar_shortcut_survives_package_removal_and_preserves_user_edits() {
     assert!(shortcut.remove().unwrap());
     assert!(!shortcut.cache.exists());
     fs::write(&source, icon).unwrap();
-    shortcut.create(&source).unwrap();
+    shortcut.sync(&desktop).unwrap();
     let original = fs::read(&shortcut.link).unwrap();
+    let updated = b"\0\0\x01\0updated";
+    fs::write(&source, updated).unwrap();
+    // A reader denying delete access must not strand a new owner and an old icon.
+    let reader = File::options()
+        .read(true)
+        .share_mode(1)
+        .open(shortcut.icon())
+        .unwrap();
+    assert!(shortcut.sync(&desktop).is_err());
+    drop(reader);
+    assert_eq!(fs::read(shortcut.icon()).unwrap(), icon);
+    shortcut.sync(&desktop).unwrap();
+    assert_eq!(fs::read(shortcut.icon()).unwrap(), updated);
+    assert_eq!(fs::read(&shortcut.link).unwrap(), original);
+    fs::write(shortcut.icon(), b"custom icon").unwrap();
+    assert!(shortcut.sync(&desktop).is_err());
+    assert_eq!(fs::read(shortcut.icon()).unwrap(), b"custom icon");
+    fs::write(shortcut.icon(), updated).unwrap();
     fs::write(&shortcut.link, b"user edit").unwrap();
+    assert!(shortcut.sync(&desktop).is_err());
     assert!(shortcut.remove().is_err());
     assert_eq!(fs::read(&shortcut.link).unwrap(), b"user edit");
     fs::write(&shortcut.link, original).unwrap();
+    fs::remove_file(shortcut.icon()).unwrap();
+    shortcut.sync(&desktop).unwrap();
+    assert_eq!(fs::read(shortcut.icon()).unwrap(), updated);
     fs::remove_file(shortcut.icon()).unwrap();
     assert!(shortcut.remove().unwrap());
     assert!(!shortcut.link.exists() && !shortcut.cache.exists());

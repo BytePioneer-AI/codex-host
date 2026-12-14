@@ -9,6 +9,9 @@ use std::process::Command;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+#[cfg(target_os = "windows")]
+use codexhost_platform::WindowsTaskbarShortcut;
+
 use crate::installation_layout::is_source_checkout_build;
 #[cfg(target_os = "macos")]
 use crate::{NPM_LAUNCHER_PATH_ENV, NPM_NODE_PATH_ENV};
@@ -16,7 +19,8 @@ use crate::{NPM_PACKAGE_ROOT_ENV, host_service, startup_record};
 
 pub const USAGE: &str = "codexhost shortcut install|remove|status [--json]\n  \
     codexhost shortcut install|remove --windows-taskbar\n\
-    Optional WindowsDirect icon for the Windows installer. Shares the unpackaged ChatGPT taskbar group.";
+    Windows automatically syncs the ChatGPT taskbar shortcut on Desktop launch.\n\
+    Use install to repair it or remove to delete it until the next launch.";
 
 const PROMPT_FILE: &str = "shortcut-prompt-v1.json";
 const PROMPT_VERSION: u8 = 1;
@@ -230,23 +234,35 @@ pub fn maybe_prompt_on_first_run() {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn windows_taskbar_shortcut() -> Result<WindowsTaskbarShortcut, Box<dyn Error>> {
+    Ok(WindowsTaskbarShortcut::new(
+        &windows_start_menu_dir()?,
+        &env::current_exe()?,
+    )?)
+}
+
+#[cfg(target_os = "windows")]
+pub fn sync_windows_taskbar(desktop: &Path) -> Result<(), Box<dyn Error>> {
+    windows_taskbar_shortcut()?.sync(desktop)?;
+    Ok(())
+}
+
 pub fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
     #[cfg(target_os = "windows")]
     if let [action, flag] = arguments
         && flag == "--windows-taskbar"
         && matches!(action.as_str(), "install" | "remove")
     {
-        let shortcut = codexhost_platform::WindowsTaskbarShortcut::new(
-            &windows_start_menu_dir()?,
-            &env::current_exe()?.with_file_name("codexhost-start.exe"),
-        )?;
         if action == "install" {
-            shortcut.install()?;
+            sync_windows_taskbar(
+                &codexhost_platform::discover_codex_desktop()?.desktop_executable,
+            )?;
             println!(
                 "Installed ChatGPT (codexhost). Windows may also use this entry for other unpackaged ChatGPT windows."
             );
-        } else if shortcut.remove()? {
-            println!("Removed the ChatGPT (codexhost) taskbar shortcut.");
+        } else if windows_taskbar_shortcut()?.remove()? {
+            println!("Removed ChatGPT (codexhost) until the next Desktop launch.");
         }
         return Ok(());
     }

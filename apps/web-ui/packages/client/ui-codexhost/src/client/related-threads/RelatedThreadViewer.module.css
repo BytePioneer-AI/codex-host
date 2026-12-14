@@ -196,8 +196,22 @@
   text-align: center;
 }
 
-.switcherTrigger {
+.switcherSlot {
   flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+}
+
+.switcherSlot > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.switcherTrigger {
+  flex: 0 1 auto;
+  max-width: 100%;
   min-width: 0;
   display: inline-flex;
   align-items: center;
@@ -277,6 +291,48 @@
   font-size: 12px;
   line-height: 16px;
   flex: none;
+}
+
+.interactionTray {
+  flex: none;
+  max-height: min(44vh, 340px);
+  overflow-y: auto;
+  padding: 8px 12px 2px;
+  background: var(--dsw-alias-bg-base);
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.interactionCard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 13px;
+  border: 1px solid
+    color-mix(in srgb, var(--dsw-alias-state-warn-primary) 34%, var(--dsw-alias-border-l2));
+  background: var(--dsw-alias-bg-layer-1);
+  box-shadow: var(--dsw-elevation-panel);
+  min-width: 0;
+}
+
+.interactionHeader {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.interactionWarnIcon {
+  flex: none;
+  color: var(--dsw-alias-state-warn-primary);
+}
+
+.interactionTitle {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  color: var(--dsw-alias-state-warn-primary);
 }
 
 /* ==================== List View ==================== */
@@ -534,7 +590,8 @@
 
 .detailMeta {
   flex: 0 1 auto;
-  max-width: 50%;
+  min-width: 0;
+  max-width: 36%;
   font-size: 12px;
   line-height: 16px;
   font-weight: 430;
@@ -636,6 +693,12 @@
 .noticeDismiss:hover {
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
+}
+
+@media (max-width: 480px) {
+  .detailMeta {
+    display: none;
+  }
 }
 
 @media (pointer: coarse) {

@@ -18,7 +18,10 @@ import type { HostClientUpdate } from "@codexhost/desktop-control";
 import type { ChHostClient } from "../src/ch-host-client.ts";
 import type { ChThread, ChTurn } from "../src/ch-thread-view.ts";
 import { RelatedThreadsService } from "../src/related-threads.ts";
-import { composeSideChatPrompt } from "../src/related-threads-side-chat.ts";
+import {
+  buildParentSideChatContext,
+  composeSideChatPrompt,
+} from "../src/related-threads-side-chat.ts";
 import {
   RpcError,
   RpcRegistry,
@@ -90,7 +93,11 @@ async function waitUntil(check: () => boolean, timeoutMs = 2_000): Promise<void>
   }
 }
 
-function createInteractiveMockHost(options?: { externalForkUnsupported?: boolean }) {
+function createInteractiveMockHost(options?: {
+  externalForkUnsupported?: boolean;
+  rejectInjectItems?: boolean;
+  rejectModelSelect?: boolean;
+}) {
   const threads = new Map<string, MockThread>();
   const requests: Array<{ method: string; params: Record<string, unknown> }> = [];
   const listeners = new Set<(event: HostClientUpdate) => void>();
@@ -235,13 +242,28 @@ function createInteractiveMockHost(options?: { externalForkUnsupported?: boolean
       }
 
       if (method === "codexhost/thread/model/select") {
+        if (options?.rejectModelSelect) {
+          throw new RpcError("host/rejected", "Model selection failed after fork");
+        }
         const row = threads.get(String(params.threadId));
         const model = params.model as { id?: string } | undefined;
         if (row && model?.id) row.model = model.id;
         return {} as T;
       }
 
-      if (method === "codexhost/thread/thinking/select" || method === "thread/inject_items") {
+      if (method === "thread/delete") {
+        threads.delete(String(params.threadId));
+        return {} as T;
+      }
+
+      if (method === "thread/inject_items") {
+        if (options?.rejectInjectItems) {
+          throw new RpcError("host/rejected", "Method not found", { hostCode: -32601 });
+        }
+        return {} as T;
+      }
+
+      if (method === "codexhost/thread/thinking/select") {
         return {} as T;
       }
 
@@ -594,6 +616,213 @@ it("strictly rejects sending or interrupting subagents, wrong parents, ordinary 
       ),
       false,
     );
+  } finally {
+    service.close();
+  }
+});
+
+it("does not report contextMode 'summary' when thread/inject_items fails", async () => {
+  const mock = createInteractiveMockHost({ rejectInjectItems: true });
+  mock.add("parent-codex", {
+    owner: "codex",
+    turns: [
+      {
+        id: "t-1",
+        status: "completed",
+        items: [
+          { id: "u-1", type: "userMessage", content: [{ type: "text", text: "Fix issue" }] },
+          { id: "a-1", type: "agentMessage", text: "Done." },
+        ],
+      },
+    ],
+  });
+
+  const rpc = new RpcRegistry();
+  const streams = new CapturingStreams();
+  const service = new RelatedThreadsService({ host: mock.host, debounceMs: 5 });
+  service.register(rpc, streams);
+
+  try {
+    const created = await callRpc<RelatedSideChatCreateResponse>(
+      rpc,
+      RELATED_THREADS_SIDE_CHAT_CREATE_METHOD,
+      {
+        hostId: "local",
+        parentId: "parent-codex",
+        harnessId: "claude",
+        model: "claude-haiku",
+      },
+    );
+    assert.equal(created.contextMode, "empty");
+    assert.match(created.fallbackNotice ?? "", /context injection failed/i);
+  } finally {
+    service.close();
+  }
+});
+
+it("buildParentSideChatContext selects only completed newest turns within char budget in chronological order", async () => {
+  const mock = createInteractiveMockHost();
+  const longText = "A".repeat(880);
+  const parent = mock.add("parent-ctx", {
+    owner: "codex",
+    turns: [
+      {
+        id: "turn-oldest",
+        status: "completed",
+        items: [
+          {
+            id: "u-1",
+            type: "userMessage",
+            content: [{ type: "text", text: `oldest ${longText}` }],
+          },
+        ],
+      },
+      {
+        id: "turn-mid-1",
+        status: "completed",
+        items: [
+          {
+            id: "u-2",
+            type: "userMessage",
+            content: [{ type: "text", text: `mid-1 ${longText}` }],
+          },
+          { id: "a-2", type: "agentMessage", text: `ans-1 ${longText}` },
+        ],
+      },
+      {
+        id: "turn-mid-2",
+        status: "completed",
+        items: [
+          {
+            id: "u-3",
+            type: "userMessage",
+            content: [{ type: "text", text: `mid-2 ${longText}` }],
+          },
+          { id: "a-3", type: "agentMessage", text: `ans-2 ${longText}` },
+        ],
+      },
+      {
+        id: "turn-newest-completed",
+        status: "completed",
+        items: [
+          {
+            id: "u-4",
+            type: "userMessage",
+            content: [{ type: "text", text: `newest ${longText}` }],
+          },
+          { id: "a-4", type: "agentMessage", text: `ans-4 ${longText}` },
+        ],
+      },
+      {
+        id: "turn-in-progress",
+        status: "inProgress",
+        items: [
+          { id: "u-5", type: "userMessage", content: [{ type: "text", text: "IN_PROGRESS_SKIP" }] },
+        ],
+      },
+    ],
+  });
+
+  const result = await buildParentSideChatContext(mock.host, parent, { owner: "codex" });
+  assert.doesNotMatch(result.text, /IN_PROGRESS_SKIP/u);
+  assert.match(result.text, /newest /u);
+  assert.doesNotMatch(result.text, /oldest /u);
+  const mid1Pos = result.text.indexOf("mid-1 ");
+  const newestPos = result.text.indexOf("newest ");
+  assert.ok(mid1Pos > 0 && newestPos > mid1Pos);
+});
+
+it("rejects interrupting an archived Side Chat and cleans up failed post-fork model selection without fallback", async () => {
+  const mock = createInteractiveMockHost({ rejectModelSelect: true });
+  mock.add("parent-ext", { owner: "external", harnessId: "pi" });
+  mock.add("archived-side", {
+    owner: "codex",
+    attachedToThreadId: "parent-ext",
+    archived: true,
+    status: { type: "active" },
+  });
+
+  const rpc = new RpcRegistry();
+  const streams = new CapturingStreams();
+  const service = new RelatedThreadsService({ host: mock.host, debounceMs: 5 });
+  service.register(rpc, streams);
+
+  try {
+    await assert.rejects(
+      () =>
+        callRpc(rpc, RELATED_THREADS_SIDE_CHAT_INTERRUPT_METHOD, {
+          hostId: "local",
+          parentId: "parent-ext",
+          childId: "archived-side",
+        }),
+      (error: unknown) => error instanceof RpcError && error.code === "related-thread/archived",
+    );
+
+    await assert.rejects(
+      () =>
+        callRpc(rpc, RELATED_THREADS_SIDE_CHAT_CREATE_METHOD, {
+          hostId: "local",
+          parentId: "parent-ext",
+          harnessId: "pi",
+          model: "pi-fast",
+        }),
+      (error: unknown) =>
+        error instanceof RpcError && /Model selection failed after fork/.test(error.message),
+    );
+    assert.equal(
+      mock.requests.some((entry) => entry.method === "thread/start"),
+      false,
+    );
+    assert.equal(
+      mock.requests.some((entry) => entry.method === "thread/delete"),
+      true,
+    );
+  } finally {
+    service.close();
+  }
+});
+
+it("reconciles pending interactions for active followed Side Chats and interaction events", async () => {
+  const mock = createInteractiveMockHost();
+  mock.add("parent-1", { owner: "codex" });
+  mock.add("side-active", {
+    owner: "codex",
+    attachedToThreadId: "parent-1",
+    status: { type: "active" },
+  });
+  const reconciled: string[] = [];
+
+  const rpc = new RpcRegistry();
+  const streams = new CapturingStreams();
+  const service = new RelatedThreadsService({
+    host: mock.host,
+    debounceMs: 5,
+    reconcileInteractions: (threadId) => reconciled.push(threadId),
+  });
+  service.register(rpc, streams);
+
+  try {
+    const follow = makeSink();
+    const followHandler = streams.handlers.get(RELATED_THREADS_FOLLOW_METHOD)!;
+    await followHandler(
+      {
+        hostId: "local",
+        parentId: "parent-1",
+        childId: "side-active",
+        kind: "sidechat",
+      },
+      follow.sink,
+    );
+    await waitUntil(() => reconciled.includes("side-active"));
+
+    reconciled.length = 0;
+    mock.emit({
+      type: "changed",
+      threadId: "side-active",
+      method: "item/commandExecution/requestApproval",
+    });
+    await waitUntil(() => reconciled.includes("side-active"));
+    follow.close();
   } finally {
     service.close();
   }

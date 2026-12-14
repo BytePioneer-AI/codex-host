@@ -10485,6 +10485,14 @@ export class AppServerHost {
     let cwd = params.cwd;
     let projectlessWorkspace: StoredThreadRecordV1["projectlessWorkspace"] =
       group?.projectlessWorkspace;
+    if (
+      params.attachedToThreadId !== undefined &&
+      (params.projectlessWorkspace !== undefined || projectlessWorkspace !== undefined)
+    ) {
+      this.#routeObservationTracker.rejectCreate(request.id);
+      await write(rpcError(request, -32602, "Invalid attachedToThreadId option"));
+      return;
+    }
     if (params.projectlessWorkspace !== undefined) {
       const choice = clientProjectlessWorkspaceSchema.safeParse(params.projectlessWorkspace);
       if (!choice.success || cwd !== undefined || params.ephemeral === true) {

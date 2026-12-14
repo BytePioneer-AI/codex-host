@@ -160,6 +160,13 @@
   border: 0;
   background: var(--dsw-specific-sidebar-fill);
   box-shadow: inset 0 0 0 0.5px var(--dsw-alias-border-l2);
+  transition: box-shadow 150ms ease;
+}
+
+.quoteEditor:focus-within {
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--dsw-alias-state-business-primary) 68%, transparent),
+    0 0 0 3px color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
 }
 
 .quoteTextarea {
@@ -510,6 +517,12 @@
   .quoteActionBtn,
   .pasteSuggestionButton {
     min-height: 44px;
+  }
+
+  .quoteChip {
+    min-height: 44px;
+    height: auto;
+    padding-inline: 10px 4px;
   }
 
   .sendButton,

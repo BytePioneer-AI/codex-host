@@ -2352,6 +2352,11 @@ export class ChSessions {
     this.drafts.delete(id);
   }
 
+  /** Reconcile pending approvals/questions for a hidden attached Side Chat without opening a history view. */
+  reconcileSideChatInteractions(threadId: string): void {
+    void this.reconcileBackgroundInteractions(threadId);
+  }
+
   /** Reconcile pending interactions for an unwatched Thread via a bounded snapshot without creating a history view. */
   private reconcileBackgroundInteractions(threadId: string): Promise<void> {
     if (this.closed || !this.hostOnline || !this.host.realtime || !this.interactions) {

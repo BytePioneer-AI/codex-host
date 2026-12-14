@@ -297,13 +297,38 @@ export class RelatedThreadsStore {
       this.sideChatNotices.set(response.childId, response.fallbackNotice);
     }
     const entry = this.entryForCatalog(response.parentId, "sidechat");
-    const existing = entry.snapshot.items.filter((item) => item.childId !== response.childId);
+    const epochChanged =
+      (entry.proof.epoch !== undefined && entry.proof.epoch !== response.epoch) ||
+      (entry.snapshot.epoch !== null && entry.snapshot.epoch !== response.epoch);
+    // Cancel any pre-creation catalog read so a stale response cannot wipe out the new item.
+    if (entry.abort) {
+      entry.abort.abort();
+      delete entry.abort;
+    }
+    entry.requestToken += 1;
+    entry.inFlightHead = false;
+    entry.pendingHeadRefresh = false;
+    entry.stale = false;
+    if (epochChanged) {
+      this.invalidateCatalogProof(entry, response.parentId, "sidechat");
+      entry.proof = { epoch: response.epoch };
+    } else if (entry.proof.invalidated) {
+      entry.proof = { epoch: response.epoch };
+    } else {
+      entry.proof.epoch = response.epoch;
+    }
+    const existing = epochChanged
+      ? []
+      : entry.snapshot.items.filter((item) => item.childId !== response.childId);
     entry.snapshot = {
       ...entry.snapshot,
+      headRevision: entry.snapshot.headRevision + (epochChanged ? 1 : 0),
       status: "ready",
       epoch: response.epoch,
       items: [response.summary, ...existing],
+      ...(epochChanged ? { nextCursor: null, loadingMore: false, error: undefined } : {}),
     };
+    this.rememberSummary(response.summary, response.epoch, entry.proof);
     this.emitCatalog(entry);
     this.refreshCatalogCoalesced(response.parentId, "sidechat");
     return response;
@@ -314,16 +339,36 @@ export class RelatedThreadsStore {
     signal?: AbortSignal,
   ): Promise<RelatedSideChatSendResponse> {
     const sendFn = this.transport.sendSideChat ?? sendSideChatMessage;
-    const response = await sendFn(request, signal);
     const target: RelatedThreadTarget = {
       hostId: request.hostId,
       parentId: request.parentId,
       childId: request.childId,
       kind: "sidechat",
     };
-    const viewer = this.viewers.get(relatedThreadAddress(target));
+    const address = relatedThreadAddress(target);
+    const viewerBefore = this.viewers.get(address);
+    const revisionBefore = viewerBefore?.snapshotRevision;
+    const response = await sendFn(request, signal);
+    const viewer = this.viewers.get(address);
     if (viewer && !viewer.disposed) {
-      if (viewer.snapshot.summary && viewer.snapshot.summary.status !== "running") {
+      const turnAlreadyTerminal =
+        response.turnId !== undefined &&
+        viewer.snapshot.turns.some(
+          (turn) =>
+            turn.id === response.turnId &&
+            turn.status !== "inProgress" &&
+            turn.status !== "running",
+        );
+      const samePreSendRevision =
+        viewerBefore === undefined
+          ? viewer.snapshotRevision === 0
+          : viewer === viewerBefore && viewer.snapshotRevision === revisionBefore;
+      if (
+        samePreSendRevision &&
+        !turnAlreadyTerminal &&
+        viewer.snapshot.summary &&
+        viewer.snapshot.summary.status !== "running"
+      ) {
         viewer.snapshot = {
           ...viewer.snapshot,
           summary: { ...viewer.snapshot.summary, status: "running" },
@@ -648,7 +693,10 @@ export class RelatedThreadsStore {
       ) {
         throw new Error("Related catalog response does not match its requested scope.");
       }
-      if (entry.proof.epoch !== undefined && entry.proof.epoch !== response.epoch) {
+      const epochChanged =
+        (entry.proof.epoch !== undefined && entry.proof.epoch !== response.epoch) ||
+        (entry.snapshot.epoch !== null && entry.snapshot.epoch !== response.epoch);
+      if (epochChanged) {
         this.invalidateCatalogProof(entry, parentId, kind);
         if (append) return this.fetchCatalogPage(parentId, kind, null, false);
       }

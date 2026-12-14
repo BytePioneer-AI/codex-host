@@ -27,6 +27,8 @@ import type { RELATED_THREADS_LOCALE_NS } from "./related-threads-locales.ts";
 import css from "./SideChatComposer.module.css";
 
 export const INHERIT_MODEL_ID = "__inherit__";
+export const SIDE_CHAT_MAX_TEXT_CHARS = 64_000;
+export const SIDE_CHAT_MAX_QUOTE_CHARS = 16_000;
 const MODEL_ID_SEPARATOR = "\0";
 const PASTE_QUOTE_MIN_CHARS = 160;
 const PASTE_QUOTE_MIN_LINES = 2;
@@ -48,6 +50,7 @@ export interface SideChatComposerProps {
   readonly running: boolean;
   readonly submitting: boolean;
   readonly disabled?: boolean;
+  readonly parentHarnessId?: string;
   readonly lockedHarnessId?: string;
   readonly currentModelLabel?: string | null;
   readonly errorMessage?: string | null;
@@ -106,9 +109,25 @@ export function decodeModelOptionId(
   };
 }
 
+export function filterSelectableModelGroups(input: {
+  readonly groups: readonly SideChatModelGroup[];
+  readonly mode: "create" | "reply";
+  readonly parentHarnessId?: string;
+  readonly lockedHarnessId?: string;
+}): readonly SideChatModelGroup[] {
+  if (input.mode === "reply" && input.lockedHarnessId) {
+    return input.groups.filter((group) => group.id === input.lockedHarnessId);
+  }
+  if (input.mode === "create" && input.parentHarnessId && input.parentHarnessId !== "codex") {
+    return input.groups.filter((group) => group.id !== "codex");
+  }
+  return input.groups;
+}
+
 export function buildModelMenuEntries(input: {
   readonly groups: readonly SideChatModelGroup[];
   readonly mode: "create" | "reply";
+  readonly parentHarnessId?: string;
   readonly lockedHarnessId?: string;
   readonly search: string;
   readonly inheritLabel: string;
@@ -124,10 +143,12 @@ export function buildModelMenuEntries(input: {
     });
   }
 
-  const visibleGroups =
-    input.mode === "reply" && input.lockedHarnessId
-      ? input.groups.filter((group) => group.id === input.lockedHarnessId)
-      : input.groups;
+  const visibleGroups = filterSelectableModelGroups({
+    groups: input.groups,
+    mode: input.mode,
+    ...(input.parentHarnessId ? { parentHarnessId: input.parentHarnessId } : {}),
+    ...(input.lockedHarnessId ? { lockedHarnessId: input.lockedHarnessId } : {}),
+  });
 
   for (const group of visibleGroups) {
     const matched = group.models.filter((model) => {
@@ -220,6 +241,7 @@ export function SideChatComposer({
   running,
   submitting,
   disabled = false,
+  parentHarnessId,
   lockedHarnessId,
   currentModelLabel,
   errorMessage,
@@ -240,6 +262,7 @@ export function SideChatComposer({
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [selectedModel, setSelectedModel] = useState<SideChatModelChoice | null>(null);
   const [interrupting, setInterrupting] = useState(false);
+  const [validationError, setValidationError] = useState<string | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const compositionRef = useRef<ReturnType<typeof observeComposition> | null>(null);
@@ -254,10 +277,10 @@ export function SideChatComposer({
     };
   }, []);
 
-  // Reset explicit model override when switching to a different locked harness.
+  // Reset explicit model override when switching to a different locked harness or parent engine.
   useEffect(() => {
     setSelectedModel(null);
-  }, [lockedHarnessId, mode]);
+  }, [lockedHarnessId, mode, parentHarnessId]);
 
   // Auto-grow the textarea smoothly within bounded height.
   useLayoutEffect(() => {
@@ -282,9 +305,20 @@ export function SideChatComposer({
       });
   }, [catalog, catalogLoading, loadCatalog]);
 
+  const visibleGroups = useMemo(
+    () =>
+      filterSelectableModelGroups({
+        groups: catalog?.groups ?? [],
+        mode,
+        ...(parentHarnessId ? { parentHarnessId } : {}),
+        ...(lockedHarnessId ? { lockedHarnessId } : {}),
+      }),
+    [catalog, lockedHarnessId, mode, parentHarnessId],
+  );
+
   const totalModels = useMemo(
-    () => (catalog?.groups ?? []).reduce((sum, group) => sum + group.models.length, 0),
-    [catalog],
+    () => visibleGroups.reduce((sum, group) => sum + group.models.length, 0),
+    [visibleGroups],
   );
 
   const menuEntries = useMemo(
@@ -292,17 +326,18 @@ export function SideChatComposer({
       buildModelMenuEntries({
         groups: catalog?.groups ?? [],
         mode,
+        ...(parentHarnessId ? { parentHarnessId } : {}),
         ...(lockedHarnessId ? { lockedHarnessId } : {}),
         search: modelSearch,
         inheritLabel: t("sidechat.composer.modelInherit"),
         sameHarnessHint: t("sidechat.composer.modelSameHarnessOnly"),
       }),
-    [catalog, lockedHarnessId, mode, modelSearch, t],
+    [catalog, lockedHarnessId, mode, modelSearch, parentHarnessId, t],
   );
 
   const modelOptionLookup = useMemo(() => {
     const map = new Map<string, SideChatModelChoice>();
-    for (const group of catalog?.groups ?? []) {
+    for (const group of visibleGroups) {
       for (const model of group.models) {
         map.set(encodeModelOptionId(group.id, model.id), {
           harnessId: group.id,
@@ -312,7 +347,7 @@ export function SideChatComposer({
       }
     }
     return map;
-  }, [catalog]);
+  }, [visibleGroups]);
 
   const selectedMenuId = selectedModel
     ? encodeModelOptionId(selectedModel.harnessId, selectedModel.model)
@@ -331,8 +366,22 @@ export function SideChatComposer({
 
   const handleSubmit = useCallback(async () => {
     if (!canSend) return;
+    const trimmedText = text.trim();
+    if (trimmedText.length > SIDE_CHAT_MAX_TEXT_CHARS) {
+      setValidationError(
+        t("sidechat.composer.textTooLong", { max: SIDE_CHAT_MAX_TEXT_CHARS.toLocaleString() }),
+      );
+      return;
+    }
+    if (quotes.some((quote) => quote.text.trim().length > SIDE_CHAT_MAX_QUOTE_CHARS)) {
+      setValidationError(
+        t("sidechat.composer.quoteTooLong", { max: SIDE_CHAT_MAX_QUOTE_CHARS.toLocaleString() }),
+      );
+      return;
+    }
+    setValidationError(null);
     const payload: SideChatComposerSubmitPayload = {
-      text: text.trim(),
+      text: trimmedText,
       quotes,
       selection: selectedModel,
     };
@@ -343,8 +392,9 @@ export function SideChatComposer({
       setPastedSnippet(null);
       setQuoteEditorOpen(false);
       setQuoteDraft("");
+      setValidationError(null);
     }
-  }, [canSend, onSubmit, quotes, selectedModel, text]);
+  }, [canSend, onSubmit, quotes, selectedModel, t, text]);
 
   const handleInterruptClick = useCallback(async () => {
     if (!onInterrupt || interrupting) return;
@@ -373,6 +423,13 @@ export function SideChatComposer({
 
   const convertPastedToQuote = () => {
     if (!pastedSnippet) return;
+    if (pastedSnippet.length > SIDE_CHAT_MAX_QUOTE_CHARS) {
+      setValidationError(
+        t("sidechat.composer.quoteTooLong", { max: SIDE_CHAT_MAX_QUOTE_CHARS.toLocaleString() }),
+      );
+      return;
+    }
+    setValidationError(null);
     setQuotes((prev) => [...prev.slice(-11), { text: pastedSnippet }]);
     setText((prev) => {
       const idx = prev.lastIndexOf(pastedSnippet);
@@ -386,27 +443,48 @@ export function SideChatComposer({
   const attachQuoteDraft = () => {
     const trimmed = quoteDraft.trim();
     if (!trimmed) return;
+    if (trimmed.length > SIDE_CHAT_MAX_QUOTE_CHARS) {
+      setValidationError(
+        t("sidechat.composer.quoteTooLong", { max: SIDE_CHAT_MAX_QUOTE_CHARS.toLocaleString() }),
+      );
+      return;
+    }
+    setValidationError(null);
     setQuotes((prev) => [...prev.slice(-11), { text: trimmed }]);
     setQuoteDraft("");
     setQuoteEditorOpen(false);
     textareaRef.current?.focus();
   };
 
+  const displayedError = errorMessage ?? validationError;
+
   return (
     <div className={css.composerRoot} data-side-chat-composer={mode}>
-      {errorMessage ? (
+      {displayedError ? (
         <div className={css.errorBanner} role="alert" data-side-chat-error="">
-          <span className={css.errorText}>{errorMessage}</span>
-          {onDismissError ? (
+          <span className={css.errorText}>{displayedError}</span>
+          {errorMessage && onDismissError ? (
             <button
               type="button"
               className={css.errorDismiss}
               aria-label={t("sidechat.composer.dismissError")}
-              onClick={onDismissError}
+              onClick={() => {
+                setValidationError(null);
+                onDismissError();
+              }}
             >
               <CloseIcon />
             </button>
-          ) : null}
+          ) : (
+            <button
+              type="button"
+              className={css.errorDismiss}
+              aria-label={t("sidechat.composer.dismissError")}
+              onClick={() => setValidationError(null)}
+            >
+              <CloseIcon />
+            </button>
+          )}
         </div>
       ) : null}
 
@@ -457,11 +535,24 @@ export function SideChatComposer({
           <textarea
             className={css.quoteTextarea}
             value={quoteDraft}
-            onChange={(event) => setQuoteDraft(event.target.value)}
+            onChange={(event) => {
+              setQuoteDraft(event.target.value);
+              if (validationError) setValidationError(null);
+            }}
             placeholder={t("sidechat.composer.quotePlaceholder")}
             aria-label={t("sidechat.composer.quoteLabel")}
             rows={3}
             onKeyDown={(event) => {
+              const guarded = compositionRef.current?.guards(event.nativeEvent) ?? false;
+              const native = event.nativeEvent;
+              if (
+                guarded ||
+                native.isComposing ||
+                event.keyCode === 229 ||
+                native.keyCode === 229
+              ) {
+                return;
+              }
               if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
                 event.preventDefault();
                 attachQuoteDraft();
@@ -503,6 +594,7 @@ export function SideChatComposer({
           onChange={(event) => {
             const next = event.target.value;
             setText(next);
+            if (validationError) setValidationError(null);
             if (pastedSnippet && !next.includes(pastedSnippet)) {
               setPastedSnippet(null);
             }

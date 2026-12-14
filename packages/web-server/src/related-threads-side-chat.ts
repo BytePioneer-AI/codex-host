@@ -104,43 +104,49 @@ export async function buildParentSideChatContext(
   parentThread: ChThread,
   parentOwner: ThreadOwnership,
 ): Promise<{ text: string; turnCount: number }> {
-  let turns: ChTurn[] = [];
+  let completedTurnsDesc: ChTurn[] = [];
   try {
     if (parentOwner.owner === "codex" && parentThread.historyMode === "legacy") {
       const full = await host.request<{ thread?: ChThread }>("thread/read", {
         threadId: parentThread.id,
         includeTurns: true,
       });
-      turns = (full.thread?.turns ?? []).slice(-MAX_SUMMARY_TURNS);
+      completedTurnsDesc = (full.thread?.turns ?? [])
+        .filter((turn) => turn.status === "completed")
+        .slice(-MAX_SUMMARY_TURNS)
+        .reverse();
     } else {
       const page = await host.request<{ data?: ChTurn[] }>("thread/turns/list", {
         threadId: parentThread.id,
         cursor: null,
-        limit: MAX_SUMMARY_TURNS,
+        limit: MAX_SUMMARY_TURNS * 2,
         sortDirection: "desc",
         itemsView: "full",
       });
-      turns = [...(page.data ?? [])].reverse();
+      completedTurnsDesc = (page.data ?? [])
+        .filter((turn) => turn.status === "completed")
+        .slice(0, MAX_SUMMARY_TURNS);
     }
   } catch {
-    turns = [];
+    completedTurnsDesc = [];
   }
 
-  const sections: string[] = [];
+  const sectionsNewestFirst: string[] = [];
   let totalChars = 0;
   let includedTurns = 0;
-  for (const turn of turns) {
+  for (const turn of completedTurnsDesc) {
     const excerpt = extractTurnExcerpt(turn);
     if (!excerpt.user && !excerpt.assistant) continue;
     const lines: string[] = [];
     if (excerpt.user) lines.push(`User: ${excerpt.user}`);
     if (excerpt.assistant) lines.push(`Assistant: ${excerpt.assistant}`);
     const block = lines.join("\n");
-    if (totalChars + block.length > MAX_SUMMARY_CHARS && sections.length > 0) break;
-    sections.push(block);
+    if (totalChars + block.length > MAX_SUMMARY_CHARS && sectionsNewestFirst.length > 0) break;
+    sectionsNewestFirst.push(block);
     totalChars += block.length;
     includedTurns += 1;
   }
+  const sections = sectionsNewestFirst.reverse();
 
   const headerLines = [
     "<side_chat_context>",
@@ -191,7 +197,7 @@ async function injectSideChatContext(
   host: ChHostClient,
   threadId: string,
   text: string,
-): Promise<void> {
+): Promise<boolean> {
   try {
     await host.request("thread/inject_items", {
       threadId,
@@ -203,8 +209,11 @@ async function injectSideChatContext(
         },
       ],
     });
+    return true;
   } catch {
-    // Non-fatal: older Hosts or Harnesses without inject_items still allow Side Chat replies.
+    // Non-fatal: older Hosts or Harnesses without inject_items still allow Side Chat replies,
+    // but callers must reflect the uninjected state instead of claiming summary mode.
+    return false;
   }
 }
 
@@ -273,17 +282,23 @@ async function startAttachedExternalSideChat(input: {
       "Current Host does not support attaching a cross-Harness Side Chat.",
     );
   }
-  await injectSideChatContext(host, childId, summary.text);
+  const injected = await injectSideChatContext(host, childId, summary.text);
   const title = nonEmptyString(input.title);
   if (title) {
     await host
       .request("thread/name/set", { threadId: childId, name: title })
       .catch(() => undefined);
   }
+  const hasSummary = injected && summary.turnCount > 0;
+  const fallbackNotice = !injected
+    ? summary.turnCount > 0
+      ? "Started an attached Side Chat without main-thread context because context injection failed."
+      : `${input.fallbackNotice} Side Chat boundary injection failed; replies stay isolated by thread.`
+    : input.fallbackNotice;
   return {
     childId,
-    contextMode: summary.turnCount > 0 ? "summary" : "empty",
-    fallbackNotice: input.fallbackNotice,
+    contextMode: hasSummary ? "summary" : "empty",
+    fallbackNotice,
   };
 }
 
@@ -326,39 +341,31 @@ export async function createAttachedSideChat(input: {
           "Codex did not confirm a distinct Side Chat Thread.",
         );
       }
-      await injectSideChatContext(host, childId, SIDE_CHAT_BOUNDARY_NOTE);
+      const injected = await injectSideChatContext(host, childId, SIDE_CHAT_BOUNDARY_NOTE);
       if (title) {
         await host
           .request("thread/name/set", { threadId: childId, name: title })
           .catch(() => undefined);
       }
-      return { childId, contextMode: "fork" };
+      return {
+        childId,
+        contextMode: "fork",
+        ...(!injected
+          ? {
+              fallbackNotice:
+                "Side Chat forked main-thread history, but boundary context injection failed.",
+            }
+          : {}),
+      };
     }
 
+    let forked: { thread?: ChThread };
     try {
-      const forked = await host.request<{ thread?: ChThread }>("thread/fork", {
+      forked = await host.request<{ thread?: ChThread }>("thread/fork", {
         threadId: parentThread.id,
         attachToSource: true,
         excludeTurns: true,
       });
-      const child = forked?.thread;
-      const childId = nonEmptyString(child?.id);
-      if (!child || !childId || childId === parentThread.id) {
-        throw new RpcError(
-          "related-thread/create-failed",
-          "Host did not confirm a distinct Side Chat Thread.",
-        );
-      }
-      if (modelRef || reasoningEffort) {
-        await applySideChatModelSelection(host, childId, modelRef, reasoningEffort);
-      }
-      await injectSideChatContext(host, childId, SIDE_CHAT_BOUNDARY_NOTE);
-      if (title) {
-        await host
-          .request("thread/name/set", { threadId: childId, name: title })
-          .catch(() => undefined);
-      }
-      return { childId, contextMode: "fork" };
     } catch (error) {
       if (!isForkUnsupportedFallbackError(error)) throw error;
       return startAttachedExternalSideChat({
@@ -373,6 +380,54 @@ export async function createAttachedSideChat(input: {
           "Native fork is unavailable for this session; started an attached Side Chat with a recent context summary.",
       });
     }
+
+    const child = forked?.thread;
+    const childId = nonEmptyString(child?.id);
+    if (!child || !childId || childId === parentThread.id) {
+      throw new RpcError(
+        "related-thread/create-failed",
+        "Host did not confirm a distinct Side Chat Thread.",
+      );
+    }
+    if (modelRef || reasoningEffort) {
+      try {
+        await applySideChatModelSelection(host, childId, modelRef, reasoningEffort);
+      } catch (error) {
+        let deleted = false;
+        try {
+          await host.request("thread/delete", { threadId: childId });
+          deleted = true;
+        } catch {
+          deleted = false;
+        }
+        if (deleted) {
+          throw error;
+        }
+        throw new RpcError(
+          "related-thread/create-failed",
+          `Side Chat model configuration failed after fork: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+          { childId },
+        );
+      }
+    }
+    const injected = await injectSideChatContext(host, childId, SIDE_CHAT_BOUNDARY_NOTE);
+    if (title) {
+      await host
+        .request("thread/name/set", { threadId: childId, name: title })
+        .catch(() => undefined);
+    }
+    return {
+      childId,
+      contextMode: "fork",
+      ...(!injected
+        ? {
+            fallbackNotice:
+              "Side Chat forked main-thread history, but boundary context injection failed.",
+          }
+        : {}),
+    };
   }
 
   if (targetHarnessId === "codex") {
@@ -446,6 +501,12 @@ export async function interruptAttachedSideChat(input: {
   harnessId: string;
 }): Promise<void> {
   const { host, parentId, thread, owner, harnessId } = input;
+  if (thread.archived === true) {
+    throw new RpcError(
+      "related-thread/archived",
+      "Archived Side Chats are read-only and cannot be interrupted.",
+    );
+  }
   const page = await readSafeRelatedHistoryPage({
     host,
     thread,

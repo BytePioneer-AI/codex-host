@@ -615,6 +615,7 @@ const relatedThreads = new RelatedThreadsService({
   harnessName: (harnessId) => sessions.harnessDisplayName(harnessId),
   isHostOnline: () => sessions.isHostOnline(),
   webImages: images,
+  reconcileInteractions: (threadId) => sessions.reconcileSideChatInteractions(threadId),
 });
 relatedThreads.register(rpc, streams);
 const stopWatchSets = registerWatchSets(rpc, chHost, relatedThreads, events);

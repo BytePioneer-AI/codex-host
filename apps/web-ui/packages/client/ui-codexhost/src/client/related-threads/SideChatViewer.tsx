@@ -10,19 +10,34 @@ import clsx from "clsx";
 import type { RelatedThreadSummary, RelatedThreadTarget } from "@codexhost/shared-contracts";
 import {
   IconChevronDownOutlineRegular,
+  IconWarningOutlineRegular,
   Menu,
+  type ApprovalCardLabels,
   type MenuEntry,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
+import type {} from "@deepseek-ai/dsh-client-ui-session/client";
+import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { PropsLocale, PropsRenderSlots, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-chat/client";
+import {
+  isPendingApprovalLike,
+  isPendingQuestionLike,
+  PendingInteractionBody,
+  pendingInteractionKind,
+  type PendingInteractionBodyLabels,
+} from "../shared/PendingInteractionBody.tsx";
 import {
   isTerminalRelatedUnavailable,
   RelatedThreadTranscriptBody,
 } from "./RelatedThreadTranscriptBody.tsx";
 import { SideChatComposer, type SideChatComposerSubmitPayload } from "./SideChatComposer.tsx";
 import { SideChatBranchIcon } from "./SideChatIcon.tsx";
-import { parseRelatedThreadAddress, SIDE_CHAT_TAB_KIND } from "./related-threads-address.ts";
+import {
+  parseRelatedThreadAddress,
+  relatedThreadAddress,
+  SIDE_CHAT_TAB_KIND,
+} from "./related-threads-address.ts";
 import { RELATED_THREADS_LOCALE_NS, relatedEffortLabel } from "./related-threads-locales.ts";
 import { isEligibleLocalParent, type RelatedThreadsStore } from "./related-threads-store.ts";
 import {
@@ -341,53 +356,75 @@ function SideChatListView({
   );
 }
 
+interface PendingCreatedSideChat {
+  readonly childId: string;
+  readonly harnessId: string;
+  readonly model?: string | null;
+}
+
 function NewSideChatView({
   sessionId,
+  parentHarnessId,
   hasHistory,
   store,
+  onCreatingChange,
   onBack,
   onSelect,
   t,
 }: {
   readonly sessionId: string;
+  readonly parentHarnessId?: string;
   readonly hasHistory: boolean;
   readonly store: RelatedThreadsStore;
+  readonly onCreatingChange: (active: boolean) => void;
   readonly onBack: () => void;
   readonly onSelect: (target: RelatedThreadTarget) => void;
   readonly t: SideChatViewerProps["t"];
 }): ReactNode {
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [pendingCreated, setPendingCreated] = useState<PendingCreatedSideChat | null>(null);
 
   const handleSubmit = useCallback(
     async (payload: SideChatComposerSubmitPayload): Promise<boolean> => {
       setSubmitting(true);
       setErrorMessage(null);
-      let createdChildId: string | undefined;
+      onCreatingChange(true);
+      let activeCreated = pendingCreated;
       try {
-        const created = await store.createSideChat({
-          hostId: "local",
-          parentId: sessionId,
-          ...(payload.selection
-            ? {
-                harnessId: payload.selection.harnessId,
-                model: payload.selection.model,
-              }
-            : {}),
-        });
-        createdChildId = created.childId;
+        if (!activeCreated) {
+          const created = await store.createSideChat({
+            hostId: "local",
+            parentId: sessionId,
+            ...(payload.selection
+              ? {
+                  harnessId: payload.selection.harnessId,
+                  model: payload.selection.model,
+                }
+              : {}),
+          });
+          activeCreated = {
+            childId: created.childId,
+            harnessId: created.summary.harnessId,
+            model: created.summary.model ?? null,
+          };
+          setPendingCreated(activeCreated);
+        }
         await store.sendSideChatMessage({
           hostId: "local",
           parentId: sessionId,
-          childId: created.childId,
+          childId: activeCreated.childId,
           text: payload.text,
           ...(payload.quotes.length > 0 ? { quotes: [...payload.quotes] } : {}),
+          ...(pendingCreated && payload.selection ? { model: payload.selection.model } : {}),
           requestId: randomUUID(),
         });
+        setPendingCreated(null);
+        onCreatingChange(false);
         onSelect({
           hostId: "local",
           parentId: sessionId,
-          childId: created.childId,
+          childId: activeCreated.childId,
           kind: "sidechat",
         });
         return true;
@@ -395,18 +432,11 @@ function NewSideChatView({
         const message =
           error instanceof Error && error.message
             ? error.message
-            : createdChildId
+            : activeCreated
               ? t("sidechat.composer.sendError")
               : t("sidechat.composer.createError");
-        if (createdChildId) {
-          store.showNotice(message);
-          onSelect({
-            hostId: "local",
-            parentId: sessionId,
-            childId: createdChildId,
-            kind: "sidechat",
-          });
-          return false;
+        if (!activeCreated) {
+          onCreatingChange(false);
         }
         setErrorMessage(message);
         return false;
@@ -414,7 +444,7 @@ function NewSideChatView({
         setSubmitting(false);
       }
     },
-    [onSelect, sessionId, store, t],
+    [onCreatingChange, onSelect, pendingCreated, sessionId, store, t],
   );
 
   return (
@@ -441,7 +471,11 @@ function NewSideChatView({
             titleText={t("sidechat.newTitle")}
             store={store}
             onSelect={onSelect}
-            onNewSideChat={() => {}}
+            onNewSideChat={() => {
+              setPendingCreated(null);
+              setErrorMessage(null);
+              onCreatingChange(false);
+            }}
             t={t}
           />
         </div>
@@ -462,9 +496,12 @@ function NewSideChatView({
       </div>
 
       <SideChatComposer
-        mode="create"
+        mode={pendingCreated ? "reply" : "create"}
         running={false}
         submitting={submitting}
+        {...(parentHarnessId ? { parentHarnessId } : {})}
+        {...(pendingCreated ? { lockedHarnessId: pendingCreated.harnessId } : {})}
+        currentModelLabel={pendingCreated?.model ?? null}
         errorMessage={errorMessage}
         onDismissError={() => setErrorMessage(null)}
         onSubmit={handleSubmit}
@@ -474,9 +511,88 @@ function NewSideChatView({
   );
 }
 
+function SideChatInteractionTray({
+  childId,
+  pending,
+  t,
+}: {
+  readonly childId: string;
+  readonly pending: unknown;
+  readonly t: SideChatViewerProps["t"];
+}): ReactNode {
+  const approvalLabels = useMemo<ApprovalCardLabels>(
+    () => ({
+      detailAria: t("sidechat.interaction.detailAria"),
+      expand: t("sidechat.interaction.expand"),
+      collapse: t("sidechat.interaction.collapse"),
+      moreOptions: t("sidechat.interaction.moreOptions"),
+      categoryTerminal: t("sidechat.interaction.categoryTerminal"),
+      categoryFiles: t("sidechat.interaction.categoryFiles"),
+      categoryPermission: t("sidechat.interaction.categoryPermission"),
+    }),
+    [t],
+  );
+  const bodyLabels = useMemo<PendingInteractionBodyLabels>(
+    () => ({
+      approvalLabels,
+      allowOnce: t("sidechat.interaction.allowOnce"),
+      reject: t("sidechat.interaction.reject"),
+      submitAnswer: t("sidechat.interaction.submitAnswer"),
+      dismiss: t("sidechat.interaction.dismiss"),
+      skip: t("sidechat.interaction.skip"),
+      skipped: t("sidechat.interaction.skipped"),
+      otherPlaceholder: t("sidechat.interaction.otherPlaceholder"),
+      answerIncomplete: t("sidechat.interaction.answerIncomplete"),
+      answerFailed: (message) => t("sidechat.interaction.answerFailed", { message }),
+      approvalFallback: (tool) => t("sidechat.interaction.approvalFallback", { tool }),
+    }),
+    [approvalLabels, t],
+  );
+
+  if (!isPendingQuestionLike(pending) && !isPendingApprovalLike(pending)) {
+    return null;
+  }
+
+  const kind = pendingInteractionKind(pending) ?? "question";
+  const cardKey =
+    typeof pending.key === "string" && pending.key.length > 0 ? pending.key : `${childId}:${kind}`;
+  const titleKey =
+    kind === "approval"
+      ? "sidechat.interaction.approvalTitle"
+      : kind === "plan-review"
+        ? "sidechat.interaction.planTitle"
+        : "sidechat.interaction.questionTitle";
+
+  return (
+    <section
+      className={css.interactionTray}
+      aria-label={t("sidechat.interaction.trayAria")}
+      data-side-chat-interaction-tray=""
+    >
+      <div
+        className={css.interactionCard}
+        data-side-chat-interaction-card={childId}
+        data-side-chat-interaction-kind={kind}
+      >
+        <div className={css.interactionHeader}>
+          <IconWarningOutlineRegular size={14} className={css.interactionWarnIcon} />
+          <span className={css.interactionTitle}>{t(titleKey)}</span>
+        </div>
+        <PendingInteractionBody
+          key={cardKey}
+          pending={pending}
+          cardKey={cardKey}
+          labels={bodyLabels}
+        />
+      </div>
+    </section>
+  );
+}
+
 function SideChatDetailView({
   target,
   store,
+  useSessionStatus,
   renderSlot,
   onBack,
   onSelect,
@@ -485,6 +601,7 @@ function SideChatDetailView({
 }: {
   readonly target: RelatedThreadTarget;
   readonly store: RelatedThreadsStore;
+  readonly useSessionStatus: SideChatViewerProps["useSessionStatus"];
   readonly renderSlot: SideChatViewerProps["renderSlot"];
   readonly onBack: () => void;
   readonly onSelect: (target: RelatedThreadTarget) => void;
@@ -513,6 +630,9 @@ function SideChatDetailView({
     getSnapshot,
   );
 
+  const pendingInteraction = useSessionStatus(
+    (map) => map.get(target.childId as SessionId)?.pendingInteraction,
+  );
   const summary = snapshot.summary;
   const status = summary?.status ?? "unknown";
   const titleText = summary?.title ?? target.childId;
@@ -522,6 +642,8 @@ function SideChatDetailView({
   );
   const metaText = metaParts.join(" · ");
   const isTerminalUnavailable = isTerminalRelatedUnavailable(snapshot);
+  const isComposerDisabled =
+    isTerminalUnavailable && snapshot.bodyUnavailableReason !== "cold-read-unsupported";
 
   const handleSideChatSend = useCallback(
     async (payload: SideChatComposerSubmitPayload): Promise<boolean> => {
@@ -585,15 +707,17 @@ function SideChatDetailView({
             <SideChatBranchIcon size={15} />
           </span>
         </span>
-        <SideChatHeaderSwitcher
-          parentId={target.parentId}
-          activeChildId={target.childId}
-          titleText={titleText}
-          store={store}
-          onSelect={onSelect}
-          onNewSideChat={onNewSideChat}
-          t={t}
-        />
+        <div className={css.switcherSlot}>
+          <SideChatHeaderSwitcher
+            parentId={target.parentId}
+            activeChildId={target.childId}
+            titleText={titleText}
+            store={store}
+            onSelect={onSelect}
+            onNewSideChat={onNewSideChat}
+            t={t}
+          />
+        </div>
         {metaText ? (
           <span className={css.detailMeta} title={metaText}>
             {metaText}
@@ -649,19 +773,22 @@ function SideChatDetailView({
           <span className={css.boundaryText}>{t("sidechat.archivedNotice")}</span>
         </div>
       ) : (
-        <SideChatComposer
-          mode="reply"
-          running={status === "running"}
-          submitting={submitting}
-          disabled={isTerminalUnavailable}
-          {...(summary?.harnessId ? { lockedHarnessId: summary.harnessId } : {})}
-          currentModelLabel={summary?.model ?? null}
-          errorMessage={composerError}
-          onDismissError={() => setComposerError(null)}
-          onSubmit={handleSideChatSend}
-          onInterrupt={handleSideChatInterrupt}
-          t={t}
-        />
+        <>
+          <SideChatInteractionTray childId={target.childId} pending={pendingInteraction} t={t} />
+          <SideChatComposer
+            mode="reply"
+            running={status === "running"}
+            submitting={submitting}
+            disabled={isComposerDisabled}
+            {...(summary?.harnessId ? { lockedHarnessId: summary.harnessId } : {})}
+            currentModelLabel={summary?.model ?? null}
+            errorMessage={composerError}
+            onDismissError={() => setComposerError(null)}
+            onSubmit={handleSideChatSend}
+            onInterrupt={handleSideChatInterrupt}
+            t={t}
+          />
+        </>
       )}
     </>
   );
@@ -670,12 +797,15 @@ function SideChatDetailView({
 export function SideChatViewer({
   sessionId,
   useTabInfo,
+  useProjection,
+  useSessionStatus,
   renderSlot,
   store,
   getLocale,
   t,
 }: SideChatViewerProps): ReactNode {
   const { tab } = useTabInfo();
+  const parentHarnessId = useProjection("harnessIdentity")?.id;
   const navParams = tab.navigation.params;
   const navState = useMemo(
     () => resolveSideChatNavState(tab.contentId, navParams),
@@ -683,6 +813,12 @@ export function SideChatViewer({
   );
 
   const eligible = isEligibleLocalParent(sessionId);
+  const [creatingSessionId, setCreatingSessionId] = useState<string | null>(null);
+  useEffect(() => {
+    if (creatingSessionId !== null && creatingSessionId !== sessionId) {
+      setCreatingSessionId(null);
+    }
+  }, [creatingSessionId, sessionId]);
   const sidechats = useSyncExternalStore(
     useCallback(
       (listener) => (eligible ? store.subscribeCatalog(sessionId, "sidechat", listener) : () => {}),
@@ -721,8 +857,10 @@ export function SideChatViewer({
   }, [eligible, navState.mode, pinnedAuto, sessionId, sidechats.items]);
 
   const navigate = useCallback(
-    (params: SideChatPanelNavParams) =>
-      tab.actions.openTab(SIDE_CHAT_TAB_KIND, { replaceTab: true, params }),
+    (params: SideChatPanelNavParams) => {
+      setCreatingSessionId(null);
+      tab.actions.openTab(SIDE_CHAT_TAB_KIND, { replaceTab: true, params });
+    },
     [tab.actions],
   );
 
@@ -742,7 +880,7 @@ export function SideChatViewer({
           : null
       : null;
 
-  const activeTarget = explicitTarget ?? autoTarget;
+  const activeTarget = explicitTarget ?? (creatingSessionId === sessionId ? null : autoTarget);
   const hasHistory = sidechats.items.length > 0;
   const isInitialLoading =
     !activeTarget &&
@@ -774,8 +912,10 @@ export function SideChatViewer({
         <div className={css.emptyState}>{t("list.unsupported")}</div>
       ) : activeTarget ? (
         <SideChatDetailView
+          key={relatedThreadAddress(activeTarget)}
           target={activeTarget}
           store={store}
+          useSessionStatus={useSessionStatus}
           renderSlot={renderSlot}
           onBack={() => navigate({ mode: "list" })}
           onSelect={(target) => navigate({ mode: "detail", target })}
@@ -812,9 +952,12 @@ export function SideChatViewer({
         />
       ) : (
         <NewSideChatView
+          key={sessionId}
           sessionId={sessionId}
+          {...(parentHarnessId ? { parentHarnessId } : {})}
           hasHistory={hasHistory}
           store={store}
+          onCreatingChange={(active) => setCreatingSessionId(active ? sessionId : null)}
           onBack={() => navigate({ mode: "list" })}
           onSelect={(target) => navigate({ mode: "detail", target })}
           t={t}

@@ -10,6 +10,7 @@ import {
   buildModelMenuEntries,
   decodeModelOptionId,
   encodeModelOptionId,
+  filterSelectableModelGroups,
   INHERIT_MODEL_ID,
   shouldOfferPasteAsQuote,
   shouldSubmitOnEnter,
@@ -108,6 +109,28 @@ describe("SideChatComposer keyboard & quote helpers", () => {
       harnessId: "claude",
       model: "claude-haiku",
     });
+
+    const externalFiltered = filterSelectableModelGroups({
+      groups,
+      mode: "create",
+      parentHarnessId: "claude",
+    });
+    expect(externalFiltered.map((group) => group.id)).toEqual(["claude"]);
+
+    const externalMenuIds = buildModelMenuEntries({
+      groups,
+      mode: "create",
+      parentHarnessId: "claude",
+      search: "",
+      inheritLabel: "Follow main model",
+      sameHarnessHint: "Current engine only",
+    })
+      .filter((entry) => !("type" in entry))
+      .map((entry) => entry.id);
+    expect(externalMenuIds).toEqual([
+      INHERIT_MODEL_ID,
+      encodeModelOptionId("claude", "claude-haiku"),
+    ]);
   });
 });
 
@@ -224,6 +247,211 @@ describe("RelatedThreadsStore interactive Side Chat actions", () => {
     expect(interruptSideChat).toHaveBeenCalledTimes(1);
 
     unsubscribe();
+    store.dispose();
+  });
+
+  it("prevents in-flight catalog reads from dropping a newly created Side Chat and resets catalog on epoch change", async () => {
+    const oldItem: RelatedThreadSummary = {
+      hostId: "local",
+      parentId: "parent-1",
+      childId: "side-old",
+      kind: "sidechat",
+      title: "Old",
+      harnessId: "codex",
+      harnessName: "Codex",
+      status: "idle",
+      updatedAt: 1_765_100_000_000,
+    };
+    const newItem: RelatedThreadSummary = {
+      hostId: "local",
+      parentId: "parent-1",
+      childId: "side-new",
+      kind: "sidechat",
+      title: "New",
+      harnessId: "codex",
+      harnessName: "Codex",
+      status: "idle",
+      updatedAt: 1_765_200_000_000,
+    };
+
+    let resolveInflightList!: (res: {
+      hostId: string;
+      parentId: string;
+      kind: "sidechat";
+      epoch: string | null;
+      items: RelatedThreadSummary[];
+      nextCursor: string | null;
+    }) => void;
+    let listCallCount = 0;
+    const list = vi.fn(
+      () =>
+        new Promise<{
+          hostId: string;
+          parentId: string;
+          kind: "sidechat";
+          epoch: string | null;
+          items: RelatedThreadSummary[];
+          nextCursor: string | null;
+        }>((resolve) => {
+          listCallCount += 1;
+          if (listCallCount === 1) {
+            resolveInflightList = resolve;
+          } else {
+            resolve({
+              hostId: "local",
+              parentId: "parent-1",
+              kind: "sidechat",
+              epoch: "epoch-1",
+              items: [newItem, oldItem],
+              nextCursor: null,
+            });
+          }
+        }),
+    );
+
+    const store = new RelatedThreadsStore({
+      list,
+      read: vi.fn(),
+      follow: () => () => {},
+      createSideChat: vi.fn(async () => ({
+        hostId: "local",
+        parentId: "parent-1",
+        childId: "side-new",
+        kind: "sidechat" as const,
+        epoch: "epoch-1",
+        summary: newItem,
+        contextMode: "fork" as const,
+      })),
+    });
+
+    store.ensureLoaded("parent-1", "sidechat");
+    const created = await store.createSideChat({ hostId: "local", parentId: "parent-1" });
+    expect(created.childId).toBe("side-new");
+    resolveInflightList({
+      hostId: "local",
+      parentId: "parent-1",
+      kind: "sidechat",
+      epoch: "epoch-1",
+      items: [oldItem],
+      nextCursor: null,
+    });
+    await Promise.resolve();
+    expect(store.getCatalogSnapshot("parent-1", "sidechat").items.map((i) => i.childId)).toEqual([
+      "side-new",
+      "side-old",
+    ]);
+
+    const epoch2Item: RelatedThreadSummary = { ...newItem, childId: "side-epoch-2" };
+    const store2 = new RelatedThreadsStore({
+      list: vi.fn(async () => ({
+        hostId: "local",
+        parentId: "parent-1",
+        kind: "sidechat" as const,
+        epoch: "epoch-2",
+        items: [epoch2Item],
+        nextCursor: null,
+      })),
+      read: vi.fn(),
+      follow: () => () => {},
+      createSideChat: vi.fn(async () => ({
+        hostId: "local",
+        parentId: "parent-1",
+        childId: "side-epoch-2",
+        kind: "sidechat" as const,
+        epoch: "epoch-2",
+        summary: epoch2Item,
+        contextMode: "fork" as const,
+      })),
+    });
+    await store2.refreshCatalog("parent-1", "sidechat");
+    const createdEpoch2 = await store2.createSideChat({ hostId: "local", parentId: "parent-1" });
+    expect(createdEpoch2.epoch).toBe("epoch-2");
+    expect(store2.getCatalogSnapshot("parent-1", "sidechat").items.map((i) => i.childId)).toEqual([
+      "side-epoch-2",
+    ]);
+
+    store.dispose();
+    store2.dispose();
+  });
+
+  it("does not overwrite a finished viewer snapshot back to running when sendSideChat resolves late", async () => {
+    const target: RelatedThreadTarget = {
+      hostId: "local",
+      parentId: "parent-1",
+      childId: "side-1",
+      kind: "sidechat",
+    };
+    const completedSummary: RelatedThreadSummary = {
+      ...target,
+      title: "Fast reply",
+      harnessId: "codex",
+      harnessName: "Codex",
+      status: "completed",
+      updatedAt: 1_765_200_000_000,
+    };
+    let pushFrame!: (frame: RelatedThreadFollowFrame) => void;
+    let resolveSend!: (res: {
+      hostId: string;
+      parentId: string;
+      childId: string;
+      turnId: string;
+      accepted: true;
+    }) => void;
+
+    const store = new RelatedThreadsStore({
+      list: vi.fn(),
+      read: vi.fn(),
+      follow: (_req, callbacks) => {
+        pushFrame = callbacks.onFrame;
+        return () => {};
+      },
+      sendSideChat: vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveSend = resolve;
+          }),
+      ),
+    });
+
+    const unsub = store.subscribeViewer(target, () => {});
+    pushFrame({
+      type: "snapshot",
+      epoch: "epoch-1",
+      summary: { ...completedSummary, status: "idle" },
+      turns: [],
+      nextCursor: null,
+      hasOlder: false,
+      liveSupported: true,
+    });
+
+    const sendPromise = store.sendSideChatMessage({
+      hostId: "local",
+      parentId: "parent-1",
+      childId: "side-1",
+      text: "Quick question",
+    });
+
+    pushFrame({
+      type: "snapshot",
+      epoch: "epoch-1",
+      summary: completedSummary,
+      turns: [{ id: "turn-fast", status: "completed", items: [] }],
+      nextCursor: null,
+      hasOlder: false,
+      liveSupported: true,
+    });
+
+    resolveSend({
+      hostId: "local",
+      parentId: "parent-1",
+      childId: "side-1",
+      turnId: "turn-fast",
+      accepted: true,
+    });
+    await sendPromise;
+
+    expect(store.getViewerSnapshot(target).summary?.status).toBe("completed");
+    unsub();
     store.dispose();
   });
 });

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type {
@@ -720,6 +720,42 @@ describe("External Side Chats", () => {
       expect(attachedIds).toContain(sideChatId);
     } finally {
       await stopFixture(fixture);
+    }
+  });
+
+  it("rejects attachedToThreadId + projectlessWorkspace before allocating a directory", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "side-chat-projectless-"));
+    const fixture = createFixture({ environment: { HOME: home, USERPROFILE: home } });
+    try {
+      const parentId = await startExternalThread(fixture, "codexhost/pi-native", 1, {
+        historyMode: "paginated",
+      });
+      const rootDir = path.join(home, "Documents", "Codex");
+      const beforeEntries = (() => {
+        try {
+          return readdirSync(rootDir);
+        } catch {
+          return [];
+        }
+      })();
+      const rejected = await call(fixture, 2, "thread/start", {
+        model: "codexhost/pi-native",
+        historyMode: "paginated",
+        attachedToThreadId: parentId,
+        projectlessWorkspace: { prompt: "should not allocate" },
+      });
+      expect(rejected.error).toMatchObject({ code: -32602 });
+      const afterEntries = (() => {
+        try {
+          return readdirSync(rootDir);
+        } catch {
+          return [];
+        }
+      })();
+      expect(afterEntries).toEqual(beforeEntries);
+    } finally {
+      await stopFixture(fixture);
+      rmSync(home, { recursive: true, force: true });
     }
   });
 });

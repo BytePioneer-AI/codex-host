@@ -47,6 +47,7 @@ import { threadRecencyMs } from "./ch-thread-time.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
 import type { ChThread } from "./ch-thread-view.ts";
 import { isRecord, nonEmptyString } from "./collab-tool-normalize.ts";
+import { isInteractionChange } from "./ch-realtime.ts";
 import { imagePath, type NativeImageSource } from "./native-user-input.ts";
 import { PEER_IMAGE_SECURITY_HEADERS } from "./peer-image-http.ts";
 import {
@@ -226,6 +227,7 @@ export interface RelatedThreadsServiceOptions {
   readonly isHostOnline?: () => boolean;
   readonly webImages?: Pick<WebImages, "idForPath">;
   readonly readLocalImage?: (filePath: string, options?: ReadImageFileOptions) => Promise<Buffer>;
+  readonly reconcileInteractions?: (threadId: string) => void;
   readonly maxInflightImageBytes?: number;
   readonly debounceMs?: number;
   readonly followRetryMs?: number;
@@ -267,6 +269,7 @@ export class RelatedThreadsService {
     filePath: string,
     options?: ReadImageFileOptions,
   ) => Promise<Buffer>;
+  private readonly reconcileInteractions?: (threadId: string) => void;
   private readonly maxInflightImageBytes: number;
   private readonly debounceMs: number;
   private readonly followRetryMs: number;
@@ -295,6 +298,7 @@ export class RelatedThreadsService {
     this.isHostOnline = options.isHostOnline ?? (() => this.realtimeOnline);
     if (options.webImages) this.webImages = options.webImages;
     this.readLocalImage = options.readLocalImage ?? readImageFileAsync;
+    if (options.reconcileInteractions) this.reconcileInteractions = options.reconcileInteractions;
     this.maxInflightImageBytes = options.maxInflightImageBytes ?? MAX_INFLIGHT_IMAGE_BYTES;
     this.debounceMs = options.debounceMs ?? DEFAULT_DEBOUNCE_MS;
     this.followRetryMs = options.followRetryMs ?? FOLLOW_RETRY_MS;
@@ -1439,6 +1443,10 @@ export class RelatedThreadsService {
       ? watched.liveActive
       : Boolean(this.host.realtime?.followThread && this.realtimeOnline);
 
+    if (kind === "sidechat" && summary.status === "running") {
+      this.reconcileInteractions?.(childId);
+    }
+
     return {
       hostId,
       parentId,
@@ -1885,6 +1893,15 @@ export class RelatedThreadsService {
         watched.followers.clear();
         this.watched.delete(event.threadId);
         return;
+      }
+      if (
+        watched.followers.size > 0 &&
+        [...watched.followers].some((follower) => follower.kind === "sidechat") &&
+        (isInteractionChange(event.method) ||
+          event.method === "turn/completed" ||
+          event.method === "thread/status/changed")
+      ) {
+        this.reconcileInteractions?.(event.threadId);
       }
       this.scheduleRefresh(
         event.threadId,

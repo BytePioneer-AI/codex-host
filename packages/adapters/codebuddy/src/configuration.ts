@@ -63,6 +63,7 @@ export function configuration(
   profile: CodeBuddyRuntimeProfile = CODEBUDDY_RUNTIME_PROFILE,
   nativeModels: unknown = [],
   preferredModel?: string,
+  pendingModel?: string,
 ) {
   const options = rows(value);
   const get = (id: string) => options.find((option) => option.id === id) ?? {};
@@ -112,7 +113,8 @@ export function configuration(
   const listedIds = models.map((item) => item.ref.id);
   // A reply can replace the option list while still confirming the validated
   // selection. Keep its exact echo as state, never as a new selectable option.
-  const matchesKnownModel = preferredModel === currentModelRef.id;
+  const matchesKnownModel =
+    preferredModel === currentModelRef.id || pendingModel === currentModelRef.id;
   const supplemental = profile.supplementalModels?.acceptsUnlistedCurrent(
     listedIds,
     matchesKnownModel,

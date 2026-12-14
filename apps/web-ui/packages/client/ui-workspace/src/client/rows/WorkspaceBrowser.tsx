@@ -2602,7 +2602,7 @@ function SearchResults({
     query: string;
     remote: RemoteSearchState;
     resultLimit: number;
-    treeRef: RefObject<HTMLDivElement>;
+    treeRef: RefObject<HTMLDivElement | null>;
   }) {
   const panelActive = usePanelInfo((info) => info.activePanelId !== null);
   const list = useSessions((s) => s);
@@ -3458,7 +3458,7 @@ function WorkspaceBrowserContent({
     (normalizedQuery === "" ||
       (remoteSearch.query === normalizedQuery && remoteSearch.status !== "loading"));
   const scrollRef = useRef<HTMLDivElement>(null);
-  const scrollPositions = useRef<Map<string, number>>();
+  const scrollPositions = useRef<Map<string, number> | undefined>(undefined);
   const scrollState = useRef<{ key: string; node: HTMLDivElement; pending: boolean } | null>(null);
 
   useLayoutEffect(() => {

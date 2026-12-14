@@ -38,7 +38,7 @@ interface AnimatedRowsProps {
   ready: boolean;
   /** Changes that replace the view or reveal hidden rows settle immediately. */
   resetKey: string;
-  scrollRef?: RefObject<HTMLDivElement>;
+  scrollRef?: RefObject<HTMLDivElement | null>;
   onScroll?: UIEventHandler<HTMLDivElement>;
 }
 
@@ -89,7 +89,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
   private glideTarget: HTMLElement | null = null;
   private glideVisible = false;
 
-  private get list(): RefObject<HTMLDivElement> {
+  private get list(): RefObject<HTMLDivElement | null> {
     return this.props.scrollRef ?? this.localList;
   }
 

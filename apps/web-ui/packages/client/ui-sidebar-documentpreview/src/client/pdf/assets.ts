@@ -1,5 +1,5 @@
 /** Build-owned, same-version PDF.js resources; worker is externalized and binary assets load lazily per kind. */
-import pdfWorkerAsset from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import pdfWorkerAsset from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
 
 /**
  * Resolve the standalone PDF.js module Worker asset URL.

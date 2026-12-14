@@ -467,7 +467,7 @@ function PanelChrome({
  * anchored to the frame's right edge and slid off it while collapsed.
  */
 function SidebarPanel(
-  panel: PanelProps & { width: number; panelRef: RefObject<HTMLDivElement> },
+  panel: PanelProps & { width: number; panelRef: RefObject<HTMLDivElement | null> },
 ): ReactNode {
   const {
     sessionId,

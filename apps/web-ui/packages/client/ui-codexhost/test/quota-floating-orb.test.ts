@@ -16,6 +16,10 @@ const api = vi.hoisted(() => ({
 vi.mock("../src/client/api.ts", () => ({ opsStripApi: api }));
 
 import { QuotaFloatingOrb } from "../src/client/QuotaFloatingOrb.tsx";
+import {
+  reloadOpsPreferences,
+  setQuotaOrbAccountHidden,
+} from "../src/client/ops-preferences-store.ts";
 import { setSettingsOpen } from "../src/client/settings-open-store.ts";
 
 const INITIAL_FETCH_DELAY_MS = 2_500;
@@ -228,5 +232,102 @@ describe("QuotaFloatingOrb notification refresh", () => {
       await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
     });
     expect(calls).toEqual([CREDENTIAL_ENABLED, CREDENTIAL_ENABLED]);
+  });
+});
+
+describe("QuotaFloatingOrb hidden-account probing", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  let calls: InspectCall[];
+  let codexCalls: string[];
+
+  const setHiddenHarnessPi = (): void => {
+    setQuotaOrbAccountHidden({ key: "harness:pi:pi", harnessId: "pi", harnessName: "Pi" }, [
+      "harness:pi:pi",
+    ]);
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    setSettingsOpen(false);
+    localStorage.clear();
+    reloadOpsPreferences();
+    calls = [];
+    codexCalls = [];
+    api.inspectHarnessAccount.mockReset();
+    api.inspectCodexAccountUsage.mockReset();
+    api.listCodexAccounts.mockReset();
+    api.listCodexAccounts.mockResolvedValue({ accounts: [] });
+    api.inspectCodexAccountUsage.mockResolvedValue({ account: null, usage: null });
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    setSettingsOpen(false);
+    localStorage.clear();
+    reloadOpsPreferences();
+    container.remove();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  /** Mounts a connected orb; the initial read fires at the initial delay unless skipped. */
+  async function mount(): Promise<void> {
+    api.inspectHarnessAccount.mockImplementation(
+      (_harnessId: string, signal: AbortSignal, refresh?: boolean, allow?: boolean) => {
+        calls.push({ refresh, allowCredentialRefresh: allow });
+        return Promise.resolve(accountResult);
+      },
+    );
+    api.inspectCodexAccountUsage.mockImplementation((accountId: string) => {
+      codexCalls.push(accountId);
+      return Promise.resolve({ account: null, usage: null });
+    });
+    act(() => {
+      root.render(
+        createElement(QuotaFloatingOrb, {
+          connection: {
+            state: { getSnapshot: () => "connected", subscribe: () => () => undefined },
+          },
+          openSection: () => undefined,
+          subscribeHarnessAccountsChanged: () => () => undefined,
+          t: (key: string) => key,
+        } as unknown as ComponentProps<typeof QuotaFloatingOrb>),
+      );
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(INITIAL_FETCH_DELAY_MS);
+    });
+  }
+
+  it("skips a fully hidden harness during passive fetches", async () => {
+    setHiddenHarnessPi();
+    await mount();
+    expect(calls).toEqual([]);
+  });
+
+  it("keeps probing a harness with only some accounts hidden", async () => {
+    setQuotaOrbAccountHidden({ key: "harness:pi:pi", harnessId: "pi", harnessName: "Pi" }, [
+      "harness:pi:pi",
+      "harness:pi:second",
+    ]);
+    await mount();
+    expect(calls).toEqual([CREDENTIAL_ENABLED]);
+  });
+
+  it("skips a hidden Codex account individually during passive fetches", async () => {
+    api.listCodexAccounts.mockResolvedValue({
+      accounts: [{ accountId: "acct-1", email: "one@example.com" }],
+    });
+    setQuotaOrbAccountHidden({
+      key: "codex:acct-1",
+      harnessId: "codex",
+      harnessName: "Codex",
+    });
+    await mount();
+    expect(codexCalls).toEqual([]);
   });
 });

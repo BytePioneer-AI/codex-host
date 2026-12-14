@@ -49,6 +49,7 @@ export interface UserTextReferences {
  * @param references - optional file and skill preview actions; session and command tokens stay labels.
  * @param webLinks - enable HTTP(S) anchors in message bubbles; queue previews stay noninteractive.
  * @param unresolvedLabels - delegation labels from a footer removed before this projection.
+ * @param applicationLinks - consumer-owned bare application URL pattern; targets still require resolution.
  * @returns inline nodes covering the whole text.
  */
 export function projectUserText(
@@ -59,9 +60,16 @@ export function projectUserText(
   references?: UserTextReferences,
   webLinks = false,
   unresolvedLabels: readonly string[] = [],
+  applicationLinks?: RegExp,
 ): ReactNode {
   const sourceText = restoreDelegationMentionCarriers(text);
-  const ranges = planUserTextRanges(sourceText, sessionLabels, slashNames, webLinks);
+  const ranges = planUserTextRanges(
+    sourceText,
+    sessionLabels,
+    slashNames,
+    webLinks,
+    applicationLinks,
+  );
   const targets =
     sourceText === text
       ? unresolvedLabels.map((label) => ({ label }))

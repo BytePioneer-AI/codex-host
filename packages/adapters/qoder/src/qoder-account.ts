@@ -2,6 +2,7 @@ import {
   harnessAccountSnapshotSchema,
   type HarnessAccountSnapshot,
 } from "@codexhost/shared-contracts";
+import type { QoderNativeAuthInfo } from "./qoder-auth.js";
 
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" && !Array.isArray(value)
@@ -9,6 +10,11 @@ const record = (value: unknown): Record<string, unknown> =>
     : {};
 const nonnegative = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value) && value >= 0;
+const nonEmptyString = (value: unknown): string | undefined => {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed ? trimmed : undefined;
+};
 
 function creditAmount(
   used: unknown,
@@ -70,4 +76,26 @@ export function projectQoderAccount(
     },
   });
   return result.success ? result.data : null;
+}
+
+export function extractQoderNativeAuth(
+  usage: unknown,
+  identity: unknown,
+): QoderNativeAuthInfo | null {
+  const data = record(usage);
+  const account = record(identity);
+  const email = nonEmptyString(account.email);
+  const plan = nonEmptyString(account.subscriptionType) ?? nonEmptyString(data.userType);
+  const hasIdentity = Boolean(
+    email ||
+    nonEmptyString(account.userId) ||
+    nonEmptyString(account.name) ||
+    nonEmptyString(account.subscriptionType),
+  );
+  const hasQuota = projectQoderAccount(usage, identity) !== null;
+  if (!hasIdentity && !hasQuota) return null;
+  return {
+    ...(email ? { email } : {}),
+    ...(plan ? { plan } : {}),
+  };
 }

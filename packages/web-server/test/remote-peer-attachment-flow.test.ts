@@ -344,6 +344,7 @@ async function startRealPeerServer(options: MockPeerHarnessOptions) {
   const port = (server.address() as { port: number }).port;
   return {
     origin: `http://127.0.0.1:${port}`,
+    token: options.token,
     threads,
     promptHistory,
     uploadLengths,
@@ -465,7 +466,7 @@ it("executes end-to-end Peer attachment upload, prompt, draft retry, preview, le
       peerId: "modern",
       name: "Modern Peer",
       origin: modernPeer.origin,
-      token: "modern-token",
+      token: modernPeer.token,
       enabled: true,
       createdAt: now,
       updatedAt: now,
@@ -474,7 +475,7 @@ it("executes end-to-end Peer attachment upload, prompt, draft retry, preview, le
       peerId: "legacy",
       name: "Legacy Peer",
       origin: legacyPeer.origin,
-      token: "legacy-token",
+      token: legacyPeer.token,
       enabled: true,
       createdAt: now,
       updatedAt: now,

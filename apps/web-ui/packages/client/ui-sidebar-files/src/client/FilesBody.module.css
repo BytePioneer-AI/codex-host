@@ -289,17 +289,19 @@
   gap: 2px;
 }
 
-.matchRow {
+.row.matchRow {
   flex-direction: column;
   gap: 3px;
   align-items: stretch;
   padding: 6px 10px;
+  text-align: left;
 }
 
 .matchHeader {
   display: flex;
   gap: 6px;
   align-items: center;
+  width: 100%;
   min-width: 0;
 }
 

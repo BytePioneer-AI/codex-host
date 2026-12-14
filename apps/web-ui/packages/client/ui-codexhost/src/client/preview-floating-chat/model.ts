@@ -37,6 +37,7 @@ export interface PreviewQuoteChip {
   readonly startLine?: number | undefined;
   readonly endLine?: number | undefined;
   readonly label: string;
+  readonly fullLocation?: string | undefined;
   readonly preview: string;
 }
 
@@ -223,7 +224,36 @@ export function parsePreviewQuoteDetail(raw: unknown): PreviewQuoteAskDetail | n
   };
 }
 
-/** Format `filePath:Lstart-Lend` (or `filePath:Lstart` / `filePath`) for chip display and prompt headers. */
+/** Extract the trailing file/directory basename from POSIX or Windows paths. */
+export function extractPathBasename(filePath: string): string {
+  const clean = filePath.replaceAll("\\", "/").replace(/\/+$/u, "");
+  const slash = clean.lastIndexOf("/");
+  if (slash < 0) return clean;
+  const tail = clean.slice(slash + 1);
+  return tail.length > 0 ? tail : clean;
+}
+
+/** Format compact chip display text (`AGENTS.md · L5-L14`) without noisy absolute directory prefixes. */
+export function formatQuoteChipLabel(
+  filePath?: string,
+  startLine?: number,
+  endLine?: number,
+): string | undefined {
+  const cleanPath = normalizeFilePath(filePath);
+  const start = normalizePositiveLine(startLine);
+  const end = normalizePositiveLine(endLine);
+  const linePart =
+    start !== undefined && end !== undefined && end !== start
+      ? `L${Math.min(start, end)}-L${Math.max(start, end)}`
+      : start !== undefined
+        ? `L${start}`
+        : undefined;
+  if (cleanPath === undefined) return linePart;
+  const base = extractPathBasename(cleanPath);
+  return linePart !== undefined ? `${base} · ${linePart}` : base;
+}
+
+/** Format `filePath:Lstart-Lend` (or `filePath:Lstart` / `filePath`) for prompt headers and tooltips. */
 export function formatQuoteLocation(
   filePath?: string,
   startLine?: number,
@@ -262,13 +292,18 @@ export function createQuoteChip(
 ): PreviewQuoteChip | null {
   const normalized = parsePreviewQuoteDetail(detail);
   if (normalized === null) return null;
-  const location = formatQuoteLocation(
+  const fullLocation = formatQuoteLocation(
+    normalized.filePath,
+    normalized.startLine,
+    normalized.endLine,
+  );
+  const chipLabel = formatQuoteChipLabel(
     normalized.filePath,
     normalized.startLine,
     normalized.endLine,
   );
   const preview = compactSingleLine(normalized.text, MAX_SNIPPET_PREVIEW_CHARS);
-  const label = location ?? (preview || fallbackLabel);
+  const label = chipLabel ?? (preview || fallbackLabel);
   return {
     id,
     text: normalized.text,
@@ -276,6 +311,7 @@ export function createQuoteChip(
     ...(normalized.startLine !== undefined ? { startLine: normalized.startLine } : {}),
     ...(normalized.endLine !== undefined ? { endLine: normalized.endLine } : {}),
     label,
+    ...(fullLocation !== undefined ? { fullLocation } : {}),
     preview,
   };
 }

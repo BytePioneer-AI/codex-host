@@ -10,8 +10,10 @@ import {
   appendQuoteChip,
   createQuoteChip,
   extractCompactSessionFeed,
+  extractPathBasename,
   formatComposedPrompt,
   formatModDotHint,
+  formatQuoteChipLabel,
   formatQuoteLocation,
   isModDotShortcut,
   isPreviewFloatingChatEligible,
@@ -208,7 +210,7 @@ describe("preview-floating-chat quote chips and prompt formatting", () => {
     });
   });
 
-  it("formats quote locations cleanly for ranges, single lines, file-only, and line-only", () => {
+  it("formats quote locations cleanly and displays basename-only chip labels without absolute path noise", () => {
     expect(formatQuoteLocation("src/app.ts", 10, 22)).toBe("src/app.ts:L10-L22");
     expect(formatQuoteLocation("src/app.ts", 10, 10)).toBe("src/app.ts:L10");
     expect(formatQuoteLocation("src/app.ts", 10)).toBe("src/app.ts:L10");
@@ -216,6 +218,28 @@ describe("preview-floating-chat quote chips and prompt formatting", () => {
     expect(formatQuoteLocation(undefined, 4, 8)).toBe("L4-L8");
     expect(formatQuoteLocation(undefined, 4)).toBe("L4");
     expect(formatQuoteLocation(undefined)).toBeUndefined();
+
+    expect(extractPathBasename("/Users/dev/project/AGENTS.md")).toBe("AGENTS.md");
+    expect(extractPathBasename("C:\\repo\\src\\index.ts")).toBe("index.ts");
+    expect(formatQuoteChipLabel("/Users/dev/project/AGENTS.md", 5, 14)).toBe("AGENTS.md · L5-L14");
+    expect(formatQuoteChipLabel("/Users/dev/project/AGENTS.md", 5, 5)).toBe("AGENTS.md · L5");
+    expect(formatQuoteChipLabel("/Users/dev/project/AGENTS.md")).toBe("AGENTS.md");
+    expect(formatQuoteChipLabel(undefined, 5, 14)).toBe("L5-L14");
+
+    const absChip = createQuoteChip(
+      {
+        text: "const ok = true;",
+        filePath: "/Users/dev/project/AGENTS.md",
+        startLine: 5,
+        endLine: 14,
+      },
+      "abs-1",
+    )!;
+    expect(absChip.label).toBe("AGENTS.md · L5-L14");
+    expect(absChip.fullLocation).toBe("/Users/dev/project/AGENTS.md:L5-L14");
+    expect(formatComposedPrompt([absChip], "Check this")).toContain(
+      "Reference `/Users/dev/project/AGENTS.md:L5-L14`:",
+    );
   });
 
   it("appends, deduplicates, caps, and removes quote chips", () => {
@@ -231,7 +255,7 @@ describe("preview-floating-chat quote chips and prompt formatting", () => {
 
     let list = appendQuoteChip([], q1);
     expect(list).toHaveLength(1);
-    expect(list[0]?.label).toBe("a.ts:L1-L2");
+    expect(list[0]?.label).toBe("a.ts · L1-L2");
 
     list = appendQuoteChip(list, q1Dup);
     expect(list).toHaveLength(1);

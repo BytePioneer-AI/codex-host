@@ -604,10 +604,16 @@ export function PreviewFloatingChat({
         aria-label={t("region.label")}
         data-preview-floating-chat={mode}
       >
-        {mode === "expanded" && (
+        {mode === "expanded" ? (
           <div className={css.drawer} data-preview-floating-chat-drawer>
             <div className={css.drawerHeader}>
-              <div className={css.drawerTitleGroup}>
+              <button
+                type="button"
+                className={css.drawerTitleButton}
+                aria-expanded="true"
+                aria-label={t("capsule.collapse")}
+                onClick={handleCollapse}
+              >
                 <span className={css.statusDot} data-status={status} aria-hidden="true" />
                 <span className={css.drawerTitle} title={sessionTitle}>
                   {sessionTitle}
@@ -615,7 +621,7 @@ export function PreviewFloatingChat({
                 <span className={css.drawerStatusPill} data-status={status}>
                   {statusText}
                 </span>
-              </div>
+              </button>
               <div className={css.drawerHeaderActions}>
                 <Tooltip label={t("capsule.collapse")} side="top" portal>
                   <button
@@ -691,115 +697,119 @@ export function PreviewFloatingChat({
                 ) && <div className={css.errorBubble}>{feed.lastErrorMessage}</div>}
             </div>
 
-            {uiState.quotes.length > 0 && (
-              <div className={css.quoteStrip} data-preview-floating-chat-quotes>
-                {uiState.quotes.map((chip) => (
-                  <span key={chip.id} className={css.quoteChip} title={chip.preview || chip.label}>
-                    <IconCodeOutlineRegular size={12} className={css.quoteChipIcon} />
-                    <span className={css.quoteChipLabel}>{chip.label}</span>
-                    <button
-                      type="button"
-                      className={css.quoteChipRemove}
-                      aria-label={t("quote.remove", { label: chip.label })}
-                      onClick={() => handleRemoveQuote(chip.id)}
-                    >
-                      <IconCloseOutlineRegular size={10} />
-                    </button>
-                  </span>
-                ))}
-              </div>
-            )}
-
             <div className={css.composerArea}>
+              {uiState.quotes.length > 0 && (
+                <div className={css.quoteStrip} data-preview-floating-chat-quotes>
+                  {uiState.quotes.map((chip) => {
+                    const chipTooltip = chip.fullLocation
+                      ? chip.preview
+                        ? `${chip.fullLocation}\n${chip.preview}`
+                        : chip.fullLocation
+                      : chip.preview || chip.label;
+                    return (
+                      <span key={chip.id} className={css.quoteChip} title={chipTooltip}>
+                        <IconCodeOutlineRegular size={12} className={css.quoteChipIcon} />
+                        <span className={css.quoteChipLabel}>{chip.label}</span>
+                        <button
+                          type="button"
+                          className={css.quoteChipRemove}
+                          aria-label={t("quote.remove", { label: chip.label })}
+                          onClick={() => handleRemoveQuote(chip.id)}
+                        >
+                          <IconCloseOutlineRegular size={10} />
+                        </button>
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
               {composerError !== null && (
                 <div className={css.composerError} role="alert">
                   {composerError}
                 </div>
               )}
-              <div className={css.composerRow}>
-                <textarea
-                  ref={textareaRef}
-                  rows={1}
-                  className={css.textarea}
-                  value={draft}
-                  placeholder={t("composer.placeholder")}
-                  aria-label={t("composer.inputLabel")}
-                  onChange={(event) => setDraft(event.target.value)}
-                  onKeyDown={handleTextareaKeyDown}
-                  onCompositionStart={() => imeGuard.onCompositionStart()}
-                  onCompositionEnd={() => imeGuard.onCompositionEnd()}
-                  onBlur={() => imeGuard.onBlur()}
-                />
-                <div className={css.composerActions}>
-                  {running && (
-                    <Tooltip label={t("composer.stop")} side="top" portal>
-                      <button
-                        type="button"
-                        className={css.stopButton}
-                        aria-label={t("composer.stop")}
-                        disabled={stopping}
-                        onClick={() => void handleStop()}
-                      >
-                        <IconStopFillRegular size={12} />
-                      </button>
-                    </Tooltip>
-                  )}
-                  {(!running || composedPreviewText.length > 0) && (
-                    <Tooltip label={t("composer.send")} side="top" portal>
-                      <button
-                        type="button"
-                        className={css.sendButton}
-                        aria-label={t("composer.send")}
-                        disabled={!canSend}
-                        onClick={() => void handleSend()}
-                      >
-                        <IconPaperPlaneOutlineRegular size={14} />
-                      </button>
-                    </Tooltip>
-                  )}
+              <div className={css.composerCard}>
+                <div className={css.composerRow}>
+                  <textarea
+                    ref={textareaRef}
+                    rows={1}
+                    className={css.textarea}
+                    value={draft}
+                    placeholder={t("composer.placeholder")}
+                    aria-label={t("composer.inputLabel")}
+                    onChange={(event) => setDraft(event.target.value)}
+                    onKeyDown={handleTextareaKeyDown}
+                    onCompositionStart={() => imeGuard.onCompositionStart()}
+                    onCompositionEnd={() => imeGuard.onCompositionEnd()}
+                    onBlur={() => imeGuard.onBlur()}
+                  />
+                  <div className={css.composerActions}>
+                    {running && (
+                      <Tooltip label={t("composer.stop")} side="top" portal>
+                        <button
+                          type="button"
+                          className={css.stopButton}
+                          aria-label={t("composer.stop")}
+                          disabled={stopping}
+                          onClick={() => void handleStop()}
+                        >
+                          <IconStopFillRegular size={12} />
+                        </button>
+                      </Tooltip>
+                    )}
+                    {(!running || composedPreviewText.length > 0) && (
+                      <Tooltip label={t("composer.send")} side="top" portal>
+                        <button
+                          type="button"
+                          className={css.sendButton}
+                          aria-label={t("composer.send")}
+                          disabled={!canSend}
+                          onClick={() => void handleSend()}
+                        >
+                          <IconPaperPlaneOutlineRegular size={14} />
+                        </button>
+                      </Tooltip>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>
           </div>
-        )}
-
-        <div className={css.capsule} data-preview-floating-chat-capsule>
-          <button
-            type="button"
-            className={css.capsuleMain}
-            aria-expanded={mode === "expanded"}
-            aria-label={mode === "expanded" ? t("capsule.collapse") : t("capsule.expand")}
-            onClick={handleToggleExpand}
-          >
-            <span className={css.statusDot} data-status={status} aria-hidden="true" />
-            <span className={css.capsuleTextGroup}>
-              <span className={css.capsuleTitle}>{capsuleHeadline}</span>
-              {uiState.quotes.length > 0 && mode === "collapsed" && (
-                <span className={css.capsuleBadge}>{uiState.quotes.length}</span>
-              )}
-            </span>
-            <span className={css.capsuleChevron} aria-hidden="true">
-              {mode === "expanded" ? (
-                <IconChevronDownOutlineRegular size={14} />
-              ) : (
-                <IconChevronUpOutlineRegular size={14} />
-              )}
-            </span>
-          </button>
-
-          <span className={css.capsuleDivider} aria-hidden="true" />
-
-          <Tooltip label={hideTooltipLabel} side="top" portal>
+        ) : (
+          <div className={css.capsule} data-preview-floating-chat-capsule>
             <button
               type="button"
-              className={css.iconButton}
-              aria-label={hideTooltipLabel}
-              onClick={handleToggleHide}
+              className={css.capsuleMain}
+              aria-expanded={false}
+              aria-label={t("capsule.expand")}
+              onClick={handleToggleExpand}
             >
-              <IconHideCapsule size={14} />
+              <span className={css.statusDot} data-status={status} aria-hidden="true" />
+              <span className={css.capsuleTextGroup}>
+                <span className={css.capsuleTitle}>{capsuleHeadline}</span>
+                {uiState.quotes.length > 0 && (
+                  <span className={css.capsuleBadge}>{uiState.quotes.length}</span>
+                )}
+              </span>
+              <span className={css.capsuleChevron} aria-hidden="true">
+                <IconChevronUpOutlineRegular size={14} />
+              </span>
             </button>
-          </Tooltip>
-        </div>
+
+            <span className={css.capsuleDivider} aria-hidden="true" />
+
+            <Tooltip label={hideTooltipLabel} side="top" portal>
+              <button
+                type="button"
+                className={css.iconButton}
+                aria-label={hideTooltipLabel}
+                onClick={handleToggleHide}
+              >
+                <IconHideCapsule size={14} />
+              </button>
+            </Tooltip>
+          </div>
+        )}
       </div>
     );
 

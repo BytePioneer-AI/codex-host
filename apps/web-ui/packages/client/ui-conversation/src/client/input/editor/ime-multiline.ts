@@ -59,6 +59,7 @@ export function registerMultilineComposition(editor: LexicalEditor): () => void 
   const detach = (): void => {
     boundRoot?.removeEventListener("beforeinput", beforeInput, true);
     boundRoot?.removeEventListener("compositionstart", reset, true);
+    boundRoot?.removeEventListener("compositionend", onCompositionEnd);
     boundRoot?.removeEventListener("blur", reset, true);
     boundRoot = null;
   };
@@ -67,17 +68,52 @@ export function registerMultilineComposition(editor: LexicalEditor): () => void 
     consumedText = null;
     ownsComposition = false;
   };
+  const releaseComposition = (phase: "idle" | "ending-safari"): void => {
+    $setCompositionKey(null);
+    $addUpdateTag(COMPOSITION_END_TAG);
+    editor._inputState.compositionPhase = phase;
+  };
+  const scheduleDeferredRelease = (phase: "ending-firefox" | "ending-safari"): void => {
+    const nextPhase = phase === "ending-firefox" ? "idle" : "ending-safari";
+    queueMicrotask(() => {
+      if (!ownsComposition || editor._inputState.compositionPhase !== phase) return;
+      const finish = (): void => {
+        if (!ownsComposition || editor._inputState.compositionPhase !== phase) return;
+        releaseComposition(nextPhase);
+      };
+      if (editor._updating) finish();
+      else editor.update(finish, { discrete: true });
+    });
+  };
+  // Desktop WebKit stores ending-safari and skips COMPOSITION_END_COMMAND.
+  // The following keydown drops KEY_DOWN_COMMAND while the composition key is set,
+  // then consumes a confirming Backspace only if that phase is still set.
+  const onCompositionEnd = (): void => {
+    if (
+      !ownsComposition ||
+      !editor.isComposing() ||
+      editor._inputState.compositionPhase !== "ending-safari"
+    )
+      return;
+    const finish = (): void => {
+      if (!ownsComposition || editor._inputState.compositionPhase !== "ending-safari") return;
+      releaseComposition("ending-safari");
+    };
+    if (editor._updating) finish();
+    else editor.update(finish, { discrete: true });
+  };
   const beforeInput = (event: InputEvent): void => {
     pending = null;
     consumedText = null;
+    // Only an update applied below may keep ownership. A declined multiline
+    // update in this same composition must leave compositionend to Lexical.
+    ownsComposition = false;
     if (
       event.inputType !== "insertCompositionText" ||
       event.data === null ||
       !/[\r\n]/u.test(event.data)
-    ) {
-      ownsComposition = false;
+    )
       return;
-    }
     const root = editor.getRootElement();
     const range = event.getTargetRanges?.()[0];
     if (
@@ -125,6 +161,7 @@ export function registerMultilineComposition(editor: LexicalEditor): () => void 
       reset();
       root?.addEventListener("beforeinput", beforeInput, true);
       root?.addEventListener("compositionstart", reset, true);
+      root?.addEventListener("compositionend", onCompositionEnd);
       root?.addEventListener("blur", reset, true);
     }),
     editor.registerCommand(
@@ -136,7 +173,15 @@ export function registerMultilineComposition(editor: LexicalEditor): () => void 
           return false;
         }
         const text = event.data?.replace(/\r\n?/gu, "\n");
-        if (pending === null) return ownsComposition && text === consumedText;
+        if (pending === null) {
+          if (!(ownsComposition && text === consumedText)) return false;
+          // Firefox can emit this duplicate after compositionend, with no new
+          // beforeinput. The bridge already ran while still composing.
+          const phase = editor._inputState.compositionPhase;
+          if (phase === "ending-firefox" || phase === "ending-safari")
+            scheduleDeferredRelease(phase);
+          return true;
+        }
         const snapshot = pending;
         pending = null;
         if (text !== snapshot.text) return false;
@@ -177,6 +222,13 @@ export function registerMultilineComposition(editor: LexicalEditor): () => void 
         for (const block of $getRoot().getChildren()) block.markDirty();
         consumedText = snapshot.text;
         ownsComposition = true;
+        const phase = editor._inputState.compositionPhase;
+        // Keep the composition key until this update commits. Clearing it earlier
+        // lets the restored DOM mutate back over the imported text, and transforms
+        // would also run on the node this update just created.
+        // Firefox has already fired compositionend. Desktop WebKit may already be
+        // ending-safari; keep that phase so the next keydown can consume Backspace.
+        if (phase === "ending-firefox" || phase === "ending-safari") scheduleDeferredRelease(phase);
         return true;
       },
       COMMAND_PRIORITY_CRITICAL,

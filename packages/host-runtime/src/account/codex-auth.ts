@@ -45,6 +45,9 @@ const DEFAULT_INTERRUPT_GRACE_MS = 1_500;
 const DEFAULT_LOGIN_TIMEOUT_MS = 10 * 60_000;
 const DEFAULT_WAL_CONFLICT_WINDOW_MS = 60_000;
 const DEFAULT_CALLBACK_SETTLE_WAIT_MS = 3_000;
+const CALLBACK_FETCH_TIMEOUT_MS = 10_000;
+const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
+const ALLOWED_SUCCESS_REDIRECT_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 
 const CONFLICTING_ENV_KEYS = [
   "OPENAI_API_KEY",
@@ -298,6 +301,44 @@ function extractLoopbackRedirectUri(authUrl: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+function effectiveHttpPort(url: URL): string {
+  return url.port || (url.protocol === "http:" ? "80" : "");
+}
+
+function resolveLoopbackSuccessRedirectUrl(locationHeader: string | null, callbackUrl: URL): URL {
+  const rawLocation = locationHeader?.trim() ?? "";
+  if (!rawLocation) {
+    throw new Error("Local OAuth callback redirect is missing a Location header");
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(rawLocation, callbackUrl);
+  } catch {
+    throw new Error("Local OAuth callback redirect Location is invalid");
+  }
+  if (parsed.protocol !== "http:") {
+    throw new Error("Local OAuth callback redirect must use the http scheme");
+  }
+  if (parsed.username !== "" || parsed.password !== "") {
+    throw new Error("Local OAuth callback redirect must not include credentials");
+  }
+  if (!ALLOWED_SUCCESS_REDIRECT_HOSTS.has(parsed.hostname.toLowerCase())) {
+    throw new Error("Local OAuth callback redirect must target a loopback host");
+  }
+  if (effectiveHttpPort(parsed) !== effectiveHttpPort(callbackUrl)) {
+    throw new Error("Local OAuth callback redirect port does not match the active login listener");
+  }
+  if (parsed.pathname !== "/success") {
+    throw new Error("Local OAuth callback redirect path must be /success");
+  }
+  const target = new URL(callbackUrl.origin);
+  target.hostname = "127.0.0.1";
+  target.pathname = "/success";
+  target.search = parsed.search;
+  target.hash = "";
+  return target;
 }
 
 function createExternalConflictError(message: string): Error & { code: number } {
@@ -1650,12 +1691,39 @@ export class CodexAuthController implements CodexAuthCapability {
 
     const validatedUrl = validateLoopbackCallbackUrl(input, active.expectedRedirectUri);
     validatedUrl.hostname = "127.0.0.1";
+    const deadline = performance.now() + CALLBACK_FETCH_TIMEOUT_MS;
     const response = await this.#fetch(validatedUrl.toString(), {
       method: "GET",
       redirect: "manual",
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(CALLBACK_FETCH_TIMEOUT_MS),
     });
-    if (response.status >= 400) {
+    await response.body?.cancel().catch(() => undefined);
+    if (REDIRECT_STATUS_CODES.has(response.status)) {
+      const successUrl = resolveLoopbackSuccessRedirectUrl(
+        response.headers.get("location"),
+        validatedUrl,
+      );
+      const remainingMs = Math.floor(deadline - performance.now());
+      if (remainingMs <= 0) {
+        throw new Error("Local OAuth callback /success handshake timed out");
+      }
+      const successResponse = await this.#fetch(successUrl.toString(), {
+        method: "GET",
+        redirect: "manual",
+        signal: AbortSignal.timeout(remainingMs),
+      });
+      await successResponse.body?.cancel().catch(() => undefined);
+      if (successResponse.status >= 300 && successResponse.status < 400) {
+        throw new Error(
+          `Local OAuth callback /success handshake returned unexpected redirect (HTTP ${successResponse.status})`,
+        );
+      }
+      if (successResponse.status >= 400) {
+        throw new Error(
+          `Local OAuth callback /success handshake failed (HTTP ${successResponse.status})`,
+        );
+      }
+    } else if (response.status >= 300) {
       throw new Error(`Local OAuth callback listener rejected the URL (HTTP ${response.status})`);
     }
 

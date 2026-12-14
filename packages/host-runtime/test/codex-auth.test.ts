@@ -1418,4 +1418,240 @@ describe("CodexAuthController", () => {
     const afterStatus = await controller.handle({ harnessId: CODEX_ID, action: "status" });
     expect(afterStatus.activeLogin).toBeUndefined();
   });
+
+  it("follows validated same-port loopback /success redirect on loginSubmit and rejects invalid or chained redirects", async () => {
+    const root = await makeTempDir("cx-codex-callback-redirect-");
+    const codexHome = path.join(root, "codex-home");
+    const authSlotsDir = path.join(root, "auth-slots");
+    await mkdir(codexHome, { recursive: true });
+
+    const authActive = makeChatGptAuthJson({
+      email: "active@example.com",
+      sub: "u-active",
+      accountId: "acc-active",
+    });
+    const authAbsRedirect = makeChatGptAuthJson({
+      email: "abs-redirect@example.com",
+      sub: "u-abs-redirect",
+      accountId: "acc-abs-redirect",
+      plan: "plus",
+    });
+    const authRelRedirect = makeChatGptAuthJson({
+      email: "rel-redirect@example.com",
+      sub: "u-rel-redirect",
+      accountId: "acc-rel-redirect",
+      plan: "pro",
+    });
+    await writeFile(path.join(codexHome, "auth.json"), authActive, { mode: 0o600 });
+
+    const fakeScope = createFakeScope({
+      type: "chatgpt",
+      email: "active@example.com",
+    });
+    let serverLoginSeq = 0;
+    const spawner = createFakeLoginSpawner((request) => {
+      if (request.method === "account/login/start") {
+        serverLoginSeq += 1;
+        return {
+          result: {
+            type: "chatgpt",
+            loginId: `srv-redir-${serverLoginSeq}`,
+            authUrl:
+              "https://auth.openai.com/oauth/authorize?client_id=app_codex&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&state=st-r",
+          },
+        };
+      }
+      return { result: {} };
+    });
+
+    let fetchHandler: (url: string, init?: RequestInit) => Promise<Response> = async () =>
+      new Response("ok", { status: 200 });
+    const fetchedCalls: Array<{ url: string; init?: RequestInit }> = [];
+    const fakeFetch: typeof globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      fetchedCalls.push({ url, ...(init ? { init } : {}) });
+      return fetchHandler(url, init);
+    });
+
+    const controller = new CodexAuthController({
+      codexHome,
+      authSlotsDir,
+      scope: fakeScope.scope,
+      environment: () => ({ PATH: process.env.PATH ?? "" }),
+      resolveCodexExecutable: () => "/usr/local/bin/codex",
+      spawnLoginConnection: spawner.spawn,
+      fetch: fakeFetch,
+      callbackSettleWaitMs: 50,
+    });
+    controllers.push(controller);
+
+    // 1. Absolute loopback 302 -> http://127.0.0.1:1455/success?... triggers secondary GET and completes login.
+    const started1 = await controller.handle({
+      harnessId: CODEX_ID,
+      action: "loginStart",
+      methodId: CODEX_BROWSER_OAUTH_METHOD_ID,
+      addAsNewSlot: true,
+    });
+    const loginId1 = started1.activeLogin!.loginId;
+    const proc1 = spawner.processes[0]!;
+    fetchHandler = async (url) => {
+      if (url.includes("/auth/callback")) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: "http://127.0.0.1:1455/success?id_token=tok&plan=plus" },
+        });
+      }
+      if (url === "http://127.0.0.1:1455/success?id_token=tok&plan=plus") {
+        await writeFile(path.join(proc1.cwd, "auth.json"), authAbsRedirect, { mode: 0o600 });
+        proc1.emitCompleted("srv-redir-1", true);
+        return new Response("<html>ok</html>", { status: 200 });
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    };
+
+    const outcome1 = await controller.handleWithOutcome({
+      harnessId: CODEX_ID,
+      action: "loginSubmit",
+      loginId: loginId1,
+      input: "http://localhost:1455/auth/callback?code=c1&state=st-r",
+    });
+    expect(fetchedCalls.map((c) => c.url)).toEqual([
+      "http://127.0.0.1:1455/auth/callback?code=c1&state=st-r",
+      "http://127.0.0.1:1455/success?id_token=tok&plan=plus",
+    ]);
+    expect(fetchedCalls[1]!.init).toMatchObject({ method: "GET", redirect: "manual" });
+    expect(outcome1.status.activeLogin?.state).toBe("succeeded");
+    expect(
+      outcome1.status.accounts.some((account) => account.email === "abs-redirect@example.com"),
+    ).toBe(true);
+
+    // 2. Relative 302 -> /success?ok=1 succeeds.
+    fetchedCalls.length = 0;
+    const started2 = await controller.handle({
+      harnessId: CODEX_ID,
+      action: "loginStart",
+      methodId: CODEX_BROWSER_OAUTH_METHOD_ID,
+      addAsNewSlot: true,
+    });
+    const loginId2 = started2.activeLogin!.loginId;
+    const proc2 = spawner.processes[1]!;
+    fetchHandler = async (url) => {
+      if (url.includes("/auth/callback")) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: "/success?ok=1" },
+        });
+      }
+      if (url === "http://127.0.0.1:1455/success?ok=1") {
+        await writeFile(path.join(proc2.cwd, "auth.json"), authRelRedirect, { mode: 0o600 });
+        proc2.emitCompleted("srv-redir-2", true);
+        return new Response("ok", { status: 200 });
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    };
+
+    const outcome2 = await controller.handleWithOutcome({
+      harnessId: CODEX_ID,
+      action: "loginSubmit",
+      loginId: loginId2,
+      input: "http://localhost:1455/auth/callback?code=c2&state=st-r",
+    });
+    expect(fetchedCalls.map((c) => c.url)).toEqual([
+      "http://127.0.0.1:1455/auth/callback?code=c2&state=st-r",
+      "http://127.0.0.1:1455/success?ok=1",
+    ]);
+    expect(outcome2.status.activeLogin?.state).toBe("succeeded");
+    expect(
+      outcome2.status.accounts.some((account) => account.email === "rel-redirect@example.com"),
+    ).toBe(true);
+
+    // 3. Invalid redirects (external host, wrong port, wrong path, non-http, credentials, missing Location),
+    //    chained redirects, and /success HTTP 500 are all rejected.
+    const started3 = await controller.handle({
+      harnessId: CODEX_ID,
+      action: "loginStart",
+      methodId: CODEX_BROWSER_OAUTH_METHOD_ID,
+      addAsNewSlot: true,
+    });
+    const loginId3 = started3.activeLogin!.loginId;
+
+    for (const badLocation of [
+      null,
+      "http://evil.example:1455/success?ok=1",
+      "https://127.0.0.1:1455/success?ok=1",
+      "//evil.example:1455/success",
+      "http://127.0.0.1:9999/success?ok=1",
+      "http://127.0.0.1/success?ok=1",
+      "http://127.0.0.1:1455/other?ok=1",
+      "/success/extra?ok=1",
+      "http://user:pass@127.0.0.1:1455/success",
+    ]) {
+      fetchedCalls.length = 0;
+      fetchHandler = async () =>
+        new Response(null, {
+          status: 302,
+          ...(badLocation !== null ? { headers: { location: badLocation } } : {}),
+        });
+      await expect(
+        controller.handle({
+          harnessId: CODEX_ID,
+          action: "loginSubmit",
+          loginId: loginId3,
+          input: "http://localhost:1455/auth/callback?code=bad-redir",
+        }),
+      ).rejects.toThrow();
+      expect(fetchedCalls).toHaveLength(1);
+    }
+
+    // Chained 302 on /success is rejected without following a third hop.
+    fetchedCalls.length = 0;
+    fetchHandler = async (url) => {
+      if (url.includes("/auth/callback")) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: "http://[::1]:1455/success?hop=1" },
+        });
+      }
+      return new Response(null, {
+        status: 302,
+        headers: { location: "http://127.0.0.1:1455/success?hop=2" },
+      });
+    };
+    await expect(
+      controller.handle({
+        harnessId: CODEX_ID,
+        action: "loginSubmit",
+        loginId: loginId3,
+        input: "http://localhost:1455/auth/callback?code=chained",
+      }),
+    ).rejects.toThrow(/unexpected redirect \(HTTP 302\)/u);
+    expect(fetchedCalls.map((c) => c.url)).toEqual([
+      "http://127.0.0.1:1455/auth/callback?code=chained",
+      "http://127.0.0.1:1455/success?hop=1",
+    ]);
+
+    // HTTP 500 from /success is rejected.
+    fetchedCalls.length = 0;
+    fetchHandler = async (url) => {
+      if (url.includes("/auth/callback")) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: "http://localhost:1455/success?err=1" },
+        });
+      }
+      return new Response("boom", { status: 500 });
+    };
+    await expect(
+      controller.handle({
+        harnessId: CODEX_ID,
+        action: "loginSubmit",
+        loginId: loginId3,
+        input: "http://localhost:1455/auth/callback?code=err500",
+      }),
+    ).rejects.toThrow(/HTTP 500/u);
+    expect(fetchedCalls.map((c) => c.url)).toEqual([
+      "http://127.0.0.1:1455/auth/callback?code=err500",
+      "http://127.0.0.1:1455/success?err=1",
+    ]);
+  });
 });

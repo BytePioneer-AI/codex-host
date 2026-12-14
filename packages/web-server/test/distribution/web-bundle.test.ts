@@ -76,6 +76,10 @@ it(
     const manifest = JSON.parse(manifestText) as Record<string, string>;
     const keys = Object.keys(manifest);
     assert.ok(keys.length > 0, "asset-integrity.json must not be empty");
+    assert.ok(
+      keys.some((name) => /^\/assets\/excel-worker-[\w-]+\.js$/u.test(name)),
+      "The Excel parser must ship in the release bundle with an integrity entry",
+    );
     assert.deepEqual(
       keys,
       [...keys].sort((left, right) => left.localeCompare(right)),

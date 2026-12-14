@@ -408,7 +408,17 @@ export default defineConfig({
     },
   },
   worker: {
-    rollupOptions: { output: { entryFileNames: "preview/[name]-[hash].js" } },
+    rollupOptions: {
+      output: {
+        entryFileNames(chunk): string {
+          // Release packaging omits preview/. The workbook parser is also used by the main app.
+          const entry = chunk.facadeModuleId?.replaceAll("\\", "/");
+          return entry?.includes("/ui-sidebar-documentpreview/src/client/excel/worker.ts")
+            ? "assets/excel-worker-[hash].js"
+            : "preview/[name]-[hash].js";
+        },
+      },
+    },
   },
   resolve: {
     conditions: [

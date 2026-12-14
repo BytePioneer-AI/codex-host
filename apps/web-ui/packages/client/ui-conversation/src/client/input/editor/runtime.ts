@@ -34,6 +34,7 @@ import {
   threadReferenceInsert,
 } from "../../thread-reference.ts";
 import { registerReferenceActivation } from "./reference-activation.ts";
+import { registerMultilineComposition } from "./ime-multiline.ts";
 import { ReferenceChipNode, $createReferenceChipNode } from "./chip-node.tsx";
 import { registerSkillReferences } from "./skill-reference.ts";
 import { refreshClaimDecoration, registerClaimDecoration } from "./claim-decor.ts";
@@ -131,6 +132,7 @@ export class DraftEditorRuntime {
     };
     const unregister = mergeRegister(
       registerPlainText(this.editor),
+      registerMultilineComposition(this.editor),
       // Lexical only applies `event.getTargetRanges()` when its selection is collapsed, so an
       // IME/autocorrect `insertReplacementText` arriving while selection is non-collapsed would
       // replace the entire selection instead of the reported target range. Align the selection

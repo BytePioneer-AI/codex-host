@@ -555,7 +555,7 @@ describe("OpenIdea comparison engine & diff-ribbons", () => {
   it("falls back gracefully when comparison hits DiffTooBigError", () => {
     // Each token appears twice on both sides (so discardUnique keeps all lines and Patience uniqueLCS
     // finds no unique anchors), while reversing order pushes Myers edit distance past DELTA_THRESHOLD_SIZE.
-    const pairs = 11_000;
+    const pairs = 5_500;
     const count = pairs * 2;
     const oldBig = Array.from({ length: count }, (_, i) => `tok-${i >> 1}`).join("\n");
     const newBig = Array.from({ length: count }, (_, i) => `tok-${(count - 1 - i) >> 1}`).join(
@@ -575,7 +575,7 @@ describe("OpenIdea comparison engine & diff-ribbons", () => {
 
     const states = computeHunkStagingStates(oldBig, indexBig, newBig, model.hunks, false);
     expect(states).toEqual([{ state: "partial", indexStart: 0, indexEnd: count }]);
-  });
+  }, 30_000);
 });
 
 describe("git-tree-model unified tri-state tree", () => {

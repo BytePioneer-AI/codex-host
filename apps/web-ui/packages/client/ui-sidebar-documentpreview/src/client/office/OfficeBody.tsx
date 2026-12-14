@@ -109,6 +109,11 @@ export function OfficeBody(props: OfficeBodyProps): ReactNode {
     return <LoadingIndicator label={t(held?.downloading ? "downloading" : "loading")} />;
   return (
     <div className={css.body}>
+      {/\.xlsx?$/iu.test(hostFileOf(resourceAddress).path) && (
+        <div className={css.printView} role="status">
+          {t("printView")}
+        </div>
+      )}
       {props.renderSlot(
         "sidebar.right.tab.document.office.pdf",
         {

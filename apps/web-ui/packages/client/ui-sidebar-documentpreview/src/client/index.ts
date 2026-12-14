@@ -202,7 +202,8 @@ export function apply(ctx: ClientContext): void {
   registerHtml(ctx);
   registerImage(ctx);
   registerPdf(ctx);
-  registerOffice(ctx, config.office);
   registerExcel(ctx, config.excel);
+  // Keep the interactive reader first when a workbook also has a print preview.
+  registerOffice(ctx, config.office);
   registerCode(ctx);
 }

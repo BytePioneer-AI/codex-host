@@ -4,3 +4,14 @@
   height: 100%;
   min-height: 0;
 }
+
+.printView {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-family: var(--dsw-font-family);
+  padding: 8px 12px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+  background: var(--dsw-alias-bg-layer-1);
+}

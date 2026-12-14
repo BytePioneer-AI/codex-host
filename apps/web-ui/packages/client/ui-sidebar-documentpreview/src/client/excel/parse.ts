@@ -51,7 +51,7 @@ export function parseExcel(
       }
     } catch (error) {
       if (blobUrl !== undefined) URL.revokeObjectURL(blobUrl);
-      reject(new Error("invalid", { cause: error }));
+      reject(new Error("unavailable", { cause: error }));
       return;
     }
     const finish = (): void => {
@@ -67,16 +67,16 @@ export function parseExcel(
       finish();
       reject(new DOMException("Excel preview closed", "AbortError"));
     };
-    const fail = (): void => {
+    const fail = (reason: "invalid" | "unavailable" = "invalid"): void => {
       finish();
-      reject(new Error("invalid"));
+      reject(new Error(reason));
     };
     const timer = setTimeout(() => {
       finish();
       reject(new Error("timeout"));
     }, limits.timeoutMs);
-    worker.onerror = fail;
-    worker.onmessageerror = fail;
+    worker.onerror = () => fail("unavailable");
+    worker.onmessageerror = () => fail();
     worker.onmessage = (event: MessageEvent<unknown>) => {
       const message = event.data;
       if (typeof message !== "object" || message === null || !("ok" in message)) {

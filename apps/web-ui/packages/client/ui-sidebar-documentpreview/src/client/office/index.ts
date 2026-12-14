@@ -35,12 +35,28 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
  */
 export function apply(ctx: Context, config: Config["office"]): void {
   const id = "@deepseek-ai/dsh-client-ui-sidebar-documentpreview/office";
-  const extensions = ["doc", "docx", "ppt", "pptx"];
+  const extensions = ["doc", "docx", "ppt", "pptx", "xls", "xlsx"];
   ctx.effect(() => ctx.locale.register("sidebarOffice", { zh, en }));
   const t = ctx.locale.bind("sidebarOffice");
-  const unavailable: ReadOfficeDocument = (_file, signal) => {
+  // A restored tab can mount before the Office remote has been injected.
+  // Wait only for registration, never retry a refused or failed conversion.
+  const waiting = new Set<() => void>();
+  const unavailable: ReadOfficeDocument = async (file, signal) => {
     signal.throwIfAborted();
-    return Promise.reject(new Error(t("unavailable")));
+    await new Promise<void>((resolve) => {
+      const finish = (): void => {
+        clearTimeout(timer);
+        waiting.delete(finish);
+        signal.removeEventListener("abort", finish);
+        resolve();
+      };
+      const timer = setTimeout(finish, 6500);
+      signal.addEventListener("abort", finish, { once: true });
+      waiting.add(finish);
+    });
+    signal.throwIfAborted();
+    if (read === unavailable) throw new Error(t("unavailable"));
+    return read(file, signal);
   };
   let read = unavailable;
   ctx.effect(() =>
@@ -174,6 +190,7 @@ export function apply(ctx: Context, config: Config["office"]): void {
         },
         () => new Error(t("busy")),
         (file) => officeScopeForSession(file.sessionId),
+        () => new Error(t("changed")),
       );
     let cache = createCache();
     const retired = new Set<Promise<void>>();
@@ -188,6 +205,7 @@ export function apply(ctx: Context, config: Config["office"]): void {
       }
       return result;
     };
+    for (const ready of waiting) ready();
     scope.on("connection/reset", () => {
       const previous = cache;
       cache = createCache();

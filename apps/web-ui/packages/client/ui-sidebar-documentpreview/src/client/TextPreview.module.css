@@ -357,4 +357,9 @@
   .header {
     height: 47px;
   }
+
+  .viewerTool {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }

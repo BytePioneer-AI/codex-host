@@ -114,6 +114,7 @@ export class OfficePreviewCache {
    * @param generation - current Host renderer generation, checked before cached reuse for local sessions.
    * @param busy - localized capacity failure.
    * @param resolveScope - host scope classifier isolating local and remote Peer sessions.
+   * @param changed - localized failure when the renderer returned a different source.
    */
   constructor(
     private readonly stat: Stat,
@@ -127,6 +128,7 @@ export class OfficePreviewCache {
     ) => Promise<RemoteResult<OfficeToPdfGeneration>>,
     private readonly busy: () => Error,
     private readonly resolveScope: (file: SessionFile) => OfficePreviewScope = () => DEFAULT_SCOPE,
+    private readonly changed: () => Error = busy,
   ) {}
 
   /**
@@ -249,15 +251,19 @@ export class OfficePreviewCache {
         })
         .then((result) => {
           controller.signal.throwIfAborted();
+          if (
+            result.ok &&
+            (result.value.version !== metadata.value.version ||
+              result.value.absolutePath !== metadata.value.absolutePath)
+          )
+            throw this.changed();
           // Only local Host conversions (verified against Hub's live generation) are retained
           // across reopens; remote Peer conversions never populate or mutate shared cache state.
           if (
             scope.useHostGeneration &&
             localGeneration === this.generation &&
             result.ok &&
-            result.value.generation === localGeneration &&
-            result.value.version === metadata.value.version &&
-            result.value.absolutePath === metadata.value.absolutePath
+            result.value.generation === localGeneration
           ) {
             this.retain(key, scope.scopeKey, result);
           }

@@ -39,6 +39,47 @@ function makeTranslator(dict: Record<SidebarDocumentPreviewKey, string>) {
 }
 
 describe("OfficePreviewCache host-scope isolation & stale generation protection", () => {
+  it.each([
+    { absolutePath: "/other.xlsx", version: "v1" },
+    { absolutePath: "/plan.xlsx", version: "v2" },
+  ])("rejects a converted workbook from a different source or revision: %j", async (returned) => {
+    const source = { absolutePath: "/plan.xlsx", version: "v1" };
+    const generation = "g" as OfficeToPdfGeneration;
+    const cache = new OfficePreviewCache(
+      async () => ({ ok: true, value: source }),
+      async () => ({
+        ok: true,
+        value: {
+          ...returned,
+          generation,
+          offset: 0,
+          eof: true,
+          bytes: 1,
+          data: new Uint8Array([1]),
+          missingFonts: [],
+        },
+      }),
+      4,
+      1024,
+      4,
+      8,
+      async () => ({ ok: true, value: generation }),
+      () => new Error("busy"),
+      undefined,
+      () => new Error("changed"),
+    );
+    try {
+      await expect(
+        cache.read(
+          { sessionId: "local" as SessionId, path: source.absolutePath },
+          new AbortController().signal,
+        ),
+      ).rejects.toThrow("changed");
+    } finally {
+      await cache.dispose();
+    }
+  });
+
   it("checks the renderer generation and source metadata concurrently", async () => {
     const generation = Promise.withResolvers<{ ok: true; value: OfficeToPdfGeneration }>();
     const metadata = Promise.withResolvers<{

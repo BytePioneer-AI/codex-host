@@ -12,6 +12,8 @@ export const zh = {
   workerFailed: "PDF 渲染进程无法继续，请重试",
   unsupported: "PDF 预览需要完整文件内容",
   retry: "重试",
+  openPdf: "打开 PDF",
+  viewerFailed: "无法加载 PDF 查看器。请刷新页面或直接打开 PDF。",
 } satisfies Record<string, string>;
 
 /** PDF translation keys shared by both dictionaries. */
@@ -29,6 +31,8 @@ export const en = {
   workerFailed: "The PDF rendering process could not continue. Please retry.",
   unsupported: "PDF preview requires the complete file contents.",
   retry: "Retry",
+  openPdf: "Open PDF",
+  viewerFailed: "The PDF viewer could not load. Reload the page or open the PDF directly.",
 } satisfies Record<PdfLocaleKey, string>;
 
 declare module "@deepseek-ai/dsh-client-ui-slots" {

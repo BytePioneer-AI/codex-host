@@ -3,7 +3,25 @@ import { lazy, Suspense, type ReactNode } from "react";
 import { LoadingIndicator } from "../LoadingIndicator.tsx";
 import type { PdfBodyProps } from "./pdf.tsx";
 
-const LoadedPdfBody = lazy(async () => ({ default: (await import("./pdf.tsx")).PdfBody }));
+import { OpenPdf } from "./OpenPdf.tsx";
+import css from "./PdfBody.module.css";
+
+function Unavailable({ content, t }: PdfBodyProps): ReactNode {
+  return (
+    <div className={css.status} role="alert">
+      <span>{t("viewerFailed")}</span>
+      {content.kind === "bytes" && <OpenPdf data={content.data} t={t} />}
+    </div>
+  );
+}
+
+const LoadedPdfBody = lazy(async () => {
+  try {
+    return { default: (await import("./pdf.tsx")).PdfBody };
+  } catch {
+    return { default: Unavailable };
+  }
+});
 
 /**
  * Suspend while the package-local PDF chunk arrives.

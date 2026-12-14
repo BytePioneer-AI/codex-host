@@ -68,7 +68,12 @@ export function protocolOf(address: string): string | undefined {
   }
   if (parsed.protocol !== `${RESOURCE_SCHEME}:`) return undefined;
   // A non-special scheme's host is opaque to the URL parser and keeps its case.
-  return parsed.hostname === "" ? undefined : parsed.hostname.toLowerCase();
+  if (parsed.hostname !== "") return parsed.hostname.toLowerCase();
+  // Some WebViews lose the opaque host. Only route canonical file addresses
+  // to the file provider. It still parses the address and authorizes the read.
+  return /^dsh-resource:\/\/file\/(?:session\/[^/?#]+\/|absolute\/)[^?#]+$/u.test(address)
+    ? "file"
+    : undefined;
 }
 
 function idle(status: "none" | "loading"): ResourceSnapshot<unknown> {

@@ -12,7 +12,7 @@ const { pdfWorkerCreateMock, getDocumentMock } = vi.hoisted(() => ({
   getDocumentMock: vi.fn(),
 }));
 
-vi.mock("pdfjs-dist/build/pdf.worker.min.mjs?url", () => ({
+vi.mock("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url", () => ({
   default: () => "http://localhost:3000/plugins/docpreview/client.pdf-worker.js?rev=abc123",
 }));
 
@@ -152,6 +152,20 @@ describe("Excel externalized parser Worker", () => {
   afterEach(() => {
     FakeWorker.instances = [];
     vi.unstubAllGlobals();
+  });
+
+  it.each(["unavailable", "invalid"])("reports %s for Excel worker failures", async (reason) => {
+    vi.stubGlobal("Worker", FakeWorker);
+    const pending = parseExcel(
+      new Uint8Array([1]),
+      "xlsx",
+      { maxBytes: 1024, maxCells: 100, timeoutMs: 5000 },
+      new AbortController().signal,
+    );
+    const worker = FakeWorker.instances[0]!;
+    if (reason === "unavailable") worker.emitError();
+    else worker.emitMessage({ ok: true, value: {} });
+    await expect(pending).rejects.toThrow(reason);
   });
 
   it("spawns the standalone Excel parser Worker URL directly without creating a Blob URL", async () => {

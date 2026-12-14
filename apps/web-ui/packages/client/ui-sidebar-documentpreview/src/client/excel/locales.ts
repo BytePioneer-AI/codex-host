@@ -1,6 +1,7 @@
 /** Locale-owned Excel preview controls and parser feedback. */
 export const zh = {
   title: "表格",
+  unavailable: "无法加载表格预览组件。请刷新页面或下载原件。",
   language: "zh",
   loading: "文档渲染中...",
   invalid: "无法打开此表格。请检查文件格式、内容或密码保护。",
@@ -23,6 +24,7 @@ export type ExcelPreviewKey = keyof typeof zh;
 /** English Excel preview copy. */
 export const en = {
   title: "Spreadsheet",
+  unavailable: "The spreadsheet viewer could not load. Reload the page or download the original.",
   language: "en",
   loading: "Rendering document...",
   invalid:

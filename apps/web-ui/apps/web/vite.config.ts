@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import type { Alias, Plugin } from "vite";
 import react from "@vitejs/plugin-react";
+import { pdfCollections } from "../../packages/client/ui-sidebar-documentpreview/pdf-collections.ts";
 import { clientBuildEnvironmentDefines } from "../../scripts/client-build-environment.ts";
 import { productWebBundleIsolation } from "./product-isolation.ts";
 import { splitBilingualLocales } from "./locale-split-plugin.ts";
@@ -360,6 +361,7 @@ export default defineConfig({
     clientDocumentTitle(),
     isolateExternalUiPrimitivesBridge(),
     stripLegacyKatexFonts(),
+    pdfCollections,
     splitBilingualLocales(),
     react(),
     productWebBundleIsolation(WEB_UI_ROOT, src(".")),

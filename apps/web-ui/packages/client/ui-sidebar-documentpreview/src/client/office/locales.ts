@@ -1,6 +1,7 @@
 /** Office preview copy and Host render configuration guidance. */
 export const zh = {
-  title: "Office 文档",
+  title: "Office (PDF)",
+  printView: "当前为打印预览。查看公式或隐藏的工作表请下载原件。",
   loading: "文档渲染中...",
   downloading: "正在下载 Office 预览组件，完成后将自动显示预览。",
   retry: "重试",
@@ -23,7 +24,8 @@ export type OfficePreviewKey = keyof typeof zh;
 
 /** English translations checked against the Chinese key set. */
 export const en = {
-  title: "Office document",
+  title: "Office (PDF)",
+  printView: "Print preview. Download the original to inspect formulas and hidden sheets.",
   loading: "Rendering document...",
   downloading: "Downloading the Office preview component. The preview will appear automatically.",
   retry: "Retry",

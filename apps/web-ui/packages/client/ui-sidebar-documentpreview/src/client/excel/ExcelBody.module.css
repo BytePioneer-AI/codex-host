@@ -114,10 +114,21 @@
 
 .status {
   display: flex;
+  flex-wrap: wrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  box-sizing: border-box;
   gap: 8px;
   align-items: center;
   justify-content: center;
   height: 100%;
   padding: 16px;
   color: var(--dsw-alias-label-secondary);
+}
+
+@media (pointer: coarse) {
+  .status button {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }

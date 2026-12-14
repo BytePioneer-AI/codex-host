@@ -137,6 +137,9 @@
 
 .status {
   display: flex;
+  flex-wrap: wrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
   gap: 8px;
   align-items: center;
   padding: 10px;
@@ -147,4 +150,11 @@
 
 .body .status {
   color: var(--dsw-alias-label-document-preview);
+}
+
+@media (pointer: coarse) {
+  .status button {
+    min-height: 44px;
+    min-width: 44px;
+  }
 }

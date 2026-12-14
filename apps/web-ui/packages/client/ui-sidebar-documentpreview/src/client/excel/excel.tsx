@@ -30,6 +30,7 @@ export function ExcelBody({
   limits,
   t,
   loading,
+  unavailable,
 }: LoadedExcelBodyProps): ReactNode {
   const data = content.kind === "bytes" ? content.data : undefined;
   const [state, setState] = useState<State>();
@@ -75,11 +76,15 @@ export function ExcelBody({
     return (
       <div className={css.status} role="alert">
         <span>
-          {t(
-            state.error === "tooLarge" || state.error === "timeout" || state.error === "encoding"
-              ? state.error
-              : "invalid",
-          )}
+          {state.error === "unavailable"
+            ? unavailable
+            : t(
+                state.error === "tooLarge" ||
+                  state.error === "timeout" ||
+                  state.error === "encoding"
+                  ? state.error
+                  : "invalid",
+              )}
         </span>
         <Button
           size="sm"

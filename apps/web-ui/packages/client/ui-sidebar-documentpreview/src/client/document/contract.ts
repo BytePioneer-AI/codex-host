@@ -36,6 +36,8 @@ export type DocumentContent =
 
 /** Content and viewing inputs shared by document bodies and nested PDF presentation. */
 export interface DocumentBodyOwner {
+  /** Request a matching alternate viewer if the default renderer cannot start. */
+  readonly fallbackTo?: (rendererId: string) => void;
   /** Observe a file read by this renderer. @param address - complete file resource address. */
   readonly addResource: (address: string) => void;
   /** Replace this renderer's dependencies. @param addresses - complete file resource addresses. */

@@ -690,6 +690,12 @@ export function TextPreview({
               content,
               wrap: state.wrap,
               scrollportRef: bindScrollport,
+              fallbackTo: (id) => {
+                if (signal.aborted || state.rendererId !== undefined || !canRead) return;
+                if (candidates.some((candidate) => candidate.id === id && candidate !== selected)) {
+                  actions.selected(tab.id, id);
+                }
+              },
               addResource: add,
               setResources: set,
             },

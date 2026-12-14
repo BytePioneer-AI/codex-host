@@ -16,6 +16,7 @@ import type { PdfStore, PdfView } from "./store.ts";
 import { renderPdfPage, type PdfDocument, type PdfPageSize } from "./document.ts";
 import { openPdf } from "./runtime.ts";
 import { PdfWorkerFailure } from "./errors.ts";
+import { OpenPdf } from "./OpenPdf.tsx";
 import { pdfTextRenderer } from "./text.ts";
 import type { ZoomViewportProps } from "../zoom/ZoomViewport.tsx";
 import type { ZoomLabels, ZoomPreference } from "../zoom/types.ts";
@@ -157,6 +158,7 @@ export function PdfBody(props: PdfBodyProps & { readonly loading: ReactNode }): 
         >
           {t("retry")}
         </Button>
+        <OpenPdf data={data} t={t} />
       </div>
     );
   }
@@ -166,6 +168,7 @@ export function PdfBody(props: PdfBodyProps & { readonly loading: ReactNode }): 
         <PdfPage
           key={index}
           document={load.document}
+          data={data}
           page={index + 1}
           requested={index === 0 || view.page === index + 1}
           onVisible={pageVisible}
@@ -202,6 +205,7 @@ function reclaimCanvas(node: HTMLCanvasElement | null): void {
 
 function PdfPage({
   document,
+  data,
   page,
   requested: initiallyRequested,
   onVisible,
@@ -212,6 +216,7 @@ function PdfPage({
   t,
 }: {
   readonly document: PdfDocument;
+  readonly data: Uint8Array<ArrayBuffer>;
   readonly page: number;
   readonly requested: boolean;
   readonly onVisible: (page: number) => void;
@@ -375,6 +380,7 @@ function PdfPage({
           >
             {t("retry")}
           </Button>
+          <OpenPdf data={data} t={t} />
         </div>
       )}
       <div

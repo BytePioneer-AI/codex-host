@@ -235,6 +235,8 @@ export function PreviewSelectionToolbar({
   };
 
   const excerptLine = selection.text.replace(/\s+/gu, " ").trim();
+  const displayFileName =
+    filePath.replaceAll("\\", "/").replace(/\/+$/u, "").split("/").at(-1) || filePath;
 
   const overlay = (
     <div
@@ -296,7 +298,7 @@ export function PreviewSelectionToolbar({
         <div className={css.commentForm} data-preview-comment-form="">
           <div className={css.commentFormHeader}>
             <span className={css.commentFormPath} title={filePath}>
-              {filePath}
+              {displayFileName}
             </span>
             <span className={css.selectionRangeBadge}>{rangeLabel}</span>
           </div>

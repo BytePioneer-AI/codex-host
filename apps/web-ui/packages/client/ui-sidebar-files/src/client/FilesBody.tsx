@@ -26,7 +26,6 @@ import {
   IconPlayOutlineRegular,
   IconRefreshOutlineRegular,
   IconSearchOutlineRegular,
-  PathLabel,
   Tooltip,
   classifyFileType,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -125,6 +124,15 @@ function splitDisplayPath(relPath: string): { readonly name: string; readonly di
   const slash = clean.lastIndexOf("/");
   if (slash < 0) return { name: clean, dir: "" };
   return { name: clean.slice(slash + 1), dir: clean.slice(0, slash) };
+}
+
+function compactWorkspaceLabel(rootPath: string, remoteDisplayName?: string): string {
+  if (rootPath === "." && remoteDisplayName?.trim()) return remoteDisplayName.trim();
+  const clean = rootPath.replaceAll("\\", "/").replace(/\/+$/u, "");
+  const slash = clean.lastIndexOf("/");
+  const leaf = slash >= 0 ? clean.slice(slash + 1) : clean;
+  if (leaf !== "") return leaf;
+  return remoteDisplayName?.trim() || rootPath;
 }
 
 type GitChangedState =
@@ -696,8 +704,9 @@ export function FilesBody({
     openFile(path);
   };
 
-  const headerPath =
+  const headerFullPath =
     state.root === "." && remoteHost?.displayName ? remoteHost.displayName : state.root;
+  const headerWorkspaceLabel = compactWorkspaceLabel(state.root, remoteHost?.displayName);
 
   const tree: TreeContext = {
     state,
@@ -949,44 +958,51 @@ export function FilesBody({
   return (
     <div className={css.root} data-files-state="tree" data-files-root={state.root}>
       <div className={css.header}>
-        <PathLabel path={headerPath} className={css.path} data-files-path />
-        <span hidden>
-          <button
-            type="button"
-            className={css.tool}
-            aria-label={t("autoRefresh")}
-            aria-pressed={state.autoRefresh}
-            data-files-auto-refresh
-            title={t(state.autoRefresh ? "autoRefresh.disable" : "autoRefresh.enable")}
-            onClick={() => {
-              setAutoRefresh(tab.id, !state.autoRefresh);
-            }}
-          >
-            {state.autoRefresh ? <IconPauseOutlineRegular /> : <IconPlayOutlineRegular />}
-          </button>
-        </span>
-        <Tooltip
-          label={t("reload")}
-          shortcutKeys={tab.refreshShortcut?.keys}
-          side="bottom"
-          delayMs={500}
-        >
-          <button
-            type="button"
-            className={css.tool}
-            aria-label={t("reload")}
-            aria-keyshortcuts={tab.refreshShortcut?.aria}
-            data-files-reload
-            data-reloading={reloading || undefined}
-            onClick={reload}
-          >
-            <IconRefreshOutlineRegular />
-          </button>
+        <Tooltip label={headerFullPath} side="bottom" delayMs={250}>
+          <span className={css.workspacePill} title={headerFullPath} data-files-path="">
+            <IconFolderCloseRegular size={13} className={css.workspacePillIcon} />
+            <span className={css.workspacePillName}>{headerWorkspaceLabel}</span>
+          </span>
         </Tooltip>
-        {remoteHost == null &&
-          renderSlot("sidebar.right.tab.files.actions", {
-            absolutePath: state.root,
-          })}
+        <div className={css.headerActions}>
+          <span hidden>
+            <button
+              type="button"
+              className={css.tool}
+              aria-label={t("autoRefresh")}
+              aria-pressed={state.autoRefresh}
+              data-files-auto-refresh
+              title={t(state.autoRefresh ? "autoRefresh.disable" : "autoRefresh.enable")}
+              onClick={() => {
+                setAutoRefresh(tab.id, !state.autoRefresh);
+              }}
+            >
+              {state.autoRefresh ? <IconPauseOutlineRegular /> : <IconPlayOutlineRegular />}
+            </button>
+          </span>
+          <Tooltip
+            label={t("reload")}
+            shortcutKeys={tab.refreshShortcut?.keys}
+            side="bottom"
+            delayMs={500}
+          >
+            <button
+              type="button"
+              className={css.tool}
+              aria-label={t("reload")}
+              aria-keyshortcuts={tab.refreshShortcut?.aria}
+              data-files-reload
+              data-reloading={reloading || undefined}
+              onClick={reload}
+            >
+              <IconRefreshOutlineRegular />
+            </button>
+          </Tooltip>
+          {remoteHost == null &&
+            renderSlot("sidebar.right.tab.files.actions", {
+              absolutePath: state.root,
+            })}
+        </div>
       </div>
 
       <div className={css.workbenchBar} data-files-workbench-bar="">

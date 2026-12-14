@@ -1,38 +1,47 @@
-/* Floating selection toolbar & inline comment composer */
+/* Floating frosted-glass selection toolbar & multi-file Review Dock.
+ * Visual & interaction rhythm informed by PickUI references (pickui-floating-toolbar, coss-ui-toolbar, kansho-compose-box). */
 .selectionBar {
   position: fixed;
   z-index: 62;
   display: inline-flex;
-  gap: 2px;
+  gap: 3px;
   align-items: center;
-  padding: 4px;
+  padding: 4px 5px;
   color: var(--dsw-alias-label-primary);
-  background: var(--dsw-alias-bg-layer-1);
-  border: 0.5px solid var(--dsw-alias-border-l2);
-  border-radius: var(--dsw-radius-md);
-  box-shadow: var(
-    --dsw-elevation-medium,
-    0 8px 24px color-mix(in srgb, var(--dsw-alias-label-primary) 14%, transparent)
+  background: color-mix(
+    in srgb,
+    var(--dsw-specific-menu, var(--dsw-alias-bg-layer-2)) 92%,
+    var(--dsw-specific-sidebar-fill)
   );
+  border: 0;
+  border-radius: 999px;
+  box-shadow:
+    0 0 0 0.5px var(--dsw-alias-border-l3),
+    var(--dsw-elevation-highlight),
+    var(--dsw-shadow-lv3);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  backdrop-filter: blur(22px) saturate(160%);
   white-space: nowrap;
 }
 
 .selectionRangeBadge {
   flex: 0 0 auto;
-  padding: 2px 6px;
+  padding: 2px 7px;
   color: var(--dsw-alias-state-business-primary);
   font-family: var(--dsw-font-mono, ui-monospace, monospace);
   font-size: 11px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
-  border-radius: var(--dsw-radius-xs, 4px);
+  line-height: 16px;
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 13%, transparent);
+  border-radius: 999px;
 }
 
 .selectionAction {
   display: inline-flex;
   gap: 5px;
   align-items: center;
-  height: 28px;
+  height: 26px;
   padding: 0 9px;
   color: var(--dsw-alias-label-primary);
   font: inherit;
@@ -40,18 +49,25 @@
   font-weight: 500;
   background: transparent;
   border: 0;
-  border-radius: calc(var(--dsw-radius-md) - 2px);
+  border-radius: 999px;
   cursor: pointer;
-  transition: background-color 120ms ease;
+  transition:
+    background-color 120ms ease,
+    transform 100ms ease;
 }
 
 .selectionAction:hover {
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
+.selectionAction:active {
+  background: var(--dsw-alias-interactive-bg-active);
+  transform: scale(0.97);
+}
+
 .selectionDivider {
   width: 0.5px;
-  height: 16px;
+  height: 15px;
   margin: 0 2px;
   background: var(--dsw-alias-border-l2);
 }
@@ -59,16 +75,31 @@
 .commentPopover {
   position: fixed;
   z-index: 64;
-  width: min(320px, calc(100vw - 20px));
-  padding: 10px;
+  width: min(328px, calc(100vw - 20px));
+  padding: 12px;
   color: var(--dsw-alias-label-primary);
-  background: var(--dsw-alias-bg-layer-1);
-  border: 0.5px solid var(--dsw-alias-border-l2);
-  border-radius: var(--dsw-radius-lg, 12px);
-  box-shadow: var(
-    --dsw-elevation-medium,
-    0 10px 28px color-mix(in srgb, var(--dsw-alias-label-primary) 16%, transparent)
+  background: color-mix(
+    in srgb,
+    var(--dsw-specific-menu, var(--dsw-alias-bg-layer-2)) 94%,
+    var(--dsw-specific-sidebar-fill)
   );
+  border: 0;
+  border-radius: 14px;
+  box-shadow:
+    0 0 0 0.5px var(--dsw-alias-border-l3),
+    var(--dsw-elevation-highlight),
+    var(--dsw-shadow-lv3);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  backdrop-filter: blur(22px) saturate(160%);
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .selectionBar,
+  .commentPopover {
+    background: var(--dsw-alias-bg-layer-2);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }
 
 .commentForm {
@@ -88,8 +119,9 @@
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
-  color: var(--dsw-alias-label-secondary);
-  font-size: 12px;
+  color: var(--dsw-alias-label-primary);
+  font-size: 12.5px;
+  font-weight: 500;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -97,35 +129,40 @@
 .commentExcerpt {
   display: block;
   overflow: hidden;
-  padding: 4px 8px;
+  padding: 5px 8px;
   color: var(--dsw-alias-label-secondary);
   font-family: var(--dsw-font-mono, ui-monospace, monospace);
-  font-size: 11.5px;
+  font-size: 11px;
   font-variant-ligatures: none;
   white-space: nowrap;
   text-overflow: ellipsis;
-  background: var(--dsw-alias-bg-layer-2);
-  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-specific-sidebar-fill);
+  border-radius: 7px;
+  box-shadow: inset 0 0 0 0.5px var(--dsw-alias-border-l2);
 }
 
 .commentTextarea {
   box-sizing: border-box;
   width: 100%;
-  min-height: 64px;
-  padding: 7px 9px;
+  min-height: 68px;
+  padding: 8px 10px;
   color: var(--dsw-alias-label-primary);
   font: inherit;
   font-size: 12.5px;
   line-height: 1.5;
-  background: var(--dsw-alias-bg-base);
-  border: 0.5px solid var(--dsw-alias-border-l2);
-  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-1);
+  border: 0;
+  border-radius: 10px;
+  box-shadow: inset 0 0 0 0.5px var(--dsw-alias-border-l2);
   resize: vertical;
   outline: none;
+  transition: box-shadow 120ms ease;
 }
 
 .commentTextarea:focus {
-  border-color: var(--dsw-alias-state-business-primary);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--dsw-alias-state-business-primary) 70%, transparent),
+    0 0 0 2.5px color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
 }
 
 .commentFormFooter {
@@ -140,33 +177,43 @@
   align-items: center;
   justify-content: center;
   height: 28px;
-  padding: 0 10px;
+  padding: 0 11px;
   font: inherit;
   font-size: 12px;
   font-weight: 500;
-  border-radius: var(--dsw-radius-sm);
+  border-radius: 8px;
   cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    opacity 120ms ease;
 }
 
 .ghostButton {
   color: var(--dsw-alias-label-secondary);
-  background: transparent;
-  border: 0.5px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-button-floating-fill);
+  border: 0;
+  box-shadow: var(--dsw-control-shadow);
 }
 
 .ghostButton:hover {
   color: var(--dsw-alias-label-primary);
-  background: var(--dsw-alias-interactive-bg-hover);
+  background: var(--dsw-alias-button-floating-hover);
 }
 
 .primaryButton {
-  color: var(--dsw-alias-bg-base);
-  background: var(--dsw-alias-state-business-primary);
+  color: var(--dsw-alias-label-primary-foreground);
+  background: var(--dsw-alias-button-primary-fill);
   border: 0;
+  box-shadow: var(--dsw-control-shadow);
+}
+
+.primaryButton:hover:not(:disabled) {
+  background: var(--dsw-alias-button-primary-hover);
 }
 
 .primaryButton:disabled {
-  opacity: 0.45;
+  opacity: 0.4;
+  box-shadow: none;
   cursor: default;
 }
 
@@ -178,8 +225,9 @@
   max-height: 44%;
   color: var(--dsw-alias-label-primary);
   font-family: var(--dsw-font-family);
-  background: var(--dsw-alias-bg-layer-1);
+  background: var(--dsw-specific-sidebar-fill);
   border-top: 0.5px solid var(--dsw-alias-border-l2);
+  box-shadow: 0 -4px 16px color-mix(in srgb, var(--dsw-static-neutral-bluish-1000) 5%, transparent);
 }
 
 .dockHeader {
@@ -190,8 +238,8 @@
   align-items: center;
   justify-content: space-between;
   min-width: 0;
-  padding: 6px 10px;
-  background: var(--dsw-alias-bg-layer-2);
+  padding: 8px 12px;
+  background: var(--dsw-specific-sidebar-fill);
 }
 
 .dockToggle {
@@ -200,15 +248,16 @@
   gap: 6px;
   align-items: center;
   min-width: 0;
-  padding: 2px 4px;
+  padding: 3px 6px 3px 4px;
   color: inherit;
   font: inherit;
   font-size: 12px;
   font-weight: 600;
   background: transparent;
   border: 0;
-  border-radius: var(--dsw-radius-sm);
+  border-radius: 7px;
   cursor: pointer;
+  transition: background-color 120ms ease;
 }
 
 .dockToggle:hover {
@@ -235,6 +284,7 @@
   padding: 0 5px;
   color: var(--dsw-alias-state-business-primary);
   font-size: 11px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
   line-height: 18px;
   text-align: center;
@@ -254,7 +304,7 @@
   display: flex;
   flex: 0 0 auto;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 6px;
   align-items: center;
 }
 
@@ -264,17 +314,22 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 24px;
-  padding: 0 8px;
+  height: 26px;
+  padding: 0 10px;
   font: inherit;
   font-size: 11.5px;
   font-weight: 500;
   white-space: nowrap;
-  border-radius: var(--dsw-radius-sm);
+  border-radius: 7px;
   cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease,
+    transform 100ms ease;
 }
 
 .dockGhostAction {
+  padding: 0 7px;
   color: var(--dsw-alias-label-tertiary);
   background: transparent;
   border: 0;
@@ -287,27 +342,34 @@
 
 .dockSecondaryAction {
   color: var(--dsw-alias-label-primary);
-  background: var(--dsw-alias-bg-base);
-  border: 0.5px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-button-floating-fill);
+  border: 0;
+  box-shadow: var(--dsw-control-shadow);
 }
 
 .dockSecondaryAction:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
+  background: var(--dsw-alias-button-floating-hover);
 }
 
 .dockPrimaryAction {
-  color: var(--dsw-alias-bg-base);
-  background: var(--dsw-alias-state-business-primary);
+  color: var(--dsw-alias-label-primary-foreground);
+  background: var(--dsw-alias-button-primary-fill);
   border: 0;
+  box-shadow: var(--dsw-control-shadow);
 }
 
 .dockPrimaryAction:hover {
-  opacity: 0.92;
+  background: var(--dsw-alias-button-primary-hover);
+}
+
+.dockSecondaryAction:active,
+.dockPrimaryAction:active {
+  transform: scale(0.97);
 }
 
 .dockNotice {
   margin: 0;
-  padding: 5px 10px;
+  padding: 6px 12px;
   color: var(--dsw-alias-state-error-primary);
   font-size: 11.5px;
   background: var(--dsw-alias-interactive-bg-hover-danger);
@@ -318,20 +380,21 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
-  padding: 6px 8px 8px;
+  padding: 8px 12px 10px;
+  background: var(--dsw-specific-sidebar-fill);
   border-top: 0.5px solid var(--dsw-alias-border-l2);
 }
 
 .fileGroup {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
 }
 
 .fileGroup + .fileGroup {
-  margin-top: 8px;
-  padding-top: 8px;
-  border-top: 0.5px solid var(--dsw-alias-border-l1);
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
 }
 
 .fileGroupHeader {
@@ -345,15 +408,18 @@
   align-items: center;
   max-width: 100%;
   min-width: 0;
-  padding: 2px 4px;
+  padding: 2px 6px 2px 4px;
   color: var(--dsw-alias-label-secondary);
   font: inherit;
   font-size: 12px;
   font-weight: 500;
   background: transparent;
   border: 0;
-  border-radius: var(--dsw-radius-sm);
+  border-radius: 6px;
   cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
 }
 
 .fileGroupButton:hover {
@@ -382,7 +448,7 @@
 .commentList {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -391,11 +457,14 @@
 .commentItem {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 6px 8px;
-  background: var(--dsw-alias-bg-base);
-  border: 0.5px solid var(--dsw-alias-border-l2);
-  border-radius: var(--dsw-radius-md);
+  gap: 5px;
+  padding: 8px 10px;
+  background: var(--dsw-alias-bg-layer-1);
+  border: 0;
+  border-radius: 10px;
+  box-shadow:
+    inset 0 0 0 0.5px var(--dsw-alias-border-l2),
+    var(--dsw-shadow-lv1);
 }
 
 .commentMeta {
@@ -407,15 +476,18 @@
 
 .lineJumpButton {
   flex: 0 0 auto;
-  padding: 1px 6px;
+  padding: 1px 7px;
   color: var(--dsw-alias-state-business-primary);
   font-family: var(--dsw-font-mono, ui-monospace, monospace);
-  font-size: 11px;
+  font-size: 10.5px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
+  line-height: 16px;
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 11%, transparent);
   border: 0;
-  border-radius: var(--dsw-radius-xs, 4px);
+  border-radius: 999px;
   cursor: pointer;
+  transition: background-color 120ms ease;
 }
 
 .lineJumpButton:hover {
@@ -447,6 +519,9 @@
   border: 0;
   border-radius: 999px;
   cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
 }
 
 .removeItemButton:hover {
@@ -458,7 +533,7 @@
   margin: 0;
   color: var(--dsw-alias-label-primary);
   font-size: 12.5px;
-  line-height: 1.45;
+  line-height: 1.48;
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -487,5 +562,21 @@
 @media (max-width: 600px) {
   .commentTextarea {
     font-size: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .selectionAction,
+  .commentTextarea,
+  .ghostButton,
+  .primaryButton,
+  .dockToggle,
+  .dockGhostAction,
+  .dockSecondaryAction,
+  .dockPrimaryAction,
+  .fileGroupButton,
+  .lineJumpButton,
+  .removeItemButton {
+    transition: none;
   }
 }

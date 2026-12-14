@@ -1088,14 +1088,31 @@ export class GroupRoomHost {
         });
         return { roomId, messages, totalSeq: room.lastSeq };
       }
-      const callerMemberId = room.members.find(
+      const callerMember = room.members.find(
         (m) => m.hostId === undefined && m.threadId === callerThreadId && m.status !== "removed",
-      )?.memberId;
+      );
+      const callerMemberId = callerMember?.memberId;
+      const callerFlight = callerMember
+        ? this.#flights.get(memberThreadKey(callerMember))
+        : undefined;
+      const hideUndeliveredPrivate = Boolean(
+        callerMember !== undefined && callerFlight !== undefined && !callerFlight.isPrivate,
+      );
       const { messages } = await this.options.store.readGroupMessages(roomId, {
         ...(fromSeq === undefined ? {} : { fromSeq }),
         ...(toSeq === undefined ? {} : { toSeq }),
       });
-      const visible = messages.filter((msg) => isGroupMessageVisibleToMember(msg, callerMemberId));
+      const visible = messages.filter((msg) => {
+        if (!isGroupMessageVisibleToMember(msg, callerMemberId)) return false;
+        if (
+          hideUndeliveredPrivate &&
+          msg.visibleToMemberIds !== undefined &&
+          msg.seq > callerMember!.lastDeliveredSeq
+        ) {
+          return false;
+        }
+        return true;
+      });
       return {
         roomId,
         messages: limit !== undefined && visible.length > limit ? visible.slice(-limit) : visible,
@@ -2377,6 +2394,7 @@ export class GroupRoomHost {
       member.lastDeliveredSeq =
         options.redeliverFrom !== undefined ? options.redeliverFrom - 1 : room.lastSeq;
     }
+    member.lastDeliveredPrivate = false;
     if (options.note !== undefined) member.note = options.note;
     room.rosterVersion++;
     validateGroupRoster(room);
@@ -3518,6 +3536,7 @@ export class GroupRoomHost {
           );
           if (!room || !member) return;
           member.lastDeliveredSeq = prepared.room.lastSeq;
+          member.lastDeliveredPrivate = prepared.isPrivate;
           member.lastRosterVersion = prepared.room.rosterVersion;
           if (prepared.memoryDelivered) {
             member.lastMemoryVersion = prepared.room.memoryVersion;
@@ -3984,23 +4003,32 @@ export class GroupRoomHost {
     member: GroupMember,
     threadId: string,
   ): Promise<boolean> {
+    if (member.lastDeliveredPrivate !== undefined) {
+      return member.lastDeliveredPrivate;
+    }
     if (member.lastDeliveredSeq <= 0) return false;
     const { messages } = await this.options.store.readGroupMessages(roomId, {
       toSeq: member.lastDeliveredSeq,
     });
+    let seenNonSelf = false;
     for (let i = messages.length - 1; i >= 0; i--) {
       const msg = messages[i]!;
+      if (msg.senderType === "system") continue;
+      if (!isGroupMessageVisibleToMember(msg, member.memberId)) continue;
       const sameThread =
         msg.senderThreadId !== undefined &&
         groupMemberThreadKey(msg.senderHostId, msg.senderThreadId) === threadId;
       if (sameThread || msg.senderMemberId === member.memberId) {
-        break;
+        if (seenNonSelf) {
+          break;
+        }
+        if (msg.visibleToMemberIds !== undefined) {
+          return true;
+        }
+        continue;
       }
-      if (
-        msg.senderType !== "system" &&
-        msg.visibleToMemberIds !== undefined &&
-        isGroupMessageVisibleToMember(msg, member.memberId)
-      ) {
+      seenNonSelf = true;
+      if (msg.visibleToMemberIds !== undefined) {
         return true;
       }
     }
@@ -4137,9 +4165,12 @@ export class GroupRoomHost {
         ) {
           return "published";
         }
+        const isPrivateReply = isFallback
+          ? await this.#deliveredWindowHasPrivateMessage(room.roomId, sender, threadId)
+          : Boolean(target.isPrivate);
         await this.#publish(room, { roomId: target.roomId, content }, sender, undefined, turnId, {
           stickyReply: true,
-          ...(target.isPrivate ? { privateReply: true } : {}),
+          ...(isPrivateReply ? { privateReply: true } : {}),
           onAppended: () => markPublished(target.roomId),
         });
         return "published";
@@ -4185,12 +4216,16 @@ export class GroupRoomHost {
       );
       if (!room || !member) return false;
       const displayName = member.displayName.trim() || member.handle || "Member";
+      const isPrivate =
+        input.flight !== undefined
+          ? Boolean(input.flight.isPrivate)
+          : await this.#deliveredWindowHasPrivateMessage(room.roomId, member, input.threadId);
       await this.#append(room, {
         senderType: "system",
         content: formatMemberFailureNotice(displayName, input.rawReason),
         mentionedMemberIds: [],
         hopCount: input.hopCount,
-        ...(input.flight?.isPrivate ? { visibleToMemberIds: [input.memberId] } : {}),
+        ...(isPrivate ? { visibleToMemberIds: [input.memberId] } : {}),
       });
       await this.#save(room);
       return true;

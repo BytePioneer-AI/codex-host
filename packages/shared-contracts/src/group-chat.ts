@@ -148,6 +148,7 @@ export const groupMemberSchema = z.object({
   threadCreatedByRoom: z.boolean().optional(),
   joinedAtSeq: nonnegativeInteger,
   lastDeliveredSeq: nonnegativeInteger,
+  lastDeliveredPrivate: z.boolean().optional(),
   lastRosterVersion: nonnegativeInteger,
   lastMemoryVersion: nonnegativeInteger.default(0),
   createdAt: timestamp,

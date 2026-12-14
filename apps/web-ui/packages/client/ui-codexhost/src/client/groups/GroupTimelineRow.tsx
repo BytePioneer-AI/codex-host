@@ -256,6 +256,8 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
     [memberVisual, msg.senderName],
   );
 
+  const isPrivate = privateVisibilityLabel !== undefined;
+
   if (msg.senderType === "system") {
     const hopLimitMatch =
       systemNotice === undefined
@@ -274,7 +276,21 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
         msg.content.trim(),
       );
     return (
-      <div className={css.systemRow} data-group-msg-seq={msg.seq}>
+      <div
+        className={css.systemRow}
+        data-group-msg-seq={msg.seq}
+        data-group-msg-private={isPrivate ? "true" : undefined}
+      >
+        {isPrivate && (
+          <span
+            className={css.privateBadge}
+            title={privateVisibilityLabel}
+            data-group-msg-private-badge=""
+          >
+            <PrivateLockIcon size={11} />
+            <span className={css.privateBadgeText}>{privateVisibilityLabel}</span>
+          </span>
+        )}
         <span className={clsx(css.systemPill, isErrorSystem && css.systemPillError)}>
           {systemText}
         </span>
@@ -283,7 +299,6 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
   }
 
   const clock = formatMessageClock(msg.createdAt);
-  const isPrivate = privateVisibilityLabel !== undefined;
   const replyQuoteNode =
     msg.replyToSeq !== undefined && replyToSender !== undefined ? (
       <div className={css.replyQuote}>

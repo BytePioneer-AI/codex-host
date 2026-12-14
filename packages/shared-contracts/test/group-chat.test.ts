@@ -891,5 +891,15 @@ describe("Group Chat contracts", () => {
       ),
     ).toBe(false);
     expect(contracts.isGroupMessageVisibleToMember(privateMessage, undefined)).toBe(false);
+
+    expect(contracts.groupMemberSchema.parse(member).lastDeliveredPrivate).toBeUndefined();
+    expect(
+      contracts.groupMemberSchema.parse({ ...member, lastDeliveredPrivate: true })
+        .lastDeliveredPrivate,
+    ).toBe(true);
+    expect(
+      contracts.groupMemberSchema.parse({ ...member, lastDeliveredPrivate: false })
+        .lastDeliveredPrivate,
+    ).toBe(false);
   });
 });

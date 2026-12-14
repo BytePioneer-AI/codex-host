@@ -52,6 +52,12 @@ export const zh = {
   "error.remoteTimeout": "远程主机读取超时，请重试",
   "error.unavailable": "读取失败：{message}",
   retry: "重试",
+  "selection.addToChat": "添加到对话",
+  "selection.comment": "添加批注",
+  "selection.commentPlaceholder": "写下你的批注…",
+  "selection.commentSubmit": "添加",
+  "selection.commentCancel": "取消",
+  "selection.commentUnavailable": "当前无法添加批注，请稍后重试。",
 } satisfies Record<string, string>;
 
 /** Text-preview dictionary key union. */
@@ -106,4 +112,10 @@ export const en = {
   "error.remoteTimeout": "The remote host timed out while reading this file. Try again.",
   "error.unavailable": "Read failed: {message}",
   retry: "Retry",
+  "selection.addToChat": "Add to chat",
+  "selection.comment": "Add comment",
+  "selection.commentPlaceholder": "Add a comment…",
+  "selection.commentSubmit": "Add",
+  "selection.commentCancel": "Cancel",
+  "selection.commentUnavailable": "Could not add the comment. Try again in a moment.",
 } satisfies Record<SidebarDocumentPreviewKey, string>;

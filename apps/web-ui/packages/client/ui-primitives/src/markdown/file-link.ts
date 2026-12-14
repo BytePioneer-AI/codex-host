@@ -9,7 +9,9 @@
  * @returns A local path (including file: and sandbox: destinations) and optional first line,
  * or undefined for other URLs, fragment-only links, queries, network paths, or malformed escapes.
  */
-export function parseFileLink(value: string): { path: string; line?: number } | undefined {
+export function parseFileLink(
+  value: string,
+): { path: string; line?: number; endLine?: number } | undefined {
   if (/^sandbox:\/[^/\\?#]/i.test(value)) {
     // Keep the absolute path for the session's file handler and validate it below.
     value = value.slice("sandbox:".length);
@@ -56,5 +58,5 @@ export function parseFileLink(value: string): { path: string; line?: number } | 
   const end = match[2] === undefined ? line : Number(match[2]);
   if (!Number.isSafeInteger(line) || !Number.isSafeInteger(end) || line < 1 || end < line)
     return { path };
-  return { path, line };
+  return end > line ? { path, line, endLine: end } : { path, line };
 }

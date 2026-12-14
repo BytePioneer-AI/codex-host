@@ -15,9 +15,11 @@ mod preview_window;
 mod readiness;
 mod sidebar_webview;
 mod startup_log;
+mod system_fonts;
 mod tray;
 mod visibility;
 mod web_content_recovery;
+mod window_state;
 #[cfg(target_os = "windows")]
 mod windows_file_drop;
 mod zoom;
@@ -122,6 +124,7 @@ struct Shell {
     occlusion_observer: Mutex<Option<visibility::macos_occlusion::OcclusionObserverGuard>>,
     theme: Mutex<Option<Theme>>,
     visibility: Mutex<WindowVisibility>,
+    window_state: Arc<window_state::Store>,
     zoom: Arc<Mutex<ZoomController>>,
     zoom_op: tauri::async_runtime::Mutex<()>,
     zoom_persist: Arc<Mutex<Option<u16>>>,
@@ -530,11 +533,13 @@ pub(crate) fn set_visible(app: &AppHandle, visible: bool) {
             let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
             apply_macos_dock_icon();
         }
-        let _ = window.show();
+        let shown = window.show().is_ok();
         let _ = window.unminimize();
         let _ = window.set_focus();
+        app.state::<Shell>().window_state.set_shown(shown);
         sync_window_hidden_explicit(app, false);
     } else {
+        app.state::<Shell>().window_state.set_shown(false);
         let _ = window.hide();
         sync_window_hidden_explicit(app, true);
         #[cfg(target_os = "macos")]
@@ -643,6 +648,7 @@ fn create_main_window(app: &AppHandle, initial_path: &str) -> tauri::Result<()> 
         })
         .on_download(download::handler)
         .build()?;
+    shell.window_state.restore(&window);
     context_menu::install(&window)?;
     // With Tauri's `unstable` multi-webview feature enabled, the initial
     // webview is built as a child webview and skips initial undecorated
@@ -1450,6 +1456,17 @@ fn sidebar_browser_close(
     shell.sidebar_browser.close(&app, &tab_id)
 }
 
+#[tauri::command]
+async fn list_system_fonts(
+    webview: tauri::Webview,
+    shell: State<'_, Shell>,
+) -> Result<Vec<String>, String> {
+    require_live_web_window(&webview, &shell)?;
+    tauri::async_runtime::spawn_blocking(system_fonts::list_system_font_families)
+        .await
+        .map_err(|error| format!("System font enumeration task failed: {error}"))?
+}
+
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--extension-window")) {
         return extension_window::run();
@@ -1536,6 +1553,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             occlusion_observer: Mutex::new(None),
             theme: Mutex::new(None),
             visibility: Mutex::new(WindowVisibility::new(true)),
+            window_state: window_state::Store::load(&launcher.data_dir),
             zoom,
             zoom_op: tauri::async_runtime::Mutex::new(()),
             zoom_persist,
@@ -1578,7 +1596,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             sidebar_browser_navigate,
             sidebar_browser_set_bounds,
             sidebar_browser_nav_action,
-            sidebar_browser_close
+            sidebar_browser_close,
+            list_system_fonts
         ])
         .on_window_event(|window, event| {
             if window.label() != MAIN {
@@ -1607,6 +1626,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             match event {
                 WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
+                    let store = &window.state::<Shell>().window_state;
+                    store.capture(window);
+                    store.flush();
                     set_visible(window.app_handle(), false);
                 }
                 // Reconcile actual OS visibility/minimized state on resize or focus
@@ -1614,6 +1636,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 // report visible=true and minimized=false, so they stay unpaused.
                 WindowEvent::Resized(_) => {
                     refresh_window_hidden(window);
+                    window.state::<Shell>().window_state.capture(window);
+                }
+                WindowEvent::Moved(_) => {
+                    window.state::<Shell>().window_state.capture(window);
                 }
                 WindowEvent::Focused(true) => {
                     let visible = window.is_visible().unwrap_or(true);
@@ -1721,6 +1747,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     *shell.occlusion_observer.lock().unwrap() = None;
                 }
                 shell.sidebar_browser.close_all(app);
+                shell.window_state.flush();
                 // Flush any queued or in-flight zoom update before exiting (no-op if unchanged).
                 persist_latest_zoom(&shell.zoom, &shell.zoom_persist, &shell.launcher.data_dir);
                 persist_latest_notifications(
@@ -1788,6 +1815,37 @@ mod tests {
         assert!(
             include_str!("../build.rs").contains("\"startup_diagnostic_report\""),
             "the command must be listed for the generated permission"
+        );
+    }
+
+    #[test]
+    fn declares_system_fonts_for_the_main_web_window_only() {
+        let capabilities: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/system-fonts.json")).unwrap();
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+
+        assert_eq!(capabilities["webviews"], serde_json::json!([crate::MAIN]));
+        assert_eq!(
+            capabilities["permissions"],
+            serde_json::json!(["allow-list-system-fonts"])
+        );
+        assert_eq!(capabilities["local"], serde_json::json!(false));
+        assert_eq!(
+            capabilities["remote"]["urls"],
+            serde_json::json!(["http://127.0.0.1:*/*", "http://localhost:*/*"])
+        );
+        assert!(
+            config["app"]["security"]["capabilities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item == "system-fonts"),
+            "tauri.conf.json must enable the system-fonts capability"
+        );
+        assert!(
+            include_str!("../build.rs").contains("\"list_system_fonts\""),
+            "list_system_fonts must be listed for the generated permission"
         );
     }
 

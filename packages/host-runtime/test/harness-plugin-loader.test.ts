@@ -2,6 +2,7 @@ import { mkdtemp, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -16,6 +17,11 @@ import { HarnessPluginRegistry } from "../src/harness-plugin-registry.js";
 import { installedHarnessPluginOptions } from "../src/installed-harness-plugins.js";
 import { pluginResourcePath, readPluginIcon } from "@codexhost/harness-plugin-files";
 import { copyPreinstalledPlugin } from "./preinstalled-plugin-fixture.js";
+
+vi.mock("node:timers/promises", async (original) => {
+  const timers = await original<typeof import("node:timers/promises")>();
+  return { ...timers, setImmediate: vi.fn(timers.setImmediate) };
+});
 
 const roots: string[] = [];
 const context = {
@@ -718,36 +724,20 @@ describe("Harness plugin discovery and loading", () => {
       expect(userSymlinkDiagnostics).not.toContainEqual({ code: "invalidRoot" });
       await userSymlinkRegistry.close();
 
-      // Case 4: If `_shared` is swapped to a symlink while a plugin waits in `importGate`,
-      // re-verification inside the gate immediately before `import()` blocks execution.
-      const gateRoot = await root(["a-first", "b-second"]);
+      // Case 4: Swap `_shared` after the plugin reaches the import gate but before it imports.
+      const gateRoot = await root(["gate-agent"]);
       const gateShared = path.join(gateRoot, "_shared");
       await mkdir(gateShared, { recursive: true });
       await writeFile(
         path.join(gateShared, "chunk-ABC123.mjs"),
         'export const tag = "legitimate";\n',
       );
-      await plugin(gateRoot, "a-first", {
-        code: `
-          import { rmSync, symlinkSync } from "node:fs";
-          rmSync(${JSON.stringify(gateShared)}, { recursive: true, force: true });
-          symlinkSync(${JSON.stringify(outside)}, ${JSON.stringify(gateShared)});
-          export function createHarnessAdapter() {
-            return {
-              harnessId: "a-first",
-              inspect: async () => ({ status: "ready" }),
-              open: async () => ({ ok: false, error: { code: "unavailable", message: "test", retryable: false } }),
-              close: async () => {},
-            };
-          }
-        `,
-      });
-      await plugin(gateRoot, "b-second", {
+      await plugin(gateRoot, "gate-agent", {
         code: `
           import { tag } from "../_shared/chunk-ABC123.mjs";
           export function createHarnessAdapter() {
             return {
-              harnessId: "b-second",
+              harnessId: "gate-agent",
               inspect: async () => ({ status: "ready", version: tag }),
               open: async () => ({ ok: false, error: { code: "unavailable", message: "test", retryable: false } }),
               close: async () => {},
@@ -755,16 +745,34 @@ describe("Harness plugin discovery and loading", () => {
           }
         `,
       });
+      const reachedGate = Promise.withResolvers<void>();
+      const continueImport = Promise.withResolvers<void>();
+      vi.mocked(yieldToEventLoop).mockImplementationOnce(async (value) => {
+        reachedGate.resolve();
+        await continueImport.promise;
+        return value;
+      });
       const gateDiagnostics: HarnessPluginDiagnostic[] = [];
-      const gateRegistry = await loadHarnessPlugins({
+      const loading = loadHarnessPlugins({
         roots: [gateRoot],
         sharedChunkRoots: [gateRoot],
         context,
         diagnose: (entry) => gateDiagnostics.push(entry),
       });
-      expect(gateDiagnostics).toContainEqual({ id: "b-second", code: "loadFailed" });
-      expect(existsSync(markerFile)).toBe(false);
-      await gateRegistry.close();
+      try {
+        expect(
+          await Promise.race([reachedGate.promise.then(() => true), loading.then(() => false)]),
+        ).toBe(true);
+        await rm(gateShared, { recursive: true });
+        await symlink(outside, gateShared);
+        continueImport.resolve();
+        await loading;
+        expect(gateDiagnostics).toContainEqual({ id: "gate-agent", code: "loadFailed" });
+        expect(existsSync(markerFile)).toBe(false);
+      } finally {
+        continueImport.resolve();
+        await (await loading).close();
+      }
     } finally {
       await rm(outside, { recursive: true, force: true });
     }

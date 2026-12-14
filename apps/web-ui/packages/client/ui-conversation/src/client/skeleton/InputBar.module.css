@@ -195,15 +195,11 @@
   color: var(--dsw-alias-state-business-primary);
 }
 
-/* Inline notice rows (feature-owned, above the draft). The slot anchor is
-   always present and `display: contents`, so the notices are this flex
-   column's items. Spacing rides the notices themselves: an empty slot adds no
-   box, and no `:has()` rule has to flip the container, which iOS Safari
-   does not reliably re-evaluate when a notice mounts later. */
+/* Keep both this wrapper and the slot anchor out of the card's flex layout.
+   Only visible notices should consume a gap. This also lets Safari show
+   late notices without relying on :has() to reveal the wrapper. */
 .inlineNotices {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  display: contents;
   -webkit-user-select: text;
   user-select: text;
 }

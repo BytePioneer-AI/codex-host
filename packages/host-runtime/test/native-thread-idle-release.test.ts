@@ -5,6 +5,13 @@ import {
   GROUPS_CREATE_METHOD,
   GROUPS_GET_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
+  GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
+  GROUPS_REBIND_MEMBER_METHOD,
+  GROUPS_RESET_MEMBER_METHOD,
+  PEER_GROUP_ROLE_CHECK_FAILED,
+  PEER_GROUP_ROLE_CONFLICT,
+  ROLES_SAVE_METHOD,
+  ROLES_DELETE_METHOD,
   IDLE_RELEASE_SETTINGS_METHOD,
   LOADED_SESSIONS_METHOD,
   formatGroupMemberMentionLink,
@@ -22,7 +29,12 @@ import {
   observeOfficialOutputForIdleRelease,
   observeOfficialResponseForIdleRelease,
 } from "../src/native-thread-idle-release.js";
-import { createFixture, stopFixture, writeRequest } from "./app-server-host-fixture.js";
+import {
+  closeFixture,
+  createFixture,
+  stopFixture,
+  writeRequest,
+} from "./app-server-host-fixture.js";
 
 const MINUTE = 60_000;
 
@@ -441,14 +453,22 @@ describe("AppServerHost native idle release wiring", () => {
     for (const close of cleanup.splice(0).reverse()) await close();
   });
 
-  async function sharedNativeThread(unsubscribe?: Promise<void>) {
+  async function sharedNativeThread(
+    unsubscribe?: Promise<void>,
+    persisted: JsonObject = {},
+    mappingStoreDirectory?: string,
+  ) {
     vi.useFakeTimers({
       toFake: unsubscribe
         ? ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"]
         : ["setInterval", "clearInterval", "Date"],
     });
     vi.setSystemTime(0);
-    const fixture = createFixture({ externalOnly: true, desktopConnected: () => true });
+    const fixture = createFixture({
+      externalOnly: true,
+      desktopConnected: () => true,
+      ...(mappingStoreDirectory ? { mappingStoreDirectory } : {}),
+    });
     cleanup.push(() => stopFixture(fixture));
     const methods: string[] = [];
     const thread: JsonObject = {
@@ -464,6 +484,10 @@ describe("AppServerHost native idle release wiring", () => {
     let turns: JsonObject[] | null = [];
     let queued: JsonObject[] = [];
     let loaded = false;
+    let started = false;
+    const executions: JsonObject[] = [];
+    let settings: JsonObject = {};
+    let instructions: unknown;
     let buffer = "";
     fixture.official.stdin.on("data", (chunk: Buffer) => {
       buffer += chunk.toString();
@@ -474,7 +498,43 @@ describe("AppServerHost native idle release wiring", () => {
         const method = String(req.method ?? "");
         if (!("id" in req)) continue;
         methods.push(method);
-        if (method === "thread/resume" || method === "thread/start") loaded = true;
+        const params = req.params as JsonObject;
+        if (method === "thread/start") {
+          if (started) thread.id = "native-reset";
+          started = true;
+          loaded = false;
+        }
+        // A named empty rollout has only metadata until Codex records settings or a Turn.
+        if ((method === "thread/resume" || method === "thread/start") && !loaded) {
+          loaded = true;
+          const config = params.config as JsonObject | undefined;
+          instructions = params.developerInstructions;
+          settings = {
+            model: "gpt-5.4",
+            serviceTier: null,
+            effort: null,
+            cwd: thread.cwd,
+            modelProvider: "openai",
+            approvalPolicy: method === "thread/start" ? "never" : "on-request",
+            approvalsReviewer: "user",
+            activePermissionProfile: { id: ":workspace" },
+            ...(method === "thread/resume" ? persisted : {}),
+          };
+          if (config?.model_reasoning_effort) settings.effort = config.model_reasoning_effort;
+        }
+        if (["thread/start", "thread/resume", "thread/settings/update"].includes(method)) {
+          for (const key of [
+            "model",
+            "serviceTier",
+            "effort",
+            "cwd",
+            "approvalPolicy",
+            "approvalsReviewer",
+          ]) {
+            if (Object.hasOwn(params, key)) settings[key] = params[key]!;
+          }
+          if (params.permissions) settings.activePermissionProfile = { id: params.permissions };
+        }
         if (method === "thread/unsubscribe" && unsubscribe) {
           void unsubscribe.then(() => {
             loaded = false;
@@ -505,7 +565,6 @@ describe("AppServerHost native idle release wiring", () => {
           continue;
         }
         if (method === "thread/fork") {
-          const params = req.params as JsonObject;
           writeRequest(fixture.official.stdout, {
             id: req.id,
             result: {
@@ -515,11 +574,63 @@ describe("AppServerHost native idle release wiring", () => {
           });
           continue;
         }
+        if (
+          method === "thread/turns/list" &&
+          params.sortDirection === "asc" &&
+          turns &&
+          turns.length > 1
+        ) {
+          // Force pagination while checking for the first successful Turn.
+          const index = Number(params.cursor ?? 0);
+          writeRequest(fixture.official.stdout, {
+            id: req.id,
+            result: {
+              data: [turns[index]],
+              nextCursor: index + 1 < turns.length ? String(index + 1) : null,
+            },
+          });
+          continue;
+        }
+        const { effort, ...configuration } = settings;
+        const profile = settings.activePermissionProfile as JsonObject | undefined;
+        const sandbox = {
+          type:
+            profile?.id === ":danger-full-access"
+              ? "dangerFullAccess"
+              : profile?.id === ":read-only"
+                ? "readOnly"
+                : "workspaceWrite",
+        };
+        if (method === "thread/settings/update" || method === "turn/start") {
+          Object.assign(persisted, settings);
+          if (method === "turn/start")
+            executions.push({
+              ...settings,
+              instructions,
+              input: params.input,
+              threadId: params.threadId,
+            });
+          else
+            writeRequest(fixture.official.stdout, {
+              method: "thread/settings/updated",
+              params: {
+                threadId: thread.id,
+                threadSettings: {
+                  ...settings,
+                  sandboxPolicy: sandbox,
+                  collaborationMode: {
+                    mode: "default",
+                    settings: { model: settings.model, reasoning_effort: effort },
+                  },
+                },
+              },
+            });
+        }
         const result: JsonObject =
           method === "initialize"
             ? { userAgent: "codex-fixture" }
             : method === "thread/resume" || method === "thread/start"
-              ? { thread, model: "gpt-5.4" }
+              ? { thread, ...configuration, sandbox, reasoningEffort: effort }
               : method === "thread/read"
                 ? { thread }
                 : method === "thread/turns/list"
@@ -529,7 +640,13 @@ describe("AppServerHost native idle release wiring", () => {
                     : method === "thread/unsubscribe"
                       ? { status: "unsubscribed" }
                       : method === "turn/start"
-                        ? { turn: { id: "turn-2", status: "inProgress" } }
+                        ? {
+                            turn: {
+                              id: `turn-${executions.length + 1}`,
+                              status: "inProgress",
+                              items: [],
+                            },
+                          }
                         : method === "turn/steer"
                           ? { turnId: "turn-2" }
                           : method === "thread/queue/delete"
@@ -549,6 +666,7 @@ describe("AppServerHost native idle release wiring", () => {
       fixture,
       methods,
       thread,
+      executions,
       setTurns: (data: JsonObject[] | null) => {
         turns = data;
       },
@@ -562,6 +680,236 @@ describe("AppServerHost native idle release wiring", () => {
       },
     };
   }
+
+  async function nativeSeat(role = true) {
+    const persisted = {};
+    const release = deferred();
+    let host = await sharedNativeThread(release.promise, persisted);
+    const call = async (method: string, params: JsonObject) => {
+      const reply = await host.fixture.host.handleClientRequest(method, params);
+      if ("error" in reply) throw new Error(reply.error.message);
+      return reply.result;
+    };
+    if (role)
+      await call(ROLES_SAVE_METHOD, {
+        slug: "planner",
+        name: "Planner",
+        description: "Plans",
+        instructions: "Synthetic role body",
+        harnessId: "codex",
+        avatar: "builtin:pm-otter",
+        accentColor: "mist",
+        model: "role-model",
+        thinkingOptionId: "medium",
+      });
+    const { room } = groupsCreateResultSchema.parse(
+      await call(GROUPS_CREATE_METHOD, {
+        defaultCwd: "/synthetic",
+        members: [
+          {
+            ...(role
+              ? { kind: "role", roleSlug: "planner" }
+              : { kind: "harness", harnessId: "codex" }),
+            handle: "plan",
+            model: "selected~fast",
+            thinkingOptionId: "high",
+            permissionModeId: role ? ":danger-full-access" : ":read-only",
+          },
+        ],
+      }),
+    );
+    expect(JSON.stringify(room)).not.toContain("Synthetic role body");
+    if (role) await call(ROLES_DELETE_METHOD, { slug: "planner" });
+    const { roomId } = room;
+    const { memberId, threadId } = room.members[0]!;
+    const wake = () =>
+      call(GROUPS_POST_MESSAGE_METHOD, {
+        roomId,
+        content: formatGroupMemberMentionLink("plan", memberId) + " wake",
+      });
+    const idle = async () => {
+      host.methods.length = 0;
+      await vi.advanceTimersByTimeAsync(6 * MINUTE);
+      await vi.waitFor(() => expect(host.methods).toContain("thread/unsubscribe"));
+    };
+    const restart = async () => {
+      const { mappingStoreDirectory } = host.fixture;
+      await closeFixture(host.fixture);
+      cleanup.pop();
+      host = await sharedNativeThread(undefined, persisted, mappingStoreDirectory);
+      return host;
+    };
+    return { host, call, roomId, memberId, threadId, wake, idle, release, restart };
+  }
+
+  it("preserves explicit settings of a roleless native group member after idle release", async () => {
+    const { host, idle, release, wake } = await nativeSeat(false);
+    await idle();
+    release.resolve();
+    await wake();
+    await vi.waitFor(() =>
+      expect(host.executions[0]).toMatchObject({
+        model: "selected",
+        serviceTier: "priority",
+        effort: "high",
+        activePermissionProfile: { id: ":read-only" },
+        instructions: undefined,
+      }),
+    );
+  });
+
+  it.each(["reset", "rebind"])(
+    "wakes a plain native target under a retained seat identity after %s",
+    async (action) => {
+      const { host, call, roomId, memberId, wake, release, idle } = await nativeSeat();
+      await idle();
+      release.resolve();
+      if (action === "reset") await call(GROUPS_RESET_MEMBER_METHOD, { roomId, memberId });
+      else {
+        host.thread.id = "native-rebound";
+        await call(GROUPS_REBIND_MEMBER_METHOD, { roomId, memberId, threadId: host.thread.id });
+      }
+      await wake();
+      await vi.waitFor(() =>
+        expect(host.executions[0]).toMatchObject({
+          threadId: action === "reset" ? "native-reset" : "native-rebound",
+          instructions: undefined,
+        }),
+      );
+    },
+  );
+
+  it.each(["interrupted", "failed"])(
+    "restores pending instructions after a first Turn ends as %s",
+    async (status) => {
+      const { host, call, threadId, idle, release, wake } = await nativeSeat();
+      await call("turn/start", { threadId, input: [{ type: "text", text: "first" }] });
+      const turn = { id: "turn-2", status, items: [] };
+      host.setTurns([turn]);
+      writeRequest(host.fixture.official.stdout, {
+        method: "turn/completed",
+        params: { threadId, turn },
+      });
+      await vi.waitFor(async () =>
+        expect(await host.loadedSessions()).toMatchObject({
+          result: [expect.objectContaining({ state: "idle" })],
+        }),
+      );
+      await idle();
+      release.resolve();
+      await wake();
+      await vi.waitFor(() =>
+        expect(host.executions[1]?.instructions).toContain("Synthetic role body"),
+      );
+    },
+  );
+
+  it("prunes stale pending text on read-only resume after a completed Turn survived a crash", async () => {
+    const { restart, threadId } = await nativeSeat();
+    const host = await restart();
+    host.setTurns([
+      { id: "first", status: "failed", items: [] },
+      { id: "later", status: "completed", items: [] },
+    ]);
+    await host.fixture.host.clientSnapshot(threadId);
+    expect(host.fixture.mappingStore.getPendingRoleInstructions!(threadId)).toBeUndefined();
+    const reopened = await restart();
+    expect(reopened.fixture.mappingStore.getPendingRoleInstructions!(threadId)).toBeUndefined();
+  });
+
+  it.each([
+    { history: "empty", code: PEER_GROUP_ROLE_CONFLICT, reason: "Role instructions" },
+    { history: "unreadable", code: PEER_GROUP_ROLE_CHECK_FAILED, reason: "history" },
+  ])(
+    "rejects a peer group wake before submission when role history is $history",
+    async ({ history, code, reason }) => {
+      const { host, threadId, release, idle } = await nativeSeat();
+      await idle();
+      release.resolve();
+      await host.fixture.mappingStore.removePendingRoleInstructions!(threadId);
+      if (history === "unreadable") host.setTurns(null);
+      const reply = await host.fixture.host.handleClientRequest("turn/start", {
+        threadId,
+        clientUserMessageId: "group-wake:synthetic",
+        input: [{ type: "text", text: "peer task" }],
+      });
+      expect(reply).toMatchObject({
+        error: { code, message: expect.stringContaining(reason) },
+      });
+      expect(host.executions).toEqual([]);
+    },
+  );
+
+  it.each(["idle", "restart after downgrade", "legacy empty rollout"])(
+    "checks native group role startup across %s",
+    async (scenario) => {
+      const seat = await nativeSeat();
+      const { call, roomId, memberId, threadId, wake, idle, release, restart } = seat;
+      let { host } = seat;
+      await idle();
+      if (scenario === "legacy empty rollout") {
+        await host.fixture.mappingStore.removePendingRoleInstructions!(threadId);
+        release.resolve();
+        await wake();
+        await vi.waitFor(async () => {
+          const { messages } = await host.fixture.mappingStore.readGroupMessages(roomId);
+          expect(messages.at(-1)).toMatchObject({
+            senderType: "system",
+            content: expect.stringContaining("Role instructions"),
+          });
+        });
+        expect(host.executions).toEqual([]);
+        return;
+      }
+      const changed = scenario === "restart after downgrade";
+      if (changed) {
+        release.resolve();
+        await call(GROUPS_UPDATE_MEMBER_CONFIG_METHOD, {
+          roomId,
+          memberId,
+          model: { id: "updated" },
+          thinkingOptionId: "low",
+          permissionModeId: ":read-only",
+        });
+        host = await restart();
+      }
+      await wake();
+      release.resolve();
+      await vi.waitFor(() => expect(host.executions).toHaveLength(1));
+      expect(host.executions[0]).toMatchObject({
+        instructions:
+          '<codexhost_role slug="planner" name="Planner">\nSynthetic role body\n</codexhost_role>',
+        model: changed ? "updated" : "selected",
+        serviceTier: changed ? null : "priority",
+        effort: changed ? "low" : "high",
+        cwd: "/synthetic",
+        activePermissionProfile: { id: changed ? ":read-only" : ":danger-full-access" },
+        approvalPolicy: "never",
+        approvalsReviewer: "user",
+      });
+      expect(JSON.stringify(host.executions[0]!.input)).not.toContain("Synthetic role body");
+      const turn = {
+        id: "turn-2",
+        status: "completed",
+        itemsView: "full",
+        items: [{ type: "agentMessage", text: "done" }],
+      };
+      host.setTurns([turn]);
+      writeRequest(host.fixture.official.stdout, {
+        method: "turn/completed",
+        params: { threadId, turn },
+      });
+      await vi.waitFor(async () => {
+        const { room } = groupsGetResultSchema.parse(await call(GROUPS_GET_METHOD, { roomId }));
+        expect(room.lastSeq).toBeGreaterThan(1);
+        expect(host.fixture.mappingStore.getPendingRoleInstructions!(threadId)).toBeUndefined();
+      });
+      await idle();
+      await wake();
+      await vi.waitFor(() => expect(host.executions).toHaveLength(2));
+      expect(host.executions[1]!.instructions).toBeUndefined();
+    },
+  );
 
   it.each([0, 30_001])(
     "resumes a group member after its idle unsubscribe settles (%i ms)",

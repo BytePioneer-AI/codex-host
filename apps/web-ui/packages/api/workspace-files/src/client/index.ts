@@ -12,7 +12,11 @@ import { ChangeFeed } from "./change-feed.ts";
 import { createFileResourceProvider } from "./provider.ts";
 import { OFFICE_TO_PDF_CLIENT_REMOTE } from "./office-to-pdf-descriptor.ts";
 
-export type { WorkspaceFileParams } from "./types.ts";
+export type {
+  WorkspaceFileParams,
+  WorkspaceFileChangeEvidence,
+  WorkspaceFileChangeHunk,
+} from "./types.ts";
 
 /** Required browser services: the resource model, the Remote carrier and its namespace. */
 export const inject = ["resources", "remote", "remote.workspaceFiles"];

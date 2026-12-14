@@ -47,7 +47,11 @@ it("asks for fingerprints first, then skips completed Turns it already holds", a
   const { host, row, view } = fixture();
   await view.refresh();
   assert.equal(host.snapshotOptions.length, 1);
-  assert.deepEqual(host.snapshotOptions[0], { knownTurns: [], truncateToolOutput: true });
+  assert.deepEqual(host.snapshotOptions[0], {
+    knownTurns: [],
+    truncateToolOutput: true,
+    acknowledgeHistory: true,
+  });
   assert.deepEqual(host.snapshotPlaceholders, [0]);
   assert.deepEqual(
     view.thread.turns.map((value) => value.id),

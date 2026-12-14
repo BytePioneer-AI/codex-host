@@ -55,11 +55,13 @@ import {
   hostTurnIdSchema,
   nativeTurnRefSchema,
   type HarnessId,
+  type HarnessThinkingOption,
   type NativeSessionRef,
   type NativeTurnRef,
 } from "@codexhost/shared-contracts";
 
 import {
+  HermesNativeTurnError,
   HermesTransportError,
   type HermesSessionTransport,
   type HermesQuestionRequest,
@@ -136,6 +138,9 @@ class ActiveTurn {
   }
   nativeCompactionOutcome: HostItemOutcome | undefined;
   nativeTurnSnapshot: HostTurnSnapshot | undefined;
+  persistedNativeTurnKey: string | undefined;
+  submissionId: string | undefined;
+  nativeResult?: { outcome: TurnOutcome; answer?: string; usage: HostUsage | null };
   #currentText: {
     kind: "reasoning" | "agentMessage";
     item: HostReasoningItem | HostAgentMessageItem;
@@ -342,6 +347,7 @@ export interface HermesSessionOptions {
   open: HermesOpenResult;
   onSettle: (session: HermesSession) => void;
   watchNativeTitle?: (publish: (title: string) => void) => void;
+  resolveThinkingOptions?: (modelId: string) => HarnessThinkingOption[] | undefined;
 }
 
 export class HermesSession implements HarnessSession {
@@ -377,6 +383,8 @@ export class HermesSession implements HarnessSession {
   #faulted: HarnessError | null = null;
   #closed = false;
   #availableModels: { modelId: string; name: string }[] = [];
+  #defaultThinkingOptions: HarnessThinkingOption[] | undefined;
+  #resolveThinkingOptions: ((modelId: string) => HarnessThinkingOption[] | undefined) | undefined;
 
   #activeTurn: ActiveTurn | null = null;
   #activeTurnId: ReturnType<typeof hostTurnIdSchema.parse> | null = null;
@@ -423,19 +431,21 @@ export class HermesSession implements HarnessSession {
     const modes = options.open.session.modes;
     // Re-project the confirmed Model selection against the native catalog.
     this.#availableModels = options.open.session.models?.availableModels ?? [];
+    this.#defaultThinkingOptions = options.open.session.thinkingOptions;
+    this.#resolveThinkingOptions = options.resolveThinkingOptions;
     this.capabilities.configuration.selectThinkingOption = !!this.#transport.setThinking;
+    const availableThinkingOptions = this.#thinkingOptionsForModel(projected.effectiveModel?.id);
+    const currentThinkingOptionId = options.open.session.currentThinkingOptionId;
+    const effectiveThinkingOptionId =
+      currentThinkingOptionId &&
+      (!availableThinkingOptions ||
+        availableThinkingOptions.some(({ id }) => id === currentThinkingOptionId))
+        ? harnessThinkingOptionIdSchema.parse(currentThinkingOptionId)
+        : undefined;
     this.#state = {
       nativeRef: this.#nativeRef,
-      ...(options.open.session.thinkingOptions
-        ? { availableThinkingOptions: options.open.session.thinkingOptions }
-        : {}),
-      ...(options.open.session.currentThinkingOptionId
-        ? {
-            effectiveThinkingOptionId: harnessThinkingOptionIdSchema.parse(
-              options.open.session.currentThinkingOptionId,
-            ),
-          }
-        : {}),
+      ...(availableThinkingOptions ? { availableThinkingOptions } : {}),
+      ...(effectiveThinkingOptionId ? { effectiveThinkingOptionId } : {}),
       ...(projected.effectiveModel ? { effectiveModel: projected.effectiveModel } : {}),
       ...(projected.resolvedModelLabel ? { resolvedModelLabel: projected.resolvedModelLabel } : {}),
       ...(modes
@@ -457,9 +467,12 @@ export class HermesSession implements HarnessSession {
     );
     this.#transport.onFault = (error) => this.#fault(transportErrorToHarness(error));
     this.#transport.onUsage = (usage) => this.#usage.observe(usage);
-    options.watchNativeTitle?.((title) => {
-      if (!this.#closed && !this.#faulted) this.#emit({ type: "session.title.changed", title });
-    });
+    if (options.watchNativeTitle) {
+      this.capabilities.nativeAutoTitle = true;
+      options.watchNativeTitle((title) => {
+        if (!this.#closed && !this.#faulted) this.#emit({ type: "session.title.changed", title });
+      });
+    }
     void this.refreshUsage();
   }
 
@@ -570,7 +583,13 @@ export class HermesSession implements HarnessSession {
     this.#faulted = error;
     this.#cancelApprovalWaiters();
     if (this.#activeTurn) {
-      this.#completeActiveTurn(this.#activeTurn, { status: "failed", error });
+      const result = this.#activeTurn.nativeResult;
+      this.#completeActiveTurn(
+        this.#activeTurn,
+        result?.outcome ?? { status: "failed", error },
+        result?.usage,
+        result?.answer,
+      );
     }
     this.#emit({ type: "session.faulted", error });
     this.#channel.end();
@@ -644,12 +663,10 @@ export class HermesSession implements HarnessSession {
     if (active.compactionItem)
       this.#emit({ type: "item.started", turnId: active.turnId, item: active.compactionItem });
     let promptResponse: HermesPromptResponse | null = null;
+    let nativeFailure: HermesNativeTurnError | undefined;
     let failure: HarnessError | null = null;
-    let previousNativeTurnKey: string | undefined;
+    if (this.#activeTurn !== active) return;
     try {
-      if (active.persistsHistory && this.#transport.readNativeSnapshot)
-        previousNativeTurnKey = (await this.#transport.readNativeSnapshot()).turns.at(-1)
-          ?.nativeTurnRef.nativeTurnKey;
       promptResponse = await this.#transport.runTurn(
         text,
         (event) => this.#handleTransportEvent(active, event),
@@ -657,6 +674,7 @@ export class HermesSession implements HarnessSession {
         (request) => this.#handleQuestionRequest(active, request),
       );
     } catch (error) {
+      if (error instanceof HermesNativeTurnError) nativeFailure = error;
       failure =
         error instanceof HermesTransportError
           ? transportErrorToHarness(error)
@@ -684,23 +702,37 @@ export class HermesSession implements HarnessSession {
     }
 
     active.nativeCompactionOutcome = promptResponse?.compactionOutcome;
-    if (active.persistsHistory && this.#transport.readNativeSnapshot) {
+    const completion = promptResponse ?? nativeFailure?.completion;
+    active.submissionId = completion?.submissionId;
+    const receipt = completion?.persistedTurn;
+    const receiptKey = receipt ? String(receipt.userRowId) : undefined;
+    if (receipt?.complete) active.persistedNativeTurnKey = receiptKey;
+    const usage = completion?.usage ? this.#usage.merge(completion.usage) : null;
+    active.nativeResult = {
+      outcome,
+      usage,
+      ...(promptResponse?.finalAnswerText ? { answer: promptResponse.finalAnswerText } : {}),
+    };
+    if (
+      active.persistsHistory &&
+      this.#transport.readNativeSnapshot &&
+      (receiptKey !== undefined || active.submissionId !== undefined)
+    ) {
       try {
-        const latest = (await this.#transport.readNativeSnapshot()).turns.at(-1);
-        if (latest?.nativeTurnRef.nativeTurnKey !== previousNativeTurnKey)
-          active.nativeTurnSnapshot = latest;
-      } catch (error) {
-        outcome = {
-          status: "failed",
-          error: harnessError(
-            "nativeFailure",
-            error instanceof Error ? error.message : String(error),
-          ),
-        };
+        const { turns } = await this.#transport.readNativeSnapshot();
+        if (receiptKey !== undefined) {
+          active.nativeTurnSnapshot = turns.find(
+            (turn) => turn.nativeTurnRef.nativeTurnKey === receiptKey,
+          );
+        }
+        if (!active.nativeTurnSnapshot && active.submissionId) {
+          const candidates = turns.filter((turn) => turn.submissionId === active.submissionId);
+          if (candidates.length === 1) active.nativeTurnSnapshot = candidates[0];
+        }
+      } catch {
+        // History projection is separate from the native execution outcome.
       }
     }
-    const terminalUsage = promptResponse?.usage ?? null;
-    const usage = terminalUsage ? this.#usage.merge(terminalUsage) : null;
     this.#completeActiveTurn(active, outcome, usage, promptResponse?.finalAnswerText);
   }
 
@@ -730,7 +762,7 @@ export class HermesSession implements HarnessSession {
       nativeTurnRefSchema.parse({
         harnessId: this.#nativeRef.harnessId,
         nativeSessionId: this.#nativeRef.nativeSessionId,
-        nativeTurnKey: active.turnKey,
+        nativeTurnKey: active.persistedNativeTurnKey ?? active.turnKey,
         formatVersion: 1,
       });
     const turnSnapshot =
@@ -747,9 +779,13 @@ export class HermesSession implements HarnessSession {
       type: "turn.completed",
       turnId: active.turnId,
       ...(active.persistsHistory &&
-      (!this.#transport.readNativeSnapshot || active.nativeTurnSnapshot)
+      (!this.#transport.readNativeSnapshot ||
+        active.nativeTurnSnapshot ||
+        active.persistedNativeTurnKey)
         ? { nativeTurnRef }
-        : {}),
+        : active.persistsHistory && outcome.status !== "cancelled" && active.submissionId
+          ? { identityPending: { submissionId: active.submissionId } }
+          : {}),
       outcome,
     });
     if (turnSnapshot) this.#completedTurns.push(turnSnapshot);
@@ -978,6 +1014,8 @@ export class HermesSession implements HarnessSession {
     if (!this.#activeTurn || this.#activeTurnId !== command.turnId) {
       return err("invalidRequest", `No active Turn ${command.turnId}`);
     }
+    if (this.#activeTurn.nativeResult)
+      return err("invalidRequest", "Hermes Turn has already settled");
     try {
       await this.#transport.cancel();
       this.#questions.cancel(command.turnId);
@@ -1009,6 +1047,11 @@ export class HermesSession implements HarnessSession {
     if (this.#activeTurn !== active)
       return Promise.resolve({ type: "question", answers: {}, cancelled: true });
     return this.#questions.open(active.turnId, request);
+  }
+
+  #thinkingOptionsForModel(modelId: string | undefined): HarnessThinkingOption[] | undefined {
+    const resolved = modelId ? this.#resolveThinkingOptions?.(modelId) : undefined;
+    return resolved ?? this.#defaultThinkingOptions;
   }
 
   async #selectThinking(
@@ -1050,8 +1093,24 @@ export class HermesSession implements HarnessSession {
       availableModels: this.#availableModels,
       currentModelId: native,
     });
+    const nextThinkingOptions = this.#thinkingOptionsForModel(native);
+    const {
+      availableThinkingOptions: _previousThinkingOptions,
+      effectiveThinkingOptionId: previousThinkingOptionId,
+      ...restState
+    } = this.#state;
+    const nextEffectiveThinkingOptionId =
+      previousThinkingOptionId &&
+      (!nextThinkingOptions ||
+        nextThinkingOptions.some(({ id }) => id === previousThinkingOptionId))
+        ? previousThinkingOptionId
+        : undefined;
     this.#state = {
-      ...this.#state,
+      ...restState,
+      ...(nextThinkingOptions ? { availableThinkingOptions: nextThinkingOptions } : {}),
+      ...(nextEffectiveThinkingOptionId
+        ? { effectiveThinkingOptionId: nextEffectiveThinkingOptionId }
+        : {}),
       effectiveModel: command.model,
       resolvedModelLabel:
         projectedAfterSelect.resolvedModelLabel ?? catalogAlignedModelLabel(native),

@@ -161,7 +161,7 @@ submitted as Host text Turns.
 
 DeepSeek declares exactly `/compact`, `/dsh-goal`, and `/plan` in its static Adapter catalog, for both new and existing Threads. Neither catalog display nor command admission queries native `commands/list`. Execution retains ID, argument, busy-state, cancellation, and native-result validation; an unsupported native deployment reports its execution error rather than being probed beforehand. Native `feedback`, `permission`, `export`, the Client-side `/model`, and unknown commands are not exposed through this surface.
 
-DeepSeek has been tested with `0.1.7-rc.1`, `0.1.7-rc.2`, `0.2.0-rc.1`, `0.2.0-rc.2`, `0.2.1-rc.1`, `0.2.1-rc.2`, `0.2.1-rc.3`, `0.2.1-rc.4`, `0.2.1-rc.5`, `0.2.2-rc.1` and `0.2.2-rc.2`; versions below `0.1.7-rc.1` are rejected as `unsupported` before the managed Web starts, and other SemVer versions from `0.1.7-rc.1` on may attempt native protocol validation. The Adapter sends `submittedAttachments: []` with `commands/execute`; this native argument does not add attachment input or native descriptor discovery to the public command surface.
+DeepSeek has been tested with `0.1.7-rc.1`, `0.1.7-rc.2`, `0.2.0-rc.1`, `0.2.0-rc.2`, `0.2.1-rc.1`, `0.2.1-rc.2`, `0.2.1-rc.3`, `0.2.1-rc.4`, `0.2.1-rc.5`, `0.2.2-rc.1`, `0.2.2-rc.2`, `0.2.2-rc.3`, `0.2.2-rc.4`, `0.2.2-rc.5` and `0.3.0-rc.1`; versions below `0.1.7-rc.1` are rejected as `unsupported` before the managed Web starts, and other SemVer versions from `0.1.7-rc.1` on may attempt native protocol validation. The Adapter sends `submittedAttachments: []` with `commands/execute`; this native argument does not add attachment input or native descriptor discovery to the public command surface.
 
 OpenCode exposes only the fixed `/compact` command, implemented through native Session summarization. Dynamic native command discovery and execution are not part of its Host integration.
 
@@ -193,20 +193,25 @@ local Thread or draft workspace, independently of native command discovery. The
 DSH bounded path index provides recursive fuzzy matching and directory navigation;
 selection inserts canonical `@path` text without reading contents or starting a Thread.
 
-Web reads the native command catalog through `codexhost/thread/commands/inspect` and
-executes direct commands by stable ID through `codexhost/thread/command/execute`.
-Both local and Peer Threads can use their Harness's catalog, including official Codex.
-For a Peer Thread, catalog reads and execution go to the owning Peer's Client Channel;
-there is no Hub-local fallback. Child/read-only Threads and archived Peer Threads cannot
-use this command path. Legacy SSH and Remote Control do not have a Peer Client Channel
-and do not support direct command execution. Catalog reads never create or resume a Session.
+Web reads the native command catalog through `codexhost/thread/commands/inspect` for existing
+Threads and `codexhost/harness/commands/inspect { harnessId, cwd? }` for drafts before their
+first message, and executes direct commands by stable ID through
+`codexhost/thread/command/execute`. Both local and Peer Threads and drafts can use their
+Harness's catalog, including official Codex. For a Peer session, catalog reads and execution go
+to the owning Peer's Client Channel; there is no Hub-local fallback. Older Peers that reject
+non-Codex draft inspection degrade cleanly to an empty external draft catalog without affecting
+Codex drafts. Child/read-only Threads and archived Peer Threads cannot use this command path.
+Legacy SSH and Remote Control do not have a Peer Client Channel and do not support direct
+command execution. Catalog reads never create or resume a Session.
 
-One exception: an official Codex draft has no Thread, so Web asks
-`codexhost/harness/commands/inspect { harnessId: "codex", cwd }` (the only draft-level
-catalog on the client allowlist) for its workspace's native Skills. The Host calls the
-official `skills/list` for that `cwd` without starting a Thread, and returns Skills
-only, because `/compact` and `/review` need a Thread. A draft without a workspace gets
-an empty catalog. Other Harnesses' drafts keep using the Skill library.
+For an official Codex draft, the Host calls official `skills/list` for the draft's `cwd` without
+starting a Thread and returns Skills only (since `/compact` and `/review` need a Thread), or an
+empty catalog without a workspace. For an external Harness draft, the Host returns the loaded or
+cached live catalog for that `(harnessId, cwd)` when present, and otherwise the Adapter's static
+`commandCatalog` (with `source: "static"` when `liveCommandCatalog` is set). Text commands insert
+their command chip for submission with the first message; direct commands (`/compact`, `/compress`,
+and `argumentMode: "none"`) are disabled in drafts until a conversation starts. External Harness
+Skills continue to come from the Skill library.
 
 Each menu opening refreshes the Thread catalog; search filters that snapshot locally.
 Thread and connection generations fence late results. A static source has an explicit

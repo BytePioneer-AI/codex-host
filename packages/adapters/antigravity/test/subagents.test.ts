@@ -127,6 +127,54 @@ describe("native ACP Subagent observation", () => {
     await f.observer.refresh();
     expect(f.events).toHaveLength(count);
   });
+  it("publishes running when native status is RUNNING after a completed delegation tool call", async () => {
+    const f = await fixture();
+    await rm(f.log);
+    const completedSnapshot: HostItemSnapshot = {
+      item: {
+        type: "subagentDelegation",
+        itemId: hostItemIdSchema.parse("send"),
+        operation: "send",
+        subagents: [
+          {
+            subagentId: f.childId,
+            nativeSubagentId: f.childId,
+            description: "research",
+            background: true,
+            status: "completed",
+          },
+        ],
+      },
+      outcome: { status: "succeeded" },
+    };
+    f.observer.track(f.childId, completedSnapshot);
+    await f.observer.refresh();
+    expect(f.events).toContainEqual({
+      type: "subagent.state.changed",
+      nativeSubagentId: f.childId,
+      status: "running",
+    });
+    const afterRunning = f.events.length;
+    await f.observer.refresh();
+    expect(f.events).toHaveLength(afterRunning);
+
+    const db = new DatabaseSync(nativeConversationSummariesDbPath(f.home));
+    try {
+      db.prepare(
+        "UPDATE conversation_summaries SET status = 'CASCADE_RUN_STATUS_IDLE' WHERE conversation_id = ?",
+      ).run(f.childId);
+    } finally {
+      db.close();
+    }
+    await writeFile(f.log, transcript("done"));
+    await f.observer.refresh();
+    expect(f.events).toContainEqual({
+      type: "subagent.state.changed",
+      nativeSubagentId: f.childId,
+      status: "completed",
+      resultSummary: "done",
+    });
+  });
   it("reports a terminal transcript error as failed rather than successful idle", async () => {
     const f = await fixture();
     const db = new DatabaseSync(nativeConversationSummariesDbPath(f.home));

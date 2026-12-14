@@ -18,6 +18,11 @@ declare module "*.css" {
   export default cssText;
 }
 
+declare module "*.css?raw" {
+  const cssText: string;
+  export default cssText;
+}
+
 declare module "lucide/dist/esm/createElement.mjs" {
   import type { IconNode, SVGProps } from "lucide";
   const createElement: (iconNode: IconNode, customAttributes?: SVGProps) => SVGElement;

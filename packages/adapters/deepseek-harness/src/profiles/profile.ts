@@ -71,11 +71,20 @@ export function isSupportedDeepSeekVersion(version: string): boolean {
   return parsed !== undefined && MINIMUM !== undefined && compareSemVer(parsed, MINIMUM) >= 0;
 }
 
+function isAtLeast(version: string, minimum: string): boolean {
+  const parsed = parseSemVer(version);
+  const bound = parseSemVer(minimum);
+  return parsed !== undefined && bound !== undefined && compareSemVer(parsed, bound) >= 0;
+}
+
 /** The per-execution shellEnv bridge requires DSH 0.2.2-rc.5 or newer. */
 export function supportsDeepSeekDelegationBridge(version: string): boolean {
-  const parsed = parseSemVer(version);
-  const minimum = parseSemVer("0.2.2-rc.5");
-  return parsed !== undefined && minimum !== undefined && compareSemVer(parsed, minimum) >= 0;
+  return isAtLeast(version, "0.2.2-rc.5");
+}
+
+/** DSH 0.2.3-alpha.4 moved the Model catalog from the Session controller to its own namespace. */
+export function deepSeekModelCatalogEndpoint(version: string): string {
+  return isAtLeast(version, "0.2.3-alpha.4") ? "models/catalog" : "session/modelCatalog";
 }
 
 /** Session Format V4 rules, bound to the probed CLI version that native locators record. */

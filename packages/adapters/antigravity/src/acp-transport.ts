@@ -349,6 +349,7 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
           clientCapabilities: { elicitation: { form: {} } },
         }),
         "initialize",
+        this.options.initializeTimeoutMs ?? this.options.commandTimeoutMs ?? 30_000,
       );
       if (response.protocolVersion !== 1)
         throw new AntigravityTransportError(

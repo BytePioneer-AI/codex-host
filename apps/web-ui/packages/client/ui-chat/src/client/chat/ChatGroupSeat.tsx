@@ -347,13 +347,7 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({
       policy.stepGrouping === "collapsed" ||
       (policy.stepGrouping === "history" && turnLocation?.status !== "open"),
   );
-  const reason = turnLocation?.end?.data.reason.kind;
-  const alwaysOpen =
-    presentation?.turnClosed === false ||
-    presentation?.hasInterleavedInput === true ||
-    turnLocation?.end?.data.finalAssistantStep === null ||
-    reason === "aborted" ||
-    reason === "error";
+  const alwaysOpen = presentation?.alwaysOpen === true;
   const spec = presentation?.spec;
   const selectStored = useCallback(
     (state: Readonly<ChatStoreState>) =>

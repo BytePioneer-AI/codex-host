@@ -1209,6 +1209,68 @@ it("auto-enables on first install, falls back to disabled on Desktop slot confli
   expect(changes.length).toBeGreaterThanOrEqual(5);
 });
 
+it("keeps a running extension alive after a recoverable backend diagnostic", async () => {
+  const diagnostics: string[] = [];
+  const release = Promise.withResolvers<undefined>();
+  const manager = new HostExtensionManager(
+    dataDir,
+    () => undefined,
+    (message) => diagnostics.push(message),
+    {
+      readActivity: async () => {
+        await release.promise;
+        return {
+          epoch: "manager-recoverable",
+          revision: 0,
+          running: 0,
+          waiting: 0,
+          sessions: [],
+          notifications: [],
+        };
+      },
+      watchUnread: () => () => undefined,
+    },
+  );
+  cleanup.push(() => manager.close());
+  const installed = await manager.install({
+    source: await source(
+      "recoverable-sample",
+      { backend: { apiVersion: 1, entry: "worker.mjs" } },
+      {
+        "worker.mjs": `export function activate(ctx) {
+          ctx.handle('probe', () => ({ ok: true }));
+          ctx.handle('recoverable', async () => {
+            const reads = Array.from({ length: 4 }, () => ctx.activity.read());
+            const stop = ctx.activity.watchUnread(['limited'], () => {});
+            stop();
+            await Promise.allSettled(reads);
+          });
+        }`,
+      },
+    ),
+  });
+  const invoke = (method: string) =>
+    manager.invoke({
+      id: "recoverable-sample",
+      activationId: installed.activationId,
+      method,
+    });
+  try {
+    const pending = invoke("recoverable");
+    await expect
+      .poll(() => diagnostics)
+      .toContainEqual(expect.stringContaining("Too many pending backend activity requests"));
+    release.resolve(undefined);
+    await pending;
+    expect(await invoke("probe")).toEqual({ ok: true });
+    expect(await manager.list()).toMatchObject({
+      extensions: [{ id: "recoverable-sample", backendState: "running" }],
+    });
+  } finally {
+    release.resolve(undefined);
+  }
+});
+
 it("serves catalog screenshots by registered id and index, caches hits, and rejects unknown or out-of-range requests", async () => {
   const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]);
   const shotUrl = `https://github.com/owner/preview-ext/releases/download/v1.0.0/shot-${Date.now()}.png`;

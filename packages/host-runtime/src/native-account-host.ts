@@ -8,6 +8,7 @@ import {
   SingleNativeCodexAccount,
   type CodexAccountControl,
 } from "./account/codex-account-control.js";
+import { OfficialStartupError } from "./official-process-lifecycle.js";
 import { officialEnvironment } from "./app-server-host.js";
 import { OfficialRuntimeScope } from "./codex-runtime/official-runtime-scope.js";
 import { createOwnedLoopbackBackend } from "./codex-runtime/owned-official-backends.js";
@@ -67,7 +68,8 @@ function withDesktopContext(startup: NativeStartup, desktop: NodeJS.ProcessEnv):
   return { ...startup, environment };
 }
 
-async function canonicalCodexHome(home: string): Promise<string> {
+/** Resolve aliases even when the last directories have not been created yet. */
+export async function canonicalCodexHome(home: string): Promise<string> {
   const absolute = path.resolve(home);
   try {
     return await realpath(absolute);
@@ -155,7 +157,8 @@ export async function prepareLocalCodex(input: {
           input.remoteControl && next !== startup
             ? withDesktopContext(startup, next.environment)
             : next;
-        if (!configuration.stockCodexPath) throw new Error("Official Codex is unavailable");
+        if (!configuration.stockCodexPath)
+          throw new OfficialStartupError("no compatible Codex executable found");
         backendFiles = captureCodexRuntimeFiles(configuration.stockCodexPath);
         running = configuration;
         const backend = createOwnedLoopbackBackend({

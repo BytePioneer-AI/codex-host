@@ -678,6 +678,88 @@ describe("tool lifecycle and file changes", () => {
     // 79 characters and the ellipsis: the emoji is the 79th, so it is kept whole.
     expect(item.subagents[0]?.description).toBe(`${"a".repeat(78)}\u{1F600}…`);
   });
+  it("recovers missing ACP invoke_subagent output via native fallback and keeps live background spawns running", () => {
+    const id = "42345678-1234-1234-1234-123456789abc";
+    const nativeOutput = `Created the following subagent:\n{\n  "conversationId": "${id}"\n}\nThe subagent will send you a message when it has completed its task.`;
+    const events: HostEvent[] = [];
+    const spawned = vi.fn();
+    const tools = new AntigravityToolTracker({
+      turnId,
+      cwd,
+      emit: (event) => events.push(event),
+      onSubagentSpawned: spawned,
+      parentConfiguration: { model: "parent", reasoningEffort: "xhigh" },
+      readNativeToolOutput: (toolCallId) =>
+        toolCallId === "call_missing_out" ? nativeOutput : undefined,
+    });
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "call_missing_out",
+      name: "invoke_subagent",
+      args: {
+        Model: "flash",
+        Role: "C1 Diff Auditor",
+        TypeName: "research",
+        Prompt: "Audit uncommitted changes.",
+      },
+    });
+    expect(
+      tools.needsNativeSubagentLookup({
+        type: "tool.update",
+        toolCallId: "call_missing_out",
+        status: "completed",
+      }),
+    ).toBe(true);
+    tools.handleToolEvent({
+      type: "tool.update",
+      toolCallId: "call_missing_out",
+      status: "completed",
+    });
+    expect(spawned).toHaveBeenCalledTimes(1);
+    expect(spawned.mock.calls[0]?.[0]).toBe(id);
+    expect(tools.completedSnapshots()[0]).toMatchObject({
+      item: {
+        type: "subagentDelegation",
+        operation: "spawn",
+        subagents: [
+          {
+            subagentId: id,
+            nativeSubagentId: id,
+            description: "C1 Diff Auditor",
+            role: "research",
+            model: "flash",
+            reasoningEffort: "xhigh",
+            background: true,
+            status: "running",
+          },
+        ],
+      },
+    });
+
+    const replayed = projectReplayedEventsToTurns({
+      nativeSessionId: "parent",
+      cwd,
+      events: [
+        { type: "user.text", text: "Go", nativeTurnIndex: 0 },
+        {
+          type: "tool.call",
+          toolCallId: "call_missing_out",
+          name: "invoke_subagent",
+          args: { Model: "flash", Role: "C1 Diff Auditor", TypeName: "research" },
+        },
+        {
+          type: "tool.update",
+          toolCallId: "call_missing_out",
+          status: "completed",
+          rawOutput: nativeOutput,
+        },
+      ],
+    });
+    expect(replayed[0]?.items[0]?.item).toMatchObject({
+      type: "subagentDelegation",
+      subagents: [{ nativeSubagentId: id, background: true, status: "completed" }],
+    });
+  });
 });
 
 describe("history replay", () => {

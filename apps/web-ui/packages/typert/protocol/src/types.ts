@@ -55,7 +55,7 @@ export interface RemoteErrorDetailsMap {
   /** The call was cancelled by the carrier signal or the backend. */
   "gateway/cancelled": {};
   /** Carrier, dispatch, or unclassified Host failure. */
-  "gateway/internal": {};
+  "gateway/internal": { readonly carrierFailure?: true };
 }
 
 /** Every declared Remote failure code. */

@@ -2,7 +2,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { HermesAdapter } from "../src/hermes-adapter.js";
 import * as nativeSessions from "../src/gateway-session-list.js";
 import { HermesGatewayTransport } from "../src/gateway-transport.js";
-import { harnessModelRefSchema, nativeSessionRefSchema } from "@codexhost/shared-contracts";
+import {
+  harnessConfigurationStateSchema,
+  harnessModelRefSchema,
+  harnessThinkingOptionIdSchema,
+  hostTurnIdSchema,
+  nativeSessionRefSchema,
+} from "@codexhost/shared-contracts";
+import { HERMES_SURFACE_GUIDANCE } from "../src/gateway-delegation.js";
 import * as gatewayOpen from "../src/gateway-open.js";
 import * as inventory from "../src/hermes-inventory.js";
 import { HermesGatewayHistory } from "../src/gateway-history.js";
@@ -77,6 +84,182 @@ describe("Hermes Gateway-only chat routing", () => {
           payload: { model, provider: "relay-b" },
         }),
       );
+    } finally {
+      await adapter.close();
+    }
+  });
+
+  it("keeps the Google AI Ultra provider out of the Gemini model name", async () => {
+    const provider = "google-ai-ultra";
+    const model = "gemini-4-neon";
+    const ref = { id: `${provider}:${model}` };
+    vi.spyOn(inventory, "readHermesModelInventory").mockResolvedValue({
+      currentModelId: ref.id,
+      models: [{ modelId: ref.id, label: model, provider: "Google AI Ultra plan" }],
+    });
+    vi.spyOn(HermesGatewayTransport, "probe").mockResolvedValue("/supported/python");
+    vi.spyOn(HermesGatewayTransport.prototype, "prepareSession").mockResolvedValue();
+    vi.spyOn(HermesGatewayTransport.prototype, "start").mockResolvedValue();
+    vi.spyOn(HermesGatewayTransport.prototype, "close").mockResolvedValue();
+    const cwd = process.cwd();
+    vi.spyOn(HermesGatewayTransport.prototype, "request").mockImplementation(
+      async (method, params) => {
+        if (method === "session.create") {
+          expect(params).toEqual({ cwd, provider, model });
+          return {
+            session_id: "runtime",
+            stored_session_id: "saved",
+            revision: 0,
+            execution_generation: 0,
+            info: { cwd, provider, model },
+          };
+        }
+        if (method === "session.mutate") {
+          expect(params.payload).toEqual({ provider, model });
+          return { provider, model, revision: 1 };
+        }
+        return { value: "low" };
+      },
+    );
+    const adapter = new HermesAdapter({ command: process.execPath });
+    try {
+      const opened = await adapter.open({ kind: "create", cwd, model: ref });
+      if (!opened.ok) throw new Error(opened.error.message);
+      expect(opened.value.initialState.effectiveModel).toEqual(ref);
+    } finally {
+      await adapter.close();
+    }
+  });
+
+  it("narrows live availableThinkingOptions on open and model.select to the target model's efforts", async () => {
+    const neon = harnessModelRefSchema.parse({ id: "google-ai-ultra:gemini-4-neon" });
+    const carbon = harnessModelRefSchema.parse({ id: "google-ai-ultra:gemini-4-carbon" });
+    const fixed = harnessModelRefSchema.parse({ id: "strict:fixed" });
+    vi.spyOn(inventory, "readHermesModelInventory").mockResolvedValue({
+      currentModelId: neon.id,
+      models: [
+        {
+          modelId: neon.id,
+          label: "gemini-4-neon",
+          provider: "Google AI Ultra plan",
+          reasoningEfforts: ["low", "medium", "high", "xhigh"],
+        },
+        {
+          modelId: carbon.id,
+          label: "gemini-4-carbon",
+          provider: "Google AI Ultra plan",
+          reasoningEfforts: ["low", "medium", "high"],
+        },
+        {
+          modelId: fixed.id,
+          label: "fixed",
+          provider: "Strict",
+          reasoningEfforts: [],
+        },
+      ],
+    });
+    vi.spyOn(HermesGatewayTransport, "probe").mockResolvedValue("/supported/python");
+    vi.spyOn(HermesGatewayTransport.prototype, "prepareSession").mockResolvedValue();
+    vi.spyOn(HermesGatewayTransport.prototype, "start").mockResolvedValue();
+    vi.spyOn(HermesGatewayTransport.prototype, "close").mockResolvedValue();
+    const cwd = process.cwd();
+    let revision = 0;
+    let currentReasoning = "xhigh";
+    vi.spyOn(HermesGatewayTransport.prototype, "request").mockImplementation(
+      async (method, params) => {
+        if (method === "session.create")
+          return {
+            session_id: "runtime",
+            stored_session_id: "saved",
+            revision,
+            execution_generation: 0,
+            info: { cwd, provider: "google-ai-ultra", model: "gemini-4-neon" },
+          };
+        if (method === "session.mutate") {
+          const payload = params.payload as { model: string; provider?: string };
+          revision += 1;
+          return {
+            model: payload.model,
+            provider: payload.provider ?? "",
+            revision,
+            execution_generation: 0,
+          };
+        }
+        if (method === "config.set" && params.key === "reasoning") {
+          currentReasoning = String(params.value);
+          return { value: currentReasoning };
+        }
+        if (method === "config.get" && params.key === "reasoning")
+          return { value: currentReasoning };
+        return {};
+      },
+    );
+    const adapter = new HermesAdapter({ command: process.execPath });
+    try {
+      expect((await adapter.inspect()).status).toBe("ready");
+      const opened = await adapter.open({ kind: "create", cwd, model: neon });
+      if (!opened.ok) throw new Error(opened.error.message);
+      const session = opened.value;
+      const stateEvents: Array<Record<string, unknown>> = [];
+      const drain = (async () => {
+        for await (const output of session.outputs) {
+          if (output.kind === "event" && output.event.type === "session.state.changed")
+            stateEvents.push(output.event.state as Record<string, unknown>);
+        }
+      })();
+      try {
+        expect(session.initialState.availableThinkingOptions?.map(({ id }) => id)).toEqual([
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+        ]);
+        expect(session.initialState.effectiveThinkingOptionId).toBe("xhigh");
+
+        expect(await session.execute({ type: "model.select", model: carbon })).toEqual({
+          ok: true,
+          value: { completed: true },
+        });
+        await vi.waitFor(() => expect(stateEvents).toHaveLength(1));
+        const afterCarbon = harnessConfigurationStateSchema.parse({
+          effectiveModel: stateEvents[0]!.effectiveModel,
+          resolvedModelLabel: stateEvents[0]!.resolvedModelLabel,
+          availableThinkingOptions: stateEvents[0]!.availableThinkingOptions,
+          ...(stateEvents[0]!.effectiveThinkingOptionId
+            ? { effectiveThinkingOptionId: stateEvents[0]!.effectiveThinkingOptionId }
+            : {}),
+        });
+        expect(afterCarbon.availableThinkingOptions?.map(({ id }) => id)).toEqual([
+          "low",
+          "medium",
+          "high",
+        ]);
+        expect(afterCarbon.effectiveThinkingOptionId).toBeUndefined();
+
+        expect(
+          await session.execute({
+            type: "thinking.select",
+            thinkingOptionId: harnessThinkingOptionIdSchema.parse("xhigh"),
+          }),
+        ).toMatchObject({ ok: false, error: { code: "invalidRequest" } });
+        expect(
+          await session.execute({
+            type: "thinking.select",
+            thinkingOptionId: harnessThinkingOptionIdSchema.parse("high"),
+          }),
+        ).toEqual({ ok: true, value: { completed: true } });
+
+        expect(await session.execute({ type: "model.select", model: fixed })).toEqual({
+          ok: true,
+          value: { completed: true },
+        });
+        await vi.waitFor(() => expect(stateEvents).toHaveLength(3));
+        expect(stateEvents[2]!.availableThinkingOptions).toEqual([]);
+        expect(stateEvents[2]!.effectiveThinkingOptionId).toBeUndefined();
+      } finally {
+        await session.close();
+        await drain;
+      }
     } finally {
       await adapter.close();
     }
@@ -187,6 +370,7 @@ describe("Hermes Gateway-only chat routing", () => {
         expect(request.mock.calls.map(([rpc]) => rpc)).toEqual([
           method,
           "config.get",
+          "session.stats",
           "session.usage",
         ]);
       } finally {
@@ -443,6 +627,150 @@ describe("Hermes Gateway-only chat routing", () => {
       });
     } finally {
       await adapter.close();
+    }
+  });
+
+  it("negotiates source=tui and client attribution on session.create from runtime.describe", async () => {
+    const cwd = process.cwd();
+    const cases = [
+      {
+        support: {
+          sources: new Set(["acp", "cli", "gui", "tui"]),
+          parameters: new Set(["client", "cwd", "model", "source"]),
+          capabilities: new Set(["session-client-v1", "client-identity-v1"]),
+        },
+        expected: {
+          cwd,
+          source: "tui",
+          client: { name: "codexhost", kind: "desktop" },
+        },
+      },
+      {
+        support: {
+          sources: new Set(["acp", "cli", "gui", "tui"]),
+          parameters: new Set(["client", "cwd", "model", "source"]),
+          capabilities: new Set(["session-client-v1"]),
+        },
+        expected: {
+          cwd,
+          source: "tui",
+          client: { name: "codexhost" },
+        },
+      },
+      {
+        support: {
+          sources: new Set(["cli", "tui"]),
+          parameters: new Set(["cwd", "source"]),
+          capabilities: new Set<string>(),
+        },
+        expected: { cwd, source: "tui" },
+      },
+      {
+        support: {
+          sources: new Set<string>(),
+          parameters: new Set<string>(),
+          capabilities: new Set<string>(),
+        },
+        expected: { cwd },
+      },
+    ];
+    for (const entry of cases) {
+      const transport = new HermesGatewayTransport("/supported/python", cwd, {});
+      vi.spyOn(transport, "prepareSession").mockResolvedValue();
+      vi.spyOn(transport, "start").mockResolvedValue();
+      vi.spyOn(transport, "close").mockResolvedValue();
+      vi.spyOn(transport, "sessionCreateSupport", "get").mockReturnValue(entry.support);
+      const request = vi.spyOn(transport, "request").mockImplementation(async (method) => {
+        if (method === "session.create")
+          return {
+            session_id: "runtime",
+            stored_session_id: "saved",
+            revision: 0,
+            execution_generation: 0,
+            info: { cwd, model: "test-model", source: "tui" },
+          };
+        if (method === "config.get") return { value: "low" };
+        return {};
+      });
+      const session = await gatewayOpen.openGatewaySession(
+        { kind: "create", cwd },
+        transport,
+        () => undefined,
+      );
+      try {
+        expect(request).toHaveBeenCalledWith("session.create", entry.expected);
+      } finally {
+        await session.close();
+      }
+    }
+  });
+
+  it("injects the host surface note on the first turn after resuming a legacy cli session", async () => {
+    const cwd = process.cwd();
+    const transport = new HermesGatewayTransport("/supported/python", cwd, {});
+    vi.spyOn(transport, "prepareSession").mockResolvedValue();
+    vi.spyOn(transport, "start").mockResolvedValue();
+    vi.spyOn(transport, "close").mockResolvedValue();
+    vi.spyOn(HermesGatewayHistory.prototype, "resolvePhysicalSessionId").mockResolvedValue(
+      "legacy-cli",
+    );
+    vi.spyOn(HermesGatewayHistory.prototype, "readSnapshot").mockResolvedValue({ turns: [] });
+    const submitCalls: Array<{ api_text?: string; text: string }> = [];
+    vi.spyOn(transport, "request").mockImplementation(async (method, params) => {
+      if (method === "session.resume")
+        return {
+          session_id: "runtime",
+          stored_session_id: "legacy-cli",
+          revision: 0,
+          execution_generation: 0,
+          info: { cwd, model: "test-model", source: "cli" },
+        };
+      if (method === "config.get") return { value: "low" };
+      if (method === "prompt.submit") {
+        submitCalls.push(params as { api_text?: string; text: string });
+        queueMicrotask(() =>
+          transport.onEvent({
+            type: "message.complete",
+            session_id: "runtime",
+            admission_id: "adm-1",
+            payload: { text: "formatted", status: "complete" },
+          }),
+        );
+        return { status: "started", admission_id: "adm-1" };
+      }
+      return {};
+    });
+    const session = await gatewayOpen.openGatewaySession(
+      {
+        kind: "resume",
+        cwd,
+        nativeRef: nativeSessionRefSchema.parse({
+          harnessId: "hermes",
+          nativeSessionId: "legacy-cli",
+          formatVersion: 1,
+          locator: { transport: "gateway", cwd },
+        }),
+      },
+      transport,
+      () => undefined,
+    );
+    try {
+      const completed = (async () => {
+        for await (const output of session.outputs) {
+          if (output.kind === "event" && output.event.type === "turn.completed") return;
+        }
+      })();
+      await session.execute({
+        type: "turn.start",
+        turnId: hostTurnIdSchema.parse("resume-turn-1"),
+        input: [{ type: "text", text: "render markdown" }],
+      });
+      await completed;
+      expect(submitCalls).toHaveLength(1);
+      expect(submitCalls[0]?.api_text).toBe(`${HERMES_SURFACE_GUIDANCE}\n\nrender markdown`);
+      expect(submitCalls[0]?.text).toBe("render markdown");
+    } finally {
+      await session.close();
     }
   });
 });

@@ -170,6 +170,7 @@ export async function runSharedHostService(
         // One Account snapshot cache: the forced refresh of any connection notifies every other.
         const accountInspections = new HarnessAccountInspectionCache();
         const host = new AppServerHost({
+          watchRebindRegistry: registry,
           stockCodexPath: values["stock-codex"] ?? "",
           arguments: [],
           environment: hostEnvironment,
@@ -257,6 +258,7 @@ export async function runSharedHostService(
           channel = await startClientChannelServer({
             environment: env,
             owner: "service",
+            nativeCodexHome: official.officialRuntimeScope.permanentHome,
             nativeSession: (streams) => nativeRelaySession(official.officialRuntimeScope, streams),
             externalSession: (streams) => owner.createSession(streams),
             shutdown: {
@@ -274,7 +276,12 @@ export async function runSharedHostService(
               respondClient: (input) => host.respondClient(input),
             },
             peerDelegation: (params) => registry.handlePeerDelegationChannelRequest(params),
-            peerWatchNudge: (params) => registry.handlePeerWatchNudgeChannelRequest(params),
+            watchSets: registry,
+            peerWatchNudge: (params) => {
+              const result = registry.handlePeerWatchNudgeChannelRequest(params);
+              host.observeRemotePeerEvent(params);
+              return result;
+            },
           });
           console = await startConsoleControlServer({
             environment: env,

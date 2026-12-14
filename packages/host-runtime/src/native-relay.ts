@@ -1,5 +1,10 @@
+import { homedir } from "node:os";
 import path from "node:path";
-import { discoverHostClientChannel } from "@codexhost/desktop-control";
+import {
+  discoverHostClientChannel,
+  ensureHostService,
+  type HostServiceLaunch,
+} from "@codexhost/desktop-control";
 import {
   parseJsonFrame,
   readLfFrames,
@@ -23,6 +28,8 @@ import {
   PrivateOfficialHandshakeError,
 } from "./remote-official-connection.js";
 import type { RemoteAppServerSession, RemoteAppServerSessionStreams } from "./remote-app-server.js";
+import { canonicalCodexHome } from "./native-account-host.js";
+import { OfficialStartupError } from "./official-process-lifecycle.js";
 import { object, rpcId } from "./shared-thread-peer.js";
 
 /** Each SSH connection is an ordinary native client of the independent Host. */
@@ -108,7 +115,7 @@ export function nativeRelaySession(
 }
 
 /** Stopping the SSH listener releases only its connections to this Host generation. */
-export function sharedNativeBackend(dataDirectory: string): OwnedOfficialBackend {
+export function sharedNativeBackend(launch: HostServiceLaunch): OwnedOfficialBackend {
   const ended = Promise.withResolvers<OfficialAppServerExit>();
   let descriptor: Awaited<ReturnType<typeof discoverHostClientChannel>>;
   let monitor: OfficialAppServerConnection | undefined;
@@ -128,13 +135,30 @@ export function sharedNativeBackend(dataDirectory: string): OwnedOfficialBackend
     connect,
     async start() {
       try {
-        descriptor = await discoverHostClientChannel(path.join(dataDirectory, "client-hosts"));
+        // SSH can be the first client after a reboot, before Desktop or Web starts the owner.
+        await ensureHostService(launch);
+        const candidate = await discoverHostClientChannel(
+          path.join(launch.dataDirectory, "client-hosts"),
+        );
+        // The same Host data directory may have been started with a different
+        // --ch-codex-home. Verify the owner before opening any native socket.
+        if (candidate?.owner !== "service") throw new Error("Independent native Host unavailable");
+        if (!candidate.nativeCodexHome)
+          throw new OfficialStartupError(
+            "shared Host did not report its Codex home; update and restart it",
+          );
+        const home = await canonicalCodexHome(launch.codexHome ?? path.join(homedir(), ".codex"));
+        if (candidate.nativeCodexHome !== home)
+          throw new OfficialStartupError("shared Host uses a different Codex home");
+        descriptor = candidate;
         monitor = await connect();
       } catch (error) {
         const reason =
-          error instanceof PrivateOfficialHandshakeError
-            ? error.message
-            : "independent Host descriptor unavailable";
+          error instanceof OfficialStartupError
+            ? error.reason
+            : error instanceof PrivateOfficialHandshakeError
+              ? error.message
+              : "independent Host descriptor unavailable";
         process.stderr.write(`codexhost: shared native backend start: ${reason}\n`);
         throw error;
       }

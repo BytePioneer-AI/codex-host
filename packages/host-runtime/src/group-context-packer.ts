@@ -5,6 +5,7 @@ import {
   RESPONSE_ANNOTATIONS_REQUEST_HEADER,
   composeAnnotatedMessage,
   formatResponseAnnotations,
+  groupMemberThreadKey,
   maskGroupMentionCode,
   parseAnnotatedMessage,
   splitAnnotatedMessage,
@@ -44,7 +45,10 @@ const attribute = (name: string, value: string) =>
   ` ${name}="${escape(value).replace(/\r|\n|\t/gu, (c) => `&#${c.charCodeAt(0)};`)}"`;
 const suffix = "</messages>\n</codexhost_group>";
 
-function omission(room: GroupRoom, seq: number | string): string {
+function omission(room: GroupRoom, seq: number | string, remoteMember = false): string {
+  if (remoteMember) {
+    return `<![CDATA[Earlier messages (seq 1..${seq}) omitted from this wake.]]>\n`;
+  }
   return `<![CDATA[Earlier messages (seq 1..${seq}) omitted; run "$CODEXHOST_CLI_PATH" group read ${room.roomId} --from 1 --to ${seq} --format text to inspect.]]>\n`;
 }
 
@@ -54,8 +58,8 @@ const LEADER_MODE_OFF_SENTENCE =
 function leaderRuleSentence(
   room: GroupRoom,
   self: Pick<GroupMember, "displayName"> & {
-    memberId?: string;
-    lastRosterVersion?: number;
+    memberId?: string | undefined;
+    lastRosterVersion?: number | undefined;
   },
 ): string {
   if (room.leaderMemberId === undefined) {
@@ -94,11 +98,22 @@ function leaderRuleSentence(
 function rulesBlock(
   room: GroupRoom,
   self: Pick<GroupMember, "displayName"> & {
-    memberId?: string;
-    lastRosterVersion?: number;
+    memberId?: string | undefined;
+    hostId?: string | undefined;
+    lastRosterVersion?: number | undefined;
   },
 ): string {
   const leaderRule = leaderRuleSentence(room, self);
+  if (self.hostId !== undefined) {
+    return (
+      `Public cross-host group chat: reply directly in your response to post back to the group. Write plain @Name (no backticks) ONLY when they must act next; drop @ when quoting, thanking, or reporting. ` +
+      `Eligible teammates you @mention in one message can run in parallel (subject to busy queueing, blocked state, and the relay budget). For ordered steps, only @mention who acts now. ` +
+      `<activity> is a wake-time snapshot: avoid @mentioning blocked teammates, but still @mention working/queued ones for concrete handoffs (Host queues it). ` +
+      `${leaderRule ? `${escape(leaderRule)} ` : ""}` +
+      `If no new action or substantive reply is needed from you, output only ${GROUP_NO_REPLY_MARKER} to stay silent. ` +
+      `Keep group replies concise: put long reports or large diffs in files on your host and post only a short summary.\n`
+    );
+  }
   return (
     `Public group chat: reply directly to the group. Write plain @Name (no backticks) ONLY when they must act next; drop @ when quoting, thanking, or reporting. ` +
     `Eligible teammates you @mention in one message can run in parallel (subject to busy queueing, blocked state, and the relay budget). For ordered steps, only @mention who acts now. ` +
@@ -136,6 +151,7 @@ function memoryBlock(
   memory: GroupContextMemory | undefined,
   includeMemory: boolean,
   maxBytes: number,
+  remoteMember = false,
 ): string {
   if (!includeMemory || !memory) return "";
   const trimmed = memory.content.trim();
@@ -148,7 +164,9 @@ function memoryBlock(
   const close = "\n</memory>\n";
   const full = `${open}${escape(trimmed)}${close}`;
   if (bytes(full) <= maxBytes) return full;
-  const truncation = `\n… [truncated; run "$CODEXHOST_CLI_PATH" group memory read ${room.roomId} --format text]`;
+  const truncation = remoteMember
+    ? `\n… [truncated]`
+    : `\n… [truncated; run "$CODEXHOST_CLI_PATH" group memory read ${room.roomId} --format text]`;
   let budget = maxBytes - bytes(open) - bytes(close) - bytes(truncation);
   if (budget <= 0) return "";
   let excerpt = "";
@@ -164,8 +182,9 @@ function memoryBlock(
 function header(
   room: GroupRoom,
   self: Pick<GroupMember, "displayName"> & {
-    memberId?: string;
-    lastRosterVersion?: number;
+    memberId?: string | undefined;
+    hostId?: string | undefined;
+    lastRosterVersion?: number | undefined;
   },
   includeRules: boolean,
   includeRoster: boolean,
@@ -239,7 +258,13 @@ function truncateAttributeValue(value: string, maxEscapedBytes: number): string 
   return out;
 }
 
-function perMessageTruncationSuffix(room: GroupRoom, seq: number, hasAttachments = false): string {
+function perMessageTruncationSuffix(
+  room: GroupRoom,
+  seq: number,
+  hasAttachments = false,
+  remoteMember = false,
+): string {
+  if (remoteMember) return `\n… [truncated]`;
   const format = hasAttachments ? "json" : "text";
   return `\n… [truncated; run "$CODEXHOST_CLI_PATH" group read ${escape(room.roomId)} --from ${seq} --to ${seq} --format ${format}]`;
 }
@@ -717,6 +742,7 @@ function serializeMessageWithinBudget(
   msg: GroupMessage,
   maxBytes: number,
   selfMemberId?: string,
+  remoteMember = false,
 ): { readonly serialized: string; readonly truncated: boolean } | null {
   const body = formatMessageBody(msg);
   const [open, close] = messageParts(msg);
@@ -725,7 +751,12 @@ function serializeMessageWithinBudget(
     return { serialized: full, truncated: false };
   }
   const hasAttachments = (msg.attachments?.length ?? 0) > 0;
-  const preferredTruncation = perMessageTruncationSuffix(room, msg.seq, hasAttachments);
+  const preferredTruncation = perMessageTruncationSuffix(
+    room,
+    msg.seq,
+    hasAttachments,
+    remoteMember,
+  );
   const withPreferred = serializeTruncatedMessageForBudget(
     msg,
     maxBytes,
@@ -760,12 +791,14 @@ function serializeUnreadMessage(
   room: GroupRoom,
   msg: GroupMessage,
   selfMemberId?: string,
+  remoteMember = false,
 ): { readonly serialized: string; readonly truncated: boolean } {
   const fitted = serializeMessageWithinBudget(
     room,
     msg,
     GROUP_SINGLE_MESSAGE_MAX_BYTES,
     selfMemberId,
+    remoteMember,
   );
   if (fitted !== null) return fitted;
   const [fallbackOpen, fallbackClose] = messageParts(msg, "…");
@@ -790,11 +823,12 @@ export function packGroupContextWithImages(
   packedMessageCount: number;
   unreadMessageCount: number;
 } {
+  const isRemoteMember = member.hostId !== undefined;
   const isFirstWake = member.lastRosterVersion === 0;
   const includeRules = isFirstWake || options?.forceRules === true;
   const rosterChanged = member.lastRosterVersion !== room.rosterVersion;
   const envelopeOverhead = bytes("<messages>\n") + bytes(suffix);
-  const omissionOverhead = bytes(omission(room, Number.MAX_SAFE_INTEGER));
+  const omissionOverhead = bytes(omission(room, Number.MAX_SAFE_INTEGER, isRemoteMember));
   const basePrefixWithoutActivity = header(room, member, includeRules, rosterChanged);
   const basePrefixWithActivity = options?.activities?.length
     ? header(room, member, includeRules, rosterChanged, options.activities)
@@ -834,7 +868,13 @@ export function packGroupContextWithImages(
       omissionOverhead -
       MIN_MESSAGES_BUDGET_BYTES,
   );
-  const memorySection = memoryBlock(room, options?.memory, includeMemory, maxMemoryBudget);
+  const memorySection = memoryBlock(
+    room,
+    options?.memory,
+    includeMemory,
+    maxMemoryBudget,
+    isRemoteMember,
+  );
   const memoryExpected =
     includeMemory &&
     options?.memory !== undefined &&
@@ -842,10 +882,12 @@ export function packGroupContextWithImages(
   const memoryDelivered = !memoryExpected || memorySection.length > 0;
   const prefix = `${basePrefix}${memorySection}${supersededNote}`;
   const available = GROUP_CONTEXT_MAX_BYTES - bytes(prefix) - envelopeOverhead;
+  const memberThreadKey = groupMemberThreadKey(member.hostId, member.threadId);
   const unread = messages.filter(
     (msg) =>
       msg.seq > member.lastDeliveredSeq &&
-      msg.senderThreadId !== member.threadId &&
+      (msg.senderThreadId === undefined ||
+        groupMemberThreadKey(msg.senderHostId, msg.senderThreadId) !== memberThreadKey) &&
       msg.senderMemberId !== member.memberId &&
       msg.senderType !== "system",
   );
@@ -855,9 +897,10 @@ export function packGroupContextWithImages(
   let omittedThrough = 0;
   for (let index = unread.length - 1; index >= 0; index--) {
     const msg = unread[index]!;
-    const { serialized } = serializeUnreadMessage(room, msg, member.memberId);
+    const { serialized } = serializeUnreadMessage(room, msg, member.memberId, isRemoteMember);
     const needed =
-      bytes(serialized) + (index > 0 ? bytes(omission(room, unread[index - 1]!.seq)) : 0);
+      bytes(serialized) +
+      (index > 0 ? bytes(omission(room, unread[index - 1]!.seq, isRemoteMember)) : 0);
     if (needed <= remaining) {
       packed.push(serialized);
       packedMessages.push(msg);
@@ -866,12 +909,13 @@ export function packGroupContextWithImages(
     }
     omittedThrough = msg.seq;
     if (!packed.length) {
-      const fallbackBudget = remaining - bytes(omission(room, msg.seq));
+      const fallbackBudget = remaining - bytes(omission(room, msg.seq, isRemoteMember));
       const fallbackFitted = serializeMessageWithinBudget(
         room,
         msg,
         fallbackBudget,
         member.memberId,
+        isRemoteMember,
       );
       if (fallbackFitted !== null) {
         packed.push(fallbackFitted.serialized);
@@ -880,7 +924,7 @@ export function packGroupContextWithImages(
     }
     break;
   }
-  const context = `${prefix}${omittedThrough ? omission(room, omittedThrough) : ""}<messages>\n${packed.reverse().join("")}${suffix}`;
+  const context = `${prefix}${omittedThrough ? omission(room, omittedThrough, isRemoteMember) : ""}<messages>\n${packed.reverse().join("")}${suffix}`;
   if (bytes(context) > GROUP_CONTEXT_MAX_BYTES)
     throw new Error("Group roster exceeds the context budget");
 

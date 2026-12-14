@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Synthetic JSON-RPC peer for the official SDK process-transport tests.
+const protocolVersion = Number(process.env.CODEXHOST_COPILOT_TEST_PROTOCOL_VERSION ?? 4);
 let buffer = Buffer.alloc(0);
 const send = (id, result) => {
   const body = Buffer.from(JSON.stringify({ jsonrpc: "2.0", id, result }));
@@ -21,10 +22,10 @@ process.stdin.on("data", (chunk) => {
     const request = JSON.parse(buffer.subarray(end + 4, end + 4 + length).toString());
     buffer = buffer.subarray(end + 4 + length);
     if (request.id === undefined) continue;
-    if (request.method === "connect") send(request.id, { protocolVersion: 3 });
+    if (request.method === "connect") send(request.id, { protocolVersion });
     else if (request.method === "ping")
       send(request.id, {
-        protocolVersion: 3,
+        protocolVersion,
         message: JSON.stringify({
           cwd: process.cwd(),
           arguments: process.argv.slice(2),

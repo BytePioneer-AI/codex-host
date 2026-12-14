@@ -39,6 +39,7 @@ import { resolveGroupMaxAgentHops } from "@codexhost/shared-contracts";
 import { GroupRequestError, groupsApi } from "./api.ts";
 import type { GroupComposerDraftStore } from "./composer-drafts.ts";
 import {
+  canCopyGroupConfiguration,
   deriveSessionGroupPrefixes,
   deriveSidebarGroupRooms,
   roomTimestampMs,
@@ -1249,7 +1250,7 @@ export class GroupStoreCore {
   }
 
   openCreateModal(source?: GroupRoom): void {
-    if (source?.remote) return;
+    if (source && !canCopyGroupConfiguration(source)) return;
     this.store.update((draft) => {
       draft.createModalOpen = true;
       draft.createSeed = source ? copyGroupConfiguration(source) : null;

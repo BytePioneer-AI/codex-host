@@ -2892,64 +2892,308 @@ describe("OMP Adapter Subagents", () => {
     await adapter.close();
   });
 
-  it("projects OMP tool approval requests and returns the selected native option", async () => {
-    const transport = new FakeOmpTransport();
-    transport.autoCompleteTurn = false;
-    const adapter = new OmpAdapter({}, { createTransport: () => transport });
-    const opened = await adapter.open({ kind: "create", cwd: "/synthetic" });
-    expect(opened.ok).toBe(true);
-    if (!opened.ok) return;
-    const iterator = opened.value.outputs[Symbol.asyncIterator]();
-    await opened.value.execute({
-      type: "turn.start",
-      turnId: "turn-approval" as HostTurnId,
-      input: [{ type: "text", text: "write" }],
-    });
-    const started = await nextEvent(iterator);
-    if (started.type === "session.state.changed") await nextEvent(iterator);
-    await nextEvent(iterator);
-
-    transport.event({
-      type: "interaction.requested",
-      request: {
-        requestId: "approval-1",
-        method: "select",
-        title: "Approve write?",
-        options: ["Approve", "Deny"],
+  it("restarts an idle OMP Session on the same sessionFile to pick up newly configured Models, preserves busy Turns, and avoids retry loops on invalid Models", async () => {
+    const addedModel: OmpNativeModel = {
+      provider: "cpa",
+      id: "gpt-6.3-astra",
+      reasoning: true,
+    };
+    let configUpdated = false;
+    let sharedHistory: OmpSessionHistory = { entries: [], leafId: null };
+    let nextTurnOrdinal = 0;
+    const created: Array<{
+      transport: RestartableOmpTransport;
+      options: OmpRpcSessionOptions;
+      completeTurn: (text: string) => void;
+    }> = [];
+    const adapter = new OmpAdapter(
+      {},
+      {
+        createTransport: (options) => {
+          const transport = new RestartableOmpTransport();
+          transport.autoCompleteTurn = false;
+          transport.history = structuredClone(sharedHistory);
+          const hasNewModel = configUpdated;
+          vi.spyOn(transport, "getAvailableModels").mockResolvedValue(
+            hasNewModel
+              ? [{ provider: "synthetic", id: "model", reasoning: true }, addedModel]
+              : [{ provider: "synthetic", id: "model", reasoning: true }],
+          );
+          const completeTurn = (text: string) => {
+            nextTurnOrdinal += 1;
+            const userId = `user-${nextTurnOrdinal}`;
+            const assistantId = `assistant-${nextTurnOrdinal}`;
+            const entries = [
+              ...transport.history.entries,
+              {
+                id: userId,
+                parentId: transport.history.leafId,
+                type: "message",
+                message: { role: "user", content: [{ type: "text", text }] },
+              },
+              {
+                id: assistantId,
+                parentId: userId,
+                type: "message",
+                message: {
+                  role: "assistant",
+                  content: [{ type: "text", text }],
+                  stopReason: "stop",
+                },
+              },
+            ];
+            transport.history = { entries, leafId: assistantId };
+            sharedHistory = structuredClone(transport.history);
+            transport.completeWithoutHistory({ text, cancelled: false, agentInvoked: true });
+          };
+          created.push({ transport, options, completeTurn });
+          return transport;
+        },
       },
+    );
+    const opened = await adapter.open({ kind: "create", cwd: "/synthetic" });
+    if (!opened.ok) throw new Error(opened.error.message);
+    const session = opened.value;
+    const iterator = session.outputs[Symbol.asyncIterator]();
+    const waitTurnCompleted = async () => {
+      for (;;) {
+        const event = await nextEvent(iterator);
+        if (event.type === "turn.completed") return event;
+      }
+    };
+
+    // Run one Turn so the session has persisted history on sessionFile.
+    await session.execute({
+      type: "turn.start",
+      turnId: "omp-before-config" as HostTurnId,
+      input: [{ type: "text", text: "first" }],
     });
-    const output = await nextOutput(iterator);
-    expect(output.kind).toBe("interaction");
-    if (output.kind !== "interaction") return;
-    expect(output.interaction).toMatchObject({
-      type: "approval",
-      title: "Approve write?",
-      actions: [
-        { id: "allow-once", label: "Approve", effect: "allowOnce" },
-        { id: "deny", label: "Deny", effect: "deny" },
-      ],
+    created[0]?.completeTurn("first");
+    expect(await waitTurnCompleted()).toMatchObject({
+      type: "turn.completed",
+      turnId: "omp-before-config",
+      outcome: { status: "succeeded" },
+    });
+
+    // User adds a new model to OMP config and refreshes.
+    configUpdated = true;
+    const newModelRef = encodeOmpModelRef(addedModel);
+
+    // While busy, selecting an unlisted Model must return sessionBusy and keep the running process.
+    await session.execute({
+      type: "turn.start",
+      turnId: "omp-busy-turn" as HostTurnId,
+      input: [{ type: "text", text: "busy" }],
     });
     await expect(
-      opened.value.execute({
-        type: "interaction.respond",
-        interactionId: output.interaction.interactionId,
-        response: { type: "approval", actionId: "allow-once" },
-      }),
-    ).resolves.toEqual({ ok: true, value: { accepted: true } });
-    expect(transport.respondToInteraction).toHaveBeenCalledWith({
-      requestId: "approval-1",
-      value: "Approve",
+      session.execute({ type: "model.select", model: newModelRef }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "sessionBusy", retryable: true },
     });
-    expect(await nextEvent(iterator)).toMatchObject({
-      type: "interaction.closed",
-      interactionId: output.interaction.interactionId,
-      reason: "responded",
+    expect(created[0]?.transport.closed).toBe(false);
+    created[0]?.completeTurn("busy");
+    expect(await waitTurnCompleted()).toMatchObject({
+      type: "turn.completed",
+      turnId: "omp-busy-turn",
+      outcome: { status: "succeeded" },
     });
 
-    transport.succeed("changed");
-    await opened.value.close();
+    // Once idle, switching to the newly added Model restarts on the same sessionFile and succeeds.
+    await expect(session.execute({ type: "model.select", model: newModelRef })).resolves.toEqual({
+      ok: true,
+      value: { completed: true },
+    });
+    expect(created[0]?.transport.closed).toBe(true);
+    expect(created).toHaveLength(2);
+    expect(created[1]?.options.sessionFile).toBe("/synthetic/omp-parent.jsonl");
+    const afterRestart = await session.readSnapshot();
+    expect(afterRestart).toMatchObject({
+      ok: true,
+      value: { state: { effectiveModel: newModelRef } },
+    });
+    if (afterRestart.ok) {
+      expect(afterRestart.value.turns).toHaveLength(2);
+    }
+
+    // A genuinely invalid Model restarts at most once and returns invalidRequest cleanly.
+    const invalidRef = encodeOmpModelRef({ provider: "cpa", id: "missing-model" });
+    await expect(
+      session.execute({ type: "model.select", model: invalidRef }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "invalidRequest" },
+    });
+    expect(created).toHaveLength(3);
+    expect(created[2]?.options.sessionFile).toBe("/synthetic/omp-parent.jsonl");
+    await session.close();
     await adapter.close();
   });
+
+  it("preserves draft Model selection on invalid reload and keeps recovered OMP Session alive after candidate RPC fault", async () => {
+    const modelA: OmpNativeModel = { provider: "synthetic", id: "model", reasoning: true };
+    const modelB: OmpNativeModel = { provider: "synthetic", id: "other", reasoning: true };
+    const draftTransports: RestartableOmpTransport[] = [];
+    const draftAdapter = new OmpAdapter(
+      {},
+      {
+        createTransport: () => {
+          const transport = new RestartableOmpTransport();
+          vi.spyOn(transport, "getAvailableModels").mockResolvedValue([modelA, modelB]);
+          draftTransports.push(transport);
+          return transport;
+        },
+      },
+    );
+    const draftOpened = await draftAdapter.open({ kind: "create", cwd: "/synthetic" });
+    if (!draftOpened.ok) throw new Error(draftOpened.error.message);
+    const draftSession = draftOpened.value;
+    const refB = encodeOmpModelRef(modelB);
+    await expect(draftSession.execute({ type: "model.select", model: refB })).resolves.toEqual({
+      ok: true,
+      value: { completed: true },
+    });
+    // Invalid model on an unpersisted draft must restore model B rather than resetting to default model A.
+    await expect(
+      draftSession.execute({
+        type: "model.select",
+        model: encodeOmpModelRef({ provider: "cpa", id: "missing" }),
+      }),
+    ).resolves.toMatchObject({ ok: false, error: { code: "invalidRequest" } });
+    expect(draftTransports).toHaveLength(2);
+    expect(draftTransports[1]?.state.modelId).toBe("other");
+    await expect(draftSession.readSnapshot()).resolves.toMatchObject({
+      ok: true,
+      value: { state: { effectiveModel: refB } },
+    });
+    await draftAdapter.close();
+
+    // Candidate OmpRpcFaultError when recovery succeeds must NOT fault or close the recovered Session.
+    const recoveryTransports: RestartableOmpTransport[] = [];
+    const recoveryAdapter = new OmpAdapter(
+      {},
+      {
+        createTransport: () => {
+          const transport = new RestartableOmpTransport();
+          transport.autoCompleteTurn = false;
+          if (recoveryTransports.length === 1) {
+            vi.spyOn(transport, "getAvailableModels").mockRejectedValueOnce(
+              new OmpRpcFaultError("protocolError", "candidate missing models"),
+            );
+          } else {
+            vi.spyOn(transport, "getAvailableModels").mockResolvedValue([modelA, modelB]);
+          }
+          recoveryTransports.push(transport);
+          return transport;
+        },
+      },
+    );
+    const recOpened = await recoveryAdapter.open({ kind: "create", cwd: "/synthetic" });
+    if (!recOpened.ok) throw new Error(recOpened.error.message);
+    const recSession = recOpened.value;
+    await recSession.execute({
+      type: "turn.start",
+      turnId: "rec-turn-1" as HostTurnId,
+      input: [{ type: "text", text: "hi" }],
+    });
+    recoveryTransports[0]?.succeed("hi");
+    await vi.waitFor(async () => {
+      expect((await recSession.readSnapshot()).ok).toBe(true);
+    });
+    await expect(
+      recSession.execute({
+        type: "model.select",
+        model: encodeOmpModelRef({ provider: "cpa", id: "unlisted" }),
+      }),
+    ).resolves.toMatchObject({ ok: false, error: { code: "protocolError" } });
+    // Recovery transport (index 2) remains open and usable.
+    expect(recoveryTransports).toHaveLength(3);
+    expect(recoveryTransports[2]?.closed).toBe(false);
+    await expect(recSession.execute({ type: "model.select", model: refB })).resolves.toEqual({
+      ok: true,
+      value: { completed: true },
+    });
+    await recoveryAdapter.close();
+  });
+
+  it.each([
+    { options: ["Approve", "Deny"], actionId: "allow-once", expected: "Approve" },
+    {
+      approval: true,
+      options: ["Approve", "Approve edits for this session", "Deny"],
+      actionId: "session-1",
+      expected: "Approve edits for this session",
+    },
+    {
+      approval: true,
+      options: ["Approve", "Always Approve", "Approve Once", "Deny"],
+      actionId: "allow-once",
+      expected: "Approve Once",
+    },
+  ])(
+    "returns the exact native approval for $options",
+    async ({ options, actionId, expected, ...flags }) => {
+      const transport = new FakeOmpTransport();
+      transport.autoCompleteTurn = false;
+      const adapter = new OmpAdapter({}, { createTransport: () => transport });
+      const opened = await adapter.open({ kind: "create", cwd: "/synthetic" });
+      expect(opened.ok).toBe(true);
+      if (!opened.ok) return;
+      const iterator = opened.value.outputs[Symbol.asyncIterator]();
+      await opened.value.execute({
+        type: "turn.start",
+        turnId: "turn-approval" as HostTurnId,
+        input: [{ type: "text", text: "write" }],
+      });
+      const started = await nextEvent(iterator);
+      if (started.type === "session.state.changed") await nextEvent(iterator);
+      await nextEvent(iterator);
+
+      transport.event({
+        type: "interaction.requested",
+        request: {
+          requestId: "approval-1",
+          method: "select",
+          title: "Approve write?",
+          options,
+          ...flags,
+        },
+      });
+      const output = await nextOutput(iterator);
+      if (output.kind !== "interaction" || output.interaction.type !== "approval")
+        throw new Error("Missing approval");
+      expect(output.interaction.title).toBe("Approve write?");
+      expect(output.interaction.actions.map((action) => action.label)).toEqual(options);
+      expect(output.interaction.actions).toContainEqual({
+        id: "deny",
+        label: "Deny",
+        effect: "deny",
+      });
+      expect(output.interaction.actions.find((action) => action.id === actionId)?.effect).toBe(
+        actionId === "allow-once" ? "allowOnce" : "allowForSession",
+      );
+      await expect(
+        opened.value.execute({
+          type: "interaction.respond",
+          interactionId: output.interaction.interactionId,
+          response: { type: "approval", actionId },
+        }),
+      ).resolves.toEqual({ ok: true, value: { accepted: true } });
+      expect(transport.respondToInteraction).toHaveBeenCalledWith({
+        requestId: "approval-1",
+        value: expected,
+      });
+      expect(await nextEvent(iterator)).toMatchObject({
+        type: "interaction.closed",
+        interactionId: output.interaction.interactionId,
+        reason: "responded",
+      });
+
+      transport.succeed("changed");
+      await opened.value.close();
+      await adapter.close();
+    },
+  );
 
   it("projects native questions with descriptions and validates answers before responding", async () => {
     const transport = new FakeOmpTransport();

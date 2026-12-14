@@ -1425,6 +1425,10 @@ export function installDesktopSurfacesLifecycle(
 
   const refresh = (): boolean => {
     if (disposed) return false;
+    const activeRoot = rolesTrigger?.root ?? null;
+    for (const existing of doc.querySelectorAll(`[${ROLES_TRIGGER_ATTRIBUTE}]`)) {
+      if (existing !== activeRoot) existing.remove();
+    }
     const insertionPoint = findSidebarNavListInsertionPoint(doc);
     let mountedAny = false;
     if (insertionPoint) {

@@ -1,9 +1,11 @@
 import { DeepSeekBalanceCache, fetchDeepSeekBalances } from "./account-balance.js";
+import { createDeepSeekAuth } from "./auth.js";
 import { createDshUsageStatistics } from "./modern/usage-statistics.js";
 import { deepSeekHarnessCommandCatalog } from "./harness-commands.js";
 
 import type {
   HarnessAdapter,
+  HarnessAuthCapability,
   HarnessError,
   HarnessInspection,
   HarnessResult,
@@ -44,6 +46,7 @@ export interface DeepSeekHarnessAdapterOptions {
   readonly command?: string;
   readonly endpoint?: string;
   readonly environment?: NodeJS.ProcessEnv;
+  readonly authSlotsDir?: string;
   readonly startupTimeoutMs?: number;
   readonly closeTimeoutMs?: number;
   readonly idleCloseMs?: number;
@@ -96,6 +99,7 @@ export class DeepSeekHarnessAdapter implements HarnessAdapter {
     catalog,
   ) => this.#delegate?.adapter.normalizeStoredModelRef?.(ref, catalog);
   readonly harnessId: HarnessId = DEEPSEEK_HARNESS_ID;
+  readonly auth: HarnessAuthCapability;
   readonly usageStatistics: ReturnType<typeof createDshUsageStatistics>;
   readonly sessionImport = Object.freeze({
     listCandidates: () => this.#listSessionImportCandidates(),
@@ -175,6 +179,11 @@ export class DeepSeekHarnessAdapter implements HarnessAdapter {
     this.#createModernAdapter =
       dependencies.createModernAdapter ??
       ((modernOptions) => new ModernDeepSeekHarnessAdapter(modernOptions));
+    this.auth = createDeepSeekAuth({
+      ...(options.authSlotsDir ? { authSlotsDir: options.authSlotsDir } : {}),
+      environment: options.environment ?? process.env,
+      onAuthChanged: () => this.#invalidateAfterAuthChange(),
+    });
   }
 
   async inspect(input: InspectHarnessInput = {}): Promise<HarnessInspection> {
@@ -237,6 +246,25 @@ export class DeepSeekHarnessAdapter implements HarnessAdapter {
       return selected.adapter.sessionImport.listCandidates();
     } catch (error) {
       return { ok: false, error: this.#selectionError(error) };
+    }
+  }
+
+  async #invalidateAfterAuthChange(): Promise<void> {
+    this.#balance.invalidate();
+    this.#availabilityInspection = undefined;
+    this.#availabilityFailure = undefined;
+    this.#startupFailure = undefined;
+    const delegate = this.#delegate;
+    if (delegate) {
+      this.#delegate = undefined;
+      const previous = this.#retiring ?? Promise.resolve();
+      const retiring = previous
+        .then(() => this.#closeOwner(delegate).catch(() => undefined))
+        .finally(() => {
+          if (this.#retiring === retiring) this.#retiring = undefined;
+        });
+      this.#retiring = retiring;
+      await retiring;
     }
   }
 

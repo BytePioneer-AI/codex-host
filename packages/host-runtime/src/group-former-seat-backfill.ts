@@ -20,12 +20,19 @@ export async function backfillFormerSeatThreads(
     try {
       const snapshot = await store.getGroupRoom(roomId);
       if (!snapshot || !needsBackfill(snapshot)) continue;
+      const snapshotHostBySeat = new Map(snapshot.members.map((m) => [m.memberId, m.hostId]));
       const candidates = await store.readFormerGroupSeatThreads(snapshot, signal);
       await lock(roomId, async () => {
         const room = await store.getGroupRoom(roomId);
         if (signal.aborted || !room || !needsBackfill(room)) return;
         let added = false;
         for (const member of room.members) {
+          if (
+            !snapshotHostBySeat.has(member.memberId) ||
+            snapshotHostBySeat.get(member.memberId) !== member.hostId
+          ) {
+            continue;
+          }
           const live = member.formerThreadIds ?? [];
           const available = MAX_FORMER_THREAD_IDS_PER_SEAT - live.length;
           if (available <= 0) continue;

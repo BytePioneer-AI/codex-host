@@ -30,6 +30,9 @@ import {
   GROUPS_GET_METHOD,
   GROUPS_INSPECT_CWD_METHOD,
   GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
+  GROUPS_INSPECT_USAGE_METHOD,
+  GROUPS_COMPACT_MEMBER_METHOD,
+  GROUPS_CREATE_MEMBER_THREAD_METHOD,
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MEMORY_METHOD,
@@ -45,12 +48,22 @@ import {
   GROUPS_UPDATE_METHOD,
 } from "./group-chat.js";
 import { THREAD_ARCHIVE_CONFIRM_METHOD } from "./thread-archive-confirm.js";
-import { THREAD_HANDOFF_METHOD, threadHandoffMetadataSchema } from "./thread-handoff.js";
+import { threadTreeHandoffSchema } from "./thread-tree-watch.js";
+import {
+  THREAD_HANDOFF_CAPABILITIES_METHOD,
+  THREAD_HANDOFF_HISTORY_METHOD,
+  THREAD_HANDOFF_METHOD,
+  threadHandoffMetadataSchema,
+} from "./thread-handoff.js";
 import {
   PRODUCT_TELEMETRY_GET_METHOD,
   PRODUCT_TELEMETRY_SET_METHOD,
   PRODUCT_TELEMETRY_SIGNAL_METHOD,
 } from "./telemetry.js";
+import {
+  PROJECTLESS_WORKSPACE_GET_METHOD,
+  PROJECTLESS_WORKSPACE_SET_METHOD,
+} from "./projectless-workspace.js";
 
 import { NATIVE_CODEX_GOAL_METHOD } from "./native-codex-goal.js";
 import { VOICE_CONFIG_GET_METHOD, VOICE_CONFIG_SET_METHOD } from "./voice.js";
@@ -70,6 +83,8 @@ import {
   CODEX_INSTALLATION_STATUS_METHOD,
   CODEX_STATUS_METHOD,
 } from "./codex-engine.js";
+import { CODEX_RESET_CREDITS_CONSUME_METHOD } from "./codex-accounts.js";
+import { HARNESS_AUTH_METHOD } from "./harness-auth.js";
 
 /** Authenticated local owner channel. Notifications invalidate state; they are
  * NOT appendable transcript deltas. Clients reconcile absolute snapshots. */
@@ -84,6 +99,7 @@ export const AGENT_ROLES_CAPABILITY = "agentRolesV1";
 export const GROUP_TURN_NOTIFICATIONS_CAPABILITY = "groupTurnNotificationsV1";
 export const HARNESS_ACCOUNTS_CHANGED_CAPABILITY = "harnessAccountsChangedV1";
 export const RELATED_THREADS_CHANGED_CAPABILITY = "relatedThreadsChangedV1";
+export const WATCH_SETS_CHANGED_CAPABILITY = "watchSetsChangedV1";
 export const LIVE_DELTA_CAPABILITY = "liveDeltaV1";
 const threadSectionName = z.string().trim().min(1);
 const threadSectionId = z.string().min(1);
@@ -161,6 +177,9 @@ export const CLIENT_CHANNEL_METHODS = [
   GROUPS_INSPECT_CWD_METHOD,
   GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
   GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
+  GROUPS_INSPECT_USAGE_METHOD,
+  GROUPS_COMPACT_MEMBER_METHOD,
+  GROUPS_CREATE_MEMBER_THREAD_METHOD,
   "codexhost/voice/status",
   "codexhost/voice/transcribe",
   VOICE_CONFIG_GET_METHOD,
@@ -228,11 +247,15 @@ export const CLIENT_CHANNEL_METHODS = [
   "codexhost/harness/commands/inspect",
   "codexhost/thread/command/execute",
   "codexhost/thread/fork",
+  THREAD_HANDOFF_CAPABILITIES_METHOD,
   THREAD_HANDOFF_METHOD,
+  THREAD_HANDOFF_HISTORY_METHOD,
   "codexhost/harness/session-import/sources",
   "codexhost/harness/session-import/list",
   "codexhost/harness/session-import/import",
   // Host settings shared across Desktop and Web.
+  PROJECTLESS_WORKSPACE_GET_METHOD,
+  PROJECTLESS_WORKSPACE_SET_METHOD,
   GITHUB_STAR_STATUS_METHOD,
   GITHUB_STAR_ADD_METHOD,
   GITHUB_STAR_PROMPT_GET_METHOD,
@@ -249,6 +272,7 @@ export const CLIENT_CHANNEL_METHODS = [
   CODEX_INSTALLATION_METHOD,
   CODEX_INSTALLATION_START_METHOD,
   CODEX_INSTALLATION_STATUS_METHOD,
+  CODEX_RESET_CREDITS_CONSUME_METHOD,
   "codexhost/harness/launch-settings/get",
   "codexhost/harness/launch-settings/set",
   "codexhost/harness/web-ui/open",
@@ -256,6 +280,7 @@ export const CLIENT_CHANNEL_METHODS = [
   "codexhost/harness/accounts/list",
   "codexhost/harness/accounts/inspect",
   "codexhost/harness/credential-imports",
+  HARNESS_AUTH_METHOD,
   "codexhost/account/list",
   "codexhost/account/refresh",
   "codexhost/account/usage/inspect",
@@ -306,10 +331,13 @@ export const clientThreadPinParamsSchema = z
   .strict();
 
 /** Delegation parents for the sidebar tree; independent of native Subagent ownership. */
-export const clientThreadTreeReadParamsSchema = z.object({}).strict();
+export const clientThreadTreeReadParamsSchema = z.strictObject({
+  includeHandoffs: z.literal(true).optional(),
+});
 export const clientThreadTreeSchema = z
   .object({
     parents: z.record(z.string().min(1), z.string().min(1)),
+    handoffs: z.record(z.string().min(1), threadTreeHandoffSchema).optional(),
   })
   .strict();
 export type ClientThreadTree = z.infer<typeof clientThreadTreeSchema>;
@@ -435,6 +463,11 @@ export const clientChannelEventSchema = z.discriminatedUnion("type", [
     parentId: z.string().min(1),
     kind: relatedThreadKindSchema,
     childId: z.string().min(1).optional(),
+  }),
+  z.object({
+    type: z.literal("watch-sets-changed"),
+    cursor: clientChannelCursorSchema,
+    threadId: z.string().min(1),
   }),
 ]);
 export type ClientChannelEvent = z.infer<typeof clientChannelEventSchema>;
@@ -653,7 +686,7 @@ const clientKnownTurnSchema = z.object({
   id: z.string().min(1).max(512),
   fingerprint: z.string().min(1).max(128),
 });
-/** `POST /v1/snapshot` body. Both options are optional; without them the reply
+/** `POST /v1/snapshot` body. Options are optional; without them the reply
  * is the unchanged v1 snapshot. */
 export const clientSnapshotRequestSchema = z.object({
   threadId: z.string().min(1),
@@ -662,6 +695,10 @@ export const clientSnapshotRequestSchema = z.object({
   knownTurns: z.array(clientKnownTurnSchema).max(64).optional(),
   /** Shorten long tool output in settled Items of completed Turns. */
   truncateToolOutput: z.boolean().optional(),
+  /** Client history view is synchronizing its Turn boundaries from this snapshot,
+   * unlocking Host-side unread steer protection for returned settled Turns. Background
+   * observer snapshots (notifications, interaction/group sync) omit this flag. */
+  acknowledgeHistory: z.boolean().optional(),
 });
 export type ClientSnapshotRequest = z.infer<typeof clientSnapshotRequestSchema>;
 export type ClientSnapshotOptions = Omit<ClientSnapshotRequest, "threadId">;
@@ -735,6 +772,8 @@ export type ClientFileOperation = NonNullable<
 export const clientChannelDescriptorSchema = z.object({
   version: z.literal(CLIENT_CHANNEL_VERSION),
   owner: z.literal("service").optional(),
+  /** Canonical home of the native relay, recorded only in the private local descriptor. */
+  nativeCodexHome: z.string().min(1).optional(),
   pid: z.number().int().positive(),
   port: z.number().int().min(1).max(65535),
   token: z.string().regex(/^[0-9a-f]{64}$/u),

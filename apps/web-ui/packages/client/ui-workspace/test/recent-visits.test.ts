@@ -27,6 +27,89 @@ import type { WorkspacePreferences } from "../src/client/workspace-preferences.t
 const MINUTE_MS = 60_000;
 const CACHE_KEY = "codexhost.web.session-tabs.v2:local";
 
+it("replaces a handed-off tab in place without changing the other tab order", async () => {
+  const before = SessionId("before");
+  const source = SessionId("source");
+  const after = SessionId("after");
+  const target = SessionId("target");
+  const ids = [before, source, after, target];
+  const h = await createHarness({
+    initialList: {
+      ids,
+      byId: Object.fromEntries(ids.map((id) => [id, makeSummary(id)])),
+      phase: "ready",
+      projectionsBySession: {},
+    },
+    cachedTabs: ids.slice(0, 3).map((sessionId) => ({
+      sessionId,
+      target: sessionId,
+      lastVisitedAt: Date.now(),
+    })),
+    currentId: source,
+  });
+  try {
+    h.recentVisits.replace(source, target);
+    expect(h.tabIds()).toEqual([before, target, after]);
+    expect(
+      JSON.parse(localStorage.getItem(CACHE_KEY)!).entries.map(
+        (entry: { sessionId: string }) => entry.sessionId,
+      ),
+    ).toEqual([before, target, after]);
+  } finally {
+    await h.dispose();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("departs another active tab when replacing a background handed-off source tab", async () => {
+  vi.useFakeTimers();
+  const t0 = 1_700_000_000_000;
+  vi.setSystemTime(t0);
+  const active = SessionId("active-x");
+  const source = SessionId("source-a");
+  const target = SessionId("target-b");
+  const ids = [active, source, target];
+  const h = await createHarness({
+    initialList: {
+      ids,
+      byId: Object.fromEntries(ids.map((id) => [id, makeSummary(id, { updatedAt: t0 })])),
+      phase: "ready",
+      projectionsBySession: {},
+    },
+    cachedTabs: [
+      { sessionId: active, target: active, lastVisitedAt: t0 },
+      { sessionId: source, target: source, lastVisitedAt: t0 },
+    ],
+    currentId: active,
+  });
+  try {
+    // Stay on `active` past the 60-minute idle threshold, then click background `source` -> redirects to `target`.
+    const departAt = t0 + 90 * MINUTE_MS;
+    vi.setSystemTime(departAt);
+    h.recentVisits.replace(source, target);
+
+    expect(h.tabIds()).toEqual([active, target]);
+    expect(
+      h.recentVisits.entries.getSnapshot().find((entry) => entry.sessionId === active)
+        ?.lastVisitedAt,
+    ).toBe(departAt);
+    const cached = JSON.parse(localStorage.getItem(CACHE_KEY)!).entries as Array<{
+      sessionId: string;
+      lastVisitedAt: number;
+    }>;
+    expect(cached.find((entry) => entry.sessionId === active)?.lastVisitedAt).toBe(departAt);
+
+    // Expiring right after the switch must NOT close the just-departed `active` tab.
+    const expiration = h.recentVisits.expireInactive(60 * MINUTE_MS, new Map(), departAt + 1_000);
+    expect(expiration.changed).toBe(false);
+    expect(h.tabIds()).toEqual([active, target]);
+  } finally {
+    await h.dispose();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
 interface FakeBrowser {
   visibilityState: "visible" | "hidden";
   setVisibility(state: "visible" | "hidden"): void;

@@ -32,7 +32,7 @@ import { requestNativeGoal } from "./codex-runtime/native-goal.js";
 import { sendNativeQueuedMessage } from "./native-queued-steering.js";
 import { submitNativeQueuedInput } from "./native-queued-input.js";
 import { NativeClientItems } from "./native-client-items.js";
-import { NativeAsyncQuestions } from "./native-async-questions.js";
+import { NATIVE_ASYNC_QUESTION_WINDOW, NativeAsyncQuestions } from "./native-async-questions.js";
 import {
   nativeElicitationApproval,
   nativeElicitationApprovalResponse,
@@ -605,12 +605,18 @@ export class NativeClientChannel {
         if (pending) pending.firstTurn = "started";
       }
       if (!statusUnloaded) {
+        const isContextCompaction =
+          value.method === "item/completed" &&
+          isRecord(params.item) &&
+          params.item.type === "contextCompaction";
         if (
           value.method === "turn/completed" &&
           typeof endedTurn === "string" &&
           endedTurn.length > 0
         ) {
           this.#host.events.changed(threadId, value.method, endedTurn, completedTurn?.status);
+        } else if (isContextCompaction) {
+          this.#host.events.changed(threadId, "thread/compacted");
         } else {
           this.#host.events.changed(threadId, value.method);
         }
@@ -1413,7 +1419,7 @@ export class NativeClientChannel {
         readPromise,
         this.#request("thread/turns/list", {
           threadId,
-          limit: 5,
+          limit: NATIVE_ASYNC_QUESTION_WINDOW,
           sortDirection: "desc",
           itemsView: "full",
         }),
@@ -1438,7 +1444,10 @@ export class NativeClientChannel {
         throw new ClientChannelRequestError(queueReply.error.code, queueReply.error.message);
       const turnsResult = resultObject(turnsReply) ?? {};
       const data = Array.isArray(turnsResult.data) ? turnsResult.data : [];
-      applyHistory(data);
+      // This is the cursorless newest page, so a full window proves older Turns exist.
+      const history = applyHistory(data, { newestWindow: true });
+      if (history.removed > 0)
+        this.#host.events.changed(threadId, "codexhost/thread/questions/updated");
       const turnsPage = {
         data,
         nextCursor: typeof turnsResult.nextCursor === "string" ? turnsResult.nextCursor : null,

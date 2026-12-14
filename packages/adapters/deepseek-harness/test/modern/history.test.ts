@@ -249,7 +249,10 @@ describe("DeepSeek Harness Modern history projection", () => {
     expect(projection.lastSeq).toBe(10);
   });
 
-  it("makes local media in agent text absolute, following working-directory changes", async () => {
+  it.each([
+    ["working-directory/change", "shots"],
+    ["workspace-root/change", undefined],
+  ])("makes local media in agent text absolute, following %s", async (change, relative) => {
     const workspace = await mkdtemp(path.join(os.tmpdir(), "codexhost-dsh-history-media-"));
     const shots = path.join(workspace, "shots");
     try {
@@ -263,7 +266,7 @@ describe("DeepSeek Harness Modern history projection", () => {
         assistantMessage(3, 1, 1, "![a](shots/a.png) `shots/b.png` ![b](b.png)", "think"),
         event(4, "step/end", { turn: 1, step: 1 }),
         event(5, "turn/end", { turn: 1, reason: { kind: "completed" } }),
-        event(6, "working-directory/change", { cwd: "shots" }),
+        event(6, change, { cwd: relative ?? shots }),
         event(7, "turn/start", { turn: 2 }),
         event(8, "step/start", { turn: 2, step: 1 }),
         userMessage(9, ["again"], "request-2"),

@@ -53,6 +53,15 @@ pub(crate) fn signal_process_identity(
     expected: &ProcessIdentity,
     signal: nix::sys::signal::Signal,
 ) -> Result<(), PlatformError> {
+    signal_process_identity_if(expected, signal, || Ok(()))
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(super) fn signal_process_identity_if(
+    expected: &ProcessIdentity,
+    signal: nix::sys::signal::Signal,
+    verify: impl FnOnce() -> Result<(), PlatformError>,
+) -> Result<(), PlatformError> {
     #[cfg(target_os = "linux")]
     let descriptor = {
         use rustix::process::{Pid, PidfdFlags, pidfd_open};
@@ -74,6 +83,12 @@ pub(crate) fn signal_process_identity(
             "PID {} was reused before signal delivery",
             expected.id
         )));
+    }
+    // On Linux the pidfd must already be open before any additional
+    // identity/ownership checks, so a replacement cannot receive the signal.
+    match verify() {
+        Err(PlatformError::NotFound(_)) => return Ok(()),
+        result => result?,
     }
     #[cfg(target_os = "linux")]
     {

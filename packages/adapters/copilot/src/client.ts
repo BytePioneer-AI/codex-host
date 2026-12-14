@@ -1,4 +1,4 @@
-import { CopilotClient, RuntimeConnection } from "@github/copilot-sdk";
+import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
 import { withNodeRuntimeOnPath } from "@codexhost/harness-discovery";
 import { resolveCopilotExecutable } from "./command.js";
 
@@ -41,10 +41,13 @@ export function createCopilotClient(input: CopilotClientInput): CopilotClient {
     ...(input.command === undefined ? {} : { command: input.command }),
   });
   return new CopilotClient({
-    connection: RuntimeConnection.forStdio({ path: executable, env: environment }),
-    workingDirectory: input.cwd,
-    mode: "copilot-cli",
-    useLoggedInUser: true,
-    logLevel: "none",
+    runtime: RuntimeConnection.forSpawnedStdio({
+      path: executable,
+      env: environment,
+      workingDirectory: input.cwd,
+    }),
+    mode: "coding-agent",
+    github: { useLoggedInUser: true },
+    observability: { logLevel: "none" },
   });
 }

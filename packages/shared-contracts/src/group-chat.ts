@@ -23,7 +23,13 @@ import {
   harnessPermissionModeCatalogSchema,
   harnessPermissionModeIdSchema,
 } from "./harness-permission-modes.js";
-import { harnessIdSchema, harnessThinkingOptionIdSchema, hostThreadIdSchema } from "./ids.js";
+import {
+  harnessIdSchema,
+  harnessThinkingOptionIdSchema,
+  hostThreadIdSchema,
+  remotePeerHostIdSchema,
+} from "./ids.js";
+import { threadUsageSnapshotSchema } from "./thread-usage.js";
 
 export {
   DEFAULT_GROUP_MAX_AGENT_HOPS,
@@ -43,11 +49,14 @@ export {
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_CANCEL_WAKE_METHOD,
   GROUPS_CHANGED_EVENT,
+  GROUPS_CREATE_MEMBER_THREAD_METHOD,
   GROUPS_CREATE_METHOD,
   GROUPS_DELETE_METHOD,
   GROUPS_GET_METHOD,
   GROUPS_INSPECT_CWD_METHOD,
   GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
+  GROUPS_INSPECT_USAGE_METHOD,
+  GROUPS_COMPACT_MEMBER_METHOD,
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MEMORY_METHOD,
@@ -61,6 +70,8 @@ export {
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
+  groupMemberThreadKey,
+  isRemoteGroupMember,
   LEGACY_MAX_GROUP_AGENT_HOPS,
   MAX_FORMER_THREAD_IDS_PER_SEAT,
   MAX_GROUP_AGENT_HOPS,
@@ -100,6 +111,17 @@ const optionalMemberEdits = {
   note: z.string().optional(),
 };
 
+export const groupMemberRemoteHostSchema = z.object({
+  hostId: remotePeerHostIdSchema,
+  displayName: nonblankString,
+  state: nonblankString.optional(),
+  color: z.string().optional(),
+  online: z.boolean().optional(),
+  attachments: z.boolean().optional(),
+  filePreview: z.boolean().optional(),
+  lastError: z.string().optional(),
+});
+
 export const groupMemberSchema = z.object({
   memberId: groupMemberIdSchema,
   threadId: hostThreadIdSchema,
@@ -108,6 +130,9 @@ export const groupMemberSchema = z.object({
     .transform(normalizeGroupFormerThreadIds)
     .default([])
     .optional(),
+  hostId: remotePeerHostIdSchema.optional(),
+  cwd: nonblankString.optional(),
+  remote: groupMemberRemoteHostSchema.optional(),
   handle: groupMemberHandleSchema,
   displayName: nonblankString,
   note: z.string().optional(),
@@ -117,6 +142,9 @@ export const groupMemberSchema = z.object({
   status: groupMemberStatusSchema,
   projectless: z.boolean().optional(),
   showInSidebar: z.boolean().optional(),
+  /** The room's creation flow made this member's Thread; absent for members added from
+   * existing Threads and for rooms written by older releases (treated as not room-created). */
+  threadCreatedByRoom: z.boolean().optional(),
   joinedAtSeq: nonnegativeInteger,
   lastDeliveredSeq: nonnegativeInteger,
   lastRosterVersion: nonnegativeInteger,
@@ -235,6 +263,7 @@ export const groupMessageSchema = z.object({
   senderHandle: groupMemberHandleSchema.optional(),
   senderName: z.string().optional(),
   senderThreadId: hostThreadIdSchema.optional(),
+  senderHostId: remotePeerHostIdSchema.optional(),
   sourceTurnId: nonblankString.optional(),
   replyToSeq: positiveInteger.optional(),
   triggerSeq: positiveInteger.optional(),
@@ -249,6 +278,8 @@ export const groupMessageSchema = z.object({
 
 const newThreadOptions = {
   ...optionalMemberEdits,
+  hostId: remotePeerHostIdSchema.optional(),
+  cwd: nonblankString.optional(),
   model: roleModelSchema.optional(),
   thinkingOptionId: harnessThinkingOptionIdSchema.optional(),
   permissionModeId: harnessPermissionModeIdSchema.optional(),
@@ -261,6 +292,7 @@ export const groupCreateMemberInputSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("existing"),
     threadId: hostThreadIdSchema,
+    hostId: remotePeerHostIdSchema.optional(),
     ...optionalMemberEdits,
     includeRecentHistory: z.boolean().default(true).optional(),
   }),
@@ -368,6 +400,7 @@ export const groupsRemoveMemberResultSchema = groupsCreateResultSchema;
 export const groupsRebindMemberParamsSchema = z.strictObject({
   ...memberIdentity,
   threadId: hostThreadIdSchema,
+  hostId: remotePeerHostIdSchema.optional(),
   redeliverFrom: positiveInteger.optional(),
   note: z.string().optional(),
 });
@@ -384,6 +417,7 @@ export const groupCliRebindMemberParamsSchema = z
     ...roomIdentity,
     ...memberTarget,
     threadId: hostThreadIdSchema,
+    hostId: remotePeerHostIdSchema.optional(),
     redeliverFrom: positiveInteger.optional(),
     note: z.string().optional(),
   })
@@ -392,6 +426,7 @@ export const groupsRebindMemberResultSchema = z.object({
   room: groupRoomSchema,
   member: groupMemberSchema,
   previousThreadId: hostThreadIdSchema,
+  previousHostId: remotePeerHostIdSchema.optional(),
   awakened: z.boolean(),
 });
 export const groupsResetMemberParamsSchema = z.strictObject(memberIdentity);
@@ -526,12 +561,37 @@ export const groupsUpdateMemoryResultSchema = z.object({
 export const groupsInspectCwdParamsSchema = z.strictObject({
   cwd: nonblankString,
   roomId: groupRoomIdSchema.optional(),
+  hostId: z.union([z.literal("local"), remotePeerHostIdSchema]).optional(),
 });
 export const groupsInspectCwdResultSchema = z.object({
   isGitRepo: z.boolean(),
   hasCommits: z.boolean().optional(),
   hasHeadCommit: z.boolean().optional(),
   autoInitGitSupported: z.boolean().optional(),
+});
+export const groupsCreateMemberThreadParamsSchema = z
+  .strictObject({
+    harnessId: harnessIdSchema.optional(),
+    roleSlug: roleSlugSchema.optional(),
+    cwd: nonblankString.optional(),
+    title: nonblankString.optional(),
+    model: roleModelSchema.optional(),
+    thinkingOptionId: harnessThinkingOptionIdSchema.optional(),
+    permissionModeId: harnessPermissionModeIdSchema.optional(),
+    worktree: z.boolean().optional(),
+    branch: nonblankString.optional(),
+    projectlessPrompt: nonblankString.optional(),
+  })
+  .refine(
+    (value) => value.harnessId !== undefined || value.roleSlug !== undefined,
+    "Provide harnessId or roleSlug",
+  );
+export const groupsCreateMemberThreadResultSchema = z.object({
+  threadId: hostThreadIdSchema,
+  harnessId: harnessIdSchema,
+  cwd: nonblankString.optional(),
+  projectless: z.boolean().optional(),
+  roleSnapshot: threadRoleSnapshotSchema.optional(),
 });
 export const groupMemberConfigCapabilitiesSchema = z.object({
   selectModel: z.boolean(),
@@ -542,6 +602,8 @@ export const groupMemberConfigCapabilitiesSchema = z.object({
 export const groupMemberConfigSnapshotSchema = z.object({
   memberId: groupMemberIdSchema,
   threadId: hostThreadIdSchema,
+  hostId: remotePeerHostIdSchema.optional(),
+  remote: groupMemberRemoteHostSchema.optional(),
   harnessId: harnessIdSchema,
   cwd: z.string().optional(),
   effectiveModel: harnessModelRefSchema.optional(),
@@ -580,7 +642,37 @@ export const groupsUpdateMemberConfigParamsSchema = z
 export const groupsUpdateMemberConfigResultSchema = z.object({
   ...memberIdentity,
   threadId: hostThreadIdSchema,
+  hostId: remotePeerHostIdSchema.optional(),
   configuration: harnessConfigurationStateSchema,
+});
+export const groupMemberUsageSnapshotSchema = z.object({
+  memberId: groupMemberIdSchema,
+  threadId: hostThreadIdSchema,
+  hostId: remotePeerHostIdSchema.optional(),
+  remote: groupMemberRemoteHostSchema.optional(),
+  harnessId: harnessIdSchema,
+  usage: threadUsageSnapshotSchema.nullable(),
+  compactSupported: z.boolean().optional(),
+  running: z.boolean().optional(),
+  error: z.string().optional(),
+});
+export const groupsInspectUsageParamsSchema = z.strictObject({
+  ...roomIdentity,
+  memberId: groupMemberIdSchema.optional(),
+});
+export const groupsInspectUsageResultSchema = z.object({
+  ...roomIdentity,
+  members: z.array(groupMemberUsageSnapshotSchema),
+});
+export const groupsCompactMemberParamsSchema = z.strictObject({
+  ...memberIdentity,
+});
+export const groupsCompactMemberResultSchema = z.object({
+  ...memberIdentity,
+  threadId: hostThreadIdSchema,
+  hostId: remotePeerHostIdSchema.optional(),
+  accepted: z.boolean(),
+  turnId: z.string().min(1).optional(),
 });
 
 export type GroupRoomId = z.infer<typeof groupRoomIdSchema>;
@@ -588,6 +680,7 @@ export type GroupMemberId = z.infer<typeof groupMemberIdSchema>;
 export type GroupMemberHandle = z.infer<typeof groupMemberHandleSchema>;
 export type GroupUnmentionedPolicy = z.infer<typeof groupUnmentionedPolicySchema>;
 export type GroupMemberStatus = z.infer<typeof groupMemberStatusSchema>;
+export type GroupMemberRemoteHost = z.infer<typeof groupMemberRemoteHostSchema>;
 export type GroupMember = z.infer<typeof groupMemberSchema>;
 export type GroupPendingWake = z.infer<typeof groupPendingWakeSchema>;
 export type GroupProjectlessWorkspace = z.infer<typeof groupProjectlessWorkspaceSchema>;
@@ -666,9 +759,16 @@ export type GroupsUpdateMemoryParams = z.infer<typeof groupsUpdateMemoryParamsSc
 export type GroupsUpdateMemoryResult = z.infer<typeof groupsUpdateMemoryResultSchema>;
 export type GroupsInspectCwdParams = z.infer<typeof groupsInspectCwdParamsSchema>;
 export type GroupsInspectCwdResult = z.infer<typeof groupsInspectCwdResultSchema>;
+export type GroupsCreateMemberThreadParams = z.infer<typeof groupsCreateMemberThreadParamsSchema>;
+export type GroupsCreateMemberThreadResult = z.infer<typeof groupsCreateMemberThreadResultSchema>;
 export type GroupMemberConfigCapabilities = z.infer<typeof groupMemberConfigCapabilitiesSchema>;
 export type GroupMemberConfigSnapshot = z.infer<typeof groupMemberConfigSnapshotSchema>;
 export type GroupsInspectMemberConfigParams = z.infer<typeof groupsInspectMemberConfigParamsSchema>;
 export type GroupsInspectMemberConfigResult = z.infer<typeof groupsInspectMemberConfigResultSchema>;
 export type GroupsUpdateMemberConfigParams = z.infer<typeof groupsUpdateMemberConfigParamsSchema>;
 export type GroupsUpdateMemberConfigResult = z.infer<typeof groupsUpdateMemberConfigResultSchema>;
+export type GroupMemberUsageSnapshot = z.infer<typeof groupMemberUsageSnapshotSchema>;
+export type GroupsInspectUsageParams = z.infer<typeof groupsInspectUsageParamsSchema>;
+export type GroupsInspectUsageResult = z.infer<typeof groupsInspectUsageResultSchema>;
+export type GroupsCompactMemberParams = z.infer<typeof groupsCompactMemberParamsSchema>;
+export type GroupsCompactMemberResult = z.infer<typeof groupsCompactMemberResultSchema>;

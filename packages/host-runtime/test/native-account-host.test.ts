@@ -363,7 +363,7 @@ describe("local Codex read-only identity startup", () => {
         ({
           closed: Promise.resolve({ code: 1, signal: null }),
           start: vi.fn(async () => {
-            throw new Error("Synthetic spawn failure");
+            throw Object.assign(new Error("sensitive startup details"), { code: "ENOENT" });
           }),
           connect: vi.fn(async () => {
             throw new Error("Synthetic connection failure");
@@ -373,11 +373,12 @@ describe("local Codex read-only identity startup", () => {
     );
     const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-recovery-startup-"));
     temporaryDirectories.add(directory);
+    const diagnostics = new PassThrough();
     const local = await prepareLocalCodex({
       stockCodexPath: "/synthetic/broken",
       arguments: ["app-server"],
       environment: { CODEX_HOME: path.join(directory, "home"), CODEXHOST_DATA_DIR: directory },
-      diagnosticOutput: new PassThrough(),
+      diagnosticOutput: diagnostics,
       deferStart: true,
       remoteControl: true,
     });
@@ -388,6 +389,9 @@ describe("local Codex read-only identity startup", () => {
       environment: { BROWSER_USE_ACCESS_PIPE_PATH: "first" },
     });
     await expect(local.officialRuntimeScope.start()).rejects.toThrow("unavailable");
+    const log = diagnostics.read()?.toString();
+    expect(log).toContain("ENOENT");
+    expect(log).not.toContain("sensitive startup details");
     const attachment = new AbortController();
     const configuration = {
       stockCodexPath: "/synthetic/desktop-codex",
@@ -415,20 +419,24 @@ describe("local Codex read-only identity startup", () => {
       nativeFixture();
       if (factoryThrows)
         vi.mocked(createOwnedLoopbackBackend).mockImplementationOnce(() => {
-          throw new Error("Synthetic factory failure");
+          throw Object.assign(new Error("sensitive factory details"), { code: "EACCES" });
         });
       const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-factory-recovery-"));
       temporaryDirectories.add(directory);
+      const diagnostics = new PassThrough();
       const local = await prepareLocalCodex({
         stockCodexPath: factoryThrows ? "/synthetic/broken" : path.resolve("codexhost-shim"),
         arguments: ["app-server"],
         environment: { CODEX_HOME: path.join(directory, "home") },
-        diagnosticOutput: new PassThrough(),
+        diagnosticOutput: diagnostics,
         deferStart: true,
         remoteControl: true,
       });
       prepared.add(local);
       await expect(local.officialRuntimeScope.start()).rejects.toThrow("unavailable");
+      const log = diagnostics.read()?.toString();
+      expect(log).toContain(factoryThrows ? "EACCES" : "no compatible Codex executable found");
+      expect(log).not.toContain("sensitive factory details");
       expect(local.officialRuntimeScope.owner.generation).toBe(0);
       const configuration = {
         stockCodexPath: "/synthetic/desktop-codex",

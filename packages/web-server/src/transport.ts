@@ -22,6 +22,20 @@ import {
   stateVectorKeysForRpcMutation,
 } from "./state-vector.ts";
 
+export function isMethodUnavailableError(error: unknown): boolean {
+  if (error instanceof RpcError) {
+    if (error.code === "host/method-unavailable") return true;
+    const hostCode = (error.details as { hostCode?: unknown }).hostCode;
+    if (hostCode === -32601) return true;
+  }
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error.code === -32601 || error.code === "host/method-unavailable")
+  );
+}
+
 export interface RpcContext {
   readonly method: string;
   readonly relay: boolean;
@@ -614,7 +628,7 @@ export class EventHub {
   settle(value: {
     clientId?: string;
     eventId?: string;
-    outcome?: { kind?: string; value?: unknown; error?: { message?: string } };
+    outcome?: { kind?: string; value?: unknown; error?: { code?: string; message?: string } };
   }): null {
     const waterfall = this.pending.get(String(value.eventId ?? ""));
     if (waterfall === undefined) return null;
@@ -629,7 +643,9 @@ export class EventHub {
       if (clientId !== value.clientId) sink.push({ type: "cancel", eventId: waterfall.eventId });
     }
     if (outcome?.kind === "rejected")
-      waterfall.reject(new Error(outcome.error?.message ?? "rejected"));
+      waterfall.reject(
+        new RpcError(outcome.error?.code ?? "rejected", outcome.error?.message ?? "rejected"),
+      );
     else waterfall.resolve(outcome?.value);
     return null;
   }

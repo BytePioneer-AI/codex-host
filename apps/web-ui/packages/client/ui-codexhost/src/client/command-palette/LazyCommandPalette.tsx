@@ -1,5 +1,5 @@
 /** Lazy shell.overlay wrapper that loads CommandPaletteModal only when opened. */
-import { Suspense, lazy, useSyncExternalStore } from "react";
+import { Suspense, lazy, useCallback, useSyncExternalStore } from "react";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type { CommandPaletteFace } from "./CommandPaletteModal.tsx";
 
@@ -25,8 +25,8 @@ export function LazyCommandPalette({
   t,
 }: LazyCommandPaletteProps) {
   const { open, initialScope, openSeq } = useSyncExternalStore(
-    controller.state.subscribe,
-    controller.state.getSnapshot,
+    useCallback((listener) => controller.state.subscribe(listener), [controller]),
+    useCallback(() => controller.state.getSnapshot(), [controller]),
   );
   if (!open) return null;
   return (

@@ -265,10 +265,22 @@ export function CommandPaletteModal({
   const keyboardNavRef = useRef(false);
   const imeGuard = useImeGuard(openSeq);
 
-  const sessions = useSyncExternalStore(sessionsList.subscribe, sessionsList.getSnapshot);
-  const workspaces = useSyncExternalStore(workspacesList.subscribe, workspacesList.getSnapshot);
-  const shortcuts = useSyncExternalStore(shortcutsCatalog.subscribe, shortcutsCatalog.getSnapshot);
-  const settings = useSyncExternalStore(settingsEntries.subscribe, settingsEntries.getSnapshot);
+  const sessions = useSyncExternalStore(
+    useCallback((listener) => sessionsList.subscribe(listener), [sessionsList]),
+    useCallback(() => sessionsList.getSnapshot(), [sessionsList]),
+  );
+  const workspaces = useSyncExternalStore(
+    useCallback((listener) => workspacesList.subscribe(listener), [workspacesList]),
+    useCallback(() => workspacesList.getSnapshot(), [workspacesList]),
+  );
+  const shortcuts = useSyncExternalStore(
+    useCallback((listener) => shortcutsCatalog.subscribe(listener), [shortcutsCatalog]),
+    useCallback(() => shortcutsCatalog.getSnapshot(), [shortcutsCatalog]),
+  );
+  const settings = useSyncExternalStore(
+    useCallback((listener) => settingsEntries.subscribe(listener), [settingsEntries]),
+    useCallback(() => settingsEntries.getSnapshot(), [settingsEntries]),
+  );
 
   // Reset search state and refresh clock each time the palette opens.
   useEffect(() => {

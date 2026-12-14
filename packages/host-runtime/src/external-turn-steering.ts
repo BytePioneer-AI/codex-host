@@ -561,6 +561,11 @@ export class ExternalTurnSteering<Thread extends SteeringThread = SteeringThread
     return true;
   }
 
+  /** Whether a user Stop targeted this Turn before its terminal event arrived. */
+  wasInterrupted(threadId: string, turnId: string): boolean {
+    return this.#interruptedTurns.has(`${threadId}\u0000${turnId}`);
+  }
+
   interrupt(threadId: string, turnId: string): void {
     this.#interruptedTurns.add(`${threadId}\u0000${turnId}`);
     if (this.#pending.get(threadId)?.turnId === turnId) {

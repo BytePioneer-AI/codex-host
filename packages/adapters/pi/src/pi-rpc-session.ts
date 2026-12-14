@@ -755,6 +755,7 @@ export class PiRpcSession {
       this.#manualCompaction !== null ||
       this.#compactionActive ||
       this.#deferredRunFrames.length > 0 ||
+      this.#pendingSteer !== null ||
       this.#hasPendingCommand(["steer"])
     );
   }
@@ -1355,13 +1356,15 @@ export class PiRpcSession {
 
   async #rejectPendingSteerUnknown(pending: PendingSteer, reason: string): Promise<void> {
     // Keep the terminal history: the adapter completes this Turn from it and then faults, which
-    // closes this owned process (and with it any queue still holding the message).
+    // closes this owned process (and with it any queue still holding the message). Without a
+    // history the process is still alive with an unknown queue: fault it here, or the unaccounted
+    // input may be drained into the next run.
     const history = await this.getEntries().catch(() => undefined);
-    pending.reject(
-      history
-        ? new PiRpcSteerTargetEndedError(history)
-        : new PiRpcFaultError("protocolError", reason),
-    );
+    if (history) {
+      pending.reject(new PiRpcSteerTargetEndedError(history));
+      return;
+    }
+    this.#fail(new PiRpcFaultError("protocolError", reason));
   }
 
   async runTurn(text: string, onEvent: (event: PiTurnEvent) => void): Promise<PiTurnResult> {

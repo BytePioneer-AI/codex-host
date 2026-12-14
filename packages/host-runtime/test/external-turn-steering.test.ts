@@ -66,7 +66,23 @@ function fixture() {
     thread.activeTurnId = null;
     coordinator.terminal("thread", "old", { status: "cancelled" });
   };
-  return { coordinator, execute, thread, start, started, replaced, insert, params, complete };
+  const succeed = () => {
+    thread.running = false;
+    thread.activeTurnId = null;
+    coordinator.terminal("thread", "old", { status: "succeeded" });
+  };
+  return {
+    coordinator,
+    execute,
+    thread,
+    start,
+    started,
+    replaced,
+    insert,
+    params,
+    complete,
+    succeed,
+  };
 }
 
 afterEach(() => vi.useRealTimers());
@@ -502,10 +518,12 @@ describe("Host native steering", () => {
       f.insert,
     );
     await vi.waitFor(() => expect(f.insert).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(f.coordinator.hasPending("thread")).toBe(true));
     // The Turn must keep running: stopping it is the interruption the steer was meant to avoid.
     expect(f.execute).not.toHaveBeenCalled();
     expect(f.start).not.toHaveBeenCalled();
-    f.complete();
+    // A natural end lets the presented input start; only stop/cancel rejects it.
+    f.succeed();
     await expect(result).resolves.toEqual(f.replaced);
     expect(f.start).toHaveBeenCalledExactlyOnceWith("new input", expect.any(Function));
   });

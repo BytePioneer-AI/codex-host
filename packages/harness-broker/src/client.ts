@@ -303,6 +303,10 @@ async function startBrokerLaunchAgent(
   await runLaunchctl(["kickstart", target]);
 }
 
+// A steer is acknowledged only when native input is actually consumed, which can wait through a
+// long model step; it must outlive the default request deadline.
+const HARNESS_BROKER_STEER_TIMEOUT_MS = 5 * 60_000;
+
 class BrokerConnection {
   #onClose: (() => void) | undefined;
 
@@ -314,6 +318,9 @@ class BrokerConnection {
   readonly #socket: Socket;
   readonly #pending = new Map<string, PendingRequest>();
   readonly #sessions = new Map<string, BrokeredHarnessSession>();
+  // Responses that arrive after their caller gave up. They are ignored instead of faulting
+  // the whole connection, so one slow native reply cannot kill every Session on it.
+  readonly #abandoned = new Set<string>();
   #inputSequence = 1;
   #outputSequence = 0;
   #closed = false;
@@ -405,7 +412,11 @@ class BrokerConnection {
     this.close();
   }
 
-  async request(method: HarnessBrokerMethod, params: unknown): Promise<unknown> {
+  async request(
+    method: HarnessBrokerMethod,
+    params: unknown,
+    timeoutMs = HARNESS_BROKER_REQUEST_TIMEOUT_MS,
+  ): Promise<unknown> {
     if (this.#closed) throw new Error("Aqua Harness broker connection is closed");
     if (this.#pending.size >= HARNESS_BROKER_MAX_PENDING_REQUESTS) {
       throw new Error("Aqua Harness broker request limit exceeded");
@@ -415,8 +426,9 @@ class BrokerConnection {
     const response = new Promise<unknown>((resolve, reject) => {
       const timeout = setTimeout(() => {
         this.#pending.delete(id);
+        this.#abandoned.add(id);
         reject(new Error(`Aqua Harness broker ${method} timed out`));
-      }, HARNESS_BROKER_REQUEST_TIMEOUT_MS);
+      }, timeoutMs);
       this.#pending.set(id, { resolve, reject, timeout });
     });
     try {
@@ -475,6 +487,8 @@ class BrokerConnection {
     }
     const pending = this.#pending.get(frame.id);
     if (!pending) {
+      // A caller that already timed out is not a protocol fault; its reply is simply late.
+      if (this.#abandoned.delete(frame.id)) return;
       this.#fail(new Error("Aqua Harness broker returned an unknown response ID"));
       return;
     }
@@ -497,6 +511,7 @@ class BrokerConnection {
       pending.reject(error);
     }
     this.#pending.clear();
+    this.#abandoned.clear();
     for (const session of this.#sessions.values()) session.connectionFault(error);
   }
 }
@@ -663,7 +678,13 @@ class BrokeredHarnessSession implements HarnessSession {
       if (!recovered.ok) return recovered;
     }
     try {
-      return parseHarnessResult(await this.#request("session.execute", { command }));
+      return parseHarnessResult(
+        await this.#request(
+          "session.execute",
+          { command },
+          command.type === "turn.steer" ? HARNESS_BROKER_STEER_TIMEOUT_MS : undefined,
+        ),
+      );
     } catch (error) {
       // A missing reply does not prove native input was rejected. Do not invite stop-and-resend.
       if (command.type === "turn.steer") throw error;
@@ -762,12 +783,20 @@ class BrokeredHarnessSession implements HarnessSession {
     return { ok: true, value: undefined };
   }
 
-  #request(method: HarnessBrokerMethod, extra: Record<string, unknown>): Promise<unknown> {
-    return this.#connection.request(method, {
-      sessionId: this.#metadata.sessionId,
-      sessionGeneration: this.#metadata.sessionGeneration,
-      ...extra,
-    });
+  #request(
+    method: HarnessBrokerMethod,
+    extra: Record<string, unknown>,
+    timeoutMs?: number,
+  ): Promise<unknown> {
+    return this.#connection.request(
+      method,
+      {
+        sessionId: this.#metadata.sessionId,
+        sessionGeneration: this.#metadata.sessionGeneration,
+        ...extra,
+      },
+      timeoutMs,
+    );
   }
 }
 

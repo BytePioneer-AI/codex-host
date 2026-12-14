@@ -48,6 +48,7 @@ import {
   type UnifiedExternalAccountRow,
 } from "./accounts-list.js";
 import { mountAccountResetCountdowns } from "./accounts-reset-time.js";
+import { preserveAccountListScroll } from "./accounts-scroll-anchor.js";
 import type { AccountUsageDisplay, AccountUsageViewState } from "./accounts-usage.js";
 import type {
   RendererConnectionAgentSnapshot,
@@ -1080,22 +1081,26 @@ export function createAccountsSettingsPage(
       };
 
       const renderActiveLoginBanner = (candidates: AccountsAuthPickerCandidate[]): void => {
-        activeLoginBanner.replaceChildren();
         if (openDialog) {
-          activeLoginBanner.hidden = true;
+          if (!activeLoginBanner.hidden || activeLoginBanner.childElementCount > 0) {
+            activeLoginBanner.hidden = true;
+            activeLoginBanner.replaceChildren();
+          }
           return;
         }
         const pendingEntry = candidates.find(({ status }) =>
           isHarnessAuthLoginPending(status.activeLogin),
         );
         if (!pendingEntry) {
-          activeLoginBanner.hidden = true;
+          if (!activeLoginBanner.hidden || activeLoginBanner.childElementCount > 0) {
+            activeLoginBanner.hidden = true;
+            activeLoginBanner.replaceChildren();
+          }
           return;
         }
         const { id: harnessId, status: authStatus } = pendingEntry;
         const loginId = authStatus.activeLogin?.loginId;
         const harnessName = resolveHarnessName(harnessId);
-        activeLoginBanner.hidden = false;
 
         const copyWrap = document.createElement("div");
         copyWrap.className = "settings-account-login-banner__copy";
@@ -1131,7 +1136,8 @@ export function createAccountsSettingsPage(
           actions.append(cancelBtn);
         }
 
-        activeLoginBanner.append(copyWrap, actions);
+        activeLoginBanner.hidden = false;
+        activeLoginBanner.replaceChildren(copyWrap, actions);
       };
 
       const credentialImports = mountCredentialImports(
@@ -1165,13 +1171,14 @@ export function createAccountsSettingsPage(
       search.addEventListener("input", () => render());
 
       const renderConflictBanner = (): void => {
-        conflictBanner.replaceChildren();
         if (!pendingForceAction) {
-          conflictBanner.hidden = true;
+          if (!conflictBanner.hidden || conflictBanner.childElementCount > 0) {
+            conflictBanner.hidden = true;
+            conflictBanner.replaceChildren();
+          }
           return;
         }
         const pending = pendingForceAction;
-        conflictBanner.hidden = false;
 
         const copy = document.createElement("div");
         copy.className = "settings-account-conflict-banner__copy";
@@ -1208,7 +1215,8 @@ export function createAccountsSettingsPage(
         });
 
         actions.append(forceBtn, cancelBtn);
-        conflictBanner.append(copy, actions);
+        conflictBanner.hidden = false;
+        conflictBanner.replaceChildren(copy, actions);
       };
 
       context.content.append(
@@ -1466,12 +1474,17 @@ export function createAccountsSettingsPage(
           return;
         }
         renderDeferred = false;
+        const restoreScroll = preserveAccountListScroll(list, body, credentialImports.section);
         const restoreFocus = accountListFocusRestorer(list, search);
         closeActivePopover();
-        body.replaceChildren();
-        status.replaceChildren();
-        status.dataset.tone = loadMessageTone;
-        if (loadMessage) status.append(loadMessage);
+        if (status.dataset.tone !== loadMessageTone) {
+          status.dataset.tone = loadMessageTone;
+        }
+        const nextStatusText = loadMessage ?? "";
+        if (status.textContent !== nextStatusText) {
+          status.textContent = nextStatusText;
+        }
+        const nextBodyChildren = document.createDocumentFragment();
 
         const codexAuthStatus = authByHarness.get(CODEX_HARNESS_ID);
         const codexStandbyRows = buildCodexStandbyRows(codexAuthStatus, accounts.length > 0);
@@ -1530,7 +1543,7 @@ export function createAccountsSettingsPage(
             : isInitialLoading()
               ? messages.accountLoading
               : messages.accountEmpty;
-          body.append(empty);
+          nextBodyChildren.append(empty);
         }
 
         const codexBusy = busyHarnesses.has(CODEX_HARNESS_ID);
@@ -1661,7 +1674,7 @@ export function createAccountsSettingsPage(
 
         const visibleCodexTotal = visibleAccounts.length + visibleCodexStandbyRows.length;
         if (visibleCodexTotal > 1) {
-          body.append(
+          nextBodyChildren.append(
             renderCodexAccountGroup(document, messages, {
               totalCount: visibleCodexTotal,
               collapsed: query ? false : codexSlotsCollapsed,
@@ -1686,11 +1699,13 @@ export function createAccountsSettingsPage(
             }),
           );
         } else if (visibleAccounts.length === 1) {
-          body.append(buildCodexRow(visibleAccounts[0]!, false, Boolean(codexAuthStatus)));
+          nextBodyChildren.append(
+            buildCodexRow(visibleAccounts[0]!, false, Boolean(codexAuthStatus)),
+          );
         } else if (visibleCodexStandbyRows.length === 1) {
           const standbyOnly = visibleCodexStandbyRows[0]!;
           if (codexNotice) {
-            body.append(
+            nextBodyChildren.append(
               renderCodexAccountGroup(document, messages, {
                 totalCount: 1,
                 collapsed: false,
@@ -1711,7 +1726,7 @@ export function createAccountsSettingsPage(
               }),
             );
           } else {
-            body.append(
+            nextBodyChildren.append(
               renderExternalAccountRow(
                 document,
                 { ...standbyOnly, showOverflowMenu: Boolean(codexAuthStatus) },
@@ -1833,7 +1848,7 @@ export function createAccountsSettingsPage(
           const singleRow = chunk.length === 1;
           const authHandlers = buildAuthHandlers(lead, singleRow);
           if (!singleRow) {
-            body.append(
+            nextBodyChildren.append(
               renderExternalAccountGroup(document, chunk, messages, {
                 display: usageDisplay,
                 hideEmails,
@@ -1850,7 +1865,7 @@ export function createAccountsSettingsPage(
             );
           } else {
             const leadProbeKey = probeKeyForExternalRow(lead);
-            body.append(
+            nextBodyChildren.append(
               renderExternalAccountRow(document, lead, messages, {
                 display: usageDisplay,
                 hideEmails,
@@ -1866,7 +1881,9 @@ export function createAccountsSettingsPage(
           }
         }
 
+        body.replaceChildren(nextBodyChildren);
         restoreFocus();
+        restoreScroll();
       };
 
       const client = (): RendererCodexAccountClient => {

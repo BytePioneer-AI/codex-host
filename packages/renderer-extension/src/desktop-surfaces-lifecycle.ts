@@ -60,6 +60,21 @@ const RAIL_ICON_HOVER_BACKGROUND =
   "var(--color-background-secondary-ghost-hover, light-dark(rgba(26, 28, 31, 0.06), rgba(255, 255, 255, 0.09)))";
 const RAIL_ICON_FOCUS_RING = "2px solid var(--color-border-focus, light-dark(#0b75d1, #66aaf9))";
 
+const CODEX_THINKING_OPTION_LABELS: Readonly<Record<string, string>> = {
+  none: "None",
+  minimal: "Minimal",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra High",
+  max: "Max",
+  ultra: "Ultra",
+};
+
+function formatCodexThinkingOptionLabel(optionId: string): string {
+  return CODEX_THINKING_OPTION_LABELS[optionId.trim().toLowerCase()] ?? optionId;
+}
+
 type DesktopSurfaceKind = "groups" | "roles" | "group-modal";
 
 interface DesktopGroupReturnTarget {
@@ -954,7 +969,7 @@ export function installDesktopSurfacesLifecycle(
                 if (!optId) return null;
                 return {
                   id: optId,
-                  label: optId,
+                  label: formatCodexThinkingOptionLabel(optId),
                   ...(optId === defaultEffort ? { isDefault: true } : {}),
                 };
               })

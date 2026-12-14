@@ -677,6 +677,13 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
               model: "gpt-5.4",
               displayName: "GPT-5.4",
               isDefault: true,
+              defaultReasoningEffort: "high",
+              supportedReasoningEfforts: [
+                { reasoningEffort: "low" },
+                { reasoningEffort: "medium" },
+                { reasoningEffort: "high" },
+                { reasoningEffort: "xhigh" },
+              ],
               serviceTiers: [{ id: "priority" }, { id: "ultrafast" }],
             },
             { model: "o3", displayName: "o3", isDefault: false },
@@ -707,8 +714,41 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       expect(codex?.models?.find((m) => m.id === "gpt-5.4")).toMatchObject({
         fastModel: "gpt-5.4\u001fpriority",
         ultrafastModel: "gpt-5.4\u001fultrafast",
+        thinkingOptions: [
+          { id: "low", label: "Low" },
+          { id: "medium", label: "Medium" },
+          { id: "high", label: "High", isDefault: true },
+          { id: "xhigh", label: "Extra High" },
+        ],
       });
       expect(codex?.models?.find((m) => m.id === "o3")?.fastModel).toBeUndefined();
+
+      // Switch to a client where config/read returns a model absent from model/list;
+      // it must be injected at index 0 with isDefault=true while clearing prior default markers.
+      client = {
+        sendDesktopSurfaceRequest: vi.fn(async (method: string) => {
+          if (method === "model/list") {
+            return {
+              data: [{ model: "gpt-5.4", displayName: "GPT-5.4", isDefault: true }],
+            };
+          }
+          if (method === "config/read") {
+            return { config: { model: "custom-codex-model" }, origins: {} };
+          }
+          return { data: [] };
+        }),
+      } as unknown as Client;
+      lifecycle.syncLocalHostClient();
+      const customDefaultItems = await latestPromise!;
+      const customDefaultCodex = customDefaultItems.find((item) => item.id === "codex");
+      expect(customDefaultCodex?.models?.[0]).toMatchObject({
+        id: "custom-codex-model",
+        label: "custom-codex-model",
+        isDefault: true,
+      });
+      expect(
+        customDefaultCodex?.models?.find((m) => m.id === "gpt-5.4")?.isDefault,
+      ).toBeUndefined();
 
       // Switch to a client where config/read fails; fallback to model/list isDefault.
       client = {

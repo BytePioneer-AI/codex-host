@@ -194,6 +194,21 @@ describe("sidebar hover peek state machine", () => {
     expect(readSidebarPeekEnabled(storage)).toBe(true);
   });
 
+  it("ignores throwing window.localStorage getters in restricted contexts", () => {
+    const restrictedWindow = Object.defineProperty({}, "localStorage", {
+      get() {
+        throw new Error("SecurityError: localStorage is blocked");
+      },
+    });
+    vi.stubGlobal("window", restrictedWindow);
+    try {
+      expect(readSidebarPeekEnabled()).toBe(true);
+      expect(() => writeSidebarPeekEnabled(false)).not.toThrow();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("detects native thread-reference drags and sidebar-originated drags on dragstart", () => {
     const insideTarget = {} as EventTarget;
     const outsideTarget = {} as EventTarget;

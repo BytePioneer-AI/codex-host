@@ -1,5 +1,5 @@
 /** Window-chrome controls for the fully hidden sidebar (frame shell.leading seat). */
-import { useCallback, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useCallback, useEffect, useState, type MouseEvent as ReactMouseEvent } from "react";
 import clsx from "clsx";
 import {
   IconNewChatOutlineRegular,
@@ -53,6 +53,11 @@ export function HeaderLeadingControls({
     event.stopPropagation();
     setToggleMenuPoint(new DOMRect(event.clientX, event.clientY, 0, 0));
   };
+  useEffect(() => {
+    if (phoneSidebar !== null && toggleMenuPoint !== null) {
+      setToggleMenuPoint(null);
+    }
+  }, [phoneSidebar, toggleMenuPoint]);
   const shortcut = useShortcuts((rows) => rows.find((row) => row.id === "sidebar.left.toggle"));
   const newShortcut = useShortcuts((rows) => rows.find((row) => row.id === "session.new"));
   const sessions = useSessions((state) => state.byId);

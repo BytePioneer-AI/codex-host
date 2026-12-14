@@ -131,7 +131,25 @@
   bottom: 0;
   left: 0;
   z-index: 18;
-  overflow: hidden;
+  isolation: isolate;
+  animation: sidebarPeekIn 180ms var(--dsh-shell-ease);
+  will-change: transform, opacity;
+}
+
+:global(body[data-ds-dark-theme]) .sidebarSurface[data-peeking] {
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l3);
+  --dsh-sidebar-peek-rim: color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
+}
+
+/* Paint the frosted surface, border, and shadow on a behind-content layer so
+   Windows fixed caption controls inside the sidebar stay viewport-relative. */
+.sidebarSurface[data-peeking]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  box-sizing: border-box;
   background: var(--dsw-specific-sidebar-fill);
   border-right: 1px solid var(--dsw-alias-border-l2);
   border-radius: 0 var(--dsh-sidebar-peek-radius) var(--dsh-sidebar-peek-radius) 0;
@@ -140,25 +158,21 @@
     var(--dsw-elevation-prominent),
     var(--dsw-shadow-lv3),
     inset -1px 0 0 0 var(--dsh-sidebar-peek-rim);
-  animation: sidebarPeekIn 180ms var(--dsh-shell-ease);
-  will-change: transform, opacity;
 }
 
-:global(body[data-ds-dark-theme]) .sidebarSurface[data-peeking] {
-  --dsw-elevation-stroke-color: var(--dsw-alias-border-l3);
-  --dsh-sidebar-peek-rim: color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
+:global(body[data-ds-dark-theme]) .sidebarSurface[data-peeking]::before {
   background: color-mix(in srgb, var(--dsw-specific-sidebar-fill) 78%, var(--dsw-alias-bg-layer-1));
   border-right-color: var(--dsw-alias-border-l2);
 }
 
 @supports (backdrop-filter: blur(20px)) or (-webkit-backdrop-filter: blur(20px)) {
-  .sidebarSurface[data-peeking] {
+  .sidebarSurface[data-peeking]::before {
     background: color-mix(in srgb, var(--dsw-specific-sidebar-fill) 88%, transparent);
     -webkit-backdrop-filter: blur(24px) saturate(150%);
     backdrop-filter: blur(24px) saturate(150%);
   }
 
-  :global(body[data-ds-dark-theme]) .sidebarSurface[data-peeking] {
+  :global(body[data-ds-dark-theme]) .sidebarSurface[data-peeking]::before {
     background: color-mix(
       in srgb,
       color-mix(in srgb, var(--dsw-specific-sidebar-fill) 78%, var(--dsw-alias-bg-layer-1)) 90%,
@@ -168,8 +182,8 @@
 }
 
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
-  .sidebarSurface[data-peeking],
-  :global(body[data-ds-dark-theme]) .sidebarSurface[data-peeking] {
+  .sidebarSurface[data-peeking]::before,
+  :global(body[data-ds-dark-theme]) .sidebarSurface[data-peeking]::before {
     background: var(--dsw-specific-sidebar-fill);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
@@ -194,10 +208,15 @@
   }
 }
 
-/* Windows fixed caption toggle sits inside the sidebar tree; avoid ancestor transform shift
-   and clip upward shadow bleed at the caption hairline. */
+/* Windows fixed caption toggle sits inside the sidebar tree; avoid any ancestor
+   containing-block or clip-path on .sidebarSurface and clip upward shadow bleed
+   on its background pseudo-element instead. */
 :global([data-windows-titlebar]) .sidebarSurface[data-peeking] {
   animation: none;
+  will-change: auto;
+}
+
+:global([data-windows-titlebar]) .sidebarSurface[data-peeking]::before {
   border-top-right-radius: 0;
   clip-path: inset(0 -48px -48px 0);
 }

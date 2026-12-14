@@ -66,13 +66,11 @@ const DEFAULT_TIMERS: SidebarPeekTimers = {
 };
 
 /** Read persisted Hover Peek preference (defaults to enabled). */
-export function readSidebarPeekEnabled(
-  storage: Pick<Storage, "getItem"> | undefined = typeof window !== "undefined"
-    ? window.localStorage
-    : undefined,
-): boolean {
+export function readSidebarPeekEnabled(storage?: Pick<Storage, "getItem">): boolean {
   try {
-    return storage?.getItem(SIDEBAR_PEEK_STORAGE_KEY) !== "false";
+    const resolvedStorage =
+      storage ?? (typeof window !== "undefined" ? window.localStorage : undefined);
+    return resolvedStorage?.getItem(SIDEBAR_PEEK_STORAGE_KEY) !== "false";
   } catch {
     return true;
   }
@@ -81,12 +79,12 @@ export function readSidebarPeekEnabled(
 /** Persist Hover Peek preference to localStorage. */
 export function writeSidebarPeekEnabled(
   enabled: boolean,
-  storage: Pick<Storage, "setItem"> | undefined = typeof window !== "undefined"
-    ? window.localStorage
-    : undefined,
+  storage?: Pick<Storage, "setItem">,
 ): void {
   try {
-    storage?.setItem(SIDEBAR_PEEK_STORAGE_KEY, enabled ? "true" : "false");
+    const resolvedStorage =
+      storage ?? (typeof window !== "undefined" ? window.localStorage : undefined);
+    resolvedStorage?.setItem(SIDEBAR_PEEK_STORAGE_KEY, enabled ? "true" : "false");
   } catch {
     // Ignore storage errors in restricted browser contexts.
   }

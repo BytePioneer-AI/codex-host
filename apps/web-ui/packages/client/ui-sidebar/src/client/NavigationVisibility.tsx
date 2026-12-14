@@ -61,6 +61,12 @@ function focusTargetBeforeMenu(): HTMLElement | null {
   return active;
 }
 
+function resolveUsableFocusTarget(element: HTMLElement | null): HTMLElement | undefined {
+  return element !== null && element.isConnected && !element.matches(":disabled")
+    ? element
+    : undefined;
+}
+
 /** Shared reactive store backing sidebar filtering, Settings rows, and desktop context menu. */
 export interface NavigationVisibilityStore {
   readonly store: ObservableSnapshot<ReadonlySet<string>>;
@@ -183,9 +189,8 @@ export function NavigationVisibilityContextMenu({
       ?.getAttribute("data-sidebar-entry");
     const hiddenEntry =
       capturedEntryId !== undefined && capturedEntryId !== null && hidden.has(capturedEntryId);
-    const usable =
-      captured !== null && !hiddenEntry && captured.isConnected && !captured.matches(":disabled");
-    setFocusReturnTarget(usable ? captured : sidebarNewSessionButton());
+    const usable = hiddenEntry ? undefined : resolveUsableFocusTarget(captured);
+    setFocusReturnTarget(usable ?? sidebarNewSessionButton());
   }, [open, entries, hidden]);
 
   if (!open) return null;
@@ -255,8 +260,20 @@ export function SidebarPeekContextMenu({
 }) {
   const open = point !== null;
   const getAnchorRect = useCallback(() => point, [point]);
+  const focusBeforeOpenRef = useRef<{ element: HTMLElement | null } | null>(null);
+  const [focusReturnTarget, setFocusReturnTarget] = useState<HTMLElement | undefined>(undefined);
 
-  if (!open) return null;
+  useLayoutEffect(() => {
+    if (!open) {
+      focusBeforeOpenRef.current = null;
+      setFocusReturnTarget(undefined);
+      return;
+    }
+    if (focusBeforeOpenRef.current === null) {
+      focusBeforeOpenRef.current = { element: focusTargetBeforeMenu() };
+    }
+    setFocusReturnTarget(resolveUsableFocusTarget(focusBeforeOpenRef.current.element));
+  }, [open]);
 
   return (
     <Menu
@@ -266,6 +283,7 @@ export function SidebarPeekContextMenu({
       align="start"
       autoFocus
       getAnchorRect={getAnchorRect}
+      focusReturnTarget={focusReturnTarget}
       items={[{ id: HOVER_PEEK_MENU_ITEM_ID, label }]}
       selectedIds={enabled ? [HOVER_PEEK_MENU_ITEM_ID] : []}
       selection="check"

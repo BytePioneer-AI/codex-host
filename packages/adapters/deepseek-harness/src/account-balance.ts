@@ -214,13 +214,31 @@ function hasProviderOrCredentialPatch(text: string): boolean {
   return !meaningful[0]!.trimStart().startsWith("-");
 }
 
+/** Read and parse `~/.dsh/.env` if present. */
+export async function readDshDotEnv(
+  environment: NodeJS.ProcessEnv,
+  signal?: AbortSignal,
+): Promise<NodeJS.Dict<string>> {
+  const content = await readOptional(path.join(dshHome(environment), ".env"), signal);
+  return content ? parseEnv(content) : {};
+}
+
+/** Read `DEEPSEEK_API_KEY` from `~/.dsh/.env` if present and non-empty. */
+export async function readDshDotEnvApiKey(
+  environment: NodeJS.ProcessEnv,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  const dotEnv = await readDshDotEnv(environment, signal);
+  return dotEnv[DEEPSEEK_API_KEY_REF]?.trim() || undefined;
+}
+
 /** Resolve the standard API-key reference only for the public API. */
 export async function readDeepSeekApiKey(
   environment: NodeJS.ProcessEnv,
   signal?: AbortSignal,
 ): Promise<string | undefined> {
   const home = dshHome(environment);
-  const dotEnv = parseEnv((await readOptional(path.join(home, ".env"), signal)) ?? "");
+  const dotEnv = await readDshDotEnv(environment, signal);
   const baseUrl = environment.DEEPSEEK_BASE_URL ?? dotEnv.DEEPSEEK_BASE_URL;
   if (baseUrl !== undefined) {
     const endpoint = URL.parse(baseUrl);

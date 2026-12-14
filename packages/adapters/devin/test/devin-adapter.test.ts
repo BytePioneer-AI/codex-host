@@ -177,6 +177,23 @@ describe("Devin inspection and configuration", () => {
     });
     await adapter.close();
   });
+  it("preserves ready inspection without unhandledRejection when probe close fails", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    vi.spyOn(DevinTransport.prototype, "open").mockResolvedValue(info);
+    vi.spyOn(DevinTransport.prototype, "close").mockRejectedValue(
+      new Error("taskkill failed (code=128, killed=false)"),
+    );
+    const adapter = new DevinAdapter();
+    try {
+      await expect(adapter.inspect({ refresh: true })).resolves.toMatchObject({ status: "ready" });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+      await adapter.close();
+    }
+  });
   it("keeps the parameterized native model behind an opaque Host ref", () => {
     const ref = devinModelRef("gpt-5-4-mini-low");
     expect(ref.id).toMatch(/^[A-Za-z0-9._~-]+$/u);

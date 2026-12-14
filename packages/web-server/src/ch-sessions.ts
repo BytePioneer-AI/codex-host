@@ -96,6 +96,7 @@ import { type WebImages, WEB_IMAGE_INPUT, WEB_IMAGE_LIMITS } from "./web-images.
 import { ChAttachments } from "./ch-attachments.ts";
 import { ChFileInputs, type FileUploadTiming } from "./ch-file-inputs.ts";
 import { registerDroppedFolders } from "./dropped-folders.ts";
+import { registerWorkspaceFileWrite } from "./workspace-file-write.ts";
 import { WebFileReferences, type RemoteFileReferencesSearch } from "./file-references.ts";
 import type { WorkspaceFileSearchCache } from "./workspace-file-search.ts";
 import { type WebFiles, WEB_FILE_INPUT } from "./web-files.ts";
@@ -2754,6 +2755,11 @@ export class ChSessions {
   register(rpc: RpcRegistry, streams: StreamRegistry): void {
     this.fileReferences.register(rpc);
     registerDroppedFolders(rpc, (id) => this.fileWorkspaceRoot(id));
+    registerWorkspaceFileWrite(
+      rpc,
+      async (id, signal) =>
+        this.fileWorkspaceRoot(id) ?? (await this.ensureLocalWorkspaceRoot(id, signal)),
+    );
     this.fileInputs?.register(rpc);
     rpc.register("codexhost/turnDiffs", async (args) => {
       const parsed = webTurnDiffsRequestSchema.safeParse(requestOf(args));

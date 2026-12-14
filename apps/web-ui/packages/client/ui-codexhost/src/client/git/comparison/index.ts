@@ -13,6 +13,7 @@ import { type ComparisonPolicy, isEqualTexts, stripSpaces } from "./text.ts";
 
 export type { ComparisonPolicy } from "./text.ts";
 export type { Range } from "./lcs.ts";
+export { DiffTooBigError } from "./lcs.ts";
 export { compareWords } from "./byWord.ts";
 export {
   createTextDocument,

@@ -94,6 +94,8 @@ const DEFAULT_LABELS: GitDiffViewLabels = {
   expandAllUnchanged: "Expand all unchanged lines",
   collapseAllUnchanged: "Collapse unchanged lines",
   revertHunk: "Revert this change",
+  confirmRevertHunk: "Confirm",
+  revertHunkConfirm: "Click again to confirm revert",
   stageHunk: "Stage this hunk",
   unstageHunk: "Unstage this hunk",
   stageFile: "Stage entire file",
@@ -439,6 +441,7 @@ export function GitDiffView({
         <div className={css.centerState}>
           <DiffEmptyIcon size={28} className={css.emptyIcon} />
           <div className={css.stateTitle}>{labels.emptyTitle}</div>
+          <div className={css.stateDesc}>{labels.emptyDescription}</div>
         </div>
       </div>
     );

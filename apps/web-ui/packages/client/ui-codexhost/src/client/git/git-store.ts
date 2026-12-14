@@ -74,8 +74,8 @@ interface SessionInternalRecord {
   branchesSeq: number;
   commitsSeq: number;
   commitFilesSeq: number;
-  stashesSeq: number;
-  stashFilesSeq: number;
+  stashesSeqByRepo: Map<string, number>;
+  stashFilesSeqByRepo: Map<string, number>;
   userTouchedExpanded: boolean;
 }
 
@@ -1325,7 +1325,8 @@ export class GitWorkbenchStore {
     const record = this.ensureRecord(sessionId);
     const targetRepo = this.resolveRepoRootForAction(sessionId, options.repoRoot);
     const repoKey = targetRepo ?? "";
-    const seq = ++record.stashesSeq;
+    const seq = (record.stashesSeqByRepo.get(repoKey) ?? 0) + 1;
+    record.stashesSeqByRepo.set(repoKey, seq);
     if (!options.silent) {
       this.patchRepoStashes(sessionId, repoKey, (prev) => ({
         ...prev,
@@ -1338,7 +1339,9 @@ export class GitWorkbenchStore {
         sessionId,
         ...(targetRepo ? { repoPath: targetRepo } : {}),
       });
-      if (this.records.get(sessionId) !== record || record.stashesSeq !== seq) return;
+      if (this.records.get(sessionId) !== record || record.stashesSeqByRepo.get(repoKey) !== seq) {
+        return;
+      }
       this.patchRepoStashes(sessionId, repoKey, (prev) => {
         const validShas = new Set(result.entries.map((e) => e.sha));
         return {
@@ -1356,7 +1359,7 @@ export class GitWorkbenchStore {
     } catch (error) {
       if (
         this.records.get(sessionId) !== record ||
-        record.stashesSeq !== seq ||
+        record.stashesSeqByRepo.get(repoKey) !== seq ||
         isAbortError(error)
       )
         return;
@@ -1390,7 +1393,8 @@ export class GitWorkbenchStore {
     if (currentCache.stashFilesBySha[sha] !== undefined) {
       return;
     }
-    const seq = ++record.stashFilesSeq;
+    const seq = (record.stashFilesSeqByRepo.get(repoKey) ?? 0) + 1;
+    record.stashFilesSeqByRepo.set(repoKey, seq);
     this.patchRepoStashes(sessionId, repoKey, (prev) => ({
       ...prev,
       loadingStashSha: sha,
@@ -1401,7 +1405,8 @@ export class GitWorkbenchStore {
         ...(targetRepo ? { repoPath: targetRepo } : {}),
         sha,
       });
-      if (this.records.get(sessionId) !== record || record.stashFilesSeq !== seq) return;
+      if (this.records.get(sessionId) !== record || record.stashFilesSeqByRepo.get(repoKey) !== seq)
+        return;
       this.patchRepoStashes(sessionId, repoKey, (prev) => ({
         ...prev,
         loadingStashSha: prev.loadingStashSha === sha ? undefined : prev.loadingStashSha,
@@ -1413,7 +1418,7 @@ export class GitWorkbenchStore {
     } catch (error) {
       if (
         this.records.get(sessionId) !== record ||
-        record.stashFilesSeq !== seq ||
+        record.stashFilesSeqByRepo.get(repoKey) !== seq ||
         isAbortError(error)
       )
         return;
@@ -1768,8 +1773,12 @@ export class GitWorkbenchStore {
     record.branchesSeq += 1;
     record.commitsSeq += 1;
     record.commitFilesSeq += 1;
-    record.stashesSeq += 1;
-    record.stashFilesSeq += 1;
+    for (const key of record.stashesSeqByRepo.keys()) {
+      record.stashesSeqByRepo.set(key, (record.stashesSeqByRepo.get(key) ?? 0) + 1);
+    }
+    for (const key of record.stashFilesSeqByRepo.keys()) {
+      record.stashFilesSeqByRepo.set(key, (record.stashFilesSeqByRepo.get(key) ?? 0) + 1);
+    }
     this.records.delete(sessionId);
   }
 
@@ -1781,8 +1790,12 @@ export class GitWorkbenchStore {
       record.branchesSeq += 1;
       record.commitsSeq += 1;
       record.commitFilesSeq += 1;
-      record.stashesSeq += 1;
-      record.stashFilesSeq += 1;
+      for (const key of record.stashesSeqByRepo.keys()) {
+        record.stashesSeqByRepo.set(key, (record.stashesSeqByRepo.get(key) ?? 0) + 1);
+      }
+      for (const key of record.stashFilesSeqByRepo.keys()) {
+        record.stashFilesSeqByRepo.set(key, (record.stashFilesSeqByRepo.get(key) ?? 0) + 1);
+      }
     }
     this.records.clear();
     this.sessionListeners.clear();
@@ -1870,8 +1883,8 @@ export class GitWorkbenchStore {
       branchesSeq: 0,
       commitsSeq: 0,
       commitFilesSeq: 0,
-      stashesSeq: 0,
-      stashFilesSeq: 0,
+      stashesSeqByRepo: new Map(),
+      stashFilesSeqByRepo: new Map(),
       userTouchedExpanded: false,
     };
     this.records.set(sessionId, record);

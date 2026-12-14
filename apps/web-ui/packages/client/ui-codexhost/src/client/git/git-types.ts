@@ -79,6 +79,8 @@ export interface GitDiffViewLabels {
   readonly expandAllUnchanged: string;
   readonly collapseAllUnchanged: string;
   readonly revertHunk: string;
+  readonly confirmRevertHunk: string;
+  readonly revertHunkConfirm: string;
   readonly stageHunk: string;
   readonly unstageHunk: string;
   readonly stageFile: string;

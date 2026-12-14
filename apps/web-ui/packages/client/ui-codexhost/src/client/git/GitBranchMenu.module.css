@@ -406,3 +406,17 @@
     min-height: 36px;
   }
 }
+
+@media (pointer: coarse) {
+  .branchButton,
+  .syncButton,
+  .branchItem,
+  .createActionRow {
+    min-height: 44px;
+  }
+
+  .iconButton {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}

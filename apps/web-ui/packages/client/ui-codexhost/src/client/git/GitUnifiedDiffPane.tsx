@@ -9,9 +9,11 @@
  */
 import {
   useCallback,
+  useEffect,
   useImperativeHandle,
   useMemo,
   useRef,
+  useState,
   type MouseEvent,
   type ReactNode,
   type Ref,
@@ -35,7 +37,14 @@ import {
   type CommentSelection,
 } from "./git-diff-render-helpers.tsx";
 import { GitTriCheckbox } from "./GitTriCheckbox.tsx";
-import { ChevronDownIcon, DoubleChevronRightIcon, StageIcon } from "./git-workbench-icons.tsx";
+import {
+  CheckIcon,
+  ChevronDownIcon,
+  DoubleChevronRightIcon,
+  NextHunkIcon,
+  PrevHunkIcon,
+  StageIcon,
+} from "./git-workbench-icons.tsx";
 import type { GitDiffCommentPayload, GitDiffViewLabels } from "./git-types.ts";
 import css from "./GitDiffView.module.css";
 
@@ -120,6 +129,27 @@ export function GitUnifiedDiffPane({
   onCancelComment,
 }: GitUnifiedDiffPaneProps): ReactNode {
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [pendingRevertHunk, setPendingRevertHunk] = useState<number | null>(null);
+
+  useEffect(() => {
+    setPendingRevertHunk(null);
+  }, [path, model, canRevertHunks]);
+
+  useEffect(() => {
+    if (pendingRevertHunk === null) return;
+    const timer = window.setTimeout(() => setPendingRevertHunk(null), 5000);
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setPendingRevertHunk(null);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [pendingRevertHunk]);
 
   const activeFolds = useMemo(
     () =>
@@ -229,7 +259,8 @@ export function GitUnifiedDiffPane({
                     title={labels.expandDown(FOLD_EXPAND_STEP)}
                     onClick={() => onExpandFold(slice.fold, "down")}
                   >
-                    ↓ +{FOLD_EXPAND_STEP}
+                    <NextHunkIcon size={11} />
+                    <span>+{FOLD_EXPAND_STEP}</span>
                   </button>
                 )}
                 {slice.canExpandUp && (
@@ -239,7 +270,8 @@ export function GitUnifiedDiffPane({
                     title={labels.expandUp(FOLD_EXPAND_STEP)}
                     onClick={() => onExpandFold(slice.fold, "up")}
                   >
-                    ↑ +{FOLD_EXPAND_STEP}
+                    <PrevHunkIcon size={11} />
+                    <span>+{FOLD_EXPAND_STEP}</span>
                   </button>
                 )}
                 <span
@@ -279,20 +311,45 @@ export function GitUnifiedDiffPane({
                     @@ -{row.hunk.startLine1 + 1},{row.hunk.endLine1 - row.hunk.startLine1} +
                     {row.hunk.startLine2 + 1},{row.hunk.endLine2 - row.hunk.startLine2} @@
                   </span>
-                  {canRevertHunks && onRevertHunk && (
-                    <Tooltip label={labels.revertHunk} side="top" portal>
-                      <button
-                        type="button"
-                        className={css.unifiedRevertBtn}
-                        disabled={busy}
-                        aria-label={labels.revertHunk}
-                        onClick={() => onRevertHunk(row.hunk.index)}
-                      >
-                        <DoubleChevronRightIcon size={12} />
-                        <span>{labels.revertHunk}</span>
-                      </button>
-                    </Tooltip>
-                  )}
+                  {canRevertHunks &&
+                    onRevertHunk &&
+                    (pendingRevertHunk === row.hunk.index ? (
+                      <span className={css.unifiedRevertConfirmGroup}>
+                        <button
+                          type="button"
+                          className={`${css.unifiedRevertBtn} ${css.unifiedRevertBtnConfirm}`}
+                          disabled={busy}
+                          aria-label={labels.revertHunkConfirm}
+                          onClick={() => {
+                            setPendingRevertHunk(null);
+                            onRevertHunk(row.hunk.index);
+                          }}
+                        >
+                          <CheckIcon size={12} />
+                          <span>{labels.confirmRevertHunk}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={css.unifiedRevertCancelBtn}
+                          onClick={() => setPendingRevertHunk(null)}
+                        >
+                          {labels.cancel}
+                        </button>
+                      </span>
+                    ) : (
+                      <Tooltip label={labels.revertHunk} side="top" portal>
+                        <button
+                          type="button"
+                          className={css.unifiedRevertBtn}
+                          disabled={busy}
+                          aria-label={labels.revertHunk}
+                          onClick={() => setPendingRevertHunk(row.hunk.index)}
+                        >
+                          <DoubleChevronRightIcon size={12} />
+                          <span>{labels.revertHunk}</span>
+                        </button>
+                      </Tooltip>
+                    ))}
                 </div>
               </div>
             );

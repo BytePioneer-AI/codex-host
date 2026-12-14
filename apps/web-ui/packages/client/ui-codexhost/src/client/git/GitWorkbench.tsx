@@ -1279,6 +1279,7 @@ export function GitWorkbench({
         <GitSyncBanner
           status={state.status}
           busyAction={state.busyAction}
+          sessionKey={state.activeRepoRoot ? `${sessionId}:${state.activeRepoRoot}` : sessionId}
           t={t}
           onPull={() => handlePull()}
           onPush={() => handlePush()}

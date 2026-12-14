@@ -346,6 +346,236 @@ describe("OpenIdea comparison engine & diff-ribbons", () => {
       wtContent,
     );
   });
+
+  it("preserves CR bytes in buildHunkPatch for CRLF files across stage, unstage, and revert", () => {
+    const dir = makeTempGitRepo();
+    execFileSync("git", ["config", "core.autocrlf", "false"], { cwd: dir });
+    const headContent = [
+      "alpha",
+      "beta",
+      "gamma",
+      "delta",
+      "epsilon",
+      "zeta",
+      "eta",
+      "theta",
+      "iota",
+      "",
+    ].join("\r\n");
+    writeFileSync(join(dir, "crlf.txt"), headContent, "utf8");
+    execFileSync("git", ["add", "crlf.txt"], { cwd: dir });
+    execFileSync("git", ["commit", "-q", "-m", "init crlf"], { cwd: dir });
+
+    const wtContent = [
+      "alpha",
+      "beta MODIFIED",
+      "gamma",
+      "delta",
+      "epsilon",
+      "zeta",
+      "eta",
+      "theta CHANGED",
+      "iota",
+      "",
+    ].join("\r\n");
+    writeFileSync(join(dir, "crlf.txt"), wtContent, "utf8");
+
+    const model = buildComparisonModel(headContent, wtContent);
+    expect(model.hunks.length).toBe(2);
+
+    const states = computeHunkStagingStates(
+      headContent,
+      headContent,
+      wtContent,
+      model.hunks,
+      false,
+    );
+    const stagePatch0 = buildHunkPatch({
+      path: "crlf.txt",
+      mode: "stage",
+      oldRaw: headContent,
+      indexRaw: headContent,
+      newRaw: wtContent,
+      hunk: model.hunks[0]!,
+      stagingInfo: states[0],
+    });
+    expect(stagePatch0).toContain("+beta MODIFIED\r\n");
+    expect(stagePatch0).toContain(" alpha\r\n");
+    execFileSync("git", ["apply", "--cached", "--unidiff-zero", "--recount"], {
+      cwd: dir,
+      input: stagePatch0!,
+    });
+
+    const indexAfterStage = execFileSync("git", ["show", ":crlf.txt"], {
+      cwd: dir,
+      encoding: "utf8",
+    });
+    expect(indexAfterStage).toContain("beta MODIFIED\r\n");
+    expect(indexAfterStage).toContain("theta\r\n");
+
+    const statesAfterStage = computeHunkStagingStates(
+      headContent,
+      indexAfterStage,
+      wtContent,
+      model.hunks,
+      false,
+    );
+    expect(statesAfterStage.map((s) => s.state)).toEqual(["checked", "unchecked"]);
+
+    const unstagePatch0 = buildHunkPatch({
+      path: "crlf.txt",
+      mode: "unstage",
+      oldRaw: headContent,
+      indexRaw: indexAfterStage,
+      newRaw: wtContent,
+      hunk: model.hunks[0]!,
+      stagingInfo: statesAfterStage[0],
+    });
+    execFileSync("git", ["apply", "--cached", "--reverse", "--unidiff-zero", "--recount"], {
+      cwd: dir,
+      input: unstagePatch0!,
+    });
+    expect(execFileSync("git", ["show", ":crlf.txt"], { cwd: dir, encoding: "utf8" })).toBe(
+      headContent,
+    );
+
+    const revertPatch1 = buildHunkPatch({
+      path: "crlf.txt",
+      mode: "revert",
+      oldRaw: headContent,
+      indexRaw: headContent,
+      newRaw: wtContent,
+      hunk: model.hunks[1]!,
+    });
+    execFileSync("git", ["apply", "--reverse", "--unidiff-zero", "--recount"], {
+      cwd: dir,
+      input: revertPatch1!,
+    });
+    const wtAfterRevert = readFileSync(join(dir, "crlf.txt"), "utf8");
+    expect(wtAfterRevert).toContain("beta MODIFIED\r\n");
+    expect(wtAfterRevert).toContain("theta\r\n");
+  });
+
+  it("maps pure insertion right after a staged modification without matching the preceding modification", () => {
+    const dir = makeTempGitRepo();
+    const headContent = ["line 1", "line 2", "line 3", "line 4", "line 5", ""].join("\n");
+    writeFileSync(join(dir, "insert.ts"), headContent, "utf8");
+    execFileSync("git", ["add", "insert.ts"], { cwd: dir });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: dir });
+
+    // Hunk 0 modifies line 1..2 ([0, 2)); blank/unchanged? Wait: make line 3 unchanged, or pure insertion right at line 2:
+    // Actually if hunk 0 modifies [0, 2) and line 2 is unchanged, hunk 1 can be a pure insertion after line 2 ([3, 3)),
+    // OR even right at boundary [2, 2) if we construct a pure insertion hunk directly at index 2 after [0, 2) is staged.
+    const wtContent = [
+      "line 1 MOD",
+      "line 2 MOD",
+      "line 2 EXTRA",
+      "line 3",
+      "inserted A",
+      "inserted B",
+      "line 4",
+      "line 5",
+      "",
+    ].join("\n");
+    writeFileSync(join(dir, "insert.ts"), wtContent, "utf8");
+
+    const model = buildComparisonModel(headContent, wtContent);
+    expect(model.hunks.length).toBe(2);
+    // Hunk 0: [0, 2) -> [0, 3); Hunk 1: pure insertion [3, 3) -> [4, 6)
+    expect(model.hunks[1]!.startLine1).toBe(3);
+    expect(model.hunks[1]!.endLine1).toBe(3);
+
+    // Stage hunk 0 only, then also test boundary insertion right at `endLine1` of a staged modification.
+    const initialStates = computeHunkStagingStates(
+      headContent,
+      headContent,
+      wtContent,
+      model.hunks,
+      false,
+    );
+    const patch0 = buildHunkPatch({
+      path: "insert.ts",
+      mode: "stage",
+      oldRaw: headContent,
+      indexRaw: headContent,
+      newRaw: wtContent,
+      hunk: model.hunks[0]!,
+      stagingInfo: initialStates[0],
+    });
+    execFileSync("git", ["apply", "--cached", "--unidiff-zero", "--recount"], {
+      cwd: dir,
+      input: patch0!,
+    });
+    const indexAfter0 = execFileSync("git", ["show", ":insert.ts"], {
+      cwd: dir,
+      encoding: "utf8",
+    });
+
+    // Synthetic pure insertion hunk right at boundary `startLine1 === 2, endLine1 === 2`
+    // immediately following staged `[0, 2)` in index must map to empty `[3, 3)` ("unchecked"),
+    // NOT collide with `[0, 3)` ("checked"/"partial").
+    const boundaryHunk = {
+      index: 0,
+      kind: "added" as const,
+      startLine1: 2,
+      endLine1: 2,
+      startLine2: 3,
+      endLine2: 4,
+      fragment: {
+        startLine1: 2,
+        endLine1: 2,
+        startLine2: 3,
+        endLine2: 4,
+        startOffset1: 0,
+        endOffset1: 0,
+        startOffset2: 0,
+        endOffset2: 0,
+        inner: null,
+      },
+    };
+    const boundaryStates = computeHunkStagingStates(
+      headContent,
+      indexAfter0,
+      [
+        "line 1 MOD",
+        "line 2 MOD",
+        "line 2 EXTRA",
+        "BOUNDARY INS",
+        "line 3",
+        "line 4",
+        "line 5",
+        "",
+      ].join("\n"),
+      [boundaryHunk],
+      false,
+    );
+    expect(boundaryStates[0]).toEqual({ state: "unchecked", indexStart: 3, indexEnd: 3 });
+  });
+
+  it("falls back gracefully when comparison hits DiffTooBigError", () => {
+    // Each token appears twice on both sides (so discardUnique keeps all lines and Patience uniqueLCS
+    // finds no unique anchors), while reversing order pushes Myers edit distance past DELTA_THRESHOLD_SIZE.
+    const pairs = 11_000;
+    const count = pairs * 2;
+    const oldBig = Array.from({ length: count }, (_, i) => `tok-${i >> 1}`).join("\n");
+    const newBig = Array.from({ length: count }, (_, i) => `tok-${(count - 1 - i) >> 1}`).join(
+      "\n",
+    );
+    const indexBig = Array.from(
+      { length: count },
+      (_, i) => `tok-${((count - 1 - i) >> 1) ^ 1}`,
+    ).join("\n");
+
+    const model = buildComparisonModel(oldBig, newBig);
+    expect(model.hunks).toHaveLength(1);
+    expect(model.hunks[0]!.startLine1).toBe(0);
+    expect(model.hunks[0]!.endLine1).toBe(count);
+    expect(model.hunks[0]!.startLine2).toBe(0);
+    expect(model.hunks[0]!.endLine2).toBe(count);
+
+    const states = computeHunkStagingStates(oldBig, indexBig, newBig, model.hunks, false);
+    expect(states).toEqual([{ state: "partial", indexStart: 0, indexEnd: count }]);
+  });
 });
 
 describe("git-tree-model unified tri-state tree", () => {

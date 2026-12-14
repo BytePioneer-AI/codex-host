@@ -201,9 +201,9 @@
 }
 
 .primaryBtn {
-  color: var(--dsw-static-neutral-00, #fff);
-  background: var(--dsw-alias-state-business-primary);
-  border: 1px solid var(--dsw-alias-state-business-primary);
+  color: var(--dsw-alias-label-primary-foreground);
+  background: var(--dsw-alias-button-primary-fill);
+  border: 1px solid var(--dsw-alias-button-primary-fill);
 }
 
 .primaryBtn:hover:not(:disabled) {
@@ -244,5 +244,18 @@
   .iconBtn {
     min-width: 36px;
     min-height: 36px;
+  }
+}
+
+@media (pointer: coarse) {
+  .primaryBtn,
+  .secondaryBtn,
+  .blankLineBtn {
+    min-height: 44px;
+  }
+
+  .iconBtn {
+    min-width: 44px;
+    min-height: 44px;
   }
 }

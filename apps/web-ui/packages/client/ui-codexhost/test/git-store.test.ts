@@ -645,7 +645,7 @@ describe("GitWorkbenchStore", () => {
   it("silently fetches and resolves the HEAD commit via ensureLatestCommit for Amend", async () => {
     const api = createFakeApi({
       status: vi.fn(async () =>
-        createStatus({
+        makeStatus({
           headSha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
         }),
       ),
@@ -656,8 +656,8 @@ describe("GitWorkbenchStore", () => {
             shortSha: "aaaaaaa",
             parents: [],
             subject: "other branch newer commit",
-            author: "Dev",
-            committedAt: 20,
+            authorName: "Dev",
+            authoredAt: "2026-01-02T00:00:00Z",
             refs: [{ kind: "branch" as const, name: "other" }],
           },
           {
@@ -666,8 +666,8 @@ describe("GitWorkbenchStore", () => {
             parents: [],
             subject: "current head subject",
             body: "detailed body",
-            author: "Dev",
-            committedAt: 10,
+            authorName: "Dev",
+            authoredAt: "2026-01-01T00:00:00Z",
             refs: [{ kind: "head" as const, name: "main" }],
           },
         ],
@@ -746,5 +746,139 @@ describe("GitWorkbenchStore", () => {
     expect(store.getSnapshot("conflict-s1").activeSection).toBe("commits");
     store.setActiveSection("conflict-s1", "stashes");
     expect(store.getSnapshot("conflict-s1").activeSection).toBe("changes");
+  });
+
+  it("isolates stashesSeq and stashFilesSeq per repoKey across active repo switches", async () => {
+    let resolveStashListA!: (val: { entries: [] }) => void;
+    let resolveStashListB!: (val: { entries: [] }) => void;
+    let resolveStashFilesA!: (val: {
+      sha: string;
+      shortSha: string;
+      subject: string;
+      authorName: string;
+      authoredAt: string;
+      files: [];
+    }) => void;
+    let resolveStashFilesB!: (val: {
+      sha: string;
+      shortSha: string;
+      subject: string;
+      authorName: string;
+      authoredAt: string;
+      files: [];
+    }) => void;
+
+    const stashEntryA = {
+      ref: "stash@{0}",
+      index: 0,
+      sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      shortSha: "aaaaaaa",
+      branch: "main",
+      message: "WIP on repoA",
+      createdAt: "2026-01-01T00:00:00Z",
+    };
+    const stashEntryB = {
+      ref: "stash@{0}",
+      index: 0,
+      sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      shortSha: "bbbbbbb",
+      branch: "main",
+      message: "WIP on repoB",
+      createdAt: "2026-01-01T00:00:00Z",
+    };
+
+    const api = createFakeApi({
+      repos: vi.fn(async () => ({
+        workspaceRoot: "/repoA",
+        repos: [
+          makeRepo({ repoRoot: "/repoA", name: "repoA" }),
+          makeRepo({ repoRoot: "/repoB", name: "repoB", kind: "manual", removable: true }),
+        ],
+        defaultRepoRoot: "/repoA",
+      })),
+      stashList: vi.fn((params) => {
+        if (params.repoPath === "/repoA") {
+          return new Promise<{ entries: (typeof stashEntryA)[] }>((resolve) => {
+            resolveStashListA = resolve as unknown as (val: { entries: [] }) => void;
+          });
+        }
+        return new Promise<{ entries: (typeof stashEntryB)[] }>((resolve) => {
+          resolveStashListB = resolve as unknown as (val: { entries: [] }) => void;
+        });
+      }),
+      commitFiles: vi.fn((params) => {
+        if (params.repoPath === "/repoA") {
+          return new Promise((resolve) => {
+            resolveStashFilesA = resolve as unknown as typeof resolveStashFilesA;
+          });
+        }
+        return new Promise((resolve) => {
+          resolveStashFilesB = resolve as unknown as typeof resolveStashFilesB;
+        });
+      }),
+    });
+
+    const store = new GitWorkbenchStore({ api, storage: null });
+    await store.refreshStatus("seq-s1");
+
+    // Start loading stashes on repoA, then immediately switch to repoB (triggers repoB loadStashes).
+    const loadA = store.loadStashes("seq-s1", { repoRoot: "/repoA" });
+    expect(store.getSnapshot("seq-s1").stashesByRepo["/repoA"]?.loading).toBe(true);
+
+    store.setActiveRepo("seq-s1", "/repoB");
+    await Promise.resolve();
+    expect(store.getSnapshot("seq-s1").stashesByRepo["/repoB"]).toBeUndefined(); // silent: true
+
+    // Resolve repoB first, then repoA: repoA must NOT be dropped as stale!
+    (resolveStashListB as unknown as (v: { entries: (typeof stashEntryB)[] }) => void)({
+      entries: [stashEntryB],
+    });
+    (resolveStashListA as unknown as (v: { entries: (typeof stashEntryA)[] }) => void)({
+      entries: [stashEntryA],
+    });
+    await loadA;
+    await Promise.resolve();
+
+    expect(store.getSnapshot("seq-s1").stashesByRepo["/repoA"]?.loading).toBe(false);
+    expect(store.getSnapshot("seq-s1").stashesByRepo["/repoA"]?.loaded).toBe(true);
+    expect(store.getSnapshot("seq-s1").stashesByRepo["/repoA"]?.entries).toHaveLength(1);
+    expect(store.getSnapshot("seq-s1").stashesByRepo["/repoB"]?.loaded).toBe(true);
+
+    // Now test stashFilesSeq isolation across concurrent toggleStash on repoA & repoB.
+    const toggleA = store.toggleStash("seq-s1", stashEntryA.sha, "/repoA");
+    const toggleB = store.toggleStash("seq-s1", stashEntryB.sha, "/repoB");
+    expect(store.getSnapshot("seq-s1").stashesByRepo["/repoA"]?.loadingStashSha).toBe(
+      stashEntryA.sha,
+    );
+    expect(store.getSnapshot("seq-s1").stashesByRepo["/repoB"]?.loadingStashSha).toBe(
+      stashEntryB.sha,
+    );
+
+    resolveStashFilesB({
+      sha: stashEntryB.sha,
+      shortSha: "bbbbbbb",
+      subject: "WIP on repoB",
+      authorName: "Alice",
+      authoredAt: "2026-01-01T00:00:00Z",
+      files: [],
+    });
+    resolveStashFilesA({
+      sha: stashEntryA.sha,
+      shortSha: "aaaaaaa",
+      subject: "WIP on repoA",
+      authorName: "Alice",
+      authoredAt: "2026-01-01T00:00:00Z",
+      files: [],
+    });
+    await Promise.all([toggleA, toggleB]);
+
+    expect(store.getSnapshot("seq-s1").stashesByRepo["/repoA"]?.loadingStashSha).toBeUndefined();
+    expect(
+      store.getSnapshot("seq-s1").stashesByRepo["/repoA"]?.stashFilesBySha[stashEntryA.sha],
+    ).toBeDefined();
+    expect(store.getSnapshot("seq-s1").stashesByRepo["/repoB"]?.loadingStashSha).toBeUndefined();
+    expect(
+      store.getSnapshot("seq-s1").stashesByRepo["/repoB"]?.stashFilesBySha[stashEntryB.sha],
+    ).toBeDefined();
   });
 });

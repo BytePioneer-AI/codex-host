@@ -55,8 +55,8 @@
 
 .root[data-state="checked"] .box,
 .root[data-state="partial"] .box {
-  background: var(--dsw-alias-state-business-primary);
-  border-color: var(--dsw-alias-state-business-primary);
+  background: var(--dsw-static-deepseek-500);
+  border-color: var(--dsw-static-deepseek-500);
 }
 
 .glyph {

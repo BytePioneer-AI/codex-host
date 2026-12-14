@@ -558,6 +558,74 @@
   cursor: not-allowed;
 }
 
+.revertArrowBtnConfirm {
+  color: var(--dsw-static-neutral-00, #fff);
+  background: var(--dsw-alias-state-error-primary);
+  border-color: var(--dsw-alias-state-error-primary);
+}
+
+.revertArrowBtnConfirm:hover:not(:disabled) {
+  color: var(--dsw-static-neutral-00, #fff);
+  background: var(--dsw-alias-state-error-primary);
+  border-color: var(--dsw-alias-state-error-primary);
+  filter: brightness(1.06);
+}
+
+.revertConfirmPill {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  z-index: 6;
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  max-width: calc(100% - 32px);
+  padding: 4px 8px;
+  font-family: var(--dsw-font-sans, system-ui, sans-serif);
+  font-size: 11.5px;
+  background: var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base));
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 42%, transparent);
+  border-radius: 6px;
+  box-shadow: var(--dsw-shadow-lv2, 0 4px 14px rgba(0, 0, 0, 0.14));
+  transform: translateX(-50%);
+}
+
+.revertConfirmText {
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.revertConfirmActionBtn {
+  flex: 0 0 auto;
+  height: 22px;
+  padding: 0 8px;
+  color: var(--dsw-static-neutral-00, #fff);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  background: var(--dsw-alias-state-error-primary);
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.revertConfirmCancelBtn {
+  flex: 0 0 auto;
+  height: 22px;
+  padding: 0 8px;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 11px;
+  white-space: nowrap;
+  background: var(--dsw-alias-bg-base);
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
 /* ── Compact JetBrains Hatched Unchanged Fold Bar ──────────────────────────── */
 
 .foldRow {
@@ -603,6 +671,7 @@
 .foldStepBtn {
   display: inline-flex;
   flex: 0 0 auto;
+  gap: 2px;
   align-items: center;
   height: 18px;
   padding: 0 5px;
@@ -758,6 +827,38 @@
   border-color: var(--dsw-alias-state-business-primary);
 }
 
+.unifiedRevertConfirmGroup {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+}
+
+.unifiedRevertBtnConfirm {
+  color: var(--dsw-static-neutral-00, #fff);
+  background: var(--dsw-alias-state-error-primary);
+  border-color: var(--dsw-alias-state-error-primary);
+  font-weight: 500;
+}
+
+.unifiedRevertBtnConfirm:hover:not(:disabled) {
+  color: var(--dsw-static-neutral-00, #fff);
+  border-color: var(--dsw-alias-state-error-primary);
+  filter: brightness(1.06);
+}
+
+.unifiedRevertCancelBtn {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  background: var(--dsw-alias-bg-base);
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
 .unifiedRow {
   display: flex;
   align-items: baseline;
@@ -792,6 +893,9 @@
 /* ── Inline AI Comment Composer ────────────────────────────────────────────── */
 
 .commentBox {
+  position: sticky;
+  left: 8px;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -802,7 +906,7 @@
   border: 1px solid
     color-mix(in srgb, var(--dsw-alias-state-business-primary) 35%, var(--dsw-alias-border-l3));
   border-radius: 8px;
-  max-width: 520px;
+  max-width: min(520px, calc(100vw - 32px));
 }
 
 .commentMeta {
@@ -857,11 +961,40 @@
     font-size: 10.5px;
   }
 
+  .commentBox {
+    margin: 6px 8px;
+  }
+
   .commentInput {
     font-size: 16px;
   }
 
   .unifiedRow .commentTrigger {
     display: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .foldMainBtn,
+  .foldStepBtn,
+  .unifiedRevertBtn,
+  .unifiedRevertCancelBtn,
+  .revertConfirmActionBtn,
+  .revertConfirmCancelBtn {
+    min-height: 44px;
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+
+  .revertArrowBtn,
+  .commentTrigger {
+    position: relative;
+  }
+
+  .revertArrowBtn::after,
+  .commentTrigger::after {
+    content: "";
+    position: absolute;
+    inset: -13px;
   }
 }

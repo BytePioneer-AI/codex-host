@@ -150,8 +150,8 @@
 
 .refPill[data-kind="head"] {
   flex: 0 0 auto;
-  background: var(--dsw-alias-state-business-primary);
-  color: #ffffff;
+  background: var(--dsw-static-deepseek-500);
+  color: var(--dsw-static-neutral-00, #fff);
 }
 
 .refPill[data-kind="head"] .refPillText {
@@ -527,5 +527,14 @@
   }
   50% {
     opacity: 1;
+  }
+}
+
+@media (pointer: coarse) {
+  .commitRow,
+  .fileRow,
+  .loadMoreBtn,
+  .copyShaBtn {
+    min-height: 44px;
   }
 }

@@ -104,12 +104,17 @@ export interface GitDiffViewLabels {
   readonly back?: string;
   readonly unified?: string;
   readonly split?: string;
+  readonly viewModeAria?: string;
   readonly loading?: string;
   readonly empty?: string;
+  readonly emptyDescription?: string;
+  readonly errorTitle?: string;
+  readonly binaryTitle?: string;
   readonly binaryFile?: string;
   readonly tooLargeTitle?: string;
   readonly tooLargeDescription?: string;
   readonly forceLoad?: string;
+  readonly noChanges?: string;
   readonly expandContext?: string;
   readonly addComment?: string;
   readonly commentRangeHint?: string;
@@ -142,6 +147,8 @@ export interface GitDiffViewLabels {
   readonly expandUp?: (count: number) => string;
   readonly expandDown?: (count: number) => string;
   readonly revertHunk?: string;
+  readonly confirmRevertHunk?: string;
+  readonly revertHunkConfirm?: string;
   readonly stageHunk?: string;
   readonly unstageHunk?: string;
   readonly stageFile?: string;
@@ -178,6 +185,8 @@ export interface GitDiffViewProps {
 export interface GitCommitGraphLabels {
   readonly loading?: string;
   readonly empty?: string;
+  readonly emptyDescription?: string;
+  readonly errorTitle?: string;
   readonly loadMore?: string;
   readonly loadingMore?: string;
   readonly loadingFiles?: string;

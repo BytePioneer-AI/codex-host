@@ -111,6 +111,58 @@
   border-color: var(--dsw-alias-state-business-primary);
 }
 
+.confirmBar {
+  display: flex;
+  flex-basis: 100%;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 2px;
+  padding: 7px 9px;
+  font-size: 12px;
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 9%, var(--dsw-alias-bg-base));
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent);
+  border-radius: 6px;
+}
+
+.confirmText {
+  color: var(--dsw-alias-label-primary);
+  line-height: 1.4;
+}
+
+.confirmActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.confirmDangerBtn {
+  height: 24px;
+  padding: 0 10px;
+  color: var(--dsw-static-neutral-00, #fff);
+  font-size: 11.5px;
+  font-weight: 500;
+  background: var(--dsw-alias-state-error-primary);
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.confirmDangerBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.confirmCancelBtn {
+  height: 24px;
+  padding: 0 10px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11.5px;
+  background: var(--dsw-alias-bg-base);
+  border: 1px solid var(--dsw-alias-border-l3);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
 @media (max-width: 679px), (pointer: coarse) {
   .banner {
     padding: 8px 10px;
@@ -125,5 +177,14 @@
     min-height: 36px;
     padding: 0 11px;
     font-size: 12.5px;
+  }
+}
+
+@media (pointer: coarse) {
+  .actionBtn,
+  .confirmDangerBtn,
+  .confirmCancelBtn {
+    min-height: 44px;
+    padding: 0 12px;
   }
 }

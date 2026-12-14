@@ -11,6 +11,7 @@ import {
   compareLineFragments,
   compareTexts,
   createTextDocument,
+  DiffTooBigError,
   findMovedBlocks,
   type ComparisonPolicy,
   type DiffChunk,
@@ -226,6 +227,8 @@ export function computeFollowScrollTop(params: {
 
 export interface SplitDocumentResult {
   readonly lines: readonly string[];
+  /** Lines with `\r` preserved (only a single trailing `\n` stripped) for `git apply` patching. */
+  readonly rawLines: readonly string[];
   readonly joined: string;
   readonly hasTrailingNewline: boolean;
   readonly lineStarts: readonly number[];
@@ -233,19 +236,21 @@ export interface SplitDocumentResult {
 
 export function splitDocumentText(raw: string): SplitDocumentResult {
   if (raw.length === 0) {
-    return { lines: [], joined: "", hasTrailingNewline: false, lineStarts: [] };
+    return { lines: [], rawLines: [], joined: "", hasTrailingNewline: false, lineStarts: [] };
   }
   const normalized = raw.replace(/\r\n/g, "\n");
   const hasTrailingNewline = normalized.endsWith("\n");
   const body = hasTrailingNewline ? normalized.slice(0, -1) : normalized;
   const lines = body.split("\n");
+  const rawBody = raw.endsWith("\n") ? raw.slice(0, -1) : raw;
+  const rawLines = rawBody.split("\n");
   const lineStarts: number[] = [];
   let offset = 0;
   for (let i = 0; i < lines.length; i++) {
     lineStarts.push(offset);
     offset += lines[i]!.length + 1;
   }
-  return { lines, joined: body, hasTrailingNewline, lineStarts };
+  return { lines, rawLines, joined: body, hasTrailingNewline, lineStarts };
 }
 
 function toComparisonPolicy(mode: WhitespaceIgnoreMode): {
@@ -460,12 +465,29 @@ export function buildComparisonModel(
     ];
   } else {
     const { policy, trimChunks } = toComparisonPolicy(whitespace);
-    const compared = compareTexts(oldDoc.joined, newDoc.joined, {
-      policy,
-      words: granularity === "words",
-      trimChunks,
-    });
-    fragments = compared.fragments;
+    try {
+      const compared = compareTexts(oldDoc.joined, newDoc.joined, {
+        policy,
+        words: granularity === "words",
+        trimChunks,
+      });
+      fragments = compared.fragments;
+    } catch (error) {
+      if (!(error instanceof DiffTooBigError)) throw error;
+      fragments = [
+        {
+          startLine1: 0,
+          endLine1: oldDoc.lines.length,
+          startLine2: 0,
+          endLine2: newDoc.lines.length,
+          startOffset1: 0,
+          endOffset1: oldDoc.joined.length,
+          startOffset2: 0,
+          endOffset2: newDoc.joined.length,
+          inner: null,
+        },
+      ];
+    }
 
     if (
       fragments.length === 0 &&
@@ -620,14 +642,14 @@ function mapOldRangeToIndex(
   if (start1 === end1) {
     let offset = 0;
     for (const f of headToIndex) {
-      if (f.endLine1 < start1) {
-        offset = f.endLine2 - f.endLine1;
-        continue;
-      }
       if (f.startLine1 === start1 && f.endLine1 === start1) {
         return { indexStart: f.startLine2, indexEnd: f.endLine2 };
       }
-      if (f.startLine1 <= start1 && start1 <= f.endLine1) {
+      if (f.endLine1 <= start1) {
+        offset = f.endLine2 - f.endLine1;
+        continue;
+      }
+      if (f.startLine1 < start1 && start1 < f.endLine1) {
         return { indexStart: f.startLine2, indexEnd: f.endLine2 };
       }
       break;
@@ -721,10 +743,21 @@ export function computeHunkStagingStates(
     }));
   }
 
-  const headToIndex: readonly LineFragment[] =
-    oldDoc.lines.length === 0 || indexDoc.lines.length === 0
-      ? []
-      : compareLineFragments(oldDoc.joined, indexDoc.joined, "default");
+  let headToIndex: readonly LineFragment[];
+  if (oldDoc.lines.length === 0 || indexDoc.lines.length === 0) {
+    headToIndex = [];
+  } else {
+    try {
+      headToIndex = compareLineFragments(oldDoc.joined, indexDoc.joined, "default");
+    } catch (error) {
+      if (!(error instanceof DiffTooBigError)) throw error;
+      return hunks.map(() => ({
+        state: "partial" as const,
+        indexStart: 0,
+        indexEnd: indexDoc.lines.length,
+      }));
+    }
+  }
 
   return hunks.map((h) => {
     const mapped = mapOldRangeToIndex(
@@ -800,8 +833,8 @@ export function buildHunkPatch(params: BuildHunkPatchParams): string | null {
   const effectiveIndexRaw = indexRaw ?? oldRaw;
   const indexDoc = splitDocumentText(effectiveIndexRaw);
 
-  const oldSlice = oldDoc.lines.slice(hunk.startLine1, hunk.endLine1);
-  const newSlice = newDoc.lines.slice(hunk.startLine2, hunk.endLine2);
+  const oldSlice = oldDoc.rawLines.slice(hunk.startLine1, hunk.endLine1);
+  const newSlice = newDoc.rawLines.slice(hunk.startLine2, hunk.endLine2);
 
   // Target base document that `git apply` will match against, plus the lines we want to replace.
   let baseDoc: SplitDocumentResult;
@@ -817,7 +850,7 @@ export function buildHunkPatch(params: BuildHunkPatchParams): string | null {
     baseDoc = indexDoc;
     baseStart = stagingInfo?.indexStart ?? hunk.startLine1;
     baseEnd = stagingInfo?.indexEnd ?? hunk.endLine1;
-    minusLines = indexDoc.lines.slice(baseStart, baseEnd);
+    minusLines = indexDoc.rawLines.slice(baseStart, baseEnd);
     plusLines = newSlice;
     minusHasTrailingNewline = indexDoc.hasTrailingNewline;
     plusHasTrailingNewline =
@@ -830,7 +863,7 @@ export function buildHunkPatch(params: BuildHunkPatchParams): string | null {
     baseStart = stagingInfo?.indexStart ?? hunk.startLine2;
     baseEnd = stagingInfo?.indexEnd ?? hunk.endLine2;
     minusLines = oldSlice;
-    plusLines = indexDoc.lines.slice(baseStart, baseEnd);
+    plusLines = indexDoc.rawLines.slice(baseStart, baseEnd);
     minusHasTrailingNewline =
       baseEnd === indexDoc.lines.length && hunk.endLine1 === oldDoc.lines.length
         ? oldDoc.hasTrailingNewline
@@ -863,8 +896,8 @@ export function buildHunkPatch(params: BuildHunkPatchParams): string | null {
 
   const ctxBeforeCount = Math.min(contextLines, baseStart);
   const ctxAfterCount = Math.min(contextLines, Math.max(0, baseDoc.lines.length - baseEnd));
-  const ctxBefore = baseDoc.lines.slice(baseStart - ctxBeforeCount, baseStart);
-  const ctxAfter = baseDoc.lines.slice(baseEnd, baseEnd + ctxAfterCount);
+  const ctxBefore = baseDoc.rawLines.slice(baseStart - ctxBeforeCount, baseStart);
+  const ctxAfter = baseDoc.rawLines.slice(baseEnd, baseEnd + ctxAfterCount);
 
   const oldCount = ctxBefore.length + minusLines.length + ctxAfter.length;
   const newCount = ctxBefore.length + plusLines.length + ctxAfter.length;

@@ -55,11 +55,11 @@
   align-items: center;
   height: 26px;
   padding: 0 9px;
-  color: var(--dsw-static-neutral-00, #fff);
+  color: var(--dsw-alias-label-primary-foreground);
   font-size: 11.5px;
   font-weight: 500;
   white-space: nowrap;
-  background: var(--dsw-alias-state-business-primary);
+  background: var(--dsw-alias-button-primary-fill);
   border: none;
   border-radius: 5px;
   cursor: pointer;
@@ -438,5 +438,22 @@
   .iconBtn {
     min-width: 32px;
     min-height: 32px;
+  }
+}
+
+@media (pointer: coarse) {
+  .createBtn,
+  .restoreBtn,
+  .retryBtn,
+  .confirmDangerBtn,
+  .confirmCancelBtn,
+  .fileRow {
+    min-height: 44px;
+  }
+
+  .moreBtn,
+  .iconBtn {
+    min-width: 44px;
+    min-height: 44px;
   }
 }

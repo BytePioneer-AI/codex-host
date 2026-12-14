@@ -570,3 +570,22 @@
     display: none;
   }
 }
+
+@media (pointer: coarse) {
+  .toolBtn,
+  .rowActionBtn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .rootGroupRow,
+  .repoRow,
+  .dirRow,
+  .fileRow,
+  .confirmDangerBtn,
+  .confirmCancelBtn,
+  .retryBtn,
+  .addRepoBtn {
+    min-height: 44px;
+  }
+}

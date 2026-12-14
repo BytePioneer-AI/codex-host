@@ -46,7 +46,14 @@ import {
 } from "./git-diff-render-helpers.tsx";
 import { GitDiffOverviewRuler } from "./GitDiffOverviewRuler.tsx";
 import { GitTriCheckbox } from "./GitTriCheckbox.tsx";
-import { ChevronDownIcon, DoubleChevronRightIcon, StageIcon } from "./git-workbench-icons.tsx";
+import {
+  CheckIcon,
+  ChevronDownIcon,
+  DoubleChevronRightIcon,
+  NextHunkIcon,
+  PrevHunkIcon,
+  StageIcon,
+} from "./git-workbench-icons.tsx";
 import type { TriCheckState } from "./git-tree-model.ts";
 import type { GitDiffCommentPayload, GitDiffViewLabels } from "./git-types.ts";
 import css from "./GitDiffView.module.css";
@@ -207,13 +214,17 @@ export function GitSplitDiffPane({
     leftTop: 0,
     rightTop: 0,
     viewportHeight: 400,
+    gutterHeight: 400,
     rightScrollHeight: 400,
   });
   const [extents, setExtents] = useState<readonly FragmentExtent[]>([]);
   const [docEnds, setDocEnds] = useState<{ a: number; b: number }>({ a: 400, b: 400 });
+  const [pendingRevertHunk, setPendingRevertHunk] = useState<number | null>(null);
 
   const leftPaneRef = useRef<HTMLDivElement | null>(null);
   const rightPaneRef = useRef<HTMLDivElement | null>(null);
+  const leftInnerRef = useRef<HTMLDivElement | null>(null);
+  const rightInnerRef = useRef<HTMLDivElement | null>(null);
   const dividerRef = useRef<HTMLDivElement | null>(null);
   const extentsRef = useRef<readonly FragmentExtent[]>([]);
   const docEndsRef = useRef<{ a: number; b: number }>({ a: 400, b: 400 });
@@ -298,6 +309,7 @@ export function GitSplitDiffPane({
 
     const endA = leftEl.scrollHeight;
     const endB = rightEl.scrollHeight;
+    const gutterHeight = Math.max(1, dividerRef.current?.clientHeight ?? rightEl.clientHeight);
     extentsRef.current = measured;
     docEndsRef.current = { a: endA, b: endB };
     setExtents(measured);
@@ -306,6 +318,7 @@ export function GitSplitDiffPane({
       leftTop: leftEl.scrollTop,
       rightTop: rightEl.scrollTop,
       viewportHeight: Math.max(1, rightEl.clientHeight),
+      gutterHeight,
       rightScrollHeight: Math.max(1, rightEl.scrollHeight),
     });
   }, [model, activeFolds]);
@@ -317,12 +330,48 @@ export function GitSplitDiffPane({
   useEffect(() => {
     const leftEl = leftPaneRef.current;
     const rightEl = rightPaneRef.current;
+    const dividerEl = dividerRef.current;
+    const leftInnerEl = leftInnerRef.current;
+    const rightInnerEl = rightInnerRef.current;
     if (!leftEl || !rightEl || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(() => measureGeometry());
     ro.observe(leftEl);
     ro.observe(rightEl);
+    if (dividerEl) ro.observe(dividerEl);
+    if (leftInnerEl) ro.observe(leftInnerEl);
+    if (rightInnerEl) ro.observe(rightInnerEl);
     return () => ro.disconnect();
   }, [measureGeometry]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void document.fonts?.ready?.then(() => {
+      if (!cancelled) measureGeometry();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [measureGeometry]);
+
+  useEffect(() => {
+    setPendingRevertHunk(null);
+  }, [path, model, canRevertHunks]);
+
+  useEffect(() => {
+    if (pendingRevertHunk === null) return;
+    const timer = window.setTimeout(() => setPendingRevertHunk(null), 5000);
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setPendingRevertHunk(null);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [pendingRevertHunk]);
 
   const scheduleScrollSyncState = useCallback(() => {
     if (rafRef.current !== null) return;
@@ -331,10 +380,12 @@ export function GitSplitDiffPane({
       const leftEl = leftPaneRef.current;
       const rightEl = rightPaneRef.current;
       if (!leftEl || !rightEl) return;
+      const gutterHeight = Math.max(1, dividerRef.current?.clientHeight ?? rightEl.clientHeight);
       setScrollState({
         leftTop: leftEl.scrollTop,
         rightTop: rightEl.scrollTop,
         viewportHeight: Math.max(1, rightEl.clientHeight),
+        gutterHeight,
         rightScrollHeight: Math.max(1, rightEl.scrollHeight),
       });
     });
@@ -422,12 +473,20 @@ export function GitSplitDiffPane({
           `[data-line-idx="${Math.max(0, Math.min(model.newLines.length - 1, line2))}"]`,
         );
         if (rTarget) {
-          const nextRight = Math.max(0, rTarget.offsetTop - rightEl.clientHeight / 3);
+          const maxRight = Math.max(0, rightEl.scrollHeight - rightEl.clientHeight);
+          const nextRight = Math.min(
+            maxRight,
+            Math.max(0, rTarget.offsetTop - rightEl.clientHeight / 3),
+          );
           echoRef.current.b = nextRight;
           rightEl.scrollTop = nextRight;
         }
         if (lTarget) {
-          const nextLeft = Math.max(0, lTarget.offsetTop - leftEl.clientHeight / 3);
+          const maxLeft = Math.max(0, leftEl.scrollHeight - leftEl.clientHeight);
+          const nextLeft = Math.min(
+            maxLeft,
+            Math.max(0, lTarget.offsetTop - leftEl.clientHeight / 3),
+          );
           echoRef.current.a = nextLeft;
           leftEl.scrollTop = nextLeft;
         }
@@ -548,7 +607,7 @@ export function GitSplitDiffPane({
           data-diff-pane="left"
           onScroll={() => handlePaneScroll("a")}
         >
-          <div className={css.codePaneInner}>
+          <div ref={leftInnerRef} className={css.codePaneInner}>
             {leftItems.map((item) => {
               if (item.kind === "fold") {
                 const { slice } = item;
@@ -569,7 +628,8 @@ export function GitSplitDiffPane({
                         title={labels.expandDown(FOLD_EXPAND_STEP)}
                         onClick={() => onExpandFold(slice.fold, "down")}
                       >
-                        ↓ +{FOLD_EXPAND_STEP}
+                        <NextHunkIcon size={11} />
+                        <span>+{FOLD_EXPAND_STEP}</span>
                       </button>
                     )}
                     {slice.canExpandUp && (
@@ -579,7 +639,8 @@ export function GitSplitDiffPane({
                         title={labels.expandUp(FOLD_EXPAND_STEP)}
                         onClick={() => onExpandFold(slice.fold, "up")}
                       >
-                        ↑ +{FOLD_EXPAND_STEP}
+                        <PrevHunkIcon size={11} />
+                        <span>+{FOLD_EXPAND_STEP}</span>
                       </button>
                     )}
                     <span
@@ -689,8 +750,8 @@ export function GitSplitDiffPane({
           <svg
             className={css.ribbonSvg}
             width={RIBBON_WIDTH}
-            height={scrollState.viewportHeight}
-            viewBox={`0 0 ${RIBBON_WIDTH} ${scrollState.viewportHeight}`}
+            height={scrollState.gutterHeight}
+            viewBox={`0 0 ${RIBBON_WIDTH} ${scrollState.gutterHeight}`}
             preserveAspectRatio="none"
             aria-hidden="true"
           >
@@ -701,7 +762,7 @@ export function GitSplitDiffPane({
               const a1 = ext.a1 - scrollState.leftTop;
               const b0 = ext.b0 - scrollState.rightTop;
               const b1 = ext.b1 - scrollState.rightTop;
-              if (Math.max(a1, b1) < -40 || Math.min(a0, b0) > scrollState.viewportHeight + 40) {
+              if (Math.max(a1, b1) < -40 || Math.min(a0, b0) > scrollState.gutterHeight + 40) {
                 return null;
               }
               const isMoved = hunk.movedInId !== undefined || hunk.movedOutId !== undefined;
@@ -727,25 +788,69 @@ export function GitSplitDiffPane({
               const a0 = ext.a0 - scrollState.leftTop;
               const b0 = ext.b0 - scrollState.rightTop;
               const anchorY = hunk.startLine1 < hunk.endLine1 ? a0 : b0;
-              if (anchorY < -14 || anchorY > scrollState.viewportHeight - 6) return null;
+              if (anchorY < -14 || anchorY > scrollState.gutterHeight - 6) return null;
+              const isConfirming = pendingRevertHunk === hunk.index;
 
               return (
-                <Tooltip key={`rev-${hunk.index}`} label={labels.revertHunk} side="top" portal>
+                <Tooltip
+                  key={`rev-${hunk.index}`}
+                  label={isConfirming ? labels.revertHunkConfirm : labels.revertHunk}
+                  side="top"
+                  portal
+                >
                   <button
                     type="button"
-                    className={css.revertArrowBtn}
+                    className={
+                      isConfirming
+                        ? `${css.revertArrowBtn} ${css.revertArrowBtnConfirm}`
+                        : css.revertArrowBtn
+                    }
                     style={{ top: `${Math.max(1, anchorY + 1)}px` }}
                     disabled={busy}
-                    aria-label={labels.revertHunk}
+                    aria-label={isConfirming ? labels.revertHunkConfirm : labels.revertHunk}
+                    data-confirming={isConfirming ? "true" : undefined}
                     data-hunk-revert={hunk.index}
-                    onClick={() => onRevertHunk(hunk.index)}
+                    onClick={() => {
+                      if (pendingRevertHunk === hunk.index) {
+                        setPendingRevertHunk(null);
+                        onRevertHunk(hunk.index);
+                      } else {
+                        setPendingRevertHunk(hunk.index);
+                      }
+                    }}
                   >
-                    <DoubleChevronRightIcon size={12} />
+                    {isConfirming ? <CheckIcon size={12} /> : <DoubleChevronRightIcon size={12} />}
                   </button>
                 </Tooltip>
               );
             })}
         </div>
+
+        {/* Non-blocking inline revert confirmation pill */}
+        {canRevertHunks && onRevertHunk && pendingRevertHunk !== null && (
+          <div className={css.revertConfirmPill} role="alert">
+            <span className={css.revertConfirmText}>{labels.revertHunkConfirm}</span>
+            <button
+              type="button"
+              className={css.revertConfirmActionBtn}
+              disabled={busy}
+              onClick={() => {
+                const idx = pendingRevertHunk;
+                setPendingRevertHunk(null);
+                onRevertHunk(idx);
+              }}
+            >
+              {labels.confirmRevertHunk}
+            </button>
+            <button
+              type="button"
+              className={css.revertConfirmCancelBtn}
+              onClick={() => setPendingRevertHunk(null)}
+            >
+              {labels.cancel}
+            </button>
+          </div>
+        )}
 
         {/* RIGHT PANE (Working Tree / New) */}
         <div
@@ -754,7 +859,7 @@ export function GitSplitDiffPane({
           data-diff-pane="right"
           onScroll={() => handlePaneScroll("b")}
         >
-          <div className={css.codePaneInner}>
+          <div ref={rightInnerRef} className={css.codePaneInner}>
             {rightItems.map((item) => {
               if (item.kind === "fold") {
                 const { slice } = item;
@@ -775,7 +880,8 @@ export function GitSplitDiffPane({
                         title={labels.expandDown(FOLD_EXPAND_STEP)}
                         onClick={() => onExpandFold(slice.fold, "down")}
                       >
-                        ↓ +{FOLD_EXPAND_STEP}
+                        <NextHunkIcon size={11} />
+                        <span>+{FOLD_EXPAND_STEP}</span>
                       </button>
                     )}
                     {slice.canExpandUp && (
@@ -785,7 +891,8 @@ export function GitSplitDiffPane({
                         title={labels.expandUp(FOLD_EXPAND_STEP)}
                         onClick={() => onExpandFold(slice.fold, "up")}
                       >
-                        ↑ +{FOLD_EXPAND_STEP}
+                        <PrevHunkIcon size={11} />
+                        <span>+{FOLD_EXPAND_STEP}</span>
                       </button>
                     )}
                     <span

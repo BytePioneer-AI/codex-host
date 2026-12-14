@@ -22,16 +22,21 @@ function mapDiffLabels(labels?: Partial<GitDiffViewLabels>): Partial<RichDiffLab
     ...(labels.back ? { back: labels.back } : {}),
     ...(labels.unified ? { unified: labels.unified } : {}),
     ...(labels.split ? { split: labels.split } : {}),
+    ...(labels.viewModeAria ? { viewModeAria: labels.viewModeAria } : {}),
     ...(labels.loading ? { loading: labels.loading } : {}),
     ...(labels.empty ? { emptyTitle: labels.empty } : {}),
+    ...(labels.emptyDescription ? { emptyDescription: labels.emptyDescription } : {}),
+    ...(labels.errorTitle ? { errorTitle: labels.errorTitle } : {}),
+    ...(labels.binaryTitle ? { binaryTitle: labels.binaryTitle } : {}),
     ...(labels.binaryFile ? { binaryDescription: labels.binaryFile } : {}),
     ...(labels.tooLargeTitle
-      ? { tooLargeTitle: labels.tooLargeTitle.replace(/\s*\(\{lines\}[^)]*\)/u, "") }
+      ? { tooLargeTitle: labels.tooLargeTitle.replace(/\s*[（(][^）)]*\{lines\}[^）)]*[）)]/u, "") }
       : {}),
     ...(labels.tooLargeDescription
       ? { tooLargeDescription: () => labels.tooLargeDescription! }
       : {}),
     ...(labels.forceLoad ? { forceLoad: labels.forceLoad } : {}),
+    ...(labels.noChanges ? { noChanges: labels.noChanges } : {}),
     ...(labels.addComment ? { addCommentAria: labels.addComment } : {}),
     ...(labels.commentRangeHint ? { commentRangeHint: labels.commentRangeHint } : {}),
     ...(labels.commentPlaceholder ? { commentPlaceholder: labels.commentPlaceholder } : {}),
@@ -63,6 +68,8 @@ function mapDiffLabels(labels?: Partial<GitDiffViewLabels>): Partial<RichDiffLab
     ...(labels.expandUp ? { expandUp: labels.expandUp } : {}),
     ...(labels.expandDown ? { expandDown: labels.expandDown } : {}),
     ...(labels.revertHunk ? { revertHunk: labels.revertHunk } : {}),
+    ...(labels.confirmRevertHunk ? { confirmRevertHunk: labels.confirmRevertHunk } : {}),
+    ...(labels.revertHunkConfirm ? { revertHunkConfirm: labels.revertHunkConfirm } : {}),
     ...(labels.stageHunk ? { stageHunk: labels.stageHunk } : {}),
     ...(labels.unstageHunk ? { unstageHunk: labels.unstageHunk } : {}),
     ...(labels.stageFile ? { stageFile: labels.stageFile } : {}),
@@ -80,6 +87,8 @@ function mapGraphLabels(
   return {
     ...(labels.loading ? { loading: labels.loading } : {}),
     ...(labels.empty ? { emptyTitle: labels.empty } : {}),
+    ...(labels.emptyDescription ? { emptyDescription: labels.emptyDescription } : {}),
+    ...(labels.errorTitle ? { errorTitle: labels.errorTitle } : {}),
     ...(labels.loadMore ? { loadMore: labels.loadMore } : {}),
     ...(labels.loadingMore ? { loadingMore: labels.loadingMore } : {}),
     ...(labels.loadingFiles ? { loadingFiles: labels.loadingFiles } : {}),

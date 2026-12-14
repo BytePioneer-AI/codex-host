@@ -1,10 +1,19 @@
+.toolbarHost {
+  flex: 0 0 auto;
+  width: 100%;
+  min-width: 0;
+  container-type: inline-size;
+}
+
 .root {
   display: flex;
   flex: 0 0 auto;
-  flex-wrap: nowrap;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 4px 6px;
   align-items: center;
   justify-content: space-between;
+  box-sizing: border-box;
+  width: 100%;
   min-height: 34px;
   padding: 3px 10px;
   background: var(--dsw-alias-bg-base);
@@ -13,7 +22,8 @@
 
 .leftGroup {
   display: flex;
-  flex-wrap: nowrap;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
   gap: 4px;
   align-items: center;
   min-width: 0;
@@ -133,6 +143,21 @@
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
 }
 
+@container (max-width: 640px) {
+  .root {
+    padding: 5px 8px;
+    gap: 4px;
+  }
+
+  .sep {
+    display: none;
+  }
+
+  .toolbarSelect {
+    max-width: 116px;
+  }
+}
+
 @media (max-width: 820px) {
   .root {
     flex-wrap: wrap;
@@ -160,5 +185,18 @@
   .iconBtn {
     min-width: 30px;
     min-height: 30px;
+  }
+}
+
+@media (pointer: coarse) {
+  .backBtn,
+  .toolbarSelect button,
+  .movedBadge {
+    min-height: 44px;
+  }
+
+  .iconBtn {
+    min-width: 44px;
+    min-height: 44px;
   }
 }

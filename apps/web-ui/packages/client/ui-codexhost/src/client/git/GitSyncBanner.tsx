@@ -4,7 +4,7 @@
  * in-progress operations, branch divergence, or unpushed / unpublished commits.
  * Renders `null` (zero height) when everything is in sync.
  */
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-locale/client";
 import type { GitBusyAction } from "./git-store.ts";
 import {
@@ -62,6 +62,7 @@ function inProgressSummaryLabel(
 export interface GitSyncBannerProps {
   readonly status: WebGitStatusResult | undefined;
   readonly busyAction: GitBusyAction | undefined;
+  readonly sessionKey?: string;
   readonly t: TranslateNS<"codexhostGit">;
   readonly onPull: () => void;
   readonly onPush: () => void;
@@ -73,6 +74,7 @@ export interface GitSyncBannerProps {
 export function GitSyncBanner({
   status,
   busyAction,
+  sessionKey,
   t,
   onPull,
   onPush,
@@ -81,6 +83,12 @@ export function GitSyncBanner({
   onHandOffDiverged,
 }: GitSyncBannerProps): ReactNode {
   const kind = resolveSyncBannerKind(status);
+  const [confirmingAbort, setConfirmingAbort] = useState(false);
+
+  useEffect(() => {
+    setConfirmingAbort(false);
+  }, [sessionKey, status?.repoRoot, status?.inProgressOperation, kind]);
+
   if (!kind || !status) return null;
 
   const canWrite = status.canWrite;
@@ -110,18 +118,45 @@ export function GitSyncBanner({
             <SparkleIcon size={12} />
             <span>{t("sync.handOffConflict")}</span>
           </button>
-          {op !== undefined && onAbortOperation && (
+          {op !== undefined && onAbortOperation && !confirmingAbort && (
             <button
               type="button"
               className={css.actionBtn}
               disabled={!canWrite || isBusy}
-              onClick={onAbortOperation}
+              onClick={() => setConfirmingAbort(true)}
             >
               <DiscardIcon size={12} />
               <span>{abortActionLabel(op, t)}</span>
             </button>
           )}
         </div>
+        {confirmingAbort && op !== undefined && onAbortOperation && (
+          <div className={css.confirmBar} role="alert">
+            <span className={css.confirmText}>
+              {t("sync.abortConfirm", { action: abortActionLabel(op, t) })}
+            </span>
+            <div className={css.confirmActions}>
+              <button
+                type="button"
+                className={css.confirmDangerBtn}
+                disabled={!canWrite || isBusy}
+                onClick={() => {
+                  setConfirmingAbort(false);
+                  onAbortOperation();
+                }}
+              >
+                {t("sync.confirmAbort")}
+              </button>
+              <button
+                type="button"
+                className={css.confirmCancelBtn}
+                onClick={() => setConfirmingAbort(false)}
+              >
+                {t("group.cancel")}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     );
   }

@@ -88,6 +88,7 @@ import {
   type RemoteSessionCall,
 } from "./remote-session-delivery.ts";
 import { relatedThreadRequestOf } from "./related-threads-request.ts";
+import { WORKSPACE_FILE_WRITE_METHOD } from "./workspace-file-write.ts";
 import { requestOf } from "./store.ts";
 import {
   RpcError,
@@ -4295,6 +4296,7 @@ export class RemoteSessions {
       if (
         method === "fileReferences/list" ||
         method === DROPPED_FOLDER_RESOLVE_METHOD ||
+        method === WORKSPACE_FILE_WRITE_METHOD ||
         method.startsWith("codexhost/git/")
       )
         return next();

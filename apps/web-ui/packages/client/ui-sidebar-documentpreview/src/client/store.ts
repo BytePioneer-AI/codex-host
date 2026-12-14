@@ -110,6 +110,7 @@ type TextActions = {
   rendererFailed: (draft: TextState, tabId: TabId, revision: number) => void;
   complete: (draft: TextState, tabId: TabId, file: DocumentFileBytes) => void;
   page: (draft: TextState, tabId: TabId, page: WorkspaceFileText) => void;
+  saved: (draft: TextState, tabId: TabId, text: string, version: string) => void;
   failed: (draft: TextState, tabId: TabId, failure: RemoteFailure) => void;
   reset: (draft: TextState, tabId: TabId) => void;
   scrolled: (draft: TextState, tabId: TabId, scrollTop: number) => void;
@@ -204,6 +205,33 @@ export function createTextStore(): EngineStoreHandle<TextState, TextActions> {
         state.eof = page.eof;
         state.loading = false;
         state.failure = undefined;
+      },
+      /**
+       * Commit inline-edited text into the tab bucket so preview renders the
+       * newly saved content immediately without flagging a stale-version banner.
+       */
+      saved: (d, tabId: TabId, text: string, version: string) => {
+        const state = bucket(d, tabId);
+        state.version = version;
+        state.observedVersion = version;
+        state.resourcesDirty = false;
+        state.loading = false;
+        state.failure = undefined;
+        if (state.mode === "bytes-complete" && state.complete !== undefined) {
+          const encoded = new TextEncoder().encode(text);
+          state.complete = {
+            ...state.complete,
+            version,
+            bytes: encoded.byteLength,
+            data: encoded,
+            eof: true,
+          };
+          state.eof = true;
+          return;
+        }
+        const lines = text.length === 0 ? 0 : text.split("\n").length;
+        state.pages = { 1: { text, lines } };
+        state.eof = true;
       },
       /**
        * Record why a page read failed; the pages already held stay.

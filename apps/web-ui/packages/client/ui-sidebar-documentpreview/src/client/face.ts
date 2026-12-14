@@ -105,6 +105,8 @@ export interface TextInjected {
     observedVersion?: string,
     reload?: boolean,
   ) => void;
+  /** Synchronize the face's tracked file version after an inline save. */
+  readonly syncSavedVersion: (tabId: TabId, signal: AbortSignal, version: string) => void;
 }
 
 /**
@@ -281,6 +283,11 @@ export function textFace(
       },
       reloadAll: (tabId, file, signal, observedVersion) => {
         restart(tabId, file, signal, observedVersion, "bytes-complete");
+      },
+      syncSavedVersion: (tabId, signal, version) => {
+        if (signal.aborted) return;
+        const reads = readsOf(tabId, signal);
+        reads.version = version;
       },
     };
   };

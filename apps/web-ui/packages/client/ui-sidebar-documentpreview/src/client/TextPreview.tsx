@@ -20,6 +20,7 @@ import type {
   PropsRuntime,
   PropsStore,
 } from "@deepseek-ai/dsh-client-ui-slots";
+import type {} from "@deepseek-ai/dsh-client-ui-conversation/client";
 import {
   FileTypeIcon,
   IconNowrapFillRegular,
@@ -29,14 +30,15 @@ import {
   IconWrapFillRegular,
   Menu,
   PathLabel,
+  SelectionActions,
   Tooltip,
   classifyFileType,
+  restoreResponseAnnotationRange,
+  type SelectionAnnotationDraft,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { fileAddressFor, pathPartsOf, relativizeToCwd } from "@deepseek-ai/dsh-util-workspace-path";
+import { pathPartsOf, relativizeToCwd } from "@deepseek-ai/dsh-util-workspace-path";
 import type { TextInjected } from "./face.ts";
-import { PreviewReviewDock } from "./PreviewReviewDock.tsx";
-import { PreviewSelectionToolbar } from "./PreviewSelectionToolbar.tsx";
-import { sharedReviewDockStore } from "./review-dock-store.ts";
+import { deliverPreviewSelection, resolvePreviewSelectionLineRange } from "./preview-selection.ts";
 import {
   emptyFailureRecourse,
   failureLine,
@@ -98,28 +100,6 @@ export type TextPreviewProps = PropsRuntime<"sidebar.right.pane.tab"> &
   InjectFace<TextPreviewInjected> &
   PropsLocale<"sidebarDocumentPreview">;
 
-/** Minimal structural bridge to session-provided composer input actions. */
-interface ComposerInputBridge {
-  captureInsertion(placement?: "end"): {
-    readonly start: number;
-    readonly end: number;
-    readonly draftRev: number;
-  };
-  insertText(
-    text: string,
-    span: { readonly start: number; readonly end: number; readonly draftRev: number },
-  ): boolean;
-  focus?(placement?: "end"): void;
-  submit(): void;
-}
-
-function focusFallbackComposer(): void {
-  const editable = document.querySelector<HTMLElement>(
-    '[data-composer-card] [contenteditable="true"]',
-  );
-  editable?.focus();
-}
-
 /**
  * The text type's body, registered under `sidebar.right.pane.tab` as `text`.
  * @param props - composed slot props.
@@ -143,9 +123,8 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
     addResource,
     setResources,
     openExternal,
+    inputActions,
   } = props;
-  const inputActions = (props as unknown as { readonly inputActions?: ComposerInputBridge })
-    .inputActions;
   const { tab } = useTabInfo();
   const { navigation, signal } = tab;
   const meta = useResource<"file">(tab.contentId);
@@ -204,55 +183,7 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
   const [menuOpen, setMenuOpen] = useState(false);
   const absolutePath = meta.value?.absolutePath ?? current?.complete?.absolutePath;
   const displayPath = absolutePath ?? file.path;
-  const reviewFilePath = useMemo(() => relativizeToCwd(displayPath, cwd), [displayPath, cwd]);
-  const deliverToComposer = useCallback(
-    (payload: string, autoSubmit: boolean): boolean => {
-      if (inputActions === undefined) return false;
-      const span = inputActions.captureInsertion("end");
-      const text = span.start > 0 ? `\n\n${payload}` : payload;
-      const inserted = inputActions.insertText(text, span);
-      if (!inserted) return false;
-      if (autoSubmit) {
-        inputActions.submit();
-      } else if (typeof inputActions.focus === "function") {
-        inputActions.focus("end");
-      } else {
-        focusFallbackComposer();
-      }
-      return true;
-    },
-    [inputActions],
-  );
-  const openReviewLocation = useCallback(
-    (targetPath: string, targetLine?: number) => {
-      tab.actions.openResource(
-        fileAddressFor(file.sessionId, cwd, targetPath),
-        targetLine === undefined ? undefined : { params: { line: targetLine } },
-      );
-    },
-    [tab.actions, file.sessionId, cwd],
-  );
-  const handleAddReviewComment = useCallback(
-    (input: Parameters<typeof sharedReviewDockStore.addComment>[1]) => {
-      sharedReviewDockStore.addComment(file.sessionId, input);
-    },
-    [file.sessionId],
-  );
-  const handleFallbackQuoteAsk = useCallback(
-    (prompt: string) => {
-      deliverToComposer(prompt, false);
-    },
-    [deliverToComposer],
-  );
-  const reviewDock = (
-    <PreviewReviewDock
-      sessionId={file.sessionId}
-      onOpenLocation={openReviewLocation}
-      onInsertAll={(payload) => deliverToComposer(payload, false)}
-      onSendAll={(payload) => deliverToComposer(payload, true)}
-      t={t}
-    />
-  );
+  const previewFilePath = useMemo(() => relativizeToCwd(displayPath, cwd), [displayPath, cwd]);
   const [openError, setOpenError] = useState<string>();
   const isRemoteSession = file.sessionId.startsWith("web-remote:");
   const pathLabel = (
@@ -495,6 +426,50 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
     tab.id,
   ]);
 
+  const fullText = content?.kind === "text" ? content.text : undefined;
+  const selectionEnabled = mode === "text-pages" && content?.kind === "text";
+  const selectionLabels = useMemo(
+    () => ({
+      addToChat: t("selection.addToChat"),
+      comment: t("selection.comment"),
+      placeholder: t("selection.commentPlaceholder"),
+      submit: t("selection.commentSubmit"),
+      cancel: t("selection.commentCancel"),
+      unavailable: t("selection.commentUnavailable"),
+    }),
+    [t],
+  );
+  const handleSelectionAdd = useCallback(
+    (draft: SelectionAnnotationDraft, host: Element): boolean => {
+      let range: Range | undefined;
+      if (draft.anchor !== undefined) {
+        range = restoreResponseAnnotationRange(host, draft.anchor, draft.text);
+      }
+      if (range === undefined && typeof window !== "undefined") {
+        const live = window.getSelection();
+        if (live !== null && live.rangeCount > 0 && !live.isCollapsed) {
+          const candidate = live.getRangeAt(0);
+          if (host.contains(candidate.startContainer) && host.contains(candidate.endContainer)) {
+            range = candidate;
+          }
+        }
+      }
+      const lineRange = resolvePreviewSelectionLineRange(
+        host instanceof HTMLElement ? host : bodyRef.current,
+        range,
+        draft.text,
+        fullText,
+      );
+      return deliverPreviewSelection({
+        draft,
+        filePath: previewFilePath,
+        range: lineRange,
+        inputActions,
+      });
+    },
+    [previewFilePath, fullText, inputActions],
+  );
+
   if (change !== undefined && change.diffs.length > 0 && fileViewMode === "changes") {
     return (
       <div
@@ -508,7 +483,6 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
           {renderSlot("sidebar.right.tab.document.actions", fileOwner)}
         </div>
         <FileChangeDiffView change={change} t={t} />
-        {reviewDock}
       </div>
     );
   }
@@ -737,6 +711,7 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
         ref={bindBody}
         className={clsx(css.body, state.wrap && css.wrap)}
         data-textpreview-body
+        data-selection-answer={selectionEnabled ? "preview-document" : undefined}
         data-textpreview-wrap={state.wrap ? "" : undefined}
         onScrollCapture={(event) => {
           const body = scrollportRef.current;
@@ -847,16 +822,14 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
             </button>
           )}
       </div>
-      <PreviewSelectionToolbar
-        containerRef={bodyRef}
-        filePath={reviewFilePath}
-        fullText={content?.kind === "text" ? content.text : undefined}
-        enabled={mode === "text-pages" && content?.kind === "text"}
-        onFallbackQuoteAsk={handleFallbackQuoteAsk}
-        onAddReviewComment={handleAddReviewComment}
-        t={t}
-      />
-      {reviewDock}
+      {selectionEnabled && (
+        <SelectionActions
+          key={`${tab.id}:${selected.id}`}
+          labels={selectionLabels}
+          onAdd={handleSelectionAdd}
+          container={bodyRef}
+        />
+      )}
     </div>
   );
 }

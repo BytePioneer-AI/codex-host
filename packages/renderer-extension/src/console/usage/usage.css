@@ -182,6 +182,7 @@
   z-index: 20;
   display: grid;
   gap: 6px;
+  box-sizing: border-box;
   width: min(360px, calc(100vw - 32px));
   padding: 8px;
   background: var(--settings-panel);

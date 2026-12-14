@@ -5,6 +5,7 @@ import { basename } from "node:path";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { REMOTE_PEER_HOST_ID_PREFIX } from "@codexhost/shared-contracts";
 import { peerOutboundFetch } from "./peer-outbound-proxy.ts";
+import { isDesktopSshHost } from "./desktop-ssh-files.ts";
 import type { PeerHostClient } from "./peer-host-client.ts";
 import {
   MAX_PEER_SEARCH_QUERY_LENGTH,
@@ -30,6 +31,7 @@ export interface RemoteWorkspaceFileSessionResolver {
     readonly hostId?: string;
   };
   peerClient(hostId: string): PeerWorkspaceFileEndpoint | undefined;
+  fileEndpoint?(hostId: string, threadId: string): Promise<PeerWorkspaceFileEndpoint | undefined>;
 }
 
 export interface RemotePeerWorkspaceFilesOptions {
@@ -375,10 +377,10 @@ export class RemotePeerWorkspaceFiles {
    * Resolve a session/scope ID to either local handling, an active capable Peer, or a hard rejection.
    * Never falls back to local Hub paths for any remote-prefixed identity and never creates a remote Thread.
    */
-  resolveTarget(
+  async resolveTarget(
     sessionId: unknown,
     options: { requireOfficePreview?: boolean } = {},
-  ): ResolvedRemoteWorkspaceTarget {
+  ): Promise<ResolvedRemoteWorkspaceTarget> {
     if (!isRemoteWorkspaceScopeId(sessionId)) return { kind: "local" };
 
     if (sessionId.startsWith(REMOTE_CONTROL_PREFIX)) {
@@ -431,7 +433,8 @@ export class RemotePeerWorkspaceFiles {
       };
     }
 
-    if (!identity.hostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX)) {
+    const ssh = isDesktopSshHost(identity.hostId) && this.resolver.fileEndpoint !== undefined;
+    if (!identity.hostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX) && !ssh) {
       return {
         kind: "error",
         code: "remote/workspace-files-unsupported",
@@ -441,7 +444,11 @@ export class RemotePeerWorkspaceFiles {
       };
     }
 
-    const peer = this.resolver.peerClient(identity.hostId);
+    const peer = ssh
+      ? await this.resolver
+          .fileEndpoint?.(identity.hostId, identity.threadId)
+          .catch(() => undefined)
+      : this.resolver.peerClient(identity.hostId);
     if (!peer) {
       return {
         kind: "error",
@@ -511,7 +518,7 @@ export class RemotePeerWorkspaceFiles {
     if (query.length > MAX_PEER_SEARCH_QUERY_LENGTH || /[\u0000-\u001f\u007f]/u.test(query)) {
       throw new RpcError("gateway/bad-request", "Invalid file search query.");
     }
-    const resolved = this.resolveTarget(sessionId);
+    const resolved = await this.resolveTarget(sessionId);
     if (resolved.kind === "local") {
       throw new RpcError("gateway/lookup-not-found", "This session has no remote workspace.");
     }
@@ -672,7 +679,7 @@ export class RemotePeerWorkspaceFiles {
       typeof parsed.rpcId === "string" && parsed.rpcId.length > 0
         ? parsed.rpcId
         : "invalid-request";
-    const resolved = this.resolveTarget(scopeId, {
+    const resolved = await this.resolveTarget(scopeId, {
       requireOfficePreview: method === "officeToPdf/render",
     });
     if (resolved.kind === "local") return false;
@@ -901,7 +908,7 @@ export class RemotePeerWorkspaceFiles {
   ): Promise<boolean> {
     if (!isRemoteWorkspaceScopeId(sessionId)) return false;
 
-    const resolved = this.resolveTarget(sessionId);
+    const resolved = await this.resolveTarget(sessionId);
     if (resolved.kind === "local") return false;
     if (resolved.kind === "error") {
       writePlainError(response, resolved.httpStatus, resolved.message);
@@ -995,7 +1002,7 @@ export class RemotePeerWorkspaceFiles {
 
     const isHead = request.method === "HEAD";
     const path = grant ? grant.path : (url.searchParams.get("path") ?? "");
-    const resolved = this.resolveTarget(sessionId);
+    const resolved = await this.resolveTarget(sessionId);
     if (resolved.kind === "local") return false;
     if (resolved.kind === "error") {
       writePlainError(response, resolved.httpStatus, resolved.message, isHead);

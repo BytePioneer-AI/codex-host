@@ -1538,6 +1538,10 @@ export function apply(ctx: ClientContext): void {
     return { sessionId, title: reference.title };
   };
   ctx.provide("chatLinks", {
+    saveAs: async (sessionId, filePath) => {
+      const manager = downloads.peek() ?? (await downloads.load());
+      manager?.start({ sessionId, filePath, saveAs: true });
+    },
     describe: (href) => {
       const target = localTarget(href);
       if (target === undefined) return;

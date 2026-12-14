@@ -4646,11 +4646,14 @@ export class RemoteSessions {
         hasMore: localHasMore,
       };
     }
+    const minRemoteQuota = Math.min(remoteMatches.length, Math.floor(limit / 2));
+    const maxLocalQuota = limit - minRemoteQuota;
     const localMessageCount = localItems.filter((item) => item.matchKind === "message").length;
     const localQuota = Math.min(
       localItems.length,
+      maxLocalQuota,
       Math.max(
-        Math.min(localMessageCount, limit),
+        Math.min(localMessageCount, maxLocalQuota),
         Math.floor(limit / 2),
         limit - remoteMatches.length,
       ),

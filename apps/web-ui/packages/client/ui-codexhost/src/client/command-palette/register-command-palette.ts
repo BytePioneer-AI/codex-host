@@ -318,29 +318,43 @@ export function registerCommandPalette(
       signal: AbortSignal,
     ): Promise<readonly WorkspaceFileCandidate[]> => {
       const remoteFiles = fileReferencesApi ?? scope.remote?.fileReferences;
-      if (remoteFiles === undefined) return [];
+      if (remoteFiles === undefined) {
+        throw new Error("Workspace file search is unavailable");
+      }
       const result = await remoteFiles.list(sessionId, query, signal);
-      if (!result.ok) return [];
+      if (!result.ok) {
+        throw new Error("Workspace file search failed");
+      }
       return result.value;
     };
 
-    const openSession = (sessionId: SessionId, archivedHint = false): void => {
+    const openSession = (
+      sessionId: SessionId,
+      archivedHint = false,
+      onNavigated?: () => void,
+    ): void => {
       const archived =
         archivedHint || scope.workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId);
       if (archived) {
+        const navigation = scope.layout.beginNavigation();
         void scope.uiWorkspace
           .unarchiveSession(sessionId)
           .then(() => {
-            scope.layout.selectPanel(null);
+            if (navigation.aborted) return;
+            scope.layout.selectPanel(null, navigation);
             scope.uiWorkspace.openSession(sessionId);
+            onNavigated?.();
           })
           .catch((error: unknown) => {
-            console.warn("global-search: unarchive session failed:", error);
+            if (navigation.aborted) return;
+            const message = error instanceof Error ? error.message : String(error);
+            controller.showNotice(t("toast.unarchiveFailed", { message }));
           });
         return;
       }
       scope.layout.selectPanel(null);
       scope.uiWorkspace.openSession(sessionId);
+      onNavigated?.();
     };
 
     const openWorkspaceFile = (

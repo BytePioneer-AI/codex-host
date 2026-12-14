@@ -1,5 +1,6 @@
 /** Lazy shell.overlay wrapper that loads CommandPaletteModal only when opened. */
 import { Suspense, lazy, useCallback, useSyncExternalStore } from "react";
+import { IconWarningOutlineRegular, Toast } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type { CommandPaletteFace } from "./CommandPaletteModal.tsx";
 
@@ -28,27 +29,42 @@ export function LazyCommandPalette({
     useCallback((listener) => controller.state.subscribe(listener), [controller]),
     useCallback(() => controller.state.getSnapshot(), [controller]),
   );
-  if (!open) return null;
+  const notice = useSyncExternalStore(
+    useCallback((listener) => controller.notice.subscribe(listener), [controller]),
+    useCallback(() => controller.notice.getSnapshot(), [controller]),
+  );
   return (
-    <Suspense fallback={null}>
-      <CommandPaletteModal
-        open={open}
-        initialScope={initialScope}
-        openSeq={openSeq}
-        controller={controller}
-        sessionsList={sessionsList}
-        workspacesList={workspacesList}
-        settingsEntries={settingsEntries}
-        searchMessages={searchMessages}
-        searchWorkspaceFiles={searchWorkspaceFiles}
-        openSession={openSession}
-        openWorkspaceFile={openWorkspaceFile}
-        startSessionInWorkspace={startSessionInWorkspace}
-        openSettingsSection={openSettingsSection}
-        openMainPanel={openMainPanel}
-        openRightSidebarTab={openRightSidebarTab}
-        t={t}
-      />
-    </Suspense>
+    <>
+      {open && (
+        <Suspense fallback={null}>
+          <CommandPaletteModal
+            open={open}
+            initialScope={initialScope}
+            openSeq={openSeq}
+            controller={controller}
+            sessionsList={sessionsList}
+            workspacesList={workspacesList}
+            settingsEntries={settingsEntries}
+            searchMessages={searchMessages}
+            searchWorkspaceFiles={searchWorkspaceFiles}
+            openSession={openSession}
+            openWorkspaceFile={openWorkspaceFile}
+            startSessionInWorkspace={startSessionInWorkspace}
+            openSettingsSection={openSettingsSection}
+            openMainPanel={openMainPanel}
+            openRightSidebarTab={openRightSidebarTab}
+            t={t}
+          />
+        </Suspense>
+      )}
+      {notice !== null && (
+        <Toast
+          key={notice.seq}
+          text={notice.text}
+          icon={<IconWarningOutlineRegular />}
+          onDone={() => controller.clearNotice()}
+        />
+      )}
+    </>
   );
 }

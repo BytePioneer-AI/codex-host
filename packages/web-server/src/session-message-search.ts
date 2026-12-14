@@ -22,7 +22,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { WireEvent } from "./session-log.ts";
 
 export const SEARCH_INDEX_FILENAME = "search-index-v1.sqlite";
-export const SEARCH_INDEX_SCHEMA_VERSION = "1";
+export const SEARCH_INDEX_SCHEMA_VERSION = "2";
 export const MAX_INDEXED_MESSAGE_BYTES = 16 * 1024;
 export const MAX_SEARCH_SNIPPET_CODE_POINTS = 240;
 
@@ -31,6 +31,11 @@ const DEFAULT_SEARCH_LIMIT = 20;
 const SQLITE_CACHE_SIZE_KIB = -8192;
 
 export type IndexedMessageRole = "user" | "assistant";
+
+export interface IndexedSessionMetadata {
+  readonly sessionTitle?: string;
+  readonly archived?: boolean;
+}
 
 export interface IndexedSessionMessage {
   readonly seq: number;
@@ -46,6 +51,9 @@ export interface SessionMessageSearchHit {
   readonly role: IndexedMessageRole;
   readonly messageId?: string;
   readonly matchKind: "message";
+  readonly sessionTitle?: string;
+  readonly archived?: boolean;
+  readonly updatedAt?: number;
 }
 
 export interface SessionMessageSearchResult {
@@ -278,6 +286,8 @@ function createSchema(db: DatabaseSync): void {
     CREATE TABLE IF NOT EXISTS source (
       session_id TEXT PRIMARY KEY,
       content_hash TEXT NOT NULL,
+      session_title TEXT NOT NULL DEFAULT '',
+      archived INTEGER NOT NULL DEFAULT 0,
       updated_at INTEGER NOT NULL,
       message_count INTEGER NOT NULL
     );
@@ -323,11 +333,14 @@ function createSchema(db: DatabaseSync): void {
   ).run(SEARCH_INDEX_SCHEMA_VERSION);
 }
 
-function configurePragmas(db: DatabaseSync): void {
+function configurePragmas(db: DatabaseSync, enableAutoVacuum = false): void {
+  if (enableAutoVacuum) {
+    db.exec("PRAGMA auto_vacuum = INCREMENTAL;");
+  }
   db.exec(`
+    PRAGMA busy_timeout = 3000;
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = NORMAL;
-    PRAGMA busy_timeout = 3000;
     PRAGMA cache_size = ${String(SQLITE_CACHE_SIZE_KIB)};
     PRAGMA temp_store = MEMORY;
     PRAGMA foreign_keys = ON;
@@ -348,7 +361,8 @@ function verifyExistingSchema(db: DatabaseSync): boolean {
     .all() as Array<{ name: string }>;
 
   if (tables.length === 0) {
-    // Brand-new empty file.
+    // Brand-new empty file: set incremental auto_vacuum before creating any tables.
+    db.exec("PRAGMA auto_vacuum = INCREMENTAL;");
     createSchema(db);
     return true;
   }
@@ -363,6 +377,12 @@ function verifyExistingSchema(db: DatabaseSync): boolean {
     !names.has("message_ad") ||
     !names.has("message_au")
   ) {
+    return false;
+  }
+
+  const sourceColumns = db.prepare("PRAGMA table_info(source)").all() as Array<{ name?: string }>;
+  const sourceColNames = new Set(sourceColumns.map((col) => col.name));
+  if (!sourceColNames.has("session_title") || !sourceColNames.has("archived")) {
     return false;
   }
 
@@ -383,6 +403,9 @@ interface QueryCandidateRow {
   readonly role: string;
   readonly body: string;
   readonly created_at: number;
+  readonly session_title: string;
+  readonly archived: number;
+  readonly updated_at: number;
 }
 
 export class SessionMessageSearchIndex {
@@ -392,6 +415,10 @@ export class SessionMessageSearchIndex {
 
   constructor(private readonly dbPath: string) {}
 
+  private get isMemory(): boolean {
+    return this.dbPath === ":memory:";
+  }
+
   private warn(context: string, error: unknown): void {
     this.warnedCount += 1;
     if (this.warnedCount > 10 && this.warnedCount % 25 !== 0) return;
@@ -400,16 +427,14 @@ export class SessionMessageSearchIndex {
   }
 
   private openFresh(): DatabaseSync {
-    mkdirSync(dirname(this.dbPath), { recursive: true });
-    if (!existsSync(this.dbPath)) {
-      const fd = openSync(this.dbPath, fsConstants.O_CREAT | fsConstants.O_RDWR, 0o600);
-      closeSync(fd);
+    if (this.isMemory || !existsSync(this.dbPath)) {
+      return this.recreateDatabase();
     }
     tryChmod0600(this.dbPath);
 
     const db = new DatabaseSync(this.dbPath);
     try {
-      configurePragmas(db);
+      configurePragmas(db, false);
       if (!verifyExistingSchema(db)) {
         db.close();
         tryUnlinkSqliteFiles(this.dbPath);
@@ -425,7 +450,7 @@ export class SessionMessageSearchIndex {
       } catch {
         // Ignore close error during recovery.
       }
-      if (isCorruptionError(error) || existsSync(this.dbPath)) {
+      if (isCorruptionError(error)) {
         this.warn("rebuilding corrupted or incompatible search index", error);
         tryUnlinkSqliteFiles(this.dbPath);
         return this.recreateDatabase();
@@ -435,17 +460,30 @@ export class SessionMessageSearchIndex {
   }
 
   private recreateDatabase(): DatabaseSync {
-    mkdirSync(dirname(this.dbPath), { recursive: true });
-    const fd = openSync(this.dbPath, fsConstants.O_CREAT | fsConstants.O_RDWR, 0o600);
-    closeSync(fd);
-    tryChmod0600(this.dbPath);
+    if (!this.isMemory) {
+      mkdirSync(dirname(this.dbPath), { recursive: true });
+      const fd = openSync(this.dbPath, fsConstants.O_CREAT | fsConstants.O_RDWR, 0o600);
+      closeSync(fd);
+      tryChmod0600(this.dbPath);
+    }
     const db = new DatabaseSync(this.dbPath);
-    configurePragmas(db);
-    createSchema(db);
-    tryChmod0600(this.dbPath);
-    tryChmod0600(`${this.dbPath}-wal`);
-    tryChmod0600(`${this.dbPath}-shm`);
-    return db;
+    try {
+      configurePragmas(db, true);
+      createSchema(db);
+      if (!this.isMemory) {
+        tryChmod0600(this.dbPath);
+        tryChmod0600(`${this.dbPath}-wal`);
+        tryChmod0600(`${this.dbPath}-shm`);
+      }
+      return db;
+    } catch (error) {
+      try {
+        db.close();
+      } catch {
+        // Ignore close error on failed initialization.
+      }
+      throw error;
+    }
   }
 
   private ensureDb(): DatabaseSync | undefined {
@@ -470,7 +508,7 @@ export class SessionMessageSearchIndex {
       }
       this.db = undefined;
     }
-    tryUnlinkSqliteFiles(this.dbPath);
+    if (!this.isMemory) tryUnlinkSqliteFiles(this.dbPath);
     try {
       this.db = this.recreateDatabase();
       return this.db;
@@ -482,12 +520,14 @@ export class SessionMessageSearchIndex {
 
   /**
    * Atomically replace all indexed messages for one session in a single transaction.
-   * Identical content hashes short-circuit without writing. Empty message lists purge prior rows.
+   * Identical content hashes short-circuit message rewrites while keeping metadata fresh.
+   * Empty message lists purge prior rows without eagerly creating an empty database file.
    */
   replaceSession(
     sessionId: string,
     messages: readonly IndexedSessionMessage[],
     updatedAt = Date.now(),
+    metadata: IndexedSessionMetadata = {},
   ): void {
     if (this.closed || sessionId.length === 0) return;
 
@@ -507,6 +547,21 @@ export class SessionMessageSearchIndex {
       })
       .filter((msg) => msg.body.length > 0);
 
+    // Avoid creating a fresh SQLite file when there is nothing to index yet.
+    if (
+      prepared.length === 0 &&
+      this.db === undefined &&
+      !this.isMemory &&
+      !existsSync(this.dbPath)
+    ) {
+      return;
+    }
+
+    const sessionTitle =
+      typeof metadata.sessionTitle === "string" ? metadata.sessionTitle.trim() : "";
+    const archivedFlag = metadata.archived === true ? 1 : 0;
+    const normalizedUpdatedAt = Number.isFinite(updatedAt) ? Math.trunc(updatedAt) : Date.now();
+
     const run = (db: DatabaseSync): void => {
       if (prepared.length === 0) {
         const existing = db.prepare("SELECT 1 FROM source WHERE session_id = ?").get(sessionId);
@@ -524,26 +579,62 @@ export class SessionMessageSearchIndex {
           }
           throw error;
         }
+        try {
+          db.exec("PRAGMA incremental_vacuum(64);");
+        } catch {
+          // Best-effort page reclamation.
+        }
         return;
       }
 
       const contentHash = hashMessages(prepared);
       const existing = db
-        .prepare("SELECT content_hash FROM source WHERE session_id = ?")
-        .get(sessionId) as { content_hash?: string } | undefined;
-      if (existing?.content_hash === contentHash) return;
+        .prepare(
+          "SELECT content_hash, session_title, archived, updated_at FROM source WHERE session_id = ?",
+        )
+        .get(sessionId) as
+        | {
+            content_hash?: string;
+            session_title?: string;
+            archived?: number;
+            updated_at?: number;
+          }
+        | undefined;
+      if (existing?.content_hash === contentHash) {
+        if (
+          existing.session_title !== sessionTitle ||
+          existing.archived !== archivedFlag ||
+          existing.updated_at !== normalizedUpdatedAt
+        ) {
+          db.prepare(
+            `UPDATE source
+             SET session_title = ?, archived = ?, updated_at = ?
+             WHERE session_id = ?`,
+          ).run(sessionTitle, archivedFlag, normalizedUpdatedAt, sessionId);
+        }
+        return;
+      }
 
       db.exec("BEGIN IMMEDIATE");
       try {
         db.prepare("DELETE FROM message WHERE session_id = ?").run(sessionId);
         db.prepare(
-          `INSERT INTO source(session_id, content_hash, updated_at, message_count)
-           VALUES (?, ?, ?, ?)
+          `INSERT INTO source(session_id, content_hash, session_title, archived, updated_at, message_count)
+           VALUES (?, ?, ?, ?, ?, ?)
            ON CONFLICT(session_id) DO UPDATE SET
              content_hash = excluded.content_hash,
+             session_title = excluded.session_title,
+             archived = excluded.archived,
              updated_at = excluded.updated_at,
              message_count = excluded.message_count`,
-        ).run(sessionId, contentHash, Math.trunc(updatedAt), prepared.length);
+        ).run(
+          sessionId,
+          contentHash,
+          sessionTitle,
+          archivedFlag,
+          normalizedUpdatedAt,
+          prepared.length,
+        );
 
         const insertMessage = db.prepare(
           `INSERT INTO message(session_id, message_id, seq, role, body, folded, created_at)
@@ -593,10 +684,54 @@ export class SessionMessageSearchIndex {
     }
   }
 
+  /**
+   * Update persisted display metadata (`sessionTitle`, `archived`, `updatedAt`) for an already
+   * indexed session without re-reading or rewriting message bodies.
+   */
+  updateSessionMetadata(
+    sessionId: string,
+    metadata: IndexedSessionMetadata & { readonly updatedAt?: number },
+  ): void {
+    if (this.closed || sessionId.length === 0) return;
+    if (this.db === undefined && !this.isMemory && !existsSync(this.dbPath)) return;
+
+    const updates: string[] = [];
+    const params: Array<string | number> = [];
+    if (typeof metadata.sessionTitle === "string") {
+      updates.push("session_title = ?");
+      params.push(metadata.sessionTitle.trim());
+    }
+    if (typeof metadata.archived === "boolean") {
+      updates.push("archived = ?");
+      params.push(metadata.archived ? 1 : 0);
+    }
+    if (typeof metadata.updatedAt === "number" && Number.isFinite(metadata.updatedAt)) {
+      updates.push("updated_at = ?");
+      params.push(Math.trunc(metadata.updatedAt));
+    }
+    if (updates.length === 0) return;
+
+    const db = this.ensureDb();
+    if (db === undefined) return;
+    try {
+      db.prepare(`UPDATE source SET ${updates.join(", ")} WHERE session_id = ?`).run(
+        ...params,
+        sessionId,
+      );
+    } catch (error) {
+      if (isCorruptionError(error)) {
+        this.warn("rebuilding after metadata update corruption", error);
+        this.resetForCorruption();
+        return;
+      }
+      this.warn(`metadata update failed for ${sessionId}`, error);
+    }
+  }
+
   /** Hard-delete all indexed messages and metadata for a deleted or ineligible session. */
   deleteSession(sessionId: string): void {
     if (this.closed || sessionId.length === 0) return;
-    if (this.db === undefined && !existsSync(this.dbPath)) return;
+    if (this.db === undefined && !this.isMemory && !existsSync(this.dbPath)) return;
 
     const run = (db: DatabaseSync): void => {
       db.exec("BEGIN IMMEDIATE");
@@ -611,6 +746,11 @@ export class SessionMessageSearchIndex {
           // Ignore rollback error.
         }
         throw error;
+      }
+      try {
+        db.exec("PRAGMA incremental_vacuum(64);");
+      } catch {
+        // Best-effort page reclamation.
       }
     };
 
@@ -629,32 +769,55 @@ export class SessionMessageSearchIndex {
   }
 
   /**
-   * Search indexed message bodies.
+   * Search indexed message bodies, deduplicating in SQL to keep the strongest hit per session
+   * and paginating in batches until `limit + 1` eligible sessions are gathered.
    * Tokens with >= 3 Unicode code points use FTS5 `trigram` (`AND` combined);
    * 1–2 code point tokens fall back to exact `instr(folded, ?)` matching.
    */
   search(query: string, options: SessionMessageSearchOptions = {}): SessionMessageSearchResult {
     if (this.closed) return { items: [], hasMore: false };
+    if (this.db === undefined && !this.isMemory && !existsSync(this.dbPath)) {
+      return { items: [], hasMore: false };
+    }
     const tokens = tokenizeFoldedQuery(query);
     if (tokens.length === 0) return { items: [], hasMore: false };
 
     const limit = Math.max(1, Math.min(options.limit ?? DEFAULT_SEARCH_LIMIT, 100));
-    const candidateLimit = Math.max(limit * 8, 160);
+    const batchSize = Math.max(limit * 4, 64);
 
     const ftsTokens = tokens.filter((token) => Array.from(token).length >= 3);
     const shortTokens = tokens.filter((token) => Array.from(token).length < 3);
 
-    const runQuery = (db: DatabaseSync): QueryCandidateRow[] => {
+    const runQueryBatch = (db: DatabaseSync, offset: number): QueryCandidateRow[] => {
       const runInstrFallback = (): QueryCandidateRow[] => {
         const clauses = tokens.map(() => "instr(m.folded, ?) > 0").join(" AND ");
         const sql = `
-          SELECT m.session_id, m.message_id, m.role, m.body, m.created_at
-          FROM message m
-          WHERE ${clauses}
-          ORDER BY m.created_at DESC, m.seq DESC
-          LIMIT ?
+          WITH ranked AS (
+            SELECT
+              m.session_id,
+              m.message_id,
+              m.role,
+              m.body,
+              m.created_at,
+              m.seq,
+              s.session_title,
+              s.archived,
+              s.updated_at,
+              ROW_NUMBER() OVER (
+                PARTITION BY m.session_id
+                ORDER BY m.created_at DESC, m.seq DESC
+              ) AS rn
+            FROM message m
+            JOIN source s ON s.session_id = m.session_id
+            WHERE ${clauses}
+          )
+          SELECT session_id, message_id, role, body, created_at, session_title, archived, updated_at
+          FROM ranked
+          WHERE rn = 1
+          ORDER BY created_at DESC, seq DESC
+          LIMIT ? OFFSET ?
         `;
-        return db.prepare(sql).all(...tokens, candidateLimit) as unknown as QueryCandidateRow[];
+        return db.prepare(sql).all(...tokens, batchSize, offset) as unknown as QueryCandidateRow[];
       };
 
       if (ftsTokens.length === 0) {
@@ -664,17 +827,37 @@ export class SessionMessageSearchIndex {
       const ftsMatch = ftsTokens.map((token) => `"${token.replaceAll('"', '""')}"`).join(" AND ");
       const shortClauses = shortTokens.map(() => "AND instr(m.folded, ?) > 0").join(" ");
       const sql = `
-        SELECT m.session_id, m.message_id, m.role, m.body, m.created_at
-        FROM message_fts
-        JOIN message m ON m.id = message_fts.rowid
-        WHERE message_fts MATCH ? ${shortClauses}
-        ORDER BY bm25(message_fts) ASC, m.created_at DESC, m.seq DESC
-        LIMIT ?
+        WITH ranked AS (
+          SELECT
+            m.session_id,
+            m.message_id,
+            m.role,
+            m.body,
+            m.created_at,
+            m.seq,
+            s.session_title,
+            s.archived,
+            s.updated_at,
+            bm25(message_fts) AS rank,
+            ROW_NUMBER() OVER (
+              PARTITION BY m.session_id
+              ORDER BY bm25(message_fts) ASC, m.created_at DESC, m.seq DESC
+            ) AS rn
+          FROM message_fts
+          JOIN message m ON m.id = message_fts.rowid
+          JOIN source s ON s.session_id = m.session_id
+          WHERE message_fts MATCH ? ${shortClauses}
+        )
+        SELECT session_id, message_id, role, body, created_at, session_title, archived, updated_at
+        FROM ranked
+        WHERE rn = 1
+        ORDER BY rank ASC, created_at DESC, seq DESC
+        LIMIT ? OFFSET ?
       `;
       try {
         return db
           .prepare(sql)
-          .all(ftsMatch, ...shortTokens, candidateLimit) as unknown as QueryCandidateRow[];
+          .all(ftsMatch, ...shortTokens, batchSize, offset) as unknown as QueryCandidateRow[];
       } catch (error) {
         if (isCorruptionError(error)) throw error;
         // Defensive fallback if an unusual token sequence triggers an FTS syntax error.
@@ -685,9 +868,51 @@ export class SessionMessageSearchIndex {
     const db = this.ensureDb();
     if (db === undefined) return { items: [], hasMore: false };
 
-    let rows: QueryCandidateRow[];
+    const hits: SessionMessageSearchHit[] = [];
+    const seenSessions = new Set<string>();
+    const rejectedSessions = new Set<string>();
+    let hasMore = false;
+    let offset = 0;
+
     try {
-      rows = runQuery(db);
+      while (!hasMore) {
+        const rows = runQueryBatch(db, offset);
+        if (rows.length === 0) break;
+
+        for (const row of rows) {
+          if (seenSessions.has(row.session_id) || rejectedSessions.has(row.session_id)) continue;
+          if (options.allowSession && !options.allowSession(row.session_id)) {
+            rejectedSessions.add(row.session_id);
+            options.onRejectedSession?.(row.session_id);
+            continue;
+          }
+          seenSessions.add(row.session_id);
+          if (hits.length >= limit) {
+            hasMore = true;
+            break;
+          }
+          const role: IndexedMessageRole = row.role === "user" ? "user" : "assistant";
+          hits.push({
+            sessionId: row.session_id,
+            snippet: buildMatchSnippet(row.body, tokens),
+            role,
+            ...(typeof row.message_id === "string" && row.message_id.length > 0
+              ? { messageId: row.message_id }
+              : {}),
+            matchKind: "message",
+            ...(typeof row.session_title === "string" && row.session_title.length > 0
+              ? { sessionTitle: row.session_title }
+              : {}),
+            archived: row.archived === 1,
+            ...(Number.isFinite(row.updated_at) && row.updated_at > 0
+              ? { updatedAt: row.updated_at }
+              : {}),
+          });
+        }
+
+        if (rows.length < batchSize) break;
+        offset += rows.length;
+      }
     } catch (error) {
       if (isCorruptionError(error)) {
         this.warn("rebuilding after query corruption", error);
@@ -696,35 +921,6 @@ export class SessionMessageSearchIndex {
       }
       this.warn("search query failed", error);
       return { items: [], hasMore: false };
-    }
-
-    const hits: SessionMessageSearchHit[] = [];
-    const seenSessions = new Set<string>();
-    const rejectedSessions = new Set<string>();
-    let hasMore = false;
-
-    for (const row of rows) {
-      if (seenSessions.has(row.session_id) || rejectedSessions.has(row.session_id)) continue;
-      if (options.allowSession && !options.allowSession(row.session_id)) {
-        rejectedSessions.add(row.session_id);
-        options.onRejectedSession?.(row.session_id);
-        continue;
-      }
-      seenSessions.add(row.session_id);
-      if (hits.length >= limit) {
-        hasMore = true;
-        break;
-      }
-      const role: IndexedMessageRole = row.role === "user" ? "user" : "assistant";
-      hits.push({
-        sessionId: row.session_id,
-        snippet: buildMatchSnippet(row.body, tokens),
-        role,
-        ...(typeof row.message_id === "string" && row.message_id.length > 0
-          ? { messageId: row.message_id }
-          : {}),
-        matchKind: "message",
-      });
     }
 
     return { items: hits, hasMore };

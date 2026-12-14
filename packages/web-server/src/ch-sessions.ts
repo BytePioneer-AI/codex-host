@@ -279,6 +279,9 @@ export class ChSessions {
   private hostOnline = true;
   private hostEpoch: string | undefined;
   private hiddenGroupVisibilityProvider?: () => WebGroupsSidebarVisibility;
+  private ensureHiddenGroupVisibility?: (() => Promise<WebGroupsSidebarVisibility>) | undefined;
+  private fullArchivedScanned = false;
+  private readonly pendingArchivedScanCursors = new Set<string>();
   constructor(
     private readonly host: ChHostClient,
     private readonly workspaces: Workspaces,
@@ -295,13 +298,14 @@ export class ChSessions {
     ) => Promise<{ opened: true }>,
     fileSearchCache?: WorkspaceFileSearchCache,
     private readonly fileApplications?: (path: unknown) => Promise<WorkspaceFileApplication[]>,
+    messageSearchPath?: string,
   ) {
     this.fileReferences = new WebFileReferences(
       (id) => this.fileWorkspaceRoot(id),
       undefined,
       fileSearchCache,
     );
-    this.messageSearch = new SessionMessageSearchIndex(workspaces.dataPath(SEARCH_INDEX_FILENAME));
+    this.messageSearch = new SessionMessageSearchIndex(messageSearchPath ?? ":memory:");
     this.nativeGoals = new ChNativeGoals(host);
     this.catalog = new ChHarnessCatalog(host, events, displayEntries, preferences, harnesses);
     this.attachments = images ? new ChAttachments(images, files) : undefined;
@@ -369,6 +373,8 @@ export class ChSessions {
           catalogInvalidated: () => {
             this.catalogDirty = true;
             this.catalogMutationSeq += 1;
+            this.fullArchivedScanned = false;
+            this.pendingArchivedScanCursors.clear();
           },
           sections: () => this.refreshSectionMove(),
           harnessInspection: () => {
@@ -397,6 +403,8 @@ export class ChSessions {
           reset: (epoch, full) => {
             this.catalogDirty = true;
             this.catalogMutationSeq += 1;
+            this.fullArchivedScanned = false;
+            this.pendingArchivedScanCursors.clear();
             this.controlsGeneration += 1;
             this.archiveOperations.clear();
             if (full) this.syncedRunningInteractions.clear();
@@ -429,8 +437,12 @@ export class ChSessions {
     return state.view.applyItemDelta(event);
   }
 
-  setHiddenGroupVisibilityProvider(provider: () => WebGroupsSidebarVisibility): void {
+  setHiddenGroupVisibilityProvider(
+    provider: () => WebGroupsSidebarVisibility,
+    ensureHydrated?: () => Promise<WebGroupsSidebarVisibility>,
+  ): void {
     this.hiddenGroupVisibilityProvider = provider;
+    this.ensureHiddenGroupVisibility = ensureHydrated;
   }
 
   private isIndexableMainThread(thread: ChThread): boolean {
@@ -450,7 +462,14 @@ export class ChSessions {
       return;
     }
     const messages = extractIndexableMessages(view.log.events);
-    this.messageSearch.replaceSession(id, messages, threadRecencyMs(row));
+    const archived =
+      row.archived === true ||
+      view.thread.archived === true ||
+      this.workspaces.localArchivedSessionIds().includes(id);
+    this.messageSearch.replaceSession(id, messages, threadRecencyMs(row), {
+      sessionTitle: threadListTitle(row),
+      archived,
+    });
   }
 
   private buildCountNodes(
@@ -1036,6 +1055,10 @@ export class ChSessions {
       )
         snapshot.threads.push(row);
     }
+    if (cursor === undefined && includeArchived) {
+      this.fullArchivedScanned = false;
+      this.pendingArchivedScanCursors.clear();
+    }
     if (cursor === undefined && !includeArchived) {
       this.headCatalog = {
         epoch: this.hostEpoch,
@@ -1044,6 +1067,26 @@ export class ChSessions {
       };
       if (this.hostEpoch === startEpoch && this.catalogMutationSeq === startCatalogMutationSeq) {
         this.catalogDirty = false;
+      }
+    }
+    if (includeArchived) {
+      const nextArchivedCursor = nextCatalogCursor(snapshot, true);
+      const cleanScan =
+        !this.catalogDirty &&
+        this.hostEpoch === startEpoch &&
+        this.catalogMutationSeq === startCatalogMutationSeq;
+      if (cursor === undefined) {
+        if (nextArchivedCursor === null && cleanScan) {
+          this.fullArchivedScanned = true;
+        } else if (nextArchivedCursor !== null) {
+          this.pendingArchivedScanCursors.add(nextArchivedCursor);
+        }
+      } else if (this.pendingArchivedScanCursors.delete(cursor)) {
+        if (nextArchivedCursor === null && cleanScan) {
+          this.fullArchivedScanned = true;
+        } else if (nextArchivedCursor !== null) {
+          this.pendingArchivedScanCursors.add(nextArchivedCursor);
+        }
       }
     }
     this.catalogReadAt = Date.now();
@@ -2515,6 +2558,7 @@ export class ChSessions {
       if (this.rows.has(id)) this.headCatalog?.headIds.add(id);
     }
     this.workspaces.setReferenceArchives([...ids].sort());
+    this.messageSearch.updateSessionMetadata(id, { archived });
   }
 
   private async setArchived(
@@ -3883,17 +3927,20 @@ export class ChSessions {
       const existing = this.threads.view(id);
       if (existing) {
         const view = await this.view(id).catch(() => existing);
+        this.messageSearch.updateSessionMetadata(id, { sessionTitle: request.title });
         return { title: request.title, seq: view.log.lastSeq };
       }
       const cachedRow = this.rows.get(id);
       if (cachedRow) {
         const updated = { ...cachedRow, name: request.title };
         this.rows.set(id, updated);
+        this.messageSearch.updateSessionMetadata(id, { sessionTitle: request.title });
         const seq = this.publishDroppedCatalog(updated) ?? 0;
         this.publishedCatalog?.set(id, this.catalogKey(updated));
         this.events.emit("api-session/added", await this.summary(updated));
         return { title: request.title, seq };
       }
+      this.messageSearch.updateSessionMetadata(id, { sessionTitle: request.title });
       return { title: request.title, seq: 0 };
     });
     rpc.register("session/search", async (args) => {
@@ -3901,8 +3948,10 @@ export class ChSessions {
       const rawQuery = typeof req.query === "string" ? req.query : "";
       const messagesOnly = req.scope === "messages";
       const limit = 20;
+      const hiddenVisibility =
+        (await this.ensureHiddenGroupVisibility?.()) ?? this.hiddenGroupVisibilityProvider?.();
       const archivedIds = new Set(this.workspaces.localArchivedSessionIds());
-      const catalogLoaded = this.catalogReadAt > -Infinity;
+      const fullScanConfirmed = this.fullArchivedScanned && !this.catalogDirty;
       const ghostIds = new Set<string>();
 
       type SessionSearchItemPayload =
@@ -3925,17 +3974,27 @@ export class ChSessions {
         const fts = this.messageSearch.search(rawQuery, {
           limit,
           allowSession: (sessionId) => {
+            if (hiddenVisibility?.hiddenIds.has(sessionId) === true) return false;
             const row = this.rows.get(sessionId);
-            if (row === undefined) return false;
-            return this.isIndexableMainThread(row);
+            if (row !== undefined) {
+              return this.isIndexableMainThread(row);
+            }
+            if (fullScanConfirmed && !archivedIds.has(sessionId)) {
+              return false;
+            }
+            return true;
           },
           onRejectedSession: (sessionId) => {
+            if (hiddenVisibility?.hiddenIds.has(sessionId) === true) {
+              ghostIds.add(sessionId);
+              return;
+            }
             const row = this.rows.get(sessionId);
             if (row !== undefined) {
               if (!this.isIndexableMainThread(row)) ghostIds.add(sessionId);
               return;
             }
-            if (catalogLoaded && !archivedIds.has(sessionId)) {
+            if (fullScanConfirmed && !archivedIds.has(sessionId)) {
               ghostIds.add(sessionId);
             }
           },
@@ -3943,7 +4002,11 @@ export class ChSessions {
         messageHasMore = fts.hasMore;
         for (const hit of fts.items) {
           const row = this.rows.get(hit.sessionId);
-          if (!row) continue;
+          const sessionTitle = row !== undefined ? threadListTitle(row) : hit.sessionTitle;
+          const archived =
+            (row !== undefined ? row.archived === true : hit.archived === true) ||
+            archivedIds.has(hit.sessionId);
+          const updatedAt = row !== undefined ? threadRecencyMs(row) : hit.updatedAt;
           messageHits.push({
             sessionId: hit.sessionId,
             snippet: hit.snippet,
@@ -3952,9 +4015,9 @@ export class ChSessions {
             matchKind: "message",
             ...(messagesOnly
               ? {
-                  sessionTitle: threadListTitle(row),
-                  archived: row.archived === true || archivedIds.has(hit.sessionId),
-                  updatedAt: threadRecencyMs(row),
+                  ...(sessionTitle !== undefined ? { sessionTitle } : {}),
+                  archived,
+                  ...(updatedAt !== undefined ? { updatedAt } : {}),
                 }
               : {}),
           });

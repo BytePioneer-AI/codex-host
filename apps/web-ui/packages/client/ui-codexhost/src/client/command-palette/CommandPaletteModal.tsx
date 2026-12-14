@@ -90,7 +90,11 @@ export interface CommandPaletteFace {
     query: string,
     signal: AbortSignal,
   ) => Promise<readonly WorkspaceFileCandidate[]>;
-  readonly openSession: (sessionId: SessionId, archivedHint?: boolean) => void;
+  readonly openSession: (
+    sessionId: SessionId,
+    archivedHint?: boolean,
+    onNavigated?: () => void,
+  ) => void;
   readonly openWorkspaceFile: (
     sessionId: SessionId,
     path: string,
@@ -120,7 +124,7 @@ const IDLE_MESSAGE_SEARCH: RemoteMessageSearchState = {
 
 interface WorkspaceFileSearchState {
   readonly key: string;
-  readonly status: "idle" | "loading" | "ready";
+  readonly status: "idle" | "loading" | "ready" | "error";
   readonly items: readonly WorkspaceFileCandidate[];
 }
 
@@ -415,7 +419,7 @@ export function CommandPaletteModal({
           if (abort.signal.aborted) return;
           setFileSearch({
             key: requestKey,
-            status: "ready",
+            status: "error",
             items: [],
           });
         });
@@ -588,8 +592,12 @@ export function CommandPaletteModal({
         }
         case "message": {
           const targetSessionId = item.source.sessionId as SessionId;
-          openSession(targetSessionId, item.source.archived);
-          locateAndHighlightMessage(item.source.sessionId, normalizedQuery, item.source.snippet);
+          const targetQuery = normalizedQuery;
+          const targetSnippet = item.source.snippet;
+          const targetMessageId = item.source.messageId;
+          openSession(targetSessionId, item.source.archived, () => {
+            locateAndHighlightMessage(targetSessionId, targetQuery, targetSnippet, targetMessageId);
+          });
           break;
         }
         case "project": {
@@ -663,6 +671,9 @@ export function CommandPaletteModal({
         return;
       }
       if (action.type === "confirm") {
+        if (event.target instanceof Element && event.target.closest("button") !== null) {
+          return;
+        }
         if (activeItem === undefined) return;
         event.preventDefault();
         event.stopPropagation();
@@ -686,6 +697,15 @@ export function CommandPaletteModal({
     remoteSearch.hasMore;
   const fileSearchLoading =
     fileSearchKey !== "" && (fileSearch.key !== fileSearchKey || fileSearch.status === "loading");
+  const fileSearchError =
+    fileSearchKey !== "" && fileSearch.key === fileSearchKey && fileSearch.status === "error";
+  const hasVisibleLoading =
+    (scope === "all" && (messageSearchLoading || fileSearchLoading)) ||
+    (scope === "messages" && messageSearchLoading) ||
+    (scope === "projects" && fileSearchLoading);
+  const hasVisibleError =
+    ((scope === "all" || scope === "messages") && messageSearchError) ||
+    ((scope === "all" || scope === "projects") && fileSearchError);
 
   const flatIndexByKey = useMemo(() => {
     const map = new Map<string, number>();
@@ -1060,6 +1080,12 @@ export function CommandPaletteModal({
             </div>
           )}
 
+          {(scope === "all" || scope === "projects") && fileSearchError && (
+            <div className={clsx(css.inlineStatus, css.statusError)} role="alert">
+              <span>{t("files.error")}</span>
+            </div>
+          )}
+
           {(scope === "all" || scope === "messages") && messageSearchHasMore && (
             <div className={css.inlineStatus}>
               <span>{t("messages.hasMore")}</span>
@@ -1067,9 +1093,9 @@ export function CommandPaletteModal({
           )}
 
           {result.flatItems.length === 0 &&
-            !(scope === "messages" && (normalizedQuery === "" || messageSearchLoading)) &&
-            !(scope === "projects" && fileSearchLoading) &&
-            !messageSearchError && <div className={css.statusMessage}>{t(`empty.${scope}`)}</div>}
+            !(scope === "messages" && normalizedQuery === "") &&
+            !hasVisibleLoading &&
+            !hasVisibleError && <div className={css.statusMessage}>{t(`empty.${scope}`)}</div>}
         </div>
 
         <div className={css.footer} aria-hidden="true">

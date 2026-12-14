@@ -19,20 +19,14 @@ function cleanSnippetAnchor(snippet: string): string {
     .toLowerCase();
 }
 
-function findMatchingMessageElement(
-  container: Element,
-  query: string,
-  snippet: string,
-): HTMLElement | null {
-  const tokens = tokenizeQuery(query);
-  const snippetClean = cleanSnippetAnchor(snippet);
-  const snippetProbe = snippetClean.length >= 8 ? snippetClean.slice(0, 48) : snippetClean;
-  if (tokens.length === 0 && snippetProbe === "") return null;
+const MESSAGE_BLOCK_SELECTOR =
+  '[data-user-bubble], [data-chat-flow-kind="user"], [data-chat-flow-kind="steering"], [data-selection-answer], [data-turn-process-answer], [data-turn-tail], article, section, p, li, pre';
 
-  // Prefer conversation message blocks while skipping the composer/input area.
-  const candidates = container.querySelectorAll<HTMLElement>(
-    "[data-turn-process-answer], [data-turn-tail], article, section, p, li, pre",
-  );
+function scoreCandidates(
+  candidates: Iterable<HTMLElement>,
+  tokens: readonly string[],
+  snippetProbe: string,
+): HTMLElement | null {
   let bestElement: HTMLElement | null = null;
   let bestScore = 0;
 
@@ -61,12 +55,59 @@ function findMatchingMessageElement(
     // Prefer more specific (shorter) block elements over giant wrappers.
     score -= Math.min(25, text.length / 240);
 
-    if (score > bestScore) {
+    if (score > bestScore || (score === bestScore && bestElement?.contains(candidate))) {
       bestScore = score;
       bestElement = candidate;
     }
   }
   return bestElement;
+}
+
+function escapeAttrValue(value: string): string {
+  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
+    return CSS.escape(value);
+  }
+  return value.replace(/[^a-zA-Z0-9_-]/gu, "\\$&");
+}
+
+export function findMatchingMessageElement(
+  container: Element,
+  query: string,
+  snippet: string,
+  messageId?: string,
+): HTMLElement | null {
+  const tokens = tokenizeQuery(query);
+  const snippetClean = cleanSnippetAnchor(snippet);
+  const snippetProbe = snippetClean.length >= 8 ? snippetClean.slice(0, 48) : snippetClean;
+
+  if (typeof messageId === "string" && messageId !== "") {
+    const messageRoot = container.querySelector<HTMLElement>(
+      `[data-message-id="${escapeAttrValue(messageId)}"]`,
+    );
+    if (messageRoot === null) return null;
+    if (tokens.length > 0 || snippetProbe !== "") {
+      const innerMatch = scoreCandidates(
+        messageRoot.querySelectorAll<HTMLElement>(MESSAGE_BLOCK_SELECTOR),
+        tokens,
+        snippetProbe,
+      );
+      if (innerMatch !== null) return innerMatch;
+    }
+    return (
+      messageRoot.querySelector<HTMLElement>(
+        "[data-user-bubble], [data-selection-answer], [data-turn-process-answer]",
+      ) ?? messageRoot
+    );
+  }
+
+  if (tokens.length === 0 && snippetProbe === "") return null;
+
+  // Prefer conversation message blocks while skipping the composer/input area.
+  return scoreCandidates(
+    container.querySelectorAll<HTMLElement>(MESSAGE_BLOCK_SELECTOR),
+    tokens,
+    snippetProbe,
+  );
 }
 
 function applyTransientHighlight(element: HTMLElement): () => void {
@@ -121,6 +162,7 @@ export function locateAndHighlightMessage(
   sessionId: string,
   query: string,
   snippet: string,
+  messageId?: string,
 ): () => void {
   activeCancel?.();
   activeCancel = undefined;
@@ -160,10 +202,10 @@ export function locateAndHighlightMessage(
 
   const tryLocate = (): boolean => {
     if (disposed) return true;
-    const selector = `[data-conversation-session="${CSS.escape(sessionId)}"]`;
+    const selector = `[data-conversation-session="${escapeAttrValue(sessionId)}"]`;
     const container = document.querySelector(selector);
     if (container === null) return false;
-    const match = findMatchingMessageElement(container, query, snippet);
+    const match = findMatchingMessageElement(container, query, snippet, messageId);
     if (match === null) return false;
     stopWaiting();
     cleanupHighlight = applyTransientHighlight(match);

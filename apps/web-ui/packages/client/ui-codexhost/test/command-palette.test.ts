@@ -1,4 +1,6 @@
+import { JSDOM } from "jsdom";
 import { describe, expect, it } from "vitest";
+import { findMatchingMessageElement } from "../src/client/command-palette/message-locator.ts";
 import {
   COMMAND_PALETTE_MODAL_ID,
   COMMAND_PALETTE_SCOPES,
@@ -399,14 +401,62 @@ describe("global search CJK IME guard and Web Mod+K boundaries", () => {
     ).toBe(true);
   });
 
-  it("tracks open/close/toggle state transitions cleanly in the controller store", () => {
+  it("tracks open/close/toggle and notice transitions cleanly in the controller store", () => {
     const ctrl = createCommandPaletteController();
     expect(ctrl.state.getSnapshot().open).toBe(false);
+    expect(ctrl.notice.getSnapshot()).toBeNull();
     ctrl.open("projects");
     expect(ctrl.state.getSnapshot()).toEqual({ open: true, initialScope: "projects", openSeq: 1 });
     ctrl.toggle();
     expect(ctrl.state.getSnapshot().open).toBe(false);
     ctrl.toggle("threads");
     expect(ctrl.state.getSnapshot()).toEqual({ open: true, initialScope: "threads", openSeq: 2 });
+    ctrl.showNotice("Unarchive failed");
+    expect(ctrl.notice.getSnapshot()).toEqual({ seq: 1, text: "Unarchive failed" });
+    ctrl.clearNotice();
+    expect(ctrl.notice.getSnapshot()).toBeNull();
+  });
+
+  it("locates user-style bubble messages and avoids highlighting wrong messages when messageId is supplied", () => {
+    const dom = new JSDOM(`
+      <div data-conversation-session="sess-1">
+        <div data-chat-flow-kind="assistant-step" data-message-id="msg-a">
+          <div data-selection-answer='["a"]'>
+            <p>Short go token in an unrelated assistant reply.</p>
+          </div>
+        </div>
+        <div data-chat-flow-kind="user" data-message-id="msg-u">
+          <div>
+            <div data-user-bubble="">
+              <div>Please check go module cache cleanup</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `);
+    const container = dom.window.document.querySelector("[data-conversation-session='sess-1']");
+    expect(container).not.toBeNull();
+
+    // Even when query is a short token ("go") also present in an assistant block,
+    // providing messageId="msg-u" targets the exact user bubble instead of the assistant <p>.
+    const userMatch = findMatchingMessageElement(
+      container!,
+      "go",
+      "Please check go module cache cleanup",
+      "msg-u",
+    );
+    expect(userMatch?.hasAttribute("data-user-bubble")).toBe(true);
+
+    // Without messageId, the locator still finds UserStyleBubble div/span structures.
+    const fallbackUserMatch = findMatchingMessageElement(
+      container!,
+      "module cache",
+      "Please check go module cache cleanup",
+    );
+    expect(fallbackUserMatch?.hasAttribute("data-user-bubble")).toBe(true);
+
+    // When target messageId is not mounted yet, do not falsely highlight another message.
+    const pendingMount = findMatchingMessageElement(container!, "go", "go", "msg-missing");
+    expect(pendingMount).toBeNull();
   });
 });

@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { it } from "node:test";
+import { GROUPS_LIST_METHOD, type GroupRoom } from "@codexhost/shared-contracts";
 import { ChSessions } from "../src/ch-sessions.ts";
+import { WebGroups } from "../src/groups.ts";
 import { RemoteSessions } from "../src/remote-sessions.ts";
 import {
   MAX_INDEXED_MESSAGE_BYTES,
@@ -478,4 +480,412 @@ it("integrates incrementally with ChSessions and RemoteSessions without cold sca
   });
   assert.ok(afterDelete.ok);
   assert.deepEqual(afterDelete.value, { items: [], hasMore: false });
+});
+
+it("avoids >160 single-session truncation, supports FTS5 special symbols, sets incremental auto_vacuum, and hard-deletes SQLite rows", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-msg-search-sql-"));
+  const dbPath = join(root, SEARCH_INDEX_FILENAME);
+  const index = new SessionMessageSearchIndex(dbPath);
+  t.after(() => {
+    index.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  // Session A has 200 matching messages; session B has 1 older matching message.
+  const floodMessages = Array.from({ length: 200 }, (_, i) => ({
+    seq: i + 1,
+    role: "assistant" as const,
+    messageId: `flood-${i + 1}`,
+    body: `Repeated deploy pipeline log entry ${i + 1} with special token "quoted" and star*value NEAR match.`,
+    createdAt: 10_000 + i,
+  }));
+  index.replaceSession("sess-flood", floodMessages, 20_000, {
+    sessionTitle: "Flood Session",
+    archived: false,
+  });
+  index.replaceSession(
+    "sess-other",
+    [
+      {
+        seq: 1,
+        role: "user",
+        messageId: "other-1",
+        body: "Secondary deploy pipeline verification check",
+        createdAt: 500,
+      },
+    ],
+    500,
+    { sessionTitle: "Other Session", archived: false },
+  );
+
+  // Verify both sessions appear without sess-flood crowding out sess-other.
+  const deduped = index.search("deploy pipeline");
+  assert.deepEqual(deduped.items.map((item) => item.sessionId).sort(), [
+    "sess-flood",
+    "sess-other",
+  ]);
+
+  // Verify FTS5 special symbols (`"`, `*`, `NEAR`) do not throw or fail.
+  for (const symbolQuery of ['"quoted"', "star*value", "NEAR", '"', "*"]) {
+    const res = index.search(symbolQuery);
+    assert.equal(res.items[0]?.sessionId, "sess-flood");
+  }
+
+  // Delete sess-flood and verify SQLite source, message, and FTS tables are truly purged on disk.
+  index.deleteSession("sess-flood");
+  index.close();
+
+  const inspectDb = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const autoVacuum = inspectDb.prepare("PRAGMA auto_vacuum").get() as { auto_vacuum?: number };
+    assert.equal(autoVacuum.auto_vacuum, 2);
+    const floodSourceCount = inspectDb
+      .prepare("SELECT COUNT(*) AS cnt FROM source WHERE session_id = ?")
+      .get("sess-flood") as { cnt: number };
+    const floodMsgCount = inspectDb
+      .prepare("SELECT COUNT(*) AS cnt FROM message WHERE session_id = ?")
+      .get("sess-flood") as { cnt: number };
+    const ftsRemaining = inspectDb
+      .prepare("SELECT COUNT(*) AS cnt FROM message_fts WHERE message_fts MATCH '\"quoted\"'")
+      .get() as { cnt: number };
+    assert.equal(floodSourceCount.cnt, 0);
+    assert.equal(floodMsgCount.cnt, 0);
+    assert.equal(ftsRemaining.cnt, 0);
+  } finally {
+    inspectDb.close();
+  }
+});
+
+it("preserves archived and page-2+ sessions across restarts, hydrates hidden group visibility on cold search, and avoids remote quota starvation", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-msg-search-restart-"));
+  const dbPath = join(root, "cache", SEARCH_INDEX_FILENAME);
+  const host = new FakeChHost();
+
+  const hiddenMember = host.add("group-hidden-1", root, "Hidden Member");
+  hiddenMember.turns.push({
+    id: "t-hid",
+    status: "completed",
+    items: [
+      {
+        id: "u-hid",
+        type: "userMessage",
+        content: [{ type: "text", text: "secret_group_whisper deploy_marker" }],
+      },
+    ],
+  });
+
+  const archivedThread = host.add("archived-1", root, "Archived Auth Thread");
+  archivedThread.updatedAt = 9_000;
+  archivedThread.turns.push({
+    id: "t-arch",
+    status: "completed",
+    items: [
+      {
+        id: "u-arch",
+        type: "userMessage",
+        content: [{ type: "text", text: "deploy_marker archived token rotation" }],
+      },
+    ],
+  });
+
+  const page2Thread = host.add("page2-1", root, "Page Two Thread");
+  page2Thread.updatedAt = 8_000;
+  page2Thread.turns.push({
+    id: "t-p2",
+    status: "completed",
+    items: [
+      {
+        id: "u-p2",
+        type: "userMessage",
+        content: [{ type: "text", text: "deploy_marker second page context" }],
+      },
+    ],
+  });
+
+  // Also add 20 active local threads so unscoped search hits the 20-item local cap.
+  for (let i = 0; i < 20; i += 1) {
+    const thr = host.add(`local-${i}`, root, `Local Thread ${i}`);
+    thr.turns.push({
+      id: `t-loc-${i}`,
+      status: "completed",
+      items: [
+        {
+          id: `u-loc-${i}`,
+          type: "userMessage",
+          content: [{ type: "text", text: `quota_probe local body ${i}` }],
+        },
+      ],
+    });
+  }
+
+  let catalogPageMode: "partial-head" | "full-with-archived" = "full-with-archived";
+  const baseRequest = host.request.bind(host);
+  const hiddenRoom: GroupRoom = {
+    roomId: "11111111-1111-4111-8111-111111111111",
+    title: "Hidden Room",
+    defaultCwd: root,
+    unmentionedPolicy: "none",
+    allowAgentMentions: true,
+    maxAgentHops: 4,
+    lastSeq: 0,
+    rosterVersion: 1,
+    memoryVersion: 0,
+    humanEpoch: 0,
+    relayPaused: false,
+    pinned: false,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    members: [
+      {
+        memberId: "22222222-2222-4222-8222-222222222222",
+        handle: "hidden_agent",
+        displayName: "Hidden Agent",
+        harnessId: "fake",
+        threadId: "group-hidden-1",
+        status: "active",
+        showInSidebar: false,
+        joinedAtSeq: 0,
+        lastDeliveredSeq: 0,
+        lastRosterVersion: 1,
+        lastMemoryVersion: 0,
+        createdAt: "2026-01-01T00:00:00.000Z",
+      },
+    ],
+  };
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === GROUPS_LIST_METHOD) {
+      return { rooms: [hiddenRoom] } as T;
+    }
+    if (method === "codexhost/thread/catalog/read" && catalogPageMode === "partial-head") {
+      // Simulate page 1 omitting archived-1 and page2-1 with non-null cursor.
+      const visible = [...host.threads.values()].filter(
+        (thr) => thr.id !== "archived-1" && thr.id !== "page2-1" && thr.id !== "deleted-1",
+      );
+      return {
+        threads: visible.map((thr) => ({ ...structuredClone(thr), turns: [] })),
+        ownership: visible.map((thr) => host.threadOwnership(thr.id)),
+        officialCursor: { live: "cursor-page-2" },
+        archivedThreadIds: [],
+      } as T;
+    }
+    return baseRequest<T>(method, params);
+  };
+
+  // Phase 1: index all sessions into SQLite on disk, archive archived-1, and index a hidden member
+  // before hidden visibility is marked (simulating stale DB row prior to restart).
+  const sessions1 = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    dbPath,
+  );
+  const rpc1 = new RpcRegistry();
+  const streams1 = new StreamRegistry();
+  streams1.routeSessions = () => {};
+  sessions1.register(rpc1, streams1);
+
+  for (const id of [
+    "group-hidden-1",
+    "archived-1",
+    "page2-1",
+    ...Array.from({ length: 20 }, (_, i) => `local-${i}`),
+  ]) {
+    await rpc1.dispatch("session/projections", { args: { request: { sessionId: id } } });
+  }
+  await rpc1.dispatch("workspace/archiveSession", {
+    args: { request: { sessionId: "archived-1" } },
+  });
+  await sessions1.close();
+
+  // Phase 2: restart web-server on the same dbPath against the running Host, with partial catalog
+  // (nextCursor !== null), WITHOUT calling groups/list first.
+  host.closed = false;
+  catalogPageMode = "partial-head";
+  const sessions2 = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    dbPath,
+  );
+  const groups2 = new WebGroups(host, new EventHub(root));
+  sessions2.setHiddenGroupVisibilityProvider(
+    () => groups2.sidebarVisibility(),
+    () => groups2.ensureSidebarVisibility(),
+  );
+  const remote2 = new RemoteSessions(new EventHub(root), async (op) => {
+    if (op.kind === "hosts") {
+      return [
+        {
+          hostId: "remote-peer:peer-1",
+          online: true,
+          epoch: "22222222-2222-4222-8222-222222222222",
+          displayName: "Peer One",
+          projects: [],
+        },
+      ];
+    }
+    if (op.kind === "list") {
+      return {
+        data: [
+          {
+            id: "remote-quota-1",
+            cwd: "/remote/repo",
+            modelProvider: "openai",
+            createdAt: 100,
+            updatedAt: 5000,
+            status: { type: "idle" },
+            name: "Remote quota_probe match",
+            turns: [],
+          } satisfies ChThread,
+        ],
+        nextCursor: null,
+      };
+    }
+    throw new Error(`Unexpected op: ${op.kind}`);
+  });
+  t.after(async () => {
+    groups2.close();
+    remote2.close();
+    await sessions2.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const rpc2 = new RpcRegistry();
+  const streams2 = new StreamRegistry();
+  streams2.routeSessions = () => {};
+  sessions2.register(rpc2, streams2);
+  remote2.install(rpc2, streams2);
+  await remote2.refresh();
+
+  // Partial head-page catalog load (omits archived-1 and page2-1, nextCursor !== null).
+  await rpc2.dispatch("session/list", { args: {} });
+
+  // Search immediately before any client calls groups/list:
+  // 1) group-hidden-1 must be hydrated and excluded!
+  // 2) archived-1 and page2-1 must BOTH be returned with persisted metadata!
+  const search1 = await rpc2.dispatch("session/search", {
+    args: { request: { query: "deploy_marker", scope: "messages" } },
+  });
+  assert.ok(search1.ok);
+  const items1 = (
+    search1.value as {
+      items: Array<{
+        sessionId: string;
+        sessionTitle?: string;
+        archived?: boolean;
+        updatedAt?: number;
+      }>;
+    }
+  ).items;
+  assert.deepEqual(items1.map((item) => item.sessionId).sort(), ["archived-1", "page2-1"]);
+  const archHit = items1.find((item) => item.sessionId === "archived-1");
+  assert.equal(archHit?.sessionTitle, "Archived Auth Thread");
+  assert.equal(archHit?.archived, true);
+  assert.equal(archHit?.updatedAt, 9_000_000);
+
+  // Repeat search to verify page2-1 and archived-1 were NOT ghost-deleted!
+  const search2 = await rpc2.dispatch("session/search", {
+    args: { request: { query: "deploy_marker", scope: "messages" } },
+  });
+  assert.ok(search2.ok);
+  assert.equal((search2.value as { items: unknown[] }).items.length, 2);
+
+  // Unscoped search with 20 local message hits must still surface remote matches!
+  const quotaRes = await rpc2.dispatch("session/search", {
+    args: { request: { query: "quota_probe" } },
+  });
+  assert.ok(quotaRes.ok);
+  const quotaItems = (quotaRes.value as { items: Array<{ sessionId: string }> }).items;
+  assert.ok(
+    quotaItems.some((item) => item.sessionId.startsWith("web-remote:")),
+    "remote matches must not be starved by 20 local message hits",
+  );
+
+  // Now simulate archived-1 genuinely deleted on Host + full includeArchived scan (nextCursor === null):
+  // ghostIds cleanup should now purge archived-1 from SQLite.
+  host.threads.delete("archived-1");
+  host.archivedIds.delete("archived-1");
+  catalogPageMode = "full-with-archived";
+  await rpc2.dispatch("session/list", { args: { request: { includeArchived: true } } });
+
+  const afterFullScan = await rpc2.dispatch("session/search", {
+    args: { request: { query: "deploy_marker", scope: "messages" } },
+  });
+  assert.ok(afterFullScan.ok);
+  assert.deepEqual(
+    (afterFullScan.value as { items: Array<{ sessionId: string }> }).items.map((i) => i.sessionId),
+    ["page2-1"],
+  );
+  // Allow microtask ghost cleanup to settle and verify SQLite rows for archived-1 & group-hidden-1 are deleted.
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const checkDb = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const remainingIds = (
+      checkDb.prepare("SELECT session_id FROM source").all() as Array<{ session_id: string }>
+    ).map((r) => r.session_id);
+    assert.ok(!remainingIds.includes("group-hidden-1"));
+    assert.ok(!remainingIds.includes("archived-1"));
+    assert.ok(remainingIds.includes("page2-1"));
+  } finally {
+    checkDb.close();
+  }
+});
+
+it("does not delete or rebuild the database on non-corruption transient errors", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-msg-search-readonly-"));
+  const dbPath = join(root, SEARCH_INDEX_FILENAME);
+  t.after(() => {
+    try {
+      chmodSync(dbPath, 0o600);
+    } catch {
+      // Ignore cleanup chmod error.
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const seed = new SessionMessageSearchIndex(dbPath);
+  seed.replaceSession(
+    "keep-1",
+    [{ seq: 1, role: "user", body: "Preserve intact across transient errors", createdAt: 100 }],
+    100,
+    { sessionTitle: "Keep Session", archived: false },
+  );
+  seed.close();
+
+  // Force a non-corruption SQLITE_READONLY failure during openFresh PRAGMA journal_mode = WAL.
+  chmodSync(dbPath, 0o444);
+  const blocked = new SessionMessageSearchIndex(dbPath);
+  // Trigger ensureDb() -> openFresh() on read-only file; must fail safely without unlinking dbPath.
+  blocked.replaceSession(
+    "keep-2",
+    [{ seq: 1, role: "user", body: "Should not unlink existing db", createdAt: 200 }],
+    200,
+  );
+  blocked.close();
+
+  chmodSync(dbPath, 0o600);
+  const reopened = new SessionMessageSearchIndex(dbPath);
+  try {
+    const res = reopened.search("Preserve intact");
+    assert.equal(res.items.length, 1);
+    assert.equal(res.items[0]?.sessionId, "keep-1");
+  } finally {
+    reopened.close();
+  }
 });

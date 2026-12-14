@@ -277,6 +277,7 @@
 }
 
 .itemRow {
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -387,7 +388,7 @@
   font-size: 12px;
   line-height: 17px;
   color: var(--dsw-alias-label-secondary);
-  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .highlight {
@@ -653,7 +654,7 @@
 
 @media (pointer: coarse) {
   .scopeTab {
-    min-height: 36px;
+    min-height: 44px;
     padding: 0 12px;
   }
 
@@ -663,13 +664,13 @@
   }
 
   .clearButton {
-    width: 36px;
-    height: 36px;
+    width: 44px;
+    height: 44px;
   }
 
   .projectAction {
-    min-height: 34px;
-    padding: 0 10px;
+    min-height: 44px;
+    padding: 0 12px;
   }
 }
 

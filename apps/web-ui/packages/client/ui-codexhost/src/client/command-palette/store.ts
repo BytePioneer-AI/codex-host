@@ -8,11 +8,19 @@ export interface CommandPaletteState {
   readonly openSeq: number;
 }
 
+export interface CommandPaletteNotice {
+  readonly seq: number;
+  readonly text: string;
+}
+
 export interface CommandPaletteController {
   readonly state: ObservableSnapshot<CommandPaletteState>;
+  readonly notice: ObservableSnapshot<CommandPaletteNotice | null>;
   open(scope?: CommandPaletteScope): void;
   close(): void;
   toggle(scope?: CommandPaletteScope): void;
+  showNotice(text: string): void;
+  clearNotice(): void;
 }
 
 export function createCommandPaletteController(): CommandPaletteController {
@@ -21,6 +29,8 @@ export function createCommandPaletteController(): CommandPaletteController {
     initialScope: "all",
     openSeq: 0,
   });
+  const noticeStore = createSnapshotStore<CommandPaletteNotice | null>(null);
+  let noticeSeq = 0;
 
   const open = (scope: CommandPaletteScope = "all"): void => {
     const prev = store.getSnapshot();
@@ -45,10 +55,22 @@ export function createCommandPaletteController(): CommandPaletteController {
     else open(scope);
   };
 
+  const showNotice = (text: string): void => {
+    noticeSeq += 1;
+    noticeStore.set({ seq: noticeSeq, text });
+  };
+
+  const clearNotice = (): void => {
+    noticeStore.set(null);
+  };
+
   return {
     state: store,
+    notice: noticeStore,
     open,
     close,
     toggle,
+    showNotice,
+    clearNotice,
   };
 }

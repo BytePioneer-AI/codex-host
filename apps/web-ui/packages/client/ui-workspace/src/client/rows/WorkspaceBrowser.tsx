@@ -3915,7 +3915,13 @@ function WorkspaceBrowserContent({
             <div
               ref={searchRoot}
               className={clsx(css.search, searchExpanded && css.searchExpanded)}
-              onClick={() => {
+              onClick={(e) => {
+                if (
+                  searchExpanded ||
+                  (e.target instanceof Node && searchInput.current?.contains(e.target))
+                ) {
+                  return;
+                }
                 closeAddWorkspace();
                 if (hasGlobalSearch) {
                   if (phoneSidebar?.open) phoneSidebar.close();

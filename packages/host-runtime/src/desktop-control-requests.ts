@@ -94,6 +94,7 @@ import {
   type SessionsRecycleResult,
 } from "@codexhost/shared-contracts";
 
+import type { CodexAuthCapability } from "./account/codex-auth.js";
 import { storedPreferenceModelMigration } from "./stored-harness-preferences.js";
 import { DelegationControlError } from "./delegation-types.js";
 import { handleRoleRequest, isRoleMethod } from "./roles-host.js";
@@ -150,6 +151,7 @@ export interface DesktopControlRequestHost {
   readonly modelPrices: ModelPriceCatalog;
   readonly usageStatistics: UsageStatistics | undefined;
   readonly externalAdapters: ReadonlyMap<ExternalHarnessId, HarnessAdapter>;
+  readonly codexAuth?: CodexAuthCapability;
   readonly codexEngine?: CodexEngineController;
   pluginDescriptors(): readonly HarnessPluginDescriptor[];
   listLoadedSessions(): LoadedSession[];
@@ -164,6 +166,7 @@ export interface DesktopControlRequestHost {
     harnessId: string,
     options?: { readonly recycleSessions?: boolean },
   ): void;
+  notifyCodexAuthChanged?(options: { readonly liveChanged: boolean }): void;
   prepareHarnessAuthMutation?(
     harnessId: string,
   ): Promise<{ readonly interruptedTurnCount: number; readonly releasedSessionCount: number }>;
@@ -215,6 +218,29 @@ function sanitizeAuthErrorMessage(error: unknown, params: HarnessAuthParams): st
   }
   sanitized = sanitized.slice(0, 512).trim();
   return sanitized || "Harness authentication operation failed";
+}
+
+function inferFallbackCodexAuthOutcome(
+  params: HarnessAuthParams,
+  result: HarnessAuthStatus,
+): { readonly authChanged: boolean; readonly liveChanged: boolean } {
+  if (params.action === "switchAccount") {
+    return { authChanged: true, liveChanged: true };
+  }
+  if (params.action === "logout") {
+    return { authChanged: true, liveChanged: !params.accountId || !result.authenticated };
+  }
+  if (params.action === "loginStart") {
+    const instantCompleted = !result.activeLogin || result.activeLogin.state === "succeeded";
+    const isPureStandby =
+      params.addAsNewSlot === true && result.authenticated && result.accounts.length > 1;
+    return { authChanged: instantCompleted, liveChanged: instantCompleted && !isPureStandby };
+  }
+  if (params.action === "loginStatus" || params.action === "loginSubmit") {
+    const completed = result.activeLogin?.state === "succeeded";
+    return { authChanged: completed, liveChanged: completed };
+  }
+  return { authChanged: false, liveChanged: false };
 }
 
 function shouldPrepareAuthSessionInterrupt(
@@ -702,8 +728,65 @@ export class DesktopControlRequests {
           );
           return;
         }
-        await this.#host.waitForPlugins();
         const { harnessId } = params.data;
+        if (harnessId === "codex") {
+          const codexAuth = this.#host.codexAuth;
+          if (!codexAuth) {
+            await this.#host.writeJson(
+              rpcError(request, -32078, "Harness in-app authentication is unavailable for 'codex'"),
+            );
+            return;
+          }
+          try {
+            const isMutation =
+              params.data.action === "switchAccount" ||
+              params.data.action === "logout" ||
+              params.data.action === "loginStart" ||
+              params.data.action === "loginSubmit" ||
+              params.data.action === "loginCancel";
+            const executeCodexAuth = async (): Promise<void> => {
+              let result: HarnessAuthStatus;
+              let authChanged: boolean;
+              let liveChanged: boolean;
+              if (codexAuth.handleWithOutcome) {
+                const outcome = await codexAuth.handleWithOutcome(params.data);
+                result = harnessAuthStatusSchema.parse(outcome.status);
+                authChanged = outcome.authChanged;
+                liveChanged = outcome.liveChanged;
+              } else {
+                result = harnessAuthStatusSchema.parse(await codexAuth.handle(params.data));
+                const inferred = inferFallbackCodexAuthOutcome(params.data, result);
+                authChanged = inferred.authChanged;
+                liveChanged = inferred.liveChanged;
+              }
+
+              if (authChanged) {
+                this.#host.notifyCodexAuthChanged?.({ liveChanged });
+              }
+              await this.#host.writeJson(
+                rpcEnvelope(request, { result: jsonValueSchema.parse(result) }),
+              );
+            };
+            if (isMutation) {
+              await this.#serializeAuthMutation(harnessId, executeCodexAuth);
+            } else {
+              await executeCodexAuth();
+            }
+          } catch (error) {
+            const errorCode =
+              typeof error === "object" &&
+              error !== null &&
+              "code" in error &&
+              (error as { code?: unknown }).code === HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE
+                ? HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE
+                : -32077;
+            await this.#host.writeJson(
+              rpcError(request, errorCode, sanitizeAuthErrorMessage(error, params.data)),
+            );
+          }
+          return;
+        }
+        await this.#host.waitForPlugins();
         const adapter = this.#host.externalAdapters.get(harnessId);
         if (!adapter?.auth) {
           await this.#host.writeJson(
@@ -766,8 +849,7 @@ export class DesktopControlRequests {
             const authChanged =
               params.data.action === "switchAccount" ||
               params.data.action === "logout" ||
-              params.data.action === "loginSubmit" ||
-              (params.data.action === "loginStart" &&
+              ((params.data.action === "loginStart" || params.data.action === "loginSubmit") &&
                 (!result.activeLogin || result.activeLogin.state === "succeeded")) ||
               (params.data.action === "loginStatus" &&
                 (result.activeLogin?.state === "succeeded" ||

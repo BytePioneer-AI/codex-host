@@ -74,6 +74,40 @@ export interface ComboOption {
   detail?: string;
 }
 
+function popupHorizontalBounds(
+  element: HTMLElement,
+  document: Document,
+): { left: number; right: number } {
+  const view = document.defaultView;
+  const viewportRight = document.documentElement.clientWidth || view?.innerWidth || 0;
+  let left = 0;
+  let right = viewportRight;
+
+  let current: HTMLElement | null = element.parentElement;
+  while (current && current !== document.body && current !== document.documentElement) {
+    const isScrollContainer =
+      current.classList.contains("settings-page") ||
+      (view
+        ? /(auto|scroll|clip|hidden)/.test(
+            `${view.getComputedStyle(current).overflowX} ${view.getComputedStyle(current).overflowY}`,
+          )
+        : false);
+    if (isScrollContainer) {
+      const rect = current.getBoundingClientRect();
+      if (rect.width > 0) {
+        const innerLeft = current.clientWidth > 0 ? rect.left + current.clientLeft : rect.left;
+        const innerRight = current.clientWidth > 0 ? innerLeft + current.clientWidth : rect.right;
+        left = Math.max(left, innerLeft);
+        right = right > 0 ? Math.min(right, innerRight) : innerRight;
+        break;
+      }
+    }
+    current = current.parentElement;
+  }
+
+  return { left, right };
+}
+
 /**
  * A button that opens a filterable list. The instance is kept across renders: `update` swaps
  * its options and value without closing an open list or losing what was typed.
@@ -90,8 +124,12 @@ export class ComboBox {
   readonly #emptyLabel: string;
   readonly #searchable: boolean;
   readonly #display: ((option: ComboOption) => string) | undefined;
+  readonly #signal: AbortSignal;
   /** What carries keyboard focus while open: the search field, or the list itself. */
   readonly #keys: HTMLElement;
+  readonly #onResize = (): void => {
+    if (!this.#popup.hidden) this.#positionPopup();
+  };
   #options: ComboOption[] = [];
   #value = "";
   #active = 0;
@@ -118,6 +156,8 @@ export class ComboBox {
     this.#emptyLabel = options.emptyLabel;
     this.#searchable = options.searchable ?? true;
     this.#display = options.display;
+    this.#signal = options.signal;
+    this.#signal.addEventListener("abort", () => this.#detachResize(), { once: true });
     const id = `console-usage-combo-${++ComboBox.#ids}`;
     this.#button = h(document, "button", {
       type: "button",
@@ -202,15 +242,81 @@ export class ComboBox {
       0,
       this.#options.findIndex((option) => option.key === this.#value),
     );
+    this.#positionPopup();
     this.#renderList();
-    this.#keys.focus();
+    if (!this.#searchable) this.#positionPopup();
+    const view = this.#document.defaultView;
+    if (view && !this.#signal.aborted) {
+      view.addEventListener("resize", this.#onResize);
+    }
+    this.#keys.focus({ preventScroll: true });
   }
 
   close(restoreFocus = true): void {
     if (this.#popup.hidden) return;
+    this.#detachResize();
+    this.#clearPopupPosition();
     this.#popup.hidden = true;
     this.#button.setAttribute("aria-expanded", "false");
-    if (restoreFocus) this.#button.focus();
+    if (restoreFocus) this.#button.focus({ preventScroll: true });
+  }
+
+  #detachResize(): void {
+    this.#document.defaultView?.removeEventListener("resize", this.#onResize);
+  }
+
+  #clearPopupPosition(): void {
+    this.#popup.style.left = "";
+    this.#popup.style.right = "";
+    this.#popup.style.maxWidth = "";
+  }
+
+  #positionPopup(): void {
+    this.#clearPopupPosition();
+    const bounds = popupHorizontalBounds(this.element, this.#document);
+    if (bounds.right <= bounds.left) return;
+
+    const rawWidth = this.#popup.getBoundingClientRect().width || this.#popup.offsetWidth;
+    if (rawWidth <= 0) return;
+
+    const anchor = this.element.getBoundingClientRect();
+    const minLeft = bounds.left;
+    const maxRight = bounds.right;
+    const availableWidth = Math.floor(Math.max(0, maxRight - minLeft));
+    let popupWidth = rawWidth;
+    if (availableWidth > 0 && rawWidth > availableWidth) {
+      this.#popup.style.maxWidth = `${availableWidth}px`;
+      popupWidth = availableWidth;
+    }
+
+    const fitsLeft = anchor.left >= minLeft - 0.5 && anchor.left + popupWidth <= maxRight;
+    const fitsRight = anchor.right - popupWidth >= minLeft - 0.5 && anchor.right <= maxRight;
+
+    if (this.#searchable) {
+      if (fitsLeft) return;
+      if (fitsRight) {
+        this.#popup.style.left = "auto";
+        this.#popup.style.right = "0";
+        return;
+      }
+      const targetLeft = Math.max(minLeft, Math.min(anchor.left, maxRight - popupWidth));
+      this.#popup.style.left = `${Math.floor(targetLeft - anchor.left)}px`;
+      this.#popup.style.right = "auto";
+      return;
+    }
+
+    if (fitsRight) return;
+    if (fitsLeft) {
+      this.#popup.style.left = "0";
+      this.#popup.style.right = "auto";
+      return;
+    }
+    const targetLeft = Math.max(
+      minLeft,
+      Math.min(anchor.right - popupWidth, maxRight - popupWidth),
+    );
+    this.#popup.style.left = `${Math.floor(targetLeft - anchor.left)}px`;
+    this.#popup.style.right = "auto";
   }
 
   #choose(option: ComboOption | undefined): void {

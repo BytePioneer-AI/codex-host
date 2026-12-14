@@ -293,3 +293,174 @@ export function DiffEmptyIcon({ size = 24, className }: GitWorkbenchIconProps): 
     </svg>
   );
 }
+
+export function StashIcon({ size = 14, className }: GitWorkbenchIconProps): ReactNode {
+  return (
+    <svg {...baseProps(size, className)}>
+      <rect x="2.25" y="3" width="11.5" height="3" rx="0.75" />
+      <path d="M3.25 6V12.25C3.25 12.8 3.7 13.25 4.25 13.25H11.75C12.3 13.25 12.75 12.8 12.75 12.25V6" />
+      <path d="M6.25 9H9.75" />
+    </svg>
+  );
+}
+
+export function ExpandAllIcon({ size = 14, className }: GitWorkbenchIconProps): ReactNode {
+  return (
+    <svg {...baseProps(size, className)}>
+      <path d="M5 6L8 3L11 6" />
+      <path d="M5 10L8 13L11 10" />
+    </svg>
+  );
+}
+
+export function CollapseAllIcon({ size = 14, className }: GitWorkbenchIconProps): ReactNode {
+  return (
+    <svg {...baseProps(size, className)}>
+      <path d="M5 3.5L8 6.5L11 3.5" />
+      <path d="M5 12.5L8 9.5L11 12.5" />
+    </svg>
+  );
+}
+
+export function ClockHistoryIcon({ size = 14, className }: GitWorkbenchIconProps): ReactNode {
+  return (
+    <svg {...baseProps(size, className)}>
+      <circle cx="8" cy="8" r="5.25" />
+      <path d="M8 5.25V8.25L10.25 9.5" />
+    </svg>
+  );
+}
+
+export function SplitPaneIcon({ size = 14, className }: GitWorkbenchIconProps): ReactNode {
+  return (
+    <svg {...baseProps(size, className)}>
+      <rect x="2.25" y="3" width="11.5" height="10" rx="1.5" />
+      <path d="M8 3V13" />
+    </svg>
+  );
+}
+
+export function UnifiedPaneIcon({ size = 14, className }: GitWorkbenchIconProps): ReactNode {
+  return (
+    <svg {...baseProps(size, className)}>
+      <rect x="2.25" y="3" width="11.5" height="10" rx="1.5" />
+      <path d="M4.75 6.25H11.25" />
+      <path d="M4.75 9.75H9.25" />
+    </svg>
+  );
+}
+
+export function LockIcon({ size = 14, className }: GitWorkbenchIconProps): ReactNode {
+  return (
+    <svg {...baseProps(size, className)}>
+      <rect x="3.5" y="7.25" width="9" height="6" rx="1.25" />
+      <path d="M5.5 7.25V5.25C5.5 3.87 6.62 2.75 8 2.75C9.38 2.75 10.5 3.87 10.5 5.25V7.25" />
+    </svg>
+  );
+}
+
+export function UnlockIcon({ size = 14, className }: GitWorkbenchIconProps): ReactNode {
+  return (
+    <svg {...baseProps(size, className)}>
+      <rect x="3.5" y="7.25" width="9" height="6" rx="1.25" />
+      <path d="M5.5 7.25V5.25C5.5 3.87 6.62 2.75 8 2.75C9.02 2.75 9.89 3.36 10.28 4.25" />
+    </svg>
+  );
+}
+
+export function ArrowLeftIcon({ size = 14, className }: GitWorkbenchIconProps): ReactNode {
+  return (
+    <svg {...baseProps(size, className)}>
+      <path d="M12.5 8H3.5" />
+      <path d="M7 4.5L3.5 8L7 11.5" />
+    </svg>
+  );
+}
+
+export function ArrowRightIcon({ size = 14, className }: GitWorkbenchIconProps): ReactNode {
+  return (
+    <svg {...baseProps(size, className)}>
+      <path d="M3.5 8H12.5" />
+      <path d="M9 4.5L12.5 8L9 11.5" />
+    </svg>
+  );
+}
+
+export function DoubleChevronRightIcon({ size = 12, className }: GitWorkbenchIconProps): ReactNode {
+  return (
+    <svg {...baseProps(size, className)}>
+      <path d="M4.25 4.5L7.75 8L4.25 11.5" />
+      <path d="M8.5 4.5L12 8L8.5 11.5" />
+    </svg>
+  );
+}
+
+export function TrashIcon({ size = 13, className }: GitWorkbenchIconProps): ReactNode {
+  return (
+    <svg {...baseProps(size, className)}>
+      <path d="M3 4.5H13" />
+      <path d="M6 4.5V3.25C6 2.84 6.34 2.5 6.75 2.5H9.25C9.66 2.5 10 2.84 10 3.25V4.5" />
+      <path d="M4.5 4.5L5.1 12.25C5.15 12.82 5.63 13.25 6.2 13.25H9.8C10.37 13.25 10.85 12.82 10.9 12.25L11.5 4.5" />
+    </svg>
+  );
+}
+
+export function ApplyStashIcon({ size = 13, className }: GitWorkbenchIconProps): ReactNode {
+  return (
+    <svg {...baseProps(size, className)}>
+      <path d="M8 2.75V10.25" />
+      <path d="M5 7.5L8 10.5L11 7.5" />
+      <path d="M3.25 13H12.75" />
+    </svg>
+  );
+}
+
+export function PopStashIcon({ size = 13, className }: GitWorkbenchIconProps): ReactNode {
+  return (
+    <svg {...baseProps(size, className)}>
+      <path d="M8 10.25V2.75" />
+      <path d="M5 5.5L8 2.5L11 5.5" />
+      <path d="M3.25 13H12.75" />
+    </svg>
+  );
+}
+
+export function MoreHorizontalIcon({ size = 14, className }: GitWorkbenchIconProps): ReactNode {
+  return (
+    <svg {...baseProps(size, className)} fill="currentColor" stroke="none">
+      <circle cx="3.5" cy="8" r="1.2" />
+      <circle cx="8" cy="8" r="1.2" />
+      <circle cx="12.5" cy="8" r="1.2" />
+    </svg>
+  );
+}
+
+export function AlertTriangleIcon({ size = 13, className }: GitWorkbenchIconProps): ReactNode {
+  return (
+    <svg {...baseProps(size, className)}>
+      <path d="M8 2.5L13.75 12.75H2.25L8 2.5Z" />
+      <path d="M8 6.25V9.25" />
+      <circle cx="8" cy="11.25" r="0.6" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export function UnfoldAllIcon({ size = 14, className }: GitWorkbenchIconProps): ReactNode {
+  return (
+    <svg {...baseProps(size, className)}>
+      <path d="M5.25 5.25L8 2.5L10.75 5.25" />
+      <path d="M5.25 10.75L8 13.5L10.75 10.75" />
+      <path d="M3 8H13" />
+    </svg>
+  );
+}
+
+export function FoldAllIcon({ size = 14, className }: GitWorkbenchIconProps): ReactNode {
+  return (
+    <svg {...baseProps(size, className)}>
+      <path d="M5.25 3L8 5.75L10.75 3" />
+      <path d="M5.25 13L8 10.25L10.75 13" />
+      <path d="M3 8H13" />
+    </svg>
+  );
+}

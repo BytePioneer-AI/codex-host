@@ -261,7 +261,7 @@ export function createDesktopStores(
   ): void => {
     target.clear();
     for (const item of items) {
-      if (item.iconDataUrl || item.iconStyle?.vector) {
+      if (item.iconDataUrl || item.iconStyle !== undefined) {
         target.set(item.id, {
           ...(item.iconDataUrl !== undefined ? { iconDataUrl: item.iconDataUrl } : {}),
           ...(item.iconStyle !== undefined ? { iconStyle: item.iconStyle } : {}),

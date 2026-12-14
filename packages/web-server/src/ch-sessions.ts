@@ -166,6 +166,8 @@ interface Draft {
   titleRequested?: boolean;
   /** Agent Role the first prompt starts with; its Model choices are already in `selection`. */
   roleSlug?: string;
+  /** True when thinking was explicitly cleared or rejected for the selected Model on a Role draft. */
+  thinkingCleared?: boolean;
   /** True once the user explicitly selected a Role, Harness, or Model on this blank draft. */
   explicitSelection?: boolean;
   /** Custom Thread section the started Thread joins (New conversation from a section heading). */
@@ -1260,11 +1262,17 @@ export class ChSessions {
       await this.host.request("codexhost/thread/inspect", { threadId: resolved }),
     );
     this.handoffs.set(resolved, inspection.handoff ?? null);
-    this.ownerConfigurations.set(resolved, {
-      effectiveModel: inspection.effectiveModel,
-      effectiveThinkingOptionId: inspection.effectiveThinkingOptionId,
-      effectivePermissionModeId: inspection.effectivePermissionModeId,
-    });
+    if (
+      inspection.effectiveModel !== undefined ||
+      inspection.effectiveThinkingOptionId !== undefined ||
+      inspection.effectivePermissionModeId !== undefined
+    ) {
+      this.ownerConfigurations.set(resolved, {
+        effectiveModel: inspection.effectiveModel,
+        effectiveThinkingOptionId: inspection.effectiveThinkingOptionId,
+        effectivePermissionModeId: inspection.effectivePermissionModeId,
+      });
+    }
     if (inspection.roleSnapshot) {
       this.roleSnapshots.set(resolved, inspection.roleSnapshot);
       const view = this.threads.view(resolved);
@@ -1535,9 +1543,17 @@ export class ChSessions {
           ? mode === "plan"
           : null,
       );
-      const ownerConfig = view.ownerSnapshot?.configuration ?? this.ownerConfigurations.get(id);
+      const snapshotConfig = view.ownerSnapshot?.configuration;
+      const hasConfirmedSnapshotConfig =
+        snapshotConfig !== undefined &&
+        (snapshotConfig.effectiveModel !== undefined ||
+          snapshotConfig.effectiveThinkingOptionId !== undefined ||
+          snapshotConfig.effectivePermissionModeId !== undefined);
+      const ownerConfig = hasConfirmedSnapshotConfig
+        ? snapshotConfig
+        : this.ownerConfigurations.get(id);
       if (ownerConfig) {
-        if (view.ownerSnapshot) {
+        if (hasConfirmedSnapshotConfig) {
           this.ownerConfigurations.set(id, {
             effectiveModel: ownerConfig.effectiveModel,
             effectiveThinkingOptionId: ownerConfig.effectiveThinkingOptionId,
@@ -1977,11 +1993,14 @@ export class ChSessions {
     if (existing || this.rows.has(id))
       throw new RpcError("session/busy", "This Session already exists; start a new draft.");
     const preferences = configuration ? undefined : this.preferences?.get().catch(() => undefined);
+    const roleResolved =
+      !configuration && typeof roleSlug === "string"
+        ? await this.roleSelection(roleSlug, preferences)
+        : undefined;
     const selection =
       configuration?.selection ??
-      (typeof roleSlug === "string"
-        ? await this.roleSelection(roleSlug, preferences)
-        : (await this.catalog.models(false, undefined, preferences, projectHarnessId)).default);
+      roleResolved?.selection ??
+      (await this.catalog.models(false, undefined, preferences, projectHarnessId)).default;
     if (!selection)
       throw new RpcError(
         "host/no-harness",
@@ -1993,6 +2012,7 @@ export class ChSessions {
       ...(projectId ? { projectId } : {}),
       ...(projectHarnessId ? { projectHarnessId } : {}),
       ...(typeof roleSlug === "string" ? { roleSlug, explicitSelection: true } : {}),
+      ...(roleResolved?.thinkingCleared ? { thinkingCleared: true } : {}),
       selection,
       createdAt: Date.now(),
     };
@@ -2025,7 +2045,7 @@ export class ChSessions {
   private async roleSelection(
     slug: string,
     preferences: Parameters<ChHarnessCatalog["models"]>[2],
-  ): Promise<ModelSelection> {
+  ): Promise<{ selection: ModelSelection; thinkingCleared: boolean }> {
     const { role } = rolesGetResultSchema.parse(
       await this.host.request(ROLES_GET_METHOD, { slug }),
     );
@@ -2044,17 +2064,29 @@ export class ChSessions {
     const model = role.model ? roleModelToSelectionKey(role.model) : fallback.model;
     const catalogModel = catalog.groups
       .find((group) => group.id === role.harnessId)
-      ?.models.find((candidate) => candidate.id === model);
-    const roleThinking =
+      ?.models.find(
+        (candidate) =>
+          candidate.id === model ||
+          candidate.fastModel === model ||
+          candidate.ultrafastModel === model,
+      );
+    const roleThinkingSupported =
       role.thinkingOptionId !== undefined &&
       (catalogModel === undefined ||
         (catalogModel.reasoning?.efforts.some((option) => option.id === role.thinkingOptionId) ??
-          false))
-        ? role.thinkingOptionId
-        : undefined;
+          false));
+    const roleThinking = roleThinkingSupported ? role.thinkingOptionId : undefined;
+    const thinkingCleared = role.thinkingOptionId !== undefined && !roleThinkingSupported;
     const reasoningEffort =
       roleThinking ?? (model === fallback.model ? fallback.reasoningEffort : undefined);
-    return { provider: role.harnessId, model, ...(reasoningEffort ? { reasoningEffort } : {}) };
+    return {
+      selection: {
+        provider: role.harnessId,
+        model,
+        ...(reasoningEffort ? { reasoningEffort } : {}),
+      },
+      thinkingCleared,
+    };
   }
   /** Materialize a source-neutral draft without reading or writing global defaults. */
   async prepareDraft(
@@ -2073,6 +2105,7 @@ export class ChSessions {
     )
       throw new RpcError("session/busy", "Draft is already in use.");
     draft.selection = { ...configuration.selection };
+    delete draft.thinkingCleared;
     delete draft.permissionModeId;
     if (configuration.permissionModeId) draft.permissionModeId = configuration.permissionModeId;
   }
@@ -2103,7 +2136,9 @@ export class ChSessions {
         ...(draft.cwd
           ? { cwd: draft.cwd }
           : { projectlessWorkspace: { prompt: prompt.slice(0, 16_384) } }),
-        ...(draft.roleSlug && !draft.selection.reasoningEffort ? { thinkingOptionId: null } : {}),
+        ...(draft.roleSlug && draft.thinkingCleared && !draft.selection.reasoningEffort
+          ? { thinkingOptionId: null }
+          : {}),
         ...(plugin
           ? {
               model: encodeHarnessPluginRoute(
@@ -3350,10 +3385,23 @@ export class ChSessions {
           ...(reasoningEffort ? { reasoningEffort } : {}),
         };
         const hadRole = draft.roleSlug !== undefined;
+        const previousRoleSlug = draft.roleSlug;
+        const explicitThinkingClear =
+          (request.reasoningEffort as string | null | undefined) === null ||
+          request.reasoningEffort === "" ||
+          (request.reasoningEffort !== undefined && reasoningEffort === undefined) ||
+          (before.reasoningEffort !== undefined && reasoningEffort === undefined);
         draft.selection = nextSelection;
         draft.explicitSelection = true;
         if (typeof roleSlug === "string") draft.roleSlug = roleSlug;
         else if (roleSlug === null || before.provider !== request.provider) delete draft.roleSlug;
+        if (nextSelection.reasoningEffort !== undefined || draft.roleSlug === undefined) {
+          delete draft.thinkingCleared;
+        } else if (explicitThinkingClear) {
+          draft.thinkingCleared = true;
+        } else if (draft.roleSlug !== previousRoleSlug) {
+          delete draft.thinkingCleared;
+        }
         if (before.provider !== request.provider) this.events.emit("commands/change");
         // A Role's Model choices must not overwrite the user's per-Harness new-thread defaults.
         if (!draft.roleSlug)
@@ -4428,6 +4476,7 @@ export class ChSessions {
         ) {
           const { reasoningEffort: _cleared, ...rest } = draft.selection;
           draft.selection = rest;
+          if (draft.roleSlug) draft.thinkingCleared = true;
           clearedThinking = true;
         }
         if (!draft.roleSlug)

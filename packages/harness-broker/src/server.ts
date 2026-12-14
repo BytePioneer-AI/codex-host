@@ -645,6 +645,9 @@ export async function startHarnessBrokerServer(input: {
           ...(parsed.cwd ? { cwd: parsed.cwd } : {}),
           ...(parsed.refresh !== undefined ? { refresh: parsed.refresh } : {}),
           ...(parsed.purpose !== undefined ? { purpose: parsed.purpose } : {}),
+          ...(parsed.credentialAccess !== undefined
+            ? { credentialAccess: parsed.credentialAccess }
+            : {}),
         });
         // An unusable Harness gains nothing from a resident broker; exit once idle.
         retireWhenIdle = inspection.status !== "ready";

@@ -71,6 +71,21 @@ const HEADER_PILL_HOVER_BACKGROUND =
 const HEADER_PILL_BORDER =
   "1px solid var(--color-border-default, light-dark(rgba(26, 28, 31, 0.11), rgba(255, 255, 255, 0.14)))";
 
+const CODEX_THINKING_OPTION_LABELS: Readonly<Record<string, string>> = {
+  none: "None",
+  minimal: "Minimal",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra High",
+  max: "Max",
+  ultra: "Ultra",
+};
+
+function formatCodexThinkingOptionLabel(optionId: string): string {
+  return CODEX_THINKING_OPTION_LABELS[optionId.trim().toLowerCase()] ?? optionId;
+}
+
 type DesktopSurfaceKind = "groups" | "roles" | "group-modal";
 
 interface DesktopGroupReturnTarget {
@@ -1162,7 +1177,7 @@ export function installDesktopSurfacesLifecycle(
                 if (!optId) return null;
                 return {
                   id: optId,
-                  label: optId,
+                  label: formatCodexThinkingOptionLabel(optId),
                   ...(optId === defaultEffort ? { isDefault: true } : {}),
                 };
               })

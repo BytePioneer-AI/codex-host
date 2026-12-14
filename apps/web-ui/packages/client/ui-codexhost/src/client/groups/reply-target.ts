@@ -549,3 +549,8 @@ export function deriveGroupComposerReplyTarget({
   }
   return { kind: "none", source: "default", members: [] };
 }
+
+/** True when the message explicitly @mentions at least one active member and never @all. */
+export function isValidPrivateReplyTarget(reply: GroupReplyTargetResolution): boolean {
+  return reply.source === "explicit" && reply.kind === "members" && reply.members.length > 0;
+}

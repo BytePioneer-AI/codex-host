@@ -742,9 +742,14 @@ describe("AntigravityAuthController 6-step switch & zero-PTY login", () => {
     await expect(stat(capturedIsolatedHome!)).rejects.toThrow();
     await rm(ideWalPath, { force: true });
     const slotB = afterAdd.accounts.find((a) => a.email === "unified-b@example.com")!;
-    expect(slotB.cachedCredits?.usedPercent).toBe(25);
-    expect(slotB.cachedQuotaUpdatedAt).toBe("2026-12-12T16:30:00.000Z");
-    expect(slotB.plan).toBe("Google AI Pro");
+    expect(afterAdd.activeLogin?.state).toBe("succeeded");
+    await vi.waitFor(async () => {
+      const latest = await controller.handle({ harnessId: agyId, action: "status" });
+      const hydratedB = latest.accounts.find((a) => a.id === slotB.id);
+      expect(hydratedB?.cachedCredits?.usedPercent).toBe(25);
+      expect(hydratedB?.cachedQuotaUpdatedAt).toBe("2026-12-12T16:30:00.000Z");
+      expect(hydratedB?.plan).toBe("Google AI Pro");
+    });
     expect(formatAntigravityTierPlan({ id: "g1-ultra-tier", name: "Google AI Ultra" })).toBe(
       "Ultra 20x",
     );
@@ -1531,6 +1536,248 @@ describe("AntigravityAuthController 6-step switch & zero-PTY login", () => {
       expect(bobSlot).toBeDefined();
       expect(finished.activeAccountId).toBe(bobSlot!.id);
       expect(decodeAntigravityKeyringPayload(keyring.items.get(liveKey)!)).toEqual(payloadB);
+    } finally {
+      await controller.dispose();
+    }
+  });
+
+  it("completes standby login immediately without waiting for quota inspection, persists quota asynchronously, and stops safely on dispose", async () => {
+    const home = await makeTempDir("cx-agy-async-quota-");
+    const slotsDir = await makeTempDir("cx-agy-async-quota-slots-");
+    const keyring = createMockMacKeyring();
+    const liveKey = `${ANTIGRAVITY_KEYRING_SERVICE}\0${ANTIGRAVITY_KEYRING_ACCOUNT}`;
+    const payloadA: AntigravityOAuthTokenPayload = {
+      id_token_email: "alice@example.com",
+      token: { access_token: "acc-a", refresh_token: "ref-a" },
+    };
+    const payloadB: AntigravityOAuthTokenPayload = {
+      id_token_email: "bob@example.com",
+      token: { access_token: "acc-b", refresh_token: "ref-b" },
+    };
+    const payloadC: AntigravityOAuthTokenPayload = {
+      id_token_email: "carol@example.com",
+      token: { access_token: "acc-c", refresh_token: "ref-c" },
+    };
+    keyring.items.set(liveKey, encodeGoKeyringBase64(payloadA));
+
+    const quotaResolvers = new Map<
+      string,
+      PromiseWithResolvers<{
+        credits: { label: string; usedPercent: number; periodType: "five_hour" };
+        observedAt: string;
+        plan: string;
+      } | null>
+    >();
+    const inspectSlotQuota = vi.fn((payload: AntigravityOAuthTokenPayload) => {
+      const email = payload.id_token_email ?? "unknown";
+      const deferred = Promise.withResolvers<{
+        credits: { label: string; usedPercent: number; periodType: "five_hour" };
+        observedAt: string;
+        plan: string;
+      } | null>();
+      quotaResolvers.set(email, deferred);
+      return deferred.promise;
+    });
+
+    const controller = new AntigravityAuthController({
+      environment: { HOME: home },
+      authSlotsDir: slotsDir,
+      hasActiveTurn: () => false,
+      closeIdleSessions: async () => undefined,
+      onAuthChanged: () => undefined,
+      dependencies: {
+        storage: { platform: "darwin", homeDirectory: home, runCommand: keyring.runner },
+        resolveExecutable: () => "/fake/agy",
+        inspectSlotQuota,
+        initialUrlWaitMs: 500,
+        submitSettleWaitMs: 500,
+        spawnLoginProcess: (_exec, _args, opts) => {
+          const child = new FakeChildProcess();
+          let buf = "";
+          child.stdin.setEncoding("utf8");
+          child.stdin.on("data", (chunk: string) => {
+            buf += chunk;
+            const payload = buf.includes("code-b\n")
+              ? payloadB
+              : buf.includes("code-c\n")
+                ? payloadC
+                : null;
+            if (!payload) return;
+            const targetHome = opts.env.HOME!;
+            void (async () => {
+              const cliDir = path.join(targetHome, ".gemini", "antigravity-cli");
+              await mkdir(cliDir, { recursive: true });
+              await writeFile(
+                path.join(cliDir, "antigravity-oauth-token"),
+                JSON.stringify(payload),
+              );
+              child.finish(0);
+            })();
+          });
+          setImmediate(() => {
+            child.stdout.write("Open https://accounts.google.com/o/oauth2/auth?client_id=agy\n");
+          });
+          return child as unknown as ChildProcess;
+        },
+      },
+    });
+
+    try {
+      await controller.handle({ harnessId: agyId, action: "status" });
+
+      // 1. Standby login for Bob returns succeeded immediately while quota probe is still pending.
+      const startedB = await controller.handle({
+        harnessId: agyId,
+        action: "loginStart",
+        methodId: ANTIGRAVITY_OAUTH_METHOD_ID,
+        addAsNewSlot: true,
+      });
+      const submittedB = await controller.handle({
+        harnessId: agyId,
+        action: "loginSubmit",
+        loginId: startedB.activeLogin!.loginId,
+        input: "code-b",
+      });
+      expect(submittedB.activeLogin?.state).toBe("succeeded");
+      const bobBefore = submittedB.accounts.find((a) => a.email === "bob@example.com");
+      expect(bobBefore).toBeDefined();
+      expect(bobBefore?.cachedCredits).toBeUndefined();
+      expect(quotaResolvers.has("bob@example.com")).toBe(true);
+
+      // Resolving the background probe writes cachedCredits and plan asynchronously.
+      quotaResolvers.get("bob@example.com")!.resolve({
+        credits: {
+          label: "Gemini Models · 5-hour window",
+          usedPercent: 40,
+          periodType: "five_hour",
+        },
+        observedAt: "2026-12-14T10:00:00.000Z",
+        plan: "AI Pro",
+      });
+      await vi.waitFor(async () => {
+        const latest = await controller.handle({ harnessId: agyId, action: "status" });
+        const bobAfter = latest.accounts.find((a) => a.email === "bob@example.com");
+        expect(bobAfter?.cachedCredits?.usedPercent).toBe(40);
+        expect(bobAfter?.plan).toBe("AI Pro");
+      });
+
+      // 2. Standby login for Carol followed by immediate dispose() must not hang or write after dispose.
+      const startedC = await controller.handle({
+        harnessId: agyId,
+        action: "loginStart",
+        methodId: ANTIGRAVITY_OAUTH_METHOD_ID,
+        addAsNewSlot: true,
+      });
+      const submittedC = await controller.handle({
+        harnessId: agyId,
+        action: "loginSubmit",
+        loginId: startedC.activeLogin!.loginId,
+        input: "code-c",
+      });
+      expect(submittedC.activeLogin?.state).toBe("succeeded");
+      expect(quotaResolvers.has("carol@example.com")).toBe(true);
+
+      await controller.dispose();
+      quotaResolvers.get("carol@example.com")!.resolve({
+        credits: {
+          label: "Gemini Models · 5-hour window",
+          usedPercent: 90,
+          periodType: "five_hour",
+        },
+        observedAt: "2026-12-14T10:05:00.000Z",
+        plan: "Ultra 20x",
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      const rawIndex = JSON.parse(
+        await readFile(path.join(slotsDir, "antigravity", "index.json"), "utf8"),
+      ) as { slots: Array<{ email?: string; cachedCredits?: unknown; plan?: string }> };
+      const carolPersisted = rawIndex.slots.find((slot) => slot.email === "carol@example.com");
+      expect(carolPersisted).toBeDefined();
+      expect(carolPersisted?.cachedCredits).toBeUndefined();
+      expect(carolPersisted?.plan).toBeUndefined();
+    } finally {
+      await controller.dispose();
+    }
+  });
+
+  it("sets canSubmitCode and canSubmitCallback to false once stdin is closed, child exits, or code was already submitted", async () => {
+    const home = await makeTempDir("cx-agy-cansubmit-");
+    const slotsDir = await makeTempDir("cx-agy-cansubmit-slots-");
+    const keyring = createMockMacKeyring();
+
+    let spawnedChild: FakeChildProcess | undefined;
+    const controller = new AntigravityAuthController({
+      environment: { HOME: home },
+      authSlotsDir: slotsDir,
+      hasActiveTurn: () => false,
+      closeIdleSessions: async () => undefined,
+      onAuthChanged: () => undefined,
+      dependencies: {
+        storage: { platform: "darwin", homeDirectory: home, runCommand: keyring.runner },
+        resolveExecutable: () => "/fake/agy",
+        initialUrlWaitMs: 200,
+        submitSettleWaitMs: 30,
+        spawnLoginProcess: () => {
+          spawnedChild = new FakeChildProcess();
+          setImmediate(() => {
+            spawnedChild?.stdout.write(
+              "Open https://accounts.google.com/o/oauth2/auth?client_id=agy\n",
+            );
+          });
+          return spawnedChild as unknown as ChildProcess;
+        },
+      },
+    });
+
+    try {
+      // 1. Destroying stdin disables manual submission immediately.
+      const started1 = await controller.handle({
+        harnessId: agyId,
+        action: "loginStart",
+        methodId: ANTIGRAVITY_OAUTH_METHOD_ID,
+      });
+      expect(started1.activeLogin?.canSubmitCode).toBe(true);
+      expect(started1.activeLogin?.canSubmitCallback).toBe(true);
+
+      spawnedChild!.stdin.destroy();
+      const afterDestroy = await controller.handle({
+        harnessId: agyId,
+        action: "loginStatus",
+        loginId: started1.activeLogin!.loginId,
+      });
+      expect(afterDestroy.activeLogin?.canSubmitCode).toBe(false);
+      expect(afterDestroy.activeLogin?.canSubmitCallback).toBe(false);
+
+      // 2. Child exiting before close/finalization disables manual submission.
+      const started2 = await controller.handle({
+        harnessId: agyId,
+        action: "loginStart",
+        methodId: ANTIGRAVITY_OAUTH_METHOD_ID,
+      });
+      spawnedChild!.exitCode = 0;
+      const afterExit = await controller.handle({
+        harnessId: agyId,
+        action: "status",
+      });
+      expect(afterExit.activeLogin?.canSubmitCode).toBe(false);
+      expect(afterExit.activeLogin?.canSubmitCallback).toBe(false);
+
+      // 3. Submitting once disables further submission while still waiting for subprocess completion.
+      const started3 = await controller.handle({
+        harnessId: agyId,
+        action: "loginStart",
+        methodId: ANTIGRAVITY_OAUTH_METHOD_ID,
+      });
+      const afterSubmit = await controller.handle({
+        harnessId: agyId,
+        action: "loginSubmit",
+        loginId: started3.activeLogin!.loginId,
+        input: "slow-code",
+      });
+      expect(afterSubmit.activeLogin?.state).toBe("waiting");
+      expect(afterSubmit.activeLogin?.canSubmitCode).toBe(false);
+      expect(afterSubmit.activeLogin?.canSubmitCallback).toBe(false);
     } finally {
       await controller.dispose();
     }

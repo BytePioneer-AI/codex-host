@@ -9,7 +9,7 @@ export interface HarnessIconSources {
   readonly src: string;
   readonly presentationUrl: string;
   /** Inline icon presentation when no HTTP presentation catalog exists (e.g. Codex Desktop). */
-  readonly presentation?: HarnessPluginDescriptor["iconStyle"] | undefined;
+  readonly presentation?: HarnessPluginDescriptor["iconStyle"] | null | undefined;
 }
 
 type HarnessIconSourceResolver = (

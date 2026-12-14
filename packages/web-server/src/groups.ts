@@ -1105,6 +1105,12 @@ export class WebGroups {
     rpc.register(GROUPS_POST_MESSAGE_METHOD, async (args) => {
       const parsed = parseOrThrow(groupsPostMessageParamsSchema, args);
       const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      if (peer !== undefined && parsed.private === true) {
+        throw new RpcError(
+          "groups/unsupported",
+          "Private messages are not supported in remote peer group rooms.",
+        );
+      }
       const watermark = this.captureRealtimeWatermark(parsed.roomId);
       const raw = await (peer?.host ?? this.host).request(GROUPS_POST_MESSAGE_METHOD, {
         ...parsed,

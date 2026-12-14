@@ -62,6 +62,8 @@ export function configuration(
   value: unknown,
   profile: CodeBuddyRuntimeProfile = CODEBUDDY_RUNTIME_PROFILE,
   nativeModels: unknown = [],
+  preferredModel?: string,
+  pendingModel?: string,
 ) {
   const options = rows(value);
   const get = (id: string) => options.find((option) => option.id === id) ?? {};
@@ -108,17 +110,26 @@ export function configuration(
     };
   });
   const currentModelRef = modelRef(text(model.currentValue));
+  const listedIds = models.map((item) => item.ref.id);
+  // A reply can replace the option list while still confirming the validated
+  // selection. Keep its exact echo as state, never as a new selectable option.
+  const matchesKnownModel =
+    preferredModel === currentModelRef.id || pendingModel === currentModelRef.id;
+  const supplemental = profile.supplementalModels?.acceptsUnlistedCurrent(
+    listedIds,
+    matchesKnownModel,
+  );
   let currentModel = models.find((item) => item.ref.id === currentModelRef.id);
   if (
     !currentModel &&
-    !profile.allowUnlistedModelSelection &&
+    (!supplemental || !matchesKnownModel) &&
     !currentModelRef.id.startsWith(CUSTOM_LOCAL_MODEL_PREFIX)
   ) {
     currentModel = models.find(
       (item) => item.ref.id === `${CUSTOM_LOCAL_MODEL_PREFIX}${currentModelRef.id}`,
     );
   }
-  if (!currentModel && profile.allowUnlistedModelSelection) {
+  if (!currentModel && supplemental) {
     currentModel = { ref: currentModelRef, label: text(model.currentValue) };
     models.push(currentModel);
   }
@@ -169,10 +180,29 @@ export function configuration(
     availableThinkingOptions,
     ...(currentThinking ? { effectiveThinkingOptionId: currentThinking.id } : {}),
   };
-  return { catalog, permissionModes, state, options, nativeModels };
+  return { catalog, permissionModes, state, options, nativeModels, listedIds };
 }
 
 type Configuration = ReturnType<typeof configuration>;
+
+// ACP can omit the custom-local prefix. At open, only a known product ID
+// can take precedence over that alias. Later replies use the selection itself.
+export async function openedConfiguration(
+  value: unknown,
+  profile: CodeBuddyRuntimeProfile,
+  environment: NodeJS.ProcessEnv,
+  nativeModels: unknown = [],
+): Promise<Configuration> {
+  const config = configuration(value, profile, nativeModels);
+  const raw = text(config.options.find((item) => item.id === "model")?.currentValue);
+  if (
+    raw !== config.state.effectiveModel?.id &&
+    (await profile.supplementalModels?.includes(raw, config.listedIds, environment))
+  ) {
+    return configuration(value, profile, nativeModels, raw);
+  }
+  return config;
+}
 
 function effectiveOptionValue(config: Configuration, id: string): unknown {
   if (id === "model") return config.state.effectiveModel?.id;
@@ -185,19 +215,32 @@ export async function selectConfiguration(
   value: string,
   profile: CodeBuddyRuntimeProfile,
   request: (id: string, value: string) => Promise<unknown>,
+  environment: NodeJS.ProcessEnv,
 ): Promise<Configuration> {
   const option = config?.options.find((option) => option.id === id);
   const listed =
     id === "thought_level"
       ? config?.state.availableThinkingOptions?.some((option) => option.id === value)
       : rows(option?.options).some((option) => option.value === value);
-  if (!listed && !(id === "model" && profile.allowUnlistedModelSelection)) {
+  const supplemental =
+    !listed &&
+    id === "model" &&
+    config &&
+    (await profile.supplementalModels?.includes(value, config.listedIds, environment));
+  if (!listed && !supplemental) {
     throw new CodeBuddyError(
       "invalidRequest",
       `Unavailable ${profile.displayName} ${id} selection`,
     );
   }
-  return confirmedConfiguration(await request(id, value), id, value, profile, config?.nativeModels);
+  return confirmedConfiguration(
+    await request(id, value),
+    id,
+    value,
+    profile,
+    config?.nativeModels,
+    config?.state.effectiveModel?.id,
+  );
 }
 
 export async function restoreConfiguration(
@@ -205,6 +248,7 @@ export async function restoreConfiguration(
   saved: HarnessSessionState,
   profile: CodeBuddyRuntimeProfile,
   request: (id: string, value: string) => Promise<unknown>,
+  environment: NodeJS.ProcessEnv,
 ): Promise<Configuration> {
   const selections = [
     ["model", saved.effectiveModel?.id],
@@ -214,7 +258,7 @@ export async function restoreConfiguration(
   const matches = (id: string, value: string) => effectiveOptionValue(config, id) === value;
   for (const [id, value] of selections) {
     if (value && !matches(id, value))
-      config = await selectConfiguration(config, id, value, profile, request);
+      config = await selectConfiguration(config, id, value, profile, request, environment);
   }
   // A later selection may reset another option. Only publish a fully restored state.
   for (const [id, value] of selections) {
@@ -230,12 +274,14 @@ export function confirmedConfiguration(
   value: string,
   profile: CodeBuddyRuntimeProfile = CODEBUDDY_RUNTIME_PROFILE,
   nativeModels: unknown = [],
+  previousModel?: string,
 ) {
   const reply = record(response);
   const result = configuration(
     reply.configOptions,
     profile,
     record(reply.models).availableModels ?? nativeModels,
+    id === "model" ? value : previousModel,
   );
   if (effectiveOptionValue(result, id) !== value) {
     throw new CodeBuddyError("protocolError", `ACP did not confirm ${id}`);

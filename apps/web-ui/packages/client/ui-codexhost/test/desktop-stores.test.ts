@@ -62,6 +62,13 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
       const listener = [...listeners][0]!;
 
       const firstRequest = Promise.withResolvers<readonly DesktopHarnessOption[]>();
+      const claudeIconStyle = {
+        vector: {
+          viewBox: "-0.6 -0.6 25.2 25.2",
+          color: "#d97757",
+          paths: [{ d: "M1 1h10v10H1z" }],
+        },
+      };
       listener.onRequest(firstRequest.promise);
       listener.onProgress(firstRequest.promise, [
         { id: "codex", name: "Codex", installed: true },
@@ -70,6 +77,7 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
           name: "Claude Code",
           installed: true,
           iconDataUrl: "data:image/png;base64,AAA",
+          iconStyle: claudeIconStyle,
           models: [{ id: "claude-opus", label: "Claude Opus" }],
         },
       ]);
@@ -83,6 +91,7 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
       expect(harnessIconSources("claude-code")).toEqual({
         src: "data:image/png;base64,AAA",
         presentationUrl: "",
+        presentation: claudeIconStyle,
       });
 
       // Reset clears options and Harness icons immediately (e.g. Host disconnect).

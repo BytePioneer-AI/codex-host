@@ -1,5 +1,12 @@
 /** Floating controls shared by every zoomable document renderer. */
-import { forwardRef, useEffect, useImperativeHandle, useState, type ReactNode } from "react";
+import {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   Button,
   IconChevronDownOutlineRegular,
@@ -50,18 +57,26 @@ export const ZoomControls = forwardRef<
   ref,
 ): ReactNode {
   const [displayZoom, setDisplayZoom] = useState(zoom);
-  const [open, setOpen] = useState(false);
+  const outAnchor = useRef<HTMLSpanElement>(null);
+  const [menu, setMenu] = useState<"scale" | "controls" | null>(null);
+  const open = menu !== null;
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   useImperativeHandle(ref, () => ({ showZoom: setDisplayZoom }), []);
   useEffect(() => {
     onActiveChange(open || hovered || focused);
   }, [focused, hovered, onActiveChange, open]);
-  const items: readonly MenuEntry[] = [
+  const items: MenuEntry[] = [
     { id: "fit-width", label: labels.fitWidth },
     { type: "separator", id: "fit-scale" },
     ...ZOOM_OPTIONS.map((value) => ({ id: String(value), label: labels.value(value * 100) })),
   ];
+  if (menu === "controls") {
+    items.unshift(
+      { id: "zoom-out", label: labels.out, disabled: displayZoom <= MIN_FIXED_ZOOM },
+      { id: "zoom-in", label: labels.into, disabled: displayZoom >= MAX_FIXED_ZOOM },
+    );
+  }
   const selectedId = fitWidth
     ? "fit-width"
     : ZOOM_OPTIONS.includes(displayZoom as (typeof ZOOM_OPTIONS)[number])
@@ -88,7 +103,7 @@ export const ZoomControls = forwardRef<
       }}
     >
       <Tooltip label={labels.out} side="top">
-        <span className={css.controlAnchor}>
+        <span ref={outAnchor} className={css.controlAnchor}>
           <Button
             size="sm"
             className={css.zoomButton}
@@ -119,12 +134,15 @@ export const ZoomControls = forwardRef<
             size="sm"
             className={css.percent}
             aria-label={labels.menu}
+            aria-haspopup="menu"
             aria-expanded={open}
             onMouseDown={(event) => {
               event.preventDefault();
             }}
             onClick={() => {
-              setOpen((value) => !value);
+              // Match the rendered controls without duplicating the container query.
+              const collapsed = outAnchor.current?.getClientRects().length === 0;
+              setMenu(open ? null : collapsed ? "controls" : "scale");
             }}
           >
             <span>{labels.value(Math.round(displayZoom * 100))}</span>
@@ -134,11 +152,13 @@ export const ZoomControls = forwardRef<
         items={items}
         selectedId={selectedId}
         onClose={() => {
-          setOpen(false);
+          setMenu(null);
         }}
         onSelect={(selected) => {
-          setOpen(false);
+          setMenu(null);
           if (selected === "fit-width") onFitWidth();
+          else if (selected === "zoom-out") onZoom(steppedZoom(displayZoom, -1));
+          else if (selected === "zoom-in") onZoom(steppedZoom(displayZoom, 1));
           else onZoom(Number(selected));
         }}
       />
@@ -160,6 +180,24 @@ export const ZoomControls = forwardRef<
           </Button>
         </span>
       </Tooltip>
+      <Button
+        size="sm"
+        className={css.fitWidth}
+        aria-label={labels.fitWidth}
+        aria-pressed={fitWidth}
+        onClick={onFitWidth}
+      >
+        <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true">
+          <path
+            d="M2 3v14M18 3v14M5 10h10M8 7l-3 3 3 3M12 7l3 3-3 3"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      </Button>
     </div>
   );
 });

@@ -94,6 +94,22 @@ describe("native Account observation", () => {
     );
   });
 
+  it.each(["apiKey", "apikey"])(
+    "publishes apikey authMode when official account/read returns account.type = %s",
+    async (accountType) => {
+      const f = fixture();
+      f.controlRequest.mockResolvedValue({ result: { account: { type: accountType } } });
+      f.observer.initialized(undefined);
+      await vi.waitFor(() =>
+        expect(f.notify).toHaveBeenCalledWith("account/updated", {
+          authMode: "apikey",
+          planType: null,
+        }),
+      );
+      expect(f.diagnose).not.toHaveBeenCalled();
+    },
+  );
+
   it("isolates notification errors without retries or readiness changes", async () => {
     const f = fixture();
     f.controlRequest.mockResolvedValue({

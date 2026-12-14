@@ -16,13 +16,19 @@ export class QoderExecutableError extends Error {
 export const CODEXHOST_QODER_COMMAND = "CODEXHOST_QODER_COMMAND";
 export const CODEXHOST_QODERCN_COMMAND = "CODEXHOST_QODERCN_COMMAND";
 export const QODER_SDK_CUSTOM_BASE_URL_BYOK = "QODER_SDK_CUSTOM_BASE_URL_BYOK";
+export const QODER_EXPOSE_TOKEN_USAGE = "QODER_EXPOSE_TOKEN_USAGE";
+export const QODERCN_EXPOSE_TOKEN_USAGE = "QODERCN_EXPOSE_TOKEN_USAGE";
 
 export function qoderEnvironment(
   environment?: Record<string, string | undefined>,
+  variant: QoderVariant = "global",
 ): Record<string, string | undefined> {
+  const exposeTokenUsageVar =
+    variant === "cn" ? QODERCN_EXPOSE_TOKEN_USAGE : QODER_EXPOSE_TOKEN_USAGE;
   return {
     ...environment,
     [QODER_SDK_CUSTOM_BASE_URL_BYOK]: environment?.[QODER_SDK_CUSTOM_BASE_URL_BYOK] ?? "1",
+    [exposeTokenUsageVar]: environment?.[exposeTokenUsageVar] ?? "1",
   };
 }
 

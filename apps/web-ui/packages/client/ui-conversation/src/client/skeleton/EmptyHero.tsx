@@ -47,7 +47,7 @@ export function WorkspaceChip({
   onClick,
   t,
 }: {
-  buttonRef?: RefObject<HTMLButtonElement>;
+  buttonRef?: RefObject<HTMLButtonElement | null>;
   label?: string | undefined;
   projectless?: boolean;
   menuOpen?: boolean;

@@ -44,6 +44,12 @@ export interface OfficialRuntimeRecoveryOptions {
   stableMs?: number;
 }
 
+/** Scoped stop/start handles usable inside `OfficialRuntimeScope.withMaintenance`. */
+export interface OfficialRuntimeMaintenanceControl {
+  start(): Promise<void>;
+  stop(): Promise<void>;
+}
+
 const DEFAULT_RECOVERY_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 30_000] as const;
 const DEFAULT_RECOVERY_STABLE_MS = 60_000;
 
@@ -60,6 +66,7 @@ export class OfficialRuntimeScope {
   readonly #shouldReplaceIdleBackend: (() => boolean) | undefined;
   #starting: Promise<void> | undefined;
   #stopping: Promise<void> | undefined;
+  #maintenance: Promise<void> | undefined;
   #started = false;
   #closed = false;
   #readyAt = 0;
@@ -105,7 +112,13 @@ export class OfficialRuntimeScope {
 
   start(): Promise<void> {
     if (this.#closed) return Promise.reject(new Error("Official Codex is unavailable"));
-    if (this.#stopping) return this.#stopping.then(() => this.start());
+    if (this.#maintenance) return this.#maintenance.then(() => this.start());
+    return this.#startCore();
+  }
+
+  #startCore(): Promise<void> {
+    if (this.#closed) return Promise.reject(new Error("Official Codex is unavailable"));
+    if (this.#stopping) return this.#stopping.then(() => this.#startCore());
     if (this.#starting) return this.#starting;
     if (this.#started && (!this.#recovery || this.owner.running)) return Promise.resolve();
     if (!this.#started && this.owner.running) {
@@ -141,7 +154,11 @@ export class OfficialRuntimeScope {
   }
 
   refreshBeforeRequest(): Promise<void> | undefined {
-    if (!this.#shouldReplaceIdleBackend || this.#closed) return;
+    if (this.#closed) return;
+    if (this.#maintenance) {
+      return this.#maintenance.then(() => this.refreshBeforeRequest());
+    }
+    if (!this.#shouldReplaceIdleBackend) return;
     let transition = this.#starting ?? this.#stopping;
     if (
       !transition &&
@@ -158,8 +175,45 @@ export class OfficialRuntimeScope {
     return this.owner.attach(output, onBackendStopped);
   }
 
+  /**
+   * Run an exclusive runtime maintenance sequence (such as swapping live credentials around a
+   * stop/start cycle). Concurrent external `start()`, `stop()`, and `refreshBeforeRequest()`
+   * callers wait for this barrier to release, while `control` drives maintenance's own steps.
+   */
+  async withMaintenance<T>(
+    operation: (control: OfficialRuntimeMaintenanceControl) => Promise<T>,
+  ): Promise<T> {
+    const previous = this.#maintenance;
+    const release = Promise.withResolvers<void>();
+    const current = release.promise;
+    this.#maintenance = current;
+    try {
+      if (previous) await previous;
+      let active = true;
+      const control: OfficialRuntimeMaintenanceControl = {
+        start: () => (active ? this.#startCore() : this.start()),
+        stop: () => (active ? this.#stopCore() : this.stop()),
+      };
+      try {
+        return await operation(control);
+      } finally {
+        active = false;
+      }
+    } finally {
+      if (this.#maintenance === current) {
+        this.#maintenance = undefined;
+      }
+      release.resolve();
+    }
+  }
+
   /** Retire an idle generation without closing its clients or scheduling recovery. */
   stop(): Promise<void> {
+    if (this.#maintenance) return this.#maintenance.then(() => this.stop());
+    return this.#stopCore();
+  }
+
+  #stopCore(): Promise<void> {
     if (this.#stopping) return this.#stopping;
     const stopping = (async () => {
       if (this.#starting) await this.#starting.catch(() => undefined);

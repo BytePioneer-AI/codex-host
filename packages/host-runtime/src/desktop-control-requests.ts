@@ -5,7 +5,7 @@ import {
   harnessEnablementSetParamsSchema,
 } from "@codexhost/shared-contracts";
 import { HarnessEnablementError, type HarnessEnablement } from "./harness-enablement.js";
-import type { HarnessAdapter } from "@codexhost/harness-adapter";
+import type { HarnessAdapter, HarnessAuthCapability } from "@codexhost/harness-adapter";
 import {
   HarnessPreferenceConflict,
   type HarnessLaunchSettingsStore,
@@ -150,6 +150,7 @@ export interface DesktopControlRequestHost {
   readonly modelPrices: ModelPriceCatalog;
   readonly usageStatistics: UsageStatistics | undefined;
   readonly externalAdapters: ReadonlyMap<ExternalHarnessId, HarnessAdapter>;
+  readonly codexAuth?: HarnessAuthCapability;
   readonly codexEngine?: CodexEngineController;
   pluginDescriptors(): readonly HarnessPluginDescriptor[];
   listLoadedSessions(): LoadedSession[];
@@ -164,6 +165,7 @@ export interface DesktopControlRequestHost {
     harnessId: string,
     options?: { readonly recycleSessions?: boolean },
   ): void;
+  notifyCodexAuthChanged?(options: { readonly liveChanged: boolean }): void;
   prepareHarnessAuthMutation?(
     harnessId: string,
   ): Promise<{ readonly interruptedTurnCount: number; readonly releasedSessionCount: number }>;
@@ -702,8 +704,105 @@ export class DesktopControlRequests {
           );
           return;
         }
-        await this.#host.waitForPlugins();
         const { harnessId } = params.data;
+        if (harnessId === "codex") {
+          const codexAuth = this.#host.codexAuth;
+          if (!codexAuth) {
+            await this.#host.writeJson(
+              rpcError(request, -32078, "Harness in-app authentication is unavailable for 'codex'"),
+            );
+            return;
+          }
+          try {
+            const isMutation =
+              params.data.action === "switchAccount" ||
+              params.data.action === "logout" ||
+              params.data.action === "loginStart" ||
+              params.data.action === "loginSubmit" ||
+              params.data.action === "loginCancel";
+            const executeCodexAuth = async (): Promise<void> => {
+              const handled = await codexAuth.handle(params.data);
+              const result = harnessAuthStatusSchema.parse(handled);
+              const previousAuthenticated = this.#authAuthenticated.get(harnessId);
+              const previousActiveAccountId = this.#authActiveAccountId.get(harnessId);
+              this.#authAuthenticated.set(harnessId, result.authenticated);
+              this.#authActiveAccountId.set(harnessId, result.activeAccountId);
+
+              let authChanged = false;
+              let liveChanged = false;
+              if (params.data.action === "switchAccount") {
+                const wasNoOp =
+                  previousAuthenticated === true &&
+                  result.authenticated &&
+                  previousActiveAccountId !== undefined &&
+                  previousActiveAccountId === result.activeAccountId;
+                authChanged = !wasNoOp;
+                liveChanged = !wasNoOp;
+              } else if (params.data.action === "logout") {
+                authChanged = true;
+                liveChanged = !params.data.accountId
+                  ? true
+                  : previousActiveAccountId !== undefined
+                    ? previousActiveAccountId === params.data.accountId ||
+                      previousActiveAccountId !== result.activeAccountId ||
+                      previousAuthenticated !== result.authenticated
+                    : !result.authenticated;
+              } else if (params.data.action === "loginSubmit") {
+                authChanged = true;
+                liveChanged = true;
+              } else if (params.data.action === "loginStart") {
+                const instantCompleted =
+                  !result.activeLogin || result.activeLogin.state === "succeeded";
+                authChanged = instantCompleted;
+                const isPureStandby =
+                  params.data.addAsNewSlot === true &&
+                  result.authenticated &&
+                  (previousAuthenticated === true
+                    ? previousActiveAccountId === result.activeAccountId
+                    : result.accounts.length > 1);
+                liveChanged = instantCompleted && !isPureStandby;
+              } else if (params.data.action === "loginStatus") {
+                const completed =
+                  result.activeLogin?.state === "succeeded" ||
+                  (previousAuthenticated !== undefined &&
+                    previousAuthenticated !== result.authenticated) ||
+                  (!result.activeLogin && result.authenticated && previousAuthenticated !== true);
+                authChanged = completed;
+                const isPureStandby =
+                  previousAuthenticated === true &&
+                  result.authenticated &&
+                  previousActiveAccountId !== undefined &&
+                  previousActiveAccountId === result.activeAccountId;
+                liveChanged = completed && !isPureStandby;
+              }
+
+              if (authChanged) {
+                this.#host.notifyCodexAuthChanged?.({ liveChanged });
+              }
+              await this.#host.writeJson(
+                rpcEnvelope(request, { result: jsonValueSchema.parse(result) }),
+              );
+            };
+            if (isMutation) {
+              await this.#serializeAuthMutation(harnessId, executeCodexAuth);
+            } else {
+              await executeCodexAuth();
+            }
+          } catch (error) {
+            const errorCode =
+              typeof error === "object" &&
+              error !== null &&
+              "code" in error &&
+              (error as { code?: unknown }).code === HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE
+                ? HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE
+                : -32077;
+            await this.#host.writeJson(
+              rpcError(request, errorCode, sanitizeAuthErrorMessage(error, params.data)),
+            );
+          }
+          return;
+        }
+        await this.#host.waitForPlugins();
         const adapter = this.#host.externalAdapters.get(harnessId);
         if (!adapter?.auth) {
           await this.#host.writeJson(

@@ -5,15 +5,21 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import {
+  HARNESS_ACCOUNTS_CHANGED_METHOD,
   HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE,
   HARNESS_AUTH_METHOD,
   HARNESS_INSPECTION_CHANGED_METHOD,
   LOADED_SESSIONS_METHOD,
   harnessIdSchema,
+  type ClientChannelEvent,
+  type CodexAccountListResult,
   type HarnessAuthParams,
   type HarnessAuthStatus,
   type HarnessInspection,
 } from "@codexhost/shared-contracts";
+import type { JsonObject } from "@codexhost/protocol-core";
+
+import { SingleNativeCodexAccount } from "../src/account/codex-account-control.js";
 
 import { HarnessAvailabilityCache } from "../src/availability-cache.js";
 import { HarnessAccountInspectionCache } from "../src/harness-accounts.js";
@@ -766,6 +772,209 @@ describe("Host HARNESS_AUTH_METHOD routing", () => {
         error: { code: "invalidState" },
       });
     } finally {
+      await stopFixture(fixture);
+    }
+  });
+
+  it("routes HARNESS_AUTH_METHOD for codex to codexAuth without registering codex in externalAdapters and broadcasts Desktop + Web updates", async () => {
+    const codexId = harnessIdSchema.parse("codex");
+
+    // 1. Without codexAuth configured (e.g. SSH remote), returns -32078.
+    const unavailableFixture = createFixture();
+    try {
+      await unavailableFixture.ready;
+      expect(
+        await unavailableFixture.host.handleConsoleRequest(HARNESS_AUTH_METHOD, {
+          harnessId: "codex",
+          action: "status",
+        }),
+      ).toMatchObject({ error: { code: -32078 } });
+    } finally {
+      await stopFixture(unavailableFixture);
+    }
+
+    // 2. With codexAuth configured, routes directly to codexAuth, preserves -32089, and broadcasts notifications.
+    let currentAccountId: string | null = "slot-a";
+    const accountRefresh = vi.fn(async (): Promise<CodexAccountListResult> => ({
+      version: 2,
+      currentAccountId,
+      phase: "ready",
+      revision: 2,
+      accounts: currentAccountId
+        ? [{ accountId: currentAccountId, label: `${currentAccountId}@example.com` }]
+        : [],
+    }));
+    const accountControl = new SingleNativeCodexAccount(
+      () => ({
+        version: 2,
+        currentAccountId,
+        phase: "ready",
+        revision: 1,
+        accounts: currentAccountId
+          ? [{ accountId: currentAccountId, label: `${currentAccountId}@example.com` }]
+          : [],
+      }),
+      accountRefresh,
+    );
+
+    const codexAuthHandle = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.action === "switchAccount") {
+        currentAccountId = params.accountId;
+        return {
+          harnessId: codexId,
+          mode: "single-slot",
+          authenticated: true,
+          activeAccountId: params.accountId,
+          accounts: [
+            { id: "slot-a", label: "a@example.com", authKind: "chatgpt", active: false },
+            { id: params.accountId, label: "b@example.com", authKind: "chatgpt", active: true },
+          ],
+          methods: [],
+        };
+      }
+      if (params.action === "loginStart" && params.addAsNewSlot === true) {
+        return {
+          harnessId: codexId,
+          mode: "single-slot",
+          authenticated: true,
+          activeAccountId: currentAccountId ?? "slot-a",
+          accounts: [
+            { id: "slot-a", label: "a@example.com", authKind: "chatgpt", active: true },
+            { id: "slot-standby", label: "API Key (…9999)", authKind: "api-key", active: false },
+          ],
+          methods: [],
+        };
+      }
+      return {
+        harnessId: codexId,
+        mode: "single-slot",
+        authenticated: Boolean(currentAccountId),
+        ...(currentAccountId ? { activeAccountId: currentAccountId } : {}),
+        accounts: [
+          {
+            id: currentAccountId ?? "slot-a",
+            label: "a@example.com",
+            authKind: "chatgpt",
+            active: Boolean(currentAccountId),
+          },
+        ],
+        methods: [],
+      };
+    });
+
+    const fixture = createFixture({
+      accountControl,
+      codexAuth: { handle: codexAuthHandle },
+    });
+    const clientChannelEvents: ClientChannelEvent[] = [];
+    const unsubscribeClient = fixture.host.clientEvents.subscribe((event) => {
+      clientChannelEvents.push(event);
+    });
+
+    // Respond to official account/rateLimits/read on the fake official app-server.
+    let officialBuffer = "";
+    fixture.official.stdin.on("data", (chunk: Buffer) => {
+      officialBuffer += chunk.toString("utf8");
+      let idx: number;
+      while ((idx = officialBuffer.indexOf("\n")) >= 0) {
+        const line = officialBuffer.slice(0, idx);
+        officialBuffer = officialBuffer.slice(idx + 1);
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line) as JsonObject;
+        if (msg.method === "account/rateLimits/read") {
+          fixture.official.stdout.write(
+            `${JSON.stringify({
+              id: msg.id,
+              result: {
+                rateLimits: {
+                  primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: 1_900_000_000 },
+                },
+              },
+            })}\n`,
+          );
+        }
+      }
+    });
+
+    try {
+      await fixture.ready;
+      // Confirm "codex" is never registered as an external adapter.
+      expect(fixture.adapter.harnessId).toBe("pi");
+
+      // Seed active state via status (must not emit account-changed notifications).
+      const status = await fixture.host.handleConsoleRequest(HARNESS_AUTH_METHOD, {
+        harnessId: "codex",
+        action: "status",
+      });
+      expect(status).toMatchObject({
+        result: { harnessId: "codex", authenticated: true, activeAccountId: "slot-a" },
+      });
+      expect(accountRefresh).not.toHaveBeenCalled();
+
+      // Standby loginStart emits harness-accounts-changed to Web without refreshing live account/rateLimits.
+      await fixture.host.handleConsoleRequest(HARNESS_AUTH_METHOD, {
+        harnessId: "codex",
+        action: "loginStart",
+        methodId: "api-key",
+        secrets: { apiKey: "sk-standby-9999" },
+        addAsNewSlot: true,
+      });
+      expect(
+        clientChannelEvents.some(
+          (e) => e.type === "harness-accounts-changed" && e.harnessId === "codex",
+        ),
+      ).toBe(true);
+      expect(accountRefresh).not.toHaveBeenCalled();
+
+      // Switch account broadcasts codexhost/account/changed, account/rateLimits/updated, and Web clientEvents.
+      clientChannelEvents.length = 0;
+      const switched = await fixture.host.handleConsoleRequest(HARNESS_AUTH_METHOD, {
+        harnessId: "codex",
+        action: "switchAccount",
+        accountId: "slot-b",
+      });
+      expect(switched).toMatchObject({
+        result: { harnessId: "codex", activeAccountId: "slot-b" },
+      });
+
+      await fixture.collector.waitFor(
+        (m) =>
+          m.method === "codexhost/account/changed" &&
+          (m.params as { currentAccountId?: string } | undefined)?.currentAccountId === "slot-b",
+      );
+      await fixture.collector.waitFor((m) => m.method === "account/rateLimits/updated");
+      await fixture.collector.waitFor(
+        (m) =>
+          m.method === HARNESS_ACCOUNTS_CHANGED_METHOD &&
+          (m.params as { harnessId?: string } | undefined)?.harnessId === "codex",
+      );
+      expect(accountRefresh).toHaveBeenCalledTimes(1);
+      expect(
+        clientChannelEvents.some(
+          (e) => e.type === "harness-accounts-changed" && e.harnessId === "codex",
+        ),
+      ).toBe(true);
+      expect(
+        clientChannelEvents.some(
+          (e) => e.type === "harness-inspection-changed" && e.harnessId === "codex",
+        ),
+      ).toBe(true);
+
+      // -32089 conflict code is preserved verbatim for codex too.
+      codexAuthHandle.mockRejectedValueOnce(
+        Object.assign(new Error("External codex WAL conflict"), {
+          code: HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE,
+        }),
+      );
+      expect(
+        await fixture.host.handleConsoleRequest(HARNESS_AUTH_METHOD, {
+          harnessId: "codex",
+          action: "switchAccount",
+          accountId: "slot-a",
+        }),
+      ).toMatchObject({ error: { code: HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE } });
+    } finally {
+      unsubscribeClient();
       await stopFixture(fixture);
     }
   });

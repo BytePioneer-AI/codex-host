@@ -4,8 +4,9 @@ const SCROLL_ANCHOR_ATTR = "data-account-scroll-key";
 const SCROLL_ANCHOR_FALLBACK_ATTR = "data-account-scroll-fallback-key";
 
 function parentNodeAcrossShadow(node: Node): Node | null {
-  if (node instanceof Element && node.assignedSlot) {
-    return node.assignedSlot;
+  if (node.nodeType === 1 && "assignedSlot" in node) {
+    const slot = (node as Element).assignedSlot;
+    if (slot) return slot;
   }
   if (node.parentElement) {
     return node.parentElement;

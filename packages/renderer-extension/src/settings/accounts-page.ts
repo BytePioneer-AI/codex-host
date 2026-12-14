@@ -1484,7 +1484,7 @@ export function createAccountsSettingsPage(
         if (status.textContent !== nextStatusText) {
           status.textContent = nextStatusText;
         }
-        const nextBodyChildren = document.createDocumentFragment();
+        const nextBodyChildren: Node[] = [];
 
         const codexAuthStatus = authByHarness.get(CODEX_HARNESS_ID);
         const codexStandbyRows = buildCodexStandbyRows(codexAuthStatus, accounts.length > 0);
@@ -1543,7 +1543,7 @@ export function createAccountsSettingsPage(
             : isInitialLoading()
               ? messages.accountLoading
               : messages.accountEmpty;
-          nextBodyChildren.append(empty);
+          nextBodyChildren.push(empty);
         }
 
         const codexBusy = busyHarnesses.has(CODEX_HARNESS_ID);
@@ -1674,7 +1674,7 @@ export function createAccountsSettingsPage(
 
         const visibleCodexTotal = visibleAccounts.length + visibleCodexStandbyRows.length;
         if (visibleCodexTotal > 1) {
-          nextBodyChildren.append(
+          nextBodyChildren.push(
             renderCodexAccountGroup(document, messages, {
               totalCount: visibleCodexTotal,
               collapsed: query ? false : codexSlotsCollapsed,
@@ -1699,13 +1699,13 @@ export function createAccountsSettingsPage(
             }),
           );
         } else if (visibleAccounts.length === 1) {
-          nextBodyChildren.append(
+          nextBodyChildren.push(
             buildCodexRow(visibleAccounts[0]!, false, Boolean(codexAuthStatus)),
           );
         } else if (visibleCodexStandbyRows.length === 1) {
           const standbyOnly = visibleCodexStandbyRows[0]!;
           if (codexNotice) {
-            nextBodyChildren.append(
+            nextBodyChildren.push(
               renderCodexAccountGroup(document, messages, {
                 totalCount: 1,
                 collapsed: false,
@@ -1726,7 +1726,7 @@ export function createAccountsSettingsPage(
               }),
             );
           } else {
-            nextBodyChildren.append(
+            nextBodyChildren.push(
               renderExternalAccountRow(
                 document,
                 { ...standbyOnly, showOverflowMenu: Boolean(codexAuthStatus) },
@@ -1848,7 +1848,7 @@ export function createAccountsSettingsPage(
           const singleRow = chunk.length === 1;
           const authHandlers = buildAuthHandlers(lead, singleRow);
           if (!singleRow) {
-            nextBodyChildren.append(
+            nextBodyChildren.push(
               renderExternalAccountGroup(document, chunk, messages, {
                 display: usageDisplay,
                 hideEmails,
@@ -1865,7 +1865,7 @@ export function createAccountsSettingsPage(
             );
           } else {
             const leadProbeKey = probeKeyForExternalRow(lead);
-            nextBodyChildren.append(
+            nextBodyChildren.push(
               renderExternalAccountRow(document, lead, messages, {
                 display: usageDisplay,
                 hideEmails,
@@ -1881,7 +1881,7 @@ export function createAccountsSettingsPage(
           }
         }
 
-        body.replaceChildren(nextBodyChildren);
+        body.replaceChildren(...nextBodyChildren);
         restoreFocus();
         restoreScroll();
       };

@@ -2,15 +2,21 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CLI_UPDATES_MUTED_KEY,
   DEFAULT_ORB_POSITION,
+  QUOTA_ORB_HIDDEN_ACCOUNTS_KEY,
   QUOTA_ORB_HIDDEN_KEY,
   QUOTA_ORB_POSITION_KEY,
   QUOTA_ORB_TOP_RATIO_KEY,
   opsPreferencesStore,
   reloadOpsPreferences,
   setCliUpdatesMuted,
+  setQuotaOrbAccountHidden,
+  setQuotaOrbAccountVisible,
   setQuotaOrbHidden,
   setQuotaOrbPosition,
+  syncKnownHarnessAccountKeys,
+  type HiddenQuotaOrbAccount,
 } from "../src/client/ops-preferences-store.ts";
+import { harnessReportedAccountKeys } from "../src/client/quota-orb-visibility.ts";
 import {
   getLiveQuotaEntry,
   publishOrbLiveQuota,
@@ -26,11 +32,15 @@ import {
 import {
   QUOTA_POPOVER_WIDTH,
   buildDroppedOrbPosition,
+  buildQuotaProbeFilter,
+  codexAccountKey,
   codexInstallationToCliCheckInput,
+  computeMaxVisibleOrbs,
   computeQuotaPopoverLayout,
   detectOrbSnapEdge,
   formatCompactPercent,
   formatOrbPairLabels,
+  harnessAccountKey,
   mergeLiveQuotaCredits,
   quotaTone,
   reconcileFetchedAccountQuotas,
@@ -39,9 +49,12 @@ import {
   selectOrbQuotas,
   selectOrbWindowPair,
   shortHarnessName,
+  shouldBlockLiveQuotaMerge,
+  shouldSkipHarnessProbe,
   summarizeAccountQuotas,
   summarizeCliUpdates,
   worstQuotaTone,
+  type OpsAccountQuota,
   type OpsQuotaPeriodLabels,
 } from "../src/client/ops-strip-model.ts";
 
@@ -870,6 +883,9 @@ describe("ops-preferences-store", () => {
           setItem: (key: string, value: string) => {
             storage.set(key, value);
           },
+          removeItem: (key: string) => {
+            storage.delete(key);
+          },
         },
       },
     });
@@ -882,6 +898,8 @@ describe("ops-preferences-store", () => {
       quotaOrbHidden: false,
       quotaOrbPosition: DEFAULT_ORB_POSITION,
       hasCustomOrbPosition: false,
+      quotaOrbHiddenAccounts: [],
+      knownHarnessAccountKeys: {},
     });
 
     setCliUpdatesMuted(true);
@@ -900,6 +918,8 @@ describe("ops-preferences-store", () => {
       quotaOrbHidden: true,
       quotaOrbPosition: { xRatio: 0.42, yRatio: 0.35, edge: null },
       hasCustomOrbPosition: true,
+      quotaOrbHiddenAccounts: [],
+      knownHarnessAccountKeys: {},
     });
 
     setCliUpdatesMuted(false);
@@ -1038,5 +1058,285 @@ describe("ops-preferences-store", () => {
     expect(cache.getCodex()).toBeUndefined();
     expect(summarizeCachedCliUpdates(cache)).toEqual([]);
     unsubscribe();
+  });
+});
+
+describe("quota orb account visibility model", () => {
+  const quota = (
+    overrides: Partial<OpsAccountQuota> & { accountKey: string; harnessId: string },
+  ): OpsAccountQuota => ({
+    id: overrides.accountKey,
+    harnessName: overrides.harnessId,
+    shortName: overrides.harnessId,
+    windows: [],
+    ...overrides,
+  });
+
+  it("builds stable account keys without indexes or plan churn", () => {
+    expect(codexAccountKey("acct-1")).toBe("codex:acct-1");
+    // Label and email both persist in the identity, so one mailbox on two Providers of the
+    // same Harness never shares a key.
+    expect(
+      harnessReportedAccountKeys("pi", [
+        "A@B.com",
+        "Team seat",
+        "Anthropic\x00dev@x.example",
+        "OpenAI Codex\x00dev@x.example",
+        "",
+      ]),
+    ).toEqual([
+      "harness:pi:a@b.com",
+      "harness:pi:team seat",
+      "harness:pi:anthropic\x00dev@x.example",
+      "harness:pi:openai codex\x00dev@x.example",
+      "harness:pi:default",
+    ]);
+    // Same identity always maps to the same key regardless of sibling ordering.
+    expect(harnessAccountKey("pi", "A@B.com")).toBe(harnessAccountKey("pi", "a@b.com "));
+  });
+
+  it("caps desktop orbs by viewport height and keeps the mobile compact cap", () => {
+    expect(computeMaxVisibleOrbs(900, false)).toBe(10);
+    expect(computeMaxVisibleOrbs(720, false)).toBe(8);
+    expect(computeMaxVisibleOrbs(500, false)).toBe(5);
+    expect(computeMaxVisibleOrbs(120, false)).toBe(1);
+    expect(computeMaxVisibleOrbs(900, true)).toBe(3);
+  });
+
+  it("skips a harness probe only when every known account is hidden", () => {
+    const hidden = new Set(["harness:pi:a@b.com"]);
+    expect(
+      shouldSkipHarnessProbe("pi", hidden, {
+        pi: ["harness:pi:a@b.com", "harness:pi:second"],
+      }),
+    ).toBe(false);
+    expect(
+      shouldSkipHarnessProbe("pi", new Set([...hidden, "harness:pi:second"]), {
+        pi: ["harness:pi:a@b.com", "harness:pi:second"],
+      }),
+    ).toBe(true);
+    // Never-probed Harnesses must always be probed.
+    expect(shouldSkipHarnessProbe("grok", hidden, {})).toBe(false);
+  });
+
+  it("derives the passive probe filter from hidden preferences", () => {
+    expect(buildQuotaProbeFilter([], {})).toBeUndefined();
+    const filter = buildQuotaProbeFilter(
+      [
+        { key: "codex:acct-1", harnessId: "codex" },
+        { key: "harness:pi:a@b.com", harnessId: "pi" },
+      ],
+      { pi: ["harness:pi:a@b.com"] },
+    );
+    expect(filter).toEqual({
+      hiddenCodexKeys: new Set(["codex:acct-1"]),
+      skippedHarnessIds: new Set(["pi"]),
+    });
+  });
+
+  it("gives same-mailbox provider accounts distinct stable keys", () => {
+    const accounts = summarizeAccountQuotas({
+      locale: "zh-CN",
+      labels: ZH_LABELS,
+      codexAccounts: [],
+      harnessInspections: [
+        {
+          harnessId: "omp",
+          harnessName: "OMP",
+          account: undefined,
+          accounts: [
+            {
+              label: "Anthropic",
+              email: "dev@x.example",
+              credits: { periodType: "monthly", usedPercent: 20 },
+            },
+            {
+              label: "OpenAI Codex",
+              email: "dev@x.example",
+              credits: { periodType: "monthly", usedPercent: 30 },
+            },
+            { credits: { periodType: "monthly", usedPercent: 40 } },
+            { credits: { periodType: "monthly", usedPercent: 50 } },
+          ],
+        },
+      ],
+    });
+    const keys = accounts.map((account) => account.accountKey);
+    // Four distinct keys regardless of sort order: one switch governs exactly one account.
+    expect(new Set(keys).size).toBe(keys.length);
+    expect([...keys].sort()).toEqual(
+      [
+        "harness:omp:anthropic\u0000dev@x.example",
+        "harness:omp:openai codex\u0000dev@x.example",
+        "harness:omp:default",
+        "harness:omp:default#2",
+      ].sort(),
+    );
+  });
+
+  it("blocks live merges that would resurrect hidden accounts", () => {
+    const hidden = [
+      { key: "codex:acct-1", harnessId: "codex" },
+      { key: "harness:pi:x", harnessId: "pi" },
+    ];
+    const knownKeys = { pi: ["harness:pi:x"] };
+    // Fully hidden Harness: sessions must not resurrect it.
+    expect(shouldBlockLiveQuotaMerge([], { harnessId: "pi" }, hidden, knownKeys)).toBe(true);
+    // Hidden Codex account on a cold start (no loaded Codex entry): the synthesized
+    // placeholder would carry a bogus key, so the merge is blocked.
+    expect(shouldBlockLiveQuotaMerge([], { harnessId: "codex" }, hidden, knownKeys)).toBe(true);
+    // A loaded Codex account (visible sibling) keeps receiving live updates.
+    expect(
+      shouldBlockLiveQuotaMerge(
+        [quota({ accountKey: "codex:acct-2", harnessId: "codex" })],
+        { harnessId: "codex" },
+        hidden,
+        knownKeys,
+      ),
+    ).toBe(false);
+    // Nothing hidden: merges always flow.
+    expect(shouldBlockLiveQuotaMerge([], { harnessId: "codex" }, [], {})).toBe(false);
+    expect(shouldBlockLiveQuotaMerge([], { harnessId: "grok" }, hidden, knownKeys)).toBe(false);
+  });
+
+  it("keeps skipped accounts in reconcile so re-enabling renders without a blank flash", () => {
+    const previous = [
+      quota({
+        accountKey: "codex:a",
+        harnessId: "codex",
+        tightest: { label: "5h", usedPercent: 10, remainingPercent: 90, tone: "normal" },
+      }),
+      quota({ accountKey: "harness:pi:x", harnessId: "pi" }),
+      quota({ accountKey: "harness:kimi:y", harnessId: "kimi-code" }),
+    ];
+    const fetched = [
+      quota({
+        accountKey: "codex:a",
+        harnessId: "codex",
+        tightest: { label: "5h", usedPercent: 10, remainingPercent: 90, tone: "normal" },
+      }),
+      quota({ accountKey: "harness:kimi:y", harnessId: "kimi-code" }),
+    ];
+    const outcome = {
+      codexOk: true,
+      harnessOk: true,
+      accounts: fetched,
+      skippedAccountKeys: new Set(["harness:pi:x"]),
+      skippedHarnessIds: new Set<string>(),
+    };
+    const merged = reconcileFetchedAccountQuotas(previous, outcome);
+    expect(merged.accounts.map((account) => account.accountKey)).toEqual([
+      "codex:a",
+      "harness:kimi:y",
+      "harness:pi:x",
+    ]);
+    expect(merged.shouldAdvanceTimestamp).toBe(true);
+
+    // Without skip metadata the fetch result replaces wholesale, as before.
+    const replaced = reconcileFetchedAccountQuotas(previous, {
+      codexOk: true,
+      harnessOk: true,
+      accounts: fetched,
+    });
+    expect(replaced.accounts.map((account) => account.accountKey)).toEqual([
+      "codex:a",
+      "harness:kimi:y",
+    ]);
+  });
+});
+
+describe("quota orb hidden-account preferences", () => {
+  const storage = new Map<string, string>();
+
+  beforeEach(() => {
+    storage.clear();
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: {
+        localStorage: {
+          getItem: (key: string) => storage.get(key) ?? null,
+          setItem: (key: string, value: string) => {
+            storage.set(key, value);
+          },
+          removeItem: (key: string) => {
+            storage.delete(key);
+          },
+        },
+      },
+    });
+    reloadOpsPreferences();
+  });
+
+  const piEntry = (key: string): HiddenQuotaOrbAccount => ({
+    key,
+    harnessId: "pi",
+    harnessName: "Pi",
+    accountLabel: key.endsWith("a@b.com") ? "a@b.com" : undefined,
+  });
+
+  it("persists hidden entries with harness keys and restores them after reload", () => {
+    setQuotaOrbAccountHidden(piEntry("harness:pi:a@b.com"), [
+      "harness:pi:a@b.com",
+      "harness:pi:second",
+    ]);
+    expect(opsPreferencesStore.getSnapshot().quotaOrbHiddenAccounts).toEqual([
+      piEntry("harness:pi:a@b.com"),
+    ]);
+    expect(opsPreferencesStore.getSnapshot().knownHarnessAccountKeys).toEqual({
+      pi: ["harness:pi:a@b.com", "harness:pi:second"],
+    });
+
+    reloadOpsPreferences();
+    expect(opsPreferencesStore.getSnapshot().quotaOrbHiddenAccounts).toHaveLength(1);
+
+    // Re-showing the last hidden account clears the harness bookkeeping and the storage row.
+    setQuotaOrbAccountVisible("harness:pi:a@b.com");
+    expect(opsPreferencesStore.getSnapshot().quotaOrbHiddenAccounts).toEqual([]);
+    expect(opsPreferencesStore.getSnapshot().knownHarnessAccountKeys).toEqual({});
+    expect(storage.get(QUOTA_ORB_HIDDEN_ACCOUNTS_KEY)).toBeUndefined();
+  });
+
+  it("syncs observed harness keys only while a harness still hides an account", () => {
+    setQuotaOrbAccountHidden(piEntry("harness:pi:a@b.com"));
+    syncKnownHarnessAccountKeys("pi", ["harness:pi:a@b.com", "harness:pi:new"]);
+    expect(opsPreferencesStore.getSnapshot().knownHarnessAccountKeys).toEqual({
+      pi: ["harness:pi:a@b.com", "harness:pi:new"],
+    });
+
+    // Nothing hidden for this harness: no bookkeeping is kept.
+    syncKnownHarnessAccountKeys("grok", ["harness:grok:one"]);
+    expect(opsPreferencesStore.getSnapshot().knownHarnessAccountKeys).toEqual({
+      pi: ["harness:pi:a@b.com", "harness:pi:new"],
+    });
+
+    setQuotaOrbAccountVisible("harness:pi:a@b.com");
+    syncKnownHarnessAccountKeys("pi", ["harness:pi:a@b.com"]);
+    expect(opsPreferencesStore.getSnapshot().knownHarnessAccountKeys).toEqual({});
+  });
+
+  it("drops corrupt storage rows instead of failing the load", () => {
+    storage.set(
+      QUOTA_ORB_HIDDEN_ACCOUNTS_KEY,
+      JSON.stringify({
+        accounts: [
+          { key: "harness:pi:ok", harnessId: "pi", harnessName: "Pi" },
+          { key: "" },
+          "junk",
+          { key: "harness:pi:ok", harnessId: "pi", harnessName: "Pi" },
+        ],
+        knownHarnessKeys: { pi: ["harness:pi:ok"], bad: "nope" },
+      }),
+    );
+    reloadOpsPreferences();
+    expect(opsPreferencesStore.getSnapshot().quotaOrbHiddenAccounts).toEqual([
+      { key: "harness:pi:ok", harnessId: "pi", harnessName: "Pi" },
+    ]);
+    expect(opsPreferencesStore.getSnapshot().knownHarnessAccountKeys).toEqual({
+      pi: ["harness:pi:ok"],
+    });
+
+    storage.set(QUOTA_ORB_HIDDEN_ACCOUNTS_KEY, "{not json");
+    reloadOpsPreferences();
+    expect(opsPreferencesStore.getSnapshot().quotaOrbHiddenAccounts).toEqual([]);
   });
 });

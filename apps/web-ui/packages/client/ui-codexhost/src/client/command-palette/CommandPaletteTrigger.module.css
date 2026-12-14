@@ -74,14 +74,18 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  padding: 1px 5px;
-  border-radius: var(--dsw-radius-xs, 5px);
-  border: 1px solid var(--dsw-alias-border-l2);
-  background: var(--dsw-alias-bg-layer-1);
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 5px;
+  border: 0;
+  background: var(--dsw-alias-button-floating-fill);
+  box-shadow:
+    inset 0 0 0 0.5px var(--dsw-alias-border-l2),
+    inset 0 -1px 0 0 var(--dsw-alias-border-l2);
   color: var(--dsw-alias-label-tertiary);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 500;
-  line-height: 16px;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
   font-variant-ligatures: none;
   letter-spacing: 0.01em;
@@ -89,7 +93,9 @@
 
 .trigger:hover .hint {
   color: var(--dsw-alias-label-secondary);
-  border-color: var(--dsw-alias-border-l3);
+  box-shadow:
+    inset 0 0 0 0.5px var(--dsw-alias-border-l3),
+    inset 0 -1px 0 0 var(--dsw-alias-border-l3);
 }
 
 @media (hover: none), (pointer: coarse) {

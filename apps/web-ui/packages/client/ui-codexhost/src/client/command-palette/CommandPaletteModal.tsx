@@ -735,7 +735,17 @@ export function CommandPaletteModal({
                         {item.source.workspaceName !== "" && (
                           <span className={css.metaText}>{item.source.workspaceName}</span>
                         )}
+                        {item.source.workspaceName !== "" && timeLabel !== "" && (
+                          <span className={css.metaSep} aria-hidden="true">
+                            ·
+                          </span>
+                        )}
                         {timeLabel !== "" && <span className={css.timeText}>{timeLabel}</span>}
+                        {isSelected && (
+                          <kbd className={css.returnHint} aria-hidden="true">
+                            ↵
+                          </kbd>
+                        )}
                       </span>
                     </div>
                   );
@@ -860,6 +870,11 @@ export function CommandPaletteModal({
                       </span>
                       <span className={css.itemMeta}>
                         <span className={css.badge}>{categoryBadge}</span>
+                        {isSelected && (
+                          <kbd className={css.returnHint} aria-hidden="true">
+                            ↵
+                          </kbd>
+                        )}
                       </span>
                     </div>
                   );
@@ -884,9 +899,14 @@ export function CommandPaletteModal({
                         <HighlightedText text={item.source.label} query={normalizedQuery} />
                       </span>
                     </span>
-                    {item.source.keys.length > 0 && (
+                    {(item.source.keys.length > 0 || isSelected) && (
                       <span className={css.itemMeta}>
-                        <ShortcutKeys keys={item.source.keys} />
+                        {item.source.keys.length > 0 && <ShortcutKeys keys={item.source.keys} />}
+                        {isSelected && (
+                          <kbd className={css.returnHint} aria-hidden="true">
+                            ↵
+                          </kbd>
+                        )}
                       </span>
                     )}
                   </div>
@@ -926,22 +946,22 @@ export function CommandPaletteModal({
               <kbd className={css.footerKey}>↓</kbd>
               <span>{t("footer.navigate")}</span>
             </span>
-            <span className={css.footerDot}>·</span>
             <span className={css.footerItem}>
               <kbd className={css.footerKey}>↵</kbd>
               <span>{t("footer.open")}</span>
             </span>
-            <span className={css.footerDot}>·</span>
             <span className={css.footerItem}>
               <kbd className={css.footerKey}>Tab</kbd>
               <span>{t("footer.scope")}</span>
             </span>
-            <span className={css.footerDot}>·</span>
             <span className={css.footerItem}>
               <kbd className={css.footerKey}>Esc</kbd>
               <span>{t("footer.close")}</span>
             </span>
           </div>
+          {result.flatItems.length > 0 && (
+            <span className={css.footerCount}>{result.flatItems.length}</span>
+          )}
         </div>
       </div>
     </Modal>

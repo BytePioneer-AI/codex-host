@@ -1313,6 +1313,8 @@ export class GroupRoomHost {
       throw invalid("Provide harnessId or roleSlug");
     }
     const title = input.title?.trim() || role?.name || harnessId;
+    // A Role member uses the Role's local default unless the request picks a mode.
+    const permissionModeId = input.permissionModeId ?? role?.permissionModeId;
     let projectlessWorkspace: ProjectlessWorkspace | undefined;
     let baseCwd = input.cwd;
     if (baseCwd === undefined) {
@@ -1344,7 +1346,7 @@ export class GroupRoomHost {
           ...(role ? { role } : {}),
           model: input.model ?? role?.model,
           thinkingOptionId: input.thinkingOptionId ?? role?.thinkingOptionId,
-          ...(input.permissionModeId ? { permissionModeId: input.permissionModeId } : {}),
+          ...(permissionModeId ? { permissionModeId } : {}),
           ...(projectlessWorkspace
             ? {
                 projectlessWorkspace: {

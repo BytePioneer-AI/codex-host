@@ -1,17 +1,18 @@
 /**
- * Plugin registration for the global Command Palette:
+ * Plugin registration for Global Search:
  * - Bilingual locale dictionary
  * - `commandPalette.open` shortcut (Desktop Mod+K, Web Mod+Alt+K + Web Mod+K fallback)
- * - Left sidebar trigger button in `sidebar.primary.action`
+ * - Sidebar search magnifying-glass hook via `uiWorkspace.setGlobalSearchHandler`
  * - Centered Spotlight overlay mounted in `shell.overlay`
  */
 import type { Context as ClientContext } from "@deepseek-ai/cordis";
-import type { SessionSearchResultItem } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { WorkspaceId } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { ShortcutCommandId } from "@deepseek-ai/dsh-client-shortcuts/client";
 import type { ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
 import type { MainPanelId } from "@deepseek-ai/dsh-client-ui-layout/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
+import { fileAddressFor } from "@deepseek-ai/dsh-util-workspace-path";
 import { PLUGINS_PANEL_ID } from "../plugins-navigation.ts";
 import { COMMAND_PALETTE_LOCALE_NS, en, zh } from "./locales.ts";
 import {
@@ -20,12 +21,11 @@ import {
   type PaletteSettingSource,
 } from "./model.ts";
 import { createCommandPaletteController } from "./store.ts";
-import {
-  COMMAND_PALETTE_SIDEBAR_ID,
-  CommandPaletteTrigger,
-  type CommandPaletteTriggerFace,
-} from "./CommandPaletteTrigger.tsx";
-import type { CommandPaletteFace } from "./CommandPaletteModal.tsx";
+import type {
+  CommandPaletteFace,
+  MessageBodySearchHit,
+  WorkspaceFileCandidate,
+} from "./CommandPaletteModal.tsx";
 import { LazyCommandPalette } from "./LazyCommandPalette.tsx";
 
 export const COMMAND_PALETTE_SHORTCUT_ID = "commandPalette.open" as ShortcutCommandId;
@@ -69,7 +69,7 @@ function createSettingsAndPanelsSnapshot(
 
     const entries: PaletteSettingSource[] = [];
 
-    // 1. Registered settings sections (General, Connections, Accounts, Usage, Updates, etc.)
+    // 1. Registered settings sections (General, Accounts & Usage, Connections, Updates, etc.)
     const sectionRows = ctx.slots
       .entries("settings.section")
       .map((entry) => ({
@@ -91,7 +91,7 @@ function createSettingsAndPanelsSnapshot(
       });
     }
 
-    // 2. Primary feature panels (Roles, Group Chats, Import Sessions, Extensions)
+    // 2. Primary feature pages (Roles, Group Chats, Import Sessions, Extensions)
     entries.push(
       {
         id: options.rolesPanelId,
@@ -162,7 +162,7 @@ function createSettingsAndPanelsSnapshot(
         offTabs();
         notify();
       };
-    }, "ui-codexhost: command palette sidebar-right tabs");
+    }, "ui-codexhost: global search sidebar-right tabs");
   });
 
   return {
@@ -180,17 +180,66 @@ function createSettingsAndPanelsSnapshot(
   };
 }
 
+async function fetchMessageBodySearch(
+  query: string,
+  signal: AbortSignal,
+): Promise<{
+  readonly items: readonly MessageBodySearchHit[];
+  readonly hasMore: boolean;
+}> {
+  const response = await fetch("api/session/search", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    signal,
+    body: JSON.stringify({
+      type: "client-request",
+      rpcId: randomUUID(),
+      method: "session/search",
+      payload: { args: { request: { query, scope: "messages" } } },
+    }),
+  });
+  if (!response.ok) throw new Error(`HTTP ${String(response.status)}`);
+  const envelope = (await response.json()) as {
+    result?:
+      | {
+          ok: true;
+          value: {
+            items?: readonly MessageBodySearchHit[];
+            hasMore?: boolean;
+          };
+        }
+      | { ok: false; error?: { message?: string } };
+  };
+  if (!envelope.result || !envelope.result.ok) {
+    throw new Error(envelope.result?.error?.message ?? "Message search failed");
+  }
+  const rawItems = Array.isArray(envelope.result.value?.items) ? envelope.result.value.items : [];
+  return {
+    items: rawItems.filter(
+      (item): item is MessageBodySearchHit =>
+        typeof item?.sessionId === "string" && typeof item?.snippet === "string",
+    ),
+    hasMore: envelope.result.value?.hasMore === true,
+  };
+}
+
 export function registerCommandPalette(
   ctx: ClientContext,
   options: RegisterCommandPaletteOptions,
 ): void {
   ctx.effect(
     () => ctx.locale.register(COMMAND_PALETTE_LOCALE_NS, { zh, en }),
-    "ui-codexhost: command palette dictionaries",
+    "ui-codexhost: global search dictionaries",
   );
 
   const t = ctx.locale.bind(COMMAND_PALETTE_LOCALE_NS);
   const controller = createCommandPaletteController();
+
+  ctx.effect(
+    () => ctx.uiWorkspace.setGlobalSearchHandler?.(() => controller.open("all")) ?? (() => {}),
+    "ui-codexhost: global search sidebar button hook",
+  );
 
   ctx.inject(["shortcuts"], (scope) => {
     scope.effect(
@@ -198,7 +247,7 @@ export function registerCommandPalette(
         scope.shortcuts.register({
           id: COMMAND_PALETTE_SHORTCUT_ID,
           label: () => t("shortcut.open"),
-          aliases: ["command palette", "quick open", "search", "commands", "jump"],
+          aliases: ["global search", "quick search", "search", "jump", "find"],
           defaults: {
             "desktop:macos": { code: "KeyK", modifiers: ["primary"] },
             "desktop:windows": { code: "KeyK", modifiers: ["primary"] },
@@ -215,7 +264,7 @@ export function registerCommandPalette(
             },
           }),
         }),
-      "ui-codexhost: command palette shortcut",
+      "ui-codexhost: global search shortcut",
     );
 
     if (scope.shortcuts.runtime === "web") {
@@ -229,26 +278,9 @@ export function registerCommandPalette(
             input.consume();
             controller.toggle("all");
           }),
-        "ui-codexhost: command palette web Mod+K",
+        "ui-codexhost: global search web Mod+K",
       );
     }
-
-    scope.slots.inject("sidebar.primary.action", () =>
-      scope.slots.register(
-        {
-          name: "sidebar.primary.action",
-          id: COMMAND_PALETTE_SIDEBAR_ID,
-          order: 1,
-          label: () => t("trigger.label"),
-          locale: COMMAND_PALETTE_LOCALE_NS,
-          inject: (): CommandPaletteTriggerFace => ({
-            controller,
-            platform: scope.shortcuts.platform,
-          }),
-        },
-        CommandPaletteTrigger,
-      ),
-    );
 
     const settingsEntries = createSettingsAndPanelsSnapshot(scope, options);
 
@@ -256,16 +288,25 @@ export function registerCommandPalette(
       query: string,
       signal: AbortSignal,
     ): Promise<{
-      readonly items: readonly SessionSearchResultItem[];
+      readonly items: readonly MessageBodySearchHit[];
       readonly hasMore: boolean;
-    }> => {
-      const result = await scope.sessions.search(query, signal);
-      if (!result.ok) throw new Error(result.error.message);
+    }> => fetchMessageBodySearch(query, signal);
+
+    const searchWorkspaceFiles = async (
+      sessionId: SessionId,
+      query: string,
+      signal: AbortSignal,
+    ): Promise<readonly WorkspaceFileCandidate[]> => {
+      const remoteFiles = scope.remote?.fileReferences;
+      if (remoteFiles === undefined) return [];
+      const result = await remoteFiles.list(sessionId, query, signal);
+      if (!result.ok) return [];
       return result.value;
     };
 
-    const openSession = (sessionId: SessionId): void => {
-      const archived = scope.workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId);
+    const openSession = (sessionId: SessionId, archivedHint = false): void => {
+      const archived =
+        archivedHint || scope.workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId);
       if (archived) {
         void scope.uiWorkspace
           .unarchiveSession(sessionId)
@@ -274,12 +315,50 @@ export function registerCommandPalette(
             scope.uiWorkspace.openSession(sessionId);
           })
           .catch((error: unknown) => {
-            console.warn("command-palette: unarchive session failed:", error);
+            console.warn("global-search: unarchive session failed:", error);
           });
         return;
       }
       scope.layout.selectPanel(null);
       scope.uiWorkspace.openSession(sessionId);
+    };
+
+    const openWorkspaceFile = (
+      sessionId: SessionId,
+      path: string,
+      kind: "file" | "directory",
+    ): void => {
+      const sidebar = scope.get("sidebarRight");
+      scope.layout.selectPanel(null);
+      if (sidebar === undefined) return;
+      const openNow = (): void => {
+        const cwd = scope.sessions.list.getSnapshot().byId[sessionId]?.cwd;
+        if (kind === "directory") {
+          sidebar.openTabIn(sessionId, "files", { params: { directory: path } });
+          return;
+        }
+        sidebar.openResourceIn(sessionId, fileAddressFor(sessionId, cwd, path));
+      };
+      if (sidebar.mounted.getSnapshot() === sessionId) {
+        openNow();
+        return;
+      }
+      scope.uiWorkspace.openSession(sessionId);
+      let settled = false;
+      const finish = (): void => {
+        if (settled) return;
+        settled = true;
+        off();
+        window.clearTimeout(timer);
+      };
+      const off = sidebar.mounted.subscribe(() => {
+        if (sidebar.mounted.getSnapshot() !== sessionId) return;
+        finish();
+        openNow();
+      });
+      const timer = window.setTimeout(() => {
+        finish();
+      }, 2000);
     };
 
     const startSessionInWorkspace = (workspaceId: WorkspaceId): void => {
@@ -307,10 +386,6 @@ export function registerCommandPalette(
       });
     };
 
-    const invokeShortcutCommand = (commandId: ShortcutCommandId): void => {
-      scope.shortcuts.invokeCommand(commandId);
-    };
-
     scope.slots.inject("shell.overlay", () =>
       scope.slots.register(
         {
@@ -321,15 +396,15 @@ export function registerCommandPalette(
             controller,
             sessionsList: scope.sessions.list,
             workspacesList: scope.workspaces.list,
-            shortcutsCatalog: scope.shortcuts.catalog,
             settingsEntries,
             searchMessages,
+            searchWorkspaceFiles,
             openSession,
+            openWorkspaceFile,
             startSessionInWorkspace,
             openSettingsSection,
             openMainPanel,
             openRightSidebarTab,
-            invokeShortcutCommand,
           }),
         },
         LazyCommandPalette,

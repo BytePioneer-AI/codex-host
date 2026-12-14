@@ -1,7 +1,7 @@
 /**
- * Global Command Palette modal (centered Spotlight-style overlay).
- * Aggregates threads (active + archived), debounced message-body search RPC,
- * projects/workspaces, settings/panels/right-sidebar tabs, and live shortcut commands.
+ * Global Search modal (centered Spotlight-style overlay).
+ * Aggregates threads (active + archived), debounced SQLite FTS5 message-body search,
+ * projects + active local workspace files (`fileReferences/list`), and settings/pages.
  */
 import {
   useCallback,
@@ -17,15 +17,10 @@ import {
 } from "react";
 import clsx from "clsx";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
-import type { SessionSearchResultItem } from "@deepseek-ai/dsh-api-session-controller/client";
 import type {
   WorkspaceId,
   WorkspaceListState,
 } from "@deepseek-ai/dsh-api-workspace-controller/client";
-import type {
-  ShortcutCatalogEntry,
-  ShortcutCommandId,
-} from "@deepseek-ai/dsh-client-shortcuts/client";
 import type { ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
 import type { HostObservable, PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
@@ -36,7 +31,6 @@ import {
   IconSearchOutlineRegular,
   IconSettingsOutlineRegular,
   Modal,
-  ShortcutKeys,
   relativeTime,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
@@ -51,12 +45,13 @@ import {
   resolvePaletteKeyAction,
   sanitizePaletteQuery,
   splitHighlightSegments,
+  splitWorkspaceFilePath,
   stepScope,
   stepSelectionIndex,
   type CommandPaletteCategory,
   type CommandPaletteItem,
   type CommandPaletteScope,
-  type PaletteCommandSource,
+  type PaletteFileSource,
   type PaletteMessageSource,
   type PaletteProjectSource,
   type PaletteSettingSource,
@@ -65,22 +60,46 @@ import {
 import type { CommandPaletteController } from "./store.ts";
 import css from "./CommandPalette.module.css";
 
+export interface MessageBodySearchHit {
+  readonly sessionId: SessionId;
+  readonly snippet: string;
+  readonly role?: "user" | "assistant";
+  readonly messageId?: string;
+  readonly matchKind?: "message";
+  readonly sessionTitle?: string;
+  readonly archived?: boolean;
+  readonly updatedAt?: number;
+}
+
+export interface WorkspaceFileCandidate {
+  readonly path: string;
+  readonly kind: "file" | "directory";
+}
+
 export interface CommandPaletteFace {
   readonly controller: CommandPaletteController;
   readonly sessionsList: HostObservable<SessionListState>;
   readonly workspacesList: HostObservable<WorkspaceListState>;
-  readonly shortcutsCatalog: ObservableSnapshot<readonly ShortcutCatalogEntry[]>;
   readonly settingsEntries: ObservableSnapshot<readonly PaletteSettingSource[]>;
   readonly searchMessages: (
     query: string,
     signal: AbortSignal,
-  ) => Promise<{ readonly items: readonly SessionSearchResultItem[]; readonly hasMore: boolean }>;
-  readonly openSession: (sessionId: SessionId) => void;
+  ) => Promise<{ readonly items: readonly MessageBodySearchHit[]; readonly hasMore: boolean }>;
+  readonly searchWorkspaceFiles: (
+    sessionId: SessionId,
+    query: string,
+    signal: AbortSignal,
+  ) => Promise<readonly WorkspaceFileCandidate[]>;
+  readonly openSession: (sessionId: SessionId, archivedHint?: boolean) => void;
+  readonly openWorkspaceFile: (
+    sessionId: SessionId,
+    path: string,
+    kind: "file" | "directory",
+  ) => void;
   readonly startSessionInWorkspace: (workspaceId: WorkspaceId) => void;
   readonly openSettingsSection: (sectionId: string) => void;
   readonly openMainPanel: (panelId: string) => void;
   readonly openRightSidebarTab: (kind: string) => void;
-  readonly invokeShortcutCommand: (commandId: ShortcutCommandId) => void;
 }
 
 type PaletteT = PropsLocale<"codexhostCommandPalette">["t"];
@@ -88,7 +107,7 @@ type PaletteT = PropsLocale<"codexhostCommandPalette">["t"];
 interface RemoteMessageSearchState {
   readonly query: string;
   readonly status: "idle" | "loading" | "ready" | "error";
-  readonly items: readonly SessionSearchResultItem[];
+  readonly items: readonly MessageBodySearchHit[];
   readonly hasMore: boolean;
 }
 
@@ -97,6 +116,18 @@ const IDLE_MESSAGE_SEARCH: RemoteMessageSearchState = {
   status: "idle",
   items: [],
   hasMore: false,
+};
+
+interface WorkspaceFileSearchState {
+  readonly key: string;
+  readonly status: "idle" | "loading" | "ready";
+  readonly items: readonly WorkspaceFileCandidate[];
+}
+
+const IDLE_FILE_SEARCH: WorkspaceFileSearchState = {
+  key: "",
+  status: "idle",
+  items: [],
 };
 
 function ThreadIcon({
@@ -147,6 +178,25 @@ function MessageQuoteIcon() {
   );
 }
 
+function FileDocumentIcon() {
+  return (
+    <svg
+      width="15"
+      height="15"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.35"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M4.25 2.25h4.75l3.25 3.25v8.25a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-10.5a1 1 0 0 1 1-1Z" />
+      <path d="M9 2.25v3.25h3.25" />
+    </svg>
+  );
+}
+
 function PanelIcon({ category }: { category: PaletteSettingSource["category"] }) {
   if (category === "settings") {
     return <IconSettingsOutlineRegular size={15} />;
@@ -189,25 +239,6 @@ function PanelIcon({ category }: { category: PaletteSettingSource["category"] })
   );
 }
 
-function CommandIcon() {
-  return (
-    <svg
-      width="15"
-      height="15"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.35"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M4.5 5.25L7.5 8L4.5 10.75" />
-      <path d="M8.75 10.75H12" />
-    </svg>
-  );
-}
-
 function formatRelativeTimeLabel(updatedAt: number, now: number, t: PaletteT): string {
   if (!Number.isFinite(updatedAt) || updatedAt <= 0) return "";
   const bucket = relativeTime(updatedAt, now);
@@ -243,15 +274,15 @@ export function CommandPaletteModal({
   controller,
   sessionsList,
   workspacesList,
-  shortcutsCatalog,
   settingsEntries,
   searchMessages,
+  searchWorkspaceFiles,
   openSession,
+  openWorkspaceFile,
   startSessionInWorkspace,
   openSettingsSection,
   openMainPanel,
   openRightSidebarTab,
-  invokeShortcutCommand,
   t,
 }: CommandPaletteModalProps) {
   const listboxId = useId();
@@ -259,6 +290,7 @@ export function CommandPaletteModal({
   const [scope, setScope] = useState<CommandPaletteScope>(initialScope);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [remoteSearch, setRemoteSearch] = useState<RemoteMessageSearchState>(IDLE_MESSAGE_SEARCH);
+  const [fileSearch, setFileSearch] = useState<WorkspaceFileSearchState>(IDLE_FILE_SEARCH);
   const [now, setNow] = useState(() => Date.now());
   const inputRef = useRef<HTMLInputElement>(null);
   const itemRefs = useRef<Map<string, HTMLElement>>(new Map());
@@ -273,28 +305,45 @@ export function CommandPaletteModal({
     useCallback((listener) => workspacesList.subscribe(listener), [workspacesList]),
     useCallback(() => workspacesList.getSnapshot(), [workspacesList]),
   );
-  const shortcuts = useSyncExternalStore(
-    useCallback((listener) => shortcutsCatalog.subscribe(listener), [shortcutsCatalog]),
-    useCallback(() => shortcutsCatalog.getSnapshot(), [shortcutsCatalog]),
-  );
   const settings = useSyncExternalStore(
     useCallback((listener) => settingsEntries.subscribe(listener), [settingsEntries]),
     useCallback(() => settingsEntries.getSnapshot(), [settingsEntries]),
   );
 
-  // Reset search state and refresh clock each time the palette opens.
+  // Reset search state and refresh clock each time Global Search opens.
   useEffect(() => {
     if (!open) return;
     setQuery("");
     setScope(initialScope);
     setSelectedIndex(0);
     setRemoteSearch(IDLE_MESSAGE_SEARCH);
+    setFileSearch(IDLE_FILE_SEARCH);
     setNow(Date.now());
   }, [open, openSeq, initialScope]);
 
   const normalizedQuery = query.trim();
 
-  // Debounced message-body RPC search with AbortController cleanup.
+  // Active main session with an attached local workspace enables workspace file search.
+  const activeLocalSessionId = useMemo((): SessionId | undefined => {
+    for (const id of sessions.ids) {
+      const row = sessions.byId[id];
+      if (row === undefined || (row.retainedBy.mainView ?? 0) <= 0) continue;
+      if (
+        String(id).startsWith("web-remote:") ||
+        String(id).startsWith("remote-control:") ||
+        row.projectionValues?.remoteHost != null
+      ) {
+        return undefined;
+      }
+      if (typeof row.cwd === "string" && row.cwd.trim() !== "") {
+        return id;
+      }
+      return undefined;
+    }
+    return undefined;
+  }, [sessions]);
+
+  // Debounced message-body FTS5 RPC search with AbortController cleanup.
   useEffect(() => {
     if (!open || normalizedQuery === "") {
       setRemoteSearch(IDLE_MESSAGE_SEARCH);
@@ -333,6 +382,49 @@ export function CommandPaletteModal({
       abort.abort();
     };
   }, [open, normalizedQuery, searchMessages]);
+
+  const fileSearchKey =
+    activeLocalSessionId !== undefined && normalizedQuery !== ""
+      ? `${activeLocalSessionId}\0${normalizedQuery}`
+      : "";
+
+  // Debounced workspace file discovery (`fileReferences/list`) for the active local session.
+  useEffect(() => {
+    if (!open || activeLocalSessionId === undefined || normalizedQuery === "") {
+      setFileSearch(IDLE_FILE_SEARCH);
+      return;
+    }
+    const abort = new AbortController();
+    const requestKey = `${activeLocalSessionId}\0${normalizedQuery}`;
+    setFileSearch({
+      key: requestKey,
+      status: "loading",
+      items: [],
+    });
+    const timer = window.setTimeout(() => {
+      searchWorkspaceFiles(activeLocalSessionId, normalizedQuery, abort.signal)
+        .then((items) => {
+          if (abort.signal.aborted) return;
+          setFileSearch({
+            key: requestKey,
+            status: "ready",
+            items,
+          });
+        })
+        .catch(() => {
+          if (abort.signal.aborted) return;
+          setFileSearch({
+            key: requestKey,
+            status: "ready",
+            items: [],
+          });
+        });
+    }, PALETTE_MESSAGE_SEARCH_DEBOUNCE_MS);
+    return () => {
+      window.clearTimeout(timer);
+      abort.abort();
+    };
+  }, [open, activeLocalSessionId, normalizedQuery, searchWorkspaceFiles]);
 
   // Build normalized cross-resource source snapshots.
   const sources = useMemo(() => {
@@ -374,17 +466,18 @@ export function CommandPaletteModal({
     const messages: PaletteMessageSource[] = activeRemote.items.map((hit) => {
       const summary = sessions.byId[hit.sessionId];
       const harness = summary?.projectionValues?.harnessIdentity;
+      const updatedAt = hit.updatedAt ?? summary?.updatedAt ?? summary?.createdAt;
       return {
         sessionId: hit.sessionId,
-        sessionTitle: summary?.title?.trim() || untitled,
+        sessionTitle: summary?.title?.trim() || hit.sessionTitle?.trim() || untitled,
         workspaceName:
           workspaceBySession.get(hit.sessionId) ??
           (summary?.cwd ? workspaceTitleOf(summary.cwd) : ""),
         snippet: hit.snippet,
-        archived: archivedSet.has(hit.sessionId),
-        ...(summary !== undefined
-          ? { updatedAt: summary.updatedAt ?? summary.createdAt ?? 0 }
-          : {}),
+        archived: hit.archived === true || archivedSet.has(hit.sessionId),
+        ...(hit.role !== undefined ? { role: hit.role } : {}),
+        ...(hit.messageId !== undefined ? { messageId: hit.messageId } : {}),
+        ...(updatedAt !== undefined ? { updatedAt } : {}),
         ...(harness?.id ? { harnessId: harness.id, harnessName: harness.name } : {}),
       };
     });
@@ -415,24 +508,40 @@ export function CommandPaletteModal({
       };
     });
 
-    const commands: PaletteCommandSource[] = shortcuts
-      .filter((entry) => entry.id !== ("commandPalette.open" as ShortcutCommandId))
-      .map((entry) => ({
-        id: entry.id,
-        label: entry.label,
-        aliases: entry.aliases,
-        keys: entry.keys,
-        ...(entry.aria !== undefined ? { aria: entry.aria } : {}),
-      }));
+    const activeFiles =
+      fileSearchKey !== "" && fileSearch.key === fileSearchKey ? fileSearch.items : [];
+    const files: PaletteFileSource[] =
+      activeLocalSessionId !== undefined
+        ? activeFiles.map((candidate) => {
+            const { name, directory } = splitWorkspaceFilePath(candidate.path);
+            return {
+              path: candidate.path,
+              name,
+              directory,
+              kind: candidate.kind,
+              sessionId: activeLocalSessionId,
+            };
+          })
+        : [];
 
     return {
       threads,
       messages,
       projects,
+      files,
       settings,
-      commands,
     };
-  }, [sessions, workspaces, shortcuts, settings, remoteSearch, normalizedQuery, t]);
+  }, [
+    sessions,
+    workspaces,
+    settings,
+    remoteSearch,
+    fileSearch,
+    fileSearchKey,
+    activeLocalSessionId,
+    normalizedQuery,
+    t,
+  ]);
 
   const result = useMemo(
     () => buildCommandPaletteResults(sources, normalizedQuery, scope),
@@ -474,12 +583,12 @@ export function CommandPaletteModal({
       controller.close();
       switch (item.kind) {
         case "thread": {
-          openSession(item.source.id as SessionId);
+          openSession(item.source.id as SessionId, item.source.archived);
           break;
         }
         case "message": {
           const targetSessionId = item.source.sessionId as SessionId;
-          openSession(targetSessionId);
+          openSession(targetSessionId, item.source.archived);
           locateAndHighlightMessage(item.source.sessionId, normalizedQuery, item.source.snippet);
           break;
         }
@@ -489,6 +598,10 @@ export function CommandPaletteModal({
           } else {
             startSessionInWorkspace(item.source.id as WorkspaceId);
           }
+          break;
+        }
+        case "file": {
+          openWorkspaceFile(item.source.sessionId as SessionId, item.source.path, item.source.kind);
           break;
         }
         case "setting": {
@@ -501,24 +614,16 @@ export function CommandPaletteModal({
           }
           break;
         }
-        case "command": {
-          const commandId = item.source.id as ShortcutCommandId;
-          // Run after Modal unmounts and restores focus so context.modal is null for resolve().
-          window.requestAnimationFrame(() => {
-            invokeShortcutCommand(commandId);
-          });
-          break;
-        }
       }
     },
     [
       controller,
-      invokeShortcutCommand,
       normalizedQuery,
       openMainPanel,
       openRightSidebarTab,
       openSession,
       openSettingsSection,
+      openWorkspaceFile,
       startSessionInWorkspace,
     ],
   );
@@ -579,6 +684,8 @@ export function CommandPaletteModal({
     remoteSearch.query === normalizedQuery &&
     remoteSearch.status === "ready" &&
     remoteSearch.hasMore;
+  const fileSearchLoading =
+    fileSearchKey !== "" && (fileSearch.key !== fileSearchKey || fileSearch.status === "loading");
 
   const flatIndexByKey = useMemo(() => {
     const map = new Map<string, number>();
@@ -756,6 +863,12 @@ export function CommandPaletteModal({
                     item.source.updatedAt !== undefined
                       ? formatRelativeTimeLabel(item.source.updatedAt, now, t)
                       : "";
+                  const roleLabel =
+                    item.source.role === "user"
+                      ? t("message.role.user")
+                      : item.source.role === "assistant"
+                        ? t("message.role.assistant")
+                        : "";
                   return (
                     <div
                       key={item.key}
@@ -777,6 +890,7 @@ export function CommandPaletteModal({
                       <span className={css.itemMain}>
                         <span className={css.itemTopLine}>
                           <span className={css.itemTitle}>{item.source.sessionTitle}</span>
+                          {roleLabel !== "" && <span className={css.badge}>{roleLabel}</span>}
                           {item.source.archived && (
                             <span className={css.badge}>{t("badge.archived")}</span>
                           )}
@@ -839,13 +953,7 @@ export function CommandPaletteModal({
                   );
                 }
 
-                if (item.kind === "setting") {
-                  const categoryBadge =
-                    item.source.category === "settings"
-                      ? t("badge.settings")
-                      : item.source.category === "panel"
-                        ? t("badge.panel")
-                        : t("badge.sidebarTab");
+                if (item.kind === "file") {
                   return (
                     <div
                       key={item.key}
@@ -858,18 +966,28 @@ export function CommandPaletteModal({
                       onClick={() => executeItem(item)}
                     >
                       <span className={css.itemIcon} aria-hidden="true">
-                        <PanelIcon category={item.source.category} />
+                        {item.source.kind === "directory" ? (
+                          <IconFolderCloseRegular size={15} />
+                        ) : (
+                          <FileDocumentIcon />
+                        )}
                       </span>
                       <span className={css.itemMain}>
-                        <span className={css.itemTitle}>
-                          <HighlightedText text={item.source.title} query={normalizedQuery} />
+                        <span className={css.itemTopLine}>
+                          <span className={css.itemTitle}>
+                            <HighlightedText text={item.source.name} query={normalizedQuery} />
+                          </span>
                         </span>
-                        {item.source.subtitle && (
-                          <span className={css.itemSubtitle}>{item.source.subtitle}</span>
+                        {item.source.directory !== "" && (
+                          <span className={css.itemSubtitle}>
+                            <HighlightedText text={item.source.directory} query={normalizedQuery} />
+                          </span>
                         )}
                       </span>
                       <span className={css.itemMeta}>
-                        <span className={css.badge}>{categoryBadge}</span>
+                        <span className={css.badge}>
+                          {item.source.kind === "directory" ? t("badge.folder") : t("badge.file")}
+                        </span>
                         {isSelected && (
                           <kbd className={css.returnHint} aria-hidden="true">
                             ↵
@@ -880,6 +998,12 @@ export function CommandPaletteModal({
                   );
                 }
 
+                const categoryBadge =
+                  item.source.category === "settings"
+                    ? t("badge.settings")
+                    : item.source.category === "panel"
+                      ? t("badge.panel")
+                      : t("badge.sidebarTab");
                 return (
                   <div
                     key={item.key}
@@ -892,23 +1016,24 @@ export function CommandPaletteModal({
                     onClick={() => executeItem(item)}
                   >
                     <span className={css.itemIcon} aria-hidden="true">
-                      <CommandIcon />
+                      <PanelIcon category={item.source.category} />
                     </span>
                     <span className={css.itemMain}>
                       <span className={css.itemTitle}>
-                        <HighlightedText text={item.source.label} query={normalizedQuery} />
+                        <HighlightedText text={item.source.title} query={normalizedQuery} />
                       </span>
+                      {item.source.subtitle && (
+                        <span className={css.itemSubtitle}>{item.source.subtitle}</span>
+                      )}
                     </span>
-                    {(item.source.keys.length > 0 || isSelected) && (
-                      <span className={css.itemMeta}>
-                        {item.source.keys.length > 0 && <ShortcutKeys keys={item.source.keys} />}
-                        {isSelected && (
-                          <kbd className={css.returnHint} aria-hidden="true">
-                            ↵
-                          </kbd>
-                        )}
-                      </span>
-                    )}
+                    <span className={css.itemMeta}>
+                      <span className={css.badge}>{categoryBadge}</span>
+                      {isSelected && (
+                        <kbd className={css.returnHint} aria-hidden="true">
+                          ↵
+                        </kbd>
+                      )}
+                    </span>
                   </div>
                 );
               })}
@@ -919,6 +1044,13 @@ export function CommandPaletteModal({
             <div className={css.inlineStatus} role="status">
               <span className={css.spinner} aria-hidden="true" />
               <span>{t("messages.loading")}</span>
+            </div>
+          )}
+
+          {(scope === "all" || scope === "projects") && fileSearchLoading && (
+            <div className={css.inlineStatus} role="status">
+              <span className={css.spinner} aria-hidden="true" />
+              <span>{t("files.loading")}</span>
             </div>
           )}
 
@@ -936,6 +1068,7 @@ export function CommandPaletteModal({
 
           {result.flatItems.length === 0 &&
             !(scope === "messages" && (normalizedQuery === "" || messageSearchLoading)) &&
+            !(scope === "projects" && fileSearchLoading) &&
             !messageSearchError && <div className={css.statusMessage}>{t(`empty.${scope}`)}</div>}
         </div>
 

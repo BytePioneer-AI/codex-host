@@ -1,10 +1,9 @@
 /**
  * Pure search, ranking, highlight segmentation, and keyboard navigation model
- * for the global Command Palette. Free of DOM and React dependencies.
+ * for Global Search. Free of DOM and React dependencies.
  */
 
-export type CommandPaletteScope =
-  "all" | "threads" | "messages" | "projects" | "settings" | "commands";
+export type CommandPaletteScope = "all" | "threads" | "messages" | "projects" | "settings";
 
 export type CommandPaletteCategory = Exclude<CommandPaletteScope, "all">;
 
@@ -14,13 +13,12 @@ export const COMMAND_PALETTE_SCOPES: readonly CommandPaletteScope[] = [
   "messages",
   "projects",
   "settings",
-  "commands",
 ];
 
 /** Wire contract cap shared with `session/search` RPC (UTF-16 code units). */
 export const PALETTE_QUERY_MAX_CODE_UNITS = 500;
 
-/** Debounce interval before issuing a remote message-body search RPC. */
+/** Debounce interval before issuing async message-body and workspace-file search RPCs. */
 export const PALETTE_MESSAGE_SEARCH_DEBOUNCE_MS = 220;
 
 export interface PaletteThreadSource {
@@ -42,6 +40,8 @@ export interface PaletteMessageSource {
   readonly workspaceName: string;
   readonly snippet: string;
   readonly archived: boolean;
+  readonly role?: "user" | "assistant";
+  readonly messageId?: string;
   readonly updatedAt?: number;
   readonly harnessId?: string;
   readonly harnessName?: string;
@@ -55,6 +55,14 @@ export interface PaletteProjectSource {
   readonly latestSessionId?: string;
   readonly remote: boolean;
   readonly hostLabel?: string;
+}
+
+export interface PaletteFileSource {
+  readonly path: string;
+  readonly name: string;
+  readonly directory: string;
+  readonly kind: "file" | "directory";
+  readonly sessionId: string;
 }
 
 export type PaletteSettingKind = "settings" | "panel" | "sidebar-tab";
@@ -71,20 +79,12 @@ export interface PaletteSettingSource {
   readonly sectionId?: string;
 }
 
-export interface PaletteCommandSource {
-  readonly id: string;
-  readonly label: string;
-  readonly aliases: readonly string[];
-  readonly keys: readonly string[];
-  readonly aria?: string;
-}
-
 export interface CommandPaletteSources {
   readonly threads: readonly PaletteThreadSource[];
   readonly messages: readonly PaletteMessageSource[];
   readonly projects: readonly PaletteProjectSource[];
+  readonly files?: readonly PaletteFileSource[];
   readonly settings: readonly PaletteSettingSource[];
-  readonly commands: readonly PaletteCommandSource[];
 }
 
 export type CommandPaletteItem =
@@ -110,18 +110,18 @@ export type CommandPaletteItem =
       readonly source: PaletteProjectSource;
     }
   | {
+      readonly kind: "file";
+      readonly key: string;
+      readonly scope: "projects";
+      readonly score: number;
+      readonly source: PaletteFileSource;
+    }
+  | {
       readonly kind: "setting";
       readonly key: string;
       readonly scope: "settings";
       readonly score: number;
       readonly source: PaletteSettingSource;
-    }
-  | {
-      readonly kind: "command";
-      readonly key: string;
-      readonly scope: "commands";
-      readonly score: number;
-      readonly source: PaletteCommandSource;
     };
 
 export interface CommandPaletteGroup {
@@ -142,22 +142,36 @@ export interface HighlightSegment {
 }
 
 const ALL_LIMITS_EMPTY: Readonly<Record<CommandPaletteCategory, number>> = {
-  threads: 5,
+  threads: 6,
   messages: 0,
-  projects: 3,
+  projects: 4,
   settings: 5,
-  commands: 6,
 };
 
 const ALL_LIMITS_QUERY: Readonly<Record<CommandPaletteCategory, number>> = {
   threads: 6,
   messages: 5,
-  projects: 4,
+  projects: 6,
   settings: 5,
-  commands: 6,
 };
 
 const SINGLE_SCOPE_LIMIT = 50;
+
+/** Split a workspace-relative or absolute file path into display basename and parent directory. */
+export function splitWorkspaceFilePath(rawPath: string): {
+  readonly name: string;
+  readonly directory: string;
+} {
+  const trimmed = rawPath.replace(/[/\\]+$/u, "");
+  const slashIndex = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  if (slashIndex < 0) {
+    return { name: trimmed || rawPath, directory: "" };
+  }
+  return {
+    name: trimmed.slice(slashIndex + 1) || rawPath,
+    directory: trimmed.slice(0, slashIndex),
+  };
+}
 
 /**
  * Strip NUL bytes and clamp a search query without splitting UTF-16 surrogate pairs.
@@ -313,7 +327,7 @@ export function splitHighlightSegments(text: string, query: string): readonly Hi
 }
 
 /**
- * Filter, score, rank, and group cross-resource Command Palette entries for a query and scope.
+ * Filter, score, rank, and group cross-resource Global Search entries for a query and scope.
  */
 export function buildCommandPaletteResults(
   sources: CommandPaletteSources,
@@ -356,7 +370,7 @@ export function buildCommandPaletteResults(
   const rankedMessages: CommandPaletteItem[] = [];
   if (hasQuery) {
     sources.messages.forEach((msg, index) => {
-      // Preserve backend relevance ordering while giving a mild boost for title/snippet token hits.
+      // Preserve backend FTS5 relevance ordering while giving a mild boost for title/snippet token hits.
       const matchBonus = scoreSearchMatch(query, msg.snippet, [
         msg.sessionTitle,
         msg.workspaceName,
@@ -364,7 +378,7 @@ export function buildCommandPaletteResults(
       const base = Math.max(50, matchBonus) + Math.max(0, 30 - index * 0.5);
       rankedMessages.push({
         kind: "message",
-        key: `message:${msg.sessionId}:${index}`,
+        key: `message:${msg.sessionId}:${msg.messageId ?? index}`,
         scope: "messages",
         score: base + (msg.archived ? -4 : 0),
         source: msg,
@@ -399,6 +413,26 @@ export function buildCommandPaletteResults(
     return bCount - aCount;
   });
 
+  const rankedFiles: CommandPaletteItem[] = [];
+  if (hasQuery && sources.files !== undefined) {
+    sources.files.forEach((file, index) => {
+      const matchBonus = scoreSearchMatch(query, file.name, [file.path, file.directory]);
+      const base = Math.max(48, matchBonus) + Math.max(0, 24 - index * 0.5);
+      rankedFiles.push({
+        kind: "file",
+        key: `file:${file.sessionId}:${file.path}`,
+        scope: "projects",
+        score: base + (file.kind === "file" ? 2 : 0),
+        source: file,
+      });
+    });
+    rankedFiles.sort((a, b) => b.score - a.score);
+  }
+
+  const mergedProjectsAndFiles: CommandPaletteItem[] = hasQuery
+    ? [...rankedProjects, ...rankedFiles].sort((a, b) => b.score - a.score)
+    : rankedProjects;
+
   const rankedSettings: CommandPaletteItem[] = [];
   for (const setting of sources.settings) {
     const base = hasQuery
@@ -421,54 +455,27 @@ export function buildCommandPaletteResults(
     rankedSettings.sort((a, b) => b.score - a.score);
   }
 
-  const rankedCommands: CommandPaletteItem[] = [];
-  for (const command of sources.commands) {
-    const keyHint = command.keys.filter((k) => k !== "+").join("");
-    const base = hasQuery
-      ? scoreSearchMatch(query, command.label, [
-          ...command.aliases,
-          command.id,
-          keyHint,
-          command.aria,
-        ])
-      : 100;
-    if (base <= 0) continue;
-    rankedCommands.push({
-      kind: "command",
-      key: `command:${command.id}`,
-      scope: "commands",
-      score: base,
-      source: command,
-    });
-  }
-  if (hasQuery) {
-    rankedCommands.sort((a, b) => b.score - a.score);
-  }
-
   const buckets: Readonly<Record<CommandPaletteCategory, readonly CommandPaletteItem[]>> = {
     threads: rankedThreads,
     messages: rankedMessages,
-    projects: rankedProjects,
+    projects: mergedProjectsAndFiles,
     settings: rankedSettings,
-    commands: rankedCommands,
   };
 
   const counts: Record<CommandPaletteScope, number> = {
     all:
       rankedThreads.length +
       rankedMessages.length +
-      rankedProjects.length +
-      rankedSettings.length +
-      rankedCommands.length,
+      mergedProjectsAndFiles.length +
+      rankedSettings.length,
     threads: rankedThreads.length,
     messages: rankedMessages.length,
-    projects: rankedProjects.length,
+    projects: mergedProjectsAndFiles.length,
     settings: rankedSettings.length,
-    commands: rankedCommands.length,
   };
 
   const categoriesToShow: readonly CommandPaletteCategory[] =
-    scope === "all" ? ["threads", "messages", "projects", "settings", "commands"] : [scope];
+    scope === "all" ? ["threads", "messages", "projects", "settings"] : [scope];
 
   const groups: CommandPaletteGroup[] = [];
   const flatItems: CommandPaletteItem[] = [];
@@ -535,7 +542,7 @@ export type PaletteKeyAction =
   | { readonly type: "none" };
 
 /**
- * Translate a keydown event inside the Command Palette into a high-level action,
+ * Translate a keydown event inside Global Search into a high-level action,
  * completely suppressing navigation/confirmation during CJK IME composition.
  */
 export function resolvePaletteKeyAction(
@@ -594,7 +601,7 @@ export interface GlobalPaletteHotkeyContext {
 export const COMMAND_PALETTE_MODAL_ID = "command-palette";
 
 /**
- * Determine whether a Web-side `Mod+K` gesture should toggle the global Command Palette.
+ * Determine whether a Web-side `Mod+K` gesture should toggle Global Search.
  * Desktop uses the registered `shortcuts` binding directly, while Web supports both
  * the registered `Mod+Alt+K` default and native `Mod+K` without hijacking terminal input
  * or unrelated foreground modals.

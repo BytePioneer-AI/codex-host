@@ -9,10 +9,12 @@ import {
   scoreSearchMatch,
   shouldTriggerWebModK,
   splitHighlightSegments,
+  splitWorkspaceFilePath,
   stepScope,
   stepSelectionIndex,
   type CommandPaletteSources,
 } from "../src/client/command-palette/model.ts";
+import { en, zh } from "../src/client/command-palette/locales.ts";
 import { createCommandPaletteController } from "../src/client/command-palette/store.ts";
 import {
   createImeGuard,
@@ -59,6 +61,8 @@ function sampleSources(): CommandPaletteSources {
         sessionTitle: "Refactor auth middleware",
         workspaceName: "codex-host",
         snippet: "Updated the auth middleware to validate bearer tokens cleanly.",
+        role: "assistant",
+        messageId: "msg-1",
         archived: false,
         updatedAt: 1_000,
       },
@@ -67,6 +71,8 @@ function sampleSources(): CommandPaletteSources {
         sessionTitle: "Auth token refresh bug",
         workspaceName: "legacy-api",
         snippet: "Token refresh failed after reconnect.",
+        role: "user",
+        messageId: "msg-2",
         archived: true,
         updatedAt: 9_000,
       },
@@ -87,6 +93,22 @@ function sampleSources(): CommandPaletteSources {
         sessionCount: 2,
         remote: true,
         hostLabel: "prod-ssh",
+      },
+    ],
+    files: [
+      {
+        path: "packages/web-server/src/auth.ts",
+        name: "auth.ts",
+        directory: "packages/web-server/src",
+        kind: "file",
+        sessionId: "t-active-new",
+      },
+      {
+        path: "packages/web-server/src/auth-page.ts",
+        name: "auth-page.ts",
+        directory: "packages/web-server/src",
+        kind: "file",
+        sessionId: "t-active-new",
       },
     ],
     settings: [
@@ -113,56 +135,48 @@ function sampleSources(): CommandPaletteSources {
         keywords: ["git", "diff", "source control"],
       },
     ],
-    commands: [
-      {
-        id: "session.new",
-        label: "New Thread",
-        aliases: ["new session", "new chat"],
-        keys: ["⌘", "N"],
-        aria: "Meta+N",
-      },
-      {
-        id: "settings.open",
-        label: "Open Settings",
-        aliases: ["preferences", "auth config"],
-        keys: ["⌘", ","],
-        aria: "Meta+,",
-      },
-      {
-        id: "sidebar.right.toggle",
-        label: "Toggle Right Sidebar",
-        aliases: ["right panel", "git panel"],
-        keys: ["⌘", "⌥", "B"],
-        aria: "Meta+Alt+B",
-      },
-    ],
   };
 }
 
-describe("command palette cross-resource search and ranking", () => {
-  it("filters accurately across every scope tab", () => {
+describe("global search 5-scope taxonomy and cross-resource aggregation", () => {
+  it("exposes exactly the 5 agreed scopes without a Commands tab", () => {
+    expect(COMMAND_PALETTE_SCOPES).toEqual(["all", "threads", "messages", "projects", "settings"]);
+    expect(zh["scope.all"]).toBe("全部");
+    expect(zh["scope.threads"]).toBe("会话");
+    expect(zh["scope.messages"]).toBe("消息");
+    expect(zh["scope.projects"]).toBe("项目与文件");
+    expect(zh["scope.settings"]).toBe("设置");
+    expect(en["scope.all"]).toBe("All");
+    expect(en["scope.threads"]).toBe("Threads");
+    expect(en["scope.messages"]).toBe("Messages");
+    expect(en["scope.projects"]).toBe("Projects & Files");
+    expect(en["scope.settings"]).toBe("Settings");
+    expect(zh["messages.idle"]).toBe("检索近期聊过或打开过的本机对话正文");
+    expect(en["messages.idle"]).toBe("Search recent or opened local conversation messages.");
+  });
+
+  it("filters accurately across all 5 scopes and merges projects with workspace files", () => {
     const sources = sampleSources();
 
     const all = buildCommandPaletteResults(sources, "auth", "all");
-    expect(all.groups.map((g) => g.scope)).toEqual([
-      "threads",
-      "messages",
-      "projects",
-      "settings",
-      "commands",
-    ]);
+    expect(all.groups.map((g) => g.scope)).toEqual(["threads", "messages", "projects", "settings"]);
     expect(all.counts.threads).toBe(3);
     expect(all.counts.messages).toBe(2);
-    expect(all.counts.projects).toBe(1);
+    // 1 matching project ("auth-service") + 2 workspace files ("auth.ts", "auth-page.ts")
+    expect(all.counts.projects).toBe(3);
     expect(all.counts.settings).toBe(1);
-    expect(all.counts.commands).toBe(1);
+    expect(all.counts.all).toBe(9);
 
-    for (const scope of ["threads", "messages", "projects", "settings", "commands"] as const) {
+    for (const scope of ["threads", "messages", "projects", "settings"] as const) {
       const scoped = buildCommandPaletteResults(sources, "auth", scope);
       expect(scoped.groups.length).toBe(1);
       expect(scoped.groups[0]?.scope).toBe(scope);
       expect(scoped.flatItems.every((item) => item.scope === scope)).toBe(true);
     }
+
+    const projectsAndFiles = buildCommandPaletteResults(sources, "auth", "projects");
+    expect(projectsAndFiles.flatItems.some((item) => item.kind === "project")).toBe(true);
+    expect(projectsAndFiles.flatItems.some((item) => item.kind === "file")).toBe(true);
   });
 
   it("ranks prefix matches above substring matches and active threads above equal archived threads", () => {
@@ -174,13 +188,31 @@ describe("command palette cross-resource search and ranking", () => {
     expect(ids).toEqual(["t-active-new", "t-archived", "t-active-old"]);
   });
 
-  it("omits messages on empty query while surfacing recent threads, projects, settings, and commands", () => {
+  it("omits messages and workspace files on empty query while surfacing threads, projects, and settings", () => {
     const sources = sampleSources();
     const res = buildCommandPaletteResults(sources, "   ", "all");
-    expect(res.groups.map((g) => g.scope)).toEqual(["threads", "projects", "settings", "commands"]);
+    expect(res.groups.map((g) => g.scope)).toEqual(["threads", "projects", "settings"]);
     expect(res.counts.messages).toBe(0);
+    // Only projects (2), no workspace files on empty query.
+    expect(res.counts.projects).toBe(2);
+    expect(res.flatItems.every((item) => item.kind !== "file")).toBe(true);
     // Current active thread should appear first among active threads on empty query.
     expect(res.groups[0]?.items[0]?.key).toBe("thread:t-active-new");
+  });
+
+  it("splits workspace file paths into display name and parent directory", () => {
+    expect(splitWorkspaceFilePath("packages/web-server/src/auth.ts")).toEqual({
+      name: "auth.ts",
+      directory: "packages/web-server/src",
+    });
+    expect(splitWorkspaceFilePath("README.md")).toEqual({
+      name: "README.md",
+      directory: "",
+    });
+    expect(splitWorkspaceFilePath("packages/web-server/src/")).toEqual({
+      name: "src",
+      directory: "packages/web-server",
+    });
   });
 
   it("supports multi-token and alias/keyword matching across resources", () => {
@@ -192,9 +224,6 @@ describe("command palette cross-resource search and ranking", () => {
     const sources = sampleSources();
     const settingsRes = buildCommandPaletteResults(sources, "diff", "settings");
     expect(settingsRes.flatItems.map((i) => i.key)).toEqual(["setting:sidebar-tab:git:guide"]);
-
-    const cmdRes = buildCommandPaletteResults(sources, "preferences", "commands");
-    expect(cmdRes.flatItems.map((i) => i.key)).toEqual(["command:settings.open"]);
   });
 
   it("highlights overlapping and multi-token snippet matches safely", () => {
@@ -221,7 +250,7 @@ describe("command palette cross-resource search and ranking", () => {
   });
 });
 
-describe("command palette keyboard navigation and scope cycling", () => {
+describe("global search keyboard navigation and scope cycling", () => {
   it("wraps selection index smoothly at list boundaries and handles empty lists", () => {
     expect(stepSelectionIndex(0, -1, 4)).toBe(3);
     expect(stepSelectionIndex(3, 1, 4)).toBe(0);
@@ -231,14 +260,14 @@ describe("command palette keyboard navigation and scope cycling", () => {
     expect(stepSelectionIndex(0, 1, 0)).toBe(-1);
   });
 
-  it("cycles scopes forward on Tab and backward on Shift+Tab", () => {
+  it("cycles across the 5 scopes forward on Tab and backward on Shift+Tab", () => {
     let current = COMMAND_PALETTE_SCOPES[0];
     for (let i = 1; i < COMMAND_PALETTE_SCOPES.length; i += 1) {
       current = stepScope(current, 1);
       expect(current).toBe(COMMAND_PALETTE_SCOPES[i]);
     }
     expect(stepScope(current, 1)).toBe("all");
-    expect(stepScope("all", -1)).toBe("commands");
+    expect(stepScope("all", -1)).toBe("settings");
   });
 
   it("maps ArrowUp/Down, Ctrl+N/P, Tab/Shift+Tab, Enter, and Escape accurately", () => {
@@ -271,7 +300,7 @@ describe("command palette keyboard navigation and scope cycling", () => {
   });
 });
 
-describe("command palette CJK IME guard and Web Mod+K boundaries", () => {
+describe("global search CJK IME guard and Web Mod+K boundaries", () => {
   it("suppresses Enter, Arrow, Tab, and Escape during active or post-composition IME window", () => {
     let now = 10_000;
     const guard = createImeGuard({ now: () => now });
@@ -373,8 +402,8 @@ describe("command palette CJK IME guard and Web Mod+K boundaries", () => {
   it("tracks open/close/toggle state transitions cleanly in the controller store", () => {
     const ctrl = createCommandPaletteController();
     expect(ctrl.state.getSnapshot().open).toBe(false);
-    ctrl.open("commands");
-    expect(ctrl.state.getSnapshot()).toEqual({ open: true, initialScope: "commands", openSeq: 1 });
+    ctrl.open("projects");
+    expect(ctrl.state.getSnapshot()).toEqual({ open: true, initialScope: "projects", openSeq: 1 });
     ctrl.toggle();
     expect(ctrl.state.getSnapshot().open).toBe(false);
     ctrl.toggle("threads");

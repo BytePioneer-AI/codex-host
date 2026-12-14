@@ -13,15 +13,15 @@ export function LazyCommandPalette({
   controller,
   sessionsList,
   workspacesList,
-  shortcutsCatalog,
   settingsEntries,
   searchMessages,
+  searchWorkspaceFiles,
   openSession,
+  openWorkspaceFile,
   startSessionInWorkspace,
   openSettingsSection,
   openMainPanel,
   openRightSidebarTab,
-  invokeShortcutCommand,
   t,
 }: LazyCommandPaletteProps) {
   const { open, initialScope, openSeq } = useSyncExternalStore(
@@ -38,15 +38,15 @@ export function LazyCommandPalette({
         controller={controller}
         sessionsList={sessionsList}
         workspacesList={workspacesList}
-        shortcutsCatalog={shortcutsCatalog}
         settingsEntries={settingsEntries}
         searchMessages={searchMessages}
+        searchWorkspaceFiles={searchWorkspaceFiles}
         openSession={openSession}
+        openWorkspaceFile={openWorkspaceFile}
         startSessionInWorkspace={startSessionInWorkspace}
         openSettingsSection={openSettingsSection}
         openMainPanel={openMainPanel}
         openRightSidebarTab={openRightSidebarTab}
-        invokeShortcutCommand={invokeShortcutCommand}
         t={t}
       />
     </Suspense>

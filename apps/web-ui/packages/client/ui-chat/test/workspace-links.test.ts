@@ -4,6 +4,7 @@ import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { RemoteError, type RemoteResult } from "@deepseek-ai/dsh-typert-protocol";
 import { describe, expect, it, vi } from "vitest";
 import { openWorkspaceLink } from "../src/client/open-workspace-link.ts";
+import { visualizationReference } from "../src/client/chat/visualization.ts";
 import { parseFileLink } from "../../ui-primitives/src/markdown/file-link.ts";
 import { filesRoot } from "../../ui-sidebar-files/src/client/root.ts";
 
@@ -42,6 +43,29 @@ function regularFile(path: string): RemoteResult<WorkspaceFileStat> {
   const absolutePath = path.startsWith("/") ? path : `${cwd}/${path}`;
   return { ok: true, value: { absolutePath, bytes: 8, version: "v1" } };
 }
+
+describe("visualize workspace references", () => {
+  const marker = (path: string) =>
+    "\uE200visualize\uE202" + JSON.stringify({ path, title: "Chart", mode: "wide" }) + "\uE201";
+  it("preserves Windows paths and leaves inline, malformed or non-file references literal", () => {
+    const path = "C:\\my files\\a chart.html";
+    expect(visualizationReference(marker(path))).toEqual({ path, title: "Chart", wide: true });
+    for (const input of [
+      "Example " + marker(path),
+      marker(path) + "!",
+      "\uE200visualize\uE202{bad}\uE201",
+      ...[
+        "https://example.org/file.html",
+        "//host/x.htm",
+        "\\\\host\\x.html",
+        "data:text/html,x.html",
+        "x.html\n",
+        "x.txt",
+      ].map(marker),
+    ])
+      expect(visualizationReference(input)).toBeUndefined();
+  });
+});
 
 describe("open a local Markdown workspace link in chat", () => {
   it.each([

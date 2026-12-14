@@ -1,4 +1,4 @@
-import { Fragment, memo, useMemo, useState } from "react";
+import { Fragment, memo, useContext, useMemo, useState } from "react";
 import { fileMediaUrl } from "@deepseek-ai/dsh-util-workspace-path";
 import type { ReactNode } from "react";
 import {
@@ -24,6 +24,7 @@ import { markdownLabels } from "../markdown-labels.ts";
 import { ReasoningRow } from "./ReasoningRow.tsx";
 import { useSearchableHidden } from "./searchable-hidden.ts";
 import css from "./AssistantMarkdown.module.css";
+import { AssistantParagraph } from "./ChatMarkdown.tsx";
 
 function ViewedImages({
   images,
@@ -136,6 +137,7 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
   // per render would rebuild MarkdownText's component table every chunk.
   const labels = useMemo(() => markdownLabels(t), [t]);
   const { fileImages } = useMarkdownDelegate();
+  const renderParagraph = useContext(AssistantParagraph);
   // MarkdownText memoizes its vocabulary; keep its identity stable across renders.
   const pathImages = useMemo<MarkdownPathImages>(() => {
     return { resolve: (value) => localPathMediaUrl(document.baseURI, value, fileImages?.resolve) };
@@ -159,6 +161,7 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
           <MarkdownText
             key={i}
             text={block.text}
+            renderParagraph={interrupted ? undefined : renderParagraph}
             streaming={streaming}
             breaks
             labels={labels}

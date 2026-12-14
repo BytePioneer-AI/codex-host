@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { createContext, useCallback, useState, type ReactNode } from "react";
 import {
   IconBrowseOutlineMedium,
   IconFolderOpenOutlineMedium,
@@ -17,11 +17,18 @@ import type {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ChatViewSlotProps, OpenFileOptions } from "../contract/slots.ts";
 import css from "./ChatMarkdown.module.css";
+import { visualizationReference } from "./visualization.ts";
+
+/** Only assistant text opts into the view's session-bound paragraph renderer. */
+export const AssistantParagraph = createContext<((source: string) => ReactNode) | undefined>(
+  undefined,
+);
 
 type ChatMarkdownProps = Omit<MarkdownDelegateProviderProps, "onLinkContextMenu" | "openFile"> & {
   readonly openFile: (path: string, options?: OpenFileOptions) => void;
   readonly openLinkInSidebar?: ChatViewSlotProps["openLinkInSidebar"] | undefined;
   readonly hideLocalFileActions?: boolean | undefined;
+  readonly renderSlot?: ChatViewSlotProps["renderSlot"];
   readonly t: ChatViewSlotProps["t"];
 };
 
@@ -30,6 +37,7 @@ export function ChatMarkdown({
   openFile,
   openLinkInSidebar,
   hideLocalFileActions = false,
+  renderSlot,
   t,
   ...delegate
 }: ChatMarkdownProps) {
@@ -39,6 +47,18 @@ export function ChatMarkdown({
   const getAnchorRect = useCallback(() => target?.position ?? null, [target]);
   const expandCodeLabel = useCallback((count: number) => t("codeBlock.expand", { count }), [t]);
   const collapseCodeLabel = t("codeBlock.collapse");
+  const paragraph = useCallback(
+    (source: string) => {
+      const ref = visualizationReference(source);
+      if (ref === undefined || !renderSlot) return;
+      return renderSlot(
+        "conversation.message.visualization",
+        { ...ref, openSource: () => openFile(ref.path) },
+        { fallback: <p>{source}</p> },
+      );
+    },
+    [renderSlot, openFile],
+  );
 
   return (
     <>
@@ -50,7 +70,9 @@ export function ChatMarkdown({
         openFile={openFile}
         onLinkContextMenu={setTarget}
       >
-        {children}
+        <AssistantParagraph.Provider value={renderSlot && paragraph}>
+          {children}
+        </AssistantParagraph.Provider>
       </MarkdownDelegateProvider>
       <Menu
         anchor={null}

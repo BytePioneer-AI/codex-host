@@ -1,0 +1,59 @@
+.card {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  margin-block: 12px;
+  border: 1px solid var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-alias-bg-layer-1);
+  overflow: hidden;
+}
+.header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px 6px 14px;
+}
+.card .title {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--dsw-alias-label-primary);
+  font-size: 14px;
+}
+.card button {
+  flex: none;
+  padding-inline: 8px;
+}
+.card .frame {
+  display: block;
+  width: 100%;
+  height: clamp(290px, 45vh, 420px);
+  margin: 0;
+  border: 0;
+  border-block-start: 1px solid var(--dsw-alias-border-l3);
+  color-scheme: normal;
+}
+.card .frame[data-enlarged] {
+  height: 76vh;
+}
+.status {
+  padding: 10px 12px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  gap: 10px;
+  border-block-start: 1px solid var(--dsw-alias-border-l3);
+}
+@media (pointer: coarse) {
+  .card button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .header {
+    gap: 0;
+    padding-block: 2px;
+  }
+}

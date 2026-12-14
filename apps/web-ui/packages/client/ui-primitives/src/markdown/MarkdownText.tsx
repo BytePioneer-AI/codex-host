@@ -51,6 +51,7 @@ function renderSettled(
   responseAnnotations: MarkdownResponseAnnotations | undefined,
   fileCitations: MarkdownFileMentions | undefined,
   breaks: boolean,
+  renderParagraph?: ((source: string) => ReactNode) | undefined,
 ): ReactNode[] {
   const root = parseGfmWithMath(text);
   const targets = createReferenceTargets();
@@ -75,6 +76,7 @@ function renderSettled(
         key: node.position?.start.offset ?? -(index + 1),
       })),
       context,
+      renderParagraph && ((start, end) => renderParagraph(text.slice(start, end))),
     ),
     false,
   );
@@ -229,6 +231,7 @@ export const MarkdownText = memo(function MarkdownText({
   pathImages,
   responseAnnotations,
   fileCitations,
+  renderParagraph,
   variant = "body",
 }: {
   text: string;
@@ -240,6 +243,8 @@ export const MarkdownText = memo(function MarkdownText({
   responseAnnotations?: MarkdownResponseAnnotations | undefined;
   /** Harness file citations: opens `:codex-file-citation{path="..."}` markers; absent keeps the marker text. */
   fileCitations?: MarkdownFileMentions | undefined;
+  /** Optional replacement for a complete top-level paragraph in a settled reply. */
+  renderParagraph?: ((source: string) => ReactNode) | undefined;
   variant?: "body" | "compact";
 }) {
   const streamRef = useRef<StreamingRenderer | null>(null);
@@ -257,6 +262,7 @@ export const MarkdownText = memo(function MarkdownText({
         responseAnnotations,
         fileCitations,
         breaks,
+        renderParagraph,
       );
     }
     if (
@@ -280,6 +286,7 @@ export const MarkdownText = memo(function MarkdownText({
     pathImages,
     responseAnnotations,
     fileCitations,
+    renderParagraph,
   ]);
   return (
     <div

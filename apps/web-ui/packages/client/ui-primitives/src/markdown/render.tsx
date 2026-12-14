@@ -240,14 +240,26 @@ export interface MarkdownRenderContext {
  * replaced pipeline's child lists so separator newlines land identically.
  * @param blocks - Blocks with their stream-stable render keys.
  * @param context - The pass state; footnote numbering mutates in document order.
+ * @param paragraph - Optional top-level paragraph renderer receiving original source offsets.
  * @returns One React node per rendered block.
  */
 export function renderBlocks(
   blocks: readonly PositionedBlock[],
   context: MarkdownRenderContext,
+  paragraph?: (start: number, end: number) => ReactNode,
 ): ReactNode[] {
   return blocks
-    .map((block) => renderNode(block.node, block.key, context))
+    .map(({ node, key }) => {
+      if (paragraph && node.type === "paragraph") {
+        const start = node.position?.start.offset;
+        const end = node.position?.end.offset;
+        if (start !== undefined && end !== undefined) {
+          const replacement = paragraph(start, end);
+          if (replacement != null) return <Fragment key={key}>{replacement}</Fragment>;
+        }
+      }
+      return renderNode(node, key, context);
+    })
     .filter((element) => element !== null);
 }
 

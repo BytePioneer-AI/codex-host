@@ -654,6 +654,7 @@ export function ChatView({
             )}
             <ChatMarkdown
               key={sessionId}
+              renderSlot={renderSlot}
               openExternalLink={openExternalLink}
               openLinkInSidebar={browserAvailable ? openLinkInSidebar : undefined}
               hideLocalFileActions={isRemote}

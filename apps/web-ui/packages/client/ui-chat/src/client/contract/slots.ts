@@ -477,7 +477,10 @@ export interface SubagentGroupOwnerProps {
 /** Full Chat view props. */
 export type ChatViewSlotProps = PropsRuntime<"conversation.view"> &
   PropsRenderSlots<
-    "conversation.chat.node" | "conversation.message.images" | "conversation.chat.subagentGroup"
+    | "conversation.chat.node"
+    | "conversation.message.images"
+    | "conversation.message.visualization"
+    | "conversation.chat.subagentGroup"
   > &
   PropsStore<ChatStore> &
   InjectFace<ChatViewInjected> &
@@ -521,6 +524,17 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
       kind: "single";
       scope: "session";
       owner: MessageImagesOwnerProps;
+    };
+    /** A single HTML reference in the assistant's settled Markdown. */
+    "conversation.message.visualization": {
+      kind: "single";
+      scope: "session";
+      owner: {
+        readonly path: string;
+        readonly title: string;
+        readonly wide: boolean;
+        readonly openSource: () => void;
+      };
     };
     /**
      * Standalone per-Turn `subagent_collab` group disclosure renderer.

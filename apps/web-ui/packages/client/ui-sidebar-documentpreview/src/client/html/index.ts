@@ -7,6 +7,8 @@ import { LazyHtmlBody } from "./LazyHtmlBody.tsx";
 import type { HtmlBodyInjected } from "./HtmlBody.tsx";
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
 import { en, zh } from "./locales.ts";
+import { Visualization, type VisualizationInjected } from "./Visualization.tsx";
+import { readVisualization } from "./visualization-source.ts";
 
 /** HTML implementation identity, shared by metadata and the keyed slot. */
 export const HTML_BODY_ID = "@deepseek-ai/dsh-client-ui-sidebar-documentpreview/html";
@@ -35,6 +37,21 @@ export function apply(ctx: Context): void {
   const t = ctx.locale.bind("documentHtml");
   ctx.effect(() => ctx.locale.register("documentHtml", { zh, en }));
   ctx.effect(() => ctx.documentPreviews.register(htmlBodyDefinition(() => t("title"))));
+  ctx.effect(() =>
+    ctx.slots.inject("conversation.message.visualization", () =>
+      ctx.slots.register(
+        {
+          name: "conversation.message.visualization",
+          locale: "documentHtml",
+          inject: (sessionId): VisualizationInjected => ({
+            read: (path, signal) =>
+              readVisualization(ctx.remote.workspaceFiles, sessionId, path, signal),
+          }),
+        },
+        Visualization,
+      ),
+    ),
+  );
   ctx.effect(() =>
     ctx.slots.inject("sidebar.right.tab.document", () =>
       ctx.slots.register(

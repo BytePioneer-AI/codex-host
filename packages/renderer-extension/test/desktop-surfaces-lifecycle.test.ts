@@ -91,10 +91,17 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       },
     } as const;
     const inspection = Promise.withResolvers<typeof ready>();
+    const claudeIconStyle = {
+      vector: {
+        viewBox: "-0.6 -0.6 25.2 25.2",
+        color: "#d97757",
+        paths: [{ d: "M1 1h10v10H1z" }],
+      },
+    };
     const listHarnessPlugins = vi.fn(async () => ({
       plugins: [
         { id: "antigravity", name: "Antigravity CLI" },
-        { id: "claude-code", name: "Claude Code" },
+        { id: "claude-code", name: "Claude Code", iconStyle: claudeIconStyle },
       ],
     }));
     const inspectHarness = vi.fn(
@@ -173,6 +180,7 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
         { id: "codex" },
         {
           id: "claude-code",
+          iconStyle: claudeIconStyle,
           models: [
             {
               id: "example-model",

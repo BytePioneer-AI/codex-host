@@ -1233,7 +1233,92 @@ export function createAccountsSettingsPage(
         cancelButton.focus();
       };
 
+      let bodyPointerActive = false;
+      let renderDeferred = false;
+      let releaseBodyPointerTimer: ReturnType<typeof setTimeout> | null = null;
+      const ownerWindow = document.defaultView;
+
+      const clearReleaseBodyPointerTimer = (): void => {
+        if (releaseBodyPointerTimer === null) return;
+        clearTimeout(releaseBodyPointerTimer);
+        releaseBodyPointerTimer = null;
+      };
+
+      const flushDeferredRender = (): void => {
+        if (!renderDeferred || context.signal.aborted) return;
+        renderDeferred = false;
+        render();
+      };
+
+      const finishBodyPointerInteraction = (): void => {
+        clearReleaseBodyPointerTimer();
+        bodyPointerActive = false;
+        flushDeferredRender();
+      };
+
+      const onBodyPointerDown = (event: Event): void => {
+        if ("button" in event && typeof event.button === "number" && event.button !== 0) return;
+        clearReleaseBodyPointerTimer();
+        bodyPointerActive = true;
+      };
+
+      const onBodyPointerRelease = (event: Event): void => {
+        if (!bodyPointerActive) return;
+        const isTouch = "pointerType" in event && event.pointerType === "touch";
+        clearReleaseBodyPointerTimer();
+        // Wait for the browser to finish dispatching click after pointerup/mouseup before rebuilding body.
+        releaseBodyPointerTimer = setTimeout(finishBodyPointerInteraction, isTouch ? 80 : 0);
+      };
+
+      const onBodyClickCapture = (): void => {
+        if (!bodyPointerActive) return;
+        clearReleaseBodyPointerTimer();
+        bodyPointerActive = false;
+        if (renderDeferred) {
+          releaseBodyPointerTimer = setTimeout(() => {
+            releaseBodyPointerTimer = null;
+            flushDeferredRender();
+          }, 0);
+        }
+      };
+
+      if (typeof body.addEventListener === "function") {
+        body.addEventListener("pointerdown", onBodyPointerDown, true);
+        body.addEventListener("mousedown", onBodyPointerDown, true);
+        body.addEventListener("click", onBodyClickCapture, true);
+      }
+      if (typeof document.addEventListener === "function") {
+        document.addEventListener("pointerup", onBodyPointerRelease, true);
+        document.addEventListener("mouseup", onBodyPointerRelease, true);
+        document.addEventListener("dragstart", onBodyPointerRelease, true);
+        document.addEventListener("pointercancel", finishBodyPointerInteraction, true);
+      }
+      ownerWindow?.addEventListener?.("blur", finishBodyPointerInteraction);
+
+      const detachBodyPointerGuards = (): void => {
+        clearReleaseBodyPointerTimer();
+        bodyPointerActive = false;
+        renderDeferred = false;
+        if (typeof body.removeEventListener === "function") {
+          body.removeEventListener("pointerdown", onBodyPointerDown, true);
+          body.removeEventListener("mousedown", onBodyPointerDown, true);
+          body.removeEventListener("click", onBodyClickCapture, true);
+        }
+        if (typeof document.removeEventListener === "function") {
+          document.removeEventListener("pointerup", onBodyPointerRelease, true);
+          document.removeEventListener("mouseup", onBodyPointerRelease, true);
+          document.removeEventListener("dragstart", onBodyPointerRelease, true);
+          document.removeEventListener("pointercancel", finishBodyPointerInteraction, true);
+        }
+        ownerWindow?.removeEventListener?.("blur", finishBodyPointerInteraction);
+      };
+
       const render = (): void => {
+        if (bodyPointerActive) {
+          renderDeferred = true;
+          return;
+        }
+        renderDeferred = false;
         const restoreFocus = accountListFocusRestorer(list, search);
         closeActivePopover();
         body.replaceChildren();
@@ -1698,6 +1783,7 @@ export function createAccountsSettingsPage(
       load();
 
       return () => {
+        detachBodyPointerGuards();
         closeActivePopover();
         openDialog?.close();
         resetDialog?.remove();

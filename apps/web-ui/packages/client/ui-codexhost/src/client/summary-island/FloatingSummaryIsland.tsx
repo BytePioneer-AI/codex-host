@@ -25,6 +25,7 @@ import {
   SummaryIslandToggleIcon,
   type SummaryIslandToggleButtonProps,
 } from "./SummaryIslandToggleButton.tsx";
+import { SubsessionIdentityIcon } from "./SubsessionIdentityIcon.tsx";
 import css from "./FloatingSummaryIsland.module.css";
 
 export { SummaryIslandToggleButton, SummaryIslandToggleIcon, type SummaryIslandToggleButtonProps };
@@ -205,11 +206,13 @@ function SubsessionsSection({
   labels,
   onOpenSubsession,
   interactive,
+  compact,
 }: {
   readonly section: SummaryIslandSubsessionsSectionData;
   readonly labels: FloatingSummaryIslandLabels;
   readonly onOpenSubsession?: ((threadId: SessionId) => void) | undefined;
   readonly interactive: boolean;
+  readonly compact: boolean;
 }): ReactNode {
   return (
     <section className={css.section} data-summary-island-section="subsessions">
@@ -231,9 +234,13 @@ function SubsessionsSection({
               data-summary-island-subsession-id={item.threadId}
               onClick={() => onOpenSubsession?.(item.threadId)}
             >
-              <span className={clsx(css.itemIcon, css.itemIconCrisp)}>
-                <SubsessionOutlineIcon />
-              </span>
+              <SubsessionIdentityIcon
+                threadId={item.threadId}
+                identity={item}
+                compact={compact}
+                fallback={<SubsessionOutlineIcon />}
+                fallbackClassName={clsx(css.itemIcon, css.itemIconCrisp)}
+              />
               <span className={clsx(css.itemLabel, css.itemLabelPrimary)} title={item.title}>
                 {item.title}
               </span>
@@ -432,6 +439,7 @@ export const FloatingSummaryIsland = memo(function FloatingSummaryIsland({
                   labels={labels}
                   onOpenSubsession={handleSubsessionClick}
                   interactive={open}
+                  compact={layout?.compact === true}
                 />
               );
             case "changes":

@@ -5,6 +5,7 @@ import type {
 } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import type { ThreadRoleSnapshot } from "@codexhost/shared-contracts";
 import { INITIAL_GIT_SESSION_STATE, type GitSessionState } from "../src/client/git/git-store.ts";
 import {
   SUMMARY_ISLAND_SHIFT_RESERVE,
@@ -22,6 +23,12 @@ import {
   writeSummaryIslandOpenPreference,
   type SummaryIslandStorageLike,
 } from "../src/client/summary-island/model.ts";
+import {
+  sameActiveSubsessions,
+  sameDescendantDescriptors,
+  selectActiveSubsessionsForDescendants,
+  selectSessionDescendants,
+} from "../src/client/summary-island/SessionSummaryIsland.tsx";
 
 function memoryStorage(initial: Record<string, string> = {}): SummaryIslandStorageLike & {
   readonly data: Record<string, string>;
@@ -46,6 +53,10 @@ function makeSummary(
     readonly parentId?: string;
     readonly threadTreeParent?: string | null;
     readonly hostId?: string;
+    readonly remoteState?: "connected" | "disconnected";
+    readonly harnessIdentity?: { readonly id: string; readonly name: string } | null;
+    readonly roleSnapshot?: ThreadRoleSnapshot | null;
+    readonly draftRoleSlug?: string | null;
   } = {},
 ): SessionSummary {
   const sid = id as SessionId;
@@ -65,6 +76,14 @@ function makeSummary(
         ? { threadTreeParent: options.threadTreeParent }
         : {}),
       ...(options.hostId !== undefined ? { threadReference: { hostId: options.hostId } } : {}),
+      ...(options.hostId !== undefined && options.remoteState !== undefined
+        ? { remoteHost: { hostId: options.hostId, state: options.remoteState } }
+        : {}),
+      ...(options.harnessIdentity !== undefined
+        ? { harnessIdentity: options.harnessIdentity }
+        : {}),
+      ...(options.roleSnapshot !== undefined ? { roleSnapshot: options.roleSnapshot } : {}),
+      ...(options.draftRoleSlug !== undefined ? { draftRoleSlug: options.draftRoleSlug } : {}),
     },
   } as unknown as SessionSummary;
 }
@@ -221,6 +240,164 @@ describe("deriveSessionActiveSubsessions", () => {
       ["subagent-run", "running"],
       ["child-run", "running"],
     ]);
+  });
+
+  it("propagates Harness and Role identity for delegated subsessions while keeping native subagents on default fallback", () => {
+    const reviewerRole: ThreadRoleSnapshot = {
+      slug: "reviewer",
+      name: "Code Reviewer",
+      avatar: "builtin:reviewer-otter",
+      accentColor: "mist",
+    };
+    const root = makeSummary("root", { hostId: "local" });
+    const delegatedWithRole = makeSummary("del-role", {
+      title: "审查摘要岛改动",
+      running: true,
+      updatedAt: 300,
+      threadTreeParent: "root",
+      hostId: "local",
+      harnessIdentity: { id: "antigravity", name: "Antigravity" },
+      roleSnapshot: reviewerRole,
+    });
+    const delegatedPlainHarness = makeSummary("del-harness", {
+      title: "跑构建与测试",
+      running: true,
+      updatedAt: 200,
+      threadTreeParent: "root",
+      hostId: "local",
+      harnessIdentity: { id: "claude-code", name: "Claude Code" },
+    });
+    const nativeSubagent = makeSummary("sub-native", {
+      title: "检索代码引用",
+      origin: "subagent",
+      parentId: "root",
+      running: true,
+      updatedAt: 100,
+      hostId: "local",
+      harnessIdentity: { id: "codex", name: "Codex" },
+    });
+
+    const list = makeList([root, delegatedWithRole, delegatedPlainHarness, nativeSubagent]);
+    const active = deriveSessionActiveSubsessions("root" as SessionId, list, new Map());
+
+    expect(active).toEqual([
+      {
+        threadId: "del-role",
+        title: "审查摘要岛改动",
+        status: "running",
+        updatedAt: 300,
+        delegated: true,
+        harnessId: "antigravity",
+        harnessName: "Antigravity",
+        roleSnapshot: reviewerRole,
+      },
+      {
+        threadId: "del-harness",
+        title: "跑构建与测试",
+        status: "running",
+        updatedAt: 200,
+        delegated: true,
+        harnessId: "claude-code",
+        harnessName: "Claude Code",
+      },
+      {
+        threadId: "sub-native",
+        title: "检索代码引用",
+        status: "running",
+        updatedAt: 100,
+      },
+    ]);
+
+    // `selectActiveSubsessionsForIsland` preserves delegated identity metadata without stripping.
+    const selected = selectActiveSubsessionsForIsland(active, 3);
+    expect(selected.visible).toEqual(active);
+  });
+
+  it("detects harness and role changes in sameDescendantDescriptors and sameActiveSubsessions", () => {
+    const baseRole: ThreadRoleSnapshot = {
+      slug: "architect",
+      name: "Architect",
+      avatar: "builtin:architect-otter",
+      accentColor: "sage",
+    };
+    const updatedRole: ThreadRoleSnapshot = {
+      ...baseRole,
+      avatar: "builtin:builder-otter",
+      accentColor: "amber",
+    };
+    const root = makeSummary("root", { hostId: "local" });
+    const listA = makeList([
+      root,
+      makeSummary("child-1", {
+        title: "设计评审",
+        running: true,
+        updatedAt: 100,
+        threadTreeParent: "root",
+        hostId: "local",
+        harnessIdentity: { id: "codex", name: "Codex" },
+        roleSnapshot: baseRole,
+      }),
+    ]);
+    const listSame = makeList([
+      root,
+      makeSummary("child-1", {
+        title: "设计评审",
+        running: true,
+        updatedAt: 100,
+        threadTreeParent: "root",
+        hostId: "local",
+        harnessIdentity: { id: "codex", name: "Codex" },
+        roleSnapshot: { ...baseRole },
+      }),
+    ]);
+    const listChangedHarness = makeList([
+      root,
+      makeSummary("child-1", {
+        title: "设计评审",
+        running: true,
+        updatedAt: 100,
+        threadTreeParent: "root",
+        hostId: "local",
+        harnessIdentity: { id: "antigravity", name: "Antigravity" },
+        roleSnapshot: baseRole,
+      }),
+    ]);
+    const listChangedRole = makeList([
+      root,
+      makeSummary("child-1", {
+        title: "设计评审",
+        running: true,
+        updatedAt: 100,
+        threadTreeParent: "root",
+        hostId: "local",
+        harnessIdentity: { id: "codex", name: "Codex" },
+        roleSnapshot: updatedRole,
+      }),
+    ]);
+
+    const descA = selectSessionDescendants(listA, "root" as SessionId);
+    const descSame = selectSessionDescendants(listSame, "root" as SessionId);
+    const descHarness = selectSessionDescendants(listChangedHarness, "root" as SessionId);
+    const descRole = selectSessionDescendants(listChangedRole, "root" as SessionId);
+
+    expect(sameDescendantDescriptors(descA, descSame)).toBe(true);
+    expect(sameDescendantDescriptors(descA, descHarness)).toBe(false);
+    expect(sameDescendantDescriptors(descA, descRole)).toBe(false);
+
+    const activeA = selectActiveSubsessionsForDescendants(descA, new Map());
+    const activeSame = selectActiveSubsessionsForDescendants(descSame, new Map());
+    const activeHarness = selectActiveSubsessionsForDescendants(descHarness, new Map());
+    const activeRole = selectActiveSubsessionsForDescendants(descRole, new Map());
+
+    expect(sameActiveSubsessions(activeA, activeSame)).toBe(true);
+    expect(sameActiveSubsessions(activeA, activeHarness)).toBe(false);
+    expect(sameActiveSubsessions(activeA, activeRole)).toBe(false);
+    expect(activeHarness[0]).toMatchObject({
+      delegated: true,
+      harnessId: "antigravity",
+      harnessName: "Antigravity",
+      roleSnapshot: baseRole,
+    });
   });
 });
 

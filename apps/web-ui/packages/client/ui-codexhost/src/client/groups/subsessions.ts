@@ -11,7 +11,8 @@ import type {
 } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
-import type { GroupMember, GroupRoom } from "@codexhost/shared-contracts";
+import type { GroupMember, GroupRoom, ThreadRoleSnapshot } from "@codexhost/shared-contracts";
+import { extractDelegatedSubsessionIdentity } from "../summary-island/model.ts";
 
 declare module "@deepseek-ai/dsh-api-session-controller/client" {
   interface SessionProjectionMap {
@@ -33,6 +34,12 @@ export interface GroupDelegatedThreadItem {
   readonly memberId: string;
   readonly displayName: string;
   readonly roleSnapshot?: GroupMember["roleSnapshot"];
+  readonly threadHarnessId?: string | undefined;
+  readonly threadHarnessName?: string | undefined;
+  readonly threadRoleSnapshot?: ThreadRoleSnapshot | undefined;
+  readonly threadDraftRoleSlug?: string | undefined;
+  readonly hostId?: string | undefined;
+  readonly hostOnline?: boolean | undefined;
   readonly depth: number;
 }
 
@@ -212,6 +219,8 @@ export function deriveRoomDelegatedThreads(
       bucket.activeCount += 1;
     }
 
+    const threadIdentity = extractDelegatedSubsessionIdentity(summary);
+
     items.push({
       threadId: summary.id,
       title: delegatedThreadTitleOf(summary),
@@ -222,6 +231,20 @@ export function deriveRoomDelegatedThreads(
       memberId: ownerMember.memberId,
       displayName: ownerMember.displayName,
       ...(ownerMember.roleSnapshot !== undefined ? { roleSnapshot: ownerMember.roleSnapshot } : {}),
+      ...(threadIdentity.harnessId !== undefined
+        ? { threadHarnessId: threadIdentity.harnessId }
+        : {}),
+      ...(threadIdentity.harnessName !== undefined
+        ? { threadHarnessName: threadIdentity.harnessName }
+        : {}),
+      ...(threadIdentity.roleSnapshot !== undefined
+        ? { threadRoleSnapshot: threadIdentity.roleSnapshot }
+        : {}),
+      ...(threadIdentity.draftRoleSlug !== undefined
+        ? { threadDraftRoleSlug: threadIdentity.draftRoleSlug }
+        : {}),
+      ...(threadIdentity.hostId !== undefined ? { hostId: threadIdentity.hostId } : {}),
+      ...(threadIdentity.hostOnline !== undefined ? { hostOnline: threadIdentity.hostOnline } : {}),
       depth,
     });
   }

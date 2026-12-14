@@ -839,10 +839,25 @@ export function GroupChatPage({
       room.remote !== undefined
         ? null
         : deriveGitChangesSummary(gitState, gitChangeCount, room.defaultCwd);
+    const subsessions = delegatedThreads?.items.map((item) => ({
+      threadId: item.threadId,
+      title: item.title,
+      status: item.status,
+      updatedAt: item.updatedAt,
+      delegated: true,
+      ...(item.threadHarnessId !== undefined ? { harnessId: item.threadHarnessId } : {}),
+      ...(item.threadHarnessName !== undefined ? { harnessName: item.threadHarnessName } : {}),
+      ...(item.threadRoleSnapshot !== undefined ? { roleSnapshot: item.threadRoleSnapshot } : {}),
+      ...(item.threadDraftRoleSlug !== undefined
+        ? { draftRoleSlug: item.threadDraftRoleSlug }
+        : {}),
+      ...(item.hostId !== undefined ? { hostId: item.hostId } : {}),
+      ...(item.hostOnline !== undefined ? { hostOnline: item.hostOnline } : {}),
+    }));
     return buildSummaryIslandSections({
       order: ["memory", "subsessions", "changes"],
       memory,
-      subsessions: delegatedThreads?.items,
+      subsessions,
       changes,
     });
   }, [

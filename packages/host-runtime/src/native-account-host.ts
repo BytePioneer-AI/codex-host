@@ -104,6 +104,8 @@ export async function prepareLocalCodex(input: {
   diagnosticOutput: Writable;
   /** Shared service: Web-only use need not start the official Codex process. */
   deferStart?: boolean;
+  /** A direct stdio Desktop owns this backend without a shared-service attachment. */
+  directDesktop?: boolean;
   /** Remote Control retains its supplied arguments and first-invocation-only configuration. */
   remoteControl?: boolean;
   /** Optional auth slots directory for local Codex multi-account management. */
@@ -159,7 +161,7 @@ export async function prepareLocalCodex(input: {
     codexHome: home,
     sharedCodexHome,
     remoteControlBridge: input.remoteControl === true,
-    desktopAttached,
+    desktopAttached: input.directDesktop === true || desktopAttached,
   });
   let runningRemoteControlDisabled = false;
   const registrationChanged = () =>
@@ -310,9 +312,9 @@ export async function prepareLocalCodex(input: {
     }
     desktopStartups.set(attachment, next);
     // The running generation owns the files it started with.
-    if (scope.owner.running && (!changed || scope.owner.hasActiveWork))
+    if (scope.owner.running && (!changed || scope.owner.busyForRestart))
       assertCodexRuntimeFilesPresent(backendFiles);
-    if (changed && scope.owner.generation > 0 && scope.owner.hasActiveWork) {
+    if (changed && scope.owner.generation > 0 && scope.owner.busyForRestart) {
       if (registrationChanged()) reconcileRegistration();
       input.diagnosticOutput.write(
         "codexhost: Desktop startup differs; preserving active official Codex work\n",
@@ -334,7 +336,7 @@ export async function prepareLocalCodex(input: {
       scope.owner.running &&
       (options?.forceRestartIdle === true || codexRuntimeFilesChanged(backendFiles));
     const needsRestart = pathChanged || filesChanged;
-    if (needsRestart && scope.owner.running && scope.owner.hasActiveWork) {
+    if (needsRestart && scope.owner.running && scope.owner.busyForRestart) {
       return { applied: false, reason: "activeWork" };
     }
     startup = { ...startup, stockCodexPath: nextPath };
@@ -350,7 +352,7 @@ export async function prepareLocalCodex(input: {
     readonly reason?: "activeWork";
   }> {
     if (scope.closed) return { stopped: true };
-    if (scope.owner.running && scope.owner.hasActiveWork) {
+    if (scope.owner.running && scope.owner.busyForRestart) {
       return { stopped: false, reason: "activeWork" };
     }
     if (scope.owner.running || scope.owner.generation > 0) {
@@ -376,7 +378,7 @@ export async function prepareLocalCodex(input: {
     void enqueue(async () => {
       clearTimeout(registrationRetry);
       if (closing || scope.closed || !scope.owner.running || !registrationChanged()) return;
-      if (scope.owner.hasActiveWork) {
+      if (scope.owner.busyForRestart) {
         registrationRetry = setTimeout(reconcileRegistration, 250);
         registrationRetry.unref();
         return;

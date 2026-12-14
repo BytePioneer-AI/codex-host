@@ -1,4 +1,4 @@
-/** Member rows and the Threads they delegated, nested under one Group Chat row in Codex Desktop's native sidebar. */
+/** Member rows and the Threads they delegated, nested under one Group Chat row in the sidebar. */
 import {
   Fragment,
   memo,
@@ -14,17 +14,21 @@ import type { GroupRoom } from "@codexhost/shared-contracts";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
-import { StateDot, type StateDotState } from "@deepseek-ai/dsh-client-ui-primitives";
-import type { GroupStore } from "../groups/store.ts";
-import { deriveMemberRuntimeStatus } from "../groups/derive.ts";
-import { MemberAvatar } from "../groups/GroupAvatarStack.tsx";
+import {
+  usePhoneSidebar,
+  StateDot,
+  type StateDotState,
+} from "@deepseek-ai/dsh-client-ui-primitives";
+import type { GroupStore } from "./store.ts";
+import { deriveMemberRuntimeStatus, resolveMemberHost } from "./derive.ts";
+import { MemberAvatar } from "./GroupAvatarStack.tsx";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
-import { type GroupsLocaleKey } from "../groups/locales.ts";
+import { type GroupsLocaleKey } from "./locales.ts";
 import {
   deriveRoomDelegatedThreads,
   type GroupDelegatedThreadItem,
   type GroupDelegatedThreadStatus,
-} from "../groups/subsessions.ts";
+} from "./subsessions.ts";
 import {
   buildDelegatedBranchTree,
   orderMemberDelegatedThreads,
@@ -32,7 +36,7 @@ import {
   type OrderedMemberDelegatedThreads,
   type SidebarGroupMember,
 } from "./group-members.ts";
-import css from "./DesktopSurfaces.module.css";
+import css from "./GroupSidebarMemberRows.module.css";
 
 type SnapshotSource<T> = {
   subscribe(fn: () => void): () => void;
@@ -59,13 +63,14 @@ const DELEGATED_STATUS_LABEL_KEY: Record<
   failed: "subsessions.status.failed",
 };
 
-export const DesktopGroupMemberRows = memo(function DesktopGroupMemberRows({
+export const GroupSidebarMemberRows = memo(function GroupSidebarMemberRows({
   room,
   members,
   groupStore,
   sessionsList,
   sessionStatus,
   selectedThreadId,
+  rowKey,
   onCollapse,
   t,
 }: {
@@ -74,10 +79,12 @@ export const DesktopGroupMemberRows = memo(function DesktopGroupMemberRows({
   readonly groupStore: Pick<GroupStore, "jumpToMemberThread">;
   readonly sessionsList: SnapshotSource<SessionListState>;
   readonly sessionStatus: SnapshotSource<SessionStatusSnapshot>;
-  /** Active native Thread when it belongs to this group, else `null`. */
+  /** Web supplies a placement-specific key for the sidebar's roving tab stop. */
+  readonly rowKey?: string;
   readonly selectedThreadId: string | null;
   readonly onCollapse: () => void;
 } & PropsLocale<"codexhostGroups">): ReactNode {
+  const phoneSidebar = usePhoneSidebar();
   const list = useSnapshot(sessionsList);
   const statuses = useSnapshot(sessionStatus);
   const [expandedHistory, setExpandedHistory] = useState<ReadonlySet<string>>(() => new Set());
@@ -102,6 +109,7 @@ export const DesktopGroupMemberRows = memo(function DesktopGroupMemberRows({
     onCollapse();
   };
   const openThread = (threadId: string): void => {
+    phoneSidebar?.close();
     groupStore.jumpToMemberThread(room.roomId, threadId);
   };
   const onActivate = (
@@ -109,6 +117,14 @@ export const DesktopGroupMemberRows = memo(function DesktopGroupMemberRows({
     threadId: string,
     openable: boolean,
   ): void => {
+    if (
+      event.nativeEvent.isComposing ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey
+    )
+      return;
     if (event.key === "ArrowLeft") {
       collapseToGroup(event);
       return;
@@ -118,7 +134,6 @@ export const DesktopGroupMemberRows = memo(function DesktopGroupMemberRows({
     event.stopPropagation();
     if (openable) openThread(threadId);
   };
-  // A remote room owns no local delegated Thread, so the rows below are always natively openable.
   const delegatedRow = (item: GroupDelegatedThreadItem, level: number): ReactNode => {
     const selected = selectedThreadId === item.threadId;
     const statusLabel =
@@ -129,12 +144,13 @@ export const DesktopGroupMemberRows = memo(function DesktopGroupMemberRows({
       <div
         key={`delegated:${item.threadId}`}
         role="treeitem"
-        tabIndex={0}
+        tabIndex={rowKey ? -1 : 0}
+        data-row-key={rowKey && `${rowKey}:delegated:${item.threadId}`}
         aria-selected={selected}
         aria-label={item.title}
         title={t("row.delegatedTooltip", { title: item.title, name: item.displayName })}
         data-group-delegated-thread-id={item.threadId}
-        data-thread-id={item.threadId}
+        data-thread-id={rowKey ? undefined : item.threadId}
         data-depth={level > 1 ? 2 : 1}
         className={clsx(css.sidebarDelegatedRow, selected && css.selected)}
         onClick={() => openThread(item.threadId)}
@@ -189,7 +205,11 @@ export const DesktopGroupMemberRows = memo(function DesktopGroupMemberRows({
     </div>
   );
   return (
-    <div role="group" className={css.sidebarMembers} data-group-members-of={room.roomId}>
+    <div
+      role="group"
+      className={clsx(css.sidebarMembers, rowKey && css.webMembers)}
+      data-group-members-of={room.roomId}
+    >
       {members.map(({ member, openable }) => {
         const runtime = deriveMemberRuntimeStatus(member, list, statuses);
         const selected = openable && selectedThreadId === member.threadId;
@@ -201,7 +221,8 @@ export const DesktopGroupMemberRows = memo(function DesktopGroupMemberRows({
               : null;
         // Active subtrees stay above the fold; parents always precede nested descendants.
         const { items: delegated, activeCount } =
-          delegatedByMember.get(member.memberId) ?? EMPTY_ORDERED_DELEGATED;
+          (openable ? delegatedByMember.get(member.memberId) : undefined) ??
+          EMPTY_ORDERED_DELEGATED;
         const showAllHistory =
           expandedHistory.has(member.memberId) ||
           delegated
@@ -215,7 +236,8 @@ export const DesktopGroupMemberRows = memo(function DesktopGroupMemberRows({
           <Fragment key={member.memberId}>
             <div
               role="treeitem"
-              tabIndex={openable ? 0 : -1}
+              tabIndex={openable && !rowKey ? 0 : -1}
+              data-row-key={rowKey && openable ? `${rowKey}:member:${member.memberId}` : undefined}
               aria-selected={selected}
               aria-disabled={!openable}
               aria-label={member.displayName}
@@ -225,7 +247,7 @@ export const DesktopGroupMemberRows = memo(function DesktopGroupMemberRows({
                   : t("member.openThreadRemoteUnsupported")
               }
               data-group-member-id={member.memberId}
-              data-thread-id={member.threadId}
+              data-thread-id={rowKey ? undefined : member.threadId}
               className={clsx(css.sidebarMemberRow, selected && css.selected)}
               onClick={() => {
                 if (openable) openThread(member.threadId);
@@ -236,6 +258,11 @@ export const DesktopGroupMemberRows = memo(function DesktopGroupMemberRows({
                 <MemberAvatar member={member} size={16} />
               </span>
               <span className={css.sidebarMemberName}>{member.displayName}</span>
+              {rowKey && !openable && (
+                <span className={css.sidebarMemberMuted}>
+                  {t(resolveMemberHost(member, room).online ? "row.remote" : "queue.statusOffline")}
+                </span>
+              )}
               {runtime.status === "muted" && (
                 <span className={css.sidebarMemberMuted}>{t("member.status.muted")}</span>
               )}
@@ -258,6 +285,8 @@ export const DesktopGroupMemberRows = memo(function DesktopGroupMemberRows({
               <button
                 type="button"
                 className={css.sidebarDelegatedToggle}
+                tabIndex={rowKey ? -1 : 0}
+                data-row-key={rowKey && `${rowKey}:more:${member.memberId}`}
                 onClick={() => setExpandedHistory((prev) => new Set(prev).add(member.memberId))}
                 onKeyDown={(event) => {
                   if (event.key === "ArrowLeft") collapseToGroup(event);

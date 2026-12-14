@@ -162,8 +162,16 @@ export interface SidebarGroupListStatus {
   readonly failedHostIds: readonly string[];
 }
 
+/** A room can appear in multiple lists. Fold each placement by its existing row key. */
+interface SidebarGroupMemberTree {
+  readonly expanded: Readonly<Record<string, boolean>> | undefined;
+  readonly setExpanded: (key: string, expanded: boolean) => void;
+  readonly currentId: SessionId | undefined;
+}
+
 /** Owner share for the collapsible Group Chats sidebar section between Pinned and Workspaces. */
 export interface SidebarGroupSectionOwnerProps {
+  readonly memberTree: SidebarGroupMemberTree;
   readonly expanded: boolean;
   readonly onToggle: () => void;
   readonly rowKey: string;
@@ -176,6 +184,7 @@ export interface SidebarGroupSectionOwnerProps {
 
 /** Owner share for a single Group Chat row rendered inside Pinned or Recent. */
 export interface SidebarGroupRowOwnerProps {
+  readonly memberTree: SidebarGroupMemberTree;
   readonly roomId: string;
   readonly rowKey: string;
   readonly placement: "pinned" | "recent";

@@ -1,5 +1,5 @@
 /** Single Group Chat row shared by the Group Chats section, Pinned, and Recent sidebar lists. */
-import { memo, useCallback, useState, useSyncExternalStore, type ReactNode } from "react";
+import { memo, useCallback, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import clsx from "clsx";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
@@ -22,6 +22,8 @@ import type { GroupRoom } from "@codexhost/shared-contracts";
 import type { GroupStore } from "./store.ts";
 import { deriveRoomActivity, formatGroupRelativeTime, roomRemoteHostSummaries } from "./derive.ts";
 import { GroupAvatarStack } from "./GroupAvatarStack.tsx";
+import { GroupSidebarMemberRows } from "./GroupSidebarMemberRows.tsx";
+import { deriveSidebarGroupMembers } from "./group-members.ts";
 import css from "./GroupSidebar.module.css";
 
 export interface GroupSidebarRowFace {
@@ -43,6 +45,7 @@ export interface GroupSidebarRowViewProps
         readonly expanded: boolean;
         /** `false` keeps the row focusable while reserving the toggle's space. */
         readonly hasMembers: boolean;
+        readonly roving?: boolean;
         readonly onToggle: () => void;
       }
     | undefined;
@@ -129,7 +132,7 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
   return (
     <div
       role="treeitem"
-      tabIndex={memberExpand ? 0 : -1}
+      tabIndex={memberExpand && !memberExpand.roving ? 0 : -1}
       data-row-key={rowKey}
       data-group-room-id={room.roomId}
       aria-selected={selected}
@@ -141,12 +144,34 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
         setMenuOpen(true);
       }}
       onKeyDown={(event) => {
-        if (event.target !== event.currentTarget) return;
+        if (
+          event.target !== event.currentTarget ||
+          event.nativeEvent.isComposing ||
+          event.altKey ||
+          event.metaKey ||
+          event.ctrlKey ||
+          event.shiftKey
+        )
+          return;
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
           openRoom();
         }
         if (memberExpand?.hasMembers && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+          const extensionToggle = event.currentTarget.querySelector<HTMLButtonElement>(
+            `.${css.avatarSlot} > [data-cx-web-ext-mount] button[aria-expanded]`,
+          );
+          if (extensionToggle) {
+            event.preventDefault();
+            if (
+              (event.key === "ArrowLeft") ===
+              (extensionToggle.getAttribute("aria-expanded") === "true")
+            ) {
+              extensionToggle.click();
+            }
+            return;
+          }
+          if (memberExpand.roving && event.key === "ArrowRight" && memberExpand.expanded) return;
           event.preventDefault();
           event.stopPropagation();
           if ((event.key === "ArrowLeft") === memberExpand.expanded) toggleExpand(event);
@@ -161,6 +186,7 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
           type="button"
           className={css.expandButton}
           data-group-expand={room.roomId}
+          tabIndex={memberExpand.roving ? -1 : 0}
           aria-label={t(memberExpand.expanded ? "row.hideMembers" : "row.showMembers", {
             title: room.title,
           })}
@@ -307,9 +333,43 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
   );
 });
 
+export const WebGroupSidebarRow = memo(function WebGroupSidebarRow({
+  memberTree,
+  ...props
+}: Omit<GroupSidebarRowViewProps, "memberExpand"> &
+  Pick<PropsRuntime<"sidebar.workspaces.groups.row">, "memberTree">): ReactNode {
+  const { room, rowKey, groupStore, sessionStatus, sessionsList, t } = props;
+  const members = useMemo(() => deriveSidebarGroupMembers(room), [room]);
+  const expanded = memberTree.expanded?.[rowKey] ?? false;
+  const onToggle = () => memberTree.setExpanded(rowKey, !expanded);
+  const hasMembers = members.length > 0;
+  return (
+    <>
+      <GroupSidebarRowView
+        {...props}
+        memberExpand={{ expanded, hasMembers, onToggle, roving: true }}
+      />
+      {expanded && hasMembers && (
+        <GroupSidebarMemberRows
+          room={room}
+          rowKey={rowKey}
+          members={members}
+          groupStore={groupStore}
+          sessionsList={sessionsList}
+          sessionStatus={sessionStatus}
+          selectedThreadId={memberTree.currentId ?? null}
+          onCollapse={onToggle}
+          t={t}
+        />
+      )}
+    </>
+  );
+});
+
 /** Slot entry rendered inside Pinned and interleaved inside Recent. */
 export const GroupSidebarRowSlot = memo(function GroupSidebarRowSlot({
   roomId,
+  memberTree,
   rowKey,
   placement,
   showHost = true,
@@ -333,7 +393,8 @@ export const GroupSidebarRowSlot = memo(function GroupSidebarRowSlot({
   if (room === undefined) return null;
   const selected = activePanelId === groupPanelId && meta.activeRoomId === roomId;
   return (
-    <GroupSidebarRowView
+    <WebGroupSidebarRow
+      memberTree={memberTree}
       room={room}
       rowKey={rowKey}
       placement={placement}

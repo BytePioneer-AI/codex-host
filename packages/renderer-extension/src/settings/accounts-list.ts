@@ -374,10 +374,14 @@ export function renderCodexAccountRow(
     ? "settings-account-row settings-account-slot"
     : "settings-account-row";
   row.dataset.accountId = account.accountId;
+  row.dataset.accountScrollKey = `codex:account:${account.accountId}`;
   if (input.grouped || input.activeSlotId || input.onOpenOverflow) {
     row.dataset.harnessId = "codex";
   }
-  if (input.activeSlotId) row.dataset.accountSlotId = input.activeSlotId;
+  if (input.activeSlotId) {
+    row.dataset.accountSlotId = input.activeSlotId;
+    row.dataset.accountScrollFallbackKey = `harness:codex:slot:${input.activeSlotId}`;
+  }
   if (input.grouped && input.current) row.dataset.active = "true";
   row.dataset.accountFocus = `${account.accountId}:row`;
   if (input.quotaProbePaused) row.dataset.quotaPaused = "true";
@@ -765,7 +769,14 @@ export function renderExternalAccountRow(
     ? "settings-account-row settings-account-slot"
     : "settings-account-row";
   row.dataset.harnessId = item.harnessId;
-  if (item.accountId) row.dataset.accountSlotId = item.accountId;
+  const fallbackScrollKey = `harness:${item.harnessId}:row:${item.displayName.toLocaleLowerCase()}`;
+  if (item.accountId) {
+    row.dataset.accountSlotId = item.accountId;
+    row.dataset.accountScrollKey = `harness:${item.harnessId}:slot:${item.accountId}`;
+    row.dataset.accountScrollFallbackKey = fallbackScrollKey;
+  } else {
+    row.dataset.accountScrollKey = fallbackScrollKey;
+  }
   if (input.isSibling) row.dataset.sibling = "true";
   if (input.grouped && item.isCurrent) row.dataset.active = "true";
   if (input.quotaProbePaused) row.dataset.quotaPaused = "true";
@@ -879,6 +890,7 @@ export function renderExternalAccountGroup(
 
   const head = document.createElement("div");
   head.className = "settings-account-group__head";
+  head.dataset.accountScrollKey = `group-head:${lead.harnessId}`;
 
   const identity = document.createElement("div");
   identity.className = "settings-account-group__identity";
@@ -991,6 +1003,7 @@ export function renderCodexAccountGroup(
 
   const head = document.createElement("div");
   head.className = "settings-account-group__head";
+  head.dataset.accountScrollKey = "group-head:codex";
 
   const identity = document.createElement("div");
   identity.className = "settings-account-group__identity";

@@ -202,7 +202,7 @@ export async function executeThreadHandoff(
       error: {
         code: -32070,
         message: targetRole
-          ? `Role '${targetRole.name}' uses Harness '${targetHarnessId}', which is not installed or is disabled`
+          ? `Role '${targetRole.name}' uses Harness '${targetHarnessId}', whose plugin is not loaded or is disabled`
           : `External Harness '${targetHarnessId}' is unavailable`,
       },
     };

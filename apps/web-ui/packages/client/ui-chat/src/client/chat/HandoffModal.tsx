@@ -498,6 +498,9 @@ export function HandoffModal({
                   const available = availableHarnessIds.has(role.harnessId);
                   const selected = available && role.slug === selectedRole?.slug;
                   const harnessName = harnessNameOf(catalog, role.harnessId);
+                  // A probe failure (for example a timeout) is not the same as a missing Harness.
+                  const harnessFailed =
+                    catalog?.failures?.some((item) => item.id === role.harnessId) === true;
                   return (
                     <button
                       key={role.slug}
@@ -521,7 +524,12 @@ export function HandoffModal({
                         <span className={css.modelDesc}>
                           {available
                             ? harnessName
-                            : t("handoff.modal.roleHarnessUnavailable", { harness: harnessName })}
+                            : t(
+                                harnessFailed
+                                  ? "handoff.modal.roleHarnessFailed"
+                                  : "handoff.modal.roleHarnessUnavailable",
+                                { harness: harnessName },
+                              )}
                         </span>
                       </span>
                       {selected && <IconCheckOutlineRegular size={14} className={css.checkIcon} />}

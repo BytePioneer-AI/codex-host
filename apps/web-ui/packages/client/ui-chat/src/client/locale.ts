@@ -281,6 +281,7 @@ export const zh = {
   "handoff.modal.loadingRoles": "正在加载角色…",
   "handoff.modal.rolesError": "加载角色失败：{message}",
   "handoff.modal.roleHarnessUnavailable": "{harness} 未安装或已停用",
+  "handoff.modal.roleHarnessFailed": "{harness} 当前不可用",
   "handoff.modal.roleKeepsGroupSeat": "交接给角色时，群聊成员座位保留在当前会话。",
   "message.retry.active": "正在重试模型请求",
   "message.retry.cancelled": "模型请求重试已取消",
@@ -593,6 +594,7 @@ export const en = {
   "handoff.modal.loadingRoles": "Loading Roles…",
   "handoff.modal.rolesError": "Failed to load Roles: {message}",
   "handoff.modal.roleHarnessUnavailable": "{harness} is not installed or is disabled",
+  "handoff.modal.roleHarnessFailed": "{harness} is unavailable right now",
   "handoff.modal.roleKeepsGroupSeat":
     "A Role handoff keeps Group Chat seats on the current session.",
   "message.retry.active": "Retrying model request",

@@ -839,7 +839,7 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       [
         { targetHarnessId: "claude-code", targetRoleSlug: missingHarnessRole.slug },
         -32070,
-        "not installed or is disabled",
+        "plugin is not loaded or is disabled",
       ],
       [
         { targetHarnessId: "pi", targetRoleSlug: piRole.slug, rebindGroupMembers: true },

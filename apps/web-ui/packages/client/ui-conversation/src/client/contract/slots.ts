@@ -320,6 +320,16 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
     "conversation.composer.dock": { kind: "list"; scope: "session" };
     /** Compact controls at the left of the composer tool row. */
     "conversation.input.left": { kind: "list"; scope: "session" };
+    /** One optional suggested draft and its toolbar control. */
+    "conversation.input.suggestion": {
+      kind: "single";
+      scope: "session";
+      owner: InputControlOwnerProps & {
+        panel: HTMLElement;
+        composing: () => boolean;
+        bindKeys: (handle: (key: "Tab" | "Escape") => boolean) => () => void;
+      };
+    };
     /**
      * Compact controls before submit. An action opting into the phone overflow
      * menu marks its resident trigger `data-composer-overflow-action` and keeps
@@ -656,6 +666,7 @@ export type ComposerBarProps = PropsRuntime<"conversation.composer.bar"> &
     | "conversation.input.notice"
     | "conversation.input.permission"
     | "conversation.input.left"
+    | "conversation.input.suggestion"
     | "conversation.input.plan"
     | "conversation.input.right"
     | "conversation.input.model"

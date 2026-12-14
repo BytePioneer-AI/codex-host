@@ -1,0 +1,125 @@
+.controls,
+.card {
+  display: flex;
+  align-items: center;
+  color: var(--dsw-alias-label-primary);
+}
+.controls {
+  flex: none;
+  border-radius: 999px;
+  color: var(--dsw-alias-label-secondary);
+}
+.controls:focus-within,
+.controls:hover,
+.controls[data-suggestion-mode="auto"] {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+.bulb,
+.options,
+.apply,
+.hide {
+  appearance: none;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  color: inherit;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  border: 0;
+  border-radius: var(--dsw-radius-md);
+  cursor: pointer;
+  height: 32px;
+  min-width: 32px;
+}
+.bulb[aria-expanded="true"],
+.controls[data-suggestion-mode="auto"] .bulb {
+  color: var(--dsw-alias-button-info-fill);
+}
+.options {
+  min-width: 24px;
+}
+.controls[data-suggestion-mode="off"] .bulb,
+.controls button:disabled,
+.card button:disabled {
+  opacity: 0.55;
+}
+.controls button:disabled,
+.card button:disabled {
+  cursor: default;
+}
+.controls button:focus-visible,
+.card button:focus-visible {
+  outline: 2px solid var(--dsw-alias-label-primary);
+  outline-offset: -2px;
+}
+.controls button:enabled:hover,
+.hide:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+.card {
+  box-sizing: border-box;
+  gap: 8px;
+  background: var(--dsw-alias-bg-layer-2, Canvas);
+  padding: 10px 8px 10px 16px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 16px;
+  margin: 0 0 8px;
+  font-size: 14px;
+  line-height: 1.45;
+}
+.body {
+  min-width: 0;
+  flex: 1;
+}
+.title,
+.note,
+.hide {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+}
+.title {
+  margin-bottom: 3px;
+  font-weight: 500;
+}
+.text {
+  overflow: auto;
+  overflow-wrap: anywhere;
+  max-height: min(20vh, 144px);
+  user-select: text;
+  -webkit-user-select: text;
+}
+.apply {
+  white-space: nowrap;
+  font-size: 13px;
+  gap: 6px;
+  padding: 0 10px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-1);
+}
+.apply:hover:enabled {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+.apply kbd {
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 11px;
+}
+@media (pointer: coarse) {
+  .settings [role="menuitemradio"] {
+    min-height: 44px;
+  }
+  .controls button,
+  .card button {
+    min-width: 44px;
+    height: 44px;
+  }
+  .card {
+    gap: 4px;
+    padding: 10px 4px 10px 12px;
+  }
+  .apply kbd {
+    display: none;
+  }
+}

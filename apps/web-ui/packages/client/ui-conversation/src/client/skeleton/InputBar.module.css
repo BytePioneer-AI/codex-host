@@ -720,6 +720,19 @@
   display: none;
 }
 
+/* The optional follow-up actions share a scrollport with the model selector. */
+.row[data-phone-toolbar]:has([data-suggestion-mode]) .standardControls {
+  flex: none;
+  width: max-content;
+}
+
+@media (pointer: coarse) {
+  .row[data-phone-toolbar]:has([data-suggestion-mode]) .controlScroll button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
 .standardControls {
   display: flex;
   align-items: center;

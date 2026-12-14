@@ -263,10 +263,14 @@ export class MiniMaxSession implements HarnessSession {
       if (sessionId === this.#sessionId) this.#observe(event);
     }
     this.#configuration = new Configuration(response.configOptions);
-    if (this.#pendingConfigOptions) {
-      this.#configuration = new Configuration(this.#pendingConfigOptions);
+    const pending = this.#pendingConfigOptions;
+    this.#pendingConfigOptions = undefined;
+    // The create response is authoritative; an earlier prewarm notice must not
+    // override it, or the equality short-circuit in #setConfiguration skips the
+    // native set_config_option RPC (including unattended-full-access).
+    if (!response.configOptions?.length && pending) {
+      this.#configuration = new Configuration(pending);
       if (this.#configUnsupported) this.#configuration.disableWrites();
-      this.#pendingConfigOptions = undefined;
     }
     if (input.model)
       await this.#setConfiguration(
@@ -751,10 +755,11 @@ export class MiniMaxSession implements HarnessSession {
       )
         throw new Error();
       if (this.#sessionId !== undefined && params.sessionId !== this.#sessionId) return;
-      if (!this.#active && !this.#nativeRef) {
+      if (this.#sessionId === undefined && !this.#active && !this.#nativeRef) {
         // Prewarm Sessions receive the native default configuration before a
         // native Session exists; cache it so the first Turn's create can apply
-        // it instead of dropping the update.
+        // it instead of dropping the update. Once the Session is bound the
+        // update is live and must not be replayed over the create response.
         this.#pendingConfigOptions = params.update.configOptions;
         return;
       }

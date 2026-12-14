@@ -445,7 +445,7 @@ if (process.argv.includes("--version")) {
           },
           agentCapabilities: { loadSession: true, sessionCapabilities: { close: {} } },
         });
-        if (existsSync("prewarm-config")) {
+        if (existsSync("prewarm-config") || existsSync("prewarm-stale")) {
           const options = configOptions().map((option) =>
             option.id === "permissionMode" ? { ...option, currentValue: "auto" } : option,
           );
@@ -463,7 +463,11 @@ if (process.argv.includes("--version")) {
         ]);
         commands([{ name: "foreign" }], "foreign-session");
         usage({ used: 20, size: 200, cost: { amount: 0, currency: "USD" } });
-        result(id, { sessionId, configOptions: existsSync("no-model") ? [] : configOptions() });
+        result(id, {
+          sessionId,
+          configOptions:
+            existsSync("no-model") || existsSync("prewarm-config") ? [] : configOptions(),
+        });
         break;
       case "session/load":
         text("own-output", "unexpected replay");
@@ -517,6 +521,12 @@ if (process.argv.includes("--version")) {
             usage({ used: 0, size: 0, cost: { amount: 0.25, currency: "USD" } });
             usage({ used: -1, size: 0.5, cost: { amount: -1, currency: "USD" } });
           }
+          result(id, { stopReason: "end_turn" });
+          break;
+        }
+        if (input === "terminal conflict") {
+          journal("conflict-turn", "conflict-output", input, undefined, "failed");
+          text("conflict-output", "answer");
           result(id, { stopReason: "end_turn" });
           break;
         }

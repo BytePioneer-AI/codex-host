@@ -1,4 +1,5 @@
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
 import { Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -189,10 +190,18 @@ export class AcpTransport {
     child.stdin.on("error", exited);
     // Keep the last stderr segment for fault diagnostics only; the tail is
     // redacted and length-capped by sanitizeDiagnosticTail and never enters
-    // the normal turn path.
+    // the normal turn path. A streaming decoder keeps multi-byte characters
+    // intact when a chunk boundary splits them.
+    const stderrDecoder = new StringDecoder("utf8");
+    const recordStderr = (text: string) => {
+      if (!text) return;
+      this.#stderrTail = sanitizeDiagnosticTail(`${this.#stderrTail}${text}`);
+      if (this.#failure) this.#failure.stderrTail = this.#stderrTail;
+    };
     child.stderr.on("data", (chunk: Buffer | string) => {
-      this.#stderrTail = sanitizeDiagnosticTail(`${this.#stderrTail}${chunk.toString()}`);
+      recordStderr(typeof chunk === "string" ? chunk : stderrDecoder.write(chunk));
     });
+    child.once("close", () => recordStderr(stderrDecoder.end()));
     this.connection = new ClientSideConnection(() => handler, acpStream(child, this.#reportFault));
     void this.connection.closed.then(exited, exited);
   }

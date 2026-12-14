@@ -76,10 +76,36 @@ test("keeps a sanitized stderr tail and attaches it to faults", async () => {
     (error) => faults.push(error),
   );
   try {
-    await vi.waitFor(() => expect(transport.stderrTail).toContain("diagnostic canary"));
+    await vi.waitFor(() => expect(transport.stderrTail).toContain("api_key=[redacted]"));
     expect(transport.stderrTail).not.toContain("secret-value");
     transport.fault(new MiniMaxError("processExited", "boom"));
     expect(faults[0]?.stderrTail).toBe(transport.stderrTail);
+  } finally {
+    await transport.close();
+  }
+});
+
+test("keeps a multi-byte stderr character split across chunks", async () => {
+  const bytes = Buffer.from("诊断中\n", "utf8");
+  const split = bytes.indexOf(Buffer.from("中", "utf8")) + 1;
+  const transport = new AcpTransport(
+    {
+      executable: process.execPath,
+      args: [
+        "-e",
+        `const b = Buffer.from("${bytes.toString("base64")}", "base64");
+         process.stderr.write(b.subarray(0, ${split}));
+         setTimeout(() => process.stderr.write(b.subarray(${split})), 50);
+         setInterval(() => {}, 1000);`,
+      ],
+    },
+    process.cwd(),
+    process.env,
+    handler,
+    () => {},
+  );
+  try {
+    await vi.waitFor(() => expect(transport.stderrTail).toContain("诊断中"));
   } finally {
     await transport.close();
   }

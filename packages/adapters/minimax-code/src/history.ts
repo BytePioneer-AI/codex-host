@@ -334,10 +334,19 @@ export function correlatedTurn(
     const ingress = db.prepare(
       "SELECT status FROM local_runtime_turn_ingress WHERE session_id = ? AND turn_id = ?",
     );
+    const terminalStatus = (status: unknown): boolean =>
+      status === "completed" || status === "failed" || status === "aborted";
     for (const [index, turnId] of chain.entries()) {
       const rows = ingress.all(id, turnId);
       if (rows.length > 1) throw historyError();
-      if (rows[0]?.status !== (index === chain.length - 1 ? terminal : "completed")) return;
+      const actual = rows[0]?.status;
+      const expected = index === chain.length - 1 ? terminal : "completed";
+      if (actual === expected) continue;
+      // A settled row that contradicts the prompt outcome will never converge
+      // by polling; report it now instead of retrying for five seconds.
+      if (terminalStatus(actual))
+        throw historyError("MiniMax Code history conflicts with the reported Turn outcome");
+      return;
     }
     // The compacted ledger may lack this Turn. Its journal still needs the original user row.
     const user = db

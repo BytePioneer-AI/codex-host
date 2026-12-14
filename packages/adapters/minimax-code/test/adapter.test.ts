@@ -883,6 +883,26 @@ test("keeps a prewarm configuration update and applies it when the first Turn cr
   await session.close();
 });
 
+test("prefers the create response over a stale prewarm configuration update", async () => {
+  await writeFile(join(cwd, "prewarm-stale"), "");
+  const session = value(await adapter.open({ kind: "create", cwd, prewarm: true }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("usage snapshot")));
+  const result = await completed(outputs);
+  expect(result.outcome.status).toBe("succeeded");
+  expect(session.initialState.effectivePermissionModeId).toBe("default");
+  await session.close();
+});
+
+test("reports a settled ingress conflict instead of retrying as unavailable", async () => {
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("terminal conflict")));
+  const result = await completed(outputs);
+  expect(result.outcome).toMatchObject({ status: "failed", error: { code: "protocolError" } });
+  await session.close();
+});
+
 test("ignores a config update from another bound Session", async () => {
   const session = value(await adapter.open({ kind: "create", cwd }));
   const outputs = session.outputs[Symbol.asyncIterator]();

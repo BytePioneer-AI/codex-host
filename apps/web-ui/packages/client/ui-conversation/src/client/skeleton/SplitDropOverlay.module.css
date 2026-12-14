@@ -1,0 +1,154 @@
+/* Translucent 3-zone drop overlay for dragging a sidebar session directly into
+   split-left (38%), open-in-current-pane center band (24%), or split-right (38%). */
+
+.overlay {
+  position: absolute;
+  inset: 8px;
+  z-index: 32;
+  display: grid;
+  grid-template-columns: 38fr 24fr 38fr;
+  gap: 8px;
+  pointer-events: none;
+  animation: splitOverlayEnter 130ms ease-out;
+}
+
+.zone {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 0;
+  padding: 12px;
+  box-sizing: border-box;
+  border-radius: var(--dsw-radius-lg, 12px);
+  corner-shape: round;
+  border: 1.5px dashed
+    color-mix(in srgb, var(--dsw-alias-label-secondary) 34%, var(--dsw-alias-border-l3));
+  background: color-mix(in srgb, var(--dsw-alias-bg-base) 68%, transparent);
+  color: var(--dsw-alias-label-secondary);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+:global(body[data-ds-dark-theme]) .zone {
+  border-color: color-mix(
+    in srgb,
+    var(--dsw-alias-label-secondary) 38%,
+    var(--dsw-alias-border-l2)
+  );
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 66%, transparent);
+}
+
+.zone[data-active="true"] {
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 72%, transparent);
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 14%,
+    color-mix(in srgb, var(--dsw-alias-bg-base) 74%, transparent)
+  );
+  color: var(--dsw-alias-label-primary);
+}
+
+:global(body[data-ds-dark-theme]) .zone[data-active="true"] {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 80%, transparent);
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 20%,
+    color-mix(in srgb, var(--dsw-alias-bg-layer-1) 74%, transparent)
+  );
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  max-width: 100%;
+  padding: 7px 13px;
+  border-radius: 999px;
+  corner-shape: round;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 92%, transparent);
+  box-shadow: var(--dsw-elevation-panel);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 500;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.zone[data-active="true"] .pill {
+  border-color: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 42%,
+    var(--dsw-alias-border-l2)
+  );
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  transform: scale(1.03);
+}
+
+.glyph {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+  transition: color 140ms ease;
+}
+
+.zone[data-active="true"] .glyph {
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@keyframes splitOverlayEnter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .overlay {
+    animation: none;
+  }
+
+  .zone,
+  .pill,
+  .glyph {
+    transition: none;
+  }
+
+  .zone[data-active="true"] .pill {
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .zone {
+    background: color-mix(in srgb, var(--dsw-alias-bg-base) 92%, transparent);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  :global(body[data-ds-dark-theme]) .zone {
+    background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 92%, transparent);
+  }
+}

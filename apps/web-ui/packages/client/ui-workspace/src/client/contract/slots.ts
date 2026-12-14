@@ -360,6 +360,8 @@ export type WorkspaceBrowserInjected = {
     groupListStatus: HostObservable<SidebarGroupListStatus>;
     /** Active sidebar host & workspace scope filter state. */
     hostScopeFilter: HostObservable<HostScopeFilterState>;
+    /** Current container-derived split pane capacity from ui-conversation. */
+    splitMaxPanes?: HostObservable<number>;
   };
   /** Persist and publish a host & workspace scope filter update. */
   setHostScopeFilter: (

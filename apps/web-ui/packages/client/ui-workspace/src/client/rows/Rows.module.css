@@ -1284,6 +1284,12 @@
   }
 }
 
+.draggingSession {
+  opacity: 0.56;
+  outline: 1px dashed color-mix(in srgb, var(--dsw-alias-state-business-primary) 52%, transparent);
+  outline-offset: -1px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .projectRow,
   .sessionRow,

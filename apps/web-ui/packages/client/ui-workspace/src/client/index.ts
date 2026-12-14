@@ -277,6 +277,7 @@ export function apply(ctx: Context): void {
   };
   const pickerFlowSource = flowSource("conversation.hero.workspace.directoryFlow");
   const openSession: WorkspaceBrowserInjected["open"] = (sessionId, options) => {
+    ctx.layout.dismissSidebarPeek?.();
     if (options?.split === true) {
       const conversation = ctx.get("conversation");
       const maxPanes = conversation?.splitMaxPanes?.getSnapshot() ?? 1;
@@ -350,6 +351,18 @@ export function apply(ctx: Context): void {
   const threadSectionMove = createSnapshotStore<ThreadSectionMoveRequest | null>(null);
   const scopedSessionIdsStore = createSnapshotStore<ReadonlySet<SessionId> | null>(null);
   const hostScopeFilterStore = createSnapshotStore<HostScopeFilterState>(loadHostScopeFilter());
+  const splitMaxPanesStore = createSnapshotStore<number>(
+    ctx.get("conversation")?.splitMaxPanes?.getSnapshot() ?? 1,
+  );
+  ctx.inject(["conversation"], (scope) => {
+    const source = scope.conversation.splitMaxPanes;
+    if (source === undefined) return;
+    const sync = (): void => {
+      splitMaxPanesStore.set(source.getSnapshot());
+    };
+    sync();
+    return source.subscribe(sync);
+  });
   const setHostScopeFilter: WorkspaceBrowserInjected["setHostScopeFilter"] = (next) => {
     const resolved = typeof next === "function" ? next(hostScopeFilterStore.getSnapshot()) : next;
     hostScopeFilterStore.set(resolved);
@@ -767,6 +780,7 @@ export function apply(ctx: Context): void {
       groupRooms: uiWorkspace.groupRooms,
       groupListStatus: uiWorkspace.groupListStatus,
       hostScopeFilter: hostScopeFilterStore,
+      splitMaxPanes: splitMaxPanesStore,
     },
   });
   const pickerInjected = (): WorkspacePickerInjected => ({

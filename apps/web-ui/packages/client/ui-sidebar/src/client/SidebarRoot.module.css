@@ -50,10 +50,15 @@
 }
 
 /* macOS desktop: the AppFrame column owns the translucent sidebar tint; an
-   opaque fill here would sit on top of it and block the window vibrancy. */
-:global([data-platform="darwin"]) .root,
-:global(body[data-codexhost-wallpaper]) .root {
+   opaque fill here would sit on top of it and block the window vibrancy.
+   Hover Peek keeps an opaque surface so conversation text never bleeds through. */
+:global([data-platform="darwin"]) .root:not([data-sidebar-peeking="true"]),
+:global(body[data-codexhost-wallpaper]) .root:not([data-sidebar-peeking="true"]) {
   background: transparent;
+}
+
+.root[data-sidebar-peeking="true"] {
+  background: var(--dsw-specific-sidebar-fill);
 }
 
 /* Phone material belongs to the drawer, not an opaque child shell. */

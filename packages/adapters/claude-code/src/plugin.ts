@@ -40,6 +40,7 @@ export async function createHarnessAdapter(context: HarnessPluginContext): Promi
       commandCatalog: claudeCommandCatalog,
       liveCommandCatalog: true,
       environment,
+      prepareMissingLaunchAgent: true,
       isInstalled: () => {
         try {
           resolveClaudeCodeExecutable({

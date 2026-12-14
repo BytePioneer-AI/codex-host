@@ -658,6 +658,7 @@ export function ChatView({
               resolveLink={resolveLink}
               openFile={requestOpenFile}
               fileImages={fileImages}
+              registerWideTable={scroll.registerWideTable}
               t={t}
             >
               {showHandoffDivider && (

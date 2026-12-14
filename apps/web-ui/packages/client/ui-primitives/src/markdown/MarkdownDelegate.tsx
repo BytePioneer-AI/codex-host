@@ -47,6 +47,8 @@ export interface MarkdownDelegate {
   readonly expandCodeLabel?: ((totalLines: number) => string) | undefined;
   /** Localized collapse label for expanded foldable code fences. */
   readonly collapseCodeLabel?: string | undefined;
+  /** Subscribe a wide Markdown table wrapper (`.md-table-wide`) to viewport-width updates. */
+  readonly registerWideTable?: ((element: HTMLElement) => () => void) | undefined;
 }
 
 const MarkdownDelegateContext = createContext<MarkdownDelegate>({});
@@ -72,6 +74,7 @@ export function MarkdownDelegateProvider({
   collapsibleCodeBlocks,
   expandCodeLabel,
   collapseCodeLabel,
+  registerWideTable,
 }: MarkdownDelegateProviderProps): ReactNode {
   const delegate = useMemo(
     () => ({
@@ -83,6 +86,7 @@ export function MarkdownDelegateProvider({
       collapsibleCodeBlocks,
       expandCodeLabel,
       collapseCodeLabel,
+      registerWideTable,
     }),
     [
       openExternalLink,
@@ -93,6 +97,7 @@ export function MarkdownDelegateProvider({
       collapsibleCodeBlocks,
       expandCodeLabel,
       collapseCodeLabel,
+      registerWideTable,
     ],
   );
   return (

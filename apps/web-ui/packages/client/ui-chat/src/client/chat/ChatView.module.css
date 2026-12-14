@@ -28,9 +28,15 @@
   /* Sides = composer clearance + 16px: on narrow viewports the transcript
      stays exactly 32px narrower than the input card (the shared width rule).
      Exposed as a custom property so wide markdown tables compute the exact
-     transcript content width from `--dsh-chat-viewport-width` published on
-     this element by `ChatViewport`. */
+     transcript content width from `--dsh-chat-viewport-width` published by
+     `ChatViewport`. */
   --dsh-chat-scroll-pad-x: calc(var(--dsh-composer-side-clearance, 0px) + 16px);
+  /* Stop scrollport-external layout variables (consumed by TurnNavigator,
+     toBottomSlot, and width handles outside `.scroll`) from propagating into
+     the transcript subtree. */
+  --dsh-composer-height: initial;
+  --dsh-conversation-viewport-height: initial;
+  --dsh-summary-island-reserve: initial;
   padding: 16px var(--dsh-chat-scroll-pad-x);
 }
 

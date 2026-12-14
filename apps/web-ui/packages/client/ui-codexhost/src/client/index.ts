@@ -97,8 +97,13 @@ import {
   roomIdFromGroupVoiceKey,
   VoiceTray,
 } from "./voice-status-store.ts";
-import type { VoiceActivityFace, VoiceFace, VoiceInputFace } from "./VoiceInput.tsx";
-import { LazyVoiceActivity, LazyVoiceInputButton, LazyVoiceNotice } from "./LazyVoiceControls.tsx";
+import type { VoiceActivityFace, VoiceFace } from "./VoiceInput.tsx";
+import {
+  LazyVoiceActivity,
+  LazyVoiceInputButton,
+  LazyVoiceNotice,
+  type VoiceButtonFace,
+} from "./LazyVoiceControls.tsx";
 import { ImportIcon } from "./ImportIcon.tsx";
 import { registerMediaPreview } from "./MediaPreview.tsx";
 import {
@@ -845,10 +850,12 @@ export function apply(ctx: ClientContext): void {
         conversation.releaseDraftAttachments(created as readonly ComposerAttachment[]),
     };
     scope.effect(() => () => screenshot.close(), "ui-codexhost: release desktop screenshot");
+    const registerSource: VoiceButtonFace["registerSource"] = (source) =>
+      scope.inputTriggers.registerSource(source);
     const screenshotButton: DesktopScreenshotButtonFace = {
       screenshot,
       drafts,
-      registerSource: (source) => scope.inputTriggers.registerSource(source),
+      registerSource,
     };
     scope.slots.inject("conversation.input.right", () =>
       scope.slots.register(
@@ -878,7 +885,12 @@ export function apply(ctx: ClientContext): void {
           name: "conversation.input.right",
           id: "codexhost.voice",
           locale: NS,
-          inject: (): VoiceInputFace => ({ voice, blocks: scope.conversation.blocks, tray }),
+          inject: (): VoiceButtonFace => ({
+            voice,
+            blocks: scope.conversation.blocks,
+            tray,
+            registerSource,
+          }),
         },
         LazyVoiceInputButton,
       ),
@@ -1571,15 +1583,14 @@ export function apply(ctx: ClientContext): void {
     },
     resolve: Object.assign(
       (href: string) => {
-        const target = localTarget(href);
-        if (target === undefined) return;
+        const threadId = localThreadId(href);
+        if (threadId === undefined) return;
+        const sessionId = threadId as SessionId;
         const destination = new URL(window.location.href);
-        destination.searchParams.set("session", target.sessionId);
+        destination.searchParams.set("session", sessionId);
         return {
           href: destination.href,
-          open: () => {
-            if (localTarget(href) !== undefined) ctx.uiWorkspace.openSession(target.sessionId);
-          },
+          open: () => ctx.uiWorkspace.openSession(sessionId),
         };
       },
       {

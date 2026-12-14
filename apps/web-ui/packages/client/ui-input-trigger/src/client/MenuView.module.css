@@ -78,6 +78,13 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
+@media (pointer: coarse) {
+  .search,
+  .menu:has(.search) .item {
+    min-height: 44px;
+  }
+}
+
 .search:focus-within {
   outline: 1px solid var(--dsw-alias-label-secondary);
 }

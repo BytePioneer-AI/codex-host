@@ -534,6 +534,7 @@ export function HarnessSelect({
     <>
       <Menu
         open={open}
+        className={css.harnessSeat}
         portal
         side="top"
         align="end"
@@ -549,6 +550,7 @@ export function HarnessSelect({
         anchor={
           <button
             ref={trigger}
+            data-toolbar-fixed="harness"
             type="button"
             className={shownRole === undefined ? css.trigger : `${css.trigger} ${css.roleTrigger}`}
             title={triggerTitle}

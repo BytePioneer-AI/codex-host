@@ -5,6 +5,8 @@
   display: grid;
   place-items: center;
   padding: 40px;
+  overflow: hidden;
+  touch-action: none;
 }
 
 /* Shared dimming mask below the preview and its controls. */
@@ -48,6 +50,13 @@
   transition:
     background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
     transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+@media (pointer: coarse) {
+  .close {
+    width: 44px;
+    height: 44px;
+  }
 }
 
 @media (hover: hover) and (pointer: fine) {

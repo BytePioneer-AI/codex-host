@@ -19,13 +19,45 @@
   min-width: 0;
 }
 
+.boundaryHintRow {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  margin-bottom: 12px;
+  min-width: 0;
+}
+
+.boundaryHintBar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 2px 14px 8px;
+  flex: none;
+  min-width: 0;
+}
+
+.boundaryPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--dsw-specific-sidebar-fill);
+  box-shadow: inset 0 0 0 0.5px var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11.5px;
+  line-height: 16px;
+  min-width: 0;
+}
+
 .boundaryBanner {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 7px 12px;
-  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
-  background: color-mix(in srgb, var(--dsw-alias-label-primary) 3%, var(--dsw-alias-bg-base));
+  padding: 7px 14px;
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-specific-sidebar-fill);
   color: var(--dsw-alias-label-secondary);
   font-size: 12px;
   line-height: 16px;
@@ -33,20 +65,18 @@
   min-width: 0;
 }
 
-.boundaryBannerList {
-  border-radius: 10px;
-  border: 0.5px solid var(--dsw-alias-border-l2);
-  margin-bottom: 14px;
-}
-
 .boundaryIcon {
+  display: inline-flex;
+  align-items: center;
   flex: none;
-  color: var(--dsw-alias-label-tertiary);
+  color: var(--dsw-alias-state-business-primary);
 }
 
 .boundaryText {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .sidechatToolbar {
@@ -73,10 +103,11 @@
   align-items: center;
   gap: 6px;
   height: 28px;
-  padding: 0 10px;
-  border: 0.5px solid var(--dsw-alias-border-l2);
-  border-radius: 8px;
-  background: var(--dsw-alias-bg-layer-2);
+  padding: 0 11px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--dsw-alias-button-floating-fill);
+  box-shadow: var(--dsw-control-shadow);
   color: var(--dsw-alias-label-primary);
   font-family: inherit;
   font-size: 12px;
@@ -86,11 +117,15 @@
   flex: none;
   transition:
     background-color 120ms ease,
-    border-color 120ms ease;
+    transform 100ms ease;
 }
 
 .newSidechatButton:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
+  background: var(--dsw-alias-button-floating-hover);
+}
+
+.newSidechatButton:active {
+  transform: scale(0.97);
 }
 
 .newSidechatButton:focus-visible {
@@ -100,16 +135,15 @@
 
 .newSidechatPrimary {
   height: 34px;
-  padding: 0 14px;
-  border-color: transparent;
-  background: var(--dsw-alias-label-primary);
-  color: var(--dsw-alias-bg-base);
+  padding: 0 16px;
+  background: var(--dsw-alias-button-primary-fill);
+  color: var(--dsw-alias-label-primary-foreground);
+  box-shadow: var(--dsw-control-shadow);
 }
 
 .newSidechatPrimary:hover {
-  opacity: 0.9;
-  background: var(--dsw-alias-label-primary);
-  color: var(--dsw-alias-bg-base);
+  background: var(--dsw-alias-button-primary-hover);
+  color: var(--dsw-alias-label-primary-foreground);
 }
 
 .sidechatEmptyCard {
@@ -118,7 +152,7 @@
   align-items: center;
   justify-content: center;
   gap: 8px;
-  padding: 36px 20px;
+  padding: 44px 20px 36px;
   text-align: center;
   min-width: 0;
 }
@@ -127,26 +161,30 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
-  background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-secondary);
-  margin-bottom: 4px;
+  width: 42px;
+  height: 42px;
+  border-radius: 13px;
+  background: var(--dsw-specific-sidebar-fill);
+  box-shadow:
+    inset 0 0 0 0.5px var(--dsw-alias-border-l2),
+    var(--dsw-shadow-lv1);
+  color: var(--dsw-alias-label-primary);
+  margin-bottom: 6px;
 }
 
 .sidechatEmptyTitle {
   margin: 0;
-  font-size: 14px;
+  font-size: 14.5px;
   line-height: 20px;
-  font-weight: 500;
+  font-weight: 600;
+  letter-spacing: -0.008em;
   color: var(--dsw-alias-label-primary);
 }
 
 .sidechatEmptyDesc {
-  margin: 0 0 8px;
+  margin: 0 0 10px;
   max-width: 280px;
-  font-size: 12px;
+  font-size: 12.5px;
   line-height: 18px;
   color: var(--dsw-alias-label-tertiary);
 }
@@ -159,7 +197,8 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 24px 20px;
+  gap: 6px;
+  padding: 28px 20px 20px;
   text-align: center;
 }
 

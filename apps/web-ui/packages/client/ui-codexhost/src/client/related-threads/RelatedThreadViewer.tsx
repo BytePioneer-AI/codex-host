@@ -560,14 +560,13 @@ function RelatedThreadListView({
             </>
           ) : (
             <section className={css.section} data-related-list-section="sidechats">
-              <div
-                className={clsx(css.boundaryBanner, css.boundaryBannerList)}
-                data-side-chat-boundary=""
-              >
-                <span className={css.boundaryIcon}>
-                  <SideBranchIcon />
-                </span>
-                <span className={css.boundaryText}>{t("sidechat.boundaryHint")}</span>
+              <div className={css.boundaryHintRow}>
+                <div className={css.boundaryPill} data-side-chat-boundary="">
+                  <span className={css.boundaryIcon}>
+                    <SideBranchIcon />
+                  </span>
+                  <span className={css.boundaryText}>{t("sidechat.boundaryHint")}</span>
+                </div>
               </div>
 
               <div className={css.sidechatToolbar}>
@@ -845,19 +844,18 @@ function NewSideChatView({
         />
       </div>
 
-      <div className={css.boundaryBanner} data-side-chat-boundary="">
-        <span className={css.boundaryIcon}>
-          <SideBranchIcon />
-        </span>
-        <span className={css.boundaryText}>{t("sidechat.boundaryHint")}</span>
-      </div>
-
       <div className={css.newSidechatStage} data-side-chat-new-stage="">
         <span className={css.sidechatEmptyIcon} aria-hidden="true">
           <IconNewChatOutlineRegular size={18} />
         </span>
         <h3 className={css.sidechatEmptyTitle}>{t("sidechat.empty.title")}</h3>
         <p className={css.sidechatEmptyDesc}>{t("sidechat.empty.description")}</p>
+        <div className={css.boundaryPill} data-side-chat-boundary="">
+          <span className={css.boundaryIcon}>
+            <SideBranchIcon />
+          </span>
+          <span className={css.boundaryText}>{t("sidechat.boundaryHint")}</span>
+        </div>
       </div>
 
       <SideChatComposer
@@ -1193,11 +1191,13 @@ function RelatedThreadDetailView({
       </div>
 
       {isSideChat ? (
-        <div className={css.boundaryBanner} data-side-chat-boundary="">
-          <span className={css.boundaryIcon}>
-            <SideBranchIcon />
-          </span>
-          <span className={css.boundaryText}>{t("sidechat.boundaryHint")}</span>
+        <div className={css.boundaryHintBar}>
+          <div className={css.boundaryPill} data-side-chat-boundary="">
+            <span className={css.boundaryIcon}>
+              <SideBranchIcon />
+            </span>
+            <span className={css.boundaryText}>{t("sidechat.boundaryHint")}</span>
+          </div>
         </div>
       ) : null}
 

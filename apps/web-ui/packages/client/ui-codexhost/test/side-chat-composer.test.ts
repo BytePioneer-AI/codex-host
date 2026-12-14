@@ -14,6 +14,9 @@ import {
   shouldOfferPasteAsQuote,
   shouldSubmitOnEnter,
 } from "../src/client/related-threads/SideChatComposer.tsx";
+import { resolveSubagentNavState } from "../src/client/related-threads/RelatedThreadViewer.tsx";
+import { resolveSideChatNavState } from "../src/client/related-threads/SideChatViewer.tsx";
+import { relatedThreadAddress } from "../src/client/related-threads/related-threads-address.ts";
 import { RelatedThreadsStore } from "../src/client/related-threads/related-threads-store.ts";
 
 describe("SideChatComposer keyboard & quote helpers", () => {
@@ -222,5 +225,62 @@ describe("RelatedThreadsStore interactive Side Chat actions", () => {
 
     unsubscribe();
     store.dispose();
+  });
+});
+
+describe("Independent Side Chat vs read-only Subagents tab navigation", () => {
+  const sideChatTarget: RelatedThreadTarget = {
+    hostId: "local",
+    parentId: "parent-1",
+    childId: "side-1",
+    kind: "sidechat",
+  };
+  const subagentTarget: RelatedThreadTarget = {
+    hostId: "local",
+    parentId: "parent-1",
+    childId: "sub-1",
+    kind: "subagent",
+  };
+
+  it("resolves Side Chat tab nav states and ignores subagent targets", () => {
+    expect(resolveSideChatNavState("sidebar://page/codexhost-side-chat", undefined)).toEqual({
+      mode: "auto",
+    });
+    expect(resolveSideChatNavState("", { mode: "new" })).toEqual({ mode: "new" });
+    expect(resolveSideChatNavState("", { mode: "list" })).toEqual({ mode: "list" });
+    expect(resolveSideChatNavState("", { mode: "detail", target: sideChatTarget })).toEqual({
+      mode: "detail",
+      target: sideChatTarget,
+    });
+    expect(resolveSideChatNavState(relatedThreadAddress(sideChatTarget), undefined)).toEqual({
+      mode: "detail",
+      target: sideChatTarget,
+    });
+    expect(resolveSideChatNavState(relatedThreadAddress(subagentTarget), undefined)).toEqual({
+      mode: "auto",
+    });
+    expect(resolveSideChatNavState("", { mode: "detail", target: subagentTarget })).toEqual({
+      mode: "auto",
+    });
+  });
+
+  it("keeps Subagents tab strictly read-only and scoped to subagent targets", () => {
+    expect(resolveSubagentNavState("sidebar://page/relatedThread", undefined)).toEqual({
+      mode: "list",
+    });
+    expect(resolveSubagentNavState("", { mode: "detail", target: subagentTarget })).toEqual({
+      mode: "detail",
+      target: subagentTarget,
+    });
+    expect(resolveSubagentNavState(relatedThreadAddress(subagentTarget), undefined)).toEqual({
+      mode: "detail",
+      target: subagentTarget,
+    });
+    expect(resolveSubagentNavState(relatedThreadAddress(sideChatTarget), undefined)).toEqual({
+      mode: "list",
+    });
+    expect(resolveSubagentNavState("", { mode: "detail", target: sideChatTarget })).toEqual({
+      mode: "list",
+    });
   });
 });

@@ -11,13 +11,7 @@
   font-family: var(--dsw-font-family);
 }
 
-/* ==================== Tab Switcher & Side Chat Controls ==================== */
-
-.tabBarWrap {
-  flex: none;
-  padding: 10px 12px 0;
-  min-width: 0;
-}
+/* ==================== Side Chat Controls ==================== */
 
 .boundaryHintRow {
   display: flex;

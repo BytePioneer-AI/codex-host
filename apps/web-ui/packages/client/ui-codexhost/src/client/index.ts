@@ -797,6 +797,9 @@ export function apply(ctx: ClientContext): void {
     const openRelatedList = (sessionId: SessionId): void => {
       relatedController?.openList(sessionId);
     };
+    const openSideChat = (sessionId: SessionId): void => {
+      relatedController?.openSideChat(sessionId);
+    };
     const summaryInject: SessionSummaryIslandInjected = {
       gitStore,
       relatedStore,
@@ -804,6 +807,7 @@ export function apply(ctx: ClientContext): void {
       rightSidebarExpanded: scope.sidebarRight.expanded,
       openGitChanges,
       openRelatedList,
+      openSideChat,
       openSession: (targetSessionId) => {
         scope.layout.selectPanel(null);
         scope.uiWorkspace.openSession(targetSessionId);
@@ -2183,6 +2187,14 @@ export function apply(ctx: ClientContext): void {
     url.searchParams.delete("session");
     url.searchParams.delete("relatedKind");
     url.searchParams.delete("relatedChild");
+    if (url.hash.startsWith("#")) {
+      const hashParams = new URLSearchParams(url.hash.slice(1));
+      if (hashParams.has("sidechat")) {
+        hashParams.delete("sidechat");
+        const remainingHash = hashParams.toString();
+        url.hash = remainingHash.length > 0 ? `#${remainingHash}` : "";
+      }
+    }
     window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
     if (parsed.kind === "room") {
       openGroupRoom(parsed.roomId);

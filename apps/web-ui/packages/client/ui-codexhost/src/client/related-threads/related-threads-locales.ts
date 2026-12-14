@@ -5,10 +5,10 @@ export const RELATED_THREADS_LOCALE_NS = "codexhost.relatedThreads" as const;
 
 export const en = {
   "panel.tab.title": "Subagents",
-  "panel.tab.subagents": "Subagents",
-  "panel.tab.sidechats": "Side Chat",
-  "panel.tab.switcherLabel": "Related conversation views",
-  "panel.guide.description": "Inspect subagents and ask side questions for this conversation",
+  "panel.guide.description": "Inspect delegated subagents for this conversation",
+  "sidechat.tab.title": "Side Chat",
+  "sidechat.guide.description":
+    "Ask side questions with thread context without editing the main thread",
   "header.button.label": "Subagents",
   "header.button.title": "Open Subagents panel",
   "list.section.active": "Active · {count}",
@@ -140,10 +140,9 @@ export type RelatedThreadsLocaleKey = keyof typeof en;
 
 export const zh: Record<RelatedThreadsLocaleKey, string> = {
   "panel.tab.title": "子智能体",
-  "panel.tab.subagents": "子智能体",
-  "panel.tab.sidechats": "旁路问答",
-  "panel.tab.switcherLabel": "切换关联会话视图",
-  "panel.guide.description": "查看当前会话的子智能体，或开启不写回主线程的旁路问答",
+  "panel.guide.description": "查看当前会话委派的子智能体与执行记录",
+  "sidechat.tab.title": "旁路问答",
+  "sidechat.guide.description": "基于当前会话上下文随时提问，不写回主线程",
   "header.button.label": "子智能体",
   "header.button.title": "打开子智能体面板",
   "list.section.active": "活跃 · {count}",

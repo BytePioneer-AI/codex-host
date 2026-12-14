@@ -652,4 +652,74 @@ describe("External Side Chats", () => {
       rmSync(mappingStoreDirectory, { recursive: true, force: true });
     }
   });
+
+  it("supports starting an attached external Side Chat via thread/start with inheritedTurnCount 0", async () => {
+    const fixture = createFixture();
+    fixture.official.stdin.on("data", (chunk: Buffer | string) => {
+      for (const line of String(chunk).split("\n")) {
+        if (!line.trim()) continue;
+        const request = JSON.parse(line) as { id?: number | string; method?: string };
+        if (request.id === undefined) continue;
+        if (request.method === "thread/list") {
+          fixture.official.stdout.write(
+            `${JSON.stringify({ id: request.id, result: { data: [], nextCursor: null } })}\n`,
+          );
+        } else {
+          fixture.official.stdout.write(`${JSON.stringify({ id: request.id, result: {} })}\n`);
+        }
+      }
+    });
+    try {
+      const parentId = await startExternalThread(fixture, "codexhost/pi-native", 1, {
+        historyMode: "paginated",
+      });
+      const rejectedLegacy = await call(fixture, 2, "thread/start", {
+        cwd: process.cwd(),
+        model: "codexhost/pi-native",
+        attachedToThreadId: parentId,
+      });
+      expect(rejectedLegacy.error).toMatchObject({ code: -32602 });
+
+      const started = await call(fixture, 3, "thread/start", {
+        cwd: process.cwd(),
+        model: "codexhost/pi-native",
+        historyMode: "paginated",
+        ephemeral: false,
+        attachedToThreadId: parentId,
+      });
+      const sideChatThread = (started.result as JsonObject | undefined)?.thread as
+        JsonObject | undefined;
+      expect(sideChatThread).toMatchObject({
+        attachedToThreadId: parentId,
+      });
+      const sideChatId = String(sideChatThread?.id ?? "");
+      expect(sideChatId.length).toBeGreaterThan(0);
+
+      const stored = await fixture.mappingStore.getThread(hostThreadIdSchema.parse(sideChatId));
+      expect(stored).toMatchObject({
+        attachedToThreadId: parentId,
+        inheritedTurnCount: 0,
+      });
+
+      const topLevel = await call(fixture, 4, "thread/list", {
+        archived: false,
+        modelProviders: ["codexhost"],
+      });
+      const topIds = ((topLevel.result as JsonObject).data as JsonObject[]).map((row) => row.id);
+      expect(topIds).toContain(parentId);
+      expect(topIds).not.toContain(sideChatId);
+
+      const attached = await call(fixture, 5, "thread/list", {
+        attachedToThreadId: parentId,
+        archived: false,
+        modelProviders: ["codexhost"],
+      });
+      const attachedIds = ((attached.result as JsonObject).data as JsonObject[]).map(
+        (row) => row.id,
+      );
+      expect(attachedIds).toContain(sideChatId);
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
 });

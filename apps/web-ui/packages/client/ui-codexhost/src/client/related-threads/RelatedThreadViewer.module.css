@@ -11,6 +11,241 @@
   font-family: var(--dsw-font-family);
 }
 
+/* ==================== Tab Switcher & Side Chat Controls ==================== */
+
+.tabBarWrap {
+  flex: none;
+  padding: 10px 12px 0;
+  min-width: 0;
+}
+
+.boundaryBanner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 3%, var(--dsw-alias-bg-base));
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 16px;
+  flex: none;
+  min-width: 0;
+}
+
+.boundaryBannerList {
+  border-radius: 10px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  margin-bottom: 14px;
+}
+
+.boundaryIcon {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.boundaryText {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.sidechatToolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 0 10px;
+  padding: 0 4px;
+  min-width: 0;
+}
+
+.sidechatHeading {
+  margin: 0;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 430;
+  color: var(--dsw-alias-label-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.newSidechatButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  cursor: pointer;
+  flex: none;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.newSidechatButton:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.newSidechatButton:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.newSidechatPrimary {
+  height: 34px;
+  padding: 0 14px;
+  border-color: transparent;
+  background: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-bg-base);
+}
+
+.newSidechatPrimary:hover {
+  opacity: 0.9;
+  background: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-bg-base);
+}
+
+.sidechatEmptyCard {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 36px 20px;
+  text-align: center;
+  min-width: 0;
+}
+
+.sidechatEmptyIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-secondary);
+  margin-bottom: 4px;
+}
+
+.sidechatEmptyTitle {
+  margin: 0;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.sidechatEmptyDesc {
+  margin: 0 0 8px;
+  max-width: 280px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.newSidechatStage {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 20px;
+  text-align: center;
+}
+
+.switcherTrigger {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.switcherTrigger:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.switcherTrigger:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.switcherChevron {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.switcherMenuList {
+  min-width: 210px;
+  max-width: 300px;
+}
+
+.headerIconButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  flex: none;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.headerIconButton:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.headerIconButton:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.fallbackNotice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 7%,
+    var(--dsw-alias-bg-base)
+  );
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 16px;
+  flex: none;
+}
+
 /* ==================== List View ==================== */
 
 .listScroll {
@@ -379,9 +614,15 @@
     min-height: 44px;
   }
 
-  .backButton {
+  .backButton,
+  .headerIconButton {
     width: 44px;
     height: 44px;
+  }
+
+  .newSidechatButton,
+  .switcherTrigger {
+    min-height: 44px;
   }
 
   .inlineAction,

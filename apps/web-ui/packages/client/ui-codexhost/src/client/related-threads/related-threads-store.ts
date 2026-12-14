@@ -1,4 +1,10 @@
 import type {
+  RelatedSideChatCreateRequest,
+  RelatedSideChatCreateResponse,
+  RelatedSideChatInterruptRequest,
+  RelatedSideChatInterruptResponse,
+  RelatedSideChatSendRequest,
+  RelatedSideChatSendResponse,
   RelatedThreadBodyUnavailableReason,
   RelatedThreadFollowFrame,
   RelatedThreadKind,
@@ -9,12 +15,15 @@ import type {
 } from "@codexhost/shared-contracts";
 import { relatedThreadAddress } from "./related-threads-address.ts";
 import {
+  createSideChat,
   followRelatedThread,
+  interruptSideChat,
   isRetryableRelatedThreadReadError,
   listRelatedThreads,
   readRelatedThread,
   RELATED_PARENT_UNAVAILABLE,
   RelatedThreadsApiError,
+  sendSideChatMessage,
   type FollowRelatedThreadCallbacks,
 } from "./related-threads-api.ts";
 
@@ -101,6 +110,9 @@ export interface RelatedThreadsTransport {
     request: Parameters<typeof followRelatedThread>[0],
     callbacks: FollowRelatedThreadCallbacks,
   ) => () => void;
+  readonly createSideChat?: typeof createSideChat;
+  readonly sendSideChat?: typeof sendSideChatMessage;
+  readonly interruptSideChat?: typeof interruptSideChat;
 }
 
 const DEFAULT_TRANSPORT: RelatedThreadsTransport = {
@@ -108,6 +120,9 @@ const DEFAULT_TRANSPORT: RelatedThreadsTransport = {
   list: listRelatedThreads,
   read: readRelatedThread,
   follow: followRelatedThread,
+  createSideChat,
+  sendSideChat: sendSideChatMessage,
+  interruptSideChat,
 };
 
 const EMPTY_CATALOG: ParentCatalogSnapshot = {
@@ -199,6 +214,7 @@ export class RelatedThreadsStore {
   >();
   private readonly summaryListeners = new Set<() => void>();
   private readonly noticeListeners = new Set<() => void>();
+  private readonly sideChatNotices = new Map<string, string>();
   private notice: RelatedNoticeState | null = null;
   private noticeSeq = 0;
   private noticeTimer?: ReturnType<typeof setTimeout>;
@@ -229,6 +245,7 @@ export class RelatedThreadsStore {
     this.viewers.clear();
     this.knownSummaries.clear();
     this.summaryListeners.clear();
+    this.sideChatNotices.clear();
   }
 
   getNoticeSnapshot(): RelatedNoticeState | null {
@@ -260,6 +277,83 @@ export class RelatedThreadsStore {
     if (this.notice === null) return;
     this.notice = null;
     for (const listener of this.noticeListeners) listener();
+  }
+
+  getSideChatFallbackNotice(childId: string): string | undefined {
+    return this.sideChatNotices.get(childId);
+  }
+
+  dismissSideChatFallbackNotice(childId: string): void {
+    this.sideChatNotices.delete(childId);
+  }
+
+  async createSideChat(
+    request: RelatedSideChatCreateRequest,
+    signal?: AbortSignal,
+  ): Promise<RelatedSideChatCreateResponse> {
+    const createFn = this.transport.createSideChat ?? createSideChat;
+    const response = await createFn(request, signal);
+    if (response.fallbackNotice) {
+      this.sideChatNotices.set(response.childId, response.fallbackNotice);
+    }
+    const entry = this.entryForCatalog(response.parentId, "sidechat");
+    const existing = entry.snapshot.items.filter((item) => item.childId !== response.childId);
+    entry.snapshot = {
+      ...entry.snapshot,
+      status: "ready",
+      epoch: response.epoch,
+      items: [response.summary, ...existing],
+    };
+    this.emitCatalog(entry);
+    this.refreshCatalogCoalesced(response.parentId, "sidechat");
+    return response;
+  }
+
+  async sendSideChatMessage(
+    request: RelatedSideChatSendRequest,
+    signal?: AbortSignal,
+  ): Promise<RelatedSideChatSendResponse> {
+    const sendFn = this.transport.sendSideChat ?? sendSideChatMessage;
+    const response = await sendFn(request, signal);
+    const target: RelatedThreadTarget = {
+      hostId: request.hostId,
+      parentId: request.parentId,
+      childId: request.childId,
+      kind: "sidechat",
+    };
+    const viewer = this.viewers.get(relatedThreadAddress(target));
+    if (viewer && !viewer.disposed) {
+      if (viewer.snapshot.summary && viewer.snapshot.summary.status !== "running") {
+        viewer.snapshot = {
+          ...viewer.snapshot,
+          summary: { ...viewer.snapshot.summary, status: "running" },
+        };
+        this.emitViewer(viewer);
+      }
+      if (!viewer.snapshot.liveSupported) {
+        void this.refreshViewer(target);
+      }
+    }
+    return response;
+  }
+
+  async interruptSideChat(
+    request: RelatedSideChatInterruptRequest,
+    signal?: AbortSignal,
+  ): Promise<RelatedSideChatInterruptResponse> {
+    const interruptFn = this.transport.interruptSideChat ?? interruptSideChat;
+    const response = await interruptFn(request, signal);
+    const target: RelatedThreadTarget = {
+      hostId: request.hostId,
+      parentId: request.parentId,
+      childId: request.childId,
+      kind: "sidechat",
+    };
+    const viewer = this.viewers.get(relatedThreadAddress(target));
+    if (viewer && !viewer.disposed && !viewer.snapshot.liveSupported) {
+      void this.refreshViewer(target);
+    }
+    return response;
   }
 
   /** Refresh subscribed catalogs and restart live viewer streams after Host reconnects. */

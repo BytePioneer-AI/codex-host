@@ -1,0 +1,226 @@
+import { describe, expect, it, vi } from "vitest";
+import type {
+  RelatedSideChatCreateResponse,
+  RelatedThreadFollowFrame,
+  RelatedThreadReadResponse,
+  RelatedThreadSummary,
+  RelatedThreadTarget,
+} from "@codexhost/shared-contracts";
+import {
+  buildModelMenuEntries,
+  decodeModelOptionId,
+  encodeModelOptionId,
+  INHERIT_MODEL_ID,
+  shouldOfferPasteAsQuote,
+  shouldSubmitOnEnter,
+} from "../src/client/related-threads/SideChatComposer.tsx";
+import { RelatedThreadsStore } from "../src/client/related-threads/related-threads-store.ts";
+
+describe("SideChatComposer keyboard & quote helpers", () => {
+  it("guards Enter submission during CJK IME composition and allows Shift+Enter newlines", () => {
+    expect(shouldSubmitOnEnter({ key: "Enter", shiftKey: false }, false)).toBe(true);
+    expect(shouldSubmitOnEnter({ key: "Enter", shiftKey: true }, false)).toBe(false);
+    expect(shouldSubmitOnEnter({ key: "Enter", shiftKey: false }, true)).toBe(false);
+    expect(shouldSubmitOnEnter({ key: "Enter", shiftKey: false, isComposing: true }, false)).toBe(
+      false,
+    );
+    expect(
+      shouldSubmitOnEnter(
+        { key: "Enter", shiftKey: false, nativeEvent: { isComposing: true, keyCode: 13 } },
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      shouldSubmitOnEnter(
+        { key: "Enter", shiftKey: false, nativeEvent: { isComposing: false, keyCode: 229 } },
+        false,
+      ),
+    ).toBe(false);
+    expect(shouldSubmitOnEnter({ key: "a", shiftKey: false }, false)).toBe(false);
+  });
+
+  it("offers paste-as-quote only for multi-line or long snippets", () => {
+    expect(shouldOfferPasteAsQuote("short note")).toBe(false);
+    expect(shouldOfferPasteAsQuote("   \n   ")).toBe(false);
+    expect(shouldOfferPasteAsQuote("line 1\nline 2")).toBe(true);
+    expect(shouldOfferPasteAsQuote("x".repeat(160))).toBe(true);
+  });
+
+  it("builds model menu entries for create (all harnesses + inherit) vs reply (locked harness)", () => {
+    const groups = [
+      {
+        id: "codex",
+        name: "Codex",
+        models: [
+          { id: "gpt-5.4", name: "GPT-5.4" },
+          { id: "gpt-5.4-mini", name: "GPT-5.4 Mini" },
+        ],
+      },
+      {
+        id: "claude",
+        name: "Claude Code",
+        models: [{ id: "claude-haiku", name: "Claude Haiku" }],
+      },
+    ];
+
+    const createEntries = buildModelMenuEntries({
+      groups,
+      mode: "create",
+      search: "",
+      inheritLabel: "Follow main model",
+      sameHarnessHint: "Current engine only",
+    });
+    const createIds = createEntries.filter((entry) => !("type" in entry)).map((entry) => entry.id);
+    expect(createIds).toEqual([
+      INHERIT_MODEL_ID,
+      encodeModelOptionId("codex", "gpt-5.4"),
+      encodeModelOptionId("codex", "gpt-5.4-mini"),
+      encodeModelOptionId("claude", "claude-haiku"),
+    ]);
+
+    const replyEntries = buildModelMenuEntries({
+      groups,
+      mode: "reply",
+      lockedHarnessId: "claude",
+      search: "",
+      inheritLabel: "Follow main model",
+      sameHarnessHint: "Current engine only",
+    });
+    const replyIds = replyEntries.filter((entry) => !("type" in entry)).map((entry) => entry.id);
+    expect(replyIds).toEqual([encodeModelOptionId("claude", "claude-haiku")]);
+
+    const filtered = buildModelMenuEntries({
+      groups,
+      mode: "create",
+      search: "mini",
+      inheritLabel: "Follow main model",
+      sameHarnessHint: "Current engine only",
+    });
+    expect(filtered.filter((entry) => !("type" in entry)).map((entry) => entry.id)).toEqual([
+      encodeModelOptionId("codex", "gpt-5.4-mini"),
+    ]);
+
+    expect(decodeModelOptionId(INHERIT_MODEL_ID)).toBeNull();
+    expect(decodeModelOptionId(encodeModelOptionId("claude", "claude-haiku"))).toEqual({
+      harnessId: "claude",
+      model: "claude-haiku",
+    });
+  });
+});
+
+describe("RelatedThreadsStore interactive Side Chat actions", () => {
+  it("creates, sends, tracks fallback notices, and interrupts a Side Chat", async () => {
+    const target: RelatedThreadTarget = {
+      hostId: "local",
+      parentId: "parent-1",
+      childId: "side-1",
+      kind: "sidechat",
+    };
+    const summary: RelatedThreadSummary = {
+      ...target,
+      title: "Quick question",
+      harnessId: "claude",
+      harnessName: "Claude Code",
+      status: "idle",
+      updatedAt: 1_765_200_000_000,
+      model: "claude-haiku",
+    };
+    const createdResponse: RelatedSideChatCreateResponse = {
+      hostId: "local",
+      parentId: "parent-1",
+      childId: "side-1",
+      kind: "sidechat",
+      epoch: "epoch-1",
+      summary,
+      contextMode: "summary",
+      fallbackNotice: "Started with recent context summary.",
+    };
+
+    let pushFrame!: (frame: RelatedThreadFollowFrame) => void;
+    const createSideChat = vi.fn(async () => createdResponse);
+    const sendSideChat = vi.fn(async () => ({
+      hostId: "local",
+      parentId: "parent-1",
+      childId: "side-1",
+      turnId: "turn-1",
+      accepted: true as const,
+    }));
+    const interruptSideChat = vi.fn(async () => ({
+      hostId: "local",
+      parentId: "parent-1",
+      childId: "side-1",
+      accepted: true as const,
+    }));
+
+    const store = new RelatedThreadsStore({
+      list: vi.fn(async () => ({
+        hostId: "local",
+        parentId: "parent-1",
+        kind: "sidechat" as const,
+        epoch: "epoch-1",
+        items: [summary],
+        nextCursor: null,
+      })),
+      read: vi.fn(async () => ({
+        ...target,
+        epoch: "epoch-1",
+        summary,
+        turns: [],
+        nextCursor: null,
+        hasOlder: false,
+        liveSupported: true,
+      })),
+      follow: (_req, callbacks) => {
+        pushFrame = callbacks.onFrame;
+        return () => {};
+      },
+      createSideChat,
+      sendSideChat,
+      interruptSideChat,
+    });
+
+    const created = await store.createSideChat({
+      hostId: "local",
+      parentId: "parent-1",
+      harnessId: "claude",
+      model: "claude-haiku",
+    });
+    expect(created.childId).toBe("side-1");
+    expect(store.getCatalogSnapshot("parent-1", "sidechat").items[0]?.childId).toBe("side-1");
+    expect(store.getSideChatFallbackNotice("side-1")).toBe("Started with recent context summary.");
+    store.dismissSideChatFallbackNotice("side-1");
+    expect(store.getSideChatFallbackNotice("side-1")).toBeUndefined();
+
+    const unsubscribe = store.subscribeViewer(target, () => {});
+    const initialSnapshot: RelatedThreadReadResponse = {
+      ...target,
+      epoch: "epoch-1",
+      summary,
+      turns: [],
+      nextCursor: null,
+      hasOlder: false,
+      liveSupported: true,
+    };
+    pushFrame({ type: "snapshot", ...initialSnapshot });
+    expect(store.getViewerSnapshot(target).summary?.status).toBe("idle");
+
+    await store.sendSideChatMessage({
+      hostId: "local",
+      parentId: "parent-1",
+      childId: "side-1",
+      text: "Hello side chat",
+    });
+    expect(sendSideChat).toHaveBeenCalledTimes(1);
+    expect(store.getViewerSnapshot(target).summary?.status).toBe("running");
+
+    await store.interruptSideChat({
+      hostId: "local",
+      parentId: "parent-1",
+      childId: "side-1",
+    });
+    expect(interruptSideChat).toHaveBeenCalledTimes(1);
+
+    unsubscribe();
+    store.dispose();
+  });
+});

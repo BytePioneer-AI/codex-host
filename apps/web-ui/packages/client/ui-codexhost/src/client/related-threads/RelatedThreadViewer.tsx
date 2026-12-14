@@ -10,19 +10,26 @@ import {
 import clsx from "clsx";
 import type {
   RelatedThreadImage,
+  RelatedThreadKind,
   RelatedThreadSummary,
   RelatedThreadTarget,
   RelatedThreadTurn,
 } from "@codexhost/shared-contracts";
 import {
   IconAgentPresetOutlineRegular,
+  IconChevronDownOutlineRegular,
   IconNewChatOutlineRegular,
+  Menu,
+  SegmentedTabs,
+  type MenuEntry,
 } from "@deepseek-ai/dsh-client-ui-primitives";
+import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import type { PropsLocale, PropsRenderSlots, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type { MessageImageLoader } from "@deepseek-ai/dsh-client-ui-conversation/client";
 import { MessageId } from "@deepseek-ai/dsh-llm/brand";
 import { SessionSeq, type SessionEvent } from "@deepseek-ai/dsh-session/types";
 import type {} from "@deepseek-ai/dsh-client-ui-chat/client";
+import { SideChatComposer, type SideChatComposerSubmitPayload } from "./SideChatComposer.tsx";
 import { SubagentAvatar } from "./SubagentAvatar.tsx";
 import { readRelatedThread } from "./related-threads-api.ts";
 import {
@@ -44,7 +51,9 @@ import css from "./RelatedThreadViewer.module.css";
 type ImageAttachmentRef = Parameters<MessageImageLoader>[0];
 
 export type RelatedThreadPanelNavParams =
-  { readonly mode: "list" } | { readonly mode: "detail"; readonly target: RelatedThreadTarget };
+  | { readonly mode: "list"; readonly tab?: RelatedThreadKind }
+  | { readonly mode: "detail"; readonly target: RelatedThreadTarget }
+  | { readonly mode: "new-sidechat" };
 
 export interface RelatedThreadViewerInjected {
   readonly store: RelatedThreadsStore;
@@ -72,6 +81,35 @@ function BackArrowIcon(): ReactNode {
         strokeLinejoin="round"
       />
       <path d="M6.25 8h6.25" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function PlusIcon(): ReactNode {
+  return (
+    <svg width={14} height={14} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M8 3.25v9.5M3.25 8h9.5"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+function SideBranchIcon(): ReactNode {
+  return (
+    <svg width={13} height={13} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <circle cx="4.5" cy="4" r="1.5" stroke="currentColor" strokeWidth="1.3" />
+      <circle cx="4.5" cy="12" r="1.5" stroke="currentColor" strokeWidth="1.3" />
+      <circle cx="11.5" cy="8" r="1.5" stroke="currentColor" strokeWidth="1.3" />
+      <path
+        d="M4.5 5.5v5M4.5 5.75c0 1.4 1.1 2.25 2.5 2.25h3"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+      />
     </svg>
   );
 }
@@ -271,15 +309,25 @@ function assembleReadOnlyTranscript(turns: readonly RelatedThreadTurn[]): Assemb
   return { events, turnTimes, turnChanges, images };
 }
 
-function resolveNavTarget(contentId: string, params: unknown): RelatedThreadTarget | null {
+type ResolvedNavState =
+  | { readonly mode: "list"; readonly tab: RelatedThreadKind }
+  | { readonly mode: "detail"; readonly target: RelatedThreadTarget }
+  | { readonly mode: "new-sidechat" };
+
+function resolveNavState(contentId: string, params: unknown): ResolvedNavState {
   if (params && typeof params === "object") {
     const candidate = params as Partial<RelatedThreadPanelNavParams>;
-    if (candidate.mode === "list") return null;
+    if (candidate.mode === "new-sidechat") return { mode: "new-sidechat" };
+    if (candidate.mode === "list") {
+      return { mode: "list", tab: candidate.tab === "sidechat" ? "sidechat" : "subagent" };
+    }
     if (candidate.mode === "detail" && candidate.target) {
-      return candidate.target;
+      return { mode: "detail", target: candidate.target };
     }
   }
-  return parseRelatedThreadAddress(contentId) ?? null;
+  const parsed = parseRelatedThreadAddress(contentId);
+  if (parsed) return { mode: "detail", target: parsed };
+  return { mode: "list", tab: "subagent" };
 }
 
 export function RelatedThreadTabTitle({ t }: RelatedThreadTabTitleProps): ReactNode {
@@ -316,15 +364,21 @@ export function RelatedThreadNoticeToast({ store, t }: RelatedThreadNoticeProps)
 
 function RelatedThreadListView({
   sessionId,
+  activeTab,
+  onTabChange,
   store,
   locale,
   onSelect,
+  onNewSideChat,
   t,
 }: {
   readonly sessionId: string;
+  readonly activeTab: RelatedThreadKind;
+  readonly onTabChange: (tab: RelatedThreadKind) => void;
   readonly store: RelatedThreadsStore;
   readonly locale: string;
   readonly onSelect: (target: RelatedThreadTarget) => void;
+  readonly onNewSideChat: () => void;
   readonly t: RelatedThreadViewerProps["t"];
 }): ReactNode {
   const subagents = useSyncExternalStore(
@@ -419,99 +473,403 @@ function RelatedThreadListView({
     );
   };
 
-  const hasSidechats =
-    sidechats.items.length > 0 ||
-    sidechats.nextCursor !== null ||
-    sidechats.status === "loading" ||
-    sidechats.status === "error";
-
   return (
-    <div className={css.listScroll} data-related-thread-list="">
-      <div className={css.listInner}>
-        <section className={css.section} data-related-list-section="active">
-          <h2 className={css.sectionHeading}>
-            <span>{t("list.section.active", { count: String(activeItems.length) })}</span>
-          </h2>
-          {activeItems.length === 0 ? (
-            <div className={css.listEmpty}>{t("list.empty.active")}</div>
-          ) : (
-            <div className={css.rowList}>{activeItems.map((item) => renderRow(item, true))}</div>
-          )}
-        </section>
+    <>
+      <div className={css.tabBarWrap}>
+        <SegmentedTabs
+          value={activeTab}
+          onChange={onTabChange}
+          label={t("panel.tab.switcherLabel")}
+          items={[
+            {
+              value: "subagent",
+              label: t("panel.tab.subagents"),
+              id: "related-tab-subagent",
+              panelId: "related-panel-subagent",
+            },
+            {
+              value: "sidechat",
+              label: t("panel.tab.sidechats"),
+              id: "related-tab-sidechat",
+              panelId: "related-panel-sidechat",
+            },
+          ]}
+        />
+      </div>
 
-        <section className={css.section} data-related-list-section="done">
-          <h2 className={css.sectionHeading}>
-            <span>{t("list.section.done", { count: String(doneItems.length) })}</span>
-          </h2>
-          {subagents.status === "loading" && subagents.items.length === 0 ? (
-            <div className={css.listEmpty}>{t("list.loading")}</div>
-          ) : subagents.status === "error" && subagents.items.length === 0 ? (
-            <div className={css.listError}>
-              <span>{t("list.error")}</span>
-              <button
-                type="button"
-                className={css.inlineAction}
-                onClick={() => store.refreshCatalog(sessionId, "subagent")}
-              >
-                {t("list.retry")}
-              </button>
-            </div>
-          ) : doneItems.length === 0 && !subagents.nextCursor ? (
-            <div className={css.listEmpty}>{t("list.empty.done")}</div>
-          ) : (
+      <div
+        className={css.listScroll}
+        data-related-thread-list={activeTab}
+        role="tabpanel"
+        id={activeTab === "sidechat" ? "related-panel-sidechat" : "related-panel-subagent"}
+        aria-labelledby={activeTab === "sidechat" ? "related-tab-sidechat" : "related-tab-subagent"}
+      >
+        <div className={css.listInner}>
+          {activeTab === "subagent" ? (
             <>
-              <div className={css.rowList}>{doneItems.map((item) => renderRow(item, false))}</div>
-              {subagents.nextCursor ? (
-                <button
-                  type="button"
-                  className={css.loadMore}
-                  disabled={subagents.loadingMore}
-                  onClick={() => store.loadMoreCatalog(sessionId, "subagent")}
-                >
-                  {subagents.loadingMore ? t("list.loading") : t("list.loadMore")}
-                </button>
-              ) : null}
-            </>
-          )}
-        </section>
+              <section className={css.section} data-related-list-section="active">
+                <h2 className={css.sectionHeading}>
+                  <span>{t("list.section.active", { count: String(activeItems.length) })}</span>
+                </h2>
+                {activeItems.length === 0 ? (
+                  <div className={css.listEmpty}>{t("list.empty.active")}</div>
+                ) : (
+                  <div className={css.rowList}>
+                    {activeItems.map((item) => renderRow(item, true))}
+                  </div>
+                )}
+              </section>
 
-        {hasSidechats ? (
-          <section className={css.section} data-related-list-section="sidechats">
-            <h2 className={css.sectionHeading}>
-              <span>{t("list.section.sidechats", { count: String(sidechats.items.length) })}</span>
-            </h2>
-            {sidechats.status === "loading" ? (
-              <div className={css.listEmpty}>{t("list.loading")}</div>
-            ) : null}
-            {sidechats.status === "error" ? (
-              <div className={css.listError} role="status">
-                <span>{t("list.sidechatError")}</span>
+              <section className={css.section} data-related-list-section="done">
+                <h2 className={css.sectionHeading}>
+                  <span>{t("list.section.done", { count: String(doneItems.length) })}</span>
+                </h2>
+                {subagents.status === "loading" && subagents.items.length === 0 ? (
+                  <div className={css.listEmpty}>{t("list.loading")}</div>
+                ) : subagents.status === "error" && subagents.items.length === 0 ? (
+                  <div className={css.listError}>
+                    <span>{t("list.error")}</span>
+                    <button
+                      type="button"
+                      className={css.inlineAction}
+                      onClick={() => store.refreshCatalog(sessionId, "subagent")}
+                    >
+                      {t("list.retry")}
+                    </button>
+                  </div>
+                ) : doneItems.length === 0 && !subagents.nextCursor ? (
+                  <div className={css.listEmpty}>{t("list.empty.done")}</div>
+                ) : (
+                  <>
+                    <div className={css.rowList}>
+                      {doneItems.map((item) => renderRow(item, false))}
+                    </div>
+                    {subagents.nextCursor ? (
+                      <button
+                        type="button"
+                        className={css.loadMore}
+                        disabled={subagents.loadingMore}
+                        onClick={() => store.loadMoreCatalog(sessionId, "subagent")}
+                      >
+                        {subagents.loadingMore ? t("list.loading") : t("list.loadMore")}
+                      </button>
+                    ) : null}
+                  </>
+                )}
+              </section>
+            </>
+          ) : (
+            <section className={css.section} data-related-list-section="sidechats">
+              <div
+                className={clsx(css.boundaryBanner, css.boundaryBannerList)}
+                data-side-chat-boundary=""
+              >
+                <span className={css.boundaryIcon}>
+                  <SideBranchIcon />
+                </span>
+                <span className={css.boundaryText}>{t("sidechat.boundaryHint")}</span>
+              </div>
+
+              <div className={css.sidechatToolbar}>
+                <h2 className={css.sidechatHeading}>
+                  {t("list.section.sidechats", { count: String(sidechats.items.length) })}
+                </h2>
                 <button
                   type="button"
-                  className={css.inlineAction}
-                  onClick={() => store.refreshCatalog(sessionId, "sidechat")}
+                  className={css.newSidechatButton}
+                  data-side-chat-new-button=""
+                  onClick={onNewSideChat}
                 >
-                  {t("list.retry")}
+                  <PlusIcon />
+                  <span>{t("sidechat.new")}</span>
                 </button>
               </div>
-            ) : null}
-            <div className={css.rowList}>
-              {sidechats.items.map((item) => renderRow(item, isActiveRelatedStatus(item.status)))}
-            </div>
-            {sidechats.nextCursor ? (
-              <button
-                type="button"
-                className={css.loadMore}
-                disabled={sidechats.loadingMore}
-                onClick={() => store.loadMoreCatalog(sessionId, "sidechat")}
-              >
-                {sidechats.loadingMore ? t("list.loading") : t("list.loadMore")}
-              </button>
-            ) : null}
-          </section>
-        ) : null}
+
+              {sidechats.status === "loading" && sidechats.items.length === 0 ? (
+                <div className={css.listEmpty}>{t("list.loading")}</div>
+              ) : null}
+              {sidechats.status === "error" && sidechats.items.length === 0 ? (
+                <div className={css.listError} role="status">
+                  <span>{t("list.sidechatError")}</span>
+                  <button
+                    type="button"
+                    className={css.inlineAction}
+                    onClick={() => store.refreshCatalog(sessionId, "sidechat")}
+                  >
+                    {t("list.retry")}
+                  </button>
+                </div>
+              ) : null}
+              {sidechats.status !== "loading" &&
+              sidechats.status !== "error" &&
+              sidechats.items.length === 0 ? (
+                <div className={css.sidechatEmptyCard} data-side-chat-empty="">
+                  <span className={css.sidechatEmptyIcon} aria-hidden="true">
+                    <IconNewChatOutlineRegular size={18} />
+                  </span>
+                  <h3 className={css.sidechatEmptyTitle}>{t("sidechat.empty.title")}</h3>
+                  <p className={css.sidechatEmptyDesc}>{t("sidechat.empty.description")}</p>
+                  <button
+                    type="button"
+                    className={clsx(css.newSidechatButton, css.newSidechatPrimary)}
+                    data-side-chat-empty-cta=""
+                    onClick={onNewSideChat}
+                  >
+                    <PlusIcon />
+                    <span>{t("sidechat.new")}</span>
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <div className={css.rowList}>
+                    {sidechats.items.map((item) =>
+                      renderRow(item, isActiveRelatedStatus(item.status)),
+                    )}
+                  </div>
+                  {sidechats.nextCursor ? (
+                    <button
+                      type="button"
+                      className={css.loadMore}
+                      disabled={sidechats.loadingMore}
+                      onClick={() => store.loadMoreCatalog(sessionId, "sidechat")}
+                    >
+                      {sidechats.loadingMore ? t("list.loading") : t("list.loadMore")}
+                    </button>
+                  ) : null}
+                </>
+              )}
+            </section>
+          )}
+        </div>
       </div>
-    </div>
+    </>
+  );
+}
+
+const NEW_SIDE_CHAT_MENU_ID = "__new_side_chat__";
+
+function SideChatHeaderSwitcher({
+  parentId,
+  activeChildId,
+  titleText,
+  store,
+  onSelect,
+  onNewSideChat,
+  t,
+}: {
+  readonly parentId: string;
+  readonly activeChildId?: string;
+  readonly titleText: string;
+  readonly store: RelatedThreadsStore;
+  readonly onSelect: (target: RelatedThreadTarget) => void;
+  readonly onNewSideChat: () => void;
+  readonly t: RelatedThreadViewerProps["t"];
+}): ReactNode {
+  const [open, setOpen] = useState(false);
+  const sidechats = useSyncExternalStore(
+    useCallback(
+      (listener) => store.subscribeCatalog(parentId, "sidechat", listener),
+      [store, parentId],
+    ),
+    useCallback(() => store.getCatalogSnapshot(parentId, "sidechat"), [store, parentId]),
+    useCallback(() => store.getCatalogSnapshot(parentId, "sidechat"), [store, parentId]),
+  );
+
+  useEffect(() => {
+    store.ensureLoaded(parentId, "sidechat");
+  }, [parentId, store]);
+
+  const items = useMemo<MenuEntry[]>(() => {
+    const entries: MenuEntry[] = sidechats.items.map((item) => ({
+      id: item.childId,
+      label: item.title,
+      role: "menuitemradio",
+    }));
+    if (entries.length > 0) {
+      entries.push({ type: "separator", id: "__sep_new__" });
+    }
+    entries.push({
+      id: NEW_SIDE_CHAT_MENU_ID,
+      label: t("sidechat.switcher.newItem"),
+      icon: <PlusIcon />,
+    });
+    return entries;
+  }, [sidechats.items, t]);
+
+  return (
+    <Menu
+      open={open}
+      onClose={() => setOpen(false)}
+      items={items}
+      selectedId={activeChildId}
+      onSelect={(id) => {
+        setOpen(false);
+        if (id === NEW_SIDE_CHAT_MENU_ID) {
+          onNewSideChat();
+          return;
+        }
+        const matched = sidechats.items.find((item) => item.childId === id);
+        if (matched) {
+          onSelect({
+            hostId: matched.hostId,
+            parentId: matched.parentId,
+            childId: matched.childId,
+            kind: "sidechat",
+          });
+        }
+      }}
+      side="bottom"
+      align="start"
+      portal
+      compact
+      listClassName={css.switcherMenuList}
+      anchor={
+        <button
+          type="button"
+          className={css.switcherTrigger}
+          data-side-chat-switcher=""
+          aria-label={t("sidechat.switcher.label")}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          onClick={() => setOpen((prev) => !prev)}
+        >
+          <span className={css.detailTitle} title={titleText}>
+            {titleText}
+          </span>
+          <IconChevronDownOutlineRegular size={12} className={css.switcherChevron} />
+        </button>
+      }
+    />
+  );
+}
+
+function NewSideChatView({
+  sessionId,
+  store,
+  onBack,
+  onSelect,
+  t,
+}: {
+  readonly sessionId: string;
+  readonly store: RelatedThreadsStore;
+  readonly onBack: () => void;
+  readonly onSelect: (target: RelatedThreadTarget) => void;
+  readonly t: RelatedThreadViewerProps["t"];
+}): ReactNode {
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const handleSubmit = useCallback(
+    async (payload: SideChatComposerSubmitPayload): Promise<boolean> => {
+      setSubmitting(true);
+      setErrorMessage(null);
+      let createdChildId: string | undefined;
+      try {
+        const created = await store.createSideChat({
+          hostId: "local",
+          parentId: sessionId,
+          ...(payload.selection
+            ? {
+                harnessId: payload.selection.harnessId,
+                model: payload.selection.model,
+              }
+            : {}),
+        });
+        createdChildId = created.childId;
+        await store.sendSideChatMessage({
+          hostId: "local",
+          parentId: sessionId,
+          childId: created.childId,
+          text: payload.text,
+          ...(payload.quotes.length > 0 ? { quotes: [...payload.quotes] } : {}),
+          requestId: randomUUID(),
+        });
+        onSelect({
+          hostId: "local",
+          parentId: sessionId,
+          childId: created.childId,
+          kind: "sidechat",
+        });
+        return true;
+      } catch (error) {
+        const message =
+          error instanceof Error && error.message
+            ? error.message
+            : createdChildId
+              ? t("sidechat.composer.sendError")
+              : t("sidechat.composer.createError");
+        if (createdChildId) {
+          store.showNotice(message);
+          onSelect({
+            hostId: "local",
+            parentId: sessionId,
+            childId: createdChildId,
+            kind: "sidechat",
+          });
+          return false;
+        }
+        setErrorMessage(message);
+        return false;
+      } finally {
+        setSubmitting(false);
+      }
+    },
+    [onSelect, sessionId, store, t],
+  );
+
+  return (
+    <>
+      <div className={css.detailHeader} data-related-detail-header="">
+        <button
+          type="button"
+          className={css.backButton}
+          data-related-back=""
+          aria-label={t("sidechat.back")}
+          title={t("sidechat.back")}
+          onClick={onBack}
+        >
+          <BackArrowIcon />
+        </button>
+        <span className={css.rowAvatar} aria-hidden="true">
+          <span className={css.sidechatIconBox}>
+            <IconNewChatOutlineRegular size={15} />
+          </span>
+        </span>
+        <SideChatHeaderSwitcher
+          parentId={sessionId}
+          titleText={t("sidechat.newTitle")}
+          store={store}
+          onSelect={onSelect}
+          onNewSideChat={() => {}}
+          t={t}
+        />
+      </div>
+
+      <div className={css.boundaryBanner} data-side-chat-boundary="">
+        <span className={css.boundaryIcon}>
+          <SideBranchIcon />
+        </span>
+        <span className={css.boundaryText}>{t("sidechat.boundaryHint")}</span>
+      </div>
+
+      <div className={css.newSidechatStage} data-side-chat-new-stage="">
+        <span className={css.sidechatEmptyIcon} aria-hidden="true">
+          <IconNewChatOutlineRegular size={18} />
+        </span>
+        <h3 className={css.sidechatEmptyTitle}>{t("sidechat.empty.title")}</h3>
+        <p className={css.sidechatEmptyDesc}>{t("sidechat.empty.description")}</p>
+      </div>
+
+      <SideChatComposer
+        mode="create"
+        running={false}
+        submitting={submitting}
+        errorMessage={errorMessage}
+        onDismissError={() => setErrorMessage(null)}
+        onSubmit={handleSubmit}
+        t={t}
+      />
+    </>
   );
 }
 
@@ -520,14 +878,29 @@ function RelatedThreadDetailView({
   store,
   renderSlot,
   onBack,
+  onSelect,
+  onNewSideChat,
   t,
 }: {
   readonly target: RelatedThreadTarget;
   readonly store: RelatedThreadsStore;
   readonly renderSlot: RelatedThreadViewerProps["renderSlot"];
   readonly onBack: () => void;
+  readonly onSelect: (target: RelatedThreadTarget) => void;
+  readonly onNewSideChat: () => void;
   readonly t: RelatedThreadViewerProps["t"];
 }): ReactNode {
+  const isSideChat = target.kind === "sidechat";
+  const [submitting, setSubmitting] = useState(false);
+  const [composerError, setComposerError] = useState<string | null>(null);
+  const [fallbackNotice, setFallbackNotice] = useState<string | undefined>(() =>
+    isSideChat ? store.getSideChatFallbackNotice(target.childId) : undefined,
+  );
+
+  useEffect(() => {
+    setComposerError(null);
+    setFallbackNotice(isSideChat ? store.getSideChatFallbackNotice(target.childId) : undefined);
+  }, [isSideChat, store, target.childId]);
   const initial = useMemo(() => store.getViewerSnapshot(target), [store, target]);
   const getSnapshot = useCallback(
     () => store.getViewerSnapshot(target, initial),
@@ -717,6 +1090,52 @@ function RelatedThreadDetailView({
     </>
   );
 
+  const handleSideChatSend = useCallback(
+    async (payload: SideChatComposerSubmitPayload): Promise<boolean> => {
+      if (!isSideChat) return false;
+      setSubmitting(true);
+      setComposerError(null);
+      try {
+        await store.sendSideChatMessage({
+          hostId: target.hostId,
+          parentId: target.parentId,
+          childId: target.childId,
+          text: payload.text,
+          ...(payload.quotes.length > 0 ? { quotes: [...payload.quotes] } : {}),
+          ...(payload.selection ? { model: payload.selection.model } : {}),
+          requestId: randomUUID(),
+        });
+        return true;
+      } catch (error) {
+        setComposerError(
+          error instanceof Error && error.message
+            ? error.message
+            : t("sidechat.composer.sendError"),
+        );
+        return false;
+      } finally {
+        setSubmitting(false);
+      }
+    },
+    [isSideChat, store, t, target.childId, target.hostId, target.parentId],
+  );
+
+  const handleSideChatInterrupt = useCallback(async () => {
+    if (!isSideChat) return;
+    setComposerError(null);
+    try {
+      await store.interruptSideChat({
+        hostId: target.hostId,
+        parentId: target.parentId,
+        childId: target.childId,
+      });
+    } catch (error) {
+      setComposerError(
+        error instanceof Error && error.message ? error.message : t("sidechat.composer.stopError"),
+      );
+    }
+  }, [isSideChat, store, t, target.childId, target.hostId, target.parentId]);
+
   return (
     <>
       <div className={css.detailHeader} data-related-detail-header="">
@@ -724,14 +1143,14 @@ function RelatedThreadDetailView({
           type="button"
           className={css.backButton}
           data-related-back=""
-          aria-label={t("viewer.back")}
-          title={t("viewer.back")}
+          aria-label={isSideChat ? t("sidechat.back") : t("viewer.back")}
+          title={isSideChat ? t("sidechat.back") : t("viewer.back")}
           onClick={onBack}
         >
           <BackArrowIcon />
         </button>
         <span className={css.rowAvatar} aria-hidden="true">
-          {target.kind === "sidechat" ? (
+          {isSideChat ? (
             <span className={css.sidechatIconBox}>
               <IconNewChatOutlineRegular size={15} />
             </span>
@@ -739,15 +1158,64 @@ function RelatedThreadDetailView({
             <SubagentAvatar seed={target.childId} size={24} />
           )}
         </span>
-        <span className={css.detailTitle} title={titleText}>
-          {titleText}
-        </span>
+        {isSideChat ? (
+          <SideChatHeaderSwitcher
+            parentId={target.parentId}
+            activeChildId={target.childId}
+            titleText={titleText}
+            store={store}
+            onSelect={onSelect}
+            onNewSideChat={onNewSideChat}
+            t={t}
+          />
+        ) : (
+          <span className={css.detailTitle} title={titleText}>
+            {titleText}
+          </span>
+        )}
         {metaText ? (
           <span className={css.detailMeta} title={metaText}>
             {metaText}
           </span>
         ) : null}
+        {isSideChat ? (
+          <button
+            type="button"
+            className={css.headerIconButton}
+            data-side-chat-header-new=""
+            aria-label={t("sidechat.new")}
+            title={t("sidechat.new")}
+            onClick={onNewSideChat}
+          >
+            <PlusIcon />
+          </button>
+        ) : null}
       </div>
+
+      {isSideChat ? (
+        <div className={css.boundaryBanner} data-side-chat-boundary="">
+          <span className={css.boundaryIcon}>
+            <SideBranchIcon />
+          </span>
+          <span className={css.boundaryText}>{t("sidechat.boundaryHint")}</span>
+        </div>
+      ) : null}
+
+      {isSideChat && fallbackNotice ? (
+        <div className={css.fallbackNotice} role="status" data-side-chat-fallback-notice="">
+          <span>{fallbackNotice}</span>
+          <button
+            type="button"
+            className={css.inlineAction}
+            onClick={() => {
+              store.dismissSideChatFallbackNotice(target.childId);
+              setFallbackNotice(undefined);
+            }}
+          >
+            {t("notice.dismiss")}
+          </button>
+        </div>
+      ) : null}
 
       {isTerminalUnavailable ? (
         <div className={css.fallbackBody}>
@@ -811,6 +1279,28 @@ function RelatedThreadDetailView({
           })}
         </div>
       )}
+
+      {isSideChat ? (
+        summary?.archived === true ? (
+          <div className={css.boundaryBanner} data-side-chat-archived="">
+            <span className={css.boundaryText}>{t("sidechat.archivedNotice")}</span>
+          </div>
+        ) : (
+          <SideChatComposer
+            mode="reply"
+            running={status === "running"}
+            submitting={submitting}
+            disabled={isTerminalUnavailable}
+            {...(summary?.harnessId ? { lockedHarnessId: summary.harnessId } : {})}
+            currentModelLabel={summary?.model ?? null}
+            errorMessage={composerError}
+            onDismissError={() => setComposerError(null)}
+            onSubmit={handleSideChatSend}
+            onInterrupt={handleSideChatInterrupt}
+            t={t}
+          />
+        )
+      ) : null}
     </>
   );
 }
@@ -825,19 +1315,27 @@ export function RelatedThreadViewer({
 }: RelatedThreadViewerProps): ReactNode {
   const { tab } = useTabInfo();
   const navParams = tab.navigation.params;
-  const navTarget = useMemo(
-    () => resolveNavTarget(tab.contentId, navParams),
+  const navState = useMemo(
+    () => resolveNavState(tab.contentId, navParams),
     [tab.contentId, navParams],
   );
 
-  const effectiveTarget = navTarget !== null && navTarget.parentId === sessionId ? navTarget : null;
+  const effectiveTarget =
+    navState.mode === "detail" && navState.target.parentId === sessionId ? navState.target : null;
+  const activeTab: RelatedThreadKind = navState.mode === "list" ? navState.tab : "subagent";
   const navigate = (params: RelatedThreadPanelNavParams) =>
     tab.actions.openTab(RELATED_THREAD_TAB_KIND, { replaceTab: true, params });
 
   return (
     <div
       className={css.root}
-      data-related-thread-viewer={effectiveTarget ? effectiveTarget.kind : "list"}
+      data-related-thread-viewer={
+        effectiveTarget
+          ? effectiveTarget.kind
+          : navState.mode === "new-sidechat"
+            ? "new-sidechat"
+            : "list"
+      }
       data-related-thread-child={effectiveTarget?.childId}
     >
       {!isEligibleLocalParent(sessionId) ? (
@@ -847,15 +1345,28 @@ export function RelatedThreadViewer({
           target={effectiveTarget}
           store={store}
           renderSlot={renderSlot}
-          onBack={() => navigate({ mode: "list" })}
+          onBack={() => navigate({ mode: "list", tab: effectiveTarget.kind })}
+          onSelect={(target) => navigate({ mode: "detail", target })}
+          onNewSideChat={() => navigate({ mode: "new-sidechat" })}
+          t={t}
+        />
+      ) : navState.mode === "new-sidechat" ? (
+        <NewSideChatView
+          sessionId={sessionId}
+          store={store}
+          onBack={() => navigate({ mode: "list", tab: "sidechat" })}
+          onSelect={(target) => navigate({ mode: "detail", target })}
           t={t}
         />
       ) : (
         <RelatedThreadListView
           sessionId={sessionId}
+          activeTab={activeTab}
+          onTabChange={(nextTab) => navigate({ mode: "list", tab: nextTab })}
           store={store}
           locale={getLocale()}
           onSelect={(target) => navigate({ mode: "detail", target })}
+          onNewSideChat={() => navigate({ mode: "new-sidechat" })}
           t={t}
         />
       )}

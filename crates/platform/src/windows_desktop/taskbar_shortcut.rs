@@ -20,36 +20,57 @@ use windows::core::{HSTRING, Interface};
 use super::{ComApartment, PlatformError, windows_error};
 use crate::installation::sha256_file;
 use crate::node_entrypoint_path;
+use crate::windows_command_line::windows_command_line;
 
 pub struct WindowsTaskbarShortcut {
     link: PathBuf,
+    // The native launcher owns the entry even when several npm installs share Node.
     target: PathBuf,
+    npm: Option<(PathBuf, PathBuf)>,
     cache: PathBuf,
 }
 
 struct ManagedFiles {
     target_changed: bool,
+    npm_record: Option<String>,
     link_hash: String,
     icon_hash: Option<String>,
 }
 
 impl WindowsTaskbarShortcut {
-    pub fn new(menu: &Path, launcher: &Path) -> Result<Self, PlatformError> {
+    pub fn new(
+        menu: &Path,
+        launcher: &Path,
+        npm: Option<(PathBuf, PathBuf)>,
+    ) -> Result<Self, PlatformError> {
         let local = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .filter(|dir| dir.is_absolute())
             .ok_or_else(|| PlatformError::Invalid("LOCALAPPDATA is unavailable".into()))?;
         let launcher = node_entrypoint_path(launcher);
         let start = launcher.with_file_name("codexhost-start.exe");
+        let (target, npm) = if start.is_file() {
+            (start, None)
+        } else {
+            (launcher, npm)
+        };
         Ok(Self {
             link: menu.join("ChatGPT (codexhost).lnk"),
-            target: if start.is_file() { start } else { launcher },
+            target,
+            npm,
             cache: local.join(r"codexhost\desktop-taskbar"),
         })
     }
 
     /// Reuse the resolved executable for both Store and unpacked Desktop layouts.
     pub fn sync(&self, desktop: &Path) -> Result<(), PlatformError> {
+        if let Some((node, wrapper)) = &self.npm
+            && [node, wrapper]
+                .iter()
+                .any(|path| !path.is_absolute() || !path.is_file())
+        {
+            return Err(PlatformError::Invalid("Missing npm Node or wrapper".into()));
+        }
         let source = desktop
             .with_file_name("resources")
             .join("chatgpt-app-light.ico");
@@ -57,11 +78,18 @@ impl WindowsTaskbarShortcut {
         if !icon.starts_with(&[0, 0, 1, 0]) {
             return Err(PlatformError::Invalid("Invalid Desktop icon".into()));
         }
-        if !self.link.try_exists()? {
+        let linked = self.link.try_exists()?;
+        if !linked && !self.cache.try_exists()? {
             return self.create(&icon);
         }
         let managed = self.verify_ownership()?;
-        if managed.target_changed {
+        // Running the bare npm package binary must not downgrade its managed entry.
+        if !managed.target_changed && managed.npm_record.is_some() && self.npm.is_none() {
+            return Err(PlatformError::Invalid(
+                "Run codexhost through its npm wrapper".into(),
+            ));
+        }
+        if !linked || managed.target_changed || managed.npm_record != self.npm_record() {
             return self.create(&icon);
         }
         let hash = format!("sha256:{:x}", Sha256::digest(&icon));
@@ -99,12 +127,23 @@ impl WindowsTaskbarShortcut {
         result
     }
 
+    fn npm_record(&self) -> Option<String> {
+        self.npm
+            .as_ref()
+            .map(|(node, wrapper)| format!("npm:{}\t{}", node.display(), wrapper.display()))
+    }
+
     fn owner_record(&self, link: &str, icon: &str) -> String {
-        format!(
+        let mut record = format!(
             "{}\n{}\n{link}\n{icon}",
             self.target.display(),
             self.link.display()
-        )
+        );
+        if let Some(npm) = self.npm_record() {
+            record.push('\n');
+            record.push_str(&npm);
+        }
+        record
     }
 
     fn icon(&self) -> PathBuf {
@@ -119,7 +158,7 @@ impl WindowsTaskbarShortcut {
     // installing launcher and both files, tolerating a manually deleted file.
     fn verify_ownership(&self) -> Result<ManagedFiles, PlatformError> {
         let owner = fs::read_to_string(self.cache.join("owner")).unwrap_or_default();
-        let mut lines = owner.lines();
+        let mut lines = owner.lines().peekable();
         let staged = self.staged_link();
         // The GUI helper can appear or disappear during an in-place update.
         // Never take over an entry belonging to another installation.
@@ -136,6 +175,8 @@ impl WindowsTaskbarShortcut {
             && (!self.link.try_exists()? || sha256_file(&self.link)? == link)
             && (!staged.try_exists()? || sha256_file(&staged)? == link)
         {
+            // An interrupted icon refresh may leave an extra hash after this optional line.
+            let npm = lines.next_if(|line| line.starts_with("npm:"));
             let cached = self
                 .icon()
                 .try_exists()?
@@ -147,6 +188,7 @@ impl WindowsTaskbarShortcut {
             {
                 return Ok(ManagedFiles {
                     target_changed,
+                    npm_record: npm.map(str::to_owned),
                     link_hash: link.to_owned(),
                     icon_hash: cached,
                 });
@@ -231,13 +273,22 @@ impl WindowsTaskbarShortcut {
             // SAFETY: COM is initialized and each HSTRING lives through the call.
             unsafe {
                 let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
-                link.SetPath(&HSTRING::from(self.target.as_os_str()))?;
-                if self
-                    .target
-                    .file_name()
-                    .is_some_and(|name| name != "codexhost-start.exe")
-                {
-                    link.SetArguments(&HSTRING::from("--start-menu"))?;
+                if let Some((node, wrapper)) = &self.npm {
+                    let args = windows_command_line(&[
+                        wrapper.as_os_str().to_owned(),
+                        "--start-menu".into(),
+                    ]);
+                    link.SetPath(&HSTRING::from(node.as_os_str()))?;
+                    link.SetArguments(&HSTRING::from(args.as_os_str()))?;
+                } else {
+                    link.SetPath(&HSTRING::from(self.target.as_os_str()))?;
+                    if self
+                        .target
+                        .file_name()
+                        .is_some_and(|name| name != "codexhost-start.exe")
+                    {
+                        link.SetArguments(&HSTRING::from("--start-menu"))?;
+                    }
                 }
                 // Resolve relative to the final Start menu location, not the staging directory.
                 link.SetRelativePath(&HSTRING::from(self.link.as_os_str()), 0)?;
@@ -280,6 +331,7 @@ fn taskbar_shortcut_survives_package_removal_and_preserves_user_edits() {
     let shortcut = WindowsTaskbarShortcut {
         link: root.join("menu/ChatGPT (codexhost).lnk"),
         target: std::env::current_exe().unwrap(),
+        npm: None,
         cache: root.join("cache"),
     };
     let icon = b"\0\0\x01\0fixture";
@@ -292,6 +344,7 @@ fn taskbar_shortcut_survives_package_removal_and_preserves_user_edits() {
     let other_menu = WindowsTaskbarShortcut {
         link: root.join("other/ChatGPT (codexhost).lnk"),
         target: shortcut.target.clone(),
+        npm: None,
         cache: shortcut.cache.clone(),
     };
     assert!(other_menu.remove().is_err());

@@ -17,7 +17,7 @@
 ### Windows 直启的 ChatGPT 任务栏图标偏小或显示白纸
 
 在 Windows 上，CodexHost 通过 `WindowsDirect` 或 `DirectExecutable` 启动官方客户端前，会自动同步当前用户开始菜单中的 `ChatGPT (codexhost)`。
-安装版指向同目录的 `codexhost-start.exe`。没有该文件时，npm 或便携版使用当前的 `codexhost.exe --start-menu`。两种入口均沿用启动偏好。
+安装版优先使用同目录的 `codexhost-start.exe`。没有该文件时，npm 版通过本次启动使用的 Node 和 npm 包装脚本转交 `--start-menu`，便携版使用 `codexhost.exe --start-menu`。各入口均沿用启动偏好。
 图标来自本次启动的客户端目录下的 `resources/chatgpt-app-light.ico`。升级后如果内容变化，CodexHost 会刷新本地缓存图标，未变化时不重复写入。
 同步失败不会中断客户端启动。手动创建的同名快捷方式和用户修改过的文件会保留，独立壳和任务栏固定项不变。
 

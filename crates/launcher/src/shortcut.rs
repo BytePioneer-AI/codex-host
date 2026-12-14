@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use codexhost_platform::WindowsTaskbarShortcut;
 
 use crate::installation_layout::is_source_checkout_build;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 use crate::{NPM_LAUNCHER_PATH_ENV, NPM_NODE_PATH_ENV};
 use crate::{NPM_PACKAGE_ROOT_ENV, host_service, startup_record};
 
@@ -236,9 +236,21 @@ pub fn maybe_prompt_on_first_run() {
 
 #[cfg(target_os = "windows")]
 fn windows_taskbar_shortcut() -> Result<WindowsTaskbarShortcut, Box<dyn Error>> {
+    let launcher = env::current_exe()?;
+    // Do not capture npm paths inherited from another installation.
+    let npm = if let Some(root) = env::var_os(NPM_PACKAGE_ROOT_ENV)
+        && crate::windows_executable_key(&PathBuf::from(root).join("bin/codexhost.exe"))
+            == crate::windows_executable_key(&launcher)
+    {
+        let path = |key| env::var_os(key).map(PathBuf::from).unwrap_or_default();
+        Some((path(NPM_NODE_PATH_ENV), path(NPM_LAUNCHER_PATH_ENV)))
+    } else {
+        None
+    };
     Ok(WindowsTaskbarShortcut::new(
         &windows_start_menu_dir()?,
-        &env::current_exe()?,
+        &launcher,
+        npm,
     )?)
 }
 

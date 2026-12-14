@@ -631,6 +631,7 @@ if (userArguments.length === 0) {
 } else if (userArguments[0] === "launch") {
   launchArguments = userArguments;
 } else if (
+  (process.platform === "win32" && userArguments.length === 1 && userArguments[0] === "--start-menu") ||
   userArguments[0] === "inspect" ||
   userArguments[0] === "status" ||
   userArguments[0] === "autostart" ||

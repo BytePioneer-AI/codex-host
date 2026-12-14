@@ -834,6 +834,10 @@ class OpenCodeHarnessSession implements HarnessSession, OpenCodeTransportListene
       if (active) void this.#reconcileAndFinish(active);
       return;
     }
+    if (event.type === "session.compacted" && event.properties.sessionID === this.#session.id) {
+      if (active) this.#completePendingCompactions(active);
+      return;
+    }
     if (event.type === "message.updated") {
       const info = event.properties.info;
       // OpenCode 1.2.x emits sessionID only on properties.info without an outer properties.sessionID.
@@ -937,6 +941,7 @@ class OpenCodeHarnessSession implements HarnessSession, OpenCodeTransportListene
       // typed seed so the first delta can be projected before the final full-text update.
       const existing = active.items.get(part.id);
       if (!existing) {
+        this.#completePendingCompactions(active);
         const item: HostAgentMessageItem | HostReasoningItem =
           part.type === "text"
             ? { type: "agentMessage", itemId: hostItemIdSchema.parse(part.id), text: part.text }
@@ -1007,6 +1012,7 @@ class OpenCodeHarnessSession implements HarnessSession, OpenCodeTransportListene
     }
     let live = active.items.get(part.id);
     if (!live) {
+      this.#completePendingCompactions(active);
       const item: HostToolExecutionItem = {
         type: "toolExecution",
         itemId: hostItemIdSchema.parse(part.id),
@@ -1291,6 +1297,14 @@ class OpenCodeHarnessSession implements HarnessSession, OpenCodeTransportListene
       if (active.reconcilePending && this.#active === active && !active.finished) {
         active.reconcilePending = false;
         void this.#reconcileAndFinish(active);
+      }
+    }
+  }
+
+  #completePendingCompactions(active: ActiveTurn): void {
+    for (const [key, live] of active.items) {
+      if (live.item.type === "contextCompaction" && !live.completed) {
+        this.#completeLiveItem(active, key, { status: "succeeded" });
       }
     }
   }

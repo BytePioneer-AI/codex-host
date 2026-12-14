@@ -476,3 +476,24 @@ it("hides hiddenMemberIds from Recents even when rooms is empty (project-assigne
     ["pinned-hidden-member", "solo-1"],
   );
 });
+
+it("derives hidden members from every room so Recents cannot leak them", () => {
+  // Regression: passing an empty room list (as the sidebar did whenever the Group Chats
+  // section was shown) made collectHiddenGroupMemberIds return nothing and the hidden
+  // member row appeared in Recents.
+  const sessions = [recentRow("hidden-member", 1000), recentRow("solo-1", 900)];
+  const rooms = [
+    {
+      memberThreadIds: ["hidden-member", "visible-member"],
+      hiddenMemberThreadIds: ["hidden-member"],
+    },
+  ];
+  const sessionIds = (entries: readonly { kind: string; node?: { id: string } }[]) =>
+    entries.flatMap((entry) => (entry.kind === "session" && entry.node ? [entry.node.id] : []));
+  const withRooms = recentSidebarWindow(sessions, rooms, GROUP_INITIAL_ROWS);
+  assert.deepEqual(sessionIds(withRooms.entries), ["solo-1"]);
+  // The same call with no rooms cannot know about the hidden member, which is exactly why the
+  // caller must always pass the full list.
+  const withoutRooms = recentSidebarWindow(sessions, [], GROUP_INITIAL_ROWS);
+  assert.deepEqual(sessionIds(withoutRooms.entries), ["hidden-member", "solo-1"]);
+});

@@ -1333,9 +1333,9 @@ function SessionTree({
       isRecentGroup && group.expanded
         ? recentSidebarWindow(
             group.sessions,
-            showGroupsSection || rowState.archivedFilter === "only"
-              ? []
-              : projectGroupRooms.unassigned,
+            // Hidden members must be filtered out of Recents regardless of whether the
+            // Group Chats section interleaves unassigned rooms, so pass every room.
+            rowState.archivedFilter === "only" ? [] : groupRooms,
             sessionLimits[group.key] ?? GROUP_INITIAL_ROWS,
             current,
             revealSessionId,

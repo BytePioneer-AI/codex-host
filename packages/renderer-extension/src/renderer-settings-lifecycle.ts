@@ -50,6 +50,7 @@ const ANNOUNCEMENT_CHECK_TIMEOUT_MS = 20_000;
 const UPDATE_RETRY_DELAYS_MS = [1_000, 3_000, 10_000, 30_000] as const;
 const UPDATE_PERIODIC_REFRESH_MS = 15 * 60_000;
 const PLUGIN_PAGES_SYNC_INTERVAL_MS = 5_000;
+const CODEX_ACCOUNT_RELOAD_DELAY_MS = 300;
 
 type SubscribableDesktopExtensionsClient = RendererDesktopExtensionsClient & {
   subscribeHostExtensionsChanged?: (listener: () => void) => (() => void) | undefined;
@@ -124,7 +125,23 @@ export function installRendererSettingsLifecycle(
   let pluginPagesSubscribedClient: RendererDesktopExtensionsClient | null = null;
   let pluginPagesExtensionsUnsubscribe: (() => void) | null = null;
   let openGeneration = 0;
+  let codexReloadTimer: number | null = null;
   let disposed = false;
+
+  const clearCodexReloadTimer = (): void => {
+    if (codexReloadTimer === null) return;
+    ownerWindow.clearTimeout(codexReloadTimer);
+    codexReloadTimer = null;
+  };
+
+  const handleCodexLiveAccountMutated = (): void => {
+    if (disposed || codexReloadTimer !== null) return;
+    codexReloadTimer = ownerWindow.setTimeout(() => {
+      codexReloadTimer = null;
+      if (disposed) return;
+      ownerWindow.location.reload();
+    }, CODEX_ACCOUNT_RELOAD_DELAY_MS);
+  };
 
   const currentUpdateState = (): RendererSettingsUpdateState => ({
     updateAvailable,
@@ -314,6 +331,7 @@ export function installRendererSettingsLifecycle(
       nextPluginPages,
       options.getDelegationClient ?? (() => null),
       options.getMobileWebClient ?? options.getUpdateClient ?? (() => null),
+      { onCodexLiveAccountMutated: handleCodexLiveAccountMutated },
     );
     const nextShell = installRendererSettingsShell(definitions, messages, ownerWindow.document, {
       pluginPages: nextPluginPages,
@@ -627,6 +645,7 @@ export function installRendererSettingsLifecycle(
       openGeneration += 1;
       updateCheckGeneration += 1;
       lifecycleController.abort();
+      clearCodexReloadTimer();
       clearPluginPagesSync();
       clearUpdateRetry();
       clearUpdatePeriodicRefresh();

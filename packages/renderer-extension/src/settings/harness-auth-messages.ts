@@ -90,6 +90,13 @@ export const harnessAuthEnglish = {
   quotaProbePausedBadge: "Probing paused",
   quotaProbePausedMessage: "Quota probing paused",
   resumeAction: "Resume",
+  codexStoreModeUnsupported:
+    'Codex uses "{mode}" credential storage. Set cli_auth_credentials_store = "file" in config.toml to enable multi-account switching.',
+  codexEnvOverrideNotice:
+    "Environment variable override ({vars}) is active; live Codex credential changes are disabled.",
+  codexReloadingWindow: "Codex account updated. Reloading window…",
+  codexSlotsCollapse: "Collapse saved Codex accounts",
+  codexSlotsExpand: "Expand saved Codex accounts",
 };
 
 export type HarnessAuthMessages = typeof harnessAuthEnglish;
@@ -185,4 +192,10 @@ export const harnessAuthChinese: HarnessAuthMessages = {
   quotaProbePausedBadge: "已暂停探查",
   quotaProbePausedMessage: "已暂停额度探查",
   resumeAction: "恢复",
+  codexStoreModeUnsupported:
+    'Codex 当前凭据存储模式为 "{mode}"，请在 config.toml 中设置 cli_auth_credentials_store = "file" 以启用多账号切换。',
+  codexEnvOverrideNotice: "检测到环境变量覆盖（{vars}），已暂停修改当前 Codex 登录凭据。",
+  codexReloadingWindow: "已更新 Codex 账号，正在刷新窗口…",
+  codexSlotsCollapse: "收起已保存的 Codex 账号",
+  codexSlotsExpand: "展开已保存的 Codex 账号",
 };

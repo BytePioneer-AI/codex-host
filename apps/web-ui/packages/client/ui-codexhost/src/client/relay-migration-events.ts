@@ -4,7 +4,7 @@ import type {
   RelayV2ReadyEvent,
   WebAccessState,
 } from "@codexhost/shared-contracts";
-import { buildRelayV2AccessLink } from "./relay-v2-link.ts";
+import { buildRelayV2AccessLink, parseRelayV2AccessLink } from "./relay-v2-link.ts";
 
 export interface RelayV2ReadyNotification extends RelayV2ReadyEvent {
   v2Link?: string | undefined;
@@ -114,7 +114,7 @@ export function resolveRelayV2JumpTarget(
 
   const pushed = ctx.pushedV2Ready;
   if (pushed) {
-    if (pushed.v2Link && pushed.v2Link.includes("#v=2&") && pushed.v2Link.includes("key=")) {
+    if (pushed.v2Link && parseRelayV2AccessLink(pushed.v2Link)?.key) {
       return { v2Link: pushed.v2Link, hostId: pushed.hostId };
     }
     if (ctx.secret) {

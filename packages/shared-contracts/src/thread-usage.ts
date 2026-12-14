@@ -64,6 +64,65 @@ export const usageMeasurementsSchema = z
   .strict();
 export type UsageMeasurementsSnapshot = z.infer<typeof usageMeasurementsSchema>;
 
+/** Persisted read-only usage summary for cold inspection and reconnect continuity. */
+export const persistedThreadUsageValuesSchema = z
+  .object({
+    inputTokens: nonNegativeSafeIntegerSchema.optional(),
+    cachedInputTokens: nonNegativeSafeIntegerSchema.optional(),
+    cacheWriteInputTokens: nonNegativeSafeIntegerSchema.optional(),
+    outputTokens: nonNegativeSafeIntegerSchema.optional(),
+    reasoningOutputTokens: nonNegativeSafeIntegerSchema.optional(),
+    totalTokens: nonNegativeSafeIntegerSchema.optional(),
+    totalCostUsd: finiteNonNegativeNumberSchema.optional(),
+    totalCredits: finiteNonNegativeNumberSchema.optional(),
+    contextUsagePercent: finiteNonNegativeNumberSchema.optional(),
+    cacheHitRatePercent: cacheHitRatePercentSchema.optional(),
+    contextWindowTokens: nonNegativeSafeIntegerSchema.optional(),
+    contextUsedTokens: nonNegativeSafeIntegerSchema.optional(),
+    sessionCacheHitRatePercent: cacheHitRatePercentSchema.optional(),
+    costSource: z.enum(["publicPrice", "native"]).optional(),
+    unpricedModels: z.array(z.string().min(1)).min(1).optional(),
+  })
+  .superRefine((usage, context) => {
+    if (Object.keys(usage).length === 0) {
+      context.addIssue({
+        code: "custom",
+        message: "Persisted Thread Usage must contain a reliable field",
+      });
+    }
+    const hasContextUsed = usage.contextUsedTokens !== undefined;
+    const hasContextWindow = usage.contextWindowTokens !== undefined;
+    if (hasContextUsed !== hasContextWindow) {
+      context.addIssue({
+        code: "custom",
+        message: "Persisted Thread Usage context fields must be provided together",
+        path: [hasContextUsed ? "contextWindowTokens" : "contextUsedTokens"],
+      });
+    }
+    if (usage.contextWindowTokens === 0) {
+      context.addIssue({
+        code: "custom",
+        message: "Persisted Thread Usage contextWindowTokens must be greater than zero",
+        path: ["contextWindowTokens"],
+      });
+    }
+    if (usage.costSource !== undefined && usage.totalCostUsd === undefined) {
+      context.addIssue({
+        code: "custom",
+        message: "Persisted Thread Usage costSource must be provided with totalCostUsd",
+        path: ["costSource"],
+      });
+    }
+    if (usage.unpricedModels !== undefined && usage.costSource !== "publicPrice") {
+      context.addIssue({
+        code: "custom",
+        message: "Persisted Thread Usage unpricedModels must be provided with a publicPrice cost",
+        path: ["unpricedModels"],
+      });
+    }
+  });
+export type PersistedThreadUsageValues = z.infer<typeof persistedThreadUsageValuesSchema>;
+
 const indicatorTextSchema = (maximum: number) =>
   harnessLocalizedTextSchema.refine((entries) =>
     Object.values(entries).every((text) => text.length <= maximum),
@@ -178,6 +237,7 @@ export type ThreadUsageSnapshot = z.infer<typeof threadUsageSnapshotSchema>;
 const usagePercentSchema = z.number().finite().min(0).max(100);
 
 export const accountCreditsPeriodSchema = z.enum([
+  "daily",
   "weekly",
   "monthly",
   "five_hour",

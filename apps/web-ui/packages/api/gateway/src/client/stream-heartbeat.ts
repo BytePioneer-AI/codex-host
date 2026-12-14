@@ -44,6 +44,10 @@ export interface StreamHeartbeatOptions {
 export interface StreamProbeOptions {
   /** Duration the page was hidden or suspended before this probe, in ms. */
   readonly hiddenMs?: number;
+  /** Skip racing a parallel standby socket (e.g. when multiplexed over a shared outer tunnel). */
+  readonly disableStandby?: boolean;
+  /** Minimum foreground restore probe deadline in ms when no explicit override is set. */
+  readonly minRestoreTimeoutMs?: number;
 }
 
 export class StreamHeartbeat {
@@ -147,10 +151,14 @@ export class StreamHeartbeat {
     const hiddenMs = options?.hiddenMs !== undefined ? options.hiddenMs : this.lastHiddenMs;
     this.lastHiddenMs = 0;
     this.restoreStartedAt = Date.now();
-    const restoreBudget = this.getRestoreTimeoutMs();
+    const baseBudget = this.getRestoreTimeoutMs();
+    const restoreBudget =
+      this.explicitRestoreTimeout !== undefined
+        ? baseBudget
+        : Math.max(baseBudget, options?.minRestoreTimeoutMs ?? 0);
     if (!this.sendProbe(restoreBudget)) return;
     this.clearStandbyTimer();
-    if (this.onStandbyNeeded === undefined) return;
+    if (options?.disableStandby || this.onStandbyNeeded === undefined) return;
     if (hiddenMs > FOREGROUND_IMMEDIATE_STANDBY_HIDDEN_MS) {
       this.onStandbyNeeded();
       return;

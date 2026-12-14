@@ -662,33 +662,37 @@ describe("Renderer draft Agent controller", () => {
     expect(agents.get(composer).agent).toBe("pi");
   });
 
-  it("rejects concurrent switching for the same logical Composer", async () => {
-    const composer = {};
-    const agents = controller();
-    let releaseClear: (() => void) | undefined;
-    const first = agents.switchAgent(composer, "pi", {
-      applyAgent: () => true,
-      clearPrewarm: () =>
-        new Promise<void>((resolve) => {
-          releaseClear = resolve;
-        }),
-    });
+  it.each(["pi", "codex"])(
+    "rejects concurrent switching while settling %s on the same Composer",
+    async (agent) => {
+      const composer = {};
+      const agents = controller();
+      let releaseClear: (() => void) | undefined;
+      const first = agents.switchAgent(composer, agent, {
+        reconfigure: agent === "codex",
+        applyAgent: () => true,
+        clearPrewarm: () =>
+          new Promise<void>((resolve) => {
+            releaseClear = resolve;
+          }),
+      });
 
-    expect(agents.isSwitching(composer)).toBe(true);
-    const secondOperations = {
-      applyAgent: () => {
-        throw new Error("overlapping selection must not apply a draft writer");
-      },
-      clearPrewarm: async () => undefined,
-    };
-    await expect(agents.switchAgent(composer, "claude-code", secondOperations)).resolves.toBe(
-      false,
-    );
-    releaseClear?.();
-    await first;
-    expect(agents.isSwitching(composer)).toBe(false);
-    expect(agents.get(composer).agent).toBe("pi");
-  });
+      expect(agents.isSwitching(composer)).toBe(true);
+      const secondOperations = {
+        applyAgent: () => {
+          throw new Error("overlapping selection must not apply a draft writer");
+        },
+        clearPrewarm: async () => undefined,
+      };
+      await expect(agents.switchAgent(composer, "claude-code", secondOperations)).resolves.toBe(
+        false,
+      );
+      releaseClear?.();
+      await first;
+      expect(agents.isSwitching(composer)).toBe(false);
+      expect(agents.get(composer).agent).toBe(agent);
+    },
+  );
 
   it("restores the prior Agent when prewarm clearing fails", async () => {
     const composer = {};

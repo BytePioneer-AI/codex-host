@@ -385,7 +385,19 @@ export function createWebExtensionApi(
   });
 
   const mounts = new Set<HTMLElement>();
-  const marked = new Map<Element, Map<string, string | null>>();
+  const marked = new WeakMap<
+    Element,
+    { readonly attrs: Map<string, string | null>; readonly ref?: WeakRef<Element> }
+  >();
+  const markedRefs = new Set<WeakRef<Element>>();
+  const fallbackMarked = new Set<Element>();
+  const markedRegistry =
+    typeof FinalizationRegistry === "function"
+      ? new FinalizationRegistry<WeakRef<Element>>((ref) => {
+          markedRefs.delete(ref);
+        })
+      : undefined;
+  let markInsertionsSinceSweep = 0;
   const storageListeners = new Set<(values: JsonObject) => void>();
   const sessionListeners = new Set<(session: WebExtensionActiveSession | null) => void>();
   const trackedDisposers = new Set<WebExtensionDispose>();
@@ -411,17 +423,33 @@ export function createWebExtensionApi(
   };
 
   const removeMark = (target: Element, attr: string): void => {
-    const names = marked.get(target);
-    if (!names?.has(attr)) return;
-    const previous = names.get(attr) ?? null;
+    const record = marked.get(target);
+    if (!record?.attrs.has(attr)) return;
+    const previous = record.attrs.get(attr) ?? null;
     if (previous === null) target.removeAttribute(attr);
     else target.setAttribute(attr, previous);
-    names.delete(attr);
-    if (names.size === 0) marked.delete(target);
+    record.attrs.delete(attr);
+    if (record.attrs.size === 0) {
+      marked.delete(target);
+      if (record.ref !== undefined) {
+        markedRefs.delete(record.ref);
+        markedRegistry?.unregister(record.ref);
+      } else {
+        fallbackMarked.delete(target);
+      }
+    }
     const owners = markerOwners.get(target);
     if (owners?.get(attr) === id) {
       owners.delete(attr);
       if (owners.size === 0) markerOwners.delete(target);
+    }
+  };
+
+  const sweepCollectedMarkedRefs = (): void => {
+    for (const ref of markedRefs) {
+      if (ref.deref() === undefined) {
+        markedRefs.delete(ref);
+      }
     }
   };
 
@@ -570,14 +598,32 @@ export function createWebExtensionApi(
         if (owner !== undefined && owner !== id) {
           throw new Error(`Web extension marker "${attr}" is already owned by "${owner}"`);
         }
-        const names = marked.get(target) ?? new Map<string, string | null>();
-        if (!names.has(attr)) {
-          names.set(attr, target.getAttribute(attr));
+        let record = marked.get(target);
+        if (record === undefined) {
+          const ref = typeof WeakRef === "function" ? new WeakRef(target) : undefined;
+          record = {
+            attrs: new Map<string, string | null>(),
+            ...(ref === undefined ? {} : { ref }),
+          };
+          marked.set(target, record);
+          if (ref !== undefined) {
+            markedRefs.add(ref);
+            markedRegistry?.register(target, ref, ref);
+            markInsertionsSinceSweep += 1;
+            if (markInsertionsSinceSweep >= 64) {
+              markInsertionsSinceSweep = 0;
+              sweepCollectedMarkedRefs();
+            }
+          } else {
+            fallbackMarked.add(target);
+          }
+        }
+        if (!record.attrs.has(attr)) {
+          record.attrs.set(attr, target.getAttribute(attr));
         }
         target.setAttribute(attr, "");
         owners.set(attr, id);
         markerOwners.set(target, owners);
-        marked.set(target, names);
       },
       unmark(target: Element, name: string): void {
         controller.signal.throwIfAborted();
@@ -833,13 +879,28 @@ export function createWebExtensionApi(
     }
     mounts.clear();
 
-    // Restore all marked attributes.
-    for (const [target, names] of [...marked.entries()]) {
-      for (const attr of [...names.keys()]) {
+    // Restore all marked attributes on surviving elements without pinning detached DOM trees.
+    for (const ref of [...markedRefs]) {
+      markedRefs.delete(ref);
+      markedRegistry?.unregister(ref);
+      const target = ref.deref();
+      if (target === undefined) continue;
+      const record = marked.get(target);
+      if (record === undefined) continue;
+      for (const attr of [...record.attrs.keys()]) {
         removeMark(target, attr);
       }
     }
-    marked.clear();
+    for (const target of [...fallbackMarked]) {
+      fallbackMarked.delete(target);
+      const record = marked.get(target);
+      if (record === undefined) continue;
+      for (const attr of [...record.attrs.keys()]) {
+        removeMark(target, attr);
+      }
+    }
+    markedRefs.clear();
+    fallbackMarked.clear();
   };
 
   return {

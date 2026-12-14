@@ -83,6 +83,15 @@ describe("Cursor child history", () => {
         for (const event of tasks) live.update(event);
         live.finish({ status: "succeeded" });
         const expected = live.snapshot(parent.nativeSessionId, handle);
+        expect(
+          await adapter.subagents.readSnapshot({
+            parent,
+            nativeSubagentId: handle,
+            cwd: process.cwd(),
+            availableOnly: true,
+          }),
+        ).toMatchObject({ ok: false, error: { code: "unsupported" } });
+        expect(CursorTransport.prototype.open).not.toHaveBeenCalled();
         const restored = await adapter.subagents.readSnapshot({
           parent,
           nativeSubagentId: handle,

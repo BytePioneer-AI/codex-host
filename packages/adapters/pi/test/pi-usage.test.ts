@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { parsePiSessionUsage, piUsageHistory, piUsageRecord } from "../src/pi-usage.js";
+import type { PiSessionHistory } from "../src/pi-history.js";
+import {
+  latestPiCacheHitRatePercent,
+  parsePiSessionUsage,
+  piUsageHistory,
+  piUsageRecord,
+} from "../src/pi-usage.js";
 
 const assistant = {
   role: "assistant",
@@ -70,6 +76,43 @@ describe("Pi usage records", () => {
     expect(piUsageRecord({ ...assistant, usage: { input: -1, output: 1 } })).toEqual({
       kind: "missing",
     });
+  });
+
+  it("keeps the last completed cache hit rate across aborted and unusable history entries", () => {
+    const history: PiSessionHistory = {
+      leafId: "aborted",
+      entries: [
+        { type: "session", id: "s", parentId: null },
+        { type: "message", id: "u", parentId: "s", message: { role: "user", content: "x" } },
+        {
+          type: "message",
+          id: "completed",
+          parentId: "u",
+          message: { ...assistant, responseId: "resp-completed" },
+        },
+        {
+          type: "message",
+          id: "aborted",
+          parentId: "completed",
+          message: {
+            ...assistant,
+            responseId: "resp-aborted",
+            stopReason: "aborted",
+            usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+          },
+        },
+      ],
+    };
+    expect(latestPiCacheHitRatePercent(history)).toBeCloseTo((900 / 1_050) * 100, 10);
+
+    history.entries.push({
+      type: "message",
+      id: "missing",
+      parentId: "aborted",
+      message: { role: "assistant", content: "no usage" },
+    });
+    history.leafId = "missing";
+    expect(latestPiCacheHitRatePercent(history)).toBeCloseTo((900 / 1_050) * 100, 10);
   });
 
   it("replays every branch of native history as historical requests", () => {

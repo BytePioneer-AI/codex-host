@@ -92,6 +92,8 @@
 /* Only docked Grid items and the split owner bar slide. Their common ancestor remains untransformed,
    unclipped and without a stacking context, so fixed floating children escape. */
 .panel :global([data-dockkit-host="dock"]),
+.panel :global([data-dockkit-pane-header]),
+.panel :global([data-dockkit-pane-frame]),
 .panel :global([data-dockkit-empty]),
 .panel :global([data-dockkit-divider]) {
   transform: translateX(var(--dsh-sidebar-width));
@@ -102,6 +104,8 @@
 }
 
 .panel[data-sidebar-right-open] :global([data-dockkit-host="dock"]),
+.panel[data-sidebar-right-open] :global([data-dockkit-pane-header]),
+.panel[data-sidebar-right-open] :global([data-dockkit-pane-frame]),
 .panel[data-sidebar-right-open] :global([data-dockkit-empty]),
 .panel[data-sidebar-right-open] :global([data-dockkit-divider]) {
   transform: none;
@@ -110,7 +114,19 @@
 }
 
 /* Floating Inspector sheet styling (single-pane & split-pane) on desktop. */
-.panel[data-sidebar-right-panel="push"] :global([data-dockkit-host="dock"]),
+.panel[data-sidebar-right-panel="push"] :global([data-dockkit-pane-header]) {
+  border-radius: var(--dsh-inspector-radius) var(--dsh-inspector-radius) 0 0;
+  corner-shape: round;
+  overflow: hidden;
+}
+
+.panel[data-sidebar-right-panel="push"] :global([data-dockkit-host="dock"]) {
+  border-radius: 0 0 var(--dsh-inspector-radius) var(--dsh-inspector-radius);
+  corner-shape: round;
+  overflow: hidden;
+}
+
+.panel[data-sidebar-right-panel="push"] :global([data-dockkit-pane-frame]),
 .panel[data-sidebar-right-panel="push"] :global([data-dockkit-empty]) {
   position: relative;
   border-radius: var(--dsh-inspector-radius);
@@ -119,7 +135,7 @@
   box-shadow: var(--dsh-inspector-shadow);
 }
 
-.panel[data-sidebar-right-panel="push"] :global([data-dockkit-host="dock"])::after,
+.panel[data-sidebar-right-panel="push"] :global([data-dockkit-pane-frame])::after,
 .panel[data-sidebar-right-panel="push"] :global([data-dockkit-empty])::after {
   content: "";
   position: absolute;
@@ -133,7 +149,7 @@
 }
 
 @media (min-resolution: 2dppx) {
-  .panel[data-sidebar-right-panel="push"] :global([data-dockkit-host="dock"])::after,
+  .panel[data-sidebar-right-panel="push"] :global([data-dockkit-pane-frame])::after,
   .panel[data-sidebar-right-panel="push"] :global([data-dockkit-empty])::after {
     border: none;
     box-shadow:
@@ -144,6 +160,8 @@
 
 /* Suppress dockkit's flat left seam when wrapped in the floating Inspector card. */
 .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-pane-header][data-dockkit-column="0"]),
+.panel[data-sidebar-right-panel="push"]
   :global([data-dockkit-host="dock"][data-dockkit-column="0"])
   > :global([data-dockkit-pane]) {
   border-left: none;
@@ -152,13 +170,37 @@
 /* Split docked Inspector: keep outer corners rounded while both halves meet cleanly. */
 .panel[data-sidebar-right-panel="push"]
   :global([data-dockkit-split])
+  :global([data-dockkit-pane-header][data-dockkit-column="0"]) {
+  border-radius: var(--dsh-inspector-radius) 0 0 0;
+}
+
+.panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-split])
   :global([data-dockkit-host="dock"][data-dockkit-column="0"]) {
+  border-radius: 0 0 0 var(--dsh-inspector-radius);
+}
+
+.panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-split])
+  :global([data-dockkit-pane-frame][data-dockkit-column="0"]) {
   border-radius: var(--dsh-inspector-radius) 0 0 var(--dsh-inspector-radius);
 }
 
 .panel[data-sidebar-right-panel="push"]
   :global([data-dockkit-split])
+  :global([data-dockkit-pane-header][data-dockkit-column="1"]) {
+  border-radius: 0 var(--dsh-inspector-radius) 0 0;
+}
+
+.panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-split])
   :global([data-dockkit-host="dock"][data-dockkit-column="1"]) {
+  border-radius: 0 0 var(--dsh-inspector-radius) 0;
+}
+
+.panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-split])
+  :global([data-dockkit-pane-frame][data-dockkit-column="1"]) {
   border-radius: 0 var(--dsh-inspector-radius) var(--dsh-inspector-radius) 0;
 }
 
@@ -166,12 +208,26 @@
 :global([data-sidebar-zero])
   .panel[data-sidebar-right-panel="push"]
   :global([data-dockkit-host="dock"]),
+:global([data-sidebar-zero])
+  .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-pane-header]),
+:global([data-sidebar-zero])
+  .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-pane-frame]),
 :global([data-sidebar-zero]) .panel[data-sidebar-right-panel="push"] :global([data-dockkit-empty]),
 :global([data-phone]) .panel[data-sidebar-right-panel="push"] :global([data-dockkit-host="dock"]),
+:global([data-phone]) .panel[data-sidebar-right-panel="push"] :global([data-dockkit-pane-header]),
+:global([data-phone]) .panel[data-sidebar-right-panel="push"] :global([data-dockkit-pane-frame]),
 :global([data-phone]) .panel[data-sidebar-right-panel="push"] :global([data-dockkit-empty]),
 :global(body[data-codexhost-wallpaper])
   .panel[data-sidebar-right-panel="push"]
   :global([data-dockkit-host="dock"]),
+:global(body[data-codexhost-wallpaper])
+  .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-pane-header]),
+:global(body[data-codexhost-wallpaper])
+  .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-pane-frame]),
 :global(body[data-codexhost-wallpaper])
   .panel[data-sidebar-right-panel="push"]
   :global([data-dockkit-empty]) {
@@ -181,17 +237,17 @@
 
 :global([data-sidebar-zero])
   .panel[data-sidebar-right-panel="push"]
-  :global([data-dockkit-host="dock"])::after,
+  :global([data-dockkit-pane-frame])::after,
 :global([data-sidebar-zero])
   .panel[data-sidebar-right-panel="push"]
   :global([data-dockkit-empty])::after,
 :global([data-phone])
   .panel[data-sidebar-right-panel="push"]
-  :global([data-dockkit-host="dock"])::after,
+  :global([data-dockkit-pane-frame])::after,
 :global([data-phone]) .panel[data-sidebar-right-panel="push"] :global([data-dockkit-empty])::after,
 :global(body[data-codexhost-wallpaper])
   .panel[data-sidebar-right-panel="push"]
-  :global([data-dockkit-host="dock"])::after,
+  :global([data-dockkit-pane-frame])::after,
 :global(body[data-codexhost-wallpaper])
   .panel[data-sidebar-right-panel="push"]
   :global([data-dockkit-empty])::after {
@@ -200,8 +256,14 @@
 
 :global([data-sidebar-zero])
   .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-pane-header][data-dockkit-column="0"]),
+:global([data-sidebar-zero])
+  .panel[data-sidebar-right-panel="push"]
   :global([data-dockkit-host="dock"][data-dockkit-column="0"])
   > :global([data-dockkit-pane]),
+:global(body[data-codexhost-wallpaper])
+  .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-pane-header][data-dockkit-column="0"]),
 :global(body[data-codexhost-wallpaper])
   .panel[data-sidebar-right-panel="push"]
   :global([data-dockkit-host="dock"][data-dockkit-column="0"])
@@ -213,6 +275,8 @@
    Only panel entry gets a starting style; tab switches in an open panel stay instant. */
 @starting-style {
   .panel[data-sidebar-right-opening] :global([data-dockkit-host="dock"]),
+  .panel[data-sidebar-right-opening] :global([data-dockkit-pane-header]),
+  .panel[data-sidebar-right-opening] :global([data-dockkit-pane-frame]),
   .panel[data-sidebar-right-opening] :global([data-dockkit-empty]),
   .panel[data-sidebar-right-opening] :global([data-dockkit-divider]) {
     transform: translateX(var(--dsh-sidebar-width));
@@ -222,6 +286,8 @@
 /* Phone tracking and settling share one live offset. Never move or clip the
    common panel root: fixed floating hosts must keep their viewport geometry. */
 .panel[data-sidebar-right-phone-motion] :global([data-dockkit-host="dock"]),
+.panel[data-sidebar-right-phone-motion] :global([data-dockkit-pane-header]),
+.panel[data-sidebar-right-phone-motion] :global([data-dockkit-pane-frame]),
 .panel[data-sidebar-right-phone-motion] :global([data-dockkit-empty]),
 .panel[data-sidebar-right-phone-motion] :global([data-dockkit-divider]) {
   visibility: var(--dsh-rightbar-phone-visibility);
@@ -231,6 +297,7 @@
 
 /* Collapsed content stays inert; its moving dock background can still be grabbed. */
 .panel[data-sidebar-right-phone-motion] :global([data-dockkit-host="dock"]),
+.panel[data-sidebar-right-phone-motion] :global([data-dockkit-pane-header]),
 .panel[data-sidebar-right-phone-motion] :global([data-dockkit-empty]) {
   pointer-events: auto;
 }
@@ -252,7 +319,10 @@
 
 :global([data-windows-titlebar])
   .panel[data-sidebar-right-panel="fullscreen"]
-  :global([data-dockkit-column="0"][data-dockkit-pane]) {
+  :global([data-dockkit-column="0"][data-dockkit-pane-header]),
+:global([data-windows-titlebar])
+  .panel[data-sidebar-right-panel="fullscreen"]
+  :global([data-dockkit-column="0"][data-dockkit-empty]) {
   border-radius: var(--dsh-windows-content-radius) 0 0 0;
   corner-shape: round;
 }
@@ -263,7 +333,10 @@
    the second Grid column sits clear of the lights and uses the ordinary inset. */
 :global([data-platform="darwin"])
   .panel[data-sidebar-right-panel="fullscreen"]
-  :global([data-dockkit-host="dock"][data-dockkit-column="0"]) {
+  :global([data-dockkit-pane-header][data-dockkit-column="0"]),
+:global([data-platform="darwin"])
+  .panel[data-sidebar-right-panel="fullscreen"]
+  :global([data-dockkit-empty][data-dockkit-column="0"]) {
   /* Lights end near x 68; 88 leaves the same 20px of air the conversation
      header's leading controls keep after them (ui-sidebar HeaderLeadingControls). */
   --dsh-dockkit-strip-inline-start: calc(var(--dsh-mac-lights-end, 68px) + 20px);
@@ -271,7 +344,10 @@
 
 :global([data-platform="darwin"])
   .panel[data-sidebar-right-panel="fullscreen"]
-  :global([data-dockkit-host="dock"][data-dockkit-column="1"]) {
+  :global([data-dockkit-pane-header][data-dockkit-column="1"]),
+:global([data-platform="darwin"])
+  .panel[data-sidebar-right-panel="fullscreen"]
+  :global([data-dockkit-empty][data-dockkit-column="1"]) {
   --dsh-dockkit-strip-inline-start: 10px;
 }
 
@@ -279,20 +355,24 @@
    preload); the first pane's strip keeps only the ordinary inset. */
 :global([data-platform="darwin"][data-fullscreen])
   .panel[data-sidebar-right-panel="fullscreen"]
-  :global([data-dockkit-host="dock"][data-dockkit-column="0"]) {
+  :global([data-dockkit-pane-header][data-dockkit-column="0"]),
+:global([data-platform="darwin"][data-fullscreen])
+  .panel[data-sidebar-right-panel="fullscreen"]
+  :global([data-dockkit-empty][data-dockkit-column="0"]) {
   --dsh-dockkit-strip-inline-start: 10px;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .panel :global([data-dockkit-host="dock"]),
+  .panel :global([data-dockkit-pane-header]),
+  .panel :global([data-dockkit-pane-frame]),
   .panel :global([data-dockkit-empty]),
   .panel :global([data-dockkit-divider]),
   .panel[data-sidebar-right-open] :global([data-dockkit-host="dock"]),
+  .panel[data-sidebar-right-open] :global([data-dockkit-pane-header]),
+  .panel[data-sidebar-right-open] :global([data-dockkit-pane-frame]),
   .panel[data-sidebar-right-open] :global([data-dockkit-empty]),
   .panel[data-sidebar-right-open] :global([data-dockkit-divider]),
-  .panel :global([data-dockkit-strip-tabs])::before,
-  .panel :global([data-dockkit-tab]),
-  .panel :global([data-dockkit-tab-close]),
   .iconButton,
   .tabBody {
     transition: none;
@@ -306,83 +386,13 @@
   container-type: inline-size;
 }
 
-/* Sliding active-tab indicator inside dockkit's chip strip. */
-.panel :global([data-dockkit-strip-tabs]) {
-  position: relative;
-  isolation: isolate;
-}
-
-.panel :global([data-dockkit-strip-tabs])::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 0;
-  z-index: 0;
-  height: 28px;
-  width: var(--dsh-tab-w, 0px);
-  border-radius: var(--dsw-radius-sm);
-  corner-shape: round;
+.panel :global([data-dockkit-tab][aria-selected="true"]:not([data-dockkit-tab-quiet])) {
+  color: var(--dsw-alias-label-primary);
   background: var(--dsh-tab-pill-bg);
   box-shadow: var(--dsh-tab-pill-shadow);
-  opacity: 0;
-  transform: translate3d(var(--dsh-tab-x, 0px), 0, 0);
-  pointer-events: none;
 }
 
-.panel :global([data-dockkit-strip-tabs][data-dsh-tab-indicator])::before {
-  opacity: 1;
-}
-
-.panel :global([data-dockkit-strip-tabs][data-dsh-tab-indicator="slide"])::before {
-  transition:
-    transform 240ms var(--dsh-rightbar-ease),
-    width 240ms var(--dsh-rightbar-ease),
-    opacity 140ms ease;
-}
-
-.panel :global([data-dockkit-strip-tabs][data-dsh-tab-indicator="snap"])::before,
-.panel :global([data-dockkit-strip-tabs][data-dsh-tab-indicator="ready"])::before {
-  transition: none;
-}
-
-.panel :global([data-dockkit-tab]) {
-  z-index: 1;
-  transition:
-    color 150ms ease,
-    background-color 150ms ease;
-}
-
-.panel :global([data-dockkit-tab][aria-selected="true"]) {
-  font-weight: 500;
-  color: var(--dsw-alias-label-primary);
-}
-
-.panel
-  :global([data-dockkit-strip-tabs][data-dsh-tab-indicator])
-  :global([data-dockkit-tab][aria-selected="true"]:not([data-dockkit-tab-quiet])) {
-  background: transparent;
-}
-
-.panel :global([data-dockkit-tab-close]) {
-  transform: scale(0.86);
-  transition:
-    opacity 140ms ease,
-    transform 160ms var(--dsh-rightbar-ease),
-    color 140ms ease,
-    background-color 140ms ease;
-}
-
-.panel :global([data-dockkit-tab][aria-selected="true"]) :global([data-dockkit-tab-close]),
-.panel :global([data-dockkit-tab]:focus-within) :global([data-dockkit-tab-close]) {
-  transform: scale(1);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .panel :global([data-dockkit-tab]:hover) :global([data-dockkit-tab-close]) {
-    transform: scale(1);
-  }
-}
-
+.panel :global([data-dockkit-overflow-button]),
 .panel :global([data-dockkit-add-tab]),
 .panel :global([data-dockkit-split-button]) {
   transition:
@@ -391,6 +401,7 @@
     transform 120ms var(--dsh-rightbar-ease);
 }
 
+.panel :global([data-dockkit-overflow-button]:active),
 .panel :global([data-dockkit-add-tab]:active),
 .panel :global([data-dockkit-split-button]:active:not(:disabled)) {
   transform: scale(0.93);
@@ -514,7 +525,7 @@
 
 /* Narrow-viewport split overlay: float over the right edge with soft depth instead of collapsing splits. */
 .panel[data-sidebar-right-overlay="true"]
-  :global([data-dockkit-host="dock"][data-dockkit-column="0"]),
+  :global([data-dockkit-pane-frame][data-dockkit-column="0"]),
 .panel[data-sidebar-right-overlay="true"] :global([data-dockkit-empty]) {
   box-shadow:
     -12px 6px 32px -8px rgb(15 17 21 / 0.18),
@@ -523,7 +534,7 @@
 
 :global(body[data-ds-dark-theme])
   .panel[data-sidebar-right-overlay="true"]
-  :global([data-dockkit-host="dock"][data-dockkit-column="0"]),
+  :global([data-dockkit-pane-frame][data-dockkit-column="0"]),
 :global(body[data-ds-dark-theme])
   .panel[data-sidebar-right-overlay="true"]
   :global([data-dockkit-empty]) {

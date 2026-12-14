@@ -20,6 +20,10 @@ export interface WebPluginRuntimeOptions {
   builtins: readonly ClientSource[];
   address(): { host: string; port: number };
   reserved?: readonly { kind: "exact" | "prefix"; path: string }[];
+  /** Enable 500ms fs.statSync bundle polling for development HMR (default true; production passes false). */
+  watchBundles?: boolean;
+  /** Serve built-in bundles from disk with a bounded cache instead of pinning all Buffers in heap. */
+  diskBackedBuiltins?: boolean;
 }
 export interface WebPluginResult {
   loadedIds: string[];

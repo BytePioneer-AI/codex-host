@@ -142,6 +142,7 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       getLocale: () => "en-US",
       getWorkspaceRoots: () => [],
       openThread: async () => {},
+      openRoleDraft: async () => {},
     });
     try {
       vi.useFakeTimers();
@@ -276,6 +277,7 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       getLocale: () => "en-US",
       getWorkspaceRoots: () => [],
       openThread: async () => {},
+      openRoleDraft: async () => {},
     });
     try {
       // Attempt 1: listHarnessPlugins fails -> only Codex is returned and result is NOT cached.
@@ -389,13 +391,14 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
 
     const onBeforeOpen = vi.fn();
     const openThread = vi.fn(async () => undefined);
-    const startRoleThread = vi.fn(async () => ({ threadId: "thread-role-99" }));
+    const openRoleDraft = vi.fn<
+      Parameters<typeof installDesktopSurfacesLifecycle>[1]["openRoleDraft"]
+    >(async () => undefined);
     const sendDesktopSurfaceRequest = vi.fn(async () => ({ rooms: [] }));
     const lifecycle = installDesktopSurfacesLifecycle(window, {
       getClient: () =>
         ({
           sendDesktopSurfaceRequest,
-          startRoleThread,
           subscribeGroupsChanged: () => () => {},
           listHarnessPlugins: async () => ({ plugins: [] }),
         }) as unknown as ReturnType<
@@ -404,6 +407,7 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       getLocale: () => "zh-CN",
       getWorkspaceRoots: () => ["/repo/a"],
       openThread,
+      openRoleDraft,
       onBeforeOpen,
     });
 
@@ -470,11 +474,46 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
     );
     expect(Number(modalHost?.style.zIndex)).toBeGreaterThan(60);
 
-    // Starting a Role thread calls client.startRoleThread, closes the surface, and opens the new Thread.
-    await lifecycle.startRoleThread("reviewer");
-    expect(startRoleThread).toHaveBeenCalledWith({ roleSlug: "reviewer", cwd: "/repo/a" });
-    expect(openThread).toHaveBeenCalledWith("thread-role-99", expect.any(AbortSignal));
+    const reviewer = {
+      slug: "reviewer",
+      name: "Reviewer",
+      harnessId: "codex",
+      avatar: "builtin:reviewer-otter",
+      accentColor: "sage",
+      instructions: "Review this change.",
+      description: "",
+      updatedAt: "2026-12-10T00:00:00.000Z",
+    } as const satisfies Parameters<typeof lifecycle.openRoleDraft>[0];
+    await capturedAdapter!.openRoleDraft(reviewer);
+    expect(openRoleDraft).toHaveBeenCalledWith(reviewer, expect.any(AbortSignal));
+    expect(openThread).not.toHaveBeenCalled();
     expect(lifecycle.activeKind).toBeNull();
+
+    const externalRole = { ...reviewer, harnessId: "antigravity" };
+    await lifecycle.openRoleDraft(externalRole);
+    expect(openRoleDraft).toHaveBeenLastCalledWith(externalRole, expect.any(AbortSignal));
+    expect(openThread).not.toHaveBeenCalled();
+    expect(lifecycle.activeKind).toBeNull();
+    const finishing = Promise.withResolvers<void>();
+    openRoleDraft.mockImplementationOnce(async (_role, signal) => {
+      await finishing.promise;
+      signal.throwIfAborted();
+    });
+    const canceled = expect(lifecycle.openRoleDraft(reviewer)).rejects.toMatchObject({
+      name: "AbortError",
+    });
+    const latest = lifecycle.openRoleDraft(externalRole);
+    expect(openRoleDraft).toHaveBeenLastCalledWith(
+      reviewer,
+      expect.objectContaining({ aborted: true }),
+    );
+    finishing.resolve();
+    await canceled;
+    await latest;
+    expect(openRoleDraft).toHaveBeenLastCalledWith(
+      externalRole,
+      expect.objectContaining({ aborted: false }),
+    );
 
     // Jumping to a native member thread shows the return banner, and clicking it reopens the room.
     capturedAdapter!.onOpenGroup?.("room-9");
@@ -557,6 +596,7 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       getLocale: () => "en-US",
       getWorkspaceRoots: () => [],
       openThread: vi.fn(async () => undefined),
+      openRoleDraft: async () => {},
     });
 
     const received: Array<{ roomId?: string }> = [];
@@ -655,6 +695,7 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       getLocale: () => "en-US",
       getWorkspaceRoots: () => [],
       openThread: async () => {},
+      openRoleDraft: async () => {},
     });
     try {
       lifecycle.syncLocalHostClient();
@@ -772,6 +813,7 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       getLocale: () => "zh-CN",
       getWorkspaceRoots: () => [],
       openThread: async () => {},
+      openRoleDraft: async () => {},
     });
 
     try {
@@ -1100,6 +1142,150 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       expect(rolesTrigger?.getAttribute("data-codexhost-mount-surface")).toBe("sidebar-nav-list");
       expect(roleButton.querySelector("span")?.textContent).toBe("角色");
       expect(rolesTrigger?.querySelector('[role="tooltip"]')).toBeNull();
+    } finally {
+      lifecycle.dispose();
+    }
+  });
+
+  it("mounts Roles as a direct child row of [data-sidebar-nav-list] when native items are wrapped in horizontal .sidebar-item rows, deduplicates stale triggers, and recovers after DOM moves", () => {
+    document.body.innerHTML = "";
+    const aside = document.createElement("aside");
+    aside.setAttribute("data-app-shell-left-panel-appearance", "default");
+    aside.getBoundingClientRect = () => rect(0, 0, 290, 900);
+
+    const navRoot = document.createElement("div");
+    navRoot.setAttribute("data-sidebar-navigation-root", "true");
+    navRoot.getBoundingClientRect = () => rect(0, 0, 290, 900);
+
+    const nav = document.createElement("nav");
+    nav.setAttribute("role", "navigation");
+    nav.getBoundingClientRect = () => rect(0, 0, 290, 820);
+
+    const sidebarScroll = document.createElement("div");
+    sidebarScroll.setAttribute("data-app-action-sidebar-scroll", "");
+    sidebarScroll.getBoundingClientRect = () => rect(0, 120, 290, 700);
+
+    const navList = document.createElement("div");
+    navList.setAttribute("data-sidebar-nav-list", "");
+    navList.className = "flex flex-col";
+
+    const createWrappedItem = (destination: string, label: string) => {
+      const row = document.createElement("div");
+      row.className = "sidebar-item overflow-hidden flex w-full";
+      const button = document.createElement("button");
+      button.type = "button";
+      button.setAttribute("data-sidebar-destination", destination);
+      button.textContent = label;
+      const quickAction = document.createElement("div");
+      quickAction.className = "quick-action";
+      const quickBtn = document.createElement("button");
+      quickBtn.type = "button";
+      quickBtn.textContent = "+";
+      quickAction.append(quickBtn);
+      row.append(button, quickAction);
+      return { row, button, quickAction };
+    };
+
+    const spaceItem = createWrappedItem("builtin:space", "资料空间");
+    const projectsItem = createWrappedItem("builtin:projects", "项目");
+    const skillsBtn = document.createElement("button");
+    skillsBtn.type = "button";
+    skillsBtn.setAttribute("data-sidebar-destination", "builtin:skills");
+    skillsBtn.textContent = "技能";
+    const orbitItem = createWrappedItem("builtin:orbit", "Orbit");
+    const moreBtn = document.createElement("button");
+    moreBtn.type = "button";
+    moreBtn.textContent = "更多";
+
+    // Pre-existing stale trigger left inside a wrapped row from a prior mount must be deduplicated.
+    const staleTrigger = document.createElement("div");
+    staleTrigger.setAttribute(ROLES_TRIGGER_ATTRIBUTE, "stale");
+    spaceItem.row.append(staleTrigger);
+
+    navList.append(spaceItem.row, projectsItem.row, skillsBtn, orbitItem.row, moreBtn);
+    sidebarScroll.append(navList);
+    nav.append(sidebarScroll);
+    navRoot.append(nav);
+    aside.append(navRoot);
+    document.body.append(aside);
+
+    expect(findSidebarNavListInsertionPoint(document)).toEqual({
+      parent: navList,
+      before: moreBtn,
+      mode: "sidebar-nav-list",
+    });
+
+    const lifecycle = installDesktopSurfacesLifecycle(window, {
+      getClient: () => null,
+      getLocale: () => "zh-CN",
+      getWorkspaceRoots: () => [],
+      openThread: async () => {},
+      openRoleDraft: async () => {},
+    });
+
+    try {
+      const triggers = document.querySelectorAll<HTMLElement>(`[${ROLES_TRIGGER_ATTRIBUTE}]`);
+      expect(triggers).toHaveLength(1);
+      const rolesTrigger = triggers[0]!;
+      expect(rolesTrigger.parentElement).toBe(navList);
+      expect(rolesTrigger.previousElementSibling).toBe(orbitItem.row);
+      expect(rolesTrigger.nextElementSibling).toBe(moreBtn);
+      expect(rolesTrigger.closest(".sidebar-item")).toBeNull();
+
+      // Native wrapped rows remain intact with only their button and quickAction.
+      expect([...spaceItem.row.children]).toEqual([spaceItem.button, spaceItem.quickAction]);
+      expect([...projectsItem.row.children]).toEqual([
+        projectsItem.button,
+        projectsItem.quickAction,
+      ]);
+      expect([...orbitItem.row.children]).toEqual([orbitItem.button, orbitItem.quickAction]);
+
+      // Recover cleanly if a re-render moves the trigger into a .sidebar-item row or adds a new destination row.
+      spaceItem.row.append(rolesTrigger);
+      const newWrappedItem = createWrappedItem("builtin:automations", "定时任务");
+      navList.insertBefore(newWrappedItem.row, moreBtn);
+      expect(lifecycle.refresh()).toBe(true);
+      expect(document.querySelectorAll(`[${ROLES_TRIGGER_ATTRIBUTE}]`)).toHaveLength(1);
+      expect(rolesTrigger.parentElement).toBe(navList);
+      expect(rolesTrigger.previousElementSibling).toBe(newWrappedItem.row);
+      expect(rolesTrigger.nextElementSibling).toBe(moreBtn);
+      expect([...spaceItem.row.children]).toEqual([spaceItem.button, spaceItem.quickAction]);
+
+      // Recover cleanly if the trigger is detached and a stray duplicate appears during DOM churn.
+      rolesTrigger.remove();
+      const strayDuplicate = document.createElement("div");
+      strayDuplicate.setAttribute(ROLES_TRIGGER_ATTRIBUTE, "stray");
+      orbitItem.row.append(strayDuplicate);
+      expect(lifecycle.refresh()).toBe(true);
+      expect(document.querySelectorAll(`[${ROLES_TRIGGER_ATTRIBUTE}]`)).toHaveLength(1);
+      expect(rolesTrigger.parentElement).toBe(navList);
+      expect(rolesTrigger.previousElementSibling).toBe(newWrappedItem.row);
+      expect(rolesTrigger.nextElementSibling).toBe(moreBtn);
+      expect([...orbitItem.row.children]).toEqual([orbitItem.button, orbitItem.quickAction]);
+
+      // Fallback when data-sidebar-nav-list attribute is absent: never enters a horizontal .sidebar-item row,
+      // even when only a single wrapped destination is visible.
+      navList.removeAttribute("data-sidebar-nav-list");
+      expect(findSidebarNavListInsertionPoint(document)).toEqual({
+        parent: navList,
+        before: moreBtn,
+        mode: "sidebar-nav-list",
+      });
+
+      projectsItem.row.remove();
+      skillsBtn.remove();
+      orbitItem.row.remove();
+      newWrappedItem.row.remove();
+      expect(findSidebarNavListInsertionPoint(document)).toEqual({
+        parent: navList,
+        before: moreBtn,
+        mode: "sidebar-nav-list",
+      });
+      expect(lifecycle.refresh()).toBe(true);
+      expect(rolesTrigger.parentElement).toBe(navList);
+      expect(rolesTrigger.previousElementSibling).toBe(spaceItem.row);
+      expect(rolesTrigger.nextElementSibling).toBe(moreBtn);
+      expect([...spaceItem.row.children]).toEqual([spaceItem.button, spaceItem.quickAction]);
     } finally {
       lifecycle.dispose();
     }

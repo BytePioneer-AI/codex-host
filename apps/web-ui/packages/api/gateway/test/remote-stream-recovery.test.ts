@@ -404,3 +404,107 @@ it("closes losing standby socket cleanly when primary answers pong first and cap
     0,
   );
 });
+
+it("skips parallel standby race under Relay v2 while keeping primary alive through outer resume and recovering on real timeout/close", async (t) => {
+  installFakeBrowser(t);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const prevRelayV2 = (globalThis as Record<string, unknown>).__CODEXHOST_RELAY_V2__;
+  (globalThis as Record<string, unknown>).__CODEXHOST_RELAY_V2__ = { hostId: "host-v2" };
+  t.after(() => {
+    if (prevRelayV2 === undefined) {
+      delete (globalThis as Record<string, unknown>).__CODEXHOST_RELAY_V2__;
+    } else {
+      (globalThis as Record<string, unknown>).__CODEXHOST_RELAY_V2__ = prevRelayV2;
+    }
+  });
+
+  let standbyCount = 0;
+  let probeSucceededCount = 0;
+  const client = new RemoteStreamMuxClient({
+    onStandbyNeeded: () => {
+      standbyCount += 1;
+    },
+    onProbeSucceeded: () => {
+      probeSucceededCount += 1;
+    },
+  });
+  t.after(() => client.close());
+  client.start();
+
+  assert.equal(FakeWebSocket.instances.length, 1);
+  const primary = FakeWebSocket.instances[0]!;
+  primary.open();
+
+  const eventsAbort = new AbortController();
+  const eventsIter = client
+    .open("$events", { args: {} }, eventsAbort.signal)
+    [Symbol.asyncIterator]();
+  const eventsRead = eventsIter.next();
+  await Promise.resolve();
+  await Promise.resolve();
+
+  // Foreground resume after > 10s hidden under Relay v2 must NOT open a parallel standby WS.
+  assert.equal(client.probe({ hiddenMs: 15_000 }), true);
+  assert.equal(FakeWebSocket.instances.length, 1);
+  assert.equal(standbyCount, 0);
+
+  // Outer Relay v2 ResumeHello takes 1,200ms (past the 600ms direct-WS budget) before pong arrives.
+  const ping1 = JSON.parse(primary.sent[primary.sent.length - 1]!) as {
+    type: string;
+    streamId: string;
+  };
+  assert.equal(ping1.type, "ping");
+  t.mock.timers.tick(1_200);
+  assert.equal(FakeWebSocket.instances.length, 1);
+  assert.equal(primary.readyState, FakeWebSocket.OPEN);
+
+  primary.receive({ type: "pong", streamId: ping1.streamId });
+  assert.equal(probeSucceededCount, 1);
+  assert.equal(primary.readyState, FakeWebSocket.OPEN);
+
+  // Active logical stream on primary stays intact without generation turnover.
+  const eventsStreamId = (JSON.parse(primary.sent[0]!) as { streamId: string }).streamId;
+  primary.receive({
+    type: "item",
+    streamId: eventsStreamId,
+    value: { type: "ping-alive" },
+  });
+  assert.deepEqual((await eventsRead).value, { type: "ping-alive" });
+
+  // A genuinely stalled primary still times out at the Relay v2 floor (4,000ms) and recovers cleanly.
+  const nextRead = eventsIter.next();
+  await Promise.resolve();
+  assert.equal(client.probe({ hiddenMs: 15_000 }), true);
+  assert.equal(FakeWebSocket.instances.length, 1);
+  t.mock.timers.tick(3_999);
+  assert.equal(primary.readyState, FakeWebSocket.OPEN);
+  t.mock.timers.tick(1);
+  assert.equal(primary.readyState, FakeWebSocket.CLOSED);
+  await assert.rejects(nextRead, (err) => err instanceof RemoteStreamCarrierError);
+
+  // Reconnecting opens a fresh replacement socket cleanly.
+  client.reconnect();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(FakeWebSocket.instances.length, 2);
+  const replacement = FakeWebSocket.instances[1]!;
+  replacement.open();
+  assert.equal(replacement.readyState, FakeWebSocket.OPEN);
+
+  // An actual primary socket close immediately triggers failure so recovery proceeds.
+  const stream2Abort = new AbortController();
+  const stream2Iter = client
+    .open("$events", { args: {} }, stream2Abort.signal)
+    [Symbol.asyncIterator]();
+  const stream2Read = stream2Iter.next();
+  await Promise.resolve();
+  await Promise.resolve();
+  replacement.close(1006, "tunnel closed");
+  await assert.rejects(stream2Read, (err) => err instanceof RemoteStreamCarrierError);
+
+  await client.close();
+  assert.equal(
+    FakeWebSocket.instances.filter((ws) => ws.readyState !== FakeWebSocket.CLOSED).length,
+    0,
+  );
+});

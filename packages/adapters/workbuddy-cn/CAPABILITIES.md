@@ -55,7 +55,7 @@
 | D2 | 预装清单 | 预装时必做 | P1 | 支持 | scripts/release/harness-plugins.json | packages/host-runtime/test/installed-harness-plugins.test.ts | 预装清单包含 `workbuddy-cn` |
 | D3 | 加载测试 | 预装时必做 | P1 | 支持 | src/plugin.ts | packages/host-runtime/test/installed-harness-plugins.test.ts | 真实 Loader 与可搬移 bundle |
 | D4 | 文档 | 预装时必做 | P1 | 支持 | docs/harnesses/workbuddy/workbuddy-harness-integration.md、docs/index.md、docs/architecture/harness-plugin-runtime.md、docs/architecture/harness-executable-discovery.md | 人工核对链接与描述 | 两身份、发现、配置隔离与未验证边界 |
-| D5 | 其他 | 可选 | P2 | 支持 | packages/shared-contracts/src/harness-display-settings.ts | tests/e2e/renderer-workbuddy-variants.spec.ts、packages/renderer-extension/test/renderer-binding-probe.test.ts | 默认显示顺序紧随 `workbuddy`；使用共享路由，无 Renderer 专用分支 |
+| D5 | 其他 | 可选 | P2 | 支持 | packages/shared-contracts/src/harness-display-settings.ts | packages/renderer-extension/test/workbuddy-selection.test.ts、packages/renderer-extension/test/renderer-binding-probe.test.ts | 默认显示顺序紧随 `workbuddy`；使用共享路由，无 Renderer 专用分支 |
 
 ## 受限与已知缺口
 
@@ -122,7 +122,6 @@
 - `scripts/release/harness-plugins.json`：预装清单。
 - `scripts/release/prepare-npm.mjs`：npm remote Broker 集合。
 - `tests/release/npm-package.test.mjs`：npm remote 的 Broker 安装/状态/停止/卸载断言。
-- `tests/e2e/renderer-workbuddy-variants.spec.ts`：两身份 Renderer e2e（本轮未运行）。
 - `tsconfig.json`：Workspace TS reference。
 - `package-lock.json`：新 workspace 包依赖锁定。
 - `docs/architecture/harness-executable-discovery.md`：发现文档。

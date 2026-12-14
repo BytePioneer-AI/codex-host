@@ -11,6 +11,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createConsoleUpdates, type ConsoleUpdateTarget } from "../src/updates.js";
 
+const discovery = vi.hoisted(() => ({
+  cli: vi.fn(async (): Promise<UpdateManager.CodexhostLatestRelease | null> => null),
+  http: vi.fn(async (): Promise<UpdateManager.CodexhostLatestRelease> => {
+    throw new Error("GitHub unavailable in default mock");
+  }),
+  cnb: vi.fn(async (): Promise<UpdateManager.CodexhostLatestRelease> => {
+    throw new Error("CNB unavailable in default mock");
+  }),
+}));
 // The user's npm and its registry are external: every npm release is installable by default.
 const npmRegistry = vi.hoisted(() => ({
   installable: vi.fn(async (): Promise<boolean> => true),
@@ -28,6 +37,9 @@ vi.mock("@codexhost/update-manager", async (importOriginal) => {
   npmRegistry.realLatest = original.fetchLatestNpmRelease;
   return {
     ...original,
+    fetchLatestGitHubReleaseWithGitHubCli: discovery.cli,
+    fetchLatestGitHubRelease: discovery.http,
+    fetchLatestCnbRelease: discovery.cnb,
     createNpmReleaseAvailability: () => ({ installable: npmRegistry.installable }),
     fetchLatestNpmRelease: npmRegistry.latest,
     createBackgroundUpdateManager: (
@@ -202,6 +214,149 @@ describe("console updates", () => {
       packageRoot: environment.CODEXHOST_NPM_PACKAGE_ROOT,
       version: "1.1.0",
     });
+  });
+
+  it("discovers updates via CNB mirror when GitHub is unreachable", async () => {
+    const { target, environment } = await npmLayout();
+    discovery.cli.mockResolvedValueOnce(null);
+    discovery.http.mockRejectedValueOnce(new Error("ECONNREFUSED api.github.com"));
+    discovery.cnb.mockResolvedValueOnce({
+      version: "1.1.0",
+      tagName: "v1.1.0",
+      publishedAt: "2026-12-13T00:00:00.000Z",
+      releaseNotes: "CNB Fixes",
+      releaseNotesUrl: "https://github.com/BytePioneer-AI/codex-host/releases/tag/v1.1.0",
+      assets: [],
+    });
+    const updates = createConsoleUpdates({
+      onHandedOff: vi.fn(),
+      environment,
+      stateDirectory: path.join(root, "state"),
+    });
+    const result = await updates.check(target);
+    expect(updateCheckResultSchema.parse(result)).toMatchObject({
+      currentVersion: "1.0.0",
+      installation: "npm",
+      latestVersion: "1.1.0",
+      updateAvailable: true,
+      installationAvailable: true,
+      releaseNotes: "CNB Fixes",
+      error: null,
+    });
+  });
+
+  it("uses candidate.version as freshness baseline in start() so lagging CNB does not mark candidate stale", async () => {
+    const { target, environment } = await npmLayout();
+    const stateDirectory = path.join(root, "state");
+    const baseManager = createBackgroundUpdateManager({
+      platform: process.platform,
+      prefetchNpm: async () => {},
+    });
+    const manager = {
+      ...baseManager,
+      start: async (prepared: UpdateManager.PreparedBackgroundUpdate) => ({
+        ...prepared,
+        updaterPid: 9999,
+      }),
+    };
+
+    // Installed = 1.0.0, check() sees GitHub 1.2.0.
+    discovery.cli.mockResolvedValue(null);
+    discovery.http.mockResolvedValueOnce({
+      version: "1.2.0",
+      releaseNotes: "Release 1.2.0",
+      releaseNotesUrl: "https://github.com/BytePioneer-AI/codex-host/releases/tag/v1.2.0",
+      assets: [],
+    });
+    discovery.cnb.mockRejectedValueOnce(new Error("CNB temporarily unavailable"));
+
+    const updates = createConsoleUpdates({
+      onHandedOff: vi.fn(),
+      waitForHandoff: true,
+      environment,
+      stateDirectory,
+      manager,
+    });
+    await expect(updates.check(target)).resolves.toMatchObject({
+      latestVersion: "1.2.0",
+      updateAvailable: true,
+      installationAvailable: true,
+    });
+
+    // During start(), lagging CNB responds first with 1.1.0 (> 1.0.0, < 1.2.0) while GitHub returns 1.2.0.
+    discovery.cnb.mockResolvedValueOnce({
+      version: "1.1.0",
+      releaseNotes: "Lagging CNB 1.1.0",
+      releaseNotesUrl: "https://github.com/BytePioneer-AI/codex-host/releases/tag/v1.1.0",
+      assets: [],
+    });
+    discovery.http.mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      return {
+        version: "1.2.0",
+        releaseNotes: "Release 1.2.0",
+        releaseNotesUrl: "https://github.com/BytePioneer-AI/codex-host/releases/tag/v1.2.0",
+        assets: [],
+      };
+    });
+
+    const started = await updates.start(target);
+    expect(started.status).toMatchObject({ version: "1.2.0", installation: "npm" });
+  });
+
+  it("does not fall back to npm dist-tags.latest when CNB returns a formal release equal to the installed version", async () => {
+    const { target, environment } = await npmLayout();
+    npmRegistry.latest.mockClear();
+    discovery.cli.mockResolvedValue(null);
+    discovery.http.mockRejectedValueOnce(
+      new Error("GitHub latest Release request failed with HTTP 403"),
+    );
+    discovery.cnb.mockResolvedValueOnce({
+      version: "1.0.0",
+      tagName: "v1.0.0",
+      publishedAt: "2026-12-13T00:00:00.000Z",
+      releaseNotes: "Formal CNB 1.0.0",
+      releaseNotesUrl: "https://github.com/BytePioneer-AI/codex-host/releases/tag/v1.0.0",
+      assets: [],
+    });
+    npmRegistry.latest.mockImplementationOnce((nodePath, npmCliPath) =>
+      npmRegistry.realLatest!(nodePath, npmCliPath, async () => ({
+        code: 0,
+        stdout: "1.1.0\n",
+        stderr: "",
+      })),
+    );
+    const updates = createConsoleUpdates({
+      onHandedOff: vi.fn(),
+      environment,
+      stateDirectory: path.join(root, "state"),
+    });
+    const result = await updates.check(target);
+    expect(updateCheckResultSchema.parse(result)).toMatchObject({
+      currentVersion: "1.0.0",
+      installation: "npm",
+      latestVersion: "1.0.0",
+      updateAvailable: false,
+      installationAvailable: false,
+      error: null,
+    });
+    expect(npmRegistry.latest).not.toHaveBeenCalled();
+
+    // When BOTH GitHub and CNB fail, npm fallback still resolves the release.
+    discovery.http.mockRejectedValueOnce(
+      new Error("GitHub latest Release request failed with HTTP 403"),
+    );
+    discovery.cnb.mockRejectedValueOnce(new Error("CNB unavailable"));
+    const fallbackResult = await updates.check(target);
+    expect(updateCheckResultSchema.parse(fallbackResult)).toMatchObject({
+      currentVersion: "1.0.0",
+      installation: "npm",
+      latestVersion: "1.1.0",
+      updateAvailable: true,
+      installationAvailable: true,
+      error: null,
+    });
+    expect(npmRegistry.latest).toHaveBeenCalledOnce();
   });
 
   it("falls back to the npm registry when GitHub Release discovery fails", async () => {

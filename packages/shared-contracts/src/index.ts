@@ -2,6 +2,8 @@ export * from "./client-channel.js";
 export * from "./state-vector.js";
 export * from "./native-codex-goal.js";
 export * from "./thread-catalog.js";
+export * from "./related-threads.js";
+export * from "./watch-sets.js";
 export * from "./thread-tree-watch.js";
 export * from "./desktop-extensions.js";
 export * from "./web-native-extensions.js";
@@ -18,8 +20,10 @@ export * from "./web-access-tokens.js";
 export * from "./delegation-read.js";
 export * from "./peer-delegation.js";
 export * from "./credential-imports.js";
+export * from "./harness-auth.js";
 export * from "./harness-display-settings.js";
 export * from "./harness-preferences.js";
+export * from "./projectless-workspace.js";
 export {
   localizeHarnessPresentation,
   localizeHarnessText,
@@ -56,6 +60,7 @@ export {
   ROLE_CATALOG_ASSET_BASE_URLS,
   ROLE_CATALOG_ASSET_MIRROR_BASE_URL,
   ROLE_CATALOG_MIRROR_URL,
+  ROLE_CATALOG_MIRROR_URLS,
   ROLE_CATALOG_STATS_URL,
   ROLE_CATALOG_SUBMIT_URL,
   ROLE_CATALOG_URL,
@@ -99,11 +104,14 @@ export {
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_CANCEL_WAKE_METHOD,
   GROUPS_CHANGED_EVENT,
+  GROUPS_CREATE_MEMBER_THREAD_METHOD,
   GROUPS_CREATE_METHOD,
   GROUPS_DELETE_METHOD,
   GROUPS_GET_METHOD,
   GROUPS_INSPECT_CWD_METHOD,
   GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
+  GROUPS_INSPECT_USAGE_METHOD,
+  GROUPS_COMPACT_MEMBER_METHOD,
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MEMORY_METHOD,
@@ -117,7 +125,10 @@ export {
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
+  groupMemberThreadKey,
+  isRemoteGroupMember,
   LEGACY_MAX_GROUP_AGENT_HOPS,
+  MAX_FORMER_THREAD_IDS_PER_SEAT,
   MAX_GROUP_AGENT_HOPS,
   formatGroupMemberMentionLink,
   formerThreadIdsAfterRebind,
@@ -247,6 +258,8 @@ export * from "./harness-installation.js";
 export * from "./codex-engine.js";
 export { codexhostErrorSchema } from "./errors.js";
 export {
+  CODEX_RESET_CREDITS_CONSUME_METHOD,
+  CODEX_RESET_CREDITS_ERROR_CODES,
   codexAccountUsageParamsSchema,
   codexAccountUsageResultSchema,
   codexAccountChangedSchema,
@@ -254,6 +267,9 @@ export {
   codexAccountListResultSchema,
   codexAccountPlanTypeSchema,
   codexAccountSchema,
+  codexResetCreditsOutcomeSchema,
+  codexResetCreditsConsumeParamsSchema,
+  codexResetCreditsConsumeResultSchema,
 } from "./codex-accounts.js";
 export type {
   CodexAccountUsageParams,
@@ -263,6 +279,9 @@ export type {
   CodexAccountListResult,
   CodexAccountPlanType,
   CodexAccountSummary,
+  CodexResetCreditsOutcome,
+  CodexResetCreditsConsumeParams,
+  CodexResetCreditsConsumeResult,
 } from "./codex-accounts.js";
 export { REASONING_TRANSCRIPT_COMMAND } from "./reasoning-transcript.js";
 export type { CodexhostError } from "./errors.js";
@@ -556,8 +575,15 @@ export {
   restoreHarnessCommandMentions,
   formatDelegationMentionLink,
   stripDelegationMentions,
+  parseDelegationMentionFooter,
+  stripDelegationMentionFooter,
+  restoreDelegationMentionCarriers,
+  restoreDelegationMentionCarriersForEdit,
+  projectDelegationMentionParts,
+  restoreDelegationMentionParts,
   type DelegationMention,
   type DelegationMentionRewrite,
+  type ParsedDelegationMentionFooter,
   type HarnessCommandReference,
 } from "./delegation-mention.js";
 
@@ -566,10 +592,18 @@ export { desktopImageAttachmentPaths } from "./desktop-attachments.js";
 export {
   THREAD_WATCH_NOTICE_HEADER,
   THREAD_WATCH_NOTICE_OUTCOMES,
+  THREAD_WATCH_SET_MEMBER_OUTCOMES,
+  THREAD_WATCH_SET_REASONS,
   formatThreadWatchNotice,
   parseThreadWatchNotice,
+  parseThreadWatchNoticeSections,
+  type ParsedThreadWatchNoticeSection,
   type ThreadWatchNoticeEntry,
   type ThreadWatchNoticeOutcome,
+  type ThreadWatchSetMemberOutcome,
+  type ThreadWatchSetNoticeEntry,
+  type ThreadWatchSetReason,
+  type ThreadWatchSetSummary,
 } from "./thread-watch-notice.js";
 
 export {
@@ -621,8 +655,10 @@ export {
 } from "./thread-title.js";
 
 export {
+  persistedThreadUsageValuesSchema,
   usageMeasurementsSchema,
   mergeUsageOutputTimings,
+  type PersistedThreadUsageValues,
   type UsageMeasurementsSnapshot,
   type UsageOutputTiming,
 } from "./thread-usage.js";
@@ -787,6 +823,7 @@ export {
   type RemotePeerUpgradeParams,
   type RemotePeerUpgradeResult,
   type RemotePeerCapabilities,
+  type RemotePeerHostId,
   type RemotePeerTransportKind,
   type RemotePeerRelayV2Config,
   type RemotePeerSshAuthMode,

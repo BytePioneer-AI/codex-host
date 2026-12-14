@@ -69,13 +69,21 @@ export class RelayV2CryptoError extends Error {
   }
 }
 
+export type RelayHostPlatform = "darwin" | "win32" | "linux";
+
 export interface ServerHelloMeta {
   protocol: 2;
   appVersion: string;
   hostId: string;
   hostName?: string | undefined;
+  platform?: RelayHostPlatform | undefined;
   peerId?: string | undefined;
   tunnelSessionId?: string | undefined;
+}
+
+export function sanitizeRelayPlatform(raw: unknown): RelayHostPlatform | undefined {
+  if (raw === "darwin" || raw === "win32" || raw === "linux") return raw;
+  return undefined;
 }
 
 export function sanitizeRelayHostName(raw: string | undefined): string | undefined {
@@ -414,6 +422,7 @@ export function completeServerHandshake(options: {
   pskCandidates: readonly string[];
   appVersion: string;
   hostName?: string | undefined;
+  platform?: string | undefined;
   peerId?: string | undefined;
   tunnelSessionId?: string | undefined;
   serverNonce?: Buffer;
@@ -467,12 +476,14 @@ export function completeServerHandshake(options: {
 
   const tunnelSessionId = options.tunnelSessionId ?? randomBytes(16).toString("base64url");
   const sanitizedHostName = sanitizeRelayHostName(options.hostName);
+  const sanitizedPlatform = sanitizeRelayPlatform(options.platform);
   const meta: ServerHelloMeta = {
     protocol: 2,
     appVersion: options.appVersion,
     hostId: options.hostId,
     tunnelSessionId,
     ...(sanitizedHostName !== undefined ? { hostName: sanitizedHostName } : {}),
+    ...(sanitizedPlatform !== undefined ? { platform: sanitizedPlatform } : {}),
     ...(options.peerId !== undefined ? { peerId: options.peerId } : {}),
   };
   const encryptedMeta = encryptAesGcm(keyH2C, 0n, Buffer.from(JSON.stringify(meta), "utf8"));
@@ -600,11 +611,13 @@ export function completeClientHandshake(options: {
   }
   const parsedHostName =
     typeof record.hostName === "string" ? sanitizeRelayHostName(record.hostName) : undefined;
+  const parsedPlatform = sanitizeRelayPlatform(record.platform);
   const meta: ServerHelloMeta = {
     protocol: 2,
     appVersion: record.appVersion,
     hostId: record.hostId,
     ...(parsedHostName !== undefined ? { hostName: parsedHostName } : {}),
+    ...(parsedPlatform !== undefined ? { platform: parsedPlatform } : {}),
     ...(typeof record.peerId === "string" ? { peerId: record.peerId } : {}),
     ...(typeof record.tunnelSessionId === "string" && record.tunnelSessionId.length > 0
       ? { tunnelSessionId: record.tunnelSessionId }

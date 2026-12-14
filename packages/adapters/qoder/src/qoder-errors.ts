@@ -1,4 +1,5 @@
 import type { HarnessError } from "@codexhost/harness-adapter";
+import { QoderModelInspectionTimeout } from "./qoder-model-inspection.js";
 import type { SDKResultMessage } from "./qoder-sdk-types.js";
 
 export function mapQoderResultError(result: SDKResultMessage): HarnessError {
@@ -102,6 +103,9 @@ export function mapQoderExitCode(exitCode: number, stderrTail?: string): Harness
 }
 
 export function mapQoderException(error: unknown): HarnessError {
+  if (error instanceof QoderModelInspectionTimeout) {
+    return { code: "unavailable", message: error.message, retryable: true };
+  }
   if (error && typeof error === "object") {
     const candidate = error as { code?: string; exitCode?: number; message?: string };
     if (typeof candidate.exitCode === "number") {

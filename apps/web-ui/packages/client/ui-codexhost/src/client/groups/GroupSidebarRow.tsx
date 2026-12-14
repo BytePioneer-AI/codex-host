@@ -19,7 +19,7 @@ import {
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
 import type { GroupRoom } from "@codexhost/shared-contracts";
 import type { GroupStore } from "./store.ts";
-import { deriveRoomActivity, formatGroupRelativeTime } from "./derive.ts";
+import { deriveRoomActivity, formatGroupRelativeTime, roomRemoteHostSummaries } from "./derive.ts";
 import { GroupAvatarStack } from "./GroupAvatarStack.tsx";
 import css from "./GroupSidebar.module.css";
 
@@ -77,6 +77,7 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
   const lastReadSeq = useSyncExternalStore(subscribeStore, getLastReadSeq);
 
   const activity = deriveRoomActivity(room, list, statuses);
+  const mixedRemoteHosts = roomRemoteHostSummaries(room);
   const hasUnread = !selected && lastReadSeq !== undefined && room.lastSeq > lastReadSeq;
   const timeText =
     placement === "recent" ? formatGroupRelativeTime(room.updatedAt, Date.now(), t) : null;
@@ -135,7 +136,13 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
       </span>
       <span
         className={css.title}
-        title={room.remote ? `${room.title} · ${room.remote.displayName}` : room.title}
+        title={
+          room.remote
+            ? `${room.title} · ${room.remote.displayName}`
+            : mixedRemoteHosts.length > 0
+              ? `${room.title} · ${mixedRemoteHosts.map((h) => h.displayName).join(", ")}`
+              : room.title
+        }
       >
         {room.title}
       </span>
@@ -147,6 +154,37 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
         >
           <span className={css.remoteHostDot} aria-hidden="true" />
           <span className={css.remoteHostName}>{room.remote.displayName}</span>
+        </span>
+      )}
+      {showHost && room.remote === undefined && mixedRemoteHosts.length === 1 && (
+        <span
+          className={css.remoteHostBadge}
+          data-color={resolveRemotePeerColor(
+            mixedRemoteHosts[0]!.hostId!,
+            mixedRemoteHosts[0]!.color,
+          )}
+          data-group-sidebar-mixed-hosts="1"
+          title={mixedRemoteHosts[0]!.displayName}
+        >
+          <span className={css.remoteHostDot} aria-hidden="true" />
+          <span className={css.remoteHostName}>{mixedRemoteHosts[0]!.displayName}</span>
+        </span>
+      )}
+      {showHost && room.remote === undefined && mixedRemoteHosts.length > 1 && (
+        <span
+          className={css.mixedHostBadge}
+          data-group-sidebar-mixed-hosts={String(mixedRemoteHosts.length)}
+          title={mixedRemoteHosts.map((h) => h.displayName).join(", ")}
+        >
+          {mixedRemoteHosts.slice(0, 3).map((host) => (
+            <span
+              key={host.hostId}
+              className={css.mixedHostDot}
+              data-color={resolveRemotePeerColor(host.hostId!, host.color)}
+              aria-hidden="true"
+            />
+          ))}
+          <span>+{mixedRemoteHosts.length}</span>
         </span>
       )}
       <span

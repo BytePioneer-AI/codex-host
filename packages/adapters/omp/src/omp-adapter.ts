@@ -37,6 +37,7 @@ import {
   type HarnessThinkingOptionId,
   type InspectHarnessInput,
   type HostAgentMessageItem,
+  type HostApprovalAction,
   type HostApprovalInteraction,
   type HostCommand,
   type HostCommandExecutionItem,
@@ -45,6 +46,7 @@ import {
   type HostFileChange,
   type HostItem,
   type HostItemOutcome,
+  type HostQuestion,
   type HostQuestionInteraction,
   type HostReasoningItem,
   type HostSubagentStatus,
@@ -152,6 +154,7 @@ import {
 } from "./omp-permission-modes.js";
 import { OmpSubagentLifecycle } from "./omp-subagent-lifecycle.js";
 import { projectOmpToolItem } from "./omp-tool-presentation.js";
+import { OmpAuthController, type OmpAuthDependencies } from "./omp-auth.js";
 
 export interface OmpAdapterOptions {
   command?: string;
@@ -161,6 +164,7 @@ export interface OmpAdapterOptions {
   cancelTimeoutMs?: number;
   closeTimeoutMs?: number;
   toolOutputLimit?: number;
+  authDependencies?: OmpAuthDependencies;
 }
 
 export interface OmpTurnTransport {
@@ -227,6 +231,81 @@ interface ActiveTool {
   nativeName: string;
   arguments: JsonValue;
   startedAtMs: number;
+}
+
+function approvalActions(
+  request: Extract<OmpInteractionRequest, { method: "select" }>,
+): HostApprovalAction[] | undefined {
+  const { options, approval } = request;
+  const legacy = options.length === 2 && options[0] === "Approve" && options[1] === "Deny";
+  if (!(approval ?? legacy)) return;
+
+  // With cached grants "Approve" can persist a choice. Only "Approve Once" is single-use there.
+  const once = options.includes("Approve Once") ? "Approve Once" : "Approve";
+  if (!options.includes(once) || !options.includes("Deny")) return;
+  const actions: HostApprovalAction[] = [];
+  for (const [index, label] of options.entries()) {
+    if (label === once) actions.push({ id: "allow-once", label, effect: "allowOnce" });
+    else if (label === "Deny") actions.push({ id: "deny", label, effect: "deny" });
+    else if (
+      /^Approve .+ for this session$/u.test(label) ||
+      (once === "Approve Once" && /^Approve(?: File| Directory: .+)?$/u.test(label))
+    ) {
+      actions.push({ id: `session-${index}`, label, effect: "allowForSession" });
+    } else if (
+      once === "Approve Once" &&
+      /^Always Approve(?: File| Directory: .+)?$/u.test(label)
+    ) {
+      actions.push({ id: `always-${index}`, label, effect: "allowAlways" });
+    } else return;
+  }
+  return actions;
+}
+
+function ompQuestions(request: OmpInteractionRequest): HostQuestion[] {
+  if (request.method === "form") return request.form.questions;
+  const base = { id: "answer", prompt: request.title, optional: false };
+  if (request.method === "select") {
+    return [
+      {
+        ...base,
+        type: "choice",
+        multiple: false,
+        allowOther: false,
+        options: request.options.map((option, index) => {
+          const description = request.optionDetails?.[index]?.description;
+          return { value: option, label: option, ...(description ? { description } : {}) };
+        }),
+      },
+    ];
+  }
+  if (request.method === "confirm") {
+    return [
+      {
+        ...base,
+        type: "choice",
+        prompt: request.message || request.title,
+        options: [
+          { value: "yes", label: "Yes" },
+          { value: "no", label: "No" },
+        ],
+        multiple: false,
+        allowOther: false,
+      },
+    ];
+  }
+  return [
+    {
+      ...base,
+      type: "text",
+      multiline: request.method === "editor",
+      secret: false,
+      ...(request.method === "input" && request.placeholder
+        ? { placeholder: request.placeholder }
+        : {}),
+      ...(request.method === "editor" && request.prefill ? { prefill: request.prefill } : {}),
+    },
+  ];
 }
 
 interface ActiveInteraction {
@@ -847,6 +926,10 @@ class OmpHarnessSession implements HarnessSession {
   #modelStateWrites = Promise.resolve();
   #phase: SessionPhase = "open";
   #starting: Promise<OmpTurnTransport> | null = null;
+  #restarting: Promise<void> | null = null;
+  readonly #retiredTransports = new WeakSet<OmpTurnTransport>();
+  #candidateTransport: OmpTurnTransport | null = null;
+  #candidateFault: OmpRpcFaultError | null = null;
   #state: HarnessSessionState = {};
   #transport: OmpTurnTransport | null = null;
   #usage: HostUsage | null;
@@ -982,8 +1065,20 @@ class OmpHarnessSession implements HarnessSession {
     return this.#phase === "open" && key === this.#displayedAccount() ? credits : null;
   }
 
-  handleTransportFault(error: OmpRpcFaultError): void {
-    queueMicrotask(() => this.#fault(error));
+  handleTransportFault(error: OmpRpcFaultError, transport?: OmpTurnTransport): void {
+    if (transport) {
+      if (this.#retiredTransports.has(transport)) return;
+      if (transport === this.#candidateTransport) {
+        this.#candidateFault ??= error;
+        return;
+      }
+    }
+    queueMicrotask(() => {
+      if (transport && (this.#retiredTransports.has(transport) || this.#transport !== transport)) {
+        return;
+      }
+      this.#fault(error);
+    });
   }
 
   handleTransportEvent(event: OmpTurnEvent): void {
@@ -1339,6 +1434,169 @@ class OmpHarnessSession implements HarnessSession {
     return result;
   }
 
+  async #restartTransportForCatalogRefresh(current: OmpTurnTransport): Promise<{
+    transport: OmpTurnTransport;
+    models: OmpNativeModel[];
+    index: ReturnType<typeof createOmpModelIndex>;
+    persisted: boolean;
+  } | null> {
+    const persisted = this.#mayHaveTurns;
+    const sessionFile = persisted ? current.state.sessionFile : null;
+    if (persisted && !sessionFile) return null;
+    const nativeSessionId = current.state.sessionId;
+    const createForMode = (mode: OmpPermissionMode, file: string | null): OmpTurnTransport => {
+      const next = this.#createTransport({
+        cwd: this.#cwd,
+        ...(file ? { sessionFile: file } : {}),
+        permissionMode: mode,
+        onFault: (error) => this.handleTransportFault(error, next),
+        onSubagentEvent: (event) => this.handleTransportEvent(event),
+        onAssistantStart: (message) => this.handleAssistantStart(message),
+        onAssistantSummary: (messages) => this.handleAssistantSummary(messages),
+        onUsage: (observation) => this.handleTransportUsage(observation),
+      });
+      return next;
+    };
+    let resolveRestart = (): void => undefined;
+    let rejectRestart = (_error: unknown): void => undefined;
+    const restarting = new Promise<void>((resolve, reject) => {
+      resolveRestart = resolve;
+      rejectRestart = reject;
+    });
+    // Prevent unhandled rejection when no concurrent close() is awaiting this restart.
+    void restarting.catch(() => undefined);
+    this.#restarting = restarting;
+    let replacement: OmpTurnTransport | null = null;
+    let oldExited = false;
+    let replacementExited = true;
+    let cleanupError: unknown = null;
+    try {
+      this.#retiredTransports.add(current);
+      try {
+        await current.close();
+        oldExited = true;
+        this.#transport = null;
+      } catch (closeError) {
+        cleanupError = closeError;
+        throw closeError;
+      }
+      if (this.#phase !== "open") {
+        throw new OmpAdapterFaultError(
+          invalidState("Omp Session closed during Model catalog reload"),
+        );
+      }
+      replacement = createForMode(this.#permissionMode, sessionFile);
+      replacementExited = false;
+      this.#candidateTransport = replacement;
+      this.#candidateFault = null;
+      await replacement.start();
+      if (this.#candidateFault) throw this.#candidateFault;
+      if (this.#phase !== "open") {
+        throw new OmpAdapterFaultError(
+          invalidState("Omp Session closed during Model catalog reload"),
+        );
+      }
+      if (persisted && replacement.state.sessionId !== nativeSessionId) {
+        throw new Error("Omp Model catalog reload changed the Native Session identity");
+      }
+      const models = await replacement.getAvailableModels();
+      if (this.#candidateFault) throw this.#candidateFault;
+      if (this.#phase !== "open") {
+        throw new OmpAdapterFaultError(
+          invalidState("Omp Session closed during Model catalog reload"),
+        );
+      }
+      const index = createOmpModelIndex(models);
+      if (persisted) {
+        await this.#restoreAfterRestart(replacement);
+        if (this.#candidateFault) throw this.#candidateFault;
+        if (this.#phase !== "open") {
+          throw new OmpAdapterFaultError(
+            invalidState("Omp Session closed during Model catalog reload"),
+          );
+        }
+      }
+      this.#candidateTransport = null;
+      this.#candidateFault = null;
+      this.#transport = replacement;
+      this.#modelIndex = index;
+      return { transport: replacement, models, index, persisted };
+    } catch (error) {
+      if (replacement && this.#candidateTransport === replacement) {
+        this.#candidateTransport = null;
+        this.#candidateFault = null;
+      }
+      if (replacement) {
+        this.#retiredTransports.add(replacement);
+        try {
+          await replacement.close();
+          replacementExited = true;
+        } catch (closeError) {
+          cleanupError ??= closeError;
+          this.#transport = replacement;
+        }
+      }
+      let recovered = false;
+      if (this.#phase === "open") {
+        if (persisted && sessionFile && oldExited && replacementExited) {
+          let recovery: OmpTurnTransport | null = null;
+          try {
+            recovery = createForMode(this.#permissionMode, sessionFile);
+            this.#candidateTransport = recovery;
+            this.#candidateFault = null;
+            await recovery.start();
+            if (this.#candidateFault) throw this.#candidateFault;
+            if (recovery.state.sessionId !== nativeSessionId) {
+              throw new Error("Omp Model catalog recovery changed the Native Session identity");
+            }
+            const thinkingLevels = await recovery.getAvailableThinkingLevels();
+            await this.#restoreAfterRestart(recovery);
+            if (this.#candidateFault) throw this.#candidateFault;
+            this.#candidateTransport = null;
+            this.#candidateFault = null;
+            this.#transport = recovery;
+            this.#publishTransportState(recovery.state, thinkingLevels);
+            recovered = true;
+          } catch (recoveryError) {
+            if (recovery && this.#candidateTransport === recovery) {
+              this.#candidateTransport = null;
+              this.#candidateFault = null;
+            }
+            if (recovery) {
+              this.#retiredTransports.add(recovery);
+              try {
+                await recovery.close();
+              } catch (closeError) {
+                cleanupError ??= closeError;
+                this.#transport = recovery;
+              }
+            }
+            if (!cleanupError) this.#transport = null;
+            this.#fault(
+              new OmpAdapterFaultError({
+                code: "nativeFailure",
+                message: `Omp Model catalog reload failed and the previous Session could not be recovered: ${errorMessage(recoveryError)}`,
+                retryable: true,
+              }),
+            );
+          }
+        } else {
+          if (!cleanupError) this.#transport = null;
+          this.#fault(error);
+        }
+      }
+      if (recovered) {
+        // Recovery succeeded; do not rethrow raw OmpRpcFaultError to outer handler that faults the Session.
+        throw new OmpAdapterFaultError(normalizedError(error, "nativeFailure"));
+      }
+      throw error;
+    } finally {
+      if (this.#restarting === restarting) this.#restarting = null;
+      if (cleanupError !== null) rejectRestart(cleanupError);
+      else resolveRestart();
+    }
+  }
+
   async #applyModelSelection(
     command: ModelSelectCommand,
   ): Promise<HarnessResult<ModelSelectCompleted>> {
@@ -1355,14 +1613,71 @@ class OmpHarnessSession implements HarnessSession {
         this.#requestedModel = model;
         return { ok: true, value: { completed: true } };
       }
-      let requested: OmpNativeModelRef;
+      let activeTransport = transport;
+      const previousNative = nativeModelFromState(activeTransport.state);
+      const previousThinking = activeTransport.state.thinkingLevel;
+      const previousFastModelId = this.#fastModelId;
+      let index: ReturnType<typeof createOmpModelIndex>;
       try {
-        this.#modelIndex = createOmpModelIndex(await transport.getAvailableModels());
-        requested = resolveOmpModelRef(model, this.#modelIndex);
+        index = createOmpModelIndex(await activeTransport.getAvailableModels());
       } catch (error) {
         return { ok: false, error: normalizedError(error, "invalidRequest") };
       }
-      const previousModel = nativeModelFromState(transport.state);
+      let restarted = false;
+      let restartedPersisted = false;
+      if (!index.byId.has(model.id)) {
+        if (this.#active) {
+          return {
+            ok: false,
+            error: {
+              code: "sessionBusy",
+              message: "Omp Session cannot reload its Model catalog while a Turn is active",
+              retryable: true,
+            },
+          };
+        }
+        const reloaded = await this.#restartTransportForCatalogRefresh(activeTransport);
+        if (reloaded) {
+          activeTransport = reloaded.transport;
+          index = reloaded.index;
+          restarted = true;
+          restartedPersisted = reloaded.persisted;
+        }
+      }
+      let requested: OmpNativeModelRef;
+      try {
+        this.#modelIndex = index;
+        requested = resolveOmpModelRef(model, this.#modelIndex);
+      } catch (error) {
+        if (restarted && this.#phase === "open") {
+          if (!restartedPersisted) {
+            if (
+              previousNative &&
+              !sameOmpModel(nativeModelFromState(activeTransport.state), previousNative) &&
+              index.byId.has(index.ref(previousNative).id)
+            ) {
+              await activeTransport.selectModel(previousNative).catch(() => undefined);
+            }
+            if (previousThinking && activeTransport.state.thinkingLevel !== previousThinking) {
+              await activeTransport.selectThinkingOption(previousThinking).catch(() => undefined);
+            }
+            await this.#restoreAfterRestart(activeTransport).catch(() => undefined);
+          }
+          const restoredLevels = await activeTransport
+            .getAvailableThinkingLevels()
+            .catch(() => activeTransport.state.availableThinkingLevels);
+          const actualState = this.#projectState(activeTransport.state, restoredLevels);
+          if (
+            !sameHarnessModelRef(actualState.effectiveModel, this.#state.effectiveModel) ||
+            actualState.effectiveThinkingOptionId !== this.#state.effectiveThinkingOptionId ||
+            previousFastModelId !== this.#fastModelId
+          ) {
+            this.#publishState(actualState);
+          }
+        }
+        return { ok: false, error: normalizedError(error, "invalidRequest") };
+      }
+      const previousModel = nativeModelFromState(activeTransport.state);
       const changingModel = !sameOmpModel(previousModel, requested);
       if (
         this.#active &&
@@ -1380,13 +1695,13 @@ class OmpHarnessSession implements HarnessSession {
           },
         };
       }
-      await applyOmpModel(transport, requested, this.#fastModelId, async (selection) => {
-        const current = transport.state;
+      await applyOmpModel(activeTransport, requested, this.#fastModelId, async (selection) => {
+        const current = activeTransport.state;
         const reconciled = changingModel
           ? await reconcileThinkingLevel(
-              transport,
+              activeTransport,
               current,
-              await transport.getAvailableThinkingLevels(),
+              await activeTransport.getAvailableThinkingLevels(),
             )
           : { state: current, thinkingLevels: current.availableThinkingLevels };
         const state = this.#projectState(reconciled.state, reconciled.thinkingLevels);
@@ -1635,9 +1950,10 @@ class OmpHarnessSession implements HarnessSession {
       }
       const validation = validateHostApprovalResponse(pending.interaction, command.response);
       if (validation) return { ok: false, error: validation };
+      const { actionId } = command.response;
       response = {
         requestId: pending.nativeRequest.requestId,
-        value: command.response.actionId === "allow-once" ? "Approve" : "Deny",
+        value: pending.interaction.actions.find((action) => action.id === actionId)!.label,
       };
     } else {
       if (command.response.type !== "question") {
@@ -1655,6 +1971,15 @@ class OmpHarnessSession implements HarnessSession {
       const answers = command.response.answers.answer ?? [];
       if (command.response.cancelled) {
         response = { requestId: pending.nativeRequest.requestId, cancelled: true };
+      } else if (pending.nativeRequest.method === "form") {
+        const data = pending.nativeRequest.form.decode(command.response.answers);
+        if (!data) {
+          return {
+            ok: false,
+            error: { code: "invalidRequest", message: "Invalid Omp form answer", retryable: false },
+          };
+        }
+        response = { requestId: pending.nativeRequest.requestId, data };
       } else if (pending.nativeRequest.method === "confirm") {
         response = {
           requestId: pending.nativeRequest.requestId,
@@ -1920,7 +2245,7 @@ class OmpHarnessSession implements HarnessSession {
     if (this.#starting) return this.#starting;
     const transport = this.#createTransport({
       cwd: this.#cwd,
-      onFault: (error) => queueMicrotask(() => this.#fault(error)),
+      onFault: (error) => this.handleTransportFault(error, transport),
       onSubagentEvent: (event) => this.handleTransportEvent(event),
       onAssistantStart: (message) => this.handleAssistantStart(message),
       onAssistantSummary: (messages) => this.handleAssistantSummary(messages),
@@ -2226,83 +2551,31 @@ class OmpHarnessSession implements HarnessSession {
       throw new Error("Omp Interaction started more than once");
     }
     const interactionId = hostInteractionIdSchema.parse(randomUUID());
+    const base = {
+      interactionId,
+      turnId: active.command.turnId,
+      ...(request.timeoutMs !== undefined
+        ? { expiresAt: new Date(Date.now() + request.timeoutMs).toISOString() }
+        : {}),
+    };
+    const actions = request.method === "select" ? approvalActions(request) : undefined;
     let interaction: HostApprovalInteraction | HostQuestionInteraction;
-    if (
-      request.method === "select" &&
-      request.options.length === 2 &&
-      request.options[0] === "Approve" &&
-      request.options[1] === "Deny"
-    ) {
+    if (request.method === "select" && actions) {
       interaction = {
+        ...base,
         type: "approval",
-        interactionId,
-        turnId: active.command.turnId,
         title: request.title,
         subject: { type: "nativeAction" },
-        actions: [
-          { id: "allow-once", label: "Approve", effect: "allowOnce" },
-          { id: "deny", label: "Deny", effect: "deny" },
-        ],
-        ...(request.timeoutMs !== undefined
-          ? { expiresAt: new Date(Date.now() + request.timeoutMs).toISOString() }
-          : {}),
+        actions,
       };
     } else {
-      const question =
-        request.method === "select"
-          ? {
-              id: "answer",
-              type: "choice" as const,
-              prompt: request.title,
-              options: request.options.map((option, index) => ({
-                value: option,
-                label: option,
-                ...(request.optionDetails?.[index]?.description
-                  ? { description: request.optionDetails[index].description }
-                  : {}),
-              })),
-              multiple: false,
-              allowOther: false,
-              optional: false,
-            }
-          : request.method === "confirm"
-            ? {
-                id: "answer",
-                type: "choice" as const,
-                prompt: request.message || request.title,
-                options: [
-                  { value: "yes", label: "Yes" },
-                  { value: "no", label: "No" },
-                ],
-                multiple: false,
-                allowOther: false,
-                optional: false,
-              }
-            : {
-                id: "answer",
-                type: "text" as const,
-                prompt: request.title,
-                multiline: request.method === "editor",
-                secret: false,
-                optional: false,
-                ...(request.method === "input" && request.placeholder
-                  ? { placeholder: request.placeholder }
-                  : {}),
-                ...(request.method === "editor" && request.prefill
-                  ? { prefill: request.prefill }
-                  : {}),
-              };
       const associatedTool = active.tools.size === 1 ? [...active.tools.values()][0] : undefined;
       interaction = {
+        ...base,
         type: "question",
-        interactionId,
-        turnId: active.command.turnId,
         ...(associatedTool ? { itemId: associatedTool.item.itemId } : {}),
         title: "OMP",
-        questions: [question],
-        ...(request.timeoutMs !== undefined
-          ? { expiresAt: new Date(Date.now() + request.timeoutMs).toISOString() }
-          : {}),
+        questions: ompQuestions(request),
       };
     }
     active.interactions.set(interactionId, { interaction, nativeRequest: request });
@@ -2639,6 +2912,14 @@ class OmpHarnessSession implements HarnessSession {
     if (this.#phase === "closed") return;
     const wasFaulted = this.#phase === "faulted";
     if (!wasFaulted) this.#phase = "closing";
+    if (this.#restarting) {
+      try {
+        await this.#restarting;
+      } catch (error) {
+        this.#fault(error);
+        throw error;
+      }
+    }
     const transport =
       this.#transport ?? (this.#starting ? await this.#starting.catch(() => null) : null);
     const active = this.#active;
@@ -2744,6 +3025,7 @@ export class OmpAdapter implements HarnessAdapter {
   }
 
   readonly subagents: HarnessSubagentCapability = {
+    supportsAvailableOnly: true,
     readSnapshot: async (input) => {
       if (
         input.parent.harnessId !== this.harnessId ||
@@ -2777,6 +3059,15 @@ export class OmpAdapter implements HarnessAdapter {
           });
           return { ok: true, value: snapshot };
         }
+        if (input.availableOnly)
+          return {
+            ok: false,
+            error: {
+              code: "unsupported",
+              message: "Omp Subagent transcript is not available on disk",
+              retryable: false,
+            },
+          };
         transport = this.#createTransport({
           cwd: input.cwd,
           sessionFile: sessionFileFromRef(input.parent),
@@ -2805,6 +3096,7 @@ export class OmpAdapter implements HarnessAdapter {
     },
   };
   readonly #closeTimeoutMs: number;
+  readonly auth: OmpAuthController;
   readonly #accountCredits: OmpAccountCredits;
   readonly #accountCommand: string | undefined;
   readonly #environment: NodeJS.ProcessEnv;
@@ -2844,6 +3136,16 @@ export class OmpAdapter implements HarnessAdapter {
       });
     this.sessionImport = new OmpSessionImport({ ...process.env, ...options.environment });
     this.usageStatistics = createOmpUsageStatistics({ ...process.env, ...options.environment });
+    this.auth = new OmpAuthController({
+      command: options.command,
+      environment: this.#environment,
+      dependencies: options.authDependencies,
+      onAuthChanged: () => {
+        this.#inspectionCache.clear();
+        this.#inspectionInFlight.clear();
+        this.#availabilityInFlight.clear();
+      },
+    });
     this.#closeTimeoutMs = options.closeTimeoutMs ?? 2_000;
     this.#toolOutputLimit = options.toolOutputLimit ?? DEFAULT_TOOL_OUTPUT_LIMIT;
   }
@@ -3127,19 +3429,20 @@ export class OmpAdapter implements HarnessAdapter {
       const callbacks = {
         cwd: input.cwd,
         environment,
-        onFault: (error: OmpRpcFaultError) => session?.handleTransportFault(error),
+        onFault: (error: OmpRpcFaultError) => session?.handleTransportFault(error, openedTransport),
         onSubagentEvent: (event: OmpTurnEvent) => session?.handleTransportEvent(event),
         onAssistantStart: (message: unknown) => session?.handleAssistantStart(message),
         onAssistantSummary: (messages: readonly unknown[]) =>
           session?.handleAssistantSummary(messages),
         onUsage: (observation: OmpUsageObservation) => session?.handleTransportUsage(observation),
       };
-      transport = this.#createTransport({
+      const openedTransport = this.#createTransport({
         ...callbacks,
         ...(input.kind === "resume"
           ? { sessionFile: sourceSessionFile }
           : { forkSessionFile: sourceSessionFile }),
       });
+      transport = openedTransport;
       await transport.start();
 
       if (input.kind === "resume") {
@@ -3358,6 +3661,7 @@ export class OmpAdapter implements HarnessAdapter {
   close(): Promise<void> {
     if (!this.#closePromise) {
       for (const listing of this.#availabilityListings) listing.abort();
+      this.auth.dispose();
       this.#closePromise = Promise.all([
         this.sessionImport.close(),
         ...[...this.#inspections].map((transport) => transport.close()),

@@ -7,9 +7,114 @@ import { DataDir } from "../src/store.ts";
 import { Workspaces } from "../src/workspaces.ts";
 import { EventHub, RpcRegistry, StreamRegistry } from "../src/transport.ts";
 import { ChSessions } from "../src/ch-sessions.ts";
+import { ChThreadView } from "../src/ch-thread-view.ts";
 import { FakeChChannel } from "./support/ch-channel.ts";
 import { FakeChHost } from "./support/ch-host.ts";
 import { nativeCodex } from "./support/native-codex.ts";
+
+it("buffers a native browser completion until the commentary settles and replays only its title", () => {
+  const row = new FakeChHost().add("native-browser", "/demo");
+  const turn = row.turns[0]!;
+  const marker = '::browser-complete{title="Checked browser host availability"}';
+  const item = { id: "check", type: "agentMessage", phase: "commentary", text: "" };
+  turn.items = [item];
+  turn.status = "inProgress";
+  const view = new ChThreadView(structuredClone(row), "codex", () => {});
+  view.update(structuredClone(row));
+  assert.equal(
+    view.applyItemDelta({
+      type: "item-delta",
+      cursor: { epoch: "demo", sequence: 1 },
+      threadId: row.id,
+      turnId: turn.id,
+      itemId: item.id,
+      kind: "text",
+      offset: 0,
+      delta: ":",
+    }),
+    false,
+  );
+  for (const text of [":", marker.slice(0, -3), marker]) {
+    item.text = text;
+    view.update(structuredClone(row));
+    assert.equal(view.log.activeAttempt?.stream.length ?? 0, 0);
+  }
+  turn.items.push({ id: "answer", type: "agentMessage", phase: "final_answer", text: "Done." });
+  view.update(structuredClone(row));
+  turn.status = "completed";
+  view.update(structuredClone(row));
+  const reopened = new ChThreadView(structuredClone(row), "codex", () => {});
+  reopened.update(structuredClone(row));
+  for (const result of [view, reopened]) {
+    const messages = JSON.stringify(
+      result.log.events.filter((e) => e.type === "assistant/message"),
+    );
+    assert.match(messages, /Checked browser host availability/);
+    assert.doesNotMatch(messages, /browser-complete/);
+    assert.equal(result.thread.turns[0]?.items[0]?.text, marker);
+  }
+});
+
+it("resumes the latest interrupted Turn using native Codex context or external Harness text", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "web-codex-resume-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = nativeCodex(new FakeChHost());
+  const thread = host.add("native-interrupted", root);
+  thread.modelProvider = "openai";
+  const turn = thread.turns[0]!;
+  turn.status = "interrupted";
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+  );
+  t.after(() => sessions.close());
+  const rpc = new RpcRegistry();
+  sessions.register(rpc, new StreamRegistry());
+  const resume = (sessionId: string, turnId: string) =>
+    rpc.dispatch("codexhost/resumeInterruptedTurn", { args: { sessionId, turnId } });
+
+  assert.equal((await resume(thread.id, "older-turn")).ok, false);
+  const result = await resume(thread.id, turn.id);
+  assert.ok(result.ok, result.ok ? undefined : result.error.message);
+  assert.equal((await resume(thread.id, turn.id)).ok, false);
+  const external = host.add("external-interrupted", root);
+  external.turns[0]!.status = "interrupted";
+  const externalResult = await resume(external.id, external.turns[0]!.id);
+  assert.ok(externalResult.ok, externalResult.ok ? undefined : externalResult.error.message);
+  assert.equal((await resume(external.id, external.turns[0]!.id)).ok, false);
+  const readOnly = host.add("external-read-only", root);
+  readOnly.canAcceptDirectInput = false;
+  readOnly.turns[0]!.status = "interrupted";
+  assert.equal((await resume(readOnly.id, readOnly.turns[0]!.id)).ok, false);
+  assert.deepEqual(
+    host.requests.filter((entry) => entry.method === "turn/start").map((r) => r.params),
+    [
+      {
+        threadId: thread.id,
+        input: [],
+        turnTrigger: "resume_interrupted_task",
+        toolOutput: {
+          namespace: "codexhost",
+          name: "resume_interrupted_task",
+          output:
+            "The user selected Resume for the interrupted task. Continue the unfinished request in this conversation from its last confirmed progress, checking pending operations before retrying them.",
+        },
+      },
+      {
+        threadId: external.id,
+        turnTrigger: "resume_interrupted_task",
+        input: [
+          {
+            type: "text",
+            text: "[CodexHost Resume] The user selected Resume for the interrupted task. Continue the unfinished request in this conversation from its last confirmed progress, checking pending operations before retrying them.",
+            text_elements: [],
+          },
+        ],
+      },
+    ],
+  );
+});
 
 it("lists native and external Threads and continues native history with its original identity", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "web-native-codex-"));
@@ -386,4 +491,112 @@ it("keeps draft Plan Mode coherent across capability reads, selection changes an
     commandGate.release();
     assert.equal((await command).ok, false, "a removed or closed draft cannot confirm plan mode");
   }
+});
+
+it("falls back to existing external Thread catalog on session/modelCatalog without leaking to global or draft catalogs", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "web-session-catalog-fallback-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = nativeCodex(new FakeChChannel());
+  const native = host.request.bind(host);
+  const failedInspection = {
+    status: "unavailable",
+    error: { code: "unavailable", message: "Eligibility check failed", retryable: true },
+  };
+  let emptyThread = false;
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/harness/inspect" && params.harnessId === "fake") {
+      return failedInspection as T;
+    }
+    if (method === "codexhost/thread/inspect" && params.threadId === "external-existing") {
+      return {
+        owner: "external",
+        locked: true,
+        harnessId: "fake",
+        transportModelId: "codexhost/fake-native",
+        effectiveModel: { id: "session-model-a" },
+        history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: true },
+        catalog: emptyThread
+          ? { models: [], thinkingOptions: [] }
+          : {
+              models: [
+                { ref: { id: "session-model-a" }, label: "Session Model A" },
+                { ref: { id: "session-model-b" }, label: "Session Model B" },
+              ],
+              defaultModel: { id: "session-model-a" },
+              thinkingOptions: [],
+            },
+      } as T;
+    }
+    return native<T>(method, params);
+  };
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+  );
+  t.after(() => sessions.close());
+  const rpc = new RpcRegistry();
+  sessions.register(rpc, new StreamRegistry());
+  const call = async <T>(method: string, request?: object): Promise<T> => {
+    const result = await rpc.dispatch(method, { args: { request } });
+    assert.ok(result.ok, result.ok ? undefined : result.error.message);
+    return result.value as T;
+  };
+
+  // Existing external Thread gets its own session models even though global inspectHarness("fake") failed.
+  const sessionCatalog = await call<{
+    groups: Array<{ id: string; models: Array<{ id: string }> }>;
+    failures: Array<{ id: string }>;
+  }>("session/modelCatalog", { sessionId: "external-existing" });
+  assert.deepEqual(
+    sessionCatalog.groups.find((group) => group.id === "fake")?.models.map((model) => model.id),
+    ["session-model-a", "session-model-b"],
+  );
+  assert.equal(
+    sessionCatalog.failures.some((failure) => failure.id === "fake"),
+    false,
+  );
+
+  // Global and blank draft catalogs must NOT see the session's fallback models.
+  const globalCatalog = await call<{
+    groups: Array<{ id: string }>;
+    failures: Array<{ id: string }>;
+  }>("session/modelCatalog");
+  assert.equal(
+    globalCatalog.groups.some((group) => group.id === "fake"),
+    false,
+  );
+  assert.equal(
+    globalCatalog.failures.some((failure) => failure.id === "fake"),
+    true,
+  );
+
+  const draft = await call<{ sessionId: string }>("session/create", { cwd: root });
+  const draftCatalog = await call<{
+    groups: Array<{ id: string }>;
+    failures: Array<{ id: string }>;
+  }>("session/modelCatalog", { sessionId: draft.sessionId });
+  assert.equal(
+    draftCatalog.groups.some((group) => group.id === "fake"),
+    false,
+  );
+  assert.equal(
+    draftCatalog.failures.some((failure) => failure.id === "fake"),
+    true,
+  );
+
+  // When the Thread itself returns an empty catalog, fall back to the global failure.
+  emptyThread = true;
+  const emptySessionCatalog = await call<{
+    groups: Array<{ id: string }>;
+    failures: Array<{ id: string }>;
+  }>("session/modelCatalog", { sessionId: "external-existing" });
+  assert.equal(
+    emptySessionCatalog.groups.some((group) => group.id === "fake"),
+    false,
+  );
+  assert.equal(
+    emptySessionCatalog.failures.some((failure) => failure.id === "fake"),
+    true,
+  );
 });

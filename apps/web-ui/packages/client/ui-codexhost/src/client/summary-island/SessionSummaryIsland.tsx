@@ -29,6 +29,10 @@ import type {
 } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type { GitSummaryStoreLike } from "../git/git-store-loader.ts";
+import type {
+  ParentCatalogSnapshot,
+  RelatedThreadsStore,
+} from "../related-threads/related-threads-store.ts";
 import type { FloatingSummaryIslandLabels } from "./FloatingSummaryIsland.tsx";
 import { LazyFloatingSummaryIsland } from "./LazyFloatingSummaryIsland.tsx";
 import { SummaryIslandToggleButton } from "./SummaryIslandToggleButton.tsx";
@@ -36,9 +40,11 @@ import {
   buildSummaryIslandSections,
   computeSummaryIslandLayout,
   deriveGitChangesSummary,
+  deriveRelatedSubagentsSummary,
   resolveSummaryIslandState,
   summaryIslandPreferenceStore,
   type SummaryIslandLayout,
+  type SummaryIslandSubagentsSectionData,
   type SummaryIslandSubsessionItem,
   type SummaryIslandSubsessionStatus,
 } from "./model.ts";
@@ -127,14 +133,108 @@ export function createSessionSummaryIslandController(): SessionSummaryIslandCont
 
 export interface SessionSummaryIslandInjected {
   readonly gitStore: GitSummaryStoreLike;
+  readonly relatedStore?: RelatedThreadsStore;
   readonly controller: SessionSummaryIslandController;
   readonly rightSidebarExpanded: HostObservable<boolean>;
   readonly openGitChanges: (sessionId: SessionId) => void;
+  readonly openRelatedList?: (sessionId: SessionId) => void;
   readonly openSession: (sessionId: SessionId) => void;
 }
 
-const SESSION_SECTION_ORDER = ["changes", "subsessions"] as const;
+const SESSION_SECTION_ORDER = ["subagents", "changes", "subsessions"] as const;
+const EMPTY_RELATED_CATALOG: ParentCatalogSnapshot = Object.freeze({
+  headRevision: 0,
+  status: "idle" as const,
+  items: Object.freeze([]),
+  nextCursor: null,
+  epoch: null,
+  loadingMore: false,
+});
 const noopUnsubscribe = (): void => {};
+
+function useRelatedSubagentsSummary(
+  sessionId: SessionId | undefined,
+  relatedStore: RelatedThreadsStore | undefined,
+  isRemote: boolean,
+  triggerLoad: boolean,
+): SummaryIslandSubagentsSectionData | null {
+  const localParentId =
+    sessionId !== undefined &&
+    !isRemote &&
+    !String(sessionId).startsWith("draft-") &&
+    !String(sessionId).startsWith("web-remote:")
+      ? String(sessionId)
+      : "";
+
+  const subagents = useSyncExternalStore(
+    useCallback(
+      (listener) =>
+        relatedStore && localParentId
+          ? relatedStore.subscribeCatalog(localParentId, "subagent", listener)
+          : noopUnsubscribe,
+      [relatedStore, localParentId],
+    ),
+    useCallback(
+      () =>
+        relatedStore && localParentId
+          ? relatedStore.getCatalogSnapshot(localParentId, "subagent")
+          : EMPTY_RELATED_CATALOG,
+      [relatedStore, localParentId],
+    ),
+    useCallback(() => EMPTY_RELATED_CATALOG, []),
+  );
+
+  const sidechats = useSyncExternalStore(
+    useCallback(
+      (listener) =>
+        relatedStore && localParentId
+          ? relatedStore.subscribeCatalog(localParentId, "sidechat", listener)
+          : noopUnsubscribe,
+      [relatedStore, localParentId],
+    ),
+    useCallback(
+      () =>
+        relatedStore && localParentId
+          ? relatedStore.getCatalogSnapshot(localParentId, "sidechat")
+          : EMPTY_RELATED_CATALOG,
+      [relatedStore, localParentId],
+    ),
+    useCallback(() => EMPTY_RELATED_CATALOG, []),
+  );
+
+  useEffect(() => {
+    if (!triggerLoad || !relatedStore || !localParentId) return;
+    relatedStore.ensureLoaded(localParentId, "subagent");
+    relatedStore.ensureLoaded(localParentId, "sidechat");
+    let lastRefreshAt = Date.now();
+    let trailing: ReturnType<typeof setTimeout> | undefined;
+    const refresh = () => {
+      if (trailing !== undefined) clearTimeout(trailing);
+      trailing = undefined;
+      if (document.visibilityState === "hidden") return;
+      lastRefreshAt = Date.now();
+      relatedStore.refreshCatalog(localParentId);
+    };
+    const refreshOnReturn = () => {
+      if (document.visibilityState === "hidden") return;
+      const remaining = 15_000 - (Date.now() - lastRefreshAt);
+      if (remaining <= 0) refresh();
+      else if (trailing === undefined) trailing = setTimeout(refresh, remaining);
+    };
+    window.addEventListener("focus", refreshOnReturn);
+    document.addEventListener("visibilitychange", refreshOnReturn);
+    return () => {
+      if (trailing !== undefined) clearTimeout(trailing);
+      window.removeEventListener("focus", refreshOnReturn);
+      document.removeEventListener("visibilitychange", refreshOnReturn);
+    };
+  }, [triggerLoad, relatedStore, localParentId]);
+
+  return useMemo(
+    () => deriveRelatedSubagentsSummary(subagents.items, sidechats.items),
+    [subagents.items, sidechats.items],
+  );
+}
 
 interface DescendantDescriptor {
   readonly id: SessionId;
@@ -350,6 +450,7 @@ export function SessionSummaryIslandToggle({
   useSessions,
   useSessionStatus,
   gitStore,
+  relatedStore,
   controller,
   rightSidebarExpanded,
   t,
@@ -396,6 +497,7 @@ export function SessionSummaryIslandToggle({
   );
 
   const eligible = !sessionBlank && paneLayout.visible && !isRightExpanded;
+  const relatedSubagents = useRelatedSubagentsSummary(sessionId, relatedStore, isRemote, false);
   const { state: gitState, changeCount } = useGitSummaryStatus({
     gitStore,
     sessionId: !isRemote ? sessionId : undefined,
@@ -408,10 +510,11 @@ export function SessionSummaryIslandToggle({
     const changes = isRemote ? null : deriveGitChangesSummary(gitState, changeCount, summaryCwd);
     return buildSummaryIslandSections({
       order: SESSION_SECTION_ORDER,
+      subagents: relatedSubagents,
       changes,
       subsessions: activeSubsessions,
     });
-  }, [eligible, activeSubsessions, isRemote, gitState, changeCount, summaryCwd]);
+  }, [eligible, relatedSubagents, activeSubsessions, isRemote, gitState, changeCount, summaryCwd]);
 
   const handleToggle = useCallback(() => {
     if (paneLayout.mode === "overlay") {
@@ -446,9 +549,11 @@ export function SessionFloatingSummaryIsland({
   useSessions,
   useSessionStatus,
   gitStore,
+  relatedStore,
   controller,
   rightSidebarExpanded,
   openGitChanges,
+  openRelatedList,
   openSession,
   t,
 }: SessionOverlayProps): ReactNode {
@@ -553,6 +658,12 @@ export function SessionFloatingSummaryIsland({
 
   const eligible =
     sessionId !== undefined && phase === "active" && paneLayout.visible && !isRightExpanded;
+  const relatedSubagents = useRelatedSubagentsSummary(
+    sessionId,
+    relatedStore,
+    isRemote,
+    sessionId !== undefined && phase === "active",
+  );
   const { state: gitState, changeCount } = useGitSummaryStatus({
     gitStore,
     sessionId: sessionId !== undefined && !isRemote ? sessionId : undefined,
@@ -565,10 +676,20 @@ export function SessionFloatingSummaryIsland({
     const changes = isRemote ? null : deriveGitChangesSummary(gitState, changeCount, summaryCwd);
     return buildSummaryIslandSections({
       order: SESSION_SECTION_ORDER,
+      subagents: relatedSubagents,
       changes,
       subsessions: activeSubsessions,
     });
-  }, [eligible, sessionId, activeSubsessions, isRemote, gitState, changeCount, summaryCwd]);
+  }, [
+    eligible,
+    sessionId,
+    relatedSubagents,
+    activeSubsessions,
+    isRemote,
+    gitState,
+    changeCount,
+    summaryCwd,
+  ]);
 
   const islandState = resolveSummaryIslandState(
     paneLayout,
@@ -604,6 +725,14 @@ export function SessionFloatingSummaryIsland({
       regionLabel: t("summaryIsland.regionLabel"),
       memoryTitle: t("summaryIsland.memoryTitle"),
       memoryEmpty: t("summaryIsland.memoryEmpty"),
+      subagentsTitle: t("summaryIsland.subagentsTitle"),
+      formatSubagentsWorking: (count) =>
+        t("summaryIsland.subagentsWorking", { count: String(count) }),
+      formatSubagentsDone: (count) => t("summaryIsland.subagentsDone", { count: String(count) }),
+      formatSubagentsSidechats: (count) =>
+        t(count === 1 ? "summaryIsland.subagentsSidechatOne" : "summaryIsland.subagentsSidechats", {
+          count: String(count),
+        }),
       subsessionsTitle: t("summaryIsland.subsessionsTitle"),
       subsessionRunning: t("summaryIsland.subsessionRunning"),
       subsessionNeedsYou: t("summaryIsland.subsessionNeedsYou"),
@@ -620,6 +749,13 @@ export function SessionFloatingSummaryIsland({
     () => (sessionId === undefined ? undefined : () => openGitChanges(sessionId)),
     [openGitChanges, sessionId],
   );
+  const handleOpenSubagents = useMemo(
+    () =>
+      sessionId === undefined || openRelatedList === undefined
+        ? undefined
+        : () => openRelatedList(sessionId),
+    [openRelatedList, sessionId],
+  );
 
   return (
     <>
@@ -631,6 +767,7 @@ export function SessionFloatingSummaryIsland({
           sections={sections}
           labels={labels}
           layout={paneLayout}
+          onOpenSubagents={handleOpenSubagents}
           onOpenSubsession={openSession}
           onOpenChanges={handleOpenChanges}
           onRequestClose={handleCloseOverlay}

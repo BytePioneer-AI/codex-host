@@ -1,6 +1,5 @@
 import {
   accountCreditsWindowLabel,
-  localizeHarnessPresentation,
   type AccountCreditsSnapshot,
 } from "@codexhost/shared-contracts";
 
@@ -28,6 +27,7 @@ export function creditsPeriodLabel(
   periodType: AccountCreditsSnapshot["periodType"],
   messages: RendererSettingsMessages,
 ): string {
+  if (periodType === "daily") return messages.accountCreditsPeriodDaily;
   if (periodType === "weekly") return messages.accountCreditsPeriodWeekly;
   if (periodType === "monthly") return messages.accountCreditsPeriodMonthly;
   if (periodType === "five_hour") return messages.accountCreditsPeriodFiveHour;
@@ -69,7 +69,14 @@ export function resetCreditDetailLine(
     .replace("{time}", formatAccountCreditsReset(expiresAt, messages.locale, now));
 }
 
-type AccountUsagePeriod = "five_hour" | "seven_day";
+const quotaPeriodOrder: Record<AccountCreditsSnapshot["periodType"], number> = {
+  five_hour: 0,
+  daily: 1,
+  weekly: 2,
+  seven_day: 2,
+  monthly: 3,
+  unknown: 4,
+};
 
 interface AccountUsageAmount {
   readonly used?: number | undefined;
@@ -85,11 +92,6 @@ interface AccountUsageWindow {
   readonly amount?: AccountUsageAmount;
 }
 
-interface AccountUsageRow {
-  readonly scope?: string;
-  readonly columns: Partial<Record<AccountUsagePeriod, AccountUsageWindow>>;
-}
-
 export function accountUsageColumnLabel(
   display: AccountUsageDisplay,
   messages: RendererSettingsMessages,
@@ -99,90 +101,35 @@ export function accountUsageColumnLabel(
     : messages.accountCreditsUsedQuota;
 }
 
-function comparisonPeriod(
-  periodType: AccountCreditsSnapshot["periodType"],
-): AccountUsagePeriod | null {
-  if (periodType === "five_hour") return "five_hour";
-  if (periodType === "weekly" || periodType === "seven_day") return "seven_day";
-  return null;
-}
-
-/** Generic limits occupy the first row; related scoped limits add aligned quota-only rows. */
-function splitUsageWindows(
+/** Sort by native period, regardless of where the window is stored in the snapshot. */
+function orderedUsageWindows(
   credits: AccountCreditsSnapshot,
   messages: RendererSettingsMessages,
   filter: AccountUsageWindowFilter,
-): { rows: AccountUsageRow[]; additional: AccountUsageWindow[] } {
-  const generic: AccountUsageRow = { columns: {} };
-  const scopedRows = new Map<string, AccountUsageRow[]>();
-  const additional: AccountUsageWindow[] = [];
-  const addScoped = (
-    scope: NonNullable<AccountCreditsSnapshot["scope"]>,
-    period: AccountUsagePeriod,
-    window: AccountUsageWindow,
-  ): void => {
-    const scopeLabel = localizeHarnessPresentation(scope, messages.locale).label;
-    const rows = scopedRows.get(scope.id) ?? [];
-    let row = rows.find((candidate) => !candidate.columns[period]);
-    if (!row) {
-      row = { scope: scopeLabel, columns: {} };
-      rows.push(row);
-      scopedRows.set(scope.id, rows);
-    }
-    row.columns[period] = {
-      ...window,
-      label: window.label,
-      scoped: true,
-    };
-  };
-  const addWindow = (
-    window: AccountUsageWindow,
-    period: AccountUsagePeriod | null,
-    scope?: AccountCreditsSnapshot["scope"],
-  ): void => {
-    if (scope && period) addScoped(scope, period, window);
-    else if (!scope && period && !generic.columns[period]) generic.columns[period] = window;
-    else additional.push(window);
-  };
-
-  const primary: AccountUsageWindow = {
-    label: accountCreditsWindowLabel(credits, messages.locale, (period) =>
-      creditsPeriodLabel(period, messages),
-    ),
-    usedPercent: credits.usedPercent,
-    amount: credits,
-    resetsAt: credits.resetsAt,
-    scoped: Boolean(credits.scope),
-  };
-  addWindow(primary, comparisonPeriod(credits.periodType), credits.scope);
-
-  for (const product of credits.productUsage ?? []) {
-    const window: AccountUsageWindow = {
-      label: accountCreditsWindowLabel(product, messages.locale, (period) =>
+): AccountUsageWindow[] {
+  const windows = [
+    { source: credits, usedPercent: credits.usedPercent },
+    ...(credits.productUsage ?? []).map((source) => ({ source, usedPercent: source.usagePercent })),
+  ];
+  return windows
+    .filter(
+      ({ source }) =>
+        filter === "all" || source.periodType === "weekly" || source.periodType === "seven_day",
+    )
+    .sort(
+      (a, b) =>
+        quotaPeriodOrder[a.source.periodType ?? "unknown"] -
+        quotaPeriodOrder[b.source.periodType ?? "unknown"],
+    )
+    .map(({ source, usedPercent }) => ({
+      label: accountCreditsWindowLabel(source, messages.locale, (period) =>
         creditsPeriodLabel(period, messages),
       ),
-      usedPercent: product.usagePercent,
-      amount: product,
-      resetsAt: product.resetsAt,
-      scoped: Boolean(product.scope),
-    };
-    addWindow(window, comparisonPeriod(product.periodType ?? "unknown"), product.scope);
-  }
-
-  const structured = [...scopedRows.values()].flat();
-  let rows = Object.keys(generic.columns).length > 0 ? [generic, ...structured] : structured;
-  if (rows.length === 0) rows = [generic];
-  if (filter === "weekly-only") {
-    rows = rows
-      .map((row) => ({
-        ...row,
-        columns: row.columns.seven_day ? { seven_day: row.columns.seven_day } : {},
-      }))
-      .filter((row) => row.columns.seven_day);
-    if (rows.length === 0) rows = [{ columns: {} }];
-    return { rows, additional: [] };
-  }
-  return { rows, additional };
+      usedPercent,
+      resetsAt: source.resetsAt,
+      scoped: Boolean(source.scope),
+      amount: source,
+    }));
 }
 
 function renderUsageWindow(
@@ -212,11 +159,10 @@ function renderUsageWindow(
   percent.className = `settings-account-usage__percent settings-account-usage__percent--${tone}`;
   const number = document.createElement("span");
   number.textContent = emptyCap ? "—" : formatRendererCreditsPercent(value);
+  percent.append(number);
   const reset = window.resetsAt
     ? renderAccountResetTime(document, window.resetsAt, messages)
     : null;
-  if (reset) percent.append(reset.countdown);
-  percent.append(number);
   const bar = document.createElement("div");
   bar.className = `settings-account-usage__bar settings-account-usage__bar--${tone}`;
   bar.setAttribute("role", "meter");
@@ -224,20 +170,34 @@ function renderUsageWindow(
   bar.setAttribute("aria-valuemin", "0");
   bar.setAttribute("aria-valuemax", "100");
   bar.setAttribute("aria-valuenow", String(value));
+  const clamped = Math.min(100, Math.max(0, value));
   const fill = document.createElement("span");
-  fill.style.width = `${Math.min(100, Math.max(0, value))}%`;
+  fill.style.width = `${clamped}%`;
+  if (clamped > 0) fill.dataset.nonzero = "true";
   bar.append(fill);
   meter.append(label, percent, bar);
   const credits = window.amount;
-  if (credits && credits.used !== undefined && credits.limit !== undefined && credits.unit) {
-    const amount = document.createElement("div");
-    amount.className = "settings-account-usage__sub";
-    const quantity =
-      display === "remaining" ? Math.max(0, credits.limit - credits.used) : credits.used;
-    amount.textContent = `${quantity.toLocaleString(messages.locale)} / ${credits.limit.toLocaleString(messages.locale)} ${credits.unit}`;
-    meter.append(amount);
+  const hasAmount = Boolean(
+    credits && credits.used !== undefined && credits.limit !== undefined && credits.unit,
+  );
+  if (hasAmount || reset) {
+    const footer = document.createElement("div");
+    footer.className = "settings-account-usage__footer";
+    if (hasAmount && credits) {
+      const amount = document.createElement("span");
+      amount.className = "settings-account-usage__sub";
+      const quantity =
+        display === "remaining"
+          ? Math.max(0, (credits.limit ?? 0) - (credits.used ?? 0))
+          : (credits.used ?? 0);
+      amount.textContent = `${quantity.toLocaleString(messages.locale)} / ${(credits.limit ?? 0).toLocaleString(messages.locale)} ${credits.unit}`;
+      footer.append(amount);
+    }
+    if (reset) {
+      footer.append(reset.countdown, reset.timestamp);
+    }
+    meter.append(footer);
   }
-  if (reset) meter.append(reset.timestamp);
   return meter;
 }
 
@@ -281,17 +241,7 @@ export function renderAccountUsage(
     cell.append(usage);
     return { cells: [cell], continuationCells: [] };
   }
-  const { rows, additional } = splitUsageWindows(state.credits, messages, filter);
-  // Pack actual windows, rather than reserving empty slots for a period or scope.
-  // This keeps Kimi's weekly and scoped 5-hour windows in the same Account row.
-  const windows = [
-    ...rows.flatMap((row) =>
-      (["five_hour", "seven_day"] as const).flatMap((period) =>
-        row.columns[period] ? [row.columns[period]] : [],
-      ),
-    ),
-    ...additional,
-  ];
+  const windows = orderedUsageWindows(state.credits, messages, filter);
   const packed: HTMLTableCellElement[][] = [];
   for (let index = 0; index < windows.length; index += 2) {
     const pair = windows.slice(index, index + 2);
@@ -316,10 +266,74 @@ export function renderAccountUsage(
   return { cells, continuationCells };
 }
 
+/**
+ * Box-free quota grid for the unified Accounts list (coss-ui-meter rhythm):
+ * renders 1-column for a single window, or a clean 2-column grid for 2+ windows
+ * without nested card borders or table rowSpan splitting.
+ */
+export function renderAccountUsageGrid(
+  document: Document,
+  state: AccountUsageViewState | undefined,
+  messages: RendererSettingsMessages,
+  display: AccountUsageDisplay,
+  onRetry: () => void,
+  filter: AccountUsageWindowFilter = "all",
+): HTMLElement {
+  const container = document.createElement("div");
+  container.className = "settings-account-quotas";
+  if (state?.status !== "ready") {
+    container.dataset.state = state?.status ?? "empty";
+    const message = document.createElement("span");
+    message.className = "settings-account-usage__message";
+    message.textContent = !state
+      ? "—"
+      : state.status === "loading"
+        ? messages.accountCreditsLoading
+        : state.status === "error"
+          ? messages.accountCreditsFailed
+          : messages.accountCreditsEmpty;
+    if (!state) message.title = messages.accountCreditsEmpty;
+    container.append(message);
+    if (state?.status === "loading") container.setAttribute("aria-busy", "true");
+    if (state?.status === "error") {
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "settings-account-retry";
+      retry.textContent = messages.accountCreditsRetry;
+      retry.addEventListener("click", onRetry);
+      container.append(retry);
+    }
+    return container;
+  }
+
+  const windows = orderedUsageWindows(state.credits, messages, filter);
+  if (windows.length === 0) {
+    container.dataset.state = "empty";
+    const message = document.createElement("span");
+    message.className = "settings-account-usage__message";
+    message.textContent = messages.accountCreditsEmpty;
+    container.append(message);
+    return container;
+  }
+
+  container.dataset.cols = windows.length === 1 ? "1" : "2";
+  for (const window of windows) {
+    container.append(renderUsageWindow(document, window, messages, display));
+  }
+  return container;
+}
+
+export interface AccountResetCreditsRenderOptions {
+  readonly onUseResetCredit?: () => void;
+  readonly busy?: boolean;
+  readonly focusKey?: string;
+}
+
 export function renderAccountResetCredits(
   document: Document,
   credits: AccountCreditsSnapshot,
   messages: RendererSettingsMessages,
+  options?: AccountResetCreditsRenderOptions,
 ): { summary: HTMLButtonElement; details: HTMLElement } | null {
   const resetCredits = credits.resetCredits;
   if (!resetCredits) return null;
@@ -370,5 +384,20 @@ export function renderAccountResetCredits(
     copy.append(list);
   }
   details.append(copy);
+  if (resetCredits.availableCount > 0 && options?.onUseResetCredit) {
+    const actions = document.createElement("div");
+    actions.className = "settings-account-reset-actions";
+    const useButton = document.createElement("button");
+    useButton.type = "button";
+    useButton.className =
+      "settings-command-button settings-command-button--secondary settings-account-reset-use";
+    useButton.textContent = messages.accountResetCreditsUse;
+    useButton.setAttribute("aria-haspopup", "dialog");
+    if (options.focusKey) useButton.dataset.accountFocus = options.focusKey;
+    useButton.disabled = options.busy === true;
+    useButton.addEventListener("click", () => options.onUseResetCredit?.());
+    actions.append(useButton);
+    details.append(actions);
+  }
   return { summary, details };
 }

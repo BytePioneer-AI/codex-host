@@ -304,6 +304,8 @@ export class UiConversation extends Service {
   /** Business grouping rules over already materialized target Nodes. */
   readonly groups: ConversationGroupRegistry;
   private readonly bindings = new WeakMapWithValues<SessionBinding, BindingRecord>();
+  private readonly detachedBindings = new Set<BoundConversation>();
+  private readonly detachedById = new Map<string, BoundConversation>();
   private readonly images: HistoricalImageCache;
 
   /**
@@ -321,6 +323,7 @@ export class UiConversation extends Service {
     this.images = new HistoricalImageCache(ctx, sessions);
     const rebuild = (): void => {
       for (const record of this.bindings.values) record.binding.rebuild();
+      for (const binding of this.detachedBindings) binding.rebuild();
     };
     let rebuildQueued = false;
     const scheduleRebuild = (): void => {
@@ -340,6 +343,9 @@ export class UiConversation extends Service {
         disposeViews();
         disposeEvents();
         for (const record of [...this.bindings.values]) this.drop(record, true);
+        for (const binding of [...this.detachedBindings]) binding.dispose();
+        this.detachedBindings.clear();
+        this.detachedById.clear();
       };
     }, "ui-conversation assembly");
   }
@@ -352,6 +358,10 @@ export class UiConversation extends Service {
    */
   binding(source: SessionBinding | SessionId): ConversationBinding {
     const sessionId = typeof source === "string" ? source : source.sessionId;
+    if (typeof source === "string") {
+      const detached = this.detachedById.get(sessionId);
+      if (detached !== undefined) return detached;
+    }
     const owner = typeof source === "string" ? this.sessions.binding(source) : source;
     if (owner === undefined)
       throw new Error(`uiConversation.binding: unknown session "${sessionId}"`);
@@ -376,6 +386,33 @@ export class UiConversation extends Service {
       void disposeScope();
     };
     return binding;
+  }
+
+  /**
+   * Create an isolated Conversation binding over an in-memory event source without
+   * registering a real Session in `ctx.sessions` (e.g. read-only side-panel transcripts).
+   */
+  createDetachedBinding(
+    feed: SessionEventSource,
+    id?: string,
+  ): ConversationBinding & { dispose(): void } {
+    const binding = new BoundConversation(
+      feed,
+      new ConversationNodeAssembler(this.events, this.views, this.groups),
+    );
+    this.detachedBindings.add(binding);
+    if (id !== undefined) this.detachedById.set(id, binding);
+    return {
+      snapshot: binding.snapshot,
+      target: <Target extends ConversationTarget>(target: Target) => binding.target(target),
+      dispose: () => {
+        this.detachedBindings.delete(binding);
+        if (id !== undefined && this.detachedById.get(id) === binding) {
+          this.detachedById.delete(id);
+        }
+        binding.dispose();
+      },
+    };
   }
 
   /**

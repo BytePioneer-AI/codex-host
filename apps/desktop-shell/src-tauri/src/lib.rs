@@ -15,9 +15,11 @@ mod preview_window;
 mod readiness;
 mod sidebar_webview;
 mod startup_log;
+mod system_fonts;
 mod tray;
 mod visibility;
 mod web_content_recovery;
+mod window_state;
 #[cfg(target_os = "windows")]
 mod windows_file_drop;
 mod zoom;
@@ -44,7 +46,7 @@ use notifications::{
     NotificationStatePayload,
 };
 use readiness::{ShellReady, WebEvent, WebReady};
-use visibility::{WindowVisibility, WindowVisibilityState, compute_window_hidden};
+use visibility::{WindowVisibility, WindowVisibilityState, compute_window_hidden_with_occlusion};
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 use web_content_recovery::RecoveryAction;
 use web_content_recovery::WebContentRecovery;
@@ -118,8 +120,11 @@ struct Shell {
     boot_id: String,
     #[cfg(target_os = "macos")]
     drop_path: Option<std::ffi::CString>,
+    #[cfg(target_os = "macos")]
+    occlusion_observer: Mutex<Option<visibility::macos_occlusion::OcclusionObserverGuard>>,
     theme: Mutex<Option<Theme>>,
     visibility: Mutex<WindowVisibility>,
+    window_state: Arc<window_state::Store>,
     zoom: Arc<Mutex<ZoomController>>,
     zoom_op: tauri::async_runtime::Mutex<()>,
     zoom_persist: Arc<Mutex<Option<u16>>>,
@@ -130,6 +135,9 @@ struct Shell {
 }
 
 fn allow_navigation(page: &Page, last_login: Option<&Url>, url: &Url) -> Navigation {
+    if matches!(page, Page::Dormant) && url.as_str() == "about:blank" {
+        return Navigation::Embedded;
+    }
     match classify(url, last_login) {
         // A queued redirect from the previous service must not open a browser
         // while the window is switching back to the embedded loading page.
@@ -220,6 +228,12 @@ fn navigate_onboarding(app: &AppHandle) {
     let mut url = embedded(ONBOARDING);
     url.set_query(Some(&format!("zoom={zoom}")));
     navigate(app, url);
+}
+
+fn navigate_dormant(app: &AppHandle) {
+    if let Ok(blank) = Url::parse("about:blank") {
+        navigate(app, blank);
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -418,13 +432,39 @@ fn sync_window_hidden_explicit(app: &AppHandle, hidden: bool) {
     }
 }
 
+fn window_is_occluded(window: &tauri::Window) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        visibility::macos_occlusion::is_window_occluded(window)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window;
+        false
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn handle_macos_occlusion_change(app: &AppHandle) {
+    let Some(shell) = app.try_state::<Shell>() else {
+        return;
+    };
+    if shell.launcher.is_stopping() {
+        return;
+    }
+    if let Some(window) = app.get_window(MAIN) {
+        refresh_window_hidden(&window);
+    }
+}
+
 fn reconcile_window_hidden(app: &AppHandle, generation: u64) {
     let Some(window) = app.get_window(MAIN) else {
         return;
     };
     let visible = window.is_visible().unwrap_or(true);
     let minimized = window.is_minimized().unwrap_or(false);
-    let hidden = compute_window_hidden(visible, minimized);
+    let occluded = window_is_occluded(&window);
+    let hidden = compute_window_hidden_with_occlusion(visible, minimized, occluded);
     let next = {
         let shell = app.state::<Shell>();
         let mut visibility = shell.visibility.lock().unwrap();
@@ -476,9 +516,10 @@ fn schedule_window_hidden_refresh(app: &AppHandle) {
 fn refresh_window_hidden(window: &tauri::Window) {
     let visible = window.is_visible().unwrap_or(true);
     let minimized = window.is_minimized().unwrap_or(false);
+    let occluded = window_is_occluded(window);
     sync_window_hidden(
         window.app_handle(),
-        compute_window_hidden(visible, minimized),
+        compute_window_hidden_with_occlusion(visible, minimized, occluded),
     );
 }
 
@@ -492,11 +533,13 @@ pub(crate) fn set_visible(app: &AppHandle, visible: bool) {
             let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
             apply_macos_dock_icon();
         }
-        let _ = window.show();
+        let shown = window.show().is_ok();
         let _ = window.unminimize();
         let _ = window.set_focus();
+        app.state::<Shell>().window_state.set_shown(shown);
         sync_window_hidden_explicit(app, false);
     } else {
+        app.state::<Shell>().window_state.set_shown(false);
         let _ = window.hide();
         sync_window_hidden_explicit(app, true);
         #[cfg(target_os = "macos")]
@@ -605,6 +648,7 @@ fn create_main_window(app: &AppHandle, initial_path: &str) -> tauri::Result<()> 
         })
         .on_download(download::handler)
         .build()?;
+    shell.window_state.restore(&window);
     context_menu::install(&window)?;
     // With Tauri's `unstable` multi-webview feature enabled, the initial
     // webview is built as a child webview and skips initial undecorated
@@ -651,6 +695,11 @@ fn create_main_window(app: &AppHandle, initial_path: &str) -> tauri::Result<()> 
     }
     if let Err(error) = window.set_zoom(initial_scale) {
         eprintln!("CodexHost: could not apply initial desktop shell zoom: {error}");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        *shell.occlusion_observer.lock().unwrap() =
+            visibility::macos_occlusion::observe_window(&window, app.clone());
     }
     Ok(())
 }
@@ -887,6 +936,7 @@ async fn choose_surface(
             }
             Surface::CodexDesktop => {
                 shell.view.lock().unwrap().page = Page::Dormant;
+                navigate_dormant(&on_main);
                 set_visible(&on_main, false);
             }
         }
@@ -976,9 +1026,10 @@ fn window_visibility_get(
     shell: State<'_, Shell>,
 ) -> WindowVisibilityState {
     let window = webview.window();
-    let hidden = compute_window_hidden(
+    let hidden = compute_window_hidden_with_occlusion(
         window.is_visible().unwrap_or(true),
         window.is_minimized().unwrap_or(false),
+        window_is_occluded(&window),
     );
     let mut visibility = shell.visibility.lock().unwrap();
     let _ = visibility.update(hidden);
@@ -1405,6 +1456,17 @@ fn sidebar_browser_close(
     shell.sidebar_browser.close(&app, &tab_id)
 }
 
+#[tauri::command]
+async fn list_system_fonts(
+    webview: tauri::Webview,
+    shell: State<'_, Shell>,
+) -> Result<Vec<String>, String> {
+    require_live_web_window(&webview, &shell)?;
+    tauri::async_runtime::spawn_blocking(system_fonts::list_system_font_families)
+        .await
+        .map_err(|error| format!("System font enumeration task failed: {error}"))?
+}
+
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--extension-window")) {
         return extension_window::run();
@@ -1487,8 +1549,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             boot_id,
             #[cfg(target_os = "macos")]
             drop_path,
+            #[cfg(target_os = "macos")]
+            occlusion_observer: Mutex::new(None),
             theme: Mutex::new(None),
             visibility: Mutex::new(WindowVisibility::new(true)),
+            window_state: window_state::Store::load(&launcher.data_dir),
             zoom,
             zoom_op: tauri::async_runtime::Mutex::new(()),
             zoom_persist,
@@ -1531,7 +1596,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             sidebar_browser_navigate,
             sidebar_browser_set_bounds,
             sidebar_browser_nav_action,
-            sidebar_browser_close
+            sidebar_browser_close,
+            list_system_fonts
         ])
         .on_window_event(|window, event| {
             if window.label() != MAIN {
@@ -1560,6 +1626,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             match event {
                 WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
+                    let store = &window.state::<Shell>().window_state;
+                    store.capture(window);
+                    store.flush();
                     set_visible(window.app_handle(), false);
                 }
                 // Reconcile actual OS visibility/minimized state on resize or focus
@@ -1567,11 +1636,16 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 // report visible=true and minimized=false, so they stay unpaused.
                 WindowEvent::Resized(_) => {
                     refresh_window_hidden(window);
+                    window.state::<Shell>().window_state.capture(window);
+                }
+                WindowEvent::Moved(_) => {
+                    window.state::<Shell>().window_state.capture(window);
                 }
                 WindowEvent::Focused(true) => {
                     let visible = window.is_visible().unwrap_or(true);
                     let minimized = window.is_minimized().unwrap_or(false);
-                    let hidden = compute_window_hidden(visible, minimized);
+                    let occluded = window_is_occluded(window);
+                    let hidden = compute_window_hidden_with_occlusion(visible, minimized, occluded);
                     sync_window_hidden_explicit(window.app_handle(), hidden);
                     if hidden {
                         let app = window.app_handle().clone();
@@ -1596,6 +1670,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 WindowEvent::Destroyed => {
                     if let Some(shell) = window.app_handle().try_state::<Shell>() {
+                        #[cfg(target_os = "macos")]
+                        {
+                            *shell.occlusion_observer.lock().unwrap() = None;
+                        }
                         shell.sidebar_browser.close_all(window.app_handle());
                     }
                 }
@@ -1615,21 +1693,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             notifications::ensure_windows_aumid();
             notifications::install_action_handler(&app_handle);
-            {
-                let sync_app = app_handle.clone();
-                tauri::async_runtime::spawn(async move {
-                    let permission = query_notification_permission(&sync_app).await;
-                    if let Some(shell) = sync_app.try_state::<Shell>()
-                        && !shell.launcher.is_stopping()
-                    {
-                        shell
-                            .notifications
-                            .lock()
-                            .unwrap()
-                            .sync_background_activity(permission);
-                    }
-                });
-            }
             tray::install(&app_handle, &locale)?;
             #[cfg(target_os = "macos")]
             menu::install(&app_handle, &locale)?;
@@ -1679,7 +1742,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             #[cfg(target_os = "macos")]
             drop(drop_staging.take());
             if let Some(shell) = app.try_state::<Shell>() {
+                #[cfg(target_os = "macos")]
+                {
+                    *shell.occlusion_observer.lock().unwrap() = None;
+                }
                 shell.sidebar_browser.close_all(app);
+                shell.window_state.flush();
                 // Flush any queued or in-flight zoom update before exiting (no-op if unchanged).
                 persist_latest_zoom(&shell.zoom, &shell.zoom_persist, &shell.launcher.data_dir);
                 persist_latest_notifications(
@@ -1747,6 +1815,37 @@ mod tests {
         assert!(
             include_str!("../build.rs").contains("\"startup_diagnostic_report\""),
             "the command must be listed for the generated permission"
+        );
+    }
+
+    #[test]
+    fn declares_system_fonts_for_the_main_web_window_only() {
+        let capabilities: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/system-fonts.json")).unwrap();
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+
+        assert_eq!(capabilities["webviews"], serde_json::json!([crate::MAIN]));
+        assert_eq!(
+            capabilities["permissions"],
+            serde_json::json!(["allow-list-system-fonts"])
+        );
+        assert_eq!(capabilities["local"], serde_json::json!(false));
+        assert_eq!(
+            capabilities["remote"]["urls"],
+            serde_json::json!(["http://127.0.0.1:*/*", "http://localhost:*/*"])
+        );
+        assert!(
+            config["app"]["security"]["capabilities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item == "system-fonts"),
+            "tauri.conf.json must enable the system-fonts capability"
+        );
+        assert!(
+            include_str!("../build.rs").contains("\"list_system_fonts\""),
+            "list_system_fonts must be listed for the generated permission"
         );
     }
 
@@ -1887,6 +1986,22 @@ mod tests {
         );
         assert_eq!(
             allow_navigation(&Page::Dormant, Some(&login), &onboarding),
+            Navigation::Block
+        );
+        assert_eq!(
+            allow_navigation(
+                &Page::Dormant,
+                Some(&login),
+                &Url::parse("about:blank").unwrap()
+            ),
+            Navigation::Embedded
+        );
+        assert_eq!(
+            allow_navigation(
+                &Page::Web,
+                Some(&login),
+                &Url::parse("about:blank").unwrap()
+            ),
             Navigation::Block
         );
     }

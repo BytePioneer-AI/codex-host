@@ -11,6 +11,7 @@ interface AccountSnapshot {
   resetCredits: CodexRateLimitResetCredits | null;
   observedAt: string | null;
   freshUntil: number;
+  refreshSeq: number;
   refresh?: Promise<AccountRateLimitRefresh>;
 }
 
@@ -38,7 +39,13 @@ export class AccountRateLimits {
   #state(accountId: string): AccountSnapshot {
     let state = this.#accounts.get(accountId);
     if (!state) {
-      state = { usage: null, resetCredits: null, observedAt: null, freshUntil: 0 };
+      state = {
+        usage: null,
+        resetCredits: null,
+        observedAt: null,
+        freshUntil: 0,
+        refreshSeq: 0,
+      };
       this.#accounts.set(accountId, state);
     }
     return state;
@@ -65,11 +72,12 @@ export class AccountRateLimits {
     if (!force && state.usage && Date.now() < state.freshUntil) {
       return Promise.resolve({ status: "cached", observedAt: state.observedAt });
     }
-    if (state.refresh) return state.refresh;
-    state.refresh = request()
+    if (!force && state.refresh) return state.refresh;
+    const seq = ++state.refreshSeq;
+    const nextRefresh = request()
       .then((response): AccountRateLimitRefresh => {
-        if (this.#accounts.get(accountId) !== state) {
-          return { status: "failed", observedAt: null };
+        if (this.#accounts.get(accountId) !== state || state.refreshSeq !== seq) {
+          return { status: "failed", observedAt: state.observedAt };
         }
         const usage = observeCodexRateLimits(response);
         state.resetCredits = observeCodexRateLimitResetCredits(response);
@@ -81,8 +89,9 @@ export class AccountRateLimits {
       })
       .catch((): AccountRateLimitRefresh => ({ status: "failed", observedAt: state.observedAt }))
       .finally(() => {
-        delete state.refresh;
+        if (state.refreshSeq === seq) delete state.refresh;
       });
-    return state.refresh;
+    state.refresh = nextRefresh;
+    return nextRefresh;
   }
 }

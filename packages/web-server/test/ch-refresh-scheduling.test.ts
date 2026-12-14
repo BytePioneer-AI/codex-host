@@ -14,7 +14,11 @@ async function settle() {
   for (let i = 0; i < 8; i++) await new Promise<void>((resolve) => setImmediate(resolve));
 }
 
-async function setup(t: TestContext, host: FakeChHost = new FakeChChannel()) {
+async function setup(
+  t: TestContext,
+  host: FakeChHost = new FakeChChannel(),
+  options: { attachClient?: boolean } = {},
+) {
   t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
   let now = 0;
   t.mock.method(Date, "now", () => now);
@@ -28,7 +32,37 @@ async function setup(t: TestContext, host: FakeChHost = new FakeChChannel()) {
   const workspaces = new Workspaces(new DataDir(root), root);
   const events = new EventHub(root);
   const sessions = new ChSessions(host, workspaces, events);
+  const connectClient = () => {
+    let closeSink = () => {};
+    let closed = false;
+    events.handler(
+      {},
+      {
+        id: "test-client",
+        get closed() {
+          return closed;
+        },
+        push: () => {},
+        end: () => {
+          closed = true;
+        },
+        fail: () => {
+          closed = true;
+        },
+        onClose: (cb) => {
+          closeSink = cb;
+        },
+      },
+    );
+    return () => {
+      if (closed) return;
+      closed = true;
+      closeSink();
+    };
+  };
+  const disconnect = options.attachClient === false ? () => {} : connectClient();
   t.after(async () => {
+    disconnect();
     await sessions.close();
     rmSync(root, { recursive: true, force: true });
   });
@@ -41,7 +75,20 @@ async function setup(t: TestContext, host: FakeChHost = new FakeChChannel()) {
   host.requests.length = 0;
   const directoryReads = () =>
     host.requests.filter((r) => r.method === "codexhost/thread/catalog/read");
-  return { host, row, workspaces, sessions, rpc, events, tick, list, directoryReads, root };
+  return {
+    host,
+    row,
+    workspaces,
+    sessions,
+    rpc,
+    events,
+    tick,
+    list,
+    directoryReads,
+    root,
+    connectClient,
+    disconnect,
+  };
 }
 
 it("keeps project and pin synchronization without rescanning the event catalog every ten seconds", async (t) => {
@@ -207,4 +254,48 @@ it("waits for native pins before publishing a complete first-page result", async
   release();
   assert.ok((await full).ok);
   assert.equal(emitted.length, 1);
+});
+
+it("pauses periodic polling when zero Web clients are connected and syncs on first connect", async (t) => {
+  const b = await setup(t, new FakeChChannel(), { attachClient: false });
+  const projectCalls: number[] = [];
+  const originalProjects = b.host.projects.bind(b.host);
+  b.host.projects = async (ids) => {
+    projectCalls.push(ids.length);
+    return originalProjects(ids);
+  };
+  b.host.projectSnapshot.projects.push({ id: "b", name: "B", rootPaths: [join(b.root, "b")] });
+  b.host.projectSnapshot.assignments.thread = "b";
+
+  for (let i = 0; i < 7; i++) await b.tick(10_000);
+  assert.equal(projectCalls.length, 0, "no periodic project sync runs with 0 clients");
+  assert.equal(b.directoryReads().length, 0, "no catalog refresh runs with 0 clients");
+
+  const disconnect = b.connectClient();
+  t.after(disconnect);
+  await settle();
+  assert.equal(projectCalls.length, 1, "first client connect triggers stale workspace/pin sync");
+  assert.equal(
+    b.directoryReads().length,
+    0,
+    "realtime catalog keeps avoiding unconditional full listAll() polling on reconnect",
+  );
+  assert.equal(b.workspaces.ownerOf("thread")?.title, "B");
+});
+
+it("pauses legacy periodic catalog polling with zero Web clients and refreshes on first connect", async (t) => {
+  const legacy = await setup(t, new FakeChHost(), { attachClient: false });
+  legacy.host.add("added-while-idle", join(legacy.root, "idle"));
+  for (let i = 0; i < 2; i++) await legacy.tick(10_000);
+  assert.equal(legacy.directoryReads().length, 0, "no legacy catalog poll runs with 0 clients");
+
+  const disconnectLegacy = legacy.connectClient();
+  t.after(disconnectLegacy);
+  await settle();
+  assert.equal(
+    legacy.directoryReads().length,
+    1,
+    "first client connect triggers stale legacy catalog refresh",
+  );
+  assert.ok(legacy.workspaces.ownerOf("added-while-idle"));
 });

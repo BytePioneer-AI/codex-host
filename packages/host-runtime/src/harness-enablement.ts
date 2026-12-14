@@ -23,6 +23,7 @@ export class HarnessEnablement {
     private readonly options: {
       writable: boolean;
       roots: readonly string[];
+      sharedChunkRoots?: readonly string[];
       reservedIds: ReadonlySet<string>;
       loaded(id: HarnessId): boolean;
       apply(id: HarnessId, enabled: boolean): Promise<void>;
@@ -32,6 +33,9 @@ export class HarnessEnablement {
   async #candidates(id?: string) {
     const plugins = await discoverLoadableHarnessPlugins({
       roots: this.options.roots,
+      ...(this.options.sharedChunkRoots !== undefined
+        ? { sharedChunkRoots: this.options.sharedChunkRoots }
+        : {}),
       reservedIds: this.options.reservedIds,
       ...(id ? { onlyIds: new Set([id]) } : {}),
     });

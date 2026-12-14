@@ -14,6 +14,7 @@ import {
   IconWarningTriangleOutlineRegular,
   Modal,
   Switch,
+  useBackDismiss,
   usePortalContainer,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
@@ -144,6 +145,7 @@ function ScreenshotLightbox({
   const total = screenshots.length;
   const src = screenshots[activeIndex];
   const multi = total > 1;
+  useBackDismiss(rootRef, src !== undefined, onClose);
 
   useEffect(() => {
     const active = deepActiveElement(document);

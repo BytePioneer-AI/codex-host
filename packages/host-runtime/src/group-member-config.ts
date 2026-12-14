@@ -18,6 +18,7 @@ import {
   type HarnessThinkingOption,
   type HarnessThinkingOptionId,
   type HostThreadId,
+  type RemotePeerHostId,
   sameHarnessModelRef,
 } from "@codexhost/shared-contracts";
 import { DelegationControlError } from "./delegation-types.js";
@@ -37,24 +38,38 @@ export interface InspectedGroupMemberThread {
 
 export interface GroupMemberConfigAccess {
   inspectThread(member: GroupMember): Promise<InspectedGroupMemberThread>;
-  inspectHarness(harnessId: HarnessId, cwd?: string): Promise<HarnessInspection>;
-  isBusy(threadId: HostThreadId): boolean;
-  selectModel(threadId: HostThreadId, model: HarnessModelRef): Promise<HarnessConfigurationState>;
+  inspectHarness(
+    harnessId: HarnessId,
+    cwd?: string,
+    hostId?: RemotePeerHostId,
+  ): Promise<HarnessInspection>;
+  isBusy(threadId: HostThreadId, hostId?: RemotePeerHostId): boolean;
+  selectModel(
+    threadId: HostThreadId,
+    model: HarnessModelRef,
+    hostId?: RemotePeerHostId,
+  ): Promise<HarnessConfigurationState>;
   selectThinking(
     threadId: HostThreadId,
     thinkingOptionId: string,
+    hostId?: RemotePeerHostId,
   ): Promise<HarnessConfigurationState>;
   selectPermissionMode(
     threadId: HostThreadId,
     permissionModeId: string,
+    hostId?: RemotePeerHostId,
   ): Promise<HarnessConfigurationState>;
 }
 
 export const DEFAULT_MEMBER_HARNESS_INSPECT_TTL_MS = 60_000;
 
 export interface CachedMemberHarnessInspector {
-  inspect(harnessId: HarnessId, cwd?: string): Promise<HarnessInspection>;
-  invalidate(harnessId?: string): void;
+  inspect(
+    harnessId: HarnessId,
+    cwd?: string,
+    hostId?: RemotePeerHostId,
+  ): Promise<HarnessInspection>;
+  invalidate(harnessId?: string, hostId?: RemotePeerHostId): void;
 }
 
 /**
@@ -62,7 +77,11 @@ export interface CachedMemberHarnessInspector {
  * Only `status === "ready"` results are cached so transient errors retry immediately.
  */
 export function createCachedMemberHarnessInspector(
-  inspectHarness: (harnessId: HarnessId, cwd?: string) => Promise<HarnessInspection>,
+  inspectHarness: (
+    harnessId: HarnessId,
+    cwd?: string,
+    hostId?: RemotePeerHostId,
+  ) => Promise<HarnessInspection>,
   options: { readonly ttlMs?: number; readonly now?: () => number } = {},
 ): CachedMemberHarnessInspector {
   const ttlMs = options.ttlMs ?? DEFAULT_MEMBER_HARNESS_INSPECT_TTL_MS;
@@ -74,8 +93,12 @@ export function createCachedMemberHarnessInspector(
   const inFlight = new Map<string, Promise<HarnessInspection>>();
 
   return {
-    inspect(harnessId: HarnessId, cwd?: string): Promise<HarnessInspection> {
-      const key = `${harnessId}\0${cwd ?? ""}`;
+    inspect(
+      harnessId: HarnessId,
+      cwd?: string,
+      hostId?: RemotePeerHostId,
+    ): Promise<HarnessInspection> {
+      const key = `${hostId ?? "local"}\0${harnessId}\0${cwd ?? ""}`;
       const cached = entries.get(key);
       if (cached && cached.expiresAt > now()) {
         return Promise.resolve(cached.value);
@@ -85,7 +108,11 @@ export function createCachedMemberHarnessInspector(
       const pending = inFlight.get(key);
       if (pending) return pending;
 
-      const request = inspectHarness(harnessId, cwd)
+      const request = (
+        hostId !== undefined
+          ? inspectHarness(harnessId, cwd, hostId)
+          : inspectHarness(harnessId, cwd)
+      )
         .then((result) => {
           if (inFlight.get(key) === request && result.status === "ready") {
             entries.set(key, { expiresAt: now() + ttlMs, value: result });
@@ -100,18 +127,23 @@ export function createCachedMemberHarnessInspector(
       inFlight.set(key, request);
       return request;
     },
-    invalidate(harnessId?: string): void {
-      if (harnessId === undefined) {
+    invalidate(harnessId?: string, hostId?: RemotePeerHostId): void {
+      if (harnessId === undefined && hostId === undefined) {
         entries.clear();
         inFlight.clear();
         return;
       }
-      const prefix = `${harnessId}\0`;
+      const matches = (key: string) => {
+        const [entryHost, entryHarness] = key.split("\0");
+        if (hostId !== undefined && entryHost !== hostId) return false;
+        if (harnessId !== undefined && entryHarness !== harnessId) return false;
+        return true;
+      };
       for (const key of entries.keys()) {
-        if (key.startsWith(prefix)) entries.delete(key);
+        if (matches(key)) entries.delete(key);
       }
       for (const key of inFlight.keys()) {
-        if (key.startsWith(prefix)) inFlight.delete(key);
+        if (matches(key)) inFlight.delete(key);
       }
     },
   };
@@ -172,11 +204,19 @@ export async function inspectGroupMembersConfig(
   }
 
   const harnessCache = new Map<string, Promise<HarnessInspection>>();
-  const readHarness = (harnessId: HarnessId, cwd?: string): Promise<HarnessInspection> => {
-    const key = `${harnessId}\0${cwd ?? ""}`;
+  const readHarness = (
+    harnessId: HarnessId,
+    cwd?: string,
+    hostId?: RemotePeerHostId,
+  ): Promise<HarnessInspection> => {
+    const key = `${hostId ?? "local"}\0${harnessId}\0${cwd ?? ""}`;
     let pending = harnessCache.get(key);
     if (!pending) {
-      pending = access.inspectHarness(harnessId, cwd).catch((error): HarnessInspection => ({
+      pending = (
+        hostId !== undefined
+          ? access.inspectHarness(harnessId, cwd, hostId)
+          : access.inspectHarness(harnessId, cwd)
+      ).catch((error): HarnessInspection => ({
         status: "error",
         error: {
           code: "unavailable",
@@ -199,8 +239,9 @@ export async function inspectGroupMembersConfig(
           error: errorMessage(error, "Unable to inspect member Thread"),
         };
       }
-      const cwd = threadInfo.cwd ?? room.defaultCwd;
-      const harness = await readHarness(member.harnessId, cwd);
+      const cwd =
+        threadInfo.cwd ?? member.cwd ?? (member.hostId === undefined ? room.defaultCwd : undefined);
+      const harness = await readHarness(member.harnessId, cwd, member.hostId);
       const ready = harness.status === "ready" ? harness : undefined;
       const catalog = threadInfo.catalog ?? ready?.catalog;
       const permissionModes = ready?.permissionModes;
@@ -211,6 +252,7 @@ export async function inspectGroupMembersConfig(
       return {
         memberId: member.memberId,
         threadId: member.threadId,
+        ...(member.hostId !== undefined ? { hostId: member.hostId } : {}),
         harnessId: member.harnessId,
         ...(cwd ? { cwd } : {}),
         ...(threadInfo.effectiveModel ? { effectiveModel: threadInfo.effectiveModel } : {}),
@@ -256,7 +298,11 @@ export async function updateGroupMemberConfig(
   if (!member) {
     throw new DelegationControlError("THREAD_NOT_FOUND", "Group member not found");
   }
-  if (access.isBusy(member.threadId)) {
+  const busy =
+    member.hostId !== undefined
+      ? access.isBusy(member.threadId, member.hostId)
+      : access.isBusy(member.threadId);
+  if (busy) {
     throw new DelegationControlError(
       "THREAD_BUSY",
       "Member is currently working; wait for the current turn to finish before changing settings.",
@@ -276,7 +322,9 @@ export async function updateGroupMemberConfig(
   if (params.model !== undefined) {
     configuration = mergeConfigurationState(
       configuration,
-      await access.selectModel(member.threadId, params.model),
+      member.hostId !== undefined
+        ? await access.selectModel(member.threadId, params.model, member.hostId)
+        : await access.selectModel(member.threadId, params.model),
     );
   }
   const switchedModel =
@@ -295,13 +343,17 @@ export async function updateGroupMemberConfig(
   ) {
     configuration = mergeConfigurationState(
       configuration,
-      await access.selectThinking(member.threadId, params.thinkingOptionId),
+      member.hostId !== undefined
+        ? await access.selectThinking(member.threadId, params.thinkingOptionId, member.hostId)
+        : await access.selectThinking(member.threadId, params.thinkingOptionId),
     );
   }
   if (params.permissionModeId !== undefined) {
     configuration = mergeConfigurationState(
       configuration,
-      await access.selectPermissionMode(member.threadId, params.permissionModeId),
+      member.hostId !== undefined
+        ? await access.selectPermissionMode(member.threadId, params.permissionModeId, member.hostId)
+        : await access.selectPermissionMode(member.threadId, params.permissionModeId),
     );
   }
 
@@ -309,6 +361,7 @@ export async function updateGroupMemberConfig(
     roomId: room.roomId,
     memberId: member.memberId,
     threadId: member.threadId,
+    ...(member.hostId !== undefined ? { hostId: member.hostId } : {}),
     configuration,
   });
 }

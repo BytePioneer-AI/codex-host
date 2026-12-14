@@ -5277,6 +5277,9 @@ it("serves codexhost/turnDiffs for remote sessions and handles invalid requests 
   rpc.register("codexhost/turnDiffs", () => {
     throw new Error("local turnDiffs should not be called for remote sessions");
   });
+  rpc.register("codexhost/threadMarkdown", () => {
+    throw new Error("local threadMarkdown should not be called for remote sessions");
+  });
   rpc.register("session/create", () => {
     throw new Error("local session/create should not be called for remote workspaces");
   });
@@ -5326,6 +5329,28 @@ it("serves codexhost/turnDiffs for remote sessions and handles invalid requests 
   });
   assert.equal(draftDiff.ok, false);
   if (!draftDiff.ok) assert.equal(draftDiff.error.code, "session/diff-not-found");
+
+  // Remote session Markdown export formats the full remote transcript and returns empty for drafts.
+  const remoteMarkdown = await rpc.dispatch("codexhost/threadMarkdown", {
+    args: { request: { sessionId } },
+  });
+  assert.equal(remoteMarkdown.ok, true);
+  if (remoteMarkdown.ok) {
+    const exported = remoteMarkdown.value as { markdown: string; turnCount: number };
+    assert.equal(exported.turnCount, 1);
+    assert.equal(
+      exported.markdown,
+      "# Remote Diff Session\n\n## User\n\nEdit files\n\n## Assistant\n\nDone",
+    );
+  }
+  const draftMarkdown = await rpc.dispatch("codexhost/threadMarkdown", {
+    args: { request: { sessionId: draftId } },
+  });
+  assert.equal(draftMarkdown.ok, true);
+  assert.deepEqual(draftMarkdown.ok ? draftMarkdown.value : undefined, {
+    markdown: "",
+    turnCount: 0,
+  });
 });
 
 it("merges remote sessions into session/search with case-insensitive matching, balanced truncation, and hasMore", async (t) => {
@@ -7713,11 +7738,13 @@ it("creates a remote peer Role session without overwriting peer defaults and pro
   } as const;
   const writes: RemoteSessionOperation[] = [];
   let preferencePatches = 0;
+  let titleRequested = false;
 
   const transport: PeerChTransport = {
     async post<T>(_route: "rpc" | "snapshot" | "respond", input: object): Promise<T> {
       const { method, params } = input as { method: string; params?: Record<string, unknown> };
       const args = params ?? {};
+      if (method === "codexhost/thread/title/generate") titleRequested = true;
       if (method === "codexhost/harness/plugins/list") {
         return { plugins: [{ id: "pi", name: "Pi", version: "1" }] } as T;
       }
@@ -7831,6 +7858,7 @@ it("creates a remote peer Role session without overwriting peer defaults and pro
       writes.push(op);
       if (op.kind === "startSelected") {
         return {
+          nativeAutoTitle: true,
           thread: {
             id: "remote-role-thread-1",
             cwd: "/remote/demo",
@@ -7916,6 +7944,7 @@ it("creates a remote peer Role session without overwriting peer defaults and pro
     },
   });
   assert.equal(prompt.ok, true, prompt.ok ? undefined : prompt.error.message);
+  assert.equal(titleRequested, false);
   const startOp = writes.find((op) => op.kind === "startSelected");
   assert.ok(startOp && startOp.kind === "startSelected");
   assert.equal((startOp as { roleSlug?: string }).roleSlug, roleSnapshot.slug);

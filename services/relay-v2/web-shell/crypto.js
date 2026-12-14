@@ -419,6 +419,16 @@ export async function createClientHandshake({ hostId, psk }) {
     );
     const metaBytes = await aesGcmDecrypt(keyH2C, 0n, encryptedMeta);
     const meta = JSON.parse(utf8Decode(metaBytes));
+    if (
+      meta &&
+      typeof meta === "object" &&
+      "platform" in meta &&
+      meta.platform !== "darwin" &&
+      meta.platform !== "win32" &&
+      meta.platform !== "linux"
+    ) {
+      delete meta.platform;
+    }
     const channel = new E2eeChannel(keyC2H, keyH2C, 1n, 0n);
     return { meta, channel, resumeKey };
   }

@@ -14,6 +14,7 @@ import { harnessInspectionSchema } from "@codexhost/shared-contracts";
 import { workBuddyInvocation } from "./command.js";
 import { workBuddyRuntimeProfile } from "./common.js";
 import type { WorkBuddyDistribution } from "./distribution.js";
+import { WorkBuddyAuthController, type WorkBuddyAuthDependencies } from "./auth.js";
 import {
   loadWorkBuddyProductModels,
   mergeWorkBuddyProductModels,
@@ -28,9 +29,12 @@ export type WorkBuddyAdapterOptions = Omit<
   platform?: NodeJS.Platform;
   /** The existing `workbuddy` identity is the international release. */
   distribution?: WorkBuddyDistribution;
+  managedRemoteHost?: boolean;
+  authDependencies?: WorkBuddyAuthDependencies;
 };
 
 export class WorkBuddyAdapter extends CodeBuddyAdapter {
+  override readonly auth: WorkBuddyAuthController;
   readonly #displayName: string;
   readonly #productModels: () => Promise<readonly WorkBuddyProductModel[]>;
 
@@ -39,6 +43,8 @@ export class WorkBuddyAdapter extends CodeBuddyAdapter {
       productModels,
       platform = process.platform,
       distribution = "global",
+      managedRemoteHost = false,
+      authDependencies,
       ...codeBuddyOptions
     } = options;
     const environment = { ...(codeBuddyOptions.environment ?? process.env) };
@@ -58,6 +64,14 @@ export class WorkBuddyAdapter extends CodeBuddyAdapter {
       platform === "win32"
         ? (productModels ?? (() => loadWorkBuddyProductModels(environment, distribution)))
         : async () => [];
+    this.auth = new WorkBuddyAuthController({
+      distribution,
+      environment,
+      platform,
+      managedRemoteHost,
+      inspect: (input) => this.inspect(input),
+      dependencies: authDependencies,
+    });
   }
 
   override async inspect(input: InspectHarnessInput = {}): Promise<HarnessInspection> {
@@ -88,5 +102,10 @@ export class WorkBuddyAdapter extends CodeBuddyAdapter {
       };
     }
     return super.open(input);
+  }
+
+  override async close(): Promise<void> {
+    this.auth.dispose();
+    await super.close();
   }
 }

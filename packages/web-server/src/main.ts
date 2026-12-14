@@ -68,11 +68,16 @@ import {
   networkAccessUrls,
   reachableNetworkUrls,
 } from "./network-urls.ts";
-import { tailscaleAddresses, tailscaleServeState, tailscaleStatus } from "./tailscale-serve.ts";
+import {
+  startTailscaleTrustRefresh,
+  tailscaleAddresses,
+  tailscaleStatus,
+} from "./tailscale-serve.ts";
 import {
   HARNESS_ACCOUNTS_CHANGED_METHOD,
   PEER_WATCH_NUDGE_METHOD,
   PRODUCT_TELEMETRY_SIGNAL_METHOD,
+  RELATED_THREAD_IMAGE_PATH,
   REMOTE_PEERS_CHANGED_EVENT,
   REMOTE_PEER_FILE_PROXY_PATH,
   updateCheckResultSchema,
@@ -111,6 +116,8 @@ import { PushNotifier, type PushMessage } from "./push.ts";
 import { ChPushNotifications } from "./ch-push-notifications.ts";
 import { CLIENT_GLOBALS, CLIENT_PLUGINS, HMR_CLIENT_PLUGIN } from "./plugins.ts";
 import { ChSessions } from "./ch-sessions.ts";
+import { registerWatchSets } from "./watch-sets.ts";
+import { RelatedThreadsService } from "./related-threads.ts";
 import { WebHarnessDisplaySettings } from "./harness-display-settings.ts";
 import { WebHarnessPreferences } from "./harness-preferences.ts";
 import { createChHostClient } from "./ch-host-client.ts";
@@ -191,6 +198,8 @@ const developmentOptions = {
   "ch-control-directory": { type: "string" },
   "no-auth": { type: "boolean", default: false },
   "dev-web-ui": { type: "string" },
+  "web-build-root": { type: "string" },
+  "tailscale-refresh-ms": { type: "string" },
 } as const;
 const { values } = parseArgs({
   options: {
@@ -331,12 +340,15 @@ const publicUrls: WebNetworkAccessUrl[] =
 const trust = new RequestTrust(trustedProxies, { internetPeers: publicUrl !== undefined });
 // Peers in 100.64.0.0/10 are admitted only over this computer's own Tailscale addresses; keep them
 // current even when no page asks. A loopback-only listener never sees such peers.
+let stopTailscaleAddressRefresh: (() => void) | undefined;
 if (!isLoopbackHost(values.host)) {
-  const refreshTailscaleAddresses = async (): Promise<void> => {
-    trust.tailscaleAddresses = new Set(await tailscaleAddresses());
+  const refreshTailscaleAddresses = async (forceRefresh = false): Promise<void> => {
+    trust.tailscaleAddresses = new Set(await tailscaleAddresses(undefined, { forceRefresh }));
   };
   void refreshTailscaleAddresses();
-  setInterval(() => void refreshTailscaleAddresses(), 30_000).unref();
+  const addressTimer = setInterval(() => void refreshTailscaleAddresses(true), 30_000);
+  addressTimer.unref();
+  stopTailscaleAddressRefresh = () => clearInterval(addressTimer);
 }
 const accessTokens =
   values["no-auth"] === true
@@ -472,23 +484,42 @@ const pushNotifications = chHost.realtime
     })
   : undefined;
 const devWebUi = resolveDevWebUi(values["dev-web-ui"], process.env[DEV_WEB_UI_ENV], RELEASE_WEB);
+const devBuildRoot =
+  !RELEASE_WEB && values["web-build-root"] !== undefined
+    ? resolve(values["web-build-root"])
+    : undefined;
+const tailscaleRefreshMs =
+  !RELEASE_WEB && values["tailscale-refresh-ms"] !== undefined
+    ? Number(values["tailscale-refresh-ms"])
+    : undefined;
+if (
+  tailscaleRefreshMs !== undefined &&
+  (!Number.isFinite(tailscaleRefreshMs) || tailscaleRefreshMs <= 0)
+) {
+  throw new Error("--tailscale-refresh-ms must be a positive number");
+}
 const assetOptions: WebAssetOptions =
   PACKED && devWebUi === undefined
     ? {
         packedRoot: PACKED_WEB,
         plugins: [],
+        diskBackedBuiltins: true,
         globals: CLIENT_GLOBALS,
         title: "CodexHost",
       }
     : {
         repoRoot: devWebUi ?? resolve(REPO_ROOT, "apps/web-ui"),
+        ...(devBuildRoot !== undefined && devWebUi === undefined
+          ? { buildRoot: devBuildRoot }
+          : {}),
         plugins: CLIENT_PLUGINS,
+        diskBackedBuiltins: devWebUi === undefined,
         globals: { ...CLIENT_GLOBALS, __CODEXHOST_DEV_WEB_UI__: devWebUi !== undefined },
         title: "CodexHost",
       };
 let builtInAssets: WebAssets | undefined = values["safe-mode"]
   ? undefined
-  : new WebAssets(assetOptions);
+  : new WebAssets({ ...assetOptions, deferClients: true });
 let cachedRecoveryAssets: WebAssets | undefined;
 const getRecoveryAssets = (): WebAssets =>
   (cachedRecoveryAssets ??= new WebAssets({
@@ -517,6 +548,8 @@ if (!values["safe-mode"]) {
     pluginRuntime = await dsh.loadPlugins({
       packages: [],
       builtins: builtInAssets!.clientSources(),
+      watchBundles: devWebUi !== undefined,
+      diskBackedBuiltins: devWebUi === undefined,
       address: () => ({ host: values.host as string, port: listeningPort }),
       reserved: [
         ...["/api", "/plugins", "/assets", "/harness-icons", "/role-avatars"].map((path) => ({
@@ -532,6 +565,9 @@ if (!values["safe-mode"]) {
           "/favicon-dark.svg",
           "/manifest.webmanifest",
           "/apple-touch-icon.png",
+          "/apple-touch-icon-precomposed.png",
+          "/apple-touch-icon-180x180.png",
+          "/apple-touch-icon-180x180-precomposed.png",
           "/icon-192.png",
           "/icon-512.png",
           "/sw.js",
@@ -572,6 +608,16 @@ workspaces.register(
   ),
 );
 sessions.register(rpc, streams);
+const relatedThreads = new RelatedThreadsService({
+  host: chHost,
+  events,
+  resolveAlias: (id) => sessions.resolveCanonicalId(id),
+  harnessName: (harnessId) => sessions.harnessDisplayName(harnessId),
+  isHostOnline: () => sessions.isHostOnline(),
+  webImages: images,
+});
+relatedThreads.register(rpc, streams);
+const stopWatchSets = registerWatchSets(rpc, chHost, relatedThreads, events);
 sessions.registerCommands(rpc);
 sessions.registerImport(rpc);
 let peerEpoch: string | undefined = chHost.realtime ? undefined : randomUUID();
@@ -665,6 +711,7 @@ const peerManager = new PeerHostManager(
       const peerWatchNudge = attachPeerWatchNudge({
         hostId,
         peerRealtime: realtime,
+        includeGroupEvents: true,
         sendNudge: (params) =>
           chHost.realtime?.request(PEER_WATCH_NUDGE_METHOD, params as Record<string, unknown>),
       });
@@ -702,6 +749,7 @@ peerManager.register(rpc, {
 });
 const peerDelegationBridge = await startPeerDelegationBridge({
   peerManager,
+  peerAttachments,
   dataDirectory: displayDirectory,
 }).catch((error: unknown) => {
   console.warn(
@@ -806,6 +854,7 @@ const remoteGroupAttachments: RemoteGroupAttachmentsProxy = {
 const groups = new WebGroups(chHost, events, {
   peers: () => peerManager.groupPeers(),
   peer: (hostId) => peerManager.groupPeer(hostId),
+  memberHost: (hostId) => peerManager.memberHostMeta(hostId),
   subscribe: (listener) => peerManager.onGroupChange(listener),
 });
 sessions.setHiddenGroupVisibilityProvider(() => groups.sidebarVisibility());
@@ -818,9 +867,9 @@ const webTelemetry = new WebProductTelemetry({
   send: (signal) =>
     chHost.realtime?.request(PRODUCT_TELEMETRY_SIGNAL_METHOD, signal as Record<string, unknown>),
 });
-async function readNetworkAccess() {
+async function readNetworkAccess(options?: { forceRefresh?: boolean }) {
   const host = values.host as string;
-  const { state: tailscale, addresses } = await tailscaleStatus(listeningPort);
+  const { state: tailscale, addresses } = await tailscaleStatus(listeningPort, undefined, options);
   trust.trustLoopback = tailscale.status === "serving";
   trust.tailscaleAddresses = new Set(addresses);
   const serve: WebNetworkAccessUrl[] = [];
@@ -855,9 +904,12 @@ async function readNetworkAccess() {
 }
 registerAccessTokenRpc(rpc, accessTokens, {
   port: () => listeningPort,
+  onTailscaleState: (state) => {
+    trust.trustLoopback = state.status === "serving";
+  },
   access: async () => {
     const [access, autostart] = await Promise.all([
-      readNetworkAccess(),
+      readNetworkAccess({ forceRefresh: true }),
       background ? autostartState(launcher) : undefined,
     ]);
     return {
@@ -1358,6 +1410,13 @@ const server = createWebServer((request, response) => {
     }
     if (
       (request.method === "GET" || request.method === "HEAD") &&
+      pathname === RELATED_THREAD_IMAGE_PATH
+    ) {
+      await relatedThreads.serveImage(request, response);
+      return;
+    }
+    if (
+      (request.method === "GET" || request.method === "HEAD") &&
       pathname === GROUP_ATTACHMENT_DOWNLOAD_PATH
     ) {
       await serveGroupAttachmentDownload(files, images, request, response, remoteGroupAttachments);
@@ -1412,7 +1471,13 @@ const server = createWebServer((request, response) => {
         response.setHeader("X-CodexHost-Icon-Stale", "1");
       }
       response.setHeader("Content-Security-Policy", "sandbox; default-src 'none'");
-      await send(request, response, asset, asset.stale ? "no-store" : HARNESS_ICON_CACHE);
+      await send(
+        request,
+        response,
+        asset,
+        asset.stale ? "no-store" : HARNESS_ICON_CACHE,
+        !asset.stale,
+      );
       return;
     }
     if (pathname === "/harness-icons/presentation.json") {
@@ -1425,6 +1490,7 @@ const server = createWebServer((request, response) => {
           body: Buffer.from(JSON.stringify(harnessIconStyles(plugins))),
         },
         HARNESS_ICON_CACHE,
+        true,
       );
       return;
     }
@@ -1435,6 +1501,7 @@ const server = createWebServer((request, response) => {
         response,
         id === "codex" ? assets.dist("/codex.png") : await sessions.catalog.icon(id),
         HARNESS_ICON_CACHE,
+        true,
       );
       return;
     }
@@ -1557,19 +1624,25 @@ server.listen(Number(values.port), values.host, async () => {
     }
   }
   console.log(`codexhost web: ${localUrl}`);
+  const initialAccess = accessTokens !== undefined && local ? await readNetworkAccess() : undefined;
   const urls = reachableNetworkUrls(
-    accessTokens !== undefined && local
-      ? (await readNetworkAccess()).networkUrls
+    initialAccess !== undefined
+      ? initialAccess.networkUrls
       : [
           ...publicUrls,
           ...networkAccessUrls(host, port, undefined, new Set(await tailscaleAddresses())),
         ],
   );
-  if (accessTokens !== undefined && local) {
-    setInterval(async () => {
-      trust.trustLoopback = (await tailscaleServeState(port)).status === "serving";
-    }, 30_000);
-  }
+  stopTailscaleRefresh =
+    accessTokens !== undefined && local
+      ? startTailscaleTrustRefresh({
+          port,
+          ...(tailscaleRefreshMs !== undefined ? { intervalMs: tailscaleRefreshMs } : {}),
+          onTrustLoopback: (trusted) => {
+            trust.trustLoopback = trusted;
+          },
+        })
+      : () => undefined;
   const printStartup = (qrCode?: string) =>
     console.log(
       formatWebStartup({
@@ -1599,10 +1672,13 @@ server.listen(Number(values.port), values.host, async () => {
   });
 });
 
+let stopTailscaleRefresh: (() => void) | undefined;
 let shuttingDown: Promise<void> | undefined;
 function shutdown(exitCode = 0): Promise<void> {
   return (shuttingDown ??= (async () => {
     try {
+      stopTailscaleAddressRefresh?.();
+      stopTailscaleRefresh?.();
       stopEpoch?.();
       stopHarnessAccountsChanged?.();
       stopStateVectorRealtime?.();
@@ -1621,6 +1697,8 @@ function shutdown(exitCode = 0): Promise<void> {
       await dsh?.close();
       await extensions.cleanup(true);
       pushNotifications?.close();
+      stopWatchSets?.();
+      relatedThreads.close();
       await sessions.close();
       sharedWorkspaceSearchCache.close();
       remoteSessions.close();

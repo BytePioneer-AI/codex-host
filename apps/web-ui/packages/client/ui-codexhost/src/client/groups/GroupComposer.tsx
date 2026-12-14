@@ -17,6 +17,7 @@ import {
 import clsx from "clsx";
 import { composeAnnotatedMessage } from "@codexhost/shared-contracts/annotations";
 import { GROUP_MEMBER_MENTION_ALL_TARGET } from "@codexhost/shared-contracts/group-chat";
+import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
 import type {
   GroupAttachment,
   GroupMember,
@@ -25,6 +26,7 @@ import type {
   GroupsUpdateParams,
   ResponseAnnotation,
 } from "@codexhost/shared-contracts";
+import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   hasCoarsePrimaryPointer,
@@ -49,6 +51,7 @@ import {
   type GroupPendingAttachment,
 } from "./composer-drafts.ts";
 import { MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
+import { resolveMemberHost, type RemotePeerSummaryLike } from "./derive.ts";
 import { useImeGuard } from "./ime-guard.ts";
 import { groupAnnotationTrayLabels } from "./locales.ts";
 import type { VoiceComposerActions, VoiceInputState, VoiceInsertionSpan } from "../voice-input.ts";
@@ -94,6 +97,8 @@ export interface GroupComposerSendPayload {
 
 export interface GroupComposerProps {
   readonly room: GroupRoom;
+  readonly workspacesSnapshot?: Pick<WorkspaceSnapshot, "items"> | undefined;
+  readonly peersByHostId?: ReadonlyMap<string, RemotePeerSummaryLike> | undefined;
   readonly draftStore?: GroupComposerDraftStore | undefined;
   readonly leaderMemberId?: string | null | undefined;
   readonly replyTarget?: GroupMessage | null | undefined;
@@ -270,6 +275,8 @@ function FileChipIcon({ size = 14 }: { readonly size?: number }): ReactNode {
 
 export const GroupComposer = memo(function GroupComposer({
   room,
+  workspacesSnapshot,
+  peersByHostId,
   draftStore,
   leaderMemberId,
   replyTarget = null,
@@ -554,7 +561,12 @@ export const GroupComposer = memo(function GroupComposer({
       items.push({ kind: "all", label: allLabel, target: GROUP_MEMBER_MENTION_ALL_TARGET });
     }
     for (const member of activeMembers) {
-      if (q === "" || member.displayName.toLowerCase().includes(q)) {
+      const host = resolveMemberHost(member, room, workspacesSnapshot, peersByHostId);
+      if (
+        q === "" ||
+        member.displayName.toLowerCase().includes(q) ||
+        (room.remote === undefined && host.isRemote && host.displayName.toLowerCase().includes(q))
+      ) {
         items.push({
           kind: "member",
           member,
@@ -564,7 +576,7 @@ export const GroupComposer = memo(function GroupComposer({
       }
     }
     return items;
-  }, [activeMembers, mentionMatch, allLabel]);
+  }, [activeMembers, mentionMatch, allLabel, room, workspacesSnapshot, peersByHostId]);
 
   const activeMentionIndex =
     mentionCandidates.length === 0 ? 0 : Math.min(mentionIndex, mentionCandidates.length - 1);
@@ -1001,22 +1013,39 @@ export const GroupComposer = memo(function GroupComposer({
             id: "member-label",
             text: t("composer.replyMenuMemberSection"),
           },
-          ...replyMenuMembers.map((member) => ({
-            id: `member:${member.memberId}`,
-            label: (
-              <span className={css.replyMenuRow}>
-                <MemberAvatar member={member} size={16} />
-                <span className={css.replyMenuText}>
-                  {member.status === "muted"
-                    ? `${member.displayName} · ${t("member.status.muted")}`
-                    : member.displayName}
+          ...replyMenuMembers.map((member) => {
+            const memberHost = resolveMemberHost(member, room, workspacesSnapshot, peersByHostId);
+            const showHostBadge = room.remote === undefined && memberHost.isRemote;
+            return {
+              id: `member:${member.memberId}`,
+              label: (
+                <span className={css.replyMenuRow}>
+                  <MemberAvatar member={member} size={16} />
+                  <span className={css.replyMenuText}>
+                    {member.status === "muted"
+                      ? `${member.displayName} · ${t("member.status.muted")}`
+                      : member.displayName}
+                  </span>
+                  {showHostBadge && memberHost.hostId !== undefined && (
+                    <span
+                      className={clsx(
+                        css.remoteHostPill,
+                        css.memberHostTag,
+                        !memberHost.online && css.remoteHostPillOffline,
+                      )}
+                      data-color={resolveRemotePeerColor(memberHost.hostId, memberHost.color)}
+                    >
+                      <span className={css.remoteHostPillDot} aria-hidden="true" />
+                      <span className={css.remoteHostPillName}>{memberHost.displayName}</span>
+                    </span>
+                  )}
+                  {effectiveLeaderMemberId === member.memberId && (
+                    <span className={css.leaderBadge}>{t("member.leaderBadge")}</span>
+                  )}
                 </span>
-                {effectiveLeaderMemberId === member.memberId && (
-                  <span className={css.leaderBadge}>{t("member.leaderBadge")}</span>
-                )}
-              </span>
-            ),
-          })),
+              ),
+            };
+          }),
           { type: "separator" as const, id: "sep:policy" },
         ]
       : []),
@@ -1032,6 +1061,24 @@ export const GroupComposer = memo(function GroupComposer({
 
   const savedPolicyId = resolveReplyPolicySelectionId(room);
   const replyMenuSelectedId = pendingPolicy?.id ?? savedPolicyId;
+
+  const offlineTargetedInfo = useMemo(() => {
+    if (room.remote !== undefined || effectiveReply.members.length === 0) return null;
+    const offlineNames: string[] = [];
+    const offlineHosts = new Set<string>();
+    for (const member of effectiveReply.members) {
+      const host = resolveMemberHost(member, room, workspacesSnapshot, peersByHostId);
+      if (host.isRemote && !host.online) {
+        offlineNames.push(member.displayName);
+        offlineHosts.add(host.displayName);
+      }
+    }
+    if (offlineNames.length === 0) return null;
+    return {
+      names: offlineNames.join(t("timeline.nameSeparator")),
+      hosts: Array.from(offlineHosts).join(t("timeline.nameSeparator")),
+    };
+  }, [room, effectiveReply.members, workspacesSnapshot, peersByHostId, t]);
 
   const handleReplyMenuSelect = (id: string): void => {
     setReplyMenuOpen(false);
@@ -1090,6 +1137,29 @@ export const GroupComposer = memo(function GroupComposer({
                       <>
                         <MemberAvatar member={item.member} size={18} />
                         <span className={css.mentionName}>{item.member.displayName}</span>
+                        {(() => {
+                          if (room.remote !== undefined) return null;
+                          const host = resolveMemberHost(
+                            item.member,
+                            room,
+                            workspacesSnapshot,
+                            peersByHostId,
+                          );
+                          if (!host.isRemote || host.hostId === undefined) return null;
+                          return (
+                            <span
+                              className={clsx(
+                                css.remoteHostPill,
+                                css.memberHostTag,
+                                !host.online && css.remoteHostPillOffline,
+                              )}
+                              data-color={resolveRemotePeerColor(host.hostId, host.color)}
+                            >
+                              <span className={css.remoteHostPillDot} aria-hidden="true" />
+                              <span className={css.remoteHostPillName}>{host.displayName}</span>
+                            </span>
+                          );
+                        })()}
                         {effectiveLeaderMemberId === item.member.memberId && (
                           <span className={css.leaderBadge}>{t("member.leaderBadge")}</span>
                         )}
@@ -1130,17 +1200,44 @@ export const GroupComposer = memo(function GroupComposer({
               <span className={css.quickDivider} aria-hidden="true" />
               {activeMembers.map((member) => {
                 const isLeader = effectiveLeaderMemberId === member.memberId;
+                const memberHost = resolveMemberHost(
+                  member,
+                  room,
+                  workspacesSnapshot,
+                  peersByHostId,
+                );
+                const showHostTag =
+                  room.remote === undefined &&
+                  memberHost.isRemote &&
+                  memberHost.hostId !== undefined;
                 return (
                   <button
                     key={member.memberId}
                     type="button"
-                    className={clsx(css.quickChip, isLeader && css.quickChipLeader)}
+                    className={clsx(
+                      css.quickChip,
+                      isLeader && css.quickChipLeader,
+                      showHostTag && !memberHost.online && css.memberPillOffline,
+                    )}
                     disabled={sending}
                     data-group-quick-member={member.memberId}
                     onClick={() => insertMention(member.displayName, member.memberId)}
                   >
                     <MemberAvatar member={member} size={16} />
                     <span>{member.displayName}</span>
+                    {showHostTag && memberHost.hostId !== undefined && (
+                      <span
+                        className={clsx(
+                          css.remoteHostPill,
+                          css.memberHostTag,
+                          !memberHost.online && css.remoteHostPillOffline,
+                        )}
+                        data-color={resolveRemotePeerColor(memberHost.hostId, memberHost.color)}
+                      >
+                        <span className={css.remoteHostPillDot} aria-hidden="true" />
+                        <span className={css.remoteHostPillName}>{memberHost.displayName}</span>
+                      </span>
+                    )}
                     {isLeader && (
                       <span
                         className={css.leaderBadge}
@@ -1153,6 +1250,22 @@ export const GroupComposer = memo(function GroupComposer({
                 );
               })}
             </div>
+          </div>
+        )}
+
+        {offlineTargetedInfo !== null && (
+          <div
+            className={css.composerOfflineWarning}
+            role="status"
+            data-group-composer-offline-warning=""
+          >
+            <IconWarningOutlineRegular size={13} style={{ flex: "none" }} />
+            <span>
+              {t("composer.targetsOfflineWarning", {
+                names: offlineTargetedInfo.names,
+                hosts: offlineTargetedInfo.hosts,
+              })}
+            </span>
           </div>
         )}
 

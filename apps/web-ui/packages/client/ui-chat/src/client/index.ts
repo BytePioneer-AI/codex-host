@@ -89,6 +89,7 @@ export type {
   QuotaNoticeInjected,
   QuotaNoticeOwnerProps,
   QuotaNoticeState,
+  SubagentGroupOwnerProps,
   TurnProcessOwnerProps,
   TurnTailOwnerProps,
   UseChat,

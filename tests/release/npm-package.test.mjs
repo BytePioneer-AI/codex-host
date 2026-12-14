@@ -403,6 +403,14 @@ describe("npm package release", () => {
     const shell = commands.find((command) => command.label === "Desktop shell release build");
     expect(shell.args).toContain("apps/desktop-shell/src-tauri/Cargo.toml");
     expect(shell.args).toContain("aarch64-apple-darwin");
+    const reusedJs = npmReleaseBuildCommands(
+      releaseTarget("linux-x64"),
+      "linux",
+      {},
+      "/usr/bin/node",
+      { skipJsBuild: true },
+    );
+    expect(reusedJs.map((command) => command.label)).toEqual(["Rust release build"]);
   });
 
   it("links Linux native binaries at the glibc baseline instead of the build host's glibc", () => {
@@ -1138,6 +1146,66 @@ describe("npm package release", () => {
       expect(paths).not.toContain("libexec/codexhost-screenshot");
       expect(paths).toContain("libexec/codexhost-updater");
       expect(paths).toContain("app/codexhost-distribution.json");
+      const claudeEntry = path.join(root, "app/plugins/claude-code/plugin.mjs");
+      const originalClaudeEntry = await readFile(claudeEntry, "utf8");
+      const sharedChunk = path.join(root, "app/plugins/_shared/chunk-ABCD1234.mjs");
+      const dynamicChunk = path.join(root, "app/plugins/_shared/chunk-DYN789.mjs");
+      await mkdir(path.dirname(sharedChunk), { recursive: true });
+      await writeFile(claudeEntry, 'export { shared } from "../_shared/chunk-ABCD1234.mjs";\n');
+      await writeFile(sharedChunk, 'export const shared = () => import("./chunk-DYN789.mjs");\n');
+      await writeFile(dynamicChunk, "export const dynamic = 2;\n");
+      const validatedWithChunks = await validateNpmPackage({
+        packageRoot: root,
+        target,
+        root: "/repo/source",
+      });
+      expect(validatedWithChunks).toContain("app/plugins/_shared/chunk-ABCD1234.mjs");
+      expect(validatedWithChunks).toContain("app/plugins/_shared/chunk-DYN789.mjs");
+      await rm(dynamicChunk);
+      await expect(
+        validateNpmPackage({ packageRoot: root, target, root: "/repo/source" }),
+      ).rejects.toThrow(
+        "missing referenced shared plugin chunks: app/plugins/_shared/chunk-DYN789.mjs",
+      );
+      await writeFile(dynamicChunk, "export const dynamic = 2;\n");
+      for (const badSpecifier of [
+        "../_shared/chunk-ABCD1234.mjs?v=1",
+        "..\\_shared\\chunk-ABCD1234.mjs",
+      ]) {
+        await writeFile(claudeEntry, `import ${JSON.stringify(badSpecifier)};\n`);
+        await expect(
+          validateNpmPackage({ packageRoot: root, target, root: "/repo/source" }),
+        ).rejects.toThrow("invalid relative import");
+      }
+      await writeFile(claudeEntry, 'export { shared } from "../_shared/chunk-ABCD1234.mjs";\n');
+      const orphanChunk = path.join(root, "app/plugins/_shared/orphan-9999.mjs");
+      await writeFile(orphanChunk, "export const unused = 0;\n");
+      await expect(
+        validateNpmPackage({ packageRoot: root, target, root: "/repo/source" }),
+      ).rejects.toThrow("unreferenced shared plugin chunks: app/plugins/_shared/orphan-9999.mjs");
+      await rm(orphanChunk);
+      for (const disallowed of [
+        "app/plugins/_shared/chunk-ABCD1234.mjs.map",
+        "app/plugins/_shared/manifest.json",
+        "app/plugins/_shared/nested/chunk.mjs",
+      ]) {
+        const badPath = path.join(root, ...disallowed.split("/"));
+        await mkdir(path.dirname(badPath), { recursive: true });
+        await writeFile(badPath, "unexpected");
+        await expect(
+          validateNpmPackage({ packageRoot: root, target, root: "/repo/source" }),
+        ).rejects.toThrow(`non-allowlist files: ${disallowed}`);
+        await rm(badPath);
+      }
+      await writeFile(
+        sharedChunk,
+        'export const shared = () => import("./chunk-DYN789.mjs");\nconst leaked = "/repo/source";\n',
+      );
+      await expect(
+        validateNpmPackage({ packageRoot: root, target, root: "/repo/source" }),
+      ).rejects.toThrow("forbidden reference: app/plugins/_shared/chunk-ABCD1234.mjs");
+      await writeFile(claudeEntry, originalClaudeEntry);
+      await rm(path.join(root, "app/plugins/_shared"), { recursive: true });
       await mkdir(path.join(root, "runtime"), { recursive: true });
       await writeFile(path.join(root, "runtime/node"), "unexpected");
       await expect(

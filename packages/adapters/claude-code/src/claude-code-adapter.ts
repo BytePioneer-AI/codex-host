@@ -28,6 +28,7 @@ import {
   validateHostApprovalResponse,
   validateHostQuestionResponse,
   type HarnessAdapter,
+  type HarnessAuthCapability,
   type HarnessCommandAccepted,
   type HarnessCommandCapability,
   type HarnessCommandInvocation,
@@ -41,6 +42,7 @@ import {
   type HarnessSessionCapabilities,
   type HarnessSessionImportCapability,
   type HarnessSessionState,
+  type HarnessSubagentCapability,
   type HostAgentMessageItem,
   type HostApprovalInteraction,
   type HostCommand,
@@ -96,6 +98,7 @@ import {
 } from "@codexhost/shared-contracts";
 
 import { ClaudeBackgroundOccupancy } from "./background-occupancy.js";
+import { ClaudeAuthController, type ClaudeAuthDependencies } from "./claude-auth.js";
 import {
   probeClaudeCustomProviderAccounts,
   type ClaudeCustomProviderAccountsProbeResult,
@@ -169,6 +172,8 @@ import type {
 export interface ClaudeCodeAdapterOptions {
   command?: string;
   environment?: NodeJS.ProcessEnv;
+  authSlotsDir?: string;
+  authDependencies?: ClaudeAuthDependencies;
   closeTimeoutMs?: number;
   cancelTimeoutMs?: number;
   toolOutputLimit?: number;
@@ -3460,6 +3465,8 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
   readonly commandCatalog = claudeCommandCatalog;
   readonly liveCommandCatalog = true;
   readonly harnessId: HarnessId = claudeCodeHarnessId;
+  readonly auth: HarnessAuthCapability;
+  readonly #authController: ClaudeAuthController;
   readonly sessionImport = Object.freeze({
     listCandidates: async (): Promise<HarnessResult<readonly HarnessSessionImportCandidate[]>> => {
       const result = await this.#importScope.read((signal) => this.#importIndex.list(signal));
@@ -3550,12 +3557,9 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
     }
   }
 
-  readonly subagents = {
-    readSnapshot: async (input: {
-      parent: NativeSessionRef;
-      nativeSubagentId: string;
-      cwd: string;
-    }): Promise<HarnessResult<HostThreadSnapshot>> => {
+  readonly subagents: HarnessSubagentCapability = {
+    supportsAvailableOnly: true,
+    readSnapshot: async (input) => {
       if (input.parent.harnessId !== this.harnessId || input.nativeSubagentId.trim().length === 0) {
         return {
           ok: false,
@@ -3640,6 +3644,14 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
   constructor(options: ClaudeCodeAdapterOptions = {}, dependencies?: ClaudeAdapterDependencies) {
     const environment = options.environment ?? process.env;
     this.#environment = environment;
+    this.#authController = new ClaudeAuthController({
+      ...(options.command ? { command: options.command } : {}),
+      environment,
+      ...(options.authSlotsDir ? { authSlotsDir: options.authSlotsDir } : {}),
+      ...(options.authDependencies ? { dependencies: options.authDependencies } : {}),
+      onAuthChanged: () => this.#invalidateAuthCaches(),
+    });
+    this.auth = this.#authController;
     this.#importIndex = new ClaudeSessionImportIndex(environment);
     this.usageStatistics = createClaudeUsageStatistics(environment);
     this.#pendingSessions = new ClaudePendingSessions(environment);
@@ -3668,31 +3680,31 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
     }
     this.#dependencies = dependencies ?? {
       randomUUID,
-      bypassPermissionsAvailable: (environment) =>
-        claudeBypassPermissionsAvailable(environment ?? options.environment ?? process.env),
+      bypassPermissionsAvailable: (envOverride) =>
+        claudeBypassPermissionsAvailable(envOverride ?? this.#effectiveEnvironment()),
       inspectInstallation: () => {
         resolveClaudeCodeExecutable({
           ...(options.command ? { command: options.command } : {}),
-          environment: options.environment ?? process.env,
+          environment: this.#effectiveEnvironment(),
         });
       },
       probeCustomProviderAccounts: (signal) =>
         probeClaudeCustomProviderAccounts({
-          environment: options.environment ?? process.env,
+          environment: this.#effectiveEnvironment(),
           ...(signal ? { signal } : {}),
         }),
       createInspector: (input) =>
         new ClaudeSdkModelInspector({
           ...input,
           ...(options.command ? { command: options.command } : {}),
-          environment: options.environment ?? process.env,
+          environment: input.environment ?? this.#effectiveEnvironment(),
           closeTimeoutMs: this.#closeTimeoutMs,
         }),
       createTransport: (input) =>
         new ClaudeSdkTransport({
           ...input,
           ...(options.command ? { command: options.command } : {}),
-          environment: input.environment ?? options.environment ?? process.env,
+          environment: input.environment ?? this.#effectiveEnvironment(),
           closeTimeoutMs: this.#closeBudgetMs,
           abortTimeoutMs: this.#cancelTimeoutMs,
         }),
@@ -3727,6 +3739,31 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
       readSubagentMessages: ({ cwd, sessionId, nativeSubagentId }) =>
         getSubagentMessages(sessionId, nativeSubagentId, { dir: cwd }),
     };
+  }
+
+  #effectiveEnvironment(): NodeJS.ProcessEnv {
+    return this.#authController.applyRuntimeEnvironment(this.#environment);
+  }
+
+  #invalidateAuthCaches(): void {
+    this.#inspectionCache.clear();
+    this.#inspectionInFlight.clear();
+    this.#committedQuotaGeneration = ++this.#quotaGeneration;
+    this.#latestPlanLimit = null;
+    this.#creditsSeeded = false;
+    this.#accountInspection = null;
+    this.#accountCreditsSupported = false;
+    this.#customProviderActive = false;
+    this.#customProviderIdentity = null;
+    this.#customProviderCredits = null;
+    this.#customProviderBalance = null;
+    this.#customProviderTransientFailures = 0;
+    this.#customProviderNextRefreshAt = Number.NEGATIVE_INFINITY;
+    this.#customProviderRefresh = null;
+    for (const session of this.#sessions) {
+      session.replacePlanLimit(null);
+      session.publishAccountCreditsSupport(false);
+    }
   }
 
   async inspect(input: InspectHarnessInput = {}): Promise<HarnessInspection> {
@@ -3810,7 +3847,7 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
         const accounts = await this.#dependencies.inspectCustomProviderAccounts(signal);
         return accounts.length > 0
           ? { status: "ready", accounts }
-          : { status: "empty", accounts: [] };
+          : { status: "unconfigured", accounts: [] };
       } catch {
         return { status: "transientError", accounts: [] };
       }
@@ -3854,6 +3891,10 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
     if (this.#customProviderRefresh) return this.#customProviderRefresh;
     const generation = ++this.#quotaGeneration;
     this.#customProviderRefresh = (async () => {
+      if (this.#authController.needsRuntimeEnvironmentLoad()) {
+        await this.#authController.ensureRuntimeEnvironmentLoaded();
+        if (this.#closePromise) return;
+      }
       const result = await this.#probeCustomProviderAccounts(this.#abortController.signal);
       if (this.#closePromise) return;
       if (result.status === "transientError") {
@@ -3875,6 +3916,10 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
 
   async #readAccounts(): Promise<readonly HarnessAccountSnapshot[]> {
     const generation = ++this.#quotaGeneration;
+    if (this.#authController.needsRuntimeEnvironmentLoad()) {
+      await this.#authController.ensureRuntimeEnvironmentLoaded();
+      if (this.#closePromise) return [];
+    }
     const customResult = await this.#probeCustomProviderAccounts(this.#abortController.signal);
     if (this.#closePromise) return [];
     if (customResult.status === "ready" && customResult.accounts.length > 0) {
@@ -3889,6 +3934,33 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
     }
     if (customResult.status === "transientError") {
       this.#recordCustomProviderTransientFailure(generation, customResult.providerIdentity);
+      return [];
+    }
+    if (customResult.status === "empty") {
+      if (generation >= this.#committedQuotaGeneration) {
+        this.#committedQuotaGeneration = generation;
+        const hadQuota =
+          this.#customProviderActive ||
+          this.#customProviderCredits !== null ||
+          this.#customProviderBalance !== null ||
+          this.#latestPlanLimit !== null ||
+          this.#accountCreditsSupported;
+        this.#customProviderActive = false;
+        this.#customProviderIdentity = null;
+        this.#customProviderCredits = null;
+        this.#customProviderBalance = null;
+        this.#customProviderTransientFailures = 0;
+        this.#customProviderNextRefreshAt = Number.NEGATIVE_INFINITY;
+        this.#latestPlanLimit = null;
+        this.#accountCreditsSupported = false;
+        if (hadQuota) {
+          for (const session of this.#sessions) {
+            session.replacePlanLimit(null);
+            session.publishAccountCreditsSupport(false);
+          }
+        }
+      }
+      this.#creditsSeeded = true;
       return [];
     }
     if (generation >= this.#committedQuotaGeneration) {
@@ -3950,6 +4022,15 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
     const startedAt = Date.now();
     let stage = "resolve-executable";
     try {
+      if (this.#authController.needsRuntimeEnvironmentLoad()) {
+        await this.#authController.ensureRuntimeEnvironmentLoaded();
+        if (this.#closePromise) {
+          return {
+            status: "unavailable",
+            error: invalidState("Claude Code Adapter is closing"),
+          };
+        }
+      }
       this.#dependencies.inspectInstallation();
       stage = "startup";
       inspector = this.#dependencies.createInspector({ cwd });
@@ -4105,9 +4186,21 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
       };
     }
     // Permission prerequisites and the native process must observe the same environment.
+    if (this.#authController.needsRuntimeEnvironmentLoad()) {
+      await this.#authController.ensureRuntimeEnvironmentLoaded();
+      if (this.#closePromise) {
+        return {
+          ok: false,
+          error: invalidState("Claude Code Adapter is closing"),
+        };
+      }
+    }
+    const effectiveBase = this.#effectiveEnvironment();
     const environment = input.environment
-      ? { ...this.#environment, ...input.environment }
-      : undefined;
+      ? { ...effectiveBase, ...input.environment }
+      : this.#authController.hasRuntimeEnvironmentOverrides()
+        ? effectiveBase
+        : undefined;
     const bypassPermissionsAvailable = this.#dependencies.bypassPermissionsAvailable(environment);
     if (!bypassPermissionsAvailable && requestedPermissionModeId === "bypassPermissions") {
       // Claude Code exits at startup for this request. An explicit create fails visibly, while a
@@ -4381,6 +4474,7 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
       this.#customProviderNextRefreshAt = Number.NEGATIVE_INFINITY;
       this.#inspectionCache.clear();
       this.#closePromise = Promise.all([
+        Promise.resolve(this.auth.dispose?.()).catch(() => undefined),
         this.#importScope.close(),
         ...[...this.#inspectors].map((inspector) => inspector.close()),
         ...[...this.#sessions].map((session) => session.close()),

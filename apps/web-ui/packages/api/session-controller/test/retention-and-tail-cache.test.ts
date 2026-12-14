@@ -434,4 +434,39 @@ describe("SessionTailCache bounded IndexedDB LRU", () => {
       await ctx.fiber.dispose();
     }
   });
+
+  it("retainSnapshot reads live retention counts without allocating retainObservers entries", async () => {
+    const ctx = new Context();
+    const sessions = new ClientSessions(ctx, createCatalogRemotes({}));
+    try {
+      const sid = SessionId("snapshot-only-session");
+      sessions.handleSessionAdded({
+        sessionId: sid,
+        title: "Snapshot Only",
+        running: false,
+        blank: false,
+        updatedAt: 100,
+      });
+
+      const observers = (sessions as unknown as { retainObservers: Map<SessionId, unknown> })
+        .retainObservers;
+      expect(observers.size).toBe(0);
+      expect(sessions.retainSnapshot(sid)).toEqual({ referenceCount: 0, retainedBy: {} });
+      expect(observers.size).toBe(0);
+
+      const ref = sessions.retain(sid, { source: "mainView" });
+      await ref.ready;
+      expect(sessions.retainSnapshot(sid)).toEqual({
+        referenceCount: 1,
+        retainedBy: { mainView: 1 },
+      });
+      expect(observers.size).toBe(0);
+
+      ref.release();
+      expect(sessions.retainSnapshot(sid)).toEqual({ referenceCount: 0, retainedBy: {} });
+      expect(observers.size).toBe(0);
+    } finally {
+      await ctx.fiber.dispose();
+    }
+  });
 });

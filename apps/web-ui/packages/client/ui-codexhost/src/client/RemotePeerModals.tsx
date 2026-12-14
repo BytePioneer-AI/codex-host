@@ -1441,7 +1441,12 @@ export function RemovePeerModal({
   onConfirm: () => void;
   t: RemotePeersTranslate;
 }): ReactNode {
-  const originDisplay = isSshPeer(peer) ? formatPeerEndpointDisplay(peer) : peer.origin;
+  const originDisplay =
+    isSshPeer(peer) || peer.transportKind === "relay-v2"
+      ? formatPeerEndpointDisplay(peer, {
+          officialRelayLabel: t("remotePeers.pairing.selfKind.officialRelay"),
+        })
+      : peer.origin;
   return (
     <Modal
       open

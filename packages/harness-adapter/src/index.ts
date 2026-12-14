@@ -1,5 +1,20 @@
 import { WORKSPACE_CONTRACT_VERSION } from "@codexhost/shared-contracts";
 
+export {
+  DEFAULT_QR_PNG_MAX_BYTES,
+  createAuthSlotStore,
+  readValidatedQrPngDataUrl,
+  validateLoopbackCallbackUrl,
+  type AuthSlotFileBundle,
+  type AuthSlotIndex,
+  type AuthSlotMetadata,
+  type AuthSlotStore,
+  type CreateAuthSlotStoreOptions,
+  type HarnessAuthCapability,
+  type HarnessAuthPreflightResult,
+  type SaveBeforeSwitchOptions,
+  type SaveBeforeSwitchResult,
+} from "./auth.js";
 export type {
   HarnessCredentialTransfer,
   HarnessCredentialExport,
@@ -32,6 +47,8 @@ export type {
   CreateSessionInput,
   ForkSessionInput,
   HarnessAdapter,
+  HarnessAuthParams,
+  HarnessAuthStatus,
   HarnessCommandAccepted,
   HarnessCommandCapability,
   HarnessCommandInvocation,

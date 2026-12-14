@@ -50,6 +50,7 @@ import {
 } from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
 import { SessionRowContent } from "./SessionRowContent.tsx";
 import { InvertedClickGuard } from "./inverted-click.ts";
+import { useRelativeTimeText } from "./relative-time-clock.ts";
 import { sessionStatuses, SessionStatusDots } from "./session-status.tsx";
 import css from "./Rows.module.css";
 import { HostBadge } from "./HostBadge.tsx";
@@ -136,6 +137,28 @@ function createdLabel(createdAt: number, t: RowTranslate): string {
   const pad2 = (v: number): string => String(v).padStart(2, "0");
   const date = t("date.ymd", { y: d.getFullYear(), m: d.getMonth() + 1, d: d.getDate() });
   return t("hover.created", { time: `${date} ${pad2(d.getHours())}:${pad2(d.getMinutes())}` });
+}
+
+/** Leaf component so 30s relative-time ticks only update rows whose displayed label actually changes. */
+function RelativeTimeLabel({
+  updatedAt,
+  now,
+  variant,
+  t,
+}: {
+  updatedAt: number;
+  now?: number | undefined;
+  variant: "compact" | "hover";
+  t: RowTranslate;
+}) {
+  const label = useRelativeTimeText(
+    (currentNow) =>
+      variant === "hover"
+        ? hoverTimeLabel(updatedAt, currentNow, t)
+        : timeLabel(updatedAt, currentNow, t),
+    now,
+  );
+  return <>{label}</>;
 }
 
 /** Hover-card body: workspace title, optional directory path, optional creation time. */
@@ -541,7 +564,7 @@ function SessionHoverContent({
   t,
 }: {
   node: SessionNode;
-  now: number;
+  now?: number | undefined;
   renderSlot: RowRenderSlots;
   t: RowTranslate;
 }) {
@@ -577,7 +600,11 @@ function SessionHoverContent({
       {node.cwd && <div className={css.hoverPath}>{node.cwd}</div>}
       {/* Same placeholder rule as the row's trailing cell: no timestamp
           before the first prompt. */}
-      {!node.blank && <div className={css.hoverTime}>{hoverTimeLabel(node.updatedAt, now, t)}</div>}
+      {!node.blank && (
+        <div className={css.hoverTime}>
+          <RelativeTimeLabel updatedAt={node.updatedAt} now={now} variant="hover" t={t} />
+        </div>
+      )}
       {renderSlot("sidebar.session.row.hover", { sessionId: node.id })}
       {statuses.map((status) => (
         <div className={css.hoverStatus} key={status.label}>
@@ -729,7 +756,7 @@ export const SessionNodeItem = memo(
     rowKey?: string | undefined;
     showHost?: boolean | undefined;
     currentId: string | undefined;
-    now: number;
+    now?: number | undefined;
     onOpen: (id: SessionNode["id"], options?: SessionOpenOptions) => void;
     /** Open the rename dialog for this session (id + current title). */
     onRenameRequest: (id: SessionNode["id"], currentTitle: string) => void;
@@ -1085,7 +1112,12 @@ export const SessionNodeItem = memo(
                   ) : sectionMoving ? (
                     <StateDot state="ongoing" size={14} className={css.sectionMovingSpinner} />
                   ) : (
-                    timeLabel(row.updatedAt, now, t)
+                    <RelativeTimeLabel
+                      updatedAt={row.updatedAt}
+                      now={now}
+                      variant="compact"
+                      t={t}
+                    />
                   )}
                 </span>
               )}

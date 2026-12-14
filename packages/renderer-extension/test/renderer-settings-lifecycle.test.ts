@@ -55,7 +55,6 @@ vi.mock("../src/settings/trigger.js", () => ({
 
 import { installRendererSettingsLifecycle } from "../src/renderer-settings-lifecycle.js";
 import { createDefaultRendererSettingsPages } from "../src/settings/pages.js";
-import { attachRendererSettingsRailPage } from "../src/settings/rail-page.js";
 import { installRendererSettingsShell } from "../src/settings/shell.js";
 import { UPDATE_FALLBACK_BANNER_ATTRIBUTE } from "../src/settings/update-fallback-banner.js";
 
@@ -713,59 +712,6 @@ describe("Renderer Settings lifecycle", () => {
     } finally {
       control.dispose();
     }
-  });
-
-  it("aligns the settings page to the docked single-column sidebar, tracks resizes, and closes on sidebar clicks", () => {
-    const resizeCallbacks: Array<() => void> = [];
-    class FakeResizeObserver {
-      constructor(cb: () => void) {
-        resizeCallbacks.push(cb);
-      }
-      observe() {}
-      disconnect() {}
-    }
-    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
-
-    const { aside, threadRow, newThreadButton, iconGroup, setSidebarWidth } =
-      mountSingleColumnSidebarDom();
-    const triggerWrap = document.createElement("div");
-    triggerWrap.setAttribute("data-codexhost-settings-trigger", "navigation-rail");
-    const triggerButton = document.createElement("button");
-    triggerWrap.append(triggerButton);
-    iconGroup.append(triggerWrap);
-
-    const surface = document.createElement("section");
-    const onNavigateAway = vi.fn();
-    const railPage = attachRendererSettingsRailPage({
-      ownerDocument: document,
-      surface,
-      onNavigateAway,
-    });
-
-    try {
-      expect(surface.style.getPropertyValue("--codexhost-settings-rail-right")).toBe("280px");
-      expect(surface.style.getPropertyValue("--codexhost-settings-rail-top")).toBe("44px");
-      expect(aside.hasAttribute("data-codexhost-settings-open")).toBe(true);
-
-      // Dragging the docked sidebar updates the left edge of the settings page.
-      setSidebarWidth(348);
-      resizeCallbacks.at(-1)?.();
-      expect(surface.style.getPropertyValue("--codexhost-settings-rail-right")).toBe("348px");
-
-      // Clicking CodexHost's own trigger inside the sidebar does not dismiss Settings.
-      triggerButton.click();
-      expect(onNavigateAway).not.toHaveBeenCalled();
-
-      // Clicking a native thread row or sidebar button dismisses Settings.
-      threadRow.click();
-      expect(onNavigateAway).toHaveBeenCalledTimes(1);
-
-      newThreadButton.click();
-      expect(onNavigateAway).toHaveBeenCalledTimes(2);
-    } finally {
-      railPage.dispose();
-    }
-    expect(aside.hasAttribute("data-codexhost-settings-open")).toBe(false);
   });
 
   it("mounts a restrained Shadow DOM fallback update banner when sidebar trigger mount fails and removes it on recovery, open, or dismiss", async () => {

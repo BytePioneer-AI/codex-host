@@ -199,6 +199,16 @@ export class TerminalController extends TypertRemoteService {
   }
 
   /**
+   * Whether the Session has retained terminals, failed allocations awaiting cleanup, or
+   * in-flight `create()` allocations (including pre-spawn cwd/shell resolution).
+   */
+  hasActiveTerminals(sessionId: SessionId): boolean {
+    const owner = this.owners.get(sessionId);
+    if (owner === undefined) return false;
+    return owner.terminals.size > 0 || owner.pending.size > 0 || owner.allocations.size > 0;
+  }
+
+  /**
    * Allocate a user shell once for a caller-generated identity, without Agent sandbox or approval restrictions.
    * @param agent - Session owner supplied by the Gateway.
    * @param request - initial dimensions and idempotency identity.

@@ -1,5 +1,10 @@
-import type { ClientThreadSnapshot, ExtensionActivitySnapshot } from "@codexhost/shared-contracts";
+import type {
+  ClientThreadSnapshot,
+  ExtensionActivitySnapshot,
+  ExtensionThreadUnreadSnapshot,
+} from "@codexhost/shared-contracts";
 import type { ClientChannelEvents } from "./client-channel-events.js";
+import { runInReadOnlyActivitySnapshot } from "./native-client-channel.js";
 
 type Notification = ExtensionActivitySnapshot["notifications"][number];
 type Session = ExtensionActivitySnapshot["sessions"][number];
@@ -15,6 +20,7 @@ export interface ExtensionActivityOptions {
   readonly snapshot: (id: string) => Promise<ClientThreadSnapshot>;
   readonly seedActiveThreadIds?: () => Iterable<string>;
   readonly readMetadata?: (id: string) => Promise<ExtensionActivityMetadata | null>;
+  readonly readUnread?: (id: string) => Promise<boolean | null>;
   readonly describeHarness?: (id: string) => Promise<Session["harness"]>;
   readonly diagnose?: (error: unknown) => void;
   readonly retryDelaysMs?: readonly number[];
@@ -42,6 +48,14 @@ type PendingRequest = {
   attempts: number;
 };
 
+type UnreadWatch = {
+  readonly ids: readonly string[];
+  readonly receive: (snapshot: ExtensionThreadUnreadSnapshot) => void;
+  generation: number;
+  previous: ExtensionThreadUnreadSnapshot | undefined;
+  disposed: boolean;
+};
+
 const LIMIT = 256;
 const DEFAULT_RETRY_DELAYS_MS = [50, 150, 400] as const;
 const DELETE_METHODS = /^thread\/(?:deleted|archived|closed)$/u;
@@ -54,6 +68,7 @@ export class ExtensionActivity {
   readonly #snapshot: (id: string) => Promise<ClientThreadSnapshot>;
   readonly #seedActiveThreadIds: (() => Iterable<string>) | undefined;
   readonly #readMetadata: ((id: string) => Promise<ExtensionActivityMetadata | null>) | undefined;
+  readonly #readUnread: ((id: string) => Promise<boolean | null>) | undefined;
   readonly #describeHarness: (id: string) => Promise<Session["harness"]>;
   readonly #diagnose: (error: unknown) => void;
   readonly #retryDelaysMs: readonly number[];
@@ -65,6 +80,7 @@ export class ExtensionActivity {
   readonly #metadataInFlight = new Set<string>();
   readonly #retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   readonly #seedPending = new Set<string>();
+  readonly #unreadWatches = new Set<UnreadWatch>();
   #seeded: Promise<void> = Promise.resolve();
   #resolveSeeded: (() => void) | undefined;
   #seedTimer: ReturnType<typeof setTimeout> | undefined;
@@ -81,6 +97,7 @@ export class ExtensionActivity {
     this.#snapshot = options.snapshot;
     this.#seedActiveThreadIds = options.seedActiveThreadIds;
     this.#readMetadata = options.readMetadata;
+    this.#readUnread = options.readUnread;
     this.#describeHarness = options.describeHarness ?? (async () => undefined);
     this.#diagnose = options.diagnose ?? (() => undefined);
     this.#retryDelaysMs = options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
@@ -105,6 +122,7 @@ export class ExtensionActivity {
         this.#metadataPending.delete(id);
         this.#finishSeed(id);
         if (this.#entries.delete(id)) this.#revision++;
+        this.#refreshUnreadThread(id);
         return;
       }
       if (METADATA_METHODS.test(event.method)) {
@@ -112,6 +130,10 @@ export class ExtensionActivity {
         if (!currentVersion || !this.#readMetadata) return;
         this.#metadataPending.set(id, currentVersion);
         this.#drainMetadata();
+        return;
+      }
+      if (event.method === "thread/readState/changed") {
+        this.#refreshUnreadThread(id);
         return;
       }
       if (!ACTIVITY_METHODS.test(event.method)) return;
@@ -205,6 +227,11 @@ export class ExtensionActivity {
     this.#pending.clear();
     this.#metadataPending.clear();
     this.#versions.clear();
+    for (const watch of this.#unreadWatches) {
+      watch.disposed = true;
+      watch.generation++;
+    }
+    this.#unreadWatches.clear();
     if (this.#entries.size > 0) {
       this.#entries.clear();
       this.#revision++;
@@ -237,6 +264,31 @@ export class ExtensionActivity {
     };
   }
 
+  /** Subscribe to authoritative native read state. The initial all-null callback is
+   * provisional; an unavailable state remains null and must not be treated as read. */
+  watchUnread(
+    threadIds: readonly string[],
+    receive: (snapshot: ExtensionThreadUnreadSnapshot) => void,
+  ): () => void {
+    const ids = [...new Set(threadIds)];
+    const unknown = Object.fromEntries(ids.map((id) => [id, null]));
+    const watch: UnreadWatch = {
+      ids,
+      receive,
+      generation: 0,
+      previous: undefined,
+      disposed: false,
+    };
+    this.#unreadWatches.add(watch);
+    this.#publishUnread(watch, unknown);
+    if (ids.length > 0) void this.#refreshUnread(watch);
+    return () => {
+      watch.disposed = true;
+      watch.generation++;
+      this.#unreadWatches.delete(watch);
+    };
+  }
+
   resetNative(): void {
     this.#nativeGeneration++;
     for (const [id, entry] of this.#entries) {
@@ -248,6 +300,7 @@ export class ExtensionActivity {
       this.#metadataPending.delete(id);
       this.#revision++;
     }
+    for (const watch of this.#unreadWatches) void this.#refreshUnread(watch);
   }
 
   close(): void {
@@ -262,6 +315,48 @@ export class ExtensionActivity {
     this.#retryTimers.delete(id);
   }
 
+  #refreshUnreadThread(id: string): void {
+    for (const watch of this.#unreadWatches) {
+      if (watch.ids.includes(id)) void this.#refreshUnread(watch);
+    }
+  }
+
+  #refreshUnread(watch: UnreadWatch): void {
+    const readUnread = this.#readUnread;
+    if (!readUnread) {
+      this.#publishUnread(watch, Object.fromEntries(watch.ids.map((id) => [id, null])));
+      return;
+    }
+    const generation = ++watch.generation;
+    void Promise.all(
+      watch.ids.map(async (id) => {
+        try {
+          return await readUnread(id);
+        } catch (error) {
+          this.#diagnose(error);
+          return null;
+        }
+      }),
+    ).then((values) => {
+      if (this.#closed || watch.disposed || watch.generation !== generation) return;
+      this.#publishUnread(
+        watch,
+        Object.fromEntries(watch.ids.map((id, index) => [id, values[index] ?? null])),
+      );
+    });
+  }
+
+  #publishUnread(watch: UnreadWatch, snapshot: ExtensionThreadUnreadSnapshot): void {
+    if (watch.disposed) return;
+    if (watch.previous && watch.ids.every((id) => snapshot[id] === watch.previous?.[id])) return;
+    watch.previous = snapshot;
+    try {
+      watch.receive(Object.freeze(snapshot));
+    } catch (error) {
+      this.#diagnose(error);
+    }
+  }
+
   #drain(): void {
     while (!this.#closed && this.#unsubscribe && this.#reading < 4 && this.#pending.size) {
       const next = [...this.#pending.entries()].find(([id]) => !this.#inFlight.has(id));
@@ -270,7 +365,7 @@ export class ExtensionActivity {
       this.#pending.delete(id);
       this.#inFlight.add(id);
       this.#reading++;
-      void this.#snapshot(id)
+      void runInReadOnlyActivitySnapshot(() => this.#snapshot(id))
         .then(async (snapshot) => ({
           snapshot,
           harness:

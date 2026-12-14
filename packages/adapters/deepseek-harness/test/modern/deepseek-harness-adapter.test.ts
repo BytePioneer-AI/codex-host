@@ -1,5 +1,5 @@
 import type { HarnessOutput, HarnessSession } from "@codexhost/harness-adapter";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -2637,6 +2637,42 @@ describe("Modern DeepSeek Harness Adapter", () => {
     await adapter.close();
   });
 
+  it("opens and forks a Session whose header records the resolved project directory", async () => {
+    const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "codexhost-dsh-cwd-")));
+    const { adapter, connection } = setup();
+    try {
+      const project = path.join(root, "project");
+      const cwd = path.join(root, "link");
+      mkdirSync(project);
+      symlinkSync(project, cwd, "junction");
+      const inherited = forkSourceEvents().slice(0, 3);
+      const source = { sessionId: "session-source", events: inherited };
+      const child = {
+        sessionId: "session-forked",
+        isSeeded: true,
+        events: [...inherited, exactJournalEvent(3, "session/end-seed", { inherited: true })],
+      };
+      const snapshots = connection.journalSnapshots;
+      snapshots.set(source.sessionId, exactJournalSnapshot({ ...source, cwd: project }));
+      snapshots.set(child.sessionId, exactJournalSnapshot({ ...child, cwd: project }));
+      const refs = forkRefs(source.sessionId, 2);
+
+      const resumed = await adapter.open({ kind: "resume", cwd, nativeRef: refs.sourceRef });
+      expect(resumed).toMatchObject({ ok: true });
+      if (resumed.ok) await resumed.value.close();
+      const forked = await adapter.open({ kind: "fork", ...refs, cwd });
+      expect(forked).toMatchObject({ ok: true });
+      if (forked.ok) await forked.value.close();
+
+      // DSH copies the source's spelling, so a child that differs is not this Fork.
+      snapshots.set(child.sessionId, exactJournalSnapshot({ ...child, cwd }));
+      expect(await adapter.open({ kind: "fork", ...refs, cwd })).toMatchObject({ ok: false });
+    } finally {
+      await adapter.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("rolls back a multi-Turn Session through the penultimate native checkpoint", async () => {
     const { adapter, connection } = setup();
     const cwd = path.resolve("fixture-rollback-fork");
@@ -4290,6 +4326,204 @@ describe("Modern DeepSeek Harness Adapter", () => {
       await adapter.close();
     } finally {
       rmSync(dshHome, { recursive: true, force: true });
+    }
+  });
+
+  it("auto-closes managed connection after 60s with 0 active sessions and reconnects transparently", async () => {
+    vi.useFakeTimers();
+    const connections: FakeConnection[] = [];
+    const cwd = path.resolve("fixture-idle-autoclose");
+    const ids = ["idle-1", "idle-2"];
+    const adapter = new ModernDeepSeekHarnessAdapter(
+      { command: "dsh", version: DSH_VERSION, idleCloseMs: 60_000 },
+      {
+        randomUUID: () => ids.shift() ?? "extra",
+        createConnection: () => {
+          const conn = new FakeConnection();
+          conn.expectedCwds.set("session-idle-1", cwd);
+          conn.expectedCwds.set("session-idle-2", cwd);
+          connections.push(conn);
+          return conn;
+        },
+      },
+    );
+    try {
+      const first = await adapter.open({ kind: "create", cwd });
+      expect(first.ok).toBe(true);
+      if (!first.ok) return;
+      expect(connections).toHaveLength(1);
+      expect(connections[0]?.connectCalls).toBe(1);
+
+      // Active session prevents idle auto-close even past 60s.
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(connections[0]?.closeCalls).toBe(0);
+
+      // Closing the last active session starts the 60s idle auto-close timer.
+      await first.value.close();
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(connections[0]?.closeCalls).toBe(0);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(connections[0]?.closeCalls).toBe(1);
+
+      // Opening a new session transparently spawns a fresh managed connection.
+      const second = await adapter.open({ kind: "create", cwd });
+      expect(second.ok).toBe(true);
+      if (!second.ok) return;
+      expect(connections).toHaveLength(2);
+      expect(connections[1]?.connectCalls).toBe(1);
+
+      await second.value.close();
+      await adapter.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("preserves idle-close cleanup errors when processStopped is true and reports them on adapter.close()", async () => {
+    vi.useFakeTimers();
+    const connections: FakeConnection[] = [];
+    const cwd = path.resolve("fixture-idle-cleanup-error");
+    const ids = ["cleanup-1", "cleanup-2"];
+    const adapter = new ModernDeepSeekHarnessAdapter(
+      { command: "dsh", version: DSH_VERSION, idleCloseMs: 60_000 },
+      {
+        randomUUID: () => ids.shift() ?? "extra",
+        createConnection: () => {
+          const conn = new FakeConnection();
+          conn.expectedCwds.set("session-cleanup-1", cwd);
+          conn.expectedCwds.set("session-cleanup-2", cwd);
+          connections.push(conn);
+          return conn;
+        },
+      },
+    );
+    try {
+      const first = await adapter.open({ kind: "create", cwd });
+      expect(first.ok).toBe(true);
+      if (!first.ok) return;
+      const firstConn = connections[0]!;
+      firstConn.close = async () => {
+        firstConn.closeCalls += 1;
+        firstConn.processStopped = true;
+        throw new Error("bridge dir cleanup failed");
+      };
+
+      await first.value.close();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(firstConn.closeCalls).toBe(1);
+
+      // Transport can still reconnect cleanly after processStopped === true.
+      const second = await adapter.open({ kind: "create", cwd });
+      expect(second.ok).toBe(true);
+      if (!second.ok) return;
+      await second.value.close();
+
+      // Final close still surfaces the preserved idle-close cleanup error.
+      await expect(adapter.close()).rejects.toThrow("bridge dir cleanup failed");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("pins managed connection after webUi.open() until adapter.close(), while pure sessions still idle-close and handle concurrent reconnect", async () => {
+    vi.useFakeTimers();
+    const connections: FakeConnection[] = [];
+    const cwd = path.resolve("fixture-webui-pin");
+    const ids = ["pin-1", "pin-2"];
+    const adapter = new ModernDeepSeekHarnessAdapter(
+      {
+        command: "dsh",
+        version: DSH_VERSION,
+        idleCloseMs: 60_000,
+        openWebUi: () => Promise.resolve(),
+      },
+      {
+        randomUUID: () => ids.shift() ?? "extra",
+        createConnection: () => {
+          const conn = new FakeConnection();
+          conn.expectedCwds.set("session-pin-1", cwd);
+          conn.expectedCwds.set("session-pin-2", cwd);
+          connections.push(conn);
+          return conn;
+        },
+      },
+    );
+    try {
+      expect(adapter.webUi).toBeDefined();
+      await expect(adapter.webUi?.open()).resolves.toEqual({ ok: true, value: undefined });
+      expect(connections).toHaveLength(1);
+      expect(connections[0]?.openWebUi).toHaveBeenCalledTimes(1);
+
+      // Well past 60s and even hours later: webUi.open() pins the managed process indefinitely.
+      await vi.advanceTimersByTimeAsync(2 * 60 * 60_000);
+      expect(connections[0]?.closeCalls).toBe(0);
+
+      // Opening and closing a session still respects #webUiPinned until adapter.close().
+      const opened = await adapter.open({ kind: "create", cwd });
+      expect(opened.ok).toBe(true);
+      if (!opened.ok) return;
+      await opened.value.close();
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(connections[0]?.closeCalls).toBe(0);
+
+      await adapter.close();
+      expect(connections[0]?.closeCalls).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("serializes concurrent reconnect during in-flight idle auto-close without spawning overlapping connections", async () => {
+    vi.useFakeTimers();
+    const connections: FakeConnection[] = [];
+    const cwd = path.resolve("fixture-idle-concurrent-reconnect");
+    const ids = ["reconn-1", "reconn-2"];
+    const adapter = new ModernDeepSeekHarnessAdapter(
+      { command: "dsh", version: DSH_VERSION, idleCloseMs: 60_000 },
+      {
+        randomUUID: () => ids.shift() ?? "extra",
+        createConnection: () => {
+          const conn = new FakeConnection();
+          conn.expectedCwds.set("session-reconn-1", cwd);
+          conn.expectedCwds.set("session-reconn-2", cwd);
+          connections.push(conn);
+          return conn;
+        },
+      },
+    );
+    try {
+      const first = await adapter.open({ kind: "create", cwd });
+      expect(first.ok).toBe(true);
+      if (!first.ok) return;
+      const closeGate = Promise.withResolvers<void>();
+      const firstConn = connections[0]!;
+      firstConn.close = async () => {
+        firstConn.closeCalls += 1;
+        await closeGate.promise;
+        firstConn.processStopped = true;
+      };
+
+      await first.value.close();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(firstConn.closeCalls).toBe(1);
+
+      // Concurrent open() arrives while firstConn.close() is still in flight.
+      const reconnectPromise = adapter.open({ kind: "create", cwd });
+      await Promise.resolve();
+      expect(connections).toHaveLength(1);
+
+      closeGate.resolve();
+      const second = await reconnectPromise;
+      expect(second.ok).toBe(true);
+      if (!second.ok) return;
+      expect(connections).toHaveLength(2);
+      expect(connections[1]?.connectCalls).toBe(1);
+
+      await second.value.close();
+      await adapter.close();
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

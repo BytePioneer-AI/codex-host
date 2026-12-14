@@ -25,6 +25,20 @@ const ACTIVE_HOST_KEY = "codexhost.relayV2.activeHost.v1";
 const LANG_STORAGE_KEY = "codexhost.relayV2.lang";
 const OFFICIAL_RELAY_URL = "https://ws.chost.dev";
 const OFFICIAL_RELAY_HOST = "ws.chost.dev";
+const OFFICIAL_WEB_ENTRY_HOST = "app.chost.dev";
+const COMPACT_HOST_ID_RE = /^[a-z2-7]{26}$/;
+const COMPACT_KEY_RE = /^[A-Za-z0-9_-]{43}$/;
+const COMPACT_BLOB_RE = /^[A-Za-z0-9_-]{64}$/;
+const BASE32_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";
+const BASE64URL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+const BASE32_DECODE = Object.fromEntries([...BASE32_ALPHABET].map((ch, idx) => [ch, idx]));
+const BASE64URL_DECODE = (() => {
+  const table = new Int16Array(128).fill(-1);
+  for (let i = 0; i < BASE64URL_ALPHABET.length; i += 1) {
+    table[BASE64URL_ALPHABET.charCodeAt(i)] = i;
+  }
+  return table;
+})();
 const STREAM_BODY_THRESHOLD = 32 * 1024;
 const MAX_NO_SW_REDIRECT_HOPS = 10;
 const MAX_IMAGE_CACHE_BYTES = 8 * 1024 * 1024;
@@ -106,25 +120,22 @@ const I18N = {
     deleteConfirmMsg: "移除本地密钥？",
     btnConfirm: "确认",
     btnCancel: "取消",
-    hostsFoot1: "点击电脑卡片即可连接",
-    hostsFoot2: "点击名称旁编辑按钮可随时修改备注",
     clearAllBtn: "清除全部已保存电脑",
     clearAllConfirmMsg: "清除全部 {n} 台电脑的本地密钥？",
     clearAllConfirmBtn: "确认清除",
     backHosts: "已保存的电脑",
     addTitle: "添加电脑",
     addEmptyTitle: "连接你的电脑",
-    addSub: "在电脑端「设置 → 连接设备」复制配对链接或扫码",
-    pasteLinkLabel: "粘贴配对链接",
-    pasteLinkMeta: "自动识别官方与自建中转",
-    pasteLinkPlaceholder: "https://app.chost.dev/#v=2…",
+    addSub: "在电脑端「设置 → 连接设备」复制链接或扫码",
+    pasteLinkLabel: "粘贴连接链接",
+    pasteLinkPlaceholder: "https://app.chost.dev/#2.… 或 2.…",
     btnPaste: "粘贴",
     orQr: "或通过二维码配对",
     btnScanQr: "扫码添加",
     scanQrDesc: "调用相机扫描二维码",
     btnUploadQr: "识别二维码图片",
     pickQrDesc: "从相册或截图导入",
-    pasteInvalidLink: "未识别为有效的配对链接，请确认包含 #v=2 配对参数。",
+    pasteInvalidLink: "未识别为有效的配对链接或配对码，请重新复制后粘贴。",
     qrTitle: "扫码添加",
     qrStatusStarting: "正在开启摄像头…",
     qrStatusScanning: "正在扫描",
@@ -137,9 +148,9 @@ const I18N = {
     qrNotFound: "未在图片中识别到二维码，请换一张清晰截图重试。",
     qrInvalidLink: "二维码内容不是有效的 CodexHost 配对链接。",
     manualToggle: "手动填写电脑 ID 与密钥",
-    manualDefaultRoute: "默认 ws.chost.dev",
+    manualDefaultRoute: "默认官方中转",
     relayModeLabel: "中转类型",
-    relayOfficialSeg: "官方中转 (ws.chost.dev)",
+    relayOfficialSeg: "官方中转",
     relaySelfHosted: "自建中转",
     relaySelfLabel: "中转服务器地址",
     relaySelfHint: "支持域名或 IP:端口",
@@ -152,10 +163,9 @@ const I18N = {
     keyPlaceholder: "端到端访问密钥",
     nameLabel: "备注名称",
     nameOptionalLabel: "备注名称（可选）",
-    nameEditableHint: "可直接修改，方便在列表中区分",
     namePlaceholder: "例如：办公室 Mac Studio",
     ephemeralLabel: "仅本次会话（不保存密钥）",
-    ephemeralHint: "密钥仅留存内存，关闭页面后不写入本机浏览器",
+    ephemeralHint: "关闭页面后自动清除",
     ephemeralBadge: "临时会话",
     manualSubmit: "保存并连接",
     ephemeralSubmit: "仅本次连接",
@@ -233,25 +243,22 @@ const I18N = {
     deleteConfirmMsg: "Remove local key?",
     btnConfirm: "Remove",
     btnCancel: "Cancel",
-    hostsFoot1: "Click any computer card to connect",
-    hostsFoot2: "Edit remarks inline anytime",
     clearAllBtn: "Clear all saved",
     clearAllConfirmMsg: "Remove saved keys for all {n} computers?",
     clearAllConfirmBtn: "Clear all",
     backHosts: "Saved Computers",
     addTitle: "Add Computer",
     addEmptyTitle: "Connect your computer",
-    addSub: "Copy the pairing link or QR code from Settings → Connect devices on your computer",
-    pasteLinkLabel: "Paste pairing link",
-    pasteLinkMeta: "Auto-detects official or self-hosted relay",
-    pasteLinkPlaceholder: "https://app.chost.dev/#v=2…",
+    addSub: "Copy the link or QR code from Settings → Connect devices",
+    pasteLinkLabel: "Paste connection link",
+    pasteLinkPlaceholder: "https://app.chost.dev/#2.… or 2.…",
     btnPaste: "Paste",
     orQr: "Or pair with QR code",
     btnScanQr: "Scan QR Code",
     scanQrDesc: "Use camera to scan your screen",
     btnUploadQr: "Import QR Image",
     pickQrDesc: "Choose a screenshot or photo",
-    pasteInvalidLink: "Not a valid Relay v2 pairing link (#v=2 required).",
+    pasteInvalidLink: "Not a valid Relay v2 pairing link or code.",
     qrTitle: "Scan QR Code",
     qrStatusStarting: "Starting camera…",
     qrStatusScanning: "Scanning",
@@ -264,9 +271,9 @@ const I18N = {
     qrNotFound: "No QR code found in this image. Try a clearer screenshot.",
     qrInvalidLink: "This QR code is not a valid CodexHost pairing link.",
     manualToggle: "Enter Computer ID & Key manually",
-    manualDefaultRoute: "Default ws.chost.dev",
+    manualDefaultRoute: "Default official relay",
     relayModeLabel: "Relay type",
-    relayOfficialSeg: "Official (ws.chost.dev)",
+    relayOfficialSeg: "Official Relay",
     relaySelfHosted: "Self-Hosted",
     relaySelfLabel: "Relay server URL",
     relaySelfHint: "Supports domain or IP:port",
@@ -279,10 +286,9 @@ const I18N = {
     keyPlaceholder: "End-to-end access key",
     nameLabel: "Remark name",
     nameOptionalLabel: "Remark name (optional)",
-    nameEditableHint: "Editable label to recognize this computer",
     namePlaceholder: "e.g. Office Mac Studio",
     ephemeralLabel: "This session only (don't save key)",
-    ephemeralHint: "Key stays in memory and is cleared when this tab closes",
+    ephemeralHint: "Cleared when this tab closes",
     ephemeralBadge: "Ephemeral",
     manualSubmit: "Save & Connect",
     ephemeralSubmit: "Connect for this session",
@@ -401,29 +407,237 @@ function hostProfileKey(hostId, relayUrl) {
   return `${relayUrl || ""}\0${hostId || ""}`;
 }
 
+function encodeBase32HostId(bytes) {
+  let bits = 0;
+  let value = 0;
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    value = (value << 8) | bytes[i];
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      out += BASE32_ALPHABET[(value >>> bits) & 31];
+    }
+  }
+  if (bits > 0) out += BASE32_ALPHABET[(value << (5 - bits)) & 31];
+  return out;
+}
+
+function decodeBase32HostId(hostId) {
+  if (typeof hostId !== "string" || !COMPACT_HOST_ID_RE.test(hostId)) return null;
+  const out = new Uint8Array(16);
+  let bits = 0;
+  let value = 0;
+  let offset = 0;
+  for (let i = 0; i < hostId.length; i += 1) {
+    const idx = BASE32_DECODE[hostId[i]];
+    if (idx === undefined) return null;
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      bits -= 8;
+      if (offset >= 16) return null;
+      out[offset] = (value >>> bits) & 0xff;
+      offset += 1;
+    }
+  }
+  if (offset !== 16 || bits !== 2 || (value & 0x3) !== 0) return null;
+  return encodeBase32HostId(out) === hostId ? out : null;
+}
+
+function encodeBase64UrlBytes(bytes) {
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i];
+    const has1 = i + 1 < bytes.length;
+    const has2 = i + 2 < bytes.length;
+    const b1 = has1 ? bytes[i + 1] : 0;
+    const b2 = has2 ? bytes[i + 2] : 0;
+    out += BASE64URL_ALPHABET[b0 >>> 2];
+    out += BASE64URL_ALPHABET[((b0 & 0x03) << 4) | (b1 >>> 4)];
+    if (has1) out += BASE64URL_ALPHABET[((b1 & 0x0f) << 2) | (b2 >>> 6)];
+    if (has2) out += BASE64URL_ALPHABET[b2 & 0x3f];
+  }
+  return out;
+}
+
+function decodeBase64UrlBytes(str) {
+  if (typeof str !== "string" || str.length === 0 || str.length % 4 === 1) return null;
+  const out = new Uint8Array(Math.floor((str.length * 3) / 4));
+  let offset = 0;
+  for (let i = 0; i < str.length; i += 4) {
+    const code0 = str.charCodeAt(i);
+    const code1 = str.charCodeAt(i + 1);
+    const c0 = code0 < 128 ? BASE64URL_DECODE[code0] : -1;
+    const c1 = code1 < 128 ? BASE64URL_DECODE[code1] : -1;
+    const has2 = i + 2 < str.length;
+    const has3 = i + 3 < str.length;
+    const code2 = has2 ? str.charCodeAt(i + 2) : -1;
+    const code3 = has3 ? str.charCodeAt(i + 3) : -1;
+    const c2 = has2 ? (code2 < 128 ? BASE64URL_DECODE[code2] : -1) : -2;
+    const c3 = has3 ? (code3 < 128 ? BASE64URL_DECODE[code3] : -1) : -2;
+    if (c0 < 0 || c1 < 0 || c2 === -1 || c3 === -1) return null;
+    out[offset++] = (c0 << 2) | (c1 >>> 4);
+    if (c2 >= 0) out[offset++] = ((c1 & 0x0f) << 4) | (c2 >>> 2);
+    if (c3 >= 0) out[offset++] = ((c2 & 0x03) << 6) | c3;
+  }
+  return encodeBase64UrlBytes(out) === str ? out : null;
+}
+
+function normalizeEntryBaseUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return "";
+  try {
+    const parsed = new URL(rawUrl);
+    if (!["https:", "http:"].includes(parsed.protocol)) return "";
+    const basePath = parsed.pathname.replace(/\/index\.html$/i, "").replace(/\/+$/, "");
+    return `${parsed.origin}${basePath}`;
+  } catch {
+    return "";
+  }
+}
+
+function defaultRelayUrlFromEntry(entryUrl) {
+  const normalized = normalizeEntryBaseUrl(entryUrl);
+  if (!normalized) return OFFICIAL_RELAY_URL;
+  try {
+    const parsed = new URL(normalized);
+    if (parsed.hostname.toLowerCase() === OFFICIAL_WEB_ENTRY_HOST) {
+      return OFFICIAL_RELAY_URL;
+    }
+    return normalized;
+  } catch {
+    return OFFICIAL_RELAY_URL;
+  }
+}
+
+function normalizeCompactRelayParam(rawRelay) {
+  const trimmed = String(rawRelay || "").trim();
+  if (!trimmed) return "";
+  const withScheme = /^(?:https?|wss?):\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(withScheme);
+    if (!["https:", "http:", "wss:", "ws:"].includes(parsed.protocol)) return "";
+    parsed.search = "";
+    parsed.hash = "";
+    const basePath = parsed.pathname.replace(/\/+$/, "");
+    return `${parsed.origin}${basePath}`;
+  } catch {
+    return "";
+  }
+}
+
 /**
- * Parse `#v=2&relay=...&host=...&key=...[&pin=...][&name=...]` from a hash string or full URL.
+ * Encode a compact `#2.<64c>[&r=...][&p=...][&n=...]` fragment (without leading `#`).
+ * Returns `null` if `hostId` or `key` is non-canonical.
  */
-export function parseFragmentProfile(raw) {
+export function encodeCompactRelayV2Fragment({
+  hostId,
+  key,
+  relayUrl = "",
+  webEntryUrl = "",
+  pin = "",
+  name = "",
+}) {
+  const hostBytes = decodeBase32HostId(hostId);
+  const keyBytes = COMPACT_KEY_RE.test(key || "") ? decodeBase64UrlBytes(key) : null;
+  if (!hostBytes || !keyBytes || keyBytes.byteLength !== 32) return null;
+  const blob = encodeBase64UrlBytes(concatBytes(hostBytes, keyBytes));
+  if (!COMPACT_BLOB_RE.test(blob)) return null;
+  const parts = [`2.${blob}`];
+  if (relayUrl) {
+    const normalizedRelay = normalizeCompactRelayParam(relayUrl)
+      .replace(/^wss:/i, "https:")
+      .replace(/^ws:/i, "http:");
+    if (!normalizedRelay) return null;
+    const normalizedEntry = normalizeEntryBaseUrl(webEntryUrl);
+    const officialRelay = isOfficialRelayUrl(normalizedRelay);
+    const officialEntry =
+      !normalizedEntry ||
+      new URL(normalizedEntry).hostname.toLowerCase() === OFFICIAL_WEB_ENTRY_HOST;
+    const sameAsEntry = Boolean(normalizedEntry) && normalizedRelay === normalizedEntry;
+    if (!((officialRelay && officialEntry) || sameAsEntry)) {
+      const shortVal = normalizedRelay.startsWith("https://")
+        ? normalizedRelay.slice("https://".length)
+        : normalizedRelay;
+      const encodedRelay = encodeURIComponent(shortVal).replace(/%3A/gi, ":").replace(/%2F/gi, "/");
+      parts.push(`r=${encodedRelay}`);
+    }
+  }
+  const cleanPin = String(pin || "").trim();
+  if (cleanPin) parts.push(`p=${encodeURIComponent(cleanPin)}`);
+  const cleanName = String(name || "").trim();
+  if (cleanName) parts.push(`n=${encodeURIComponent(cleanName)}`);
+  return parts.join("&");
+}
+
+/**
+ * Decode a compact `2.<64c>[&r=...][&p=...][&n=...]` fragment (with or without leading `#`).
+ */
+export function decodeCompactRelayV2Fragment(rawFragment, options = {}) {
+  if (!rawFragment || typeof rawFragment !== "string") return null;
+  const fragment = rawFragment.trim().replace(/^#/, "");
+  if (!fragment.startsWith("2.")) return null;
+
+  const ampIdx = fragment.indexOf("&");
+  const blob = ampIdx >= 0 ? fragment.slice(2, ampIdx) : fragment.slice(2);
+  const rest = ampIdx >= 0 ? fragment.slice(ampIdx + 1) : "";
+  if (!COMPACT_BLOB_RE.test(blob)) return null;
+
+  const bytes = decodeBase64UrlBytes(blob);
+  if (!bytes || bytes.byteLength !== 48) return null;
+  const hostId = encodeBase32HostId(bytes.subarray(0, 16));
+  const key = encodeBase64UrlBytes(bytes.subarray(16, 48));
+  if (!COMPACT_HOST_ID_RE.test(hostId) || !COMPACT_KEY_RE.test(key)) return null;
+
+  const params = rest ? new URLSearchParams(rest) : new URLSearchParams();
+  const rawRelay = (params.get("r") || params.get("relay") || "").trim();
+  const pin = (params.get("p") || params.get("pin") || "").trim();
+  const label = (params.get("n") || params.get("name") || "").trim();
+  const relayUrl = rawRelay
+    ? normalizeCompactRelayParam(rawRelay)
+    : defaultRelayUrlFromEntry(options.entryUrl);
+  if (!relayUrl) return null;
+  return { relayUrl, hostId, key, pin, label };
+}
+
+/**
+ * Parse either compact `#2.<64c>[&r=...][&p=...][&n=...]` (or bare `2.<64c>`) or legacy
+ * `#v=2&relay=...&host=...&key=...[&pin=...][&name=...]` from a hash string, bare code, or full URL.
+ */
+export function parseFragmentProfile(raw, options = {}) {
   if (!raw || typeof raw !== "string") return null;
-  let fragment = raw.trim();
-  const hashIdx = fragment.indexOf("#");
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  let fragment = trimmed;
+  let entryUrl = options.entryUrl || "";
+  const hashIdx = trimmed.indexOf("#");
   if (hashIdx >= 0) {
-    fragment = fragment.slice(hashIdx + 1);
+    const beforeHash = trimmed.slice(0, hashIdx).trim();
+    if (beforeHash) {
+      entryUrl = beforeHash;
+    }
+    fragment = trimmed.slice(hashIdx + 1).trim();
   }
   if (!fragment) return null;
 
+  if (fragment.startsWith("2.")) {
+    return decodeCompactRelayV2Fragment(fragment, { entryUrl });
+  }
+
   const params = new URLSearchParams(fragment);
   const version = params.get("v");
-  const relayUrl = (params.get("relay") || "").trim();
+  const rawRelay = (params.get("relay") || "").trim();
   const hostId = (params.get("host") || "").trim();
   const key = (params.get("key") || "").trim();
   const pin = (params.get("pin") || "").trim();
   const label = (params.get("name") || "").trim();
 
-  if ((version && version !== "2") || !relayUrl || !hostId || !key) {
-    return null;
-  }
+  if (version && version !== "2") return null;
+  if (!hostId || !key) return null;
+  if (!rawRelay && version !== "2") return null;
+
+  const relayUrl = rawRelay || defaultRelayUrlFromEntry(entryUrl);
   try {
     const parsed = new URL(relayUrl);
     if (!["https:", "http:", "wss:", "ws:"].includes(parsed.protocol)) return null;
@@ -431,6 +645,10 @@ export function parseFragmentProfile(raw) {
     return null;
   }
   return { relayUrl, hostId, key, pin, label };
+}
+
+export function parsePasteInput(raw, options = {}) {
+  return parseFragmentProfile(raw, options);
 }
 
 function isOfficialRelayUrl(relayUrl) {
@@ -496,6 +714,8 @@ function upsertHost(profile) {
   const label = rawLabel || existing?.label || shortHostLabel(profile.hostId);
   const customLabel =
     typeof profile.customLabel === "boolean" ? profile.customLabel : Boolean(existing?.customLabel);
+  const platform =
+    normalizeRemotePlatform(profile.platform) || normalizeRemotePlatform(existing?.platform);
   const entry = {
     hostId: profile.hostId,
     relayUrl: profile.relayUrl,
@@ -505,6 +725,7 @@ function upsertHost(profile) {
     customLabel,
     lastConnectedAt: profile.lastConnectedAt ?? existing?.lastConnectedAt ?? null,
     lastAppVersion: profile.lastAppVersion ?? existing?.lastAppVersion ?? "",
+    ...(platform ? { platform } : {}),
   };
   if (idx >= 0) {
     hosts.splice(idx, 1);
@@ -591,16 +812,31 @@ function formatRelayHost(relayUrl) {
   }
 }
 
-function inferDeviceKind(label, official) {
-  const text = String(label || "");
-  if (/macbook|laptop|notebook|thinkpad|surface|air\b/i.test(text)) return "laptop";
-  if (
-    !official ||
-    /server|linux|ubuntu|debian|centos|rack|vps|cloud|node|lab|nas|box/i.test(text)
-  ) {
-    return "server";
+export function normalizeRemotePlatform(raw) {
+  if (raw === "darwin" || raw === "mac") return "mac";
+  if (raw === "win32" || raw === "windows") return "windows";
+  if (raw === "linux") return "linux";
+  return "";
+}
+
+export function inferHostPlatform(profile) {
+  const explicit = normalizeRemotePlatform(profile?.platform);
+  if (explicit) return explicit;
+  const text = String(profile?.label || "");
+  if (/\bmac(?:book|studio|mini|pro|air)?\b|imac|darwin|macos|macbook|deMac/i.test(text)) {
+    return "mac";
   }
-  return "desktop";
+  if (/\bwin(?:dows|10|11)?\b|^win-|^desktop-|surface|thinkpad/i.test(text)) {
+    return "windows";
+  }
+  if (
+    /linux|ubuntu|debian|centos|fedora|arch|alpine|rocky|alma|vps|server|cloud|rack|nas|^vm-|node\b/i.test(
+      text,
+    )
+  ) {
+    return "linux";
+  }
+  return "unknown";
 }
 
 function maskAccessKey(key) {
@@ -988,17 +1224,27 @@ const earlySwRegisterPromise = swRegistrationController.kickOffEarly();
 /**
  * Register `/sw.js` and bind a MessageChannel bridging HTTP fetches to `session`.
  */
-async function registerAndBindServiceWorker(
+export async function registerAndBindServiceWorker(
   session,
-  { appVersion, hostId = "", cdnBaseUrl = "", assetIntegrity = {} },
+  { appVersion, hostId = "", cdnBaseUrl = "", assetIntegrity = {}, serviceWorker = null },
 ) {
-  if (!("serviceWorker" in navigator) || swRegistrationController.isPermanentlyBlocked()) {
+  const sw =
+    serviceWorker ||
+    (typeof navigator !== "undefined" && "serviceWorker" in navigator
+      ? navigator.serviceWorker
+      : null);
+  if (!sw || (!serviceWorker && swRegistrationController.isPermanentlyBlocked())) {
     throw new Error("Service Worker is required for Relay v2 remote access");
   }
 
-  const earlyRegistration = earlySwRegisterPromise ? await earlySwRegisterPromise : null;
-  const registration = earlyRegistration || (await swRegistrationController.register());
-  const readyReg = await navigator.serviceWorker.ready;
+  const earlyRegistration =
+    !serviceWorker && earlySwRegisterPromise ? await earlySwRegisterPromise : null;
+  const registration =
+    earlyRegistration ||
+    (serviceWorker
+      ? await sw.register("/sw.js", { scope: "/" })
+      : await swRegistrationController.register());
+  const readyReg = await sw.ready;
   const worker =
     readyReg.active || registration.active || registration.installing || registration.waiting;
   if (!worker) {
@@ -1006,10 +1252,10 @@ async function registerAndBindServiceWorker(
   }
 
   // Wait briefly for clients.claim() to take control on first visit.
-  if (!navigator.serviceWorker.controller) {
+  if (!sw.controller) {
     await new Promise((resolve) => {
       const timer = setTimeout(resolve, 1500);
-      navigator.serviceWorker.addEventListener(
+      sw.addEventListener(
         "controllerchange",
         () => {
           clearTimeout(timer);
@@ -1026,6 +1272,11 @@ async function registerAndBindServiceWorker(
   let currentAssetIntegrity = mergeIntegrityMaps(assetIntegrity);
   const activeCancels = new Map();
   let unbound = false;
+  let inFlightBind = null;
+  let inFlightVerify = null;
+  let bindGeneration = 0;
+  let lastBoundAt = 0;
+  const REBIND_COALESCE_MS = 500;
 
   const isStreamingContentType = (rawHeaders) => {
     if (!rawHeaders || typeof rawHeaders !== "object") return false;
@@ -1058,190 +1309,223 @@ async function registerAndBindServiceWorker(
       ? chunk.buffer
       : chunk.buffer.slice(chunk.byteOffset, chunk.byteOffset + chunk.byteLength);
 
-  const bindToWorker = async (targetWorker) => {
+  const bindToWorker = async (targetWorker, options = {}) => {
+    const force = Boolean(options.force);
     if (unbound || !targetWorker) return;
-    activeWorker = targetWorker;
-    if (currentPort) {
-      try {
-        currentPort.close();
-      } catch {
-        // ignore
-      }
-      currentPort = null;
+    if (inFlightBind && inFlightBind.worker === targetWorker) {
+      return await inFlightBind.promise;
+    }
+    if (
+      !force &&
+      currentPort &&
+      activeWorker === targetWorker &&
+      Date.now() - lastBoundAt < REBIND_COALESCE_MS
+    ) {
+      return;
     }
 
-    const channel = new MessageChannel();
-    const pagePort = channel.port1;
-    currentPort = pagePort;
-
-    pagePort.onmessage = (event) => {
-      const msg = event.data;
-      if (!msg || typeof msg !== "object") return;
-      if (msg.type === "HTTP_ABORT" && typeof msg.id === "number") {
-        const cancel = activeCancels.get(msg.id);
-        if (cancel) {
-          activeCancels.delete(msg.id);
-          cancel();
+    bindGeneration += 1;
+    const run = (async () => {
+      activeWorker = targetWorker;
+      if (currentPort) {
+        try {
+          currentPort.close();
+        } catch {
+          // ignore
         }
-        return;
+        currentPort = null;
       }
-      if (msg.type !== "HTTP_REQ") return;
 
-      let streaming = false;
-      let status = 200;
-      let resHeaders = {};
-      const chunks = [];
-      let totalLen = 0;
+      const channel = new MessageChannel();
+      const pagePort = channel.port1;
+      currentPort = pagePort;
 
-      const startStreaming = () => {
-        if (streaming) return;
-        streaming = true;
-        pagePort.postMessage({
-          type: "RES_STREAM_HEAD",
-          id: msg.id,
-          status,
-          headers: resHeaders,
-        });
-        for (const buffered of chunks.splice(0)) {
-          const buf = toTransferBuffer(buffered);
-          pagePort.postMessage({ type: "RES_STREAM_CHUNK", id: msg.id, chunk: buf }, [buf]);
-        }
-      };
-
-      const cancel = session.openHttpStream({
-        method: msg.method,
-        path: msg.path,
-        headers: msg.headers,
-        body: msg.body ? new Uint8Array(msg.body) : null,
-        onHead(head) {
-          status = head.status;
-          resHeaders = head.headers;
-          if (
-            isStreamingContentType(resHeaders) ||
-            parseContentLength(resHeaders) > STREAM_BODY_THRESHOLD
-          ) {
-            startStreaming();
+      pagePort.onmessage = (event) => {
+        const msg = event.data;
+        if (!msg || typeof msg !== "object") return;
+        if (msg.type === "HTTP_ABORT" && typeof msg.id === "number") {
+          const cancel = activeCancels.get(msg.id);
+          if (cancel) {
+            activeCancels.delete(msg.id);
+            cancel();
           }
-        },
-        onChunk(chunk) {
-          if (streaming) {
-            const buf = toTransferBuffer(chunk);
+          return;
+        }
+        if (msg.type !== "HTTP_REQ") return;
+
+        let streaming = false;
+        let status = 200;
+        let resHeaders = {};
+        const chunks = [];
+        let totalLen = 0;
+
+        const startStreaming = () => {
+          if (streaming) return;
+          streaming = true;
+          pagePort.postMessage({
+            type: "RES_STREAM_HEAD",
+            id: msg.id,
+            status,
+            headers: resHeaders,
+          });
+          for (const buffered of chunks.splice(0)) {
+            const buf = toTransferBuffer(buffered);
             pagePort.postMessage({ type: "RES_STREAM_CHUNK", id: msg.id, chunk: buf }, [buf]);
-            return;
           }
-          chunks.push(chunk);
-          totalLen += chunk.byteLength;
-          if (totalLen > STREAM_BODY_THRESHOLD) {
-            startStreaming();
-          }
-        },
-        onEnd() {
-          activeCancels.delete(msg.id);
-          if (streaming) {
-            pagePort.postMessage({ type: "RES_STREAM_END", id: msg.id });
-            return;
-          }
-          const merged = new Uint8Array(totalLen);
-          let offset = 0;
-          for (const part of chunks) {
-            merged.set(part, offset);
-            offset += part.byteLength;
-          }
-          const buf = merged.buffer;
-          pagePort.postMessage(
-            {
-              id: msg.id,
-              ok: true,
-              status,
-              headers: resHeaders,
-              body: buf,
-            },
-            [buf],
-          );
-        },
-        onError(err) {
-          activeCancels.delete(msg.id);
-          const errorText = err && err.message ? err.message : String(err);
-          if (streaming) {
-            pagePort.postMessage({ type: "RES_STREAM_ERR", id: msg.id, error: errorText });
-          } else {
-            pagePort.postMessage({ id: msg.id, ok: false, error: errorText });
-          }
-        },
-      });
-      activeCancels.set(msg.id, cancel);
-    };
-    pagePort.start();
+        };
 
-    await new Promise((resolve) => {
-      const onMsg = (ev) => {
-        if (ev.data && ev.data.type === "TUNNEL_BOUND") {
-          navigator.serviceWorker.removeEventListener("message", onMsg);
-          resolve();
-        }
+        const cancel = session.openHttpStream({
+          method: msg.method,
+          path: msg.path,
+          headers: msg.headers,
+          body: msg.body ? new Uint8Array(msg.body) : null,
+          onHead(head) {
+            status = head.status;
+            resHeaders = head.headers;
+            if (
+              isStreamingContentType(resHeaders) ||
+              parseContentLength(resHeaders) > STREAM_BODY_THRESHOLD
+            ) {
+              startStreaming();
+            }
+          },
+          onChunk(chunk) {
+            if (streaming) {
+              const buf = toTransferBuffer(chunk);
+              pagePort.postMessage({ type: "RES_STREAM_CHUNK", id: msg.id, chunk: buf }, [buf]);
+              return;
+            }
+            chunks.push(chunk);
+            totalLen += chunk.byteLength;
+            if (totalLen > STREAM_BODY_THRESHOLD) {
+              startStreaming();
+            }
+          },
+          onEnd() {
+            activeCancels.delete(msg.id);
+            if (streaming) {
+              pagePort.postMessage({ type: "RES_STREAM_END", id: msg.id });
+              return;
+            }
+            const merged = new Uint8Array(totalLen);
+            let offset = 0;
+            for (const part of chunks) {
+              merged.set(part, offset);
+              offset += part.byteLength;
+            }
+            const buf = merged.buffer;
+            pagePort.postMessage(
+              {
+                id: msg.id,
+                ok: true,
+                status,
+                headers: resHeaders,
+                body: buf,
+              },
+              [buf],
+            );
+          },
+          onError(err) {
+            activeCancels.delete(msg.id);
+            const errorText = err && err.message ? err.message : String(err);
+            if (streaming) {
+              pagePort.postMessage({ type: "RES_STREAM_ERR", id: msg.id, error: errorText });
+            } else {
+              pagePort.postMessage({ id: msg.id, ok: false, error: errorText });
+            }
+          },
+        });
+        activeCancels.set(msg.id, cancel);
       };
-      navigator.serviceWorker.addEventListener("message", onMsg);
-      targetWorker.postMessage(
-        {
-          type: "BIND_TUNNEL",
-          hostId: hostId || session.hostId || "",
-          appVersion,
-          cdnBaseUrl: currentCdnBaseUrl,
-          assetIntegrity: currentAssetIntegrity,
-        },
-        [channel.port2],
-      );
-      setTimeout(() => {
-        navigator.serviceWorker.removeEventListener("message", onMsg);
-        resolve();
-      }, 1000);
-    });
+      pagePort.start();
+
+      await new Promise((resolve) => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          sw.removeEventListener("message", onMsg);
+          resolve();
+        };
+        const onMsg = (ev) => {
+          if (ev.data && ev.data.type === "TUNNEL_BOUND") {
+            done();
+          }
+        };
+        const timer = setTimeout(done, 1000);
+        sw.addEventListener("message", onMsg);
+        targetWorker.postMessage(
+          {
+            type: "BIND_TUNNEL",
+            hostId: hostId || session.hostId || "",
+            appVersion,
+            cdnBaseUrl: currentCdnBaseUrl,
+            assetIntegrity: currentAssetIntegrity,
+          },
+          [channel.port2],
+        );
+      });
+      if (!unbound && currentPort === pagePort) {
+        lastBoundAt = Date.now();
+      }
+    })();
+
+    const pending = { worker: targetWorker, promise: run };
+    inFlightBind = pending;
+    try {
+      await run;
+    } finally {
+      if (inFlightBind === pending) {
+        inFlightBind = null;
+      }
+    }
   };
 
   const onControllerChange = () => {
     if (unbound) return;
-    const nextController = navigator.serviceWorker.controller;
+    const nextController = sw.controller;
     if (nextController) {
-      void bindToWorker(nextController);
+      void bindToWorker(nextController, { force: true });
     }
   };
   const onWorkerMessage = (event) => {
     if (unbound || !event.data || event.data.type !== "SW_NEED_BIND") return;
-    const target = event.source || navigator.serviceWorker.controller || activeWorker || worker;
+    const target = event.source || sw.controller || activeWorker || worker;
     if (target) {
       void bindToWorker(target);
     }
   };
-  navigator.serviceWorker.addEventListener("controllerchange", onControllerChange);
-  navigator.serviceWorker.addEventListener("message", onWorkerMessage);
+  sw.addEventListener("controllerchange", onControllerChange);
+  sw.addEventListener("message", onWorkerMessage);
 
-  await bindToWorker(navigator.serviceWorker.controller || worker);
+  await bindToWorker(sw.controller || worker, { force: true });
 
   const setIntegrity = async (integrityMap) => {
     if (unbound) return;
     currentAssetIntegrity = mergeIntegrityMaps(currentAssetIntegrity, integrityMap);
-    const target = navigator.serviceWorker.controller || activeWorker || worker;
+    const target = sw.controller || activeWorker || worker;
     if (!target || Object.keys(currentAssetIntegrity).length === 0) return;
     await new Promise((resolve) => {
       const onMsg = (ev) => {
         if (ev.data && ev.data.type === "INTEGRITY_UPDATED") {
-          navigator.serviceWorker.removeEventListener("message", onMsg);
+          sw.removeEventListener("message", onMsg);
           resolve();
         }
       };
-      navigator.serviceWorker.addEventListener("message", onMsg);
+      sw.addEventListener("message", onMsg);
       try {
         target.postMessage({
           type: "SET_INTEGRITY",
           assetIntegrity: currentAssetIntegrity,
         });
       } catch {
-        navigator.serviceWorker.removeEventListener("message", onMsg);
+        sw.removeEventListener("message", onMsg);
         resolve();
         return;
       }
       setTimeout(() => {
-        navigator.serviceWorker.removeEventListener("message", onMsg);
+        sw.removeEventListener("message", onMsg);
         resolve();
       }, 250);
     });
@@ -1252,7 +1536,7 @@ async function registerAndBindServiceWorker(
     const trimmed = typeof nextCdnBaseUrl === "string" ? nextCdnBaseUrl.trim() : "";
     if (!trimmed || trimmed === currentCdnBaseUrl) return;
     currentCdnBaseUrl = trimmed;
-    const target = navigator.serviceWorker.controller || activeWorker || worker;
+    const target = sw.controller || activeWorker || worker;
     try {
       target?.postMessage({ type: "SET_CDN_BASE_URL", cdnBaseUrl: currentCdnBaseUrl });
     } catch {
@@ -1262,6 +1546,7 @@ async function registerAndBindServiceWorker(
 
   const suspend = () => {
     if (unbound) return;
+    lastBoundAt = 0;
     for (const cancel of activeCancels.values()) {
       try {
         cancel();
@@ -1273,7 +1558,7 @@ async function registerAndBindServiceWorker(
     try {
       currentPort?.close();
       currentPort = null;
-      (navigator.serviceWorker.controller || activeWorker || worker)?.postMessage({
+      (sw.controller || activeWorker || worker)?.postMessage({
         type: "UNBIND_TUNNEL",
       });
     } catch {
@@ -1283,42 +1568,65 @@ async function registerAndBindServiceWorker(
 
   const verifyOrRebind = async () => {
     if (unbound) return;
-    const target = navigator.serviceWorker.controller || activeWorker || worker;
-    if (!target) return;
-    if (!currentPort || target !== activeWorker) {
-      await bindToWorker(target);
-      return;
+    if (inFlightVerify) {
+      return await inFlightVerify;
     }
-    const alive = await new Promise((resolve) => {
-      let settled = false;
-      const done = (ok) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        navigator.serviceWorker.removeEventListener("message", onMsg);
-        resolve(ok);
-      };
-      const onMsg = (ev) => {
-        if (ev.data?.type === "TUNNEL_ALIVE") done(true);
-        else if (ev.data?.type === "SW_NEED_BIND") done(false);
-      };
-      const timer = setTimeout(() => done(false), 400);
-      navigator.serviceWorker.addEventListener("message", onMsg);
-      try {
-        target.postMessage({ type: "VERIFY_TUNNEL" });
-      } catch {
-        done(false);
+    const task = (async () => {
+      if (inFlightBind) {
+        await inFlightBind.promise;
+        return;
       }
-    });
-    if (!alive && !unbound) {
-      await bindToWorker(navigator.serviceWorker.controller || activeWorker || worker);
+      const target = sw.controller || activeWorker || worker;
+      if (!target) return;
+      if (!currentPort || target !== activeWorker) {
+        await bindToWorker(target, { force: true });
+        return;
+      }
+      const genBefore = bindGeneration;
+      const alive = await new Promise((resolve) => {
+        let settled = false;
+        const done = (ok) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          sw.removeEventListener("message", onMsg);
+          resolve(ok);
+        };
+        const onMsg = (ev) => {
+          if (ev.data?.type === "TUNNEL_ALIVE") done(true);
+          else if (ev.data?.type === "SW_NEED_BIND") done(false);
+        };
+        const timer = setTimeout(() => done(false), 400);
+        sw.addEventListener("message", onMsg);
+        try {
+          target.postMessage({ type: "VERIFY_TUNNEL" });
+        } catch {
+          done(false);
+        }
+      });
+      if (!alive && !unbound) {
+        if (inFlightBind) {
+          await inFlightBind.promise;
+        } else if (bindGeneration === genBefore) {
+          await bindToWorker(sw.controller || activeWorker || worker, { force: true });
+        }
+      }
+    })();
+    inFlightVerify = task;
+    try {
+      await task;
+    } finally {
+      if (inFlightVerify === task) {
+        inFlightVerify = null;
+      }
     }
   };
 
   const unbind = () => {
     unbound = true;
-    navigator.serviceWorker.removeEventListener("controllerchange", onControllerChange);
-    navigator.serviceWorker.removeEventListener("message", onWorkerMessage);
+    lastBoundAt = 0;
+    sw.removeEventListener("controllerchange", onControllerChange);
+    sw.removeEventListener("message", onWorkerMessage);
     for (const cancel of activeCancels.values()) {
       try {
         cancel();
@@ -1330,7 +1638,7 @@ async function registerAndBindServiceWorker(
     try {
       currentPort?.close();
       currentPort = null;
-      (navigator.serviceWorker.controller || activeWorker || worker)?.postMessage({
+      (sw.controller || activeWorker || worker)?.postMessage({
         type: "UNBIND_TUNNEL",
       });
     } catch {
@@ -1377,15 +1685,7 @@ export function shouldProxySameOriginPath(pathname, method = "GET", tunnelOnly =
     return true;
   }
   if (tunnelOnly) {
-    return (
-      pathname.startsWith("/assets/") ||
-      pathname.startsWith("/preview/") ||
-      pathname === "/manifest.webmanifest" ||
-      pathname === "/favicon.ico" ||
-      pathname === "/icon-192.png" ||
-      pathname === "/icon-512.png" ||
-      pathname === "/apple-touch-icon.png"
-    );
+    return pathname.startsWith("/assets/") || pathname.startsWith("/preview/");
   }
   return false;
 }
@@ -4746,10 +5046,43 @@ function rewriteAssetAttrForCdn(rawVal, assetCdnPrefix) {
   return `${assetCdnPrefix}${normalized}`;
 }
 
+const FIXED_ORIGIN_SHELL_ASSET_PATHS = new Set([
+  "/apple-touch-icon.png",
+  "/apple-touch-icon-precomposed.png",
+  "/apple-touch-icon-180x180.png",
+  "/apple-touch-icon-180x180-precomposed.png",
+  "/manifest.webmanifest",
+  "/icon-192.png",
+  "/icon-512.png",
+  "/favicon.svg",
+  "/favicon-dark.svg",
+  "/favicon.ico",
+]);
+
+const FIXED_ORIGIN_SHELL_LINK_RELS = new Set([
+  "manifest",
+  "apple-touch-icon",
+  "apple-touch-icon-precomposed",
+  "icon",
+  "shortcut",
+]);
+
+export function isFixedOriginShellLink(node) {
+  if (!node || String(node.nodeName || "").toUpperCase() !== "LINK") return false;
+  const rel = String(node.getAttribute?.("rel") || "")
+    .trim()
+    .toLowerCase();
+  if (!rel) return false;
+  return rel.split(/\s+/).some((token) => FIXED_ORIGIN_SHELL_LINK_RELS.has(token));
+}
+
 function shouldRewriteLinkHrefForCdn(rawHref, assetCdnPrefix) {
   if (!assetCdnPrefix || !rawHref) return false;
   if (/^(?:https?:|data:|blob:|\/\/)/i.test(rawHref)) return false;
   const normalized = rawHref.replace(/^\.\//, "/");
+  if (FIXED_ORIGIN_SHELL_ASSET_PATHS.has(normalized)) {
+    return false;
+  }
   if (normalized.startsWith("/assets/") || normalized.startsWith("/preview/")) {
     return true;
   }
@@ -4880,9 +5213,14 @@ async function mountTargetWebApp({
     document.title = parsed.title;
   }
 
-  // Copy stylesheets, modulepreloads, icons, and manifests from target head.
+  // Copy stylesheets, modulepreloads, and theme metadata from target head while preserving the
+  // fixed-origin shell's PWA icons and manifest so iOS Safari and browsers always fetch them
+  // directly from the relay origin rather than over blob:/CDN/tunnel URLs.
   const headNodes = parsed.head.querySelectorAll('link, style, meta[name="theme-color"]');
   for (const node of headNodes) {
+    if (isFixedOriginShellLink(node)) {
+      continue;
+    }
     if (!isExtensionsPage && tunnelOnly && node.nodeName === "LINK") {
       const rel = (node.getAttribute("rel") || "").toLowerCase();
       const rawHref = node.getAttribute("href") || "";
@@ -5264,10 +5602,14 @@ export class ShellApp {
   }
 
   _consumeLocationHash() {
-    // Read `#v=2&...` fragment and scrub it immediately so secret never lingers in URL/history.
+    // Read `#2.<64c>` or `#v=2&...` fragment and scrub it immediately so secret never lingers in URL/history.
     const rawHash = window.location.hash;
     if (!rawHash) return false;
-    const hashProfile = parseFragmentProfile(rawHash);
+    const entryUrl =
+      window.location.origin && window.location.origin !== "null"
+        ? window.location.origin + (window.location.pathname || "")
+        : "";
+    const hashProfile = parseFragmentProfile(rawHash, { entryUrl });
     try {
       history.replaceState(null, "", window.location.pathname + window.location.search);
     } catch {
@@ -5465,6 +5807,14 @@ export class ShellApp {
         this.activeProfile = {
           ...this.activeProfile,
           label: remoteHostName,
+        };
+      }
+
+      const remotePlatform = normalizeRemotePlatform(ev.meta?.platform);
+      if (remotePlatform && this.activeProfile) {
+        this.activeProfile = {
+          ...this.activeProfile,
+          platform: remotePlatform,
         };
       }
 
@@ -5846,7 +6196,11 @@ export class ShellApp {
   }
 
   _applyParsedLink(rawValue) {
-    const parsed = parseFragmentProfile(rawValue);
+    const entryUrl =
+      typeof window !== "undefined" && window.location?.origin && window.location.origin !== "null"
+        ? window.location.origin + (window.location.pathname || "")
+        : "";
+    const parsed = parsePasteInput(rawValue, { entryUrl });
     if (!parsed) return false;
     this._stopQrScanner();
     const official = isOfficialRelayUrl(parsed.relayUrl);
@@ -6251,7 +6605,7 @@ export class ShellApp {
         : step === "load"
           ? `${t("loadingStageLoad")}${versionSuffix}`
           : t("loadingStageRelay");
-    const routeLabel = `${official ? t("officialBadge") : t("selfHostedBadge")} · ${relayHost}`;
+    const routeLabel = official ? t("officialBadge") : `${t("selfHostedBadge")} · ${relayHost}`;
     const routeSuffix = profile?.ephemeral ? ` · ${t("ephemeralBadge")}` : "";
 
     return `
@@ -6302,12 +6656,18 @@ export class ShellApp {
     const desc = isAuth ? t("statusAuthDesc") : this._statusDescText();
     const isErrTone = isAuth || kind === "error";
     const hostName = profile?.label || shortHostLabel(profile?.hostId);
-    const relayHost = formatRelayHost(profile?.relayUrl || "");
+    const official = isOfficialRelayUrl(profile?.relayUrl || "");
+    const relayDisplay = official ? t("officialBadge") : formatRelayHost(profile?.relayUrl || "");
     const hostIdText = truncateHostId(profile?.hostId || "");
 
     const rows = [
       [t("diagComputer"), escapeHtml(hostName)],
-      [t("diagRelay"), `<span class="mono">${escapeHtml(relayHost || "—")}</span>`],
+      [
+        t("diagRelay"),
+        official
+          ? escapeHtml(relayDisplay)
+          : `<span class="mono">${escapeHtml(relayDisplay || "—")}</span>`,
+      ],
       ...(hostIdText
         ? [[t("diagHostId"), `<span class="mono">${escapeHtml(hostIdText)}</span>`]]
         : []),
@@ -6368,7 +6728,13 @@ export class ShellApp {
   _renderHostsList(hosts) {
     const countMode = hosts.length === 1 ? "1" : hosts.length === 2 ? "2" : "many";
     const bodyMod =
-      hosts.length === 1 ? " body--hosts-1" : hosts.length === 2 ? " body--hosts-2" : "";
+      hosts.length === 1
+        ? " body--hosts-1"
+        : hosts.length === 2
+          ? " body--hosts-2"
+          : hosts.length === 4
+            ? " body--hosts-4"
+            : "";
 
     const cardsHtml = hosts
       .map((host, idx) => {
@@ -6381,7 +6747,7 @@ export class ShellApp {
         const seen = host.lastConnectedAt
           ? formatRelativeTime(host.lastConnectedAt)
           : t("neverConnected");
-        const deviceKind = inferDeviceKind(name, official);
+        const platform = inferHostPlatform(host);
 
         const headHtml = isEditing
           ? `
@@ -6420,7 +6786,7 @@ export class ShellApp {
         return `
           <div class="c-card" role="listitem" tabindex="${isEditing || isConfirmDelete ? "-1" : "0"}" data-host-card data-idx="${idx}" data-editing="${isEditing}" data-confirm-delete="${isConfirmDelete}">
             <div class="c-card-top">
-              <span class="icon-tile ${official ? "icon-tile--official" : "icon-tile--selfhosted"}" aria-hidden="true">${deviceIconSvg(deviceKind)}</span>
+              <span class="icon-tile icon-tile--os icon-tile--os-${platform}" data-os="${platform}" aria-hidden="true">${osIconSvg(platform)}</span>
               <span class="c-card-top-r">
                 <button type="button" class="icon-action icon-action--delete${isConfirmDelete ? " is-active" : ""}" data-action="${isConfirmDelete ? "cancel-delete" : "prompt-delete"}" data-idx="${idx}" aria-label="${escapeAttr(t("deleteAria"))}" title="${escapeAttr(t("deleteAria"))}">${TRASH_SVG}</button>
                 ${isConfirmDelete ? "" : `<span aria-hidden="true">${ARROW_RIGHT_SVG}</span>`}
@@ -6429,7 +6795,7 @@ export class ShellApp {
             <div class="c-card-head">${headHtml}</div>
             <div class="route-row">
               ${routeBadge}
-              <span class="route-addr mono">${escapeHtml(relayHost)}</span>
+              ${official ? "" : `<span class="route-addr mono">${escapeHtml(relayHost)}</span>`}
             </div>
             ${footerHtml}
           </div>
@@ -6513,14 +6879,7 @@ export class ShellApp {
           ${this._renderE2eeHub(false)}
         </div>
 
-        <div class="card-foot">
-          <div class="card-foot-line">
-            <span>${escapeHtml(t("hostsFoot1"))}</span>
-            <span class="foot-dot" aria-hidden="true">·</span>
-            <span>${escapeHtml(t("hostsFoot2"))}</span>
-          </div>
-          ${clearAllHtml}
-        </div>
+        ${clearAllHtml ? `<div class="card-foot">${clearAllHtml}</div>` : ""}
       </main>
     `;
   }
@@ -6633,7 +6992,9 @@ export class ShellApp {
       const effectiveRelay = isSelfHosted ? this.formState.relayUrl.trim() : OFFICIAL_RELAY_URL;
       const relayHost = formatRelayHost(effectiveRelay);
       const hasPin = Boolean(this.formState.pin.trim());
-      const routeText = `${!isSelfHosted ? t("officialBadge") : t("selfHostedBadge")} · ${relayHost}`;
+      const routeText = !isSelfHosted
+        ? t("officialBadge")
+        : `${t("selfHostedBadge")} · ${relayHost}`;
       const existingHost = hosts.find(
         (h) => h.hostId === this.formState.hostId && h.relayUrl === effectiveRelay,
       );
@@ -6656,7 +7017,6 @@ export class ShellApp {
               <div>
                 <div class="field-label-row">
                   <label for="ch-parsed-label" class="field-label">${escapeHtml(t("nameLabel"))}</label>
-                  <span class="field-hint">${escapeHtml(t("nameEditableHint"))}</span>
                 </div>
                 <div class="remark-field">
                   <button type="button" class="icon-action" data-action="focus-label" aria-label="${escapeAttr(t("nameLabel"))}">${PENCIL_SVG}</button>
@@ -6723,7 +7083,6 @@ export class ShellApp {
           <section class="panel-card">
             <div class="field-label-row">
               <label for="ch-paste" class="field-label">${escapeHtml(t("pasteLinkLabel"))}</label>
-              <span class="field-hint">${escapeHtml(t("pasteLinkMeta"))}</span>
             </div>
             <div class="paste-box">
               ${LINK_SVG}
@@ -6766,7 +7125,7 @@ export class ShellApp {
                 ${KEY_SVG}<span>${escapeHtml(t("manualToggle"))}</span>
               </span>
               <span class="disclosure-right">
-                <span class="default-route-pill mono">${escapeHtml(t("manualDefaultRoute"))}</span>
+                <span class="default-route-pill">${escapeHtml(t("manualDefaultRoute"))}</span>
                 ${CHEVRON_DOWN_SVG}
               </span>
             </button>
@@ -7274,14 +7633,17 @@ function escapeAttr(str) {
   return escapeHtml(str).replaceAll("'", "&#39;");
 }
 
-function deviceIconSvg(kind) {
-  if (kind === "laptop") {
-    return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="11" rx="2"/><path d="M2.5 19h19"/></svg>';
+function osIconSvg(platform) {
+  if (platform === "mac") {
+    return '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.52 12.63c-.02-2.06 1.68-3.05 1.76-3.1-.96-1.4-2.45-1.59-2.98-1.61-1.26-.13-2.47.74-3.11.74-.64 0-1.63-.72-2.69-.7-1.38.02-2.66.8-3.37 2.04-1.44 2.5-.37 6.2 1.03 8.23.69.99 1.51 2.11 2.59 2.07 1.04-.04 1.43-.67 2.69-.67 1.25 0 1.61.67 2.7.65 1.12-.02 1.82-1.01 2.5-2.01.79-1.15 1.12-2.27 1.13-2.33-.02-.01-2.23-.86-2.25-3.31zM14.47 6.46c.57-.69.96-1.65.85-2.61-.82.03-1.82.55-2.41 1.24-.53.61-.99 1.59-.87 2.53.92.07 1.86-.47 2.43-1.16z"/></svg>';
   }
-  if (kind === "server") {
-    return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4.5" width="16" height="6" rx="1.6"/><rect x="4" y="13.5" width="16" height="6" rx="1.6"/><circle cx="7.5" cy="7.5" r="0.8" fill="currentColor" stroke="none"/><circle cx="7.5" cy="16.5" r="0.8" fill="currentColor" stroke="none"/></svg>';
+  if (platform === "windows") {
+    return '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="4.5" y="4.5" width="6.85" height="6.85" rx="0.9"/><rect x="12.65" y="4.5" width="6.85" height="6.85" rx="0.9"/><rect x="4.5" y="12.65" width="6.85" height="6.85" rx="0.9"/><rect x="12.65" y="12.65" width="6.85" height="6.85" rx="0.9"/></svg>';
   }
-  return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="11.5" rx="2.2"/><path d="M8.5 19.5h7"/><path d="M12 16v3.5"/></svg>';
+  if (platform === "linux") {
+    return '<svg viewBox="-0.8 -0.8 25.6 25.6" aria-hidden="true"><path class="linux-tux-backdrop" d="M12.504 0c-.155 0-.315.008-.48.021-4.226.333-3.105 4.807-3.17 6.298-.076 1.092-.3 1.953-1.05 3.02-.885 1.051-2.127 2.75-2.716 4.521-.278.832-.41 1.684-.287 2.489a.424.424 0 00-.11.135c-.26.268-.45.6-.663.839-.199.199-.485.267-.797.4-.313.136-.658.269-.864.68-.09.189-.136.394-.132.602 0 .199.027.4.055.536.058.399.116.728.04.97-.249.68-.28 1.145-.106 1.484.174.334.535.47.94.601.81.2 1.91.135 2.774.6.926.466 1.866.67 2.616.47.526-.116.97-.464 1.208-.946.587-.003 1.23-.269 2.26-.334.699-.058 1.574.267 2.577.2.025.134.063.198.114.333l.003.003c.391.778 1.113 1.132 1.884 1.071.771-.06 1.592-.536 2.257-1.306.631-.765 1.683-1.084 2.378-1.503.348-.199.629-.469.649-.853.023-.4-.2-.811-.714-1.376v-.097l-.003-.003c-.17-.2-.25-.535-.338-.926-.085-.401-.182-.786-.492-1.046h-.003c-.059-.054-.123-.067-.188-.135a.357.357 0 00-.19-.064c.431-1.278.264-2.55-.173-3.694-.533-1.41-1.465-2.638-2.175-3.483-.796-1.005-1.576-1.957-1.56-3.368.026-2.152.236-6.133-3.544-6.139z"/><path class="linux-tux-body" d="M12.504 0c-.155 0-.315.008-.48.021-4.226.333-3.105 4.807-3.17 6.298-.076 1.092-.3 1.953-1.05 3.02-.885 1.051-2.127 2.75-2.716 4.521-.278.832-.41 1.684-.287 2.489a.424.424 0 00-.11.135c-.26.268-.45.6-.663.839-.199.199-.485.267-.797.4-.313.136-.658.269-.864.68-.09.189-.136.394-.132.602 0 .199.027.4.055.536.058.399.116.728.04.97-.249.68-.28 1.145-.106 1.484.174.334.535.47.94.601.81.2 1.91.135 2.774.6.926.466 1.866.67 2.616.47.526-.116.97-.464 1.208-.946.587-.003 1.23-.269 2.26-.334.699-.058 1.574.267 2.577.2.025.134.063.198.114.333l.003.003c.391.778 1.113 1.132 1.884 1.071.771-.06 1.592-.536 2.257-1.306.631-.765 1.683-1.084 2.378-1.503.348-.199.629-.469.649-.853.023-.4-.2-.811-.714-1.376v-.097l-.003-.003c-.17-.2-.25-.535-.338-.926-.085-.401-.182-.786-.492-1.046h-.003c-.059-.054-.123-.067-.188-.135a.357.357 0 00-.19-.064c.431-1.278.264-2.55-.173-3.694-.533-1.41-1.465-2.638-2.175-3.483-.796-1.005-1.576-1.957-1.56-3.368.026-2.152.236-6.133-3.544-6.139zm.529 3.405h.013c.213 0 .396.062.584.198.19.135.33.332.438.533.105.259.158.459.166.724 0-.02.006-.04.006-.06v.105a.086.086 0 01-.004-.021l-.004-.024a1.807 1.807 0 01-.15.706.953.953 0 01-.213.335.71.71 0 00-.088-.042c-.104-.045-.198-.064-.284-.133a1.312 1.312 0 00-.22-.066c.05-.06.146-.133.183-.198.053-.128.082-.264.088-.402v-.02a1.21 1.21 0 00-.061-.4c-.045-.134-.101-.2-.183-.333-.084-.066-.167-.132-.267-.132h-.016c-.093 0-.176.03-.262.132a.8.8 0 00-.205.334 1.18 1.18 0 00-.09.4v.019c.002.089.008.179.02.267-.193-.067-.438-.135-.607-.202a1.635 1.635 0 01-.018-.2v-.02a1.772 1.772 0 01.15-.768c.082-.22.232-.406.43-.533a.985.985 0 01.594-.2zm-2.962.059h.036c.142 0 .27.048.399.135.146.129.264.288.344.465.09.199.14.4.153.667v.004c.007.134.006.2-.002.266v.08c-.03.007-.056.018-.083.024-.152.055-.274.135-.393.2.012-.09.013-.18.003-.267v-.015c-.012-.133-.04-.2-.082-.333a.613.613 0 00-.166-.267.248.248 0 00-.183-.064h-.021c-.071.006-.13.04-.186.132a.552.552 0 00-.12.27.944.944 0 00-.023.33v.015c.012.135.037.2.08.334.046.134.098.2.166.268.01.009.02.018.034.024-.07.057-.117.07-.176.136a.304.304 0 01-.131.068 2.62 2.62 0 01-.275-.402 1.772 1.772 0 01-.155-.667 1.759 1.759 0 01.08-.668 1.43 1.43 0 01.283-.535c.128-.133.26-.2.418-.2zm1.37 1.706c.332 0 .733.065 1.216.399.293.2.523.269 1.052.468h.003c.255.136.405.266.478.399v-.131a.571.571 0 01.016.47c-.123.31-.516.643-1.063.842v.002c-.268.135-.501.333-.775.465-.276.135-.588.292-1.012.267a1.139 1.139 0 01-.448-.067 3.566 3.566 0 01-.322-.198c-.195-.135-.363-.332-.612-.465v-.005h-.005c-.4-.246-.616-.512-.686-.71-.07-.268-.005-.47.193-.6.224-.135.38-.271.483-.336.104-.074.143-.102.176-.131h.002v-.003c.169-.202.436-.47.839-.601.139-.036.294-.065.466-.065zm2.8 2.142c.358 1.417 1.196 3.475 1.735 4.473.286.534.855 1.659 1.102 3.024.156-.005.33.018.513.064.646-1.671-.546-3.467-1.089-3.966-.22-.2-.232-.335-.123-.335.59.534 1.365 1.572 1.646 2.757.13.535.16 1.104.021 1.67.067.028.135.06.205.067 1.032.534 1.413.938 1.23 1.537v-.043c-.06-.003-.12 0-.18 0h-.016c.151-.467-.182-.825-1.065-1.224-.915-.4-1.646-.336-1.77.465-.008.043-.013.066-.018.135-.068.023-.139.053-.209.064-.43.268-.662.669-.793 1.187-.13.533-.17 1.156-.205 1.869v.003c-.02.334-.17.838-.319 1.35-1.5 1.072-3.58 1.538-5.348.334a2.645 2.645 0 00-.402-.533 1.45 1.45 0 00-.275-.333c.182 0 .338-.03.465-.067a.615.615 0 00.314-.334c.108-.267 0-.697-.345-1.163-.345-.467-.931-.995-1.788-1.521-.63-.4-.986-.87-1.15-1.396-.165-.534-.143-1.085-.015-1.645.245-1.07.873-2.11 1.274-2.763.107-.065.037.135-.408.974-.396.751-1.14 2.497-.122 3.854a8.123 8.123 0 01.647-2.876c.564-1.278 1.743-3.504 1.836-5.268.048.036.217.135.289.202.218.133.38.333.59.465.21.201.477.335.876.335.039.003.075.006.11.006.412 0 .73-.134.997-.268.29-.134.52-.334.74-.4h.005c.467-.135.835-.402 1.044-.7zm2.185 8.958c.037.6.343 1.245.882 1.377.588.134 1.434-.333 1.791-.765l.211-.01c.315-.007.577.01.847.268l.003.003c.208.199.305.53.391.876.085.4.154.78.409 1.066.486.527.645.906.636 1.14l.003-.007v.018l-.003-.012c-.015.262-.185.396-.498.595-.63.401-1.746.712-2.457 1.57-.618.737-1.37 1.14-2.036 1.191-.664.053-1.237-.2-1.574-.898l-.005-.003c-.21-.4-.12-1.025.056-1.69.176-.668.428-1.344.463-1.897.037-.714.076-1.335.195-1.814.12-.465.308-.797.641-.984l.045-.022zm-10.814.049h.01c.053 0 .105.005.157.014.376.055.706.333 1.023.752l.91 1.664.003.003c.243.533.754 1.064 1.189 1.637.434.598.77 1.131.729 1.57v.006c-.057.744-.48 1.148-1.125 1.294-.645.135-1.52.002-2.395-.464-.968-.536-2.118-.469-2.857-.602-.369-.066-.61-.2-.723-.4-.11-.2-.113-.602.123-1.23v-.004l.002-.003c.117-.334.03-.752-.027-1.118-.055-.401-.083-.71.043-.94.16-.334.396-.4.69-.533.294-.135.64-.202.915-.47h.002v-.002c.256-.268.445-.601.668-.838.19-.201.38-.336.663-.336zm7.159-9.074c-.435.201-.945.535-1.488.535-.542 0-.97-.267-1.28-.466-.154-.134-.28-.268-.373-.335-.164-.134-.144-.333-.074-.333.109.016.129.134.199.2.096.066.215.2.36.333.292.2.68.467 1.167.467.485 0 1.053-.267 1.398-.466.195-.135.445-.334.648-.467.156-.136.149-.267.279-.267.128.016.034.134-.147.332a8.097 8.097 0 01-.69.468zm-1.082-1.583V5.64c-.006-.02.013-.042.029-.05.074-.043.18-.027.26.004.063 0 .16.067.15.135-.006.049-.085.066-.135.066-.055 0-.092-.043-.141-.068-.052-.018-.146-.008-.163-.065zm-.551 0c-.02.058-.113.049-.166.066-.047.025-.086.068-.14.068-.05 0-.13-.02-.136-.068-.01-.066.088-.133.15-.133.08-.031.184-.047.259-.005.019.009.036.03.03.05v.02h.003z"/></svg>';
+  }
+  return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="11.5" rx="2.2"/><path d="M8.5 19.5h7"/><path d="M12 16v3.5"/></svg>';
 }
 
 const OTTER_SVG =

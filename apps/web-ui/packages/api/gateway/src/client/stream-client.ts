@@ -41,6 +41,17 @@ export interface RemoteStreamMuxClientOptions extends StreamHeartbeatOptions {
 
 const DEFAULT_CONNECT_TIMEOUT_MS = 4_000;
 const PROMOTED_HANDOFF_GRACE_MS = 250;
+/**
+ * Floor for foreground primary heartbeat probing when `/api/remote.mux` is
+ * multiplexed inside the Relay v2 outer E2EE tunnel, giving the outer tunnel's
+ * `probeLiveness()` + `ResumeHello` room to finish without prematurely tearing
+ * down a healthy primary mux stream.
+ */
+const RELAY_V2_MIN_RESTORE_TIMEOUT_MS = 4_000;
+
+function isRelayV2Runtime(): boolean {
+  return Boolean((globalThis as Record<string, unknown>).__CODEXHOST_RELAY_V2__);
+}
 
 const SYNC_BRIDGE_KEY = Symbol.for("codexhost.connection.sync-bridge.v1");
 
@@ -231,8 +242,22 @@ export class RemoteStreamMuxClient {
     if (this.socket?.readyState !== WebSocket.OPEN || this.heartbeat === undefined) return false;
     const hiddenMs =
       options?.hiddenMs !== undefined ? options.hiddenMs : this.consumeLastHiddenMs();
+    const relayV2 = isRelayV2Runtime();
     setPrimaryLiveness("probing");
-    this.heartbeat.probe(hiddenMs > 0 ? { hiddenMs } : undefined);
+    const probeOptions: StreamProbeOptions = {
+      ...(hiddenMs > 0 ? { hiddenMs } : {}),
+      ...(relayV2
+        ? {
+            disableStandby: true,
+            minRestoreTimeoutMs: RELAY_V2_MIN_RESTORE_TIMEOUT_MS,
+          }
+        : {}),
+      ...(options?.disableStandby !== undefined ? { disableStandby: options.disableStandby } : {}),
+      ...(options?.minRestoreTimeoutMs !== undefined
+        ? { minRestoreTimeoutMs: options.minRestoreTimeoutMs }
+        : {}),
+    };
+    this.heartbeat.probe(Object.keys(probeOptions).length > 0 ? probeOptions : undefined);
     return true;
   }
 
@@ -450,6 +475,7 @@ export class RemoteStreamMuxClient {
           this.options.onRttUpdated?.(rtt);
         },
         onStandbyNeeded: () => {
+          if (isRelayV2Runtime()) return;
           this.options.onStandbyNeeded?.();
           this.startStandbyRace();
         },
@@ -478,7 +504,8 @@ export class RemoteStreamMuxClient {
       this.disposed ||
       !this.running ||
       this.standby !== undefined ||
-      this.socket?.readyState !== WebSocket.OPEN
+      this.socket?.readyState !== WebSocket.OPEN ||
+      isRelayV2Runtime()
     ) {
       return;
     }

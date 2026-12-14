@@ -712,10 +712,14 @@ describe("WorkBuddy release Harness identity", () => {
   ] as const)(
     "keeps %s Sessions and Native Refs in their own identity",
     async (distribution, id, foreign) => {
+      let handlers: Parameters<CodeBuddyClientFactory>[0]["handlers"] | undefined;
       const adapter = new WorkBuddyAdapter({
         distribution,
         environment: { HOME: tmpdir() },
-        clientFactory: fakeClient(`${id}-native`),
+        clientFactory: (context) => {
+          handlers = context.handlers;
+          return fakeClient(`${id}-native`)(context);
+        },
       });
       adapters.push(adapter);
       expect(adapter.harnessId).toBe(id);
@@ -728,7 +732,18 @@ describe("WorkBuddy release Harness identity", () => {
         rollbackLastTurn: true,
       });
       expect(created.value.capabilities.autonomousTurns).toEqual({ observe: true });
+      handlers?.update({
+        sessionId: `${id}-native`,
+        update: { sessionUpdate: "session_info_update", title: "Review changes" },
+      });
       await created.value.close();
+      const titles = [];
+      for await (const output of created.value.outputs) {
+        if (output.kind === "event" && output.event.type === "session.title.changed")
+          titles.push(output.event.title);
+      }
+      expect(titles).toEqual(["Review changes"]);
+      expect(created.value.capabilities.nativeAutoTitle).toBe(true);
 
       const foreignRef = nativeSessionRefSchema.parse({
         harnessId: foreign,

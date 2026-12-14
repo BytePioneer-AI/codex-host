@@ -1,4 +1,4 @@
-import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -17,6 +17,7 @@ import {
   stopFixture,
   writeRequest,
 } from "./app-server-host-fixture.js";
+import { copyPreinstalledPlugin } from "./preinstalled-plugin-fixture.js";
 
 // Path to an installed ZCode.app; the run uses an isolated HOME/ZCODE_DATA_BASE_DIR.
 const app = process.env.CODEXHOST_TEST_ZCODE_APP;
@@ -26,11 +27,7 @@ describe.skipIf(!app)("ZCode installed plugin through Host routing", () => {
     const root = await mkdtemp(path.join(tmpdir(), "codexhost-zcode-host-"));
     const plugins = path.join(root, "plugins");
     await mkdir(plugins);
-    await cp(
-      path.resolve("packages/host-runtime/dist/plugins/zcode"),
-      path.join(plugins, "zcode"),
-      { recursive: true },
-    );
+    await copyPreinstalledPlugin("zcode", plugins);
     await writeFile(
       path.join(plugins, "enabled.json"),
       JSON.stringify({ version: 1, enabled: ["zcode"] }),
@@ -79,6 +76,7 @@ describe.skipIf(!app)("ZCode installed plugin through Host routing", () => {
     await writePersonalProviderFixture(root, `http://127.0.0.1:${address.port}`);
     const fixture = createFixture({
       pluginDirectory: plugins,
+      sharedPluginRoots: [plugins],
       externalAdapters: new Map(),
       environment: {
         PATH: process.env.PATH,

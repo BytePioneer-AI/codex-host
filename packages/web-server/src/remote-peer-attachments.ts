@@ -310,7 +310,7 @@ export class RemotePeerAttachments {
   async prompt(
     peer: PeerAttachmentEndpoint | undefined,
     params: c.RemotePeerPromptParams,
-  ): Promise<{ accepted: true }> {
+  ): Promise<{ accepted: true; turnId?: string | undefined }> {
     const activePeer = this.requireSupported(peer);
     const rawContent = (params as { content?: unknown }).content;
     if (

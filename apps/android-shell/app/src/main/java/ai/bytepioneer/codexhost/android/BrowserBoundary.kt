@@ -12,6 +12,7 @@ import androidx.webkit.WebViewFeature
 import ai.bytepioneer.codexhost.android.core.Origin
 import ai.bytepioneer.codexhost.android.core.SingleProfileIsolation
 import ai.bytepioneer.codexhost.android.core.SingleProfileOwnerStore
+import ai.bytepioneer.codexhost.android.core.WebChromeThemeSyncScript
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.concurrent.Executor
@@ -36,6 +37,16 @@ internal object BrowserBoundary {
     fun installCompatPolyfills(view: WebView, origin: Origin) {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
         WebViewCompat.addDocumentStartJavaScript(view, WEBVIEW_COMPAT_POLYFILL_JS, setOf(origin.address))
+    }
+
+    fun installThemeSync(view: WebView, origin: Origin): Boolean {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return false
+        WebViewCompat.addDocumentStartJavaScript(view, WebChromeThemeSyncScript.SCRIPT, setOf(origin.address))
+        return true
+    }
+
+    fun injectThemeSyncFallback(view: WebView) {
+        view.evaluateJavascript(WebChromeThemeSyncScript.SCRIPT, null)
     }
 
     fun cookiesFor(id: String): CookieManager =
@@ -129,11 +140,11 @@ internal object BrowserBoundary {
         socket.localPort
     }
 
-    private fun rules(origin: Origin? = null): ProxyConfig = ProxyConfig.Builder()
+    private fun rules(origins: Collection<Origin> = emptyList()): ProxyConfig = ProxyConfig.Builder()
         .addProxyRule("http://127.0.0.1:$rejectPort")
         .removeImplicitRules()
         .apply {
-            if (origin != null) {
+            for (origin in origins.distinct()) {
                 val authority = "${origin.socketHost}:${origin.url.port}"
                 addBypassRule("${origin.url.scheme}://$authority")
                 addBypassRule("${if (origin.secure) "wss" else "ws"}://$authority")
@@ -150,9 +161,9 @@ internal object BrowserBoundary {
         initialized = true
     }
 
-    suspend fun allow(session: Any, origin: Origin, executor: Executor) {
+    suspend fun allow(session: Any, origins: Collection<Origin>, executor: Executor) {
         owner = session
-        applyRules(rules(origin), executor)
+        applyRules(rules(origins), executor)
     }
 
     private suspend fun applyRules(config: ProxyConfig, executor: Executor): Unit = suspendCancellableCoroutine { continuation ->

@@ -20,8 +20,10 @@ interface ImportRecord {
 }
 
 interface CachedImportIndex {
-  readonly mtimeNs: bigint;
+  readonly ino: bigint;
   readonly size: bigint;
+  readonly mtimeNs: bigint;
+  readonly ctimeNs: bigint;
   readonly records: readonly ImportRecord[];
 }
 
@@ -29,12 +31,12 @@ const importIndexCache = new Map<string, CachedImportIndex>();
 
 function setCachedImportIndex(filePath: string, entry: CachedImportIndex): void {
   importIndexCache.delete(filePath);
-  importIndexCache.set(filePath, entry);
-  while (importIndexCache.size > MAX_CACHED_IMPORT_INDEXES) {
+  while (importIndexCache.size >= MAX_CACHED_IMPORT_INDEXES) {
     const oldest = importIndexCache.keys().next().value;
     if (oldest === undefined) break;
     importIndexCache.delete(oldest);
   }
+  importIndexCache.set(filePath, entry);
 }
 
 function sourcePathKey(file: string): string {
@@ -69,39 +71,54 @@ function importRecords(parsed: unknown): ImportRecord[] {
 async function readImportIndex(codexHome: string): Promise<readonly ImportRecord[]> {
   const filePath = path.resolve(codexHome, IMPORT_INDEX_FILE);
   try {
-    const fileStat = await stat(filePath, { bigint: true });
-    if (!fileStat.isFile() || fileStat.size > IMPORT_INDEX_MAX_BYTES_BIGINT) {
+    const current = await stat(filePath, { bigint: true });
+    if (!current.isFile() || current.size > IMPORT_INDEX_MAX_BYTES_BIGINT) {
       setCachedImportIndex(filePath, {
-        mtimeNs: fileStat.mtimeNs,
-        size: fileStat.size,
+        ino: current.ino,
+        size: current.size,
+        mtimeNs: current.mtimeNs,
+        ctimeNs: current.ctimeNs,
         records: [],
       });
       return [];
     }
     const cached = importIndexCache.get(filePath);
-    if (cached && cached.mtimeNs === fileStat.mtimeNs && cached.size === fileStat.size) {
+    if (
+      cached &&
+      cached.ino === current.ino &&
+      cached.size === current.size &&
+      cached.mtimeNs === current.mtimeNs &&
+      cached.ctimeNs === current.ctimeNs
+    ) {
+      importIndexCache.delete(filePath);
+      importIndexCache.set(filePath, cached);
       return cached.records;
     }
     const handle = await open(filePath, "r");
     try {
-      const handleStat = await handle.stat({ bigint: true });
-      if (!handleStat.isFile() || handleStat.size > IMPORT_INDEX_MAX_BYTES_BIGINT) {
+      const info = await handle.stat({ bigint: true });
+      if (!info.isFile() || info.size > IMPORT_INDEX_MAX_BYTES_BIGINT) {
         setCachedImportIndex(filePath, {
-          mtimeNs: handleStat.mtimeNs,
-          size: handleStat.size,
+          ino: info.ino,
+          size: info.size,
+          mtimeNs: info.mtimeNs,
+          ctimeNs: info.ctimeNs,
           records: [],
         });
         return [];
       }
+      const raw = await handle.readFile("utf8");
       let records: ImportRecord[] = [];
       try {
-        records = importRecords(JSON.parse(await handle.readFile("utf8")));
+        records = importRecords(JSON.parse(raw));
       } catch {
         records = [];
       }
       setCachedImportIndex(filePath, {
-        mtimeNs: handleStat.mtimeNs,
-        size: handleStat.size,
+        ino: info.ino,
+        size: info.size,
+        mtimeNs: info.mtimeNs,
+        ctimeNs: info.ctimeNs,
         records,
       });
       return records;
@@ -152,15 +169,22 @@ export async function readOfficialImportTimes(
   const home = codexHome ?? path.join(homedir(), ".codex");
   const imports = await readImportIndex(home);
   if (imports.length === 0 || records.length === 0) return new Map();
-  const sessionFiles = new Set(records.flatMap((record) => sessionFile(record) ?? []));
-  const claudeSessionIds = new Set(
-    records.filter((record) => record.harnessId === "claude-code").flatMap(nativeSessionIds),
-  );
-  return new Map(
-    imports
-      .filter((entry) => isCodexhostSessionSource(entry.sourcePath, sessionFiles, claudeSessionIds))
-      .map((entry) => [entry.importedThreadId, entry.importedAt]),
-  );
+  const sessionFiles = new Set<string>();
+  const claudeSessionIds = new Set<string>();
+  for (const record of records) {
+    const file = sessionFile(record);
+    if (file !== null) sessionFiles.add(file);
+    if (record.harnessId === "claude-code") {
+      for (const id of nativeSessionIds(record)) claudeSessionIds.add(id);
+    }
+  }
+  const result = new Map<string, number>();
+  for (const entry of imports) {
+    if (isCodexhostSessionSource(entry.sourcePath, sessionFiles, claudeSessionIds)) {
+      result.set(entry.importedThreadId, entry.importedAt);
+    }
+  }
+  return result;
 }
 
 /**

@@ -9,7 +9,6 @@ import { SectionHeading } from "./SectionHeading.tsx";
 import { isManageableCustomSection, type SectionDropTarget } from "./section-dnd.ts";
 import { PINNED_SECTION_KEY } from "../stores.ts";
 import { ThreadTreeRows } from "./ThreadTreeControls.tsx";
-import { RELATIVE_TIME_TICK_MS, useRelativeTimeNow } from "./relative-time-clock.ts";
 import css from "./PinnedSection.module.css";
 
 type RowProps = ComponentProps<typeof SessionNodeItem>;
@@ -94,8 +93,7 @@ export function PinnedSection({
   /** Extra non-session items (e.g. pinned Group Chats) can keep the section visible. */
   hasExtraItems?: boolean;
 }) {
-  const localNow = useRelativeTimeNow(RELATIVE_TIME_TICK_MS, suppliedNow === undefined);
-  const now = suppliedNow ?? localNow;
+  const now = suppliedNow;
   if (rows.length === 0 && !hasWorkspaces && !hasExtraItems && !customSection) return null;
   const section = customSection?.section;
   const label = section?.name ?? t("section.pinned");

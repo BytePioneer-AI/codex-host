@@ -1,3 +1,5 @@
+import path from "node:path";
+import { realpath } from "node:fs/promises";
 import { setImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
@@ -21,6 +23,7 @@ import {
 import {
   HarnessEnablementStore,
   discoverHarnessPlugins,
+  inspectSharedChunkDirectory,
   pluginResourcePath,
   readPluginIcon,
   type InstalledHarnessPlugin,
@@ -49,6 +52,8 @@ export interface HarnessPluginDiagnostic {
 export interface LoadHarnessPluginsOptions {
   /** Absolute trusted roots only. Default enablement comes from each root's enabled.json. */
   roots: readonly string[];
+  /** Roots allowed to hold a reserved `_shared/` chunk directory (e.g. preinstalled plugins). */
+  sharedChunkRoots?: readonly string[];
   context: HarnessPluginContext;
   /** Defaults to external; official Codex is not a plugin. */
   scope?: HarnessPluginScope;
@@ -186,6 +191,7 @@ async function loadAdapter(
   diagnose: (diagnostic: HarnessPluginDiagnostic) => void,
   warmup: boolean,
   importGate: ImportGate,
+  allowedSharedRoots?: ReadonlySet<string>,
   signal?: AbortSignal,
 ): Promise<PluginAdapter> {
   const { manifest } = candidate;
@@ -196,10 +202,21 @@ async function loadAdapter(
     const entry = await pluginResourcePath(candidate.root, manifest.entry);
     if (!/\.(?:mjs|js)$/u.test(entry))
       throw new Error("Plugin entry must be an ESM JavaScript module");
+    const parentRoot = candidate.sourceRoot ?? path.dirname(candidate.root);
+    const isSharedRoot = allowedSharedRoots !== undefined && allowedSharedRoots.has(parentRoot);
     // A timed-out or cancelled plugin never starts executing its module after waiting its turn.
-    const module: unknown = await importGate(async () =>
-      expired ? undefined : import(pathToFileURL(entry).href),
-    );
+    // Re-verify `_shared/` inside the gate immediately before `import()` to minimize the TOCTOU window.
+    const module: unknown = await importGate(async () => {
+      if (expired) return undefined;
+      if (isSharedRoot) {
+        const sharedStatus = await inspectSharedChunkDirectory(parentRoot, { allowEmpty: true });
+        if (expired) return undefined;
+        if (sharedStatus !== "absent" && sharedStatus !== "valid") {
+          throw new Error("Plugin shared chunk directory is invalid");
+        }
+      }
+      return import(pathToFileURL(entry).href);
+    });
     if (expired) return undefined;
     const factory =
       manifest.kind === "usage" ? "createUsageStatisticsAdapter" : "createHarnessAdapter";
@@ -267,7 +284,13 @@ class PluginLaunchSettingsUnreadable extends Error {}
 export async function discoverLoadableHarnessPlugins(
   options: Pick<
     LoadHarnessPluginsOptions,
-    "roots" | "scope" | "enabledIds" | "reservedIds" | "onlyIds" | "sessionPlugins"
+    | "roots"
+    | "scope"
+    | "enabledIds"
+    | "reservedIds"
+    | "onlyIds"
+    | "sessionPlugins"
+    | "sharedChunkRoots"
   >,
   diagnose: (diagnostic: HarnessPluginDiagnostic) => void = () => undefined,
 ): Promise<InstalledHarnessPlugin[]> {
@@ -277,6 +300,9 @@ export async function discoverLoadableHarnessPlugins(
     options.roots,
     (code) => diagnose({ code }),
     options.enabledIds,
+    options.sharedChunkRoots !== undefined
+      ? { sharedChunkRoots: options.sharedChunkRoots }
+      : undefined,
   );
   const counts = new Map<string, number>();
   for (const { manifest } of candidates)
@@ -327,6 +353,18 @@ export async function loadHarnessPlugins(
       /* Diagnostics cannot change loading. */
     }
   };
+  let allowedSharedRoots: Set<string> | undefined;
+  if (options.sharedChunkRoots !== undefined) {
+    allowedSharedRoots = new Set<string>();
+    for (const candidate of options.sharedChunkRoots) {
+      if (!path.isAbsolute(candidate)) continue;
+      try {
+        allowedSharedRoots.add(await realpath(candidate));
+      } catch {
+        /* Non-existent preinstalled root cannot contribute shared chunks. */
+      }
+    }
+  }
   const candidates = await discoverLoadableHarnessPlugins({ ...options, scope }, diagnose);
   const existing = new Set(registry.list().map(({ id }) => id));
   const store = new HarnessEnablementStore(options.context.environment);
@@ -392,6 +430,7 @@ export async function loadHarnessPlugins(
             diagnose,
             options.warmup !== false,
             importGate,
+            allowedSharedRoots,
             options.signal,
           );
           if (options.signal?.aborted) {

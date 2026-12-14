@@ -56,16 +56,35 @@ export interface WindowDragRecallOptions {
   readonly watchBox?: (row: Element, changed: () => void) => () => void;
 }
 
+/** Attributes on containers or drag rows that can shift drag-region geometry. */
+const OBSERVED_ATTRIBUTES = [
+  "class",
+  "style",
+  "hidden",
+  "inert",
+  "open",
+  "data-state",
+  DRAG_MARK,
+] as const;
+
+const WINDOW_HIDDEN_MARK = "data-codexhost-window-hidden";
+
 /**
  * Watch the window's marked drag rows and pulse the recall mark whenever their
- * geometry can have moved. Installs nothing outside the darwin platform, where no
- * app-region rule exists.
+ * geometry can have moved. Installs nothing outside the darwin platform or inside
+ * the Tauri desktop shell (which drives window dragging via native pointer events
+ * rather than Blink's `-webkit-app-region` rect cache).
  * @param options - the document to watch and the two scheduling seams.
  * @returns a disposer that stops watching, drops any pending frame, and clears the mark.
  */
 export function installWindowDragRecall(options: WindowDragRecallOptions): () => void {
   const doc = options.document;
-  if (doc.documentElement.dataset.platform !== "darwin") return () => {};
+  if (
+    doc.documentElement.dataset.platform !== "darwin" ||
+    doc.documentElement.hasAttribute("data-tauri-shell")
+  ) {
+    return () => {};
+  }
   const scheduleFrame = options.scheduleFrame ?? defaultScheduleFrame;
   const watchBox = options.watchBox ?? defaultWatchBox;
   /** The last frame's measurement per row, the baseline a change is read against. */
@@ -83,6 +102,10 @@ export function installWindowDragRecall(options: WindowDragRecallOptions): () =>
    * Runs once per frame while the surface keeps moving.
    */
   const measure = (): void => {
+    if (doc.hidden || doc.documentElement.hasAttribute(WINDOW_HIDDEN_MARK)) {
+      grace = 0;
+      return;
+    }
     // Clearing first is part of the pulse, and the clear must be flushed before the
     // measurement below reads it: one style pass between the two writes is what makes
     // Electron observe a computed app-region value that changed back. Reordering these
@@ -146,7 +169,11 @@ export function installWindowDragRecall(options: WindowDragRecallOptions): () =>
    */
   const movesRows = (target: EventTarget | null): boolean => {
     if (!(target instanceof Element)) return false;
-    return target.closest(ROW_SELECTOR) !== null || target.querySelector(ROW_SELECTOR) !== null;
+    if (target.closest(ROW_SELECTOR) !== null) return true;
+    for (const row of geometry.keys()) {
+      if (target.contains(row)) return true;
+    }
+    return false;
   };
 
   /** Re-arm for a transition or animation that can be sliding a marked row. */
@@ -161,7 +188,7 @@ export function installWindowDragRecall(options: WindowDragRecallOptions): () =>
     subtree: true,
     childList: true,
     attributes: true,
-    characterData: true,
+    attributeFilter: [...OBSERVED_ATTRIBUTES],
   });
   for (const type of MOTION_EVENTS) doc.addEventListener(type, onMotion, true);
   // The first frame collects the surface as it stands today.
@@ -219,7 +246,9 @@ function touchesRows(record: MutationRecord, rows: Iterable<Element>): boolean {
     for (const row of rows) if (target.contains(row)) return true;
     return false;
   }
-  return target.closest(ROW_SELECTOR) !== null || target.querySelector(ROW_SELECTOR) !== null;
+  if (target.closest(ROW_SELECTOR) !== null) return true;
+  for (const row of rows) if (target.contains(row)) return true;
+  return false;
 }
 
 /** Schedule one frame through the browser's animation frame queue. */

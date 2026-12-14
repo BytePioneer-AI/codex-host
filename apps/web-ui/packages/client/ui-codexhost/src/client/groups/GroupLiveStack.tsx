@@ -14,15 +14,28 @@ import {
   type RefObject,
 } from "react";
 import clsx from "clsx";
+import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
+import type { GroupRoom } from "@codexhost/shared-contracts";
+import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
+  IconChevronDownOutlineRegular,
+  IconChevronUpOutlineRegular,
   IconWarningOutlineRegular,
   type MarkdownLabels,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
+import { resolveMemberHost, type RemotePeerSummaryLike } from "./derive.ts";
 import { MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { AgentMessageMarkdown, type GroupLinkMenuState } from "./GroupMessageMarkdown.tsx";
-import { formatLiveActivityPhrase, formatWorkDuration } from "./live-activity.ts";
+import {
+  formatLiveActivityPhrase,
+  formatLiveProgressOffset,
+  formatLiveProgressPreview,
+  formatWorkDuration,
+  isNoReplyMarker,
+  shouldPromoteStreamingReply,
+} from "./live-activity.ts";
 import type {
   GroupLiveMemberEntry,
   GroupLiveObserver,
@@ -45,6 +58,9 @@ function StopSquareIcon({ size = 9 }: { readonly size?: number }): ReactNode {
 
 export interface GroupLiveStackProps {
   readonly roomId: string;
+  readonly roomRemote?: GroupRoom["remote"] | undefined;
+  readonly workspacesSnapshot?: Pick<WorkspaceSnapshot, "items"> | undefined;
+  readonly peersByHostId?: ReadonlyMap<string, RemotePeerSummaryLike> | undefined;
   readonly liveObserver?: GroupLiveObserver | undefined;
   readonly liveEntries?: readonly GroupLiveMemberEntry[] | undefined;
   readonly selectedSenderIds?: ReadonlySet<string> | undefined;
@@ -89,6 +105,9 @@ export interface GroupLiveStackProps {
 
 export const GroupLiveStack = memo(function GroupLiveStack({
   roomId,
+  roomRemote,
+  workspacesSnapshot,
+  peersByHostId,
   liveObserver,
   liveEntries: fallbackEntries,
   selectedSenderIds,
@@ -140,8 +159,65 @@ export const GroupLiveStack = memo(function GroupLiveStack({
   );
 
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [expandedByMemberId, setExpandedByMemberId] = useState<ReadonlyMap<string, number>>(
+    () => new Map(),
+  );
   const liveStackRef = useRef<HTMLDivElement>(null);
   const hasLiveEntries = liveEntries.length > 0;
+
+  useEffect(() => {
+    setExpandedByMemberId((prev) => (prev.size === 0 ? prev : new Map()));
+  }, [roomId]);
+
+  useEffect(() => {
+    setExpandedByMemberId((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Map<string, number>();
+      for (const entry of liveEntries) {
+        const storedStartedAt = prev.get(entry.member.memberId);
+        if (storedStartedAt === undefined) continue;
+        const hasArchived = (entry.activity.progressUpdates?.length ?? 0) > 0;
+        const streamingText =
+          entry.activity.phase === "streaming" &&
+          entry.activity.streamingText &&
+          !isNoReplyMarker(entry.activity.streamingText)
+            ? entry.activity.streamingText
+            : undefined;
+        const hasLiveText =
+          streamingText !== undefined && formatLiveProgressPreview(streamingText).length > 0;
+        const isPromotedStreaming =
+          streamingText !== undefined && shouldPromoteStreamingReply(streamingText);
+        const hasToggleableProgress = isPromotedStreaming
+          ? hasArchived
+          : hasArchived || hasLiveText;
+        if (
+          !entry.inGracePeriod &&
+          entry.activity.phase !== "needs-you" &&
+          storedStartedAt === entry.activity.startedAtMs &&
+          hasToggleableProgress
+        ) {
+          next.set(entry.member.memberId, storedStartedAt);
+        } else {
+          changed = true;
+        }
+      }
+      if (!changed && next.size === prev.size) return prev;
+      return next;
+    });
+  }, [liveEntries]);
+
+  const toggleMemberProgress = useCallback((memberId: string, startedAtMs: number) => {
+    setExpandedByMemberId((prev) => {
+      const next = new Map(prev);
+      if (next.get(memberId) === startedAtMs) {
+        next.delete(memberId);
+      } else {
+        next.set(memberId, startedAtMs);
+      }
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     if (!hasLiveEntries) return;
@@ -153,10 +229,21 @@ export const GroupLiveStack = memo(function GroupLiveStack({
   }, [hasLiveEntries]);
 
   const liveTailSignature = liveEntries
-    .map(
-      (entry) =>
-        `${entry.member.memberId}:${entry.activity.phase}:${entry.inGracePeriod ? "1" : "0"}:${String(entry.activity.streamingText?.length ?? 0)}`,
-    )
+    .map((entry) => {
+      const updates = entry.activity.progressUpdates;
+      const lastUpdateLen =
+        updates && updates.length > 0 ? updates[updates.length - 1]!.text.length : 0;
+      const expanded =
+        expandedByMemberId.get(entry.member.memberId) === entry.activity.startedAtMs ? "1" : "0";
+      const promoted =
+        !entry.inGracePeriod &&
+        entry.activity.phase === "streaming" &&
+        Boolean(entry.activity.streamingText) &&
+        shouldPromoteStreamingReply(entry.activity.streamingText ?? "")
+          ? "1"
+          : "0";
+      return `${entry.member.memberId}:${entry.activity.phase}:${entry.inGracePeriod ? "1" : "0"}:${promoted}:${String(entry.activity.streamingText?.length ?? 0)}:${String(updates?.length ?? 0)}:${String(lastUpdateLen)}:${expanded}`;
+    })
     .join("|");
 
   // Follow live progress rows and streaming text only while the reader is already at the tail.
@@ -212,6 +299,20 @@ export const GroupLiveStack = memo(function GroupLiveStack({
     <div ref={liveStackRef} className={css.liveStack} data-group-live-stack="">
       {liveEntries.map(({ member, activity, inGracePeriod }) => {
         const accent = resolveMemberAccent(member);
+        const memberHost = resolveMemberHost(
+          member,
+          roomRemote !== undefined ? { remote: roomRemote } : undefined,
+          workspacesSnapshot,
+          peersByHostId,
+        );
+        const showMemberHostPill =
+          !isRemoteRoom && memberHost.isRemote && memberHost.hostId !== undefined;
+        const memberIsRemote = isRemoteRoom || memberHost.isRemote;
+        const memberFilePreview = isRemoteRoom
+          ? remoteFilePreview
+          : memberHost.filePreview === true;
+        const memberCanOpenFiles = !memberIsRemote || memberFilePreview;
+        const memberHideLocalActions = effectiveHideLocalFileActions || memberIsRemote;
         const elapsed = formatWorkDuration(Math.max(0, nowMs - activity.startedAtMs));
         const canStop = !inGracePeriod && onStopMember !== undefined;
         const isStopping = stoppingMemberIds?.has(member.memberId) === true;
@@ -230,7 +331,91 @@ export const GroupLiveStack = memo(function GroupLiveStack({
             </button>
           ) : null;
 
-        if (activity.phase === "streaming" && activity.streamingText) {
+        const rawStreamingText =
+          activity.phase === "streaming" &&
+          activity.streamingText &&
+          !isNoReplyMarker(activity.streamingText)
+            ? activity.streamingText
+            : undefined;
+        const archivedUpdates = activity.progressUpdates ?? [];
+        const progressPanelId = `group-live-progress-${member.memberId}`;
+        const memberCwd = cwdOfThread?.(member.threadId) ?? member.cwd ?? defaultCwd;
+        const memberProxySessionId = memberIsRemote ? member.threadId : remoteProxySessionId;
+
+        const renderProgressToggle = (count: number, expanded: boolean): ReactNode => (
+          <button
+            type="button"
+            className={clsx(css.liveProgressToggleBtn, expanded && css.liveProgressToggleBtnActive)}
+            aria-expanded={expanded}
+            aria-controls={progressPanelId}
+            aria-label={
+              expanded
+                ? t("live.progressCollapseAria", { name: member.displayName })
+                : t("live.progressExpandAria", {
+                    name: member.displayName,
+                    count: String(count),
+                  })
+            }
+            data-group-live-progress-toggle={member.memberId}
+            onClick={() => toggleMemberProgress(member.memberId, activity.startedAtMs)}
+          >
+            <span className={css.liveProgressToggleText}>
+              {expanded
+                ? t("live.progressCollapse")
+                : count === 1
+                  ? t("live.progressCountOne")
+                  : t("live.progressCount", { count: String(count) })}
+            </span>
+            {expanded ? (
+              <IconChevronUpOutlineRegular size={11} className={css.liveProgressChevron} />
+            ) : (
+              <IconChevronDownOutlineRegular size={11} className={css.liveProgressChevron} />
+            )}
+          </button>
+        );
+
+        const renderArchivedProgressItems = (): ReactNode =>
+          archivedUpdates.map((update, idx) => {
+            const offsetLabel =
+              formatLiveProgressOffset(update.timestampMs, activity.startedAtMs) ??
+              `#${String(idx + 1)}`;
+            return (
+              <div key={update.id} className={css.liveProgressItem}>
+                <span className={css.liveProgressTime}>{offsetLabel}</span>
+                <div className={css.liveProgressBody}>
+                  <AgentMessageMarkdown
+                    content={update.text}
+                    streaming={false}
+                    defaultCwd={defaultCwd}
+                    isRemoteRoom={memberIsRemote}
+                    remoteFilePreview={memberFilePreview}
+                    remoteProxySessionId={memberProxySessionId}
+                    threadId={member.threadId}
+                    cwd={memberCwd}
+                    canOpenFiles={memberCanOpenFiles}
+                    hideLocalFileActions={memberHideLocalActions}
+                    mdLabels={mdLabels}
+                    imageLabels={imageLabels}
+                    expandCodeLabel={expandCodeLabel}
+                    collapseCodeLabel={collapseCodeLabel}
+                    onOpenExternalLink={onOpenExternalLink}
+                    onOpenFileLink={onOpenFileLink}
+                    onOpenContextMenu={onOpenContextMenu}
+                  />
+                </div>
+              </div>
+            );
+          });
+
+        if (
+          rawStreamingText !== undefined &&
+          (inGracePeriod || shouldPromoteStreamingReply(rawStreamingText))
+        ) {
+          const hasArchivedInStreaming = !inGracePeriod && archivedUpdates.length > 0;
+          const isStreamingProgressExpanded =
+            hasArchivedInStreaming &&
+            expandedByMemberId.get(member.memberId) === activity.startedAtMs;
+
           return (
             <article
               key={member.memberId}
@@ -238,6 +423,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
               style={{ ["--member-accent" as string]: accent } as CSSProperties}
               data-group-live-member={member.memberId}
               data-group-live-phase="streaming"
+              data-group-live-expanded={isStreamingProgressExpanded ? "true" : undefined}
             >
               <div className={css.agentAvatarCol}>
                 <MemberAvatar member={member} size={28} />
@@ -247,9 +433,27 @@ export const GroupLiveStack = memo(function GroupLiveStack({
                   <div className={css.streamingHeaderLeft}>
                     <span className={css.agentName}>{member.displayName}</span>
                     <span className={css.agentHarnessBadge}>
-                      <RoleHarnessIcon harnessId={member.harnessId} size={11} />
+                      <RoleHarnessIcon
+                        harnessId={member.harnessId}
+                        hostId={memberHost.hostId}
+                        size={11}
+                      />
                       <span>{harnessLabelOf(member.harnessId)}</span>
                     </span>
+                    {showMemberHostPill && memberHost.hostId !== undefined && (
+                      <span
+                        className={clsx(
+                          css.remoteHostPill,
+                          css.memberHostTag,
+                          !memberHost.online && css.remoteHostPillOffline,
+                        )}
+                        data-color={resolveRemotePeerColor(memberHost.hostId, memberHost.color)}
+                        title={memberHost.displayName}
+                      >
+                        <span className={css.remoteHostPillDot} aria-hidden="true" />
+                        <span className={css.remoteHostPillName}>{memberHost.displayName}</span>
+                      </span>
+                    )}
                     <span className={css.streamingStatus}>
                       <span className={clsx(css.statusDot, css.statusRunning)} aria-hidden="true" />
                       <span>{t("live.replying")}</span>
@@ -258,6 +462,8 @@ export const GroupLiveStack = memo(function GroupLiveStack({
                     </span>
                   </div>
                   <div className={css.liveActions}>
+                    {hasArchivedInStreaming &&
+                      renderProgressToggle(archivedUpdates.length, isStreamingProgressExpanded)}
                     {renderStopButton()}
                     <button
                       type="button"
@@ -268,18 +474,27 @@ export const GroupLiveStack = memo(function GroupLiveStack({
                     </button>
                   </div>
                 </div>
+                {hasArchivedInStreaming && isStreamingProgressExpanded && (
+                  <div
+                    id={progressPanelId}
+                    className={clsx(css.liveProgressTimeline, css.streamingProgressTimeline)}
+                    data-group-live-progress-list={member.memberId}
+                  >
+                    {renderArchivedProgressItems()}
+                  </div>
+                )}
                 <div className={clsx(css.agentBody, css.streamingBody)}>
                   <AgentMessageMarkdown
-                    content={activity.streamingText}
+                    content={rawStreamingText}
                     streaming={!inGracePeriod}
                     defaultCwd={defaultCwd}
-                    isRemoteRoom={isRemoteRoom}
-                    remoteFilePreview={remoteFilePreview}
-                    remoteProxySessionId={remoteProxySessionId}
+                    isRemoteRoom={memberIsRemote}
+                    remoteFilePreview={memberFilePreview}
+                    remoteProxySessionId={memberProxySessionId}
                     threadId={member.threadId}
-                    cwd={cwdOfThread?.(member.threadId) ?? defaultCwd}
-                    canOpenFiles={canOpenFiles}
-                    hideLocalFileActions={effectiveHideLocalFileActions}
+                    cwd={memberCwd}
+                    canOpenFiles={memberCanOpenFiles}
+                    hideLocalFileActions={memberHideLocalActions}
                     mdLabels={mdLabels}
                     imageLabels={imageLabels}
                     expandCodeLabel={expandCodeLabel}
@@ -309,6 +524,20 @@ export const GroupLiveStack = memo(function GroupLiveStack({
                 <IconWarningOutlineRegular size={14} className={css.liveNeedsYouIcon} />
                 <MemberAvatar member={member} size={20} />
                 <span className={css.liveMemberName}>{member.displayName}</span>
+                {showMemberHostPill && memberHost.hostId !== undefined && (
+                  <span
+                    className={clsx(
+                      css.remoteHostPill,
+                      css.memberHostTag,
+                      !memberHost.online && css.remoteHostPillOffline,
+                    )}
+                    data-color={resolveRemotePeerColor(memberHost.hostId, memberHost.color)}
+                    title={memberHost.displayName}
+                  >
+                    <span className={css.remoteHostPillDot} aria-hidden="true" />
+                    <span className={css.remoteHostPillName}>{memberHost.displayName}</span>
+                  </span>
+                )}
                 <span className={css.liveSep} aria-hidden="true">
                   ·
                 </span>
@@ -330,40 +559,135 @@ export const GroupLiveStack = memo(function GroupLiveStack({
           );
         }
 
+        const liveStreamingPreview =
+          rawStreamingText !== undefined ? formatLiveProgressPreview(rawStreamingText) : "";
+        const hasLiveStreamingUpdate =
+          rawStreamingText !== undefined && liveStreamingPreview.length > 0;
+        const totalProgressCount = archivedUpdates.length + (hasLiveStreamingUpdate ? 1 : 0);
+        const lastArchivedUpdate =
+          archivedUpdates.length > 0 ? archivedUpdates[archivedUpdates.length - 1] : undefined;
+        const previewText = hasLiveStreamingUpdate
+          ? liveStreamingPreview
+          : lastArchivedUpdate !== undefined
+            ? formatLiveProgressPreview(lastArchivedUpdate.text)
+            : "";
+        const hasProgress = totalProgressCount > 0 && previewText.length > 0;
+        const isExpanded =
+          hasProgress && expandedByMemberId.get(member.memberId) === activity.startedAtMs;
+
         return (
           <div
             key={member.memberId}
-            className={css.liveRow}
+            className={clsx(css.liveRow, css.liveProgressCard)}
             role="status"
             style={{ ["--member-accent" as string]: accent } as CSSProperties}
             data-group-live-member={member.memberId}
             data-group-live-phase={activity.phase}
+            data-group-live-expanded={isExpanded ? "true" : undefined}
           >
-            <div className={css.liveRowMain}>
-              <MemberAvatar member={member} size={20} />
-              <span className={css.liveMemberName}>{member.displayName}</span>
-              <span className={css.liveSep} aria-hidden="true">
-                ·
-              </span>
-              <span className={clsx(css.statusDot, css.statusRunning)} aria-hidden="true" />
-              <span className={css.livePhrase} title={phrase}>
-                {phrase}
-              </span>
-              <span className={css.liveSep} aria-hidden="true">
-                ·
-              </span>
-              <span className={css.liveElapsed}>{elapsed}</span>
+            <div className={css.liveCardHeader}>
+              <div className={css.liveRowMain}>
+                <MemberAvatar member={member} size={20} />
+                <span className={css.liveMemberName}>{member.displayName}</span>
+                {showMemberHostPill && memberHost.hostId !== undefined && (
+                  <span
+                    className={clsx(
+                      css.remoteHostPill,
+                      css.memberHostTag,
+                      !memberHost.online && css.remoteHostPillOffline,
+                    )}
+                    data-color={resolveRemotePeerColor(memberHost.hostId, memberHost.color)}
+                    title={memberHost.displayName}
+                  >
+                    <span className={css.remoteHostPillDot} aria-hidden="true" />
+                    <span className={css.remoteHostPillName}>{memberHost.displayName}</span>
+                  </span>
+                )}
+                <span className={css.liveSep} aria-hidden="true">
+                  ·
+                </span>
+                <span className={clsx(css.statusDot, css.statusRunning)} aria-hidden="true" />
+                <span className={css.livePhrase} title={phrase}>
+                  {phrase}
+                </span>
+                <span className={css.liveSep} aria-hidden="true">
+                  ·
+                </span>
+                <span className={css.liveElapsed}>{elapsed}</span>
+              </div>
+              <div className={css.liveActions}>
+                {hasProgress && renderProgressToggle(totalProgressCount, isExpanded)}
+                {renderStopButton()}
+                <button
+                  type="button"
+                  className={css.liveJumpBtn}
+                  onClick={() => onJumpThread(member.threadId)}
+                >
+                  {t("live.view")}
+                </button>
+              </div>
             </div>
-            <div className={css.liveActions}>
-              {renderStopButton()}
+
+            {hasProgress && !isExpanded && (
               <button
                 type="button"
-                className={css.liveJumpBtn}
-                onClick={() => onJumpThread(member.threadId)}
+                className={css.liveProgressPreview}
+                aria-expanded={false}
+                aria-controls={progressPanelId}
+                aria-label={t("live.progressExpandAria", {
+                  name: member.displayName,
+                  count: String(totalProgressCount),
+                })}
+                data-group-live-progress-preview={member.memberId}
+                onClick={() => toggleMemberProgress(member.memberId, activity.startedAtMs)}
               >
-                {t("live.view")}
+                <span className={css.liveProgressPreviewText}>
+                  {previewText}
+                  {hasLiveStreamingUpdate && (
+                    <span className={css.liveInlineCursor} aria-hidden="true" />
+                  )}
+                </span>
               </button>
-            </div>
+            )}
+
+            {hasProgress && isExpanded && (
+              <div
+                id={progressPanelId}
+                className={css.liveProgressTimeline}
+                data-group-live-progress-list={member.memberId}
+              >
+                {renderArchivedProgressItems()}
+                {hasLiveStreamingUpdate && rawStreamingText !== undefined && (
+                  <div className={css.liveProgressItem}>
+                    <span className={clsx(css.liveProgressTime, css.liveProgressTimeLive)}>
+                      {formatLiveProgressOffset(nowMs, activity.startedAtMs) ?? "+0s"}
+                    </span>
+                    <div className={css.liveProgressBody}>
+                      <AgentMessageMarkdown
+                        content={rawStreamingText}
+                        streaming={true}
+                        defaultCwd={defaultCwd}
+                        isRemoteRoom={memberIsRemote}
+                        remoteFilePreview={memberFilePreview}
+                        remoteProxySessionId={memberProxySessionId}
+                        threadId={member.threadId}
+                        cwd={memberCwd}
+                        canOpenFiles={memberCanOpenFiles}
+                        hideLocalFileActions={memberHideLocalActions}
+                        mdLabels={mdLabels}
+                        imageLabels={imageLabels}
+                        expandCodeLabel={expandCodeLabel}
+                        collapseCodeLabel={collapseCodeLabel}
+                        onOpenExternalLink={onOpenExternalLink}
+                        onOpenFileLink={onOpenFileLink}
+                        onOpenContextMenu={onOpenContextMenu}
+                      />
+                      <span className={css.streamingCursor} aria-hidden="true" />
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         );
       })}

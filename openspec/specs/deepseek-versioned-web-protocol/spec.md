@@ -32,13 +32,17 @@ V4 follow SHALL 按原生能力请求 Assistant stream，校验 baseline/start/c
 - **WHEN** Adapter 打开任一版本的 Native Session 并请求 follow
 - **THEN** 请求 SHALL 要求 DSH 恢复该 Session 的 Agent，使打开行为在各已验证版本间一致
 
+#### Scenario: The Model catalog is read
+- **WHEN** 连接诊断或会话需要模型目录
+- **THEN** Adapter SHALL 对 `0.2.3-alpha.4` 及以上的版本请求 `models/catalog`，对更早的版本请求 `session/modelCatalog`，两者按同一形状校验
+
 #### Scenario: A listed Model carries a badge
 - **WHEN** 模型目录中的模型带 badge：文本为字符串或含英文的翻译，tone 为 neutral、info、success 或 warning
 - **THEN** Adapter SHALL 接受该模型并保持原有的模型标签，不显示 badge
 - **AND** 形状不符的 badge MUST 使目录按协议错误失败
 
 #### Scenario: DSH asks for a permission decision
-- **WHEN** 提问带 `approval` intent：单个问题、带详情、不带等待，选项恰好是允许、拒绝及可选的始终允许动作
+- **WHEN** 提问带 `approval` intent：单个问题、带详情、不带等待，选项恰好是允许、拒绝及可选的始终允许动作，或 DSH 0.3.0 的一对“记住选择”动作（`remember`）
 - **THEN** Adapter SHALL 将其投影为不允许自由输入的选择题，并原样转发所选动作
 - **AND** 动作与选项不一致、多选、多个问题或带等待时 MUST 拒绝该提问
 
@@ -53,11 +57,16 @@ V4 follow SHALL 按原生能力请求 Assistant stream，校验 baseline/start/c
 
 ### Requirement: DSH executable versions are selected by native format validation
 
-Adapter MUST 只接受单行规范 SemVer `--version` 输出，并以 `0.1.7-rc.1` 为最低版本：低于它的版本 MUST 在启动 Web 前以 `unsupported` 明确失败，提示 MUST 列出已验证版本、说明高于最新已验证版本的版本可以尝试连接但适配度可能有限，并给出升级方式；不低于它的版本 SHALL 使用 V4 profile 尝试托管 Web，且 MUST 经原生 Remote、历史和流式协议校验才能报告可用。版本号不是兼容证明；已验证版本列表 MUST 仅包含通过固定 tag 源码审计和真实 CLI 生命周期 Gate 的版本，当前为 `0.1.7-rc.1`、`0.1.7-rc.2`、`0.2.0-rc.1`、`0.2.0-rc.2`、`0.2.1-rc.1` 至 `0.2.1-rc.5`、`0.2.2-rc.1` 与 `0.2.2-rc.2`。Legacy Host 协议不得恢复。
+Adapter MUST 只接受单行规范 SemVer `--version` 输出，并以 `0.1.7-rc.1` 为最低版本：低于它的版本 MUST 在启动 Web 前以 `unsupported` 明确失败，提示 MUST 列出已验证版本、说明高于最新已验证版本的版本可以尝试连接但适配度可能有限，并给出升级方式；不低于它的版本 SHALL 使用 V4 profile 尝试托管 Web，且 MUST 经原生 Remote、历史和流式协议校验才能报告可用。版本号不是兼容证明；已验证版本列表 MUST 仅包含通过固定 tag 源码审计和真实 CLI 生命周期 Gate 的版本，当前为 `0.1.7-rc.1`、`0.1.7-rc.2`、`0.2.0-rc.1`、`0.2.0-rc.2`、`0.2.1-rc.1` 至 `0.2.1-rc.5`、`0.2.2-rc.1` 至 `0.2.2-rc.5` 与 `0.3.0-rc.1`。Legacy Host 协议不得恢复。
 
 #### Scenario: Exact supported RC is selected
-- **WHEN** `--version` 输出已验证的 `0.1.7-rc.1`、`0.1.7-rc.2`、`0.2.0-rc.1`、`0.2.0-rc.2`、`0.2.1-rc.1`、`0.2.1-rc.2`、`0.2.1-rc.3`、`0.2.1-rc.4`、`0.2.1-rc.5`、`0.2.2-rc.1` 或 `0.2.2-rc.2`
+- **WHEN** `--version` 输出已验证的 `0.1.7-rc.1`、`0.1.7-rc.2`、`0.2.0-rc.1`、`0.2.0-rc.2`、`0.2.1-rc.1`、`0.2.1-rc.2`、`0.2.1-rc.3`、`0.2.1-rc.4`、`0.2.1-rc.5`、`0.2.2-rc.1`、`0.2.2-rc.2`、`0.2.2-rc.3`、`0.2.2-rc.4`、`0.2.2-rc.5` 或 `0.3.0-rc.1`
 - **THEN** Adapter SHALL 选择 V4 profile，并按原生协议完成连接诊断
+
+#### Scenario: The login cookie carries additional signed members
+- **WHEN** 托管 Web 换发的登录 cookie 除版本、授权地址与有效期外还带其他成员，例如 DSH 0.3.0 的设备与登录信息
+- **THEN** Adapter SHALL 接受该 cookie，且不读取这些成员
+- **AND** 版本、授权地址或有效期不合法时 MUST 仍以协议错误失败
 
 #### Scenario: Installed DSH is older than the V4 line
 - **WHEN** `--version` 输出低于 `0.1.7-rc.1` 的规范 SemVer，包括 `0.1.2`、`0.1.5` 系列及 `0.1.7` 的更早预发布版本
@@ -74,7 +83,7 @@ Adapter MUST 只接受单行规范 SemVer `--version` 输出，并以 `0.1.7-rc.
 已验证版本及不低于 `0.1.7-rc.1` 的版本 MUST 严格按 V4 读取日志，包括原生 `developer/message`、Fork 结束原因、来源和 surface 关系，以及 DSH 为未完成工具调用写入的合成结果。V0/V3 header 或事件 MUST 作为协议错误拒绝，Adapter 不再保留 V0/V3 解析路径。所有入口 MUST 有界校验；未知 required 事件 MUST 失败，原生 ignorable 事件 SHALL 仅按 V4 规则处理。非法远端整数 MUST 保持 protocolError，不能归类为可重试 unavailable。
 
 #### Scenario: V4 journal is loaded
-- **WHEN** 使用 `0.1.7-rc.1` 至 `0.2.2-rc.2` 中任一已验证版本创建、恢复、导入后打开或分页收到合法 V4 历史或实时事件
+- **WHEN** 使用 `0.1.7-rc.1` 至 `0.3.0-rc.1` 中任一已验证版本创建、恢复、导入后打开或分页收到合法 V4 历史或实时事件
 - **THEN** Adapter SHALL 验证 V4 header、已知事件、来源/替换关系和原生 Fork closers，并只向公共 Harness 输出可表示的内容
 - **AND** 系统与开发者指令 MUST NOT 被伪装成用户输入或 Assistant 回答
 
@@ -87,6 +96,16 @@ Adapter MUST 只接受单行规范 SemVer `--version` 输出，并以 `0.1.7-rc.
 - **WHEN** 日志含第 3 版子代理目录项（带同级唯一的 `name`，mode 为 `continuable` 或 `external`）、记录 Team 模式选择的 `team/mode`，或任务带 `ownerName` 的 `team/task`
 - **THEN** Adapter SHALL 在历史与实时中按其精确形状接受，不生成新 Item，所在回合照常结束；同一日志中旧版目录项（包括 v3 → v4 迁移为无法还原的子会话写入的、mode 为 `unknown` 的第 1 版）与第 3 版目录项并存时同样接受
 - **AND** 名称不符合 DSH 的命名规则（以小写字母开头、最多 32 个字符、不能是 `lead`）、第 3 版缺 `name` 或 mode 为其他取值、`team/mode` 缺少布尔 `enabled`，或 `ownerName` 没有 `ownerId` 时 MUST 报协议错误
+
+#### Scenario: DSH 0.3.0 records directory moves and recommendation cards
+- **WHEN** 日志含会话目录改动 `workspace-root/change`（执行主机写作 `host`，或 0.2.3 预发布版本的 `environment`），或推荐卡片决定 `action-cards/decision`
+- **THEN** Adapter SHALL 在历史与实时中按其精确形状接受，不生成新 Item，所在回合照常结束；目录改动之后的相对媒体路径 SHALL 按新目录解析
+- **AND** 字段缺失、为空、类型不符或多出字段时 MUST 报协议错误
+
+#### Scenario: A Session header records the resolved directory
+- **WHEN** 请求的项目目录经过符号链接或大小写与磁盘不一致，DSH 0.3.0 在 header 中记录其真实路径
+- **THEN** Adapter SHALL 接受与请求目录或其真实路径相同的 header，目录已不存在时按最近存在的上级目录解析
+- **AND** header 记录其他目录时 MUST 报协议错误
 
 #### Scenario: A history page echoes its cut
 - **WHEN** 分页结果带 DSH 0.2.2 回显的截止点
@@ -127,6 +146,11 @@ Adapter MUST 只接受单行规范 SemVer `--version` 输出，并以 `0.1.7-rc.
 - **THEN** Adapter SHALL 照常判定导入候选，不因该字段排除会话，也不把它暴露为导入元数据
 - **AND** 其他取值 MUST 使会话列表按协议错误失败
 
+#### Scenario: A Session was created from another one
+- **WHEN** header 或会话列表的 `origin` 为 `subagent`、`side` 或 `rewind`
+- **THEN** Adapter SHALL 接受该会话；`subagent` 与 `side` 不作为导入候选，`rewind` 按普通会话列出
+- **AND** 其他取值 MUST 按协议错误失败
+
 #### Scenario: A V4 Fork closes an active source turn
 - **WHEN** V4 原生 Fork 在开放回合边界生成 child-owned marker、synthetic closers 或继承待办
 - **THEN** Adapter SHALL 按 V4 规则验证继承前缀及 child-owned 尾部，确认待办和持久化状态后才接纳子会话
@@ -134,7 +158,7 @@ Adapter MUST 只接受单行规范 SemVer `--version` 输出，并以 `0.1.7-rc.
 
 #### Scenario: An ordinary Fork child omits its source
 - **WHEN** DSH 0.2.2 的普通 Fork 子会话 header 不记录来源 Session
-- **THEN** Adapter SHALL 仍按继承前缀、工作目录与 seed 长度验证后接纳
+- **THEN** Adapter SHALL 仍按继承前缀、源会话记录的工作目录与 seed 长度验证后接纳
 - **AND** header 记录了其他来源 Session 时 MUST 拒绝接纳
 
 ### Requirement: Native persistence is confirmed before managed shutdown

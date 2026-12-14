@@ -49,6 +49,7 @@ import {
   RelayV2CryptoError,
   RelayV2ReplayRing,
   sanitizeRelayHostName,
+  sanitizeRelayPlatform,
   splitMuxChunks,
   verifyResumeHelloProof,
   type MuxFrame,
@@ -585,4 +586,65 @@ it("round-trips optional hostName in ServerHello across Node and WebCrypto and r
     clientNonce: nodeClient.clientNonce,
   });
   assert.equal("hostName" in nodeRes.meta, false);
+});
+
+it("round-trips optional OS platform in ServerHello across Node and WebCrypto and sanitizes unknown values", async () => {
+  assert.equal(sanitizeRelayPlatform("darwin"), "darwin");
+  assert.equal(sanitizeRelayPlatform("win32"), "win32");
+  assert.equal(sanitizeRelayPlatform("linux"), "linux");
+  assert.equal(sanitizeRelayPlatform("freebsd"), undefined);
+  assert.equal(sanitizeRelayPlatform(""), undefined);
+  assert.equal(sanitizeRelayPlatform(undefined), undefined);
+
+  for (const platform of ["darwin", "win32", "linux"] as const) {
+    const webClient = await webCreateClientHandshake({ hostId: HOST_ID, psk: VALID_PSK });
+    const server = completeServerHandshake({
+      clientHelloFrame: Buffer.from(webClient.clientHello),
+      hostId: HOST_ID,
+      pskCandidates: [VALID_PSK],
+      appVersion: "2.1.0",
+      platform,
+    });
+    assert.equal(server.meta.platform, platform);
+    const webRes = await webClient.finish(server.serverHelloFrame);
+    assert.equal(webRes.meta.platform, platform);
+
+    const nodeClient = createClientHello({ hostId: HOST_ID, psk: VALID_PSK });
+    const nodeServer = completeServerHandshake({
+      clientHelloFrame: nodeClient.frame,
+      hostId: HOST_ID,
+      pskCandidates: [VALID_PSK],
+      appVersion: "2.1.0",
+      platform,
+    });
+    const nodeRes = completeClientHandshake({
+      serverHelloFrame: nodeServer.serverHelloFrame,
+      hostId: HOST_ID,
+      psk: VALID_PSK,
+      ecdh: nodeClient.ecdh,
+      clientPub: nodeClient.clientPub,
+      clientNonce: nodeClient.clientNonce,
+    });
+    assert.equal(nodeRes.meta.platform, platform);
+  }
+
+  // Unknown or omitted platform is sanitized/omitted for backward compatibility.
+  const unknownClient = createClientHello({ hostId: HOST_ID, psk: VALID_PSK });
+  const serverUnknown = completeServerHandshake({
+    clientHelloFrame: unknownClient.frame,
+    hostId: HOST_ID,
+    pskCandidates: [VALID_PSK],
+    appVersion: "2.1.0",
+    platform: "freebsd",
+  });
+  assert.equal("platform" in serverUnknown.meta, false);
+  const unknownRes = completeClientHandshake({
+    serverHelloFrame: serverUnknown.serverHelloFrame,
+    hostId: HOST_ID,
+    psk: VALID_PSK,
+    ecdh: unknownClient.ecdh,
+    clientPub: unknownClient.clientPub,
+    clientNonce: unknownClient.clientNonce,
+  });
+  assert.equal("platform" in unknownRes.meta, false);
 });

@@ -21,6 +21,7 @@ import type {
 } from "@codexhost/shared-contracts";
 import { ApiError } from "./api.ts";
 import { useConnectDevicesAdapter } from "./connect-devices-host-adapter.ts";
+import { isOfficialRelayV2Host, parseRelayV2AccessLink } from "./relay-v2-link.ts";
 import {
   BidirectionalIcon,
   CheckMarkIcon,
@@ -108,47 +109,61 @@ function parseRelayV2ShareUrl(raw: string):
       pin?: string;
     }
   | undefined {
-  const parsed = tryParseUrl(raw);
-  if (!parsed || !parsed.hash || parsed.hash.length <= 1) return undefined;
-  const params = new URLSearchParams(parsed.hash.slice(1));
-  if (params.get("v") !== "2") return undefined;
-  const relayUrl = params.get("relay")?.trim();
-  const hostId = params.get("host")?.trim();
-  const pin = params.get("pin")?.trim() || undefined;
-  if (!relayUrl || !hostId) return undefined;
-  const relayParsed = tryParseUrl(relayUrl);
-  if (!relayParsed) return undefined;
+  const parsed = parseRelayV2AccessLink(raw);
+  if (!parsed) return undefined;
   const cleanParams = new URLSearchParams();
   cleanParams.set("v", "2");
-  cleanParams.set("relay", relayUrl.replace(/\/+$/u, ""));
-  cleanParams.set("host", hostId);
-  if (pin) cleanParams.set("pin", pin);
-  const basePath = parsed.pathname.replace(/\/+$/u, "");
+  cleanParams.set("relay", parsed.relayUrl);
+  cleanParams.set("host", parsed.hostId);
+  if (parsed.pin) cleanParams.set("pin", parsed.pin);
   return {
-    origin: `${parsed.origin}${basePath}/#${cleanParams.toString()}`,
-    relayUrl: relayUrl.replace(/\/+$/u, ""),
-    relayHost: relayParsed.host,
-    hostId,
-    ...(pin ? { pin } : {}),
+    origin: `${parsed.entryBaseUrl}/#${cleanParams.toString()}`,
+    relayUrl: parsed.relayUrl,
+    relayHost: parsed.relayHost,
+    hostId: parsed.hostId,
+    ...(parsed.pin ? { pin: parsed.pin } : {}),
   };
+}
+
+function formatRelayV2HostLabel(relayHost: string, hostId: string): string {
+  const shortId = hostId.slice(0, 8);
+  return isOfficialRelayV2Host(relayHost) ? shortId : `${relayHost} · ${shortId}`;
+}
+
+function isOfficialRelayV2Origin(origin: string): boolean {
+  const v2 = parseRelayV2ShareUrl(origin);
+  if (v2 !== undefined) {
+    return isOfficialRelayV2Host(v2.relayHost);
+  }
+  if (origin.startsWith("relay-v2://")) {
+    const parsed = tryParseUrl(origin);
+    return parsed !== undefined && isOfficialRelayV2Host(parsed.host);
+  }
+  return false;
 }
 
 function shareOriginKindLabel(option: ShareableOriginOption): Parameters<Translate>[0] {
   if (option.kind !== "relay") return ORIGIN_KIND_LABEL[option.kind];
   const v2 = parseRelayV2ShareUrl(option.origin);
   if (v2 !== undefined) {
-    return v2.relayHost === "ws.chost.dev"
+    return isOfficialRelayV2Host(v2.relayHost)
       ? "remotePeers.pairing.selfKind.officialRelayV2"
       : "remotePeers.pairing.selfKind.customRelayV2";
   }
   if (option.origin.startsWith("relay-v2://")) {
-    return option.origin.includes("@ws.chost.dev")
+    return isOfficialRelayV2Origin(option.origin)
       ? "remotePeers.pairing.selfKind.officialRelayV2"
       : "remotePeers.pairing.selfKind.customRelayV2";
   }
   return tryParseUrl(option.origin)?.hostname.endsWith(".r.chost.dev")
     ? "remotePeers.pairing.selfKind.officialRelay"
     : "remotePeers.pairing.selfKind.customRelay";
+}
+
+function shareOriginTitle(option: ShareableOriginOption, t: Translate): string {
+  return isOfficialRelayV2Origin(option.origin)
+    ? `${t(shareOriginKindLabel(option))} · ${option.hostLabel}`
+    : option.origin;
 }
 
 const PAIRING_STATUS_LABEL: Record<RemotePeerPairingStatus, Parameters<Translate>[0]> = {
@@ -176,7 +191,7 @@ export function extractShareableSelfOrigins(
             result.push({
               origin: v2.origin,
               kind: "relay",
-              hostLabel: `${v2.relayHost} · ${v2.hostId.slice(0, 8)}`,
+              hostLabel: formatRelayV2HostLabel(v2.relayHost, v2.hostId),
             });
           }
           continue;
@@ -251,7 +266,7 @@ function peerShareOptions(peer: RemotePeerSummaryWithSsh): ShareableOriginOption
           options.set(v2.origin, {
             origin: v2.origin,
             kind: "relay",
-            hostLabel: `${v2.relayHost} · ${v2.hostId.slice(0, 8)}`,
+            hostLabel: formatRelayV2HostLabel(v2.relayHost, v2.hostId),
           });
         }
         continue;
@@ -263,7 +278,7 @@ function peerShareOptions(peer: RemotePeerSummaryWithSsh): ShareableOriginOption
           options.set(origin, {
             origin,
             kind: "relay",
-            hostLabel: `${relayParsed.host} · ${relayV2.hostId.slice(0, 8)}`,
+            hostLabel: formatRelayV2HostLabel(relayParsed.host, relayV2.hostId),
           });
         }
         continue;
@@ -279,7 +294,7 @@ function peerShareOptions(peer: RemotePeerSummaryWithSsh): ShareableOriginOption
       options.set(peer.origin, {
         origin: peer.origin,
         kind: "relay",
-        hostLabel: `${relayParsed.host} · ${peer.relayV2.hostId.slice(0, 8)}`,
+        hostLabel: formatRelayV2HostLabel(relayParsed.host, peer.relayV2.hostId),
       });
     }
   } else if (!isSshPeer(peer) && peer.transportKind !== "relay-v2" && !options.has(peer.origin)) {
@@ -331,7 +346,7 @@ function ShareOriginPicker({
 
   if (origins.length === 1) {
     const address = (
-      <span className={css.selfOriginValue} title={active.origin}>
+      <span className={css.selfOriginValue} title={shareOriginTitle(active, t)}>
         <span className={css.selfOriginKind}>{t(shareOriginKindLabel(active))}</span>
         <span className={css.selfOriginHost}>{active.hostLabel}</span>
       </span>
@@ -1418,7 +1433,10 @@ export function SyncMeshModal({
                 } else if (row.addressOptions.length === 1 && !row.isTargetSsh) {
                   const onlyOption = row.addressOptions[0]!;
                   channelControl = (
-                    <span className={css.syncLinkAddressTag} title={onlyOption.origin}>
+                    <span
+                      className={css.syncLinkAddressTag}
+                      title={shareOriginTitle(onlyOption, t)}
+                    >
                       <span className={css.syncLinkAddressKind}>
                         {t(shareOriginKindLabel(onlyOption))}
                       </span>

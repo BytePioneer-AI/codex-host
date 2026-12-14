@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { CopilotClient } from "@github/copilot-sdk";
+import type { CopilotClient } from "@microsoft/copilot-sdk";
 import { CopilotAccount } from "../src/account.js";
 import { projectCopilotAccount } from "../src/account-usage.js";
 import { createCopilotClient } from "../src/client.js";
@@ -122,7 +122,13 @@ describe("Copilot fresh account reads and bounded cache", () => {
     expect((await first)?.credits?.unit).toBe("AI Credits");
     expect(native.createSession).toHaveBeenCalledOnce();
     expect(native.createSession).toHaveBeenCalledWith(
-      expect.objectContaining({ enableConfigDiscovery: false }),
+      expect.objectContaining({
+        enableConfigDiscovery: false,
+        skills: { enabled: false },
+        hooks: { enableRepositoryHooks: false },
+        git: { enableHostGitOperations: false },
+        permissions: { onRequest: expect.any(Function) },
+      }),
     );
     expect(native.deleteSession).toHaveBeenCalledWith(expect.any(String));
     expect(native.session.disconnect).toHaveBeenCalledOnce();

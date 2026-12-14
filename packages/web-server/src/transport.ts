@@ -22,6 +22,20 @@ import {
   stateVectorKeysForRpcMutation,
 } from "./state-vector.ts";
 
+export function isMethodUnavailableError(error: unknown): boolean {
+  if (error instanceof RpcError) {
+    if (error.code === "host/method-unavailable") return true;
+    const hostCode = (error.details as { hostCode?: unknown }).hostCode;
+    if (hostCode === -32601) return true;
+  }
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error.code === -32601 || error.code === "host/method-unavailable")
+  );
+}
+
 export interface RpcContext {
   readonly method: string;
   readonly relay: boolean;
@@ -503,6 +517,7 @@ interface PendingWaterfall {
 export class EventHub {
   private readonly sinks = new Map<string, StreamSink>();
   private readonly pending = new Map<string, PendingWaterfall>();
+  private readonly clientCountListeners = new Set<(count: number) => void>();
 
   constructor(
     private readonly home: string,
@@ -513,10 +528,31 @@ export class EventHub {
     return this.sinks.size;
   }
 
+  onClientCountChange(listener: (count: number) => void): () => void {
+    this.clientCountListeners.add(listener);
+    return () => {
+      this.clientCountListeners.delete(listener);
+    };
+  }
+
+  private notifyClientCount(): void {
+    const count = this.sinks.size;
+    for (const listener of this.clientCountListeners) {
+      try {
+        listener(count);
+      } catch {
+        // isolate subscriber errors
+      }
+    }
+  }
+
   handler: StreamHandler = (_args, sink) => {
     const clientId = randomUUID();
     this.sinks.set(clientId, sink);
-    sink.onClose(() => this.sinks.delete(clientId));
+    this.notifyClientCount();
+    sink.onClose(() => {
+      if (this.sinks.delete(clientId)) this.notifyClientCount();
+    });
     sink.push({
       type: "ready",
       clientId,
@@ -592,7 +628,7 @@ export class EventHub {
   settle(value: {
     clientId?: string;
     eventId?: string;
-    outcome?: { kind?: string; value?: unknown; error?: { message?: string } };
+    outcome?: { kind?: string; value?: unknown; error?: { code?: string; message?: string } };
   }): null {
     const waterfall = this.pending.get(String(value.eventId ?? ""));
     if (waterfall === undefined) return null;
@@ -607,7 +643,9 @@ export class EventHub {
       if (clientId !== value.clientId) sink.push({ type: "cancel", eventId: waterfall.eventId });
     }
     if (outcome?.kind === "rejected")
-      waterfall.reject(new Error(outcome.error?.message ?? "rejected"));
+      waterfall.reject(
+        new RpcError(outcome.error?.code ?? "rejected", outcome.error?.message ?? "rejected"),
+      );
     else waterfall.resolve(outcome?.value);
     return null;
   }

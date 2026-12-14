@@ -1,6 +1,6 @@
 # 账号与额度设置
 
-在 codexhost 的「设置 → 账号」查看当前 Codex 身份与额度，以及其他 Harness 的 `inspectAccount()` 快照。CodexHost 不管理多个原生 Codex 登录：不提供添加/登录/切换/退出/删除/恢复，也不消耗重置卡。官方 Desktop 登录与退出仍由官方后端处理。用户可以显式确认，将兼容的本地授权一次性复制到 Pi 的独立 Provider 配置；这是对原先全页只读边界的有限扩展，不建立 Host 凭据库，也不改变原生登录。
+在 codexhost 的「设置 → 账号」查看当前 Codex 身份与额度，以及其他 Harness 的 `inspectAccount()` 快照。CodexHost 不管理多个原生 Codex 登录：不提供添加/登录/切换/退出/删除/恢复。官方 Desktop 登录与退出仍由官方后端处理。用户可以在显式二次确认后手动使用当前 Codex 账号的可用重置卡，也可以显式确认将兼容的本地授权一次性复制到 Pi 的独立 Provider 配置；两者均不建立 Host 凭据库，也不改变原生登录。
 
 本地 `.codexhost-native-accounts` 文件若仍存在，启动和刷新都不会读取、改写或回收。
 
@@ -11,7 +11,7 @@
 - 工具栏「已用/剩余」与刷新之间有眼睛图标按钮，默认显示完整邮箱；点击后整页（账号表、「Pi 中的账号」专区、导入对话框，以及悬停提示和辅助技术名称）把邮箱本地部分的中间替换为固定 4 个 `*`，保留前后各两位与完整域名（如 `zh****ng@163.com`；本地部分 4 位及以下只保留首尾各一位），非邮箱名称不变。这只是显示层处理，不改变搜索（仍按真实邮箱匹配）、导入请求或任何存储数据；状态仅在当前页面保持，重新打开设置页恢复显示。
 - 主标题显示完整邮箱或账号名称，单行省略并可悬停查看完整身份；Agent 名称、真实套餐与「Codex 当前」标记作为次级信息，不显示本地 `CODEX_HOME` 路径。
 - 搜索按邮箱、账号名称、Agent 或套餐筛选整个列表，仅在两类账号都不匹配时显示一个空状态。Codex 按 Host 返回顺序在前，其他 Harness 通常按稳定的 Harness ID 顺序排列，Antigravity CLI 固定放在这些 Harness 的最后；不按剩余额度或当前状态重排。
-- 每条额度进度条独立显示类别与周期。仅排列真实返回的窗口，每行最多两个：Cursor 的 Auto 与 API 月额度并排，Kimi 的周额度与 5 小时额度同样并排，不按通用/模型范围强制拆成两行。只有一个窗口（包括额外行的单项窗口）时横跨两列，不保留空窗口占位。超过两项时继续换行，不挤入账号信息。不为缺少的窗口补成已用 0% 或剩余 100%；不冒充全账号总额度，也不合并或丢弃重复报告。
+- 每条额度进度条独立显示类别与周期。仅排列真实返回的窗口，按 5 小时 → 日 → 周／7 天 → 月 → 未知周期排序，同周期保持上报顺序。每行最多两个：Cursor 的 Auto 与 API 月额度并排，Kimi 的 5 小时额度与周额度同样并排，不按通用/模型范围强制拆成两行。只有一个窗口（包括额外行的单项窗口）时横跨两列，不保留空窗口占位。超过两项时继续换行，不挤入账号信息。不为缺少的窗口补成已用 0% 或剩余 100%；不冒充全账号总额度，也不合并或丢弃重复报告。
 - 默认按「剩余」展示，也可切换为「已用」，表头同步说明口径。进度条和数字使用相同口径，风险颜色仍按已用比例判断：70% 起警示，90% 起强调。
 - 每个窗口在百分比旁显示弱化的倒计时，最多两个单位：超过一天为 `6d17h`，不足一天为 `4h54m`，不足一小时为 `14m`。下方右对齐显示本地时间 `09/15 10:08`；悬停和辅助技术可读取包含年份、时区的完整重置时间。无有效重置时间时不编造日期或倒计时。
 - 页面本地每分钟及重新获得焦点时更新倒计时，不重新查询 Host、不重建账号行。到点只显示「待刷新」，不会自动把额度设为 100%；关闭设置后停止计时。
@@ -44,13 +44,13 @@ ChatGPT 登录的 Codex 订阅额度耗尽时，Desktop 在 Renderer 中用两�
 
 - 仅在返回有效额度窗口或预付费余额时显示账号。API Key 或第三方 Provider 不自动代表存在套餐额度；未登录、无可用数据或查询失败时不显示占位行。Host 按 Harness 缓存完成的账号检查结果 15 秒，关闭后立即重开设置页可复用该短期结果；工具栏「刷新额度」显式绕过缓存，刷新后不复用上一份账号额度，避免退出或改变认证后展示旧账号。缓存被强制刷新后（工具栏「刷新额度」，或 CLI 的 `codexhost harness account list --refresh` / `codexhost harness recycle --refresh-account`），Host 向已连接的 Desktop 与 Web 发送 `codexhost/harness/accounts/changed`；已打开的账号页静默补拉一次：不清空已展示的列表、不显示刷新态、请求不传 `refresh: true`，也不允许刷新原生凭据；整个读取失败时保留已展示的列表，单个 Harness 检查失败时沿用既有规则移除该 Harness 的行，不展示过期身份。普通读取（复用缓存或缓存过期后的静默重查）不发通知，因此通知不会引发下一次强制探测；关闭设置页后不再补拉。
 - 左侧展示各 Harness/供应商的产品 Logo；主标题优先显示邮箱或可识别名称，Harness 名称和套餐作为次级信息。没有账号身份时以 Harness 名称为主标题，不重复名称或显示「当前登录账号」，不会猜测邮箱。邮箱按列宽省略，悬停可查看完整身份。不记录或展示账号快照更新时间；原型中的示例套餐不作为真实数据来源。预付费余额没有套餐上限或重置时间，因此只显示 Provider 返回的金额和币种，不编造百分比。
-- Pi 在配置了 DeepSeek API Key 时显示该 Provider 报告的预付费余额。`models.json` 中带 API Key 和 base URL 的自定义 Provider 会向该站点自己的 `GET /v1/usage` 查询 sub2api 钱包或 Key 额度；只有响应明确给出币种和非负可用金额时才显示。Key 只发送给用户配置的站点且不跟随重定向。一个 Pi 可报告多个 Billing Source，Host 最多投影八个独立账号行。
+- Pi 在配置了 DeepSeek API Key 时显示该 Provider 报告的预付费余额。`models.json` 中带 API Key 和 base URL 的自定义 Provider 会向该站点自己的 `GET /v1/usage` 查询 sub2api 钱包或 Key 额度；只有响应明确给出币种和非负可用金额时才显示。供应商主机为 `open.bigmodel.cn` 或 `api.z.ai`（智谱）时改查该站点自己的 `GET /api/monitor/usage/quota/limit`：`Authorization` 使用原始 Key 不带 Bearer，投影 Coding Plan 的 5 小时窗口（主额度）与周窗口、月度工具调用次数（附属窗口），响应 `success: false`（无 Coding Plan）或无有效窗口时不显示。Key 只发送给用户配置的站点且不跟随重定向。一个 Pi 可报告多个 Billing Source，Host 最多投影八个独立账号行。
 - DeepSeek Harness（DSH）此处仅显示官方 API Key 的预付费余额，不显示 DSH 登录账号的额度。Key 按以下顺序读取，不包括 DSH 调用目录中的项目 `.env`：`$DSH_HOME/.credentials.yaml`（默认 `~/.dsh`）的 `refs.DEEPSEEK_API_KEY`，其次进程环境变量 `DEEPSEEK_API_KEY`，最后 `$DSH_HOME/.env`。只向 `GET https://api.deepseek.com/user/balance` 发送且不跟随重定向，不启动 dsh 进程或模型 Turn。每个有余额的币种各一行，全部为 0 时保留第一项显示 0。如果进程环境或 `$DSH_HOME/.env` 的 `DEEPSEEK_BASE_URL` 不是官方 HTTPS 地址，或 DSH 主目录、默认 Web profile 中存在非空 `cordis.patch.yml` 配置覆盖，则不查询，避免把自定义 Provider 的凭据发给 DeepSeek。同一余额也通过 `balance()` 缓存显示在 DSH 会话的对话框额度胶囊中，缓存最多 30 秒刷新一次。
 - Cursor 使用原生 OAuth 凭据读取 DashboardService 的 Auto 与 API 月度比例和账期结束时间；API Key 与内存凭据模式不读取无关的已保存 OAuth。Devin 以 CLI 自身使用的 `GetUserStatus` 和 `devin auth login` 保存的登录，向 credentials.toml 中的 `api_server_url` 查询邮箱、套餐及日、周额度和重置时间；仅 quota 计费展示，遵守套餐隐藏的窗口，credits/ACU 计费以及设置了环境变量 Key 覆盖时不展示。同一额度通过 `credits()` 缓存显示在 Devin 会话的对话框额度胶囊中，每个登录最多每分钟刷新一次。Kimi Code 读取 coding usages；设置页刷新额度时，原生 Token 过期或接口返回 401 时通过原 refresh token 刷新并更新原生凭据文件；CLI 维护接口（`harness account list` / `harness recycle --refresh-account`）不刷新、不写回原生凭据。Qoder 通过 SDK `getUsageInfo()` 与 `accountInfo()` 读取套餐 Credits、身份以及共享资源包；不会把 Session 累计消耗冒充账号额度。
 - Grok Build 复用原生 xAI OAuth 认证和 billing 查询，展示周期、重置时间及产品用量；设置页查询时并行读取原生 CLI 使用的 `/v1/settings`，以其中的 `subscription_tier_display`（如 X Premium）作为套餐名，最多等待 2 秒，失败、超时或字段无效时只省略套餐，不影响身份和额度；对话框额度轮询不发起该请求。不将其他 issuer 的 Token 发到 xAI。套餐使用比例优先读取 `creditUsagePercent`；省略时按原生规则使用旧版套餐额度 `monthlyLimit` / `used`，没有正数套餐上限但有可识别的周/月周期及有效重置时间时，按原生零用量语义展示已用 0% / 剩余 100%，保留账号行。请求失败、空配置或异常用量字段不补成 0%；不使用 `onDemandCap` / `onDemandUsed` 的按需消费金额替代套餐比例。显式配置 `XAI_API_KEY`、`GROK_API_KEY` 或 `GROK_TOKEN` 时保守地不展示保存的 OAuth 账号。此页展示 Harness 账号额度，不判定某个 Thread 的逐模型凭据或实际 Billing Source。
 - agy 执行原生 `usage --output-format stream-json`（CLI 1.5.22+），由 CLI 静默认证并展示实际模型组与窗口。认证或网络失败、旧版 CLI 不支持该子命令时，额度读取失败并沿用缓存与退避规则，不回退到可能打开浏览器授权页的 `--print=/usage`；登录仍由用户在原生 CLI 中发起。当前该输出不提供账号邮箱或套餐，以 Harness 名称为主标题。agy Thread 的输入框额度以当前模型所属的模型组为主额度（模型 ID 首段如 `claude`、`gpt`、`gemini` 出现在组名中即归属该组），其他组作为附属窗口保留；切换模型后立即更新，无匹配组时回退到账号级排序。
 - Claude Code 使用 Agent SDK 0.3.220 的 `usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET()` 主动查询，并通过 `accountInfo()` 读取身份。仅投影 `rate_limits_available` 为真且有效的套餐窗口，包括原生返回的模型独立窗口；不将 session Token、会话花费或额外用量金额混为额度百分比。当前不展示 `extra_usage` 金额。旧 SDK/CLI 不支持该实验性操作时不展示。
-- Claude Code 配置了非官方 HTTP(S) `ANTHROPIC_BASE_URL` 与 `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY`（读取进程环境及 `$CLAUDE_CONFIG_DIR/settings.json` 的 `env`，`settings.json` 优先）时，会向该站点自己的 origin 发起只读查询（不向官方 Anthropic 域名发送，也不跟随重定向）：优先读取 `GET /quota-api/seats`（`object: "key_seats"`，最多投影八个绑定号及其 5 小时/7 天/模型独立窗口），无绑定号或接口不可用时回退到 `GET /v1/me/quota`（`object: "api_key_quota"`，仅在存在明确正数美元上限时投影窗口百分比或剩余美元余额，不限额、已过期或响应格式不符时不展示）。命中自定义 Provider 额度时直接返回，不再额外启动短命 Claude CLI 进程；对话框额度胶囊同步复用同一缓存，最多每 60 秒按需刷新一次。超时、网络/流断连、HTTP 408/429/5xx 等瞬态失败不会锁死冷启动种子，也不会触发原生 SDK 回退，而是按退避间隔（15s → 30s → 60s）自动重试；仅在站点与凭据身份未变时保留对话框已有额度/余额缓存，若配置已切换为其他站点或凭据则先清空旧账号缓存再退避；设置页显式查询遇到瞬态失败仍返回空列表，不展示过期账号行。未配置自定义站点，或确认返回空额度／非瞬态错误（如 401/404、不限额或已过期）时，按既有规则清空旧缓存（冷启动与显式检查时回退到原生 SDK 查询，后台定时刷新继续按 60 秒间隔重查）。
+- Claude Code 配置了非官方 HTTP(S) `ANTHROPIC_BASE_URL` 与 `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY`（读取进程环境及 `$CLAUDE_CONFIG_DIR/settings.json` 的 `env`，`settings.json` 优先）时，会向该站点自己的 origin 发起只读查询（不向官方 Anthropic 域名发送，也不跟随重定向）：供应商主机为 `open.bigmodel.cn` 或 `api.z.ai`（智谱）时改查该站点自己的 `GET /api/monitor/usage/quota/limit`（`Authorization` 使用原始 Key 不带 Bearer，投影 Coding Plan 的 5 小时窗口与周窗口、月度工具调用次数；`success: false` 或无有效窗口视为空），并跳过座位与 Key 配额端点；其余站点优先读取 `GET /quota-api/seats`（`object: "key_seats"`，最多投影八个绑定号及其 5 小时/7 天/模型独立窗口），无绑定号或接口不可用时回退到 `GET /v1/me/quota`（`object: "api_key_quota"`，仅在存在明确正数美元上限时投影窗口百分比或剩余美元余额，不限额、已过期或响应格式不符时不展示）。命中自定义 Provider 额度时直接返回，不再额外启动短命 Claude CLI 进程；对话框额度胶囊同步复用同一缓存，最多每 60 秒按需刷新一次。超时、网络/流断连、HTTP 408/429/5xx 等瞬态失败不会锁死冷启动种子，也不会触发原生 SDK 回退，而是按退避间隔（15s → 30s → 60s）自动重试；仅在站点与凭据身份未变时保留对话框已有额度/余额缓存，若配置已切换为其他站点或凭据则先清空旧账号缓存再退避；设置页显式查询遇到瞬态失败仍返回空列表，不展示过期账号行。未配置 `ANTHROPIC_BASE_URL` 或指向官方 Anthropic 域名（如 `https://api.anthropic.com`）时，清空旧自定义缓存并走原生 SDK 查询官方订阅额度；配置了非官方自定义 `ANTHROPIC_BASE_URL` 但未提供兼容额度响应（如 401/404、空响应、不限额、已过期，或未配置 API Key）时，清空旧缓存并返回空列表，不回退到原生 SDK 查询官方订阅额度（已命中过自定义额度后的后台定时刷新继续按 60 秒间隔重查）。
 - 查询不需要已有 Thread，不发起 Model Turn；Claude SDK 检查使用空输入流、无工具且不持久化 Session，并在成功、失败、超时后关闭检查进程。Broker 路径转发同一个只读能力。
 
 公共数据链路是 `HarnessAdapter.inspectAccount()` / `inspectAccounts()` → `codexhost/harness/accounts/sources` / `codexhost/harness/accounts/inspect` → 设置页；旧 Host 仍可回退到聚合的 `codexhost/harness/accounts/list`。`inspectAccounts()` 只用于一个 Harness 同时报告多个 Billing Source，兼容字段 `account` 始终保留第一项。渐进式与聚合路由共享同一份按 Harness 的 15 秒缓存和在途请求；允许与禁止刷新凭据的读取分别缓存，禁止方可以读到允许方强制刷新后的快照，反之不成立。账号快照只有可展示身份、套餐、额度或余额，无凭据、原生路径或原始 SDK 对象；Host 不直接依赖具体 Adapter。仅查询当前 Host 已加载插件，单插件失败或超时不会阻断其他账号的返回与展示。
@@ -72,7 +72,13 @@ CLI 读取的是同一份快照：`codexhost harness account list [<harness>] [-
 
 ## 重置卡
 
-有重置卡快照时，在 Codex 行的账号信息下显示「重置卡 N 张」入口，点击可展开最近到期时间以及接口提供的逐张到期清单。不单独占用表格列；没有重置卡数据时不显示入口，也不推断为零张。CodexHost 不提供「使用重置」，也不调用官方消耗接口。额度重置时间与重置卡到期时间是两类独立信息。
+有重置卡快照时，在 Codex 行的账号信息下显示「重置卡 N 张」入口，点击可展开最近到期时间以及接口提供的逐张到期清单；不单独占用表格列，没有可用重置卡时隐藏入口，也不推断为零张。额度重置时间与重置卡到期时间是两类独立信息。
+
+当当前 Codex 账号存在可用重置卡（`availableCount > 0`）时，在「设置 → 账号」的重置卡详情区以及独立桌面/Web 会话额度弹窗的重置卡行提供「使用重置卡」操作：
+
+- 操作需显式二次确认（设置页使用模态确认弹窗，会话额度弹窗内使用内联确认条），提示消耗 1 张重置卡且不可撤销；提交期间禁用防连点，Host 按账号并发互斥。
+- 统一通过 `codexhost/codex/reset-credits/consume`（带 `idempotencyKey`）执行：主路径调用官方 `codex app-server` 的 `account/rateLimitResetCredit/consume`；仅当旧版 `codex` 返回 `-32601` 或 `-32600`（`unknown variant`）时，自动降级读取本地文件型 ChatGPT OAuth 凭据（`$CODEX_HOME/auth.json`）直连官方重置卡接口（10 秒超时、不跟随重定向、不做 `refresh_token` 刷新）。
+- 消耗接口返回（`reset` / `nothingToReset` / `noCredit` / `alreadyRedeemed`）后，Host 立即强制刷新 `account/rateLimits/read` 并返回/同步最新额度与剩余张数快照；所有认证失败、权限不足、限流或超时均返回脱敏错误码与可读提示，不向浏览器暴露凭据或原始认证头。
 
 ## 官方认证
 
@@ -91,6 +97,7 @@ SSH 维持远端原生单账号，不传输本地凭据。
 - `docs/product/codex-native-account-switching-design.md`：多账号能力已删除后的只读额度边界。
 - `openspec/changes/remove-codex-multi-account/`：删除 Host 多账号管理的产品契约。
 - `packages/host-runtime/src/account/codex-account-control.ts`：当前官方身份的只读投影。
+- `packages/host-runtime/src/account/codex-reset-credits.ts`：Codex 重置卡官方 RPC 消耗、`-32601` HTTP 降级与错误脱敏。
 - `packages/host-runtime/src/native-account-host.ts`：本地当前身份读取。
 - `packages/host-runtime/src/native-account-observer.ts`：原生认证后更新显示身份，不收藏凭据。
 - `packages/renderer-extension/src/settings/accounts-page.ts`：身份、额度与导入入口挂载。

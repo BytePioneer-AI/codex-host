@@ -1,4 +1,6 @@
-/** Bind Desktop 26.1021 external draft creation and isolate its cwd-keyed pool.
+import { applyRendererDraftRole, type RendererDraftRole } from "./renderer-draft-role.js";
+
+/** Bind draft creation and isolate its cwd-keyed pool.
  * Each invocation captures its route and prewarm consumption check before native
  * preparation awaits.
  * Self-contained because the controller embeds this installer in the Renderer.
@@ -6,6 +8,7 @@
 export function isolateRendererPrewarmConsumption(
   manager: unknown,
   discardExternal: (threadId: string) => void,
+  applyDraftRole = applyRendererDraftRole,
 ) {
   const record = (value: unknown): value is Record<string, unknown> =>
     value !== null && typeof value === "object";
@@ -35,7 +38,10 @@ export function isolateRendererPrewarmConsumption(
     return null;
   const consume = pool.consumePrewarmedThread;
   const hasPrewarm = pool.hasPrewarmedThread;
-  const draftRoutes = new Map<string, { draftId: string; model: string }>();
+  const draftRoutes = new Map<
+    string,
+    { draftId: string; model: string | null; role: RendererDraftRole | null }
+  >();
   const draftIdentity = Symbol("codexhost draft creation");
   // A marker (even on a native copy) expires with this particular selection's route.
   const activeRoute = (marker: unknown) => {
@@ -45,6 +51,37 @@ export function isolateRendererPrewarmConsumption(
   };
   const external = (model: unknown): model is string =>
     typeof model === "string" && model.startsWith("codexhost/");
+  const setDraft = (
+    draftId: string,
+    model: string | null,
+    role: RendererDraftRole | null,
+    creationModes: readonly Record<string, unknown>[],
+  ): void => {
+    if (!model && !role) {
+      draftRoutes.delete(draftId);
+      return;
+    }
+    if (!draftId.startsWith("client-new-thread:") || (model !== null && !external(model)))
+      throw new Error("Draft route is missing its client Thread identity or carrier");
+    const route = draftRoutes.get(draftId) ?? { draftId, model, role };
+    const toMark = creationModes.filter((mode) => {
+      const marker = Object.getOwnPropertyDescriptor(mode, draftIdentity);
+      if (marker?.value === route) return false;
+      if (marker ? activeRoute(marker.value) || !marker.configurable : !Object.isExtensible(mode))
+        throw new Error("Native creation mode cannot be marked for this draft");
+      return true;
+    });
+    // Symbols survive the shallow copies used by native background submission.
+    for (const mode of toMark)
+      Object.defineProperty(mode, draftIdentity, {
+        configurable: true,
+        enumerable: true,
+        value: route,
+      });
+    route.model = model;
+    route.role = role;
+    draftRoutes.set(draftId, route);
+  };
   const routedStart = function (
     this: unknown,
     input: unknown,
@@ -53,13 +90,16 @@ export function isolateRendererPrewarmConsumption(
   ) {
     const draftId = record(options) ? options.clientThreadId : null;
     const mode = record(input) && record(input.collaborationMode) ? input.collaborationMode : null;
-    const origin = mode ? Reflect.get(mode, draftIdentity) : undefined;
-    if (mode && record(mode.settings) && external(mode.settings.model))
-      return originalStart.call(this, input, options, ...args);
-    const model =
-      (typeof draftId === "string" ? draftRoutes.get(draftId)?.model : undefined) ??
-      activeRoute(origin)?.model;
-    if (!model) return originalStart.call(this, input, options, ...args);
+    const route =
+      (typeof draftId === "string" ? draftRoutes.get(draftId) : undefined) ??
+      (mode ? activeRoute(Reflect.get(mode, draftIdentity)) : undefined);
+    const role = route?.role;
+    const nativeModel = mode && record(mode.settings) ? mode.settings.model : null;
+    const model = route?.model;
+    if (!model || external(nativeModel)) {
+      const routed = role && record(input) ? applyDraftRole(input, role) : input;
+      return originalStart.call(this, routed, options, ...args);
+    }
     if (
       !record(input) ||
       !record(input.collaborationMode) ||
@@ -75,17 +115,20 @@ export function isolateRendererPrewarmConsumption(
         settings: { ...input.collaborationMode.settings, model },
       },
     };
-    return originalStart.call(this, routed, options, ...args);
+    return originalStart.call(this, role ? applyDraftRole(routed, role) : routed, options, ...args);
   };
   const wrapped = function (this: unknown, input: unknown, ...args: unknown[]) {
     const mode = record(input) && record(input.collaborationMode) ? input.collaborationMode : null;
     const expected = mode && record(mode.settings) ? mode.settings.model : null;
     const assignment = record(input) ? input.projectAssignment : null;
     const projectId = record(assignment) ? (assignment.projectId ?? null) : null;
+    const config = record(input) ? input.config : null;
+    const roleCreation = record(config) && typeof config.codexhostRoleSlug === "string";
     const scopedPool = Object.create(pool) as Record<string, unknown>;
     scopedPool.hasPrewarmedThread = (...parameters: unknown[]) =>
-      hasPrewarm.apply(pool, parameters);
+      !roleCreation && hasPrewarm.apply(pool, parameters);
     scopedPool.consumePrewarmedThread = async (...consumeArgs: unknown[]) => {
+      if (roleCreation) return null;
       const warmed: unknown = await consume.apply(pool, consumeArgs);
       if (!record(warmed) || !record(warmed.response)) return warmed;
       const response = warmed.response;
@@ -117,37 +160,22 @@ export function isolateRendererPrewarmConsumption(
   creation.createConversation = wrapped;
   manager.startConversation = routedStart;
   return {
+    selectRole(
+      draftId: string,
+      role: RendererDraftRole | null,
+      creationModes: readonly Record<string, unknown>[] = [],
+    ): void {
+      setDraft(draftId, draftRoutes.get(draftId)?.model ?? null, role, creationModes);
+    },
     selectDraft(
       draftId: string | undefined,
       model: string | null,
       creationModes: readonly Record<string, unknown>[] = [],
     ): void {
-      if (draftId === undefined) {
-        if (model === null) draftRoutes.clear();
-      } else if (model === null) draftRoutes.delete(draftId);
-      else {
-        if (!draftId.startsWith("client-new-thread:") || !external(model))
-          throw new Error("External draft route is missing its client Thread identity");
-        const route = draftRoutes.get(draftId) ?? { draftId, model };
-        const toMark = creationModes.filter((mode) => {
-          const marker = Object.getOwnPropertyDescriptor(mode, draftIdentity);
-          if (marker?.value === route) return false;
-          if (
-            marker ? activeRoute(marker.value) || !marker.configurable : !Object.isExtensible(mode)
-          )
-            throw new Error("External creation mode cannot be marked for this draft");
-          return true;
-        });
-        // Native preparation shallow-copies modes when it overrides effort.
-        // Symbols survive those copies and are omitted from RPC JSON.
-        for (const mode of toMark)
-          Object.defineProperty(mode, draftIdentity, {
-            configurable: true,
-            enumerable: true,
-            value: route,
-          });
-        route.model = model;
-        draftRoutes.set(draftId, route);
+      if (draftId !== undefined) {
+        setDraft(draftId, model, draftRoutes.get(draftId)?.role ?? null, creationModes);
+      } else if (model === null) {
+        for (const [id, route] of draftRoutes) setDraft(id, null, route.role, []);
       }
     },
     dispose() {

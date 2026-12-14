@@ -28,6 +28,7 @@ import type {
   RemotePeerUpgradeState,
   SshConfigHostEntry,
 } from "@codexhost/shared-contracts";
+import { isOfficialRelayV2Host } from "./relay-v2-link.ts";
 
 export const REMOTE_PEER_SSH_METHODS = {
   listConfigHosts: REMOTE_PEERS_METHODS.listSshConfigHosts,
@@ -187,11 +188,51 @@ export function formatSshEndpoint(
   return `${userPrefix}${hostPart}${portSuffix}`;
 }
 
+function extractRelayV2Host(
+  peer: Pick<RemotePeerSummaryWithSsh, "origin" | "relayV2">,
+): string | undefined {
+  if (peer.relayV2?.relayUrl) {
+    try {
+      return new URL(peer.relayV2.relayUrl.trim()).host;
+    } catch {
+      return peer.relayV2.relayUrl.trim();
+    }
+  }
+  const trimmed = peer.origin.trim();
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.hash.length > 1) {
+      const relayParam = new URLSearchParams(parsed.hash.slice(1)).get("relay")?.trim();
+      if (relayParam) {
+        try {
+          return new URL(relayParam).host;
+        } catch {
+          return relayParam;
+        }
+      }
+    }
+    if (parsed.host) return parsed.host;
+  } catch {
+    // Fall through to raw check below.
+  }
+  return undefined;
+}
+
 export function formatPeerEndpointDisplay(
-  peer: Pick<RemotePeerSummaryWithSsh, "origin" | "transportKind" | "ssh">,
+  peer: Pick<RemotePeerSummaryWithSsh, "origin" | "transportKind" | "ssh" | "relayV2">,
+  options?: { readonly officialRelayLabel?: string | undefined },
 ): string {
   if (peer.ssh?.host) {
     return formatSshEndpoint(peer.ssh);
+  }
+  if (peer.transportKind === "relay-v2") {
+    const relayHost = extractRelayV2Host(peer);
+    if (relayHost !== undefined) {
+      if (isOfficialRelayV2Host(relayHost)) {
+        return options?.officialRelayLabel ?? "";
+      }
+      return relayHost;
+    }
   }
   const trimmed = peer.origin.trim();
   if (peer.transportKind === "ssh" && trimmed.toLowerCase().startsWith("ssh://")) {

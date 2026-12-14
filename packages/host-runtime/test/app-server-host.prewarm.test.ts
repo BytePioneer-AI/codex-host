@@ -1,13 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
 import type { HarnessOutput } from "@codexhost/harness-adapter";
-import { FakeHarnessSession } from "@codexhost/harness-adapter/testing";
+import { FakeHarnessAdapter, FakeHarnessSession } from "@codexhost/harness-adapter/testing";
 import type { JsonObject } from "@codexhost/protocol-core";
 import {
   encodeHarnessPluginRoute,
   harnessCommandDescriptorSchema,
+  harnessIdSchema,
+  harnessPermissionModeCatalogSchema,
   harnessPluginRouteSchema,
   hostThreadIdSchema,
   hostTurnIdSchema,
+  IDLE_RELEASE_SETTINGS_METHOD,
   SESSIONS_RECYCLE_METHOD,
   THREAD_PREWARM_DISCARD_METHOD,
 } from "@codexhost/shared-contracts";
@@ -585,6 +588,156 @@ describe("external Thread prewarm lifecycle", () => {
       expect(startedThreads(f, faulted)).toEqual([]);
       expect(await list(f, 63)).toEqual([]);
     } finally {
+      await stopFixture(f);
+    }
+  });
+
+  it("keeps a prewarm discardable after switching model/thinking/permission-mode without submitting a Turn", async () => {
+    const f = createFixture();
+    answerEmptyOfficialLists(f);
+    try {
+      const threadId = await startExternalThread(f, "codexhost/pi-native", 1, {
+        codexhostPrewarm: true,
+      });
+      const session = firstSession(f);
+      const close = vi.spyOn(session, "close");
+
+      writeRequest(f.desktopInput, {
+        id: 10,
+        method: "codexhost/thread/model/select",
+        params: { threadId, model: { id: "fake-model-v1.secondary" } },
+      });
+      expect(await f.collector.waitFor((message) => message.id === 10)).not.toHaveProperty("error");
+
+      // Switching configuration on a draft does not adopt it out of #externalPrewarms.
+      expect(await discard(f, threadId, 30)).toMatchObject({ result: { discarded: true } });
+      expect(close).toHaveBeenCalledOnce();
+      expect(await f.mappingStore.getThread(hostThreadIdSchema.parse(threadId))).toBeNull();
+      expect(await list(f, 31)).toEqual([]);
+    } finally {
+      await stopFixture(f);
+    }
+  });
+
+  it("rebuilds an idle-reclaimed prewarm seamlessly on first turn/start while preserving selected model, thinking, and permission mode", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    const permissionModes = harnessPermissionModeCatalogSchema.parse({
+      defaultModeId: "default",
+      modes: [
+        { id: "default", label: "Default" },
+        { id: "plan", label: "Plan" },
+      ],
+    });
+    const customAdapter = new FakeHarnessAdapter(
+      harnessIdSchema.parse("pi"),
+      undefined,
+      true,
+      true,
+      null,
+      permissionModes,
+    );
+    const openSpy = vi.spyOn(customAdapter, "open");
+    const f = createFixture({
+      externalAdapters: new Map([["pi", customAdapter]]),
+    });
+    answerEmptyOfficialLists(f);
+    try {
+      await f.ready;
+      writeRequest(f.desktopInput, {
+        id: 5,
+        method: IDLE_RELEASE_SETTINGS_METHOD,
+        params: { enabled: true, timeoutMinutes: 5 },
+      });
+      expect(await f.collector.waitFor((message) => message.id === 5)).not.toHaveProperty("error");
+
+      const threadId = await startExternalThread(f, "codexhost/pi-native", 1, {
+        codexhostPrewarm: true,
+      });
+      const initialSession = firstSession(f);
+      const initialClose = vi.spyOn(initialSession, "close");
+
+      // Select Model, Thinking, and Permission Mode on the prewarmed draft before idle reclaim.
+      writeRequest(f.desktopInput, {
+        id: 10,
+        method: "codexhost/thread/model/select",
+        params: { threadId, model: { id: "fake-model-v1.secondary" } },
+      });
+      expect(await f.collector.waitFor((message) => message.id === 10)).not.toHaveProperty("error");
+      writeRequest(f.desktopInput, {
+        id: 11,
+        method: "codexhost/thread/thinking/select",
+        params: { threadId, thinkingOptionId: "low" },
+      });
+      expect(await f.collector.waitFor((message) => message.id === 11)).not.toHaveProperty("error");
+      writeRequest(f.desktopInput, {
+        id: 12,
+        method: "codexhost/thread/permission-mode/select",
+        params: { threadId, permissionModeId: "plan" },
+      });
+      expect(await f.collector.waitFor((message) => message.id === 12)).not.toHaveProperty("error");
+
+      // Advance past the 2-minute unsubmitted prewarm idle timeout: closes process & deletes DB row.
+      await vi.advanceTimersByTimeAsync(2 * 60_000 + 1_000);
+      await vi.waitFor(() => expect(initialClose).toHaveBeenCalledTimes(1));
+      await vi.waitFor(async () =>
+        expect(await f.mappingStore.getThread(hostThreadIdSchema.parse(threadId))).toBeNull(),
+      );
+      expect(openSpy).toHaveBeenCalledTimes(1);
+
+      // Read-only inspection and thread/read still recognize the suspended draft with its selections
+      // without spawning a subprocess.
+      writeRequest(f.desktopInput, {
+        id: 13,
+        method: "codexhost/thread/inspect",
+        params: { threadId },
+      });
+      expect(await f.collector.waitFor((message) => message.id === 13)).toMatchObject({
+        result: {
+          owner: "external",
+          harnessId: "pi",
+          effectiveModel: { id: "fake-model-v1.secondary" },
+          effectiveThinkingOptionId: "low",
+          effectivePermissionModeId: "plan",
+        },
+      });
+      writeRequest(f.desktopInput, {
+        id: 14,
+        method: "thread/read",
+        params: { threadId, includeTurns: true },
+      });
+      expect(await f.collector.waitFor((message) => message.id === 14)).toMatchObject({
+        result: { thread: { id: threadId, turns: [] } },
+      });
+      expect(openSpy).toHaveBeenCalledTimes(1);
+
+      // Submitting the first Turn on the client-held reclaimed ID transparently rebuilds the Session
+      // under the same Thread ID with all 3 preserved selections and succeeds.
+      const turnId = await startPiTurn(f, threadId, 20);
+      expect(openSpy).toHaveBeenCalledTimes(2);
+      expect(openSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          kind: "create",
+          model: { id: "fake-model-v1.secondary" },
+          thinkingOptionId: "low",
+          permissionModeId: "plan",
+        }),
+      );
+      const rebuiltSession = customAdapter.sessions[1];
+      expect(rebuiltSession).toBeDefined();
+      expect(startedThreads(f, threadId)).toHaveLength(1);
+      rebuiltSession!.succeedTurn();
+      await f.collector.waitFor(
+        (message) =>
+          message.method === "turn/completed" &&
+          (message.params as JsonObject).threadId === threadId,
+      );
+      expect(await f.mappingStore.getThread(hostThreadIdSchema.parse(threadId))).toMatchObject({
+        state: "ready",
+        turnMappings: [{ hostTurnId: turnId }],
+      });
+      expect(await list(f, 21)).toEqual([threadId]);
+    } finally {
+      vi.useRealTimers();
       await stopFixture(f);
     }
   });

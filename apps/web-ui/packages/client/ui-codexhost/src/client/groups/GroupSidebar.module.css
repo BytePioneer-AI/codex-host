@@ -358,6 +358,77 @@
 :global(body[data-ds-dark-theme]) .remoteHostBadge[data-color="green"] {
   --ch-peer-dot-color: #5fd0a8;
 }
+:global(body[data-ds-dark-theme]) .remoteHostBadge[data-color="slate"] {
+  --ch-peer-dot-color: #94a3b8;
+}
+
+.mixedHostBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+.mixedHostDot {
+  --ch-peer-dot-color: #3b76cc;
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--ch-peer-dot-color);
+}
+
+.mixedHostDot[data-color="blue"] {
+  --ch-peer-dot-color: #3b76cc;
+}
+.mixedHostDot[data-color="purple"] {
+  --ch-peer-dot-color: #7460cc;
+}
+.mixedHostDot[data-color="cyan"] {
+  --ch-peer-dot-color: #0e8fa8;
+}
+.mixedHostDot[data-color="green"] {
+  --ch-peer-dot-color: #2f8c70;
+}
+.mixedHostDot[data-color="amber"] {
+  --ch-peer-dot-color: #c27803;
+}
+.mixedHostDot[data-color="rose"] {
+  --ch-peer-dot-color: #c94a6a;
+}
+.mixedHostDot[data-color="slate"] {
+  --ch-peer-dot-color: #64748b;
+}
+
+:global(body[data-ds-dark-theme]) .mixedHostDot[data-color="blue"] {
+  --ch-peer-dot-color: #7bb0f8;
+}
+:global(body[data-ds-dark-theme]) .mixedHostDot[data-color="purple"] {
+  --ch-peer-dot-color: #a899f2;
+}
+:global(body[data-ds-dark-theme]) .mixedHostDot[data-color="cyan"] {
+  --ch-peer-dot-color: #4dd0e1;
+}
+:global(body[data-ds-dark-theme]) .mixedHostDot[data-color="green"] {
+  --ch-peer-dot-color: #5fd0a8;
+}
+:global(body[data-ds-dark-theme]) .mixedHostDot[data-color="amber"] {
+  --ch-peer-dot-color: #e8b55d;
+}
+:global(body[data-ds-dark-theme]) .mixedHostDot[data-color="rose"] {
+  --ch-peer-dot-color: #ee829d;
+}
+:global(body[data-ds-dark-theme]) .mixedHostDot[data-color="slate"] {
+  --ch-peer-dot-color: #94a3b8;
+}
 :global(body[data-ds-dark-theme]) .remoteHostBadge[data-color="amber"] {
   --ch-peer-dot-color: #e8b55d;
 }

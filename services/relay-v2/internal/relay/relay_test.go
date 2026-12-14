@@ -1175,14 +1175,20 @@ func TestStandbyPoolInstantPairingReplenishAndFallback(t *testing.T) {
 	}
 	_ = resp.Body.Close()
 	hasStandbyFeature := false
+	hasCompactLinkFeature := false
 	for _, f := range info.Features {
 		if f == "standby-pool" {
 			hasStandbyFeature = true
-			break
+		}
+		if f == "compact-link" {
+			hasCompactLinkFeature = true
 		}
 	}
 	if !hasStandbyFeature {
 		t.Fatalf("expected standby-pool in /v2/info features, got %v", info.Features)
+	}
+	if !hasCompactLinkFeature {
+		t.Fatalf("expected compact-link in /v2/info features, got %v", info.Features)
 	}
 
 	id := newTestHostIdentity(t)

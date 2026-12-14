@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   desktopThreadRoutePath,
+  openCodexDraft,
   openCodexSchedules,
   openCodexThread,
 } from "../src/codex-schedule-navigation.js";
@@ -93,6 +94,8 @@ describe("Codex Desktop native route navigation", () => {
     expect(legacy.dispatched).toEqual([
       { type: "navigate-to-route", path: "/local/legacy-thread" },
     ]);
+    await openCodexDraft(new AbortController().signal, legacy.ownerWindow);
+    expect(legacy.dispatched.at(-1)).toEqual({ type: "navigate-to-route", path: "/" });
 
     const nullProtoHandlers = Object.assign(Object.create(null) as Record<string, unknown>, {
       "navigate-to-route": new Set([() => {}]),

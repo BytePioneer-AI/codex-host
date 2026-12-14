@@ -1,8 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostCommandExecutionItem, HostFileChangeItem } from "@codexhost/harness-adapter";
 import { hostItemIdSchema, hostTurnIdSchema, type JsonObject } from "@codexhost/shared-contracts";
 
-import { CodexTurnProjector } from "../src/index.js";
+import { CodexTurnProjector, DETACHED_ITEM_IDLE_TTL_MS } from "../src/index.js";
 
 const turnId = hostTurnIdSchema.parse("turn-1");
 const command: HostCommandExecutionItem = {
@@ -335,5 +335,42 @@ describe("Codex UI projector detached command Items", () => {
         update: { type: "output.append", text: "x" },
       }),
     ).toThrow("Host output follows the Turn terminal event");
+  });
+
+  it("expires hasOpenDetachedCommands after idle TTL and refreshes on incremental updates", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1_700_000_000_000);
+      const projector = startedProjector();
+      projector.project({ type: "item.detached", turnId, itemId: command.itemId });
+      projector.project({ type: "turn.completed", turnId, outcome: { status: "succeeded" } });
+      expect(projector.hasOpenDetachedCommands).toBe(true);
+
+      vi.advanceTimersByTime(DETACHED_ITEM_IDLE_TTL_MS - 60_000);
+      expect(projector.hasOpenDetachedCommands).toBe(true);
+
+      // Incremental output refreshes the detached idle clock.
+      projector.project({
+        type: "item.updated",
+        turnId,
+        itemId: command.itemId,
+        update: { type: "output.append", text: "heartbeat\n" },
+      });
+      vi.advanceTimersByTime(DETACHED_ITEM_IDLE_TTL_MS - 60_000);
+      expect(projector.hasOpenDetachedCommands).toBe(true);
+
+      // Silence past TTL stops blocking idle release, while still accepting a late completion.
+      vi.advanceTimersByTime(60_000);
+      expect(projector.hasOpenDetachedCommands).toBe(false);
+      expect(() =>
+        projector.project({
+          type: "item.completed",
+          turnId,
+          snapshot: { item: command, outcome: { status: "succeeded" } },
+        }),
+      ).not.toThrow();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

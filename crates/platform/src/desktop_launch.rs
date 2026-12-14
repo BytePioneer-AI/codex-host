@@ -688,22 +688,8 @@ fn cleanup_failed_desktop_launch(
     observed_members: &[ProcessSnapshot],
 ) -> Result<(), PlatformError> {
     signal_processes_exact(observed_members, nix::sys::signal::Signal::SIGKILL)?;
-    let _ = launch_process.wait();
+    launch_process.wait()?;
     Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn cleanup_failed_desktop_launch_preserving_conflict(
-    launch_process: &mut Child,
-    observed_members: &[ProcessSnapshot],
-    conflict: PlatformError,
-) -> PlatformError {
-    match cleanup_failed_desktop_launch(launch_process, observed_members) {
-        Ok(()) => conflict,
-        Err(cleanup_error) => PlatformError::Invalid(format!(
-            "{conflict}; additionally failed to clean up this launch: {cleanup_error}"
-        )),
-    }
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -718,16 +704,25 @@ fn rollback_desktop_launch(
     tree: &mut ObservedProcessTree,
     conflict: PlatformError,
 ) -> PlatformError {
-    let observation = match tree.observe() {
-        Ok(confirmed) => {
-            return cleanup_failed_desktop_launch_preserving_conflict(
-                launch_process,
-                &confirmed,
-                conflict,
-            );
-        }
-        Err(error) => error,
-    };
+    // The exact cleanup pass can itself fail before sending any signal.
+    // Do not let either failure bypass the direct child's reap.
+    let rollback = tree
+        .observe()
+        .and_then(|confirmed| cleanup_failed_desktop_launch(launch_process, &confirmed));
+    match rollback {
+        Ok(()) => conflict,
+        Err(error) => finish_incomplete_desktop_rollback(launch_process, tree, conflict, error),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn finish_incomplete_desktop_rollback(
+    launch_process: &mut Child,
+    tree: &mut ObservedProcessTree,
+    conflict: PlatformError,
+    failure: PlatformError,
+) -> PlatformError {
+    let helpers = tree.rollback_launch_helpers();
     // An unreaped direct child cannot have its PID reused. Keep the handle
     // until the kernel confirms exit, even when the tree cannot be classified.
     let cleanup = launch_process.try_wait().and_then(|status| match status {
@@ -736,12 +731,15 @@ fn rollback_desktop_launch(
             .kill()
             .and_then(|()| launch_process.wait().map(drop)),
     });
-    let detail = match cleanup {
-        Ok(()) => "only the launcher was reaped".to_owned(),
+    let mut detail = match cleanup {
+        Ok(()) => "launcher reaped".to_owned(),
         Err(error) => format!("launcher cleanup failed: {error}"),
     };
+    if let Err(error) = helpers {
+        detail.push_str(&format!("; helper cleanup: {error}"));
+    }
     PlatformError::Invalid(format!(
-        "{conflict}; incomplete Desktop rollback ({detail}): {observation}"
+        "{conflict}; incomplete Desktop rollback ({detail}): {failure}"
     ))
 }
 
@@ -1669,7 +1667,7 @@ mod tests {
                 std::thread::park_timeout(Duration::from_secs(20));
                 drop((helper, pending, service)); // Outer subreaper reaps them.
             }
-            Ok("observer") => {
+            Ok(role @ ("observer" | "rejected-frame")) => {
                 nix::sys::prctl::set_child_subreaper(true).unwrap();
                 let fixture = temporary_directory("codexhost-rollback-executable");
                 let image = fixture.join("ChatGPT");
@@ -1693,32 +1691,88 @@ mod tests {
                     }
                 }
                 let _reap = ReapFixture;
-                super::super::process::take_proc_enumerations();
-                STARTUP_POLLS.with(|count| count.set(0));
-                super::ROLLBACK_FIXTURE_READY
-                    .with_borrow_mut(|ready| *ready = Some(pid_file.clone()));
-                let failure = launch_desktop_session(
-                    &installation,
-                    Path::new("/bin/true"),
-                    DesktopLaunchMode::DirectExecutable,
-                    &["--exact".into(), TEST.into(), "--nocapture".into()],
-                    &[
-                        (ROLE.into(), "launcher".into()),
-                        (PID_FILE.into(), pid_file.clone().into_os_string()),
-                    ],
-                    Duration::from_secs(15),
-                );
-                super::ROLLBACK_FIXTURE_READY.with_borrow_mut(|ready| *ready = None);
-                let polls = STARTUP_POLLS.with(|count| count.replace(0));
-                let enumerations = super::super::process::take_proc_enumerations();
-                let error = failure.err().expect("expected Desktop launch to time out");
-                assert!(
-                    matches!(&error, PlatformError::NotFound(message) if message.contains("before timeout")),
-                    "{error}"
-                );
-                assert!(polls > 1);
-                // One preflight, each startup poll, one rollback scan, and exact cleanup.
-                assert_eq!(enumerations, polls + 3);
+                if role == "rejected-frame" {
+                    // First confirm the real helpers. Only then let an unrelated
+                    // sibling join the launch group, invalidating the final frame.
+                    let desktop_id = format!("rollback-{}", std::process::id());
+                    let mut launcher = command("launcher")
+                        .process_group(0)
+                        .env(PID_FILE, &pid_file)
+                        .env(crate::CODEX_DESKTOP_MANAGED_ENV, &desktop_id)
+                        .env_remove(crate::CODEX_SERVICE_OWNER_ENV)
+                        .spawn()
+                        .unwrap();
+                    let deadline = Instant::now() + Duration::from_secs(15);
+                    while !pid_file.exists() {
+                        assert!(
+                            Instant::now() < deadline && launcher.try_wait().unwrap().is_none()
+                        );
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    let root = process_snapshot(launcher.id()).unwrap();
+                    let mut tree = ObservedProcessTree::new_following_root_exec(root);
+                    tree.set_desktop_instance_id(desktop_id);
+                    let owned = tree.observe().unwrap();
+                    let helper: u32 = fs::read_to_string(&pid_file)
+                        .unwrap()
+                        .split_whitespace()
+                        .next()
+                        .unwrap()
+                        .parse()
+                        .unwrap();
+                    assert!(owned.iter().any(|p| p.id == helper));
+                    let mut unrelated = Command::new("/bin/cat")
+                        .process_group(launcher.id().try_into().unwrap())
+                        .stdin(Stdio::piped())
+                        .env_remove(crate::CODEX_DESKTOP_MANAGED_ENV)
+                        .env_remove(crate::CODEX_SERVICE_OWNER_ENV)
+                        .spawn()
+                        .unwrap();
+                    super::super::process::take_proc_enumerations();
+                    let error = super::rollback_desktop_launch(
+                        &mut launcher,
+                        &mut tree,
+                        PlatformError::Invalid("launch conflict".into()),
+                    )
+                    .to_string();
+                    assert!(
+                        error.contains("launch conflict; incomplete Desktop rollback"),
+                        "{error}"
+                    );
+                    assert!(
+                        error.contains(&format!("unattributed PID {}", unrelated.id())),
+                        "{error}"
+                    );
+                    assert_eq!(super::super::process::take_proc_enumerations(), 1);
+                    assert!(unrelated.wait().unwrap().success());
+                } else {
+                    super::super::process::take_proc_enumerations();
+                    STARTUP_POLLS.with(|count| count.set(0));
+                    super::ROLLBACK_FIXTURE_READY
+                        .with_borrow_mut(|ready| *ready = Some(pid_file.clone()));
+                    let failure = launch_desktop_session(
+                        &installation,
+                        Path::new("/bin/true"),
+                        DesktopLaunchMode::DirectExecutable,
+                        &["--exact".into(), TEST.into(), "--nocapture".into()],
+                        &[
+                            (ROLE.into(), "launcher".into()),
+                            (PID_FILE.into(), pid_file.clone().into_os_string()),
+                        ],
+                        Duration::from_secs(15),
+                    );
+                    super::ROLLBACK_FIXTURE_READY.with_borrow_mut(|ready| *ready = None);
+                    let polls = STARTUP_POLLS.with(|count| count.replace(0));
+                    let enumerations = super::super::process::take_proc_enumerations();
+                    let error = failure.err().expect("expected Desktop launch to time out");
+                    assert!(
+                        matches!(&error, PlatformError::NotFound(message) if message.contains("before timeout")),
+                        "{error}"
+                    );
+                    assert!(polls > 1);
+                    // One preflight, each startup poll, one rollback scan, and exact cleanup.
+                    assert_eq!(enumerations, polls + 3);
+                }
                 let pids: Vec<u32> = fs::read_to_string(&pid_file)
                     .unwrap()
                     .split_whitespace()
@@ -1756,10 +1810,14 @@ mod tests {
                 fs::remove_dir_all(fixture).unwrap();
                 outcome.unwrap();
             }
-            _ => crate::linux_process_observation::tests::run_with_writable_home(
-                "codexhost-startup-rollback-XXXXXX",
-                |home| command("observer").env("HOME", home).output().unwrap(),
-            ),
+            _ => {
+                for role in ["observer", "rejected-frame"] {
+                    crate::linux_process_observation::tests::run_with_writable_home(
+                        "codexhost-startup-rollback-XXXXXX",
+                        |home| command(role).env("HOME", home).output().unwrap(),
+                    );
+                }
+            }
         }
     }
 
@@ -2118,19 +2176,38 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn cleanup_failure_does_not_hide_an_unmanaged_desktop_conflict() {
-        let launcher = snapshot(10, 1, 10, "/usr/lib/chatgpt/codex-launcher", 100);
-        let result = super::cleanup_failed_desktop_launch_preserving_conflict(
-            &mut Command::new("/bin/true")
+        use nix::errno::Errno;
+        use nix::sys::wait::{WaitPidFlag, waitpid};
+        use nix::unistd::Pid;
+        let worker = || {
+            Command::new("/bin/cat")
+                .stdin(Stdio::piped())
                 .spawn()
-                .expect("spawn cleanup fixture"),
-            std::slice::from_ref(&launcher),
+                .unwrap()
+        };
+        let mut launcher = worker();
+        let mut unrelated = worker();
+        let root = process_snapshot(launcher.id()).unwrap();
+        let mut tree = ObservedProcessTree::new(root.clone());
+        let mut stale = process_snapshot(unrelated.id()).unwrap();
+        stale.started_at_micros += 1;
+        let failure =
+            super::cleanup_failed_desktop_launch(&mut launcher, &[root, stale]).unwrap_err();
+        let result = super::finish_incomplete_desktop_rollback(
+            &mut launcher,
+            &mut tree,
             PlatformError::UnmanagedDesktopConflict,
+            failure,
+        )
+        .to_string();
+        assert!(unrelated.wait().unwrap().success());
+        assert!(result.contains("outside codexhost"), "{result}");
+        assert!(result.contains("was reused before cleanup"), "{result}");
+        let status = waitpid(
+            Pid::from_raw(launcher.id().try_into().unwrap()),
+            Some(WaitPidFlag::WNOHANG),
         );
-        assert!(match result {
-            PlatformError::UnmanagedDesktopConflict => true,
-            PlatformError::Invalid(message) => message.contains("outside codexhost"),
-            _ => false,
-        });
+        assert_eq!(status, Err(Errno::ECHILD));
     }
 
     #[cfg(target_os = "linux")]

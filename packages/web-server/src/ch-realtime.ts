@@ -37,6 +37,16 @@ export function isInteractionChange(method: string): boolean {
   );
 }
 
+export function isThreadStatusChange(method: string): boolean {
+  return (
+    method === "turn/start" ||
+    method === "turn/started" ||
+    method === "turn/completed" ||
+    method === "turn/interrupt" ||
+    method === "thread/status/changed"
+  );
+}
+
 function isUrgentThreadChange(method: string): boolean {
   return (
     method === "turn/started" ||
@@ -77,6 +87,7 @@ export class ChRealtime {
       thread: (id: string, trigger?: ChRealtimeThreadTrigger) => Promise<unknown>;
       delta?: (event: ChRealtimeItemDelta) => boolean;
       interaction?: (id: string) => void | Promise<unknown>;
+      status?: (id: string) => void | Promise<unknown>;
       usage: (id: string) => void;
       catalog: (reason: "hello" | "changed", requireSections: boolean) => Promise<void>;
       catalogInvalidated?: () => void;
@@ -274,6 +285,10 @@ export class ChRealtime {
             this.callbacks.error(event.threadId, error);
           },
         );
+      } else if (this.online && isThreadStatusChange(event.method)) {
+        void Promise.resolve(this.callbacks.status?.(event.threadId)).catch((error: unknown) => {
+          this.callbacks.error(event.threadId, error);
+        });
       }
       if (
         event.method.startsWith("thread/") ||

@@ -546,7 +546,10 @@ export async function syncPeerMesh(
           : (introduced.manifest?.nodeId ?? introduced.record.nodeId);
       const color = introduced === "local" ? undefined : introduced.record.color;
       let shareRelayV2 = share.relayV2;
-      if (shareRelayV2 === undefined && share.origin.includes("#v=2&")) {
+      if (
+        shareRelayV2 === undefined &&
+        (share.origin.includes("#v=2&") || share.origin.includes("#2."))
+      ) {
         try {
           const parsed = parseRelayV2PeerLink(share.origin);
           if (parsed !== undefined) {

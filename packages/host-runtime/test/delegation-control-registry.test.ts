@@ -291,7 +291,7 @@ describe("DelegationControlRegistry", () => {
   it("watches a Thread in one session and notifies a Thread in another", async () => {
     vi.useFakeTimers();
     try {
-      const registry = new DelegationControlRegistry();
+      const registry = new DelegationControlRegistry({ watchOptions: { pollIntervalMs: 2_000 } });
       const watched = registration("child");
       const subscriber = registration("parent");
       registry.register(watched);
@@ -356,7 +356,11 @@ describe("DelegationControlRegistry cancel watches", () => {
       }),
     };
     const clientEvents = { append: vi.fn(async () => undefined) };
-    const registry = new DelegationControlRegistry({ watchStore: store, clientEvents });
+    const registry = new DelegationControlRegistry({
+      watchStore: store,
+      clientEvents,
+      watchOptions: { pollIntervalMs: 2_000 },
+    });
     registries.push(registry);
     const child = registration("child");
     const parent = registration("parent");
@@ -561,7 +565,10 @@ describe("DelegationControlRegistry cancel watches", () => {
       record.outcome = "completed";
       record.deliveryDeadline = Date.now() + 60_000;
     }
-    const restored = new DelegationControlRegistry({ watchStore: store });
+    const restored = new DelegationControlRegistry({
+      watchStore: store,
+      watchOptions: { pollIntervalMs: 2_000 },
+    });
     registries.push(restored);
     restored.register(child);
     restored.register(parent);

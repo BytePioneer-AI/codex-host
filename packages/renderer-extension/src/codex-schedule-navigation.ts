@@ -33,21 +33,55 @@ export function desktopThreadRoutePath(
   return `/local/${encodeURIComponent(threadId)}`;
 }
 
-/** Opens a local Thread through the same native route as the Desktop sidebar. */
-export async function openCodexThread(
-  threadId: string,
+async function navigateToCodexRoute(
+  path: string,
   signal: AbortSignal,
-  ownerWindow: Window = window,
-  options?: { attachedToThreadId?: string | null },
+  ownerWindow: Window,
 ): Promise<void> {
   signal.throwIfAborted();
   const bus = await loadCodexNativeServices(ownerWindow, isNavigationBus);
   signal.throwIfAborted();
   if (!bus) throw new Error("Codex navigation is unavailable");
-  bus.dispatchHostMessage({
-    type: "navigate-to-route",
-    path: desktopThreadRoutePath(threadId, options?.attachedToThreadId),
-  });
+  bus.dispatchHostMessage({ type: "navigate-to-route", path });
+}
+
+/** Opens a local Thread through the same native route as the Desktop sidebar. */
+export function openCodexThread(
+  threadId: string,
+  signal: AbortSignal,
+  ownerWindow: Window = window,
+  options?: { attachedToThreadId?: string | null },
+): Promise<void> {
+  return navigateToCodexRoute(
+    desktopThreadRoutePath(threadId, options?.attachedToThreadId),
+    signal,
+    ownerWindow,
+  );
+}
+
+export function openCodexDraft(signal: AbortSignal, ownerWindow: Window): Promise<void> {
+  return navigateToCodexRoute("/", signal, ownerWindow);
+}
+
+export function codexPagePath(element: Element): string | undefined {
+  const fiberKey = Object.keys(element).find((key) => key.startsWith("__reactFiber$"));
+  if (!fiberKey) return undefined;
+  for (const ancestor of committedReactAncestors(Reflect.get(element, fiberKey))) {
+    const value = (
+      ancestor.memoizedProps as {
+        value?: { navigationType?: unknown; location?: { pathname?: unknown } };
+      } | null
+    )?.value;
+    if (
+      (value?.navigationType === "POP" ||
+        value?.navigationType === "PUSH" ||
+        value?.navigationType === "REPLACE") &&
+      typeof value.location?.pathname === "string"
+    ) {
+      return value.location.pathname;
+    }
+  }
+  return undefined;
 }
 
 function hasArrived(ownerWindow: Window): boolean {
@@ -58,24 +92,7 @@ function hasArrived(ownerWindow: Window): boolean {
   if (pages.length > 0) {
     const page = pages[0];
     if (pages.length !== 1 || !page) return false;
-    const fiberKey = Object.keys(page).find((key) => key.startsWith("__reactFiber$"));
-    if (!fiberKey) return false;
-    for (const ancestor of committedReactAncestors(Reflect.get(page, fiberKey))) {
-      const props = ancestor.memoizedProps as {
-        value?: { navigationType?: unknown; location?: { pathname?: unknown } };
-      } | null;
-      const value = props?.value;
-      if (
-        value?.navigationType === "POP" ||
-        value?.navigationType === "PUSH" ||
-        value?.navigationType === "REPLACE"
-      ) {
-        return (
-          typeof value.location?.pathname === "string" && paths.includes(value.location.pathname)
-        );
-      }
-    }
-    return false;
+    return paths.includes(codexPagePath(page) ?? "");
   }
   return paths.includes(ownerWindow.location.pathname);
 }

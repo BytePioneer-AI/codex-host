@@ -618,6 +618,132 @@ fn differential_frames(
 }
 
 #[cfg(target_os = "linux")]
+fn rollback_scan(tree: &ObservedProcessTree, frame: &[ProcessSnapshot]) -> linux::ProcessScan {
+    let mut scan = fixture_scan(tree, frame, frame, |p, ()| {
+        let current = frame.iter().find(|x| x.id == p.id).unwrap();
+        Ok(ProcessImage::Live(current.executable.clone()))
+    })
+    .unwrap();
+    for p in frame {
+        scan.set_ownership_markers(p.id, Some("desktop"), None);
+    }
+    scan
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn rollback_requires_unchanged_instances_and_live_desktop_lineage() {
+    let root = snapshot(10, 1, 10, 100);
+    let helper = snapshot(11, 10, 11, 101);
+    let child = snapshot(12, 11, 11, 102);
+    let frame = [root.clone(), helper.clone(), child.clone()];
+    let mut tree = ObservedProcessTree::new(root.clone());
+    tree.set_desktop_instance_id("desktop".into());
+    tree.observe_linux_scan(rollback_scan(&tree, &frame))
+        .unwrap();
+    let mut scan = rollback_scan(&tree, &frame);
+    assert_eq!(
+        tree.rollback_candidates(&mut scan),
+        [helper.clone(), child.clone()]
+    );
+    for changed in [
+        ProcessSnapshot {
+            started_at_micros: 102,
+            ..helper.clone()
+        },
+        ProcessSnapshot {
+            executable: "/other".into(),
+            ..helper.clone()
+        },
+        ProcessSnapshot {
+            process_group_id: 10,
+            ..helper.clone()
+        },
+        ProcessSnapshot {
+            parent_id: 1,
+            ..helper.clone()
+        },
+    ] {
+        let mut scan = rollback_scan(&tree, &[root.clone(), changed, child.clone()]);
+        assert!(tree.rollback_candidates(&mut scan).is_empty());
+    }
+    for pid in [root.id, helper.id] {
+        tree.known_instances.get_mut(&pid).unwrap().inode ^= 1;
+        let mut scan = rollback_scan(&tree, &frame);
+        assert!(tree.rollback_candidates(&mut scan).is_empty());
+        tree.known_instances.get_mut(&pid).unwrap().inode ^= 1;
+    }
+    let mut scan = rollback_scan(&tree, &frame);
+    scan.set_ownership_markers(helper.id, Some("desktop"), Some("unbound"));
+    assert!(tree.rollback_candidates(&mut scan).is_empty());
+    let mut scan = rollback_scan(&tree, &frame);
+    scan.set_unknown_schema_fixture("/fixture/future.json".into(), 99);
+    assert!(tree.rollback_candidates(&mut scan).is_empty());
+    let mut scan = rollback_scan(&tree, &frame);
+    scan.evidence.v1_ambiguity_present = true;
+    assert!(tree.rollback_candidates(&mut scan).is_empty());
+    assert!(
+        tree.rollback_candidates(&mut rollback_scan(&tree, &frame))
+            .is_empty()
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn rollback_keeps_transfers_and_pending_ownership_from_a_rejected_frame() {
+    use crate::independent_service::{ProcessInstance, RecordState, ServiceRecord};
+    let root = snapshot(10, 1, 10, 100);
+    let service = snapshot(11, 10, 11, 101);
+    let pending = snapshot(12, 10, 10, 102);
+    let helper = snapshot(13, 10, 10, 103);
+    let frame = [
+        root.clone(),
+        service.clone(),
+        pending.clone(),
+        helper.clone(),
+        snapshot(15, 10, 10, 105),
+    ];
+    let mut tree = ObservedProcessTree::new(root);
+    tree.set_desktop_instance_id("desktop".into());
+    let owned = tree
+        .observe_linux_scan(rollback_scan(&tree, &frame))
+        .unwrap();
+    assert!(owned.contains(&service) && owned.contains(&pending) && owned.contains(&helper));
+    // A same-PID exec in the rejected frame must not become a fresh proof.
+    let mut retry_frame = frame.clone();
+    retry_frame[4].executable = "/other".into();
+    let mut rejected = retry_frame.to_vec();
+    rejected.push(snapshot(14, 1, 10, 104));
+    let mut scan = rollback_scan(&tree, &rejected);
+    scan.set_ownership_markers(14, None, None);
+    scan.set_ownership_markers(pending.id, None, Some("unbound"));
+    scan.set_ownership_markers(service.id, None, None);
+    scan.evidence.registrations.push(ServiceRecord {
+        schema_version: 2,
+        service_instance_id: "service".into(),
+        generation: 1,
+        supervisor: ProcessInstance {
+            pid: service.id,
+            start_time: service.started_at_micros,
+            stat_inode: fixture_inode(&service),
+        },
+        supervisor_sid: service.id,
+        supervisor_pgid: service.id,
+        children: Vec::new(),
+        state: RecordState::Prepared,
+        extensions: None,
+        is_legacy_v1: false,
+        leader_verified: true,
+    });
+    let error = tree.observe_linux_scan(scan).unwrap_err();
+    assert!(error.to_string().contains("unattributed PID 14"), "{error}");
+    assert!(tree.test_is_transferred(service.id));
+    assert!(tree.last_pending.iter().any(|p| p.pid == pending.id));
+    let mut retry = rollback_scan(&tree, &retry_frame);
+    assert_eq!(tree.rollback_candidates(&mut retry), [helper]);
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn pending_parent_cannot_relay_desktop_ownership_to_its_group_member() {
     let root = snapshot(10, 1, 10, 100);

@@ -363,8 +363,45 @@
     return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
   }
 
+  var beamRafId = null;
+
+  function isPageHidden() {
+    return (
+      Boolean(document.hidden) ||
+      Boolean(window.__codexhostWindowHidden) ||
+      Boolean(
+        document.documentElement &&
+        document.documentElement.hasAttribute("data-codexhost-window-hidden"),
+      )
+    );
+  }
+
+  function stopBeamLoop() {
+    if (beamRafId !== null) {
+      window.cancelAnimationFrame(beamRafId);
+      beamRafId = null;
+    }
+  }
+
+  function startBeamLoop() {
+    if (beamRafId !== null || prefersReducedMotion() || isPageHidden()) {
+      return;
+    }
+    beamRafId = window.requestAnimationFrame(tickBeams);
+  }
+
+  function syncBeamVisibility() {
+    if (isPageHidden()) {
+      stopBeamLoop();
+    } else {
+      nextAuto = Math.max(nextAuto, performance.now() + 250);
+      startBeamLoop();
+    }
+  }
+
   function tickBeams() {
-    if (prefersReducedMotion()) {
+    beamRafId = null;
+    if (prefersReducedMotion() || isPageHidden()) {
       return;
     }
     var now = performance.now();
@@ -447,7 +484,7 @@
         }
       }
     }
-    window.requestAnimationFrame(tickBeams);
+    startBeamLoop();
   }
 
   function syncHover() {
@@ -901,10 +938,12 @@
   }
 
   window.addEventListener("resize", layoutBeams);
+  document.addEventListener("visibilitychange", syncBeamVisibility);
+  window.addEventListener("codexhost:window-hidden-change", syncBeamVisibility);
 
   render();
   layoutBeams();
-  window.requestAnimationFrame(tickBeams);
+  startBeamLoop();
 
   ui.readShellState({
     codexDesktopInstalled: state.codexDesktopInstalled,

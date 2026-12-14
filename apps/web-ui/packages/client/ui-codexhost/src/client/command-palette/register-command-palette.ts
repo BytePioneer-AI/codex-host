@@ -292,12 +292,32 @@ export function registerCommandPalette(
       readonly hasMore: boolean;
     }> => fetchMessageBodySearch(query, signal);
 
+    let fileReferencesApi:
+      | {
+          readonly list: (
+            sessionId: SessionId,
+            query: string,
+            signal?: AbortSignal,
+          ) => Promise<{ ok: true; value: readonly WorkspaceFileCandidate[] } | { ok: false }>;
+        }
+      | undefined;
+
+    scope.inject(["remote.fileReferences"], (fileScope) => {
+      fileReferencesApi = fileScope.remote.fileReferences;
+      fileScope.effect(
+        () => () => {
+          fileReferencesApi = undefined;
+        },
+        "ui-codexhost: global search workspace file references",
+      );
+    });
+
     const searchWorkspaceFiles = async (
       sessionId: SessionId,
       query: string,
       signal: AbortSignal,
     ): Promise<readonly WorkspaceFileCandidate[]> => {
-      const remoteFiles = scope.remote?.fileReferences;
+      const remoteFiles = fileReferencesApi ?? scope.remote?.fileReferences;
       if (remoteFiles === undefined) return [];
       const result = await remoteFiles.list(sessionId, query, signal);
       if (!result.ok) return [];

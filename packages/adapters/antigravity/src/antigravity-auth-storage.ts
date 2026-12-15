@@ -7,6 +7,7 @@ import path from "node:path";
 import type { AuthSlotStore } from "@codexhost/harness-adapter";
 
 import { antigravityHome } from "./usage-statistics.js";
+import { windowsKeyringScript } from "./windows-keyring.js";
 
 export const ANTIGRAVITY_KEYRING_SERVICE = "gemini";
 export const ANTIGRAVITY_KEYRING_ACCOUNT = "antigravity";
@@ -511,10 +512,43 @@ export class AntigravityAuthStorage {
     return !(await this.#isWsl());
   }
 
-  async #readMacKeychain(
+  async #windowsKeyring(
+    action: "read" | "write" | "delete",
+    service: string,
+    account: string,
+    payload?: AntigravityOAuthTokenPayload,
+  ): Promise<AntigravityOAuthTokenPayload | null> {
+    const root = process.env.SystemRoot;
+    if (!root || !path.win32.isAbsolute(root)) {
+      throw new AntigravityKeyringError("Windows SystemRoot is unavailable");
+    }
+    const data = payload ? Buffer.from(JSON.stringify(payload), "utf8") : undefined;
+    if (data && data.length > 2560) {
+      throw new AntigravityKeyringError(
+        "Antigravity credential exceeds the Windows 2560-byte limit",
+      );
+    }
+    const output = await this.#runCommand(
+      path.win32.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+      ["-NoProfile", "-NonInteractive", "-Command", windowsKeyringScript],
+      { stdin: `${action}\n${service}\n${account}\n${data?.toString("base64") ?? ""}\n` },
+    );
+    if (output.exitCode === 1168 && action !== "write") return null; // ERROR_NOT_FOUND
+    if (output.exitCode !== 0) {
+      throw new AntigravityKeyringError(
+        `Windows Credential Manager ${action} failed (code ${output.exitCode})`,
+        output.exitCode,
+      );
+    }
+    if (action !== "read") return null;
+    return decodeAntigravityKeyringPayload(Buffer.from(output.stdout, "base64").toString("utf8"));
+  }
+
+  async #readKeychain(
     service: string,
     account: string,
   ): Promise<AntigravityOAuthTokenPayload | null> {
+    if (this.#platform === "win32") return this.#windowsKeyring("read", service, account);
     const output = await this.#runCommand("/usr/bin/security", [
       "find-generic-password",
       "-s",
@@ -536,11 +570,15 @@ export class AntigravityAuthStorage {
     return decodeAntigravityKeyringPayload(output.stdout);
   }
 
-  async #writeMacKeychain(
+  async #writeKeychain(
     service: string,
     account: string,
     payload: AntigravityOAuthTokenPayload,
   ): Promise<void> {
+    if (this.#platform === "win32") {
+      await this.#windowsKeyring("write", service, account, payload);
+      return;
+    }
     const encoded = encodeGoKeyringBase64(payload);
     const stdin = buildAntigravitySecurityUpsertCommand(service, account, encoded);
     const output = await this.#runCommand("/usr/bin/security", ["-i"], { stdin });
@@ -553,7 +591,11 @@ export class AntigravityAuthStorage {
     }
   }
 
-  async #deleteMacKeychain(service: string, account: string): Promise<void> {
+  async #deleteKeychain(service: string, account: string): Promise<void> {
+    if (this.#platform === "win32") {
+      await this.#windowsKeyring("delete", service, account);
+      return;
+    }
     const output = await this.#runCommand("/usr/bin/security", [
       "delete-generic-password",
       "-s",
@@ -602,9 +644,9 @@ export class AntigravityAuthStorage {
   }
 
   async readLiveCredential(): Promise<AntigravityOAuthTokenPayload | null> {
-    if (this.#platform === "darwin") {
+    if (this.#platform === "darwin" || this.#platform === "win32") {
       for (const account of await this.#liveKeyringAccountsToRead()) {
-        const found = await this.#readMacKeychain(ANTIGRAVITY_KEYRING_SERVICE, account);
+        const found = await this.#readKeychain(ANTIGRAVITY_KEYRING_SERVICE, account);
         if (found) return found;
       }
       return null;
@@ -634,7 +676,7 @@ export class AntigravityAuthStorage {
       return this.readIsolatedHomeCredential(this.#homeDirectory);
     }
     throw new AntigravityKeyringError(
-      "Antigravity Windows Credential Manager read/write is unavailable without native Win32 CredWrite bindings; manage login directly with 'agy login'.",
+      `Antigravity credential storage is unsupported on ${this.#platform}`,
     );
   }
 
@@ -644,9 +686,9 @@ export class AntigravityAuthStorage {
       account === ANTIGRAVITY_UNIFIED_KEYRING_ACCOUNT
         ? ANTIGRAVITY_KEYRING_ACCOUNT
         : ANTIGRAVITY_UNIFIED_KEYRING_ACCOUNT;
-    if (this.#platform === "darwin") {
-      await this.#writeMacKeychain(ANTIGRAVITY_KEYRING_SERVICE, account, payload);
-      await this.#deleteMacKeychain(ANTIGRAVITY_KEYRING_SERVICE, staleAccount);
+    if (this.#platform === "darwin" || this.#platform === "win32") {
+      await this.#writeKeychain(ANTIGRAVITY_KEYRING_SERVICE, account, payload);
+      await this.#deleteKeychain(ANTIGRAVITY_KEYRING_SERVICE, staleAccount);
       return;
     }
     if (this.#platform === "linux") {
@@ -698,15 +740,15 @@ export class AntigravityAuthStorage {
       return;
     }
     throw new AntigravityKeyringError(
-      "Antigravity Windows Credential Manager read/write is unavailable without native Win32 CredWrite bindings; manage login directly with 'agy login'.",
+      `Antigravity credential storage is unsupported on ${this.#platform}`,
     );
   }
 
   async deleteLiveCredential(): Promise<void> {
     const accounts = [ANTIGRAVITY_UNIFIED_KEYRING_ACCOUNT, ANTIGRAVITY_KEYRING_ACCOUNT] as const;
-    if (this.#platform === "darwin") {
+    if (this.#platform === "darwin" || this.#platform === "win32") {
       for (const account of accounts) {
-        await this.#deleteMacKeychain(ANTIGRAVITY_KEYRING_SERVICE, account);
+        await this.#deleteKeychain(ANTIGRAVITY_KEYRING_SERVICE, account);
       }
       return;
     }
@@ -733,7 +775,7 @@ export class AntigravityAuthStorage {
       return;
     }
     throw new AntigravityKeyringError(
-      "Antigravity Windows Credential Manager read/write is unavailable without native Win32 CredWrite bindings; manage login directly with 'agy login'.",
+      `Antigravity credential storage is unsupported on ${this.#platform}`,
     );
   }
 
@@ -742,8 +784,8 @@ export class AntigravityAuthStorage {
     slotId: string,
     payload: AntigravityOAuthTokenPayload,
   ): Promise<void> {
-    if (this.#platform === "darwin") {
-      await this.#writeMacKeychain(
+    if (this.#platform === "darwin" || this.#platform === "win32") {
+      await this.#writeKeychain(
         antigravitySlotKeychainService(slotId),
         ANTIGRAVITY_KEYRING_ACCOUNT,
         payload,
@@ -757,8 +799,8 @@ export class AntigravityAuthStorage {
     slotStore: AuthSlotStore,
     slotId: string,
   ): Promise<AntigravityOAuthTokenPayload> {
-    if (this.#platform === "darwin") {
-      const payload = await this.#readMacKeychain(
+    if (this.#platform === "darwin" || this.#platform === "win32") {
+      const payload = await this.#readKeychain(
         antigravitySlotKeychainService(slotId),
         ANTIGRAVITY_KEYRING_ACCOUNT,
       );
@@ -776,25 +818,26 @@ export class AntigravityAuthStorage {
     return raw as AntigravityOAuthTokenPayload;
   }
 
-  async deleteSlotPayload(slotStore: AuthSlotStore, slotId: string): Promise<void> {
-    if (this.#platform === "darwin") {
-      await this.#deleteMacKeychain(
-        antigravitySlotKeychainService(slotId),
-        ANTIGRAVITY_KEYRING_ACCOUNT,
-      ).catch(() => undefined);
+  async #deleteSlotCredential(slotId: string): Promise<void> {
+    const service = antigravitySlotKeychainService(slotId);
+    if (this.#platform === "win32") {
+      await this.#deleteKeychain(service, ANTIGRAVITY_KEYRING_ACCOUNT);
+    } else if (this.#platform === "darwin") {
+      await this.#deleteKeychain(service, ANTIGRAVITY_KEYRING_ACCOUNT).catch(() => undefined);
     }
+  }
+
+  async deleteSlotPayload(slotStore: AuthSlotStore, slotId: string): Promise<void> {
+    await this.#deleteSlotCredential(slotId);
     await slotStore.deleteSlot(slotId);
   }
 
   /**
-   * Removes a slot's stored secret payload (Keychain item on macOS and on-disk slot directory)
+   * Removes a slot's stored secret payload (system credential and on-disk slot directory)
    * without acquiring `slotStore.withLock()`, for callers that already hold the slot lock.
    */
   async deleteSlotPayloadUnlocked(slotStore: AuthSlotStore, slotId: string): Promise<void> {
-    const service = antigravitySlotKeychainService(slotId);
-    if (this.#platform === "darwin") {
-      await this.#deleteMacKeychain(service, ANTIGRAVITY_KEYRING_ACCOUNT).catch(() => undefined);
-    }
+    await this.#deleteSlotCredential(slotId);
     const slotsDir = path.resolve(slotStore.rootDir, "slots");
     const slotDir = path.resolve(slotsDir, slotId);
     if (slotDir.startsWith(`${slotsDir}${path.sep}`)) {

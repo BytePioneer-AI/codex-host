@@ -253,6 +253,7 @@ import {
   type HarnessPluginDescriptor,
   externalThreadForkParamsSchema,
   clientThreadPinParamsSchema,
+  clientThreadPinReorderSchema,
   clientThreadSectionMoveSchema,
   clientThreadTreeReadParamsSchema,
   CLIENT_THREAD_SECTION_MUTATIONS,
@@ -702,6 +703,7 @@ export interface AppServerHostOptions {
    */
   sharedExternalStoreOwner?: {
     isClosed(): boolean;
+    runPinnedList(read: () => Promise<void>): Promise<void>;
     listRuntimeState(threadId: string): ExternalThreadListRuntimeState | null;
     projectSectionPlacements(placements: StoredSectionPlacementV1[]): StoredSectionPlacementV1[];
   };
@@ -2551,8 +2553,16 @@ export class AppServerHost {
         this.#listUnloadedExternalQueue(request, threadId),
       handleExternalQueueRequest: (request, thread) =>
         this.#handleExternalQueueRequest(request, thread),
-      listSectionThreads: (request, frame, query) =>
-        this.#listSectionThreads(request, frame, query),
+      listSectionThreads: (request, frame, query) => {
+        const read = () => this.#listSectionThreads(request, frame, query);
+        if (query.sectionId !== PINNED_THREAD_SECTION_ID) return read();
+        // Codex announces a native move before External anchors have been saved.
+        // A Desktop refresh triggered by that event must read both sides together.
+        return (
+          this.#activeSharedExternalStoreOwner()?.runPinnedList(read) ??
+          this.#runSectionOperation(read)
+        );
+      },
       listThreads: (request, listRequest, origin) =>
         this.#listThreads(request, listRequest, origin),
       runSectionOperation: (run) => this.#runSectionOperation(run),
@@ -3176,6 +3186,7 @@ export class AppServerHost {
     return {
       isClosed: () =>
         this.#closeRequested || this.#desktopInputEnded || Boolean(this.#options.sharedThreads),
+      runPinnedList: (read) => this.#runSectionOperation(read),
       listRuntimeState: (threadId) => this.#listRuntimeState(threadId),
       projectSectionPlacements: (placements) => this.#sectionDefinitions.project(placements),
     };
@@ -4167,7 +4178,8 @@ export class AppServerHost {
           !this.#options.externalOnly &&
           shared.options.delegateCreates &&
           (request.method === "thread/section/move" ||
-            request.method === "codexhost/thread/pins/set");
+            request.method === "codexhost/thread/pins/set" ||
+            request.method === "codexhost/thread/pins/reorder");
         const reply = ownerMove
           ? await shared.routeSectionWrite(request, async (threadId) => {
               return (
@@ -4268,7 +4280,8 @@ export class AppServerHost {
 
     if (
       request.method === "codexhost/thread/pins/list" ||
-      request.method === "codexhost/thread/pins/set"
+      request.method === "codexhost/thread/pins/set" ||
+      request.method === "codexhost/thread/pins/reorder"
     ) {
       this.#dispatchDesktopReply(request, () => this.#handleThreadPins(request));
       return;
@@ -7928,17 +7941,32 @@ export class AppServerHost {
       request.method === "codexhost/thread/pins/set"
         ? clientThreadPinParamsSchema.safeParse(request.params)
         : undefined;
-    if (change && !change.success) {
+    const move =
+      request.method === "codexhost/thread/pins/reorder"
+        ? clientThreadPinReorderSchema.safeParse(request.params)
+        : undefined;
+    if ((change && !change.success) || (move && !move.success)) {
       await this.#writer.json(rpcError(request, -32602, "Invalid Thread pin parameters"));
       return;
     }
     try {
       await this.#waitForPlugins();
-      const threadIds = await this.#runSectionOperation(() =>
-        change?.success
-          ? this.#threadPins.set(change.data.threadId, change.data.pinned)
-          : this.#threadPins.list(),
-      );
+      const threadIds = await this.#runSectionOperation(async () => {
+        if (change?.success) return this.#threadPins.set(change.data.threadId, change.data.pinned);
+        if (!move?.success) return this.#threadPins.list();
+        const { threadId } = move.data;
+        return this.#threadPins.reorder(move.data, async (nativeMoved) => {
+          this.clientEvents.changed(threadId, "codexhost/thread/pins/changed");
+          await this.#publishSectionsChanged();
+          // Native Codex only announces moves that change its own subsequence.
+          if (!nativeMoved) {
+            await this.#writer.json({
+              method: "thread/section/changed",
+              params: { threadId, sectionId: PINNED_THREAD_SECTION_ID },
+            });
+          }
+        });
+      });
       await this.#writer.json(rpcEnvelope(request, { result: { threadIds } }));
       if (change?.success)
         this.clientEvents.changed(change.data.threadId, "codexhost/thread/pins/changed");

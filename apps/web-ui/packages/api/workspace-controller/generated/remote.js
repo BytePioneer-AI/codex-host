@@ -277,6 +277,17 @@ let _deepseek_ai_dsh_api_workspace_controller_workspace_pinSession_result$schema
 const _deepseek_ai_dsh_api_workspace_controller_workspace_pinSession_result$schema = () => (_deepseek_ai_dsh_api_workspace_controller_workspace_pinSession_result$schema$value ??= z.object({
   'pinnedSessionIds': z.array(z.intersection(z.string(), z.unknown())).readonly(),
 }))
+let _deepseek_ai_dsh_api_workspace_controller_workspace_reorderPinnedSession_parameter_0$schema$value
+const _deepseek_ai_dsh_api_workspace_controller_workspace_reorderPinnedSession_parameter_0$schema = () => (_deepseek_ai_dsh_api_workspace_controller_workspace_reorderPinnedSession_parameter_0$schema$value ??= z.object({
+  'sessionId': z.intersection(z.string(), z.unknown()).readonly(),
+  'targetSessionId': z.intersection(z.string(), z.unknown()).readonly(),
+  'position': z.enum(['before', 'after']).readonly(),
+  'expectedSessionIds': z.array(z.intersection(z.string(), z.unknown())).readonly(),
+}))
+let _deepseek_ai_dsh_api_workspace_controller_workspace_reorderPinnedSession_result$schema$value
+const _deepseek_ai_dsh_api_workspace_controller_workspace_reorderPinnedSession_result$schema = () => (_deepseek_ai_dsh_api_workspace_controller_workspace_reorderPinnedSession_result$schema$value ??= z.object({
+  'pinnedSessionIds': z.array(z.intersection(z.string(), z.unknown())).readonly(),
+}))
 let _deepseek_ai_dsh_api_workspace_controller_workspace_rename_parameter_0$schema$value
 const _deepseek_ai_dsh_api_workspace_controller_workspace_rename_parameter_0$schema = () => (_deepseek_ai_dsh_api_workspace_controller_workspace_rename_parameter_0$schema$value ??= z.object({
   'workspaceId': z.intersection(z.string(), z.unknown()).readonly(),
@@ -760,6 +771,30 @@ export const TYPERT_REMOTE = {
         create: _deepseek_ai_dsh_api_workspace_controller_workspace_pinSession_result$schema,
       },
       sourceLocation: {"file":"packages/api/workspace-controller/src/index.ts","line":178,"column":3},
+    },
+    {
+      id: '@deepseek-ai/dsh-api-workspace-controller#workspace/reorderPinnedSession',
+      service: 'workspaceController',
+      namespace: 'workspace',
+      method: 'reorderPinnedSession',
+      invocation: { kind: 'direct' },
+      parameters: [
+        {
+          name: 'request',
+          wire: 'request',
+          source: 'json',
+          codec: {
+            mode: 'strict',
+            typeSymbol: '@deepseek-ai/dsh-api-workspace-controller/types#WorkspaceReorderPinnedSessionRequest',
+            create: _deepseek_ai_dsh_api_workspace_controller_workspace_reorderPinnedSession_parameter_0$schema,
+          },
+        },
+      ],
+      result: {
+        mode: 'strict',
+        typeSymbol: '@deepseek-ai/dsh-api-workspace-controller/types#WorkspacePinValue',
+        create: _deepseek_ai_dsh_api_workspace_controller_workspace_reorderPinnedSession_result$schema,
+      },
     },
     {
       id: '@deepseek-ai/dsh-api-workspace-controller#workspace/rename',

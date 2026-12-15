@@ -182,12 +182,14 @@ export async function listAllOfficialRows(
   throw new Error("Official thread/list pagination exceeded its request bound");
 }
 
-async function officialSectionOrder(input: {
+interface OfficialSectionQuery {
   sectionId: string;
   requestOfficial: OfficialRequest;
   requireComplete?: boolean;
-}): Promise<string[]> {
-  const rows = await listAllOfficialRows(
+}
+
+export function officialSectionRows(input: OfficialSectionQuery): Promise<JsonObject[]> {
+  return listAllOfficialRows(
     input.requestOfficial,
     {
       sectionId: input.sectionId,
@@ -198,6 +200,10 @@ async function officialSectionOrder(input: {
     },
     input.requireComplete,
   );
+}
+
+async function officialSectionOrder(input: OfficialSectionQuery): Promise<string[]> {
+  const rows = await officialSectionRows(input);
   const officialIds = rows.map((row) => String(row.id));
   if (
     input.requireComplete &&
@@ -538,7 +544,11 @@ export function bumpSectionMutationEpoch(): void {
  */
 export async function moveThreadSection(input: {
   move: DecodedThreadSectionMoveRequest;
-  custom?: { currentSectionId: string | null; destination?: StoredThreadSection };
+  custom?: {
+    currentSectionId: string | null;
+    destination?: StoredThreadSection;
+    expectedOrder?: readonly string[];
+  };
   movingExternal: boolean;
   externalThreadIds: ReadonlySet<string>;
   placements: readonly StoredSectionPlacementV1[];
@@ -633,6 +643,11 @@ export async function moveThreadSection(input: {
     }
     if (custom && currentSectionId !== null) {
       const order = orders.get(currentSectionId) ?? [];
+      if (custom.expectedOrder) {
+        const expected = custom.expectedOrder;
+        if (order.length !== expected.length || order.some((id, i) => id !== expected[i]))
+          throw new ThreadSectionError("Section order changed before the move");
+      }
       const index = order.indexOf(move.threadId);
       if (index < 0) throw new ThreadSectionError("Moved Thread is missing from the section order");
       if (currentSectionId === move.sectionId) {

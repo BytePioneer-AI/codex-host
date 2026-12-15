@@ -124,6 +124,7 @@ const METHODS = new Set([
   CLIENT_THREAD_SECTION_MUTATIONS.update.method,
   CLIENT_THREAD_SECTION_MUTATIONS.delete.method,
   "codexhost/thread/pins/set",
+  "codexhost/thread/pins/reorder",
   "codexhost/harness/display-settings/get",
   "codexhost/harness/display-settings/set",
   "codexhost/harness/display-settings/capabilities",

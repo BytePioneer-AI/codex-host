@@ -85,7 +85,7 @@ import {
 } from "./native-user-input.ts";
 import { forkChThread, forkUnavailable } from "./ch-thread-fork.ts";
 import { handoffChThread, handoffUnavailable, readHandoffHistory } from "./ch-thread-handoff.ts";
-import { ChPinnedThreads } from "./ch-pinned-threads.ts";
+import { ChPinnedThreads, pinnedMove } from "./ch-pinned-threads.ts";
 import {
   classifyThreadVisibility,
   guardHiddenDirectSessionLookup,
@@ -2998,6 +2998,18 @@ export class ChSessions {
           await this.view(id);
         },
       });
+    });
+    rpc.register("workspace/reorderPinnedSession", async (args) => {
+      const local = new Set(this.workspaces.localPinnedSessionIds());
+      const move = pinnedMove(requestOf(args), (id) => (local.has(id) ? id : undefined));
+      try {
+        await this.pins.sync(move);
+      } catch (error) {
+        // A lost reply may follow a successful write. Read back without replaying it.
+        await this.pins.sync().catch(() => undefined);
+        throw error;
+      }
+      return { pinnedSessionIds: this.workspaces.pinnedSessionIds() };
     });
     for (const [method, pinned] of [
       ["workspace/pinSession", true],

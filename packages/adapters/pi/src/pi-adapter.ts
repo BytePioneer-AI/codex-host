@@ -502,6 +502,7 @@ class PiHarnessSession implements HarnessSession {
       autonomousTurns: { observe: true },
       subagents: { observe: true, readTranscript: true },
       // Root Tools provide an admission window; the transport also checks native receipt order.
+      confirmedSteer: "text" as const,
       get steer(): boolean {
         return session.#canSteerActiveTurn();
       },

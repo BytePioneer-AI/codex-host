@@ -490,10 +490,16 @@
   color: var(--dsw-alias-label-primary);
 }
 
+.actionSteer {
+  color: var(--dsw-alias-label-tertiary);
+}
+
 .actionRetry {
   color: var(--dsw-alias-state-business-primary);
 }
 
+.actionSteer:hover:not(:disabled),
+.actionSteer:focus-visible,
 .actionRetry:hover:not(:disabled) {
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 14%, transparent);
   color: var(--dsw-alias-state-business-primary);
@@ -579,6 +585,45 @@
 
 .waitDetailJump:hover {
   text-decoration: underline;
+}
+
+.waitDetailSteer {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease,
+    opacity 120ms ease;
+}
+
+.waitDetailSteer:last-child {
+  margin-inline-end: -2px;
+}
+
+.waitDetailSteer:hover:not(:disabled),
+.waitDetailSteer:focus-visible {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 14%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.waitDetailSteer:focus-visible {
+  outline: var(--dsw-focus-ring-width, 1.5px) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 0;
+}
+
+.waitDetailSteer:disabled {
+  opacity: 0.35;
+  cursor: default;
 }
 
 .waitDetailCancel {
@@ -812,13 +857,64 @@
 }
 
 @media (pointer: coarse) {
+  .actions {
+    gap: 4px;
+  }
+
   .action {
+    position: relative;
     width: 30px;
     height: 30px;
   }
 
+  .action::after {
+    content: "";
+    position: absolute;
+    inset-block: -7px;
+    inset-inline: -2px;
+  }
+
+  .action:first-child::after {
+    inset-inline-start: -7px;
+  }
+
+  .action:last-child::after {
+    inset-inline-end: -7px;
+  }
+
+  .waitBadge {
+    position: relative;
+  }
+
+  .waitBadge::after {
+    content: "";
+    position: absolute;
+    inset-block: -11px;
+    inset-inline: -2px;
+  }
+
+  .waitDetailSteer,
   .waitDetailCancel {
+    position: relative;
     width: 20px;
     height: 20px;
+  }
+
+  .waitDetailSteer::after {
+    content: "";
+    position: absolute;
+    inset-block: -12px;
+    inset-inline: -10px -2px;
+  }
+
+  .waitDetailSteer:last-child::after {
+    inset-inline: -10px;
+  }
+
+  .waitDetailCancel::after {
+    content: "";
+    position: absolute;
+    inset-block: -12px;
+    inset-inline: -2px -10px;
   }
 }

@@ -13,6 +13,9 @@ export interface FormattedGroupSystemNotice {
   readonly isError: boolean;
 }
 
+const STEER_UNCONFIRMED_RE =
+  /^Could not confirm delivery of #(\d+) to (.+)\. Check the member's Turn before resending\.$/u;
+
 const HOP_LIMIT_RE = /^Automatic relay reached the (\d+)-hop limit\. Waiting for human input\.$/u;
 
 const MEMBER_REMOTE_OFFLINE_RE =
@@ -81,6 +84,14 @@ export function formatGroupSystemNotice(
   peersByHostId?: ReadonlyMap<string, RemotePeerSummaryLike> | undefined,
 ): FormattedGroupSystemNotice {
   const trimmed = rawContent.trim();
+
+  const steer = STEER_UNCONFIRMED_RE.exec(trimmed);
+  if (steer) {
+    return {
+      text: t("timeline.steerUnconfirmed", { seq: steer[1]!, name: steer[2]! }),
+      isError: true,
+    };
+  }
 
   const hopLimitMatch = HOP_LIMIT_RE.exec(trimmed);
   if (hopLimitMatch) {

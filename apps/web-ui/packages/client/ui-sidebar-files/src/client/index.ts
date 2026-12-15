@@ -136,7 +136,40 @@ export function apply(ctx: ClientContext): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), "ui-sidebar-files: dictionaries");
 
   const store = createFilesStore();
-  const inject = filesFace(createList(ctx.remote), createWatch(ctx.remote));
+  type FileReferencesService = {
+    readonly list: (
+      sessionId: Parameters<typeof fileMentionAccess>[0],
+      query: string,
+      signal?: AbortSignal,
+    ) => Promise<
+      import("@deepseek-ai/dsh-api-remotes/client").RemoteResult<
+        readonly import("@deepseek-ai/dsh-file-reference/types").FileReferenceCandidate[]
+      >
+    >;
+  };
+  let fileRefs: FileReferencesService | undefined;
+  ctx.inject(["remote.fileReferences"], (scope) => {
+    fileRefs = (scope.remote as unknown as { readonly fileReferences?: FileReferencesService })
+      .fileReferences;
+    return () => {
+      fileRefs = undefined;
+    };
+  });
+  const searchPaths = (
+    id: Parameters<typeof fileMentionAccess>[0],
+    query: string,
+    signal: AbortSignal,
+  ) =>
+    fileRefs === undefined
+      ? Promise.resolve({
+          ok: false as const,
+          error: {
+            code: "remote/workspace-files-unsupported",
+            message: "fileReferences service unavailable",
+          },
+        })
+      : fileRefs.list(id, query, signal);
+  const inject = filesFace(createList(ctx.remote), createWatch(ctx.remote), searchPaths);
   ctx.effect(
     () =>
       ctx.slots.inject("sidebar.right.pane.tab", () =>

@@ -42,6 +42,7 @@ export interface SubscribeHostExtensionEventsOptions {
   readonly document?: Document | undefined;
   readonly onExtensionsChanged?: (revision: number) => void;
   readonly onThreadTreeChanged?: (() => void) | undefined;
+  readonly onGroupsChanged?: ((roomId?: string) => void) | undefined;
   readonly onHarnessInspectionChanged?:
     ((harnessId: string, directoryChanged?: boolean) => void) | undefined;
   readonly onReconnect?: (() => void) | undefined;
@@ -52,6 +53,7 @@ type EventListener = Omit<SubscribeHostExtensionEventsOptions, "document">;
 type BroadcastPayload =
   | { readonly type: "extensions-changed"; readonly revision: number }
   | { readonly type: "thread-tree-changed" }
+  | { readonly type: "groups-changed"; readonly roomId?: string }
   | {
       readonly type: "harness-inspection-changed";
       readonly harnessId: string;
@@ -153,6 +155,27 @@ function createSharedEventStream(
     if (propagate && channel) {
       try {
         channel.postMessage({ type: "thread-tree-changed" } satisfies BroadcastPayload);
+      } catch {
+        // Ignore closed-channel races during teardown.
+      }
+    }
+  };
+
+  const emitGroupsChanged = (roomId: string | undefined, propagate: boolean): void => {
+    if (disposed) return;
+    for (const listener of [...listeners]) {
+      try {
+        listener.onGroupsChanged?.(roomId);
+      } catch {
+        // Isolate subscriber errors.
+      }
+    }
+    if (propagate && channel) {
+      try {
+        channel.postMessage({
+          type: "groups-changed",
+          ...(roomId === undefined ? {} : { roomId }),
+        } satisfies BroadcastPayload);
       } catch {
         // Ignore closed-channel races during teardown.
       }
@@ -295,6 +318,11 @@ function createSharedEventStream(
                         ? event.directoryChanged
                         : undefined,
                     );
+                  } else if (event.type === "groups-changed") {
+                    emitGroupsChanged(
+                      typeof event.roomId === "string" ? event.roomId : undefined,
+                      true,
+                    );
                   } else if (
                     event.type === "changed" &&
                     typeof event.method === "string" &&
@@ -376,6 +404,8 @@ function createSharedEventStream(
       emitExtensionsChanged(payload.revision, false);
     } else if (payload.type === "thread-tree-changed") {
       emitThreadTreeChanged(false);
+    } else if (payload.type === "groups-changed") {
+      emitGroupsChanged(typeof payload.roomId === "string" ? payload.roomId : undefined, false);
     } else if (
       payload.type === "harness-inspection-changed" &&
       typeof payload.harnessId === "string"

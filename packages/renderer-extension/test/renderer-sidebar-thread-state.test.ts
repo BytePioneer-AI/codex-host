@@ -80,7 +80,148 @@ function fixture(provider = "codexhost", hostId = "local") {
   };
 }
 
+type Reader<T> = ReturnType<typeof reader<T>>;
+
+/** A React-subscribed `useFamily` derived reader holding `initial`. */
+function reader<T>(initial: T, arg: unknown) {
+  const handle = {
+    [Symbol.for("octane.signal-handle")]: true,
+    kind: "derived",
+    last: initial,
+    get() {
+      return this.last;
+    },
+    subs: undefined as { sub: { node: unknown; notify(): void } } | undefined,
+  };
+  let value = initial;
+  let notifies = 0;
+  handle.subs = {
+    sub: {
+      node: handle,
+      notify: () => {
+        notifies += 1;
+        value = handle.get();
+      },
+    },
+  };
+  return {
+    hook: {
+      memoizedState: [handle, [arg, new Map(), undefined, { kind: "readable-family" }, undefined]],
+    },
+    notifies: () => notifies,
+    read: () => value,
+    update(next: T) {
+      handle.last = next;
+      handle.subs.sub.notify();
+    },
+    snapshot: () => handle.get(),
+  };
+}
+
+const PROJECT_MODE = { sidebarMode: "codex", mode: "project" };
+/** One local member Thread that is an ordinary Chat outside any project. */
+const MEMBER_SUMMARY = {
+  entries: [{ key: "codex:thread:local:new", kind: "conversation" }],
+  allCodexProjectGroups: [],
+  orderedPinnedProjectGroups: [],
+  codexProjectGroups: [],
+  layout: { pinnedKeys: [], chatKeys: ["codex:thread:local:new"], projectChatKeys: [] },
+};
+
+/** A mounted sidebar whose component-local reader is `current`. */
+function sidebarTree<T>(initial: Reader<T>) {
+  const sidebar = { child: { memoizedState: initial.hook } };
+  const element = { __reactFiber$test: sidebar, isConnected: true, contains: () => true };
+  const root = {
+    querySelectorAll: () => [element],
+  } as unknown as ParentNode;
+  return {
+    root,
+    mount(next: Reader<unknown>) {
+      sidebar.child.memoizedState = next.hook;
+    },
+  };
+}
+
 describe("sidebar Thread state cache repair", () => {
+  it("filters the mounted project page, ordinary and pinned groups without changing the shared catalog", () => {
+    const keys = ["local:new", "local:kept", "local:pinned", "remote:new"];
+    const project = { projectId: "work", projectKind: "local", threadKeys: keys.slice(0, 2) };
+    const remote = { projectId: "peer", projectKind: "remote", threadKeys: ["remote:new"] };
+    const scope = {
+      key: "project:work",
+      hostIds: ["local"],
+      filter: { includeThreadIds: ["new", "kept"], excludeThreadIds: ["pinned"] },
+    };
+    const entries = keys.map((key) => ({
+      key: `codex:thread:${key}`,
+      kind: "conversation",
+      pinned: key === "local:pinned",
+    }));
+    const itemKeys = entries.map((e) => e.key);
+    const summary = {
+      entries,
+      allCodexProjectGroups: [project, remote],
+      codexProjectGroups: [project, remote],
+      orderedPinnedProjectGroups: [] as (typeof project)[],
+      layout: {
+        projectKeys: ["work"],
+        pinnedKeys: [itemKeys[2]],
+        chatKeys: [],
+        projectChatKeys: itemKeys.slice(0, 2),
+      },
+    };
+    // Desktop caches the already-subscribed React reader across catalog changes.
+    const list = reader(summary, { sidebarMode: "codex", mode: "project" });
+    const page = reader(scope, "work");
+    const recent = reader(summary, { sidebarMode: "codex", mode: "list" });
+    const sidebar = {
+      child: { memoizedState: { ...list.hook, next: { ...page.hook, next: recent.hook } } },
+    };
+    const root = {
+      querySelectorAll: () => [{ __reactFiber$test: sidebar }],
+    } as unknown as ParentNode;
+    const control = createRendererSidebarThreadState(root);
+    control.setGroupMemberProjectExclusions(["new", "pinned"]);
+    expect(page.read().filter).toEqual({
+      includeThreadIds: ["kept"],
+      excludeThreadIds: ["new", "pinned"],
+    });
+    expect(list.read().allCodexProjectGroups).toEqual([
+      { ...project, threadKeys: ["local:kept"] },
+      remote,
+    ]);
+    expect(list.read().entries).toEqual(entries.slice(1));
+    expect(list.read().layout.projectChatKeys).toEqual([itemKeys[1]]);
+    expect(list.read().layout.pinnedKeys).toEqual([itemKeys[2]]);
+    expect(recent.read()).toBe(summary);
+    expect(list.snapshot()).toBe(list.read());
+    const opened = {
+      ...summary,
+      allCodexProjectGroups: [remote],
+      codexProjectGroups: [remote],
+      orderedPinnedProjectGroups: [{ ...project }],
+    };
+    list.update(opened);
+    expect(list.read().orderedPinnedProjectGroups[0]?.threadKeys).toEqual(["local:kept"]);
+    expect(project.threadKeys).toEqual(["local:new", "local:kept"]);
+    // The next sidebar mode no longer supplies the native project summary.
+    Object.assign(list.hook.memoizedState[1][0] as object, { mode: "list" });
+    control.refresh();
+    expect(list.read()).toBe(opened);
+    expect(page.read()).toBe(scope);
+    Object.assign(list.hook.memoizedState[1][0] as object, { mode: "project" });
+    control.refresh();
+    expect(list.read().orderedPinnedProjectGroups[0]?.threadKeys).toEqual(["local:kept"]);
+    control.setGroupMemberProjectExclusions([]);
+    expect(list.read()).toBe(opened);
+    expect(page.read()).toBe(scope);
+    control.setGroupMemberProjectExclusions(["new"]);
+    control.dispose();
+    expect(list.read()).toBe(opened);
+    expect(page.read()).toBe(scope);
+  });
+
   it("restores a row whose cached selector is null while its current dependencies contain the Thread", () => {
     const f = fixture();
     expect(f.instance.getSnapshot()).toBeNull();
@@ -398,6 +539,166 @@ describe("sidebar Thread state cache repair", () => {
       expect(disconnect).toHaveBeenCalledOnce();
       vi.unstubAllGlobals();
       vi.useRealTimers();
+    }
+  });
+
+  it("hides members from project maps, ChatGPT targets and Chats while keeping pinned Threads and the recent list", () => {
+    const thread = (key: string) => `codex:thread:local:${key}`;
+    const targets = [{ localThreadKeys: ["local:hidden", "local:plain"] }, { projectId: "cg" }];
+    const summary = {
+      allCodexProjectGroups: [],
+      orderedPinnedProjectGroups: [],
+      codexProjectGroups: [],
+      entries: [
+        { key: thread("hidden"), kind: "conversation" },
+        { key: thread("pinned"), kind: "conversation", pinned: true },
+        { key: thread("plain"), kind: "conversation" },
+      ],
+      layout: {
+        pinnedKeys: [thread("pinned")],
+        chatKeys: [thread("hidden"), thread("pinned"), thread("plain")],
+        projectChatKeys: [],
+      },
+      codexProjectKeyByThreadKey: new Map([
+        ["local:hidden", "work"],
+        ["local:plain", "other"],
+      ]),
+      chatGptProjectIdByCodexThreadKey: new Map([
+        ["local:hidden", "chatgpt"],
+        ["local:plain", "chatgpt-2"],
+      ]),
+      chatGptProjectTargets: targets,
+    };
+    const project = reader(summary, PROJECT_MODE);
+    const recent = reader(summary, { sidebarMode: "codex", mode: "list" });
+    const tree = sidebarTree(project);
+    const recentTree: { child: unknown } = { child: { memoizedState: recent.hook } };
+    const element = { __reactFiber$test: recentTree };
+    (tree.root as unknown as { querySelectorAll(): unknown[] }).querySelectorAll = () => [
+      { __reactFiber$test: { child: { memoizedState: { ...project.hook, next: recent.hook } } } },
+      element,
+    ];
+    const control = createRendererSidebarThreadState(tree.root);
+    control.setGroupMemberProjectExclusions(["hidden", "pinned"]);
+    const view = project.read();
+    expect(view.codexProjectKeyByThreadKey).toEqual(new Map([["local:plain", "other"]]));
+    expect(view.chatGptProjectIdByCodexThreadKey).toEqual(new Map([["local:plain", "chatgpt-2"]]));
+    expect(view.chatGptProjectTargets).toEqual([{ localThreadKeys: ["local:plain"] }, targets[1]]);
+    expect(view.chatGptProjectTargets![1]).toBe(targets[1]);
+    expect(view.layout.chatKeys).toEqual([thread("pinned"), thread("plain")]);
+    expect(view.layout.pinnedKeys).toEqual([thread("pinned")]);
+    expect(view.entries.map((item) => item.key)).toEqual([thread("pinned"), thread("plain")]);
+    expect(recent.read()).toBe(summary);
+    expect(summary.layout.chatKeys).toHaveLength(3);
+    expect(project.notifies()).toBe(1);
+    control.dispose();
+  });
+
+  it("reports an unbound project filter once per mismatch and rebinds a replaced reader only once", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const first = reader(MEMBER_SUMMARY, PROJECT_MODE);
+    const second = reader(MEMBER_SUMMARY, PROJECT_MODE);
+    const tree = sidebarTree(first);
+    const control = createRendererSidebarThreadState(tree.root);
+    const unobserved = reader(MEMBER_SUMMARY, PROJECT_MODE);
+    Object.assign(unobserved.hook.memoizedState[0] as object, { subs: undefined });
+    control.setGroupMemberProjectExclusions(["new"]);
+    expect(warn).not.toHaveBeenCalled();
+
+    // Switching the sidebar to Recent is a legitimate view without a project summary.
+    const recent = reader(MEMBER_SUMMARY, { sidebarMode: "codex", mode: "list" });
+    tree.mount(recent);
+    control.refresh();
+    expect(warn).not.toHaveBeenCalled();
+    expect(recent.snapshot()).toBe(MEMBER_SUMMARY);
+
+    tree.mount(unobserved);
+    control.refresh();
+    control.refresh();
+    expect(warn).toHaveBeenCalledOnce();
+
+    tree.mount(second);
+    control.refresh();
+    expect(second.notifies()).toBe(1);
+    control.refreshGroupProjectFilter();
+    control.refreshGroupProjectFilter();
+    expect(second.notifies()).toBe(1);
+
+    tree.mount(unobserved);
+    control.refresh();
+    expect(warn).toHaveBeenCalledTimes(2);
+    control.setGroupMemberProjectExclusions([]);
+    tree.mount(unobserved);
+    control.refresh();
+    expect(warn).toHaveBeenCalledTimes(2);
+    control.dispose();
+  });
+
+  it("rebinds a reader replaced by a re-render in the sidebar mutation microtask without notifying twice", async () => {
+    let callback: MutationCallback | undefined;
+    vi.stubGlobal(
+      "MutationObserver",
+      class {
+        constructor(cb: MutationCallback) {
+          callback = cb;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    vi.stubGlobal(
+      "Element",
+      class {
+        isConnected = true;
+        hasAttribute() {
+          return false;
+        }
+        contains() {
+          return true;
+        }
+        matches() {
+          return false;
+        }
+        querySelector() {
+          return null;
+        }
+        closest() {
+          return null;
+        }
+      },
+    );
+    const first = reader(MEMBER_SUMMARY, PROJECT_MODE);
+    const second = reader(MEMBER_SUMMARY, PROJECT_MODE);
+    const tree = sidebarTree(first);
+    const document = { ...tree.root, documentElement: new Element() } as unknown as Document;
+    const handle = installRendererSidebarThreadState(document);
+    const render = async () => {
+      callback?.(
+        [
+          {
+            type: "childList",
+            target: new Element(),
+            addedNodes: [new Element()],
+            removedNodes: [],
+          } as unknown as MutationRecord,
+        ],
+        {} as MutationObserver,
+      );
+      await Promise.resolve();
+    };
+    try {
+      handle.setGroupMemberProjectExclusions(["new"]);
+      expect(first.read().layout.chatKeys).toEqual([]);
+      tree.mount(second);
+      await render();
+      expect(second.notifies()).toBe(1);
+      expect(second.read().layout.chatKeys).toEqual([]);
+      expect(first.snapshot()).toBe(MEMBER_SUMMARY);
+      await render();
+      expect(second.notifies()).toBe(1);
+    } finally {
+      handle.dispose();
+      vi.unstubAllGlobals();
     }
   });
 });

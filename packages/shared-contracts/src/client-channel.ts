@@ -203,6 +203,7 @@ export const CLIENT_CHANNEL_METHODS = [
   "thread/revert",
   "thread/items/list",
   "thread/start",
+  "thread/inject_items",
   "thread/name/set",
   "codexhost/thread/title/generate",
   "thread/archive",

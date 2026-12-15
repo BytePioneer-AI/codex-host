@@ -141,6 +141,7 @@ export interface SessionSummaryIslandInjected {
   readonly rightSidebarExpanded: HostObservable<boolean>;
   readonly openGitChanges: (sessionId: SessionId) => void;
   readonly openRelatedList?: (sessionId: SessionId) => void;
+  readonly openSideChat?: (sessionId: SessionId) => void;
   readonly openSession: (sessionId: SessionId) => void;
 }
 
@@ -567,6 +568,7 @@ export function SessionFloatingSummaryIsland({
   rightSidebarExpanded,
   openGitChanges,
   openRelatedList,
+  openSideChat,
   openSession,
   t,
 }: SessionOverlayProps): ReactNode {
@@ -769,6 +771,13 @@ export function SessionFloatingSummaryIsland({
         : () => openRelatedList(sessionId),
     [openRelatedList, sessionId],
   );
+  const handleOpenSideChat = useMemo(
+    () =>
+      sessionId === undefined || openSideChat === undefined
+        ? undefined
+        : () => openSideChat(sessionId),
+    [openSideChat, sessionId],
+  );
 
   return (
     <>
@@ -781,6 +790,7 @@ export function SessionFloatingSummaryIsland({
           labels={labels}
           layout={paneLayout}
           onOpenSubagents={handleOpenSubagents}
+          onOpenSideChat={handleOpenSideChat}
           onOpenSubsession={openSession}
           onOpenChanges={handleOpenChanges}
           onRequestClose={handleCloseOverlay}

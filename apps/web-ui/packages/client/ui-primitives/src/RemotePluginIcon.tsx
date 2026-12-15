@@ -246,6 +246,7 @@ export function RemotePluginIcon({
       </svg>
     );
   }
+  if (!src) return fallback;
   const revision = activeCatalog?.freshRevision ?? 0;
   const bitmapSrc = revision > 0 ? `${src}${src.includes("?") ? "&" : "?"}v=${revision}` : src;
   return (

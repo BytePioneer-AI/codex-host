@@ -27,6 +27,8 @@ use windows::core::{HSTRING, Owned};
 use super::process::desktop_root_process_ids;
 use super::{APPX_RESUME_ARGUMENT, PlatformError};
 
+pub mod taskbar_shortcut;
+
 fn windows_error(context: &str, error: windows::core::Error) -> PlatformError {
     PlatformError::Invalid(format!("{context}: {error}"))
 }

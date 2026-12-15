@@ -123,6 +123,7 @@ import { MoveSectionForm } from "./MoveSectionForm.tsx";
 import { HostScopeTabBar } from "./HostScopeFilter.tsx";
 import {
   localReorderGapTarget,
+  isInsideCustomSectionTarget,
   isManageableCustomSection,
   type SectionMoveOutcome,
   type SectionMovePayload,
@@ -644,6 +645,10 @@ type SessionTreeProps = Pick<
     nativeThreadIds: ReadonlySet<SessionId>;
     moveSessionToSection?: (payload: SectionMovePayload) => Promise<SectionMoveOutcome>;
     finePointer: boolean;
+    /** Raw mouse capability for browser-local block order, independent of Host section support. */
+    sectionOrderMouseEnabled: boolean;
+    /** Whether the Host confirmed the custom-section catalog, allowing native-section order pruning. */
+    canPruneNativeSections?: boolean;
     manageThreadSection?: (request: ThreadSectionManageRequest) => void;
     /** Direct quick action on a custom section heading to start a new projectless session in it. */
     onSectionNewSession?: (sectionId: string) => void;
@@ -743,6 +748,8 @@ function SessionTree({
   moveSessionToSection,
   moveSessionToProject,
   finePointer,
+  sectionOrderMouseEnabled,
+  canPruneNativeSections = false,
   manageThreadSection,
   onSectionNewSession,
   onSectionAddProject,
@@ -905,6 +912,7 @@ function SessionTree({
     setOrder: setSectionOrder,
     enabled: workspaceReady && drag === null && workspaceDrag === null && !sectionDrag.active,
     ready: workspaceReady,
+    canPruneNativeSections,
   });
   // A Thread dragged out of a Codex section can also land on a project.
   const sectionInteraction = sectionDrag.interaction;
@@ -1858,7 +1866,7 @@ function SessionTree({
         key={GROUPS_SECTION_KEY}
         blockKey={GROUPS_SECTION_KEY}
         controller={sectionOrderState}
-        mouseEnabled={finePointer}
+        mouseEnabled={sectionOrderMouseEnabled}
       >
         {renderSlot("sidebar.workspaces.groups.section", {
           memberTree,
@@ -1882,7 +1890,7 @@ function SessionTree({
         key={section.key}
         blockKey={section.key}
         controller={sectionOrderState}
-        mouseEnabled={finePointer}
+        mouseEnabled={sectionOrderMouseEnabled}
       >
         <NativeSection
           entry={section}
@@ -1913,7 +1921,7 @@ function SessionTree({
         key={WORKSPACES_SECTION_KEY}
         blockKey={WORKSPACES_SECTION_KEY}
         controller={sectionOrderState}
-        mouseEnabled={finePointer}
+        mouseEnabled={sectionOrderMouseEnabled}
       >
         <SectionHeading
           label={t("section.workspaces")}
@@ -1946,7 +1954,7 @@ function SessionTree({
         key={RECENTS_SECTION_KEY}
         blockKey={RECENTS_SECTION_KEY}
         controller={sectionOrderState}
-        mouseEnabled={finePointer}
+        mouseEnabled={sectionOrderMouseEnabled}
       >
         {recentsRows}
       </SidebarSectionBlock>,
@@ -2053,6 +2061,10 @@ function SessionTree({
             onDragOver={
               sectionDrag.canDropToUnsectioned
                 ? (event) => {
+                    if (isInsideCustomSectionTarget(event.target)) {
+                      sectionDrag.clearHover();
+                      return;
+                    }
                     event.preventDefault();
                     event.stopPropagation();
                     event.dataTransfer.dropEffect = "move";
@@ -2063,6 +2075,7 @@ function SessionTree({
             onDrop={
               sectionDrag.canDropToUnsectioned
                 ? (event) => {
+                    if (isInsideCustomSectionTarget(event.target)) return;
                     if (event.dataTransfer.dropEffect === "copy") return;
                     event.preventDefault();
                     event.stopPropagation();
@@ -2219,6 +2232,8 @@ function FlatList({
   useMovingSectionSessions,
   moveSessionToSection,
   finePointer,
+  sectionOrderMouseEnabled,
+  canPruneNativeSections = false,
   manageThreadSection,
   onSectionNewSession,
   onSectionAddProject,
@@ -2271,6 +2286,8 @@ function FlatList({
   | "useMovingSectionSessions"
   | "moveSessionToSection"
   | "finePointer"
+  | "sectionOrderMouseEnabled"
+  | "canPruneNativeSections"
   | "manageThreadSection"
   | "onSectionNewSession"
   | "onSectionAddProject"
@@ -2392,6 +2409,7 @@ function FlatList({
     setOrder: setSectionOrder,
     enabled: workspaceReady && drag === null && !sectionDrag.active,
     ready: workspaceReady,
+    canPruneNativeSections,
   });
   useNativeDragAcceptance(drag !== null || sectionOrderState.draggingKey !== null);
   const currentId =
@@ -2440,14 +2458,20 @@ function FlatList({
       (section) => [section.key, nativeSectionRowKeys([section], threadView.rowKeys)] as const,
     ),
   );
-  const flatKeys = [
-    ...(rows.length === 0 &&
+  const flatEmpty =
+    rows.length === 0 &&
     pinnedRows.length === 0 &&
     pinnedGroupRooms.length === 0 &&
     recentGroupRooms.length === 0 &&
-    nativeSections.length === 0
-      ? [hostScopeFiltered ? "empty:host-scope" : "empty"]
-      : []),
+    nativeSections.length === 0;
+  const showFlatSessionsHeading =
+    !flatEmpty &&
+    (pinnedRows.length > 0 ||
+      pinnedGroupRooms.length > 0 ||
+      nativeSections.length > 0 ||
+      showGroupsSection);
+  const flatKeys = [
+    ...(flatEmpty ? [hostScopeFiltered ? "empty:host-scope" : "empty"] : []),
     ...threadView.rowKeys(visible.rows, (id) => `recent:${id}`),
     ...(hasOverflow || list.hasMore ? ["overflow:flat"] : []),
   ];
@@ -2459,7 +2483,7 @@ function FlatList({
         key={GROUPS_SECTION_KEY}
         blockKey={GROUPS_SECTION_KEY}
         controller={sectionOrderState}
-        mouseEnabled={finePointer}
+        mouseEnabled={sectionOrderMouseEnabled}
       >
         {renderSlot("sidebar.workspaces.groups.section", {
           memberTree,
@@ -2483,7 +2507,7 @@ function FlatList({
         key={section.key}
         blockKey={section.key}
         controller={sectionOrderState}
-        mouseEnabled={finePointer}
+        mouseEnabled={sectionOrderMouseEnabled}
       >
         <NativeSection
           entry={section}
@@ -2505,6 +2529,164 @@ function FlatList({
       </SidebarSectionBlock>,
     );
   }
+  const flatSessionsZone = (
+    <div
+      className={clsx(
+        css.unsectionedZone,
+        css.flatUnsectioned,
+        sectionDrag.isUnsectionedTarget && css.unsectionedDropTarget,
+      )}
+      data-section-drop-unsectioned=""
+      onDragOver={
+        sectionDrag.canDropToUnsectioned
+          ? (event) => {
+              if (isInsideCustomSectionTarget(event.target)) {
+                sectionDrag.clearHover();
+                return;
+              }
+              event.preventDefault();
+              event.stopPropagation();
+              event.dataTransfer.dropEffect = "move";
+              sectionDrag.hoverUnsectioned();
+            }
+          : undefined
+      }
+      onDrop={
+        sectionDrag.canDropToUnsectioned
+          ? (event) => {
+              if (isInsideCustomSectionTarget(event.target)) return;
+              if (event.dataTransfer.dropEffect === "copy") return;
+              event.preventDefault();
+              event.stopPropagation();
+              sectionDrag.dropUnsectioned(event.dataTransfer.dropEffect);
+            }
+          : undefined
+      }
+    >
+      {showFlatSessionsHeading && <SectionHeading label={t("section.sessions")} orderHandle />}
+      {rows.length === 0 &&
+        pinnedRows.length === 0 &&
+        pinnedGroupRooms.length === 0 &&
+        recentGroupRooms.length === 0 &&
+        nativeSections.length === 0 &&
+        (hostScopeFiltered ? (
+          <div className={css.filterEmptyHint} data-row-key="empty:host-scope">
+            <span>{t("hostScope.emptySessions")}</span>
+            {onResetHostScope !== undefined && (
+              <button type="button" className={css.emptyAction} onClick={onResetHostScope}>
+                {t("hostScope.showAll")}
+              </button>
+            )}
+          </div>
+        ) : (
+          <EmptySessions
+            rowState={rowState}
+            onLeaveArchivedOnly={onLeaveArchivedOnly}
+            partial={list.hasMore}
+            t={t}
+          />
+        ))}
+      <div
+        className={css.flatRows}
+        onDragOver={
+          !sectionDrag.canDropToUnsectioned && drag !== null
+            ? (event) => {
+                const over = localReorderGapTarget(event, null);
+                if (over === null) return;
+                sectionDrag.clearHover();
+                if (drag.over?.id !== over.id || drag.over?.half !== over.half)
+                  setDrag({ ...drag, over });
+                event.preventDefault();
+                event.stopPropagation();
+                event.dataTransfer.dropEffect = "move";
+              }
+            : undefined
+        }
+        onDrop={
+          !sectionDrag.canDropToUnsectioned && drag !== null
+            ? (event) => {
+                if (event.dataTransfer.dropEffect === "copy") return;
+                const over = localReorderGapTarget(event, null);
+                if (over === null) return;
+                event.preventDefault();
+                event.stopPropagation();
+                sectionDrag.end();
+                commitDrag(drag, over);
+              }
+            : undefined
+        }
+      >
+        <ThreadTreeRows roots={visible.rows} rowKeyOf={(id) => `recent:${id}`}>
+          {(node) => {
+            const active = drag !== null;
+            const canSectionDragRow = sectionDrag.canDragRow(node);
+            const dragProps = resolveFlatDragProps(
+              `recent:${node.id}`,
+              {
+                accountKey: FLAT_SESSION_ORDER_KEY,
+                sessionId: node.id,
+                pinned: node.pinned,
+                blank: node.blank,
+                canLocalReorder: true,
+                canSectionDragRow,
+                canProjectDragRow: false,
+              },
+              active,
+              !sectionDrag.hasSectionTarget && active && drag.over?.id === node.id
+                ? drag.over.half
+                : null,
+            );
+            return (
+              <SessionNodeItem
+                key={node.id}
+                rowKey={`recent:${node.id}`}
+                node={node}
+                showHost={!singleRemoteHostScoped}
+                currentId={currentId}
+                onOpen={open}
+                onRenameRequest={onSessionRenameRequest}
+                renderSlot={renderSlot}
+                onReveal={
+                  node.id === revealSessionId && !revealHandledByPinned
+                    ? () => {
+                        onSessionRevealed(node.id);
+                      }
+                    : undefined
+                }
+                drag={dragProps}
+                useMovingSectionSessions={useMovingSectionSessions}
+                t={t}
+              />
+            );
+          }}
+        </ThreadTreeRows>
+      </div>
+      <SessionListExpansion
+        rowKey="overflow:flat"
+        hiddenCount={visible.hiddenCount}
+        hasMore={list.hasMore}
+        loading={list.loading}
+        expanded={limit > SIDEBAR_PAGE_ROWS}
+        expand={() => setLimit(limit + SIDEBAR_PAGE_ROWS)}
+        collapse={hasOverflow ? () => setLimit(SIDEBAR_PAGE_ROWS) : undefined}
+        loadMoreSessions={loadMoreSessions}
+        t={t}
+      />
+    </div>
+  );
+  if (!flatEmpty) {
+    sectionBlocks.set(
+      RECENTS_SECTION_KEY,
+      <SidebarSectionBlock
+        key={RECENTS_SECTION_KEY}
+        blockKey={RECENTS_SECTION_KEY}
+        controller={sectionOrderState}
+        mouseEnabled={sectionOrderMouseEnabled}
+      >
+        {flatSessionsZone}
+      </SidebarSectionBlock>,
+    );
+  }
   const orderedSectionKeys = sectionOrderState.order.filter((key) => sectionBlocks.has(key));
   const orderedSectionBlocks = orderedSectionKeys.flatMap((key) => {
     const block = sectionBlocks.get(key);
@@ -2514,9 +2696,10 @@ function FlatList({
     ...pinnedKeys,
     ...orderedSectionKeys.flatMap((key) => {
       if (key === GROUPS_SECTION_KEY) return groupsKeys;
+      if (key === RECENTS_SECTION_KEY) return flatKeys;
       return nativeSectionKeys.get(key) ?? [];
     }),
-    ...flatKeys,
+    ...(sectionBlocks.has(RECENTS_SECTION_KEY) ? [] : flatKeys),
   ];
   return (
     <div
@@ -2577,146 +2760,7 @@ function FlatList({
           t={t}
         />
         {orderedSectionBlocks}
-        <div
-          className={clsx(
-            css.unsectionedZone,
-            css.flatUnsectioned,
-            sectionDrag.isUnsectionedTarget && css.unsectionedDropTarget,
-          )}
-          data-section-drop-unsectioned=""
-          onDragOver={
-            sectionDrag.canDropToUnsectioned
-              ? (event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  event.dataTransfer.dropEffect = "move";
-                  sectionDrag.hoverUnsectioned();
-                }
-              : undefined
-          }
-          onDrop={
-            sectionDrag.canDropToUnsectioned
-              ? (event) => {
-                  if (event.dataTransfer.dropEffect === "copy") return;
-                  event.preventDefault();
-                  event.stopPropagation();
-                  sectionDrag.dropUnsectioned(event.dataTransfer.dropEffect);
-                }
-              : undefined
-          }
-        >
-          {(pinnedRows.length > 0 || pinnedGroupRooms.length > 0 || nativeSections.length > 0) && (
-            <SectionHeading label={t("section.sessions")} />
-          )}
-          {rows.length === 0 &&
-            pinnedRows.length === 0 &&
-            pinnedGroupRooms.length === 0 &&
-            recentGroupRooms.length === 0 &&
-            nativeSections.length === 0 &&
-            (hostScopeFiltered ? (
-              <div className={css.filterEmptyHint} data-row-key="empty:host-scope">
-                <span>{t("hostScope.emptySessions")}</span>
-                {onResetHostScope !== undefined && (
-                  <button type="button" className={css.emptyAction} onClick={onResetHostScope}>
-                    {t("hostScope.showAll")}
-                  </button>
-                )}
-              </div>
-            ) : (
-              <EmptySessions
-                rowState={rowState}
-                onLeaveArchivedOnly={onLeaveArchivedOnly}
-                partial={list.hasMore}
-                t={t}
-              />
-            ))}
-          <div
-            className={css.flatRows}
-            onDragOver={
-              !sectionDrag.canDropToUnsectioned && drag !== null
-                ? (event) => {
-                    const over = localReorderGapTarget(event, null);
-                    if (over === null) return;
-                    sectionDrag.clearHover();
-                    if (drag.over?.id !== over.id || drag.over.half !== over.half)
-                      setDrag({ ...drag, over });
-                    event.preventDefault();
-                    event.stopPropagation();
-                    event.dataTransfer.dropEffect = "move";
-                  }
-                : undefined
-            }
-            onDrop={
-              !sectionDrag.canDropToUnsectioned && drag !== null
-                ? (event) => {
-                    if (event.dataTransfer.dropEffect === "copy") return;
-                    const over = localReorderGapTarget(event, null);
-                    if (over === null) return;
-                    event.preventDefault();
-                    event.stopPropagation();
-                    sectionDrag.end();
-                    commitDrag(drag, over);
-                  }
-                : undefined
-            }
-          >
-            <ThreadTreeRows roots={visible.rows} rowKeyOf={(id) => `recent:${id}`}>
-              {(node) => {
-                const active = drag !== null;
-                const canSectionDragRow = sectionDrag.canDragRow(node);
-                const dragProps = resolveFlatDragProps(
-                  `recent:${node.id}`,
-                  {
-                    accountKey: FLAT_SESSION_ORDER_KEY,
-                    sessionId: node.id,
-                    pinned: node.pinned,
-                    blank: node.blank,
-                    canLocalReorder: true,
-                    canSectionDragRow,
-                    canProjectDragRow: false,
-                  },
-                  active,
-                  !sectionDrag.hasSectionTarget && active && drag.over?.id === node.id
-                    ? drag.over.half
-                    : null,
-                );
-                return (
-                  <SessionNodeItem
-                    key={node.id}
-                    rowKey={`recent:${node.id}`}
-                    node={node}
-                    showHost={!singleRemoteHostScoped}
-                    currentId={currentId}
-                    onOpen={open}
-                    onRenameRequest={onSessionRenameRequest}
-                    renderSlot={renderSlot}
-                    onReveal={
-                      node.id === revealSessionId && !revealHandledByPinned
-                        ? () => {
-                            onSessionRevealed(node.id);
-                          }
-                        : undefined
-                    }
-                    drag={dragProps}
-                    useMovingSectionSessions={useMovingSectionSessions}
-                    t={t}
-                  />
-                );
-              }}
-            </ThreadTreeRows>
-          </div>
-          <SessionListExpansion
-            rowKey="overflow:flat"
-            hiddenCount={visible.hiddenCount}
-            hasMore={list.hasMore}
-            loading={list.loading}
-            expanded={limit > SIDEBAR_PAGE_ROWS}
-            expand={() => setLimit(limit + SIDEBAR_PAGE_ROWS)}
-            collapse={hasOverflow ? () => setLimit(SIDEBAR_PAGE_ROWS) : undefined}
-            loadMoreSessions={loadMoreSessions}
-            t={t}
-          />
-        </div>
+        {flatEmpty && flatSessionsZone}
       </AnimatedRows>
       <span className={css.fade} />
     </div>
@@ -4351,6 +4395,8 @@ function WorkspaceBrowserContent({
               useMovingSectionSessions={useMovingSectionSessions}
               moveSessionToSection={moveSessionToSection}
               finePointer={finePointer && canManageThreadSections}
+              sectionOrderMouseEnabled={finePointer}
+              canPruneNativeSections={canManageThreadSections}
               manageThreadSection={manageThreadSection}
               onSectionNewSession={onSectionNewSession}
               onSectionAddProject={onSectionAddProject}
@@ -4416,6 +4462,8 @@ function WorkspaceBrowserContent({
               useMovingSectionSessions={useMovingSectionSessions}
               moveSessionToSection={moveSessionToSection}
               finePointer={finePointer && canManageThreadSections}
+              sectionOrderMouseEnabled={finePointer}
+              canPruneNativeSections={canManageThreadSections}
               manageThreadSection={manageThreadSection}
               onSectionNewSession={onSectionNewSession}
               onSectionAddProject={onSectionAddProject}

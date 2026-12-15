@@ -18,6 +18,7 @@ import {
   canCommitSectionDrop,
   createSectionMoveCoordinator,
   findSessionCustomSection,
+  isInsideCustomSectionTarget,
   isManageableCustomSection,
   localReorderGapTarget,
   isSectionMovableSession,
@@ -1010,5 +1011,34 @@ describe("mixed Codex and external Harness sidebar section projection", () => {
       restarted.groups.find((g) => g.key === localWorkspace.workspaceId)?.sessions.map((n) => n.id),
       [sid("ext-proj"), sid("codex-older")],
     );
+  });
+});
+
+describe("isInsideCustomSectionTarget", () => {
+  // Node has no DOM: stand in for `Element` with the one method the check uses.
+  class FakeElement {
+    constructor(private readonly insideCustomSection: boolean) {}
+    closest(selector: string) {
+      return selector === "[data-sidebar-custom-section]" && this.insideCustomSection ? this : null;
+    }
+  }
+  it("separates a drop inside a custom section from a real unsectioned area", () => {
+    const previousElement = Object.getOwnPropertyDescriptor(globalThis, "Element");
+    Object.defineProperty(globalThis, "Element", {
+      value: FakeElement,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      // A session released in a gap between another section's branches must not
+      // bubble to the outer unsectioned zone and be moved out of its section.
+      assert.equal(isInsideCustomSectionTarget(new FakeElement(true)), true);
+      assert.equal(isInsideCustomSectionTarget(new FakeElement(false)), false);
+      // Non-element targets (text nodes, the window) are never inside a section.
+      assert.equal(isInsideCustomSectionTarget({}), false);
+    } finally {
+      if (previousElement === undefined) delete (globalThis as { Element?: unknown }).Element;
+      else Object.defineProperty(globalThis, "Element", previousElement);
+    }
   });
 });

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  isNativeSectionOrderKey,
   mergeSidebarSectionOrder,
   moveSidebarSection,
   pruneSidebarSectionOrder,
@@ -58,12 +59,18 @@ export function useSidebarSectionOrder({
   setOrder,
   enabled,
   ready,
+  canPruneNativeSections = false,
 }: {
   readonly persistedOrder: readonly string[] | undefined;
   readonly keys: readonly string[];
   readonly setOrder: (order: readonly string[]) => void;
   readonly enabled: boolean;
   readonly ready: boolean;
+  /**
+   * Whether the Host confirmed the custom-section catalog. Until then an empty
+   * `keys` list must not erase saved `native-section:*` positions.
+   */
+  readonly canPruneNativeSections?: boolean;
 }): SidebarSectionOrderController {
   const order = useMemo(
     () => mergeSidebarSectionOrder(persistedOrder, keys),
@@ -79,9 +86,12 @@ export function useSidebarSectionOrder({
 
   useEffect(() => {
     if (!ready || persistedOrder === undefined) return;
-    const pruned = pruneSidebarSectionOrder(persistedOrder, keys);
+    const catalogHasNativeSections = keys.some(isNativeSectionOrderKey);
+    const pruned = pruneSidebarSectionOrder(persistedOrder, keys, {
+      keepNativeSections: !canPruneNativeSections && !catalogHasNativeSections,
+    });
     if (pruned !== null) setOrder(pruned);
-  }, [keys, persistedOrder, ready, setOrder]);
+  }, [canPruneNativeSections, keys, persistedOrder, ready, setOrder]);
 
   useEffect(() => {
     if (!enabled) update(null);

@@ -3,9 +3,34 @@
 /** The Recents projection rendered below the Workspaces section. */
 export const RECENTS_SECTION_KEY = "recents";
 
+/** Marks an element whose mouse drag reorders its owning sidebar block. */
+export const ORDER_HANDLE_SELECTOR = "[data-sidebar-order-handle]";
+
+/**
+ * Match every order handle under `root` to `draggable`. Only assign when the
+ * value changes: resetting an active drag source cancels the browser drag on
+ * dragstart's state update.
+ */
+export function syncOrderHandleDraggable(
+  root: { querySelectorAll(selector: string): Iterable<{ draggable: boolean }> },
+  draggable: boolean,
+): void {
+  for (const handle of root.querySelectorAll(ORDER_HANDLE_SELECTOR)) {
+    if (handle.draggable !== draggable) handle.draggable = draggable;
+  }
+}
+
+/** Prefix shared by every saved native custom-section order key. */
+export const NATIVE_SECTION_ORDER_PREFIX = "native-section:";
+
 /** Stable order key for one native custom section. */
 export function nativeSectionOrderKey(sectionId: string): string {
-  return `native-section:${sectionId}`;
+  return `${NATIVE_SECTION_ORDER_PREFIX}${sectionId}`;
+}
+
+/** Whether a saved order key refers to a native custom section. */
+export function isNativeSectionOrderKey(key: string): boolean {
+  return key.startsWith(NATIVE_SECTION_ORDER_PREFIX);
 }
 
 /** One insertion point among the ordered section blocks. */
@@ -67,16 +92,21 @@ export function mergeSidebarSectionOrder(
  * Drop saved keys that left the catalog and duplicate entries.
  * `known` must be the full catalog, including blocks the current filter hides,
  * so a temporary hide keeps its saved position.
+ * @param options.keepNativeSections - keep `native-section:*` keys even when `known`
+ *   does not list them yet (the Host has not confirmed the custom-section catalog).
  * @returns the pruned order, or `null` when the saved order is already clean.
  */
 export function pruneSidebarSectionOrder(
   saved: readonly string[],
   known: readonly string[],
+  options?: { readonly keepNativeSections?: boolean },
 ): string[] | null {
   const knownSet = new Set(known);
   const seen = new Set<string>();
+  const keepNativeSections = options?.keepNativeSections === true;
   const pruned = saved.filter((key) => {
-    if (!knownSet.has(key) || seen.has(key)) return false;
+    if (seen.has(key)) return false;
+    if (!knownSet.has(key) && !(keepNativeSections && isNativeSectionOrderKey(key))) return false;
     seen.add(key);
     return true;
   });

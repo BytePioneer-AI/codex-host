@@ -6,6 +6,7 @@ import {
   nativeSectionOrderKey,
   pruneSidebarSectionOrder,
   sidebarSectionDropHalf,
+  syncOrderHandleDraggable,
 } from "../src/client/rows/section-order.ts";
 
 const groups = "groups";
@@ -55,6 +56,76 @@ describe("pruneSidebarSectionOrder", () => {
       [recents, groups],
     );
     assert.equal(pruneSidebarSectionOrder([groups, recents], catalog), null);
+  });
+
+  it("keeps saved native sections while the Host has not confirmed the catalog", () => {
+    // Only built-in blocks are known before `threadSectionsV1` arrives; nothing
+    // is written back, so the saved native positions survive.
+    assert.equal(
+      pruneSidebarSectionOrder([sectionB, recents, sectionA], [recents, groups], {
+        keepNativeSections: true,
+      }),
+      null,
+    );
+    // Non-native unknown keys are still dropped, and duplicates still collapse.
+    assert.deepEqual(
+      pruneSidebarSectionOrder(
+        [sectionB, "native-section:deleted", recents, sectionB, "unknown"],
+        [recents, groups],
+        { keepNativeSections: true },
+      ),
+      [sectionB, "native-section:deleted", recents],
+    );
+  });
+
+  it("prunes deleted native sections once the catalog is confirmed", () => {
+    assert.deepEqual(
+      pruneSidebarSectionOrder([recents, "native-section:deleted", groups], [groups, recents]),
+      [recents, groups],
+    );
+    assert.deepEqual(
+      pruneSidebarSectionOrder([recents, "native-section:deleted"], [recents], {
+        keepNativeSections: false,
+      }),
+      [recents],
+    );
+  });
+});
+
+describe("syncOrderHandleDraggable", () => {
+  function fakeBlock(handles: { draggable: boolean }[]) {
+    const writes: boolean[] = [];
+    return {
+      writes,
+      root: {
+        querySelectorAll: () =>
+          handles.map((handle) => ({
+            get draggable() {
+              return handle.draggable;
+            },
+            set draggable(value: boolean) {
+              writes.push(value);
+              handle.draggable = value;
+            },
+          })),
+      },
+    };
+  }
+
+  it("enables late-mounted handles and leaves matching handles untouched", () => {
+    const { root, writes } = fakeBlock([
+      { draggable: true },
+      { draggable: false },
+      { draggable: false },
+    ]);
+    syncOrderHandleDraggable(root, true);
+    assert.deepEqual(writes, [true, true]);
+  });
+
+  it("disables every handle when mouse ordering is off", () => {
+    const { root, writes } = fakeBlock([{ draggable: true }, { draggable: false }]);
+    syncOrderHandleDraggable(root, false);
+    assert.deepEqual(writes, [false]);
   });
 });
 

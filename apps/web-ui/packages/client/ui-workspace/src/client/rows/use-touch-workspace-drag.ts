@@ -286,6 +286,14 @@ export function useTouchWorkspaceDrag({
       return;
     }
     if (
+      startsNewTouchGesture(event, {
+        active: activeRef.current !== null,
+        pending: pressRef.current !== null,
+      })
+    ) {
+      suppressClickRef.current = false;
+    }
+    if (
       !enabled ||
       !event.isPrimary ||
       event.button !== 0 ||
@@ -342,4 +350,17 @@ export function useTouchWorkspaceDrag({
       onLostPointerCapture,
     },
   };
+}
+
+/**
+ * Whether a pointer press starts a new touch gesture, so a stale click guard
+ * can be dropped. A short swipe can leave the guard set when the browser never
+ * delivers a click; the click of a real drag arrives before any new press, so
+ * a primary press with nothing active or pending is always a new gesture.
+ */
+export function startsNewTouchGesture(
+  pointer: { readonly isPrimary: boolean; readonly button: number },
+  state: { readonly active: boolean; readonly pending: boolean },
+): boolean {
+  return pointer.isPrimary && pointer.button === 0 && !state.active && !state.pending;
 }

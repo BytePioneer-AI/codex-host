@@ -413,3 +413,8 @@ export function createSectionMoveCoordinator(options: {
     },
   };
 }
+
+/** Whether a drag event originated inside a native custom-section block. */
+export function isInsideCustomSectionTarget(target: EventTarget): boolean {
+  return target instanceof Element && target.closest("[data-sidebar-custom-section]") !== null;
+}

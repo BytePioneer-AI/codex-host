@@ -2,10 +2,13 @@ import { useLayoutEffect, useRef, type DragEvent, type ReactNode } from "react";
 import clsx from "clsx";
 import type { SidebarSectionOrderController } from "./use-sidebar-section-order.ts";
 import { useTouchWorkspaceDrag } from "./use-touch-workspace-drag.ts";
-import { sidebarSectionDropHalf } from "./section-order.ts";
+import {
+  ORDER_HANDLE_SELECTOR,
+  sidebarSectionDropHalf,
+  syncOrderHandleDraggable,
+} from "./section-order.ts";
 import css from "./SidebarSectionBlock.module.css";
 
-const ORDER_HANDLE_SELECTOR = "[data-sidebar-order-handle]";
 const INTERACTIVE_SELECTOR =
   "button, a, input, textarea, select, [role='menuitem'], [data-row-actions]";
 
@@ -45,15 +48,21 @@ export function SidebarSectionBlock({
   useLayoutEffect(() => {
     const block = blockRef.current;
     if (block === null) return;
-    const handles = block.querySelectorAll<HTMLElement>(ORDER_HANDLE_SELECTOR);
     const draggable = mouseEnabled && controller.enabled;
-    // Re-run on every render so a heading mounted after data arrives becomes a
-    // handle, but only assign when the value changes: resetting an active drag
-    // source cancels the browser drag on dragstart's state update.
-    for (const handle of handles) {
-      if (handle.draggable !== draggable) handle.draggable = draggable;
-    }
-  });
+    const syncHandles = (): void => syncOrderHandleDraggable(block, draggable);
+    syncHandles();
+    // A child can mount its own handle later (for example after its own store
+    // updates) without re-rendering this block, so keep watching the subtree.
+    if (typeof MutationObserver === "undefined") return;
+    const observer = new MutationObserver(syncHandles);
+    observer.observe(block, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["data-sidebar-order-handle"],
+    });
+    return () => observer.disconnect();
+  }, [controller.enabled, mouseEnabled]);
 
   return (
     <div

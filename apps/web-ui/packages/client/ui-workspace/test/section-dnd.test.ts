@@ -18,7 +18,7 @@ import {
   canCommitSectionDrop,
   createSectionMoveCoordinator,
   findSessionCustomSection,
-  isInsideCustomSectionTarget,
+  isInsideSectionDropExclusion,
   isManageableCustomSection,
   localReorderGapTarget,
   isSectionMovableSession,
@@ -1014,15 +1014,21 @@ describe("mixed Codex and external Harness sidebar section projection", () => {
   });
 });
 
-describe("isInsideCustomSectionTarget", () => {
+describe("isInsideSectionDropExclusion", () => {
   // Node has no DOM: stand in for `Element` with the one method the check uses.
   class FakeElement {
-    constructor(private readonly insideCustomSection: boolean) {}
+    constructor(
+      private readonly attribute?: string,
+      private readonly parent?: FakeElement,
+    ) {}
     closest(selector: string) {
-      return selector === "[data-sidebar-custom-section]" && this.insideCustomSection ? this : null;
+      for (let element: FakeElement | undefined = this; element; element = element.parent) {
+        if (selector.split(/,s*/).includes(`[${element.attribute}]`)) return element;
+      }
+      return null;
     }
   }
-  it("separates a drop inside a custom section from a real unsectioned area", () => {
+  it("excludes custom-section gaps and Group Chats from unsectioned hover and drop", () => {
     const previousElement = Object.getOwnPropertyDescriptor(globalThis, "Element");
     Object.defineProperty(globalThis, "Element", {
       value: FakeElement,
@@ -1030,12 +1036,20 @@ describe("isInsideCustomSectionTarget", () => {
       writable: true,
     });
     try {
-      // A session released in a gap between another section's branches must not
-      // bubble to the outer unsectioned zone and be moved out of its section.
-      assert.equal(isInsideCustomSectionTarget(new FakeElement(true)), true);
-      assert.equal(isInsideCustomSectionTarget(new FakeElement(false)), false);
-      // Non-element targets (text nodes, the window) are never inside a section.
-      assert.equal(isInsideCustomSectionTarget({}), false);
+      const customSection = new FakeElement("data-sidebar-custom-section");
+      const groups = new FakeElement("data-sidebar-group-chats");
+      const groupsHeading = new FakeElement("data-sidebar-group-chats", groups);
+      for (const target of [
+        new FakeElement(undefined, customSection),
+        groups,
+        new FakeElement(undefined, groups),
+        groupsHeading,
+        new FakeElement(undefined, groupsHeading),
+      ]) {
+        assert.equal(isInsideSectionDropExclusion(target), true);
+      }
+      assert.equal(isInsideSectionDropExclusion(new FakeElement()), false);
+      assert.equal(isInsideSectionDropExclusion(new EventTarget()), false);
     } finally {
       if (previousElement === undefined) delete (globalThis as { Element?: unknown }).Element;
       else Object.defineProperty(globalThis, "Element", previousElement);

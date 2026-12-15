@@ -150,6 +150,7 @@ const _deepseek_ai_dsh_api_workspace_controller_workspace_follow_result$schema =
   'workspaceIds': z.union([z.undefined(), z.array(z.intersection(z.string(), z.unknown()))]).readonly().optional(),
 }))]).readonly().optional(),
   'threadSectionsV1': z.union([z.undefined(), z.literal(true)]).readonly().optional(),
+  'threadSectionsComplete': z.union([z.undefined(), z.literal(true)]).readonly().optional(),
 }).readonly(),
 }), z.object({
   'type': z.literal("upsert").readonly(),
@@ -196,6 +197,7 @@ const _deepseek_ai_dsh_api_workspace_controller_workspace_follow_result$schema =
   'workspaceIds': z.union([z.undefined(), z.array(z.intersection(z.string(), z.unknown()))]).readonly().optional(),
 })).readonly(),
   'threadSectionsV1': z.union([z.undefined(), z.literal(true)]).readonly().optional(),
+  'threadSectionsComplete': z.union([z.undefined(), z.literal(true)]).readonly().optional(),
 })]))
 let _deepseek_ai_dsh_api_workspace_controller_workspace_initializeDefault_result$schema$value
 const _deepseek_ai_dsh_api_workspace_controller_workspace_initializeDefault_result$schema = () => (_deepseek_ai_dsh_api_workspace_controller_workspace_initializeDefault_result$schema$value ??= z.union([z.undefined(), z.object({

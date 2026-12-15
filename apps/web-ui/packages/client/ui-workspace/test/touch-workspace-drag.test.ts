@@ -2,10 +2,23 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import {
   exceededTouchWorkspaceMoveTolerance,
+  shouldSuppressTouchDragClick,
   startsNewTouchGesture,
   TOUCH_WORKSPACE_MOVE_TOLERANCE_PX,
   touchWorkspaceDropHalf,
 } from "../src/client/rows/use-touch-workspace-drag.ts";
+
+it("lets keyboard or assistive activation through while suppressing the swipe click once", () => {
+  let pending = true;
+  const consume = () => {
+    const suppressed = pending;
+    pending = false;
+    return suppressed;
+  };
+  assert.equal(shouldSuppressTouchDragClick({ detail: 0 }, consume), false);
+  assert.equal(shouldSuppressTouchDragClick({ detail: 1 }, consume), true);
+  assert.equal(shouldSuppressTouchDragClick({ detail: 1 }, consume), false);
+});
 
 it("drops a stale click guard only on a fresh primary press", () => {
   // A short swipe that scrolled never delivered a click, so the guard is stale:

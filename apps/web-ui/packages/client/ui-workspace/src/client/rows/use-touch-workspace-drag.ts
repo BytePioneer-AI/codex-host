@@ -28,6 +28,14 @@ export function touchWorkspaceDropHalf(
   return clientY < rect.top + rect.height / 2 ? "before" : "after";
 }
 
+/** Keyboard and assistive activations leave a pending pointer-click guard intact. */
+export function shouldSuppressTouchDragClick(
+  event: Pick<MouseEvent, "detail">,
+  consumeSuppressedClick: () => boolean,
+): boolean {
+  return event.detail > 0 && consumeSuppressedClick();
+}
+
 interface TouchWorkspaceDragCallbacks {
   readonly start: () => void;
   readonly move: (clientX: number, clientY: number) => void;

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  activeSidebarSectionDrag,
   mergeSidebarSectionOrder,
   moveSidebarSection,
   nativeSectionOrderKey,
@@ -59,10 +60,9 @@ describe("pruneSidebarSectionOrder", () => {
   });
 
   it("keeps saved native sections while the Host has not confirmed the catalog", () => {
-    // Only built-in blocks are known before `threadSectionsV1` arrives; nothing
-    // is written back, so the saved native positions survive.
+    // A partial catalog can already include some native sections.
     assert.equal(
-      pruneSidebarSectionOrder([sectionB, recents, sectionA], [recents, groups], {
+      pruneSidebarSectionOrder([sectionB, recents, sectionA], [recents, groups, sectionA], {
         keepNativeSections: true,
       }),
       null,
@@ -153,6 +153,30 @@ describe("moveSidebarSection", () => {
     assert.equal(moveSidebarSection(catalog, "missing", sectionA, "before"), null);
     assert.equal(moveSidebarSection(catalog, groups, "missing", "before"), null);
   });
+
+  it("commits a visible reorder with unconfirmed native sections in their saved slots", () => {
+    const builtins = [groups, workspaces, recents];
+    const saved = [recents, sectionA, groups, sectionB, workspaces];
+    for (const keys of [builtins, [groups, sectionA, workspaces, recents]]) {
+      const order = mergeSidebarSectionOrder(saved, keys, { keepNativeSections: true });
+      const committed = moveSidebarSection(order, workspaces, recents, "before", keys);
+      assert.deepEqual(
+        committed,
+        keys.includes(sectionA)
+          ? [workspaces, recents, sectionA, sectionB, groups]
+          : [workspaces, sectionA, recents, sectionB, groups],
+      );
+      assert.deepEqual(mergeSidebarSectionOrder(committed!, catalog), committed);
+      assert.equal(moveSidebarSection(order, workspaces, groups, "after", keys), null);
+    }
+  });
+});
+
+it("clears the drag and its drop indicator when the source leaves the catalog", () => {
+  const drag = { source: sectionA, over: { key: recents, half: "before" } };
+  assert.equal(activeSidebarSectionDrag(drag, catalog, true), drag);
+  assert.equal(activeSidebarSectionDrag(drag, [groups, recents], true), null);
+  assert.equal(activeSidebarSectionDrag(drag, catalog, false), null);
 });
 
 it("maps a block's midpoint to before and after insertion halves", () => {

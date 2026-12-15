@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, type DragEvent, type ReactNode } from "react";
 import clsx from "clsx";
 import type { SidebarSectionOrderController } from "./use-sidebar-section-order.ts";
-import { useTouchWorkspaceDrag } from "./use-touch-workspace-drag.ts";
+import { shouldSuppressTouchDragClick, useTouchWorkspaceDrag } from "./use-touch-workspace-drag.ts";
 import {
   ORDER_HANDLE_SELECTOR,
   sidebarSectionDropHalf,
@@ -32,6 +32,7 @@ export function SidebarSectionBlock({
 }) {
   const blockRef = useRef<HTMLDivElement>(null);
   const interactivePressRef = useRef(false);
+  const { cancelDrag } = controller;
   const touchDrag = useTouchWorkspaceDrag({
     enabled: controller.enabled,
     canStart: (event) =>
@@ -40,11 +41,12 @@ export function SidebarSectionBlock({
       start: () => controller.beginTouchDrag(blockKey),
       move: (clientX, clientY) => controller.moveTouchDrag(blockKey, clientX, clientY),
       finish: (clientX, clientY) => controller.finishTouchDrag(blockKey, clientX, clientY),
-      cancel: () => controller.cancelTouchDrag(blockKey),
+      cancel: () => cancelDrag(blockKey),
     },
   });
   const dragging = controller.draggingKey === blockKey;
   const dropHalf = controller.over?.key === blockKey ? controller.over.half : null;
+  useLayoutEffect(() => () => cancelDrag(blockKey), [blockKey, cancelDrag]);
   useLayoutEffect(() => {
     const block = blockRef.current;
     if (block === null) return;
@@ -85,7 +87,7 @@ export function SidebarSectionBlock({
         controller.beginMouseDrag(blockKey);
       }}
       onDragEnd={() => {
-        controller.end();
+        cancelDrag(blockKey);
       }}
       onDragOver={(event) => {
         if (
@@ -128,7 +130,7 @@ export function SidebarSectionBlock({
       }}
       onLostPointerCapture={touchDrag.handlers.onLostPointerCapture}
       onClickCapture={(event) => {
-        if (!touchDrag.consumeSuppressedClick()) return;
+        if (!shouldSuppressTouchDragClick(event, touchDrag.consumeSuppressedClick)) return;
         event.preventDefault();
         event.stopPropagation();
       }}

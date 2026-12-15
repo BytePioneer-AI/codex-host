@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  isNativeSectionOrderKey,
+  activeSidebarSectionDrag,
   mergeSidebarSectionOrder,
   moveSidebarSection,
   pruneSidebarSectionOrder,
@@ -23,11 +23,10 @@ export interface SidebarSectionOrderController {
   readonly hover: (key: string, half: "before" | "after") => void;
   readonly clearHover: (key: string) => void;
   readonly drop: (key: string, half: "before" | "after") => void;
-  readonly end: () => void;
+  readonly cancelDrag: (key: string) => void;
   readonly beginTouchDrag: (key: string) => void;
   readonly moveTouchDrag: (key: string, clientX: number, clientY: number) => void;
   readonly finishTouchDrag: (key: string, clientX: number, clientY: number) => void;
-  readonly cancelTouchDrag: (key: string) => void;
 }
 
 function resolveTouchTarget(
@@ -73,8 +72,11 @@ export function useSidebarSectionOrder({
   readonly canPruneNativeSections?: boolean;
 }): SidebarSectionOrderController {
   const order = useMemo(
-    () => mergeSidebarSectionOrder(persistedOrder, keys),
-    [keys, persistedOrder],
+    () =>
+      mergeSidebarSectionOrder(persistedOrder, keys, {
+        keepNativeSections: !canPruneNativeSections,
+      }),
+    [canPruneNativeSections, keys, persistedOrder],
   );
   const [state, setState] = useState<SidebarSectionOrderState | null>(null);
   const stateRef = useRef<SidebarSectionOrderState | null>(null);
@@ -86,16 +88,17 @@ export function useSidebarSectionOrder({
 
   useEffect(() => {
     if (!ready || persistedOrder === undefined) return;
-    const catalogHasNativeSections = keys.some(isNativeSectionOrderKey);
     const pruned = pruneSidebarSectionOrder(persistedOrder, keys, {
-      keepNativeSections: !canPruneNativeSections && !catalogHasNativeSections,
+      keepNativeSections: !canPruneNativeSections,
     });
     if (pruned !== null) setOrder(pruned);
   }, [canPruneNativeSections, keys, persistedOrder, ready, setOrder]);
 
-  useEffect(() => {
-    if (!enabled) update(null);
-  }, [enabled, update]);
+  const active = activeSidebarSectionDrag(state, keys, enabled);
+  useLayoutEffect(() => {
+    const current = stateRef.current;
+    if (current !== null && activeSidebarSectionDrag(current, keys, enabled) === null) update(null);
+  }, [enabled, keys, update]);
 
   const begin = useCallback(
     (key: string): void => {
@@ -126,11 +129,11 @@ export function useSidebarSectionOrder({
 
   const commit = useCallback(
     (source: string, target: string, half: "before" | "after"): void => {
-      const next = moveSidebarSection(order, source, target, half);
+      const next = moveSidebarSection(order, source, target, half, keys);
       update(null);
       if (next !== null) setOrder(next);
     },
-    [order, setOrder, update],
+    [keys, order, setOrder, update],
   );
 
   const drop = useCallback(
@@ -142,9 +145,12 @@ export function useSidebarSectionOrder({
     [commit],
   );
 
-  const end = useCallback((): void => {
-    if (stateRef.current !== null) update(null);
-  }, [update]);
+  const cancelDrag = useCallback(
+    (key: string): void => {
+      if (stateRef.current?.source === key) update(null);
+    },
+    [update],
+  );
 
   const moveTouchDrag = useCallback(
     (key: string, clientX: number, clientY: number): void => {
@@ -165,13 +171,13 @@ export function useSidebarSectionOrder({
     () => ({
       enabled,
       order,
-      draggingKey: state?.source ?? null,
-      over: state?.over ?? null,
+      draggingKey: active?.source ?? null,
+      over: active?.over ?? null,
       beginMouseDrag: begin,
       hover,
       clearHover,
       drop,
-      end,
+      cancelDrag,
       beginTouchDrag: begin,
       moveTouchDrag,
       finishTouchDrag: (key, clientX, clientY) => {
@@ -183,10 +189,19 @@ export function useSidebarSectionOrder({
         }
         commit(key, target.key, target.half);
       },
-      cancelTouchDrag: (key) => {
-        if (stateRef.current?.source === key) update(null);
-      },
     }),
-    [begin, clearHover, commit, drop, enabled, end, hover, moveTouchDrag, order, state, update],
+    [
+      active,
+      begin,
+      cancelDrag,
+      clearHover,
+      commit,
+      drop,
+      enabled,
+      hover,
+      moveTouchDrag,
+      order,
+      update,
+    ],
   );
 }

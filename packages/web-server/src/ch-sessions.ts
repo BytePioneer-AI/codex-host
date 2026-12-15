@@ -690,10 +690,7 @@ export class ChSessions {
     if (snapshot.complete === false)
       throw new RpcError("host/sections-incomplete", "Complete Thread sections are unavailable.");
     this.lastSectionReadWarning = undefined;
-    return {
-      ...snapshot,
-      ...(raw?.officialUnavailable === true ? { officialUnavailable: true as const } : {}),
-    };
+    return snapshot;
   }
 
   private async refreshSectionMove(move?: { threadId: string; sectionId: string | null }) {
@@ -719,6 +716,7 @@ export class ChSessions {
           ("hostCode" in error.details && error.details.hostCode === -32601));
       if (unsupported) snapshot = null;
       else {
+        if (!this.closed) this.workspaces.invalidateThreadSectionCatalog();
         this.warnThreadSectionFailure(error);
         if (!move) throw error;
       }
@@ -760,7 +758,12 @@ export class ChSessions {
     }
     return (
       (!move || destination === move.sectionId) &&
-      this.workspaces.applyThreadSectionMove(sections, capability, move?.threadId)
+      this.workspaces.applyThreadSectionMove(
+        sections,
+        capability,
+        move?.threadId,
+        snapshot.officialUnavailable,
+      )
     );
   }
 
@@ -1055,12 +1058,12 @@ export class ChSessions {
         projectDefinitions.projects,
         projectDefinitions.sectionProjects,
         threadSectionsV1,
-        sections !== undefined &&
-          "officialUnavailable" in sections &&
-          sections.officialUnavailable === true,
+        sections?.officialUnavailable,
       );
     } else if (sectionsUnsupported || (threadSections && !threadSectionsV1)) {
       this.workspaces.setReferenceThreadSections(undefined);
+    } else {
+      this.workspaces.invalidateThreadSectionCatalog();
     }
     const pageIds = new Set(snapshot.threads.map(({ id }) => id));
     for (const id of sectionIds) {

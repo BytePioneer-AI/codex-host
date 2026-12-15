@@ -130,7 +130,7 @@ import { MoveSectionForm } from "./MoveSectionForm.tsx";
 import { HostScopeTabBar } from "./HostScopeFilter.tsx";
 import {
   localReorderGapTarget,
-  isInsideCustomSectionTarget,
+  isInsideSectionDropExclusion,
   isManageableCustomSection,
   type SectionMoveOutcome,
   type SectionMovePayload,
@@ -2212,7 +2212,7 @@ function SessionTree({
             onDragOver={
               sectionDrag.canDropToUnsectioned
                 ? (event) => {
-                    if (isInsideCustomSectionTarget(event.target)) {
+                    if (isInsideSectionDropExclusion(event.target)) {
                       sectionDrag.clearHover();
                       return;
                     }
@@ -2226,7 +2226,7 @@ function SessionTree({
             onDrop={
               sectionDrag.canDropToUnsectioned
                 ? (event) => {
-                    if (isInsideCustomSectionTarget(event.target)) return;
+                    if (isInsideSectionDropExclusion(event.target)) return;
                     if (event.dataTransfer.dropEffect === "copy") return;
                     event.preventDefault();
                     event.stopPropagation();
@@ -2821,7 +2821,7 @@ function FlatList({
       onDragOver={
         sectionDrag.canDropToUnsectioned
           ? (event) => {
-              if (isInsideCustomSectionTarget(event.target)) {
+              if (isInsideSectionDropExclusion(event.target)) {
                 sectionDrag.clearHover();
                 return;
               }
@@ -2835,7 +2835,7 @@ function FlatList({
       onDrop={
         sectionDrag.canDropToUnsectioned
           ? (event) => {
-              if (isInsideCustomSectionTarget(event.target)) return;
+              if (isInsideSectionDropExclusion(event.target)) return;
               if (event.dataTransfer.dropEffect === "copy") return;
               event.preventDefault();
               event.stopPropagation();
@@ -3316,6 +3316,9 @@ function WorkspaceBrowserContent({
   const threadSections = useWorkspaces((state) => state.threadSections ?? NO_THREAD_SECTIONS);
   const canManageThreadSections = useWorkspaces(
     (state) => state.state === "idle" && state.threadSectionsV1 === true,
+  );
+  const canPruneNativeSections = useWorkspaces(
+    (state) => state.state === "idle" && state.threadSectionsComplete === true,
   );
   const manageThreadSection = canManageThreadSections ? requestManageThreadSection : undefined;
   // Live occupancy of this surface's directory-flow hole (the same source the
@@ -4732,7 +4735,7 @@ function WorkspaceBrowserContent({
               reorderPinnedSession={reorderPinnedSession}
               finePointer={finePointer && canManageThreadSections}
               sectionOrderMouseEnabled={finePointer}
-              canPruneNativeSections={canManageThreadSections}
+              canPruneNativeSections={canPruneNativeSections}
               manageThreadSection={manageThreadSection}
               onSectionNewSession={onSectionNewSession}
               onSectionAddProject={onSectionAddProject}
@@ -4801,7 +4804,7 @@ function WorkspaceBrowserContent({
               reorderPinnedSession={reorderPinnedSession}
               finePointer={finePointer && canManageThreadSections}
               sectionOrderMouseEnabled={finePointer}
-              canPruneNativeSections={canManageThreadSections}
+              canPruneNativeSections={canPruneNativeSections}
               manageThreadSection={manageThreadSection}
               onSectionNewSession={onSectionNewSession}
               onSectionAddProject={onSectionAddProject}

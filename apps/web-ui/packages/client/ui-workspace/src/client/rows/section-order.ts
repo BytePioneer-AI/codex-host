@@ -39,24 +39,23 @@ export interface SidebarSectionDrop {
   readonly half: "before" | "after";
 }
 
+interface SectionOrderOptions {
+  readonly keepNativeSections?: boolean;
+}
+
 /**
  * Merge a saved block order with the current block catalog.
- * Saved keys that no longer exist are dropped; new keys are inserted next to
- * their default neighbors so adding or temporarily filtering a section does
- * not move the blocks the user already arranged.
+ * New keys are inserted next to their default neighbors. Native keys outside
+ * the catalog are retained while the Host has yet to confirm the catalog.
  */
 export function mergeSidebarSectionOrder(
   saved: readonly string[] | undefined,
   defaults: readonly string[],
+  options?: SectionOrderOptions,
 ): string[] {
-  const known = new Set(defaults);
-  const seen = new Set<string>();
-  const order: string[] = [];
-  for (const key of saved ?? []) {
-    if (!known.has(key) || seen.has(key)) continue;
-    seen.add(key);
-    order.push(key);
-  }
+  const order =
+    saved === undefined ? [] : (pruneSidebarSectionOrder(saved, defaults, options) ?? [...saved]);
+  const seen = new Set(order);
   for (let index = 0; index < defaults.length; index += 1) {
     const key = defaults[index];
     if (seen.has(key)) continue;
@@ -99,7 +98,7 @@ export function mergeSidebarSectionOrder(
 export function pruneSidebarSectionOrder(
   saved: readonly string[],
   known: readonly string[],
-  options?: { readonly keepNativeSections?: boolean },
+  options?: SectionOrderOptions,
 ): string[] | null {
   const knownSet = new Set(known);
   const seen = new Set<string>();
@@ -122,17 +121,31 @@ export function moveSidebarSection(
   source: string,
   target: string,
   half: "before" | "after",
+  catalog?: readonly string[],
 ): string[] | null {
   if (source === target) return null;
-  const sourceIndex = order.indexOf(source);
-  const targetIndex = order.indexOf(target);
-  if (sourceIndex === -1 || targetIndex === -1) return null;
-  const next = order.filter((key) => key !== source);
+  const known = catalog === undefined ? undefined : new Set(catalog);
+  const movable = known === undefined ? order : order.filter((key) => known.has(key));
+  if (!movable.includes(source)) return null;
+  const next = movable.filter((key) => key !== source);
   let insertAt = next.indexOf(target);
   if (insertAt === -1) return null;
   if (half === "after") insertAt += 1;
   next.splice(insertAt, 0, source);
-  return next.every((key, index) => key === order[index]) ? null : next;
+  if (next.every((key, index) => key === movable[index])) return null;
+  if (known === undefined) return next;
+  // Temporarily absent sections keep their slots in the saved order.
+  let index = 0;
+  return order.map((key) => (known.has(key) ? next[index++]! : key));
+}
+
+/** Keep drag state only while its source can still participate. */
+export function activeSidebarSectionDrag<T extends { readonly source: string }>(
+  drag: T | null,
+  keys: readonly string[],
+  enabled: boolean,
+): T | null {
+  return drag !== null && enabled && keys.includes(drag.source) ? drag : null;
 }
 
 /** Which edge of a section block a pointer is over. */

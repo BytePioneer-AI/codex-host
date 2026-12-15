@@ -110,6 +110,14 @@ export function parseModelPriceTable(value: unknown): ModelPriceTableData | null
 }
 
 /**
+ * The JSON document in the text of `pricing.json`. The file is written by hand, and some Windows
+ * tools start a UTF-8 file with a byte order mark, which `JSON.parse` rejects.
+ */
+export function parseModelPriceOverridesText(text: string): unknown {
+  return JSON.parse(text.replace(/^\uFEFF/u, ""));
+}
+
+/**
  * User overrides: `{ "models": { "<model>" | "<provider>/<model>": { input, output,
  * cacheRead?, cacheWrite? } } }`, USD per million Tokens. Throws when any entry is invalid.
  */
@@ -556,7 +564,9 @@ export class ModelPriceCatalog {
       nextOverrides = new Map();
     } else {
       try {
-        nextOverrides = parseModelPriceOverrides(JSON.parse(await readFile(overridesPath, "utf8")));
+        nextOverrides = parseModelPriceOverrides(
+          parseModelPriceOverridesText(await readFile(overridesPath, "utf8")),
+        );
       } catch (error) {
         nextOverrides = new Map();
         this.#options?.diagnose?.(

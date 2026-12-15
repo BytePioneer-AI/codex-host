@@ -461,3 +461,67 @@ export function pruneThreadTree<
   }
   return result;
 }
+
+/** Index every node in a display forest by id (roots and nested descendants alike). */
+export function indexThreadForest<
+  T extends { readonly id: string; readonly tree?: { readonly children?: readonly T[] } },
+>(roots: readonly T[]): Map<string, T> {
+  const byId = new Map<string, T>();
+  const stack: T[] = [...roots];
+  for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
+    byId.set(node.id, node);
+    for (const child of node.tree?.children ?? []) stack.push(child);
+  }
+  return byId;
+}
+
+/**
+ * Project an existing thread subtree under an outer parent (such as a Group Chat row),
+ * shifting every descendant's visual depth while preserving recursive delegation structure.
+ */
+export function shiftThreadTreeDepth<
+  T extends {
+    readonly id: string;
+    readonly tree?: {
+      readonly depth?: number;
+      readonly parentId?: string | null;
+      readonly children?: readonly T[];
+      readonly descendantIds: readonly string[];
+      readonly descendantCount?: number;
+      readonly unarchivedDescendantCount?: number;
+      readonly activity: {
+        readonly running: number;
+        readonly pendingInteraction: number;
+        readonly completed?: number;
+      };
+      readonly updatedAt?: number;
+    };
+  },
+>(node: T, depthOffset: number, parentId: string | null): T {
+  const visit = (item: T, depth: number, nextParentId: string | null): T => {
+    const info = item.tree;
+    const children = info?.children ?? [];
+    const shiftedChildren =
+      children.length === 0 ? children : children.map((child) => visit(child, depth + 1, item.id));
+    return {
+      ...item,
+      tree: info
+        ? {
+            ...info,
+            depth,
+            parentId: nextParentId,
+            children: shiftedChildren,
+          }
+        : {
+            depth,
+            parentId: nextParentId,
+            children: [],
+            descendantIds: [],
+            descendantCount: 0,
+            unarchivedDescendantCount: 0,
+            activity: { running: 0, pendingInteraction: 0, completed: 0 },
+          },
+    };
+  };
+  return visit(node, depthOffset, parentId);
+}

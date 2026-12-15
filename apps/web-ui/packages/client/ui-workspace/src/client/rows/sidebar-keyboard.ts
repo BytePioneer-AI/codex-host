@@ -79,13 +79,23 @@ export function navigateSidebar(event: KeyboardEvent<HTMLDivElement>): void {
       else {
         const parent = row.dataset.threadParent;
         if (parent !== undefined) {
-          // A tree's rows share one key prefix: `recent:`, `session:` or `linked:<group>:`.
+          // A tree's rows share one key prefix: `recent:`, `session:`, `linked:<group>:`,
+          // or `<placement>-group:<roomId>:` / `group:<roomId>:`.
           const key = row.dataset.rowKey ?? "";
+          const direct = rows.find((candidate) => candidate.dataset.rowKey === parent);
+          if (direct) {
+            next = direct;
+            break;
+          }
           const prefix = key.startsWith("linked:")
             ? key.slice(0, key.indexOf(":", "linked:".length) + 1)
-            : key.startsWith("recent:")
-              ? "recent:"
-              : "session:";
+            : key.startsWith("recent-group:") ||
+                key.startsWith("pinned-group:") ||
+                key.startsWith("group:")
+              ? key.slice(0, key.indexOf(":", key.indexOf(":") + 1) + 1)
+              : key.startsWith("recent:")
+                ? "recent:"
+                : "session:";
           next = rows.find((candidate) => candidate.dataset.rowKey === `${prefix}${parent}`);
           break;
         }

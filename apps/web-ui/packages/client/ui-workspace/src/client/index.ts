@@ -157,6 +157,7 @@ export type {
   WorkspaceBrowserInjected,
   SessionRowScheduleOwnerProps,
   SidebarGroupListStatus,
+  SidebarGroupMemberExpand,
   SidebarGroupRoomItem,
   SidebarGroupRowOwnerProps,
   SidebarGroupSectionOwnerProps,

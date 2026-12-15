@@ -9,6 +9,8 @@ import type { WorkspaceView } from "@deepseek-ai/dsh-api-workspace-controller/cl
 import {
   buildThreadTree,
   effectiveThreadDescendantCount,
+  indexThreadForest,
+  shiftThreadTreeDepth,
   THREAD_CHILDREN_INITIAL_LIMIT,
   THREAD_CHILDREN_PAGE_SIZE,
   threadChildrenMoreInfo,
@@ -1364,4 +1366,32 @@ it("keeps both handed-off source and target rows visible independently in the si
     archivedChildForest.map((node) => node.id),
     [id("handoff-source"), id("handoff-target")],
   );
+});
+
+it("indexes a forest and shifts member delegation subtrees across multiple levels", () => {
+  const forest = deriveThreadForest(
+    catalog(
+      row("member-a", null, 10),
+      row("child-a1", "member-a", 20),
+      row("grandchild-a1", "child-a1", 30),
+    ),
+    state,
+    new Map(),
+  );
+  const byId = indexThreadForest(forest);
+  assert.equal(byId.size, 3);
+  const member = byId.get(id("member-a"));
+  assert.ok(member);
+
+  const shifted = shiftThreadTreeDepth(member, 1, "recent-group:room-1");
+  assert.equal(shifted.tree?.depth, 1);
+  assert.equal(shifted.tree?.parentId, "recent-group:room-1");
+  const child = shifted.tree?.children[0];
+  assert.equal(child?.id, id("child-a1"));
+  assert.equal(child?.tree?.depth, 2);
+  assert.equal(child?.tree?.parentId, id("member-a"));
+  const grandchild = child?.tree?.children[0];
+  assert.equal(grandchild?.id, id("grandchild-a1"));
+  assert.equal(grandchild?.tree?.depth, 3);
+  assert.equal(grandchild?.tree?.parentId, id("child-a1"));
 });

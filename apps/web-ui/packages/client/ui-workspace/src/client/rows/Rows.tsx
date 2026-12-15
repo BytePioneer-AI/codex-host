@@ -749,12 +749,15 @@ export const SessionNodeItem = memo(
     drag: suppliedDrag,
     useMovingSectionSessions = useNoMovingSectionSessions,
     showHost = true,
+    hideTitlePrefix = false,
     t,
   }: {
     node: SessionNode;
     /** Distinguish the Recents projection from the same Session's project row. */
     rowKey?: string | undefined;
     showHost?: boolean | undefined;
+    /** Suppress redundant parent prefixes (e.g. `Group /`) when nested under that Group row. */
+    hideTitlePrefix?: boolean | undefined;
     currentId: string | undefined;
     now?: number | undefined;
     onOpen: (id: SessionNode["id"], options?: SessionOpenOptions) => void;
@@ -1080,7 +1083,11 @@ export const SessionNodeItem = memo(
               !showStatus &&
               renderSlot("sidebar.session.row.leading", { sessionId: node.id })
             }
-            titlePrefix={renderSlot("sidebar.session.row.titlePrefix", { sessionId: node.id })}
+            titlePrefix={
+              hideTitlePrefix
+                ? undefined
+                : renderSlot("sidebar.session.row.titlePrefix", { sessionId: node.id })
+            }
             title={title}
             onIdentityClick={
               descendantCount > 0
@@ -1218,6 +1225,7 @@ export const SessionNodeItem = memo(
     prev.node === next.node &&
     prev.rowKey === next.rowKey &&
     prev.showHost === next.showHost &&
+    prev.hideTitlePrefix === next.hideTitlePrefix &&
     (prev.node.id === prev.currentId) === (next.node.id === next.currentId) &&
     prev.now === next.now &&
     prev.onOpen === next.onOpen &&

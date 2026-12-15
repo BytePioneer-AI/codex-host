@@ -28,6 +28,7 @@
 .addButton:focus-visible,
 .headingRetryButton:focus-visible,
 .row:focus-visible,
+.expandTrigger:focus-visible,
 .menuTrigger:focus-visible {
   outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: -2px;
@@ -217,7 +218,7 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  min-height: 34px;
+  min-height: 32px;
   padding: 0 8px;
   border-radius: var(--dsw-radius-md);
   cursor: pointer;
@@ -292,53 +293,10 @@
   }
 }
 
-.expandButton {
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-  width: 16px;
-  height: 16px;
-  padding: 0;
-  border: none;
-  border-radius: var(--dsw-radius-sm);
-  color: inherit;
-  background: transparent;
-  cursor: pointer;
-  opacity: 0;
-  transition: opacity 120ms ease;
-}
-
-.row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .expandButton,
-.expandButton[aria-expanded="true"] {
-  opacity: 0.78;
-}
-
-/* A sidebar extension can mount its own disclosure over the avatars. */
-.row:has(.avatarSlot > :global([data-cx-web-ext-mount]) button[aria-expanded]) .expandButton {
-  display: none;
-}
-
-.expandButton:hover {
-  opacity: 1;
-  background: var(--dsw-alias-interactive-bg-hover);
-}
-
-.expandButton:focus-visible {
-  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  outline-offset: -2px;
-}
-
-.expandPlaceholder {
-  flex-shrink: 0;
-  width: 16px;
-  height: 16px;
-}
-
 .avatarSlot {
   display: inline-flex;
   align-items: center;
   flex-shrink: 0;
-  margin-inline-start: -4px;
 }
 
 .title {
@@ -516,21 +474,62 @@
 .trailing {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 2px;
   flex-shrink: 0;
   height: 24px;
   margin-inline-start: auto;
 }
 
+.expandTrigger {
+  display: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  transition:
+    background 120ms ease,
+    color 120ms ease;
+}
+
+.row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen, .expanded) .expandTrigger {
+  display: grid;
+}
+
+/* A sidebar extension can mount its own disclosure over the avatars. */
+.row:has(.avatarSlot > :global([data-cx-web-ext-mount]) button[aria-expanded]) .expandTrigger {
+  display: none;
+}
+
+.expandTrigger:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.expandChevron {
+  flex-shrink: 0;
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.expandChevronCollapsed {
+  transform: rotate(-90deg);
+}
+
 .metaCluster {
   display: inline-flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 5px;
+  min-width: 22px;
 }
 
 .statusCluster {
   justify-content: center;
-  min-width: 16px;
+  min-width: 22px;
   height: 20px;
 }
 
@@ -552,8 +551,8 @@
 .menuTrigger {
   display: none;
   place-items: center;
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   padding: 0;
   border: none;
   border-radius: var(--dsw-radius-sm);
@@ -604,18 +603,15 @@
     display: none;
   }
 
-  .expandButton,
-  .expandPlaceholder {
-    width: 44px;
-    height: 44px;
-    margin-inline: -8px -4px;
-    opacity: 0.78;
-  }
-
+  .expandTrigger,
   .menuTrigger {
     display: grid;
     width: 44px;
     height: 44px;
+  }
+
+  .metaCluster {
+    order: -1;
   }
 
   .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .metaCluster,
@@ -649,10 +645,15 @@
   min-height: 44px;
 }
 
+:global([data-phone-drawer]) .expandTrigger,
 :global([data-phone-drawer]) .menuTrigger {
   display: grid;
   width: 44px;
   height: 44px;
+}
+
+:global([data-phone-drawer]) .metaCluster {
+  order: -1;
 }
 
 :global([data-phone-drawer])
@@ -663,7 +664,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .chevron,
-  .expandButton {
+  .expandChevron {
     animation: none;
     transition: none;
   }

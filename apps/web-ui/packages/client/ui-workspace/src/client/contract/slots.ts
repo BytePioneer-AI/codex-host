@@ -38,6 +38,7 @@
  * session-scoped seat would force a Session binding, which would activate and
  * retain every listed Session.
  */
+import type { ReactNode } from "react";
 import type { ConfigFormSnapshot } from "@deepseek-ai/dsh-client-ui-settings/client";
 import type { WorkspacePreferences, ThreadTreeCollapseStyle } from "../workspace-preferences.ts";
 import type {
@@ -162,16 +163,16 @@ export interface SidebarGroupListStatus {
   readonly failedHostIds: readonly string[];
 }
 
-/** A room can appear in multiple lists. Fold each placement by its existing row key. */
-interface SidebarGroupMemberTree {
-  readonly expanded: Readonly<Record<string, boolean>> | undefined;
-  readonly setExpanded: (key: string, expanded: boolean) => void;
-  readonly currentId: SessionId | undefined;
+/** Expansion wiring supplied by ui-workspace when a Group Chat expands its member delegation tree. */
+export interface SidebarGroupMemberExpand {
+  readonly expanded: boolean;
+  readonly hasMembers: boolean;
+  readonly roving?: boolean | undefined;
+  readonly onToggle: () => void;
 }
 
 /** Owner share for the collapsible Group Chats sidebar section between Pinned and Workspaces. */
 export interface SidebarGroupSectionOwnerProps {
-  readonly memberTree: SidebarGroupMemberTree;
   readonly expanded: boolean;
   readonly onToggle: () => void;
   readonly rowKey: string;
@@ -180,15 +181,22 @@ export interface SidebarGroupSectionOwnerProps {
   readonly allowCreate?: boolean | undefined;
   /** Remote host IDs currently in scope (`undefined` means all remote hosts are in scope). */
   readonly scopedRemoteHostIds?: readonly string[] | undefined;
+  /** Wrap a Group Chat row in ui-workspace's shared delegation tree (`ThreadTreeRows`). */
+  readonly renderGroupBranch?:
+    | ((
+        roomId: string,
+        renderHeader: (memberExpand: SidebarGroupMemberExpand) => ReactNode,
+      ) => ReactNode)
+    | undefined;
 }
 
 /** Owner share for a single Group Chat row rendered inside Pinned or Recent. */
 export interface SidebarGroupRowOwnerProps {
-  readonly memberTree: SidebarGroupMemberTree;
   readonly roomId: string;
   readonly rowKey: string;
   readonly placement: "pinned" | "recent";
   readonly showHost?: boolean | undefined;
+  readonly memberExpand?: SidebarGroupMemberExpand | undefined;
 }
 
 declare module "@deepseek-ai/dsh-client-ui-slots" {

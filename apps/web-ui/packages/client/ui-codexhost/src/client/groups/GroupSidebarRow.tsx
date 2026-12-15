@@ -147,8 +147,10 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
   const setMembersExpanded = useCallback(
     (next: boolean) => {
       setPersistedMemberExpansion(expandKey, next);
+      // Desktop owns the expansion state when it passes memberExpand, so the toggle must be
+      // reported back or the Web-only persisted flag changes while the row never moves.
     },
-    [expandKey],
+    [expandKey, memberExpand],
   );
   const requestedSummaries = useRef(new Set<string>());
 
@@ -246,7 +248,9 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
           : null;
 
   const openRoom = (): void => {
-    if (members.length > 0) {
+    // Only the Web sidebar opens the room and its members together; Desktop keeps its own
+    // behaviour of just opening the room, so a click never double-toggles there.
+    if (rendersOwnMemberRows && members.length > 0) {
       setMembersExpanded(selected ? !expanded : true);
     }
     phoneSidebar?.close();

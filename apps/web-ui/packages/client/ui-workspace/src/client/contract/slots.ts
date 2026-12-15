@@ -38,6 +38,7 @@
  * session-scoped seat would force a Session binding, which would activate and
  * retain every listed Session.
  */
+import type { ReactNode } from "react";
 import type { ConfigFormSnapshot } from "@deepseek-ai/dsh-client-ui-settings/client";
 import type { WorkspacePreferences, ThreadTreeCollapseStyle } from "../workspace-preferences.ts";
 import type {
@@ -137,6 +138,24 @@ export interface SessionRowScheduleOwnerProps {
   readonly sessionId: SessionId;
 }
 
+/** Active/muted group-chat member metadata retained for sidebar fallback rows. */
+export interface SidebarGroupMemberItem {
+  readonly memberId: string;
+  readonly threadId: SessionId;
+  readonly displayName: string;
+  /** Only local Threads can be opened natively; remote members stay listed but disabled. */
+  readonly openable: boolean;
+  readonly remote?:
+    | {
+        readonly hostId: string;
+        readonly displayName: string;
+        readonly state?: string | undefined;
+        readonly color?: string | undefined;
+        readonly online?: boolean | undefined;
+      }
+    | undefined;
+}
+
 /** Lightweight group-chat metadata projected into Pinned and Recent sidebar sections. */
 export interface SidebarGroupRoomItem {
   readonly roomId: string;
@@ -145,6 +164,7 @@ export interface SidebarGroupRoomItem {
   readonly updatedAt: number;
   readonly memberThreadIds?: readonly SessionId[] | undefined;
   readonly hiddenMemberThreadIds?: readonly SessionId[] | undefined;
+  readonly members?: readonly SidebarGroupMemberItem[] | undefined;
   readonly remote?:
     | {
         readonly hostId: string;
@@ -162,16 +182,16 @@ export interface SidebarGroupListStatus {
   readonly failedHostIds: readonly string[];
 }
 
-/** A room can appear in multiple lists. Fold each placement by its existing row key. */
-interface SidebarGroupMemberTree {
-  readonly expanded: Readonly<Record<string, boolean>> | undefined;
-  readonly setExpanded: (key: string, expanded: boolean) => void;
-  readonly currentId: SessionId | undefined;
+/** Expansion wiring supplied by ui-workspace when a Group Chat expands its member delegation tree. */
+export interface SidebarGroupMemberExpand {
+  readonly expanded: boolean;
+  readonly hasMembers: boolean;
+  readonly roving?: boolean | undefined;
+  readonly onToggle: () => void;
 }
 
 /** Owner share for the collapsible Group Chats sidebar section between Pinned and Workspaces. */
 export interface SidebarGroupSectionOwnerProps {
-  readonly memberTree: SidebarGroupMemberTree;
   readonly expanded: boolean;
   readonly onToggle: () => void;
   readonly rowKey: string;
@@ -180,15 +200,22 @@ export interface SidebarGroupSectionOwnerProps {
   readonly allowCreate?: boolean | undefined;
   /** Remote host IDs currently in scope (`undefined` means all remote hosts are in scope). */
   readonly scopedRemoteHostIds?: readonly string[] | undefined;
+  /** Wrap a Group Chat row in ui-workspace's shared delegation tree (`ThreadTreeRows`). */
+  readonly renderGroupBranch?:
+    | ((
+        roomId: string,
+        renderHeader: (memberExpand: SidebarGroupMemberExpand) => ReactNode,
+      ) => ReactNode)
+    | undefined;
 }
 
 /** Owner share for a single Group Chat row rendered inside Pinned or Recent. */
 export interface SidebarGroupRowOwnerProps {
-  readonly memberTree: SidebarGroupMemberTree;
   readonly roomId: string;
   readonly rowKey: string;
   readonly placement: "pinned" | "recent";
   readonly showHost?: boolean | undefined;
+  readonly memberExpand?: SidebarGroupMemberExpand | undefined;
 }
 
 declare module "@deepseek-ai/dsh-client-ui-slots" {
@@ -394,6 +421,8 @@ export type WorkspaceBrowserInjected = {
   copyWorkingDirectory: (cwd: string) => void;
   /** Open a real Session, optionally in a side-by-side split pane when Alt/Option-clicked. */
   open: (sessionId: SessionId, options?: SessionOpenOptions) => void;
+  /** Open a Group Chat member (or delegated) Thread while preserving source-group return context. */
+  openGroupMemberThread?: ((roomId: string, threadId: SessionId) => void) | undefined;
   /** Read-only single-slot speculative prewarm for pointerdown/hover. */
   prewarmSession?: ((sessionId: SessionId) => void) | undefined;
   /** Cancel any active speculative prewarm lease (e.g. on dragstart). */

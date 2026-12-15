@@ -1096,7 +1096,13 @@ export function apply(ctx: ClientContext): void {
     groupStore.reconcileSessionList(scope.sessions.list.getSnapshot());
     scope.effect(
       () =>
-        scope.uiWorkspace.setGroupSidebarSource(groupStore.sidebarRooms, groupStore.sidebarStatus),
+        scope.uiWorkspace.setGroupSidebarSource(
+          groupStore.sidebarRooms,
+          groupStore.sidebarStatus,
+          (roomId, threadId) => {
+            groupStore.jumpToMemberThread(roomId, threadId);
+          },
+        ),
       "ui-codexhost: bind group sidebar source",
     );
     scope.effect(

@@ -64,7 +64,9 @@ function mainSessionId(list: SessionListState): SessionId | undefined {
   return Object.values(list.byId).find((session) => (session.retainedBy.mainView ?? 0) > 0)?.id;
 }
 
-/** One Session row, with optional display-tree lineage in sidebar lists. */
+/**
+ * One Session row, with optional display-tree lineage in sidebar lists.
+ */
 export interface SessionNode {
   tree?: ThreadTreeInfo<SessionNode>;
   /** Authoritative unarchived recursive descendant count from server-side full lineage. */
@@ -77,6 +79,11 @@ export interface SessionNode {
   cwd?: string;
   /** Domain blank marker; browser navigation filters these provisional Sessions out. */
   blank: boolean;
+  /** Group-member fallback metadata when a member row is rendered outside the display forest. */
+  groupMemberFallback?: {
+    readonly displayName: string;
+    readonly openable: boolean;
+  };
   /** A Session-scoped UI consumer is awaiting this user. */
   pendingInteraction?: SessionPendingInteractionStatus;
   running: boolean;

@@ -157,6 +157,8 @@ export type {
   WorkspaceBrowserInjected,
   SessionRowScheduleOwnerProps,
   SidebarGroupListStatus,
+  SidebarGroupMemberExpand,
+  SidebarGroupMemberItem,
   SidebarGroupRoomItem,
   SidebarGroupRowOwnerProps,
   SidebarGroupSectionOwnerProps,
@@ -695,6 +697,9 @@ export function apply(ctx: Context): void {
       uiWorkspace.startSession(workspaceId, options);
     },
     open: openSession,
+    openGroupMemberThread: (roomId, threadId) => {
+      uiWorkspace.openGroupMemberThread(roomId, threadId);
+    },
     prewarmSession: (sessionId) => {
       uiWorkspace.prewarmSession(sessionId);
     },

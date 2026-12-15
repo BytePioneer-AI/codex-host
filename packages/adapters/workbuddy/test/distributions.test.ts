@@ -294,6 +294,34 @@ describe("WorkBuddy release data roots", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "keeps the bundled CN CLI on the migrated auth path across logout",
+    async () => {
+      const root = await realpath(await mkdtemp(path.join(tmpdir(), "wb-cn-auth-")));
+      roots.push(root);
+      const auth = path.join(root, "auth", "workbuddy-desktop.info");
+      await mkdir(path.dirname(auth), { mode: 0o700 });
+      const environment = { WORKBUDDYCN_CONFIG_DIR: root };
+      const child = (overrides: NodeJS.ProcessEnv = {}) =>
+        workBuddyInvocation({ ...environment, ...overrides }, true, {
+          ...layout("darwin", installs),
+          distribution: "cn",
+        }).environment;
+
+      expect(child().CODEBUDDY_AUTH_FILE_PATH).toBeUndefined();
+      await writeFile(auth, "fixture", { mode: 0o600 });
+      expect(child().CODEBUDDY_AUTH_FILE_PATH).toBe(auth);
+      const explicit = "/custom/auth.info";
+      expect(child({ CODEBUDDY_AUTH_FILE_PATH: explicit }).CODEBUDDY_AUTH_FILE_PATH).toBe(explicit);
+      await rm(auth);
+      for (const marker of [`${auth}.migrated`, `${auth}.logged-out`]) {
+        await writeFile(marker, "fixture", { mode: 0o600 });
+        expect(child().CODEBUDDY_AUTH_FILE_PATH).toBe(auth);
+        await rm(marker);
+      }
+    },
+  );
+
   // An international root override must not reach CN's child, snapshot or history.
   it("keeps the China default root when only the international root is overridden", () => {
     const environment = { HOME: "/Users/test", WORKBUDDY_CONFIG_DIR: "/Users/test/.workbuddy-ai" };

@@ -636,7 +636,7 @@ function planLimitWindowFromCredits(
 export function planLimitFromAccountCredits(
   credits: AccountCreditsSnapshot | null | undefined,
 ): ClaudePlanLimitEvent | null {
-  if (!credits) return null;
+  if (!credits || credits.usedPercent === undefined) return null;
   const event: ClaudePlanLimitEvent = {};
   if (credits.periodType === "five_hour") {
     event.fiveHour = planLimitWindowFromCredits(credits.usedPercent, credits.resetsAt);

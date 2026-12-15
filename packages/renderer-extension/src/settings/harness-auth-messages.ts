@@ -103,6 +103,7 @@ export const harnessAuthEnglish = {
   codexReloadingWindow: "Codex account updated. Reloading window…",
   codexSlotsCollapse: "Collapse saved Codex accounts",
   codexSlotsExpand: "Expand saved Codex accounts",
+  codexStandbyAuthExpired: "Sign-in expired · switch to refresh",
 };
 
 export type HarnessAuthMessages = typeof harnessAuthEnglish;
@@ -209,4 +210,5 @@ export const harnessAuthChinese: HarnessAuthMessages = {
   codexReloadingWindow: "已更新 Codex 账号，正在刷新窗口…",
   codexSlotsCollapse: "收起已保存的 Codex 账号",
   codexSlotsExpand: "展开已保存的 Codex 账号",
+  codexStandbyAuthExpired: "凭证已过期，切换后刷新",
 };

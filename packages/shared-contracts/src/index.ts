@@ -449,6 +449,7 @@ export type {
   ThreadCommandsInspectParams,
 } from "./harness-commands.js";
 export {
+  accountCreditBalanceSchema,
   accountCreditsProductUsageSchema,
   accountResetCreditsSchema,
   accountCreditsSnapshotSchema,
@@ -458,6 +459,7 @@ export {
   threadUsageSnapshotSchema,
 } from "./thread-usage.js";
 export type {
+  AccountCreditBalance,
   AccountCreditsSnapshot,
   AccountResetCredits,
   ThreadUsageInspection,

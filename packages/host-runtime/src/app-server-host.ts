@@ -653,8 +653,10 @@ import {
   decodeThreadListRequest,
   encodeJsonFrame,
   mapExternalThreadHarnessError,
+  projectCodexRateLimitSnapshotToCredits,
   projectCodexRateLimitsToCredits,
   observeCodexRateLimitResetCredits,
+  observeCodexRateLimitSnapshot,
   observeCodexRateLimits,
   observeDeletedProject,
   parseJsonFrame,
@@ -4770,6 +4772,9 @@ export class AppServerHost {
     if (accountScopedNotification) {
       if (parsed.method === "account/updated") this.#officialRateLimits.reset(input.accountId);
     }
+    const rateLimitSnapshot = observeCodexRateLimitSnapshot(parsed);
+    if (rateLimitSnapshot)
+      this.#officialRateLimits.observeSnapshot(input.accountId, rateLimitSnapshot);
     const rateLimits = observeCodexRateLimits(parsed);
     if (rateLimits) this.#officialRateLimits.observe(input.accountId, rateLimits);
     // Owner already rejects retired generations.
@@ -5325,11 +5330,14 @@ export class AppServerHost {
       } else {
         const response = await readRateLimits().catch(() => null);
         if (response) {
+          const observedSnapshot = observeCodexRateLimitSnapshot(response);
           const observedUsage = observeCodexRateLimits(response);
           const resetCredits = observeCodexRateLimitResetCredits(response);
           usage = observedUsage;
-          accountCredits = projectCodexRateLimitsToCredits(observedUsage, resetCredits);
-          if (observedUsage) {
+          accountCredits =
+            projectCodexRateLimitSnapshotToCredits(observedSnapshot, resetCredits) ??
+            projectCodexRateLimitsToCredits(observedUsage, resetCredits);
+          if (observedSnapshot || observedUsage) {
             freshness = "live";
             observedAt = new Date().toISOString();
           }
@@ -9109,9 +9117,12 @@ export class AppServerHost {
 
   #officialAccountCredits(accountId: string | undefined): AccountCreditsSnapshot | null {
     if (!accountId) return null;
-    return projectCodexRateLimitsToCredits(
-      this.#officialRateLimits.get(accountId),
-      this.#officialRateLimits.getResetCredits(accountId),
+    const resetCredits = this.#officialRateLimits.getResetCredits(accountId);
+    return (
+      projectCodexRateLimitSnapshotToCredits(
+        this.#officialRateLimits.getSnapshot(accountId),
+        resetCredits,
+      ) ?? projectCodexRateLimitsToCredits(this.#officialRateLimits.get(accountId), resetCredits)
     );
   }
 

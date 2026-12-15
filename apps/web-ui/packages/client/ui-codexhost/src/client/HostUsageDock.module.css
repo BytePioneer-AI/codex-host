@@ -344,6 +344,31 @@
   background: var(--quota-color);
 }
 
+.creditBalanceFooter {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.creditBalanceFooter[data-has-windows] {
+  margin-top: 11px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.creditBalanceLabel {
+  color: color-mix(in srgb, currentColor 72%, transparent);
+}
+
+.creditBalanceValue {
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .resetCreditsFooter {
   display: flex;
   flex-direction: column;

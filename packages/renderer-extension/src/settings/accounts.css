@@ -938,6 +938,18 @@
   line-height: 15px;
 }
 
+.settings-account-usage__hint {
+  grid-column: 1 / -1;
+  color: var(--account-muted);
+  font-size: 11px;
+  line-height: 15px;
+}
+
+.settings-account-usage__hint[data-tone="warn"],
+.settings-account-usage__message[data-tone="warn"] {
+  color: var(--settings-warning);
+}
+
 /* --- Row Trailing Overflow & Inline Standby Controls --- */
 .settings-account-row__actions {
   display: flex;
@@ -1201,6 +1213,31 @@
   border: 0;
   border-radius: 5px;
   cursor: pointer;
+}
+
+.settings-account-credit-balance {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 19px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: light-dark(rgb(13 13 13 / 4.5%), rgb(255 255 255 / 7%));
+  color: var(--account-muted);
+  font-size: 10.5px;
+  line-height: 15px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-account-credit-balance strong {
+  color: var(--settings-text);
+  font-weight: 560;
+}
+
+.settings-account-credit-balance > svg {
+  flex: none;
+  color: var(--settings-subtle);
 }
 
 .settings-account-reset-summary:hover {
@@ -2359,7 +2396,7 @@
   }
 
   .settings-account-slot__controls {
-    gap: 6px;
+    gap: 8px;
   }
 
   .settings-account-switch-btn,
@@ -2378,11 +2415,13 @@
     opacity: 1;
   }
 
-  .settings-account-group__count-btn {
+  .settings-account-group__count-btn,
+  .settings-account-refresh-slot-btn {
     position: relative;
   }
 
-  .settings-account-group__count-btn::after {
+  .settings-account-group__count-btn::after,
+  .settings-account-refresh-slot-btn::after {
     content: "";
     position: absolute;
     top: 50%;

@@ -256,4 +256,89 @@ describe("Usage ComboBox positioning and focus", () => {
       controller.abort();
     }
   });
+
+  it("navigates large option lists incrementally without rebuilding option nodes and preserves ARIA semantics", () => {
+    const controller = new AbortController();
+    const onChange = vi.fn();
+    const combo = new ComboBox(document, {
+      label: "Filter by project",
+      searchLabel: "Search",
+      emptyLabel: "No matches",
+      signal: controller.signal,
+      onChange,
+    });
+    const options = [
+      { key: "", label: "All projects" },
+      ...Array.from({ length: 1_600 }, (_, i) => ({
+        key: `/workspace/repo-${String(i).padStart(4, "0")}`,
+        label: `repo-${String(i).padStart(4, "0")}`,
+        detail: `/workspace/repo-${String(i).padStart(4, "0")}`,
+      })),
+    ];
+    combo.update(options, "");
+    document.body.append(combo.element);
+
+    const list = combo.element.querySelector<HTMLUListElement>(".console-usage-combo__list")!;
+    const search = combo.element.querySelector<HTMLInputElement>(".console-usage-combo__search")!;
+
+    try {
+      combo.open();
+      // Bounded initial window instead of mounting all 1,601 items at once.
+      expect(list.children.length).toBeLessThan(200);
+      const firstOption = list.children[0] as HTMLLIElement;
+      const secondOption = list.children[1] as HTMLLIElement;
+      expect(firstOption.getAttribute("aria-posinset")).toBe("1");
+      expect(firstOption.getAttribute("aria-setsize")).toBe("1601");
+      expect(search.getAttribute("aria-activedescendant")).toBe(firstOption.id);
+
+      const replaceSpy = vi.spyOn(list, "replaceChildren");
+      search.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      expect(replaceSpy).not.toHaveBeenCalled();
+      expect(list.children[0]).toBe(firstOption);
+      expect(list.children[1]).toBe(secondOption);
+      expect(firstOption.classList.contains("is-active")).toBe(false);
+      expect(secondOption.classList.contains("is-active")).toBe(true);
+      expect(search.getAttribute("aria-activedescendant")).toBe(secondOption.id);
+
+      // Stepping past the initial batch appends more items without replacing existing nodes.
+      for (let i = 0; i < 95; i++) {
+        search.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      }
+      expect(replaceSpy).not.toHaveBeenCalled();
+      expect(list.children.length).toBeGreaterThan(100);
+      const activeId = search.getAttribute("aria-activedescendant")!;
+      const activeNode = document.getElementById(activeId);
+      expect(activeNode).not.toBeNull();
+      expect(activeNode?.classList.contains("is-active")).toBe(true);
+      expect(activeNode?.getAttribute("aria-posinset")).toBe("97");
+
+      // Search filters the entire 1,601-item dataset in memory and renders only matching results.
+      search.value = "repo-1599";
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+      expect(list.children.length).toBe(1);
+      expect(list.children[0]?.getAttribute("aria-setsize")).toBe("1");
+      expect(list.children[0]?.textContent).toContain("repo-1599");
+
+      // CJK IME composing Enter does not prematurely commit selection.
+      search.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }),
+      );
+      expect(onChange).not.toHaveBeenCalled();
+
+      search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      expect(onChange).toHaveBeenCalledWith("/workspace/repo-1599");
+
+      // Re-opening with a deep option selected centers the window so active option is present.
+      combo.update(options, "/workspace/repo-1400");
+      combo.open();
+      const deepActiveId = search.getAttribute("aria-activedescendant")!;
+      const deepActiveNode = document.getElementById(deepActiveId);
+      expect(deepActiveNode).not.toBeNull();
+      expect(deepActiveNode?.getAttribute("aria-selected")).toBe("true");
+      expect(deepActiveNode?.getAttribute("aria-posinset")).toBe("1402");
+      expect(deepActiveNode?.getAttribute("aria-setsize")).toBe("1601");
+    } finally {
+      controller.abort();
+    }
+  });
 });

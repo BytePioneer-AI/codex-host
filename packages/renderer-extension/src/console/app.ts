@@ -156,7 +156,7 @@ export function startConsoleApp(document: Document): void {
     null,
     () => null,
     () => remoteConnections,
-    (method, params) => manager.sendRequest(method, params),
+    (method, params, _hostId, signal) => manager.sendRequest(method, params, signal),
   );
   const navigate = (pageId: string): void => {
     window.location.hash = pageId;

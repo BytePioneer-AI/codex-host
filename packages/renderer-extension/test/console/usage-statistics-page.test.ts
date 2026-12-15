@@ -124,6 +124,9 @@ function mountPage(
   });
   return {
     content,
+    cleanupOnly() {
+      cleanup?.();
+    },
     dispose() {
       cleanup?.();
       scope.dispose();
@@ -897,6 +900,193 @@ describe("usage statistics page performance & lifecycle", () => {
       expect(usageCalls).toBe(2);
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+
+  it("aborts mount-scoped signal, prevents auto-refresh resurrection, and detaches document listeners on cleanup() alone", async () => {
+    vi.useFakeTimers();
+    window.localStorage.setItem(
+      "codexhost.console.usageStatistics.view.v2",
+      JSON.stringify({ hostId: "local", range: "30d", autoRefreshMs: 30_000 }),
+    );
+    let usageCalls = 0;
+    const signals: (AbortSignal | undefined)[] = [];
+    const inFlightReply = deferred<UsageStatisticsResult>();
+    const request = vi.fn<RendererUsageStatisticsRequest>((method, _params, _hostId, signal) => {
+      if (method === "codexhost/harness/plugins/list") return Promise.resolve({ plugins: [] });
+      usageCalls += 1;
+      signals.push(signal);
+      return inFlightReply.promise;
+    });
+
+    const { content, cleanupOnly, dispose } = mountPage(request);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(usageCalls).toBe(1);
+      expect(signals[0]?.aborted).toBe(false);
+
+      const autoBtn = content.querySelector<HTMLButtonElement>(
+        `button[aria-label="${consoleMessages("en").usageStatistics.autoRefresh}"]`,
+      )!;
+      autoBtn.click();
+      expect(autoBtn.getAttribute("aria-expanded")).toBe("true");
+
+      // Unmount via cleanup() only (simulating hostPage hostAvailable -> false without scope.dispose()).
+      cleanupOnly();
+      expect(signals[0]?.aborted).toBe(true);
+
+      // ComboBox document pointerdown listener must be detached so document events no longer toggle it.
+      document.dispatchEvent(new Event("pointerdown"));
+      expect(autoBtn.getAttribute("aria-expanded")).toBe("true");
+
+      // Late resolution of the in-flight read must not resurrect autoRefreshTimer.
+      inFlightReply.resolve(makeResult({ totals: totals(1, 5.0) }));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(usageCalls).toBe(1);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("re-renders filters when trailing host completion clears selected date even if usage data is unchanged", async () => {
+    window.localStorage.setItem(
+      "codexhost.console.usageStatistics.view.v2",
+      JSON.stringify({ hostId: ALL_USAGE_HOSTS, range: "30d" }),
+    );
+    let queryCount = 0;
+    const peerSecondReply = deferred<UsageStatisticsResult>();
+    const hosts = vi.fn(async () => [{ hostId: "remote-peer:studio", label: "Studio" }]);
+    const request = vi.fn<RendererUsageStatisticsRequest>((method, params, hostId) => {
+      if (method === "codexhost/harness/plugins/list") return Promise.resolve({ plugins: [] });
+      const typed = params as UsageStatisticsParams;
+      if (!typed.date) {
+        return Promise.resolve(makeResult({ totals: totals(1, 2.0) }));
+      }
+      queryCount += 1;
+      if (hostId === "local") {
+        return Promise.resolve(
+          makeResult({
+            totals: totals(1, 2.0),
+            filters: {
+              harness: null,
+              model: null,
+              unknownModel: false,
+              project: null,
+              unknownProject: false,
+              date: null,
+            },
+          }),
+        );
+      }
+      return peerSecondReply.promise;
+    });
+
+    const { content, dispose } = mountPage(request, hosts);
+    try {
+      await flushMicrotasks();
+      const chartWrap = content.querySelector<HTMLElement>('[data-focus-key="trend:chart"]')!;
+      chartWrap.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      await flushMicrotasks();
+
+      // Local answered with date: null while peer is still pending, so the date chip stays shown.
+      expect(queryCount).toBe(2);
+      expect(content.querySelector('[data-focus-key="chip:date"]')).not.toBeNull();
+
+      // When peer settles with an error and merged data equals prevResult, date becomes null and chip clears.
+      peerSecondReply.reject(new Error("Peer offline"));
+      await flushMicrotasks();
+      expect(content.querySelector('[data-focus-key="chip:date"]')).toBeNull();
+    } finally {
+      dispose();
+    }
+  });
+
+  it("increments hostsGeneration when polling restarts load() so stale in-flight offerHosts cannot revert hosts", async () => {
+    vi.useFakeTimers();
+    window.localStorage.setItem(
+      "codexhost.console.usageStatistics.view.v2",
+      JSON.stringify({ hostId: ALL_USAGE_HOSTS, range: "30d" }),
+    );
+    let hostsCall = 0;
+    const staleOfferReply = deferred<readonly { hostId: string; label?: string }[]>();
+    const hosts = vi.fn(() => {
+      hostsCall += 1;
+      if (hostsCall === 1) return Promise.resolve([{ hostId: "remote-peer:a", label: "Host A" }]);
+      if (hostsCall === 2) return staleOfferReply.promise;
+      return Promise.resolve([{ hostId: "remote-peer:b", label: "Host B" }]);
+    });
+    const request = vi.fn<RendererUsageStatisticsRequest>((method, _params, hostId) => {
+      if (method === "codexhost/harness/plugins/list") return Promise.resolve({ plugins: [] });
+      if (hostId === "local") {
+        return Promise.resolve(
+          makeResult({ reading: { complete: true, sources: 1, read: 1 }, totals: totals(1, 1.0) }),
+        );
+      }
+      if (hostId === "remote-peer:a") {
+        return Promise.resolve(
+          makeResult({ reading: { complete: false, sources: 3, read: 1 }, totals: totals(1, 5.0) }),
+        );
+      }
+      return Promise.resolve(
+        makeResult({ reading: { complete: true, sources: 1, read: 1 }, totals: totals(1, 9.0) }),
+      );
+    });
+
+    const { content, dispose } = mountPage(request, hosts);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(content.querySelector('[data-tile="cost"] strong')?.textContent).toBe("$6.00");
+
+      // Manual refresh triggers offerHosts() (call #2) which stays in flight.
+      content.querySelector<HTMLButtonElement>(".console-usage-icon-button")!.click();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(hostsCall).toBe(2);
+
+      // Polling watcher sees Host B (call #3), restarts load() with [local, B], and bumps hostsGeneration.
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(hostsCall).toBe(3);
+      expect(content.querySelector('[data-tile="cost"] strong')?.textContent).toBe("$10.00");
+
+      // Stale offerHosts() resolving with [Host A] must not overwrite Host B.
+      staleOfferReply.resolve([{ hostId: "remote-peer:a", label: "Host A" }]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(content.querySelector('[data-tile="cost"] strong')?.textContent).toBe("$10.00");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("preserves cached harness display names when a forced plugin refresh fails", async () => {
+    let pluginCalls = 0;
+    const request = vi.fn<RendererUsageStatisticsRequest>((method) => {
+      if (method === "codexhost/harness/plugins/list") {
+        pluginCalls += 1;
+        if (pluginCalls === 1) {
+          return Promise.resolve({
+            plugins: [{ id: "claude-code", name: "Claude Code", version: "1.0.0" }],
+          });
+        }
+        return Promise.reject(new Error("Temporary plugin read error"));
+      }
+      return Promise.resolve(makeResult());
+    });
+
+    const { content, dispose } = mountPage(request);
+    try {
+      await flushMicrotasks();
+      expect(content.querySelector('[data-focus-key="harness:claude-code"]')?.textContent).toBe(
+        "Claude Code",
+      );
+
+      // Manual refresh forces readHostPlugins(hostId, true); failure must keep cached "Claude Code".
+      content.querySelector<HTMLButtonElement>(".console-usage-icon-button")!.click();
+      await flushMicrotasks();
+      expect(pluginCalls).toBe(2);
+      expect(content.querySelector('[data-focus-key="harness:claude-code"]')?.textContent).toBe(
+        "Claude Code",
+      );
+    } finally {
+      dispose();
     }
   });
 });

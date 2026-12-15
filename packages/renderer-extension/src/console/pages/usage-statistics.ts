@@ -274,6 +274,13 @@ export function createUsageStatisticsPage(
     label: messages.label,
     icon: "dashboard" as const,
     mount(context: RendererSettingsPageMountContext) {
+      const mountController = new AbortController();
+      const onContextAbort = (): void => mountController.abort();
+      if (context.signal.aborted) {
+        mountController.abort();
+      } else {
+        context.signal.addEventListener("abort", onContextAbort, { once: true });
+      }
       const document = context.content.ownerDocument;
       const locale = pageLocale ?? (document.documentElement.lang || "en");
       const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -376,7 +383,7 @@ export function createUsageStatisticsPage(
         document,
         consoleMessages,
         (method, params) => request(method, params, view.hostId),
-        context.signal,
+        mountController.signal,
         load,
       );
 
@@ -389,7 +396,7 @@ export function createUsageStatisticsPage(
         label: messages.host,
         searchLabel: messages.search,
         emptyLabel: messages.noMatches,
-        signal: context.signal,
+        signal: mountController.signal,
         searchable: false,
         display: (option) => `${messages.host} · ${option.label}`,
         onChange: (key) => {
@@ -432,6 +439,7 @@ export function createUsageStatisticsPage(
       let hostsFailed = false;
       let hostsGeneration = 0;
       const offerHosts = (options: { loadAfter?: boolean; forceNames?: boolean } = {}): void => {
+        if (mountController.signal.aborted) return;
         const loadAfter = options.loadAfter ?? true;
         const forceNames = options.forceNames ?? false;
         if (!usageHosts) {
@@ -442,7 +450,7 @@ export function createUsageStatisticsPage(
         const generation = ++hostsGeneration;
         void usageHosts().then(
           (hosts) => {
-            if (context.signal.aborted || generation !== hostsGeneration) return;
+            if (mountController.signal.aborted || generation !== hostsGeneration) return;
             const before = usageHostIds(offeredHosts, view.hostId).join("\n");
             offeredHosts = hosts;
             hostsFailed = false;
@@ -456,7 +464,7 @@ export function createUsageStatisticsPage(
             if (loadAfter || after !== before) load();
           },
           () => {
-            if (context.signal.aborted || generation !== hostsGeneration) return;
+            if (mountController.signal.aborted || generation !== hostsGeneration) return;
             hostsFailed = true;
             awaitingHosts = false;
             if (loadAfter || view.hostId === ALL_USAGE_HOSTS) load();
@@ -486,7 +494,7 @@ export function createUsageStatisticsPage(
         label: messages.autoRefresh,
         searchLabel: messages.search,
         emptyLabel: messages.noMatches,
-        signal: context.signal,
+        signal: mountController.signal,
         searchable: false,
         display: (option) => `${messages.autoRefresh} · ${option.label}`,
         onChange: (key) => {
@@ -555,7 +563,7 @@ export function createUsageStatisticsPage(
         label: messages.filterModel,
         searchLabel: messages.search,
         emptyLabel: messages.noMatches,
-        signal: context.signal,
+        signal: mountController.signal,
         onChange: (key) => {
           view.model = key;
           changed();
@@ -565,7 +573,7 @@ export function createUsageStatisticsPage(
         label: messages.filterProject,
         searchLabel: messages.search,
         emptyLabel: messages.noMatches,
-        signal: context.signal,
+        signal: mountController.signal,
         onChange: (key) => {
           view.project = key;
           changed();
@@ -610,7 +618,7 @@ export function createUsageStatisticsPage(
       function createChartSignal(previous: AbortController | null): AbortController {
         previous?.abort();
         const controller = new AbortController();
-        if (context.signal.aborted) controller.abort();
+        if (mountController.signal.aborted) controller.abort();
         return controller;
       }
 
@@ -620,7 +628,7 @@ export function createUsageStatisticsPage(
         hourlyController?.abort();
         hourlyController = null;
       }
-      context.signal.addEventListener("abort", abortChartControllers, { once: true });
+      mountController.signal.addEventListener("abort", abortChartControllers, { once: true });
 
       /** A filter changed: reflect selection immediately, keep previous data dimmed, then fetch. */
       function changed(): void {
@@ -1643,7 +1651,7 @@ export function createUsageStatisticsPage(
 
       function schedule(): void {
         window.clearTimeout(autoRefreshTimer);
-        if (context.signal.aborted) return;
+        if (mountController.signal.aborted) return;
         if (view.autoRefreshMs > 0) {
           autoRefreshTimer = window.setTimeout(
             () => offerHosts({ loadAfter: true }),
@@ -1667,7 +1675,7 @@ export function createUsageStatisticsPage(
           const inflight = inflightPluginReads.get(hostId);
           if (inflight) return inflight;
         }
-        const pending = request(HARNESS_PLUGIN_LIST_METHOD, {}, hostId, context.signal)
+        const pending = request(HARNESS_PLUGIN_LIST_METHOD, {}, hostId, mountController.signal)
           .then((value) => {
             const plugins = harnessPluginListResultSchema.parse(value).plugins;
             if (inflightPluginReads.get(hostId) === pending) {
@@ -1675,8 +1683,8 @@ export function createUsageStatisticsPage(
             }
             return plugins;
           })
-          // Names fall back to Harness IDs.
-          .catch(() => [] as readonly { id: string; name: string }[])
+          // Names fall back to cached names, or Harness IDs if none exist.
+          .catch(() => hostPluginNames.get(hostId) ?? [])
           .finally(() => {
             if (inflightPluginReads.get(hostId) === pending) inflightPluginReads.delete(hostId);
           });
@@ -1690,7 +1698,7 @@ export function createUsageStatisticsPage(
         const isCurrent = harnessNamesRead.begin(hostIds.join("\n"));
         const lists = await Promise.all(hostIds.map((hostId) => readHostPlugins(hostId, force)));
         // A slower response for an earlier machine must not name this one's Harnesses.
-        if (!isCurrent() || context.signal.aborted) return;
+        if (!isCurrent() || mountController.signal.aborted) return;
         const nextNames = new Map<string, string>();
         for (const plugin of lists.flat()) {
           if (!nextNames.has(plugin.id)) nextNames.set(plugin.id, plugin.name);
@@ -1698,7 +1706,7 @@ export function createUsageStatisticsPage(
         if (sameNameMap(names, nextNames)) return;
         names.clear();
         for (const [id, name] of nextNames) names.set(id, name);
-        if (!context.signal.aborted && result) render();
+        if (!mountController.signal.aborted && result) render();
       }
 
       function allHostsFailedMessage(
@@ -1717,7 +1725,7 @@ export function createUsageStatisticsPage(
       }
 
       function publishSession(session: QuerySession): void {
-        if (context.signal.aborted || activeSession !== session) return;
+        if (mountController.signal.aborted || activeSession !== session) return;
         const orderedResults: UsageStatisticsResult[] = [];
         const failures: { hostId: string; message: string }[] = [];
         const pending: string[] = [];
@@ -1760,6 +1768,7 @@ export function createUsageStatisticsPage(
         pendingHostIds = pending;
         error = null;
         loadedAt = Date.now();
+        const previousDate = date;
         if (pending.length === 0) {
           // A day the Host ignored (outside the new range) is no longer selected.
           date = merged.filters.date;
@@ -1773,7 +1782,7 @@ export function createUsageStatisticsPage(
           sameUsageData(prevResult, merged) &&
           hasDashboardLayout === merged.totals.requests > 0;
         if (dataUnchanged) {
-          if (!wasPublishedInSession) renderFilters(merged);
+          if (!wasPublishedInSession || date !== previousDate) renderFilters(merged);
           if (projectLimitDirty) {
             projectLimitDirty = false;
             if (hasDashboardLayout) renderProjectPanel(merged);
@@ -1864,10 +1873,19 @@ export function createUsageStatisticsPage(
        * or unreachable peers never block local figures; only incomplete hosts continue polling
        * while host-set membership is checked in the background.
        */
-      async function runSession(session: QuerySession, signal: AbortSignal): Promise<void> {
+      async function runSession(session: QuerySession, requestSignal: AbortSignal): Promise<void> {
         if (view.hostId === ALL_USAGE_HOSTS && hostsFailed) {
           throw new Error(messages.hostsFailed);
         }
+        const sessionController = new AbortController();
+        const abortSession = (): void => sessionController.abort();
+        if (requestSignal.aborted || mountController.signal.aborted) {
+          sessionController.abort();
+        } else {
+          requestSignal.addEventListener("abort", abortSession, { once: true });
+          mountController.signal.addEventListener("abort", abortSession, { once: true });
+        }
+        const signal = sessionController.signal;
         const pollWatchController = new AbortController();
         const stopPollWatch = (): void => pollWatchController.abort();
         signal.addEventListener("abort", stopPollWatch, { once: true });
@@ -1913,18 +1931,23 @@ export function createUsageStatisticsPage(
           while (
             !pollWatchController.signal.aborted &&
             !signal.aborted &&
-            !context.signal.aborted &&
+            !mountController.signal.aborted &&
             activeSession === session
           ) {
             const waited = await sleepAbortable(POLL_MS, pollWatchController.signal);
-            if (!waited || signal.aborted || context.signal.aborted || activeSession !== session) {
+            if (
+              !waited ||
+              signal.aborted ||
+              mountController.signal.aborted ||
+              activeSession !== session
+            ) {
               return;
             }
             const hosts = await readHostsOnce(pollWatchController.signal);
             if (
               pollWatchController.signal.aborted ||
               signal.aborted ||
-              context.signal.aborted ||
+              mountController.signal.aborted ||
               activeSession !== session
             ) {
               return;
@@ -1935,6 +1958,7 @@ export function createUsageStatisticsPage(
             hostsFailed = false;
             hostOptions();
             if (!sameStringList(nextHostIds, session.hostIds)) {
+              hostsGeneration += 1;
               resetProjectLimit();
               void refreshHarnessNames(false);
               load();
@@ -1944,13 +1968,13 @@ export function createUsageStatisticsPage(
         };
 
         const runHost = async (hostId: string): Promise<void> => {
-          while (!signal.aborted && !context.signal.aborted && activeSession === session) {
+          while (!signal.aborted && !mountController.signal.aborted && activeSession === session) {
             let raw: unknown;
             try {
               raw = await readHostOnce(hostId, session.requested, signal);
             } catch (err) {
               // Exit silently only when this query generation was superseded or the page unmounted.
-              if (signal.aborted || context.signal.aborted || activeSession !== session) {
+              if (signal.aborted || mountController.signal.aborted || activeSession !== session) {
                 return;
               }
               session.slots.set(hostId, {
@@ -1960,7 +1984,9 @@ export function createUsageStatisticsPage(
               publishSession(session);
               return;
             }
-            if (signal.aborted || context.signal.aborted || activeSession !== session) return;
+            if (signal.aborted || mountController.signal.aborted || activeSession !== session) {
+              return;
+            }
             const parsed = usageStatisticsResultSchema.safeParse(raw);
             // An older Host still answers in the previous shape.
             if (!parsed.success) {
@@ -1982,11 +2008,14 @@ export function createUsageStatisticsPage(
         } finally {
           stopPollWatch();
           signal.removeEventListener("abort", stopPollWatch);
+          requestSignal.removeEventListener("abort", abortSession);
+          mountController.signal.removeEventListener("abort", abortSession);
           await hostWatcher;
         }
       }
 
       function load(): void {
+        if (mountController.signal.aborted) return;
         if (awaitingHosts && view.hostId === ALL_USAGE_HOSTS) return;
         window.clearTimeout(autoRefreshTimer);
         const requested = params();
@@ -2002,13 +2031,13 @@ export function createUsageStatisticsPage(
         if (result !== null) body.classList.add("is-pending");
         void context.runLatest((signal) => runSession(session, signal), {
           success() {
-            if (activeSession !== session) return;
+            if (mountController.signal.aborted || activeSession !== session) return;
             body.classList.remove("is-pending");
             updateExportState();
             schedule();
           },
           failure(failure) {
-            if (activeSession !== session || context.signal.aborted) return;
+            if (mountController.signal.aborted || activeSession !== session) return;
             error = failure instanceof Error ? failure.message : String(failure);
             result = null;
             hostFailures = [];
@@ -2030,6 +2059,9 @@ export function createUsageStatisticsPage(
         offerHosts({ loadAfter: true });
       }
       return () => {
+        context.signal.removeEventListener("abort", onContextAbort);
+        activeSession = null;
+        mountController.abort();
         window.clearTimeout(autoRefreshTimer);
         window.clearInterval(clock);
         abortChartControllers();

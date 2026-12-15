@@ -1,3 +1,4 @@
+import type { DatabaseSync } from "node:sqlite";
 import type {
   HostEvent,
   HostItemSnapshot,
@@ -53,7 +54,7 @@ type NativeSubagentState =
 async function withReadOnlySummariesDb<T>(
   home: string,
   fallback: T,
-  read: (db: import("node:sqlite").DatabaseSync) => T,
+  read: (db: DatabaseSync) => T,
 ): Promise<T> {
   const { DatabaseSync } = await import("node:sqlite");
   let db;

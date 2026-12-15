@@ -155,7 +155,7 @@ import {
   parseRelayV2ReadyPayload,
 } from "./relay-migration-events.ts";
 import { SessionOpeningNotice } from "./SessionOpeningNotice.tsx";
-import { LazyHostUsageDock } from "./LazyHostUsageDock.tsx";
+import { HostUsageDock } from "./HostUsageDock.tsx";
 import type {
   ComposerAttachment,
   ConversationController,
@@ -2128,7 +2128,7 @@ export function apply(ctx: ClientContext): void {
         order: 2,
         locale: NS,
       },
-      LazyHostUsageDock,
+      HostUsageDock,
     ),
   );
 

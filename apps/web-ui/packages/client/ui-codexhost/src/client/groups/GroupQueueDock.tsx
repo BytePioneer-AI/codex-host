@@ -320,17 +320,19 @@ export const GroupQueueDock = memo(function GroupQueueDock({
     entry: GroupWaitingMember,
     source: GroupQueueSteerSource,
     privateMessage: boolean,
+    variant: "row" | "chip" = "row",
   ) => {
     const { member } = entry;
     const target = room.steerTargets?.find((candidate) => candidate.memberId === member.memberId);
     if (!target || Boolean(target.private) !== privateMessage || entry.reason === "needs-you")
       return null;
     const label = t("queue.steerMember", { name: member.displayName });
+    const isChip = variant === "chip";
     return (
       <Tooltip portal label={label} side="top" delayMs={300}>
         <button
           type="button"
-          className={clsx(css.action, css.actionRetry, css.steer)}
+          className={isChip ? css.waitDetailSteer : clsx(css.action, css.actionSteer)}
           aria-label={label}
           data-group-queue-steer={member.memberId}
           disabled={
@@ -348,8 +350,7 @@ export const GroupQueueDock = memo(function GroupQueueDock({
             }).finally(() => setSteering(false));
           }}
         >
-          <IconSendOutlineRegular size={13} />
-          {t("queue.steer")}
+          <IconSendOutlineRegular size={isChip ? 12 : 14} />
         </button>
       </Tooltip>
     );
@@ -582,6 +583,7 @@ export const GroupQueueDock = memo(function GroupQueueDock({
                           waitingMembers[0]!,
                           { triggerSeq: msg.seq },
                           msg.visibleToMemberIds !== undefined,
+                          "row",
                         )}
                       <Tooltip portal label={t("queue.cancelRemaining")} side="top" delayMs={350}>
                         <button
@@ -637,6 +639,7 @@ export const GroupQueueDock = memo(function GroupQueueDock({
                               entry,
                               { triggerSeq: msg.seq },
                               msg.visibleToMemberIds !== undefined,
+                              "chip",
                             )}
                           <Tooltip
                             portal
@@ -882,6 +885,7 @@ export const GroupQueueDock = memo(function GroupQueueDock({
                               waitingMembers[0]!,
                               { itemId: item.id },
                               item.private === true,
+                              "row",
                             )}
                           <Tooltip portal label={t("queue.edit")} side="top" delayMs={350}>
                             <button
@@ -925,7 +929,7 @@ export const GroupQueueDock = memo(function GroupQueueDock({
                             </>
                           )}
 
-                          {item.error !== undefined && (
+                          {hasError && (
                             <Tooltip
                               portal
                               label={t("queue.retryTooltip")}
@@ -981,7 +985,7 @@ export const GroupQueueDock = memo(function GroupQueueDock({
                             >
                               {waitingReasonLabel(entry, t)}
                             </span>
-                            {steerButton(entry, { itemId: item.id }, item.private === true)}
+                            {steerButton(entry, { itemId: item.id }, item.private === true, "chip")}
                             {entry.reason === "needs-you" && onJumpThread !== undefined && (
                               <button
                                 type="button"

@@ -459,6 +459,17 @@ export function GroupChatPage({
   const latestLiveTargetsRef = useRef<readonly GroupLiveObserverTarget[]>(liveTargets);
   latestLiveTargetsRef.current = liveTargets;
 
+  const runningMemberIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const target of liveTargets) {
+      if (target.status === "running") ids.add(target.member.memberId);
+    }
+    for (const target of room?.steerTargets ?? []) {
+      ids.add(target.memberId);
+    }
+    return ids;
+  }, [liveTargets, room?.steerTargets]);
+
   const prevMemberCwdMapRef = useRef<ReadonlyMap<string, string>>(new Map());
   const memberCwdMap = useMemo<ReadonlyMap<string, string>>(() => {
     const next = new Map<string, string>();
@@ -1809,6 +1820,7 @@ export function GroupChatPage({
                 replyFocusRequest?.roomId === room.roomId ? replyFocusRequest : null
               }
               runningCount={liveTargets.length}
+              runningMemberIds={runningMemberIds}
               stoppingAll={allTargetsStopping}
               willQueueForContent={willQueueForContent}
               queueDock={

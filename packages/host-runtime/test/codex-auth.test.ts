@@ -6,6 +6,7 @@ import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { JsonObject } from "@codexhost/protocol-core";
 import {
+  CODEX_STANDBY_AUTH_EXPIRED_SUMMARY,
   HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE,
   harnessIdSchema,
 } from "@codexhost/shared-contracts";
@@ -69,6 +70,7 @@ function makeChatGptAuthJson(input: {
   const accessToken = makeJwt({
     iss: "https://auth.openai.com",
     sub: input.sub,
+    client_id: "app_EMoamEEZ73f0CkXaXp7hrann",
     exp: Math.floor(Date.now() / 1000) + 3600,
     "https://api.openai.com/auth": {
       chatgpt_account_id: input.accountId,
@@ -1405,8 +1407,12 @@ describe("CodexAuthController", () => {
       loginId,
       input: "http://localhost:1455/auth/callback?code=good&state=st-1",
     });
-    expect(fetchedCalls).toHaveLength(2);
-    expect(fetchedCalls[1]!.url).toBe("http://127.0.0.1:1455/auth/callback?code=good&state=st-1");
+    const loopbackCalls = fetchedCalls.filter((c) => c.url.startsWith("http://127.0.0.1"));
+    expect(loopbackCalls).toHaveLength(2);
+    expect(loopbackCalls[1]!.url).toBe("http://127.0.0.1:1455/auth/callback?code=good&state=st-1");
+    expect(fetchedCalls.some((c) => c.url === "https://chatgpt.com/backend-api/wham/usage")).toBe(
+      true,
+    );
     expect(outcome.authChanged).toBe(true);
     expect(outcome.liveChanged).toBe(false);
     expect(outcome.status.activeLogin?.state).toBe("succeeded");
@@ -1506,6 +1512,21 @@ describe("CodexAuthController", () => {
         proc1.emitCompleted("srv-redir-1", true);
         return new Response("<html>ok</html>", { status: 200 });
       }
+      if (url === "https://chatgpt.com/backend-api/wham/usage") {
+        return new Response(
+          JSON.stringify({
+            plan_type: "plus",
+            rate_limit: {
+              primary_window: {
+                used_percent: 5,
+                limit_window_seconds: 18_000,
+                reset_after_seconds: 3600,
+              },
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
       throw new Error(`Unexpected fetch URL: ${url}`);
     };
 
@@ -1515,15 +1536,18 @@ describe("CodexAuthController", () => {
       loginId: loginId1,
       input: "http://localhost:1455/auth/callback?code=c1&state=st-r",
     });
-    expect(fetchedCalls.map((c) => c.url)).toEqual([
+    const loopback1 = fetchedCalls.filter((c) => c.url.startsWith("http://127.0.0.1"));
+    expect(loopback1.map((c) => c.url)).toEqual([
       "http://127.0.0.1:1455/auth/callback?code=c1&state=st-r",
       "http://127.0.0.1:1455/success?id_token=tok&plan=plus",
     ]);
-    expect(fetchedCalls[1]!.init).toMatchObject({ method: "GET", redirect: "manual" });
+    expect(loopback1[1]!.init).toMatchObject({ method: "GET", redirect: "manual" });
     expect(outcome1.status.activeLogin?.state).toBe("succeeded");
-    expect(
-      outcome1.status.accounts.some((account) => account.email === "abs-redirect@example.com"),
-    ).toBe(true);
+    const addedAbsAccount = outcome1.status.accounts.find(
+      (account) => account.email === "abs-redirect@example.com",
+    );
+    expect(addedAbsAccount).toBeTruthy();
+    expect(addedAbsAccount?.cachedCredits?.usedPercent).toBe(5);
 
     // 2. Relative 302 -> /success?ok=1 succeeds.
     fetchedCalls.length = 0;
@@ -1547,6 +1571,21 @@ describe("CodexAuthController", () => {
         proc2.emitCompleted("srv-redir-2", true);
         return new Response("ok", { status: 200 });
       }
+      if (url === "https://chatgpt.com/backend-api/wham/usage") {
+        return new Response(
+          JSON.stringify({
+            plan_type: "pro",
+            rate_limit: {
+              primary_window: {
+                used_percent: 10,
+                limit_window_seconds: 18_000,
+                reset_after_seconds: 3600,
+              },
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
       throw new Error(`Unexpected fetch URL: ${url}`);
     };
 
@@ -1556,7 +1595,9 @@ describe("CodexAuthController", () => {
       loginId: loginId2,
       input: "http://localhost:1455/auth/callback?code=c2&state=st-r",
     });
-    expect(fetchedCalls.map((c) => c.url)).toEqual([
+    expect(
+      fetchedCalls.filter((c) => c.url.startsWith("http://127.0.0.1")).map((c) => c.url),
+    ).toEqual([
       "http://127.0.0.1:1455/auth/callback?code=c2&state=st-r",
       "http://127.0.0.1:1455/success?ok=1",
     ]);
@@ -1653,5 +1694,329 @@ describe("CodexAuthController", () => {
       "http://127.0.0.1:1455/auth/callback?code=err500",
       "http://127.0.0.1:1455/success?err=1",
     ]);
+  });
+
+  it("refreshes file-backed ChatGPT standby slots read-only via wham/usage with two-stage reset credits and singleflight/cache", async () => {
+    const root = await makeTempDir("cx-codex-standby-refresh-");
+    const codexHome = path.join(root, "codex-home");
+    const authSlotsDir = path.join(root, "auth-slots");
+    await mkdir(codexHome, { recursive: true });
+
+    const authActive = makeChatGptAuthJson({
+      email: "active@example.test",
+      sub: "u-active",
+      accountId: "acc-active",
+      plan: "team",
+    });
+    const authFree = makeChatGptAuthJson({
+      email: "free@example.test",
+      sub: "u-free",
+      accountId: "acc-free",
+      plan: "free",
+    });
+    const authTeamStandby = makeChatGptAuthJson({
+      email: "team-standby@example.test",
+      sub: "u-team-standby",
+      accountId: "acc-team-standby",
+      plan: "team",
+    });
+
+    const requestedUrls: Array<{ url: string; headers: Headers }> = [];
+    const freeGate = Promise.withResolvers<void>();
+    let holdFreeOnce = true;
+    const mockFetch = vi.fn<typeof fetch>(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const headers = new Headers(init?.headers);
+      requestedUrls.push({ url, headers });
+      expect(init?.redirect).toBe("manual");
+      expect(headers.get("originator")).toBe("codex_cli_rs");
+      expect(headers.get("user-agent")).toContain("codex_cli_rs/");
+      expect(headers.has("version")).toBe(false);
+
+      const acctId = headers.get("chatgpt-account-id");
+      if (url.endsWith("/wham/usage") && acctId === "acc-free") {
+        if (holdFreeOnce) {
+          holdFreeOnce = false;
+          await freeGate.promise;
+        }
+        return new Response(
+          JSON.stringify({
+            plan_type: "free",
+            rate_limit: {
+              primary_window: {
+                used_percent: 0,
+                limit_window_seconds: 2_592_000,
+                reset_after_seconds: 707_582,
+              },
+              secondary_window: null,
+            },
+            credits: {
+              has_credits: true,
+              unlimited: false,
+              balance: "62103.0990500000",
+            },
+            rate_limit_reset_credits: { available_count: 0 },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/wham/usage") && acctId === "acc-team-standby") {
+        return new Response(
+          JSON.stringify({
+            plan_type: "team",
+            rate_limit: {
+              primary_window: {
+                used_percent: 12,
+                limit_window_seconds: 18_000,
+                reset_at: 1_900_000_000,
+              },
+              secondary_window: {
+                used_percent: 64,
+                limit_window_seconds: 604_800,
+                reset_at: 1_900_500_000,
+              },
+            },
+            credits: { has_credits: false, unlimited: false, balance: null },
+            rate_limit_reset_credits: { available_count: 1 },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/wham/rate-limit-reset-credits") && acctId === "acc-team-standby") {
+        return new Response(
+          JSON.stringify({
+            credits: [{ id: "card-1", status: "available", expires_at: 1_901_000_000 }],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    const fakeScope = createFakeScope({ type: "chatgpt", email: "active@example.test" });
+    let nowMs = Date.UTC(2026, 11, 15, 10, 0, 0);
+    const controller = new CodexAuthController({
+      codexHome,
+      authSlotsDir,
+      scope: fakeScope.scope,
+      environment: () => ({}),
+      resolveCodexExecutable: () => "/usr/local/bin/codex",
+      fetch: mockFetch,
+      now: () => new Date(nowMs),
+      standbyRefreshStaggerMs: 0,
+      standbyRefreshRetryDelayMs: 0,
+    });
+    controllers.push(controller);
+
+    // Seed three slots + one API key slot (API key must be skipped cleanly).
+    await writeFile(path.join(codexHome, "auth.json"), authFree, { mode: 0o600 });
+    const freeSlotId = (await controller.handle({ harnessId: CODEX_ID, action: "status" }))
+      .activeAccountId!;
+    await writeFile(path.join(codexHome, "auth.json"), authTeamStandby, { mode: 0o600 });
+    const teamStandbyId = (await controller.handle({ harnessId: CODEX_ID, action: "status" }))
+      .activeAccountId!;
+    await writeFile(path.join(codexHome, "auth.json"), authActive, { mode: 0o600 });
+    await controller.handle({ harnessId: CODEX_ID, action: "status" });
+    await controller.handle({
+      harnessId: CODEX_ID,
+      action: "loginStart",
+      methodId: CODEX_API_KEY_METHOD_ID,
+      addAsNewSlot: true,
+      secrets: { apiKey: "sk-test-standby-1234" },
+    });
+
+    // Plain status without refresh: true never calls wham/usage.
+    expect(mockFetch).not.toHaveBeenCalled();
+
+    // Concurrent single-slot refreshes for the same slot coalesce via singleflight.
+    const [p1, p2] = [
+      controller.handle({
+        harnessId: CODEX_ID,
+        action: "status",
+        refresh: true,
+        accountId: freeSlotId,
+      }),
+      controller.handle({
+        harnessId: CODEX_ID,
+        action: "status",
+        refresh: true,
+        accountId: freeSlotId,
+      }),
+    ];
+    freeGate.resolve();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const freeAcc = r1.accounts.find((a) => a.id === freeSlotId);
+    expect(freeAcc?.cachedCredits).toEqual({
+      usedPercent: 0,
+      periodType: "monthly",
+      resetsAt: new Date((Math.floor(nowMs / 1_000) + 707_582) * 1_000).toISOString(),
+      creditBalance: { balance: 62103.09905 },
+    });
+    expect(r2.accounts.find((a) => a.id === freeSlotId)?.cachedCredits).toEqual(
+      freeAcc?.cachedCredits,
+    );
+
+    // Global refresh hits team standby + its second-stage reset-credits endpoint, while reusing free's 60s cache and skipping active & API key.
+    const refreshedAll = await controller.handle({
+      harnessId: CODEX_ID,
+      action: "status",
+      refresh: true,
+    });
+    expect(mockFetch).toHaveBeenCalledTimes(3); // +1 usage for team standby, +1 reset-credits detail
+    const teamAcc = refreshedAll.accounts.find((a) => a.id === teamStandbyId);
+    expect(teamAcc?.cachedCredits?.usedPercent).toBe(12);
+    expect(teamAcc?.cachedCredits?.resetCredits).toEqual({
+      availableCount: 1,
+      nextExpiresAt: new Date(1_901_000_000 * 1_000).toISOString(),
+      expiresAt: [new Date(1_901_000_000 * 1_000).toISOString()],
+    });
+    // Slot auth.json bytes remain strictly untouched.
+    const storedFreeAuth = await readFile(
+      path.join(authSlotsDir, "codex", "slots", freeSlotId, "auth.json"),
+      "utf8",
+    );
+    expect(storedFreeAuth).toBe(authFree);
+  });
+
+  it("preserves cachedCredits on 401 (never refreshing tokens), 429 (honoring Retry-After), and Cloudflare HTML challenges", async () => {
+    const root = await makeTempDir("cx-codex-standby-errors-");
+    const codexHome = path.join(root, "codex-home");
+    const authSlotsDir = path.join(root, "auth-slots");
+    await mkdir(codexHome, { recursive: true });
+
+    const authActive = makeChatGptAuthJson({
+      email: "active@example.test",
+      sub: "u-active",
+      accountId: "acc-active",
+      plan: "team",
+    });
+    const authStandby = makeChatGptAuthJson({
+      email: "standby@example.test",
+      sub: "u-standby",
+      accountId: "acc-standby",
+      plan: "free",
+    });
+
+    let mode: "ok" | "429" | "cf" | "401" = "ok";
+    const mockFetch = vi.fn<typeof fetch>(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      // Must never call token refresh endpoint.
+      expect(url).not.toContain("/oauth/token");
+      if (mode === "ok") {
+        return new Response(
+          JSON.stringify({
+            plan_type: "free",
+            rate_limit: {
+              primary_window: {
+                used_percent: 20,
+                limit_window_seconds: 2_592_000,
+                reset_after_seconds: 1000,
+              },
+            },
+            credits: { has_credits: true, unlimited: false, balance: "500" },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (mode === "429") {
+        return new Response("rate limited", {
+          status: 429,
+          headers: { "retry-after": "120" },
+        });
+      }
+      if (mode === "cf") {
+        return new Response("<!DOCTYPE html><html><title>Just a moment...</title></html>", {
+          status: 403,
+          headers: { "content-type": "text/html" },
+        });
+      }
+      return new Response(JSON.stringify({ detail: "token_expired" }), {
+        status: 401,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    let nowMs = Date.UTC(2026, 11, 15, 10, 0, 0);
+    const controller = new CodexAuthController({
+      codexHome,
+      authSlotsDir,
+      scope: createFakeScope({ type: "chatgpt", email: "active@example.test" }).scope,
+      environment: () => ({}),
+      resolveCodexExecutable: () => "/usr/local/bin/codex",
+      fetch: mockFetch,
+      now: () => new Date(nowMs),
+      standbyRefreshCacheTtlMs: 1_000,
+      standbyRefreshStaggerMs: 0,
+      standbyRefreshRetryDelayMs: 0,
+    });
+    controllers.push(controller);
+
+    await writeFile(path.join(codexHome, "auth.json"), authStandby, { mode: 0o600 });
+    const standbyId = (await controller.handle({ harnessId: CODEX_ID, action: "status" }))
+      .activeAccountId!;
+    await writeFile(path.join(codexHome, "auth.json"), authActive, { mode: 0o600 });
+    await controller.handle({ harnessId: CODEX_ID, action: "status" });
+
+    // 1) Initial successful refresh populates cachedCredits.
+    const initial = await controller.handle({
+      harnessId: CODEX_ID,
+      action: "status",
+      refresh: true,
+      accountId: standbyId,
+    });
+    const seededCredits = initial.accounts.find((a) => a.id === standbyId)?.cachedCredits;
+    expect(seededCredits?.creditBalance).toEqual({ balance: 500 });
+
+    // 2) HTTP 429 preserves cachedCredits and honors Retry-After: 120s.
+    nowMs += 2_000;
+    mode = "429";
+    const after429 = await controller.handle({
+      harnessId: CODEX_ID,
+      action: "status",
+      refresh: true,
+      accountId: standbyId,
+    });
+    expect(after429.accounts.find((a) => a.id === standbyId)?.cachedCredits).toEqual(seededCredits);
+    expect(after429.accounts.find((a) => a.id === standbyId)?.cachedQuotaSummary).toBeUndefined();
+    const callsAfter429 = mockFetch.mock.calls.length;
+    // Within Retry-After window (60s < 120s), another refresh must not hit network.
+    nowMs += 60_000;
+    await controller.handle({
+      harnessId: CODEX_ID,
+      action: "status",
+      refresh: true,
+      accountId: standbyId,
+    });
+    expect(mockFetch.mock.calls.length).toBe(callsAfter429);
+
+    // 3) Cloudflare HTML challenge preserves cachedCredits.
+    nowMs += 65_000;
+    mode = "cf";
+    const afterCf = await controller.handle({
+      harnessId: CODEX_ID,
+      action: "status",
+      refresh: true,
+      accountId: standbyId,
+    });
+    expect(afterCf.accounts.find((a) => a.id === standbyId)?.cachedCredits).toEqual(seededCredits);
+
+    // 4) HTTP 401 preserves cachedCredits, sets sanitized expired summary, and keeps auth.json unchanged.
+    nowMs += 2_000;
+    mode = "401";
+    const after401 = await controller.handle({
+      harnessId: CODEX_ID,
+      action: "status",
+      refresh: true,
+      accountId: standbyId,
+    });
+    const expiredAccount = after401.accounts.find((a) => a.id === standbyId);
+    expect(expiredAccount?.cachedCredits).toEqual(seededCredits);
+    expect(expiredAccount?.cachedQuotaSummary).toBe(CODEX_STANDBY_AUTH_EXPIRED_SUMMARY);
+    const storedStandbyAuth = await readFile(
+      path.join(authSlotsDir, "codex", "slots", standbyId, "auth.json"),
+      "utf8",
+    );
+    expect(storedStandbyAuth).toBe(authStandby);
   });
 });

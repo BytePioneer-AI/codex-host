@@ -1,7 +1,10 @@
 import { useState, type CSSProperties, type RefObject } from "react";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import { DisclosureRow, Switch } from "@deepseek-ai/dsh-client-ui-primitives";
-import { formatAccountCreditsCompactCountdown } from "@codexhost/shared-contracts/constants";
+import {
+  formatAccountCreditBalance,
+  formatAccountCreditsCompactCountdown,
+} from "@codexhost/shared-contracts/constants";
 import {
   formatCompactBalance,
   formatCompactPercent,
@@ -184,6 +187,16 @@ export function QuotaOrbPopover({
                   })}
                 </div>
               ) : null}
+
+              {(() => {
+                const creditBalanceText = formatAccountCreditBalance(account.creditBalance, locale);
+                return creditBalanceText ? (
+                  <div className={css.balanceRow} data-quota-orb-credit-balance="">
+                    <span className={css.windowLabel}>{t("usage.creditBalance")}</span>
+                    <span className={css.balanceValue}>{creditBalanceText}</span>
+                  </div>
+                ) : null;
+              })()}
 
               {account.balance ? (
                 <div className={css.balanceRow}>

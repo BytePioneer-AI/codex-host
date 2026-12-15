@@ -7,6 +7,8 @@ export const HARNESS_AUTH_METHOD = "codexhost/harness/auth";
 export const HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE = -32089;
 /** Interactive auth mutations (Keychain prompts, plugin setup, slot swaps) may take up to 3 minutes. */
 export const HARNESS_AUTH_MUTATION_TIMEOUT_MS = 180_000;
+/** Sanitized `cachedQuotaSummary` marker when a Codex standby slot's access token returns HTTP 401. */
+export const CODEX_STANDBY_AUTH_EXPIRED_SUMMARY = "codex_standby_auth_expired";
 
 const httpUrlSchema = z
   .string()

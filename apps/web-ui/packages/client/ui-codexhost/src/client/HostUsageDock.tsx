@@ -21,6 +21,7 @@ import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import type { CodexResetCreditsOutcome } from "@codexhost/shared-contracts";
 import {
   CODEX_RESET_CREDITS_ERROR_CODES,
+  formatAccountCreditBalance,
   formatAccountCreditsCompactCountdown,
   formatAccountCreditsCompactExpiry,
   formatAccountCreditsResetCountdown,
@@ -919,39 +920,56 @@ function HostUsageDockBody({
     [quotas],
   );
   const primary = quotas.flatMap((group) => group.rows).find((row) => row.remaining !== undefined);
+  const creditBalanceText = formatAccountCreditBalance(
+    account?.creditBalance,
+    t("usage.dateLocale"),
+  );
   const hasContext = usage !== null && contextPercent(usage) !== undefined;
   const summaryText = summary.join(" · ");
+  const hasQuotaControl = Boolean(primary || creditBalanceText);
   return (
     <>
-      {primary && (
+      {hasQuotaControl && (
         <UsagePopover
           stat="codexhost-quota"
           onOpenChange={setQuotaOpen}
           lockOpen={resetPhase !== "idle" || resetFeedback !== null}
           disableDismiss={resetPhase === "submitting"}
-          panelStyle={{ "--quota-color": quotaColor(primary.remaining ?? 100) } as CSSProperties}
-          label={`${t("usage.quota.remaining")}: ${primary.value}`}
+          panelStyle={
+            primary
+              ? ({ "--quota-color": quotaColor(primary.remaining ?? 100) } as CSSProperties)
+              : undefined
+          }
+          label={
+            primary
+              ? `${t("usage.quota.remaining")}: ${primary.value}`
+              : `${t("usage.creditBalance")}: ${creditBalanceText}`
+          }
           title={t("usage.quota.details")}
           trigger={
-            <>
-              <svg
-                className={css.quotaRing}
-                style={{ stroke: quotaColor(primary.remaining ?? 100) }}
-                viewBox="0 0 20 20"
-                aria-hidden="true"
-              >
-                <circle className={css.ringTrack} cx="10" cy="10" r="7" />
-                <circle
-                  cx="10"
-                  cy="10"
-                  r="7"
-                  pathLength="100"
-                  strokeDasharray={`${primary.remaining} 100`}
-                  transform="rotate(-90 10 10)"
-                />
-              </svg>
-              <span>{primary.value}</span>
-            </>
+            primary ? (
+              <>
+                <svg
+                  className={css.quotaRing}
+                  style={{ stroke: quotaColor(primary.remaining ?? 100) }}
+                  viewBox="0 0 20 20"
+                  aria-hidden="true"
+                >
+                  <circle className={css.ringTrack} cx="10" cy="10" r="7" />
+                  <circle
+                    cx="10"
+                    cy="10"
+                    r="7"
+                    pathLength="100"
+                    strokeDasharray={`${primary.remaining} 100`}
+                    transform="rotate(-90 10 10)"
+                  />
+                </svg>
+                <span>{primary.value}</span>
+              </>
+            ) : (
+              <span>{creditBalanceText}</span>
+            )
           }
         >
           {quotas.map((group, groupIndex) => (
@@ -1014,6 +1032,16 @@ function HostUsageDockBody({
               ))}
             </section>
           ))}
+          {creditBalanceText && (
+            <div
+              className={css.creditBalanceFooter}
+              data-has-windows={quotas.length > 0 ? "" : undefined}
+              data-credit-balance-footer=""
+            >
+              <span className={css.creditBalanceLabel}>{t("usage.creditBalance")}</span>
+              <strong className={css.creditBalanceValue}>{creditBalanceText}</strong>
+            </div>
+          )}
           {account?.resetCredits && (
             <ResetCreditsFooter
               resetCredits={account.resetCredits}

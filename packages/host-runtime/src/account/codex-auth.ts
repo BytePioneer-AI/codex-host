@@ -14,6 +14,7 @@ import {
 } from "@codexhost/harness-adapter";
 import type { JsonObject } from "@codexhost/protocol-core";
 import {
+  CODEX_STANDBY_AUTH_EXPIRED_SUMMARY,
   HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE,
   harnessAuthStatusSchema,
   harnessIdSchema,
@@ -31,6 +32,13 @@ import {
   spawnOfficialAppServerConnection,
   type OfficialAppServerConnection,
 } from "../official-app-server-connection.js";
+import { parseCodexCredentialPayload } from "./codex-credential-export.js";
+import {
+  CODEX_WHAM_RESET_CREDITS_TIMEOUT_MS,
+  CODEX_WHAM_USAGE_TIMEOUT_MS,
+  fetchCodexWhamUsage,
+  type CodexWhamUsageResult,
+} from "./codex-wham-client.js";
 
 export const CODEX_HARNESS_ID = harnessIdSchema.parse("codex");
 export const CODEX_DEVICE_CODE_METHOD_ID = "chatgpt-device-code";
@@ -46,6 +54,10 @@ const DEFAULT_LOGIN_TIMEOUT_MS = 10 * 60_000;
 const DEFAULT_WAL_CONFLICT_WINDOW_MS = 60_000;
 const DEFAULT_CALLBACK_SETTLE_WAIT_MS = 3_000;
 const CALLBACK_FETCH_TIMEOUT_MS = 10_000;
+const DEFAULT_STANDBY_REFRESH_CACHE_TTL_MS = 60_000;
+const DEFAULT_STANDBY_REFRESH_STAGGER_MS = 50;
+const DEFAULT_STANDBY_REFRESH_CONCURRENCY = 2;
+const DEFAULT_STANDBY_RATE_LIMIT_COOLDOWN_MS = 60_000;
 const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
 const ALLOWED_SUCCESS_REDIRECT_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 
@@ -168,6 +180,12 @@ export interface CodexAuthControllerOptions {
   readonly callbackSettleWaitMs?: number;
   readonly interruptGraceMs?: number;
   readonly externalWalConflictWindowMs?: number;
+  readonly standbyRefreshCacheTtlMs?: number;
+  readonly standbyRefreshStaggerMs?: number;
+  readonly standbyRefreshConcurrency?: number;
+  readonly standbyRefreshTimeoutMs?: number;
+  readonly standbyResetCreditsTimeoutMs?: number;
+  readonly standbyRefreshRetryDelayMs?: number;
 }
 
 export type ParsedCodexAuth =
@@ -602,6 +620,18 @@ export class CodexAuthController implements CodexAuthCapability {
   readonly #callbackSettleWaitMs: number;
   readonly #interruptGraceMs: number;
   readonly #externalWalConflictWindowMs: number;
+  readonly #standbyRefreshCacheTtlMs: number;
+  readonly #standbyRefreshStaggerMs: number;
+  readonly #standbyRefreshConcurrency: number;
+  readonly #standbyRefreshTimeoutMs: number;
+  readonly #standbyResetCreditsTimeoutMs: number;
+  readonly #standbyRefreshRetryDelayMs: number | undefined;
+  readonly #standbyRefreshInFlight = new Map<string, Promise<CodexWhamUsageResult>>();
+  readonly #standbyRefreshCache = new Map<
+    string,
+    { readonly cachedAtMs: number; readonly result: CodexWhamUsageResult }
+  >();
+  readonly #standbyRetryAfterUntil = new Map<string, number>();
   #activeLogin: ActiveCodexLogin | undefined;
   #disposed = false;
 
@@ -625,6 +655,18 @@ export class CodexAuthController implements CodexAuthCapability {
     this.#interruptGraceMs = options.interruptGraceMs ?? DEFAULT_INTERRUPT_GRACE_MS;
     this.#externalWalConflictWindowMs =
       options.externalWalConflictWindowMs ?? DEFAULT_WAL_CONFLICT_WINDOW_MS;
+    this.#standbyRefreshCacheTtlMs =
+      options.standbyRefreshCacheTtlMs ?? DEFAULT_STANDBY_REFRESH_CACHE_TTL_MS;
+    this.#standbyRefreshStaggerMs =
+      options.standbyRefreshStaggerMs ?? DEFAULT_STANDBY_REFRESH_STAGGER_MS;
+    this.#standbyRefreshConcurrency = Math.min(
+      3,
+      Math.max(1, options.standbyRefreshConcurrency ?? DEFAULT_STANDBY_REFRESH_CONCURRENCY),
+    );
+    this.#standbyRefreshTimeoutMs = options.standbyRefreshTimeoutMs ?? CODEX_WHAM_USAGE_TIMEOUT_MS;
+    this.#standbyResetCreditsTimeoutMs =
+      options.standbyResetCreditsTimeoutMs ?? CODEX_WHAM_RESET_CREDITS_TIMEOUT_MS;
+    this.#standbyRefreshRetryDelayMs = options.standbyRefreshRetryDelayMs;
   }
 
   async preflightMutation(params: HarnessAuthParams): Promise<HarnessAuthPreflightResult | void> {
@@ -687,12 +729,19 @@ export class CodexAuthController implements CodexAuthCapability {
       throw new Error("Codex authentication controller has been disposed");
     }
     switch (params.action) {
-      case "status":
+      case "status": {
+        if (params.refresh) {
+          await this.#refreshStandbySlotsQuota({
+            ...(params.accountId ? { targetAccountId: params.accountId } : {}),
+            ...(params.skipAccountIds ? { skipAccountIds: params.skipAccountIds } : {}),
+          });
+        }
         return {
           status: await this.#store.withLock(() => this.#buildStatusLocked()),
           authChanged: false,
           liveChanged: false,
         };
+      }
       case "switchAccount":
         return this.#store.withLock(() =>
           this.#switchAccountLocked(params.accountId, params.force === true),
@@ -811,12 +860,19 @@ export class CodexAuthController implements CodexAuthCapability {
 
     if (!slotBytesMatch) {
       await this.#store.writeSlotFiles(liveAuth.slotId, { [AUTH_FILE_NAME]: liveRaw });
+      this.#standbyRefreshCache.delete(liveAuth.slotId);
+      this.#standbyRetryAfterUntil.delete(liveAuth.slotId);
     }
+
+    const existingWithoutStaleExpired =
+      !slotBytesMatch && existingSlot?.cachedQuotaSummary === CODEX_STANDBY_AUTH_EXPIRED_SUMMARY
+        ? (({ cachedQuotaSummary: _dropped, ...rest }) => rest)(existingSlot)
+        : existingSlot;
 
     const updatedMetadata = buildSlotMetadata(
       liveAuth,
       !existingSlot || !slotBytesMatch ? this.#now().toISOString() : existingSlot.updatedAt,
-      existingSlot,
+      existingWithoutStaleExpired,
     );
 
     const metadataChanged =
@@ -825,6 +881,7 @@ export class CodexAuthController implements CodexAuthCapability {
       existingSlot.email !== updatedMetadata.email ||
       existingSlot.plan !== updatedMetadata.plan ||
       existingSlot.authKind !== updatedMetadata.authKind ||
+      existingSlot.cachedQuotaSummary !== updatedMetadata.cachedQuotaSummary ||
       existingSlot.updatedAt !== updatedMetadata.updatedAt ||
       JSON.stringify(existingSlot.extra ?? null) !== JSON.stringify(updatedMetadata.extra ?? null);
 
@@ -1168,16 +1225,189 @@ export class CodexAuthController implements CodexAuthCapability {
     const targetPosition = index.slots.findIndex((entry) => entry.id === targetSlotId);
     if (targetPosition >= 0) {
       const existing = index.slots[targetPosition]!;
+      const cleaned =
+        existing.cachedQuotaSummary === CODEX_STANDBY_AUTH_EXPIRED_SUMMARY
+          ? (({ cachedQuotaSummary: _dropped, ...rest }) => rest)(existing)
+          : existing;
       index.slots[targetPosition] = {
-        ...existing,
+        ...cleaned,
         ...(verified.email ? { email: verified.email, label: verified.email } : {}),
         ...(verified.plan ? { plan: verified.plan } : {}),
         updatedAt: this.#now().toISOString(),
       };
     }
+    this.#standbyRefreshCache.delete(targetSlotId);
+    this.#standbyRetryAfterUntil.delete(targetSlotId);
     index.activeSlotId = targetSlotId;
     await this.#store.writeIndex(index);
     return { interruptedTurnCount, mutatedLive: true };
+  }
+
+  /**
+   * Read-only on-demand quota refresh for local file-backed ChatGPT OAuth standby slots.
+   * Never calls `refresh_token`, never mutates slot `auth.json` bytes, and never runs in a timer.
+   */
+  async #refreshStandbySlotsQuota(options?: {
+    readonly targetAccountId?: string;
+    readonly skipAccountIds?: readonly string[];
+  }): Promise<void> {
+    if (this.#disposed) return;
+    let storeMode: string;
+    try {
+      storeMode = await readCodexCredentialStoreMode(this.#codexHome);
+    } catch {
+      return;
+    }
+    if (storeMode !== "file") return;
+
+    const index = await this.#store.withLock(async () => {
+      try {
+        return (await this.#syncLiveAuthLocked()).index;
+      } catch {
+        return this.#store.readIndex();
+      }
+    });
+
+    const skipped = options?.skipAccountIds?.length ? new Set(options.skipAccountIds) : null;
+    const candidates = index.slots.filter((slot) => {
+      if (slot.id === index.activeSlotId) return false;
+      if (slot.authKind !== "chatgpt") return false;
+      if (options?.targetAccountId) return slot.id === options.targetAccountId;
+      if (skipped?.has(slot.id)) return false;
+      return true;
+    });
+    if (candidates.length === 0) return;
+
+    const outcomes = new Map<string, CodexWhamUsageResult>();
+    const concurrency = Math.min(this.#standbyRefreshConcurrency, candidates.length);
+    let nextIndex = 0;
+
+    const runSlot = async (slotId: string): Promise<void> => {
+      if (this.#disposed) return;
+      const nowMs = this.#now().getTime();
+      const retryAfterUntil = this.#standbyRetryAfterUntil.get(slotId);
+      if (retryAfterUntil !== undefined && nowMs < retryAfterUntil) {
+        return;
+      }
+      const cached = this.#standbyRefreshCache.get(slotId);
+      if (cached && nowMs - cached.cachedAtMs < this.#standbyRefreshCacheTtlMs) {
+        outcomes.set(slotId, cached.result);
+        return;
+      }
+
+      let pending = this.#standbyRefreshInFlight.get(slotId);
+      if (!pending) {
+        pending = (async (): Promise<CodexWhamUsageResult> => {
+          let authRaw: Buffer | undefined;
+          try {
+            const files = await this.#store.readSlotFiles(slotId);
+            authRaw = files[AUTH_FILE_NAME];
+          } catch {
+            return { kind: "empty" };
+          }
+          if (!authRaw) return { kind: "empty" };
+          let parsedJson: unknown;
+          try {
+            parsedJson = JSON.parse(authRaw.toString("utf8"));
+          } catch {
+            return { kind: "empty" };
+          }
+          const credential = parseCodexCredentialPayload(parsedJson);
+          if (!credential?.oauth.accountId) return { kind: "empty" };
+
+          const result = await fetchCodexWhamUsage({
+            accessToken: credential.oauth.access,
+            accountId: credential.oauth.accountId,
+            fetchImpl: this.#fetch,
+            timeoutMs: this.#standbyRefreshTimeoutMs,
+            resetCreditsTimeoutMs: this.#standbyResetCreditsTimeoutMs,
+            ...(this.#standbyRefreshRetryDelayMs !== undefined
+              ? { retryDelayMs: this.#standbyRefreshRetryDelayMs }
+              : {}),
+            now: this.#now,
+          });
+          const settledAtMs = this.#now().getTime();
+          if (result.kind === "rate_limited") {
+            const waitMs = result.retryAfterMs ?? DEFAULT_STANDBY_RATE_LIMIT_COOLDOWN_MS;
+            this.#standbyRetryAfterUntil.set(slotId, settledAtMs + waitMs);
+          } else if (result.kind === "ok" || result.kind === "auth_expired") {
+            this.#standbyRetryAfterUntil.delete(slotId);
+            this.#standbyRefreshCache.set(slotId, { cachedAtMs: settledAtMs, result });
+          }
+          return result;
+        })().finally(() => {
+          if (this.#standbyRefreshInFlight.get(slotId) === pending) {
+            this.#standbyRefreshInFlight.delete(slotId);
+          }
+        });
+        this.#standbyRefreshInFlight.set(slotId, pending);
+      }
+
+      try {
+        const result = await pending;
+        outcomes.set(slotId, result);
+      } catch {
+        // Best-effort per-slot read; preserve existing cached snapshot on unexpected errors.
+      }
+    };
+
+    const workers = Array.from({ length: concurrency }, async (_, workerIndex) => {
+      if (workerIndex > 0 && this.#standbyRefreshStaggerMs > 0) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, workerIndex * this.#standbyRefreshStaggerMs);
+          timer.unref?.();
+        });
+      }
+      while (!this.#disposed) {
+        const current = nextIndex;
+        nextIndex += 1;
+        if (current >= candidates.length) break;
+        const slot = candidates[current]!;
+        if (current >= concurrency && this.#standbyRefreshStaggerMs > 0) {
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, this.#standbyRefreshStaggerMs);
+            timer.unref?.();
+          });
+        }
+        await runSlot(slot.id);
+      }
+    });
+    await Promise.all(workers);
+
+    if (outcomes.size === 0 || this.#disposed) return;
+
+    await this.#store.withLock(async () => {
+      const latest = await this.#store.readIndex();
+      let changed = false;
+      for (const [slotId, result] of outcomes) {
+        const pos = latest.slots.findIndex((entry) => entry.id === slotId);
+        if (pos < 0) continue;
+        const current = latest.slots[pos]!;
+        if (result.kind === "ok") {
+          const { cachedQuotaSummary: _cleared, ...withoutSummary } = current;
+          latest.slots[pos] = {
+            ...withoutSummary,
+            cachedCredits: result.credits,
+            cachedQuotaUpdatedAt: result.observedAt,
+            ...(result.planType ? { plan: result.planType } : {}),
+          };
+          changed = true;
+        } else if (result.kind === "auth_expired") {
+          // Preserve existing cachedCredits & cachedQuotaUpdatedAt; never refresh tokens silently.
+          if (current.cachedQuotaSummary !== CODEX_STANDBY_AUTH_EXPIRED_SUMMARY) {
+            latest.slots[pos] = {
+              ...current,
+              cachedQuotaSummary: CODEX_STANDBY_AUTH_EXPIRED_SUMMARY,
+            };
+            changed = true;
+          }
+        }
+        // Transient failures (429 / 5xx / timeout / Cloudflare) keep existing snapshot untouched.
+      }
+      if (changed) {
+        await this.#store.writeIndex(latest);
+      }
+    });
   }
 
   async #logoutLocked(
@@ -1250,6 +1480,8 @@ export class CodexAuthController implements CodexAuthCapability {
       throw new Error("Invalid Codex account slot ID");
     }
     await rm(slotDir, { recursive: true, force: true });
+    this.#standbyRefreshCache.delete(slotId);
+    this.#standbyRetryAfterUntil.delete(slotId);
     index.slots = index.slots.filter((entry) => entry.id !== slotId);
     if (index.activeSlotId === slotId) {
       delete index.activeSlotId;
@@ -1581,6 +1813,7 @@ export class CodexAuthController implements CodexAuthCapability {
 
       if (session.cancelled || this.#disposed) return;
 
+      let addedStandbyChatGptSlotId: string | undefined;
       try {
         await this.#store.withLock(async () => {
           const parsed = parseCodexAuthBytes(rawAuth);
@@ -1598,10 +1831,19 @@ export class CodexAuthController implements CodexAuthCapability {
             });
             session.interruptedTurnCount = switched.interruptedTurnCount;
             mutatedLive = switched.mutatedLive;
+          } else if (parsed.kind === "chatgpt") {
+            addedStandbyChatGptSlotId = parsed.slotId;
           }
           session.authChanged = true;
           session.liveChanged = mutatedLive;
         });
+        if (addedStandbyChatGptSlotId && !session.cancelled && !this.#disposed) {
+          this.#standbyRefreshCache.delete(addedStandbyChatGptSlotId);
+          this.#standbyRetryAfterUntil.delete(addedStandbyChatGptSlotId);
+          await this.#refreshStandbySlotsQuota({
+            targetAccountId: addedStandbyChatGptSlotId,
+          }).catch(() => undefined);
+        }
         session.state = "succeeded";
       } catch (error) {
         session.state = "failed";

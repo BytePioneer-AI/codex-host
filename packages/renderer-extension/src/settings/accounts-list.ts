@@ -1,11 +1,12 @@
-import type {
-  AccountBalanceSnapshot,
-  AccountCreditsSnapshot,
-  CodexAccountSummary,
-  HarnessAccountListResult,
-  HarnessAuthStatus,
-  HarnessId,
-  HarnessPluginDescriptor,
+import {
+  CODEX_STANDBY_AUTH_EXPIRED_SUMMARY,
+  type AccountBalanceSnapshot,
+  type AccountCreditsSnapshot,
+  type CodexAccountSummary,
+  type HarnessAccountListResult,
+  type HarnessAuthStatus,
+  type HarnessId,
+  type HarnessPluginDescriptor,
 } from "@codexhost/shared-contracts";
 
 import { createRendererAgentIcon } from "../renderer-agent-icon.js";
@@ -13,6 +14,7 @@ import { codexAccountDisplayName } from "../renderer-codex-account-options.js";
 import { accountDisplayText } from "./account-privacy.js";
 import {
   accountUsageColumnLabel,
+  renderAccountCreditBalanceBadge,
   renderAccountResetCredits,
   renderAccountUsageGrid,
   type AccountUsageDisplay,
@@ -36,6 +38,7 @@ export interface UnifiedExternalAccountRow {
   readonly displayName: string;
   readonly plan: string | null;
   readonly provider: string | null;
+  readonly authKind?: string;
   readonly isCurrent: boolean;
   readonly isSecondarySlot?: boolean;
   readonly canSwitch?: boolean;
@@ -417,6 +420,11 @@ export function renderCodexAccountRow(
         )
       : null;
 
+  const creditBalanceBadge =
+    input.usage?.status === "ready"
+      ? renderAccountCreditBalanceBadge(document, input.usage.credits, messages)
+      : null;
+
   const hasOverflow = Boolean(!input.grouped && input.onOpenOverflow);
   let inlineResume: HTMLButtonElement | null = null;
   if (
@@ -444,7 +452,7 @@ export function renderCodexAccountRow(
     quotaPaused: Boolean(input.quotaProbePaused),
     mark,
     hideAgentLabel: Boolean(input.grouped),
-    extras: [reset?.summary, input.importAction, inlineResume],
+    extras: [creditBalanceBadge, reset?.summary, input.importAction, inlineResume],
   });
 
   // Codex Pro 20x exposes extra model-scoped limits; show its generic weekly allowance here.
@@ -529,6 +537,17 @@ function createCodexNoticeBanner(document: Document, notice: string): HTMLElemen
   return banner;
 }
 
+function resolveCachedQuotaSummary(
+  summary: string | null,
+  messages: RendererSettingsMessages,
+): { readonly text: string; readonly expired: boolean } | null {
+  if (!summary) return null;
+  if (summary === CODEX_STANDBY_AUTH_EXPIRED_SUMMARY) {
+    return { text: messages.harnessAuth.codexStandbyAuthExpired, expired: true };
+  }
+  return { text: summary, expired: false };
+}
+
 function buildExternalQuotaElement(
   document: Document,
   item: UnifiedExternalAccountRow,
@@ -536,6 +555,7 @@ function buildExternalQuotaElement(
   display: AccountUsageDisplay,
   options?: { quotaProbePaused?: boolean; onResume?: () => void },
 ): HTMLElement {
+  const summary = resolveCachedQuotaSummary(item.cachedQuotaSummary, messages);
   if (item.telemetry?.credits) {
     return renderAccountUsageGrid(
       document,
@@ -566,6 +586,14 @@ function buildExternalQuotaElement(
       () => undefined,
     );
     quota.dataset.freshness = "cached";
+    if (summary?.expired) {
+      const hint = document.createElement("span");
+      hint.className = "settings-account-usage__hint";
+      hint.dataset.tone = "warn";
+      hint.dataset.codexStandbyExpired = "true";
+      hint.textContent = summary.text;
+      quota.append(hint);
+    }
     return quota;
   }
   if (item.cachedBalance) {
@@ -584,8 +612,12 @@ function buildExternalQuotaElement(
   quota.dataset.state = item.isSecondarySlot && !item.isCurrent ? "standby" : "connected";
   const note = document.createElement("span");
   note.className = "settings-account-usage__message";
+  if (summary?.expired) {
+    note.dataset.tone = "warn";
+    note.dataset.codexStandbyExpired = "true";
+  }
   note.textContent =
-    item.cachedQuotaSummary ??
+    summary?.text ??
     (item.authStatus?.mode === "single-slot" && !item.isCurrent
       ? messages.harnessAuth.standbyAccount
       : messages.harnessAuth.connectedNoQuota);
@@ -610,9 +642,11 @@ function buildSlotControls(
   const accountId = item.accountId;
   if (!authStatus || authStatus.mode === "external-app" || !accountId) return null;
 
+  const canRefreshCodexStandby =
+    item.harnessId !== "codex" || (item.authKind === "chatgpt" && !authStatus.error);
   const showRefresh = Boolean(
     !input.quotaProbePaused &&
-    item.harnessId !== "codex" &&
+    canRefreshCodexStandby &&
     item.isSecondarySlot &&
     authStatus.mode === "single-slot" &&
     input.onRefreshAccount,
@@ -822,6 +856,15 @@ export function renderExternalAccountRow(
     });
   }
 
+  const activeCredits = item.telemetry?.credits ?? item.cachedCredits;
+  const creditBalanceBadge = activeCredits
+    ? renderAccountCreditBalanceBadge(document, activeCredits, messages)
+    : null;
+  const standbyReset =
+    item.harnessId === "codex" && !item.isCurrent && item.cachedCredits?.resetCredits
+      ? renderAccountResetCredits(document, item.cachedCredits, messages)
+      : null;
+
   const person = createAccountPerson(document, messages, {
     name: shownName,
     agent: item.harnessName,
@@ -833,7 +876,13 @@ export function renderExternalAccountRow(
     quotaPaused: Boolean(input.quotaProbePaused),
     mark: logo,
     hideAgentLabel: Boolean(input.grouped),
-    extras: [input.importAction, slotControls, inlineResume],
+    extras: [
+      creditBalanceBadge,
+      standbyReset?.summary,
+      input.importAction,
+      slotControls,
+      inlineResume,
+    ],
   });
 
   const quota = buildExternalQuotaElement(document, item, messages, input.display, {
@@ -861,6 +910,21 @@ export function renderExternalAccountRow(
 
   grid.append(person, quota, actions);
   row.append(grid);
+  if (standbyReset) {
+    const details = document.createElement("div");
+    details.className = "settings-account-details";
+    details.id = `settings-account-reset-${++resetDetailsSequence}`;
+    details.hidden = true;
+    details.append(standbyReset.details);
+    standbyReset.summary.dataset.accountFocus = `${item.key}:reset`;
+    standbyReset.summary.setAttribute("aria-controls", details.id);
+    standbyReset.summary.setAttribute("aria-expanded", "false");
+    standbyReset.summary.addEventListener("click", () => {
+      details.hidden = !details.hidden;
+      standbyReset.summary.setAttribute("aria-expanded", String(!details.hidden));
+    });
+    row.append(details);
+  }
   return row;
 }
 
@@ -989,7 +1053,11 @@ export function renderCodexAccountGroup(
     standbyItems: readonly UnifiedExternalAccountRow[];
     display: AccountUsageDisplay;
     hideEmails: boolean;
+    isQuotaProbePaused?: (item: UnifiedExternalAccountRow) => boolean;
+    probeKeyFor?: (item: UnifiedExternalAccountRow) => string;
+    onToggleQuotaProbe?: (item: UnifiedExternalAccountRow) => void;
     onToggleCollapsed?: () => void;
+    onRefreshAccount?: (accountId: string) => void;
     onSwitchAccount?: (accountId: string) => void;
     onRemoveAccount?: (accountId: string) => void;
     onOpenOverflow?: (anchor: HTMLButtonElement) => void;
@@ -1089,6 +1157,7 @@ export function renderCodexAccountGroup(
 
   if (!input.collapsed) {
     input.standbyItems.forEach((item, index) => {
+      const probeKey = input.probeKeyFor?.(item);
       slots.append(
         renderExternalAccountRow(document, item, messages, {
           display: input.display,
@@ -1096,6 +1165,12 @@ export function renderCodexAccountGroup(
           busy: input.busy,
           isSibling: input.activeRows.length > 0 || index > 0,
           grouped: true,
+          quotaProbePaused: input.isQuotaProbePaused?.(item) ?? false,
+          ...(probeKey ? { probeKey } : {}),
+          ...(input.onToggleQuotaProbe
+            ? { onToggleQuotaProbe: () => input.onToggleQuotaProbe?.(item) }
+            : {}),
+          ...(input.onRefreshAccount ? { onRefreshAccount: input.onRefreshAccount } : {}),
           ...(input.onSwitchAccount ? { onSwitchAccount: input.onSwitchAccount } : {}),
           ...(input.onRemoveAccount ? { onRemoveAccount: input.onRemoveAccount } : {}),
         }),

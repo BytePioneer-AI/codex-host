@@ -1,18 +1,38 @@
-import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { preferenceRowStyles, Switch } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+import type {
+  InputTriggerCandidate,
+  InputTriggerServiceContract,
+} from "@deepseek-ai/dsh-client-ui-input-trigger/client";
+import {
+  IconSparkleRegular,
+  preferenceRowStyles,
+  rankByName,
+  Switch,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsRuntime, PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
 import {
   canUseSuggestion,
   requestSuggestion,
   setSuggestionsEnabled,
+  suggestionRequest,
   subscribeSuggestions,
   suggestionsEnabled,
   type Ready,
 } from "./composer-suggestions.ts";
 import css from "./ComposerSuggestion.module.css";
 
-type Props = PropsRuntime<"conversation.input.suggestion"> & PropsLocale<"codexhostImport">;
+type Props = PropsRuntime<"conversation.input.suggestion"> &
+  PropsLocale<"codexhostImport"> & {
+    registerSource: InputTriggerServiceContract["registerSource"];
+  };
 
 export function SuggestionSetting({
   t,
@@ -45,6 +65,8 @@ function Suggestion({
   useInput,
   inputActions,
   locked,
+  menuOpen,
+  registerSource,
   composing,
   bindKeys,
 }: Props) {
@@ -62,12 +84,52 @@ function Suggestion({
   const [visible, setVisible] = useState<Ready>();
   const [checking, setChecking] = useState(false);
 
+  const sourceId = useId();
+  const picked = useRef(false);
+  const [notice, setNotice] = useState<"waiting" | "missing">();
+
+  useLayoutEffect(() => {
+    if (running || blocked) return;
+    const eligible = (id: string) =>
+      id === threadId && !document.hidden && !composing() && suggestionsEnabled();
+    return registerSource({
+      trigger: "/",
+      name: `composer-suggestion:${sourceId}`,
+      launcher: "command",
+      launcherOrder: 1,
+      showGroupTitle: false,
+      candidates: async (session, request) => {
+        if (request.launcher !== "command" || !eligible(session.sessionId)) return [];
+        const items: InputTriggerCandidate[] = [
+          {
+            name: "composer-suggestion",
+            autoHighlight: false,
+            label: t("suggestion.fetch"),
+            description: t("suggestion.cost"),
+            showAlias: false,
+            icon: IconSparkleRegular,
+          },
+        ];
+        return rankByName(items, request.query);
+      },
+      onPick: ({ session }) => {
+        // The launcher closes after onPick. Wait for the empty editor to be active again.
+        picked.current = eligible(session.sessionId);
+        return "handled";
+      },
+    });
+  }, [blocked, composing, registerSource, running, sourceId, t, threadId]);
+
   useLayoutEffect(() => {
     const finished = wasRunning.current && !running;
     wasRunning.current = running;
+    const manual = picked.current;
+    picked.current = false;
     setVisible(undefined);
     setChecking(false);
-    if (!finished || blocked || document.hidden || composing()) return;
+    setNotice(undefined);
+    if ((!finished && !manual) || running || blocked || menuOpen || document.hidden || composing())
+      return;
 
     const request = new AbortController();
     task.current = request;
@@ -75,45 +137,50 @@ function Suggestion({
     const active = () =>
       !signal.aborted && !document.hidden && !composing() && suggestionsEnabled();
 
-    async function load() {
+    async function load(): Promise<Ready | undefined> {
       const status = () => requestSuggestion({ threadId, action: "status" }, signal);
       let value = await status();
       if (!active() || !("scope" in value)) return;
       const { scope, sourceTurnId } = value;
-      if (value.status === "idle") {
-        value = await requestSuggestion(
-          { threadId, action: "generate", scope, sourceTurnId },
-          signal,
-        );
-      }
+      const next = suggestionRequest(threadId, value, manual);
+      if (next) value = await requestSuggestion(next, signal);
       // Another tab can own the sample. Only observe its result, never retry generation.
       for (let i = 0; value.status === "pending" && i < 30 && active(); i++) {
+        if (value.scope !== scope || value.sourceTurnId !== sourceTurnId) return;
         await new Promise((resolve) => setTimeout(resolve, 2000));
         if (!active()) return;
         value = await status();
       }
-      if (
-        active() &&
-        value.status === "ready" &&
-        value.scope === scope &&
-        value.sourceTurnId === sourceTurnId
-      )
-        setVisible(value);
+      if (value.status === "ready" && value.scope === scope && value.sourceTurnId === sourceTurnId)
+        return value;
     }
     const hide = () => {
       if (document.hidden) {
         request.abort();
         setVisible(undefined);
+        setNotice(undefined);
       }
     };
     document.addEventListener("visibilitychange", hide);
-    void load();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (manual) setNotice("waiting");
+    void load().then((value) => {
+      if (signal.aborted) return;
+      setNotice(undefined);
+      if (!active()) return;
+      if (value) setVisible(value);
+      else if (manual) {
+        setNotice("missing");
+        timer = setTimeout(() => setNotice(undefined), 3000);
+      }
+    });
     return () => {
+      clearTimeout(timer);
       document.removeEventListener("visibilitychange", hide);
       request.abort();
       task.current = undefined;
     };
-  }, [running, blocked, threadId, composing]);
+  }, [running, blocked, menuOpen, threadId, composing]);
 
   function dismiss() {
     task.current?.abort();
@@ -150,14 +217,21 @@ function Suggestion({
 
   useLayoutEffect(() =>
     bindKeys((key) => {
-      if (!visible || running || blocked || composing()) return false;
+      if (!visible || running || blocked || menuOpen || composing()) return false;
       if (key === "Escape") dismiss();
       else void adopt(visible);
       return true;
     }),
   );
 
-  if (!visible || running || blocked) return null;
+  if (running || blocked || menuOpen) return null;
+  if (notice)
+    return (
+      <div className={css.ghost} data-composer-suggestion="" role="status">
+        {notice === "waiting" ? t("suggestion.waiting") : t("suggestion.missing")}
+      </div>
+    );
+  if (!visible) return null;
   return (
     <div className={css.ghost} data-composer-suggestion="">
       <span role="status" dir="auto">

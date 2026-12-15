@@ -45,6 +45,21 @@ export function canUseSuggestion(visible: Ready, current: ComposerSuggestion): b
   );
 }
 
+/** A menu pick may retry one known empty result. A ready or pending result is only observed. */
+export function suggestionRequest(
+  threadId: string,
+  result: ComposerSuggestion,
+  manual: boolean,
+): ComposerSuggestionInput | undefined {
+  if (result.status === "idle") {
+    return { threadId, action: "generate", scope: result.scope, sourceTurnId: result.sourceTurnId };
+  }
+  if (manual && (result.status === "skipped" || result.status === "failed")) {
+    const { scope, sourceTurnId, revision } = result;
+    return { threadId, action: "retry", scope, sourceTurnId, revision };
+  }
+}
+
 export async function requestSuggestion(
   input: ComposerSuggestionInput,
   signal: AbortSignal,

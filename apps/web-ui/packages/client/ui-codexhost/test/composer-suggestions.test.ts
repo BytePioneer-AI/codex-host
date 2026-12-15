@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import {
   canUseSuggestion,
   setSuggestionsEnabled,
+  suggestionRequest,
   suggestionsEnabled,
   type Ready,
 } from "../src/client/composer-suggestions.ts";
@@ -27,6 +28,35 @@ it("keeps automatic sampling opt-in across upgrades and setting changes", () => 
     expect(suggestionsEnabled()).toBe(true);
   } finally {
     vi.unstubAllGlobals();
+  }
+});
+
+it("only retries an empty or failed prediction on an explicit menu pick", () => {
+  const source = { scope: "account", sourceTurnId: "completed" };
+  const idle = { ...source, status: "idle" } as const;
+  for (const manual of [false, true]) {
+    expect(suggestionRequest("thread", idle, manual)).toEqual({
+      threadId: "thread",
+      action: "generate",
+      ...source,
+    });
+    for (const status of ["failed", "skipped"] as const) {
+      const previous = { ...source, status, revision: 7 };
+      expect(suggestionRequest("thread", previous, manual)).toEqual(
+        manual ? { threadId: "thread", action: "retry", ...source, revision: 7 } : undefined,
+      );
+    }
+    expect(
+      suggestionRequest(
+        "thread",
+        { ...source, status: "ready", text: "Draft", revision: 2 },
+        manual,
+      ),
+    ).toBeUndefined();
+    expect(
+      suggestionRequest("thread", { ...source, status: "pending", revision: 2 }, manual),
+    ).toBeUndefined();
+    expect(suggestionRequest("thread", { status: "stale" }, manual)).toBeUndefined();
   }
 });
 

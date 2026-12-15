@@ -868,6 +868,16 @@ export function apply(ctx: ClientContext): void {
     scope.effect(() => () => screenshot.close(), "ui-codexhost: release desktop screenshot");
     const registerSource: VoiceButtonFace["registerSource"] = (source) =>
       scope.inputTriggers.registerSource(source);
+    scope.slots.inject("conversation.input.suggestion", () =>
+      scope.slots.register(
+        {
+          name: "conversation.input.suggestion",
+          locale: NS,
+          inject: () => ({ registerSource }),
+        },
+        ComposerSuggestion,
+      ),
+    );
     const screenshotButton: DesktopScreenshotButtonFace = {
       screenshot,
       drafts,
@@ -1857,15 +1867,6 @@ export function apply(ctx: ClientContext): void {
         locale: NS,
       },
       SuggestionSetting,
-    ),
-  );
-  ctx.slots.inject("conversation.input.suggestion", () =>
-    ctx.slots.register(
-      {
-        name: "conversation.input.suggestion",
-        locale: NS,
-      },
-      ComposerSuggestion,
     ),
   );
   ctx.slots.inject("conversation.input.left", () =>

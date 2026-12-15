@@ -1117,7 +1117,6 @@ export const InputBar = memo(function InputBar({
                     locked:
                       locked ||
                       preparingDraft ||
-                      commandMenuOpen ||
                       activity ||
                       (codexPlanMode ?? planActive) ||
                       inputPhase !== "plain" ||
@@ -1126,6 +1125,7 @@ export const InputBar = memo(function InputBar({
                       hasDraftText ||
                       (inputAttachmentIds?.length ?? 0) > 0 ||
                       responseAnnotations.length > 0,
+                    menuOpen: commandMenuOpen,
                     bindKeys,
                     composing,
                   })

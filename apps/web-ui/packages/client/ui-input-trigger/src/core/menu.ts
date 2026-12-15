@@ -55,11 +55,13 @@ const closed = (state: MenuState): MenuState =>
     ? { open: false, hit: null, generation: state.generation, groups: [], highlight: null }
     : state;
 
-/** First item of the first non-empty ready group, or null. */
+/** First enabled item that allows initial highlighting, or null. */
 function firstHighlight(groups: MenuState["groups"]): MenuState["highlight"] {
   for (const g of groups) {
     if (g.status === "ready") {
-      const index = g.items.findIndex((item) => item.disabledReason === undefined);
+      const index = g.items.findIndex(
+        (item) => item.disabledReason === undefined && item.autoHighlight !== false,
+      );
       if (index >= 0) return { source: g.source, index };
     }
   }

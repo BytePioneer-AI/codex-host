@@ -75,6 +75,8 @@ export interface InputTriggerCandidate {
   readonly hint?: string;
   /** Visible explanation for a row that cannot be selected. */
   readonly disabledReason?: string;
+  /** Set false to require explicit selection, even if this is the first row to load. */
+  readonly autoHighlight?: boolean;
   /** The action is working; busy does not itself prohibit a repeat invocation. */
   readonly busy?: boolean;
   /** Optional visual heading shared by adjacent candidates; sectioned groups omit their source-title row. */

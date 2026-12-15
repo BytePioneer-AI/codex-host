@@ -325,6 +325,7 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
       kind: "single";
       scope: "session";
       owner: InputControlOwnerProps & {
+        menuOpen: boolean;
         composing: () => boolean;
         bindKeys: (handle: (key: "Tab" | "Escape") => boolean) => () => void;
       };

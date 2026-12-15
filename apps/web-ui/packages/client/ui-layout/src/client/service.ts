@@ -64,14 +64,6 @@ export interface ILayout {
   beginNavigation(): AbortSignal;
   /** Toggle the sidebar panel (closed ⟷ contract default width). */
   toggleSidebar(): void;
-  /** Whether collapsed desktop Hover Peek is enabled (defaults to true, persisted). */
-  readonly sidebarPeekEnabled?: HostObservable<boolean>;
-  /** Persist whether collapsed desktop Hover Peek is enabled. */
-  setSidebarPeekEnabled?(enabled: boolean): void;
-  /** Toggle collapsed desktop Hover Peek preference. */
-  toggleSidebarPeekEnabled?(): void;
-  /** Immediately retract an open collapsed-sidebar Hover Peek overlay, if any. */
-  dismissSidebarPeek?(): void;
   /**
    * Report the right panel's presentation without changing its expanded state.
    * @param track - whether the normal panel width reserves a grid track,
@@ -95,35 +87,22 @@ export interface ILayout {
   ): () => void;
 }
 
-export interface SidebarPeekControllerHooks {
-  readonly enabled: HostObservable<boolean>;
-  readonly setEnabled: (enabled: boolean) => void;
-  readonly dismiss: () => void;
-}
-
 /** Cross-plugin panel-action face (ctx.layout). */
 export class LayoutController implements ILayout {
   private navigation = new AbortController();
   private pendingPanelId = readMainPanel();
   private readonly panelRightbarDefaults = new Map<MainPanelId, symbol>();
-  readonly sidebarPeekEnabled?: HostObservable<boolean>;
 
   /**
    * @param panels - actions of the instance shared with the root entry.
    * @param hasMainPanel - checks the live main-slot registry for a panel id.
    * @param panelInfo - root store's shared central-panel selection source.
-   * @param sidebarPeek - optional collapsed-sidebar Hover Peek preference & dismiss hooks.
    */
   constructor(
     private readonly panels: PanelActions,
     private readonly hasMainPanel: (id: MainPanelId) => boolean,
     readonly panelInfo: HostObservable<PanelInfo>,
-    private readonly sidebarPeek?: SidebarPeekControllerHooks,
-  ) {
-    if (sidebarPeek !== undefined) {
-      this.sidebarPeekEnabled = sidebarPeek.enabled;
-    }
-  }
+  ) {}
 
   /** Select a global panel or return to the Conversation. */
   selectPanel(panelId: MainPanelId | null, navigation?: AbortSignal): void {
@@ -135,7 +114,6 @@ export class LayoutController implements ILayout {
     if (navigation === undefined) this.navigation.abort();
     this.panels.selectPanel(panelId);
     saveMainPanel(panelId);
-    this.sidebarPeek?.dismiss();
   }
 
   /** Restore a saved page when its plugin registers; discard a page that is unloaded. */
@@ -165,24 +143,7 @@ export class LayoutController implements ILayout {
 
   /** Toggle the sidebar panel (closed ⟷ contract default width). */
   toggleSidebar(): void {
-    this.sidebarPeek?.dismiss();
     this.panels.toggleSidebar();
-  }
-
-  /** Persist whether collapsed desktop Hover Peek is enabled. */
-  setSidebarPeekEnabled(enabled: boolean): void {
-    this.sidebarPeek?.setEnabled(enabled);
-  }
-
-  /** Toggle collapsed desktop Hover Peek preference. */
-  toggleSidebarPeekEnabled(): void {
-    if (this.sidebarPeek === undefined) return;
-    this.sidebarPeek.setEnabled(!this.sidebarPeek.enabled.getSnapshot());
-  }
-
-  /** Immediately retract an open collapsed-sidebar Hover Peek overlay, if any. */
-  dismissSidebarPeek(): void {
-    this.sidebarPeek?.dismiss();
   }
 
   /** Report the right panel's track and fullscreen presentation. */

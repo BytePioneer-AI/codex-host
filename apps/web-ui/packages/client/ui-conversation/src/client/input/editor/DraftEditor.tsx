@@ -22,6 +22,7 @@ export interface DraftEditorProps {
   readonly onWorkspaceKeyDown: KeyboardEventHandler<HTMLDivElement>;
   readonly hint: string | null;
   readonly showPlaceholder: boolean;
+  readonly suggestion?: ReactNode;
 }
 
 /**
@@ -44,6 +45,7 @@ export function DraftEditor({
   onWorkspaceKeyDown,
   hint,
   showPlaceholder,
+  suggestion,
 }: DraftEditorProps): ReactNode {
   return (
     <div ref={scrollRef} className={css.scroll} data-input-scroll>
@@ -74,6 +76,7 @@ export function DraftEditor({
             {placeholderText}
           </div>
         )}
+        {suggestion}
         <DecoratorPortals editor={workspaceTrigger ? null : editor} />
       </div>
     </div>

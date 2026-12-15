@@ -102,14 +102,19 @@ it.each([
 });
 
 it("supports providers without an account and isolates their suggestions by provider", async () => {
-  const { state, get, generate } = suggestionFixture(async () => ({
-    result: { sourceTurnId: "last", text: '{"suggestion":"Show me an example."}' },
-  }));
+  let sample: JsonObject | undefined;
+  const { state, get, generate } = suggestionFixture(async (params) => {
+    sample = params;
+    return { result: { sourceTurnId: "last", text: '{"suggestion":"Show me an example."}' } };
+  });
   state.account = null;
   state.thread.modelProvider = "custom";
   state.accountReply = { result: { account: null, requiresOpenaiAuth: false } };
   const input = await generate();
   expect(await get(input)).toMatchObject({ status: "ready", text: "Show me an example." });
+  expect(sample).not.toHaveProperty("disableMcp");
+  expect(sample).not.toHaveProperty("effort");
+  expect(sample).not.toHaveProperty("model");
   state.thread.modelProvider = "another";
   expect(await get(input)).toEqual({ status: "stale" });
   expect(await get()).toMatchObject({ status: "idle" });
@@ -128,9 +133,17 @@ it("shares an in-flight suggestion and rejects outdated retries and account scop
   });
   const input = await generate();
   const generating = get(input);
-  expect(await started.promise).toMatchObject({
+  expect(await started.promise).toEqual({
     threadId: "native-thread",
     expectedTurnId: "last",
+    prompt: expect.any(String),
+    threadSource: "composer_predictions",
+    turnTrigger: "composer_predictions",
+    responsesapiClientMetadata: {
+      prediction_source_thread_id: "native-thread",
+      prediction_source_turn_id: "last",
+      prediction_trigger: "live",
+    },
     disableMcp: true,
   });
   expect(await get(input)).toMatchObject({ status: "pending" });

@@ -213,7 +213,6 @@ export const InputBar = memo(function InputBar({
   const draftBlank = pendingCreation ? pendingDraftBlank : inputDraftBlank;
   const startsWithSlash = pendingCreation ? pendingStartsWithSlash : inputStartsWithSlash;
   const editor = pendingCreation ? pendingDraft.editor : (keyboard?.editor ?? null);
-  const [suggestionPanel, setSuggestionPanel] = useState<HTMLDivElement | null>(null);
   const shortcut = useRef<((key: "Tab" | "Escape") => boolean) | null>(null);
   const bindKeys = useCallback((handle: (key: "Tab" | "Escape") => boolean) => {
     shortcut.current = handle;
@@ -975,7 +974,6 @@ export const InputBar = memo(function InputBar({
           pointerdown stops here so the Menu's outside-close cannot race the
           click's reopen (close-then-open flickers the chip's open echo). */}
       <div className={css.cardStack}>
-        {variant === "composer" && sessionId && <div ref={setSuggestionPanel} />}
         {topBar !== undefined && (
           <div
             className={css.topRail}
@@ -1113,6 +1111,26 @@ export const InputBar = memo(function InputBar({
             onWorkspaceKeyDown={onWorkspaceKeyDown}
             hint={hint}
             showPlaceholder={!hasDraftText && attachments.length === 0 && !claimActive}
+            suggestion={
+              sessionId && live && variant === "composer" && subagent === null
+                ? renderSlot("conversation.input.suggestion", {
+                    locked:
+                      locked ||
+                      preparingDraft ||
+                      commandMenuOpen ||
+                      activity ||
+                      (codexPlanMode ?? planActive) ||
+                      inputPhase !== "plain" ||
+                      primaryAction !== undefined ||
+                      hasQueuedMessages ||
+                      hasDraftText ||
+                      (inputAttachmentIds?.length ?? 0) > 0 ||
+                      responseAnnotations.length > 0,
+                    bindKeys,
+                    composing,
+                  })
+                : null
+            }
           />
           <div
             ref={rowRef}
@@ -1159,23 +1177,6 @@ export const InputBar = memo(function InputBar({
                 {!hasInput || sessionId === undefined
                   ? null
                   : renderSlot("conversation.input.left", {})}
-                {suggestionPanel && sessionId && live && variant === "composer" && subagent === null
-                  ? renderSlot("conversation.input.suggestion", {
-                      panel: suggestionPanel,
-                      locked:
-                        locked ||
-                        preparingDraft ||
-                        commandMenuOpen ||
-                        activity ||
-                        inputPhase !== "plain" ||
-                        primaryAction !== undefined ||
-                        hasQueuedMessages ||
-                        (inputAttachmentIds?.length ?? 0) > 0 ||
-                        responseAnnotations.length > 0,
-                      bindKeys,
-                      composing,
-                    })
-                  : null}
               </div>
               <div className={clsx(css.trailing, activity && css.trailingActive)}>
                 <div className={css.standardControls} hidden={activity}>

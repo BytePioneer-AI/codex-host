@@ -11,6 +11,9 @@ const prompt =
   'Suggest one short, concrete next message the user might naturally send in their language, up to 240 characters. Honor their scope and stopping instructions. Do not give approval, invent tasks or use tools. Return only JSON {"suggestion":"an editable message"} or {"suggestion":null} if there is no useful next step.';
 type Request = (method: string, params: JsonObject) => Promise<NativeClientReply>;
 type Source = { scope: string; sourceTurnId: string };
+type Eligibility =
+  | Exclude<ComposerSuggestion, { status: "idle" }>
+  | (Source & { status: "idle"; official: boolean });
 type Entry = { value: ComposerSuggestion; expires: number };
 const stale = { status: "stale" } as const;
 
@@ -57,6 +60,7 @@ async function sample(
   threadId: string,
   source: Source,
   revision: number,
+  official: boolean,
   running: Set<string>,
 ): Promise<ComposerSuggestion> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -70,11 +74,16 @@ async function sample(
             threadId,
             expectedTurnId: source.sourceTurnId,
             prompt,
-            effort: "low",
-            disableMcp: true,
-            interruptOnCancel: true,
-            threadSource: "codexhost_composer_suggestions",
-            turnTrigger: "codexhost_composer_suggestions",
+            // Inherit the parent model and reasoning effort. Desktop sets disableMcp
+            // for its native prediction path. Other providers keep their tool settings.
+            ...(official ? { disableMcp: true } : {}),
+            threadSource: "composer_predictions",
+            turnTrigger: "composer_predictions",
+            responsesapiClientMetadata: {
+              prediction_source_thread_id: threadId,
+              prediction_source_turn_id: source.sourceTurnId,
+              prediction_trigger: "live",
+            },
           }),
         )
         .finally(() => running.delete(source.scope)),
@@ -121,7 +130,7 @@ export class ComposerSuggestions {
     threadId: string,
     request: Request,
     accountId: string | null,
-  ): Promise<ComposerSuggestion> {
+  ): Promise<Eligibility> {
     const thread = object(
       result(await request("thread/read", { threadId, includeTurns: false })).thread,
     );
@@ -162,7 +171,12 @@ export class ComposerSuggestions {
         ]),
       )
       .digest("base64url");
-    return { status: "idle", scope, sourceTurnId: turn.id };
+    return {
+      status: "idle",
+      scope,
+      sourceTurnId: turn.id,
+      official: thread.modelProvider === "openai" && auth.requiresOpenaiAuth !== false,
+    };
   }
 
   async get(
@@ -186,7 +200,7 @@ export class ComposerSuggestions {
         } else if (row.expires <= now) this.#entries.delete(id);
       }
       const cached = this.#entries.get(scope)?.value;
-      if (action === "status") return cached ?? current;
+      if (action === "status") return cached ?? { status: "idle", scope, sourceTurnId };
       if (action === "generate" && cached) return cached;
       if (
         action === "retry" &&
@@ -212,7 +226,14 @@ export class ComposerSuggestions {
           const ready = await this.#source(threadId, request, accountId);
           if (ready.status !== "idle" || ready.scope !== scope) return stale;
         }
-        const outcome = await sample(request, threadId, source, revision, this.#running);
+        const outcome = await sample(
+          request,
+          threadId,
+          source,
+          revision,
+          current.official,
+          this.#running,
+        );
         const after = await this.#source(threadId, request, accountId);
         if (after.status !== "idle" || after.scope !== scope || outcome.status === "stale")
           return stale;

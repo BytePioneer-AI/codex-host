@@ -146,7 +146,7 @@ import { watchLocalRemoteAccessShortcut } from "./local-web-access.ts";
 import type {} from "@deepseek-ai/dsh-api-session-controller/client";
 import { SessionHarnessIcon, SessionRoleBadge } from "./SessionHarnessIcon.tsx";
 import { NativeGoalBar } from "./NativeGoalBar.tsx";
-import { ComposerSuggestion } from "./ComposerSuggestion.tsx";
+import { ComposerSuggestion, SuggestionSetting } from "./ComposerSuggestion.tsx";
 import { HostConnectionStatus } from "./HostConnectionStatus.tsx";
 import { RelayMigrationBanner } from "./RelayMigrationBanner.tsx";
 import {
@@ -1846,6 +1846,17 @@ export function apply(ctx: ClientContext): void {
         inject: (): RemotePeerSshAuthModalFace => ({ controller: sshAuthController }),
       },
       LazyRemotePeerSshAuthModal,
+    ),
+  );
+  ctx.slots.inject("settings.general.item", () =>
+    ctx.slots.register(
+      {
+        name: "settings.general.item",
+        id: "codexhost.composer-suggestions",
+        order: 22,
+        locale: NS,
+      },
+      SuggestionSetting,
     ),
   );
   ctx.slots.inject("conversation.input.suggestion", () =>

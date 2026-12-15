@@ -320,12 +320,11 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
     "conversation.composer.dock": { kind: "list"; scope: "session" };
     /** Compact controls at the left of the composer tool row. */
     "conversation.input.left": { kind: "list"; scope: "session" };
-    /** One optional suggested draft and its toolbar control. */
+    /** An optional inline suggestion alongside the editable draft. */
     "conversation.input.suggestion": {
       kind: "single";
       scope: "session";
       owner: InputControlOwnerProps & {
-        panel: HTMLElement;
         composing: () => boolean;
         bindKeys: (handle: (key: "Tab" | "Escape") => boolean) => () => void;
       };

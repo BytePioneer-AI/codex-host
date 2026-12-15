@@ -1,30 +1,31 @@
 import type { ComposerSuggestion, ComposerSuggestionInput } from "@codexhost/shared-contracts";
 import { COMPOSER_SUGGESTION_PATH } from "@codexhost/shared-contracts/constants";
 
-export type Mode = "off" | "manual" | "auto";
+// Preserve an explicit opt-in from the previous three-way setting. Manual stays off.
 const modeKey = "codexhost.composer-suggestions.mode.v1";
 const listeners = new Set<() => void>();
-let temporary: Mode | undefined;
+let temporary: boolean | undefined;
 
-export function readMode(): Mode {
-  if (temporary) return temporary;
+export function suggestionsEnabled(): boolean {
+  if (temporary !== undefined) return temporary;
   try {
-    const mode = localStorage.getItem(modeKey);
-    return mode === "off" || mode === "auto" ? mode : "manual";
+    return localStorage.getItem(modeKey) === "auto";
   } catch {
-    return "manual";
+    return false;
   }
 }
-export function setMode(mode: Mode) {
+
+export function setSuggestionsEnabled(enabled: boolean) {
   try {
-    localStorage.setItem(modeKey, mode);
+    localStorage.setItem(modeKey, enabled ? "auto" : "off");
     temporary = undefined;
   } catch {
-    temporary = mode;
+    temporary = enabled;
   }
   for (const listener of listeners) listener();
 }
-export function subscribeMode(listener: () => void) {
+
+export function subscribeSuggestions(listener: () => void) {
   listeners.add(listener);
   window.addEventListener("storage", listener);
   return () => {

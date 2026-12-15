@@ -12,12 +12,13 @@
  * chrome the answer does not own as prose (code-block toolbars, composer
  * editors): a passage spanning two answers, or one anchored inside a control,
  * has no single owner and is ignored. Placement follows Desktop — 8px above
- * the selection, drawn upward — except on a touch platform, where the native
- * callout opens above the selection and the action stays below it instead.
+ * the selection, drawn upward — except for mobile touch selections, which
+ * need clearance for both the native callout and the selection handles.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import { createPortal } from "react-dom";
+import { isMobileDevice } from "./focus.ts";
 import { highlightResponseRanges, lastSelectionRect } from "./ResponseAnnotationMarks.tsx";
 import {
   EXCLUDED_SELECTION,
@@ -53,6 +54,8 @@ interface AnswerSelection {
   readonly text: string;
   /** Viewport rect of the selection's last line. */
   readonly rect: DOMRect;
+  /** The whole passage matters when clearing native touch controls on either end. */
+  readonly touchBounds?: DOMRect;
   /** A range snapshot retained while the page selection is focused elsewhere. */
   readonly range: Range;
   /** Element that owns the selection (the answer body). */
@@ -61,6 +64,22 @@ interface AnswerSelection {
 
 const POPOVER_GAP = 8;
 const VIEWPORT_MARGIN = 8;
+// Include the line box descent and native handles on both phone and tablet densities.
+const TOUCH_HANDLE_GAP = 44;
+const TOUCH_CALLOUT_GAP = 72;
+// 44px touch target plus the island's padding and border.
+const TOUCH_ACTIONS_HEIGHT = 50;
+
+// An Android tablet can request desktop sites while still exposing the platform hint.
+function isMobileTouch(event: PointerEvent, origin: Element | null): boolean {
+  if (event.pointerType !== "touch" || !origin?.closest("[data-selection-answer]")) return false;
+  const { userAgentData } = navigator as Navigator & { userAgentData?: { platform?: string } };
+  return (
+    "__codexhostAndroidHostSwitcher" in window ||
+    userAgentData?.platform === "Android" ||
+    isMobileDevice()
+  );
+}
 
 function elementOf(node: Node): Element | null {
   return node instanceof Element ? node : node.parentElement;
@@ -69,9 +88,10 @@ function elementOf(node: Node): Element | null {
 /**
  * Read the current selection when it belongs to exactly one answer body.
  * @param root - the scrolling transcript that holds every rendered answer.
+ * @param mobileTouch - whether a finger started the selection on a phone or tablet.
  * @returns the selection, or null for a collapsed, empty, or cross-owner range.
  */
-function readSelection(root: Element | null): AnswerSelection | null {
+function readSelection(root: Element | null, mobileTouch: boolean): AnswerSelection | null {
   if (root === null || typeof window === "undefined") return null;
   const selection = window.getSelection();
   if (selection === null || selection.rangeCount === 0 || selection.isCollapsed) return null;
@@ -91,7 +111,14 @@ function readSelection(root: Element | null): AnswerSelection | null {
     return null;
   const text = selectedText(range);
   const rect = lastSelectionRect(range);
-  return text === "" || rect === undefined ? null : { text, rect, range: range.cloneRange(), host };
+  if (text === "" || rect === undefined) return null;
+  return {
+    text,
+    rect,
+    range: range.cloneRange(),
+    host,
+    ...(mobileTouch ? { touchBounds: range.getBoundingClientRect() } : {}),
+  };
 }
 
 function clearSelection(host: Element): void {
@@ -104,13 +131,13 @@ function clearSelection(host: Element): void {
  * Where the action sits. Web anchors its right edge at the selection's
  * right edge 8px above the selection's top and draws the box upward, keeping
  * the box inside the viewport with a CSS clamp rather than assuming its width;
- * a touch platform draws it below the selection instead, so the system callout
- * above stays reachable. The comment card can flip sides or move away from
- * the selection to stay within the visible viewport.
+ * mobile touch actions prefer the space below the handles. The comment card
+ * retains its own placement after the native selection is cleared.
  */
 function placeSelection(
   rect: DOMRect,
-  height = 0,
+  cardHeight = 0,
+  touchBounds?: DOMRect,
 ): {
   left: number;
   top: number;
@@ -125,13 +152,27 @@ function placeSelection(
   const touch = window.matchMedia("(hover: none)").matches;
   const topEdge = viewport?.offsetTop ?? 0;
   const bottomEdge = topEdge + (viewport?.height ?? window.innerHeight);
-  const fitsAbove = rect.top - POPOVER_GAP - height >= topEdge + VIEWPORT_MARGIN;
-  const fitsBelow = rect.bottom + POPOVER_GAP + height <= bottomEdge - VIEWPORT_MARGIN;
-  const below = height === 0 ? touch : touch ? fitsBelow || !fitsAbove : !fitsAbove && fitsBelow;
+  const height = touchBounds ? TOUCH_ACTIONS_HEIGHT : cardHeight;
+  // Near the top the system toolbar may appear below the selection, beside the handles.
+  const calloutBelow = touchBounds && touchBounds.top - topEdge < TOUCH_CALLOUT_GAP;
+  const aboveTop = touchBounds ? touchBounds.top - TOUCH_CALLOUT_GAP : rect.top - POPOVER_GAP;
+  const belowTop = touchBounds
+    ? touchBounds.bottom + TOUCH_HANDLE_GAP + (calloutBelow ? TOUCH_CALLOUT_GAP : 0)
+    : rect.bottom + POPOVER_GAP;
+  const roomAbove = aboveTop - topEdge - VIEWPORT_MARGIN;
+  const roomBelow = bottomEdge - VIEWPORT_MARGIN - belowTop;
+  const fitsAbove = roomAbove >= height;
+  const fitsBelow = roomBelow >= height;
+  let below = touch;
+  if (touchBounds) {
+    below = fitsBelow || roomBelow >= roomAbove;
+  } else if (cardHeight > 0) {
+    below = touch ? fitsBelow || !fitsAbove : !fitsAbove && fitsBelow;
+  }
   // The clamp bounds the drawn box: its own width decides how far left it may
   // pull itself, and its right edge never leaves the viewport margin.
   const room = width - VIEWPORT_MARGIN - right;
-  const top = below ? rect.bottom + POPOVER_GAP : rect.top - POPOVER_GAP;
+  const top = below ? belowTop : aboveTop;
   const minTop = topEdge + VIEWPORT_MARGIN + (below ? 0 : height);
   const maxTop = bottomEdge - VIEWPORT_MARGIN - (below ? height : 0);
   return {
@@ -172,6 +213,7 @@ export function SelectionActions({
   const composingRef = useRef(false);
   const frameRef = useRef<number | null>(null);
   const suppressRef = useRef(false);
+  const mobileTouchRef = useRef(false);
   // Selection dismissed with Escape stays suppressed until the user clears or changes selection.
   const dismissedRef = useRef<{ host: Element; text: string } | null>(null);
   const visibleSelectionRef = useRef<AnswerSelection | null>(null);
@@ -191,7 +233,7 @@ export function SelectionActions({
     if (suppressRef.current || composingRef.current) return;
     // Keep the latest range endpoints even when the selected text and line
     // remain unchanged; repeated prose can otherwise retain an old anchor.
-    const next = readSelection(container.current);
+    const next = readSelection(container.current, mobileTouchRef.current);
     const dismissed = dismissedRef.current;
     if (
       next !== null &&
@@ -232,6 +274,8 @@ export function SelectionActions({
       const origin =
         target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
       if (origin?.closest("[data-selection-actions]") != null) return;
+      // Long-press may end in pointercancel. Keep its input type through handle drags.
+      mobileTouchRef.current = isMobileTouch(event, origin);
       suppressRef.current = true;
       dismissedRef.current = null;
       updateSelection(null);
@@ -266,6 +310,7 @@ export function SelectionActions({
       closeComposing();
     };
     const onKeyDown = (event: KeyboardEvent): void => {
+      mobileTouchRef.current = false;
       const visible = visibleSelectionRef.current;
       if (
         event.key !== "Escape" ||
@@ -372,12 +417,13 @@ export function SelectionActions({
     );
   }
   if (selection === null) return null;
-  const placed = placeSelection(selection.rect);
+  const placed = placeSelection(selection.rect, 0, selection.touchBounds);
   const stillInTranscript = (): boolean =>
     selection.host.isConnected && container.current?.contains(selection.host) === true;
   return createPortal(
     <div
       className={css.popover}
+      data-selection-touch={selection.touchBounds ? "" : undefined}
       data-placement={placed.below ? "below" : "above"}
       style={{
         left: placed.left,

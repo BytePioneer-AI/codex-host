@@ -2265,7 +2265,9 @@ export class GroupRoomHost {
       memberHandle?: string | undefined;
       memberName?: string | undefined;
     },
+    options?: { allowDisplayName?: boolean | undefined },
   ): GroupMember {
+    const allowDisplayName = options?.allowDisplayName === true;
     if (target.memberId !== undefined) {
       const member = room.members.find((m) => m.memberId === target.memberId);
       if (!member) throw invalid("Group member not found");
@@ -2277,11 +2279,16 @@ export class GroupRoomHost {
         (m) => m.handle === target.memberHandle && m.status !== "removed",
       );
       if (byHandle) return byHandle;
-      const byName = this.#seatMemberByName(room, target.memberHandle);
-      if (byName) return byName;
+      if (allowDisplayName) {
+        const byName = this.#seatMemberByName(room, target.memberHandle);
+        if (byName) return byName;
+      }
       throw invalid(`Unknown group handle @${target.memberHandle}`);
     }
     if (target.memberName !== undefined) {
+      if (!allowDisplayName) {
+        throw invalid(`Unknown group member name @${target.memberName}`);
+      }
       const member = this.#seatMemberByName(room, target.memberName);
       if (!member) throw invalid(`Unknown group member name @${target.memberName}`);
       return member;
@@ -2477,7 +2484,7 @@ export class GroupRoomHost {
     room: GroupRoom,
     input: GroupsResetMemberParams | GroupCliResetMemberParams,
   ): Promise<GroupsResetMemberResult> {
-    const member = this.#seatMember(room, input);
+    const member = this.#seatMember(room, input, { allowDisplayName: true });
     const previousThreadId = member.threadId;
     const previousKey = memberThreadKey(member);
     if (this.#seatBusy(member)) throw this.#seatBusyError();
@@ -2644,7 +2651,7 @@ export class GroupRoomHost {
         "Muted group leaders cannot reset teammate sessions",
       );
     }
-    const member = this.#seatMember(room, input);
+    const member = this.#seatMember(room, input, { allowDisplayName: true });
     if (
       member.memberId === caller.memberId ||
       (member.hostId === undefined && member.threadId === callerThreadId)

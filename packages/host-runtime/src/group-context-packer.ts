@@ -859,6 +859,10 @@ export function packGroupContextWithImages(
   const envelopeOverhead = bytes("<messages>\n") + bytes(suffix);
   const omissionOverhead = bytes(omission(room, Number.MAX_SAFE_INTEGER, isRemoteMember));
   const rawPrivateNote = hasPrivateMessages ? PRIVATE_WHISPER_NOTE : "";
+  const rawSupersededNote =
+    options?.supersededBySelfSeq !== undefined
+      ? `<note>${escape(`These messages arrived before your latest reply (seq ${options.supersededBySelfSeq}). If your reply already covers them, output only ${GROUP_NO_REPLY_MARKER}.`)}</note>\n`
+      : "";
   const prefixFits = (candidate: string, extra = "") =>
     bytes(candidate) +
       bytes(extra) +
@@ -879,14 +883,20 @@ export function packGroupContextWithImages(
       header(room, member, includeRules, rosterChanged, undefined, includeResetHint),
     );
   }
+  const requiredNoteCandidates: string[] = [];
+  if (rawSupersededNote) {
+    if (rawPrivateNote) requiredNoteCandidates.push(`${rawSupersededNote}${rawPrivateNote}`);
+    requiredNoteCandidates.push(rawSupersededNote);
+  }
+  if (rawPrivateNote) requiredNoteCandidates.push(rawPrivateNote);
   const basePrefix =
-    basePrefixCandidates.find((candidate) => prefixFits(candidate, rawPrivateNote)) ??
+    requiredNoteCandidates
+      .map((requiredNotes) =>
+        basePrefixCandidates.find((candidate) => prefixFits(candidate, requiredNotes)),
+      )
+      .find((candidate) => candidate !== undefined) ??
     basePrefixCandidates.find((candidate) => prefixFits(candidate)) ??
     basePrefixCandidates[basePrefixCandidates.length - 1]!;
-  const rawSupersededNote =
-    options?.supersededBySelfSeq !== undefined
-      ? `<note>${escape(`These messages arrived before your latest reply (seq ${options.supersededBySelfSeq}). If your reply already covers them, output only ${GROUP_NO_REPLY_MARKER}.`)}</note>\n`
-      : "";
   const privateNoteFits = rawPrivateNote.length > 0 && prefixFits(basePrefix, rawPrivateNote);
   const supersededNote =
     rawSupersededNote.length > 0 &&

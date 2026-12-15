@@ -71,17 +71,19 @@ export class CursorTransport {
   }
 
   async #prepare(): Promise<void> {
-    // Program options must precede the `acp` subcommand; --force also trusts the workspace.
-    // Unattended full access always requests Run Everything. Interactive sessions only do so
-    // when the user's own CLI config already set approvalMode to unrestricted; that does not
-    // change Host executionPolicy or the unattended cancel-and-fail approval path.
+    // Program options must precede the `acp` subcommand. ACP cannot answer Cursor's
+    // workspace-trust prompt, so ordinary launches pass --trust. Unattended full access
+    // requests Run Everything with --force, which also satisfies that trust check.
+    // Interactive sessions request --force only when the user's own CLI config already set
+    // approvalMode to unrestricted; that does not change Host executionPolicy or the
+    // unattended cancel-and-fail approval path.
     const useForce =
       this.options.executionPolicy === "unattended-full-access" ||
       cursorCliApprovalModeIsUnrestricted(this.options.environment, this.options.cwd);
     const invocation = cursorInvocation(
       this.options.environment,
       this.options.command,
-      useForce ? ["--force", "acp"] : ["acp"],
+      useForce ? ["--force", "acp"] : ["--trust", "acp"],
     );
     const process = AcpProcess.spawn({
       invocation,

@@ -212,17 +212,20 @@ it("requests native Run Everything for unattended full access and for unrestrict
 
   const ordinary = transport(2_000, true, undefined, isolatedEnvironment());
   await ordinary.open();
-  expect(state.arguments).toEqual([["--force", "acp"], ["acp"]]);
+  expect(state.arguments).toEqual([
+    ["--force", "acp"],
+    ["--trust", "acp"],
+  ]);
 
   const allowlist = transport(2_000, true, undefined, isolatedEnvironment("allowlist"));
   await allowlist.open();
-  expect(state.arguments.at(-1)).toEqual(["acp"]);
+  expect(state.arguments.at(-1)).toEqual(["--trust", "acp"]);
 
   const brokenEnvironment = isolatedEnvironment();
   writeFileSync(path.join(brokenEnvironment.CURSOR_CONFIG_DIR, "cli-config.json"), "{");
   const broken = transport(2_000, true, undefined, brokenEnvironment);
   await broken.open();
-  expect(state.arguments.at(-1)).toEqual(["acp"]);
+  expect(state.arguments.at(-1)).toEqual(["--trust", "acp"]);
 
   const unrestricted = transport(2_000, true, undefined, isolatedEnvironment("unrestricted"));
   await unrestricted.open();
@@ -268,7 +271,7 @@ it.each(["CURSOR_CONFIG_DIR", "XDG_CONFIG_HOME"] as const)(
       const native = transport(2_000, true, undefined, environment, cwd);
       await native.open();
       expect(state.arguments.at(-1)).toEqual(
-        mode === "unrestricted" ? ["--force", "acp"] : ["acp"],
+        mode === "unrestricted" ? ["--force", "acp"] : ["--trust", "acp"],
       );
       expect(native.options.executionPolicy).toBeUndefined();
       const permission = vi.fn(callbacks.permission);

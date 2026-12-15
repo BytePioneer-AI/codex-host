@@ -7,24 +7,21 @@ function fixture(
     foreign?: boolean;
     ambiguous?: boolean;
     splitBlockScope?: boolean;
+    aliasedBindings?: boolean;
     duplicateScope?: boolean;
     moduleOnly?: boolean;
   } = {},
 ) {
   const objects = new Map<string, object>();
-  const ids = new WeakMap<object, string>();
   const scopeDescriptions = new WeakMap<object, string>();
   const scopes = new WeakMap<object, object>();
   let sequence = 0;
   const remote = (value: unknown): Record<string, unknown> => {
     if ((typeof value !== "object" && typeof value !== "function") || value === null)
       return { type: typeof value, value };
-    let objectId = ids.get(value);
-    if (!objectId) {
-      objectId = String(++sequence);
-      ids.set(value, objectId);
-      objects.set(objectId, value);
-    }
+    // Match real V8 CDP behavior: each wrap allocates a fresh remote objectId even for the same object.
+    const objectId = String(++sequence);
+    objects.set(objectId, value);
     return {
       objectId,
       type: typeof value,
@@ -56,8 +53,12 @@ function fixture(
     }
     if (options.splitBlockScope) {
       // Desktop 26.1212+ Rspack splits destructured parameters (Closure) and body `let` bindings (Block).
-      const blockBindings = { $: controller };
-      const closureBindings = { e: boundScope };
+      const blockBindings = options.aliasedBindings
+        ? { $: controller, scopeAlias: boundScope }
+        : { $: controller };
+      const closureBindings = options.aliasedBindings
+        ? { e: boundScope, controllerAlias: controller }
+        : { e: boundScope };
       const outerClosureBindings = options.duplicateScope
         ? { extraScope: { ...scope, node: { familyBindings: new Map() } } }
         : { moduleHelper: {} };
@@ -137,6 +138,10 @@ describe("native RPC steering owner discovery", () => {
   it.each([
     { label: "single Closure scope", options: {} },
     { label: "split Block and Closure scopes", options: { splitBlockScope: true } },
+    {
+      label: "aliased controller and scope bindings across Block and Closure",
+      options: { splitBlockScope: true, aliasedBindings: true },
+    },
   ])(
     "installs only on the Controller paired with this committed app scope ($label) and releases handles",
     async ({ options }) => {

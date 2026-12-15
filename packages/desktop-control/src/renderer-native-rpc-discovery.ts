@@ -140,6 +140,17 @@ export async function findNativeRpcControllerOwners(
     entry.value?.type === "function" && entry.value.objectId ? [entry.value.objectId] : [],
   );
   if (snapshots.length > 8) return null;
+  const pushUnique = async (list: string[], id: string): Promise<void> => {
+    for (const existing of list) {
+      if (
+        existing === id ||
+        (await call(existing, "function(other){return this===other}", [{ objectId: id }])).result
+          .value === true
+      )
+        return;
+    }
+    list.push(id);
+  };
   const owners: { controller: string; scope: string }[] = [];
   for (const fn of snapshots) {
     const scopes = (await properties(fn)).internalProperties?.find(
@@ -160,7 +171,7 @@ export async function findNativeRpcControllerOwners(
           `function(){return (${nativeRpcObjectShape.toString()})(this)}`,
         );
         const shape = response.result.value as ReturnType<typeof nativeRpcObjectShape> | undefined;
-        if (shape?.scope) handles.push(id);
+        if (shape?.scope) await pushUnique(handles, id);
         if (
           shape?.controller &&
           (
@@ -169,7 +180,7 @@ export async function findNativeRpcControllerOwners(
             ])
           ).result.value === true
         )
-          controllers.push(id);
+          await pushUnique(controllers, id);
       }
     }
     const controller = controllers[0],

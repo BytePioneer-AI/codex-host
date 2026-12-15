@@ -3,15 +3,26 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { HostEvent, HostItemSnapshot } from "@codexhost/harness-adapter";
-import { hostItemIdSchema } from "@codexhost/shared-contracts";
+import type { InitializeResponse } from "@agentclientprotocol/sdk";
+import type { HostEvent, HostItemSnapshot, HarnessOutput } from "@codexhost/harness-adapter";
+import { hostItemIdSchema, nativeSessionRefSchema } from "@codexhost/shared-contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type {
+  AntigravityAcpConfigOption,
+  AntigravityAcpTransportLike,
+  AntigravityAcpTransportOptions,
+  AntigravityOpenAcpSessionInput,
+  AntigravityPromptResult,
+} from "../src/acp-types.js";
+import { AntigravityAdapter } from "../src/antigravity-adapter.js";
 import { nativeBrainDirPath, nativeConversationSummariesDbPath } from "../src/fork.js";
 import { AntigravitySubagents, readNativeSubagentStatus } from "../src/subagents.js";
 import { parseSubagentTranscript, readSubagentTranscript } from "../src/subagent-transcript.js";
 const homes: string[] = [];
 const observers: AntigravitySubagents[] = [];
+const adapters: AntigravityAdapter[] = [];
 afterEach(async () => {
+  await Promise.all(adapters.splice(0).map((adapter) => adapter.close()));
   await Promise.all(observers.splice(0).map((observer) => observer.close()));
   await Promise.all(homes.splice(0).map((home) => rm(home, { recursive: true, force: true })));
   vi.useRealTimers();
@@ -495,5 +506,138 @@ describe("native ACP Subagent observation", () => {
       status: "completed",
       resultSummary: "@coordinator [done] final",
     });
+  });
+
+  it("exposes readStatus and automatically re-tracks RUNNING native subagents on resume", async () => {
+    const f = await fixture();
+    await f.observer.close();
+    const config: AntigravityAcpConfigOption[] = [
+      {
+        id: "model",
+        category: "model",
+        name: "Model",
+        currentValue: "gemini",
+        options: [{ value: "gemini", name: "Gemini" }],
+      },
+    ];
+    const transport: AntigravityAcpTransportLike = {
+      sessionId: null,
+      isClosed: false,
+      skipPermissions: false,
+      setSessionEventHandler() {},
+      setSessionInteractionHandler() {},
+      initialize: vi.fn(async (): Promise<InitializeResponse> => ({
+        protocolVersion: 1,
+        agentCapabilities: {},
+      })),
+      openSession: vi.fn(async (input: AntigravityOpenAcpSessionInput) => ({
+        opened: {
+          sessionId: input.sessionId ?? f.parentId,
+          configOptions: config,
+          modes: { currentModeId: "default", availableModes: [] },
+        },
+      })),
+      setMode: vi.fn(async () => {}),
+      setConfigOption: vi.fn(async () => config),
+      prompt: vi.fn(async (): Promise<AntigravityPromptResult> => ({ stopReason: "end_turn" })),
+      steer: vi.fn(async (): Promise<AntigravityPromptResult> => ({ stopReason: "end_turn" })),
+      cancel: vi.fn(async () => {}),
+      closeSession: vi.fn(async () => {}),
+      close: vi.fn(async () => {}),
+    };
+    const adapter = new AntigravityAdapter({
+      environment: { HOME: f.home, USERPROFILE: f.home },
+      createTransport: (_options: AntigravityAcpTransportOptions) => transport,
+    });
+    adapters.push(adapter);
+
+    const parentRef = nativeSessionRefSchema.parse({
+      harnessId: "antigravity",
+      nativeSessionId: f.parentId,
+      formatVersion: 1,
+    });
+    expect(
+      await adapter.subagents.readStatus?.({
+        parent: parentRef,
+        nativeSubagentId: f.childId,
+        cwd: f.home,
+      }),
+    ).toBe("running");
+    expect(
+      await adapter.subagents.readStatus?.({
+        parent: nativeSessionRefSchema.parse({
+          harnessId: "antigravity",
+          nativeSessionId: randomUUID(),
+          formatVersion: 1,
+        }),
+        nativeSubagentId: f.childId,
+        cwd: f.home,
+      }),
+    ).toBeNull();
+
+    const opened = await adapter.open({ kind: "resume", cwd: f.home, nativeRef: parentRef });
+    if (!opened.ok) throw new Error(opened.error.message);
+    const session = opened.value;
+    const outputs: HarnessOutput[] = [];
+    void (async () => {
+      for await (const output of session.outputs) outputs.push(output);
+    })();
+    try {
+      await (session as { initialize(): Promise<void> }).initialize();
+      await vi.waitFor(() => {
+        expect(outputs).toContainEqual({
+          kind: "event",
+          event: {
+            type: "subagent.state.changed",
+            nativeSubagentId: f.childId,
+            status: "running",
+          },
+        });
+      });
+      expect(session.hasBackgroundWork?.()).toBe(true);
+
+      const db = new DatabaseSync(nativeConversationSummariesDbPath(f.home));
+      try {
+        db.prepare(
+          "UPDATE conversation_summaries SET status = 'CASCADE_RUN_STATUS_IDLE' WHERE conversation_id = ?",
+        ).run(f.childId);
+      } finally {
+        db.close();
+      }
+      await writeFile(f.log, transcript("finished after resume"));
+
+      await vi.waitFor(
+        () => {
+          expect(outputs).toContainEqual({
+            kind: "event",
+            event: {
+              type: "subagent.state.changed",
+              nativeSubagentId: f.childId,
+              status: "completed",
+              resultSummary: "finished after resume",
+            },
+          });
+        },
+        { timeout: 5_000 },
+      );
+      expect(session.hasBackgroundWork?.()).toBe(false);
+      expect(
+        await adapter.subagents.readStatus?.({
+          parent: parentRef,
+          nativeSubagentId: f.childId,
+          cwd: f.home,
+        }),
+      ).toBe("completed");
+    } finally {
+      await session.close();
+    }
+    await adapter.close();
+    expect(
+      await adapter.subagents.readStatus?.({
+        parent: parentRef,
+        nativeSubagentId: f.childId,
+        cwd: f.home,
+      }),
+    ).toBeNull();
   });
 });

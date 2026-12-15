@@ -2396,7 +2396,7 @@
   }
 
   .settings-account-slot__controls {
-    gap: 6px;
+    gap: 8px;
   }
 
   .settings-account-switch-btn,
@@ -2415,11 +2415,13 @@
     opacity: 1;
   }
 
-  .settings-account-group__count-btn {
+  .settings-account-group__count-btn,
+  .settings-account-refresh-slot-btn {
     position: relative;
   }
 
-  .settings-account-group__count-btn::after {
+  .settings-account-group__count-btn::after,
+  .settings-account-refresh-slot-btn::after {
     content: "";
     position: absolute;
     top: 50%;

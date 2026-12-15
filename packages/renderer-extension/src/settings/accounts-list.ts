@@ -1,5 +1,4 @@
 import {
-  CODEX_STANDBY_AUTH_EXPIRED_SUMMARY,
   type AccountBalanceSnapshot,
   type AccountCreditsSnapshot,
   type CodexAccountSummary,
@@ -12,6 +11,7 @@ import {
 import { createRendererAgentIcon } from "../renderer-agent-icon.js";
 import { codexAccountDisplayName } from "../renderer-codex-account-options.js";
 import { accountDisplayText } from "./account-privacy.js";
+import { resolveCachedQuotaSummary } from "./harness-auth.js";
 import {
   accountUsageColumnLabel,
   renderAccountCreditBalanceBadge,
@@ -537,17 +537,6 @@ function createCodexNoticeBanner(document: Document, notice: string): HTMLElemen
   return banner;
 }
 
-function resolveCachedQuotaSummary(
-  summary: string | null,
-  messages: RendererSettingsMessages,
-): { readonly text: string; readonly expired: boolean } | null {
-  if (!summary) return null;
-  if (summary === CODEX_STANDBY_AUTH_EXPIRED_SUMMARY) {
-    return { text: messages.harnessAuth.codexStandbyAuthExpired, expired: true };
-  }
-  return { text: summary, expired: false };
-}
-
 function buildExternalQuotaElement(
   document: Document,
   item: UnifiedExternalAccountRow,
@@ -555,7 +544,7 @@ function buildExternalQuotaElement(
   display: AccountUsageDisplay,
   options?: { quotaProbePaused?: boolean; onResume?: () => void },
 ): HTMLElement {
-  const summary = resolveCachedQuotaSummary(item.cachedQuotaSummary, messages);
+  const summary = resolveCachedQuotaSummary(item.cachedQuotaSummary, messages.harnessAuth);
   if (item.telemetry?.credits) {
     return renderAccountUsageGrid(
       document,

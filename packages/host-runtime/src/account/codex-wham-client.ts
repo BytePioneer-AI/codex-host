@@ -159,12 +159,16 @@ function delayMs(ms: number): Promise<void> {
   });
 }
 
-async function fetchWithTimeout(
+async function fetchResponseWithTimeout(
   fetchImpl: typeof fetch,
   url: string,
   headers: Record<string, string>,
   timeoutMs: number,
-): Promise<{ readonly response: Response; readonly bodyText: string }> {
+): Promise<{
+  readonly response: Response;
+  readBodyText(): Promise<string>;
+  cleanup(): void;
+}> {
   const controller = new AbortController();
   const timer = setTimeout(() => {
     controller.abort(new DOMException("Timed out", "TimeoutError"));
@@ -177,10 +181,27 @@ async function fetchWithTimeout(
       redirect: "manual",
       signal: controller.signal,
     });
-    const bodyText = await readTextWithAbort(response, controller.signal);
-    return { response, bodyText };
-  } finally {
+    let bodyReadStarted = false;
+    return {
+      response,
+      readBodyText: async () => {
+        bodyReadStarted = true;
+        try {
+          return await readTextWithAbort(response, controller.signal);
+        } finally {
+          clearTimeout(timer);
+        }
+      },
+      cleanup: () => {
+        clearTimeout(timer);
+        if (!bodyReadStarted) {
+          void response.body?.cancel().catch(() => undefined);
+        }
+      },
+    };
+  } catch (error) {
     clearTimeout(timer);
+    throw error;
   }
 }
 
@@ -189,14 +210,20 @@ async function fetchResetCreditDetailsBestEffort(
   headers: Record<string, string>,
   timeoutMs: number,
 ): Promise<number[]> {
+  let pending: Awaited<ReturnType<typeof fetchResponseWithTimeout>> | undefined;
   try {
-    const { response, bodyText } = await fetchWithTimeout(
+    pending = await fetchResponseWithTimeout(
       fetchImpl,
       CODEX_WHAM_RESET_CREDITS_URL,
       headers,
       timeoutMs,
     );
-    if (response.status !== 200) return [];
+    const { response } = pending;
+    if (response.status !== 200) {
+      pending.cleanup();
+      return [];
+    }
+    const bodyText = await pending.readBodyText();
     if (
       isCloudflareChallengeResponse(response.status, response.headers.get("content-type"), bodyText)
     ) {
@@ -205,6 +232,7 @@ async function fetchResetCreditDetailsBestEffort(
     const parsed: unknown = JSON.parse(bodyText);
     return parseCodexResetCreditExpiries(parsed);
   } catch {
+    pending?.cleanup();
     return [];
   }
 }
@@ -247,10 +275,10 @@ export async function fetchCodexWhamUsage(
     accountId: input.accountId,
   });
 
-  let fetched: { readonly response: Response; readonly bodyText: string } | undefined;
+  let pending: Awaited<ReturnType<typeof fetchResponseWithTimeout>> | undefined;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      fetched = await fetchWithTimeout(fetchImpl, CODEX_WHAM_USAGE_URL, headers, timeoutMs);
+      pending = await fetchResponseWithTimeout(fetchImpl, CODEX_WHAM_USAGE_URL, headers, timeoutMs);
       break;
     } catch (error) {
       if (attempt === 0 && isRetryableTransportError(error)) {
@@ -265,27 +293,41 @@ export async function fetchCodexWhamUsage(
     }
   }
 
-  if (!fetched) {
+  if (!pending) {
     return { kind: "transient", reason: "network" };
   }
 
-  const { response, bodyText } = fetched;
+  const { response } = pending;
   const contentType = response.headers.get("content-type");
   const nowDate = now();
   const nowMs = nowDate.getTime();
 
   if (response.status === 401) {
+    pending.cleanup();
     return { kind: "auth_expired" };
   }
   if (response.status === 429) {
     const retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"), nowMs);
+    pending.cleanup();
     return {
       kind: "rate_limited",
       ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
     };
   }
   if (response.status >= 300 && response.status < 400) {
+    pending.cleanup();
     return { kind: "transient", reason: "redirect" };
+  }
+
+  let bodyText: string;
+  try {
+    bodyText = await pending.readBodyText();
+  } catch (error) {
+    pending.cleanup();
+    return {
+      kind: "transient",
+      reason: isAbortOrTimeoutError(error) ? "timeout" : "network",
+    };
   }
   if (isCloudflareChallengeResponse(response.status, contentType, bodyText)) {
     return { kind: "transient", reason: "cloudflare" };

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { chmod, lstat, mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { Writable } from "node:stream";
+import { isDeepStrictEqual } from "node:util";
 
 import {
   createAuthSlotStore,
@@ -600,6 +601,21 @@ function sanitizeLoginFailureMessage(raw: unknown, fallback: string): string {
   return cleaned ? cleaned.slice(0, 512) : fallback;
 }
 
+function standbyQuotaMetadataEquals(a: AuthSlotMetadata, b: AuthSlotMetadata): boolean {
+  return (
+    a.cachedQuotaSummary === b.cachedQuotaSummary &&
+    a.cachedQuotaUpdatedAt === b.cachedQuotaUpdatedAt &&
+    a.plan === b.plan &&
+    isDeepStrictEqual(a.cachedCredits ?? null, b.cachedCredits ?? null)
+  );
+}
+
+interface StandbyRefreshOutcome {
+  readonly result: CodexWhamUsageResult;
+  readonly generation: number;
+  readonly fingerprint: string;
+}
+
 /**
  * Native Codex multi-account authentication controller implementing `HarnessAuthCapability`.
  * Manages isolated credential slots under `<authSlotsDir>/codex` and swaps live
@@ -626,10 +642,22 @@ export class CodexAuthController implements CodexAuthCapability {
   readonly #standbyRefreshTimeoutMs: number;
   readonly #standbyResetCreditsTimeoutMs: number;
   readonly #standbyRefreshRetryDelayMs: number | undefined;
-  readonly #standbyRefreshInFlight = new Map<string, Promise<CodexWhamUsageResult>>();
+  readonly #standbySlotGeneration = new Map<string, number>();
+  readonly #standbyRefreshInFlight = new Map<
+    string,
+    {
+      readonly generation: number;
+      readonly promise: Promise<StandbyRefreshOutcome | undefined>;
+    }
+  >();
   readonly #standbyRefreshCache = new Map<
     string,
-    { readonly cachedAtMs: number; readonly result: CodexWhamUsageResult }
+    {
+      readonly cachedAtMs: number;
+      readonly result: CodexWhamUsageResult;
+      readonly generation: number;
+      readonly fingerprint: string;
+    }
   >();
   readonly #standbyRetryAfterUntil = new Map<string, number>();
   #activeLogin: ActiveCodexLogin | undefined;
@@ -730,15 +758,16 @@ export class CodexAuthController implements CodexAuthCapability {
     }
     switch (params.action) {
       case "status": {
+        let authChanged = false;
         if (params.refresh) {
-          await this.#refreshStandbySlotsQuota({
+          authChanged = await this.#refreshStandbySlotsQuota({
             ...(params.accountId ? { targetAccountId: params.accountId } : {}),
             ...(params.skipAccountIds ? { skipAccountIds: params.skipAccountIds } : {}),
           });
         }
         return {
           status: await this.#store.withLock(() => this.#buildStatusLocked()),
-          authChanged: false,
+          authChanged,
           liveChanged: false,
         };
       }
@@ -774,6 +803,17 @@ export class CodexAuthController implements CodexAuthCapability {
       await this.#cleanupLogin(login);
       login.resolveCompletion();
     }
+  }
+
+  #currentSlotGeneration(slotId: string): number {
+    return this.#standbySlotGeneration.get(slotId) ?? 0;
+  }
+
+  #invalidateStandbySlotState(slotId: string): void {
+    this.#standbySlotGeneration.set(slotId, this.#currentSlotGeneration(slotId) + 1);
+    this.#standbyRefreshInFlight.delete(slotId);
+    this.#standbyRefreshCache.delete(slotId);
+    this.#standbyRetryAfterUntil.delete(slotId);
   }
 
   #assertNoEnvOverride(): void {
@@ -860,12 +900,14 @@ export class CodexAuthController implements CodexAuthCapability {
 
     if (!slotBytesMatch) {
       await this.#store.writeSlotFiles(liveAuth.slotId, { [AUTH_FILE_NAME]: liveRaw });
-      this.#standbyRefreshCache.delete(liveAuth.slotId);
-      this.#standbyRetryAfterUntil.delete(liveAuth.slotId);
+      this.#invalidateStandbySlotState(liveAuth.slotId);
+    } else if (index.activeSlotId !== liveAuth.slotId) {
+      this.#invalidateStandbySlotState(liveAuth.slotId);
     }
 
     const existingWithoutStaleExpired =
-      !slotBytesMatch && existingSlot?.cachedQuotaSummary === CODEX_STANDBY_AUTH_EXPIRED_SUMMARY
+      (!slotBytesMatch || index.activeSlotId !== liveAuth.slotId) &&
+      existingSlot?.cachedQuotaSummary === CODEX_STANDBY_AUTH_EXPIRED_SUMMARY
         ? (({ cachedQuotaSummary: _dropped, ...rest }) => rest)(existingSlot)
         : existingSlot;
 
@@ -1085,11 +1127,17 @@ export class CodexAuthController implements CodexAuthCapability {
     quota?: CodexAuthQuotaSnapshot | null,
   ): Promise<void> {
     await this.#store.writeSlotFiles(parsed.slotId, { [AUTH_FILE_NAME]: raw });
+    this.#invalidateStandbySlotState(parsed.slotId);
     const existingPos = index.slots.findIndex((entry) => entry.id === parsed.slotId);
+    const existingSlot = existingPos >= 0 ? index.slots[existingPos] : undefined;
+    const existingWithoutStaleExpired =
+      existingSlot?.cachedQuotaSummary === CODEX_STANDBY_AUTH_EXPIRED_SUMMARY
+        ? (({ cachedQuotaSummary: _dropped, ...rest }) => rest)(existingSlot)
+        : existingSlot;
     const nextMeta = buildSlotMetadata(
       parsed,
       this.#now().toISOString(),
-      existingPos >= 0 ? index.slots[existingPos] : undefined,
+      existingWithoutStaleExpired,
       quota,
     );
     if (existingPos >= 0) {
@@ -1183,6 +1231,7 @@ export class CodexAuthController implements CodexAuthCapability {
       }
     }
 
+    this.#invalidateStandbySlotState(targetSlotId);
     const verified = await this.#runWithMaintenance(async (control) => {
       await control.stop();
 
@@ -1236,11 +1285,36 @@ export class CodexAuthController implements CodexAuthCapability {
         updatedAt: this.#now().toISOString(),
       };
     }
-    this.#standbyRefreshCache.delete(targetSlotId);
-    this.#standbyRetryAfterUntil.delete(targetSlotId);
+    this.#invalidateStandbySlotState(targetSlotId);
     index.activeSlotId = targetSlotId;
     await this.#store.writeIndex(index);
     return { interruptedTurnCount, mutatedLive: true };
+  }
+
+  async #isStandbySlotRefreshStillValid(
+    slotId: string,
+    generation: number,
+    fingerprint: string,
+  ): Promise<boolean> {
+    if (this.#disposed || this.#currentSlotGeneration(slotId) !== generation) {
+      return false;
+    }
+    try {
+      const [latestIndex, currentFiles] = await Promise.all([
+        this.#store.readIndex(),
+        this.#store.readSlotFiles(slotId),
+      ]);
+      if (this.#disposed || this.#currentSlotGeneration(slotId) !== generation) {
+        return false;
+      }
+      if (latestIndex.activeSlotId === slotId) return false;
+      if (!latestIndex.slots.some((entry) => entry.id === slotId)) return false;
+      const currentRaw = currentFiles[AUTH_FILE_NAME];
+      if (!currentRaw || sha256Hex(currentRaw) !== fingerprint) return false;
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -1250,15 +1324,15 @@ export class CodexAuthController implements CodexAuthCapability {
   async #refreshStandbySlotsQuota(options?: {
     readonly targetAccountId?: string;
     readonly skipAccountIds?: readonly string[];
-  }): Promise<void> {
-    if (this.#disposed) return;
+  }): Promise<boolean> {
+    if (this.#disposed) return false;
     let storeMode: string;
     try {
       storeMode = await readCodexCredentialStoreMode(this.#codexHome);
     } catch {
-      return;
+      return false;
     }
-    if (storeMode !== "file") return;
+    if (storeMode !== "file") return false;
 
     const index = await this.#store.withLock(async () => {
       try {
@@ -1276,44 +1350,56 @@ export class CodexAuthController implements CodexAuthCapability {
       if (skipped?.has(slot.id)) return false;
       return true;
     });
-    if (candidates.length === 0) return;
+    if (candidates.length === 0) return false;
 
-    const outcomes = new Map<string, CodexWhamUsageResult>();
+    const outcomes = new Map<string, StandbyRefreshOutcome>();
     const concurrency = Math.min(this.#standbyRefreshConcurrency, candidates.length);
     let nextIndex = 0;
 
     const runSlot = async (slotId: string): Promise<void> => {
       if (this.#disposed) return;
       const nowMs = this.#now().getTime();
+      const generation = this.#currentSlotGeneration(slotId);
       const retryAfterUntil = this.#standbyRetryAfterUntil.get(slotId);
       if (retryAfterUntil !== undefined && nowMs < retryAfterUntil) {
         return;
       }
       const cached = this.#standbyRefreshCache.get(slotId);
-      if (cached && nowMs - cached.cachedAtMs < this.#standbyRefreshCacheTtlMs) {
-        outcomes.set(slotId, cached.result);
+      if (
+        cached &&
+        cached.generation === generation &&
+        nowMs - cached.cachedAtMs < this.#standbyRefreshCacheTtlMs
+      ) {
+        outcomes.set(slotId, {
+          result: cached.result,
+          generation: cached.generation,
+          fingerprint: cached.fingerprint,
+        });
         return;
       }
 
-      let pending = this.#standbyRefreshInFlight.get(slotId);
-      if (!pending) {
-        pending = (async (): Promise<CodexWhamUsageResult> => {
+      let inFlight = this.#standbyRefreshInFlight.get(slotId);
+      if (!inFlight || inFlight.generation !== generation) {
+        const promise = (async (): Promise<StandbyRefreshOutcome | undefined> => {
           let authRaw: Buffer | undefined;
           try {
             const files = await this.#store.readSlotFiles(slotId);
             authRaw = files[AUTH_FILE_NAME];
           } catch {
-            return { kind: "empty" };
+            return undefined;
           }
-          if (!authRaw) return { kind: "empty" };
+          if (!authRaw || this.#disposed || this.#currentSlotGeneration(slotId) !== generation) {
+            return undefined;
+          }
+          const fingerprint = sha256Hex(authRaw);
           let parsedJson: unknown;
           try {
             parsedJson = JSON.parse(authRaw.toString("utf8"));
           } catch {
-            return { kind: "empty" };
+            return undefined;
           }
           const credential = parseCodexCredentialPayload(parsedJson);
-          if (!credential?.oauth.accountId) return { kind: "empty" };
+          if (!credential?.oauth.accountId) return undefined;
 
           const result = await fetchCodexWhamUsage({
             accessToken: credential.oauth.access,
@@ -1326,26 +1412,41 @@ export class CodexAuthController implements CodexAuthCapability {
               : {}),
             now: this.#now,
           });
+          if (!(await this.#isStandbySlotRefreshStillValid(slotId, generation, fingerprint))) {
+            return undefined;
+          }
           const settledAtMs = this.#now().getTime();
           if (result.kind === "rate_limited") {
             const waitMs = result.retryAfterMs ?? DEFAULT_STANDBY_RATE_LIMIT_COOLDOWN_MS;
             this.#standbyRetryAfterUntil.set(slotId, settledAtMs + waitMs);
           } else if (result.kind === "ok" || result.kind === "auth_expired") {
             this.#standbyRetryAfterUntil.delete(slotId);
-            this.#standbyRefreshCache.set(slotId, { cachedAtMs: settledAtMs, result });
+            this.#standbyRefreshCache.set(slotId, {
+              cachedAtMs: settledAtMs,
+              result,
+              generation,
+              fingerprint,
+            });
           }
-          return result;
+          return { result, generation, fingerprint };
         })().finally(() => {
-          if (this.#standbyRefreshInFlight.get(slotId) === pending) {
+          if (this.#standbyRefreshInFlight.get(slotId)?.promise === promise) {
             this.#standbyRefreshInFlight.delete(slotId);
           }
         });
-        this.#standbyRefreshInFlight.set(slotId, pending);
+        inFlight = { generation, promise };
+        this.#standbyRefreshInFlight.set(slotId, inFlight);
       }
 
       try {
-        const result = await pending;
-        outcomes.set(slotId, result);
+        const outcome = await inFlight.promise;
+        if (
+          outcome &&
+          !this.#disposed &&
+          this.#currentSlotGeneration(slotId) === outcome.generation
+        ) {
+          outcomes.set(slotId, outcome);
+        }
       } catch {
         // Best-effort per-slot read; preserve existing cached snapshot on unexpected errors.
       }
@@ -1374,24 +1475,49 @@ export class CodexAuthController implements CodexAuthCapability {
     });
     await Promise.all(workers);
 
-    if (outcomes.size === 0 || this.#disposed) return;
+    if (outcomes.size === 0 || this.#disposed) return false;
 
-    await this.#store.withLock(async () => {
+    return this.#store.withLock(async () => {
+      if (this.#disposed) return false;
       const latest = await this.#store.readIndex();
       let changed = false;
-      for (const [slotId, result] of outcomes) {
+      for (const [slotId, outcome] of outcomes) {
+        if (this.#disposed || this.#currentSlotGeneration(slotId) !== outcome.generation) {
+          continue;
+        }
+        if (latest.activeSlotId === slotId) {
+          continue;
+        }
         const pos = latest.slots.findIndex((entry) => entry.id === slotId);
         if (pos < 0) continue;
+        let currentAuthRaw: Buffer | undefined;
+        try {
+          const files = await this.#store.readSlotFiles(slotId);
+          currentAuthRaw = files[AUTH_FILE_NAME];
+        } catch {
+          continue;
+        }
+        if (!currentAuthRaw || sha256Hex(currentAuthRaw) !== outcome.fingerprint) {
+          continue;
+        }
+        if (this.#disposed || this.#currentSlotGeneration(slotId) !== outcome.generation) {
+          continue;
+        }
+
         const current = latest.slots[pos]!;
+        const { result } = outcome;
         if (result.kind === "ok") {
           const { cachedQuotaSummary: _cleared, ...withoutSummary } = current;
-          latest.slots[pos] = {
+          const nextSlot: AuthSlotMetadata = {
             ...withoutSummary,
             cachedCredits: result.credits,
             cachedQuotaUpdatedAt: result.observedAt,
             ...(result.planType ? { plan: result.planType } : {}),
           };
-          changed = true;
+          if (!standbyQuotaMetadataEquals(current, nextSlot)) {
+            latest.slots[pos] = nextSlot;
+            changed = true;
+          }
         } else if (result.kind === "auth_expired") {
           // Preserve existing cachedCredits & cachedQuotaUpdatedAt; never refresh tokens silently.
           if (current.cachedQuotaSummary !== CODEX_STANDBY_AUTH_EXPIRED_SUMMARY) {
@@ -1407,6 +1533,7 @@ export class CodexAuthController implements CodexAuthCapability {
       if (changed) {
         await this.#store.writeIndex(latest);
       }
+      return changed;
     });
   }
 
@@ -1480,8 +1607,7 @@ export class CodexAuthController implements CodexAuthCapability {
       throw new Error("Invalid Codex account slot ID");
     }
     await rm(slotDir, { recursive: true, force: true });
-    this.#standbyRefreshCache.delete(slotId);
-    this.#standbyRetryAfterUntil.delete(slotId);
+    this.#invalidateStandbySlotState(slotId);
     index.slots = index.slots.filter((entry) => entry.id !== slotId);
     if (index.activeSlotId === slotId) {
       delete index.activeSlotId;
@@ -1838,11 +1964,9 @@ export class CodexAuthController implements CodexAuthCapability {
           session.liveChanged = mutatedLive;
         });
         if (addedStandbyChatGptSlotId && !session.cancelled && !this.#disposed) {
-          this.#standbyRefreshCache.delete(addedStandbyChatGptSlotId);
-          this.#standbyRetryAfterUntil.delete(addedStandbyChatGptSlotId);
           await this.#refreshStandbySlotsQuota({
             targetAccountId: addedStandbyChatGptSlotId,
-          }).catch(() => undefined);
+          }).catch(() => false);
         }
         session.state = "succeeded";
       } catch (error) {

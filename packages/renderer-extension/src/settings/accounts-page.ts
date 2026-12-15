@@ -1553,7 +1553,10 @@ export function createAccountsSettingsPage(
 
         const openCodexOverflowMenu = (
           anchor: HTMLButtonElement,
-          singleRowAccount: CodexAccountSummary | null,
+          singleRowProbe: {
+            readonly quotaProbePaused: boolean;
+            readonly onToggleQuotaProbe: () => void;
+          } | null,
         ): void => {
           if (!codexAuthStatus) return;
           const alreadyOpen = openPopover?.element.dataset.accountsOverflow === CODEX_HARNESS_ID;
@@ -1568,12 +1571,10 @@ export function createAccountsSettingsPage(
             status: codexAuthStatus,
             busy: codexBusy,
             messages: messages.harnessAuth,
-            ...(singleRowAccount
+            ...(singleRowProbe
               ? {
-                  quotaProbePaused: pausedProbes.has(
-                    codexAccountProbeKey(singleRowAccount.accountId),
-                  ),
-                  onToggleQuotaProbe: () => toggleCodexQuotaProbe(singleRowAccount),
+                  quotaProbePaused: singleRowProbe.quotaProbePaused,
+                  onToggleQuotaProbe: singleRowProbe.onToggleQuotaProbe,
                 }
               : {}),
             onAddAccount: () => {
@@ -1675,7 +1676,10 @@ export function createAccountsSettingsPage(
             ...(includeSingleRowOverflow && codexAuthStatus
               ? {
                   onOpenOverflow: (anchor: HTMLButtonElement) =>
-                    openCodexOverflowMenu(anchor, account),
+                    openCodexOverflowMenu(anchor, {
+                      quotaProbePaused: pausedProbes.has(probeKey),
+                      onToggleQuotaProbe: () => toggleCodexQuotaProbe(account),
+                    }),
                 }
               : {}),
           });
@@ -1763,7 +1767,10 @@ export function createAccountsSettingsPage(
                   ...(codexAuthStatus
                     ? {
                         onOpenOverflow: (anchor: HTMLButtonElement) =>
-                          openCodexOverflowMenu(anchor, null),
+                          openCodexOverflowMenu(anchor, {
+                            quotaProbePaused: pausedProbes.has(probeKeyForExternalRow(standbyOnly)),
+                            onToggleQuotaProbe: () => toggleExternalQuotaProbe(standbyOnly),
+                          }),
                       }
                     : {}),
                 },

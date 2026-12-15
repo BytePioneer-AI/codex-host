@@ -9773,7 +9773,9 @@ export class AppServerHost {
       thread.activeTurnId = turnId;
       thread.clientCommand = {
         name: descriptor.invocation.slice(1),
-        ...(manualCompaction && clientUserMessageId ? { clientUserMessageId } : {}),
+        ...(manualCompaction && !argumentText && clientUserMessageId
+          ? { clientUserMessageId }
+          : {}),
         turn: projection.projector.snapshotTurn(),
       };
       return { turnId, turn: projection.projector.pendingTurn(), gate };

@@ -817,6 +817,12 @@ describe("Hermes gateway native turn projection", () => {
   it.each([
     [{ status: "preview", lines: ["Preview only"] }, undefined, "cancelled"],
     [{ status: "noop", message: "Nothing to compress" }, "noop", "cancelled"],
+    [
+      { compressed: false, lock_held: true, message: "Compression already running" },
+      undefined,
+      "cancelled",
+    ],
+    [{ lock_held: true }, undefined, "cancelled"],
     [{ target_session_id: "next", message_count: 4 }, "committed", "succeeded"],
     [{ status: "compressed" }, "committed", "succeeded"],
     [{ status: "aborted", summary: { aborted: true } }, "failed", "failed"],
@@ -836,7 +842,20 @@ describe("Hermes gateway native turn projection", () => {
         turnId: hostTurnIdSchema.parse("manual-compression"),
         commandId: "hermes.compress",
       });
-      const receipt = (await outputs).find(
+      const completed = await outputs;
+      if ("lock_held" in reply) {
+        const message = completed.find(
+          (o) =>
+            o.kind === "event" &&
+            o.event.type === "item.completed" &&
+            o.event.snapshot.item.type === "agentMessage",
+        );
+        expect(message).toHaveProperty(
+          "event.snapshot.item.text",
+          "message" in reply ? reply.message : "Compression skipped: could not acquire the lock",
+        );
+      }
+      const receipt = completed.find(
         (o) =>
           o.kind === "event" &&
           o.event.type === "item.completed" &&

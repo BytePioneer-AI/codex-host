@@ -50,17 +50,24 @@ function installCompactingCommand(session: FakeHarnessSession, descriptor = comp
 
 describe("manual compaction announcement", () => {
   it.each([
-    ["the command menu", "codexhost/thread/command/execute"],
-    ["a typed /compact", "turn/start"],
-  ])(
+    ["the command menu", "codexhost/thread/command/execute", "/compact", undefined],
+    ["a typed /compact", "turn/start", "/compact", "typed"],
+    ["a typed /compress", "turn/start", "/compress", "typed"],
+    ["a focused /compress", "turn/start", "/compress preserve API decisions", undefined],
+  ] as const)(
     "announces a command Turn compaction from %s right before its item/started",
-    async (_name, requestMethod) => {
+    async (_name, requestMethod, input, expectedId) => {
       const fixture = createFixture();
       try {
         const threadId = await startPiThread(fixture);
         const session = fixture.adapter.sessions[0];
         if (!session) throw new Error("Fake Pi Session was not opened");
-        installCompactingCommand(session);
+        installCompactingCommand(
+          session,
+          input.startsWith("/compress")
+            ? { ...compactCommand, invocation: "/compress" }
+            : compactCommand,
+        );
         const requestedTurnId = hostTurnIdSchema.parse("manual-compact");
         writeRequest(fixture.desktopInput, {
           id: 2,
@@ -69,7 +76,7 @@ describe("manual compaction announcement", () => {
             requestMethod === "turn/start"
               ? {
                   threadId,
-                  input: [{ type: "text", text: "/compact" }],
+                  input: [{ type: "text", text: input }],
                   clientUserMessageId: "typed",
                 }
               : { threadId, commandId: compactCommand.id, turnId: requestedTurnId },
@@ -81,9 +88,9 @@ describe("manual compaction announcement", () => {
         );
         await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
 
-        expect((await fixture.host.clientSnapshot(threadId)).command?.clientUserMessageId).toBe(
-          requestMethod === "turn/start" ? "typed" : undefined,
-        );
+        const command = (await fixture.host.clientSnapshot(threadId)).command;
+        expect(command?.turn.id).toBe(turnId);
+        expect(command?.clientUserMessageId).toBe(expectedId);
         const announcements = fixture.collector.messages.filter((message) =>
           method(message, THREAD_MANUAL_COMPACTION_STARTED_METHOD),
         );

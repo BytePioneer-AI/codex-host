@@ -363,6 +363,8 @@ export const clientWorkspaceSnapshotSchema = z.object({
       createdAt: z.number().int().optional(),
     }),
   ),
+  /** Ordered Desktop sidebar membership, not a replacement for the complete native catalog. */
+  desktopSidebarProjectIds: z.array(z.string().min(1)).optional(),
   nativeProjects: z.literal(true).optional(),
   /** The native catalog was confirmed empty and projects contains Desktop's legacy definitions. */
   nativeProjectsEmpty: z.literal(true).optional(),

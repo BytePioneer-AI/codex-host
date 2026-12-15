@@ -991,6 +991,7 @@ export class ChSessions {
     const projects = {
       ...assignments,
       projects: projectDefinitions.projects,
+      desktopSidebarProjectIds: projectDefinitions.desktopSidebarProjectIds,
       ...(pinnedProjects !== undefined ? { pinnedProjects } : {}),
     };
     if (this.closed) return;
@@ -1123,7 +1124,13 @@ export class ChSessions {
         for (const row of this.rows.values()) groups.set(row.id, projectFor(row));
         for (const draft of this.drafts.values())
           if (!draft.canonicalId) groups.set(draft.id, draft.projectId);
-        this.workspaces.syncNativeProjects(projects.projects, groups, projects.assignments, roots);
+        this.workspaces.syncNativeProjects(
+          projects.projects,
+          groups,
+          projects.assignments,
+          roots,
+          projects.desktopSidebarProjectIds,
+        );
         this.workspaces.setReferencePinnedProjects(projects.projects, projects.pinnedProjects);
         return;
       }

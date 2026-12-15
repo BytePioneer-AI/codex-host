@@ -159,11 +159,10 @@ function renderUsageWindow(
   percent.className = `settings-account-usage__percent settings-account-usage__percent--${tone}`;
   const number = document.createElement("span");
   number.textContent = emptyCap ? "—" : formatRendererCreditsPercent(value);
+  percent.append(number);
   const reset = window.resetsAt
     ? renderAccountResetTime(document, window.resetsAt, messages)
     : null;
-  if (reset) percent.append(reset.countdown);
-  percent.append(number);
   const bar = document.createElement("div");
   bar.className = `settings-account-usage__bar settings-account-usage__bar--${tone}`;
   bar.setAttribute("role", "meter");
@@ -171,20 +170,34 @@ function renderUsageWindow(
   bar.setAttribute("aria-valuemin", "0");
   bar.setAttribute("aria-valuemax", "100");
   bar.setAttribute("aria-valuenow", String(value));
+  const clamped = Math.min(100, Math.max(0, value));
   const fill = document.createElement("span");
-  fill.style.width = `${Math.min(100, Math.max(0, value))}%`;
+  fill.style.width = `${clamped}%`;
+  if (clamped > 0) fill.dataset.nonzero = "true";
   bar.append(fill);
   meter.append(label, percent, bar);
   const credits = window.amount;
-  if (credits && credits.used !== undefined && credits.limit !== undefined && credits.unit) {
-    const amount = document.createElement("div");
-    amount.className = "settings-account-usage__sub";
-    const quantity =
-      display === "remaining" ? Math.max(0, credits.limit - credits.used) : credits.used;
-    amount.textContent = `${quantity.toLocaleString(messages.locale)} / ${credits.limit.toLocaleString(messages.locale)} ${credits.unit}`;
-    meter.append(amount);
+  const hasAmount = Boolean(
+    credits && credits.used !== undefined && credits.limit !== undefined && credits.unit,
+  );
+  if (hasAmount || reset) {
+    const footer = document.createElement("div");
+    footer.className = "settings-account-usage__footer";
+    if (hasAmount && credits) {
+      const amount = document.createElement("span");
+      amount.className = "settings-account-usage__sub";
+      const quantity =
+        display === "remaining"
+          ? Math.max(0, (credits.limit ?? 0) - (credits.used ?? 0))
+          : (credits.used ?? 0);
+      amount.textContent = `${quantity.toLocaleString(messages.locale)} / ${(credits.limit ?? 0).toLocaleString(messages.locale)} ${credits.unit}`;
+      footer.append(amount);
+    }
+    if (reset) {
+      footer.append(reset.countdown, reset.timestamp);
+    }
+    meter.append(footer);
   }
-  if (reset) meter.append(reset.timestamp);
   return meter;
 }
 
@@ -253,10 +266,74 @@ export function renderAccountUsage(
   return { cells, continuationCells };
 }
 
+/**
+ * Box-free quota grid for the unified Accounts list (coss-ui-meter rhythm):
+ * renders 1-column for a single window, or a clean 2-column grid for 2+ windows
+ * without nested card borders or table rowSpan splitting.
+ */
+export function renderAccountUsageGrid(
+  document: Document,
+  state: AccountUsageViewState | undefined,
+  messages: RendererSettingsMessages,
+  display: AccountUsageDisplay,
+  onRetry: () => void,
+  filter: AccountUsageWindowFilter = "all",
+): HTMLElement {
+  const container = document.createElement("div");
+  container.className = "settings-account-quotas";
+  if (state?.status !== "ready") {
+    container.dataset.state = state?.status ?? "empty";
+    const message = document.createElement("span");
+    message.className = "settings-account-usage__message";
+    message.textContent = !state
+      ? "—"
+      : state.status === "loading"
+        ? messages.accountCreditsLoading
+        : state.status === "error"
+          ? messages.accountCreditsFailed
+          : messages.accountCreditsEmpty;
+    if (!state) message.title = messages.accountCreditsEmpty;
+    container.append(message);
+    if (state?.status === "loading") container.setAttribute("aria-busy", "true");
+    if (state?.status === "error") {
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "settings-account-retry";
+      retry.textContent = messages.accountCreditsRetry;
+      retry.addEventListener("click", onRetry);
+      container.append(retry);
+    }
+    return container;
+  }
+
+  const windows = orderedUsageWindows(state.credits, messages, filter);
+  if (windows.length === 0) {
+    container.dataset.state = "empty";
+    const message = document.createElement("span");
+    message.className = "settings-account-usage__message";
+    message.textContent = messages.accountCreditsEmpty;
+    container.append(message);
+    return container;
+  }
+
+  container.dataset.cols = windows.length === 1 ? "1" : "2";
+  for (const window of windows) {
+    container.append(renderUsageWindow(document, window, messages, display));
+  }
+  return container;
+}
+
+export interface AccountResetCreditsRenderOptions {
+  readonly onUseResetCredit?: () => void;
+  readonly busy?: boolean;
+  readonly focusKey?: string;
+}
+
 export function renderAccountResetCredits(
   document: Document,
   credits: AccountCreditsSnapshot,
   messages: RendererSettingsMessages,
+  options?: AccountResetCreditsRenderOptions,
 ): { summary: HTMLButtonElement; details: HTMLElement } | null {
   const resetCredits = credits.resetCredits;
   if (!resetCredits) return null;
@@ -307,5 +384,20 @@ export function renderAccountResetCredits(
     copy.append(list);
   }
   details.append(copy);
+  if (resetCredits.availableCount > 0 && options?.onUseResetCredit) {
+    const actions = document.createElement("div");
+    actions.className = "settings-account-reset-actions";
+    const useButton = document.createElement("button");
+    useButton.type = "button";
+    useButton.className =
+      "settings-command-button settings-command-button--secondary settings-account-reset-use";
+    useButton.textContent = messages.accountResetCreditsUse;
+    useButton.setAttribute("aria-haspopup", "dialog");
+    if (options.focusKey) useButton.dataset.accountFocus = options.focusKey;
+    useButton.disabled = options.busy === true;
+    useButton.addEventListener("click", () => options.onUseResetCredit?.());
+    actions.append(useButton);
+    details.append(actions);
+  }
   return { summary, details };
 }

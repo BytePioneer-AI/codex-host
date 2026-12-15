@@ -45,10 +45,9 @@ function commandFromRun(match: ConversationMatch): CommandNode {
     seq: match.event.seq,
     time: match.event.time,
     commandId: data.commandId,
+    source: data.source,
     name: data.name,
     args: data.args ?? null,
-    ...(data.hermesCompression === true ? { hermesCompression: true } : {}),
-    ...(typeof data.source.rpcId === "string" ? { requestId: data.source.rpcId } : {}),
     outcome: null,
   };
 }
@@ -68,16 +67,13 @@ function commandFromDone(match: ConversationMatch, previous?: CommandNode): Comm
     seq: previous?.seq ?? match.event.seq,
     time: previous?.time ?? match.event.time,
     commandId: data.commandId,
+    ...(previous?.source ? { source: previous.source } : {}),
     name: previous?.name ?? null,
     args: previous?.args ?? null,
-    ...(previous?.hermesCompression === true ? { hermesCompression: true } : {}),
-    ...(previous?.requestId === undefined ? {} : { requestId: previous.requestId }),
     outcome: {
       kind: data.kind,
+      ...(data.compactionResult ? { compactionResult: data.compactionResult } : {}),
       ...(data.text === undefined ? {} : { text: data.text }),
-      ...(data.hermesCompression === undefined
-        ? {}
-        : { hermesCompression: data.hermesCompression }),
       ...(sourceEventSeq === undefined ? {} : { sourceEventSeq }),
     },
   };

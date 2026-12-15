@@ -1,16 +1,35 @@
+import {
+  restoreDelegationMentionCarriersForEdit,
+  stripDelegationMentionFooter,
+  stripDelegationMentions,
+} from "@codexhost/shared-contracts/mentions";
+
 interface QuestionReply {
   question: string;
   answer: string;
 }
 
-/** Recognize only a complete native async reply. Never hide part of a pasted example. */
-export function userBubbleText(text: string): { copyText: string; replies?: QuestionReply[] } {
+/** Recognize complete native async replies and Host delegation footers without hiding quoted prose. */
+export function userBubbleText(text: string): {
+  copyText: string;
+  /** null means the target identities cannot be restored safely. */
+  editText?: string | null;
+  replies?: QuestionReply[];
+} {
   const plain = { copyText: text };
   const body =
     /^\s*<send_user_message_question_reply>([\s\S]*)<\/send_user_message_question_reply>\s*$/u.exec(
       text,
     )?.[1];
-  if (!body) return plain;
+  if (!body) {
+    const editText = restoreDelegationMentionCarriersForEdit(text);
+    if (editText === text) {
+      return text.includes("subagent://codexhost")
+        ? { copyText: stripDelegationMentions(text).text }
+        : plain;
+    }
+    return { copyText: stripDelegationMentionFooter(text), editText };
+  }
   try {
     const entries: unknown = JSON.parse(body);
     if (!Array.isArray(entries) || !entries.length) return plain;

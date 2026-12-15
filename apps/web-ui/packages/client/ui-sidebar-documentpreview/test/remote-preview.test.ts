@@ -259,6 +259,13 @@ describe("Remote workspace file preview failure messages, capability gating, men
     ).toBe("error.remoteUnsupported");
     expect(
       remoteWorkspacePreviewBlockKey(peerSession, {
+        hostId: "remote-ssh-discovered:build",
+        state: "connected",
+        workspaceFiles: true,
+      }),
+    ).toBeUndefined();
+    expect(
+      remoteWorkspacePreviewBlockKey(peerSession, {
         hostId: "remote-peer:p1",
         state: "disconnected",
         workspaceFiles: false,

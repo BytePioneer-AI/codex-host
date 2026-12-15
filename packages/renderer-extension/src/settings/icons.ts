@@ -30,6 +30,7 @@ import LayoutGrid from "lucide/dist/esm/icons/layout-grid.mjs";
 import Link from "lucide/dist/esm/icons/link.mjs";
 import Network from "lucide/dist/esm/icons/network.mjs";
 import Palette from "lucide/dist/esm/icons/palette.mjs";
+import Pause from "lucide/dist/esm/icons/pause.mjs";
 import Pin from "lucide/dist/esm/icons/pin.mjs";
 import Play from "lucide/dist/esm/icons/play.mjs";
 import Plug from "lucide/dist/esm/icons/plug.mjs";
@@ -107,6 +108,7 @@ export const RENDERER_SETTINGS_ICON_NAMES = [
   "ellipsis",
   "dashboard",
   "logs",
+  "pause",
   "play",
   "shield-check",
   "upload",
@@ -201,6 +203,7 @@ const iconNodes = {
   ellipsis: Ellipsis,
   dashboard: LayoutDashboard,
   logs: ScrollText,
+  pause: Pause,
   play: Play,
   "shield-check": ShieldCheck,
   sliders: SlidersHorizontal,

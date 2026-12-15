@@ -9,7 +9,11 @@ import type {
   ThreadHandoffMetadata,
   ThreadHandoffReboundGroup,
 } from "@codexhost/shared-contracts";
-import type { ModelCatalog } from "@deepseek-ai/dsh-api-remotes/client";
+import type { ModelCatalog, RemoteResult } from "@deepseek-ai/dsh-api-remotes/client";
+import type {
+  WorkspaceFileRange,
+  WorkspaceFileText,
+} from "@deepseek-ai/dsh-api-workspace-files/types";
 import type { SessionId, SessionSeq } from "@deepseek-ai/dsh-session/types";
 import type {
   CommandNode,
@@ -150,6 +154,7 @@ export type QuotaNoticeHostProps = PropsRuntime<"shell.overlay"> &
 /** Product-owned application links and their directory presentation. */
 export interface ChatLinks {
   resolve: MarkdownLinkResolver;
+  saveAs?: (sessionId: SessionId, path: string) => Promise<void>;
   describe?: (href: string) => { title: string; icon: ReactNode } | undefined;
   /** Resolve a Thread watch notice target on `hostId` (or `sessionId`'s host when omitted), loading its summary on demand when absent from the list. */
   watchTarget?: (
@@ -439,6 +444,15 @@ export interface ChatViewInjected {
   /** Resolve product-specific message links without exposing their protocols to Chat. */
   resolveLink?: MarkdownLinkResolver | undefined;
   openFile: (path: string, options?: OpenFileOptions) => Promise<void>;
+  /** Bounded workspace file line-window read for inline hover previews. */
+  readFilePreview?:
+    | ((
+        path: string,
+        range: WorkspaceFileRange,
+        signal?: AbortSignal,
+      ) => Promise<RemoteResult<WorkspaceFileText>>)
+    | undefined;
+  saveFileAs?: ((path: string) => Promise<void>) | undefined;
   retryOpen?: (() => void) | undefined;
   loadOlder: () => void;
   /** Jump loader: page history back through seq; resolves when the window covers it. */
@@ -563,6 +577,12 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
      * without registering a real Session or rendering any write controls.
      */
     "conversation.chat.readonly": {
+      kind: "single";
+      scope: "session";
+      owner: ReadOnlyChatOwnerProps;
+    };
+    /** Dedicated read-only transcript slot for the standalone Side Chat right-sidebar tab. */
+    "conversation.chat.readonly.sidechat": {
       kind: "single";
       scope: "session";
       owner: ReadOnlyChatOwnerProps;

@@ -2,6 +2,7 @@ import { readFile, lstat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, isAbsolute } from "node:path";
 import {
+  codexSshConnectionSchema,
   remoteSessionOperationSchema,
   remoteSessionRequestBytes,
   REMOTE_CONTROLLER_REQUEST_MAX_BYTES,
@@ -128,13 +129,7 @@ export function remoteSessionDescriptorPaths(
 }
 
 /** Reads the existing local Launcher's capability; never starts or repairs Desktop. */
-export async function requestRemoteSession(
-  operation: RemoteSessionOperation,
-  path: string | readonly string[] = remoteSessionDescriptorPaths(),
-): Promise<unknown> {
-  const input = remoteSessionOperationSchema.parse(operation);
-  if (remoteSessionRequestBytes(input) > REMOTE_CONTROLLER_REQUEST_MAX_BYTES)
-    throw new Error("Remote request is too large; shorten the message before sending");
+async function controllerEnvironment(path: string | readonly string[]) {
   const paths = typeof path === "string" ? [path] : path;
   const candidates = [];
   for (const candidate of paths) {
@@ -157,10 +152,30 @@ export async function requestRemoteSession(
   const value = [...unique.values()][0];
   if (!value) throw new Error("Desktop descriptor unavailable");
   // Discovery finishes before dispatch. Never try another descriptor after a lost reply.
-  const environment = {
+  return {
     CODEXHOST_CONTROL_PORT: String(value.control_port),
     CODEXHOST_CONTROL_NONCE: value.nonce,
   };
+}
+
+/** Obtain the exact Desktop SSH target on demand. Never infer a destination from display names. */
+export async function desktopSshConnection(hostId: string) {
+  const environment = await controllerEnvironment(remoteSessionDescriptorPaths());
+  const rows = resultOf(await requestDesktopRemoteConnections(environment, { action: "list" }));
+  if (!Array.isArray(rows)) return;
+  const matches = rows.filter((row) => record(row) && row.hostId === hostId);
+  if (matches.length !== 1) return;
+  return codexSshConnectionSchema.parse(matches[0]);
+}
+
+export async function requestRemoteSession(
+  operation: RemoteSessionOperation,
+  path: string | readonly string[] = remoteSessionDescriptorPaths(),
+): Promise<unknown> {
+  const input = remoteSessionOperationSchema.parse(operation);
+  if (remoteSessionRequestBytes(input) > REMOTE_CONTROLLER_REQUEST_MAX_BYTES)
+    throw new Error("Remote request is too large; shorten the message before sending");
+  const environment = await controllerEnvironment(path);
   const request = (operation: RemoteSessionOperation) =>
     requestDesktopRemoteConnections(environment, { action: "session", operation });
   if (input.kind === "read" && input.page === undefined) return readHistory(input, request);

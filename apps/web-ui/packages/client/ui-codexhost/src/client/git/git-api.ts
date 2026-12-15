@@ -2,7 +2,9 @@
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import {
   WEB_GIT_METHODS,
+  type WebGitAbortOperationParams,
   type WebGitAddRepoParams,
+  type WebGitApplyPatchParams,
   type WebGitBranchesParams,
   type WebGitBranchesResult,
   type WebGitCheckoutParams,
@@ -23,6 +25,10 @@ import {
   type WebGitReposParams,
   type WebGitReposResult,
   type WebGitStageParams,
+  type WebGitStashListParams,
+  type WebGitStashListResult,
+  type WebGitStashPushParams,
+  type WebGitStashRefParams,
   type WebGitStatusParams,
   type WebGitStatusResult,
   type WebGitSyncResult,
@@ -88,10 +94,20 @@ export interface GitApi {
   stage(params: WebGitStageParams, options?: GitRpcOptions): Promise<WebGitOkResult>;
   unstage(params: WebGitUnstageParams, options?: GitRpcOptions): Promise<WebGitOkResult>;
   discard(params: WebGitDiscardParams, options?: GitRpcOptions): Promise<WebGitOkResult>;
+  applyPatch(params: WebGitApplyPatchParams, options?: GitRpcOptions): Promise<WebGitOkResult>;
   commit(params: WebGitCommitParams, options?: GitRpcOptions): Promise<WebGitCommitResult>;
   push(params: WebGitPushParams, options?: GitRpcOptions): Promise<WebGitSyncResult>;
   pull(params: WebGitPullParams, options?: GitRpcOptions): Promise<WebGitSyncResult>;
   checkout(params: WebGitCheckoutParams, options?: GitRpcOptions): Promise<WebGitCheckoutResult>;
+  stashList(params: WebGitStashListParams, options?: GitRpcOptions): Promise<WebGitStashListResult>;
+  stashPush(params: WebGitStashPushParams, options?: GitRpcOptions): Promise<WebGitOkResult>;
+  stashApply(params: WebGitStashRefParams, options?: GitRpcOptions): Promise<WebGitOkResult>;
+  stashPop(params: WebGitStashRefParams, options?: GitRpcOptions): Promise<WebGitOkResult>;
+  stashDrop(params: WebGitStashRefParams, options?: GitRpcOptions): Promise<WebGitOkResult>;
+  abortOperation(
+    params: WebGitAbortOperationParams,
+    options?: GitRpcOptions,
+  ): Promise<WebGitOkResult>;
 }
 
 export const gitApi: GitApi = {
@@ -113,12 +129,26 @@ export const gitApi: GitApi = {
     callGitRpc<WebGitOkResult>(WEB_GIT_METHODS.unstage, params, options),
   discard: (params, options) =>
     callGitRpc<WebGitOkResult>(WEB_GIT_METHODS.discard, params, options),
+  applyPatch: (params, options) =>
+    callGitRpc<WebGitOkResult>(WEB_GIT_METHODS.applyPatch, params, options),
   commit: (params, options) =>
     callGitRpc<WebGitCommitResult>(WEB_GIT_METHODS.commit, params, options),
   push: (params, options) => callGitRpc<WebGitSyncResult>(WEB_GIT_METHODS.push, params, options),
   pull: (params, options) => callGitRpc<WebGitSyncResult>(WEB_GIT_METHODS.pull, params, options),
   checkout: (params, options) =>
     callGitRpc<WebGitCheckoutResult>(WEB_GIT_METHODS.checkout, params, options),
+  stashList: (params, options) =>
+    callGitRpc<WebGitStashListResult>(WEB_GIT_METHODS.stashList, params, options),
+  stashPush: (params, options) =>
+    callGitRpc<WebGitOkResult>(WEB_GIT_METHODS.stashPush, params, options),
+  stashApply: (params, options) =>
+    callGitRpc<WebGitOkResult>(WEB_GIT_METHODS.stashApply, params, options),
+  stashPop: (params, options) =>
+    callGitRpc<WebGitOkResult>(WEB_GIT_METHODS.stashPop, params, options),
+  stashDrop: (params, options) =>
+    callGitRpc<WebGitOkResult>(WEB_GIT_METHODS.stashDrop, params, options),
+  abortOperation: (params, options) =>
+    callGitRpc<WebGitOkResult>(WEB_GIT_METHODS.abortOperation, params, options),
 };
 
 export function isAbortError(error: unknown): boolean {

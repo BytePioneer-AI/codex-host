@@ -65,6 +65,60 @@ function assistantImageRefs(rendered: ChThreadView) {
   });
 }
 
+it("keeps generated images in the reply and authorizes only the projected native result", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-generated-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const attachments = new ChAttachments(new WebImages(new DataDir(root)));
+  const host = new FakeChHost();
+  const row = host.add("generation", root);
+  const output = { type: "imageGeneration", status: "completed", result: PNG };
+  row.turns[0]!.items = [
+    { id: "u", type: "userMessage", content: [{ type: "text", text: "Draw" }] },
+    { ...output, id: "one" },
+    { id: "tool", type: "webSearch", query: "palette" },
+    { id: "a", type: "agentMessage", phase: "final_answer", text: "Done" },
+    { ...output, id: "two", result: `data:image/png;base64,${PNG}` },
+    { ...output, id: "failed", failure: "failed" },
+    { ...output, id: "bad", result: `data:image/jpeg;base64,${PNG}` },
+    { ...output, id: "path", result: undefined, savedPath: "/private/file.png" },
+    { ...output, id: "url", result: "https://example.org/image.png" },
+    { ...output, id: "corrupt", result: PNG + "!" },
+  ];
+  const history = new ChThreadHistory(
+    host,
+    row,
+    "codex",
+    () => {},
+    undefined,
+    undefined,
+    (path, key) => attachments.projectImageView(row.id, path, key),
+  );
+  await history.refresh();
+  const refs = assistantImageRefs(history);
+  assert.equal(refs.length, 2);
+  const [one, two] = refs;
+  assert.ok(one && two);
+  assert.notEqual(one.attachmentId, two.attachmentId);
+  assert.equal(one.width, 32);
+  assert.equal(attachments.read(history, one.attachmentId).data, PNG);
+  assert.equal((await attachments.readAsync(history, two.attachmentId)).data, PNG);
+  const events = history.log.events;
+  assert.doesNotMatch(JSON.stringify(events), /codexhostImageView|iVBORw0KGgo|private\/file/u);
+  const end = events.find((event) => event.type === "turn/end")!;
+  assert.equal((end.data as { finalAssistantSteps: number[] }).finalAssistantSteps.length, 2);
+  const revised = structuredClone(history.thread);
+  const items = revised.turns[0]!.items;
+  items[1]!.status = "failed";
+  assert.throws(() => history.update(revised), { code: "host/items-replaced" });
+  items.splice(1, 1);
+  assert.throws(() => history.update(revised), { code: "host/items-replaced" });
+  const turn = history.thread.turns[0]!;
+  turn.items[1]!.result = PNG.slice(0, -6) + "AAAA==";
+  assert.throws(() => attachments.read(history, one.attachmentId), /unavailable/u);
+  turn.items = turn.items.filter((item) => item.id !== "two");
+  await assert.rejects(attachments.readAsync(history, two.attachmentId), /unavailable/u);
+});
+
 it("renders and authorizes native clipboard/file paths without copying bytes or execution context", (t) => {
   const root = mkdtempSync(join(tmpdir(), "ch-native-images-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -150,6 +204,7 @@ it("projects imageViews from older pages with the configured attachment callback
         ? [
             { id: "old-user", type: "userMessage", content: [{ type: "text", text: "look" }] },
             { id: "old-image", type: "imageView", path },
+            { id: "old-output", type: "imageGeneration", status: "completed", result: PNG },
           ]
         : [
             {
@@ -162,7 +217,7 @@ it("projects imageViews from older pages with the configured attachment callback
   const history = new ChThreadHistory(
     host,
     row,
-    "fake",
+    "codex",
     () => {},
     undefined,
     (parts) => attachments.project(row.id, parts),
@@ -171,8 +226,9 @@ it("projects imageViews from older pages with the configured attachment callback
   await history.refresh();
   assert.equal(history.thread.turns.length, 5);
   await history.loadOlder();
-  const ref = assistantImageRefs(history)[0];
-  assert.ok(ref);
+  const [ref, generated] = assistantImageRefs(history);
+  assert.ok(ref && generated);
+  assert.equal((await attachments.readAsync(history, generated.attachmentId)).data, PNG);
   assert.equal(attachments.read(history, ref.attachmentId).data, PNG);
 });
 

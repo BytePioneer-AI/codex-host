@@ -96,12 +96,12 @@ export async function terminateWindowsProcessTree(
         { windowsHide: true, timeout: remainingMs },
         (error, _stdout, stderr) => {
           slot.resolve();
-          resolve(error ? formatTaskkillError(error, stderr) : undefined);
+          resolve(error && !exitedNow() ? formatTaskkillError(error, stderr) : undefined);
         },
       );
     } catch (error) {
       slot.resolve();
-      resolve(formatTaskkillError(error));
+      resolve(exitedNow() ? undefined : formatTaskkillError(error));
     }
   });
   return Promise.race([execution, exited.then(() => undefined)]);
@@ -156,8 +156,19 @@ export async function terminateProcessTree(
   if (process.platform === "win32") {
     if (leaderExited) return;
     const detail = await terminateWindowsProcessTree(child, exited);
-    if (detail && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-    return detail;
+    if (!detail) return;
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // Process may have already exited between checks.
+      }
+    }
+    return child.exitCode !== null ||
+      child.signalCode !== null ||
+      (await waitForProcessExit(exited, 3_000))
+      ? undefined
+      : detail;
   }
   if (!detached && leaderExited) return;
 

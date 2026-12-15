@@ -90,6 +90,9 @@ declare module "@deepseek-ai/cordis" {
   }
 }
 
+/** Explicit compaction result; command success alone does not imply a history write. */
+export type CommandCompactionResult = "committed" | "noop" | "failed" | "unconfirmed";
+
 declare module "@deepseek-ai/dsh-session/types" {
   interface SessionEventMap {
     /**
@@ -102,13 +105,7 @@ declare module "@deepseek-ai/dsh-session/types" {
      * a line. `args` is absent when the definition sets `recordInput: false`
      * because an authoritative domain event owns the input payload.
      */
-    "command/run": {
-      commandId: CommandId;
-      name: string;
-      args?: string;
-      source: CommandSource;
-      hermesCompression?: true;
-    };
+    "command/run": { commandId: CommandId; name: string; args?: string; source: CommandSource };
     /**
      * The paired command settled. `kind`/`text` carry the handler's verbatim
      * outcome (a thrown/aborted handler settles as `kind: 'error'` with the
@@ -119,10 +116,7 @@ declare module "@deepseek-ai/dsh-session/types" {
       commandId: CommandId;
       kind: "success" | "error";
       text?: string;
-      hermesCompression?: {
-        status: "committed" | "noop" | "failed" | "unconfirmed";
-        durationMs?: number;
-      };
+      compactionResult?: CommandCompactionResult;
       sourceEventSeq?: import("@deepseek-ai/dsh-session/types").SessionSeq;
     };
   }

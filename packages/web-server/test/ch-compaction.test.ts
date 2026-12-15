@@ -4,31 +4,30 @@ import { ChThreadHistory } from "../src/ch-thread-history.ts";
 import { FakeChChannel } from "./support/ch-channel.ts";
 
 for (const status of ["committed", "noop", "failed", "unconfirmed"] as const) {
-  it(`publishes a Hermes ${status} result on the existing command lifecycle`, async () => {
+  it(`publishes a generic ${status} result on the existing command lifecycle`, async () => {
     const host = new FakeChChannel();
-    const row = host.add("hermes-compaction", "/project");
+    const row = host.add("manual-compaction", "/project");
     row.turns = [];
     const command = {
       name: "compress",
-      presentation: "hermesCompression" as const,
       clientUserMessageId: "synthetic-input",
       turn: {
-        id: "hermes-compress",
+        id: "manual",
         status: status === "failed" || status === "unconfirmed" ? "failed" : "completed",
-        durationMs: 773,
         items: [
           {
             id: "manual-item",
             type: "contextCompaction",
-            status: status === "committed" ? "completed" : "interrupted",
-            ...(status === "unconfirmed" ? {} : { hermesCompression: status }),
+            status:
+              status === "committed" ? "completed" : status === "noop" ? "interrupted" : "failed",
+            compactionResult: status,
           },
           { id: "detail", type: "agentMessage", text: "Native detail" },
         ],
       },
     };
     host.commands.set(row.id, command);
-    const view = new ChThreadHistory(host, row, "hermes", () => {});
+    const view = new ChThreadHistory(host, row, "fake", () => {});
     await view.refresh();
     await view.refresh();
     assert.deepEqual(
@@ -37,19 +36,18 @@ for (const status of ["committed", "noop", "failed", "unconfirmed"] as const) {
         [
           "command/run",
           {
-            commandId: "hermes-compress",
+            commandId: "manual",
             name: "compress",
             source: { kind: "user", rpcId: "synthetic-input" },
-            hermesCompression: true,
           },
         ],
         [
           "command/done",
           {
-            commandId: "hermes-compress",
+            commandId: "manual",
             kind: command.turn.status === "failed" ? "error" : "success",
             text: "Native detail",
-            hermesCompression: { status, durationMs: 773 },
+            compactionResult: status,
           },
         ],
       ],
@@ -57,7 +55,34 @@ for (const status of ["committed", "noop", "failed", "unconfirmed"] as const) {
   });
 }
 
-it("keeps Hermes commands without the presentation hint on the existing command UI", async () => {
+for (const name of ["compact", "compress"] as const) {
+  for (const hasItem of [false, true]) {
+    it(`settles /${name} once if it disappears ${hasItem ? "after" : "before"} the compaction item appears`, async () => {
+      const host = new FakeChChannel();
+      const row = host.add("missing-compaction", "/project");
+      row.turns = [];
+      host.commands.set(row.id, {
+        name,
+        turn: {
+          id: "missing",
+          status: "inProgress",
+          items: hasItem ? [{ id: "item", type: "contextCompaction", status: "inProgress" }] : [],
+        },
+      });
+      const view = new ChThreadHistory(host, row, "fake", () => {});
+      await view.refresh();
+      host.commands.delete(row.id);
+      await view.refresh(true);
+      await view.refresh(true);
+      assert.deepEqual(
+        view.log.events.filter((e) => e.type === "command/done").map((e) => e.data),
+        [{ commandId: "missing", kind: "error", compactionResult: "unconfirmed" }],
+      );
+    });
+  }
+}
+
+it("does not infer a commit from a legacy completed item or a preview", async () => {
   const host = new FakeChChannel();
   const row = host.add("preview-compaction", "/project");
   row.turns = [];
@@ -66,65 +91,18 @@ it("keeps Hermes commands without the presentation hint on the existing command 
     turn: {
       id: "preview",
       status: "completed",
-      items: [{ id: "detail", type: "agentMessage", text: "Native preview" }],
+      items: [
+        { id: "item", type: "contextCompaction", status: "completed" },
+        { id: "detail", type: "agentMessage", text: "Native preview" },
+      ],
     },
   });
-  const view = new ChThreadHistory(host, row, "hermes", () => {});
+  const view = new ChThreadHistory(host, row, "fake", () => {});
   await view.refresh();
-  assert.deepEqual(view.log.events.find((event) => event.type === "command/run")?.data, {
-    commandId: "preview",
-    name: "compress",
-    source: { kind: "user" },
-  });
   assert.deepEqual(view.log.events.find((event) => event.type === "command/done")?.data, {
     commandId: "preview",
     kind: "success",
     text: "Native preview",
-  });
-});
-
-it("does not specialize another Harness's /compress or infer a Hermes commit from a legacy item", async () => {
-  for (const harness of ["qwen-code", "hermes"]) {
-    const host = new FakeChChannel();
-    const row = host.add("legacy-compaction", "/project");
-    row.turns = [];
-    host.commands.set(row.id, {
-      name: "compress",
-      presentation: "hermesCompression",
-      turn: {
-        id: "legacy",
-        status: "completed",
-        items: [{ id: "item", type: "contextCompaction", status: "completed" }],
-      },
-    });
-    const view = new ChThreadHistory(host, row, harness, () => {});
-    await view.refresh();
-    const done = view.log.events.find((event) => event.type === "command/done");
-    assert.deepEqual(done?.data, {
-      commandId: "legacy",
-      kind: "success",
-      ...(harness === "hermes" ? { hermesCompression: { status: "unconfirmed" } } : {}),
-    });
-  }
-});
-
-it("settles a running Hermes compression as unconfirmed when a fresh snapshot no longer has it", async () => {
-  const host = new FakeChChannel();
-  const row = host.add("lost-compaction", "/project");
-  row.turns = [];
-  host.commands.set(row.id, {
-    name: "compress",
-    presentation: "hermesCompression",
-    turn: { id: "lost", status: "inProgress", items: [] },
-  });
-  const view = new ChThreadHistory(host, row, "hermes", () => {});
-  await view.refresh();
-  host.commands.delete(row.id);
-  await view.refresh(true);
-  assert.deepEqual(view.log.events.find((event) => event.type === "command/done")?.data, {
-    commandId: "lost",
-    kind: "error",
-    hermesCompression: { status: "unconfirmed" },
   });
 });
 

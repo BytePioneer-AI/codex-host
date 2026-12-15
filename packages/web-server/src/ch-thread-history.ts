@@ -75,6 +75,7 @@ export class ChThreadHistory extends ChThreadView {
       projectImage,
       {
         ...(options?.projectText ? { projectText: options.projectText } : {}),
+        generatedImages: harnessId === "codex" && projectImage !== undefined,
         compactToolOutputs: true,
         loadTurn: (turnId) => this.readTurn(turnId),
       },
@@ -87,11 +88,15 @@ export class ChThreadHistory extends ChThreadView {
     this.overrideThreadIdentity = options?.hostThreadId !== undefined;
     this.viewId = thread.id;
     this.viewCwd = thread.cwd;
-    this.commands = new ChCommandPresentation(this.log, harnessId);
+    this.commands = new ChCommandPresentation(this.log);
   }
 
   get isLoaded(): boolean {
     return this.loaded;
+  }
+
+  get hasMoreHistory(): boolean {
+    return this.pagination.cursor !== null;
   }
 
   private rememberPageCursors(turns: readonly ChTurn[], cursor: string | null): void {
@@ -359,7 +364,7 @@ export class ChThreadHistory extends ChThreadView {
           },
         };
       }
-      this.commands.update(snapshot?.command, this.thread.turns, snapshot !== undefined);
+      this.commands.update(snapshot, this.thread.turns);
       this.lastHeadReadAt = Date.now();
     })().finally(() => {
       if (this.refreshing === run) this.refreshing = undefined;

@@ -1120,20 +1120,6 @@ export class Session implements SessionFace {
 
   /** Observe durable acceptance even when insertion and claim share one projection notification. */
   private observeSubmissionEvent(event: SessionEventLike): void {
-    if (event.type === "command/run" && event.data.hermesCompression === true) {
-      const source = event.data.source;
-      if (source.kind === "user" && typeof source.rpcId === "string") {
-        const requestId = source.rpcId as SessionRequestId;
-        this.confirmPrompt(requestId);
-        const settlement = this.submissionSettlements.get(requestId);
-        if (settlement !== undefined && !settlement.retiring) {
-          settlement.admitted = [];
-          this.notifySubmissionObserved(settlement, settlement.admitted);
-          this.retireAdmittedSubmission(requestId);
-        }
-      }
-      return;
-    }
     if (event.type === "user/message") {
       this.observeSubmissionMessage(event.data, true);
       return;
@@ -1144,6 +1130,15 @@ export class Session implements SessionFace {
       this.promptError?.requestId === undefined
     )
       return;
+    if (event.type === "command/run") {
+      const source = event.data.source;
+      if (source.kind === "user" && typeof source.rpcId === "string") {
+        const requestId = source.rpcId as SessionRequestId;
+        this.confirmPrompt(requestId);
+        this.scheduleObservedRetirement(requestId, []);
+      }
+      return;
+    }
     if (event.type === "agent/inbox/spliced") {
       const { target, start, removedCount = 0, inserted, outcome } = event.data;
       for (const [requestId, settlement] of this.submissionSettlements) {

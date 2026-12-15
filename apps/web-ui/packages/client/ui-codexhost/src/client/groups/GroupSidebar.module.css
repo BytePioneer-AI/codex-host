@@ -292,6 +292,43 @@
   }
 }
 
+.expandButton {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .expandButton,
+.expandButton[aria-expanded="true"] {
+  opacity: 0.78;
+}
+
+.expandButton:hover {
+  opacity: 1;
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.expandButton:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
+
+.expandPlaceholder {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+}
+
 .avatarSlot {
   display: inline-flex;
   align-items: center;
@@ -460,6 +497,7 @@
   align-items: center;
   gap: 5px;
   flex-shrink: 0;
+  height: 24px;
   margin-inline-start: auto;
 }
 
@@ -536,6 +574,10 @@
     min-height: 42px;
   }
 
+  .expandButton {
+    opacity: 0.78;
+  }
+
   .menuTrigger {
     display: grid;
     width: 34px;
@@ -586,7 +628,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .chevron {
+  .chevron,
+  .expandButton {
     animation: none;
     transition: none;
   }

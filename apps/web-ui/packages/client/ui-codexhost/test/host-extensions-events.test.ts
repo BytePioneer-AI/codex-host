@@ -44,6 +44,39 @@ it("delivers Harness inspection invalidations alongside extension events on one 
   }
 });
 
+it("forwards groups-changed events from /api/ch/v1/events", async () => {
+  let stream: ReadableStreamDefaultController<Uint8Array>;
+  const fetchEvents = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, options) => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        stream = controller;
+        options?.signal?.addEventListener("abort", () => controller.close(), { once: true });
+      },
+    });
+    return new Response(body);
+  });
+  const onGroupsChanged = vi.fn();
+  const stop = subscribeHostExtensionEvents({ onGroupsChanged });
+  try {
+    await vi.waitFor(() => expect(fetchEvents).toHaveBeenCalledOnce());
+    const epoch = "63cbd3b0-4157-4c33-b92f-de0014d3415b";
+    const frames = [
+      { type: "groups-changed", roomId: "room-1", cursor: { epoch, sequence: 1 } },
+      { type: "groups-changed", cursor: { epoch, sequence: 2 } },
+    ];
+    stream!.enqueue(
+      new TextEncoder().encode(frames.map((frame) => JSON.stringify(frame) + "\n").join("")),
+    );
+    await vi.waitFor(() => {
+      expect(onGroupsChanged).toHaveBeenNthCalledWith(1, "room-1");
+      expect(onGroupsChanged).toHaveBeenNthCalledWith(2, undefined);
+    });
+  } finally {
+    stop();
+    fetchEvents.mockRestore();
+  }
+});
+
 it("waits for primary WebSocket probe confirmation before resuming foreground stream and skips redundant reconnect bursts", async () => {
   const SYNC_BRIDGE_KEY = Symbol.for("codexhost.connection.sync-bridge.v1");
   const listeners = new Set<() => void>();

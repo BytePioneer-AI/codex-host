@@ -501,3 +501,27 @@ describe("Native asynchronous questions through delegation", () => {
     }
   });
 });
+
+describe("Native async questions leaving the Five-Turn window", () => {
+  it("drops a question whose source Turn left the newest Five Turns", async () => {
+    const t = await fixture();
+    try {
+      expect(t.pending).toHaveLength(2);
+      // Push five newer Turns so the question's Turn falls before the newest window.
+      for (let index = 2; index <= 6; index += 1)
+        t.turns.push({ id: `turn-${index}`, status: "completed", items: [] });
+      const changed = vi.spyOn(t.f.host.clientEvents, "changed");
+      expect((await t.read()).pendingQuestions).toEqual([]);
+      expect(changed).toHaveBeenCalledWith(threadId, "codexhost/thread/questions/updated");
+      // The projection wait and watch read stays empty on the next delegation read too.
+      expect((await t.read()).pendingQuestions).toEqual([]);
+      await expect(t.api.answer(answer(t.first))).rejects.toMatchObject({
+        code: "QUESTION_NOT_PENDING",
+      });
+      // Expiring questions needs no extra native history call beyond the reads above.
+      expect(t.f.official.stdin.read()).toBeNull();
+    } finally {
+      await stopFixture(t.f);
+    }
+  });
+});

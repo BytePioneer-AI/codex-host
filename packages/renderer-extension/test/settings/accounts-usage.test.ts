@@ -406,17 +406,30 @@ describe("Account reset-card details", () => {
     expect(elements(result.details).some((el) => el.tagName === "button")).toBe(false);
   });
 
-  it("renders every expiry without a consume action", () => {
+  it("renders every expiry and toggles the consume button based on handler availability", () => {
     const expiresAt = ["2026-09-10T16:12:00.000Z", "2026-09-18T08:00:00.000Z"];
-    const result = renderAccountResetCredits(
+    const readOnly = renderAccountResetCredits(
       document,
       { ...credits, resetCredits: { availableCount: 2, nextExpiresAt: expiresAt[0], expiresAt } },
       messages,
     );
-    if (!result) throw new Error("Expected reset details");
-    expect(elements(result.details).filter((el) => el.tagName === "li")).toHaveLength(2);
-    expect(text(result.details)).toContain("第 1 张");
-    expect(text(result.details)).toContain("第 2 张");
-    expect(elements(result.details).some((el) => el.tagName === "button")).toBe(false);
+    if (!readOnly) throw new Error("Expected reset details");
+    expect(elements(readOnly.details).filter((el) => el.tagName === "li")).toHaveLength(2);
+    expect(text(readOnly.details)).toContain("第 1 张");
+    expect(text(readOnly.details)).toContain("第 2 张");
+    expect(elements(readOnly.details).some((el) => el.tagName === "button")).toBe(false);
+
+    const onUseResetCredit = vi.fn();
+    const actionable = renderAccountResetCredits(
+      document,
+      { ...credits, resetCredits: { availableCount: 2, nextExpiresAt: expiresAt[0], expiresAt } },
+      messages,
+      { onUseResetCredit },
+    );
+    if (!actionable) throw new Error("Expected actionable reset details");
+    const button = elements(actionable.details).find((el) => el.tagName === "button");
+    expect(button?.textContent).toBe(messages.accountResetCreditsUse);
+    button?.listeners.get("click")?.();
+    expect(onUseResetCredit).toHaveBeenCalledOnce();
   });
 });

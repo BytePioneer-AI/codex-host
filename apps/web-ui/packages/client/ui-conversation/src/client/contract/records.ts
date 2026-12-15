@@ -3,6 +3,7 @@
 // live readers rather than time-point views.
 
 import type { CommandId } from "@deepseek-ai/dsh-commands/brand";
+import type { CommandCompactionResult, CommandSource } from "@deepseek-ai/dsh-commands/types";
 import type { MessageId } from "@deepseek-ai/dsh-llm/brand";
 import type { ContentBlock } from "@deepseek-ai/dsh-llm/types";
 import type { ImageAttachmentRef } from "@deepseek-ai/dsh-attachment";
@@ -233,8 +234,7 @@ export interface CommandNode {
   time: number;
   /** Pairing id minted by the host executor. */
   commandId: CommandId;
-  hermesCompression?: true;
-  requestId?: string;
+  source?: CommandSource;
   /** Command name (run payload's structured field); null when the run fell outside the window. */
   name: string | null;
   /**
@@ -246,10 +246,7 @@ export interface CommandNode {
   outcome: {
     kind: "success" | "error";
     text?: string;
-    hermesCompression?: {
-      status: "committed" | "noop" | "failed" | "unconfirmed";
-      durationMs?: number;
-    };
+    compactionResult?: CommandCompactionResult;
     /** Earlier authoritative domain event for a richer client-computed presentation. */
     sourceEventSeq?: number;
   } | null;

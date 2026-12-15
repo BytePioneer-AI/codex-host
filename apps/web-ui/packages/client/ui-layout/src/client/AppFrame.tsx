@@ -15,7 +15,7 @@
  * shares — zero cordis or framework imports, zero self-made hooks.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import {
   dismissBackLayer,
   focusWithoutRing,
@@ -24,6 +24,8 @@ import {
   useModalLayer,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
+  HostObservable,
+  InjectFace,
   PropsLocale,
   PropsRenderSlots,
   PropsRuntime,
@@ -40,15 +42,32 @@ import {
   SIDEBAR_AUTO_COLLAPSE,
   SIDEBAR_COLLAPSED,
   SIDEBAR_DEFAULT,
+  SIDEBAR_MAX,
+  SIDEBAR_MIN,
 } from "./columns.ts";
 import { DocumentTitle } from "./DocumentTitle.tsx";
 import type { RightbarOwnerProps } from "./index.ts";
 import { bindPhoneRightbarMotion } from "./phone-rightbar-motion.ts";
+import {
+  createSidebarPeekMachine,
+  isSidebarPeekDragStart,
+  resolveSidebarPeekDragEnd,
+  type SidebarPeekMachine,
+} from "./sidebar-peek.ts";
 import { usePhoneDrawerMotion } from "./use-phone-drawer-motion.ts";
 import { useMobileWebBack } from "./use-mobile-web-back.ts";
 import type { MainPanelId } from "./service.ts";
 import type { createLayoutStore } from "./stores.ts";
 import css from "./AppFrame.module.css";
+
+interface AppFrameInjected {
+  mobileWebBack: boolean;
+  dismissMainPanel: () => boolean;
+  subscribeSidebarPeekDismiss?: (listener: () => void) => () => void;
+  hooks: {
+    sidebarPeekEnabled: HostObservable<boolean>;
+  };
+}
 
 /** Full composed props: runtime share + child-slot render share + store share. */
 export type AppFrameProps = PropsRuntime<"root"> &
@@ -56,14 +75,30 @@ export type AppFrameProps = PropsRuntime<"root"> &
     "sidebar" | "main" | "rightbar" | "shell.bottom" | "shell.overlay" | "shell.leading"
   > &
   PropsStore<ReturnType<typeof createLayoutStore>> &
-  PropsLocale<"common"> & {
-    mobileWebBack: boolean;
-    dismissMainPanel: () => boolean;
-  };
+  InjectFace<AppFrameInjected> &
+  PropsLocale<"common">;
+
+const EDITABLE_SELECTOR = 'input, textarea, [contenteditable="true"], [contenteditable=""]';
+
+function isEditableElement(target: EventTarget | null): target is HTMLElement {
+  return target instanceof HTMLElement && target.matches(EDITABLE_SELECTOR);
+}
+
+function hasOpenOverlayMenu(): boolean {
+  return document.querySelector('[role="menu"]') !== null;
+}
+
+function hasOpenOverlayDialog(): boolean {
+  return document.querySelector('[role="dialog"]') !== null;
+}
 
 /** Center column grid item (session-body building block). */
 function CenterColumn(props: { children?: ReactNode }) {
-  return <div className={css.centerCol}>{props.children}</div>;
+  return (
+    <div className={css.centerCol} data-layout-center-col>
+      {props.children}
+    </div>
+  );
 }
 
 /** Subscribe to the main key without subscribing the column frame to each panel id. */
@@ -80,9 +115,9 @@ function MainPanel({
  * occupant's panel is positioned against the column's right edge, which never
  * moves, so it can hang over the centre when there is no track.
  */
-function RightbarColumn(props: { children?: ReactNode }) {
+function RightbarColumn(props: { children?: ReactNode; style?: CSSProperties | undefined }) {
   return (
-    <div className={css.rightbarCol} data-rightbar-col>
+    <div className={css.rightbarCol} data-rightbar-col style={props.style}>
       {props.children}
     </div>
   );
@@ -175,14 +210,20 @@ export function AppFrame({
   useStore,
   useSessions,
   usePanelInfo,
+  useSidebarPeekEnabled,
   actions,
   renderSlot,
   t,
   mobileWebBack,
   dismissMainPanel,
+  subscribeSidebarPeekDismiss,
 }: AppFrameProps) {
   const layoutInfo = useStore((state) => state.layoutInfo);
+  const sidebarPeekPreference = useSidebarPeekEnabled((enabled) => enabled);
   const frameRef = useRef<HTMLDivElement | null>(null);
+  const sidebarColRef = useRef<HTMLDivElement | null>(null);
+  const sidebarSurfaceRef = useRef<HTMLDivElement | null>(null);
+  const leadingSeatRef = useRef<HTMLDivElement | null>(null);
   const viewport = layoutInfo.viewportWidth;
 
   // Track the frame's own box (not the window): rAF-throttled ResizeObserver.
@@ -224,6 +265,137 @@ export function AppFrame({
     [phone],
   );
   const sidebarCollapsed = narrow ? !layoutInfo.narrowExpanded : layoutInfo.sidebar === 0;
+  // Hover Peek is active only on desktop while the left sidebar is collapsed and user preference is on.
+  const peekEnabled = !phone && sidebarCollapsed && sidebarPeekPreference;
+  const [peekOpen, setPeekOpen] = useState(false);
+  const peekMachineRef = useRef<SidebarPeekMachine | null>(null);
+  if (peekMachineRef.current === null) {
+    peekMachineRef.current = createSidebarPeekMachine({
+      onChange: (snapshot) => {
+        setPeekOpen(snapshot.open);
+      },
+    });
+  }
+  const peekMachine = peekMachineRef.current;
+  useEffect(() => () => peekMachine.dispose(), [peekMachine]);
+  useEffect(() => {
+    peekMachine.setEnabled(peekEnabled);
+  }, [peekEnabled, peekMachine]);
+  useEffect(() => {
+    if (subscribeSidebarPeekDismiss === undefined) return;
+    return subscribeSidebarPeekDismiss(() => {
+      peekMachine.closeImmediate();
+    });
+  }, [peekMachine, subscribeSidebarPeekDismiss]);
+
+  const isPointerHoveringSidebar = useCallback((): boolean => {
+    const surface = sidebarSurfaceRef.current;
+    const col = sidebarColRef.current;
+    const leading = leadingSeatRef.current;
+    try {
+      return (
+        surface?.matches(":hover") === true ||
+        col?.matches(":hover") === true ||
+        leading?.matches(":hover") === true
+      );
+    } catch {
+      return false;
+    }
+  }, []);
+
+  // Interaction locks & Escape handling while the Hover Peek floating overlay is open.
+  useEffect(() => {
+    if (!peekOpen) return;
+    const syncOverlayLocks = (): void => {
+      const pointerInside = isPointerHoveringSidebar();
+      const menuOpen = hasOpenOverlayMenu();
+      const dialogOpen = hasOpenOverlayDialog();
+      const active = document.activeElement;
+      const focusedInsideSidebar =
+        isEditableElement(active) &&
+        (sidebarColRef.current?.contains(active) === true ||
+          active.closest('[role="dialog"]') !== null);
+      peekMachine.setLock("context-menu", menuOpen, { pointerInside });
+      peekMachine.setLock("focus-input", dialogOpen || focusedInsideSidebar, { pointerInside });
+    };
+    const onFocusChange = (): void => {
+      queueMicrotask(syncOverlayLocks);
+    };
+    // Bubble on `window` so React row `onDragStart` has already populated
+    // `THREAD_REFERENCE_MIME` in `dataTransfer`.
+    const onDragStart = (event: DragEvent): void => {
+      if (isSidebarPeekDragStart(event, sidebarColRef.current)) {
+        peekMachine.setLock("session-drag", true);
+      }
+    };
+    const onDragEnd = (event: DragEvent): void => {
+      if (!peekMachine.getSnapshot().locks.has("session-drag")) return;
+      const activeRects = [sidebarSurfaceRef.current, sidebarColRef.current, leadingSeatRef.current]
+        .filter((el): el is HTMLDivElement => el !== null)
+        .map((el) => el.getBoundingClientRect());
+      const outcome = resolveSidebarPeekDragEnd({
+        dropEffect: event.dataTransfer?.dropEffect,
+        clientX: event.clientX,
+        clientY: event.clientY,
+        activeRects,
+      });
+      if (outcome.action === "close-immediate") {
+        peekMachine.setLock("session-drag", false, { pointerInside: false });
+        peekMachine.closeImmediate();
+        return;
+      }
+      peekMachine.setLock("session-drag", false, { pointerInside: outcome.pointerInside });
+    };
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (hasOpenOverlayMenu() || hasOpenOverlayDialog()) return;
+      if (peekMachine.handleEscape()) {
+        event.preventDefault();
+      }
+    };
+    const observer = new MutationObserver(syncOverlayLocks);
+    observer.observe(document.body, { childList: true, subtree: true });
+    syncOverlayLocks();
+    document.addEventListener("focusin", onFocusChange);
+    document.addEventListener("focusout", onFocusChange);
+    window.addEventListener("dragstart", onDragStart);
+    window.addEventListener("dragend", onDragEnd);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener("focusin", onFocusChange);
+      document.removeEventListener("focusout", onFocusChange);
+      window.removeEventListener("dragstart", onDragStart);
+      window.removeEventListener("dragend", onDragEnd);
+      window.removeEventListener("keydown", onKeyDown);
+      peekMachine.setLock("session-drag", false);
+    };
+  }, [isPointerHoveringSidebar, peekMachine, peekOpen]);
+
+  const handlePeekTriggerEnter = useCallback(
+    (event: ReactPointerEvent<HTMLElement>) => {
+      if (event.pointerType === "touch" || !peekEnabled) return;
+      if (peekOpen) peekMachine.pointerEnterSurface();
+      else peekMachine.pointerEnterTrigger();
+    },
+    [peekEnabled, peekMachine, peekOpen],
+  );
+
+  const handlePeekTriggerLeave = useCallback(
+    (event: ReactPointerEvent<HTMLElement>) => {
+      if (event.pointerType === "touch") return;
+      const nextTarget = event.relatedTarget instanceof Node ? event.relatedTarget : null;
+      if (
+        nextTarget !== null &&
+        (sidebarColRef.current?.contains(nextTarget) ||
+          leadingSeatRef.current?.contains(nextTarget))
+      ) {
+        return;
+      }
+      peekMachine.pointerLeave();
+    },
+    [peekMachine],
+  );
   const drawerRef = useRef<HTMLDivElement>(null);
   const drawerBodyRef = useRef<HTMLDivElement>(null);
   const backdropRef = useRef<HTMLButtonElement>(null);
@@ -405,17 +577,32 @@ export function AppFrame({
       ? 0
       : clampWidth(rightbarPreference, RIGHTBAR_MIN, viewport * RIGHTBAR_MAX_RATIO);
   const drawerWidth = Math.min(320, Math.round(viewport * 0.86));
+  const lastExpandedSidebarWidth = useRef(SIDEBAR_DEFAULT);
+  if (!phone && !sidebarCollapsed && cols.sidebar >= SIDEBAR_MIN) {
+    lastExpandedSidebarWidth.current = cols.sidebar;
+  }
+  const peekWidth = clampWidth(
+    layoutInfo.sidebar > 0 ? layoutInfo.sidebar : lastExpandedSidebarWidth.current,
+    SIDEBAR_MIN,
+    SIDEBAR_MAX,
+  );
+  const desktopPeeking = !phone && sidebarCollapsed && peekOpen;
   const effectiveSidebarCollapsed = phone ? false : sidebarCollapsed;
-  const effectiveSidebarWidth = phone ? drawerWidth - 12 : cols.sidebar;
+  const effectiveSidebarWidth = phone
+    ? drawerWidth - 12
+    : desktopPeeking
+      ? peekWidth
+      : cols.sidebar;
   const sidebar = useMemo(
     () =>
       renderSlot("sidebar", {
         collapsed: effectiveSidebarCollapsed,
+        peeking: desktopPeeking,
         width: effectiveSidebarWidth,
       }),
-    [renderSlot, effectiveSidebarCollapsed, effectiveSidebarWidth],
+    [renderSlot, effectiveSidebarCollapsed, desktopPeeking, effectiveSidebarWidth],
   );
-  // Close the phone drawer once the user opens a session from it.
+  // Close the phone drawer or desktop Hover Peek once the user switches sessions.
   const currentSessionId = useSessions(
     (state) =>
       Object.values(state.byId).find((session) => (session.retainedBy.mainView ?? 0) > 0)?.id,
@@ -425,7 +612,14 @@ export function AppFrame({
     if (lastSessionId.current === currentSessionId) return;
     lastSessionId.current = currentSessionId;
     if (phone && !sidebarCollapsed) actions.toggleSidebar();
-  }, [actions, currentSessionId, phone, sidebarCollapsed]);
+    else if (desktopPeeking) peekMachine.closeImmediate();
+  }, [actions, currentSessionId, desktopPeeking, peekMachine, phone, sidebarCollapsed]);
+  const lastPanelId = useRef(activeMainPanelId);
+  useEffect(() => {
+    if (lastPanelId.current === activeMainPanelId) return;
+    lastPanelId.current = activeMainPanelId;
+    if (desktopPeeking) peekMachine.closeImmediate();
+  }, [activeMainPanelId, desktopPeeking, peekMachine]);
   const main = useMemo(
     () => <MainPanel usePanelInfo={usePanelInfo} renderSlot={renderSlot} />,
     [usePanelInfo, renderSlot],
@@ -444,18 +638,21 @@ export function AppFrame({
   const leadingMounted = phone || (darwin && sidebarHidden);
   const gridSidebar = phone ? 0 : cols.sidebar;
 
+  const windowsTitlebar = document.documentElement.hasAttribute("data-windows-titlebar");
+  const rightbarColumnStyle = windowsTitlebar
+    ? ({ "--dsh-windows-sidebar-width": `${cols.sidebar}px` } as CSSProperties)
+    : undefined;
+
   const frame = (
     <div
       ref={frameRef}
       className={css.frame}
       style={{
-        ...(document.documentElement.hasAttribute("data-windows-titlebar")
-          ? { "--dsh-windows-sidebar-width": `${cols.sidebar}px` }
-          : {}),
         gridTemplateColumns: `${gridSidebar}px minmax(${cols.rightbar === 0 || phone ? 0 : CENTER_MIN}px, 1fr) minmax(0px, ${phone ? 0 : rightbarMax}px)`,
       }}
       data-phone={phone || undefined}
       data-sidebar-collapsed={sidebarCollapsed || undefined}
+      data-sidebar-peeking={desktopPeeking || undefined}
       data-sidebar-hidden={sidebarHidden || undefined}
       data-sidebar-zero={(!phone && cols.sidebar === 0) || undefined}
       data-rightbar-collapsed={cols.rightbar === 0 || undefined}
@@ -507,11 +704,26 @@ export function AppFrame({
           </div>
         </>
       ) : (
-        <div className={css.sidebarCol}>{sidebar}</div>
+        <div
+          ref={sidebarColRef}
+          className={css.sidebarCol}
+          data-peeking={desktopPeeking || undefined}
+          onPointerEnter={handlePeekTriggerEnter}
+          onPointerLeave={handlePeekTriggerLeave}
+        >
+          <div
+            ref={sidebarSurfaceRef}
+            className={css.sidebarSurface}
+            data-peeking={desktopPeeking || undefined}
+            style={desktopPeeking ? { width: peekWidth } : undefined}
+          >
+            {sidebar}
+          </div>
+        </div>
       )}
       <>
         <CenterColumn>{main}</CenterColumn>
-        <RightbarColumn>
+        <RightbarColumn style={rightbarColumnStyle}>
           {renderSlot("rightbar", {
             width: normal.rightbar,
             viewportWidth: viewport,
@@ -528,7 +740,13 @@ export function AppFrame({
         {overlays}
       </div>
       {leadingMounted && (
-        <div className={css.leadingSeat} data-shell-leading>
+        <div
+          ref={leadingSeatRef}
+          className={css.leadingSeat}
+          data-shell-leading
+          onPointerEnter={handlePeekTriggerEnter}
+          onPointerLeave={handlePeekTriggerLeave}
+        >
           {leading}
         </div>
       )}

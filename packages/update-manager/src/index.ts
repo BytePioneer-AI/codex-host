@@ -1,10 +1,49 @@
 export { readRuntimeMetadata } from "./runtime-metadata.js";
-export type {
-  ArtifactDownloadProgress,
-  ArtifactDownloader,
-  ArtifactDownloadResult,
-  ArtifactSource,
+export {
+  artifactCandidateUrls,
+  downloadArtifact,
+  type ArtifactDownloadProgress,
+  type ArtifactDownloader,
+  type ArtifactDownloadResult,
+  type ArtifactSource,
+  type DownloadArtifactOptions,
 } from "./artifact.js";
+export {
+  DOWNLOAD_PING_PLATFORMS,
+  buildReleaseDownloadPingPayload,
+  inferReleaseDownloadSource,
+  reportReleaseDownload,
+  resolveDownloadPingUrl,
+  type DownloadPingPlatform,
+  type ReleaseDownloadPingPayload,
+  type ReleaseDownloadReporter,
+  type ReleaseDownloadSource,
+  type ReportReleaseDownloadOptions,
+} from "./download-telemetry.js";
+export {
+  fetchWithAllowedRedirects,
+  inferRedirectPolicy,
+  isAllowedCnbHost,
+  isAllowedGitHubHost,
+  validateAllowedHttpsUrl,
+  type RedirectHostPolicy,
+  type SafeRedirectFetchOptions,
+  type SafeRedirectFetchResult,
+} from "./safe-fetch.js";
+export {
+  attachMirrorDownloadCandidates,
+  fetchLatestCnbRelease,
+  fetchLatestRelease,
+  parseCnbReleaseManifest,
+  raceReleaseDiscovery,
+  raceReleaseDiscoveryDetailed,
+  type CnbMirrorOptions,
+  type CnbReleaseFetchOptions,
+  type CnbReleaseParseOptions,
+  type LatestReleaseFetchOptions,
+  type RaceReleaseDiscoveryOptions,
+  type RaceReleaseDiscoveryResult,
+} from "./cnb-release.js";
 export {
   UPDATE_RUNTIME_ENV,
   defaultUpdateStateDirectory,
@@ -17,12 +56,19 @@ export {
   type ResolveNpmRuntimePathsOptions,
 } from "./distribution.js";
 export {
+  CODEXHOST_CNB_LATEST_MANIFEST_URL,
   CODEXHOST_LATEST_RELEASE_URL,
+  OFFICIAL_CNB_REPO,
+  OFFICIAL_GITHUB_REPO,
+  cnbAssetDownloadUrl,
+  cnbLatestManifestUrl,
   compareSemanticVersions,
   expectedInstallerAssetName,
   fetchGitHubReleaseAnnouncement,
   fetchLatestGitHubRelease,
   fetchLatestGitHubReleaseConditional,
+  githubAssetDownloadUrl,
+  githubReleaseNotesUrl,
   parseLatestGitHubRelease,
   selectInstallerReleaseArtifact,
   type CodexhostLatestRelease,

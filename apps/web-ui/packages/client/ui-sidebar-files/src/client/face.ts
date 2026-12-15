@@ -24,6 +24,7 @@ import type { TabId } from "@deepseek-ai/dsh-client-ui-dockkit";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { DirLevel, createFilesStore } from "./store.ts";
 import type { WorkspaceFileWatchFrame } from "@deepseek-ai/dsh-api-workspace-files/types";
+import type { FileReferenceCandidate } from "@deepseek-ai/dsh-file-reference/types";
 import { RemoteError } from "@deepseek-ai/dsh-typert-protocol";
 import { DirectoryNode } from "./directory-node.ts";
 
@@ -157,17 +158,31 @@ export interface FilesInjected {
     expanded: readonly string[],
     signal: AbortSignal,
   ) => void;
+  /** Optional bounded fuzzy path search over the workspace root. */
+  readonly searchPaths?: (
+    query: string,
+    signal: AbortSignal,
+  ) => Promise<RemoteResult<readonly FileReferenceCandidate[]>>;
 }
+
+/** Optional workspace path search callback bound to a Client Remote. */
+export type SearchWorkspacePaths = (
+  sessionId: SessionId,
+  query: string,
+  signal: AbortSignal,
+) => Promise<RemoteResult<readonly FileReferenceCandidate[]>>;
 
 /**
  * Bind the tree's face to one directory listing.
  * @param list - the bound `workspaceFiles.list` call.
  * @param watch - target-scoped directory observation.
+ * @param searchPaths - optional bounded workspace path search.
  * @returns the Slot `inject` factory: session and bound actions in, face out.
  */
 export function filesFace(
   list: ListWorkspaceDirectory,
   watch: WatchWorkspaceDirectory,
+  searchPaths?: SearchWorkspacePaths,
 ): (
   sessionId: SessionId,
   actions: BoundActions<ReturnType<typeof createFilesStore>>,
@@ -267,6 +282,11 @@ export function filesFace(
         else parent?.expand(path, next);
         actions.toggled(tabId, path);
       },
+      ...(searchPaths === undefined
+        ? {}
+        : {
+            searchPaths: (query, signal) => searchPaths(sessionId, query, signal),
+          }),
     };
   };
 }

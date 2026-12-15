@@ -145,6 +145,7 @@ export async function fetchDevinAccount(
 
 export interface DevinAccountQuotaOptions {
   environment: NodeJS.ProcessEnv;
+  resolveEnvironment?: () => Promise<NodeJS.ProcessEnv>;
   readCredentials?: (environment: NodeJS.ProcessEnv) => Promise<DevinCredentials | undefined>;
   fetch?: typeof fetch;
   now?: () => number;
@@ -164,9 +165,18 @@ export class DevinAccountQuota {
   #keyFingerprint: string | undefined;
   #fetchedAt = Number.NEGATIVE_INFINITY;
   #refresh: Promise<AccountCreditsSnapshot | null> | undefined;
+  #generation = 0;
 
   constructor(options: DevinAccountQuotaOptions) {
     this.#options = options;
+  }
+
+  invalidate(): void {
+    this.#generation += 1;
+    this.#credits = null;
+    this.#keyFingerprint = undefined;
+    this.#fetchedAt = Number.NEGATIVE_INFINITY;
+    this.#refresh = undefined;
   }
 
   credits(): AccountCreditsSnapshot | null {
@@ -182,22 +192,28 @@ export class DevinAccountQuota {
   }
 
   refresh(): Promise<AccountCreditsSnapshot | null> {
+    const generation = this.#generation;
     this.#refresh ??= this.#load(false)
       .then(() => this.#credits)
       .catch(() => this.#credits)
       .finally(() => {
-        this.#refresh = undefined;
+        if (this.#generation === generation) {
+          this.#refresh = undefined;
+        }
       });
     return this.#refresh;
   }
 
   close(): void {
+    this.#generation += 1;
     this.#abort.abort();
     this.#credits = null;
   }
 
   async #storedLogin(): Promise<DevinCredentials | undefined> {
-    const { environment } = this.#options;
+    const environment = this.#options.resolveEnvironment
+      ? await this.#options.resolveEnvironment()
+      : this.#options.environment;
     if (environment.WINDSURF_API_KEY?.trim()) return undefined;
     const credentials = await (this.#options.readCredentials ?? devinCredentials)(environment);
     return credentials?.source === "file" ? credentials : undefined;
@@ -205,7 +221,9 @@ export class DevinAccountQuota {
 
   async #load(force: boolean): Promise<HarnessAccountSnapshot | null> {
     if (this.#abort.signal.aborted) return null;
+    const generation = this.#generation;
     const credentials = await this.#storedLogin();
+    if (this.#abort.signal.aborted || generation !== this.#generation) return null;
     const fingerprint = credentials
       ? createHash("sha256")
           .update(`${credentials.apiServerUrl ?? ""}\n${credentials.apiKey}`)
@@ -226,7 +244,13 @@ export class DevinAccountQuota {
       ...(this.#options.fetch ? { fetch: this.#options.fetch } : {}),
     });
     // A slower response for a key that has since changed must not overwrite the new account.
-    if (this.#abort.signal.aborted || fingerprint !== this.#keyFingerprint) return null;
+    if (
+      this.#abort.signal.aborted ||
+      generation !== this.#generation ||
+      fingerprint !== this.#keyFingerprint
+    ) {
+      return null;
+    }
     this.#credits = account?.credits ?? null;
     return account;
   }

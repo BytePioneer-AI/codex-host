@@ -697,6 +697,27 @@ function renderListItem(
   );
 }
 
+function WideTableScroll({
+  className,
+  children,
+}: {
+  readonly className: string;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { registerWideTable } = useMarkdownDelegate();
+  const ref = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (element === null || registerWideTable === undefined) return;
+    return registerWideTable(element);
+  }, [registerWideTable]);
+  return (
+    <div ref={ref} className={className} tabIndex={0}>
+      {children}
+    </div>
+  );
+}
+
 function renderTable(node: Md.Table, key: Key, context: MarkdownRenderContext): ReactNode {
   const align = node.align ?? null;
   const [headRow, ...bodyRows] = node.children;
@@ -707,24 +728,30 @@ function renderTable(node: Md.Table, key: Key, context: MarkdownRenderContext): 
   // column. Narrower tables — and any table inside a blockquote — fill the
   // column and wrap instead (deepsuite chat TableWrapper parity).
   const wide = columns >= 4 && context.inBlockquote !== true;
-  return (
+  const table = (
+    <table>
+      {headRow !== undefined && <thead>{renderTableRow(headRow, "th", align, 0, context)}</thead>}
+      {bodyRows.length > 0 && (
+        <tbody>
+          {bodyRows.map((row, index) => renderTableRow(row, "td", align, index + 1, context))}
+        </tbody>
+      )}
+    </table>
+  );
+  if (wide) {
     // Wide tables rest with overflow-x hidden (the hover-revealed bar in
     // MarkdownText.module.css), which drops Chromium's implicit scroller
     // focusability — the explicit tabindex keeps them keyboard-reachable,
     // and :focus-visible restores scrolling.
-    <div
-      key={key}
-      className={clsx(css.tableScroll, wide ? "md-table-wide" : css.tableFill)}
-      tabIndex={wide ? 0 : undefined}
-    >
-      <table>
-        {headRow !== undefined && <thead>{renderTableRow(headRow, "th", align, 0, context)}</thead>}
-        {bodyRows.length > 0 && (
-          <tbody>
-            {bodyRows.map((row, index) => renderTableRow(row, "td", align, index + 1, context))}
-          </tbody>
-        )}
-      </table>
+    return (
+      <WideTableScroll key={key} className={clsx(css.tableScroll, "md-table-wide")}>
+        {table}
+      </WideTableScroll>
+    );
+  }
+  return (
+    <div key={key} className={clsx(css.tableScroll, css.tableFill)}>
+      {table}
     </div>
   );
 }
@@ -849,7 +876,7 @@ function MarkdownFileLink({
   children,
 }: {
   readonly href: string;
-  readonly file: { path: string; line?: number };
+  readonly file: { path: string; line?: number; endLine?: number };
   readonly glyph: boolean;
   readonly children: ReactNode[];
 }): ReactNode {
@@ -870,6 +897,11 @@ function MarkdownFileLink({
       tabIndex={0}
       className={clsx(css.fileMention, css.fileLink)}
       title={src === undefined ? file.path : undefined}
+      data-file-path={src === undefined ? file.path : undefined}
+      data-file-line={src === undefined && file.line !== undefined ? String(file.line) : undefined}
+      data-file-end-line={
+        src === undefined && file.endLine !== undefined ? String(file.endLine) : undefined
+      }
       {...linkContextMenuProps(onLinkContextMenu, { kind: "file", href, ...file })}
       onClick={(event) => {
         if (event.currentTarget.ownerDocument.getSelection()?.isCollapsed === false) return;

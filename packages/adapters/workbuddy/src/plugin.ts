@@ -20,6 +20,7 @@ export function createHarnessAdapter(
     return new BrokeredHarnessAdapter({
       sessionImport: true,
       accountCredits: false,
+      auth: true,
       harnessId,
       availabilityTimeoutMs: CODEBUDDY_AVAILABILITY_TIMEOUT_MS,
       commandCatalog: WORKBUDDY_COMMAND_CATALOG,
@@ -45,7 +46,12 @@ export function createHarnessAdapter(
       ? context.platform
       : undefined;
   return Object.assign(
-    new WorkBuddyAdapter({ distribution, environment, ...(platform ? { platform } : {}) }),
+    new WorkBuddyAdapter({
+      distribution,
+      environment,
+      managedRemoteHost: context.managedRemoteHost,
+      ...(platform ? { platform } : {}),
+    }),
     {
       installation: createWorkBuddyInstallation(environment, {
         distribution,

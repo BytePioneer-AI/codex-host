@@ -103,6 +103,7 @@ export class PeerThreadSource {
   private skillsListUnavailable = false;
   private threadCommandsUnavailable = false;
   private harnessCommandsUnavailable = false;
+  private externalHarnessCommandsUnavailable = false;
   private pinsUnavailable = false;
   private treeUnavailable = false;
   private treeEpoch: string | undefined;
@@ -200,6 +201,7 @@ export class PeerThreadSource {
         this.skillsListUnavailable = false;
         this.threadCommandsUnavailable = false;
         this.harnessCommandsUnavailable = false;
+        this.externalHarnessCommandsUnavailable = false;
         this.pinsUnavailable = false;
         if (this.treeEpoch !== undefined && this.treeEpoch !== event.cursor.epoch) {
           this.invalidateTree(event.cursor.epoch, true);
@@ -792,7 +794,10 @@ export class PeerThreadSource {
   }
 
   async inspectHarnessCommands(harnessId: string, cwd?: string): Promise<HarnessCommandCatalog> {
-    if (this.harnessCommandsUnavailable) {
+    if (
+      this.harnessCommandsUnavailable ||
+      (harnessId !== "codex" && this.externalHarnessCommandsUnavailable)
+    ) {
       return { commands: [] };
     }
     try {
@@ -805,6 +810,10 @@ export class PeerThreadSource {
     } catch (error) {
       if (isMethodUnavailableError(error)) {
         this.harnessCommandsUnavailable = true;
+        return { commands: [] };
+      }
+      if (harnessId !== "codex" && isLegacyCodexOnlyDraftCommandsError(error)) {
+        this.externalHarnessCommandsUnavailable = true;
         return { commands: [] };
       }
       throw error;
@@ -938,4 +947,14 @@ export async function resolvePeerHarnessIcon(
     const cachedAsset = source.catalog.cachedIcon(target);
     return cachedAsset ? { ...cachedAsset, stale: true } : undefined;
   }
+}
+
+/** Older peer Hosts rejected non-Codex `codexhost/harness/commands/inspect` with -32602. */
+function isLegacyCodexOnlyDraftCommandsError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : "";
+  if (!message.includes('requires harnessId "codex"')) return false;
+  if (error instanceof RpcError) {
+    return (error.details as { hostCode?: unknown }).hostCode === -32602;
+  }
+  return typeof error === "object" && error !== null && "code" in error && error.code === -32602;
 }

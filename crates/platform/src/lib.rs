@@ -165,7 +165,7 @@ pub use proxy_environment::proxy_environment;
 #[cfg(target_os = "macos")]
 pub use system_proxy::{SystemProxySettings, system_proxy_settings};
 #[cfg(target_os = "windows")]
-pub use windows_desktop::resume_packaged_application;
+pub use windows_desktop::{resume_packaged_application, taskbar_shortcut::WindowsTaskbarShortcut};
 #[cfg(target_os = "windows")]
 pub use windows_installer::shutdown_processes_for_executables;
 #[cfg(all(target_os = "windows", feature = "windows-task-dialog"))]

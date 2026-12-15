@@ -3,7 +3,6 @@ import type { PropsRenderSlots } from "@deepseek-ai/dsh-client-ui-slots";
 import type { ChatNodeViewProps, CommandRowOwnerProps } from "../contract/slots.ts";
 import { CompactionCommandCard } from "./CompactionCommandCard.tsx";
 import { GenericCommandCard } from "./GenericCommandCard.tsx";
-import { HermesCompressionBubbles } from "./HermesCompressionBubbles.tsx";
 import css from "./ChatView.module.css";
 
 type CommandNodeViewProps = ChatNodeViewProps<"command"> &
@@ -17,7 +16,6 @@ export const CommandNodeView = memo(function CommandNodeView({
 }: CommandNodeViewProps) {
   const command = node.data;
   const owner = useMemo<CommandRowOwnerProps>(() => ({ node: command }), [command]);
-  if (command.hermesCompression === true) return <HermesCompressionBubbles node={command} t={t} />;
   return (
     <div className={css.callRow}>
       {renderSlot("conversation.chat.commandview", owner, {

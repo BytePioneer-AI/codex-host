@@ -4,23 +4,17 @@ import type { ChTurn } from "./ch-thread-view.ts";
 import type { SessionLog } from "./session-log.ts";
 
 export class ChCommandPresentation {
-  private current: { id: string; done: boolean; hermesCompression: boolean } | undefined;
+  private current:
+    { id: string; done: boolean; compaction: boolean; sawCompactionItem: boolean } | undefined;
   private compacting: boolean | undefined;
 
-  constructor(
-    private readonly log: SessionLog,
-    private readonly harnessId: string,
-  ) {}
+  constructor(private readonly log: SessionLog) {}
 
   update(
-    command: ClientThreadSnapshot["command"],
+    snapshot: Pick<ClientThreadSnapshot, "command"> | undefined,
     turns: readonly ChTurn[],
-    hasSnapshot = false,
   ): void {
-    const hermesCompression =
-      this.harnessId === "hermes" &&
-      command?.name === "compress" &&
-      command.presentation === "hermesCompression";
+    const command = snapshot?.command;
     const commandRunning = command?.turn.status === "inProgress";
     const compactingTurns = command ? [...turns, command.turn] : turns;
     const compacting =
@@ -38,15 +32,26 @@ export class ChCommandPresentation {
       this.log.setProjection("compacting", compacting);
       this.compacting = compacting;
     }
-    if (!command) {
-      if (hasSnapshot && this.current?.hermesCompression && !this.current.done) {
-        this.finishMissing();
-      }
-      return;
+    // Legacy reads have no command snapshot and cannot prove a command disappeared.
+    if (
+      snapshot &&
+      this.current &&
+      !this.current.done &&
+      this.current.id !== command?.turn.id &&
+      (command || this.current.compaction)
+    ) {
+      this.log.append("command/done", {
+        commandId: this.current.id,
+        kind: "error",
+        ...(this.current.compaction && (!command || this.current.sawCompactionItem)
+          ? { compactionResult: "unconfirmed" }
+          : { text: "The Host no longer reports the outcome of this command." }),
+      });
+      this.current.done = true;
     }
+    if (!command) return;
     const { turn, name } = command;
     if (this.current?.id !== turn.id) {
-      this.finishMissing();
       // Retained results must not become new journal events after later conversation.
       // Commands already displayed in this view must still receive their settlement.
       if (!commandRunning && command.subsequentTurnId !== undefined) return;
@@ -55,63 +60,41 @@ export class ChCommandPresentation {
         name,
         source: {
           kind: "user",
-          ...(hermesCompression && command.clientUserMessageId !== undefined
-            ? { rpcId: command.clientUserMessageId }
-            : {}),
+          ...(command.clientUserMessageId ? { rpcId: command.clientUserMessageId } : {}),
         },
-        ...(hermesCompression ? { hermesCompression: true } : {}),
       });
-      this.current = { id: turn.id, done: false, hermesCompression };
+      this.current = {
+        id: turn.id,
+        done: false,
+        compaction: name === "compact" || name === "compress",
+        sawCompactionItem: false,
+      };
     }
-    if (commandRunning || this.current.done) return;
+    if (this.current.done) return;
+    if (commandRunning) {
+      this.current.sawCompactionItem ||=
+        this.current.compaction && turn.items.some((item) => item.type === "contextCompaction");
+      return;
+    }
     const success = turn.status === "completed";
-    const message = () =>
-      turn.items
-        .filter((item) => item.type === "agentMessage" && typeof item.text === "string")
-        .map((item) => item.text)
-        .join("\n") || undefined;
-    const text = hermesCompression
-      ? message()?.trim() || turn.error?.message?.trim() || undefined
-      : success
-        ? message()
+    const result = turn.items.find((item) => item.type === "contextCompaction")?.compactionResult;
+    const compactionResult =
+      result === "committed" || result === "noop" || result === "failed" || result === "unconfirmed"
+        ? result
+        : undefined;
+    const text =
+      success || compactionResult
+        ? turn.items
+            .filter((item) => item.type === "agentMessage" && typeof item.text === "string")
+            .map((item) => item.text)
+            .join("\n") || (compactionResult ? turn.error?.message : undefined)
         : (turn.error?.message ??
           (turn.status === "interrupted" ? "Command cancelled." : "Command failed."));
-    const nativeStatus = turn.items.find(
-      (item) => item.type === "contextCompaction",
-    )?.hermesCompression;
-    const status =
-      nativeStatus === "committed" || nativeStatus === "noop" || nativeStatus === "failed"
-        ? nativeStatus
-        : "unconfirmed";
-    const durationMs = turn.durationMs;
     this.log.append("command/done", {
       commandId: turn.id,
       kind: success ? "success" : "error",
-      ...(hermesCompression
-        ? {
-            hermesCompression: {
-              status,
-              ...(typeof durationMs === "number" &&
-              Number.isSafeInteger(durationMs) &&
-              durationMs >= 0
-                ? { durationMs }
-                : {}),
-            },
-          }
-        : {}),
+      ...(compactionResult ? { compactionResult } : {}),
       ...(text === undefined ? {} : { text }),
-    });
-    this.current.done = true;
-  }
-
-  private finishMissing(): void {
-    if (!this.current || this.current.done) return;
-    this.log.append("command/done", {
-      commandId: this.current.id,
-      kind: "error",
-      ...(this.current.hermesCompression
-        ? { hermesCompression: { status: "unconfirmed" } }
-        : { text: "The Host no longer reports the outcome of this command." }),
     });
     this.current.done = true;
   }

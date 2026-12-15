@@ -480,6 +480,9 @@
   display: flex;
   flex: 1 1 auto;
   min-height: 0;
+  /* Fullscreen `.panel` consumes `--dsh-windows-sidebar-width`; stop it from
+     propagating into docked pane bodies while dragging the left sidebar. */
+  --dsh-windows-sidebar-width: initial;
 }
 
 @media (pointer: coarse) {

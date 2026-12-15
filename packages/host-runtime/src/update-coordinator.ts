@@ -21,9 +21,11 @@ import {
   createNpmReleaseAvailability,
   discoverActiveUpdateStatus,
   discoverRecentCompletedUpdateStatus,
+  fetchLatestCnbRelease,
   fetchLatestGitHubRelease,
   fetchLatestGitHubReleaseWithGitHubCli,
   fetchLatestNpmRelease,
+  fetchLatestRelease,
   isUpdateOperationActive,
   readRuntimeMetadata,
   readStagedUpdate,
@@ -115,7 +117,12 @@ export function createHostUpdateCoordinator(
   options: CreateHostUpdateCoordinatorOptions,
 ): HostUpdateCoordinator {
   const platform = options.platform ?? process.platform;
-  const manager = options.manager ?? createBackgroundUpdateManager({ platform });
+  const manager =
+    options.manager ??
+    createBackgroundUpdateManager({
+      platform,
+      ...(options.environment ? { environment: options.environment } : {}),
+    });
   const npmRelease = options.npmRelease ?? createNpmReleaseAvailability();
   const backgroundConfig = {
     enabled: options.background?.enabled ?? false,
@@ -140,32 +147,42 @@ export function createHostUpdateCoordinator(
   let lastEtag: string | null = null;
   let lastEtagRelease: CodexhostLatestRelease | null = null;
 
-  const fetchLatest: (signal?: AbortSignal) => Promise<CodexhostLatestRelease> =
-    options.fetchLatest ??
-    (async (signal?: AbortSignal) => {
-      const timeoutSignal = AbortSignal.timeout(15_000);
-      const requestSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
-      const authenticated = await fetchLatestGitHubReleaseWithGitHubCli({
-        ...(options.environment ? { environment: options.environment } : {}),
-        platform,
-        signal: requestSignal,
-      });
-      if (authenticated) return authenticated;
-      const fetched = await fetchLatestGitHubRelease({
-        signal: requestSignal,
-        ...(lastEtag && lastEtagRelease ? { etag: lastEtag, cachedRelease: lastEtagRelease } : {}),
-        onEtag: (etag) => {
-          lastEtag = etag;
-        },
-      });
-      lastEtagRelease = fetched;
-      return fetched;
+  const fetchLatest = async (
+    currentVersion?: string,
+    signal?: AbortSignal,
+  ): Promise<CodexhostLatestRelease> => {
+    if (options.fetchLatest) return options.fetchLatest(signal);
+    return fetchLatestRelease({
+      timeoutMs: 15_000,
+      ...(signal ? { signal } : {}),
+      ...(currentVersion ? { currentVersion } : {}),
+      fetchGitHub: async (githubSignal) => {
+        const authenticated = await fetchLatestGitHubReleaseWithGitHubCli({
+          ...(options.environment ? { environment: options.environment } : {}),
+          platform,
+          signal: githubSignal,
+        });
+        if (authenticated) return authenticated;
+        const fetched = await fetchLatestGitHubRelease({
+          signal: githubSignal,
+          ...(lastEtag && lastEtagRelease
+            ? { etag: lastEtag, cachedRelease: lastEtagRelease }
+            : {}),
+          onEtag: (etag) => {
+            lastEtag = etag;
+          },
+        });
+        lastEtagRelease = fetched;
+        return fetched;
+      },
+      fetchCnb: (cnbSignal) => fetchLatestCnbRelease({ signal: cnbSignal }),
     });
+  };
 
   /**
-   * The stable version the npm registry advertises, when GitHub Release version
-   * discovery is unavailable (e.g. anonymous API rate limiting). Only npm
-   * installations can proceed without the Release; native ones still need it.
+   * The stable version the npm registry advertises, when both formal release
+   * discovery sources (GitHub and CNB) are unavailable. Only npm installations
+   * can proceed without a formal Release; native ones still need it.
    */
   const npmFallbackRelease = async (
     context: InstalledUpdateContext,
@@ -180,6 +197,15 @@ export function createHostUpdateCoordinator(
     return fallback;
   };
 
+  const resolveReleaseForContext = (
+    context: InstalledUpdateContext,
+    baselineVersion: string,
+    signal?: AbortSignal,
+  ): Promise<CodexhostLatestRelease> =>
+    fetchLatest(baselineVersion, signal).catch((error) =>
+      npmFallbackRelease(context, error, signal),
+    );
+
   let candidate: CodexhostLatestRelease | null = null;
   let currentStatusPath: string | null = null;
 
@@ -191,6 +217,11 @@ export function createHostUpdateCoordinator(
   let retryState: { version: string; failures: number } | null = null;
   let activeStaging: { version: string; promise: Promise<void> } | null = null;
   let activeBackgroundCycle: Promise<void> | null = null;
+  let activeCheck: {
+    promise: Promise<UpdateCheckResult>;
+    controller: AbortController;
+    waiters: number;
+  } | null = null;
   const currentActiveStaging = (): { version: string; promise: Promise<void> } | null =>
     activeStaging;
 
@@ -404,6 +435,9 @@ export function createHostUpdateCoordinator(
             target: context.metadata.target,
             assetName: selected.name,
             source: selected.source,
+            ...(context.common.dataDirectory
+              ? { dataDirectory: context.common.dataDirectory }
+              : {}),
             onProgress: (progress) => {
               if (disposed) return;
               if (progress.totalBytes !== undefined && progress.totalBytes > 0) {
@@ -462,8 +496,10 @@ export function createHostUpdateCoordinator(
         if (await isUpdateOperationActive(context.common.stateDirectory)) {
           return;
         }
-        const release = await fetchLatest(backgroundAbort.signal).catch((error) =>
-          npmFallbackRelease(context, error, backgroundAbort.signal),
+        const release = await resolveReleaseForContext(
+          context,
+          context.metadata.version,
+          backgroundAbort.signal,
         );
         if (disposed) return;
         candidate = release;
@@ -544,8 +580,49 @@ export function createHostUpdateCoordinator(
     return {};
   }
 
-  return Object.freeze({
+  async function awaitCheckFlight(
+    flight: NonNullable<typeof activeCheck>,
+    signal?: AbortSignal,
+  ): Promise<UpdateCheckResult> {
+    flight.waiters += 1;
+    let released = false;
+    const release = (aborted: boolean): void => {
+      if (released) return;
+      released = true;
+      flight.waiters -= 1;
+      if (aborted && flight.waiters === 0) {
+        flight.controller.abort(signal?.reason);
+      }
+    };
+    const onAbort = (): void => release(true);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      return await flight.promise;
+    } finally {
+      signal?.removeEventListener("abort", onAbort);
+      release(false);
+    }
+  }
+
+  const coordinator: HostUpdateCoordinator = Object.freeze({
     async check(signal?: AbortSignal): Promise<UpdateCheckResult> {
+      if (!signal?.aborted && !(activeCheck !== null && activeCheck.controller.signal === signal)) {
+        let flight = activeCheck;
+        if (!flight) {
+          const controller = new AbortController();
+          const entry = {
+            controller,
+            waiters: 0,
+            promise: undefined as unknown as Promise<UpdateCheckResult>,
+          };
+          activeCheck = entry;
+          entry.promise = coordinator.check(controller.signal).finally(() => {
+            if (activeCheck === entry) activeCheck = null;
+          });
+          flight = entry;
+        }
+        return awaitCheckFlight(flight, signal);
+      }
       const taskCount = currentRunningTaskCount();
       const activeTasksField =
         taskCount !== undefined && taskCount > 0 ? { runningTaskCount: taskCount } : {};
@@ -577,9 +654,7 @@ export function createHostUpdateCoordinator(
       }
       const status = await latestStatus(context);
       try {
-        const release = await fetchLatest(signal).catch((error) =>
-          npmFallbackRelease(context, error, signal),
-        );
+        const release = await resolveReleaseForContext(context, context.metadata.version, signal);
         candidate = release;
         const updateAvailable =
           compareSemanticVersions(context.metadata.version, release.version) < 0;
@@ -656,7 +731,10 @@ export function createHostUpdateCoordinator(
       });
 
       try {
-        const release = await fetchLatest().catch((error) => npmFallbackRelease(context, error));
+        const release = await resolveReleaseForContext(
+          context,
+          candidate?.version ?? context.metadata.version,
+        );
         if (
           compareSemanticVersions(context.metadata.version, release.version) >= 0 ||
           (candidate && candidate.version !== release.version)
@@ -799,4 +877,5 @@ export function createHostUpdateCoordinator(
       backgroundAbort.abort();
     },
   });
+  return coordinator;
 }

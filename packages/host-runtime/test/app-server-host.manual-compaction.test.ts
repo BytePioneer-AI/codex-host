@@ -67,7 +67,11 @@ describe("manual compaction announcement", () => {
           method: requestMethod,
           params:
             requestMethod === "turn/start"
-              ? { threadId, input: [{ type: "text", text: "/compact" }] }
+              ? {
+                  threadId,
+                  input: [{ type: "text", text: "/compact" }],
+                  clientUserMessageId: "typed",
+                }
               : { threadId, commandId: compactCommand.id, turnId: requestedTurnId },
         });
         const response = await fixture.collector.waitFor((message) => requestId(message, 2));
@@ -77,6 +81,9 @@ describe("manual compaction announcement", () => {
         );
         await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
 
+        expect((await fixture.host.clientSnapshot(threadId)).command?.clientUserMessageId).toBe(
+          requestMethod === "turn/start" ? "typed" : undefined,
+        );
         const announcements = fixture.collector.messages.filter((message) =>
           method(message, THREAD_MANUAL_COMPACTION_STARTED_METHOD),
         );

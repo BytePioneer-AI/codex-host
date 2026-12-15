@@ -18,9 +18,11 @@ import {
   discoverActiveUpdateStatus,
   discoverRecentCompletedUpdateStatus,
   createNpmReleaseAvailability,
+  fetchLatestCnbRelease,
   fetchLatestGitHubRelease,
   fetchLatestGitHubReleaseWithGitHubCli,
   fetchLatestNpmRelease,
+  fetchLatestRelease,
   readStagedUpdate,
   recoverUpdateOperationLock,
   resolveNpmRuntimePaths,
@@ -113,22 +115,30 @@ function installationKind(metadata: DistributionMetadata): UpdateInstallation {
 export function createConsoleUpdates(options: CreateConsoleUpdatesOptions): ConsoleUpdates {
   const environment = options.environment ?? process.env;
   const platform = options.platform ?? process.platform;
-  const manager = options.manager ?? createBackgroundUpdateManager({ platform });
+  const manager = options.manager ?? createBackgroundUpdateManager({ platform, environment });
   const npmRelease = options.npmRelease ?? createNpmReleaseAvailability();
   const stateDirectory = (): string =>
     options.stateDirectory ?? defaultUpdateStateDirectory(platform, environment);
-  const fetchLatest =
-    options.fetchLatest ??
-    (async (signal?: AbortSignal): Promise<CodexhostLatestRelease> => {
-      const timeoutSignal = AbortSignal.timeout(15_000);
-      const requestSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
-      const authenticated = await fetchLatestGitHubReleaseWithGitHubCli({
-        environment,
-        platform,
-        signal: requestSignal,
-      });
-      return authenticated ?? fetchLatestGitHubRelease({ signal: requestSignal });
+  const fetchLatest = async (
+    currentVersion?: string,
+    signal?: AbortSignal,
+  ): Promise<CodexhostLatestRelease> => {
+    if (options.fetchLatest) return options.fetchLatest(signal);
+    return fetchLatestRelease({
+      timeoutMs: 15_000,
+      ...(signal ? { signal } : {}),
+      ...(currentVersion ? { currentVersion } : {}),
+      fetchGitHub: async (githubSignal) => {
+        const authenticated = await fetchLatestGitHubReleaseWithGitHubCli({
+          environment,
+          platform,
+          signal: githubSignal,
+        });
+        return authenticated ?? fetchLatestGitHubRelease({ signal: githubSignal });
+      },
+      fetchCnb: (cnbSignal) => fetchLatestCnbRelease({ signal: cnbSignal }),
     });
+  };
   let candidate: CodexhostLatestRelease | null = null;
   let handedOff = false;
 
@@ -145,21 +155,33 @@ export function createConsoleUpdates(options: CreateConsoleUpdatesOptions): Cons
   };
 
   /**
-   * The stable version the npm registry advertises, when GitHub Release version
-   * discovery is unavailable (e.g. anonymous API rate limiting). Only npm
-   * installations can proceed without the Release; native ones still need it.
+   * The stable version the npm registry advertises, when both formal release
+   * discovery sources (GitHub and CNB) are unavailable. Only npm installations
+   * can proceed without a formal Release; native ones still need it.
    */
   const npmFallbackRelease = async (
     metadata: DistributionMetadata,
     target: ConsoleUpdateTarget,
     error: unknown,
+    signal?: AbortSignal,
   ): Promise<CodexhostLatestRelease> => {
+    if (signal?.aborted) throw error;
     if (!metadata || installationKind(metadata) !== "npm") throw error;
     const npm = await resolveConsoleNpmPaths(target);
     const fallback = await fetchLatestNpmRelease(npm.nodePath, npm.npmCliPath);
     if (!fallback) throw error;
     return fallback;
   };
+
+  const resolveReleaseForTarget = (
+    metadata: DistributionMetadata,
+    target: ConsoleUpdateTarget,
+    baselineVersion: string,
+    signal?: AbortSignal,
+  ): Promise<CodexhostLatestRelease> =>
+    fetchLatest(baselineVersion, signal).catch((error) =>
+      npmFallbackRelease(metadata, target, error, signal),
+    );
 
   let currentStatusPath: string | null = null;
 
@@ -284,9 +306,7 @@ export function createConsoleUpdates(options: CreateConsoleUpdatesOptions): Cons
         await cleanupTerminalUpdateState(stateDirectory());
         await cleanupStagedUpdates(stateDirectory(), { currentVersion: metadata.version });
         status = await latestStatus();
-        const release = await fetchLatest(signal).catch((error) =>
-          npmFallbackRelease(metadata, target, error),
-        );
+        const release = await resolveReleaseForTarget(metadata, target, metadata.version, signal);
         candidate = release;
         const updateAvailable = compareSemanticVersions(metadata.version, release.version) < 0;
         const { available: installationAvailable, error } = updateAvailable
@@ -377,8 +397,10 @@ export function createConsoleUpdates(options: CreateConsoleUpdatesOptions): Cons
       }
       currentStatusPath = null;
       try {
-        const release = await fetchLatest().catch((error) =>
-          npmFallbackRelease(metadata, target, error),
+        const release = await resolveReleaseForTarget(
+          metadata,
+          target,
+          candidate?.version ?? metadata.version,
         );
         if (
           compareSemanticVersions(metadata.version, release.version) >= 0 ||

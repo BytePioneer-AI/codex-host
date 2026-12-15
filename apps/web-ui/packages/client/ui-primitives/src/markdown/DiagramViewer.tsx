@@ -33,7 +33,7 @@ export function DiagramViewer({
 }): ReactNode {
   const viewport = useRef<HTMLDivElement>(null);
   const mounted = useRef(true);
-  const drag = useRef<{ x: number; y: number; left: number; top: number }>();
+  const drag = useRef<{ x: number; y: number; left: number; top: number } | undefined>(undefined);
   const [fit, setFit] = useState(1);
   const [zoom, setZoom] = useState<number | null>(null);
   const [download, setDownload] = useState<"idle" | "busy" | "failed">("idle");

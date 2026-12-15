@@ -248,3 +248,46 @@ export function qoderAvailableThinkingOptions(
   const options = catalog.thinkingOptions.filter(({ id }) => supported.includes(id));
   return options.length > 0 ? options : undefined;
 }
+
+function positiveContextWindow(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+function defaultContextConfigWindow(contextConfig: unknown): number | undefined {
+  if (!contextConfig || typeof contextConfig !== "object" || Array.isArray(contextConfig)) {
+    return undefined;
+  }
+  for (const entry of Object.values(contextConfig as Record<string, unknown>)) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const raw = entry as Record<string, unknown>;
+    if (raw.is_default === true) {
+      const window = positiveContextWindow(raw.token_count);
+      if (window !== undefined) return window;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Extracts per-model fallback context windows from raw `getAvailableModels()` entries.
+ * Prefers `defaultContextWindow`, then the default `context_config` tier, then `maxInputTokens`.
+ */
+export function parseQoderModelContextWindows(rawModels?: unknown[]): Record<string, number> {
+  const windows: Record<string, number> = Object.create(null) as Record<string, number>;
+  if (!Array.isArray(rawModels)) return windows;
+  for (const item of rawModels) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const raw = item as Record<string, unknown>;
+    const window =
+      positiveContextWindow(raw.defaultContextWindow) ??
+      defaultContextConfigWindow(raw.context_config) ??
+      positiveContextWindow(raw.maxInputTokens);
+    if (window === undefined) continue;
+    for (const key of [raw.value, raw.modelId, raw.id]) {
+      if (typeof key === "string" && key.length > 0 && windows[key] === undefined) {
+        windows[key] = window;
+      }
+    }
+  }
+  return windows;
+}

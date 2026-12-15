@@ -1,4 +1,5 @@
 import type { HarnessUsageStatisticsCapability } from "./usage-statistics.js";
+import type { HarnessAuthCapability } from "./auth.js";
 import type {
   HarnessAccountSnapshot,
   AccountBalanceSnapshot,
@@ -30,6 +31,8 @@ import type { HarnessSessionUsageCapability } from "./session-usage.js";
 import type { HarnessCredentialExport, HarnessCredentialImports } from "./credential-imports.js";
 
 export type {
+  HarnessAuthParams,
+  HarnessAuthStatus,
   HarnessInspection,
   HarnessModel,
   HarnessModelCatalog,
@@ -364,8 +367,8 @@ export interface HostReasoningItem {
 export interface HostContextCompactionItem {
   type: "contextCompaction";
   itemId: HostItemId;
-  /** Explicit native result of Hermes manual compression, when known. */
-  hermesCompression?: "committed" | "noop" | "failed";
+  /** Manual result, independent of the command Turn's execution status. */
+  compactionResult?: "committed" | "noop" | "failed" | "unconfirmed";
 }
 
 export interface HostCommandExecutionItem {
@@ -496,6 +499,8 @@ export type HistoricalTurnOutcome =
 
 export interface HostTurnSnapshot {
   nativeTurnRef: NativeTurnRef;
+  /** Native history's echo of the client's unique submission ID, if persisted. */
+  submissionId?: string;
   checkpoint?: NativeCheckpointRef;
   input: HostTextInput[];
   items: HostItemSnapshot[];
@@ -641,7 +646,7 @@ export interface TurnCompletedEvent {
   /** Native operation completed without a history Turn; project without persisting an identity. */
   ephemeral?: true;
   /** Native Turn likely committed asynchronously; retain live output and reconcile on next history read. */
-  identityPending?: true;
+  identityPending?: true | { submissionId: string };
   outcome: TurnOutcome;
 }
 
@@ -783,6 +788,8 @@ export interface ReadThreadSnapshotInput {
   environment?: Record<string, string | undefined>;
 }
 
+export type { HarnessAuthCapability } from "./auth.js";
+
 export interface HarnessAdapter {
   /** Native CLI version checks and explicit updates. Never updates the Host plugin,
    * starts a model Turn, or restarts existing Sessions. Commands are Adapter-owned.
@@ -795,6 +802,7 @@ export interface HarnessAdapter {
   install?(): Promise<void>;
   readonly credentialExport?: HarnessCredentialExport;
   readonly credentialImports?: HarnessCredentialImports;
+  readonly auth?: HarnessAuthCapability;
   readonly harnessId: HarnessId;
   /**
    * Budget the Host grants one `purpose: "availability"` probe of this Harness.

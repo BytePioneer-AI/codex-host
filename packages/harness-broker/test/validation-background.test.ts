@@ -10,6 +10,23 @@ it("accepts native Session title and quota updates without accepting unknown fie
   expect(valid({ type: "session.accountCredits.changed", credits: {} })).toBe(false);
 });
 
+it("validates explicit compaction receipts", () => {
+  const valid = (compactionResult: string) =>
+    harnessOutputSchema.safeParse({
+      kind: "event",
+      event: {
+        type: "item.completed",
+        turnId: "turn",
+        snapshot: {
+          item: { type: "contextCompaction", itemId: "item", compactionResult },
+          outcome: { status: "succeeded" },
+        },
+      },
+    }).success;
+  expect(valid("committed")).toBe(true);
+  expect(valid("invalid")).toBe(false);
+});
+
 describe("background output validation", () => {
   const item = { type: "agentMessage", itemId: "item-1", text: "hello" };
   const output = (turnId: unknown, value: unknown) => ({
@@ -90,6 +107,12 @@ describe("completed autonomous Turn validation", () => {
     ).toBe(true);
   });
 
+  it("accepts a persisted submission identity without relaxing snapshot shape", () => {
+    expect(accepts({ snapshot: { ...snapshot, submissionId: "submit-1" } })).toBe(true);
+    for (const submissionId of ["", null, 42])
+      expect(accepts({ snapshot: { ...snapshot, submissionId } })).toBe(false);
+  });
+
   it("rejects malformed identities, input, items, outcomes, timing and extra fields", () => {
     for (const fields of [
       {},
@@ -110,6 +133,30 @@ describe("completed autonomous Turn validation", () => {
       expect(accepts(fields), JSON.stringify(fields)).toBe(false);
     }
   });
+});
+
+it("accepts legacy and exact deferred identity markers with strict fields", () => {
+  const accepts = (identityPending: unknown) =>
+    harnessOutputSchema.safeParse({
+      kind: "event",
+      event: {
+        type: "turn.completed",
+        turnId: "turn-1",
+        outcome: { status: "succeeded" },
+        identityPending,
+      },
+    }).success;
+  for (const identity of [undefined, true, { submissionId: "submit-1" }])
+    expect(accepts(identity)).toBe(true);
+  for (const identity of [
+    false,
+    {},
+    null,
+    { submissionId: "" },
+    { submissionId: 42 },
+    { submissionId: "submit-1", extra: true },
+  ])
+    expect(accepts(identity)).toBe(false);
 });
 
 it("validates request timing independently of billable usage", () => {

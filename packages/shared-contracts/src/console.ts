@@ -3,6 +3,7 @@ import {
   HARNESS_ENABLEMENT_SET_METHOD,
 } from "./harness-enablement.js";
 import { z } from "zod";
+import { HARNESS_AUTH_METHOD } from "./harness-auth.js";
 
 /** A validated, visible project announcement; disabled documents become null. */
 export const consoleAnnouncementSchema = z.strictObject({
@@ -54,6 +55,7 @@ export const CONSOLE_HOST_METHODS = Object.freeze([
   "codexhost/codex/installation",
   "codexhost/codex/installation/start",
   "codexhost/codex/installation/status",
+  "codexhost/codex/reset-credits/consume",
   "codexhost/harness/launch-settings/get",
   "codexhost/harness/launch-settings/set",
   "codexhost/harness/web-ui/open",
@@ -61,6 +63,7 @@ export const CONSOLE_HOST_METHODS = Object.freeze([
   "codexhost/harness/accounts/list",
   "codexhost/harness/accounts/inspect",
   "codexhost/harness/credential-imports",
+  HARNESS_AUTH_METHOD,
   "codexhost/harness/session-import/sources",
   "codexhost/harness/session-import/list",
   "codexhost/harness/session-import/import",

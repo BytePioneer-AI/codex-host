@@ -626,15 +626,12 @@ export function apply(ctx: ClientContext): void {
   let bound: BoundActions<typeof store> | undefined;
   const fontSizeStore = createFontSizeRowStore();
   let fontSizeBound: BoundActions<typeof fontSizeStore> | undefined;
-  const uiFontStore = createFontFamilyRowStore();
-  let uiFontBound: BoundActions<typeof uiFontStore> | undefined;
-  const codeFontStore = createFontFamilyRowStore();
-  let codeFontBound: BoundActions<typeof codeFontStore> | undefined;
+  const fontsStore = createFontFamilyRowStore();
+  let fontsBound: BoundActions<typeof fontsStore> | undefined;
   const sync = (snapshot: ThemeSnapshot): void => {
     bound?.sync(snapshot.preference, snapshot.revision);
     fontSizeBound?.sync(snapshot.fontSize, snapshot.revision);
-    uiFontBound?.sync(snapshot.uiFont, snapshot.revision);
-    codeFontBound?.sync(snapshot.codeFont, snapshot.revision);
+    fontsBound?.sync(snapshot.uiFont, snapshot.codeFont, snapshot.revision);
   };
   ctx.on("theme/change", sync);
   const injected = (actions: BoundActions<typeof store>): AppearanceRowInjected => {
@@ -685,38 +682,14 @@ export function apply(ctx: ClientContext): void {
     ),
   );
 
-  const uiFontInjected = (actions: BoundActions<typeof uiFontStore>): FontFamilyRowInjected => {
-    uiFontBound = actions;
+  const fontsInjected = (actions: BoundActions<typeof fontsStore>): FontFamilyRowInjected => {
+    fontsBound = actions;
     sync(theme.getTheme());
     return {
-      titleKey: "uiFont.title",
-      descriptionKey: "uiFont.description",
-      setFont: (font) => {
+      setUiFont: (font) => {
         theme.setUiFont(font);
       },
-    };
-  };
-  ctx.slots.inject("settings.general.item", () =>
-    ctx.slots.register(
-      {
-        name: "settings.general.item",
-        id: "ui-font",
-        order: 12,
-        store: uiFontStore,
-        locale: SETTINGS_NS,
-        inject: uiFontInjected,
-      },
-      FontFamilyRow,
-    ),
-  );
-
-  const codeFontInjected = (actions: BoundActions<typeof codeFontStore>): FontFamilyRowInjected => {
-    codeFontBound = actions;
-    sync(theme.getTheme());
-    return {
-      titleKey: "codeFont.title",
-      descriptionKey: "codeFont.description",
-      setFont: (font) => {
+      setCodeFont: (font) => {
         theme.setCodeFont(font);
       },
     };
@@ -725,11 +698,11 @@ export function apply(ctx: ClientContext): void {
     ctx.slots.register(
       {
         name: "settings.general.item",
-        id: "code-font",
-        order: 13,
-        store: codeFontStore,
+        id: "fonts",
+        order: 12,
+        store: fontsStore,
         locale: SETTINGS_NS,
-        inject: codeFontInjected,
+        inject: fontsInjected,
       },
       FontFamilyRow,
     ),

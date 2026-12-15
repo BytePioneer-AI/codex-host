@@ -120,10 +120,12 @@
   gap: 1px;
 }
 
-/* Match Codex Desktop's 30px native thread row geometry (13px, 10px radius, 80% dark text). */
+/* Match Codex Desktop's 30px native thread row geometry (13px, 10px radius, 80% dark text).
+   The height is fixed because hover swaps a 22px avatar cluster for a 24px menu button. */
 .sidebarRows :global([role="treeitem"]) {
+  height: 30px;
   min-height: 30px;
-  padding: 4px 8px;
+  padding: 0 8px;
   border-radius: 10px;
   font-size: 13px;
   font-weight: 430;
@@ -159,6 +161,172 @@
 
 :global(body[data-ds-dark-theme]) .sidebarRows :global([role="treeitem"][aria-selected="true"]) {
   --dsh-row-surface: rgb(44, 44, 46);
+}
+
+.sidebarMembers {
+  display: flex;
+  flex-direction: column;
+}
+
+.sidebarMemberRow {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.sidebarRows .sidebarMemberRow {
+  padding-inline-start: 33px;
+}
+
+.sidebarMemberRow[aria-disabled="true"] {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.sidebarMemberRow.selected {
+  font-weight: 500;
+}
+
+.sidebarMemberRow:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
+
+.sidebarMemberAvatar {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+
+.sidebarMemberName {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebarDelegatedRow {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.sidebarRows .sidebarDelegatedRow {
+  padding-inline-start: 56px;
+}
+
+.sidebarRows .sidebarDelegatedRow[data-depth="2"] {
+  padding-inline-start: 78px;
+}
+
+/* Tree guide lines, one per level. The stem and curved hook share one mask so the translucent
+   token is never stacked at joins. The axis sits under the delegating icon center: 41px for a
+   16px member avatar at 33px, 63px for a level-one 14px Harness icon at 56px. */
+.sidebarDelegatedChildren {
+  --delegated-guide-axis: 41px;
+  position: relative;
+}
+
+.sidebarDelegatedChildren[data-delegated-guide="nested"] {
+  --delegated-guide-axis: 63px;
+}
+
+.sidebarDelegatedBranch {
+  position: relative;
+}
+
+.sidebarDelegatedChildren[data-delegated-guide]::before,
+.sidebarDelegatedChildren[data-delegated-guide] > .sidebarDelegatedBranch::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: var(--delegated-guide-axis);
+  background: var(--dsw-alias-border-l2, rgba(127, 127, 127, 0.28));
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* Bridge the breathing gap below the parent icon down to the first branch. */
+.sidebarDelegatedChildren[data-delegated-guide]::before {
+  top: -4px;
+  width: 1px;
+  height: 4px;
+}
+
+.sidebarDelegatedChildren[data-delegated-guide] > .sidebarDelegatedBranch::before {
+  --delegated-guide-stem-end: 0px;
+  top: 0;
+  bottom: 0;
+  width: 10px;
+  mask:
+    linear-gradient(black, black) 0 0 / 1px calc(100% - var(--delegated-guide-stem-end)) no-repeat,
+    url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 11 8" preserveAspectRatio="none"><path d="M.5 0V1Q.5 3.3 2.5 4.5L10.5 7.5" fill="none" stroke="black" stroke-width="1" vector-effect="non-scaling-stroke"/></svg>')
+      0 7px / 100% 8px no-repeat;
+}
+
+.sidebarDelegatedChildren[data-delegated-guide] > .sidebarDelegatedBranch:last-of-type::before {
+  --delegated-guide-stem-end: 8px;
+  bottom: calc(100% - 15px);
+}
+
+.sidebarDelegatedRow.selected {
+  font-weight: 500;
+}
+
+.sidebarDelegatedRow:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
+
+.sidebarDelegatedTitle {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebarDelegatedToggle {
+  display: flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 8px 0 56px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font-family: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sidebarDelegatedToggle:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.sidebarDelegatedToggle:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
+
+.sidebarMemberMuted {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+}
+
+.sidebarMemberStatus {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 20px;
 }
 
 .portalHost {

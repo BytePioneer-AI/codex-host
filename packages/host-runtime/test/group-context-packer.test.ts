@@ -511,9 +511,9 @@ it("marks the group leader in <roster> and injects role-specific leader-mode gui
   expect(leadCtx).toContain('<member name="Architect" leader="true"/>');
   expect(leadCtx).toContain("Leader mode: you are the group leader.");
 
-  // A locally hosted leader learns the member-reset command in the first-wake rules block, and the
-  // sentence survives escape() unchanged because it holds no quotes, angle brackets or ampersands.
-  const resetHint = `You may reset an idle teammate session between topics using codexhost group member reset ${room.roomId} --member @handle.`;
+  // A locally hosted leader learns the member-reset command in the first-wake rules block. Only
+  // dynamic names are escaped, so the CLI path keeps its shell quotes.
+  const resetHint = `You may reset an idle teammate session between topics using "$CODEXHOST_CLI_PATH" group member reset ${room.roomId} --member @Name, where Name is the teammate's roster name (quote names with spaces).`;
   expect(leadCtx).toContain("Public group chat:");
   expect(leadCtx).toContain(resetHint);
   expect(leadCtx).not.toMatch(/&quot;|&lt;|&gt;/u);
@@ -643,6 +643,55 @@ it("marks the group leader in <roster> and injects role-specific leader-mode gui
   expect(tightLeadPacked.context).toContain("Leader mode: you are the group leader.");
   expect(tightLeadPacked.context).not.toContain("group member reset");
   expect(tightLeadPacked.packedMessageCount).toBe(1);
+});
+
+it("keeps the private-message note ahead of the optional leader reset hint under the 16 KiB budget", () => {
+  const lead = groupMember("lead", { displayName: "Lead", lastRosterVersion: 0 });
+  const peer = groupMember("peer", { displayName: "Peer", lastRosterVersion: 0 });
+  const roomWithNote = (noteLength: number) =>
+    groupRoom([lead, { ...peer, note: "n".repeat(noteLength) }], {
+      leaderMemberId: lead.memberId,
+    });
+  const packWithPrivateWhisper = (noteLength: number) => {
+    const room = roomWithNote(noteLength);
+    return packGroupContextWithImages(room, lead, [
+      groupMessage(room.roomId, 1, "private whisper", {
+        visibleToMemberIds: [lead.memberId],
+        mentionedMemberIds: [lead.memberId],
+      }),
+    ]);
+  };
+
+  // A roomy roster carries both the hint and the privacy note.
+  const roomy = packWithPrivateWhisper(0);
+  expect(roomy.hasPrivateMessages).toBe(true);
+  expect(roomy.context).toContain("Messages marked private");
+  expect(roomy.context).toContain('"$CODEXHOST_CLI_PATH" group member reset');
+
+  // Stay within the largest roster note the room itself accepts, then find the largest one that
+  // still delivers the privacy note. At that boundary the optional reset hint must already be
+  // omitted instead of crowding the privacy note out.
+  let valid = 0;
+  let validHi = GROUP_CONTEXT_MAX_BYTES;
+  while (valid < validHi) {
+    const mid = Math.ceil((valid + validHi) / 2);
+    if (groupRosterFits(roomWithNote(mid))) valid = mid;
+    else validHi = mid - 1;
+  }
+  expect(valid).toBeGreaterThan(0);
+  let lo = 0;
+  let hi = valid;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (packWithPrivateWhisper(mid).context.includes("Messages marked private")) lo = mid;
+    else hi = mid - 1;
+  }
+  expect(groupRosterFits(roomWithNote(lo))).toBe(true);
+  const tight = packWithPrivateWhisper(lo);
+  expect(tight.hasPrivateMessages).toBe(true);
+  expect(tight.context).toContain("Messages marked private");
+  expect(tight.context).not.toContain("group member reset");
+  expect(Buffer.byteLength(tight.context, "utf8")).toBeLessThanOrEqual(GROUP_CONTEXT_MAX_BYTES);
 });
 
 it("XML-escapes leader display names in first-wake rules and mid-room <leader_mode> blocks without double escaping", () => {

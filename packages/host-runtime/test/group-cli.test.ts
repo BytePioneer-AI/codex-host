@@ -666,7 +666,7 @@ it("supports group list, member rebind, session reset, and system notices with r
       ],
       [
         ["group", "member", "reset", room1.roomId, "--member", "not a handle"],
-        "--member requires @handle or member UUID",
+        "--member requires @handle, @display name or member UUID",
       ],
       [["group", "reset", room1.roomId, "extra"], "Provide one Group Room UUID"],
       [["group", "reset", "not-a-uuid"], "Provide one Group Room UUID"],
@@ -1058,6 +1058,37 @@ it("lets the active local leader reset an idle teammate session and rejects ever
     expect(agentRebind.code).not.toBe(0);
     expect(agentRebind.error).toContain("FORBIDDEN");
 
+    // Roster display names that differ from the handle (spaces, case, non-ASCII) resolve too, and
+    // a handle-shaped display name falls back to the display name when no seat owns that handle.
+    const renamePeer = async (displayName: string) => {
+      const renamed = await fixture.host.handleClientRequest(GROUPS_UPDATE_MEMBER_METHOD, {
+        roomId: room.roomId,
+        memberId: peer!.memberId,
+        displayName,
+      });
+      if ("error" in renamed) throw new Error(renamed.error.message);
+    };
+    await renamePeer("现场 Field Engineer");
+    const resetByName = await cli(leadEnv, [
+      "group",
+      "member",
+      "reset",
+      room.roomId,
+      "--member",
+      "@现场 field engineer",
+    ]);
+    expect(resetByName.code, resetByName.error).toBe(0);
+    await renamePeer("engineer");
+    const resetByHandleShapedName = await cli(leadEnv, [
+      "group",
+      "member",
+      "reset",
+      room.roomId,
+      "--member",
+      "@engineer",
+    ]);
+    expect(resetByHandleShapedName.code, resetByHandleShapedName.error).toBe(0);
+
     // Finally the success path: the leader resets an idle non-leader seat into a fresh Thread,
     // keeping the seat identity and bumping the roster version.
     const before = await roomNow(room.roomId);
@@ -1078,6 +1109,7 @@ it("lets the active local leader reset an idle teammate session and rejects ever
     expect(result.member).toMatchObject({
       memberId: beforeSeat.memberId,
       handle: "peer",
+      displayName: "engineer",
       lastRosterVersion: 0,
     });
     expect(result.member.threadId).not.toBe(beforeSeat.threadId);

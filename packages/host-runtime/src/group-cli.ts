@@ -127,6 +127,22 @@ function parseMemberTarget(raw: string): { memberId: string } | { memberHandle: 
   return { memberId: id.data };
 }
 
+function parseResetMemberTarget(
+  raw: string,
+): { memberId: string } | { memberHandle: string } | { memberName: string } {
+  if (raw.startsWith("@")) {
+    const name = raw.slice(1).trim();
+    if (!name) throw invalid("--member requires @handle, @display name or member UUID");
+    // Handle-shaped tokens keep using the handle field; the Host falls back to display names
+    // when no seat owns that handle. Other roster names (spaces, non-ASCII) travel as memberName.
+    const handle = groupMemberHandleSchema.safeParse(name.toLowerCase());
+    return handle.success ? { memberHandle: handle.data } : { memberName: name };
+  }
+  const id = groupMemberIdSchema.safeParse(raw);
+  if (!id.success) throw invalid("--member requires @handle, @display name or member UUID");
+  return { memberId: id.data };
+}
+
 export function routeGroupCliRequest(
   api: GroupCliApi | undefined,
   route: string,
@@ -356,7 +372,7 @@ export async function runGroupCli(input: {
       const result = groupsResetMemberResultSchema.parse(
         await input.request(GROUP_CLI_MEMBER_RESET, {
           roomId: roomId.data,
-          ...parseMemberTarget(rawMember),
+          ...parseResetMemberTarget(rawMember),
           ...(input.callerThreadId ? { callerThreadId: input.callerThreadId } : {}),
         }),
       );

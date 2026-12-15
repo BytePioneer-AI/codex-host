@@ -2260,7 +2260,11 @@ export class GroupRoomHost {
 
   #seatMember(
     room: GroupRoom,
-    target: { memberId?: string | undefined; memberHandle?: string | undefined },
+    target: {
+      memberId?: string | undefined;
+      memberHandle?: string | undefined;
+      memberName?: string | undefined;
+    },
   ): GroupMember {
     if (target.memberId !== undefined) {
       const member = room.members.find((m) => m.memberId === target.memberId);
@@ -2269,13 +2273,31 @@ export class GroupRoomHost {
       return member;
     }
     if (target.memberHandle !== undefined) {
-      const member = room.members.find(
+      const byHandle = room.members.find(
         (m) => m.handle === target.memberHandle && m.status !== "removed",
       );
-      if (!member) throw invalid(`Unknown group handle @${target.memberHandle}`);
+      if (byHandle) return byHandle;
+      const byName = this.#seatMemberByName(room, target.memberHandle);
+      if (byName) return byName;
+      throw invalid(`Unknown group handle @${target.memberHandle}`);
+    }
+    if (target.memberName !== undefined) {
+      const member = this.#seatMemberByName(room, target.memberName);
+      if (!member) throw invalid(`Unknown group member name @${target.memberName}`);
       return member;
     }
-    throw invalid("Provide memberId or memberHandle");
+    throw invalid("Provide memberId, memberHandle or memberName");
+  }
+
+  /** Roster display names are unique among active seats, so a case-insensitive match is stable. */
+  #seatMemberByName(room: GroupRoom, name: string): GroupMember | undefined {
+    const normalized = name.trim().toLowerCase();
+    if (!normalized) return undefined;
+    const matches = room.members.filter(
+      (m) => m.status !== "removed" && m.displayName.trim().toLowerCase() === normalized,
+    );
+    if (matches.length > 1) throw invalid(`Ambiguous group member name @${name}`);
+    return matches[0];
   }
 
   #rebind(input: {

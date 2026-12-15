@@ -82,11 +82,11 @@ function leaderRuleSentence(
   if (!leader) return "";
   if (self.memberId !== undefined && self.memberId === leader.memberId) {
     // Only a locally hosted leader can run this against the room; a remote member's CLI would
-    // reach its own Host, which does not hold the seat. Kept free of quotes, angle brackets and
-    // ampersands so escape() leaves it readable in both the rules block and <leader_mode>.
+    // reach its own Host, which does not hold the seat. Dynamic names are escaped below instead
+    // of escaping the whole sentence, so the CLI path keeps its shell quotes.
     const resetHint =
       includeResetHint && self.hostId === undefined
-        ? ` You may reset an idle teammate session between topics using codexhost group member reset ${room.roomId} --member @handle.`
+        ? ` You may reset an idle teammate session between topics using "$CODEXHOST_CLI_PATH" group member reset ${room.roomId} --member @Name, where Name is the teammate's roster name (quote names with spaces).`
         : "";
     return (
       `Leader mode: you are the group leader. Break down tasks, @mention teammates only when needed, ` +
@@ -95,13 +95,13 @@ function leaderRuleSentence(
   }
   if (leader.status === "muted") {
     return (
-      `Leader mode: ${leader.displayName} is the group leader (muted). ` +
+      `Leader mode: ${escape(leader.displayName)} is the group leader (muted). ` +
       `Report concisely without @mentioning teammates; @mentioning the leader will not wake them while muted.`
     );
   }
   return (
-    `Leader mode: ${leader.displayName} is the group leader. Focus on your assigned task and report concisely; ` +
-    `only @mention @${leader.displayName} if follow-up coordination is needed—do not @mention other teammates.`
+    `Leader mode: ${escape(leader.displayName)} is the group leader. Focus on your assigned task and report concisely; ` +
+    `only @mention @${escape(leader.displayName)} if follow-up coordination is needed—do not @mention other teammates.`
   );
 }
 
@@ -120,7 +120,7 @@ function rulesBlock(
       `Public cross-host group chat: reply directly in your response to post back to the group. Write plain @Name (no backticks) ONLY when they must act next; drop @ when quoting, thanking, or reporting. ` +
       `Eligible teammates you @mention in one message can run in parallel (subject to busy queueing, blocked state, and the relay budget). For ordered steps, only @mention who acts now. ` +
       `<activity> is a wake-time snapshot: avoid @mentioning blocked teammates, but still @mention working/queued ones for concrete handoffs (Host queues it). ` +
-      `${leaderRule ? `${escape(leaderRule)} ` : ""}` +
+      `${leaderRule ? `${leaderRule} ` : ""}` +
       `If no new action or substantive reply is needed from you, output only ${GROUP_NO_REPLY_MARKER} to stay silent. ` +
       `Keep group replies concise: put long reports or large diffs in files on your host and post only a short summary.\n`
     );
@@ -129,7 +129,7 @@ function rulesBlock(
     `Public group chat: reply directly to the group. Write plain @Name (no backticks) ONLY when they must act next; drop @ when quoting, thanking, or reporting. ` +
     `Eligible teammates you @mention in one message can run in parallel (subject to busy queueing, blocked state, and the relay budget). For ordered steps, only @mention who acts now. ` +
     `<activity> is a wake-time snapshot: avoid @mentioning blocked teammates, but still @mention working/queued ones for concrete handoffs (Host queues it). ` +
-    `${leaderRule ? `${escape(leaderRule)} ` : ""}` +
+    `${leaderRule ? `${leaderRule} ` : ""}` +
     `If no new action or substantive reply is needed from you, output only ${GROUP_NO_REPLY_MARKER} to stay silent. ` +
     `Keep group replies concise: put long reports or large diffs in workspace files or shared room memory and post only a short summary with paths. ` +
     `Shared room memory: run "$CODEXHOST_CLI_PATH" group memory read|update ${room.roomId} to sync durable decisions, goals, or handoff state across all harnesses (keep concise). ` +
@@ -222,7 +222,7 @@ function header(
   if (!includeRules) {
     const leaderRule = leaderRuleSentence(room, self, includeResetHint);
     if (leaderRule) {
-      result += `<leader_mode>${escape(leaderRule)}</leader_mode>\n`;
+      result += `<leader_mode>${leaderRule}</leader_mode>\n`;
     }
   }
   return result;
@@ -858,57 +858,43 @@ export function packGroupContextWithImages(
   const hasPrivateMessages = unread.some((msg) => msg.visibleToMemberIds !== undefined);
   const envelopeOverhead = bytes("<messages>\n") + bytes(suffix);
   const omissionOverhead = bytes(omission(room, Number.MAX_SAFE_INTEGER, isRemoteMember));
-  const prefixFits = (candidate: string) =>
-    bytes(candidate) + envelopeOverhead + omissionOverhead + MIN_MESSAGES_BUDGET_BYTES <=
+  const rawPrivateNote = hasPrivateMessages ? PRIVATE_WHISPER_NOTE : "";
+  const prefixFits = (candidate: string, extra = "") =>
+    bytes(candidate) +
+      bytes(extra) +
+      envelopeOverhead +
+      omissionOverhead +
+      MIN_MESSAGES_BUDGET_BYTES <=
     GROUP_CONTEXT_MAX_BYTES;
-  const buildBasePrefix = (includeResetHint: boolean): string => {
-    const withoutActivity = header(
-      room,
-      member,
-      includeRules,
-      rosterChanged,
-      undefined,
-      includeResetHint,
+  // Candidate order keeps the optional leader reset hint and <activity> when they fit, but when
+  // budget is tight the privacy note for private messages outranks the reset hint.
+  const basePrefixCandidates: string[] = [];
+  for (const includeResetHint of [true, false]) {
+    if (options?.activities?.length) {
+      basePrefixCandidates.push(
+        header(room, member, includeRules, rosterChanged, options.activities, includeResetHint),
+      );
+    }
+    basePrefixCandidates.push(
+      header(room, member, includeRules, rosterChanged, undefined, includeResetHint),
     );
-    if (!options?.activities?.length) return withoutActivity;
-    const withActivity = header(
-      room,
-      member,
-      includeRules,
-      rosterChanged,
-      options.activities,
-      includeResetHint,
-    );
-    return prefixFits(withActivity) ? withActivity : withoutActivity;
-  };
-  let basePrefix = buildBasePrefix(true);
-  if (!prefixFits(basePrefix)) {
-    basePrefix = buildBasePrefix(false);
   }
+  const basePrefix =
+    basePrefixCandidates.find((candidate) => prefixFits(candidate, rawPrivateNote)) ??
+    basePrefixCandidates.find((candidate) => prefixFits(candidate)) ??
+    basePrefixCandidates[basePrefixCandidates.length - 1]!;
   const rawSupersededNote =
     options?.supersededBySelfSeq !== undefined
       ? `<note>${escape(`These messages arrived before your latest reply (seq ${options.supersededBySelfSeq}). If your reply already covers them, output only ${GROUP_NO_REPLY_MARKER}.`)}</note>\n`
       : "";
+  const privateNoteFits = rawPrivateNote.length > 0 && prefixFits(basePrefix, rawPrivateNote);
   const supersededNote =
     rawSupersededNote.length > 0 &&
-    bytes(basePrefix) +
-      bytes(rawSupersededNote) +
-      envelopeOverhead +
-      omissionOverhead +
-      MIN_MESSAGES_BUDGET_BYTES <=
-      GROUP_CONTEXT_MAX_BYTES
+    prefixFits(basePrefix, `${rawSupersededNote}${privateNoteFits ? rawPrivateNote : ""}`)
       ? rawSupersededNote
       : "";
-  const rawPrivateNote = hasPrivateMessages ? PRIVATE_WHISPER_NOTE : "";
   const privateNote =
-    rawPrivateNote.length > 0 &&
-    bytes(basePrefix) +
-      bytes(supersededNote) +
-      bytes(rawPrivateNote) +
-      envelopeOverhead +
-      omissionOverhead +
-      MIN_MESSAGES_BUDGET_BYTES <=
-      GROUP_CONTEXT_MAX_BYTES
+    privateNoteFits && prefixFits(`${basePrefix}${supersededNote}`, rawPrivateNote)
       ? rawPrivateNote
       : "";
   const includeMemory =

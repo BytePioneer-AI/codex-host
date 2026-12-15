@@ -75,8 +75,72 @@ export function isLoopbackHostname(hostname: string): boolean {
   );
 }
 
+const normalizeHostname = (hostname: string): string =>
+  hostname.trim().toLowerCase().replace(/\.+$/, "");
+
+function tryParseHostname(rawUrl: string | undefined): string | null {
+  if (!rawUrl) return null;
+  try {
+    return normalizeHostname(new URL(rawUrl).hostname);
+  } catch {
+    return null;
+  }
+}
+
+function isNonRelayDirectHostname(hostname: string): boolean {
+  if (isLoopbackHostname(hostname)) return true;
+  const host = normalizeHostname(hostname);
+  if (host === "local" || host.endsWith(".local") || host.endsWith(".ts.net")) return true;
+  const bare = (host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host).split(
+    "%",
+  )[0]!;
+  const ipv4 = (bare.startsWith("::ffff:") ? bare.slice(7) : bare).split(".");
+  if (ipv4.length === 4 && ipv4.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255)) {
+    const [a, b] = ipv4.map(Number) as [number, number, number, number];
+    return (
+      a === 10 ||
+      a === 127 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127)
+    );
+  }
+  if (bare.includes(":") && !bare.startsWith("::")) {
+    const first = Number.parseInt(bare.split(":")[0]!, 16);
+    return !Number.isNaN(first) && ((first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80);
+  }
+  return false;
+}
+
 export function isLegacyRelayV1Hostname(hostname: string): boolean {
-  return hostname.trim().toLowerCase().endsWith(".r.chost.dev");
+  const normalized = normalizeHostname(hostname);
+  return normalized.length > ".r.chost.dev".length && normalized.endsWith(".r.chost.dev");
+}
+
+function isConfirmedLegacyRelayV1Host(
+  hostname: string,
+  relay: WebAccessState["relay"] | undefined,
+): boolean {
+  if (isNonRelayDirectHostname(hostname)) return false;
+  if (isLegacyRelayV1Hostname(hostname)) return true;
+  if (!relay) return false;
+  const host = normalizeHostname(hostname);
+  if (relay.officialHostname && normalizeHostname(relay.officialHostname) === host) return true;
+  if (relay.customHostname && normalizeHostname(relay.customHostname) === host) return true;
+  return (
+    relay.state.protocol !== "v2" &&
+    (relay.state.status === "connected" || relay.state.status === "missing-certificate") &&
+    tryParseHostname(relay.state.url) === host
+  );
+}
+
+export function shouldSkipRelayMigrationProbe(opts: {
+  hostname: string;
+  isRelayV2Shell: boolean;
+  isNativeShell: boolean;
+}): boolean {
+  return opts.isRelayV2Shell || opts.isNativeShell || isNonRelayDirectHostname(opts.hostname);
 }
 
 export interface RelayV2JumpEligibilityContext {
@@ -100,17 +164,14 @@ export interface RelayV2JumpTarget {
  *
  * Eligible only when:
  * 1. Not already running inside the Relay v2 web entry shell (`window.__CODEXHOST_RELAY_V2__`) or native shell.
- * 2. Opened remotely through a legacy Relay v1 URL (`*.r.chost.dev`) or remote non-loopback session.
+ * 2. Opened through a confirmed legacy Relay v1 hostname (`*.r.chost.dev`, `relay.officialHostname`, `relay.customHostname`, or active v1 `relay.state.url`).
  * 3. Local Relay v2 is enabled & connected (or just pushed ready after switching) with a usable `#v=2&...&key=...` link.
  */
 export function resolveRelayV2JumpTarget(
   ctx: RelayV2JumpEligibilityContext,
 ): RelayV2JumpTarget | null {
-  if (ctx.isRelayV2Shell || ctx.isNativeShell) return null;
-  const legacyV1Host = isLegacyRelayV1Hostname(ctx.hostname);
-  const remoteSession =
-    !isLoopbackHostname(ctx.hostname) && ctx.authAuthenticated && !ctx.authLocal;
-  if (!legacyV1Host && !remoteSession) return null;
+  if (ctx.isRelayV2Shell || ctx.isNativeShell || !ctx.authAuthenticated) return null;
+  if (!isConfirmedLegacyRelayV1Host(ctx.hostname, ctx.relay)) return null;
 
   const pushed = ctx.pushedV2Ready;
   if (pushed) {

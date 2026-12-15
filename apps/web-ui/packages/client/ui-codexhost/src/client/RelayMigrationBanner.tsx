@@ -1,6 +1,6 @@
 /**
  * Zero-QR phone/browser jump banner shown when CodexHost is opened over a legacy Relay v1 URL
- * (or remote non-loopback session, NOT inside `window.__CODEXHOST_RELAY_V2__`) and Relay v2 is ready.
+ * (NOT inside `window.__CODEXHOST_RELAY_V2__` or direct LAN/Tailscale/loopback origins) and Relay v2 is ready.
  */
 import { useEffect, useState, type ReactNode } from "react";
 import {
@@ -16,6 +16,7 @@ import {
   isLegacyRelayV1Hostname,
   isLoopbackHostname,
   resolveRelayV2JumpTarget,
+  shouldSkipRelayMigrationProbe,
   subscribeRelayV2Ready,
   type RelayV2ReadyNotification,
 } from "./relay-migration-events.ts";
@@ -112,7 +113,11 @@ export function RelayMigrationBanner({
   const nativeShell =
     isNativeShell() ||
     (typeof window !== "undefined" && window.__codexhostAndroidHostSwitcher !== undefined);
-  const skipNetworkProbe = isV2Shell || nativeShell || isLoopbackHostname(hostname);
+  const skipNetworkProbe = shouldSkipRelayMigrationProbe({
+    hostname,
+    isRelayV2Shell: isV2Shell,
+    isNativeShell: nativeShell,
+  });
 
   const [probe, setProbe] = useState<SharedRemoteAccessProbe | null>(cachedProbe);
   const [pushedReady, setPushedReady] = useState<RelayV2ReadyNotification | null>(
@@ -132,11 +137,11 @@ export function RelayMigrationBanner({
   }, [skipNetworkProbe]);
 
   useEffect(() => {
-    if (isV2Shell || nativeShell) return;
+    if (skipNetworkProbe) return;
     return subscribeRelayV2Ready((notification) => {
       setPushedReady(notification);
     });
-  }, [isV2Shell, nativeShell]);
+  }, [skipNetworkProbe]);
 
   const effectiveRelay = accessState?.relay ?? probe?.relay;
   const effectiveSecret = accessState?.secret ?? probe?.secret;

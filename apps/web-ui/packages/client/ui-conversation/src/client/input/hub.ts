@@ -75,10 +75,19 @@ interface ConversationAttachmentFace {
   releaseDraftAttachments(attachments: readonly ComposerAttachment[]): void;
 }
 
+/** Deferred cancelled prompts waiting for one session's composer to return to `"plain"`. */
+interface PendingCancelledRestore {
+  readonly binding: SessionBinding;
+  readonly items: RestoredCancelledPrompt[];
+  applying: boolean;
+  unsubscribe: () => void;
+}
+
 /** Session-addressed input facade registry (SessionInputResolver face + composer-layer extras). */
 export class InputHub implements SessionInputResolver {
   private readonly shells = new WeakMap<SessionBinding, SessionInputShell>();
   private readonly cancelledRecovery = new CancelledPromptRecovery();
+  private readonly pendingCancelledRestores = new Map<SessionId, PendingCancelledRestore>();
 
   /**
    * @param ctx - client root context (services resolved lazily per call — boot order stays free).
@@ -226,6 +235,8 @@ export class InputHub implements SessionInputResolver {
         });
       },
       messageSubmitted: (submission) => {
+        this.cancelledRecovery.clearWatch(binding.sessionId);
+        this.clearPendingCancelledRestore(binding.sessionId);
         reportMessageSubmission(this.rootCtx, submission);
       },
       inputTriggers: () => this.controller(actx),
@@ -273,7 +284,7 @@ export class InputHub implements SessionInputResolver {
             if ("file" in attachment) localFiles.push(attachment.file);
           }
         }
-        this.cancelledRecovery.remember(requestId, {
+        this.cancelledRecovery.remember(binding.sessionId, requestId, {
           draft: snapshot.draft,
           occurrences: snapshot.occurrences,
           responseAnnotations: snapshot.responseAnnotations,
@@ -318,6 +329,7 @@ export class InputHub implements SessionInputResolver {
       return () => {
         for (const off of offs) off();
         this.cancelledRecovery.clearWatch(binding.sessionId);
+        this.clearPendingCancelledRestore(binding.sessionId, binding);
         const drafts = shell.dispose();
         this.shells.delete(binding);
         const conversation = this.rootCtx.get("conversation") as
@@ -404,8 +416,11 @@ export class InputHub implements SessionInputResolver {
     });
   }
 
-  /** Release pending cancel watches and retained local File handles. */
+  /** Release pending cancel watches, deferred restores, and retained local File handles. */
   dispose(): void {
+    for (const [sessionId] of [...this.pendingCancelledRestores.entries()]) {
+      this.clearPendingCancelledRestore(sessionId);
+    }
     this.cancelledRecovery.dispose();
   }
 
@@ -413,31 +428,98 @@ export class InputHub implements SessionInputResolver {
     binding: SessionBinding,
     restored: readonly RestoredCancelledPrompt[],
   ): void {
-    if (this.sessions().binding(binding.sessionId) !== binding) return;
+    if (restored.length === 0) return;
+    const sessionId = binding.sessionId;
+    if (this.sessions().binding(sessionId) !== binding) return;
     const shell = this.shellFor(binding);
-    if (shell.isDisposed || shell.snapshot.phase !== "plain") return;
-    const conversation = this.rootCtx.get("conversation") as ConversationAttachmentFace | undefined;
-    for (const item of restored) {
-      if (item.kind === "lossless") {
-        const staged =
-          item.submission.localFiles.length > 0 && conversation !== undefined
-            ? conversation.createDrafts(binding.sessionId, item.submission.localFiles)
-            : [];
-        const applied = shell.restoreCancelledDraft({
-          text: item.submission.draft,
-          occurrences: item.submission.occurrences,
-          responseAnnotations: item.submission.responseAnnotations,
-          attachmentIds: staged.map((attachment) => attachment.id),
-        });
-        if (!applied) {
-          if (staged.length > 0) conversation?.releaseDraftAttachments(staged);
+    if (shell.isDisposed) return;
+
+    const existing = this.pendingCancelledRestores.get(sessionId);
+    let entry: PendingCancelledRestore;
+    if (existing !== undefined && existing.binding === binding) {
+      existing.items.push(...restored);
+      entry = existing;
+    } else {
+      this.clearPendingCancelledRestore(sessionId);
+      entry = {
+        binding,
+        items: [...restored],
+        applying: false,
+        unsubscribe: () => {},
+      };
+      this.pendingCancelledRestores.set(sessionId, entry);
+      entry.unsubscribe = shell.state.subscribe(() => {
+        this.flushPendingCancelledRestore(sessionId);
+      });
+    }
+    this.flushPendingCancelledRestore(sessionId);
+  }
+
+  private flushPendingCancelledRestore(sessionId: SessionId): void {
+    const entry = this.pendingCancelledRestores.get(sessionId);
+    if (entry === undefined || entry.applying) return;
+    if (this.sessions().binding(sessionId) !== entry.binding) {
+      this.clearPendingCancelledRestore(sessionId, entry.binding);
+      return;
+    }
+    const shell = this.shells.get(entry.binding);
+    if (shell === undefined || shell.isDisposed) {
+      this.clearPendingCancelledRestore(sessionId, entry.binding);
+      return;
+    }
+    if (shell.snapshot.phase !== "plain") return;
+
+    entry.applying = true;
+    try {
+      const conversation = this.rootCtx.get("conversation") as
+        ConversationAttachmentFace | undefined;
+      while (entry.items.length > 0) {
+        if (
+          this.pendingCancelledRestores.get(sessionId) !== entry ||
+          this.sessions().binding(sessionId) !== entry.binding ||
+          shell.isDisposed
+        ) {
+          this.clearPendingCancelledRestore(sessionId, entry.binding);
           return;
         }
-        continue;
+        if (shell.snapshot.phase !== "plain") return;
+        const item = entry.items[0]!;
+        if (item.kind === "lossless") {
+          const staged =
+            item.submission.localFiles.length > 0 && conversation !== undefined
+              ? conversation.createDrafts(sessionId, item.submission.localFiles)
+              : [];
+          const applied = shell.restoreCancelledDraft({
+            text: item.submission.draft,
+            occurrences: item.submission.occurrences,
+            responseAnnotations: item.submission.responseAnnotations,
+            attachmentIds: staged.map((attachment) => attachment.id),
+          });
+          if (!applied) {
+            if (staged.length > 0) conversation?.releaseDraftAttachments(staged);
+            return;
+          }
+          entry.items.shift();
+          continue;
+        }
+        restoreQueuedTextAndAnnotations(shell, item.text, item.rpcId);
+        shell.actions.persistDraft();
+        entry.items.shift();
       }
-      restoreQueuedTextAndAnnotations(shell, item.text, item.rpcId);
-      shell.actions.persistDraft();
+      if (entry.items.length === 0) {
+        this.clearPendingCancelledRestore(sessionId, entry.binding);
+      }
+    } finally {
+      entry.applying = false;
     }
+  }
+
+  private clearPendingCancelledRestore(sessionId: SessionId, onlyBinding?: SessionBinding): void {
+    const entry = this.pendingCancelledRestores.get(sessionId);
+    if (entry === undefined) return;
+    if (onlyBinding !== undefined && entry.binding !== onlyBinding) return;
+    this.pendingCancelledRestores.delete(sessionId);
+    entry.unsubscribe();
   }
 
   /**
@@ -456,6 +538,7 @@ export class InputHub implements SessionInputResolver {
   ): Promise<SubmitOutcome> {
     if (text === "" && attachmentIds.length === 0) return Promise.resolve({ kind: "success" });
     this.cancelledRecovery.clearWatch(session.sessionId);
+    this.clearPendingCancelledRestore(session.sessionId);
     return this.conversation().sendSession(session, text, attachmentIds, mode, signal, onRequestId);
   }
 

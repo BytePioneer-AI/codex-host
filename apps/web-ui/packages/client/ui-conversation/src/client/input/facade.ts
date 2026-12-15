@@ -1692,7 +1692,6 @@ export class SessionInputShell implements SessionInput {
           offset: base + occurrence.offset,
         })),
       ];
-      this.generation += 1;
       this.draftEditor.restoreDraft(combinedText, combinedOccurrences);
       this.draftEditor.clearHistory();
     }

@@ -11,8 +11,11 @@ import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { Occurrence } from "../contract/draft-editor.ts";
 import type { DraftResponseAnnotationInput } from "../contract/input.ts";
 
-/** Maximum recent browser-originated submissions kept for lossless cancel restore. */
-const MAX_REMEMBERED_SUBMISSIONS = 16;
+/** Maximum recent browser-originated submissions kept globally for lossless cancel restore. */
+const MAX_REMEMBERED_SUBMISSIONS = 64;
+
+/** Maximum recent browser-originated submissions kept per session before evicting older ones. */
+const MAX_REMEMBERED_PER_SESSION = 4;
 
 /** Maximum recently failed submission ids tracked so failed-send restore is never duplicated. */
 const MAX_FAILED_SUBMISSION_IDS = 16;
@@ -282,6 +285,11 @@ export function reconcileCancelledHistory(input: {
   return { kind: "kept" };
 }
 
+interface RememberedSubmission {
+  readonly sessionId: SessionId;
+  readonly submission: RecoverableComposerSubmission;
+}
+
 interface ActiveCancelWatch {
   readonly binding: SessionBinding;
   readonly beforeTurns: readonly HistoryTurn[];
@@ -289,11 +297,13 @@ interface ActiveCancelWatch {
   readonly restore: (messages: readonly RestoredCancelledPrompt[]) => void;
   sawActiveTurnStart: boolean;
   pendingDropped: readonly HistoryUserMessage[] | undefined;
+  inFlightCancels: number;
   cancelAccepted: boolean;
   disposed: boolean;
   expiryTimer: ReturnType<typeof setTimeout> | undefined;
   unsubEvents: () => void;
   unsubSession: () => void;
+  readonly scheduleExpiryIfIdle: () => void;
 }
 
 /**
@@ -301,7 +311,7 @@ interface ActiveCancelWatch {
  * handoffs by `requestId`) with per-session cancel watches.
  */
 export class CancelledPromptRecovery {
-  private readonly submissions = new Map<string, RecoverableComposerSubmission>();
+  private readonly submissions = new Map<string, RememberedSubmission>();
   private readonly failedIds = new Set<string>();
   private readonly watches = new Map<SessionId, ActiveCancelWatch>();
   private readonly settleGraceMs: number;
@@ -311,15 +321,16 @@ export class CancelledPromptRecovery {
   }
 
   /** Remember a submitted draft snapshot under its minted prompt `requestId`. */
-  remember(requestId: string, submission: RecoverableComposerSubmission): void {
+  remember(
+    sessionId: SessionId,
+    requestId: string,
+    submission: RecoverableComposerSubmission,
+  ): void {
     this.failedIds.delete(requestId);
     this.submissions.delete(requestId);
-    this.submissions.set(requestId, submission);
-    while (this.submissions.size > MAX_REMEMBERED_SUBMISSIONS) {
-      const oldest = this.submissions.keys().next().value;
-      if (oldest === undefined) break;
-      this.submissions.delete(oldest);
-    }
+    this.submissions.set(requestId, { sessionId, submission });
+    this.trimSubmissionsForSession(sessionId);
+    this.trimGlobalSubmissions();
   }
 
   /** Mark one submission as already restored by failed-send handling so cancel never duplicates it. */
@@ -368,13 +379,23 @@ export class CancelledPromptRecovery {
    * Arm a watch synchronously before `session.cancel()` runs. When a subsequent
    * history replace drops the cancelled turn, invokes `restore` once with the
    * lossless draft snapshot (or raw event fallback after reload).
+   *
+   * Repeated Stop clicks on the same retained binding reuse the active watch so
+   * the initial pre-cancel baseline and any pending drop are preserved.
    */
   beginCancel(
     binding: SessionBinding,
     restore: (messages: readonly RestoredCancelledPrompt[]) => void,
   ): CancelWatchHandle {
     const sessionId = binding.sessionId;
-    this.clearWatch(sessionId);
+    const existing = this.watches.get(sessionId);
+    if (existing !== undefined && !existing.disposed) {
+      if (existing.binding === binding) {
+        existing.inFlightCancels += 1;
+        return this.createWatchHandle(sessionId, existing);
+      }
+      this.disposeWatch(sessionId, existing);
+    }
 
     const beforeEventSnap = binding.eventSource.getSnapshot();
     const beforeTurns = extractHistoryTurns(beforeEventSnap.entries);
@@ -397,20 +418,6 @@ export class CancelledPromptRecovery {
       return NOOP_CANCEL_WATCH;
     }
 
-    const watch: ActiveCancelWatch = {
-      binding,
-      beforeTurns,
-      beforePendingTranscript,
-      restore,
-      sawActiveTurnStart: hasActiveUserTurn,
-      pendingDropped: undefined,
-      cancelAccepted: false,
-      disposed: false,
-      expiryTimer: undefined,
-      unsubEvents: () => {},
-      unsubSession: () => {},
-    };
-
     const scheduleExpiryIfIdle = (): void => {
       if (watch.disposed || !watch.cancelAccepted || watch.expiryTimer !== undefined) return;
       const snap = binding.session.getSnapshot();
@@ -424,6 +431,22 @@ export class CancelledPromptRecovery {
         this.forgetWatchSubmissions(watch);
         this.disposeWatch(sessionId, watch);
       }, this.settleGraceMs);
+    };
+
+    const watch: ActiveCancelWatch = {
+      binding,
+      beforeTurns,
+      beforePendingTranscript,
+      restore,
+      sawActiveTurnStart: hasActiveUserTurn,
+      pendingDropped: undefined,
+      inFlightCancels: 1,
+      cancelAccepted: false,
+      disposed: false,
+      expiryTimer: undefined,
+      unsubEvents: () => {},
+      unsubSession: () => {},
+      scheduleExpiryIfIdle,
     };
 
     const finishDropped = (messages: readonly HistoryUserMessage[]): void => {
@@ -517,17 +540,95 @@ export class CancelledPromptRecovery {
     watch.unsubSession = binding.session.subscribe(onSession);
     this.watches.set(sessionId, watch);
 
+    return this.createWatchHandle(sessionId, watch);
+  }
+
+  private createWatchHandle(sessionId: SessionId, watch: ActiveCancelWatch): CancelWatchHandle {
+    let settled = false;
     return {
       confirmAccepted: () => {
-        if (watch.disposed) return;
+        if (settled || watch.disposed) return;
+        settled = true;
+        watch.inFlightCancels = Math.max(0, watch.inFlightCancels - 1);
         watch.cancelAccepted = true;
-        scheduleExpiryIfIdle();
+        watch.scheduleExpiryIfIdle();
       },
       abort: () => {
-        if (watch.disposed) return;
-        this.disposeWatch(sessionId, watch);
+        if (settled || watch.disposed) return;
+        settled = true;
+        watch.inFlightCancels = Math.max(0, watch.inFlightCancels - 1);
+        if (!watch.cancelAccepted && watch.inFlightCancels === 0) {
+          this.disposeWatch(sessionId, watch);
+        }
       },
     };
+  }
+
+  private collectWatchedRequestIds(): Set<string> {
+    const watched = new Set<string>();
+    for (const watch of this.watches.values()) {
+      const tail = watch.beforeTurns.at(-1);
+      if (tail !== undefined) {
+        for (const msg of tail.userMessages) {
+          if (msg.rpcId !== undefined) watched.add(msg.rpcId);
+        }
+      }
+      for (const msg of watch.beforePendingTranscript) {
+        if (msg.rpcId !== undefined) watched.add(msg.rpcId);
+      }
+    }
+    return watched;
+  }
+
+  private trimSubmissionsForSession(sessionId: SessionId): void {
+    const keys: string[] = [];
+    for (const [requestId, entry] of this.submissions) {
+      if (entry.sessionId === sessionId) keys.push(requestId);
+    }
+    if (keys.length <= MAX_REMEMBERED_PER_SESSION) return;
+    const watched = this.collectWatchedRequestIds();
+    let overflow = keys.length - MAX_REMEMBERED_PER_SESSION;
+    for (const requestId of keys) {
+      if (overflow <= 0) break;
+      if (watched.has(requestId)) continue;
+      this.submissions.delete(requestId);
+      overflow -= 1;
+    }
+    for (const requestId of keys) {
+      if (overflow <= 0) break;
+      if (!this.submissions.delete(requestId)) continue;
+      overflow -= 1;
+    }
+  }
+
+  private trimGlobalSubmissions(): void {
+    if (this.submissions.size <= MAX_REMEMBERED_SUBMISSIONS) return;
+    const watched = this.collectWatchedRequestIds();
+    while (this.submissions.size > MAX_REMEMBERED_SUBMISSIONS) {
+      const counts = new Map<SessionId, number>();
+      for (const entry of this.submissions.values()) {
+        counts.set(entry.sessionId, (counts.get(entry.sessionId) ?? 0) + 1);
+      }
+      let evictKey: string | undefined;
+      // Prefer evicting an older redundant entry from a session that still keeps a newer one.
+      for (const [requestId, entry] of this.submissions) {
+        if (!watched.has(requestId) && (counts.get(entry.sessionId) ?? 0) > 1) {
+          evictKey = requestId;
+          break;
+        }
+      }
+      if (evictKey === undefined) {
+        for (const requestId of this.submissions.keys()) {
+          if (!watched.has(requestId)) {
+            evictKey = requestId;
+            break;
+          }
+        }
+      }
+      evictKey ??= this.submissions.keys().next().value;
+      if (evictKey === undefined) break;
+      this.submissions.delete(evictKey);
+    }
   }
 
   private buildRestoredPrompts(
@@ -555,7 +656,7 @@ export class CancelledPromptRecovery {
   private consume(requestId: string): RecoverableComposerSubmission | undefined {
     const record = this.submissions.get(requestId);
     if (record !== undefined) this.submissions.delete(requestId);
-    return record;
+    return record?.submission;
   }
 
   private forgetWatchSubmissions(watch: ActiveCancelWatch): void {

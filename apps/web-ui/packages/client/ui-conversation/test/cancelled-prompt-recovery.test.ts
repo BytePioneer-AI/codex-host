@@ -768,7 +768,7 @@ describe("InputHub cancelled prompt recovery", () => {
           attachments: [],
         } as unknown as SessionSnapshot["pendingSubmissions"][number],
       ]);
-      recovery.remember("req-pending", {
+      recovery.remember(session.binding.sessionId, "req-pending", {
         draft: "Sent right before stop",
         occurrences: [],
         responseAnnotations: [],
@@ -808,6 +808,293 @@ describe("InputHub cancelled prompt recovery", () => {
     } finally {
       recovery.dispose();
       void rootCtx.fiber.dispose();
+    }
+  });
+
+  it("preserves the first cancel baseline and pending drop across repeated Stop clicks", async () => {
+    const harness = createHubHarness();
+    try {
+      // Case A: turn/end (aborted) arrives before running=false; second Stop clicks and its RPC rejects.
+      const s1 = harness.addSession("thread-double-stop-a", false);
+      const shell1 = harness.hub.shellFor(s1.binding);
+      shell1.setDraft("Prompt A before double stop");
+      shell1.submit("queue");
+      await vi.waitFor(() => {
+        expect(harness.sentCalls).toHaveLength(1);
+      });
+      const reqA = harness.sentCalls[0]!.requestId;
+      s1.eventSource.replace(
+        [turnStartEntry(1, 1), userMessageEntry(2, "Prompt A before double stop", { rpcId: reqA })],
+        false,
+      );
+      s1.setRunning(true);
+
+      const firstWatch = harness.hub.watchCancel(s1.binding.sessionId);
+      firstWatch.confirmAccepted();
+      s1.eventSource.append(turnEndEntry(3, 1, "aborted"));
+
+      // Running is still true so user clicks Stop again; the redundant cancel rejects (e.g. not-running).
+      const secondWatch = harness.hub.watchCancel(s1.binding.sessionId);
+      secondWatch.abort();
+
+      s1.setRunning(false);
+      s1.eventSource.replace([], false);
+      expect(shell1.draftSnapshot.text).toBe("Prompt A before double stop");
+
+      // Case B: replace arrives ahead of running=false (recording pendingDropped); second Stop clicks before idle.
+      const s2 = harness.addSession("thread-double-stop-b", false);
+      const shell2 = harness.hub.shellFor(s2.binding);
+      shell2.setDraft("Prompt B before early replace");
+      shell2.submit("queue");
+      await vi.waitFor(() => {
+        expect(harness.sentCalls).toHaveLength(2);
+      });
+      const reqB = harness.sentCalls[1]!.requestId;
+      s2.eventSource.replace(
+        [
+          turnStartEntry(1, 1),
+          userMessageEntry(2, "Prompt B before early replace", { rpcId: reqB }),
+        ],
+        false,
+      );
+      s2.setRunning(true);
+
+      const watchB1 = harness.hub.watchCancel(s2.binding.sessionId);
+      s2.eventSource.replace([], false);
+      expect(shell2.draftSnapshot.text).toBe("");
+
+      const watchB2 = harness.hub.watchCancel(s2.binding.sessionId);
+      watchB1.confirmAccepted();
+      watchB2.abort();
+
+      s2.setRunning(false);
+      expect(shell2.draftSnapshot.text).toBe("Prompt B before early replace");
+
+      // Case C: both concurrent Stop calls reject -> watch disposes and does not falsely restore.
+      const s3 = harness.addSession("thread-double-stop-c", true);
+      const shell3 = harness.hub.shellFor(s3.binding);
+      s3.eventSource.replace(
+        [turnStartEntry(1, 1), userMessageEntry(2, "Rejected double stop", { rpcId: "req-c" })],
+        false,
+      );
+      const watchC1 = harness.hub.watchCancel(s3.binding.sessionId);
+      const watchC2 = harness.hub.watchCancel(s3.binding.sessionId);
+      watchC1.abort();
+      watchC2.abort();
+      s3.setRunning(false);
+      s3.eventSource.replace([], false);
+      expect(shell3.draftSnapshot.text).toBe("");
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  it("defers cancelled restoration while composer is claimed/submitting/adjudicating and applies once plain unless superseded by a new send", async () => {
+    const harness = createHubHarness();
+    let resolveAdjudication: ((outcome: unknown) => void) | undefined;
+    const prevGet = (harness.rootCtx as unknown as { get: (name: string) => unknown }).get;
+    const lexicon = createSnapshotStore(new Map<string, readonly string[]>());
+    (harness.rootCtx as unknown as { get: (name: string) => unknown }).get = (name: string) => {
+      if (name === "inputTriggers") {
+        return {
+          sessionOf: () => ({
+            lexicon,
+            track: () => {},
+            arbitrate: () => "pass",
+            adjudicate: () =>
+              new Promise((resolve) => {
+                resolveAdjudication = resolve;
+              }),
+            serializeReference: async (_source: string, ref: string) => ref,
+            openReference: () => false,
+          }),
+        };
+      }
+      return prevGet(name);
+    };
+
+    try {
+      // Case A: composer is claimed (/model) when drop arrives -> restores losslessly (with File) once dismissed to plain.
+      const sClaimed = harness.addSession("thread-claimed", false);
+      const shellClaimed = harness.hub.shellFor(sClaimed.binding);
+      const img = new File([new Uint8Array([4, 5, 6])], "claimed.png", { type: "image/png" });
+      const [staged] = harness.registerDraftFiles(sClaimed.binding.sessionId, [img]);
+      shellClaimed.addAttachments([staged!.id]);
+      shellClaimed.setDraft("Long prompt interrupted while choosing command");
+      shellClaimed.submit("queue");
+      await vi.waitFor(() => {
+        expect(harness.sentCalls).toHaveLength(1);
+      });
+      const reqClaimed = harness.sentCalls[0]!.requestId;
+
+      sClaimed.eventSource.replace(
+        [
+          turnStartEntry(1, 1),
+          userMessageEntry(2, "Long prompt interrupted while choosing command", {
+            rpcId: reqClaimed,
+            imageCount: 1,
+          }),
+        ],
+        false,
+      );
+      sClaimed.setRunning(true);
+
+      const watchClaimed = harness.hub.watchCancel(sClaimed.binding.sessionId);
+      watchClaimed.confirmAccepted();
+
+      // User starts typing a slash command and enters claimed phase while Stop is settling.
+      shellClaimed.setDraft("/model");
+      const span = shellClaimed.actions.captureInsertion();
+      expect(
+        shellClaimed.beginCommand(
+          {
+            name: "model",
+            token: "/model",
+            submit: async () => ({ kind: "success" }),
+          },
+          { start: 0, end: 6, draftRev: span.draftRev },
+        ),
+      ).toBe(true);
+      expect(shellClaimed.snapshot.phase).toBe("claimed");
+
+      // Drop arrives while claimed -> must not clobber /model or lose the snapshot.
+      sClaimed.setRunning(false);
+      sClaimed.eventSource.replace([], false);
+      expect(shellClaimed.snapshot.phase).toBe("claimed");
+      expect(shellClaimed.draftSnapshot.text).toBe("/model");
+      expect(shellClaimed.snapshot.attachmentIds).toEqual([]);
+
+      // User clears /model back to plain -> deferred prompt and local File restore immediately.
+      shellClaimed.setDraft("");
+      expect(shellClaimed.snapshot.phase).toBe("plain");
+      expect(shellClaimed.draftSnapshot.text).toBe(
+        "Long prompt interrupted while choosing command",
+      );
+      expect(shellClaimed.snapshot.attachmentIds).toHaveLength(1);
+      expect(harness.createdDraftBatches.at(-1)?.files).toEqual([img]);
+
+      // Case B: drop arrives while a slash command is submitting -> restores once command settles ok to plain.
+      const sSubmitting = harness.addSession("thread-submitting", false);
+      const shellSubmitting = harness.hub.shellFor(sSubmitting.binding);
+      shellSubmitting.setDraft("Prompt during slash submit");
+      shellSubmitting.submit("queue");
+      await vi.waitFor(() => {
+        expect(harness.sentCalls).toHaveLength(2);
+      });
+      const reqSub = harness.sentCalls[1]!.requestId;
+      sSubmitting.eventSource.replace(
+        [
+          turnStartEntry(1, 1),
+          userMessageEntry(2, "Prompt during slash submit", { rpcId: reqSub }),
+        ],
+        false,
+      );
+      sSubmitting.setRunning(true);
+      const watchSub = harness.hub.watchCancel(sSubmitting.binding.sessionId);
+      watchSub.confirmAccepted();
+
+      let resolveCommand!: (outcome: { kind: "success" }) => void;
+      const commandPromise = new Promise<{ kind: "success" }>((resolve) => {
+        resolveCommand = resolve;
+      });
+      shellSubmitting.setDraft("/compact");
+      const subSpan = shellSubmitting.actions.captureInsertion();
+      shellSubmitting.beginCommand(
+        {
+          name: "compact",
+          token: "/compact",
+          submit: () => commandPromise,
+        },
+        { start: 0, end: 8, draftRev: subSpan.draftRev },
+      );
+      shellSubmitting.submit("queue");
+      expect(shellSubmitting.snapshot.phase).toBe("submitting");
+
+      sSubmitting.setRunning(false);
+      sSubmitting.eventSource.replace([], false);
+      expect(shellSubmitting.draftSnapshot.text).toBe("/compact");
+
+      resolveCommand({ kind: "success" });
+      await vi.waitFor(() => {
+        expect(shellSubmitting.snapshot.phase).toBe("plain");
+        expect(shellSubmitting.draftSnapshot.text).toBe("Prompt during slash submit");
+      });
+
+      // Case C: drop arrives during adjudicating, then adjudication falls through to a new plain message -> do not restore old prompt.
+      const sAdj = harness.addSession("thread-adjudicating", false);
+      const shellAdj = harness.hub.shellFor(sAdj.binding);
+      shellAdj.setDraft("Old cancelled prompt");
+      shellAdj.submit("queue");
+      await vi.waitFor(() => {
+        expect(harness.sentCalls).toHaveLength(3);
+      });
+      const reqAdj = harness.sentCalls[2]!.requestId;
+      sAdj.eventSource.replace(
+        [turnStartEntry(1, 1), userMessageEntry(2, "Old cancelled prompt", { rpcId: reqAdj })],
+        false,
+      );
+      sAdj.setRunning(true);
+      const watchAdj = harness.hub.watchCancel(sAdj.binding.sessionId);
+      watchAdj.confirmAccepted();
+
+      shellAdj.setDraft("/plain-text-not-command");
+      shellAdj.submit("queue");
+      expect(shellAdj.snapshot.phase).toBe("adjudicating");
+
+      sAdj.setRunning(false);
+      sAdj.eventSource.replace([], false);
+
+      // Adjudication returns undefined -> falls through to defaultSink as a brand-new message.
+      resolveAdjudication?.(undefined);
+      await vi.waitFor(() => {
+        expect(harness.sentCalls).toHaveLength(4);
+      });
+      expect(shellAdj.snapshot.phase).toBe("plain");
+      expect(shellAdj.draftSnapshot.text).toBe("");
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  it("retains a running session's attachment snapshot when another session submits many prompts", async () => {
+    const harness = createHubHarness();
+    try {
+      const sessionA = harness.addSession("thread-long-running", false);
+      const shellA = harness.hub.shellFor(sessionA.binding);
+      const imageA = new File([new Uint8Array([7, 7, 7])], "keep-me.png", { type: "image/png" });
+      const [stagedA] = harness.registerDraftFiles(sessionA.binding.sessionId, [imageA]);
+      shellA.addAttachments([stagedA!.id]);
+      shellA.submit("queue");
+      await vi.waitFor(() => {
+        expect(harness.sentCalls).toHaveLength(1);
+      });
+      const reqA = harness.sentCalls[0]!.requestId;
+      sessionA.eventSource.replace(
+        [turnStartEntry(1, 1), userMessageEntry(2, "", { rpcId: reqA, imageCount: 1 })],
+        false,
+      );
+      sessionA.setRunning(true);
+
+      // Another session submits 20 prompts (exceeding the previous global cap of 16).
+      const sessionB = harness.addSession("thread-noisy", false);
+      const shellB = harness.hub.shellFor(sessionB.binding);
+      for (let i = 0; i < 20; i += 1) {
+        shellB.setDraft(`Noise prompt ${String(i)}`);
+        shellB.submit("queue");
+      }
+      await vi.waitFor(() => {
+        expect(harness.sentCalls).toHaveLength(21);
+      });
+
+      const watchA = harness.hub.watchCancel(sessionA.binding.sessionId);
+      watchA.confirmAccepted();
+      sessionA.setRunning(false);
+      sessionA.eventSource.replace([], false);
+
+      expect(shellA.snapshot.attachmentIds).toHaveLength(1);
+      expect(harness.createdDraftBatches.at(-1)?.files).toEqual([imageA]);
+    } finally {
+      await harness.dispose();
     }
   });
 });

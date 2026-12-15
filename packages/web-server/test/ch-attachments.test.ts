@@ -194,7 +194,7 @@ it("loads grouped native imageView attachments from the authoritative Thread", (
 });
 
 it(
-  "previews native imageViews through a Windows project junction without admitting user paths",
+  "previews native imageViews in regular Windows directories and junctions without admitting user paths",
   { skip: process.platform !== "win32" },
   async (t) => {
     const root = mkdtempSync(join(tmpdir(), "ch-view-junction-"));
@@ -213,12 +213,19 @@ it(
     const original = Buffer.from(PNG, "base64");
     const replacement = Buffer.concat([original, Buffer.from([1])]);
     writeFileSync(path, original);
+    // A normal project under the temp root can be referenced with the other drive case.
+    mkdirSync(join(cwd, "assets"));
+    const plain = join(cwd, "assets", "image.png").replace(/^[A-Za-z]/u, (drive) =>
+      drive === drive.toLowerCase() ? drive.toUpperCase() : drive.toLowerCase(),
+    );
+    writeFileSync(plain, original);
     const host = new FakeChHost();
     const row = host.add("codex-view", cwd);
     row.turns[0]!.items = [
       { id: "u", type: "userMessage", content: [{ type: "text", text: "look" }] },
       { id: "view", type: "imageView", path },
       { id: "mixed", type: "imageView", path: mixedCase },
+      { id: "plain", type: "imageView", path: plain },
     ];
     const images = new WebImages(new DataDir(join(root, "web")));
     const attachments = new ChAttachments(images, undefined, (id) =>
@@ -238,15 +245,19 @@ it(
           assert.equal(view(attachments, nativeImageInput(path), row.id).ref.bytes, 0);
           // The tool may overwrite the file before synchronous projection.
           writeFileSync(path, replacement);
+          writeFileSync(plain, replacement);
         },
       },
     );
     await history.refresh();
-    const [ref, mixed] = assistantImageRefs(history);
-    assert.ok(ref && mixed);
+    const [ref, mixed, regular] = assistantImageRefs(history);
+    assert.ok(ref && mixed && regular);
     assert.notEqual(mixed.attachmentId, ref.attachmentId);
+    assert.notEqual(regular.attachmentId, ref.attachmentId);
     assert.equal(ref.bytes, original.length);
     assert.equal(mixed.bytes, original.length);
+    assert.equal(regular.bytes, original.length);
+    assert.equal((await attachments.readAsync(history, regular.attachmentId)).data, PNG);
     assert.equal((await attachments.readAsync(history, mixed.attachmentId)).data, PNG);
     assert.equal((await attachments.readAsync(history, ref.attachmentId)).data, PNG);
     assert.equal(attachments.read(history, ref.attachmentId).data, PNG);
@@ -264,7 +275,10 @@ it(
     await assert.rejects(readImageFileAsync(nested, { nativeViewCwd: cwd }), /unavailable/u);
 
     // A cold read must still compare the original fingerprint after snapshot eviction.
+    writeFileSync(plain, original);
     const restored = new ChAttachments(images, undefined, () => cwd);
+    assert.equal((await restored.readAsync(history, regular.attachmentId)).data, PNG);
+    assert.equal(restored.read(history, regular.attachmentId).data, PNG);
     assert.equal(restored.projectImageView(row.id, path, "fresh").bytes, ref.bytes);
     assert.equal((await restored.readAsync(history, ref.attachmentId)).data, PNG);
     assert.equal(restored.read(history, ref.attachmentId).data, PNG);

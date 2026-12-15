@@ -155,6 +155,18 @@ export function isSafeLocalImagePath(
   return !filePath.split("/").includes("..");
 }
 
+// A Windows temp/home alias may supply a different drive case from the tool's path.
+// Only the drive letter is case-insensitive here, even for case-sensitive directories.
+function sameImagePath(actual: string, expected: string, nativeViewCwd?: string): boolean {
+  return (
+    actual === expected ||
+    (process.platform === "win32" &&
+      !!nativeViewCwd &&
+      actual.slice(0, 2).toUpperCase() === expected.slice(0, 2).toUpperCase() &&
+      actual.slice(2) === expected.slice(2))
+  );
+}
+
 /** Only a project directory immediately below the native Thread cwd may redirect.
  * Match one absolute link target plus the unchanged suffix, never an arbitrary realpath. */
 function viewProjectLink(path: string, cwd: string | undefined) {
@@ -191,7 +203,7 @@ export function readImageFile(path: string, nativeViewCwd?: string): Buffer {
     }
     if (lstatSync(path).isSymbolicLink()) throw new Error("Image symlink refused");
     const actual = realpathSync(path);
-    if (actual !== expected) {
+    if (!sameImagePath(actual, expected, nativeViewCwd)) {
       const link = viewProjectLink(path, nativeViewCwd);
       if (!link || !link.matches(readlinkSync(link.directory), actual))
         throw new Error("Image symlink refused");
@@ -238,22 +250,23 @@ export async function readImageFileAsync(
   let handle: Awaited<ReturnType<typeof openAsync>> | undefined;
   try {
     if (!isSafeLocalImagePath(path)) throw new Error("Invalid local image path");
-    const link = viewProjectLink(path, options?.nativeViewCwd);
-    const resolvePath = link ? realpathForProjectView : realpathAsync;
     let expected = resolve(path);
     for (const root of [tmpdir(), homedir(), ...(process.platform === "darwin" ? ["/tmp"] : [])]) {
       const suffix = relative(resolve(root), expected);
       if (suffix && suffix !== ".." && !suffix.startsWith(`..${sep}`) && !isAbsolute(suffix)) {
-        expected = join(await resolvePath(root), suffix);
+        expected = join(await realpathAsync(root), suffix);
         break;
       }
     }
-    const [realPath, linkStat] = await Promise.all([resolvePath(path), lstatAsync(path)]);
+    const [realPath, linkStat] = await Promise.all([realpathAsync(path), lstatAsync(path)]);
     if (linkStat.isSymbolicLink()) throw new Error("Image symlink refused");
-    if (realPath !== expected) {
-      if (!link || !link.matches(await readlinkAsync(link.directory), realPath))
-        throw new Error("Image symlink refused");
-      path = realPath;
+    if (!sameImagePath(realPath, expected, options?.nativeViewCwd)) {
+      const link = viewProjectLink(path, options?.nativeViewCwd);
+      if (!link) throw new Error("Image symlink refused");
+      const target = await readlinkAsync(link.directory);
+      const actual = await realpathForProjectView(path);
+      if (!link.matches(target, actual)) throw new Error("Image symlink refused");
+      path = actual;
     }
     handle = await openAsync(
       path,

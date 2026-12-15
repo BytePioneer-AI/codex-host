@@ -280,6 +280,40 @@ function __codexhostDesktopShellInit(config) {
       },
     });
 
+    // Session/room routes the shell hands to this already loaded Web UI instead
+    // of reloading it. Until the Web UI subscribes only the latest route is
+    // kept, so repeated clicks do not replay as a queue.
+    const hostRouteListeners = new Set();
+    let pendingHostRoute = null;
+    window.__codexhostDispatchHostRoute = (route) => {
+      if (typeof route !== "string" || route.length === 0) return;
+      if (hostRouteListeners.size === 0) {
+        pendingHostRoute = route;
+        return;
+      }
+      for (const listener of [...hostRouteListeners]) {
+        try {
+          listener(route);
+        } catch {}
+      }
+    };
+    window.__codexhostHostNavigation = Object.freeze({
+      onRoute: (listener) => {
+        if (typeof listener !== "function") return () => {};
+        hostRouteListeners.add(listener);
+        if (pendingHostRoute !== null) {
+          const queued = pendingHostRoute;
+          pendingHostRoute = null;
+          try {
+            listener(queued);
+          } catch {}
+        }
+        return () => {
+          hostRouteListeners.delete(listener);
+        };
+      },
+    });
+
     // Native macOS menu bar selections are routed into the Web UI's shortcut
     // registry through this dispatcher. The menu only exists while the Web page
     // is interactive, so no pending-command queue is needed.

@@ -212,6 +212,7 @@ import {
 import type {} from "@deepseek-ai/dsh-client-web";
 import type { PwaInstallFace } from "./PwaInstallRow.tsx";
 import { getShellNotificationBridge, isNativeShell } from "./shell-notifications.ts";
+import { getShellHostNavigationBridge, watchShellHostNavigation } from "./shell-host-navigation.ts";
 import { LazyWallpaperController, type WallpaperHandle } from "./wallpaper-loader.ts";
 import {
   formatZoomShortcutHint,
@@ -2237,6 +2238,23 @@ export function apply(ctx: ClientContext): void {
     navigateRelated(parsed.sessionId);
   };
   openFromUrl();
+  const shellHostNavigation = getShellHostNavigationBridge();
+  if (shellHostNavigation !== undefined) {
+    ctx.effect(
+      () =>
+        watchShellHostNavigation({
+          bridge: shellHostNavigation,
+          connection: (ctx.get("connection") as ConnectionHandle).state,
+          target: {
+            openRoom: openGroupRoom,
+            openRelated: (target) => navigateRelated(target),
+            showRelatedUnavailable: () => showRelatedUnavailable(false),
+            openSession: (sessionId) => navigateRelated(sessionId),
+          },
+        }),
+      "ui-codexhost: shell host navigation",
+    );
+  }
   const onMessage = (event: MessageEvent): void => {
     const data = event.data as { type?: string; sessionId?: string; roomId?: string } | undefined;
     if (data?.type === "codexhost/open-session") {

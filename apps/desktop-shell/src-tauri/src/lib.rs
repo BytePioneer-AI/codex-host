@@ -710,7 +710,7 @@ pub(crate) fn show_main(app: &AppHandle, route: Option<&str>) {
         return;
     }
     let has_window = app.get_window(MAIN).is_some();
-    let current_url = if route.is_none() && has_window {
+    let current_url = if has_window {
         app.get_webview(MAIN).and_then(|webview| webview.url().ok())
     } else {
         None
@@ -730,6 +730,7 @@ pub(crate) fn show_main(app: &AppHandle, route: Option<&str>) {
         view.web_content_recovery.reset();
     }
     let mut target = None;
+    let mut in_page_route = None;
     if let Some(route) = route {
         if matches!(view.page, Page::Web) {
             target = view.last_login.clone().map(|mut url| {
@@ -738,6 +739,17 @@ pub(crate) fn show_main(app: &AppHandle, route: Option<&str>) {
                 navigation::apply_host_route(&mut url, route);
                 url
             });
+            // A session/room route for the already loaded Web UI switches in
+            // place; `target` stays as the fallback when the script cannot run.
+            if navigation::should_dispatch_in_page_route(
+                &view.page,
+                has_window,
+                current_url.as_ref(),
+                view.last_login.as_ref(),
+                route,
+            ) {
+                in_page_route = Some(route.to_owned());
+            }
         } else {
             view.pending_route = Some(route.to_owned());
         }
@@ -759,10 +771,23 @@ pub(crate) fn show_main(app: &AppHandle, route: Option<&str>) {
     };
     if begin {
         begin_web(app, !created_window);
+    } else if in_page_route.is_some_and(|route| dispatch_host_route(app, &route)) {
+        // The Web UI is already on the live page; the document stays loaded.
     } else if let Some(url) = target {
         navigate(app, url);
     }
     set_visible(app, true);
+}
+
+/// Hands a session/room route to the Web UI already loaded in the main window.
+/// Returns false when the script could not be evaluated, so the caller reloads.
+fn dispatch_host_route(app: &AppHandle, route: &str) -> bool {
+    let Ok(route) = serde_json::to_string(route) else {
+        return false;
+    };
+    let script = format!("window.__codexhostDispatchHostRoute?.({route});");
+    app.get_webview(MAIN)
+        .is_some_and(|webview| webview.eval(&script).is_ok())
 }
 
 pub(crate) fn show_onboarding(app: &AppHandle) {

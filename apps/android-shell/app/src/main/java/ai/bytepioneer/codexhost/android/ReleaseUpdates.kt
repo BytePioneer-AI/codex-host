@@ -127,6 +127,7 @@ internal object ReleaseUpdates {
         validateGitHubUrl: (HttpUrl) -> Boolean = ::isAllowedGitHubUrl,
         validateCnbUrl: (HttpUrl) -> Boolean = ::isAllowedCnbUrl,
         freshnessWaitMs: Long = FRESHNESS_WAIT_MS,
+        overallTimeoutMs: Long = OVERALL_DISCOVERY_TIMEOUT_MS,
     ): Available? {
         val executor = Executors.newFixedThreadPool(2)
         try {
@@ -137,7 +138,7 @@ internal object ReleaseUpdates {
                 runCatching { fetchManifest(cnbManifestUrl, Source.CNB, client, validateCnbUrl) }
             })
 
-            val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(OVERALL_DISCOVERY_TIMEOUT_MS)
+            val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(overallTimeoutMs)
             var ghResult: Result<DiscoveredManifest?>? = null
             var cnbResult: Result<DiscoveredManifest?>? = null
             var firstSuccessNanos: Long? = null
@@ -174,6 +175,9 @@ internal object ReleaseUpdates {
                 val cnbError = cnbResult?.exceptionOrNull()
                 if (ghError != null) throw (ghError as? IOException ?: IOException(ghError.message, ghError))
                 if (cnbError != null) throw (cnbError as? IOException ?: IOException(cnbError.message, cnbError))
+                if (ghResult == null || cnbResult == null) {
+                    throw IOException("Release discovery timed out")
+                }
                 return null
             }
 

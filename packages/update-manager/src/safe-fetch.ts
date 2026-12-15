@@ -25,13 +25,17 @@ const CROSS_ORIGIN_STRIPPED_HEADERS = new Set([
   "x-github-api-version",
 ]);
 
+const ALLOWED_GITHUB_STATIC_HOSTS = new Set([
+  "github.com",
+  "codeload.github.com",
+  "raw.githubusercontent.com",
+  "objects.githubusercontent.com",
+  "release-assets.githubusercontent.com",
+  "github-releases.githubusercontent.com",
+]);
+
 export function isAllowedGitHubStaticHost(hostname: string): boolean {
-  const normalized = hostname.toLowerCase();
-  return (
-    normalized === "github.com" ||
-    (normalized.endsWith(".githubusercontent.com") &&
-      normalized.length > ".githubusercontent.com".length)
-  );
+  return ALLOWED_GITHUB_STATIC_HOSTS.has(hostname.toLowerCase());
 }
 
 export function isAllowedGitHubHost(hostname: string): boolean {

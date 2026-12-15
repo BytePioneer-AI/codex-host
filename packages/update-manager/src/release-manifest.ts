@@ -174,14 +174,14 @@ export function parseReleaseManifest(
     options.githubRepo ?? OFFICIAL_GITHUB_REPO,
     "GitHub repository",
   );
+  const resolvedCnbRepo =
+    options.cnbRepo === undefined
+      ? githubRepo === OFFICIAL_GITHUB_REPO
+        ? OFFICIAL_CNB_REPO
+        : null
+      : options.cnbRepo;
   const cnbRepo =
-    options.cnbRepo === null
-      ? null
-      : validateRepoSlug(
-          options.cnbRepo ??
-            (githubRepo === OFFICIAL_GITHUB_REPO ? OFFICIAL_CNB_REPO : OFFICIAL_CNB_REPO),
-          "CNB repository",
-        );
+    resolvedCnbRepo === null ? null : validateRepoSlug(resolvedCnbRepo, "CNB repository");
   const tagName = value.tagName;
 
   const assets: CodexhostReleaseAsset[] = value.assets.map((entry) => {

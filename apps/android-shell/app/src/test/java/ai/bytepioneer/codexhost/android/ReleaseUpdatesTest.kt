@@ -1,11 +1,14 @@
 package ai.bytepioneer.codexhost.android
 
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -114,6 +117,72 @@ class ReleaseUpdatesTest {
                     listOf("https://github.com/BytePioneer-AI/codex-host/releases/download/v0.25.0/codexhost-0.25.0-android.apk"),
                     cnbAvailable.alternateApkUrls,
                 )
+            }
+        }
+    }
+
+    @Test
+    fun throwsTimeoutInsteadOfNullWhenDiscoveryTimesOutAndReturnsNullOnlyOnExplicit404() {
+        MockWebServer().use { githubServer ->
+            MockWebServer().use { cnbServer ->
+                val client = OkHttpClient.Builder()
+                    .followRedirects(false)
+                    .callTimeout(5, TimeUnit.SECONDS)
+                    .readTimeout(5, TimeUnit.SECONDS)
+                    .build()
+
+                // 1. Both sources hang beyond overallTimeoutMs -> throws IOException instead of returning null.
+                githubServer.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+                cnbServer.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+                try {
+                    ReleaseUpdates.checkDualManifests(
+                        installed = "0.24.0",
+                        githubManifestUrl = githubServer.url("/latest/download/release-manifest.json").toString(),
+                        cnbManifestUrl = cnbServer.url("/cnb/release-manifest.json").toString(),
+                        client = client,
+                        validateGitHubUrl = { true },
+                        validateCnbUrl = { true },
+                        freshnessWaitMs = 50,
+                        overallTimeoutMs = 150,
+                    )
+                    fail("Expected IOException when both sources time out")
+                } catch (error: IOException) {
+                    assertTrue(error.message?.contains("timed out") == true)
+                }
+
+                // 2. One source explicitly returns 404 and the other hangs beyond overallTimeoutMs -> throws IOException.
+                githubServer.enqueue(MockResponse().setResponseCode(404))
+                cnbServer.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+                try {
+                    ReleaseUpdates.checkDualManifests(
+                        installed = "0.24.0",
+                        githubManifestUrl = githubServer.url("/latest/download/release-manifest.json").toString(),
+                        cnbManifestUrl = cnbServer.url("/cnb/release-manifest.json").toString(),
+                        client = client,
+                        validateGitHubUrl = { true },
+                        validateCnbUrl = { true },
+                        freshnessWaitMs = 50,
+                        overallTimeoutMs = 150,
+                    )
+                    fail("Expected IOException when one source returns 404 and the other times out")
+                } catch (error: IOException) {
+                    assertTrue(error.message?.contains("timed out") == true)
+                }
+
+                // 3. Both sources explicitly settle as null (404) -> returns null.
+                githubServer.enqueue(MockResponse().setResponseCode(404))
+                cnbServer.enqueue(MockResponse().setResponseCode(404))
+                val neitherAvailable = ReleaseUpdates.checkDualManifests(
+                    installed = "0.24.0",
+                    githubManifestUrl = githubServer.url("/latest/download/release-manifest.json").toString(),
+                    cnbManifestUrl = cnbServer.url("/cnb/release-manifest.json").toString(),
+                    client = client,
+                    validateGitHubUrl = { true },
+                    validateCnbUrl = { true },
+                    freshnessWaitMs = 50,
+                    overallTimeoutMs = 1_000,
+                )
+                assertNull(neitherAvailable)
             }
         }
     }

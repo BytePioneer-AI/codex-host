@@ -870,6 +870,18 @@ export function rewriteLegacyGitHubZipballUrl(rawUrl: string): string {
   const match = LEGACY_GITHUB_API_ZIPBALL.exec(parsed.pathname);
   if (!match) return rawUrl;
   const [, owner, repo, ref] = match;
+  if (
+    !owner ||
+    !repo ||
+    !ref ||
+    repo === "." ||
+    repo === ".." ||
+    repo.includes("..") ||
+    ref === "." ||
+    ref === ".."
+  ) {
+    return rawUrl;
+  }
   return `https://codeload.github.com/${owner}/${repo}/legacy.zip/${ref}`;
 }
 

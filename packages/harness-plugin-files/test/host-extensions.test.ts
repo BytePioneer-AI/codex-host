@@ -38,6 +38,7 @@ import {
   updateHostExtensionConfiguration,
   writeHostExtensionSettings,
 } from "../src/index.js";
+import { rewriteLegacyGitHubZipballUrl } from "../src/host-extension-sources.js";
 
 const label = { en: "Fixture", "zh-CN": "测试" };
 const desktop = { apiVersion: 1, script: "desktop.js" };
@@ -519,6 +520,16 @@ it("races validated catalog mirrors, caches only successful results, and install
       expected: { id: "sample", sha256: "0".repeat(64) },
     }),
   ).rejects.toThrow("SHA-256 mismatch");
+
+  for (const unsafeUrl of [
+    "https://api.github.com/repos/owner/./zipball/main",
+    "https://api.github.com/repos/owner/../zipball/main",
+    "https://api.github.com/repos/owner/foo..bar/zipball/main",
+    "https://api.github.com/repos/owner/repo/zipball/.",
+    "https://api.github.com/repos/owner/repo/zipball/..",
+  ]) {
+    expect(rewriteLegacyGitHubZipballUrl(unsafeUrl)).toBe(unsafeUrl);
+  }
 });
 
 it("overlays live download counts from the stats worker onto catalog entries", async () => {

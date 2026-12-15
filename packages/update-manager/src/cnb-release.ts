@@ -10,7 +10,6 @@ import {
   githubReleaseNotesUrl,
   validateRepoSlug,
   type CodexhostLatestRelease,
-  type CodexhostReleaseAsset,
 } from "./github-release.js";
 import {
   fetchLatestGitHubManifestRelease,

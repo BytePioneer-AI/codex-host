@@ -12,7 +12,9 @@ import {
   fetchLatestGitHubManifestRelease,
   fetchLatestRelease,
   fetchWithAllowedRedirects,
+  isAllowedGitHubStaticHost,
   parseCnbReleaseManifest,
+  parseReleaseManifest,
   reportReleaseDownload,
   selectInstallerReleaseArtifact,
   stageArtifact,
@@ -177,6 +179,7 @@ describe("safe redirect fetch whitelist", () => {
   it.each([
     ["HTTP downgrade", "http://release-assets.githubusercontent.com/file.dmg"],
     ["evil suffix host", "https://evilgithubusercontent.com/file.dmg"],
+    ["arbitrary githubusercontent subdomain", "https://evil.githubusercontent.com/file.dmg"],
     ["evil github subdomain", "https://evil.github.com/file.dmg"],
     ["cross-provider redirect GitHub -> CNB", "https://asset.cnb.cool/file.dmg"],
   ])("rejects %s during GitHub redirect following", async (_label, targetLocation) => {
@@ -208,6 +211,28 @@ describe("safe redirect fetch whitelist", () => {
       fetchWithAllowedRedirects(CODEXHOST_CNB_LATEST_MANIFEST_URL, { fetch: fetchImpl }),
     ).rejects.toThrow("exceeded 5 redirects");
     expect(fetchImpl).toHaveBeenCalledTimes(6);
+  });
+
+  it("restricts isAllowedGitHubStaticHost to known GitHub release/static CDN hosts and excludes api.github.com", () => {
+    for (const allowed of [
+      "github.com",
+      "codeload.github.com",
+      "raw.githubusercontent.com",
+      "objects.githubusercontent.com",
+      "release-assets.githubusercontent.com",
+      "github-releases.githubusercontent.com",
+    ]) {
+      expect(isAllowedGitHubStaticHost(allowed)).toBe(true);
+    }
+    for (const disallowed of [
+      "api.github.com",
+      "evil.github.com",
+      "evil.githubusercontent.com",
+      "gist.githubusercontent.com",
+      "cnb.cool",
+    ]) {
+      expect(isAllowedGitHubStaticHost(disallowed)).toBe(false);
+    }
   });
 });
 
@@ -532,6 +557,18 @@ describe("CNB manifest parsing and dual-source version discovery", () => {
       githubRepo: "someone/fork",
     });
     expect(selected.source.alternateUrls).toBeUndefined();
+  });
+
+  it("does not attach official CNB alternateDownloadUrls when parsing manifest for a custom GitHub repository", () => {
+    const parsed = parseReleaseManifest(cnbManifest(), {
+      primarySource: "github",
+      githubRepo: "someone/fork",
+    });
+    expect(parsed.releaseNotesUrl).toBe("https://github.com/someone/fork/releases/tag/v1.3.0");
+    expect(parsed.assets[0]?.downloadUrl).toBe(
+      "https://github.com/someone/fork/releases/download/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
+    );
+    expect(parsed.assets[0]?.alternateDownloadUrls).toBeUndefined();
   });
 
   it("follows GitHub static redirects, recovers from transient 404 via HEAD latest, and blocks api.github.com redirects", async () => {

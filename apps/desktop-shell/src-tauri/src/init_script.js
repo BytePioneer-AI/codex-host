@@ -280,13 +280,12 @@ function __codexhostDesktopShellInit(config) {
       },
     });
 
-    // Session/room routes the shell hands to this already loaded Web UI instead
-    // of reloading it. Until the Web UI subscribes only the latest route is
-    // kept, so repeated clicks do not replay as a queue.
+    // The app root exists before the Web UI subscribes. Give the parser time
+    // to reach it, then decline documents like the standalone sign-in page.
     const hostRouteListeners = new Set();
+    let pendingDocumentRoute = null;
     let pendingHostRoute = null;
-    window.__codexhostDispatchHostRoute = (route) => {
-      if (typeof route !== "string" || route.length === 0) return;
+    const dispatchHostRoute = (route) => {
       if (hostRouteListeners.size === 0) {
         pendingHostRoute = route;
         return;
@@ -297,10 +296,26 @@ function __codexhostDesktopShellInit(config) {
         } catch {}
       }
     };
+    const resolveDocumentRoute = () => {
+      if (pendingDocumentRoute === null) return;
+      const accepted = document.getElementById("root") !== null;
+      if (!accepted && document.readyState === "loading") return;
+      const { route, revision } = pendingDocumentRoute;
+      pendingDocumentRoute = null;
+      if (accepted) dispatchHostRoute(route);
+      invoke("resolve_host_route_dispatch", { revision, accepted })?.catch(() => {});
+    };
+    document.addEventListener("DOMContentLoaded", resolveDocumentRoute, { once: true });
+    window.__codexhostDispatchHostRoute = (route, revision) => {
+      if (typeof route !== "string" || route.length === 0) return;
+      pendingDocumentRoute = { route, revision };
+      resolveDocumentRoute();
+    };
     window.__codexhostHostNavigation = Object.freeze({
       onRoute: (listener) => {
         if (typeof listener !== "function") return () => {};
         hostRouteListeners.add(listener);
+        resolveDocumentRoute();
         if (pendingHostRoute !== null) {
           const queued = pendingHostRoute;
           pendingHostRoute = null;

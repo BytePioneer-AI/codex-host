@@ -76,9 +76,8 @@ pub(crate) fn is_in_page_session_route(route: &str) -> bool {
 
 /// Whether `show_main(route)` may hand `route` to the already loaded Web UI via
 /// `__codexhostDispatchHostRoute` instead of navigating. Requires the main window
-/// to be on `Page::Web` and its WebView to show a same-origin live Web document
-/// (not the embedded loading/onboarding pages, `about:blank`, or the login URL
-/// whose token redirect has not landed yet).
+/// to be on `Page::Web` at a same-origin Web app path. The document itself
+/// confirms whether it contains the app, since the sign-in page shares its URL.
 pub(crate) fn should_dispatch_in_page_route(
     page: &crate::Page,
     has_window: bool,
@@ -93,7 +92,7 @@ pub(crate) fn should_dispatch_in_page_route(
         (Some(current), Some(login)) => {
             current != login
                 && is_live_web_document(current, login)
-                && is_main_web_page_path(current.path())
+                && matches!(current.path(), "/" | "/index.html")
         }
         _ => false,
     }
@@ -551,6 +550,18 @@ mod tests {
         let main = login.join("/?session=old").unwrap();
         let cases = [
             (Page::Web, true, Some(main.clone()), true),
+            (
+                Page::Web,
+                true,
+                Some(login.join("/index.html").unwrap()),
+                true,
+            ),
+            (
+                Page::Web,
+                true,
+                Some(login.join("/extensions").unwrap()),
+                false,
+            ),
             (Page::Web, true, Some(login.clone()), false),
             (Page::Web, true, Some(embedded(LOADING)), false),
             (Page::Web, true, Some(embedded(ONBOARDING)), false),

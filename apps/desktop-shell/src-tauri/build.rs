@@ -73,6 +73,7 @@ fn main() {
                 "window_zoom_step",
                 "window_zoom_set",
                 "shortcut_recording_set",
+                "resolve_host_route_dispatch",
                 "startup_diagnostic_report",
                 "notification_get_state",
                 "notification_request_permission",

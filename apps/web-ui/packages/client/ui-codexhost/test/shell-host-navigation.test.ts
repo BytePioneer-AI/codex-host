@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import {
   getShellHostNavigationBridge,
@@ -61,39 +62,111 @@ function createTarget() {
   };
 }
 
-describe("shell host navigation", () => {
-  it("desktop shell bridge keeps only the last route dispatched before the Web UI subscribes", () => {
-    const script = readFileSync(INIT_SCRIPT, "utf8");
-    const start = script.indexOf("const hostRouteListeners = new Set();");
-    const navigationStart = script.indexOf("window.__codexhostHostNavigation = Object.freeze");
-    expect(start).toBeGreaterThan(-1);
-    expect(navigationStart).toBeGreaterThan(start);
-    const block = script.slice(start, script.indexOf("});", navigationStart) + 3);
-    const fakeWindow: Record<string, unknown> = {};
-    new Function("window", block)(fakeWindow);
-    const dispatch = fakeWindow.__codexhostDispatchHostRoute as (route: unknown) => void;
-    const navigation = fakeWindow.__codexhostHostNavigation as {
-      onRoute(listener: (route: string) => void): () => void;
+function createShellDocument() {
+  let hasAppRoot = false;
+  const document = Object.assign(new EventTarget(), {
+    readyState: "loading",
+    getElementById: (id: string) => (id === "root" && hasAppRoot ? {} : null),
+  });
+  const resolveDispatch = vi.fn();
+  const shellWindow = Object.assign(new EventTarget(), {
+    __TAURI_INTERNALS__: {
+      invoke: async (name: string, payload: unknown) => {
+        if (name === "resolve_host_route_dispatch") resolveDispatch(payload);
+      },
+    },
+  });
+  Object.assign(shellWindow, { top: shellWindow });
+  runInNewContext(readFileSync(INIT_SCRIPT, "utf8") + "\n__codexhostDesktopShellInit({});", {
+    window: shellWindow,
+    document,
+    location: new URL("http://127.0.0.1:4400/"),
+    navigator: {},
+    MutationObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+  });
+  const { __codexhostDispatchHostRoute, __codexhostHostNavigation } =
+    shellWindow as typeof shellWindow & {
+      __codexhostDispatchHostRoute: (route: unknown, revision: number) => void;
+      __codexhostHostNavigation: NonNullable<ReturnType<typeof getShellHostNavigationBridge>>;
     };
+  return {
+    resolveDispatch,
+    dispatch: __codexhostDispatchHostRoute,
+    navigation: __codexhostHostNavigation,
+    parseAppRoot: () => {
+      hasAppRoot = true;
+    },
+    finishParsing: () => {
+      document.readyState = "interactive";
+      document.dispatchEvent(new Event("DOMContentLoaded"));
+    },
+  };
+}
 
-    dispatch("/?session=a");
-    dispatch("/?session=b");
-    dispatch("/?session=c");
-    dispatch("");
-    dispatch(undefined);
+describe("shell host navigation", () => {
+  it("keeps only the last route dispatched before the Web UI subscribes", () => {
+    const { dispatch, navigation, parseAppRoot, finishParsing, resolveDispatch } =
+      createShellDocument();
+
+    dispatch("/?session=a", 1);
+    dispatch("/?session=b", 2);
+    expect(resolveDispatch).not.toHaveBeenCalled();
+    parseAppRoot();
+    dispatch("/?session=c", 3);
+    dispatch("", 4);
+    dispatch(undefined, 5);
+    expect(resolveDispatch.mock.calls).toEqual([[{ revision: 3, accepted: true }]]);
     const listener = vi.fn();
     const unsubscribe = navigation.onRoute(listener);
+    finishParsing();
     expect(listener.mock.calls).toEqual([["/?session=c"]]);
 
-    dispatch("/?session=d");
+    dispatch("/?session=d", 6);
     expect(listener.mock.calls).toEqual([["/?session=c"], ["/?session=d"]]);
     unsubscribe();
-    dispatch("/?session=e");
+    dispatch("/?session=e", 7);
     expect(listener).toHaveBeenCalledTimes(2);
     const late = vi.fn();
     navigation.onRoute(late);
     expect(late.mock.calls).toEqual([["/?session=e"]]);
   });
+
+  it("delivers a route clicked before the app root is parsed when the Web UI subscribes", () => {
+    const { dispatch, navigation, parseAppRoot, finishParsing, resolveDispatch } =
+      createShellDocument();
+    dispatch("/?session=a", 1);
+    dispatch("/?session=b", 2);
+    parseAppRoot();
+    const listener = vi.fn();
+    navigation.onRoute(listener);
+    finishParsing();
+    expect(listener.mock.calls).toEqual([["/?session=b"]]);
+    expect(resolveDispatch.mock.calls).toEqual([[{ revision: 2, accepted: true }]]);
+  });
+
+  it.each(["during parsing", "after parsing"])(
+    "requests full navigation on the sign-in page %s",
+    (when) => {
+      const { dispatch, finishParsing, resolveDispatch } = createShellDocument();
+      if (when === "after parsing") finishParsing();
+
+      dispatch("/?session=a", 1);
+      dispatch("/?session=b", 2);
+      if (when === "during parsing") {
+        expect(resolveDispatch).not.toHaveBeenCalled();
+        finishParsing();
+        expect(resolveDispatch.mock.calls).toEqual([[{ revision: 2, accepted: false }]]);
+      } else {
+        expect(resolveDispatch.mock.calls).toEqual([
+          [{ revision: 1, accepted: false }],
+          [{ revision: 2, accepted: false }],
+        ]);
+      }
+    },
+  );
 
   it("ignores a window without the bridge", () => {
     expect(getShellHostNavigationBridge({} as Window)).toBeUndefined();

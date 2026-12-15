@@ -109,6 +109,8 @@ struct View {
     page: Page,
     last_login: Option<Url>,
     pending_route: Option<String>,
+    host_route_revision: u64,
+    host_route_fallback: Option<Url>,
     web_content_recovery: WebContentRecovery,
 }
 
@@ -203,6 +205,11 @@ fn permission_response(page: &Page, kind: PermissionKind) -> PermissionResponse 
 }
 
 fn navigate(app: &AppHandle, url: Url) {
+    app.state::<Shell>()
+        .view
+        .lock()
+        .unwrap()
+        .host_route_fallback = None;
     if let Some(webview) = app.get_webview(MAIN)
         && webview.navigate(url).is_err()
     {
@@ -732,6 +739,8 @@ pub(crate) fn show_main(app: &AppHandle, route: Option<&str>) {
     let mut target = None;
     let mut in_page_route = None;
     if let Some(route) = route {
+        view.host_route_revision += 1;
+        view.host_route_fallback = None;
         if matches!(view.page, Page::Web) {
             target = view.last_login.clone().map(|mut url| {
                 // The login redirect forces a fresh document load. The Web UI
@@ -739,8 +748,6 @@ pub(crate) fn show_main(app: &AppHandle, route: Option<&str>) {
                 navigation::apply_host_route(&mut url, route);
                 url
             });
-            // A session/room route for the already loaded Web UI switches in
-            // place; `target` stays as the fallback when the script cannot run.
             if navigation::should_dispatch_in_page_route(
                 &view.page,
                 has_window,
@@ -748,7 +755,8 @@ pub(crate) fn show_main(app: &AppHandle, route: Option<&str>) {
                 view.last_login.as_ref(),
                 route,
             ) {
-                in_page_route = Some(route.to_owned());
+                in_page_route = Some((route, view.host_route_revision));
+                view.host_route_fallback = target.clone();
             }
         } else {
             view.pending_route = Some(route.to_owned());
@@ -771,21 +779,28 @@ pub(crate) fn show_main(app: &AppHandle, route: Option<&str>) {
     };
     if begin {
         begin_web(app, !created_window);
-    } else if in_page_route.is_some_and(|route| dispatch_host_route(app, &route)) {
-        // The Web UI is already on the live page; the document stays loaded.
+    } else if in_page_route
+        .is_some_and(|(route, revision)| dispatch_host_route(app, route, revision))
+    {
+        // The document will confirm delivery or request the login navigation.
     } else if let Some(url) = target {
         navigate(app, url);
     }
     set_visible(app, true);
 }
 
-/// Hands a session/room route to the Web UI already loaded in the main window.
-/// Returns false when the script could not be evaluated, so the caller reloads.
-fn dispatch_host_route(app: &AppHandle, route: &str) -> bool {
+/// Returns whether the WebView queued the script. The document reports delivery separately.
+fn dispatch_host_route(app: &AppHandle, route: &str, revision: u64) -> bool {
     let Ok(route) = serde_json::to_string(route) else {
         return false;
     };
-    let script = format!("window.__codexhostDispatchHostRoute?.({route});");
+    let script = format!(
+        "if (typeof window.__codexhostDispatchHostRoute === 'function') {{
+            window.__codexhostDispatchHostRoute({route}, {revision});
+        }} else {{
+            window.__TAURI_INTERNALS__?.invoke('resolve_host_route_dispatch', {{ revision: {revision}, accepted: false }}).catch(() => {{}});
+        }}"
+    );
     app.get_webview(MAIN)
         .is_some_and(|webview| webview.eval(&script).is_ok())
 }
@@ -1180,6 +1195,28 @@ fn require_live_web_window(webview: &tauri::Webview, shell: &Shell) -> Result<()
 }
 
 #[tauri::command]
+fn resolve_host_route_dispatch(
+    app: AppHandle,
+    webview: tauri::Webview,
+    shell: State<'_, Shell>,
+    revision: u64,
+    accepted: bool,
+) -> Result<(), String> {
+    require_live_web_window(&webview, &shell)?;
+    let fallback = {
+        let mut view = shell.view.lock().unwrap();
+        if revision != view.host_route_revision {
+            return Ok(());
+        }
+        view.host_route_fallback.take()
+    };
+    if !accepted && let Some(url) = fallback {
+        navigate(&app, url);
+    }
+    Ok(())
+}
+
+#[tauri::command]
 async fn startup_diagnostic_report(
     webview: tauri::Webview,
     shell: State<'_, Shell>,
@@ -1567,6 +1604,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 },
                 last_login: None,
                 pending_route: options.route,
+                host_route_revision: 0,
+                host_route_fallback: None,
                 web_content_recovery: WebContentRecovery::new(),
             }),
             ensure_web,
@@ -1606,6 +1645,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             window_zoom_step,
             window_zoom_set,
             shortcut_recording_set,
+            resolve_host_route_dispatch,
             startup_diagnostic_report,
             notification_get_state,
             notification_request_permission,

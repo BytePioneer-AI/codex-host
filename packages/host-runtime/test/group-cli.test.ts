@@ -935,6 +935,7 @@ it("lets the active local leader reset an idle teammate session and rejects ever
     localToken,
   );
   const readClient = await clients.add("observer", "read");
+  const dispatchClient = await clients.add("operator", "dispatch");
   const internal = await startDelegationControlServer({ api: registry, token });
   const local = await startExternalClientServer({
     port: 0,
@@ -973,6 +974,7 @@ it("lets the active local leader reset an idle teammate session and rejects ever
     const otherRoom = groupsCreateResultSchema.parse(otherCreated.result).room;
 
     const readEnv = { ...environment, CODEXHOST_CLIENT_TOKEN: readClient.token };
+    const dispatchEnv = { ...environment, CODEXHOST_CLIENT_TOKEN: dispatchClient.token };
     const agentEnv = (threadId: string) => ({
       ...environment,
       CODEXHOST_RUNTIME_ENDPOINT: internal.endpoint,
@@ -1088,6 +1090,27 @@ it("lets the active local leader reset an idle teammate session and rejects ever
       "@engineer",
     ]);
     expect(resetByHandleShapedName.code, resetByHandleShapedName.error).toBe(0);
+
+    // Display-name fallback is reset-only: rebind must not resolve @engineer to the seat whose
+    // handle is "peer" and displayName is "engineer".
+    const beforeRebind = await roomNow(room.roomId);
+    const stranger = otherRoom.members.find((member) => member.handle === "stranger")!;
+    const rebindByDisplayName = await cli(dispatchEnv, [
+      "group",
+      "member",
+      "rebind",
+      room.roomId,
+      "--member",
+      "@engineer",
+      "--thread",
+      `codex://threads/${stranger.threadId}`,
+    ]);
+    expect(rebindByDisplayName.code).not.toBe(0);
+    expect(rebindByDisplayName.error).toContain("Unknown group handle @engineer");
+    const afterRebind = await roomNow(room.roomId);
+    expect(afterRebind.members.find((member) => member.memberId === peer!.memberId)?.threadId).toBe(
+      beforeRebind.members.find((member) => member.memberId === peer!.memberId)?.threadId,
+    );
 
     // Finally the success path: the leader resets an idle non-leader seat into a fresh Thread,
     // keeping the seat identity and bumping the roster version.

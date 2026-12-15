@@ -1427,7 +1427,7 @@ pub(crate) fn require_no_running_store_desktop(
             Err(source) => {
                 return Err(PlatformError::ProcessInspection {
                     process_id: entry.id,
-                    operation: "check for a running Codex Desktop before --windows-direct",
+                    operation: "check for a running Codex Desktop before Store launch",
                     source,
                 });
             }

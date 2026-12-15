@@ -2293,33 +2293,6 @@ it("reuses native projects and refuses duplicate or unchecked Desktop project pa
   assert.deepEqual(createRoots, [[{ path: fresh }]]);
 });
 
-it("keeps native-only history accessible and reopens its folder without a duplicate create", async (t) => {
-  const host = new FakeChHost();
-  const { root, workspaces, rpc, list } = setupSectionRpc(t, host, { projectCommands: true });
-  const path = join(root, "hidden");
-  mkdirSync(path);
-  const row = host.add("saved", path);
-  host.projectSnapshot.nativeProjects = true;
-  host.projectSnapshot.projects.push({ id: "visible", name: "Visible", rootPaths: [root] });
-  host.projectSnapshot.desktopSidebarProjectIds = ["visible"];
-  const catalog = await list();
-  assert.ok(catalog.ok);
-  const { items } = catalog.value as { items: Array<{ sessionId: string }> };
-  assert.ok(items.some((item) => item.sessionId === row.id));
-  assert.deepEqual(
-    workspaces.list().map((w) => w.projectId),
-    ["visible"],
-  );
-  assert.equal(workspaces.ownerOf(row.id), undefined);
-  const opened = await rpc.dispatch("workspace/create", { args: { request: { path } } });
-  assert.deepEqual(opened, {
-    ok: true,
-    value: { workspace: workspaces.ownerOf(row.id), created: false },
-  });
-  assert.equal(workspaces.ownerOf(row.id)?.projectId, "project-saved");
-  assert.ok(!host.requests.some(({ method }) => method === "project/create"));
-});
-
 it("advertises support for the read-only empty native catalog fallback to the shared Host", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "ch-workspace-capability-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));

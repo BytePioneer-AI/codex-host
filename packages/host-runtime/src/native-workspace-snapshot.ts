@@ -44,18 +44,11 @@ async function readDesktopWorkspaceState(environment: NodeJS.ProcessEnv) {
     migration && typeof migration === "object"
       ? (migration as Record<string, Record<string, unknown>>)[scope]
       : undefined;
-  return { state, assigned, scope, aliases, local, order };
+  return { state, assigned, scope, aliases, local };
 }
 
 function workspaceSnapshot(
-  {
-    state,
-    assigned,
-    scope,
-    aliases,
-    local,
-    order,
-  }: Awaited<ReturnType<typeof readDesktopWorkspaceState>>,
+  { state, assigned, scope, aliases, local }: Awaited<ReturnType<typeof readDesktopWorkspaceState>>,
   nativeProjects?: ClientWorkspaceSnapshot["projects"],
 ): ClientWorkspaceSnapshot {
   const nativeById = new Map(nativeProjects?.map((project) => [project.id, project]));
@@ -75,7 +68,6 @@ function workspaceSnapshot(
   // Use Desktop labels only for the same project and root when project/list still shows
   // the folder name. A distinct native name may be a newer rename.
   const labels = new Map<string, string | undefined>();
-  const registered = new Map<string, string>();
   if (nativeProjects) {
     for (const row of Object.values(local)) {
       const parsed = clientWorkspaceSnapshotSchema.shape.projects.element.safeParse(row);
@@ -85,39 +77,10 @@ function workspaceSnapshot(
       const native = resolved && nativeById.get(resolved);
       const root = rootPaths[0];
       if (!native || !root || native.rootPaths[0] !== root || !name.trim()) continue;
-      registered.set(id, native.id);
       if (native.name !== path.basename(root)) continue;
       // Multiple legacy IDs can map to one native project. Don't guess between aliases.
       labels.set(native.id, labels.has(native.id) ? undefined : name);
     }
-  }
-  // project/list also includes projects created outside Desktop. Never narrow that catalog:
-  // it is still needed for thread ownership, exact-root lookup and duplicate prevention.
-  const sidebar = desktopOwnerAtom(state, "unified-sidebar-project-order-v1");
-  let desktopSidebarProjectIds: string[] | undefined;
-  if (
-    registered.size > 0 &&
-    registered.size === Object.keys(local).length &&
-    Array.isArray(state["project-order"]) &&
-    pinnedProjects &&
-    Array.isArray(sidebar) &&
-    sidebar.every((key) => typeof key === "string")
-  ) {
-    // An order can contain stale aliases and non-Codex items. Only registered legacy
-    // IDs, or direct native IDs explicitly present in Desktop, can establish membership.
-    const ids = new Set<string>();
-    const include = (id: string) => {
-      const resolved = registered.get(id) ?? (nativeById.has(id) ? id : undefined);
-      if (resolved) ids.add(resolved);
-    };
-    for (const key of sidebar) {
-      if (key.startsWith(PROJECT_ITEM_PREFIX)) include(key.slice(PROJECT_ITEM_PREFIX.length));
-    }
-    for (const id of order) include(id);
-    for (const id of pinnedProjects) ids.add(id);
-    for (const section of Object.values(sectionProjects)) for (const id of section) ids.add(id);
-    // Partial orders are common during migration. Do not lose registered but unranked rows.
-    if (ids.size) desktopSidebarProjectIds = [...new Set([...ids, ...registered.values()])];
   }
   return clientWorkspaceSnapshotSchema.parse({
     projects:
@@ -126,7 +89,6 @@ function workspaceSnapshot(
         return name ? { ...project, name } : project;
       }) ?? desktopProjectDefinitions(state, scope),
     ...(nativeProjects ? { nativeProjects: true } : {}),
-    ...(desktopSidebarProjectIds ? { desktopSidebarProjectIds } : {}),
     assignments: Object.fromEntries(
       Object.entries(assigned).flatMap(([id, value]) => {
         if (!value || typeof value !== "object") return [];

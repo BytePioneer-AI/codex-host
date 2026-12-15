@@ -529,57 +529,6 @@ describe("owner-allocated projectless execution directories", () => {
     });
   });
 
-  it("separates the current Desktop sidebar from native-only projects without losing assignments", async () => {
-    const home = await homeDirectory();
-    const project = (id: string) => ({ id, name: id, rootPaths: [path.join(home, id)] });
-    const projects = ["extra", "alpha", "beta", "pinned", "section"].map(project);
-    const state = {
-      "electron-renderer-content-owner": "current",
-      "electron-owner-atoms:other": { "unified-sidebar-project-order-v1": ["codex:project:extra"] },
-      "electron-owner-atoms:current": {
-        "unified-sidebar-project-order-v1": [
-          "chatgpt:project:extra",
-          "codex:project:removed",
-          "codex:project:old",
-          "codex:project:beta",
-        ],
-        "sidebar-custom-sections-v3": {
-          account: {
-            sections: [{ hostSectionIds: { local: "tools" }, itemKeys: ["codex:project:section"] }],
-          },
-        },
-      },
-      "local-projects": {
-        alpha: project("alpha"),
-        old: { ...project("beta"), id: "old", name: "My Beta" },
-        pinned: project("pinned"),
-        section: project("section"),
-      },
-      "app-server-project-id-by-legacy-project-id-by-host": {
-        [`local:${path.resolve(home)}`]: { old: "beta" },
-      },
-      "project-order": ["alpha", "old"],
-      "pinned-project-ids": ["pinned"],
-      "thread-project-assignments": { saved: { projectKind: "local", projectId: "extra" } },
-    };
-    const file = path.join(home, ".codex-global-state.json");
-    const read = () =>
-      readExternalWorkspaceSnapshot({ CODEX_HOME: home }, [], [], ["saved"], projects);
-    await writeFile(file, JSON.stringify(state));
-    const snapshot = await read();
-    expect(snapshot.projects.map(({ id }) => id)).toEqual(projects.map(({ id }) => id));
-    expect(snapshot.assignments).toEqual({ saved: "extra" });
-    expect(snapshot.desktopSidebarProjectIds).toEqual(["beta", "alpha", "pinned", "section"]);
-    expect(snapshot.projects.find(({ id }) => id === "beta")?.name).toBe("My Beta");
-
-    // A partial migration is not evidence that the other projects should disappear.
-    await writeFile(
-      file,
-      JSON.stringify({ ...state, "app-server-project-id-by-legacy-project-id-by-host": {} }),
-    );
-    expect((await read()).desktopSidebarProjectIds).toBeUndefined();
-  });
-
   it("reads legacy JSON until Desktop migrates a version 0 database", async () => {
     const home = await homeDirectory();
     await writeFile(path.join(home, ".codex-global-state.sqlite"), "");

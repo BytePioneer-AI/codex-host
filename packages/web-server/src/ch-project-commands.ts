@@ -5,7 +5,7 @@ import { basename, isAbsolute, join, resolve } from "node:path";
 import type { ClientWorkspaceSnapshot } from "@codexhost/shared-contracts";
 import type { ChHostClient } from "./ch-host-client.ts";
 import { RpcError } from "./transport.ts";
-import type { ProjectCommands, Workspaces } from "./workspaces.ts";
+import { nativeProjectWorkspaceId, type ProjectCommands, type Workspaces } from "./workspaces.ts";
 
 /** Project mutations share the native catalog and never edit the Web workspace file. */
 export function nativeProjectCommands(
@@ -51,10 +51,7 @@ export function nativeProjectCommands(
           });
         const absolute = resolve(expanded);
         const existing = workspaces.byExactPath(absolute);
-        if (existing) {
-          if (existing.projectId) workspaces.openNativeProject(existing.projectId);
-          return { workspace: existing, created: false };
-        }
+        if (existing) return { workspace: existing, created: false };
         const legacy = await host.request<ClientWorkspaceSnapshot>("codexhost/workspace/read", {});
         if (
           legacy.projects.some(({ rootPaths }) =>
@@ -72,7 +69,7 @@ export function nativeProjectCommands(
           idempotencyKey: randomUUID(),
         });
         await refreshCommitted();
-        const workspace = workspaces.openNativeProject(project.id);
+        const workspace = workspaces.get(nativeProjectWorkspaceId(project.id));
         if (!workspace)
           throw new RpcError(
             "workspace/refresh-failed",

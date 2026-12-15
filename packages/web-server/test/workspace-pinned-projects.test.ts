@@ -95,49 +95,6 @@ it("syncs Desktop pinned-project-ids read-only and preserves Desktop order", asy
   assert.deepEqual(frames.at(-1), [atlas, compass]);
 });
 
-it("uses Desktop membership and order over saved Web pins without deleting hidden projects", async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "desktop-sidebar-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const data = new DataDir(root);
-  const overrides = {
-    [compass]: { official: false, target: true },
-    [atlas]: { official: true, target: false },
-    [boreal]: { official: false, target: true },
-  };
-  data.writeJson("workspaces.json", {
-    items: [],
-    archivedSessionIds: [],
-    pinnedSessionIds: [],
-    displayOrder: [atlas, compass, boreal],
-    pinnedWorkspaceOverrides: overrides,
-  });
-  const { workspaces, follow } = setupNative(root);
-  const frames = await follow();
-  const sync = (ids?: string[]) => {
-    workspaces.syncNativeProjects(projects, new Map([["saved", "compass"]]), {}, new Map(), ids);
-    workspaces.setReferencePinnedProjects(projects, ["atlas"]);
-  };
-  sync(["boreal", "atlas"]);
-  assert.deepEqual(
-    workspaces.list().map((w) => w.workspaceId),
-    [boreal, atlas],
-  );
-  assert.deepEqual(frames.at(-1), [atlas]);
-  assert.equal(workspaces.byExactPath("/tmp/compass")?.workspaceId, compass);
-  assert.deepEqual(readStoredOverrides(root), overrides);
-  workspaces.updateNativeProjectMember("saved", "boreal");
-  assert.deepEqual(workspaces.byExactPath("/tmp/compass")?.sessionIds, []);
-  sync(["atlas", "compass", "boreal"]);
-  assert.deepEqual(workspaces.ownerOf("saved")?.workspaceId, compass);
-  assert.deepEqual(workspaces.pinnedWorkspaceIds(), [atlas]);
-  sync();
-  assert.deepEqual(
-    workspaces.list().map((w) => w.workspaceId),
-    [atlas, compass, boreal],
-  );
-  assert.deepEqual(workspaces.pinnedWorkspaceIds(), [compass, boreal]);
-});
-
 it("persists Web pin/unpin across restarts, broadcasts to multiple clients, and places newest Web pins first", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "pinned-projects-persist-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

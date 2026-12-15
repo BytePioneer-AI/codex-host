@@ -326,14 +326,6 @@ function isLegacyDefaultTitle(
 export class Workspaces {
   private state: WorkspaceState;
   private nativeWorkspaces: WorkspaceView[] | undefined;
-  // Retain every native project for exact-path adoption, even when Desktop omits its row.
-  private nativeCatalog = new Map<string, WorkspaceView>();
-  private desktopSidebarIds: readonly string[] | undefined;
-  private readonly openedNativeIds = new Set<string>();
-  private readonly editedPins = new Set<string>();
-  private readonly editedSections = new Set<string>();
-  private readonly reorderedSections = new Set<string>();
-  private reorderedLocally = false;
   private nativeRoots = new Map<string, string[]>();
   private nativeRootOwners: ReadonlyMap<string, { path: string; projectId: string }> = new Map();
   private legacyAssignments: Readonly<Record<string, string>> = {};
@@ -496,17 +488,10 @@ export class Workspaces {
     }
     if (!this.state.displayOrder || this.state.displayOrder.length === 0) return base;
     const visibleById = new Map(base.map((workspace) => [workspace.workspaceId, workspace]));
-    return this.displayOrder(base).flatMap((id) => visibleById.get(id) ?? []);
-  }
-
-  private displayOrder(visible: readonly WorkspaceView[]): string[] {
-    const merged = mergeDisplayOrder(this.state.displayOrder, visible);
-    // Preserve remote and offline slots, replacing only visible local slots in Desktop order.
-    if (!this.desktopSidebarIds || this.reorderedLocally || !this.nativeWorkspaces) return merged;
-    const local = this.nativeWorkspaces.map((item) => item.workspaceId);
-    const ids = new Set(local);
-    let index = 0;
-    return merged.map((id) => (ids.has(id) ? (local[index++] ?? id) : id));
+    return mergeDisplayOrder(this.state.displayOrder, base).flatMap((id) => {
+      const workspace = visibleById.get(id);
+      return workspace ? [workspace] : [];
+    });
   }
 
   isRemote(workspaceId: string): boolean {
@@ -557,7 +542,7 @@ export class Workspaces {
       });
     const currentVisibleIds = visible.map((item) => item.workspaceId);
     if (beforeWorkspaceId === workspaceId) return { workspaceIds: currentVisibleIds };
-    const merged = this.displayOrder(visible);
+    const merged = mergeDisplayOrder(this.state.displayOrder, visible);
     const rest = merged.filter((id) => id !== workspaceId);
     const index = beforeWorkspaceId === undefined ? rest.length : rest.indexOf(beforeWorkspaceId);
     rest.splice(index < 0 ? rest.length : index, 0, workspaceId);
@@ -576,14 +561,13 @@ export class Workspaces {
     };
     this.data.writeJson(FILE, state);
     this.state = state;
-    if (this.desktopSidebarIds && !this.isRemote(workspaceId)) this.reorderedLocally = true;
     const workspaceIds = this.list().map((item) => item.workspaceId);
     this.broadcast({ type: "order", workspaceIds });
     return { workspaceIds };
   }
 
   reorderDisplayOrderIfPresent(workspaceId: string, beforeWorkspaceId?: string): void {
-    if (!this.desktopSidebarIds && !this.state.displayOrder?.length) return;
+    if (!this.state.displayOrder || this.state.displayOrder.length === 0) return;
     this.reorderDisplayOrder(workspaceId, beforeWorkspaceId);
   }
 
@@ -596,10 +580,9 @@ export class Workspaces {
     groups: ReadonlyMap<string, string | undefined>,
     legacyAssignments: Readonly<Record<string, string>>,
     roots: ReadonlyMap<string, { path: string; projectId: string }>,
-    desktopSidebarProjectIds?: readonly string[],
   ): void {
     const before = this.list();
-    const previous = this.nativeCatalog;
+    const previous = new Map(this.nativeWorkspaces?.map((item) => [item.projectId, item]));
     const members = new Map<string, string[]>();
     for (const [sessionId, projectId] of groups) {
       if (projectId === undefined) continue;
@@ -611,7 +594,7 @@ export class Workspaces {
     this.nativeRoots = new Map(projects.map((project) => [project.id, project.rootPaths]));
     this.nativeRootOwners = roots;
     this.legacyAssignments = legacyAssignments;
-    const catalog = projects.map((project): WorkspaceView & { projectId: string } => {
+    this.nativeWorkspaces = projects.map((project) => {
       const current = members.get(project.id) ?? [];
       const memberIds = new Set(current);
       // Keep the order sessions already had in Web; only newly listed members are appended.
@@ -628,29 +611,7 @@ export class Workspaces {
         origin: "codexhost",
       };
     });
-    this.nativeCatalog = new Map(catalog.map((item) => [item.projectId, item]));
-    const sidebar =
-      desktopSidebarProjectIds?.length &&
-      desktopSidebarProjectIds.every((id) => this.nativeCatalog.has(id))
-        ? desktopSidebarProjectIds
-        : undefined;
-    // A later Desktop layout takes precedence over manual edits made during this Web run.
-    if (JSON.stringify(this.desktopSidebarIds) !== JSON.stringify(sidebar)) {
-      this.reorderedLocally = false;
-      this.editedPins.clear();
-      this.editedSections.clear();
-      this.reorderedSections.clear();
-    }
-    this.desktopSidebarIds = sidebar;
-    const visible = new Set(sidebar);
-    for (const id of this.openedNativeIds) {
-      if (!this.nativeCatalog.has(id) || visible.has(id)) this.openedNativeIds.delete(id);
-      else visible.add(id);
-    }
-    this.nativeWorkspaces = sidebar
-      ? [...visible].flatMap((id) => this.nativeCatalog.get(id) ?? [])
-      : catalog;
-    const registeredNative = new Set(catalog.map((item) => item.workspaceId));
+    const registeredNative = new Set(this.nativeWorkspaces.map((item) => item.workspaceId));
     const existingPreferences = this.harnessPreferencesRecord();
     if (
       Object.keys(existingPreferences).some(
@@ -667,18 +628,6 @@ export class Workspaces {
     this.publishWorkspaceChanges(before);
     this.publishPinnedWorkspaces();
     this.reconcileNativeProjectSectionWorkspaceIds(registeredNative);
-  }
-
-  /** Explicit Add still opens a native-only folder, without creating a duplicate project. */
-  openNativeProject(projectId: string): WorkspaceView | undefined {
-    const workspace = this.nativeCatalog.get(projectId);
-    if (workspace && this.nativeWorkspaces && !this.nativeWorkspaces.includes(workspace)) {
-      const before = this.list();
-      this.openedNativeIds.add(projectId);
-      this.nativeWorkspaces.push(workspace);
-      this.publishWorkspaceChanges(before);
-    }
-    return workspace;
   }
 
   private reconcileNativeProjectSectionWorkspaceIds(registeredNative: ReadonlySet<string>): void {
@@ -744,9 +693,8 @@ export class Workspaces {
       this.saveProjectSections(nextOverrides ?? {}, nextOrder);
     }
     if (this.officialThreadSections) {
-      const visible = this.localWorkspaceIds();
       this.officialThreadSections = this.officialThreadSections.map((section) => {
-        const workspaceIds = section.workspaceIds?.filter((id) => visible.has(id));
+        const workspaceIds = section.workspaceIds?.filter((id) => registeredNative.has(id));
         if (!section.workspaceIds || workspaceIds?.length === section.workspaceIds.length)
           return section;
         if (workspaceIds?.length) return { ...section, workspaceIds };
@@ -760,12 +708,12 @@ export class Workspaces {
 
   updateNativeProjectMember(sessionId: string, projectId: string | undefined): void {
     if (!this.nativeWorkspaces || !projectId) return;
-    const item = this.nativeCatalog.get(projectId);
+    const item = this.nativeWorkspaces.find((workspace) => workspace.projectId === projectId);
     if (!item) return;
     this.detachFromOtherNativeProjects(sessionId, item, new Date().toISOString());
     if (item.sessionIds.includes(sessionId)) return;
     item.sessionIds = [...item.sessionIds, sessionId];
-    if (this.nativeWorkspaces.includes(item)) this.broadcast({ type: "upsert", workspace: item });
+    this.broadcast({ type: "upsert", workspace: item });
   }
 
   addCatalogMembers(workspaceId: string, sessionIds: readonly string[]): void {
@@ -828,12 +776,11 @@ export class Workspaces {
     target: WorkspaceView,
     now: string,
   ): void {
-    for (const other of this.nativeCatalog.values()) {
+    for (const other of this.nativeWorkspaces ?? []) {
       if (other === target || !other.sessionIds.includes(sessionId)) continue;
       other.sessionIds = other.sessionIds.filter((id) => id !== sessionId);
       other.updatedAt = now;
-      if (this.nativeWorkspaces?.includes(other))
-        this.broadcast({ type: "upsert", workspace: other });
+      this.broadcast({ type: "upsert", workspace: other });
     }
   }
 
@@ -965,8 +912,8 @@ export class Workspaces {
         if (Object.hasOwn(sectionProjects, section.id)) continue;
         const previous =
           this.officialThreadSections?.find((item) => item.id === section.id)?.workspaceIds ?? [];
-        const anchors = Object.entries(this.desktopSidebarIds ? {} : (saved ?? {})).flatMap(
-          ([id, placement]) => (placement.official === section.id ? [id] : []),
+        const anchors = Object.entries(saved ?? {}).flatMap(([id, placement]) =>
+          placement.official === section.id ? [id] : [],
         );
         const retained = [...new Set([...previous, ...anchors])].filter(
           (id) => registered.has(id) && !located.has(id),
@@ -985,7 +932,6 @@ export class Workspaces {
         Object.entries(saved).filter(([id, placement]) => {
           const targetExists = placement.target === null || available.has(placement.target);
           if (!id.startsWith(NATIVE_PROJECT_WORKSPACE_PREFIX)) return targetExists;
-          if (this.desktopSidebarIds && !this.editedSections.has(id)) return true;
           return (
             registered.has(id) &&
             targetExists &&
@@ -1094,12 +1040,7 @@ export class Workspaces {
     const registered = this.localWorkspaceIds();
     const rawOverrides = this.state.projectSectionOverrides;
     const overrides = rawOverrides
-      ? Object.fromEntries(
-          Object.entries(rawOverrides).filter(
-            ([id]) =>
-              registered.has(id) && (!this.desktopSidebarIds || this.editedSections.has(id)),
-          ),
-        )
+      ? Object.fromEntries(Object.entries(rawOverrides).filter(([id]) => registered.has(id)))
       : undefined;
     const order = this.state.projectSectionOrder;
     const hasOverrides = overrides !== undefined && Object.keys(overrides).length > 0;
@@ -1117,10 +1058,7 @@ export class Workspaces {
               (placement.prepend ? newArrivals : ids).push(id);
             }
             const members = [...newArrivals.reverse(), ...ids];
-            const savedOrder =
-              !this.desktopSidebarIds || this.reorderedSections.has(section.id)
-                ? order?.[section.id]
-                : undefined;
+            const savedOrder = order?.[section.id];
             let orderedIds = members;
             if (savedOrder) {
               const present = new Set(members);
@@ -1189,7 +1127,6 @@ export class Workspaces {
       ...this.state.projectSectionOrder,
       [sectionId]: next,
     });
-    this.reorderedSections.add(sectionId);
     this.publishProjectSections();
   }
 
@@ -1239,7 +1176,6 @@ export class Workspaces {
         }),
       );
       this.saveProjectSections(overrides, order);
-      this.editedSections.add(workspaceId);
       this.publishProjectSections();
     }
     return { sectionId };
@@ -1289,20 +1225,10 @@ export class Workspaces {
     return this.pinnedSetCache;
   }
 
-  private desktopOwnsPin(id: string): boolean {
-    return (
-      this.desktopSidebarIds !== undefined &&
-      id.startsWith(NATIVE_PROJECT_WORKSPACE_PREFIX) &&
-      !this.editedPins.has(id)
-    );
-  }
-
   /** Authoritative visible pinned Workspaces: recent Web pins first, then Desktop pins in order. */
   pinnedWorkspaceIds(): string[] {
     const visibleIds = new Set(this.list().map((workspace) => workspace.workspaceId));
     const overrides = this.pinnedWorkspaceOverrides();
-    // Do not let a persisted Web pin (or unpin) silently replace the Desktop layout.
-    for (const id of Object.keys(overrides)) if (this.desktopOwnsPin(id)) delete overrides[id];
     const webPinned = Object.entries(overrides)
       .filter(([id, entry]) => entry.target && visibleIds.has(id))
       .sort(([, a], [, b]) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0))
@@ -1351,7 +1277,7 @@ export class Workspaces {
     const savedKeys = Object.keys(saved);
     if (savedKeys.length > 0) {
       const registeredNative = this.nativeWorkspaces
-        ? new Set([...this.nativeCatalog.values()].map((item) => item.workspaceId))
+        ? new Set(this.nativeWorkspaces.map((item) => item.workspaceId))
         : undefined;
       const localItems = new Set(this.state.items.map((item) => item.workspaceId));
       const valid: Record<string, PinnedWorkspaceOverride> = {};
@@ -1363,10 +1289,6 @@ export class Workspaces {
           } else if (!localItems.has(id)) {
             continue;
           }
-        }
-        if (this.desktopOwnsPin(id)) {
-          valid[id] = entry;
-          continue;
         }
         const currentOfficial = officialSet.has(id);
         if (currentOfficial === entry.target || currentOfficial !== entry.official) continue;
@@ -1466,7 +1388,6 @@ export class Workspaces {
       }
     }
     this.savePinnedWorkspaces(overrides);
-    this.editedPins.add(workspaceId);
     this.publishPinnedWorkspaces();
     return { pinnedWorkspaceIds: this.pinnedWorkspaceIds() };
   }
@@ -1545,7 +1466,7 @@ export class Workspaces {
       if (!isAbsolute(path)) return undefined;
       const absolute = resolve(path);
       let multiRootMatch: WorkspaceView | undefined;
-      for (const item of this.nativeCatalog.values()) {
+      for (const item of this.nativeWorkspaces) {
         if (!item.projectId) continue;
         const roots = this.nativeRoots.get(item.projectId);
         if (!roots?.some((root) => isAbsolute(root) && resolve(root) === absolute)) continue;
@@ -1618,7 +1539,9 @@ export class Workspaces {
 
   /** The native-project Workspace of a Thread whose sidebar membership has not caught up. */
   byProjectId(projectId: string | null | undefined): WorkspaceView | undefined {
-    return projectId == null ? undefined : this.nativeCatalog.get(projectId);
+    return projectId == null
+      ? undefined
+      : this.nativeWorkspaces?.find((item) => item.projectId === projectId);
   }
 
   isArchived(sessionId: string): boolean {
@@ -1873,11 +1796,10 @@ export class Workspaces {
 
   detachSession(sessionId: string): void {
     if (this.nativeWorkspaces) {
-      for (const workspace of this.nativeCatalog.values()) {
+      for (const workspace of this.nativeWorkspaces) {
         if (!workspace.sessionIds.includes(sessionId)) continue;
         workspace.sessionIds = workspace.sessionIds.filter((id) => id !== sessionId);
-        if (this.nativeWorkspaces.includes(workspace))
-          this.broadcast({ type: "upsert", workspace });
+        this.broadcast({ type: "upsert", workspace });
       }
       return;
     }

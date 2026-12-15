@@ -13912,9 +13912,15 @@ export class AppServerHost {
   async #retireRunningSubagents(parent: ExternalThread): Promise<void> {
     const running = this.#runningSubagentsByParent.get(parent.id);
     if (!running) return;
+    const canReadStatus = Boolean(
+      this.#externalAdapters.get(parent.harnessId)?.subagents?.readStatus &&
+      parent.record.nativeSessionRef,
+    );
     for (const childThreadId of [...running]) {
-      const stillRunning = await this.#isNativeSubagentStillRunning(parent, childThreadId);
       this.#trackRunningSubagent(parent.id, childThreadId, "idle");
+      const stillRunning = canReadStatus
+        ? await this.#isNativeSubagentStillRunning(parent, childThreadId)
+        : false;
       if (!stillRunning) {
         await this.#setSubagentThreadStatus(childThreadId, "idle");
       }

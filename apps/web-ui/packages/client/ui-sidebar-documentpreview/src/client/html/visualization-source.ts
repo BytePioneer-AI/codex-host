@@ -44,16 +44,23 @@ export async function readVisualization(
     buffer.set(next.data, offset);
     offset += next.data.length;
     if (next.eof) {
+      if (offset === 0) return "unavailable";
       if (
         (bytes !== undefined && offset !== bytes) ||
         (next.bytes !== undefined && offset !== next.bytes)
       )
         return "changed";
-      return offset === 0
-        ? "unavailable"
-        : offset === buffer.length
-          ? buffer
-          : buffer.slice(0, offset);
+      // A page can report metadata captured before its bytes were read.
+      const final = await files.stat(sessionId, path, signal);
+      signal.throwIfAborted();
+      if (!final.ok) return "unavailable";
+      if (
+        final.value.absolutePath !== absolutePath ||
+        final.value.version !== version ||
+        (final.value.bytes !== undefined && final.value.bytes !== offset)
+      )
+        return "changed";
+      return offset === buffer.length ? buffer : buffer.slice(0, offset);
     }
   }
   return bytes === undefined ? "tooLarge" : "changed";

@@ -10,12 +10,15 @@ it("reads the complete visualization or discards it if the file changes between 
   const data = new Uint8Array(stat.bytes);
   data.set([9, 8, 7], data.length - 3);
   let change = false;
+  let current = stat;
+  let replaceOnLastPage = false;
   const files: Parameters<typeof readVisualization>[0] = {
-    stat: async () => ({ ok: true, value: stat }),
+    stat: async () => ({ ok: true, value: current }),
     readBytes: async (id, file, { range }) => {
       expect([id, file]).toEqual([session, path]);
       const offset = range?.offset ?? 0;
       const bytes = data.slice(offset, offset + (range?.length ?? data.length));
+      if (replaceOnLastPage && offset > 0) current = { ...stat, version: "two" };
       return {
         ok: true,
         value: {
@@ -33,6 +36,10 @@ it("reads the complete visualization or discards it if the file changes between 
   expect(result).toHaveLength(data.length);
   expect(result.slice(-3)).toEqual(new Uint8Array([9, 8, 7]));
   change = true;
+  expect(await readVisualization(files, session, path, signal)).toBe("changed");
+  // The file can change after the last page captured its metadata but before reading the bytes.
+  change = false;
+  replaceOnLastPage = true;
   expect(await readVisualization(files, session, path, signal)).toBe("changed");
 });
 

@@ -21,6 +21,7 @@ export interface HandoffChThreadInput {
   targetHarnessId: string;
   targetModel?: string;
   targetThinkingOptionId?: string;
+  targetRoleSlug?: string;
   rebindGroupMembers?: boolean;
   rebindWatches?: boolean;
   expectedGroupMember?: ThreadHandoffExpectedGroupMember;
@@ -77,6 +78,7 @@ export async function handoffChThread(
     ...(input.targetThinkingOptionId !== undefined
       ? { targetThinkingOptionId: input.targetThinkingOptionId }
       : {}),
+    ...(input.targetRoleSlug !== undefined ? { targetRoleSlug: input.targetRoleSlug } : {}),
     ...(input.rebindGroupMembers !== undefined
       ? { rebindGroupMembers: input.rebindGroupMembers }
       : {}),

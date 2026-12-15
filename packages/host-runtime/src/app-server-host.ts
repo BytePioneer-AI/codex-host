@@ -11023,9 +11023,22 @@ export class AppServerHost {
   }
 
   async #executeHandoff(params: ThreadHandoffParams): ReturnType<typeof executeThreadHandoff> {
+    // A Group seat keeps its own Role identity, so a Role handoff never moves a seat.
+    const targetsRole = params.targetRoleSlug !== undefined;
+    if (
+      targetsRole &&
+      (params.rebindGroupMembers === true || params.expectedGroupMember !== undefined)
+    ) {
+      return {
+        ok: false,
+        error: { code: -32602, message: "A Role handoff cannot update a Group Chat seat" },
+      };
+    }
     await this.#waitForPlugins();
     const shouldRebindGroups =
-      params.rebindGroupMembers !== false && !this.#options.sharedThreads?.options.delegateCreates;
+      !targetsRole &&
+      params.rebindGroupMembers !== false &&
+      !this.#options.sharedThreads?.options.delegateCreates;
     // Older clients (<= v0.35.1) parse `codexhost/thread/handoff` results with `.strict()`,
     // accepting only `{ threadId, handoff }`. Still rebind group seats by default and emit
     // `GROUPS_CHANGED_EVENT`, but only include the new result fields when the caller opted in

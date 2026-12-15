@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { SessionId } from "@deepseek-ai/dsh-session/types";
 import { recentGroupRoomRows } from "../src/client/rows/project-group-rooms.ts";
 import {
   collectHiddenGroupMemberIds,
@@ -18,6 +19,18 @@ const rows = () =>
     running: false,
     runningSubagentCount: 0,
   }));
+
+/** Assert an entry is a session/group row and return it with narrowing applied. */
+function sessionEntry<T>(entry: { kind: string } | undefined): T {
+  expect(entry?.kind).toBe("session");
+  if (entry === undefined) throw new Error("missing session entry");
+  return entry as T;
+}
+function groupEntry<T>(entry: { kind: string } | undefined): T {
+  expect(entry?.kind).toBe("group");
+  if (entry === undefined) throw new Error("missing group entry");
+  return entry as T;
+}
 
 it("keeps the current and search target visible without expanding all intervening history", () => {
   const result = sidebarWindow(rows(), 5, "38", "39");
@@ -235,7 +248,9 @@ it("falls back to standalone session counting when group rooms are hidden or emp
   ];
   const result = recentSidebarWindow(sessions, [], GROUP_INITIAL_ROWS);
   expect(
-    result.entries.map((entry) => (entry.kind === "session" ? entry.node.id : entry.room.roomId)),
+    result.entries.map((entry): string =>
+      entry.kind === "session" ? entry.node.id : (entry.room as { roomId: string }).roomId,
+    ),
   ).toEqual(["m1", "m2", "m3", "s1", "s2"]);
   expect(result.hiddenCount).toBe(1);
 });
@@ -290,10 +305,13 @@ it("hides hiddenMemberThreadIds from Recent member rows while keeping activity, 
     expect(result.entries[0].updatedAt).toBe(1200);
     expect(result.entries[0].members.map((m) => m.id)).toEqual(["g-hidden-pinned", "g-visible"]);
   }
-  const allHiddenEntry = result.entries.find(
-    (entry) => entry.kind === "group" && entry.room.roomId === "room-all-hidden",
+  const allHiddenEntry = groupEntry<
+    { members: unknown[]; updatedAt: number; room: { roomId: string } } & Record<string, any>
+  >(
+    result.entries.find(
+      (entry) => entry.kind === "group" && entry.room.roomId === "room-all-hidden",
+    ),
   );
-  expect(allHiddenEntry && allHiddenEntry.kind === "group").toBe(true);
   expect(allHiddenEntry.members).toEqual([]);
   expect(allHiddenEntry.updatedAt).toBe(996);
 
@@ -316,8 +334,9 @@ it("hides hiddenMemberThreadIds from Recent member rows while keeping activity, 
   ];
   const targeted = recentSidebarWindow(quietSessions, deepRooms, GROUP_INITIAL_ROWS, "deep-hidden");
   expect(targeted.entries.length).toBe(6);
-  const deepEntry = targeted.entries[5];
-  expect(deepEntry && deepEntry.kind === "group").toBe(true);
+  const deepEntry = groupEntry<
+    { members: unknown[]; updatedAt: number; room: { roomId: string } } & Record<string, any>
+  >(targeted.entries[5]);
   expect(deepEntry.members).toEqual([]);
 });
 
@@ -431,19 +450,21 @@ it("prunes nested hidden group members and promotes visible non-member descendan
     "s:solo-child-of-hidden-root:850:[]",
     "s:solo-parent:700:[solo-grandchild]",
   ]);
-  const parentEntry = result.entries.find(
-    (entry) => entry.kind === "session" && entry.node.id === "solo-parent",
+  const parentEntry = sessionEntry<{ node: { id: string; tree?: any } } & Record<string, any>>(
+    result.entries.find((entry) => entry.kind === "session" && entry.node.id === "solo-parent"),
   );
-  expect(parentEntry && parentEntry.kind === "session").toBe(true);
-  expect(parentEntry.node.tree?.children?.map((c) => c.id)).toEqual(["solo-grandchild"]);
+  expect(parentEntry.node.tree?.children?.map((c: { id: string }) => c.id)).toEqual([
+    "solo-grandchild",
+  ]);
   expect(parentEntry.node.tree?.children?.[0]?.tree?.depth).toBe(1);
   expect(parentEntry.node.tree?.children?.[0]?.tree?.parentId).toBe("solo-parent");
   expect(parentEntry.node.tree?.activity.running).toBe(0);
 
-  const promotedEntry = result.entries.find(
-    (entry) => entry.kind === "session" && entry.node.id === "solo-child-of-hidden-root",
+  const promotedEntry = sessionEntry<{ node: { id: string; tree?: any } } & Record<string, any>>(
+    result.entries.find(
+      (entry) => entry.kind === "session" && entry.node.id === "solo-child-of-hidden-root",
+    ),
   );
-  expect(promotedEntry && promotedEntry.kind === "session").toBe(true);
   expect(promotedEntry.node.tree?.depth).toBe(0);
   expect(promotedEntry.node.tree?.parentId).toBe(null);
 });
@@ -458,7 +479,9 @@ it("hides hiddenMemberIds from Recents even when rooms is empty (project-assigne
     hiddenMemberIds: new Set(["hidden-member", "pinned-hidden-member"]),
   });
   expect(
-    result.entries.map((entry) => (entry.kind === "session" ? entry.node.id : entry.room.roomId)),
+    result.entries.map((entry): string =>
+      entry.kind === "session" ? entry.node.id : (entry.room as { roomId: string }).roomId,
+    ),
   ).toEqual(["pinned-hidden-member", "solo-1"]);
 });
 
@@ -510,7 +533,15 @@ it("hides members through the explicit option without turning extra rooms into R
 it("keeps project-assigned rooms out of Recents while still hiding their members", () => {
   // The caller must never hand the full room list to recentSidebarWindow just to filter members:
   // every room passed there becomes a Recents row, which would duplicate project-assigned rooms.
-  const unassigned = [{ roomId: "ungrouped-room", updatedAt: 800, memberThreadIds: [] }];
+  const unassigned = [
+    {
+      roomId: "ungrouped-room",
+      title: "Ungrouped",
+      pinned: false,
+      updatedAt: 800,
+      memberThreadIds: [] as SessionId[],
+    },
+  ];
   expect(
     recentGroupRoomRows(unassigned, { showGroupsSection: false, archivedOnly: false }),
   ).toEqual(unassigned);

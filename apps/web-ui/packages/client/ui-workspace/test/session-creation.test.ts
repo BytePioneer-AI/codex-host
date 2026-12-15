@@ -14,6 +14,7 @@ import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { WorkspaceId } from "@deepseek-ai/dsh-workspace/types";
 import { UiWorkspaceService } from "../src/client/navigation.ts";
+import type { SessionCreationState } from "../src/client/navigation.ts";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -285,6 +286,15 @@ function createHarness(options?: {
   };
 }
 
+/** Narrow the creation snapshot to one branch so reading its fields is type-safe. */
+function creatingOf<T extends SessionCreationState["state"]>(
+  state: SessionCreationState,
+  branch: T,
+): Extract<SessionCreationState, { state: T }> {
+  expect(state.state).toBe(branch);
+  return state as Extract<SessionCreationState, { state: T }>;
+}
+
 it("switches immediately to creating state, hands off pending draft on success, and supports retry on failure", async () => {
   const h = createHarness();
   h.service.openSession(h.sessionA);
@@ -296,8 +306,7 @@ it("switches immediately to creating state, hands off pending draft on success, 
   h.service.startSession();
 
   expect(h.releasedMain.includes(h.sessionA)).toBe(true);
-  const creatingState = h.service.creating.getSnapshot();
-  expect(creatingState.state).toBe("creating");
+  const creatingState = creatingOf(h.service.creating.getSnapshot(), "creating");
   expect(creatingState.workspaceId).toBe(null);
   const token = creatingState.token;
 
@@ -308,8 +317,7 @@ it("switches immediately to creating state, hands off pending draft on success, 
   first.reject(noHarnessError);
   await new Promise((r) => setTimeout(r, 0));
 
-  const errorState = h.service.creating.getSnapshot();
-  expect(errorState.state).toBe("error");
+  const errorState = creatingOf(h.service.creating.getSnapshot(), "error");
   expect(errorState.reason).toBe("no-harness");
   expect(errorState.message).toBe(undefined);
   expect(errorState.token).toBe(token);
@@ -325,8 +333,7 @@ it("switches immediately to creating state, hands off pending draft on success, 
   h.service.retryCreating();
   stopWatching();
   expect(statesDuringRetry).toEqual(["creating"]);
-  const retryingState = h.service.creating.getSnapshot();
-  expect(retryingState.state).toBe("creating");
+  const retryingState = creatingOf(h.service.creating.getSnapshot(), "creating");
   expect(retryingState.token).toBe(token);
 
   const created = SessionId("new-1");
@@ -363,8 +370,7 @@ it("cancels in-flight creation when navigating to another session or starting ag
   const req3 = deferred<SessionId>();
   h2.createQueue.push(req2, req3);
   h2.service.startSession(undefined, { prompt: "first prompt" });
-  const firstState = h2.service.creating.getSnapshot();
-  expect(firstState.state).toBe("creating");
+  const firstState = creatingOf(h2.service.creating.getSnapshot(), "creating");
   expect(firstState.workspaceId).toBe(null);
   expect(firstState.initialPrompt).toBe("first prompt");
 
@@ -384,8 +390,7 @@ it("cancels in-flight creation when navigating to another session or starting ag
   const reqWs = deferred<SessionId>();
   h.createQueue.push(reqWs);
   h.service.startSession(h.ws1, { prompt: "ws prompt" });
-  const wsState = h.service.creating.getSnapshot();
-  expect(wsState.state).toBe("creating");
+  const wsState = creatingOf(h.service.creating.getSnapshot(), "creating");
   expect(wsState.workspaceId).toBe(h.ws1);
   const wsSession = SessionId("ws-session-1");
   reqWs.resolve(wsSession);
@@ -409,8 +414,7 @@ it("preserves failure detail for unknown creation errors without code prefixes",
     }),
   );
   await new Promise((r) => setTimeout(r, 0));
-  const refusedState = h.service.creating.getSnapshot();
-  expect(refusedState.state).toBe("error");
+  const refusedState = creatingOf(h.service.creating.getSnapshot(), "error");
   expect(refusedState.reason).toBe("unknown");
   expect(refusedState.message).toBe("Too many open sessions");
 
@@ -420,8 +424,7 @@ it("preserves failure detail for unknown creation errors without code prefixes",
   h.service.retryCreating();
   genericErr.reject(new Error("Network connection lost"));
   await new Promise((r) => setTimeout(r, 0));
-  const genericState = h.service.creating.getSnapshot();
-  expect(genericState.state).toBe("error");
+  const genericState = creatingOf(h.service.creating.getSnapshot(), "error");
   expect(genericState.reason).toBe("unknown");
   expect(genericState.message).toBe("Network connection lost");
 
@@ -431,8 +434,7 @@ it("preserves failure detail for unknown creation errors without code prefixes",
   h.service.retryCreating();
   blankErr.reject(new Error("   "));
   await new Promise((r) => setTimeout(r, 0));
-  const blankState = h.service.creating.getSnapshot();
-  expect(blankState.state).toBe("error");
+  const blankState = creatingOf(h.service.creating.getSnapshot(), "error");
   expect(blankState.reason).toBe("unknown");
   expect(blankState.message).toBe(undefined);
 });
@@ -839,7 +841,8 @@ it("carries group draft binding across workspace switches without explicit model
 
   // Explicit `null` never silently falls back to an existing workspace when projectless is disabled.
   h.workspacesStore.update((draft) => {
-    draft.canStartProjectless = false;
+    // The snapshot type is readonly; the store owns this flag and the test flips it on purpose.
+    (draft as { canStartProjectless: boolean }).canStartProjectless = false;
   });
   const countBefore = h.createdOpts.length;
   h.service.startSession(null);

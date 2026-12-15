@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { it, type TestContext } from "node:test";
 import { WebSocket, WebSocketServer } from "ws";
+import { createBrowserWebSocketServer } from "../src/browser-websocket.ts";
 import {
   EventHub,
   RpcError,
@@ -338,4 +341,116 @@ it("reclaims unresponsive ghost sockets via native WS ping/pong sweep and guards
   assert.equal(bpTerminated, true);
   assert.equal(bpStreamClosed, true);
   assert.equal(bpSendCount, 0);
+});
+
+it("delivers >8 MiB snapshots with concurrent frames under perMessageDeflate without tripping backpressure", async (t) => {
+  const registry = new StreamRegistry({ pingIntervalMs: 0 });
+  const largePayload = "a".repeat(9 * 1024 * 1024);
+  registry.register("test/large-snapshot", (_args, sink) => {
+    sink.push({ kind: "snapshot", body: largePayload });
+    sink.push({ kind: "follow-up", ok: true });
+  });
+  const server = createServer();
+  const wss = createBrowserWebSocketServer();
+  server.on("upgrade", (request, socket, head) => {
+    wss.handleUpgrade(request, socket, head, (ws) => registry.attach(ws));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  const client = new WebSocket(`ws://127.0.0.1:${String(port)}`, { perMessageDeflate: true });
+  t.after(async () => {
+    registry.close();
+    client.terminate();
+    for (const peer of wss.clients) peer.terminate();
+    await new Promise<void>((resolve) => wss.close(() => resolve()));
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  const frames: Array<{
+    type: string;
+    streamId: string;
+    value?: { kind?: string; body?: string };
+  }> = [];
+  let closeCode: number | undefined;
+  client.on("message", (data) => frames.push(JSON.parse(String(data))));
+  client.on("close", (code) => {
+    closeCode = code;
+  });
+  await once(client, "open");
+  assert.match(client.extensions, /permessage-deflate/u);
+
+  client.send(
+    JSON.stringify({
+      type: "open",
+      streamId: "snap-1",
+      endpoint: "test/large-snapshot",
+      payload: { args: {} },
+    }),
+  );
+  client.send(JSON.stringify({ type: "ping", streamId: "hb-1" }));
+
+  const deadline = Date.now() + 10_000;
+  while (frames.length < 3 && closeCode === undefined) {
+    if (Date.now() > deadline) {
+      throw new Error(`timed out waiting for large snapshot frames: received=${frames.length}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.equal(closeCode, undefined);
+  assert.equal(client.readyState, WebSocket.OPEN);
+  assert.equal(
+    frames.find((frame) => frame.value?.kind === "snapshot")?.value?.body?.length,
+    largePayload.length,
+  );
+  assert.ok(frames.some((frame) => frame.value?.kind === "follow-up"));
+  assert.ok(frames.some((frame) => frame.type === "pong" && frame.streamId === "hb-1"));
+
+  // A real slow consumer with stalled TCP wire buffer still trips backpressure termination.
+  const slowRegistry = new StreamRegistry({ pingIntervalMs: 0, maxBufferedAmountBytes: 128 });
+  let slowClosed = false;
+  let slowSink: { push(value: unknown): void } | undefined;
+  slowRegistry.register("test/slow", (_args, sink) => {
+    slowSink = sink;
+    sink.onClose(() => {
+      slowClosed = true;
+    });
+  });
+  let slowTerminated = false;
+  const slowListeners = new Map<string, Array<(...args: unknown[]) => void>>();
+  const slowSocket = {
+    OPEN: 1,
+    readyState: 1,
+    bufferedAmount: 256,
+    _socket: { writableLength: 256 },
+    on(event: string, listener: (...args: unknown[]) => void) {
+      const list = slowListeners.get(event) ?? [];
+      list.push(listener);
+      slowListeners.set(event, list);
+    },
+    send() {},
+    terminate() {
+      slowTerminated = true;
+      this.readyState = 3;
+      for (const listener of slowListeners.get("close") ?? []) listener();
+    },
+    close() {
+      this.terminate();
+    },
+  };
+  slowRegistry.attach(slowSocket as unknown as WebSocket);
+  for (const listener of slowListeners.get("message") ?? []) {
+    listener(
+      JSON.stringify({
+        type: "open",
+        streamId: "slow-1",
+        endpoint: "test/slow",
+        payload: { args: {} },
+      }),
+    );
+  }
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.ok(slowSink);
+  slowSink.push("stall");
+  assert.equal(slowTerminated, true);
+  assert.equal(slowClosed, true);
 });

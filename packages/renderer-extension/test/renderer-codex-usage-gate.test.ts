@@ -3,6 +3,7 @@ import {
   createRendererCodexUsageGate,
   inspectComposerCodexUsageGate,
 } from "../src/renderer-codex-usage-gate.js";
+import { octaneObserversOf } from "../src/renderer-octane-observers.js";
 
 type Atom = { read(get: (atom: Atom) => unknown): unknown };
 
@@ -1061,5 +1062,22 @@ describe("Codex Desktop 26.1204 Octane usage reason gate", () => {
     expect(readonlyInstance.gate.update(true)).toBe("unsupported");
     expect(memo.read).toBe(originalRead);
     expect(readonlyInstance.blocked()).toBe(true);
+  });
+});
+
+describe("octaneObserversOf", () => {
+  it("reaches a direct observer beyond 128 derived links and stops on a broken chain", () => {
+    const handle = { subs: undefined as unknown };
+    let link: Record<string, unknown> = { sub: { node: handle, notify() {} } };
+    for (let index = 0; index < 200; index += 1) {
+      link = { sub: { node: {}, notify() {} }, nextSub: link };
+    }
+    handle.subs = link;
+    const observers = octaneObserversOf(handle as { subs?: unknown });
+    expect(observers).toHaveLength(1);
+    expect((observers[0] as unknown as { node: unknown }).node).toBe(handle);
+
+    handle.subs = { ...link, nextSub: "broken" };
+    expect(octaneObserversOf(handle as { subs?: unknown })).toEqual([]);
   });
 });

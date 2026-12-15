@@ -1,0 +1,43 @@
+/* Compact Harness + Role icon primitives for delegated subsession rows. */
+
+.pair {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.pairCompact {
+  gap: 3px;
+}
+
+.harnessSlot {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--dsw-alias-label-primary);
+}
+
+.singleRole {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.singleHarness {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  min-height: 16px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.singleHarnessCompact {
+  min-width: 14px;
+  min-height: 14px;
+}

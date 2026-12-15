@@ -8,15 +8,18 @@
 import { ApiError, gitApi, isAbortError, type GitApi } from "./git-api.ts";
 import {
   EMPTY_REPO_COMMITS_STATE,
+  EMPTY_REPO_STASHES_STATE,
   INITIAL_GIT_SESSION_STATE,
   type AddRepoOutcome,
   type GitBusyAction,
   type GitNotice,
   type GitRepoCommitsState,
+  type GitRepoStashesState,
   type GitSessionState,
   type GitWorkbenchPreferences,
 } from "./git-initial-state.ts";
 import type {
+  GitApplyPatchMode,
   GitCommitNode,
   GitDiffMode,
   GitDiffTarget,
@@ -34,11 +37,13 @@ import type {
 
 export {
   EMPTY_REPO_COMMITS_STATE,
+  EMPTY_REPO_STASHES_STATE,
   INITIAL_GIT_SESSION_STATE,
   type AddRepoOutcome,
   type GitBusyAction,
   type GitNotice,
   type GitRepoCommitsState,
+  type GitRepoStashesState,
   type GitSessionState,
   type GitWorkbenchPreferences,
 };
@@ -69,6 +74,8 @@ interface SessionInternalRecord {
   branchesSeq: number;
   commitsSeq: number;
   commitFilesSeq: number;
+  stashesSeqByRepo: Map<string, number>;
+  stashFilesSeqByRepo: Map<string, number>;
   userTouchedExpanded: boolean;
 }
 
@@ -83,9 +90,9 @@ function defaultStorage(): Pick<Storage, "getItem" | "setItem"> | null {
 function readStoredDiffMode(storage: Pick<Storage, "getItem" | "setItem"> | null): GitDiffMode {
   try {
     const raw = storage?.getItem(DIFF_MODE_STORAGE_KEY);
-    return raw === "split" ? "split" : "unified";
+    return raw === "unified" ? "unified" : "split";
   } catch {
-    return "unified";
+    return "split";
   }
 }
 
@@ -94,9 +101,9 @@ function readStoredFileViewMode(
 ): GitFileViewMode {
   try {
     const raw = storage?.getItem(FILE_VIEW_MODE_STORAGE_KEY);
-    return raw === "tree" ? "tree" : "flat";
+    return raw === "flat" ? "flat" : "tree";
   } catch {
-    return "flat";
+    return "tree";
   }
 }
 
@@ -141,7 +148,11 @@ export function isSameDiffTarget(
 
 export function totalGitChangesCount(status: WebGitStatusResult | undefined): number {
   if (!status || !status.isGitRepo) return 0;
-  return status.staged.length + status.unstaged.length + status.conflicted.length;
+  const uniquePaths = new Set<string>();
+  for (const item of status.staged) uniquePaths.add(item.path);
+  for (const item of status.unstaged) uniquePaths.add(item.path);
+  for (const item of status.conflicted) uniquePaths.add(item.path);
+  return uniquePaths.size;
 }
 
 export function findFirstWorkingTarget(
@@ -150,24 +161,32 @@ export function findFirstWorkingTarget(
 ): GitDiffTarget | undefined {
   if (!status || !status.isGitRepo) return undefined;
   const resolvedRoot = repoRoot ?? status.repoRoot;
-  if (status.staged.length > 0) {
+  const firstTrackedUnstaged = status.unstaged.find((item) => item.status !== "untracked");
+  if (firstTrackedUnstaged) {
     return {
-      scope: "staged",
-      path: status.staged[0].path,
+      scope: "head",
+      path: firstTrackedUnstaged.path,
       ...(resolvedRoot ? { repoRoot: resolvedRoot } : {}),
     };
   }
-  if (status.unstaged.length > 0) {
+  if (status.staged.length > 0) {
     return {
-      scope: "unstaged",
-      path: status.unstaged[0].path,
+      scope: "head",
+      path: status.staged[0]!.path,
       ...(resolvedRoot ? { repoRoot: resolvedRoot } : {}),
     };
   }
   if (status.conflicted.length > 0) {
     return {
-      scope: "unstaged",
-      path: status.conflicted[0].path,
+      scope: "head",
+      path: status.conflicted[0]!.path,
+      ...(resolvedRoot ? { repoRoot: resolvedRoot } : {}),
+    };
+  }
+  if (status.unstaged.length > 0) {
+    return {
+      scope: "head",
+      path: status.unstaged[0]!.path,
       ...(resolvedRoot ? { repoRoot: resolvedRoot } : {}),
     };
   }
@@ -177,6 +196,13 @@ export function findFirstWorkingTarget(
 function workingTargetExistsInStatus(target: GitDiffTarget, status: WebGitStatusResult): boolean {
   if (target.scope === "commit") return true;
   if (!status.isGitRepo) return false;
+  if (target.scope === "head") {
+    return (
+      status.staged.some((entry) => entry.path === target.path) ||
+      status.unstaged.some((entry) => entry.path === target.path) ||
+      status.conflicted.some((entry) => entry.path === target.path)
+    );
+  }
   if (target.scope === "staged") {
     return status.staged.some((entry) => entry.path === target.path);
   }
@@ -241,6 +267,30 @@ function commitsProjectionFields(
     expandedCommitSha: c.expandedCommitSha,
     loadingCommitSha: c.loadingCommitSha,
     commitFilesBySha: c.commitFilesBySha,
+  };
+}
+
+function stashesProjectionFields(
+  cache: GitRepoStashesState | undefined,
+): Pick<
+  GitSessionState,
+  | "stashes"
+  | "stashesLoading"
+  | "stashesLoaded"
+  | "stashesError"
+  | "expandedStashSha"
+  | "loadingStashSha"
+  | "stashFilesBySha"
+> {
+  const s = cache ?? EMPTY_REPO_STASHES_STATE;
+  return {
+    stashes: s.entries,
+    stashesLoading: s.loading,
+    stashesLoaded: s.loaded,
+    stashesError: s.error,
+    expandedStashSha: s.expandedStashSha,
+    loadingStashSha: s.loadingStashSha,
+    stashFilesBySha: s.stashFilesBySha,
   };
 }
 
@@ -345,11 +395,12 @@ export class GitWorkbenchStore {
     return this.records.size;
   }
 
-  setActiveSection(sessionId: string, section: GitWorkbenchSection): void {
+  setActiveSection(sessionId: string, section: GitWorkbenchSection | "stash" | "stashes"): void {
+    const normalized: GitWorkbenchSection = section === "commits" ? "commits" : "changes";
     const record = this.ensureRecord(sessionId);
-    if (record.state.activeSection === section) return;
-    this.patch(sessionId, { activeSection: section });
-    if (section === "commits" && !record.state.commitsLoaded && !record.state.commitsLoading) {
+    if (record.state.activeSection === normalized) return;
+    this.patch(sessionId, { activeSection: normalized });
+    if (normalized === "commits" && !record.state.commitsLoaded && !record.state.commitsLoading) {
       void this.loadCommits(sessionId);
     }
   }
@@ -360,15 +411,20 @@ export class GitWorkbenchStore {
     const nextStatus = record.state.statusByRepo[repoRoot];
     const nextBranches = record.state.branchesByRepo[repoRoot];
     const nextCommits = record.state.commitsByRepo[repoRoot];
+    const nextStashes = record.state.stashesByRepo[repoRoot];
     this.patch(sessionId, {
       activeRepoRoot: repoRoot,
       ...(nextStatus !== undefined ? { status: nextStatus } : {}),
       branches: nextBranches,
       branchesError: undefined,
       ...commitsProjectionFields(nextCommits),
+      ...stashesProjectionFields(nextStashes),
     });
     if (record.state.activeSection === "commits" && !nextCommits?.loaded && !nextCommits?.loading) {
       void this.loadCommits(sessionId, { repoRoot });
+    }
+    if (!nextStashes?.loaded && !nextStashes?.loading) {
+      void this.loadStashes(sessionId, { silent: true, repoRoot });
     }
   }
 
@@ -606,6 +662,7 @@ export class GitWorkbenchStore {
 
         const nextBranchesByRepo: Record<string, WebGitBranchesResult | undefined> = {};
         const nextCommitsByRepo: Record<string, GitRepoCommitsState | undefined> = {};
+        const nextStashesByRepo: Record<string, GitRepoStashesState | undefined> = {};
         for (const repo of repos) {
           if (latest.state.branchesByRepo[repo.repoRoot]) {
             nextBranchesByRepo[repo.repoRoot] = latest.state.branchesByRepo[repo.repoRoot];
@@ -613,9 +670,13 @@ export class GitWorkbenchStore {
           if (latest.state.commitsByRepo[repo.repoRoot]) {
             nextCommitsByRepo[repo.repoRoot] = latest.state.commitsByRepo[repo.repoRoot];
           }
+          if (latest.state.stashesByRepo[repo.repoRoot]) {
+            nextStashesByRepo[repo.repoRoot] = latest.state.stashesByRepo[repo.repoRoot];
+          }
         }
 
         const activeCommits = activeRepoRoot ? nextCommitsByRepo[activeRepoRoot] : undefined;
+        const activeStashes = activeRepoRoot ? nextStashesByRepo[activeRepoRoot] : undefined;
         this.patch(sessionId, {
           repos: enrichedRepos,
           reposLoading: false,
@@ -627,12 +688,14 @@ export class GitWorkbenchStore {
           expandedRepos: nextExpanded,
           branchesByRepo: nextBranchesByRepo,
           commitsByRepo: nextCommitsByRepo,
+          stashesByRepo: nextStashesByRepo,
           status: activeStatus,
           statusLoading: false,
           statusError: undefined,
           statusErrorCode: undefined,
           branches: activeRepoRoot ? nextBranchesByRepo[activeRepoRoot] : undefined,
           ...commitsProjectionFields(activeCommits),
+          ...stashesProjectionFields(activeStashes),
         });
 
         await this.reconcileSelectedTargetWithStatuses(
@@ -690,6 +753,9 @@ export class GitWorkbenchStore {
     if (status?.isGitRepo && record.state.commitsLoaded) {
       await this.loadCommits(sessionId, { reset: true, silent: true });
     }
+    if (status?.isGitRepo && record.state.stashesLoaded) {
+      await this.loadStashes(sessionId, { silent: true });
+    }
   }
 
   async addRepo(sessionId: string, rawPath: string): Promise<AddRepoOutcome> {
@@ -734,6 +800,7 @@ export class GitWorkbenchStore {
       const nextStatusByRepo: Record<string, WebGitStatusResult | undefined> = {};
       const nextBranchesByRepo: Record<string, WebGitBranchesResult | undefined> = {};
       const nextCommitsByRepo: Record<string, GitRepoCommitsState | undefined> = {};
+      const nextStashesByRepo: Record<string, GitRepoStashesState | undefined> = {};
       for (const repo of result.repos) {
         if (latest.statusByRepo[repo.repoRoot]) {
           nextStatusByRepo[repo.repoRoot] = latest.statusByRepo[repo.repoRoot];
@@ -743,6 +810,9 @@ export class GitWorkbenchStore {
         }
         if (latest.commitsByRepo[repo.repoRoot]) {
           nextCommitsByRepo[repo.repoRoot] = latest.commitsByRepo[repo.repoRoot];
+        }
+        if (latest.stashesByRepo[repo.repoRoot]) {
+          nextStashesByRepo[repo.repoRoot] = latest.stashesByRepo[repo.repoRoot];
         }
       }
 
@@ -754,6 +824,7 @@ export class GitWorkbenchStore {
       const nextStatus =
         nextActive !== undefined ? nextStatusByRepo[nextActive] : emptyNonRepoStatus(result.reason);
       const nextCommits = nextActive ? nextCommitsByRepo[nextActive] : undefined;
+      const nextStashes = nextActive ? nextStashesByRepo[nextActive] : undefined;
 
       if (latest.selectedTarget?.repoRoot === repoPath) {
         this.clearSelectedTarget(sessionId);
@@ -766,10 +837,12 @@ export class GitWorkbenchStore {
         statusByRepo: nextStatusByRepo,
         branchesByRepo: nextBranchesByRepo,
         commitsByRepo: nextCommitsByRepo,
+        stashesByRepo: nextStashesByRepo,
         expandedRepos: nextExpanded,
         status: nextStatus,
         branches: nextActive ? nextBranchesByRepo[nextActive] : undefined,
         ...commitsProjectionFields(nextCommits),
+        ...stashesProjectionFields(nextStashes),
       });
       return true;
     } catch (error) {
@@ -978,6 +1051,40 @@ export class GitWorkbenchStore {
     }
   }
 
+  /**
+   * Return the current HEAD commit (preferring exact `headSha` match or HEAD ref,
+   * falling back to `commits[0]`). Silently loads the commit log if not yet loaded.
+   */
+  async ensureLatestCommit(
+    sessionId: string,
+    repoRoot?: string,
+  ): Promise<GitCommitNode | undefined> {
+    const targetRepo = this.resolveRepoRootForAction(sessionId, repoRoot);
+    const repoKey = targetRepo ?? "";
+    const pickHeadCommit = (): GitCommitNode | undefined => {
+      const snap = this.getSnapshot(sessionId);
+      const cache = snap.commitsByRepo[repoKey];
+      const list = cache?.commits ?? [];
+      if (list.length === 0) return undefined;
+      const headSha = targetRepo ? snap.statusByRepo[targetRepo]?.headSha : snap.status?.headSha;
+      if (headSha) {
+        const exact = list.find((c) => c.sha === headSha);
+        if (exact) return exact;
+      }
+      return list.find((c) => c.refs.some((ref) => ref.kind === "head")) ?? list[0];
+    };
+
+    const cached = pickHeadCommit();
+    if (cached) return cached;
+
+    await this.loadCommits(sessionId, {
+      reset: true,
+      silent: true,
+      ...(targetRepo ? { repoRoot: targetRepo } : {}),
+    });
+    return pickHeadCommit();
+  }
+
   async toggleCommit(sessionId: string, sha: string, repoRoot?: string): Promise<void> {
     const record = this.ensureRecord(sessionId);
     const targetRepo = this.resolveRepoRootForAction(sessionId, repoRoot);
@@ -1057,7 +1164,7 @@ export class GitWorkbenchStore {
         await this.api.stage({
           sessionId,
           ...(targetRepo ? { repoPath: targetRepo } : {}),
-          ...(paths && paths.length > 0 ? { paths } : { all: true }),
+          ...(paths && paths.length > 0 ? { paths: [...paths] } : { all: true }),
         });
         const prev = this.getSnapshot(sessionId).selectedTarget;
         const status = targetRepo
@@ -1065,11 +1172,17 @@ export class GitWorkbenchStore {
           : await this.refreshStatus(sessionId, { silent: true });
         if (
           prev &&
-          prev.scope === "unstaged" &&
+          (prev.scope === "unstaged" || prev.scope === "head") &&
           (prev.repoRoot ?? targetRepo) === targetRepo &&
           status?.isGitRepo
         ) {
-          if (!workingTargetExistsInStatus(prev, status)) {
+          if (prev.scope === "head") {
+            if (workingTargetExistsInStatus(prev, status)) {
+              await this.selectTarget(sessionId, prev, { silent: true });
+            } else {
+              this.clearSelectedTarget(sessionId);
+            }
+          } else if (!workingTargetExistsInStatus(prev, status)) {
             const moved = status.staged.some((entry) => entry.path === prev.path);
             if (moved) {
               await this.selectTarget(sessionId, {
@@ -1096,7 +1209,7 @@ export class GitWorkbenchStore {
         await this.api.unstage({
           sessionId,
           ...(targetRepo ? { repoPath: targetRepo } : {}),
-          ...(paths && paths.length > 0 ? { paths } : { all: true }),
+          ...(paths && paths.length > 0 ? { paths: [...paths] } : { all: true }),
         });
         const prev = this.getSnapshot(sessionId).selectedTarget;
         const status = targetRepo
@@ -1104,11 +1217,17 @@ export class GitWorkbenchStore {
           : await this.refreshStatus(sessionId, { silent: true });
         if (
           prev &&
-          prev.scope === "staged" &&
+          (prev.scope === "staged" || prev.scope === "head") &&
           (prev.repoRoot ?? targetRepo) === targetRepo &&
           status?.isGitRepo
         ) {
-          if (!workingTargetExistsInStatus(prev, status)) {
+          if (prev.scope === "head") {
+            if (workingTargetExistsInStatus(prev, status)) {
+              await this.selectTarget(sessionId, prev, { silent: true });
+            } else {
+              this.clearSelectedTarget(sessionId);
+            }
+          } else if (!workingTargetExistsInStatus(prev, status)) {
             const moved = status.unstaged.some((entry) => entry.path === prev.path);
             if (moved) {
               await this.selectTarget(sessionId, {
@@ -1140,7 +1259,7 @@ export class GitWorkbenchStore {
         await this.api.discard({
           sessionId,
           ...(targetRepo ? { repoPath: targetRepo } : {}),
-          paths,
+          paths: [...paths],
           ...(options.includeUntracked ? { includeUntracked: true } : {}),
         });
         if (targetRepo) {
@@ -1148,6 +1267,305 @@ export class GitWorkbenchStore {
         } else {
           await this.refreshStatus(sessionId, { silent: true, refreshDiff: true });
         }
+        return true;
+      })) === true
+    );
+  }
+
+  async applyPatch(
+    sessionId: string,
+    patch: string,
+    mode: GitApplyPatchMode,
+    repoRoot?: string,
+  ): Promise<boolean> {
+    const targetRepo = this.resolveRepoRootForAction(sessionId, repoRoot);
+    return (
+      (await this.runBusyAction(sessionId, "applyPatch", targetRepo, async () => {
+        await this.api.applyPatch({
+          sessionId,
+          ...(targetRepo ? { repoPath: targetRepo } : {}),
+          patch,
+          mode,
+        });
+        if (targetRepo) {
+          await this.refreshRepoStatus(sessionId, targetRepo, { silent: true, refreshDiff: true });
+        } else {
+          await this.refreshStatus(sessionId, { silent: true, refreshDiff: true });
+        }
+        return true;
+      })) === true
+    );
+  }
+
+  private patchRepoStashes(
+    sessionId: string,
+    repoKey: string,
+    updater: (prev: GitRepoStashesState) => GitRepoStashesState,
+  ): void {
+    const latest = this.ensureRecord(sessionId).state;
+    const prev = latest.stashesByRepo[repoKey] ?? EMPTY_REPO_STASHES_STATE;
+    const nextCache = Object.freeze(updater(prev));
+    const nextStashesByRepo = {
+      ...latest.stashesByRepo,
+      [repoKey]: nextCache,
+    };
+    const isActive =
+      (latest.activeRepoRoot ?? "") === repoKey || latest.activeRepoRoot === undefined;
+    this.patch(sessionId, {
+      stashesByRepo: nextStashesByRepo,
+      ...(isActive ? stashesProjectionFields(nextCache) : {}),
+    });
+  }
+
+  async loadStashes(
+    sessionId: string,
+    options: { readonly silent?: boolean; readonly repoRoot?: string } = {},
+  ): Promise<void> {
+    if (typeof this.api.stashList !== "function") return;
+    const record = this.ensureRecord(sessionId);
+    const targetRepo = this.resolveRepoRootForAction(sessionId, options.repoRoot);
+    const repoKey = targetRepo ?? "";
+    const seq = (record.stashesSeqByRepo.get(repoKey) ?? 0) + 1;
+    record.stashesSeqByRepo.set(repoKey, seq);
+    if (!options.silent) {
+      this.patchRepoStashes(sessionId, repoKey, (prev) => ({
+        ...prev,
+        loading: true,
+        error: undefined,
+      }));
+    }
+    try {
+      const result = await this.api.stashList({
+        sessionId,
+        ...(targetRepo ? { repoPath: targetRepo } : {}),
+      });
+      if (this.records.get(sessionId) !== record || record.stashesSeqByRepo.get(repoKey) !== seq) {
+        return;
+      }
+      this.patchRepoStashes(sessionId, repoKey, (prev) => {
+        const validShas = new Set(result.entries.map((e) => e.sha));
+        return {
+          ...prev,
+          entries: result.entries,
+          loading: false,
+          loaded: true,
+          error: undefined,
+          expandedStashSha:
+            prev.expandedStashSha && validShas.has(prev.expandedStashSha)
+              ? prev.expandedStashSha
+              : undefined,
+        };
+      });
+    } catch (error) {
+      if (
+        this.records.get(sessionId) !== record ||
+        record.stashesSeqByRepo.get(repoKey) !== seq ||
+        isAbortError(error)
+      )
+        return;
+      const { message } = formatErrorMessage(error);
+      this.patchRepoStashes(sessionId, repoKey, (prev) => ({
+        ...prev,
+        loading: false,
+        error: message,
+      }));
+    }
+  }
+
+  async toggleStash(sessionId: string, sha: string, repoRoot?: string): Promise<void> {
+    const record = this.ensureRecord(sessionId);
+    const targetRepo = this.resolveRepoRootForAction(sessionId, repoRoot);
+    const repoKey = targetRepo ?? "";
+    const currentCache = record.state.stashesByRepo[repoKey] ?? EMPTY_REPO_STASHES_STATE;
+
+    if (currentCache.expandedStashSha === sha) {
+      this.patchRepoStashes(sessionId, repoKey, (prev) => ({
+        ...prev,
+        expandedStashSha: undefined,
+      }));
+      return;
+    }
+
+    this.patchRepoStashes(sessionId, repoKey, (prev) => ({
+      ...prev,
+      expandedStashSha: sha,
+    }));
+    if (currentCache.stashFilesBySha[sha] !== undefined) {
+      return;
+    }
+    const seq = (record.stashFilesSeqByRepo.get(repoKey) ?? 0) + 1;
+    record.stashFilesSeqByRepo.set(repoKey, seq);
+    this.patchRepoStashes(sessionId, repoKey, (prev) => ({
+      ...prev,
+      loadingStashSha: sha,
+    }));
+    try {
+      const details = await this.api.commitFiles({
+        sessionId,
+        ...(targetRepo ? { repoPath: targetRepo } : {}),
+        sha,
+      });
+      if (this.records.get(sessionId) !== record || record.stashFilesSeqByRepo.get(repoKey) !== seq)
+        return;
+      this.patchRepoStashes(sessionId, repoKey, (prev) => ({
+        ...prev,
+        loadingStashSha: prev.loadingStashSha === sha ? undefined : prev.loadingStashSha,
+        stashFilesBySha: {
+          ...prev.stashFilesBySha,
+          [sha]: details,
+        },
+      }));
+    } catch (error) {
+      if (
+        this.records.get(sessionId) !== record ||
+        record.stashFilesSeqByRepo.get(repoKey) !== seq ||
+        isAbortError(error)
+      )
+        return;
+      const { message } = formatErrorMessage(error);
+      this.patchRepoStashes(sessionId, repoKey, (prev) => ({
+        ...prev,
+        loadingStashSha: prev.loadingStashSha === sha ? undefined : prev.loadingStashSha,
+      }));
+      this.showNotice(sessionId, "error", message);
+    }
+  }
+
+  async selectStashFile(
+    sessionId: string,
+    sha: string,
+    file: GitFileEntry,
+    options: { readonly stashRef?: string; readonly repoRoot?: string } = {},
+  ): Promise<void> {
+    const resolvedRepo = this.resolveRepoRootForAction(sessionId, options.repoRoot);
+    await this.selectTarget(sessionId, {
+      scope: "commit",
+      sha,
+      path: file.path,
+      ...(options.stashRef ? { stashRef: options.stashRef } : {}),
+      ...(resolvedRepo ? { repoRoot: resolvedRepo } : {}),
+    });
+  }
+
+  async stashPush(
+    sessionId: string,
+    options: {
+      readonly message?: string;
+      readonly paths?: readonly string[];
+      readonly includeUntracked?: boolean;
+      readonly keepIndex?: boolean;
+      readonly repoRoot?: string;
+    } = {},
+  ): Promise<boolean> {
+    const targetRepo = this.resolveRepoRootForAction(sessionId, options.repoRoot);
+    return (
+      (await this.runBusyAction(sessionId, "stashPush", targetRepo, async () => {
+        await this.api.stashPush({
+          sessionId,
+          ...(targetRepo ? { repoPath: targetRepo } : {}),
+          ...(options.message?.trim() ? { message: options.message.trim() } : {}),
+          ...(options.paths && options.paths.length > 0 ? { paths: [...options.paths] } : {}),
+          ...(options.includeUntracked ? { includeUntracked: true } : {}),
+          ...(options.keepIndex ? { keepIndex: true } : {}),
+        });
+        if (targetRepo) {
+          await this.refreshRepoStatus(sessionId, targetRepo, { silent: true, refreshDiff: true });
+        } else {
+          await this.refreshStatus(sessionId, { silent: true, refreshDiff: true });
+        }
+        await this.loadStashes(sessionId, {
+          silent: true,
+          ...(targetRepo ? { repoRoot: targetRepo } : {}),
+        });
+        return true;
+      })) === true
+    );
+  }
+
+  private async refreshStatusAfterFailure(
+    sessionId: string,
+    targetRepo: string | undefined,
+  ): Promise<void> {
+    try {
+      if (targetRepo) {
+        await this.refreshRepoStatus(sessionId, targetRepo, { silent: true, refreshDiff: true });
+      } else {
+        await this.refreshStatus(sessionId, { silent: true, refreshDiff: true });
+      }
+    } catch {
+      // Preserve the primary operation error notice even if status refresh fails.
+    }
+  }
+
+  async stashApply(sessionId: string, ref: string, repoRoot?: string): Promise<boolean> {
+    const targetRepo = this.resolveRepoRootForAction(sessionId, repoRoot);
+    return (
+      (await this.runBusyAction(sessionId, "stashApply", targetRepo, async () => {
+        try {
+          await this.api.stashApply({
+            sessionId,
+            ...(targetRepo ? { repoPath: targetRepo } : {}),
+            ref,
+          });
+        } catch (error) {
+          await this.refreshStatusAfterFailure(sessionId, targetRepo);
+          throw error;
+        }
+        if (targetRepo) {
+          await this.refreshRepoStatus(sessionId, targetRepo, { silent: true, refreshDiff: true });
+        } else {
+          await this.refreshStatus(sessionId, { silent: true, refreshDiff: true });
+        }
+        return true;
+      })) === true
+    );
+  }
+
+  async stashPop(sessionId: string, ref: string, repoRoot?: string): Promise<boolean> {
+    const targetRepo = this.resolveRepoRootForAction(sessionId, repoRoot);
+    return (
+      (await this.runBusyAction(sessionId, "stashPop", targetRepo, async () => {
+        try {
+          await this.api.stashPop({
+            sessionId,
+            ...(targetRepo ? { repoPath: targetRepo } : {}),
+            ref,
+          });
+        } catch (error) {
+          await this.refreshStatusAfterFailure(sessionId, targetRepo);
+          await this.loadStashes(sessionId, {
+            silent: true,
+            ...(targetRepo ? { repoRoot: targetRepo } : {}),
+          });
+          throw error;
+        }
+        if (targetRepo) {
+          await this.refreshRepoStatus(sessionId, targetRepo, { silent: true, refreshDiff: true });
+        } else {
+          await this.refreshStatus(sessionId, { silent: true, refreshDiff: true });
+        }
+        await this.loadStashes(sessionId, {
+          silent: true,
+          ...(targetRepo ? { repoRoot: targetRepo } : {}),
+        });
+        return true;
+      })) === true
+    );
+  }
+
+  async stashDrop(sessionId: string, ref: string, repoRoot?: string): Promise<boolean> {
+    const targetRepo = this.resolveRepoRootForAction(sessionId, repoRoot);
+    return (
+      (await this.runBusyAction(sessionId, "stashDrop", targetRepo, async () => {
+        await this.api.stashDrop({
+          sessionId,
+          ...(targetRepo ? { repoPath: targetRepo } : {}),
+          ref,
+        });
+        await this.loadStashes(sessionId, {
+          silent: true,
+          ...(targetRepo ? { repoRoot: targetRepo } : {}),
+        });
         return true;
       })) === true
     );
@@ -1221,11 +1639,16 @@ export class GitWorkbenchStore {
       (await this.runBusyAction(sessionId, "push", targetRepo, async () => {
         const snapshot = this.getSnapshot(sessionId);
         const repoStatus = targetRepo ? snapshot.statusByRepo[targetRepo] : snapshot.status;
-        await this.api.push({
-          sessionId,
-          ...(targetRepo ? { repoPath: targetRepo } : {}),
-          ...(repoStatus && !repoStatus.upstream ? { setUpstream: true } : {}),
-        });
+        try {
+          await this.api.push({
+            sessionId,
+            ...(targetRepo ? { repoPath: targetRepo } : {}),
+            ...(repoStatus && !repoStatus.upstream ? { setUpstream: true } : {}),
+          });
+        } catch (error) {
+          await this.refreshStatusAfterFailure(sessionId, targetRepo);
+          throw error;
+        }
         if (targetRepo) {
           await this.refreshRepoStatus(sessionId, targetRepo, { silent: true });
         } else {
@@ -1240,7 +1663,39 @@ export class GitWorkbenchStore {
     const targetRepo = this.resolveRepoRootForAction(sessionId, repoRoot);
     return (
       (await this.runBusyAction(sessionId, "pull", targetRepo, async () => {
-        await this.api.pull({
+        try {
+          await this.api.pull({
+            sessionId,
+            ...(targetRepo ? { repoPath: targetRepo } : {}),
+          });
+        } catch (error) {
+          await this.refreshStatusAfterFailure(sessionId, targetRepo);
+          throw error;
+        }
+        if (targetRepo) {
+          await this.refreshRepoStatus(sessionId, targetRepo, { silent: true, refreshDiff: true });
+          void this.refreshSiblingWorktreesQuietly(sessionId, targetRepo);
+        } else {
+          await this.refreshStatus(sessionId, { silent: true, refreshDiff: true });
+        }
+        const repoKey = targetRepo ?? "";
+        if (this.getSnapshot(sessionId).commitsByRepo[repoKey]?.loaded) {
+          await this.loadCommits(sessionId, {
+            reset: true,
+            silent: true,
+            ...(targetRepo ? { repoRoot: targetRepo } : {}),
+          });
+        }
+        return true;
+      })) === true
+    );
+  }
+
+  async abortOperation(sessionId: string, repoRoot?: string): Promise<boolean> {
+    const targetRepo = this.resolveRepoRootForAction(sessionId, repoRoot);
+    return (
+      (await this.runBusyAction(sessionId, "abort", targetRepo, async () => {
+        await this.api.abortOperation({
           sessionId,
           ...(targetRepo ? { repoPath: targetRepo } : {}),
         });
@@ -1270,12 +1725,18 @@ export class GitWorkbenchStore {
   ): Promise<string | undefined> {
     const targetRepo = this.resolveRepoRootForAction(sessionId, options.repoRoot);
     return this.runBusyAction(sessionId, "checkout", targetRepo, async () => {
-      const result = await this.api.checkout({
-        sessionId,
-        ...(targetRepo ? { repoPath: targetRepo } : {}),
-        branch,
-        ...(options.create ? { create: true } : {}),
-      });
+      let result: Awaited<ReturnType<GitApi["checkout"]>>;
+      try {
+        result = await this.api.checkout({
+          sessionId,
+          ...(targetRepo ? { repoPath: targetRepo } : {}),
+          branch,
+          ...(options.create ? { create: true } : {}),
+        });
+      } catch (error) {
+        await this.refreshStatusAfterFailure(sessionId, targetRepo);
+        throw error;
+      }
       const latest = this.ensureRecord(sessionId).state;
       const nextBranchesByRepo = { ...latest.branchesByRepo };
       if (targetRepo) delete nextBranchesByRepo[targetRepo];
@@ -1312,6 +1773,12 @@ export class GitWorkbenchStore {
     record.branchesSeq += 1;
     record.commitsSeq += 1;
     record.commitFilesSeq += 1;
+    for (const key of record.stashesSeqByRepo.keys()) {
+      record.stashesSeqByRepo.set(key, (record.stashesSeqByRepo.get(key) ?? 0) + 1);
+    }
+    for (const key of record.stashFilesSeqByRepo.keys()) {
+      record.stashFilesSeqByRepo.set(key, (record.stashFilesSeqByRepo.get(key) ?? 0) + 1);
+    }
     this.records.delete(sessionId);
   }
 
@@ -1323,6 +1790,12 @@ export class GitWorkbenchStore {
       record.branchesSeq += 1;
       record.commitsSeq += 1;
       record.commitFilesSeq += 1;
+      for (const key of record.stashesSeqByRepo.keys()) {
+        record.stashesSeqByRepo.set(key, (record.stashesSeqByRepo.get(key) ?? 0) + 1);
+      }
+      for (const key of record.stashFilesSeqByRepo.keys()) {
+        record.stashFilesSeqByRepo.set(key, (record.stashFilesSeqByRepo.get(key) ?? 0) + 1);
+      }
     }
     this.records.clear();
     this.sessionListeners.clear();
@@ -1410,6 +1883,8 @@ export class GitWorkbenchStore {
       branchesSeq: 0,
       commitsSeq: 0,
       commitFilesSeq: 0,
+      stashesSeqByRepo: new Map(),
+      stashFilesSeqByRepo: new Map(),
       userTouchedExpanded: false,
     };
     this.records.set(sessionId, record);

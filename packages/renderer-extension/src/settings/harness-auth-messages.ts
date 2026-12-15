@@ -27,6 +27,7 @@ export const harnessAuthEnglish = {
   openingApp: "Opening…",
   openVerificationPage: "Open verification page",
   openAuthPage: "Open sign-in page",
+  reopenAuthPage: "Reopen sign-in page",
   copyCode: "Copy code",
   copied: "Copied",
   refreshQr: "Refresh QR",
@@ -37,7 +38,10 @@ export const harnessAuthEnglish = {
   externalAppHint: "Sign in with {app}, then check again.",
   externalAppHintFallback: "Sign in with the official app, then check again.",
   waitingConfirmation: "Waiting for confirmation…",
-  verifyingSubmission: "Submitted, verifying sign-in…",
+  waitingBrowserOAuth: "Waiting for browser sign-in…",
+  browserOAuthOpenedStatus:
+    "Authorization page opened. Complete sign-in in your browser and return here…",
+  verifyingSubmission: "Verifying sign-in, please wait…",
   callbackToggle: "Paste callback URL",
   codeToggle: "Enter authorization code",
   callbackOrCodeToggle: "Paste callback URL or code",
@@ -92,6 +96,13 @@ export const harnessAuthEnglish = {
   quotaProbePausedBadge: "Probing paused",
   quotaProbePausedMessage: "Quota probing paused",
   resumeAction: "Resume",
+  codexStoreModeUnsupported:
+    'Codex uses "{mode}" credential storage. Set cli_auth_credentials_store = "file" in config.toml to enable multi-account switching.',
+  codexEnvOverrideNotice:
+    "Environment variable override ({vars}) is active; live Codex credential changes are disabled.",
+  codexReloadingWindow: "Codex account updated. Reloading window…",
+  codexSlotsCollapse: "Collapse saved Codex accounts",
+  codexSlotsExpand: "Expand saved Codex accounts",
 };
 
 export type HarnessAuthMessages = typeof harnessAuthEnglish;
@@ -125,6 +136,7 @@ export const harnessAuthChinese: HarnessAuthMessages = {
   openingApp: "正在打开…",
   openVerificationPage: "打开验证页",
   openAuthPage: "打开授权页",
+  reopenAuthPage: "重新打开授权页",
   copyCode: "复制验证码",
   copied: "已复制",
   refreshQr: "刷新二维码",
@@ -135,7 +147,9 @@ export const harnessAuthChinese: HarnessAuthMessages = {
   externalAppHint: "请在 {app} 中完成登录，然后重新检测。",
   externalAppHintFallback: "请在官方应用中完成登录，然后重新检测。",
   waitingConfirmation: "等待确认…",
-  verifyingSubmission: "已提交，正在验证并完成登录…",
+  waitingBrowserOAuth: "等待在浏览器中完成授权…",
+  browserOAuthOpenedStatus: "已打开授权页，请在浏览器完成登录后返回此页…",
+  verifyingSubmission: "正在验证登录，请稍候…",
   callbackToggle: "粘贴回调链接",
   codeToggle: "输入授权码",
   callbackOrCodeToggle: "粘贴回调链接或授权码",
@@ -189,4 +203,10 @@ export const harnessAuthChinese: HarnessAuthMessages = {
   quotaProbePausedBadge: "已暂停探查",
   quotaProbePausedMessage: "已暂停额度探查",
   resumeAction: "恢复",
+  codexStoreModeUnsupported:
+    'Codex 当前凭据存储模式为 "{mode}"，请在 config.toml 中设置 cli_auth_credentials_store = "file" 以启用多账号切换。',
+  codexEnvOverrideNotice: "检测到环境变量覆盖（{vars}），已暂停修改当前 Codex 登录凭据。",
+  codexReloadingWindow: "已更新 Codex 账号，正在刷新窗口…",
+  codexSlotsCollapse: "收起已保存的 Codex 账号",
+  codexSlotsExpand: "展开已保存的 Codex 账号",
 };

@@ -297,7 +297,37 @@ describe("Renderer Settings lifecycle", () => {
     expect(call?.[9]).toBe(usageStatisticsHosts);
     expect(call?.[11]?.()).toBe(desktopExtensionsClient);
     expect(call?.[13]?.()).toBe(delegationClient);
+    expect(call?.[15]?.onCodexLiveAccountMutated).toBeTypeOf("function");
     lifecycle.dispose();
+  });
+
+  it("reloads the Desktop window shortly after onCodexLiveAccountMutated and cancels on dispose", () => {
+    vi.useFakeTimers();
+    const reload = vi.fn();
+    const ownerWindow = {
+      navigator: { languages: ["en"] },
+      document: {},
+      location: { reload },
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    } as unknown as Window;
+
+    const lifecycle = installRendererSettingsLifecycle(ownerWindow);
+    const call = vi.mocked(createDefaultRendererSettingsPages).mock.calls.at(-1);
+    const onMutated = call?.[15]?.onCodexLiveAccountMutated;
+    expect(onMutated).toBeTypeOf("function");
+
+    onMutated!();
+    vi.advanceTimersByTime(250);
+    expect(reload).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(60);
+    expect(reload).toHaveBeenCalledTimes(1);
+
+    // Calling again and disposing before the delay fires cancels the reload.
+    onMutated!();
+    lifecycle.dispose();
+    vi.advanceTimersByTime(500);
+    expect(reload).toHaveBeenCalledTimes(1);
   });
 
   it("binds Session import to its narrow client and closes only after navigation", async () => {

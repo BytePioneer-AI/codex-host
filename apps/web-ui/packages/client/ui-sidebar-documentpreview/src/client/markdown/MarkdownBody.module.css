@@ -1,18 +1,41 @@
-/* The owner supplies scrolling; Markdown uses prose whitespace inside its source-oriented container. */
+/* Responsive document reading surface: centered paper column in wide panes, tight padding in narrow sidebars. */
 .document {
+  container-type: inline-size;
+  box-sizing: border-box;
+  width: 100%;
   min-width: 0;
-  padding: 10px 12px;
-  font-family: var(--dsw-font, inherit);
+  font-family: var(--dsw-font-family, var(--dsw-font, inherit));
   white-space: normal;
 }
 
-/* Leading YAML frontmatter: a bordered metadata box above the body, never heading text. */
+.paper {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 20px 24px 48px;
+}
+
+@container (min-width: 540px) {
+  .paper {
+    padding: 26px 32px 56px;
+  }
+}
+
+@container (min-width: 720px) {
+  .paper {
+    max-width: 760px;
+    margin: 0 auto;
+    padding: 34px 44px 72px;
+  }
+}
+
+/* Leading YAML frontmatter: a refined metadata card above the body. */
 .frontmatter {
-  margin: 0 0 16px;
-  padding: 10px 12px;
+  margin: 0 0 24px;
+  padding: 12px 16px;
   border: 0.5px solid var(--dsw-alias-border-l2);
-  border-radius: var(--dsw-radius-md);
-  background: var(--dsw-alias-bg-layer-1);
+  border-radius: var(--dsw-radius-lg, 10px);
+  background: var(--dsw-specific-sidebar-fill, var(--dsw-alias-bg-layer-1));
   font: var(--dsw-font-markdown-small);
   color: var(--dsw-alias-label-primary);
   white-space: pre-wrap;
@@ -27,5 +50,96 @@
 .frontmatterSource {
   margin: 0;
   font-family: var(--ds-font-family-code);
+  font-variant-ligatures: none;
   white-space: inherit;
+}
+
+/* Document-grade reading typography layered cleanly over MarkdownText. */
+.prose {
+  min-width: 0;
+}
+
+.prose :is(p, li) {
+  line-height: 1.74;
+}
+
+.prose p {
+  margin: 14px 0;
+}
+
+.prose :is(h1, h2, h3, h4, h5, h6) {
+  scroll-margin-top: 20px;
+  letter-spacing: -0.015em;
+}
+
+.prose h1 {
+  margin: 0 0 18px;
+  padding-bottom: 10px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+  letter-spacing: -0.02em;
+}
+
+.prose h1:not(:first-child) {
+  margin-top: 36px;
+}
+
+.prose h2 {
+  margin: 34px 0 14px;
+  padding-bottom: 7px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l1);
+}
+
+.prose h3 {
+  margin: 28px 0 12px;
+}
+
+.prose h4 {
+  margin: 22px 0 10px;
+}
+
+.prose :is(h5, h6) {
+  margin: 18px 0 8px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.prose blockquote {
+  margin: 18px 0;
+  padding: 10px 16px;
+  color: var(--dsw-alias-label-secondary);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 3%, transparent);
+  border-left: 3px solid var(--dsw-alias-border-l4);
+  border-radius: 0 var(--dsw-radius-md, 8px) var(--dsw-radius-md, 8px) 0;
+}
+
+.prose blockquote > *:first-child {
+  margin-top: 0;
+}
+
+.prose blockquote > *:last-child {
+  margin-bottom: 0;
+}
+
+.prose hr {
+  margin: 28px 0;
+}
+
+.prose table {
+  margin: 6px 0;
+}
+
+.prose thead tr {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 3%, transparent);
+}
+
+.prose th {
+  color: var(--dsw-alias-label-primary);
+  font-weight: 600;
+}
+
+.prose tbody tr:hover {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 2%, transparent);
+}
+
+.prose pre {
+  border-radius: var(--dsw-radius-md, 8px);
 }

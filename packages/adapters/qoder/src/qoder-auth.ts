@@ -28,11 +28,14 @@ export const QODER_OAUTH_METHOD_ID = "qoder-oauth";
 const execFileAsync = promisify(execFile);
 
 const NATIVE_OAUTH_SLOT_ID = "native-oauth";
+const NATIVE_ACCOUNT_ID = "native";
+const DEFAULT_NATIVE_AUTH_CACHE_TTL_MS = 60_000;
 const INITIAL_URL_WAIT_MS = 1_500;
 const LOGIN_TIMEOUT_MS = 10 * 60_000;
 const LOGOUT_TIMEOUT_MS = 10_000;
 const KILL_GRACE_MS = 1_500;
 const MAX_LABEL_LENGTH = 320;
+const MAX_PLAN_LENGTH = 128;
 const ANSI_ESCAPE = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/gu;
 const URL_PATTERN = /https?:\/\/[^\s"'<>)\]]+/giu;
 
@@ -59,6 +62,21 @@ export type QoderRunLogout = (
   args: string[],
   options: { env: NodeJS.ProcessEnv },
 ) => Promise<void>;
+
+export interface QoderNativeAuthInfo {
+  readonly email?: string;
+  readonly plan?: string;
+}
+
+export type QoderProbeNativeAuth = (options?: {
+  refresh?: boolean;
+}) => Promise<QoderNativeAuthInfo | null>;
+
+export interface QoderResolvedAuthEnvironment {
+  readonly environment: Record<string, string | undefined>;
+  readonly mode: "slot" | "env" | "native";
+  readonly generation: number;
+}
 
 interface ActiveOAuthLogin {
   readonly loginId: string;
@@ -184,6 +202,8 @@ export interface QoderAuthOptions {
   readonly resolveExecutable: () => string;
   readonly spawnLogin?: QoderSpawnLogin;
   readonly runLogout?: QoderRunLogout;
+  readonly probeNativeAuth?: QoderProbeNativeAuth;
+  readonly nativeAuthCacheTtlMs?: number;
   readonly onAuthChanged?: () => void;
   readonly now?: () => Date;
   readonly loginTimeoutMs?: number;
@@ -195,6 +215,12 @@ export interface QoderAuthController extends HarnessAuthCapability {
     baseEnvironment: Record<string, string | undefined>,
     overrideEnvironment?: Record<string, string | undefined>,
   ): Promise<Record<string, string | undefined>>;
+  resolveAuthEnvironment(
+    baseEnvironment: Record<string, string | undefined>,
+    overrideEnvironment?: Record<string, string | undefined>,
+  ): Promise<QoderResolvedAuthEnvironment>;
+  getNativeAuthGeneration(): number;
+  seedNativeAuth(info: QoderNativeAuthInfo | null, generation: number): void;
 }
 
 export function resolveQoderCommandInvocation(
@@ -246,6 +272,7 @@ export function createQoderAuth(options: QoderAuthOptions): QoderAuthController 
   const runLogout = options.runLogout ?? defaultRunLogout;
   const loginTimeoutMs = options.loginTimeoutMs ?? LOGIN_TIMEOUT_MS;
   const killGraceMs = options.killGraceMs ?? KILL_GRACE_MS;
+  const nativeAuthCacheTtlMs = options.nativeAuthCacheTtlMs ?? DEFAULT_NATIVE_AUTH_CACHE_TTL_MS;
   const methods = qoderAuthMethods(options.variant);
 
   const store: AuthSlotStore | undefined = options.authSlotsDir
@@ -258,6 +285,80 @@ export function createQoderAuth(options: QoderAuthOptions): QoderAuthController 
 
   let activeLogin: ActiveOAuthLogin | undefined;
   const runningLogins = new Set<ActiveOAuthLogin>();
+  let nativeAuthGeneration = 0;
+  let nativeAuthCache:
+    { readonly value: QoderNativeAuthInfo | null; readonly expiresAtMs: number } | undefined;
+  let inFlightNativeAuth:
+    | { readonly generation: number; readonly promise: Promise<QoderNativeAuthInfo | null> }
+    | undefined;
+
+  const normalizeNativeAuthInfo = (
+    info: QoderNativeAuthInfo | null | undefined,
+  ): QoderNativeAuthInfo | null => {
+    if (!info) return null;
+    const email = info.email?.trim().slice(0, MAX_LABEL_LENGTH) || undefined;
+    const plan = info.plan?.trim().slice(0, MAX_PLAN_LENGTH) || undefined;
+    return {
+      ...(email ? { email } : {}),
+      ...(plan ? { plan } : {}),
+    };
+  };
+
+  const invalidateNativeAuth = (): void => {
+    nativeAuthGeneration += 1;
+    nativeAuthCache = undefined;
+    inFlightNativeAuth = undefined;
+  };
+
+  const getNativeAuthGeneration = (): number => nativeAuthGeneration;
+
+  const seedNativeAuth = (info: QoderNativeAuthInfo | null, generation: number): void => {
+    if (generation !== nativeAuthGeneration) return;
+    nativeAuthCache = {
+      value: normalizeNativeAuthInfo(info),
+      expiresAtMs: now().getTime() + nativeAuthCacheTtlMs,
+    };
+  };
+
+  const resolveNativeAuth = async (forceRefresh: boolean): Promise<QoderNativeAuthInfo | null> => {
+    if (!options.probeNativeAuth) return null;
+    const currentTimeMs = now().getTime();
+    if (!forceRefresh) {
+      if (nativeAuthCache && nativeAuthCache.expiresAtMs > currentTimeMs) {
+        return nativeAuthCache.value;
+      }
+      if (inFlightNativeAuth && inFlightNativeAuth.generation === nativeAuthGeneration) {
+        return inFlightNativeAuth.promise;
+      }
+    } else {
+      invalidateNativeAuth();
+    }
+
+    const generation = nativeAuthGeneration;
+    const probePromise = Promise.resolve()
+      .then(() => options.probeNativeAuth!({ refresh: forceRefresh }))
+      .then(
+        (result) => normalizeNativeAuthInfo(result),
+        () => null,
+      )
+      .then((normalized) => {
+        if (generation === nativeAuthGeneration) {
+          nativeAuthCache = {
+            value: normalized,
+            expiresAtMs: now().getTime() + nativeAuthCacheTtlMs,
+          };
+        }
+        return normalized;
+      })
+      .finally(() => {
+        if (inFlightNativeAuth?.promise === probePromise) {
+          inFlightNativeAuth = undefined;
+        }
+      });
+
+    inFlightNativeAuth = { generation, promise: probePromise };
+    return probePromise;
+  };
 
   const requireStore = (): AuthSlotStore => {
     if (!store) {
@@ -284,9 +385,14 @@ export function createQoderAuth(options: QoderAuthOptions): QoderAuthController 
     };
   };
 
-  const buildStatus = async (
-    loginSnapshot: HarnessAuthActiveLogin | undefined = toActiveLoginSnapshot(activeLogin),
-  ): Promise<HarnessAuthStatus> => {
+  const buildStatus = async (buildOptions?: {
+    loginSnapshot?: HarnessAuthActiveLogin | undefined;
+    refreshNative?: boolean;
+  }): Promise<HarnessAuthStatus> => {
+    const loginSnapshot =
+      buildOptions && "loginSnapshot" in buildOptions
+        ? buildOptions.loginSnapshot
+        : toActiveLoginSnapshot(activeLogin);
     const index = store ? await store.readIndex() : { schemaVersion: 1 as const, slots: [] };
     const activeSlot = index.activeSlotId
       ? index.slots.find((slot) => slot.id === index.activeSlotId)
@@ -322,6 +428,29 @@ export function createQoderAuth(options: QoderAuthOptions): QoderAuthController 
         authenticated: true,
         activeAccountId: envAccount.id,
         accounts: [envAccount, ...accounts],
+        methods,
+        ...(loginSnapshot ? { activeLogin: loginSnapshot } : {}),
+      });
+    }
+    const nativeAuth = await resolveNativeAuth(buildOptions?.refreshNative === true);
+    if (nativeAuth) {
+      const nativeAccount: HarnessAuthAccount = {
+        id: NATIVE_ACCOUNT_ID,
+        label: (nativeAuth.email ?? `${displayName} OAuth`).slice(0, MAX_LABEL_LENGTH),
+        ...(nativeAuth.email ? { email: nativeAuth.email } : {}),
+        ...(nativeAuth.plan ? { plan: nativeAuth.plan } : {}),
+        provider: displayName,
+        authKind: "oauth",
+        active: true,
+        removable: false,
+        switchable: false,
+      };
+      return harnessAuthStatusSchema.parse({
+        harnessId,
+        mode: "single-slot",
+        authenticated: true,
+        activeAccountId: nativeAccount.id,
+        accounts: [nativeAccount, ...accounts],
         methods,
         ...(loginSnapshot ? { activeLogin: loginSnapshot } : {}),
       });
@@ -396,33 +525,44 @@ export function createQoderAuth(options: QoderAuthOptions): QoderAuthController 
     await Promise.all([...targets].map((target) => terminateLogin(target)));
   };
 
-  const resolveEnvironment = async (
+  const resolveAuthEnvironment = async (
     baseEnvironment: Record<string, string | undefined>,
     overrideEnvironment?: Record<string, string | undefined>,
-  ): Promise<Record<string, string | undefined>> => {
+  ): Promise<QoderResolvedAuthEnvironment> => {
+    const generation = nativeAuthGeneration;
     const base = overrideEnvironment
       ? { ...baseEnvironment, ...overrideEnvironment }
       : { ...baseEnvironment };
-    if (!store) return base;
-    const index = await store.readIndex();
+    // Explicit per-session token overrides take precedence if provided.
+    if (overrideEnvironment?.[runtime.accessTokenEnvironmentVariable]?.trim()) {
+      return { environment: base, mode: "env", generation };
+    }
+    const index = store ? await store.readIndex() : { schemaVersion: 1 as const, slots: [] };
     const activeSlot = index.activeSlotId
       ? index.slots.find((slot) => slot.id === index.activeSlotId)
       : undefined;
-    if (!activeSlot) return base;
-    // Explicit per-session token overrides take precedence if provided.
-    if (overrideEnvironment?.[runtime.accessTokenEnvironmentVariable]?.trim()) {
-      return base;
+    if (activeSlot) {
+      if (activeSlot.authKind === "oauth") {
+        base[runtime.accessTokenEnvironmentVariable] = undefined;
+        return { environment: base, mode: "slot", generation };
+      }
+      const payload = await store!.readSlotJson<QoderPatPayload>(activeSlot.id);
+      if (payload.token) {
+        base[runtime.accessTokenEnvironmentVariable] = payload.token;
+      }
+      return { environment: base, mode: "slot", generation };
     }
-    if (activeSlot.authKind === "oauth") {
-      base[runtime.accessTokenEnvironmentVariable] = undefined;
-      return base;
+    if (base[runtime.accessTokenEnvironmentVariable]?.trim()) {
+      return { environment: base, mode: "env", generation };
     }
-    const payload = await store.readSlotJson<QoderPatPayload>(activeSlot.id);
-    if (payload.token) {
-      base[runtime.accessTokenEnvironmentVariable] = payload.token;
-    }
-    return base;
+    return { environment: base, mode: "native", generation };
   };
+
+  const resolveEnvironment = async (
+    baseEnvironment: Record<string, string | undefined>,
+    overrideEnvironment?: Record<string, string | undefined>,
+  ): Promise<Record<string, string | undefined>> =>
+    (await resolveAuthEnvironment(baseEnvironment, overrideEnvironment)).environment;
 
   const startOAuthLogin = async (): Promise<HarnessAuthStatus> => {
     await cancelRunningLogin();
@@ -457,6 +597,7 @@ export function createQoderAuth(options: QoderAuthOptions): QoderAuthController 
           { setActive: true },
         );
       }
+      invalidateNativeAuth();
       options.onAuthChanged?.();
     };
 
@@ -609,12 +750,12 @@ export function createQoderAuth(options: QoderAuthOptions): QoderAuthController 
     if ((login.state === "succeeded" || login.state === "failed") && activeLogin === login) {
       activeLogin = undefined;
     }
-    return buildStatus(snapshot);
+    return buildStatus({ loginSnapshot: snapshot });
   };
 
   const handle = async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
     if (params.action === "status") {
-      return buildStatus();
+      return buildStatus({ refreshNative: params.refresh === true });
     }
     if (params.action === "loginStatus") {
       const current = activeLogin;
@@ -623,13 +764,13 @@ export function createQoderAuth(options: QoderAuthOptions): QoderAuthController 
         if (current.state === "succeeded" || current.state === "failed") {
           activeLogin = undefined;
         }
-        return buildStatus(snapshot);
+        return buildStatus({ loginSnapshot: snapshot });
       }
-      return buildStatus(undefined);
+      return buildStatus({ loginSnapshot: undefined });
     }
     if (params.action === "loginCancel") {
       await cancelRunningLogin(params.loginId);
-      return buildStatus(undefined);
+      return buildStatus({ loginSnapshot: undefined });
     }
     if (params.action === "loginSubmit") {
       throw new Error(`${displayName} login does not accept manual callback submissions`);
@@ -679,24 +820,29 @@ export function createQoderAuth(options: QoderAuthOptions): QoderAuthController 
           slots: nextSlots,
         });
       });
+      invalidateNativeAuth();
       options.onAuthChanged?.();
-      return buildStatus(undefined);
+      return buildStatus({ loginSnapshot: undefined });
     }
     if (params.action === "switchAccount") {
       await cancelRunningLogin();
       const activeStore = requireStore();
       await activeStore.setActiveSlot(params.accountId);
+      invalidateNativeAuth();
       options.onAuthChanged?.();
-      return buildStatus(undefined);
+      return buildStatus({ loginSnapshot: undefined });
     }
     if (params.action === "logout") {
       await cancelRunningLogin();
-      const activeStore = requireStore();
-      const index = await activeStore.readIndex();
+      const index = store ? await store.readIndex() : { schemaVersion: 1 as const, slots: [] };
       const targetId = params.accountId ?? index.activeSlotId;
       const targetSlot = targetId ? index.slots.find((slot) => slot.id === targetId) : undefined;
-      const shouldClearNativeOAuth =
-        targetSlot?.authKind === "oauth" || (!params.accountId && !index.activeSlotId);
+      if (!store && targetId && targetId !== NATIVE_ACCOUNT_ID) {
+        requireStore();
+      }
+      const isNativeTarget =
+        params.accountId === NATIVE_ACCOUNT_ID || (!params.accountId && !index.activeSlotId);
+      const shouldClearNativeOAuth = targetSlot?.authKind === "oauth" || isNativeTarget;
       if (shouldClearNativeOAuth) {
         const executable = options.resolveExecutable();
         const logoutEnv: NodeJS.ProcessEnv = {
@@ -715,13 +861,14 @@ export function createQoderAuth(options: QoderAuthOptions): QoderAuthController 
           );
         }
       }
-      if (targetSlot) {
-        await activeStore.deleteSlot(targetSlot.id);
-      } else if (!params.accountId && index.activeSlotId) {
-        await activeStore.setActiveSlot(undefined);
+      if (targetSlot && store) {
+        await store.deleteSlot(targetSlot.id);
+      } else if (!params.accountId && index.activeSlotId && store) {
+        await store.setActiveSlot(undefined);
       }
+      invalidateNativeAuth();
       options.onAuthChanged?.();
-      return buildStatus(undefined);
+      return buildStatus({ loginSnapshot: undefined, refreshNative: true });
     }
     return buildStatus();
   };
@@ -729,6 +876,9 @@ export function createQoderAuth(options: QoderAuthOptions): QoderAuthController 
   return {
     handle,
     resolveEnvironment,
+    resolveAuthEnvironment,
+    getNativeAuthGeneration,
+    seedNativeAuth,
     dispose: () => cancelRunningLogin(),
   };
 }

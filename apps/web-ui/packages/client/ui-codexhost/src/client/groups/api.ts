@@ -123,6 +123,7 @@ export class GroupRequestError extends Error {
 
 interface GroupCallOptions {
   readonly timeoutMs?: number;
+  readonly signal?: AbortSignal | undefined;
 }
 
 const READ_CALL_OPTIONS: GroupCallOptions = { timeoutMs: GROUP_REQUEST_TIMEOUT_MS };
@@ -132,6 +133,7 @@ async function groupCall<TResult>(
   args: Record<string, unknown>,
   options?: GroupCallOptions,
 ): Promise<TResult> {
+  options?.signal?.throwIfAborted();
   if (customTransport !== undefined) {
     return customTransport<TResult>(method, args);
   }
@@ -140,10 +142,16 @@ async function groupCall<TResult>(
     : `api/${method}`;
   const timeoutMs = options?.timeoutMs;
   const controller =
-    timeoutMs !== undefined && typeof AbortController === "function"
+    (timeoutMs !== undefined || options?.signal !== undefined) &&
+    typeof AbortController === "function"
       ? new AbortController()
       : undefined;
   let timedOut = false;
+  const externalSignal = options?.signal;
+  const onExternalAbort = (): void => {
+    controller?.abort(externalSignal?.reason);
+  };
+  externalSignal?.addEventListener("abort", onExternalAbort, { once: true });
   const timer =
     controller === undefined || timeoutMs === undefined
       ? undefined
@@ -181,6 +189,7 @@ async function groupCall<TResult>(
     }
     throw error;
   } finally {
+    externalSignal?.removeEventListener("abort", onExternalAbort);
     if (timer !== undefined) clearTimeout(timer);
   }
 }
@@ -321,8 +330,14 @@ export async function uploadGroupAttachment(
 }
 
 export const groupsApi = {
-  list(params: GroupsListParams = {}): Promise<GroupsListResult> {
-    return groupCall<GroupsListResult>(GROUPS_LIST_METHOD, params, READ_CALL_OPTIONS);
+  list(
+    params: GroupsListParams = {},
+    options?: { readonly signal?: AbortSignal | undefined },
+  ): Promise<GroupsListResult> {
+    return groupCall<GroupsListResult>(GROUPS_LIST_METHOD, params, {
+      ...READ_CALL_OPTIONS,
+      ...(options?.signal === undefined ? {} : { signal: options.signal }),
+    });
   },
   get(params: GroupsGetParams): Promise<GroupsGetResult> {
     return groupCall<GroupsGetResult>(GROUPS_GET_METHOD, params, READ_CALL_OPTIONS);

@@ -180,6 +180,7 @@ export function PdfBody(props: PdfBodyProps & { readonly loading: ReactNode }): 
   );
   return (
     <ZoomViewport
+      touchZoom
       preference={preference}
       intrinsicWidth={pageWidth}
       horizontalInset={24}
@@ -227,9 +228,9 @@ function PdfPage({
   const [pageSize, setPageSize] = useState<PdfPageSize>();
   const [requested, setRequested] = useState(initiallyRequested);
   const [visible, setVisible] = useState(initiallyRequested);
-  const renderedZoom = useRef<number>();
+  const renderedZoom = useRef<number | undefined>(undefined);
   const pendingRender = useRef(Promise.resolve());
-  const textTask = useRef<ReturnType<ReturnType<typeof pdfTextRenderer>>>();
+  const textTask = useRef<ReturnType<ReturnType<typeof pdfTextRenderer>> | undefined>(undefined);
   const [state, setState] = useState<"loading" | "ready">("loading");
   const [failure, setFailure] = useState<{ readonly error: unknown }>();
   const [attempt, setAttempt] = useState(0);

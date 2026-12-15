@@ -189,8 +189,41 @@ describe("AuthSlotStore", () => {
     expect(events).toEqual(["start-1", "end-1", "start-2", "end-2"]);
   });
 
-  it.each(["../escape", "/abs/path", "foo/bar", "codex", "Invalid_Upper", ".."])(
-    "rejects unsafe or reserved harnessId %s in createAuthSlotStore",
+  it("supports the native codex harnessId for auth slot storage", async () => {
+    const root = await makeTempDir("cx-auth-codex-");
+    const slotsRoot = path.join(root, "auth-slots");
+    const store = createAuthSlotStore({
+      harnessId: harnessIdSchema.parse("codex"),
+      authSlotsDir: slotsRoot,
+    });
+
+    expect(store.harnessId).toBe("codex");
+    expect(store.rootDir).toBe(path.join(slotsRoot, "codex"));
+
+    await store.upsertSlot(
+      {
+        id: "chatgpt-primary",
+        label: "alice@example.com",
+        email: "alice@example.com",
+        plan: "pro",
+        authKind: "chatgpt",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+      { setActive: true },
+    );
+    await store.writeSlotFiles("chatgpt-primary", {
+      "auth.json": '{"tokens":{"access_token":"tok"}}\n',
+    });
+
+    const index = await store.readIndex();
+    expect(index.activeSlotId).toBe("chatgpt-primary");
+    expect(index.slots).toHaveLength(1);
+    const files = await store.readSlotFiles("chatgpt-primary");
+    expect(files["auth.json"]?.toString("utf8")).toBe('{"tokens":{"access_token":"tok"}}\n');
+  });
+
+  it.each(["../escape", "/abs/path", "foo/bar", "Invalid_Upper", ".."])(
+    "rejects unsafe harnessId %s in createAuthSlotStore",
     async (badHarnessId) => {
       const root = await makeTempDir("cx-auth-bad-id-");
       expect(() =>

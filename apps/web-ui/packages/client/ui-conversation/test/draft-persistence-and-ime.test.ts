@@ -6,6 +6,10 @@ import {
   $isParagraphNode,
   $isTextNode,
   BEFORE_INPUT_COMMAND,
+  COMMAND_PRIORITY_CRITICAL,
+  COMMAND_PRIORITY_HIGH,
+  COMPOSITION_END_COMMAND,
+  KEY_DOWN_COMMAND,
   UNDO_COMMAND,
 } from "lexical";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -385,6 +389,168 @@ describe("SessionInputShell draft persistence debouncing and IME trigger deferra
       }
     },
   );
+
+  function mountEditor() {
+    const { shell } = createShell();
+    const root = document.createElement("div");
+    root.contentEditable = "true";
+    document.body.append(root);
+    shell.editor.setRootElement(root);
+    return { shell, root };
+  }
+
+  function dispatchCompositionText(
+    root: HTMLElement,
+    range: Range,
+    data: string,
+    type: "beforeinput" | "input",
+  ): void {
+    const event = new InputEvent(type, {
+      bubbles: true,
+      inputType: "insertCompositionText",
+      data,
+      isComposing: true,
+    });
+    Object.defineProperty(event, "getTargetRanges", { value: () => [range] });
+    root.dispatchEvent(event);
+  }
+
+  function bridgeMultiline(root: HTMLElement, data: string): void {
+    const text = root.querySelector("span")!.firstChild!;
+    const range = document.createRange();
+    range.selectNodeContents(text);
+    dispatchCompositionText(root, range, data, "beforeinput");
+    dispatchCompositionText(root, range, data, "input");
+  }
+
+  function expectKeyDownDispatched(
+    root: HTMLElement,
+    editor: ReturnType<typeof createShell>["shell"]["editor"],
+  ): void {
+    let reached = false;
+    const unregister = editor.registerCommand(
+      KEY_DOWN_COMMAND,
+      () => {
+        reached = true;
+        return false;
+      },
+      COMMAND_PRIORITY_CRITICAL,
+    );
+    root.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "ArrowLeft" }));
+    unregister();
+    expect(reached).toBe(true);
+  }
+
+  it("finishes Firefox multiline composition on the input after compositionend", async () => {
+    const { shell, root } = mountEditor();
+    try {
+      shell.setDraft("原文");
+      const data = "第一段。\n第二段。";
+      const text = root.querySelector("span")!.firstChild!;
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      dispatchCompositionText(root, range, data, "beforeinput");
+      shell.editor._inputState.compositionPhase = "ending-firefox";
+      dispatchCompositionText(root, range, data, "input");
+      dispatchCompositionText(root, range, data, "input");
+      expect(shell.snapshot.draft).toBe(data);
+      await Promise.resolve();
+      expect(shell.snapshot.draft).toBe(data);
+      expect(shell.editor.isComposing()).toBe(false);
+      expect(shell.editor._inputState.compositionPhase).toBe("idle");
+      expectKeyDownDispatched(root, shell.editor);
+    } finally {
+      shell.dispose();
+    }
+  });
+
+  it("finishes Firefox composition on the duplicate input after compositionend", async () => {
+    const { shell, root } = mountEditor();
+    try {
+      shell.setDraft("原文");
+      const data = "第一段。\n第二段。";
+      bridgeMultiline(root, data);
+      expect(shell.snapshot.draft).toBe(data);
+      expect(shell.editor.isComposing()).toBe(true);
+      shell.editor._inputState.compositionPhase = "ending-firefox";
+      const text = root.querySelector("span")!.firstChild!;
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      dispatchCompositionText(root, range, data, "input");
+      await Promise.resolve();
+      expect(shell.snapshot.draft).toBe(data);
+      expect(shell.editor.isComposing()).toBe(false);
+      expect(shell.editor._inputState.compositionPhase).toBe("idle");
+      expectKeyDownDispatched(root, shell.editor);
+    } finally {
+      shell.dispose();
+    }
+  });
+
+  it("clears the composition key when desktop WebKit defers composition end", () => {
+    const { shell, root } = mountEditor();
+    try {
+      shell.setDraft("原文");
+      const data = "第一段。\n第二段。";
+      bridgeMultiline(root, data);
+      expect(shell.snapshot.draft).toBe(data);
+      expect(shell.editor.isComposing()).toBe(true);
+      root.addEventListener(
+        "compositionend",
+        (event) => {
+          shell.editor._inputState.compositionPhase = "ending-safari";
+          (event as CompositionEvent & { _lexicalHandled?: boolean })._lexicalHandled = true;
+        },
+        true,
+      );
+      root.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data }));
+      expect(shell.editor.isComposing()).toBe(false);
+      expect(shell.editor._inputState.compositionPhase).toBe("ending-safari");
+      expect(shell.snapshot.draft).toBe(data);
+      expectKeyDownDispatched(root, shell.editor);
+      expect(shell.editor._inputState.compositionPhase).toBe("idle");
+    } finally {
+      shell.dispose();
+    }
+  });
+
+  it("returns composition end to Lexical when a later multiline update is not bridged", () => {
+    const { shell, root } = mountEditor();
+    try {
+      shell.setDraft("原文");
+      root.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      const data = "第一段。\n第二段。";
+      bridgeMultiline(root, data);
+      expect(shell.snapshot.draft).toBe(data);
+      expect(shell.editor.isComposing()).toBe(true);
+      const leaves = [...root.querySelectorAll("span")]
+        .map((span) => span.firstChild)
+        .filter((node): node is Text => node instanceof Text);
+      expect(leaves.length).toBeGreaterThan(1);
+      const first = leaves[0];
+      const second = leaves[1];
+      if (first === undefined || second === undefined) throw new Error("missing composed lines");
+      const cross = document.createRange();
+      cross.setStart(first, 0);
+      cross.setEnd(second, Math.min(1, second.length));
+      dispatchCompositionText(root, cross, "跨段。\n补充。", "beforeinput");
+      let reachedDefaultEnd = false;
+      const unregister = shell.editor.registerCommand(
+        COMPOSITION_END_COMMAND,
+        () => {
+          reachedDefaultEnd = true;
+          return false;
+        },
+        COMMAND_PRIORITY_HIGH,
+      );
+      root.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data }));
+      unregister();
+      expect(reachedDefaultEnd).toBe(true);
+      expect(shell.snapshot.draft).toBe(data);
+    } finally {
+      shell.dispose();
+    }
+  });
 
   it("persists background draft updates via fallbackPersistDraft and preserves saved view preferences", () => {
     const sessionId = "session-bg-voice" as SessionId;

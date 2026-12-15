@@ -54,6 +54,7 @@ const macosOnly = Object.freeze([
   "packages/host-runtime/test/remote-host-probe.test.ts",
   "packages/host-runtime/test/remote-official-socket-link.test.ts",
   "tests/integration/renderer-harness-preferences.test.ts",
+  "tests/release/install-macos.test.mjs",
   "tests/release/macos-shell-bundle.test.mjs",
 ]);
 

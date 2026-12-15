@@ -138,6 +138,7 @@ const METHODS = new Set([
   "thread/start",
   "thread/resume",
   "thread/fork",
+  "thread/inject_items",
   "thread/name/set",
   "codexhost/thread/title/generate",
   "thread/archive",

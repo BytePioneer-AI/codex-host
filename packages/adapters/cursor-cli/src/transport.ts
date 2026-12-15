@@ -127,7 +127,7 @@ export class CursorTransport {
       // leave missing authentication to the native session request instead of starting a login flow.
       if (this.#closed) throw new Error("Cursor session closed");
     } catch (error) {
-      await this.close();
+      await this.close().catch(() => undefined);
       throw error;
     }
   }
@@ -194,7 +194,7 @@ export class CursorTransport {
         return info;
       }
     } catch (error) {
-      await this.close();
+      await this.close().catch(() => undefined);
       throw error;
     }
   }

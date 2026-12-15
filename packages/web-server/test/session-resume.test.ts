@@ -21,11 +21,16 @@ interface Opening {
   epoch: string;
   cursor: number;
   resumedAfter?: number;
+  hasMore: boolean;
   records: Array<{ type: "event"; event: WireEvent }>;
   projections: { values: Record<string, unknown> };
   assistantStream: { revision: number; activeAttempt?: { nextIndex: number; stream: unknown[] } };
 }
-function open(log: SessionLog, resume?: { epoch: string; cursor: number }) {
+function open(
+  log: SessionLog,
+  resume?: { epoch: string; cursor: number },
+  window?: { maxMessages?: number; turnWindow?: { minMessages: number; minTurns: number } },
+) {
   const frames: unknown[] = [];
   let close = () => {};
   log.follow(
@@ -39,7 +44,7 @@ function open(log: SessionLog, resume?: { epoch: string; cursor: number }) {
         close = listener;
       },
     },
-    { assistantStream: true, ...(resume ? { resume } : {}) },
+    { assistantStream: true, ...(resume ? { resume } : {}), ...(window ?? {}) },
   );
   close();
   return frames[0] as Opening;
@@ -125,4 +130,71 @@ it("measures complete opening bytes before and after resuming", () => {
     assert.equal(resumed.records.length, scenario === "new-message" ? 1 : 0);
   }
   assert.ok(held.records.length > 0);
+});
+
+it("bounds initial snapshot bytes on turn boundaries, keeps at least one full turn, and paginates backward", () => {
+  const log = journal();
+  const chunk = "x".repeat(1_200_000);
+  for (let turn = 0; turn < 6; turn += 1) {
+    log.append("turn/start", { turn }, {}, turn);
+    log.append("user/message", { text: `prompt ${turn}` }, { surfaceOp: "append" }, turn);
+    log.append("tool/result", { turn, output: chunk }, {}, turn);
+    log.append("assistant/message", { text: `reply ${turn}` }, { surfaceOp: "append" }, turn);
+    log.append("turn/end", { turn }, {}, turn);
+  }
+
+  const snapshot = open(log, undefined, {
+    maxMessages: 500,
+    turnWindow: { minMessages: 50, minTurns: 2 },
+  });
+  assert.equal(snapshot.hasMore, true);
+  assert.equal(snapshot.records[0]?.event.type, "turn/start");
+  assert.ok(
+    Buffer.byteLength(JSON.stringify(snapshot.records), "utf8") <= 4 * 1024 * 1024,
+    "initial snapshot records should stay within the 4 MiB byte budget",
+  );
+
+  // Page backwards until the entire history is recovered in order without gaps or mid-turn splits.
+  let collected = [...snapshot.records];
+  let hasMore = snapshot.hasMore;
+  while (hasMore) {
+    const firstSeq = collected[0]?.event.seq;
+    assert.ok(firstSeq !== undefined);
+    const page = log.page(snapshot.cursor, firstSeq, { maxMessages: 500 });
+    const records = page.records as Array<{ type: "event"; event: WireEvent }>;
+    assert.ok(records.length > 0);
+    assert.equal(records[0]?.event.type, "turn/start");
+    collected = [...records, ...collected];
+    hasMore = page.hasMore;
+  }
+  assert.deepEqual(
+    collected.map((r) => r.event.seq),
+    log.events.map((e) => e.seq),
+  );
+
+  // When the latest turn alone exceeds the byte budget, preserve that full turn and mark hasMore.
+  const oversized = journal();
+  oversized.append("turn/start", { turn: 0 }, {}, 0);
+  oversized.append("user/message", { text: "older" }, { surfaceOp: "append" }, 0);
+  oversized.append("assistant/message", { text: "older reply" }, { surfaceOp: "append" }, 0);
+  oversized.append("turn/end", { turn: 0 }, {}, 0);
+  oversized.append("turn/start", { turn: 1 }, {}, 1);
+  oversized.append("user/message", { text: "huge turn" }, { surfaceOp: "append" }, 1);
+  oversized.append("tool/result", { turn: 1, output: "y".repeat(5 * 1024 * 1024) }, {}, 1);
+  oversized.append("assistant/message", { text: "huge reply" }, { surfaceOp: "append" }, 1);
+  oversized.append("turn/end", { turn: 1 }, {}, 1);
+
+  const hugeSnapshot = open(oversized, undefined, {
+    maxMessages: 500,
+    turnWindow: { minMessages: 50, minTurns: 2 },
+  });
+  assert.equal(hugeSnapshot.hasMore, true);
+  assert.equal(hugeSnapshot.records[0]?.event.type, "turn/start");
+  assert.deepEqual(hugeSnapshot.records[0]?.event.data, { turn: 1 });
+  assert.equal(hugeSnapshot.records.length, 5);
+  const older = oversized.page(hugeSnapshot.cursor, hugeSnapshot.records[0]?.event.seq, {
+    maxMessages: 500,
+  });
+  assert.equal(older.hasMore, false);
+  assert.equal(older.records.length, 4);
 });

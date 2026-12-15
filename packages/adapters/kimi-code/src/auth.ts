@@ -28,11 +28,11 @@ const KIMI_HARNESS_ID = harnessIdSchema.parse("kimi-code");
 const KIMI_DEVICE_METHOD_ID = "kimi-device";
 const KIMI_API_KEY_METHOD_ID = "kimi-api-key";
 const KIMI_REGIONS = ["mainland-cn", "global"] as const;
-type KimiRegion = (typeof KIMI_REGIONS)[number];
+export type KimiRegion = (typeof KIMI_REGIONS)[number];
 
 const GLOBAL_CREDENTIAL_PATTERN = /^kimi-code-env-[A-Za-z0-9._-]+\.json$/u;
 const GLOBAL_CREDENTIAL_REL_PATTERN = /^credentials\/kimi-code-env-[A-Za-z0-9._-]+\.json$/u;
-const MAINLAND_CREDENTIAL_REL = "credentials/kimi-code.json";
+export const MAINLAND_CREDENTIAL_REL = "credentials/kimi-code.json";
 const REGION_FILE_RELS = ["region", "region.json"] as const;
 const MANAGED_PROVIDER_BUNDLE_KEY = "managed-provider.toml";
 const API_KEY_SECRET_FILE = "secret.json";
@@ -486,6 +486,31 @@ async function readRegularFileOptional(filePath: string): Promise<Buffer | undef
   }
 }
 
+export interface LiveKimiCredentialTarget {
+  readonly filePath: string;
+  readonly region: KimiRegion;
+}
+
+async function listGlobalCredentialNames(kimiHome: string): Promise<string[]> {
+  const credentialsDir = path.join(kimiHome, "credentials");
+  try {
+    if (process.platform !== "win32") {
+      const dirStats = await lstat(credentialsDir);
+      if (dirStats.isSymbolicLink() || !dirStats.isDirectory()) {
+        throw new Error("Refusing non-directory Kimi credentials path");
+      }
+    }
+    const entries = await readdir(credentialsDir, { withFileTypes: true });
+    return entries
+      .map((entry) => entry.name)
+      .filter((name) => GLOBAL_CREDENTIAL_PATTERN.test(name) && !name.includes(".."))
+      .sort();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+}
+
 export async function captureLiveKimiOAuthBundle(
   kimiHome: string,
 ): Promise<AuthSlotFileBundle | null> {
@@ -499,24 +524,12 @@ export async function captureLiveKimiOAuthBundle(
   }
 
   const credentialsDir = path.join(kimiHome, "credentials");
-  try {
-    if (process.platform !== "win32") {
-      const dirStats = await lstat(credentialsDir);
-      if (dirStats.isSymbolicLink() || !dirStats.isDirectory()) {
-        throw new Error("Refusing non-directory Kimi credentials path");
-      }
+  for (const name of await listGlobalCredentialNames(kimiHome)) {
+    const content = await readRegularFileOptional(path.join(credentialsDir, name));
+    if (content) {
+      bundle[`credentials/${name}`] = content;
+      hasCredentialFile = true;
     }
-    const entries = await readdir(credentialsDir, { withFileTypes: true });
-    for (const entry of entries) {
-      if (!GLOBAL_CREDENTIAL_PATTERN.test(entry.name) || entry.name.includes("..")) continue;
-      const content = await readRegularFileOptional(path.join(credentialsDir, entry.name));
-      if (content) {
-        bundle[`credentials/${entry.name}`] = content;
-        hasCredentialFile = true;
-      }
-    }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
 
   if (!hasCredentialFile) return null;
@@ -535,6 +548,45 @@ export async function captureLiveKimiOAuthBundle(
   }
 
   return bundle;
+}
+
+/**
+ * Discovers live native Kimi OAuth credential files (`credentials/kimi-code.json` and
+ * `credentials/kimi-code-env-*.json`) ordered by active region hint so quota probing stays
+ * aligned with native auth discovery.
+ */
+export async function discoverLiveKimiCredentialTargets(
+  kimiHome: string,
+): Promise<LiveKimiCredentialTarget[]> {
+  const mainlandPath = path.join(kimiHome, MAINLAND_CREDENTIAL_REL);
+  const hasMainland =
+    (await readRegularFileOptional(mainlandPath).catch(() => undefined)) !== undefined;
+
+  const globalNames = await listGlobalCredentialNames(kimiHome).catch(() => []);
+  const globalTargets: LiveKimiCredentialTarget[] = [];
+  for (const name of globalNames) {
+    const filePath = path.join(kimiHome, "credentials", name);
+    const exists = (await readRegularFileOptional(filePath).catch(() => undefined)) !== undefined;
+    if (exists) {
+      globalTargets.push({ filePath, region: "global" });
+    }
+  }
+
+  const mainlandTarget: LiveKimiCredentialTarget | undefined = hasMainland
+    ? { filePath: mainlandPath, region: "mainland-cn" }
+    : undefined;
+
+  const [rawRegion, rawRegionJson] = await Promise.all(
+    REGION_FILE_RELS.map((rel) =>
+      readRegularFileOptional(path.join(kimiHome, rel)).catch(() => undefined),
+    ),
+  );
+  const configuredRegion = parseKimiRegionFromContent(rawRegion, rawRegionJson);
+
+  if (configuredRegion === "mainland-cn") {
+    return [...(mainlandTarget ? [mainlandTarget] : []), ...globalTargets];
+  }
+  return [...globalTargets, ...(mainlandTarget ? [mainlandTarget] : [])];
 }
 
 export async function clearLiveKimiOAuthFiles(kimiHome: string): Promise<void> {
@@ -589,13 +641,14 @@ export async function installLiveKimiOAuthBundle(
   }
 }
 
-function detectRegionFromBundle(bundle: AuthSlotFileBundle): KimiRegion {
-  const rawRegion = bundle.region;
+function parseKimiRegionFromContent(
+  rawRegion: Buffer | string | undefined,
+  rawRegionJson: Buffer | string | undefined,
+): KimiRegion | undefined {
   if (rawRegion !== undefined) {
     const text = (Buffer.isBuffer(rawRegion) ? rawRegion.toString("utf8") : rawRegion).trim();
     if (isKimiRegion(text)) return text;
   }
-  const rawRegionJson = bundle["region.json"];
   if (rawRegionJson !== undefined) {
     try {
       const parsed = JSON.parse(
@@ -606,6 +659,12 @@ function detectRegionFromBundle(bundle: AuthSlotFileBundle): KimiRegion {
       // Ignore invalid JSON.
     }
   }
+  return undefined;
+}
+
+function detectRegionFromBundle(bundle: AuthSlotFileBundle): KimiRegion {
+  const configured = parseKimiRegionFromContent(bundle.region, bundle["region.json"]);
+  if (configured) return configured;
   if (Object.keys(bundle).some((key) => isAllowedGlobalCredentialRel(key))) {
     return "global";
   }

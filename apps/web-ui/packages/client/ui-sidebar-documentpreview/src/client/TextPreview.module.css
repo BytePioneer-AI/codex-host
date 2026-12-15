@@ -6,6 +6,7 @@
   flex: 1 1 auto;
   flex-direction: column;
   height: 100%;
+  min-width: 0;
   min-height: 0;
 }
 
@@ -20,16 +21,382 @@
 .header {
   display: flex;
   flex: 0 0 auto;
-  gap: 4px;
+  gap: 6px;
   align-items: center;
   box-sizing: border-box;
+  min-height: 38px;
   height: 38px;
-  padding: 0 6px 0 16px;
+  max-width: 100%;
+  padding: 0 8px 0 12px;
   border-bottom: 0.5px solid var(--dsw-alias-border-l3);
+  overflow: hidden;
+}
+
+.headerCompact {
+  flex-wrap: wrap;
+  height: auto;
+  padding: 6px 8px 6px 12px;
+  gap: 6px 8px;
+  overflow: visible;
+}
+
+.pathGroup {
+  display: inline-flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.headerCompact .pathGroup {
+  flex: 1 1 120px;
+}
+
+.pathButton {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  height: 26px;
+  padding: 0 6px;
+  color: inherit;
+  font: inherit;
+  background: transparent;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.pathButton:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.pathButton:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
 }
 
 .path {
-  margin-right: 12px;
+  margin-right: 0;
+  min-width: 0;
+}
+
+.pathCopyIcon {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+  opacity: 0;
+  transition:
+    opacity 120ms ease,
+    color 120ms ease;
+}
+
+.pathButton:hover .pathCopyIcon,
+.pathButton:focus-visible .pathCopyIcon,
+.pathCopyIconVisible {
+  opacity: 1;
+}
+
+.pathCopyIconCopied {
+  color: var(--dsw-alias-state-success-primary);
+  opacity: 1;
+}
+
+.dirtyDot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--dsw-alias-state-warn-primary);
+}
+
+.headerControls {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.headerCompact .headerControls {
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.modeSwitch {
+  flex: none;
+  max-width: 100%;
+  font-size: 12px;
+}
+
+.modeSwitch [role="tab"],
+.headerCompact [role="tab"] {
+  height: 22px;
+  padding: 0 10px;
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.tocButton {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  font-family: var(--dsw-font-family, var(--dsw-font, inherit));
+  font-weight: 500;
+  white-space: nowrap;
+  background: transparent;
+  border: 0.5px solid transparent;
+  border-radius: var(--dsw-radius-sm);
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease,
+    border-color 120ms ease;
+}
+
+.tocButtonCompact {
+  width: 28px;
+  padding: 0;
+}
+
+.tocButton:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.tocButton[aria-pressed="true"] {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-active);
+  border-color: var(--dsw-alias-border-l2);
+}
+
+.editActionGroup {
+  display: inline-flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+}
+
+.discardButton {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  padding: 0 8px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  font-family: var(--dsw-font-family, var(--dsw-font, inherit));
+  font-weight: 500;
+  white-space: nowrap;
+  background: transparent;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  cursor: pointer;
+}
+
+.discardButton:hover:not(:disabled) {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.discardButton:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.saveButton {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  color: var(--dsw-alias-label-primary-foreground);
+  font-size: 12px;
+  font-family: var(--dsw-font-family, var(--dsw-font, inherit));
+  font-weight: 500;
+  white-space: nowrap;
+  background: var(--dsw-alias-button-primary-fill);
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    opacity 120ms ease;
+}
+
+.saveButton:hover:not(:disabled) {
+  background: var(--dsw-alias-button-primary-hover);
+}
+
+.saveButton:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+.saveShortcut {
+  font-size: 11px;
+  opacity: 0.72;
+  font-variant-numeric: tabular-nums;
+}
+
+.savedChip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 7px;
+  color: var(--dsw-alias-state-success-primary);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.stage {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.splitContainer {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.editorPane {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.splitPane {
+  flex: 1 1 50%;
+}
+
+.splitPreviewPane {
+  flex: 1 1 50%;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  background: var(--dsw-alias-bg-base);
+  border-left: 0.5px solid var(--dsw-alias-border-l2);
+  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
+  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+}
+
+.conflictBar {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin: 0;
+  padding: 7px 12px;
+  color: var(--dsw-alias-label-primary);
+  font-family: var(--dsw-font-family, var(--dsw-font, inherit));
+  font-size: 12px;
+  line-height: 1.45;
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 10%, var(--dsw-alias-bg-base));
+  border-bottom: 0.5px solid
+    color-mix(in srgb, var(--dsw-alias-state-warn-primary) 35%, var(--dsw-alias-border-l2));
+}
+
+.conflictText {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.conflictIcon {
+  flex: none;
+  color: var(--dsw-alias-state-warn-label, var(--dsw-alias-state-warn-primary));
+}
+
+.conflictActions {
+  display: inline-flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.errorBar {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0;
+  padding: 7px 12px;
+  color: var(--dsw-alias-state-error-primary);
+  font-family: var(--dsw-font-family, var(--dsw-font, inherit));
+  font-size: 12px;
+  line-height: 1.45;
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, var(--dsw-alias-bg-base));
+  border-bottom: 0.5px solid
+    color-mix(in srgb, var(--dsw-alias-state-error-primary) 28%, var(--dsw-alias-border-l2));
+}
+
+.modalFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+}
+
+.modalFooterRight {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.modalDanger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 10px;
+  color: var(--dsw-alias-state-error-primary);
+  font-size: 13px;
+  font-family: var(--dsw-font-family, var(--dsw-font, inherit));
+  font-weight: 500;
+  background: transparent;
+  border: 0.5px solid transparent;
+  border-radius: var(--dsw-radius-sm);
+  cursor: pointer;
+}
+
+.modalDanger:hover {
+  background: var(--dsw-alias-interactive-bg-hover-danger);
 }
 
 /* Announced, not applied: the reader keeps the text they are looking at. */
@@ -336,7 +703,8 @@
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
-.tool[data-textpreview-tool="auto-refresh"][aria-pressed="true"] {
+.tool[data-textpreview-tool="auto-refresh"][aria-pressed="true"],
+.tool[aria-pressed="true"] {
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-interactive-bg-hover);
 }
@@ -352,9 +720,78 @@
   text-overflow: ellipsis;
 }
 
-/* Touch: hold the 46px open-with split button (DocumentOpenWith .split) inside the row. */
+@media (max-width: 600px) {
+  .header {
+    flex-wrap: wrap;
+    height: auto;
+    padding: 6px 8px 6px 12px;
+    gap: 6px 8px;
+    overflow: visible;
+  }
+
+  .pathGroup {
+    flex: 1 1 120px;
+  }
+
+  .headerControls {
+    flex: 1 1 auto;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 6px;
+  }
+}
+
+/* Touch: hold >=44px hit targets inside the header without clipping wrapped narrow rows. */
 @media (pointer: coarse) {
   .header {
-    height: 47px;
+    height: auto;
+    min-height: 48px;
+    flex-wrap: wrap;
+    padding: 4px 8px 4px 12px;
+    overflow: visible;
+  }
+
+  .pathGroup {
+    flex: 1 1 120px;
+  }
+
+  .headerControls {
+    flex: 1 1 auto;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 6px;
+  }
+
+  .pathButton,
+  .tool,
+  .tocButton,
+  .discardButton,
+  .saveButton {
+    min-height: 44px;
+  }
+
+  .tool {
+    min-width: 44px;
+  }
+
+  .tocButtonCompact {
+    width: auto;
+    min-width: 44px;
+    padding: 0 10px;
+  }
+
+  .modeSwitch [role="tab"],
+  .headerCompact [role="tab"] {
+    height: 36px;
+    padding: 0 12px;
+  }
+
+  .action {
+    min-height: 44px;
+  }
+
+  .modalDanger {
+    min-height: 44px;
+    padding: 0 14px;
   }
 }

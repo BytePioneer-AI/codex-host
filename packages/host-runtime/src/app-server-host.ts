@@ -36,7 +36,7 @@ import {
 import { requestDesktopRemoteConnections } from "@codexhost/desktop-control";
 import { CodexEngineController } from "./codex-engine.js";
 import { invalidateHarnessInstallationCache } from "./harness-installation.js";
-import type { OfficialCodexRuntimeControl } from "./native-account-host.js";
+import type { CodexAuthChangedEvent, OfficialCodexRuntimeControl } from "./native-account-host.js";
 import type { RuntimeMaintenance } from "./runtime-maintenance.js";
 import { readThreadCatalog } from "./thread-catalog.js";
 import { readOfficialImportTimes, type OfficialImportTimes } from "./official-import-duplicates.js";
@@ -216,6 +216,7 @@ import type { Readable, Writable } from "node:stream";
 
 import type {
   HarnessAdapter,
+  HarnessAuthCapability,
   HarnessOutput,
   HarnessSession,
   HarnessSessionCapabilities,
@@ -349,6 +350,10 @@ import {
   listExternalItems,
   listExternalTurns,
 } from "./external-thread-history.js";
+import {
+  ExternalThreadSearchRequestError,
+  searchExternalThreadOccurrences,
+} from "./external-thread-search.js";
 import { executeExternalThreadRollback } from "./external-thread-rollback.js";
 import {
   createExternalThreadRecordInput,
@@ -728,6 +733,14 @@ export interface AppServerHostOptions {
   createOfficialConnection?: () =>
     OfficialAppServerConnection | Promise<OfficialAppServerConnection>;
   accountControl?: CodexAccountControl;
+  /** Shared official Codex rate-limit cache across Hosts sharing one PreparedLocalCodex. */
+  officialRateLimits?: AccountRateLimits;
+  /** Native Codex multi-account authentication capability (local non-SSH only). */
+  codexAuth?: HarnessAuthCapability;
+  /** Subscribe to Codex auth changes emitted by sibling Hosts sharing one PreparedLocalCodex. */
+  subscribeCodexAuthChanged?: (listener: (event: CodexAuthChangedEvent) => void) => () => void;
+  /** Broadcast Codex auth changes to sibling Hosts sharing one PreparedLocalCodex. */
+  broadcastCodexAuthChanged?: (event: CodexAuthChangedEvent) => void;
   /** Shared by all Desktop/Remote Control sessions belonging to one Host. */
   officialRuntimeScope?: OfficialRuntimeScope;
   /** SSH can negotiate its transport while the listener starts and recovers the shared Scope. */
@@ -1372,6 +1385,7 @@ export class AppServerHost {
   readonly #accountInspections: HarnessAccountInspectionCache;
   #unsubscribeAvailability: (() => void) | undefined;
   #unsubscribeAccountInspections: (() => void) | undefined;
+  #unsubscribeCodexAuthChanged: (() => void) | undefined;
   readonly #coldHistoryLookups = new Map<
     ExternalHarnessId,
     Promise<HarnessSessionCapabilities["history"] | undefined>
@@ -1430,7 +1444,7 @@ export class AppServerHost {
   /** Desktop `thread/delete` requests forwarded to the official runtime, by request ID. */
   #pendingOfficialDeletes = new Map<string | number, string>();
   #pendingOfficialTerminalStatuses = new Map<string, DelegationStartResult["status"]>();
-  readonly #officialRateLimits = new AccountRateLimits();
+  readonly #officialRateLimits: AccountRateLimits;
   #routeObservationTracker = new RequestRouteObservationTracker();
   #officialServerRequests = new Map<JsonRpcId, JsonRpcId>();
   #officialBlockingRequests = new Map<JsonRpcId, string>();
@@ -1691,6 +1705,7 @@ export class AppServerHost {
     this.#launchSettings = new HarnessLaunchSettingsStore(
       this.#options.pluginContext?.environment ?? environment,
     );
+    this.#officialRateLimits = options.officialRateLimits ?? new AccountRateLimits();
     this.#accountControl =
       options.accountControl ??
       new SingleNativeCodexAccount(() => ({
@@ -2236,7 +2251,7 @@ export class AppServerHost {
               groups: {
                 listForThread: (threadId, callerThreadId) =>
                   this.#groups.listForThread(threadId, callerThreadId),
-                read: (input) => this.#groups.read(input),
+                read: (input, callerThreadId) => this.#groups.read(input, callerThreadId),
                 readMemoryFromCli: (input, callerThreadId) =>
                   this.#groups.readMemoryFromCli(input, callerThreadId),
                 updateMemoryFromCli: (input, callerThreadId) =>
@@ -2463,6 +2478,7 @@ export class AppServerHost {
       modelPrices: this.#modelPrices,
       usageStatistics: this.#options.usageStatistics,
       externalAdapters: this.#externalAdapters,
+      ...(this.#options.codexAuth ? { codexAuth: this.#options.codexAuth } : {}),
       codexEngine: this.#codexEngine,
       pluginDescriptors: () => this.#pluginDescriptors,
       listLoadedSessions: () => [
@@ -2475,6 +2491,7 @@ export class AppServerHost {
         this.#inspectHarnessAccount(adapter, refresh, allowCredentialRefresh),
       notifyHarnessAuthChanged: (harnessId, options) =>
         this.notifyHarnessAuthChanged(harnessId, options),
+      notifyCodexAuthChanged: (options) => this.#notifyCodexAuthChanged(options, true),
       prepareHarnessAuthMutation: (harnessId) => this.#prepareHarnessAuthMutation(harnessId),
       recycleSessions: (params) => this.recycleSessions(params),
       releaseAnnouncement: options.releaseAnnouncement,
@@ -2551,6 +2568,10 @@ export class AppServerHost {
         this.#listExternalHistory(request, thread, params, historyFresh),
       listColdExternalHistory: (request, cold, params) =>
         this.#listColdExternalHistory(request, cold, params),
+      searchExternalThreadOccurrences: (request, thread, historyFresh) =>
+        this.#searchExternalThreadOccurrences(request, thread, historyFresh),
+      searchColdExternalThreadOccurrences: (request, cold) =>
+        this.#searchColdExternalThreadOccurrences(request, cold),
       startExternalTurn: (request, thread) => this.#startExternalTurn(request, thread),
       steerExternalTurn: (request, thread) => this.#steerExternalTurn(request, thread),
       interruptExternalTurn: (request, thread, requestedTurnId) =>
@@ -2751,6 +2772,8 @@ export class AppServerHost {
     this.#unsubscribeAvailability = undefined;
     this.#unsubscribeAccountInspections?.();
     this.#unsubscribeAccountInspections = undefined;
+    this.#unsubscribeCodexAuthChanged?.();
+    this.#unsubscribeCodexAuthChanged = undefined;
     this.#displaySettings.close();
     await this.#preferences.close();
     await this.#observedSessionUsage.close();
@@ -2799,6 +2822,80 @@ export class AppServerHost {
         this.#groups.markTurnInterrupted(threadId, turnId);
       },
     );
+  }
+
+  #notifyCodexAuthChanged(
+    options: { readonly liveChanged: boolean },
+    broadcastToSiblings: boolean,
+  ): void {
+    const codexId = harnessIdSchema.parse("codex");
+    if (!options.liveChanged) {
+      this.clientEvents.harnessAccountsChanged(codexId);
+      if (!this.#options.externalOnly) {
+        void this.#writer
+          .json({ method: HARNESS_ACCOUNTS_CHANGED_METHOD, params: { harnessId: "codex" } })
+          .catch((error: unknown) => this.#diagnose(error));
+      }
+      if (broadcastToSiblings) {
+        this.#options.broadcastCodexAuthChanged?.({ liveChanged: false, source: this });
+      }
+      return;
+    }
+
+    this.#officialRateLimits.clear();
+    void this.#options.availabilityCache?.invalidate("codex");
+    this.#memberHarnessInspector?.invalidate(codexId);
+    this.clientEvents.harnessAccountsChanged(codexId);
+    this.clientEvents.harnessInspectionChanged("codex");
+
+    if (!this.#options.externalOnly) {
+      void this.#writer
+        .json({ method: HARNESS_ACCOUNTS_CHANGED_METHOD, params: { harnessId: "codex" } })
+        .catch((error: unknown) => this.#diagnose(error));
+      void this.#writer
+        .json({ method: HARNESS_INSPECTION_CHANGED_METHOD, params: { harnessId: "codex" } })
+        .catch((error: unknown) => this.#diagnose(error));
+    }
+
+    void (async () => {
+      const snapshot = await this.#codexAccountSnapshot(true).catch(() =>
+        this.#accountControl.snapshot(),
+      );
+      if (!this.#options.externalOnly) {
+        await this.#writer
+          .json({ method: "codexhost/account/changed", params: jsonValueSchema.parse(snapshot) })
+          .catch((error: unknown) => this.#diagnose(error));
+      }
+      if (!this.#officialRuntimeScope.owner.running) return;
+      const rateLimitsResponse = await (
+        this.#options.externalOnly
+          ? this.#officialRuntimeScope.owner.controlRequest("account/rateLimits/read", {})
+          : this.#officialRuntime.request("account/rateLimits/read", {})
+      ).catch(() => null);
+      if (
+        !rateLimitsResponse ||
+        !isRecord(rateLimitsResponse.result) ||
+        !isRecord(rateLimitsResponse.result.rateLimits)
+      ) {
+        return;
+      }
+      const rawRateLimits = rateLimitsResponse.result.rateLimits;
+      const currentAccountId = snapshot.currentAccountId ?? this.#accountControl.currentAccountId();
+      if (currentAccountId) {
+        await this.#officialRateLimits
+          .refresh(currentAccountId, async () => rateLimitsResponse, true)
+          .catch(() => undefined);
+      }
+      if (!this.#options.externalOnly) {
+        await this.#writer
+          .json({ method: "account/rateLimits/updated", params: { rateLimits: rawRateLimits } })
+          .catch((error: unknown) => this.#diagnose(error));
+      }
+    })().catch((error: unknown) => this.#diagnose(error));
+
+    if (broadcastToSiblings) {
+      this.#options.broadcastCodexAuthChanged?.({ liveChanged: true, source: this });
+    }
   }
 
   notifyHarnessAuthChanged(
@@ -2855,6 +2952,10 @@ export class AppServerHost {
         void this.#writer
           .json({ method: HARNESS_ACCOUNTS_CHANGED_METHOD, params: { harnessId } })
           .catch((error) => this.#diagnose(error));
+      });
+      this.#unsubscribeCodexAuthChanged = this.#options.subscribeCodexAuthChanged?.((event) => {
+        if (event.source === this) return;
+        this.#notifyCodexAuthChanged({ liveChanged: event.liveChanged }, false);
       });
       await this.#repository.initialize();
       await this.#displaySettings
@@ -6025,15 +6126,29 @@ export class AppServerHost {
       includeLayers: false,
       ...(input.cwd ? { cwd: input.cwd } : {}),
     }).catch(() => undefined);
-    const configuredModelId =
+    const configResult =
       isRecord(configResponse) &&
       !isRecord(configResponse.error) &&
       isRecord(configResponse.result) &&
-      isRecord(configResponse.result.config) &&
-      typeof configResponse.result.config.model === "string" &&
-      configResponse.result.config.model.trim().length > 0
-        ? configResponse.result.config.model.trim()
+      isRecord(configResponse.result.config)
+        ? configResponse.result.config
         : undefined;
+    const configuredModelId =
+      typeof configResult?.model === "string" && configResult.model.trim().length > 0
+        ? configResult.model.trim()
+        : undefined;
+    const configuredThinkingRaw =
+      typeof configResult?.model_reasoning_effort === "string" &&
+      configResult.model_reasoning_effort.trim().length > 0
+        ? configResult.model_reasoning_effort.trim()
+        : undefined;
+    const configuredThinkingParsed =
+      configuredThinkingRaw !== undefined
+        ? harnessThinkingOptionIdSchema.safeParse(configuredThinkingRaw)
+        : undefined;
+    const configuredThinking = configuredThinkingParsed?.success
+      ? configuredThinkingParsed.data
+      : undefined;
     const configuredRefResult =
       configuredModelId !== undefined
         ? harnessModelRefSchema.safeParse({ id: configuredModelId })
@@ -6059,6 +6174,40 @@ export class AppServerHost {
       (isRecord(defaultEntry) && typeof defaultEntry.model === "string"
         ? officialCodexModelRef(defaultEntry.model)
         : undefined);
+    const defaultModelEntry =
+      (defaultModel
+        ? data.find((candidate) => isRecord(candidate) && candidate.model === defaultModel.id)
+        : undefined) ?? defaultEntry;
+    const modelDefaultThinkingRaw =
+      isRecord(defaultModelEntry) &&
+      typeof defaultModelEntry.defaultReasoningEffort === "string" &&
+      defaultModelEntry.defaultReasoningEffort.trim().length > 0
+        ? defaultModelEntry.defaultReasoningEffort.trim()
+        : undefined;
+    const modelDefaultThinkingParsed =
+      modelDefaultThinkingRaw !== undefined
+        ? harnessThinkingOptionIdSchema.safeParse(modelDefaultThinkingRaw)
+        : undefined;
+    const modelDefaultThinking = modelDefaultThinkingParsed?.success
+      ? modelDefaultThinkingParsed.data
+      : undefined;
+    const defaultCatalogModel = defaultModel
+      ? models.find((candidate) => sameHarnessModelRef(candidate.ref, defaultModel))
+      : undefined;
+    const defaultSupportedThinking = defaultCatalogModel?.supportedThinkingOptionIds;
+    const configuredThinkingSupportedByDefault =
+      configuredThinking !== undefined &&
+      thinkingById.has(configuredThinking) &&
+      (defaultSupportedThinking === undefined ||
+        defaultSupportedThinking.length === 0 ||
+        defaultSupportedThinking.includes(configuredThinking));
+    const defaultThinkingOptionId = configuredThinkingSupportedByDefault
+      ? configuredThinking
+      : modelDefaultThinking !== undefined && thinkingById.has(modelDefaultThinking)
+        ? modelDefaultThinking
+        : configuredThinking !== undefined && thinkingById.has(configuredThinking)
+          ? configuredThinking
+          : undefined;
     return {
       harnessId: input.harnessId,
       inspection: {
@@ -6067,6 +6216,7 @@ export class AppServerHost {
           models,
           ...(defaultModel ? { defaultModel } : {}),
           thinkingOptions: [...thinkingById].map(([id, label]) => ({ id, label })),
+          ...(defaultThinkingOptionId ? { defaultThinkingOptionId } : {}),
         },
         capabilities: {
           configuration: {
@@ -10343,6 +10493,14 @@ export class AppServerHost {
     let cwd = params.cwd;
     let projectlessWorkspace: StoredThreadRecordV1["projectlessWorkspace"] =
       group?.projectlessWorkspace;
+    if (
+      params.attachedToThreadId !== undefined &&
+      (params.projectlessWorkspace !== undefined || projectlessWorkspace !== undefined)
+    ) {
+      this.#routeObservationTracker.rejectCreate(request.id);
+      await write(rpcError(request, -32602, "Invalid attachedToThreadId option"));
+      return;
+    }
     if (params.projectlessWorkspace !== undefined) {
       const choice = clientProjectlessWorkspaceSchema.safeParse(params.projectlessWorkspace);
       if (!choice.success || cwd !== undefined || params.ephemeral === true) {
@@ -10384,6 +10542,35 @@ export class AppServerHost {
       await write(rpcError(request, -32602, "Project is unavailable"));
       return;
     }
+    let attachedToThreadId: HostThreadId | undefined;
+    if (params.attachedToThreadId !== undefined) {
+      const parsedParent = hostThreadIdSchema.safeParse(params.attachedToThreadId);
+      if (
+        !parsedParent.success ||
+        prewarm ||
+        params.ephemeral === true ||
+        params.historyMode !== "paginated" ||
+        projectId !== undefined ||
+        projectlessWorkspace !== undefined
+      ) {
+        this.#routeObservationTracker.rejectCreate(request.id);
+        await write(rpcError(request, -32602, "Invalid attachedToThreadId option"));
+        return;
+      }
+      const externalParent = await this.#repository.find(parsedParent.data);
+      if (
+        externalParent &&
+        (externalParent.archived ||
+          externalParent.ephemeral ||
+          externalParent.subagent ||
+          externalParent.attachedToThreadId)
+      ) {
+        this.#routeObservationTracker.rejectCreate(request.id);
+        await write(rpcError(request, -32602, "attachedToThreadId requires a visible parent"));
+        return;
+      }
+      attachedToThreadId = parsedParent.data;
+    }
 
     const recordInput = createExternalThreadRecordInput({
       harnessId: adapter.harnessId,
@@ -10391,6 +10578,7 @@ export class AppServerHost {
       transportModelId,
       ...(projectId === undefined ? {} : { projectId }),
       ...(projectlessWorkspace ? { projectlessWorkspace } : {}),
+      ...(attachedToThreadId ? { attachedToThreadId, inheritedTurnCount: 0 } : {}),
       ephemeral: params.ephemeral === true,
       historyMode: params.historyMode === "paginated" ? "paginated" : "legacy",
       ...(group ? { title: group.title } : {}),
@@ -10489,6 +10677,14 @@ export class AppServerHost {
           (record.state === "ready" || (record.pendingInjectedText?.length ?? 0) > 0)
         ) {
           await this.#notifyExternalThreadStarted(thread);
+        }
+        if (attachedToThreadId && record.ephemeral !== true) {
+          this.#client.noteExternalThread(externalThread.id);
+          this.#client.clientEvents.relatedThreadsChanged(
+            attachedToThreadId,
+            "sidechat",
+            externalThread.id,
+          );
         }
       } catch {
         this.#externalRuntime.remove(record.hostThreadId);
@@ -11307,6 +11503,70 @@ export class AppServerHost {
           error instanceof ExternalHistoryRequestError
             ? error.message
             : "External Thread history projection failed",
+        ),
+      );
+    }
+  }
+
+  async #searchColdExternalThreadOccurrences(
+    request: JsonRpcRequest,
+    cold: Extract<ExternalThreadColdRead, { kind: "cold" }>,
+  ): Promise<void> {
+    await this.#writeExternalThreadSearchResult(
+      request,
+      cold.record.hostThreadId,
+      ownTurns(cold.record, cold.turns),
+    );
+  }
+
+  async #searchExternalThreadOccurrences(
+    request: JsonRpcRequest,
+    thread: ExternalThread,
+    historyFresh: boolean,
+  ): Promise<void> {
+    if (!thread.hasLoadedHistory && (thread.running || thread.admittingTurnId)) {
+      await this.#writer.json(
+        rpcError(request, -32076, "External Thread history is not loaded; retry search"),
+      );
+      return;
+    }
+    const params = requestObject(request);
+    const hasCursor = typeof params.cursor === "string" && params.cursor.length > 0;
+    if (
+      !thread.running &&
+      !thread.admittingTurnId &&
+      !historyFresh &&
+      !(hasCursor && thread.hasLoadedHistory)
+    ) {
+      const refreshed = await this.#refreshExternalThread(thread, { preserveUpdatedAt: true });
+      if (refreshed) {
+        await this.#writer.json(rpcError(request, refreshed.code, refreshed.message));
+        return;
+      }
+    }
+    await this.#writeExternalThreadSearchResult(
+      request,
+      thread.id,
+      this.#externalHistoryTurns(thread, true),
+    );
+  }
+
+  async #writeExternalThreadSearchResult(
+    request: JsonRpcRequest,
+    threadId: string,
+    turns: readonly JsonObject[],
+  ): Promise<void> {
+    try {
+      const result = searchExternalThreadOccurrences(threadId, turns, requestObject(request));
+      await this.#writer.json(rpcEnvelope(request, { result }));
+    } catch (error: unknown) {
+      await this.#writer.json(
+        rpcError(
+          request,
+          error instanceof ExternalThreadSearchRequestError ? -32602 : -32076,
+          error instanceof ExternalThreadSearchRequestError
+            ? error.message
+            : "External Thread search failed",
         ),
       );
     }

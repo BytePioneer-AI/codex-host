@@ -292,6 +292,48 @@
   }
 }
 
+.expandButton {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .expandButton,
+.expandButton[aria-expanded="true"] {
+  opacity: 0.78;
+}
+
+/* A sidebar extension can mount its own disclosure over the avatars. */
+.row:has(.avatarSlot > :global([data-cx-web-ext-mount]) button[aria-expanded]) .expandButton {
+  display: none;
+}
+
+.expandButton:hover {
+  opacity: 1;
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.expandButton:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
+
+.expandPlaceholder {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+}
+
 .avatarSlot {
   display: inline-flex;
   align-items: center;
@@ -322,6 +364,22 @@
   font-size: 10.5px;
   font-weight: 500;
   line-height: 1;
+}
+
+/* Leave room for both the group title and the timestamp in a narrow Recent row. */
+.row[data-row-key^="recent-group:"] {
+  container: recent-group / inline-size;
+}
+
+@container recent-group (width < 280px) {
+  .remoteHostBadge {
+    padding: 0 3px;
+    background: transparent;
+  }
+
+  .remoteHostName {
+    display: none;
+  }
 }
 
 .remoteHostBadge[data-color="blue"] {
@@ -460,6 +518,7 @@
   align-items: center;
   gap: 5px;
   flex-shrink: 0;
+  height: 24px;
   margin-inline-start: auto;
 }
 
@@ -533,13 +592,30 @@
   }
 
   .row {
-    min-height: 42px;
+    min-height: 44px;
+  }
+
+  .remoteHostBadge {
+    padding: 0 3px;
+    background: transparent;
+  }
+
+  .remoteHostName {
+    display: none;
+  }
+
+  .expandButton,
+  .expandPlaceholder {
+    width: 44px;
+    height: 44px;
+    margin-inline: -8px -4px;
+    opacity: 0.78;
   }
 
   .menuTrigger {
     display: grid;
-    width: 34px;
-    height: 34px;
+    width: 44px;
+    height: 44px;
   }
 
   .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .metaCluster,
@@ -570,13 +646,13 @@
 }
 
 :global([data-phone-drawer]) .row {
-  min-height: 42px;
+  min-height: 44px;
 }
 
 :global([data-phone-drawer]) .menuTrigger {
   display: grid;
-  width: 34px;
-  height: 34px;
+  width: 44px;
+  height: 44px;
 }
 
 :global([data-phone-drawer])
@@ -586,7 +662,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .chevron {
+  .chevron,
+  .expandButton {
     animation: none;
     transition: none;
   }

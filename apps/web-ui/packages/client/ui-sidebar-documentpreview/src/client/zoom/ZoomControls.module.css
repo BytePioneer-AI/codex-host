@@ -56,11 +56,55 @@
   min-width: 112px;
 }
 
+.panel .fitWidth {
+  display: none;
+}
+
 @media (hover: none), (pointer: coarse) {
   .panel {
     opacity: 1;
     pointer-events: auto;
     transform: translate(-50%, 0) scale(1);
+  }
+
+  [data-document-touch-zoom] .panel .fitWidth {
+    display: inline-flex;
+  }
+  [data-document-touch-zoom] .panel :is(.zoomButton, .fitWidth) {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  [data-document-touch-zoom] .panel .percent {
+    min-height: 44px;
+    min-width: 72px;
+    white-space: nowrap;
+  }
+
+  /* The menu is portaled outside the document pane. */
+  .zoomMenu button[role="menuitem"] {
+    min-height: 44px;
+  }
+
+  /* Include the gaps, padding and border in both row widths. */
+  @container (width < 224px) {
+    [data-document-touch-zoom] .panel {
+      display: grid;
+      grid-template-columns: 44px 72px;
+      justify-items: center;
+    }
+  }
+
+  @container (width < 132px) {
+    [data-document-touch-zoom] .panel {
+      display: flex;
+    }
+    [data-document-touch-zoom] .panel :is(.controlAnchor, .fitWidth) {
+      display: none;
+    }
+    [data-document-touch-zoom] .panel .percent {
+      min-width: 52px;
+      padding-inline: 0;
+    }
   }
 }
 

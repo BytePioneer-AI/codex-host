@@ -30,49 +30,96 @@ class ReleaseUpdatesTest {
     }
 
     @Test
-    fun restrictsApkDownloadsToTrustedGithubHttpsHosts() {
+    fun restrictsDownloadsToTrustedStaticGithubAndCnbHttpsHosts() {
         assertTrue(ReleaseUpdates.isAllowedDownloadUrl("https://github.com/BytePioneer-AI/codex-host/releases/download/v0.25.0/codexhost-0.25.0-android.apk".toHttpUrl()))
         assertTrue(ReleaseUpdates.isAllowedDownloadUrl("https://objects.githubusercontent.com/github-production-release-asset/123".toHttpUrl()))
         assertTrue(ReleaseUpdates.isAllowedDownloadUrl("https://release-assets.githubusercontent.com/asset.apk".toHttpUrl()))
+        assertTrue(ReleaseUpdates.isAllowedDownloadUrl("https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v0.25.0/codexhost-0.25.0-android.apk".toHttpUrl()))
+        assertTrue(ReleaseUpdates.isAllowedDownloadUrl("https://asset.cnb.cool/blobs/asset.apk".toHttpUrl()))
+        assertFalse(ReleaseUpdates.isAllowedDownloadUrl("https://api.github.com/repos/BytePioneer-AI/codex-host/releases/latest".toHttpUrl()))
         assertFalse(ReleaseUpdates.isAllowedDownloadUrl("http://github.com/a.apk".toHttpUrl()))
         assertFalse(ReleaseUpdates.isAllowedDownloadUrl("https://evil.example.com/a.apk".toHttpUrl()))
         assertFalse(ReleaseUpdates.isAllowedDownloadUrl("https://github.com:8443/a.apk".toHttpUrl()))
     }
 
     @Test
-    fun checksLatestEndpointAndExtractsApkMetadata() {
+    fun checksStaticManifestWithRedirectsAndDualSourceFallback() {
         val digest = "0123456789abcdef".repeat(4)
-        MockWebServer().use { server ->
-            server.enqueue(
-                MockResponse().setBody(
-                    """
-                    {
-                      "tag_name": "v0.25.0",
-                      "assets": [
-                        {
-                          "name": "codexhost-0.25.0-android.apk",
-                          "browser_download_url": "https://github.com/BytePioneer-AI/codex-host/releases/download/v0.25.0/codexhost-0.25.0-android.apk",
-                          "digest": "sha256:$digest"
-                        }
-                      ]
-                    }
-                    """.trimIndent(),
-                ),
-            )
-            val available = ReleaseUpdates.checkFromEndpoint(
-                installed = "0.24.0",
-                endpointUrl = server.url("/latest").toString(),
-                client = OkHttpClient(),
-            )
-            assertNotNull(available)
-            assertEquals("v0.25.0", available!!.version)
-            assertEquals(digest, available.apkSha256)
-            assertTrue(available.apkUrl!!.endsWith("codexhost-0.25.0-android.apk"))
+        val manifestBody = """
+            {
+              "schemaVersion": 1,
+              "tagName": "v0.25.0",
+              "version": "0.25.0",
+              "prerelease": false,
+              "assets": [
+                {
+                  "name": "codexhost-0.25.0-android.apk",
+                  "size": 1024,
+                  "sha256": "$digest"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        MockWebServer().use { githubServer ->
+            MockWebServer().use { cnbServer ->
+                githubServer.enqueue(
+                    MockResponse()
+                        .setResponseCode(302)
+                        .addHeader("Location", githubServer.url("/cdn/release-manifest.json").toString()),
+                )
+                githubServer.enqueue(MockResponse().setBody(manifestBody))
+                cnbServer.enqueue(MockResponse().setResponseCode(503))
+
+                val client = OkHttpClient.Builder().followRedirects(false).build()
+                val available = ReleaseUpdates.checkDualManifests(
+                    installed = "0.24.0",
+                    githubManifestUrl = githubServer.url("/latest/download/release-manifest.json").toString(),
+                    cnbManifestUrl = cnbServer.url("/cnb/release-manifest.json").toString(),
+                    client = client,
+                    validateGitHubUrl = { true },
+                    validateCnbUrl = { true },
+                    freshnessWaitMs = 200,
+                )
+                assertNotNull(available)
+                assertEquals("v0.25.0", available!!.version)
+                assertEquals(digest, available.apkSha256)
+                assertEquals(
+                    "https://github.com/BytePioneer-AI/codex-host/releases/download/v0.25.0/codexhost-0.25.0-android.apk",
+                    available.apkUrl,
+                )
+                assertEquals(
+                    listOf("https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v0.25.0/codexhost-0.25.0-android.apk"),
+                    available.alternateApkUrls,
+                )
+
+                // When GitHub fails and CNB succeeds, CNB becomes primary with GitHub as alternate.
+                githubServer.enqueue(MockResponse().setResponseCode(503))
+                cnbServer.enqueue(MockResponse().setBody(manifestBody))
+                val cnbAvailable = ReleaseUpdates.checkDualManifests(
+                    installed = "0.24.0",
+                    githubManifestUrl = githubServer.url("/latest/download/release-manifest.json").toString(),
+                    cnbManifestUrl = cnbServer.url("/cnb/release-manifest.json").toString(),
+                    client = client,
+                    validateGitHubUrl = { true },
+                    validateCnbUrl = { true },
+                    freshnessWaitMs = 200,
+                )
+                assertNotNull(cnbAvailable)
+                assertEquals(
+                    "https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v0.25.0/codexhost-0.25.0-android.apk",
+                    cnbAvailable!!.apkUrl,
+                )
+                assertEquals(
+                    listOf("https://github.com/BytePioneer-AI/codex-host/releases/download/v0.25.0/codexhost-0.25.0-android.apk"),
+                    cnbAvailable.alternateApkUrls,
+                )
+            }
         }
     }
 
     @Test
-    fun downloadsApkVerifiesSha256AndRejectsCorruptedPayloads() {
+    fun downloadsApkVerifiesRequiredSha256AndFallsBackToMirror() {
         val payload = "codexhost-apk-payload-bytes".toByteArray()
         val expectedSha = MessageDigest.getInstance("SHA-256")
             .digest(payload)
@@ -80,6 +127,8 @@ class ReleaseUpdatesTest {
         val tempDir = File(System.getProperty("java.io.tmpdir"), "codexhost-update-test-${System.nanoTime()}")
         try {
             MockWebServer().use { server ->
+                // Primary fails, alternate succeeds after redirect.
+                server.enqueue(MockResponse().setResponseCode(502))
                 server.enqueue(
                     MockResponse()
                         .setResponseCode(302)
@@ -90,16 +139,33 @@ class ReleaseUpdatesTest {
                 var lastDownloaded = 0L
                 val target = File(tempDir, "codexhost-0.25.0.apk")
                 val file = ReleaseUpdates.downloadApk(
-                    url = server.url("/download/app.apk").toString(),
+                    url = server.url("/primary/app.apk").toString(),
                     expectedSha256 = expectedSha,
                     destination = target,
                     onProgress = { downloaded, _ -> lastDownloaded = downloaded },
                     client = OkHttpClient.Builder().followRedirects(false).build(),
                     validateUrl = { true },
+                    alternateUrls = listOf(server.url("/mirror/app.apk").toString()),
                 )
                 assertArrayEquals(payload, file.readBytes())
                 assertEquals(payload.size.toLong(), lastDownloaded)
 
+                // Missing SHA-256 must fail closed.
+                try {
+                    ReleaseUpdates.downloadApk(
+                        url = server.url("/download/no-sha.apk").toString(),
+                        expectedSha256 = null,
+                        destination = File(tempDir, "no-sha.apk"),
+                        onProgress = { _, _ -> },
+                        client = OkHttpClient.Builder().followRedirects(false).build(),
+                        validateUrl = { true },
+                    )
+                    fail("Expected ChecksumMismatchException for missing SHA-256")
+                } catch (_: ReleaseUpdates.ChecksumMismatchException) {
+                    assertFalse(File(tempDir, "no-sha.apk").exists())
+                }
+
+                // Corrupted payload must fail and clean up.
                 server.enqueue(MockResponse().setBody("corrupted-bytes"))
                 try {
                     ReleaseUpdates.downloadApk(

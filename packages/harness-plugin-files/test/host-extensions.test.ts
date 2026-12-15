@@ -446,13 +446,21 @@ it("races validated catalog mirrors, caches only successful results, and install
     ],
   };
   let rawIsValid = false;
+  const legacySha = "127af5944ae2e8370af0f68c15d3cf129c470ef8";
+  const latestAssetUrl = "https://github.com/owner/repo/releases/latest/download/sample.zip";
+  const archiveUrl = "https://github.com/owner/repo/archive/main.zip";
+  const codeloadLegacyUrl = `https://codeload.github.com/owner/repo/legacy.zip/${legacySha}`;
   const fetch = vi.fn(async (request: string) => {
+    expect(request).not.toContain("api.github.com");
     if (request === HOST_EXTENSION_CATALOG_URL)
       return rawIsValid ? Response.json(catalog) : Response.json({ schemaVersion: 1 });
     if (request === HOST_EXTENSION_CATALOG_MIRROR_URL) return Response.json(catalog);
-    if (request === "https://api.github.com/repos/owner/repo/releases/tags/v1")
-      return Response.json({ assets: [{ name: "sample.zip", browser_download_url: url }] });
-    if (request === url || request === "https://api.github.com/repos/owner/repo/zipball/main")
+    if (
+      request === url ||
+      request === latestAssetUrl ||
+      request === archiveUrl ||
+      request === codeloadLegacyUrl
+    )
       return new Response(Uint8Array.from(zip));
     throw new Error(`Unexpected URL ${request}`);
   });
@@ -479,14 +487,31 @@ it("races validated catalog mirrors, caches only successful results, and install
     dataDir,
     source: { type: "github", repository: "owner/repo", tag: "v1", asset: "sample.zip" },
   });
+  const latestAsset = await prepareHostExtension({
+    dataDir,
+    source: { type: "github", repository: "owner/repo", asset: "sample.zip" },
+  });
   const zipball = await prepareHostExtension({
     dataDir,
     source: { type: "github", repository: "owner/repo", ref: "main" },
   });
+  const legacyPinned = await prepareHostExtension({
+    dataDir,
+    source: {
+      type: "pinnedUrl",
+      url: `https://api.github.com/repos/owner/repo/zipball/${legacySha}`,
+      provenance: { type: "catalog", id: "sample" },
+    },
+    expected: { id: "sample", sha256: catalog.extensions[0]!.sha256 },
+  });
   expect(release.digest).toBe(installed.digest);
+  expect(latestAsset.digest).toBe(installed.digest);
   expect(zipball.digest).toBe(installed.digest);
+  expect(legacyPinned.digest).toBe(installed.digest);
   await release.dispose();
+  await latestAsset.dispose();
   await zipball.dispose();
+  await legacyPinned.dispose();
   await expect(
     prepareHostExtension({
       dataDir,

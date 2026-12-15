@@ -97,6 +97,16 @@
   outline-offset: 1px;
 }
 
+/* Touch targets must be at least 44px on coarse pointers. The button keeps its 28px look; a
+   transparent ring of 8px on each side makes the target 44px. */
+@media (pointer: coarse) {
+  .rolesClose::before {
+    content: "";
+    position: absolute;
+    inset: -8px;
+  }
+}
+
 .rolesScroll {
   flex: 1 1 auto;
   min-width: 0;

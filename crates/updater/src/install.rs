@@ -28,6 +28,7 @@ use crate::request::{
 use crate::status::unix_seconds;
 
 const DISTRIBUTION_FILE: &str = "codexhost-distribution.json";
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 const MAX_COMMAND_DETAIL_CHARS: usize = 400;
 #[cfg(any(target_os = "macos", test))]
 const DMG_DETACH_ATTEMPTS: usize = 3;
@@ -120,6 +121,7 @@ pub(crate) fn verify_installation(
     )
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 fn command_failure_detail(stderr: &[u8], stdout: &[u8]) -> String {
     let raw_stderr = String::from_utf8_lossy(stderr);
     let raw = if !raw_stderr.trim().is_empty() {
@@ -228,7 +230,7 @@ fn probe_directory_writable(directory: &Path) -> std::io::Result<()> {
         .create_new(true)
         .open(&probe)?;
     drop(file);
-    let _ = fs::remove_file(&probe);
+    fs::remove_file(&probe)?;
     Ok(())
 }
 

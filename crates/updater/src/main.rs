@@ -524,8 +524,8 @@ esac
             }
             if !owner_stopped {
                 let _ = owner.kill();
-                let _ = owner.wait();
             }
+            let _ = owner.wait();
         });
 
         let result = super::apply_with_stop_timeout(&request_path, Duration::from_secs(2));

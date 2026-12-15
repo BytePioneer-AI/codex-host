@@ -2,17 +2,13 @@
 use std::error::Error;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom};
-#[cfg(unix)]
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use codexhost_platform::{
-    configure_background_command, process_snapshot, terminate_process_group_instance,
-};
+use codexhost_platform::{configure_background_command, spawn_supervised};
 
 use crate::request::UpdateRequest;
 
@@ -118,9 +114,6 @@ fn run_stop_command(
     capture_dir: &Path,
     timeout: Duration,
 ) -> Result<Option<String>, Box<dyn Error>> {
-    #[cfg(unix)]
-    command.process_group(0);
-
     let mut stdout_capture = TempOutputFile::create(capture_dir, "stdout")?;
     let mut stderr_capture = TempOutputFile::create(capture_dir, "stderr")?;
     command
@@ -128,7 +121,7 @@ fn run_stop_command(
         .stdout(Stdio::from(stdout_capture.file.try_clone()?))
         .stderr(Stdio::from(stderr_capture.file.try_clone()?));
 
-    let mut child = command.spawn()?;
+    let mut child = spawn_supervised(&mut command)?;
     let started = Instant::now();
     let status = loop {
         if let Some(status) = child.try_wait()? {
@@ -141,11 +134,9 @@ fn run_stop_command(
     };
 
     let Some(status) = status else {
-        if let Ok(snapshot) = process_snapshot(child.id()) {
-            let _ = terminate_process_group_instance(&snapshot, true);
-        }
-        let _ = child.kill();
+        let _ = child.force_terminate();
         let _ = child.wait();
+        child.disarm_cleanup();
         let stdout = stdout_capture.read_lossy();
         let stderr = stderr_capture.read_lossy();
         if !stdout.trim().is_empty() {
@@ -163,6 +154,7 @@ fn run_stop_command(
             format!("pre-update service shutdown timed out after {window}: {detail}").into(),
         );
     };
+    child.disarm_cleanup();
 
     let stdout = stdout_capture.read_lossy();
     let stderr = stderr_capture.read_lossy();

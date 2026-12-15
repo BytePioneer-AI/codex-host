@@ -56,6 +56,7 @@ import type {
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar/client";
 import type {} from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type {} from "@deepseek-ai/dsh-client-ui-layout/client";
+import type { WorkspaceReorderPinnedSessionRequest } from "@deepseek-ai/dsh-api-workspace-controller/types";
 import type { SessionSearchResultItem } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { RemoteHostFacts } from "@deepseek-ai/dsh-api-remotes/client";
 import type {
@@ -454,6 +455,8 @@ export type WorkspaceBrowserInjected = {
   notifyArchivedNotOpenable: () => void;
   /** Pin or unpin a Workspace in the shared sidebar projection. */
   setWorkspacePinned?: ((workspaceId: WorkspaceId, pinned: boolean) => Promise<void>) | undefined;
+  reorderPinnedSession?:
+    ((request: WorkspaceReorderPinnedSessionRequest) => Promise<void>) | undefined;
   /** Move a local Codex project into a native sidebar section, or back to Workspaces. */
   moveWorkspaceToSection?:
     | ((
@@ -510,6 +513,7 @@ export type RowToast =
   | { kind: "unarchiveFailed"; message: string }
   | { kind: "deleteFailed"; message: string }
   | { kind: "pinFailed"; message: string }
+  | { kind: "pinReorderFailed" }
   | { kind: "unpinFailed"; message: string }
   | { kind: "archivedNotOpenable" }
   | { kind: "defaultWorkspaceFailed" }

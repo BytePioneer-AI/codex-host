@@ -276,15 +276,18 @@ export function useTouchWorkspaceDrag({
   };
 
   const onPointerDown = (event: ReactPointerEvent<HTMLElement>): void => {
-    if (event.pointerType === "mouse") {
-      suppressClickRef.current = false;
-      return;
-    }
-    if (!enabled || !event.isPrimary || event.button !== 0 || isInteractiveTarget(event.target)) {
+    if (!event.isPrimary) return;
+    // A swipe may never emit a click. Its suppression expires even on a new menu press.
+    suppressClickRef.current = false;
+    if (
+      event.pointerType === "mouse" ||
+      !enabled ||
+      event.button !== 0 ||
+      isInteractiveTarget(event.target)
+    ) {
       return;
     }
     clearPending();
-    suppressClickRef.current = false;
     const press: PendingPress = {
       pointerId: event.pointerId,
       startX: event.clientX,

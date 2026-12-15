@@ -1,4 +1,5 @@
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -95,12 +96,27 @@ it.skipIf(!executable)(
       ).toMatchObject({
         result: { thread: { id: nativeId, section: { id: PINNED_THREAD_SECTION_ID } } },
       });
+      const second = await current.handleClientRequest("thread/start", { cwd: directory });
+      if (!("result" in second)) throw new Error(second.error.message);
+      const secondId = String(((second.result as JsonObject).thread as JsonObject).id);
+      await current.handleClientRequest("codexhost/thread/pins/set", {
+        threadId: secondId,
+        pinned: true,
+      });
+      expect(
+        await current.handleClientRequest("codexhost/thread/pins/reorder", {
+          threadId: secondId,
+          targetThreadId: threadId,
+          position: "after",
+          expectedThreadIds: [secondId, nativeId, threadId],
+        }),
+      ).toEqual({ result: { threadIds: [nativeId, threadId, secondId] } });
       await close();
       await official.close();
       official = await startNative();
       current = await open();
       expect(await current.handleClientRequest("codexhost/thread/pins/list", {})).toEqual({
-        result: { threadIds: [nativeId, threadId] },
+        result: { threadIds: [nativeId, threadId, secondId] },
       });
       const desktop = owner?.connect();
       if (!desktop) throw new Error("Missing Desktop test connection");
@@ -114,8 +130,23 @@ it.skipIf(!executable)(
           data: [
             { id: nativeId, section: { id: PINNED_THREAD_SECTION_ID } },
             { id: threadId, section: { id: PINNED_THREAD_SECTION_ID } },
+            { id: secondId, section: { id: PINNED_THREAD_SECTION_ID } },
           ],
         },
+      });
+      expect(
+        await desktop.request("thread/section/move", {
+          threadId: secondId,
+          sectionId: PINNED_THREAD_SECTION_ID,
+          beforeThreadId: nativeId,
+        }),
+      ).toMatchObject({ result: {} });
+      expect(await current.handleClientRequest("codexhost/thread/pins/list", {})).toEqual({
+        result: { threadIds: [secondId, nativeId, threadId] },
+      });
+      await current.handleClientRequest("codexhost/thread/pins/set", {
+        threadId: secondId,
+        pinned: false,
       });
       // A Desktop protocol move is the same official mutation, not a Web pin copy.
       expect(
@@ -171,7 +202,7 @@ it.skipIf(!executable)(
       await close();
       await official.close();
       diagnostics.end();
-      rmSync(directory, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   },
   30_000,

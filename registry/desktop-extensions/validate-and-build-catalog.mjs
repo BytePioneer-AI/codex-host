@@ -49,6 +49,7 @@ const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 const assetOrigins = new Set([
   "https://github.com",
+  "https://codeload.github.com",
   "https://release-assets.githubusercontent.com",
   "https://objects.githubusercontent.com",
   "https://github-releases.githubusercontent.com",
@@ -208,7 +209,7 @@ async function selectPackage(source, { owner, repo, api, headers }) {
     .regex(/^[a-f0-9]{40}$/u)
     .parse(head?.sha);
   return {
-    downloadUrl: `${api}/zipball/${sha}`,
+    downloadUrl: `https://codeload.github.com/${owner}/${repo}/legacy.zip/${sha}`,
     sha,
     date: z.iso.datetime().parse(head?.commit?.committer?.date),
   };
@@ -225,11 +226,7 @@ async function validateSource(source, previous, starsByRepository, downloads) {
   const { asset, release, date } = selected;
   const downloadUrl = desktopExtensionZipUrlSchema.parse(selected.downloadUrl);
   // The catalog URL must work for unauthenticated users, even when metadata uses a token.
-  const zip = await download(
-    downloadUrl,
-    DESKTOP_EXTENSION_ZIP_MAX_BYTES,
-    asset ? {} : { headers: githubHeaders },
-  );
+  const zip = await download(downloadUrl, DESKTOP_EXTENSION_ZIP_MAX_BYTES, {});
   const sha256 = digest(zip);
   if (asset?.digest != null && asset.digest !== `sha256:${sha256}`)
     throw new Error("Release SHA-256 does not match GitHub's digest");

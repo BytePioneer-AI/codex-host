@@ -7,7 +7,7 @@
  * text view here — submit serializes chip nodes through their owner codec.
  * All $-functions must run inside `editor.read()` / `editor.update()`.
  */
-import type { ElementNode, LexicalNode, NodeKey, Point } from "lexical";
+import type { ElementNode, LexicalEditor, LexicalNode, NodeKey, Point } from "lexical";
 import {
   $getRoot,
   $getSelection,
@@ -248,4 +248,9 @@ export function $projectComposer(idOf: (key: NodeKey) => number): EditorProjecti
     selection: range,
     caret: range !== null && range.start === range.end ? range.start : null,
   };
+}
+
+/** Read the editor's current `detectText` projection (aligned with `TokenSpan` offsets). */
+export function readEditorDetectText(editor: LexicalEditor): string {
+  return editor.getEditorState().read(() => $composerLayout().detectText);
 }

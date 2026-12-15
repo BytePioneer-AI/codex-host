@@ -354,11 +354,14 @@ export class WebGroups {
   private readonly unsubscribeRemote: (() => void) | undefined;
   private readonly remoteListTimeoutMs: number;
   private readonly realtimeSeqByRoom = new Map<string, number>();
+  private readonly remoteRoomsCache = new Map<string, readonly GroupRoom[]>();
   private readonly roomVisibilityCache = new Map<
     string,
     { readonly hidden: ReadonlySet<string>; readonly visible: ReadonlySet<string> }
   >();
   private realtimeGlobalSeq = 0;
+  private localVisibilityHydrated = false;
+  private hydratingLocalVisibility: Promise<void> | undefined;
   private closed = false;
 
   constructor(
@@ -371,9 +374,11 @@ export class WebGroups {
     this.unsubscribe = host.realtime?.subscribe((event) => {
       if (this.closed) return;
       if (event.type === "groups-changed") {
+        this.localVisibilityHydrated = false;
         this.recordRealtimeChange(event.roomId);
         this.emitChanged(event.roomId);
       } else if (event.type === "hello") {
+        this.localVisibilityHydrated = false;
         this.recordRealtimeChange();
         this.emitChanged();
       }
@@ -451,6 +456,42 @@ export class WebGroups {
     }
     for (const id of visibleIds) hiddenIds.delete(id);
     return { hiddenIds, visibleIds };
+  }
+
+  /**
+   * Ensure local group member visibility has been populated from the shared Host at least
+   * once after startup (or after a `groups-changed` / `hello` invalidation) so cold searches
+   * cannot leak hidden group member conversations before `groups/list` is called by a client.
+   */
+  async ensureSidebarVisibility(): Promise<WebGroupsSidebarVisibility> {
+    if (!this.localVisibilityHydrated && !this.closed) {
+      if (this.hydratingLocalVisibility === undefined) {
+        this.hydratingLocalVisibility = (async () => {
+          try {
+            const localResult = groupsListResultSchema.parse(
+              await this.host.request(GROUPS_LIST_METHOD, {}),
+            );
+            if (this.closed) return;
+            const projectedLocalRooms = localResult.rooms.map((room) =>
+              this.projectLocalMixedRoom(room),
+            );
+            this.replaceScopeRoomVisibility(
+              projectedLocalRooms,
+              (roomId) => !roomId.startsWith(REMOTE_GROUP_PREFIX),
+            );
+            this.localVisibilityHydrated = true;
+          } catch (error) {
+            if (isUnsupportedGroupMethodError(error)) {
+              this.localVisibilityHydrated = true;
+            }
+          } finally {
+            this.hydratingLocalVisibility = undefined;
+          }
+        })();
+      }
+      await this.hydratingLocalVisibility;
+    }
+    return this.sidebarVisibility();
   }
 
   private resolveMemberHostMeta(hostId: RemotePeerHostId): GroupMemberRemoteHost {
@@ -634,8 +675,14 @@ export class WebGroups {
         projectedLocalRooms,
         (roomId) => !roomId.startsWith(REMOTE_GROUP_PREFIX),
       );
+      this.localVisibilityHydrated = true;
       const onlinePeers = (this.remotePeers?.peers() ?? []).filter((peer) => peer.online);
       const onlineHostIds = new Set(onlinePeers.map((peer) => peer.hostId));
+      for (const hostId of [...this.remoteRoomsCache.keys()]) {
+        if (!onlineHostIds.has(hostId)) {
+          this.remoteRoomsCache.delete(hostId);
+        }
+      }
       for (const roomId of [...this.roomVisibilityCache.keys()]) {
         if (!roomId.startsWith(REMOTE_GROUP_PREFIX)) continue;
         const hostId = remoteGroupRoomIdentity(roomId)?.hostId;
@@ -650,6 +697,7 @@ export class WebGroups {
           try {
             const parsed = groupsListResultSchema.parse(await this.requestRemoteGroupsList(peer));
             const projected = parsed.rooms.map((room) => projectRemoteRoom(peer, room));
+            this.remoteRoomsCache.set(peer.hostId, projected);
             this.replaceScopeRoomVisibility(
               projected,
               (roomId) =>
@@ -657,9 +705,19 @@ export class WebGroups {
                 remoteGroupRoomIdentity(roomId)?.hostId === peer.hostId,
             );
             return projected;
-          } catch {
+          } catch (error) {
+            if (isUnsupportedGroupMethodError(error)) {
+              this.remoteRoomsCache.delete(peer.hostId);
+              this.replaceScopeRoomVisibility(
+                [],
+                (roomId) =>
+                  roomId.startsWith(REMOTE_GROUP_PREFIX) &&
+                  remoteGroupRoomIdentity(roomId)?.hostId === peer.hostId,
+              );
+              return [] as GroupRoom[];
+            }
             failedHostIds.push(peer.hostId);
-            return [] as GroupRoom[];
+            return [...(this.remoteRoomsCache.get(peer.hostId) ?? [])];
           }
         }),
       );
@@ -837,6 +895,15 @@ export class WebGroups {
       });
       const result = groupsDeleteResultSchema.parse(raw);
       this.roomVisibilityCache.delete(parsed.roomId);
+      if (peer !== undefined) {
+        const cached = this.remoteRoomsCache.get(peer.hostId);
+        if (cached !== undefined) {
+          this.remoteRoomsCache.set(
+            peer.hostId,
+            cached.filter((room) => room.roomId !== parsed.roomId),
+          );
+        }
+      }
       this.emitChangedAfterWrite(
         parsed.roomId,
         watermark,
@@ -1105,6 +1172,12 @@ export class WebGroups {
     rpc.register(GROUPS_POST_MESSAGE_METHOD, async (args) => {
       const parsed = parseOrThrow(groupsPostMessageParamsSchema, args);
       const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      if (peer !== undefined && parsed.private === true) {
+        throw new RpcError(
+          "groups/unsupported",
+          "Private messages are not supported in remote peer group rooms.",
+        );
+      }
       const watermark = this.captureRealtimeWatermark(parsed.roomId);
       const raw = await (peer?.host ?? this.host).request(GROUPS_POST_MESSAGE_METHOD, {
         ...parsed,
@@ -1674,6 +1747,7 @@ export class WebGroups {
 
   close(): void {
     this.closed = true;
+    this.remoteRoomsCache.clear();
     this.unsubscribe?.();
     this.unsubscribeRemote?.();
   }

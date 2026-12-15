@@ -71,6 +71,7 @@ export {
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
   groupMemberThreadKey,
+  isGroupMessageVisibleToMember,
   isRemoteGroupMember,
   LEGACY_MAX_GROUP_AGENT_HOPS,
   MAX_FORMER_THREAD_IDS_PER_SEAT,
@@ -147,6 +148,7 @@ export const groupMemberSchema = z.object({
   threadCreatedByRoom: z.boolean().optional(),
   joinedAtSeq: nonnegativeInteger,
   lastDeliveredSeq: nonnegativeInteger,
+  lastDeliveredPrivate: z.boolean().optional(),
   lastRosterVersion: nonnegativeInteger,
   lastMemoryVersion: nonnegativeInteger.default(0),
   createdAt: timestamp,
@@ -271,6 +273,7 @@ export const groupMessageSchema = z.object({
   attachments: z.array(groupAttachmentSchema).max(12).optional(),
   mentionedMemberIds: z.array(groupMemberIdSchema),
   mentionAll: z.boolean().optional(),
+  visibleToMemberIds: z.array(groupMemberIdSchema).optional(),
   hopCount: nonnegativeInteger,
   durationMs: nonnegativeInteger.optional(),
   createdAt: timestamp,
@@ -430,9 +433,25 @@ export const groupsRebindMemberResultSchema = z.object({
   awakened: z.boolean(),
 });
 export const groupsResetMemberParamsSchema = z.strictObject(memberIdentity);
+// `group member reset --member @Name` may target a seat by the display name shown in <roster>,
+// because the handle is not part of the roster the Leader sees.
+const groupCliResetMemberTarget = {
+  ...memberTarget,
+  memberName: nonblankString.optional(),
+};
+const exactlyOneGroupCliResetMemberTarget = (value: {
+  memberId?: string | undefined;
+  memberHandle?: string | undefined;
+  memberName?: string | undefined;
+}) =>
+  [value.memberId, value.memberHandle, value.memberName].filter((target) => target !== undefined)
+    .length === 1;
 export const groupCliResetMemberParamsSchema = z
-  .strictObject({ ...roomIdentity, ...memberTarget })
-  .refine(exactlyOneMemberTarget, "Provide exactly one of memberId or memberHandle");
+  .strictObject({ ...roomIdentity, ...groupCliResetMemberTarget })
+  .refine(
+    exactlyOneGroupCliResetMemberTarget,
+    "Provide exactly one of memberId, memberHandle or memberName",
+  );
 export const groupsResetMemberResultSchema = z.object({
   room: groupRoomSchema,
   member: groupMemberSchema,
@@ -480,6 +499,7 @@ export const groupsPostMessageParamsSchema = z
     replyToSeq: positiveInteger.optional(),
     targetMemberIds: z.array(groupMemberIdSchema).optional(),
     mentionAll: z.boolean().optional(),
+    private: z.boolean().optional(),
     notice: z.boolean().optional(),
   })
   .superRefine((value, context) => {
@@ -501,15 +521,23 @@ export const groupsPostMessageParamsSchema = z
       if (
         (value.targetMemberIds?.length ?? 0) > 0 ||
         value.mentionAll === true ||
+        value.private === true ||
         (value.attachments?.length ?? 0) > 0
       ) {
         context.addIssue({
           code: "custom",
           path: ["notice"],
-          message: "System notices cannot target members or include attachments",
+          message: "System notices cannot be private, target members, or include attachments",
         });
       }
       return;
+    }
+    if (value.private === true && value.mentionAll === true) {
+      context.addIssue({
+        code: "custom",
+        path: ["private"],
+        message: "Private messages cannot mention @all",
+      });
     }
     if (value.content.trim().length === 0 && (value.attachments?.length ?? 0) === 0) {
       context.addIssue({

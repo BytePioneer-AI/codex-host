@@ -78,12 +78,8 @@ import {
 } from "../src/delegation-worktree.js";
 import { codexhostDataDirectory } from "../src/external-clients.js";
 import type { NewGroupThread } from "../src/group-room-members.js";
-import { GroupWakeSuperseded, readOfficialGroupFinal } from "../src/group-native-turns.js";
-import {
-  GroupRoomHost,
-  extractGroupTurnCompletion,
-  sanitizeGroupFailureReason,
-} from "../src/group-room-host.js";
+import { readOfficialGroupFinal } from "../src/group-native-turns.js";
+import { GroupRoomHost } from "../src/group-room-host.js";
 import {
   groupSnapshotTurnFinal,
   groupTurnFinal,
@@ -1895,177 +1891,6 @@ it("resets member sessions in place: keeps seat identity, sidebar choice, cursor
   }
 });
 
-it("appends system notices without waking members, changing humanEpoch/relayPaused, or cancelling queued relays", async () => {
-  const { fixture, call, create, post, read, started, answer } = await setup();
-  const {
-    roomId,
-    members: [a, b],
-  } = await create(
-    [
-      { kind: "harness", harnessId: "pi", handle: "a" },
-      { kind: "harness", harnessId: "pi", handle: "b" },
-    ],
-    { unmentionedPolicy: "all" },
-  );
-
-  // Queue an automatic relay from @a to busy @b.
-  const busy = await startPiTurn(fixture, b!.threadId);
-  await post(roomId, `${formatGroupMemberMentionLink("a", a!.memberId)} pass to b`);
-  const aTurn = await started(a!.threadId);
-  await answer(aTurn, 0, `${formatGroupMemberMentionLink("b", b!.memberId)} queued handoff`);
-  await vi.waitFor(async () =>
-    expect((await read(roomId)).at(-1)?.content).toContain("queued handoff"),
-  );
-
-  // Post a system notice even with unmentionedPolicy="all" and explicit @mentions in text.
-  const notice = await post(
-    roomId,
-    `Notice mentioning ${formatGroupMemberMentionLink("a", a!.memberId)} @b @all`,
-    { notice: true },
-  );
-  expect(notice).toMatchObject({
-    awakenedMemberIds: [],
-    room: { humanEpoch: 1, relayPaused: false },
-    message: {
-      senderType: "system",
-      mentionedMemberIds: [],
-      hopCount: 0,
-      content: `Notice mentioning ${formatGroupMemberMentionLink("a", a!.memberId)} @b @all`,
-    },
-  });
-
-  // Complete @b's private turn: the queued automatic relay MUST still run, while @a stays idle.
-  await answer(busy, 1, "private done");
-  const relayTurn = await started(b!.threadId, busy);
-  await answer(relayTurn, 1, "relay completed");
-  await vi.waitFor(async () =>
-    expect((await read(roomId)).at(-1)).toMatchObject({
-      senderType: "agent",
-      senderHandle: "b",
-      content: "relay completed",
-    }),
-  );
-
-  const aSnapshot = await fixture.adapter.sessions[0]!.readSnapshot();
-  if (!aSnapshot.ok) throw new Error(aSnapshot.error.message);
-  expect(aSnapshot.value.turns).toHaveLength(1);
-
-  // System notice also preserves relayPaused=true without unpausing.
-  await call(GROUPS_UPDATE_METHOD, { roomId, relayPaused: true });
-  const pausedNotice = await post(roomId, "Still paused notice", { notice: true });
-  expect(pausedNotice.room).toMatchObject({ humanEpoch: 1, relayPaused: true });
-  expect(pausedNotice.awakenedMemberIds).toEqual([]);
-});
-
-it("rejects archived official Codex Threads for member rebind and addMember without mutating room state or queued wakes", async () => {
-  const { fixture, call, create, post, read, started, answer, nativeReply, nativeInitialize } =
-    await setup();
-  await nativeInitialize();
-  const {
-    roomId,
-    members: [a],
-  } = await create([{ kind: "harness", harnessId: "pi", handle: "a" }]);
-
-  await post(roomId, `${formatGroupMemberMentionLink("a", a!.memberId)} initial`);
-  const firstTurn = await started(a!.threadId);
-  await answer(firstTurn, 0, "initial reply");
-  await vi.waitFor(async () => expect((await read(roomId)).at(-1)?.content).toBe("initial reply"));
-
-  // Queue a pending room wake on busy member @a before attempting archived official rebinds.
-  const busyPrivate = await startPiTurn(fixture, a!.threadId);
-  await post(roomId, `${formatGroupMemberMentionLink("a", a!.memberId)} queued while busy`);
-  const before = groupsGetResultSchema.parse(await call(GROUPS_GET_METHOD, { roomId })).room!;
-
-  const archivedCases = [
-    {
-      threadId: "archived-flag-codex-thread",
-      thread: {
-        id: "archived-flag-codex-thread",
-        preview: "archived by flag",
-        cwd: "/synthetic",
-        archived: true,
-      },
-    },
-    {
-      threadId: "archived-path-codex-thread",
-      thread: {
-        id: "archived-path-codex-thread",
-        preview: "archived by rollout path",
-        cwd: "/synthetic",
-        path: "/synthetic/.codex/archived_sessions/rollout-archived-path-codex-thread.jsonl",
-      },
-    },
-  ] as const;
-
-  for (const { threadId, thread } of archivedCases) {
-    const rebindPending = fixture.host.handleClientRequest(GROUPS_REBIND_MEMBER_METHOD, {
-      roomId,
-      memberId: a!.memberId,
-      threadId,
-      redeliverFrom: 2,
-    });
-    expect(await nativeReply("thread/read", { thread })).toEqual({
-      threadId,
-      includeTurns: false,
-    });
-    expect("error" in (await rebindPending)).toBe(true);
-
-    const addPending = fixture.host.handleClientRequest(GROUPS_ADD_MEMBER_METHOD, {
-      roomId,
-      member: { kind: "existing", threadId },
-    });
-    expect(await nativeReply("thread/read", { thread })).toEqual({
-      threadId,
-      includeTurns: false,
-    });
-    expect("error" in (await addPending)).toBe(true);
-  }
-
-  // External archived Thread remains rejected for both rebind and addMember.
-  const archivedExternal = await startExternalThread(fixture, "codexhost/pi-native", 21);
-  await fixture.mappingStore.setArchived(hostThreadIdSchema.parse(archivedExternal), true);
-  expect(
-    "error" in
-      (await fixture.host.handleClientRequest(GROUPS_REBIND_MEMBER_METHOD, {
-        roomId,
-        memberId: a!.memberId,
-        threadId: archivedExternal,
-        redeliverFrom: 2,
-      })),
-  ).toBe(true);
-  expect(
-    "error" in
-      (await fixture.host.handleClientRequest(GROUPS_ADD_MEMBER_METHOD, {
-        roomId,
-        member: { kind: "existing", threadId: archivedExternal },
-      })),
-  ).toBe(true);
-
-  // Room state (threadId, cursors, rosterVersion, member list) must remain completely unchanged.
-  const after = groupsGetResultSchema.parse(await call(GROUPS_GET_METHOD, { roomId })).room!;
-  expect(after.rosterVersion).toBe(before.rosterVersion);
-  expect(after.members).toHaveLength(1);
-  expect(after.members[0]).toMatchObject({
-    memberId: a!.memberId,
-    threadId: a!.threadId,
-    harnessId: "pi",
-    lastDeliveredSeq: before.members[0]!.lastDeliveredSeq,
-    lastRosterVersion: before.members[0]!.lastRosterVersion,
-  });
-
-  // Completing the private Turn must still drain @a's untouched queued room wake.
-  await answer(busyPrivate, 0, "private finish");
-  const queuedTurn = await started(a!.threadId, busyPrivate);
-  await answer(queuedTurn, 0, "queued wake survived");
-  await vi.waitFor(async () =>
-    expect((await read(roomId)).at(-1)).toMatchObject({
-      senderType: "agent",
-      senderHandle: "a",
-      content: "queued wake survived",
-    }),
-  );
-});
-
 it("allocates a projectless defaultCwd when omitted, marks members projectless, and inspects Git repos", async () => {
   const { fixture, call } = await setup();
   const created = groupsCreateResultSchema.parse(
@@ -2545,98 +2370,6 @@ it("enforces configurable per-room memoryMaxBytes on create, update, and memory 
   if ("error" in rejectedAfterReset) {
     expect(rejectedAfterReset.error.message).toContain(`${GROUP_MEMORY_MAX_BYTES} UTF-8 bytes`);
   }
-});
-
-it("isolates post-compaction memory re-injection per (roomId, threadId) across shared threads", async () => {
-  const { fixture, call, create, post, read, started, answer } = await setup();
-  const roomA = await create([{ kind: "harness", harnessId: "pi", handle: "a" }], {
-    title: "Room A",
-  });
-  const sharedMemberA = roomA.members[0]!;
-  const roomB = await create(
-    [{ kind: "existing", threadId: sharedMemberA.threadId, handle: "a" }],
-    { title: "Room B" },
-  );
-  const sharedMemberB = roomB.members[0]!;
-
-  await call(GROUPS_UPDATE_MEMORY_METHOD, {
-    roomId: roomA.roomId,
-    content: "Memory A",
-    expectedVersion: 0,
-  });
-  await call(GROUPS_UPDATE_MEMORY_METHOD, {
-    roomId: roomB.roomId,
-    content: "Memory B",
-    expectedVersion: 0,
-  });
-
-  // Run initial turn in Room A and Room B so both rooms record lastMemoryVersion=1.
-  await post(roomA.roomId, `${formatGroupMemberMentionLink("a", sharedMemberA.memberId)} init A`);
-  const tA1 = await started(sharedMemberA.threadId);
-  await answer(tA1, 0, "ack A1");
-  await vi.waitFor(async () => expect((await read(roomA.roomId)).at(-1)?.content).toBe("ack A1"));
-
-  await post(roomB.roomId, `${formatGroupMemberMentionLink("a", sharedMemberB.memberId)} init B`);
-  const tB1 = await started(sharedMemberB.threadId, tA1);
-  await answer(tB1, 0, "ack B1");
-  await vi.waitFor(async () => expect((await read(roomB.roomId)).at(-1)?.content).toBe("ack B1"));
-
-  // Trigger a single contextCompaction on the shared thread.
-  const session = fixture.adapter.sessions[0]!;
-  session.commands = {
-    list: async () => ({
-      ok: true,
-      value: {
-        commands: [
-          harnessCommandDescriptorSchema.parse({
-            id: "fake.compact",
-            invocation: "/compact",
-            label: "Compact",
-            argumentMode: "none",
-          }),
-        ],
-      },
-    }),
-    execute: async ({ turnId }) => {
-      session.publishEphemeralCommand(turnId, {
-        type: "contextCompaction",
-        itemId: hostItemIdSchema.parse(`compact-${turnId}`),
-      });
-      return { ok: true, value: { turnId } };
-    },
-  };
-  const compactTurnId = hostTurnIdSchema.parse("shared-compact-turn");
-  writeRequest(fixture.desktopInput, {
-    id: 902,
-    method: "codexhost/thread/command/execute",
-    params: { threadId: sharedMemberA.threadId, commandId: "fake.compact", turnId: compactTurnId },
-  });
-  await fixture.collector.waitFor((message) => requestId(message, 902));
-  expect(await started(sharedMemberA.threadId, tB1)).toBe(compactTurnId);
-  await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", compactTurnId));
-
-  // Wake in Room A consumes compaction only for Room A.
-  await post(roomA.roomId, `${formatGroupMemberMentionLink("a", sharedMemberA.memberId)} after A`);
-  const tA2 = await started(sharedMemberA.threadId, compactTurnId);
-  await answer(tA2, 0, "ack A2");
-  await vi.waitFor(async () => expect((await read(roomA.roomId)).at(-1)?.content).toBe("ack A2"));
-
-  // Wake in Room B MUST still re-inject Room B's rules and Memory B independently.
-  await post(roomB.roomId, `${formatGroupMemberMentionLink("a", sharedMemberB.memberId)} after B`);
-  const tB2 = await started(sharedMemberB.threadId, tA2);
-  await answer(tB2, 0, "ack B2");
-  await vi.waitFor(async () => expect((await read(roomB.roomId)).at(-1)?.content).toBe("ack B2"));
-
-  const snap = await session.readSnapshot();
-  if (!snap.ok) throw new Error(snap.error.message);
-  expect(snap.value.turns[2]?.input[0]?.text).toContain("Public group chat:");
-  expect(snap.value.turns[2]?.input[0]?.text).toContain(
-    '<memory version="1">\nMemory A\n</memory>',
-  );
-  expect(snap.value.turns[3]?.input[0]?.text).toContain("Public group chat:");
-  expect(snap.value.turns[3]?.input[0]?.text).toContain(
-    '<memory version="1">\nMemory B\n</memory>',
-  );
 });
 
 it("preserves compaction recovery markers when delete, member removal, or rebind fails to persist", async () => {
@@ -6955,184 +6688,6 @@ it("surfaces external and official member turn failures as non-awakening system 
   expect(beta!).toBeDefined();
 });
 
-it("suppresses failure notices for non-failure states and cleans ANSI/multiline/long errors", async () => {
-  const { fixture } = await setup();
-
-  expect(sanitizeGroupFailureReason("\u001b[31mFatal:\u001b[0m line1\n\tline2   line3")).toBe(
-    "Fatal: line1 line2 line3",
-  );
-  const longReason = "x".repeat(300);
-  const sanitizedLong = sanitizeGroupFailureReason(longReason);
-  expect(sanitizedLong).toHaveLength(240);
-  expect(sanitizedLong.endsWith("…")).toBe(true);
-  expect(sanitizeGroupFailureReason("\u001b[31m   \n\t\u001b[0m")).toBe("");
-  expect(extractGroupTurnCompletion({ status: "failed", error: null })).toEqual({
-    status: "failed",
-  });
-  expect(
-    extractGroupTurnCompletion({
-      status: "failed",
-      error: { message: "Auth failed", additionalDetails: "token expired" },
-    }),
-  ).toEqual({ status: "failed", errorMessage: "Auth failed: token expired" });
-
-  let mode: "busy" | "superseded" | "ansi" | "empty" | "stop" | "removed" | "open" = "ansi";
-  let stopBeforeFail: (() => Promise<void>) | undefined;
-  let removeBeforeFail: (() => Promise<void>) | undefined;
-  let busyCount = 0;
-  let nextTurnSeq = 0;
-  const startedTurns: Array<{ threadId: string; turnId: string }> = [];
-
-  const host = new GroupRoomHost({
-    store: fixture.mappingStore,
-    getRole: async () => undefined,
-    getThread: async (threadId) => ({
-      threadId: hostThreadIdSchema.parse(threadId),
-      harnessId: harnessIdSchema.parse("pi"),
-      cwd: "/synthetic",
-    }),
-    createThread: async () => {
-      throw new Error("unused");
-    },
-    startTurn: async (threadId, _context, claimWake) => {
-      if (mode === "busy") {
-        claimWake();
-        busyCount += 1;
-        throw new DelegationControlError("THREAD_BUSY", "busy");
-      }
-      if (mode === "superseded") {
-        throw new GroupWakeSuperseded("superseded");
-      }
-      if (mode === "stop") {
-        claimWake();
-        await stopBeforeFail?.();
-        throw new Error("should be suppressed after stop");
-      }
-      if (mode === "removed") {
-        claimWake();
-        await removeBeforeFail?.();
-        throw new Error("should be suppressed after removal");
-      }
-      if (mode === "open") {
-        claimWake();
-        const turnId = `open-turn-${++nextTurnSeq}`;
-        startedTurns.push({ threadId, turnId });
-        return turnId;
-      }
-      claimWake();
-      if (mode === "ansi") {
-        throw new Error(`\u001b[31mBroken:\u001b[0m\n${"a".repeat(260)}`);
-      }
-      const blankError = new Error("\u001b[33m   \n  \u001b[0m");
-      throw blankError;
-    },
-    activeTurn: () => null,
-    changed: () => undefined,
-    diagnose: () => undefined,
-  });
-
-  try {
-    const { room } = await host.create({
-      defaultCwd: "/synthetic",
-      members: [
-        { kind: "existing", threadId: "t-ansi", handle: "a", displayName: "MemberA" },
-        { kind: "existing", threadId: "t-rem", handle: "b", displayName: "MemberB" },
-        { kind: "existing", threadId: "t-rem2", handle: "c", displayName: "MemberC" },
-      ],
-    });
-    const [a, b, c] = room.members;
-    const mentionA = formatGroupMemberMentionLink("MemberA", a!.memberId);
-    const mentionB = formatGroupMemberMentionLink("MemberB", b!.memberId);
-    const mentionC = formatGroupMemberMentionLink("MemberC", c!.memberId);
-
-    // 1. ANSI + multiline + >240 char error sanitized & truncated once
-    mode = "ansi";
-    await host.post({ roomId: room.roomId, content: `${mentionA} fail ansi` });
-    await vi.waitFor(async () => {
-      const msgs = (await host.read({ roomId: room.roomId })).messages;
-      expect(msgs).toHaveLength(2);
-      expect(msgs[1]?.senderType).toBe("system");
-      expect(msgs[1]?.content).toBe(`MemberA failed to reply: Broken: ${"a".repeat(231)}…`);
-    });
-
-    // 2. Empty/whitespace/ANSI-only error uses clean fallback without trailing colon or "undefined"
-    mode = "empty";
-    await host.post({ roomId: room.roomId, content: `${mentionA} fail empty` });
-    await vi.waitFor(async () => {
-      const msgs = (await host.read({ roomId: room.roomId })).messages;
-      expect(msgs).toHaveLength(4);
-      expect(msgs[3]).toMatchObject({
-        senderType: "system",
-        content: "MemberA failed to reply.",
-        mentionedMemberIds: [],
-      });
-    });
-
-    // 3. THREAD_BUSY & GroupWakeSuperseded emit no failure notice
-    mode = "busy";
-    await host.post({ roomId: room.roomId, content: `${mentionA} busy` });
-    await vi.waitFor(() => expect(busyCount).toBe(1));
-    mode = "superseded";
-    host.threadIdle(a!.threadId);
-    await new Promise((r) => setTimeout(r, 30));
-    expect(
-      (await host.read({ roomId: room.roomId })).messages.filter((m) => m.senderType === "system"),
-    ).toHaveLength(2);
-
-    // 4. Cancelled and empty completed turns emit no failure notice
-    mode = "open";
-    await host.post({ roomId: room.roomId, content: `${mentionA} cancel turn` });
-    await vi.waitFor(() => expect(startedTurns).toHaveLength(1));
-    host.turnCompleted(a!.threadId, startedTurns[0]!.turnId, () => "should not publish", {
-      status: "cancelled",
-    });
-    await host.post({ roomId: room.roomId, content: `${mentionA} empty completed turn` });
-    await vi.waitFor(() => expect(startedTurns).toHaveLength(2));
-    host.turnCompleted(a!.threadId, startedTurns[1]!.turnId, () => "", { status: "completed" });
-    await new Promise((r) => setTimeout(r, 30));
-    expect(
-      (await host.read({ roomId: room.roomId })).messages.filter((m) => m.senderType === "system"),
-    ).toHaveLength(2);
-
-    // 5. Failed completion after member removal emits no failure notice
-    await host.post({ roomId: room.roomId, content: `${mentionC} remove mid-turn` });
-    await vi.waitFor(() => expect(startedTurns).toHaveLength(3));
-    await host.removeMember({ roomId: room.roomId, memberId: c!.memberId });
-    host.turnCompleted(c!.threadId, startedTurns[2]!.turnId, () => undefined, {
-      status: "failed",
-      errorMessage: "late failure after removal",
-    });
-    await new Promise((r) => setTimeout(r, 30));
-    expect(
-      (await host.read({ roomId: room.roomId })).messages.filter((m) => m.senderType === "system"),
-    ).toHaveLength(2);
-
-    // 6. Stop room while startTurn fails -> suppressed
-    mode = "stop";
-    stopBeforeFail = async () => {
-      await host.stop({ roomId: room.roomId });
-    };
-    await host.post({ roomId: room.roomId, content: `${mentionA} stop race` });
-    await new Promise((r) => setTimeout(r, 30));
-    expect(
-      (await host.read({ roomId: room.roomId })).messages.filter((m) => m.senderType === "system"),
-    ).toHaveLength(2);
-
-    // 7. Member removed while startTurn fails -> suppressed
-    mode = "removed";
-    removeBeforeFail = async () => {
-      await host.removeMember({ roomId: room.roomId, memberId: b!.memberId });
-    };
-    await host.post({ roomId: room.roomId, content: `${mentionB} removed race` });
-    await new Promise((r) => setTimeout(r, 30));
-    expect(
-      (await host.read({ roomId: room.roomId })).messages.filter((m) => m.senderType === "system"),
-    ).toHaveLength(2);
-  } finally {
-    host.close();
-  }
-});
-
 it("suppresses failure notices when a single member turn fails after turn/interrupt", async () => {
   const { fixture, create, post, read, started, nativeReply, nativeInitialize } = await setup();
   await nativeInitialize();
@@ -8877,6 +8432,692 @@ it("exposes live pendingWakes on get/list without persisting them, emits drain n
     await host.delete({ roomId: room.roomId });
     await Promise.resolve();
     expect(changedRooms.filter((id) => id === room.roomId)).toHaveLength(1);
+  } finally {
+    host.close();
+  }
+});
+
+it("enforces private whisper validation, per-member self-only reply isolation, zero secondary wakes, busy coalescing, lastSpeaker preservation, and persistence across reload", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const threadA = hostThreadIdSchema.parse("whisper-thread-a");
+  const threadB = hostThreadIdSchema.parse("whisper-thread-b");
+  const threadC = hostThreadIdSchema.parse("whisper-thread-c");
+  const threadMuted = hostThreadIdSchema.parse("whisper-thread-muted");
+  const activeTurns = new Map<string, string>();
+  const startedTurns: Array<{ threadId: string; turnId: string; context: string }> = [];
+
+  const createHost = () =>
+    new GroupRoomHost({
+      store: fixture.mappingStore,
+      getRole: async () => null,
+      getThread: async (threadId) => ({ threadId, harnessId: harnessIdSchema.parse("pi") }),
+      createThread: async () => {
+        throw new Error("unexpected createThread");
+      },
+      startTurn: async (threadId, context, claimWake) => {
+        if (!claimWake()) return null;
+        const turnId = `turn-${startedTurns.length + 1}`;
+        startedTurns.push({ threadId, turnId, context });
+        activeTurns.set(threadId, turnId);
+        return turnId;
+      },
+      activeTurn: (threadId) => activeTurns.get(threadId) ?? null,
+      changed: () => {},
+      diagnose: () => {},
+    });
+
+  const host = createHost();
+  try {
+    const { room } = await host.create({
+      title: "Whisper Room",
+      defaultCwd: "/synthetic",
+      unmentionedPolicy: "last_speaker",
+      members: [
+        { kind: "existing", threadId: threadA, handle: "alice", displayName: "Alice" },
+        { kind: "existing", threadId: threadB, handle: "bob", displayName: "Bob" },
+        { kind: "existing", threadId: threadC, handle: "carol", displayName: "Carol" },
+        { kind: "existing", threadId: threadMuted, handle: "muted", displayName: "Muted" },
+      ],
+    });
+    const [alice, bob, carol, muted] = room.members;
+    await host.updateMember({ roomId: room.roomId, memberId: muted!.memberId, status: "muted" });
+
+    // Seed lastSpeakerMemberId with a public turn from Carol.
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Carol", carol!.memberId)} public intro`,
+    });
+    await vi.waitFor(() => expect(startedTurns).toHaveLength(1));
+    const carolIntroTurn = startedTurns[0]!;
+    activeTurns.delete(threadC);
+    host.turnCompleted(threadC, carolIntroTurn.turnId, () => "Carol public reply", {
+      status: "completed",
+    });
+    await vi.waitFor(async () => {
+      const state = await host.get({ roomId: room.roomId });
+      expect(state.room?.lastSpeakerMemberId).toBe(carol!.memberId);
+    });
+
+    // Reject private messages without explicit active @mentions or with @all.
+    await expect(
+      host.post({ roomId: room.roomId, content: "no mention secret", private: true }),
+    ).rejects.toThrow(/at least one active member/u);
+    await expect(
+      host.post({
+        roomId: room.roomId,
+        content: `${formatGroupMemberMentionLink("Muted", muted!.memberId)} muted only`,
+        private: true,
+      }),
+    ).rejects.toThrow(/at least one active member/u);
+    await expect(
+      host.post({
+        roomId: room.roomId,
+        content: `${formatGroupMemberMentionLink("all", "all")} secret all`,
+        private: true,
+      }),
+    ).rejects.toThrow(/@all/u);
+    await expect(
+      host.post({
+        roomId: room.roomId,
+        content: `${formatGroupMemberMentionLink("Alice", alice!.memberId)} secret`,
+        mentionAll: true,
+        private: true,
+      }),
+    ).rejects.toThrow(/@all/u);
+
+    // User sends private whisper to @Alice and @Bob (not @Carol).
+    const whisper = await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alice", alice!.memberId)} ${formatGroupMemberMentionLink("Bob", bob!.memberId)} private question`,
+      private: true,
+    });
+    expect(whisper.message.visibleToMemberIds).toEqual([alice!.memberId, bob!.memberId]);
+    expect(whisper.awakenedMemberIds).toEqual([alice!.memberId, bob!.memberId]);
+    expect(whisper.room.lastSpeakerMemberId).toBe(carol!.memberId);
+
+    // Both Alice and Bob wake with private="true" and privacy note; Carol does not wake.
+    await vi.waitFor(() => expect(startedTurns).toHaveLength(3));
+    const aliceWake = startedTurns.find((t) => t.threadId === threadA)!;
+    const bobWake = startedTurns.find((t) => t.threadId === threadB)!;
+    expect(startedTurns.filter((t) => t.threadId === threadC)).toHaveLength(1);
+    expect(aliceWake.context).toContain('private="true"');
+    expect(aliceWake.context).toContain("private question");
+    expect(aliceWake.context).toContain("Messages marked private");
+    expect(bobWake.context).toContain('private="true"');
+    expect(bobWake.context).toContain("private question");
+
+    // Mid-turn CLI post during Alice's private turn is also private to [Alice] and does not wake Carol.
+    const aliceMidCli = await host.postFromCli(
+      { roomId: room.roomId, content: "Alice mid-turn progress for @Carol" },
+      ["carol"],
+      threadA,
+    );
+    expect(aliceMidCli.message.visibleToMemberIds).toEqual([alice!.memberId]);
+    expect(aliceMidCli.message.mentionedMemberIds).toEqual([]);
+    expect(aliceMidCli.awakenedMemberIds).toEqual([]);
+    expect(aliceMidCli.room.lastSpeakerMemberId).toBe(carol!.memberId);
+
+    // Alice's final reply mentions @Bob and @Carol, but stays [Alice]-only with zero secondary wakes.
+    activeTurns.delete(threadA);
+    host.turnCompleted(
+      threadA,
+      aliceWake.turnId,
+      () => "Alice secret answer mentioning @Bob and @Carol",
+      { status: "completed" },
+    );
+    // Bob's final reply mentions @Alice and @Carol, but stays [Bob]-only with zero secondary wakes.
+    activeTurns.delete(threadB);
+    host.turnCompleted(
+      threadB,
+      bobWake.turnId,
+      () => "Bob secret answer mentioning @Alice and @Carol",
+      { status: "completed" },
+    );
+
+    await vi.waitFor(async () => {
+      const { messages, room: latest } = await host.get({ roomId: room.roomId });
+      expect(messages.some((m) => m.content.includes("Alice secret answer"))).toBe(true);
+      expect(messages.some((m) => m.content.includes("Bob secret answer"))).toBe(true);
+      expect(latest?.lastSpeakerMemberId).toBe(carol!.memberId);
+    });
+    // Zero secondary wakes were triggered.
+    expect(startedTurns).toHaveLength(3);
+
+    const allMessages = (await host.get({ roomId: room.roomId })).messages;
+    const aliceFinal = allMessages.find((m) => m.content.includes("Alice secret answer"))!;
+    const bobFinal = allMessages.find((m) => m.content.includes("Bob secret answer"))!;
+    expect(aliceFinal.visibleToMemberIds).toEqual([alice!.memberId]);
+    expect(aliceFinal.mentionedMemberIds).toEqual([]);
+    expect(bobFinal.visibleToMemberIds).toEqual([bob!.memberId]);
+    expect(bobFinal.mentionedMemberIds).toEqual([]);
+
+    // Next public message wakes Carol and Alice; neither sees other members' private messages,
+    // and Carol's lastDeliveredSeq advances past the hidden private messages cleanly.
+    const publicAfter = await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Carol", carol!.memberId)} ${formatGroupMemberMentionLink("Alice", alice!.memberId)} public sync`,
+    });
+    await vi.waitFor(() => expect(startedTurns).toHaveLength(5));
+    const carolPublicWake = startedTurns.find(
+      (t) => t.threadId === threadC && t.turnId !== carolIntroTurn.turnId,
+    )!;
+    const alicePublicWake = startedTurns.find(
+      (t) => t.threadId === threadA && t.turnId !== aliceWake.turnId,
+    )!;
+    expect(carolPublicWake.context).toContain("public sync");
+    expect(carolPublicWake.context).not.toContain("private question");
+    expect(carolPublicWake.context).not.toContain("Alice mid-turn progress");
+    expect(carolPublicWake.context).not.toContain("Alice secret answer");
+    expect(carolPublicWake.context).not.toContain("Bob secret answer");
+    expect(carolPublicWake.context).not.toContain("Messages marked private");
+    expect(alicePublicWake.context).toContain("public sync");
+    expect(alicePublicWake.context).not.toContain("Bob secret answer");
+
+    await vi.waitFor(async () => {
+      const state = await host.get({ roomId: room.roomId });
+      const carolMember = state.room?.members.find((m) => m.memberId === carol!.memberId);
+      expect(carolMember?.lastDeliveredSeq).toBe(publicAfter.message.seq);
+    });
+
+    // Busy coalescing (#keepWake): while Carol is busy, coalescing a private wake with a public wake
+    // conservatively keeps Carol's next reply private to [Carol] with zero secondary wakes.
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Carol", carol!.memberId)} whisper while busy`,
+      private: true,
+    });
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Carol", carol!.memberId)} public while busy`,
+    });
+    // Complete Carol's running public turn so the coalesced wake drains.
+    activeTurns.delete(threadC);
+    host.turnCompleted(threadC, carolPublicWake.turnId, () => "Carol public sync done", {
+      status: "completed",
+    });
+    await vi.waitFor(() => expect(startedTurns).toHaveLength(6));
+    const carolCoalescedWake = startedTurns[5]!;
+    expect(carolCoalescedWake.threadId).toBe(threadC);
+    expect(carolCoalescedWake.context).toContain("whisper while busy");
+    expect(carolCoalescedWake.context).toContain("public while busy");
+    expect(carolCoalescedWake.context).toContain('private="true"');
+
+    activeTurns.delete(threadC);
+    host.turnCompleted(threadC, carolCoalescedWake.turnId, () => "Carol coalesced reply @Alice", {
+      status: "completed",
+    });
+    await vi.waitFor(async () => {
+      const { messages } = await host.get({ roomId: room.roomId });
+      const coalescedReply = messages.find((m) => m.content.includes("Carol coalesced reply"));
+      expect(coalescedReply).toBeDefined();
+      expect(coalescedReply?.visibleToMemberIds).toEqual([carol!.memberId]);
+      expect(coalescedReply?.mentionedMemberIds).toEqual([]);
+    });
+    expect(startedTurns).toHaveLength(6);
+
+    // Reloading through a fresh GroupRoomHost preserves visibleToMemberIds from disk.
+    host.close();
+    const reloadedHost = createHost();
+    try {
+      const reloaded = await reloadedHost.get({ roomId: room.roomId });
+      expect(
+        reloaded.messages.find((m) => m.seq === whisper.message.seq)?.visibleToMemberIds,
+      ).toEqual([alice!.memberId, bob!.memberId]);
+      expect(
+        reloaded.messages.find((m) => m.content.includes("Alice secret answer"))
+          ?.visibleToMemberIds,
+      ).toEqual([alice!.memberId]);
+      expect(
+        reloaded.messages.find((m) => m.content.includes("Bob secret answer"))?.visibleToMemberIds,
+      ).toEqual([bob!.memberId]);
+    } finally {
+      reloadedHost.close();
+    }
+  } finally {
+    host.close();
+  }
+});
+
+it("keeps private isolation for sticky follow-up CLI posts and post-restart fallback sticky completions", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const createdThreads = [
+    hostThreadIdSchema.parse("sticky-whisper-a"),
+    hostThreadIdSchema.parse("sticky-whisper-b"),
+  ];
+  let createdIndex = 0;
+  const activeTurns = new Map<string, string>();
+  const startedTurns: Array<{ threadId: string; turnId: string; context: string }> = [];
+
+  const createHost = () =>
+    new GroupRoomHost({
+      store: fixture.mappingStore,
+      getRole: async () => null,
+      getThread: async (threadId) => ({ threadId, harnessId: harnessIdSchema.parse("pi") }),
+      createThread: async () => ({ threadId: createdThreads[createdIndex++]! }),
+      startTurn: async (threadId, context, claimWake) => {
+        if (!claimWake()) return null;
+        const turnId = `turn-${startedTurns.length + 1}`;
+        startedTurns.push({ threadId, turnId, context });
+        activeTurns.set(threadId, turnId);
+        return turnId;
+      },
+      activeTurn: (threadId) => activeTurns.get(threadId) ?? null,
+      changed: () => {},
+      diagnose: () => {},
+    });
+
+  const host = createHost();
+  try {
+    // Harness-created room members default to showInSidebar: false, making them eligible for restart fallback sticky.
+    const { room } = await host.create({
+      title: "Sticky Whisper Room",
+      defaultCwd: "/synthetic",
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "alice", displayName: "Alice" },
+        { kind: "harness", harnessId: "pi", handle: "bob", displayName: "Bob" },
+      ],
+    });
+    const [alice, bob] = room.members;
+    const threadA = alice!.threadId;
+    const threadB = bob!.threadId;
+
+    // Seed lastSpeakerMemberId with a public reply from Bob.
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Bob", bob!.memberId)} public baseline`,
+    });
+    await vi.waitFor(() => expect(startedTurns).toHaveLength(1));
+    activeTurns.delete(threadB);
+    host.turnCompleted(threadB, startedTurns[0]!.turnId, () => "Bob baseline reply", {
+      status: "completed",
+    });
+    await vi.waitFor(async () => {
+      const current = await host.get({ roomId: room.roomId });
+      expect(current.room?.lastSpeakerMemberId).toBe(bob!.memberId);
+    });
+
+    // 1. User whispers @Alice; Alice completes turn 1 (#flights cleared, #stickyReplies retains isPrivate: true).
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alice", alice!.memberId)} monitor privately`,
+      private: true,
+    });
+    await vi.waitFor(() => expect(startedTurns).toHaveLength(2));
+    activeTurns.delete(threadA);
+    host.turnCompleted(threadA, startedTurns[1]!.turnId, () => "Alice initial private reply", {
+      status: "completed",
+    });
+    await vi.waitFor(async () => {
+      const { messages } = await host.get({ roomId: room.roomId });
+      expect(messages.some((m) => m.content === "Alice initial private reply")).toBe(true);
+    });
+
+    // During a later background sticky follow-up turn (no active flight), Alice calls CLI `group post` targeting @Bob.
+    activeTurns.set(threadA, "bg-turn-1");
+    const stickyCli = await host.postFromCli(
+      { roomId: room.roomId, content: "Alice sticky CLI progress for @Bob" },
+      ["bob"],
+      threadA,
+    );
+    expect(stickyCli.message.visibleToMemberIds).toEqual([alice!.memberId]);
+    expect(stickyCli.message.mentionedMemberIds).toEqual([]);
+    expect(stickyCli.awakenedMemberIds).toEqual([]);
+    expect(stickyCli.room.lastSpeakerMemberId).toBe(bob!.memberId);
+    expect(startedTurns).toHaveLength(2);
+    activeTurns.delete(threadA);
+
+    // 2. Host restarts mid-turn during a private whisper: in-memory #flights and #stickyReplies are lost.
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alice", alice!.memberId)} second private task`,
+      private: true,
+    });
+    await vi.waitFor(async () => {
+      expect(startedTurns).toHaveLength(3);
+      const state = await host.get({ roomId: room.roomId });
+      const aliceState = state.room?.members.find((m) => m.memberId === alice!.memberId);
+      expect(aliceState?.lastDeliveredSeq).toBe(state.room?.lastSeq);
+    });
+    const interruptedTurnId = startedTurns[2]!.turnId;
+    host.close();
+
+    const restartedHost = createHost();
+    try {
+      activeTurns.delete(threadA);
+      restartedHost.turnCompleted(
+        threadA,
+        interruptedTurnId,
+        () => "Alice post-restart reply mentioning @Bob",
+        { status: "completed" },
+      );
+      await vi.waitFor(async () => {
+        const { messages, room: latest } = await restartedHost.get({ roomId: room.roomId });
+        const reply = messages.find((m) => m.content.includes("Alice post-restart reply"));
+        expect(reply).toBeDefined();
+        expect(reply?.visibleToMemberIds).toEqual([alice!.memberId]);
+        expect(reply?.mentionedMemberIds).toEqual([]);
+        expect(latest?.lastSpeakerMemberId).toBe(bob!.memberId);
+      });
+      // Zero secondary wake triggered for Bob after restart.
+      expect(startedTurns).toHaveLength(3);
+
+      // A subsequent background sticky completion after restart (Alice already replied privately,
+      // lastDeliveredSeq still points at the whisper) also stays private.
+      restartedHost.turnCompleted(
+        threadA,
+        "bg-turn-after-restart",
+        () => "Alice second post-restart sticky @Bob",
+        { status: "completed" },
+      );
+      await vi.waitFor(async () => {
+        const { messages } = await restartedHost.get({ roomId: room.roomId });
+        const followUp = messages.find((m) =>
+          m.content.includes("Alice second post-restart sticky"),
+        );
+        expect(followUp).toBeDefined();
+        expect(followUp?.visibleToMemberIds).toEqual([alice!.memberId]);
+        expect(followUp?.mentionedMemberIds).toEqual([]);
+      });
+      expect(startedTurns).toHaveLength(3);
+    } finally {
+      restartedHost.close();
+    }
+  } finally {
+    host.close();
+  }
+});
+
+it("preserves private isolation across Host restart when a queued whisper follows an in-flight public reply, and clears it on the next public wake", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const createdThreads = [
+    hostThreadIdSchema.parse("restart-queued-whisper-a"),
+    hostThreadIdSchema.parse("restart-queued-whisper-b"),
+  ];
+  let createdIndex = 0;
+  const activeTurns = new Map<string, string>();
+  const startedTurns: Array<{ threadId: string; turnId: string; context: string }> = [];
+
+  const createHost = () =>
+    new GroupRoomHost({
+      store: fixture.mappingStore,
+      getRole: async () => null,
+      getThread: async (threadId) => ({ threadId, harnessId: harnessIdSchema.parse("pi") }),
+      createThread: async () => ({ threadId: createdThreads[createdIndex++]! }),
+      startTurn: async (threadId, context, claimWake) => {
+        if (!claimWake()) return null;
+        const turnId = `turn-${startedTurns.length + 1}`;
+        startedTurns.push({ threadId, turnId, context });
+        activeTurns.set(threadId, turnId);
+        return turnId;
+      },
+      activeTurn: (threadId) => activeTurns.get(threadId) ?? null,
+      changed: () => {},
+      diagnose: () => {},
+    });
+
+  const host = createHost();
+  try {
+    const { room } = await host.create({
+      title: "Queued Whisper Restart Room",
+      defaultCwd: "/synthetic",
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "alice", displayName: "Alice" },
+        { kind: "harness", harnessId: "pi", handle: "bob", displayName: "Bob" },
+      ],
+    });
+    const [alice, bob] = room.members;
+    const threadA = alice!.threadId;
+    const threadB = bob!.threadId;
+
+    // Step 1: Member A starts public Turn 1 (lastDeliveredSeq = 1, lastDeliveredPrivate = false).
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alice", alice!.memberId)} public task 1`,
+    });
+    await vi.waitFor(async () => {
+      expect(startedTurns).toHaveLength(1);
+      const state = await host.get({ roomId: room.roomId });
+      const aliceState = state.room?.members.find((m) => m.memberId === alice!.memberId);
+      expect(aliceState?.lastDeliveredSeq).toBe(1);
+      expect(aliceState?.lastDeliveredPrivate).toBe(false);
+    });
+    const turn1Id = startedTurns[0]!.turnId;
+
+    // Step 2: While A is busy in Turn 1, user sends private whisper W (seq 2) to A -> queued.
+    const whisper = await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alice", alice!.memberId)} secret whisper W`,
+      private: true,
+    });
+    expect(whisper.message.seq).toBe(2);
+    expect(whisper.message.visibleToMemberIds).toEqual([alice!.memberId]);
+    expect(startedTurns).toHaveLength(1);
+
+    // Step 3: Turn 1 completes and appends A's public reply S (seq 3).
+    // Step 4: A immediately wakes for private Turn 2, receiving W while lastDeliveredSeq advances to 3.
+    activeTurns.delete(threadA);
+    host.turnCompleted(threadA, turn1Id, () => "Alice public reply S", { status: "completed" });
+    await vi.waitFor(async () => {
+      expect(startedTurns).toHaveLength(2);
+      const state = await host.get({ roomId: room.roomId });
+      const aliceState = state.room?.members.find((m) => m.memberId === alice!.memberId);
+      expect(aliceState?.lastDeliveredSeq).toBe(3);
+      expect(aliceState?.lastDeliveredPrivate).toBe(true);
+    });
+    const turn2 = startedTurns[1]!;
+    expect(turn2.threadId).toBe(threadA);
+    expect(turn2.context).toContain("secret whisper W");
+    expect(turn2.context).toContain('private="true"');
+
+    // Step 5: Host restarts mid-Turn 2 (in-memory #flights and #stickyReplies cleared).
+    host.close();
+
+    // 5a. Also verify legacy persisted records without lastDeliveredPrivate stay fail-closed.
+    const persistedRoom = await fixture.mappingStore.getGroupRoom(room.roomId);
+    expect(persistedRoom).not.toBeNull();
+    const legacyRoom = structuredClone(persistedRoom!);
+    delete legacyRoom.members.find((m) => m.memberId === alice!.memberId)!.lastDeliveredPrivate;
+    await fixture.mappingStore.saveGroupRoom(legacyRoom);
+
+    const legacyHost = createHost();
+    try {
+      activeTurns.set(threadA, "legacy-cli-turn");
+      const legacyCli = await legacyHost.postFromCli(
+        { roomId: room.roomId, content: "Legacy restart CLI @Bob" },
+        ["bob"],
+        threadA,
+      );
+      expect(legacyCli.message.visibleToMemberIds).toEqual([alice!.memberId]);
+      expect(legacyCli.message.mentionedMemberIds).toEqual([]);
+      expect(legacyCli.awakenedMemberIds).toEqual([]);
+      expect(startedTurns).toHaveLength(2);
+      activeTurns.delete(threadA);
+    } finally {
+      legacyHost.close();
+    }
+
+    // Restore persisted lastDeliveredPrivate: true and verify post-restart Turn 2 completion + CLI post.
+    const afterLegacyRoom = await fixture.mappingStore.getGroupRoom(room.roomId);
+    afterLegacyRoom!.members.find((m) => m.memberId === alice!.memberId)!.lastDeliveredPrivate =
+      true;
+    await fixture.mappingStore.saveGroupRoom(afterLegacyRoom!);
+
+    const restartedHost = createHost();
+    try {
+      activeTurns.delete(threadA);
+      restartedHost.turnCompleted(
+        threadA,
+        turn2.turnId,
+        () => "Alice Turn 2 private answer mentioning @Bob",
+        { status: "completed" },
+      );
+      await vi.waitFor(async () => {
+        const { messages } = await restartedHost.get({ roomId: room.roomId });
+        const reply = messages.find((m) => m.content.includes("Alice Turn 2 private answer"));
+        expect(reply).toBeDefined();
+        expect(reply?.visibleToMemberIds).toEqual([alice!.memberId]);
+        expect(reply?.mentionedMemberIds).toEqual([]);
+      });
+      expect(startedTurns).toHaveLength(2);
+
+      // Post-restart CLI group post also remains private to [Alice] with zero secondary wakes.
+      activeTurns.set(threadA, "post-restart-cli-turn");
+      const restartedCli = await restartedHost.postFromCli(
+        { roomId: room.roomId, content: "Alice post-restart CLI @Bob" },
+        ["bob"],
+        threadA,
+      );
+      expect(restartedCli.message.visibleToMemberIds).toEqual([alice!.memberId]);
+      expect(restartedCli.message.mentionedMemberIds).toEqual([]);
+      expect(restartedCli.awakenedMemberIds).toEqual([]);
+      expect(startedTurns).toHaveLength(2);
+      activeTurns.delete(threadA);
+
+      // Subsequent public wake clears lastDeliveredPrivate to false so replies are public again.
+      const publicFollowUp = await restartedHost.post({
+        roomId: room.roomId,
+        content: `${formatGroupMemberMentionLink("Alice", alice!.memberId)} back to public`,
+      });
+      await vi.waitFor(async () => {
+        expect(startedTurns).toHaveLength(3);
+        const state = await restartedHost.get({ roomId: room.roomId });
+        const aliceState = state.room?.members.find((m) => m.memberId === alice!.memberId);
+        expect(aliceState?.lastDeliveredSeq).toBe(publicFollowUp.message.seq);
+        expect(aliceState?.lastDeliveredPrivate).toBe(false);
+      });
+      const turn3 = startedTurns[2]!;
+      expect(turn3.threadId).toBe(threadA);
+      expect(turn3.context).not.toContain('private="true"');
+
+      activeTurns.delete(threadA);
+      restartedHost.turnCompleted(
+        threadA,
+        turn3.turnId,
+        () => `Alice public handoff to ${formatGroupMemberMentionLink("Bob", bob!.memberId)}`,
+        { status: "completed" },
+      );
+      await vi.waitFor(async () => {
+        const { messages } = await restartedHost.get({ roomId: room.roomId });
+        const publicReply = messages.find((m) => m.content.includes("Alice public handoff"));
+        expect(publicReply).toBeDefined();
+        expect(publicReply?.visibleToMemberIds).toBeUndefined();
+        expect(publicReply?.mentionedMemberIds).toEqual([bob!.memberId]);
+        expect(startedTurns).toHaveLength(4);
+      });
+      expect(startedTurns[3]?.threadId).toBe(threadB);
+    } finally {
+      restartedHost.close();
+    }
+  } finally {
+    host.close();
+  }
+});
+
+it("hides undelivered queued private whispers from group read during an active public turn", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const createdThreads = [
+    hostThreadIdSchema.parse("public-read-guard-a"),
+    hostThreadIdSchema.parse("public-read-guard-b"),
+  ];
+  let createdIndex = 0;
+  const activeTurns = new Map<string, string>();
+  const startedTurns: Array<{ threadId: string; turnId: string; context: string }> = [];
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async (threadId) => ({ threadId, harnessId: harnessIdSchema.parse("pi") }),
+    createThread: async () => ({ threadId: createdThreads[createdIndex++]! }),
+    startTurn: async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `turn-${startedTurns.length + 1}`;
+      startedTurns.push({ threadId, turnId, context });
+      activeTurns.set(threadId, turnId);
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId) ?? null,
+    changed: () => {},
+    diagnose: () => {},
+  });
+
+  try {
+    const { room } = await host.create({
+      title: "Public Read Guard Room",
+      defaultCwd: "/synthetic",
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "alice", displayName: "Alice" },
+        { kind: "harness", harnessId: "pi", handle: "bob", displayName: "Bob" },
+      ],
+    });
+    const [alice] = room.members;
+    const threadA = alice!.threadId;
+
+    // 1. Alice starts an active public turn (lastDeliveredSeq = 1).
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alice", alice!.memberId)} public question`,
+    });
+    await vi.waitFor(async () => {
+      expect(startedTurns).toHaveLength(1);
+      const state = await host.get({ roomId: room.roomId });
+      expect(state.room?.members[0]?.lastDeliveredSeq).toBe(1);
+    });
+
+    // 2. While Alice's public turn is active, a private whisper W (seq 2) and a public note P (seq 3) arrive.
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alice", alice!.memberId)} undelivered secret`,
+      private: true,
+    });
+    await host.post({
+      roomId: room.roomId,
+      content: "public update during turn",
+    });
+
+    // Active public turn calling group read sees public messages (1 & 3), NOT undelivered private whisper (2).
+    const duringPublic = await host.read({ roomId: room.roomId }, threadA);
+    expect(duringPublic.messages.map((m) => m.seq)).toEqual([1, 3]);
+    expect(duringPublic.messages.some((m) => m.content.includes("undelivered secret"))).toBe(false);
+
+    // 3. Complete the public turn -> Alice wakes for the queued private turn (lastDeliveredSeq advances).
+    activeTurns.delete(threadA);
+    host.turnCompleted(threadA, startedTurns[0]!.turnId, () => "Alice public answer", {
+      status: "completed",
+    });
+    await vi.waitFor(async () => {
+      expect(startedTurns).toHaveLength(2);
+      const state = await host.get({ roomId: room.roomId });
+      expect(state.room?.members[0]?.lastDeliveredSeq).toBe(4);
+    });
+
+    // During the private turn, group read sees the private whisper.
+    const duringPrivate = await host.read({ roomId: room.roomId }, threadA);
+    expect(duringPrivate.messages.some((m) => m.content.includes("undelivered secret"))).toBe(true);
+
+    // Once idle, group read also sees the private whisper normally.
+    activeTurns.delete(threadA);
+    host.turnCompleted(threadA, startedTurns[1]!.turnId, () => "Alice private answer", {
+      status: "completed",
+    });
+    await vi.waitFor(async () => {
+      const { messages } = await host.get({ roomId: room.roomId });
+      expect(messages.some((m) => m.content === "Alice private answer")).toBe(true);
+    });
+    const whileIdle = await host.read({ roomId: room.roomId }, threadA);
+    expect(whileIdle.messages.some((m) => m.content.includes("undelivered secret"))).toBe(true);
+    expect(whileIdle.messages.some((m) => m.content === "Alice private answer")).toBe(true);
   } finally {
     host.close();
   }

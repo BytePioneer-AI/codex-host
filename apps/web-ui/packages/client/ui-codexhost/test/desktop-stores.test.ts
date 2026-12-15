@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { harnessIconSources } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  harnessIconSources,
+  harnessIconSourcesVersion,
+  subscribeHarnessIconSources,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import { createDesktopStores } from "../src/client/desktop-surfaces/stores.ts";
 import { resolveHarnessDefaultModelLabel } from "../src/client/groups/GroupEditorModal.tsx";
 import type {
   DesktopHarnessCatalogListener,
+  DesktopHarnessIcon,
   DesktopHarnessOption,
   DesktopSurfacesAdapter,
 } from "../src/client/desktop-surfaces/types.ts";
@@ -57,6 +62,13 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
       const listener = [...listeners][0]!;
 
       const firstRequest = Promise.withResolvers<readonly DesktopHarnessOption[]>();
+      const claudeIconStyle = {
+        vector: {
+          viewBox: "-0.6 -0.6 25.2 25.2",
+          color: "#d97757",
+          paths: [{ d: "M1 1h10v10H1z" }],
+        },
+      };
       listener.onRequest(firstRequest.promise);
       listener.onProgress(firstRequest.promise, [
         { id: "codex", name: "Codex", installed: true },
@@ -65,6 +77,7 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
           name: "Claude Code",
           installed: true,
           iconDataUrl: "data:image/png;base64,AAA",
+          iconStyle: claudeIconStyle,
           models: [{ id: "claude-opus", label: "Claude Opus" }],
         },
       ]);
@@ -78,6 +91,7 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
       expect(harnessIconSources("claude-code")).toEqual({
         src: "data:image/png;base64,AAA",
         presentationUrl: "",
+        presentation: claudeIconStyle,
       });
 
       // Reset clears options and Harness icons immediately (e.g. Host disconnect).
@@ -300,6 +314,107 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
     } finally {
       release();
       stores.dispose();
+    }
+  });
+
+  it("prefers a later plugin icon over a retained catalog icon and keeps catalog-only icons readable", async () => {
+    vi.stubGlobal("__DESKTOP_CODEX_ICON_DATA_URL__", "");
+    vi.stubGlobal("__DESKTOP_BUILTIN_ROLE_AVATARS__", {});
+
+    const { adapter, listeners } = makeAdapter();
+    let currentIcons: DesktopHarnessIcon[] = [];
+    const iconListeners = new Set<() => void>();
+    adapter.getHarnessIcons = () => currentIcons;
+    adapter.subscribeHarnessIcons = (listener) => {
+      iconListeners.add(listener);
+      return () => iconListeners.delete(listener);
+    };
+    const stores = createDesktopStores(adapter, { enablePolling: false });
+    try {
+      const release = stores.retainHarnessCatalog();
+      [...listeners][0]!.onRequest(
+        Promise.resolve([
+          { id: "harness-a", name: "A", installed: true, iconDataUrl: "data:image/png;base64,A" },
+          { id: "harness-c", name: "C", installed: true, iconDataUrl: "data:image/png;base64,C" },
+        ] as readonly DesktopHarnessOption[]),
+      );
+      await vi.waitFor(() => {
+        expect(harnessIconSources("harness-a").src).toBe("data:image/png;base64,A");
+      });
+      release();
+      expect(listeners.size).toBe(0);
+
+      currentIcons = [{ id: "harness-a", iconDataUrl: "data:image/png;base64,B" }];
+      for (const listener of iconListeners) listener();
+
+      expect(harnessIconSources("harness-a").src).toBe("data:image/png;base64,B");
+      expect(harnessIconSources("harness-c").src).toBe("data:image/png;base64,C");
+    } finally {
+      stores.dispose();
+    }
+  });
+
+  it("publishes plugin Harness icons and vector presentation to sidebar stores without retaining the catalog", () => {
+    vi.stubGlobal("__DESKTOP_CODEX_ICON_DATA_URL__", "data:image/png;base64,CODEX");
+    vi.stubGlobal("__DESKTOP_BUILTIN_ROLE_AVATARS__", {});
+
+    const claudeStyle = {
+      vector: {
+        viewBox: "0 0 24 24",
+        color: "#d97757",
+        paths: [{ d: "M0 0h24v24H0z" }],
+      },
+    } as const;
+    let currentIcons: DesktopHarnessIcon[] = [
+      { id: "zcode", iconDataUrl: "data:image/svg+xml;base64,ZCODE" },
+    ];
+    const iconListeners = new Set<() => void>();
+    const { adapter, subscribeHarnessCatalog } = makeAdapter({
+      getHarnessIcons: () => currentIcons,
+      subscribeHarnessIcons: (listener) => {
+        iconListeners.add(listener);
+        return () => iconListeners.delete(listener);
+      },
+    });
+    const notifications: number[] = [];
+    const unsubscribeSources = subscribeHarnessIconSources(() => {
+      notifications.push(harnessIconSourcesVersion());
+    });
+    const stores = createDesktopStores(adapter, { enablePolling: false });
+    try {
+      expect(subscribeHarnessCatalog).not.toHaveBeenCalled();
+      expect(harnessIconSources("codex")).toEqual({
+        src: "data:image/png;base64,CODEX",
+        presentationUrl: "",
+      });
+      expect(harnessIconSources("zcode")).toEqual({
+        src: "data:image/svg+xml;base64,ZCODE",
+        presentationUrl: "",
+      });
+      expect(harnessIconSources("claude-code").src).toBe("/harness-icons/claude-code");
+
+      const beforeCount = notifications.length;
+      currentIcons = [
+        { id: "zcode", iconDataUrl: "data:image/svg+xml;base64,ZCODE" },
+        {
+          id: "claude-code",
+          iconDataUrl: "data:image/svg+xml;base64,CLAUDE",
+          iconStyle: claudeStyle,
+        },
+      ];
+      for (const listener of iconListeners) listener();
+
+      expect(notifications.length).toBeGreaterThan(beforeCount);
+      expect(harnessIconSources("claude-code")).toEqual({
+        src: "data:image/svg+xml;base64,CLAUDE",
+        presentationUrl: "",
+        presentation: claudeStyle,
+      });
+      expect(subscribeHarnessCatalog).not.toHaveBeenCalled();
+    } finally {
+      stores.dispose();
+      unsubscribeSources();
+      expect(iconListeners.size).toBe(0);
     }
   });
 });

@@ -67,6 +67,7 @@ import {
   applyPendingReplyPolicy,
   createLatestPolicyQueue,
   deriveGroupComposerReplyTarget,
+  isValidPrivateReplyTarget,
   reconcileMentionSpans,
   resolveReplyPolicySelectionId,
   serializeMentionDraft,
@@ -93,6 +94,7 @@ export interface GroupComposerSendPayload {
   readonly attachments?: readonly GroupAttachment[];
   readonly annotations?: readonly GroupDraftAnnotation[];
   readonly replyToSeq?: number;
+  readonly private?: boolean;
 }
 
 export interface GroupComposerProps {
@@ -273,6 +275,28 @@ function FileChipIcon({ size = 14 }: { readonly size?: number }): ReactNode {
   );
 }
 
+function PrivateLockIcon({ size = 13 }: { readonly size?: number }): ReactNode {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect
+        x="3.25"
+        y="7.25"
+        width="9.5"
+        height="6.5"
+        rx="1.75"
+        stroke="currentColor"
+        strokeWidth="1.4"
+      />
+      <path
+        d="M5.5 7.25V5.25a2.5 2.5 0 0 1 5 0v2"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
 export const GroupComposer = memo(function GroupComposer({
   room,
   workspacesSnapshot,
@@ -320,6 +344,7 @@ export const GroupComposer = memo(function GroupComposer({
   const effectiveReplyTarget = hasExternalDraftStore ? draftSnapshot.replyTarget : replyTarget;
   const [dragging, setDragging] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [privateMode, setPrivateMode] = useState(false);
   const [replyMenuOpen, setReplyMenuOpen] = useState(false);
   const [pendingPolicy, setPendingPolicy] = useState<PendingReplyPolicy | null>(null);
   const [mentionMatch, setMentionMatch] = useState<MentionMatch | null>(null);
@@ -337,6 +362,8 @@ export const GroupComposer = memo(function GroupComposer({
   activeRoomRef.current = room.roomId;
   const roomRef = useRef(room);
   roomRef.current = room;
+  const privateModeRef = useRef(privateMode);
+  privateModeRef.current = privateMode;
   const membersByRoomRef = useRef<Map<string, readonly GroupMember[]>>(new Map());
   membersByRoomRef.current.set(room.roomId, room.members);
   const replyTargetRef = useRef(effectiveReplyTarget);
@@ -403,6 +430,7 @@ export const GroupComposer = memo(function GroupComposer({
     if (textareaRef.current) textareaRef.current.style.height = "";
     textareaHeightDirtyRef.current = false;
     setDragging(false);
+    setPrivateMode(false);
     setMentionMatch(null);
     setReplyMenuOpen(false);
     policyQueueRef.current?.reset();
@@ -731,9 +759,13 @@ export const GroupComposer = memo(function GroupComposer({
         item.status === "ready" && item.uploaded !== undefined,
     )
     .map((item) => item.uploaded);
+  const privateSupported = room.remote === undefined;
+  const isPrivate = privateSupported && privateMode;
+  const privateTargetValid = !isPrivate || isValidPrivateReplyTarget(effectiveReply);
   const hasDraft = text.trim().length > 0 || attachments.length > 0 || annotations.length > 0;
   const canSend =
     !sending &&
+    privateTargetValid &&
     readyAttachments.length === attachments.length &&
     (text.trim().length > 0 || readyAttachments.length > 0 || annotations.length > 0);
   const showStopAll = onStopAll !== undefined && runningCount > 0 && !hasDraft && !sending;
@@ -776,6 +808,23 @@ export const GroupComposer = memo(function GroupComposer({
       )
         return;
       const bodyContent = serializeMentionDraft(currentDraft, targetMembers);
+      const targetRoom = roomRef.current;
+      const sendPrivate =
+        privateModeRef.current &&
+        targetRoom.roomId === targetRoomId &&
+        targetRoom.remote === undefined;
+      if (sendPrivate) {
+        const replyCheck = deriveGroupComposerReplyTarget({
+          room: targetRoom,
+          content: bodyContent,
+        });
+        if (!isValidPrivateReplyTarget(replyCheck)) {
+          if (mountedRef.current && activeRoomRef.current === targetRoomId) {
+            setLocalError(translateRef.current("composer.privateRequiresMention"));
+          }
+          return;
+        }
+      }
       const currentContent =
         currentAnnotations.length > 0
           ? composeAnnotatedMessage(
@@ -806,9 +855,11 @@ export const GroupComposer = memo(function GroupComposer({
           ...(currentReadyAttachments.length > 0 ? { attachments: currentReadyAttachments } : {}),
           ...(currentAnnotations.length > 0 ? { annotations: currentAnnotations } : {}),
           ...(currentReplyTarget ? { replyToSeq: currentReplyTarget.seq } : {}),
+          ...(sendPrivate ? { private: true } : {}),
         });
         store.finishSendSuccess(targetRoomId);
         if (mountedRef.current && activeRoomRef.current === targetRoomId) {
+          setPrivateMode(false);
           setMentionMatch(null);
           onClearReplyRef.current();
         }
@@ -1272,7 +1323,11 @@ export const GroupComposer = memo(function GroupComposer({
         {queueDock}
 
         <div
-          className={clsx(css.composerBox, dragging && css.composerBoxDragging)}
+          className={clsx(
+            css.composerBox,
+            dragging && css.composerBoxDragging,
+            isPrivate && css.composerBoxPrivate,
+          )}
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
@@ -1553,6 +1608,34 @@ export const GroupComposer = memo(function GroupComposer({
                     </button>
                   }
                 />
+
+                {privateSupported && (
+                  <Tooltip
+                    label={t(
+                      isPrivate ? "composer.privateTooltipActive" : "composer.privateTooltip",
+                    )}
+                    side="top"
+                  >
+                    <button
+                      type="button"
+                      className={clsx(
+                        css.privateToggleBtn,
+                        isPrivate && css.privateToggleBtnActive,
+                      )}
+                      aria-pressed={isPrivate}
+                      aria-label={t("composer.privateToggle")}
+                      data-group-composer-private={isPrivate ? "true" : "false"}
+                      disabled={sending}
+                      onClick={() => {
+                        setPrivateMode((prev) => !prev);
+                        setLocalError(null);
+                      }}
+                    >
+                      <PrivateLockIcon size={13} />
+                      <span>{t("composer.privateToggle")}</span>
+                    </button>
+                  </Tooltip>
+                )}
               </div>
             )}
 
@@ -1564,6 +1647,34 @@ export const GroupComposer = memo(function GroupComposer({
                   locked={sending}
                   t={resolvedVoiceT}
                 />
+
+                {privateSupported && (
+                  <Tooltip
+                    label={t(
+                      isPrivate ? "composer.privateTooltipActive" : "composer.privateTooltip",
+                    )}
+                    side="top"
+                  >
+                    <button
+                      type="button"
+                      className={clsx(
+                        css.privateToggleBtn,
+                        isPrivate && css.privateToggleBtnActive,
+                      )}
+                      aria-pressed={isPrivate}
+                      aria-label={t("composer.privateToggle")}
+                      data-group-composer-private={isPrivate ? "true" : "false"}
+                      disabled={sending}
+                      onClick={() => {
+                        setPrivateMode((prev) => !prev);
+                        setLocalError(null);
+                      }}
+                    >
+                      <PrivateLockIcon size={13} />
+                      <span>{t("composer.privateToggle")}</span>
+                    </button>
+                  </Tooltip>
+                )}
               </div>
             )}
 
@@ -1632,11 +1743,23 @@ export const GroupComposer = memo(function GroupComposer({
           </div>
         </div>
 
-        {composerError !== null && (
+        {composerError !== null ? (
           <div className={css.composerError} role="alert">
             <IconWarningOutlineRegular size={13} />
             <span>{composerError}</span>
           </div>
+        ) : (
+          isPrivate &&
+          !privateTargetValid && (
+            <div
+              className={css.composerPrivateHint}
+              role="status"
+              data-group-composer-private-hint=""
+            >
+              <PrivateLockIcon size={12} />
+              <span>{t("composer.privateRequiresMention")}</span>
+            </div>
+          )
         )}
       </div>
     </div>

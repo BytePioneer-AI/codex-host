@@ -12,6 +12,7 @@ import clsx from "clsx";
 import { writeClipboard } from "../clipboard.ts";
 import { CodeToolbar, type CodeToolbarLabels } from "../CodeToolbar.tsx";
 import { IconChevronDownOutlineRegular, IconChevronUpOutlineRegular } from "../icons/index.tsx";
+import { isSpatialDiagramCode, splitWideDiagramRuns } from "./diagram-layout.ts";
 import {
   StreamingHighlightSession,
   grammarLoadCount,
@@ -242,8 +243,9 @@ export function CodeBlock({
     [streaming, highlighting, streamedBody, displayCode, lang, loaded],
   );
   const [copied, setCopied] = useState(false);
-  const [localWrapped, setWrapped] = useState(true);
-  const wrapped = wrap ?? localWrapped;
+  const diagramLayout = useMemo(() => isSpatialDiagramCode(trimmed, lang), [trimmed, lang]);
+  const [wrapOverride, setWrapOverride] = useState<boolean | undefined>(undefined);
+  const wrapped = wrap ?? wrapOverride ?? !diagramLayout;
 
   const onCopy = useCallback(() => {
     if (copied) return;
@@ -261,6 +263,24 @@ export function CodeBlock({
     setExpanded((value) => !value);
   }, []);
 
+  const renderPlainText = useCallback(
+    (text: string): ReactNode => {
+      if (!diagramLayout || wrapped) return text;
+      const runs = splitWideDiagramRuns(text);
+      if (runs === undefined) return text;
+      return runs.map((run, index) =>
+        run.wide ? (
+          <span key={index} className={css.diagramWide}>
+            {run.text}
+          </span>
+        ) : (
+          <Fragment key={index}>{run.text}</Fragment>
+        ),
+      );
+    },
+    [diagramLayout, wrapped],
+  );
+
   // shiki's HTML output is a static span tree it generated from `code` (no
   // user HTML passes through), the sanctioned innerHTML consumption path per
   // shiki's own docs.
@@ -271,11 +291,11 @@ export function CodeBlock({
       <pre className={css.plain}>
         <code>
           {sourceLines === undefined
-            ? displayCode
+            ? renderPlainText(displayCode)
             : sourceLines.map((line, index) => (
                 <Fragment key={index}>
                   {index > 0 && "\n"}
-                  <span className="line">{line}</span>
+                  <span className="line">{renderPlainText(line)}</span>
                 </Fragment>
               ))}
         </code>
@@ -290,6 +310,7 @@ export function CodeBlock({
       className={clsx(
         css.block,
         "md-code-block",
+        diagramLayout && css.diagram,
         lineNumbers && css.numbered,
         toolbarLabels !== undefined && css.card,
         canFold && css.foldable,
@@ -321,7 +342,7 @@ export function CodeBlock({
               onWrap={
                 wrap === undefined
                   ? () => {
-                      setWrapped((value) => !value);
+                      setWrapOverride(!wrapped);
                     }
                   : undefined
               }

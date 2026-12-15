@@ -543,7 +543,7 @@ internal class SessionWebActivity : NativeActivity() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             if (failed || web !== view) return true
             val target = request.url.toString()
-            if (Origin.parse(target) == selected) return false
+            if (selected.allowsWebNavigation(target, request.isForMainFrame)) return false
             if (request.isForMainFrame && Origin.parse(target) != null) {
                 if (cover.isVisible) showError(R.string.web_session_error)
                 openInBrowser(target)

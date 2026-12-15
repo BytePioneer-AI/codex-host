@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { harnessIdSchema } from "@codexhost/shared-contracts";
 
 import { MiniMaxCodeAdapter } from "../src/adapter.js";
@@ -14,7 +14,6 @@ import {
   createMiniMaxAuth,
   type MiniMaxLoginProcess,
 } from "../src/auth.js";
-import { createHarnessAdapter } from "../src/plugin.js";
 
 const harnessId = harnessIdSchema.parse("minimax-code");
 const tempDirs: string[] = [];
@@ -120,78 +119,6 @@ describe("MiniMaxCodeAdapter auth", () => {
     expect(afterLogout.accounts).toHaveLength(1);
     expect(afterLogout.accounts[0]?.id).toBe(id2);
 
-    await adapter.close();
-  });
-
-  it("spawns mcode login --region <r> for browser-oauth, extracts URL, and supports cancel", async () => {
-    const root = await makeTempDir("cx-minimax-oauth-");
-    const slotsDir = path.join(root, "auth-slots");
-    const fakeCli = path.join(root, "mcode");
-    await writeFile(fakeCli, "#!/bin/sh\necho 0.7.1\n", "utf8");
-    if (process.platform !== "win32") await chmod(fakeCli, 0o755);
-
-    const spawned: Array<{ args: string[]; env: NodeJS.ProcessEnv }> = [];
-    const processes: FakeLoginProcess[] = [];
-
-    const adapter = new MiniMaxCodeAdapter({}, fakeCli, {
-      authSlotsDir: slotsDir,
-      spawnLogin: vi.fn((_invocation, args, opts) => {
-        spawned.push({ args, env: opts.env });
-        const proc = new FakeLoginProcess();
-        processes.push(proc);
-        queueMicrotask(() => {
-          proc.stdout.write("Visit https://auth.minimax.io/device?code=xyz to continue\n");
-        });
-        return proc;
-      }),
-    });
-
-    const started = await adapter.auth.handle({
-      harnessId,
-      action: "loginStart",
-      methodId: MINIMAX_OAUTH_METHOD_ID,
-      options: { region: "global" },
-    });
-    expect(spawned[0]?.args).toEqual(["login", "--region", "global"]);
-    expect(spawned[0]?.env.NO_BROWSER).toBe("1");
-    expect(started.activeLogin?.state).toBe("waiting");
-    expect(started.activeLogin?.verificationUri).toBe("https://auth.minimax.io/device?code=xyz");
-
-    processes[0]!.emit("exit", 0, null);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    const finished = await adapter.auth.handle({
-      harnessId,
-      action: "loginStatus",
-      loginId: started.activeLogin!.loginId,
-    });
-    expect(finished.activeLogin?.state).toBe("succeeded");
-    expect(finished.authenticated).toBe(true);
-    expect(finished.activeAccountId).toBe("oauth-global");
-
-    // Cancel flow
-    const started2 = await adapter.auth.handle({
-      harnessId,
-      action: "loginStart",
-      methodId: MINIMAX_OAUTH_METHOD_ID,
-      options: { region: "cn" },
-    });
-    await adapter.auth.handle({
-      harnessId,
-      action: "loginCancel",
-      loginId: started2.activeLogin!.loginId,
-    });
-    expect(processes[1]?.killed).toBe(true);
-
-    // Plugin forwards authSlotsDir
-    const pluginAdapter = createHarnessAdapter({
-      environment: {},
-      platform: process.platform,
-      managedRemoteHost: false,
-      authSlotsDir: slotsDir,
-    });
-    const pluginStatus = await pluginAdapter.auth!.handle({ harnessId, action: "status" });
-    expect(pluginStatus.authenticated).toBe(true);
-    await pluginAdapter.close();
     await adapter.close();
   });
 

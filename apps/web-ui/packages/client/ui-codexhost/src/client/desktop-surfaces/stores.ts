@@ -2,6 +2,7 @@
 import { createSnapshotStore, type SnapshotStore } from "@deepseek-ai/dsh-client-store";
 import type {
   AgentRole,
+  HarnessPluginDescriptor,
   RolesCatalogResult,
   RolesLikeResult,
   RolesListResult,
@@ -16,8 +17,8 @@ import {
 } from "@codexhost/shared-contracts/roles";
 import { isKnownHarnessDefaultModel } from "@codexhost/shared-contracts";
 import type { ModelCatalog, ModelProviderGroup } from "@deepseek-ai/dsh-api-remotes/client";
+import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type {
-  SessionId,
   SessionListState,
   SessionSummary,
 } from "@deepseek-ai/dsh-api-session-controller/client";
@@ -28,6 +29,7 @@ import type {
 } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import {
+  notifyHarnessIconSourcesChanged,
   publishRoleAvatars,
   setHarnessIconSourceResolver,
   setRoleAvatarUrlResolver,
@@ -38,6 +40,7 @@ import { GroupStore } from "../groups/store.ts";
 import { setRoleAvatarUploadEnabled } from "../roles/api.ts";
 import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
 import type {
+  DesktopHarnessIcon,
   DesktopHarnessOption,
   DesktopSurfacesAdapter,
   DesktopThreadSummary,
@@ -98,6 +101,7 @@ function buildSessionSnapshots(threads: readonly DesktopThreadSummary[]): {
       retainedBy: {},
       projectionValues: {
         threadTreeParent: thread.parentThreadId ?? null,
+        ...(thread.harnessId !== undefined ? { harnessId: thread.harnessId } : {}),
         ...(thread.failed ? { threadFailed: true } : {}),
       },
     } as unknown as SessionSummary;
@@ -245,13 +249,46 @@ export function createDesktopStores(
 
   setRoleAvatarUrlResolver((avatar) => resolveBuiltinRoleAvatarUrl(avatar));
 
-  const iconByHarness = new Map<string, string>();
-  if (codexDefaultIcon) iconByHarness.set("codex", codexDefaultIcon);
+  type StoredHarnessIcon = {
+    readonly iconDataUrl?: string | undefined;
+    readonly iconStyle?: HarnessPluginDescriptor["iconStyle"] | undefined;
+  };
+  const pluginIconsByHarness = new Map<string, StoredHarnessIcon>();
+  const catalogIconsByHarness = new Map<string, StoredHarnessIcon>();
+  const populateHarnessIconMap = (
+    target: Map<string, StoredHarnessIcon>,
+    items: readonly DesktopHarnessIcon[],
+  ): void => {
+    target.clear();
+    for (const item of items) {
+      if (item.iconDataUrl || item.iconStyle !== undefined) {
+        target.set(item.id, {
+          ...(item.iconDataUrl !== undefined ? { iconDataUrl: item.iconDataUrl } : {}),
+          ...(item.iconStyle !== undefined ? { iconStyle: item.iconStyle } : {}),
+        });
+      }
+    }
+  };
+  const syncPluginIcons = (): void => {
+    populateHarnessIconMap(pluginIconsByHarness, adapter.getHarnessIcons?.() ?? []);
+    notifyHarnessIconSourcesChanged();
+  };
+  populateHarnessIconMap(pluginIconsByHarness, adapter.getHarnessIcons?.() ?? []);
   setHarnessIconSourceResolver((harnessId) => {
-    const dataUrl = iconByHarness.get(harnessId);
-    if (!dataUrl) return undefined;
-    return { src: dataUrl, presentationUrl: "" };
+    const entry = pluginIconsByHarness.get(harnessId) ?? catalogIconsByHarness.get(harnessId);
+    if (entry !== undefined) {
+      return {
+        src: entry.iconDataUrl ?? "",
+        presentationUrl: "",
+        ...(entry.iconStyle !== undefined ? { presentation: entry.iconStyle } : {}),
+      };
+    }
+    if (harnessId === "codex" && codexDefaultIcon) {
+      return { src: codexDefaultIcon, presentationUrl: "" };
+    }
+    return undefined;
   });
+  const unsubscribeHarnessIcons = adapter.subscribeHarnessIcons?.(syncPluginIcons) ?? (() => {});
 
   const sessionsList = createSnapshotStore<SessionListState>(buildSessionSnapshots([]).list);
   const sessionStatus = createSnapshotStore<SessionStatusSnapshot>(
@@ -287,12 +324,26 @@ export function createDesktopStores(
     },
     openNativeThread: (threadId) => {
       const snap = groupStore.store.getSnapshot();
-      const activeRoom = snap.rooms.find((r) => r.roomId === snap.activeRoomId);
+      const origin = snap.rooms.find((r) => r.roomId === snap.returnToGroupRoomId);
       const returnTarget =
-        activeRoom !== undefined
-          ? { roomId: activeRoom.roomId, title: activeRoom.title, threadId }
+        origin !== undefined && snap.returnToGroupThreadId === threadId
+          ? { roomId: origin.roomId, title: origin.title, threadId }
           : undefined;
-      void adapter.openNativeThread(threadId, returnTarget);
+      void adapter.openNativeThread(threadId, returnTarget).catch((error: unknown) => {
+        if (error instanceof Error && error.name === "AbortError") return;
+        const state = groupStore.store.getSnapshot();
+        if (
+          state.returnToGroupThreadId === threadId &&
+          state.returnToGroupRoomId === returnTarget?.roomId
+        ) {
+          groupStore.clearReturnToGroup();
+        }
+        console.warn("Could not open the Group Chat Thread in Codex Desktop", {
+          threadId,
+          roomId: returnTarget?.roomId,
+          error,
+        });
+      });
     },
     isGroupPanelActive: () => options.isGroupPanelActive?.() ?? true,
     markMemberSessionsRead: () => undefined,
@@ -412,11 +463,8 @@ export function createDesktopStores(
     harnesses: readonly DesktopHarnessOption[],
     status: "loading" | "ready",
   ): void => {
-    iconByHarness.clear();
-    if (codexDefaultIcon) iconByHarness.set("codex", codexDefaultIcon);
-    for (const item of harnesses) {
-      if (item.iconDataUrl) iconByHarness.set(item.id, item.iconDataUrl);
-    }
+    populateHarnessIconMap(catalogIconsByHarness, harnesses);
+    notifyHarnessIconSourcesChanged();
     harnessCatalog.set({ value: buildModelCatalog(harnesses), status, error: null });
   };
   const refreshHarnesses = async (
@@ -570,6 +618,14 @@ export function createDesktopStores(
     adapter.subscribeRolesChanged?.(() => {
       if (!disposed) void refreshRoles().catch(() => undefined);
     }) ?? (() => {});
+  const unsubscribeThreadTree =
+    adapter.subscribeThreadTreeChanged?.(() => {
+      if (disposed) return;
+      const snap = groupStore.store.getSnapshot();
+      if (interactiveSurfaceCount > 0 || snap.rooms.length > 0) {
+        void refreshThreadsAndWorkspaces();
+      }
+    }) ?? (() => {});
   const unsubscribeLocale = adapter.subscribeLocale(() => {
     if (!disposed) void refreshRoles().catch(() => undefined);
   });
@@ -618,7 +674,9 @@ export function createDesktopStores(
       unsubModalWatch();
       unsubscribeGroups();
       unsubscribeRoles();
+      unsubscribeThreadTree();
       unsubscribeLocale();
+      unsubscribeHarnessIcons();
       unsubscribeHarnessCatalog?.();
       unsubscribeHarnessCatalog = null;
       harnessCatalogSurfaceCount = 0;

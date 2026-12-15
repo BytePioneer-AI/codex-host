@@ -1,5 +1,5 @@
 /** Clean host-agnostic adapter contract for mounting React surfaces inside Codex Desktop. */
-import type { AgentRole } from "@codexhost/shared-contracts";
+import type { AgentRole, HarnessPluginDescriptor } from "@codexhost/shared-contracts";
 import type { ExtensionsHostAdapter } from "../extensions-host-adapter.ts";
 import type { DesktopConnectDevicesBridge } from "../connect-devices-host-adapter.ts";
 import type { SessionImportHostAdapter } from "../session-import-host-adapter.ts";
@@ -16,6 +16,14 @@ export interface DesktopThreadSummary {
   readonly parentThreadId?: string | undefined;
   readonly pendingInteractionKind?: "approval" | "plan-review" | "question" | undefined;
   readonly failed?: boolean | undefined;
+  /** Harness that owns a delegated child Thread; `"codex"` for native Codex Threads. */
+  readonly harnessId?: string | undefined;
+}
+
+export interface DesktopHarnessIcon {
+  readonly id: string;
+  readonly iconDataUrl?: string | undefined;
+  readonly iconStyle?: HarnessPluginDescriptor["iconStyle"] | undefined;
 }
 
 export interface DesktopHarnessOption {
@@ -23,6 +31,7 @@ export interface DesktopHarnessOption {
   readonly name: string;
   readonly installed?: boolean | undefined;
   readonly iconDataUrl?: string | undefined;
+  readonly iconStyle?: HarnessPluginDescriptor["iconStyle"] | undefined;
   readonly models?:
     | readonly {
         readonly id: string;
@@ -67,10 +76,17 @@ export interface DesktopSurfacesAdapter {
   subscribeColorScheme(listener: (scheme: "light" | "dark") => void): () => void;
   subscribeShowGroupsInSidebar?(listener: (visible: boolean) => void): () => void;
   setShowGroupsInSidebar?(visible: boolean): Promise<void>;
+  /** Native sidebar Thread rows the mounted Group Chats section lists under their group. */
+  setGroupMemberProjectExclusions?(threadIds: readonly string[]): void;
+  getActiveThreadId?(): string | null;
+  subscribeActiveThread?(listener: () => void): () => void;
   rpc<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>;
   subscribeGroupsChanged(listener: (event: { roomId?: string }) => void): () => void;
   subscribeRolesChanged?(listener: () => void): () => void;
+  subscribeThreadTreeChanged?(listener: () => void): () => void;
   listThreads(): Promise<readonly DesktopThreadSummary[]>;
+  getHarnessIcons?(): readonly DesktopHarnessIcon[];
+  subscribeHarnessIcons?(listener: () => void): () => void;
   subscribeHarnessCatalog(listener: DesktopHarnessCatalogListener): () => void;
   getWorkspaceRoots(): readonly string[];
   openNativeThread(threadId: string, returnTarget?: DesktopGroupReturnTarget): Promise<void>;

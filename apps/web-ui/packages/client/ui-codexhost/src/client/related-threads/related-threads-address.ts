@@ -2,7 +2,15 @@ import type { RelatedThreadKind, RelatedThreadTarget } from "@codexhost/shared-c
 
 export const RELATED_THREAD_TAB_KIND = "relatedThread" as const;
 export const RELATED_THREAD_TAB_ID = "@codexhost/ui-sidebar-related-thread" as const;
+export const SIDE_CHAT_TAB_KIND = "codexhost-side-chat" as const;
+export const SIDE_CHAT_TAB_ID = "@codexhost/ui-sidebar-side-chat" as const;
 export const RELATED_THREAD_ADDRESS_PREFIX = "dsh-resource://related-thread/" as const;
+
+export function relatedThreadTabKindFor(
+  kind: RelatedThreadKind,
+): typeof RELATED_THREAD_TAB_KIND | typeof SIDE_CHAT_TAB_KIND {
+  return kind === "sidechat" ? SIDE_CHAT_TAB_KIND : RELATED_THREAD_TAB_KIND;
+}
 
 export function relatedThreadAddress(target: RelatedThreadTarget): string {
   const query = new URLSearchParams({

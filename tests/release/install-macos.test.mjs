@@ -54,7 +54,7 @@ while [[ $# -gt 0 ]]; do
       out="$2"
       shift 2
       ;;
-    --connect-timeout|--max-time|-H|--header|-A|--user-agent)
+    --connect-timeout|--max-time|--proto|--proto-redir|--max-redirs|-H|--header|-A|--user-agent)
       shift 2
       ;;
     -*)
@@ -448,10 +448,10 @@ describe.skipIf(process.platform === "win32")("scripts/install-macos.sh", () => 
     ]);
   });
 
-  it("rejects malformed version strings from upstream metadata and falls back to valid source", async () => {
+  it("rejects malformed version strings from upstream metadata and falls back to static GitHub release-manifest.json without calling api.github.com", async () => {
     const root = await makeTempWorkspace();
 
-    const { binDir } = await createCurlStub(root, {
+    const { binDir, logFile } = await createCurlStub(root, {
       "https://ext-stats.chost.dev/release/latest.json": {
         ok: true,
         body: '{"tagName":"../bad/version"}',
@@ -461,10 +461,11 @@ describe.skipIf(process.platform === "win32")("scripts/install-macos.sh", () => 
           ok: true,
           body: '{"tagName":"v"}',
         },
-      "https://api.github.com/repos/BytePioneer-AI/codex-host/releases/latest": {
-        ok: true,
-        body: '{"tag_name": "v0.46.1-rc.1+build.2"}',
-      },
+      "https://github.com/BytePioneer-AI/codex-host/releases/latest/download/release-manifest.json":
+        {
+          ok: true,
+          body: '{"schemaVersion":1,"tagName":"v0.46.1-rc.1+build.2","version":"0.46.1-rc.1+build.2","assets":[]}',
+        },
     });
 
     const result = runInstallerSnippet(
@@ -477,6 +478,26 @@ describe.skipIf(process.platform === "win32")("scripts/install-macos.sh", () => 
 
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout.trim()).toBe("0.46.1-rc.1+build.2");
+    const requests = (await readFile(logFile, "utf8")).trim().split("\n");
+    expect(requests.some((url) => url.includes("api.github.com"))).toBe(false);
+  });
+
+  it("refuses to download official DMG when expected SHA-256 is missing", async () => {
+    const root = await makeTempWorkspace();
+    const dmgName = "codexhost-0.46.0-macos-arm64.dmg";
+    const dmgPath = path.join(root, dmgName);
+    const { binDir } = await createCurlStub(root, {});
+
+    const result = runInstallerSnippet(
+      `
+      source "${INSTALL_SCRIPT}"
+      download_and_verify_dmg "v0.46.0" "${dmgName}" "${dmgPath}" ""
+      `,
+      { binDir },
+    );
+
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("SHA-256");
   });
 
   it("never accesses ext-stats.chost.dev or cnb.cool when CODEXHOST_RELEASE_REPO is customized", async () => {
@@ -488,6 +509,10 @@ describe.skipIf(process.platform === "win32")("scripts/install-macos.sh", () => 
     const dmgPath = path.join(root, dmgName);
 
     const { binDir, logFile } = await createCurlStub(root, {
+      [`https://github.com/${customRepo}/releases/latest/download/release-manifest.json`]: {
+        ok: false,
+        exitCode: 22,
+      },
       [`https://api.github.com/repos/${customRepo}/releases/latest`]: {
         ok: true,
         body: '{"tag_name":"v1.2.3"}',
@@ -525,6 +550,7 @@ describe.skipIf(process.platform === "win32")("scripts/install-macos.sh", () => 
 
     const requests = (await readFile(logFile, "utf8")).trim().split("\n");
     expect(requests).toEqual([
+      `https://github.com/${customRepo}/releases/latest/download/release-manifest.json`,
       `https://api.github.com/repos/${customRepo}/releases/latest`,
       `https://github.com/${customRepo}/releases/download/v1.2.3/release-manifest.json`,
       `https://github.com/${customRepo}/releases/download/v1.2.3/${dmgName}`,

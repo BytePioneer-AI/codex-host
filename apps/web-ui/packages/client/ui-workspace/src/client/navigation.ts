@@ -236,6 +236,11 @@ export interface UiWorkspace {
    * intercepted before `replaceMain()` on cached, sync, or cold `openSession()` paths.
    */
   setRelatedThreadRedirect?(handler: RelatedThreadRedirect): () => void;
+  /**
+   * Register a global search overlay handler invoked by the sidebar search button
+   * (falls back to inline sidebar search when unregistered). Returns a disposer.
+   */
+  setGlobalSearchHandler?(handler: () => void): () => void;
 }
 
 declare module "@deepseek-ai/cordis" {
@@ -260,6 +265,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   private readonly connecting = new Map<WorkspaceId, Promise<SessionId>>();
   private readonly lifetime = new AbortController();
   private relatedThreadRedirect?: RelatedThreadRedirect;
+  private globalSearchHandler?: () => void;
   private readonly selection = createSnapshotStore<MainSelection>(
     {},
     { persist: { name: scopeRelayV2StorageKey("dsh.sessions.current") } },
@@ -602,6 +608,19 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     return () => {
       if (this.relatedThreadRedirect === handler) this.relatedThreadRedirect = undefined;
     };
+  }
+
+  setGlobalSearchHandler(handler: () => void): () => void {
+    this.globalSearchHandler = handler;
+    return () => {
+      if (this.globalSearchHandler === handler) this.globalSearchHandler = undefined;
+    };
+  }
+
+  openGlobalSearch(): boolean {
+    if (this.globalSearchHandler === undefined) return false;
+    this.globalSearchHandler();
+    return true;
   }
 
   openSession(target: SessionTarget, continuation?: AbortSignal): void {

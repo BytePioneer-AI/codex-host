@@ -2,6 +2,7 @@ import type { HostApprovalInteraction, HostQuestionInteraction } from "@codexhos
 import type { StoredSectionPlacementV1, StoredThreadSummaryV1 } from "@codexhost/mapping-store";
 import {
   decodeExternalTransportSelection,
+  decodeThreadInjectItemsRequest,
   jsonRpcRequestSchema,
   type JsonObject,
   type JsonValue,
@@ -75,6 +76,7 @@ const OFFICIAL_METHODS: Readonly<Record<string, "native" | "host">> = {
   [NATIVE_CODEX_GOAL_METHOD]: "native",
   "thread/resume": "native",
   "thread/fork": "native",
+  "thread/inject_items": "native",
   "thread/revert": "native",
   "thread/turns/list": "native",
   "thread/items/list": "native",
@@ -386,6 +388,20 @@ export class ClientChannelHost {
         }
       );
     let native = method.startsWith("project/");
+    if (method === "thread/inject_items") {
+      try {
+        if (!decodeThreadInjectItemsRequest(parsed.data)) {
+          return { error: { code: -32602, message: "Invalid thread/inject_items params" } };
+        }
+      } catch (error) {
+        return {
+          error: {
+            code: -32602,
+            message: error instanceof Error ? error.message : "Invalid thread/inject_items params",
+          },
+        };
+      }
+    }
     if (method === "thread/start" && params.roleSlug === undefined) {
       const route = classifyCreateRequestRoute(parsed.data);
       native = !route || route.selectedHarness === "codex";

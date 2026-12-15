@@ -9,11 +9,14 @@
  *   and interactive.
  */
 import {
+  THREAD_OWNERSHIP_LIST_MAX_LENGTH,
   harnessModelRefKey,
   sameHarnessModelRef,
   type AgentRole,
+  type HarnessPluginDescriptor,
   type HostThreadId,
 } from "@codexhost/shared-contracts";
+import { codexPagePath } from "./codex-schedule-navigation.js";
 import {
   HARNESS_PREFERENCES_UPDATED_EVENT,
   rendererHarnessPreferenceStatus,
@@ -28,6 +31,7 @@ import {
 import type { RendererSettingsLocale } from "./settings/localization.js";
 import {
   findSidebarNavListInsertionPoint,
+  findTitlebarEndInsertionPoint,
   type SidebarActionMountMode,
 } from "./settings/sidebar-slot.js";
 
@@ -59,6 +63,13 @@ const RAIL_ICON_HOVER_COLOR =
 const RAIL_ICON_HOVER_BACKGROUND =
   "var(--color-background-secondary-ghost-hover, light-dark(rgba(26, 28, 31, 0.06), rgba(255, 255, 255, 0.09)))";
 const RAIL_ICON_FOCUS_RING = "2px solid var(--color-border-focus, light-dark(#0b75d1, #66aaf9))";
+const HEADER_PILL_COLOR = "var(--color-text-primary, light-dark(#1f2328, #f0f2f5))";
+const HEADER_PILL_BACKGROUND =
+  "var(--color-background-secondary-ghost-hover, light-dark(rgba(26, 28, 31, 0.045), rgba(255, 255, 255, 0.07)))";
+const HEADER_PILL_HOVER_BACKGROUND =
+  "var(--color-background-secondary-ghost-active, light-dark(rgba(26, 28, 31, 0.095), rgba(255, 255, 255, 0.14)))";
+const HEADER_PILL_BORDER =
+  "1px solid var(--color-border-default, light-dark(rgba(26, 28, 31, 0.11), rgba(255, 255, 255, 0.14)))";
 
 const CODEX_THINKING_OPTION_LABELS: Readonly<Record<string, string>> = {
   none: "None",
@@ -83,6 +94,36 @@ interface DesktopGroupReturnTarget {
   readonly threadId: string;
 }
 
+/** How long native navigation may take to reach a member Thread before its return banner is dropped. */
+const RETURN_BANNER_ARRIVAL_TIMEOUT_MS = 1500;
+
+/** The `/local/:id` route of the active page; the tab router keeps `location` at `/index.html`. */
+function readActiveThreadId(doc: Document, fallbackPath: string): string | null {
+  const page = doc.querySelector(ACTIVE_PAGE_SELECTOR) ?? doc.querySelector(MAIN_SURFACE_SELECTOR);
+  const route = (page && codexPagePath(page)) ?? fallbackPath;
+  const encodedThread = /^\/local\/([^/]+)$/.exec(route)?.[1];
+  if (!encodedThread) return null;
+  try {
+    return decodeURIComponent(encodedThread);
+  } catch {
+    // An invalid native route does not identify a Thread.
+    return null;
+  }
+}
+
+interface LifecycleThreadSummary {
+  readonly id: string;
+  readonly title: string;
+  readonly cwd: string;
+  readonly updatedAt: number;
+  readonly running: boolean;
+  readonly parentThreadId?: string | undefined;
+  readonly pendingInteractionKind?: "approval" | "plan-review" | "question" | undefined;
+  readonly failed?: boolean | undefined;
+  /** Harness that owns a delegated child Thread; `"codex"` for native Codex Threads. */
+  harnessId?: string | undefined;
+}
+
 interface DesktopSurfaceHandle {
   openRoom?(roomId: string): void;
   setActive?(active: boolean): void;
@@ -101,11 +142,18 @@ interface DesktopHarnessModelItem {
   ultrafastModel?: string | undefined;
 }
 
+interface DesktopHarnessIconItem {
+  readonly id: string;
+  readonly iconDataUrl?: string | undefined;
+  readonly iconStyle?: HarnessPluginDescriptor["iconStyle"] | undefined;
+}
+
 interface DesktopHarnessItem {
   id: string;
   name: string;
   installed?: boolean | undefined;
   iconDataUrl?: string | undefined;
+  iconStyle?: HarnessPluginDescriptor["iconStyle"] | undefined;
   models?: DesktopHarnessModelItem[] | undefined;
 }
 
@@ -126,21 +174,16 @@ interface DesktopSurfacesAdapter {
   subscribeColorScheme(listener: (scheme: "light" | "dark") => void): () => void;
   subscribeShowGroupsInSidebar?(listener: (visible: boolean) => void): () => void;
   setShowGroupsInSidebar?(visible: boolean): Promise<void>;
+  setGroupMemberProjectExclusions?(threadIds: readonly string[]): void;
+  getActiveThreadId(): string | null;
+  subscribeActiveThread(listener: () => void): () => void;
   rpc<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>;
   subscribeGroupsChanged(listener: (event: { roomId?: string }) => void): () => void;
   subscribeRolesChanged?(listener: () => void): () => void;
-  listThreads(): Promise<
-    readonly {
-      readonly id: string;
-      readonly title: string;
-      readonly cwd: string;
-      readonly updatedAt: number;
-      readonly running: boolean;
-      readonly parentThreadId?: string | undefined;
-      readonly pendingInteractionKind?: "approval" | "plan-review" | "question" | undefined;
-      readonly failed?: boolean | undefined;
-    }[]
-  >;
+  subscribeThreadTreeChanged?(listener: () => void): () => void;
+  listThreads(): Promise<readonly LifecycleThreadSummary[]>;
+  getHarnessIcons?(): readonly DesktopHarnessIconItem[];
+  subscribeHarnessIcons?(listener: () => void): () => void;
   subscribeHarnessCatalog(listener: DesktopHarnessCatalogListener): () => void;
   getWorkspaceRoots(): readonly string[];
   openNativeThread(threadId: string, returnTarget?: DesktopGroupReturnTarget): Promise<void>;
@@ -184,6 +227,8 @@ declare global {
 }
 
 export interface DesktopSurfacesLifecycleOptions {
+  setGroupMemberProjectExclusions?(threadIds: readonly string[]): void;
+  refreshGroupProjectFilter?(): void;
   getClient(): RendererModelClient | null;
   getLocale(): RendererSettingsLocale;
   getWorkspaceRoots(): readonly string[];
@@ -201,6 +246,7 @@ export interface DesktopSurfacesLifecycleControl {
   setLocale(locale: RendererSettingsLocale): void;
   refresh(): boolean;
   syncLocalHostClient(): void;
+  syncHarnessPlugins(plugins: readonly HarnessPluginDescriptor[]): void;
   dispose(): void;
 }
 
@@ -515,6 +561,64 @@ function normalizeTimestampMs(raw: unknown): number {
   return Date.now();
 }
 
+const CODEXHOST_SIDEBAR_TRIGGER_SELECTOR = `[${ROLES_TRIGGER_ATTRIBUTE}], [data-codexhost-settings-trigger], [${SIDEBAR_GROUPS_HOST_ATTRIBUTE}]`;
+
+/**
+ * Where the `群聊` host belongs inside the Thread sidebar `scroll`: after the single-column
+ * navigation options and right before the first native Thread section (`置顶`, else the first
+ * section present), sharing the native section gap. The two-column layout keeps its navigation
+ * in the outer rail, so the host stays first in `scroll`.
+ */
+function findSidebarGroupsInsertionPoint(scroll: HTMLElement): {
+  readonly parent: HTMLElement;
+  readonly before: ChildNode | null;
+} {
+  const nativeElement = (
+    selector: string,
+    navEl: HTMLElement | undefined,
+  ): HTMLElement | undefined =>
+    [...scroll.querySelectorAll<HTMLElement>(selector)].find(
+      (element) =>
+        !element.closest(CODEXHOST_SIDEBAR_TRIGGER_SELECTOR) && !navEl?.contains(element),
+    );
+  // The mounted host is skipped so the target keeps pointing at native content on later refreshes.
+  const nextNativeSibling = (node: ChildNode | null): ChildNode | null => {
+    while (node instanceof Element && node.hasAttribute(SIDEBAR_GROUPS_HOST_ATTRIBUTE)) {
+      node = node.nextSibling;
+    }
+    return node;
+  };
+  const navEl = nativeElement(RAIL_DESTINATION_SELECTOR, undefined);
+  if (navEl === undefined) {
+    return { parent: scroll, before: nextNativeSibling(scroll.firstChild) };
+  }
+  // `置顶` and the other fold sections carry the section marker; an ungrouped project or Thread row
+  // stands in while no section has rendered yet.
+  const sectionEl =
+    nativeElement("[data-app-action-sidebar-section]", navEl) ??
+    nativeElement("[data-app-action-sidebar-project-row]", navEl) ??
+    nativeElement("[data-app-action-sidebar-thread-row]", navEl);
+  if (sectionEl === undefined) {
+    const navParent = navEl.closest<HTMLElement>("[data-sidebar-nav-list]") ?? navEl.parentElement;
+    if (navParent && navParent !== scroll && scroll.contains(navParent)) {
+      return {
+        parent: navParent.parentElement ?? scroll,
+        before: nextNativeSibling(navParent.nextSibling),
+      };
+    }
+    return { parent: scroll, before: nextNativeSibling(scroll.firstChild) };
+  }
+  const navAncestors = new Set<Element | null>([navEl]);
+  for (let node = navEl.parentElement; node && scroll.contains(node); node = node.parentElement) {
+    navAncestors.add(node);
+  }
+  let sectionBranch: Element = sectionEl;
+  while (sectionBranch.parentElement && !navAncestors.has(sectionBranch.parentElement)) {
+    sectionBranch = sectionBranch.parentElement;
+  }
+  return { parent: sectionBranch.parentElement ?? scroll, before: sectionBranch };
+}
+
 export function installDesktopSurfacesLifecycle(
   ownerWindow: Window = window,
   options: DesktopSurfacesLifecycleOptions,
@@ -531,6 +635,7 @@ export function installDesktopSurfacesLifecycle(
       setLocale: () => {},
       refresh: () => false,
       syncLocalHostClient: () => {},
+      syncHarnessPlugins: () => {},
       dispose: () => {},
     };
   }
@@ -544,6 +649,13 @@ export function installDesktopSurfacesLifecycle(
   let rolesTrigger: RailTriggerHandle | null = null;
   let returnBannerEl: HTMLElement | null = null;
   let returnTarget: DesktopGroupReturnTarget | null = null;
+  // Native navigation passes through a non-Thread route before reaching the target, so a
+  // banner shown before arrival must not read that transition as "the user navigated away".
+  let pendingArrival: {
+    readonly threadId: string;
+    readonly fromThreadId: string | null;
+    readonly timer: ReturnType<typeof setTimeout>;
+  } | null = null;
   let openThreadController: AbortController | null = null;
   let roleOpeningSettled: Promise<void> | undefined;
   let observedResizeTargets: HTMLElement[] = [];
@@ -553,6 +665,8 @@ export function installDesktopSurfacesLifecycle(
   const localeListeners = new Set<(next: string) => void>();
   const schemeListeners = new Set<(next: "light" | "dark") => void>();
   const showGroupsListeners = new Set<(visible: boolean) => void>();
+  const activeThreadListeners = new Set<() => void>();
+  let activeThreadId: string | null = null;
   let showGroupsInSidebar: boolean =
     rendererHarnessPreferences("local")?.values.showGroupChatsInSidebar ?? true;
 
@@ -682,9 +796,60 @@ export function installDesktopSurfacesLifecycle(
   doc.addEventListener("click", onDocumentClickCapture, true);
 
   const removeReturnBanner = (): void => {
+    if (pendingArrival) ownerWindow.clearTimeout(pendingArrival.timer);
+    pendingArrival = null;
     returnBannerEl?.remove();
     returnBannerEl = null;
     returnTarget = null;
+  };
+
+  const syncReturnBannerPlacement = (): void => {
+    if (!returnBannerEl || disposed) return;
+    const titlebarEnd = findTitlebarEndInsertionPoint(doc);
+    if (titlebarEnd && !titlebarEnd.parent.matches(TITLEBAR_SELECTOR)) {
+      const settingsAnchor = titlebarEnd.parent.querySelector("[data-codexhost-settings-trigger]");
+      const desiredBefore =
+        settingsAnchor && settingsAnchor.parentElement === titlebarEnd.parent
+          ? settingsAnchor
+          : titlebarEnd.before;
+      returnBannerEl.setAttribute("data-codexhost-return-group-placement", "header");
+      returnBannerEl.style.position = "";
+      returnBannerEl.style.top = "";
+      returnBannerEl.style.right = "";
+      returnBannerEl.style.zIndex = "";
+      returnBannerEl.style.height = "28px";
+      returnBannerEl.style.padding = "0 4px 0 10px";
+      returnBannerEl.style.background = HEADER_PILL_BACKGROUND;
+      returnBannerEl.style.border = HEADER_PILL_BORDER;
+      returnBannerEl.style.boxShadow = "none";
+      if (
+        returnBannerEl.parentElement !== titlebarEnd.parent ||
+        (desiredBefore !== returnBannerEl && returnBannerEl.nextSibling !== desiredBefore)
+      ) {
+        titlebarEnd.parent.insertBefore(returnBannerEl, desiredBefore);
+      }
+      return;
+    }
+
+    if (!doc.body) return;
+    const rail = doc.querySelector<HTMLElement>(NAVIGATION_RAIL_SELECTOR);
+    const titlebarBottom = resolveTitlebarBottom(doc, rail, findDockedLeftPanel(doc));
+    const floatingTop = titlebarBottom > 0 ? Math.round(titlebarBottom) + 10 : 12;
+    returnBannerEl.setAttribute("data-codexhost-return-group-placement", "floating");
+    returnBannerEl.style.position = "fixed";
+    returnBannerEl.style.top = `${floatingTop}px`;
+    returnBannerEl.style.right = "16px";
+    returnBannerEl.style.zIndex = "2147483000";
+    returnBannerEl.style.height = "28px";
+    returnBannerEl.style.padding = "0 4px 0 10px";
+    returnBannerEl.style.background =
+      "var(--color-background-surface, light-dark(#ffffff, #23262b))";
+    returnBannerEl.style.border =
+      "1px solid var(--color-border-default, light-dark(rgba(0,0,0,0.12), rgba(255,255,255,0.14)))";
+    returnBannerEl.style.boxShadow = "0 6px 20px rgba(0, 0, 0, 0.14)";
+    if (returnBannerEl.parentElement !== doc.body) {
+      doc.body.append(returnBannerEl);
+    }
   };
 
   const showReturnBanner = (target: DesktopGroupReturnTarget): void => {
@@ -694,34 +859,51 @@ export function installDesktopSurfacesLifecycle(
     const labels = desktopLabels(locale);
     const wrap = doc.createElement("div");
     wrap.setAttribute(RETURN_TO_GROUP_BANNER_ATTRIBUTE, target.roomId);
-    wrap.style.position = "fixed";
-    wrap.style.top = "12px";
-    wrap.style.right = "16px";
-    wrap.style.zIndex = "2147483000";
+    wrap.style.boxSizing = "border-box";
     wrap.style.display = "inline-flex";
     wrap.style.alignItems = "center";
-    wrap.style.gap = "4px";
-    wrap.style.padding = "4px 6px 4px 10px";
+    wrap.style.flex = "0 0 auto";
+    wrap.style.flexShrink = "0";
+    wrap.style.maxWidth = "240px";
+    wrap.style.gap = "2px";
     wrap.style.borderRadius = "999px";
-    wrap.style.background = "var(--color-background-surface, light-dark(#ffffff, #23262b))";
-    wrap.style.color = "var(--color-text-primary, light-dark(#1a1c1f, #f5f5f5))";
-    wrap.style.border =
-      "1px solid var(--color-border-default, light-dark(rgba(0,0,0,0.12), rgba(255,255,255,0.14)))";
-    wrap.style.boxShadow = "0 6px 20px rgba(0, 0, 0, 0.14)";
-    wrap.style.fontFamily = "-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
-    wrap.style.fontSize = "12.5px";
+    wrap.style.color = HEADER_PILL_COLOR;
+    wrap.style.fontFamily =
+      '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif';
+    wrap.style.fontSize = "12px";
     wrap.style.fontWeight = "500";
+    wrap.style.lineHeight = "1";
+    wrap.style.pointerEvents = "auto";
+    wrap.style.setProperty("-webkit-app-region", "no-drag");
 
     const backBtn = doc.createElement("button");
     backBtn.type = "button";
     backBtn.textContent = labels.returnToGroup(target.title);
+    backBtn.title = labels.returnToGroup(target.title);
     backBtn.style.border = "0";
     backBtn.style.background = "transparent";
     backBtn.style.color = "inherit";
     backBtn.style.font = "inherit";
     backBtn.style.cursor = "pointer";
     backBtn.style.padding = "2px 4px";
-    backBtn.addEventListener("click", () => {
+    backBtn.style.minWidth = "0";
+    backBtn.style.overflow = "hidden";
+    backBtn.style.textOverflow = "ellipsis";
+    backBtn.style.whiteSpace = "nowrap";
+    backBtn.style.pointerEvents = "auto";
+    backBtn.style.setProperty("-webkit-app-region", "no-drag");
+    backBtn.addEventListener("pointerenter", () => {
+      if (wrap.getAttribute("data-codexhost-return-group-placement") === "header") {
+        wrap.style.background = HEADER_PILL_HOVER_BACKGROUND;
+      }
+    });
+    backBtn.addEventListener("pointerleave", () => {
+      if (wrap.getAttribute("data-codexhost-return-group-placement") === "header") {
+        wrap.style.background = HEADER_PILL_BACKGROUND;
+      }
+    });
+    backBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
       const roomId = target.roomId;
       removeReturnBanner();
       open("groups", roomId);
@@ -734,21 +916,46 @@ export function installDesktopSurfacesLifecycle(
     closeBtn.style.border = "0";
     closeBtn.style.background = "transparent";
     closeBtn.style.color = "var(--color-text-secondary, light-dark(#666, #aaa))";
-    closeBtn.style.fontSize = "15px";
+    closeBtn.style.fontSize = "14px";
     closeBtn.style.lineHeight = "1";
     closeBtn.style.cursor = "pointer";
-    closeBtn.style.padding = "2px 6px";
+    closeBtn.style.flex = "0 0 auto";
+    closeBtn.style.width = "20px";
+    closeBtn.style.height = "20px";
+    closeBtn.style.display = "inline-flex";
+    closeBtn.style.alignItems = "center";
+    closeBtn.style.justifyContent = "center";
+    closeBtn.style.padding = "0";
     closeBtn.style.borderRadius = "999px";
-    closeBtn.addEventListener("click", removeReturnBanner);
+    closeBtn.style.pointerEvents = "auto";
+    closeBtn.style.setProperty("-webkit-app-region", "no-drag");
+    closeBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      removeReturnBanner();
+    });
 
     wrap.append(backBtn, closeBtn);
-    doc.body.append(wrap);
     returnBannerEl = wrap;
+    syncReturnBannerPlacement();
   };
 
   const updateSelectionState = (): void => {
     rolesTrigger?.setSelected(activeKind === "roles");
     sidebarHandle?.setActive?.(activeKind === "groups");
+    if (!activeThreadListeners.size && !returnTarget) return;
+    const next = readActiveThreadId(doc, ownerWindow.location.pathname);
+    if (returnTarget) {
+      if (next === returnTarget.threadId) {
+        if (pendingArrival) ownerWindow.clearTimeout(pendingArrival.timer);
+        pendingArrival = null;
+      } else if (!pendingArrival || (next !== null && next !== pendingArrival.fromThreadId)) {
+        removeReturnBanner();
+      }
+    }
+    if (next === activeThreadId) return;
+    activeThreadId = next;
+    options.refreshGroupProjectFilter?.();
+    for (const listener of activeThreadListeners) listener();
   };
 
   const close = (): void => {
@@ -767,18 +974,7 @@ export function installDesktopSurfacesLifecycle(
   const MAX_THREAD_LIST_PAGES = 20;
   let inFlightThreads: {
     readonly client: RendererModelClient;
-    readonly promise: Promise<
-      {
-        id: string;
-        title: string;
-        cwd: string;
-        updatedAt: number;
-        running: boolean;
-        parentThreadId?: string | undefined;
-        pendingInteractionKind?: "approval" | "plan-review" | "question" | undefined;
-        failed?: boolean | undefined;
-      }[]
-    >;
+    readonly promise: Promise<LifecycleThreadSummary[]>;
   } | null = null;
   const listThreads = async () => {
     const client = options.getClient();
@@ -796,16 +992,7 @@ export function installDesktopSurfacesLifecycle(
           res && typeof res.parents === "object" && res.parents !== null ? res.parents : {},
         )
         .catch(() => ({}) as Record<string, string>);
-      const result: {
-        id: string;
-        title: string;
-        cwd: string;
-        updatedAt: number;
-        running: boolean;
-        parentThreadId?: string | undefined;
-        pendingInteractionKind?: "approval" | "plan-review" | "question" | undefined;
-        failed?: boolean | undefined;
-      }[] = [];
+      const result: LifecycleThreadSummary[] = [];
       const seenIds = new Set<string>();
       const seenCursors = new Set<string>();
       let cursor: string | undefined;
@@ -858,6 +1045,27 @@ export function installDesktopSurfacesLifecycle(
         if (!nextCursor || seenCursors.has(nextCursor)) break;
         seenCursors.add(nextCursor);
         cursor = nextCursor;
+      }
+      const childIds = treeParents
+        ? result.filter((thread) => Object.hasOwn(treeParents, thread.id)).map(({ id }) => id)
+        : [];
+      for (let index = 0; index < childIds.length; index += THREAD_OWNERSHIP_LIST_MAX_LENGTH) {
+        const threadIds = childIds.slice(index, index + THREAD_OWNERSHIP_LIST_MAX_LENGTH);
+        // Ownership only decorates the icon: a Host that cannot answer leaves it unset.
+        const ownership = await Promise.resolve()
+          .then(() => client.listThreadOwnership({ threadIds: threadIds as HostThreadId[] }))
+          .catch(() => null);
+        if (!ownership) continue;
+        const harnessByThreadId = new Map(
+          ownership.threads.map((thread) => [
+            thread.threadId,
+            thread.owner === "external" ? thread.harnessId : "codex",
+          ]),
+        );
+        for (const thread of result) {
+          const harnessId = harnessByThreadId.get(thread.id as HostThreadId);
+          if (harnessId !== undefined) thread.harnessId = harnessId;
+        }
       }
       return result;
     })().finally(() => {
@@ -1056,6 +1264,7 @@ export function installDesktopSurfacesLifecycle(
                 name: plugin.name || plugin.id,
                 installed: false,
                 ...(iconDataUrl !== undefined ? { iconDataUrl } : {}),
+                ...(plugin.iconStyle !== undefined ? { iconStyle: plugin.iconStyle } : {}),
               };
               try {
                 // Bulk catalog inspection uses background priority so it does not compete with
@@ -1165,7 +1374,28 @@ export function installDesktopSurfacesLifecycle(
   };
 
   const harnessCatalogListeners = new Set<DesktopHarnessCatalogListener>();
+  const harnessIconListeners = new Set<() => void>();
+  let syncedHarnessIcons: DesktopHarnessIconItem[] = [];
   let harnessCatalogClient: RendererModelClient | null = null;
+  const syncHarnessPlugins = (plugins: readonly HarnessPluginDescriptor[]): void => {
+    if (disposed) return;
+    const next: DesktopHarnessIconItem[] = [];
+    for (const plugin of plugins) {
+      if (plugin.kind === "usage" || plugin.id === "codex") continue;
+      const iconDataUrl =
+        typeof plugin.icon === "string" && plugin.icon.startsWith("data:")
+          ? plugin.icon
+          : undefined;
+      if (iconDataUrl === undefined && plugin.iconStyle?.vector === undefined) continue;
+      next.push({
+        id: plugin.id,
+        ...(iconDataUrl !== undefined ? { iconDataUrl } : {}),
+        ...(plugin.iconStyle !== undefined ? { iconStyle: plugin.iconStyle } : {}),
+      });
+    }
+    syncedHarnessIcons = next;
+    for (const listener of [...harnessIconListeners]) listener();
+  };
   const notifyHarnessCatalogListener = (
     listener: DesktopHarnessCatalogListener,
     request: Promise<readonly DesktopHarnessItem[]>,
@@ -1226,6 +1456,26 @@ export function installDesktopSurfacesLifecycle(
   const roleChangeListeners = new Set<() => void>();
   let subscribedRolesClient: RendererModelClient | null = null;
   let unsubscribeRolesClient: (() => void) | null = null;
+  const threadTreeChangeListeners = new Set<() => void>();
+  let subscribedThreadTreeClient: RendererModelClient | null = null;
+  let unsubscribeThreadTreeClient: (() => void) | null = null;
+
+  const syncThreadTreeClientSubscription = (client = options.getClient()): void => {
+    if (disposed) return;
+    if (threadTreeChangeListeners.size === 0 || !client?.sendDesktopSurfaceRequest) {
+      unsubscribeThreadTreeClient?.();
+      unsubscribeThreadTreeClient = null;
+      subscribedThreadTreeClient = null;
+      return;
+    }
+    if (client === subscribedThreadTreeClient) return;
+    unsubscribeThreadTreeClient?.();
+    subscribedThreadTreeClient = client;
+    unsubscribeThreadTreeClient =
+      client.subscribeThreadTreeChanged?.(() => {
+        for (const listener of [...threadTreeChangeListeners]) listener();
+      }) ?? null;
+  };
 
   const syncRolesClientSubscription = (client = options.getClient()): void => {
     if (disposed) return;
@@ -1271,6 +1521,7 @@ export function installDesktopSurfacesLifecycle(
     const client = options.getClient();
     syncGroupsClientSubscription(client);
     syncRolesClientSubscription(client);
+    syncThreadTreeClientSubscription(client);
     syncHarnessCatalogClient(client);
   };
 
@@ -1295,6 +1546,15 @@ export function installDesktopSurfacesLifecycle(
     subscribeShowGroupsInSidebar(listener) {
       showGroupsListeners.add(listener);
       return () => showGroupsListeners.delete(listener);
+    },
+    setGroupMemberProjectExclusions(threadIds) {
+      options.setGroupMemberProjectExclusions?.(threadIds);
+    },
+    getActiveThreadId: () => activeThreadId,
+    subscribeActiveThread(listener) {
+      activeThreadListeners.add(listener);
+      updateSelectionState();
+      return () => activeThreadListeners.delete(listener);
     },
     async setShowGroupsInSidebar(visible: boolean): Promise<void> {
       showGroupsInSidebar = visible;
@@ -1327,7 +1587,20 @@ export function installDesktopSurfacesLifecycle(
         syncRolesClientSubscription();
       };
     },
+    subscribeThreadTreeChanged(listener) {
+      threadTreeChangeListeners.add(listener);
+      syncThreadTreeClientSubscription();
+      return () => {
+        threadTreeChangeListeners.delete(listener);
+        syncThreadTreeClientSubscription();
+      };
+    },
     listThreads,
+    getHarnessIcons: () => syncedHarnessIcons,
+    subscribeHarnessIcons(listener) {
+      harnessIconListeners.add(listener);
+      return () => harnessIconListeners.delete(listener);
+    },
     subscribeHarnessCatalog(listener) {
       const client = options.getClient();
       syncHarnessCatalogClient(client);
@@ -1345,10 +1618,27 @@ export function installDesktopSurfacesLifecycle(
     getWorkspaceRoots: () => options.getWorkspaceRoots(),
     async openNativeThread(threadId, target) {
       close();
-      if (target) showReturnBanner(target);
+      removeReturnBanner();
       openThreadController?.abort();
       openThreadController = new AbortController();
-      await options.openThread(threadId as HostThreadId, openThreadController.signal);
+      const { signal } = openThreadController;
+      await options.openThread(threadId as HostThreadId, signal);
+      if (signal.aborted || !target || activeKind !== null) return;
+      showReturnBanner(target);
+      options.refreshGroupProjectFilter?.();
+      const current = readActiveThreadId(doc, ownerWindow.location.pathname);
+      if (current === target.threadId) return;
+      pendingArrival = {
+        threadId: target.threadId,
+        fromThreadId: current,
+        timer: ownerWindow.setTimeout(() => {
+          if (!pendingArrival) return;
+          pendingArrival = null;
+          if (readActiveThreadId(doc, ownerWindow.location.pathname) !== returnTarget?.threadId) {
+            removeReturnBanner();
+          }
+        }, RETURN_BANNER_ARRIVAL_TIMEOUT_MS),
+      };
     },
     openRoleDraft,
     onOpenGroup(roomId) {
@@ -1416,14 +1706,23 @@ export function installDesktopSurfacesLifecycle(
     const runtime = ownerWindow.__codexhostDesktopSurfacesV1;
     if (!runtime?.mountGroupsSidebar) return;
     const scroll = findSidebarScroll(doc);
-    if (!scroll) return;
-    if (sidebarHost && sidebarHost.parentElement === scroll && sidebarHandle) {
+    if (scroll && sidebarHost && sidebarHandle && scroll.contains(sidebarHost)) {
+      // A mounted React tree is only moved, never rebuilt, so expansion state and loaded data survive.
+      const target = findSidebarGroupsInsertionPoint(scroll);
+      if (
+        sidebarHost.parentElement !== target.parent ||
+        (sidebarHost !== target.before && sidebarHost.nextSibling !== target.before)
+      ) {
+        target.parent.insertBefore(sidebarHost, target.before);
+      }
       return;
     }
+    if (!scroll && sidebarHost?.isConnected) return;
     sidebarHandle?.unmount();
     sidebarHandle = null;
     sidebarHost?.remove();
     sidebarHost = null;
+    if (!scroll) return;
 
     const host = doc.createElement("div");
     host.setAttribute(SIDEBAR_GROUPS_HOST_ATTRIBUTE, "groups");
@@ -1431,7 +1730,8 @@ export function installDesktopSurfacesLifecycle(
     host.style.flex = "0 0 auto";
     host.style.width = "100%";
     const shadow = host.attachShadow({ mode: "open" });
-    scroll.insertBefore(host, scroll.firstChild);
+    const target = findSidebarGroupsInsertionPoint(scroll);
+    target.parent.insertBefore(host, target.before);
     sidebarHost = host;
     sidebarHandle = runtime.mountGroupsSidebar(shadow, sharedAdapter, {
       isGroupMainActive: () => activeKind === "groups",
@@ -1481,6 +1781,7 @@ export function installDesktopSurfacesLifecycle(
     syncLocalHostClient();
     if (hostContainer) syncHostBounds();
     updateSelectionState();
+    syncReturnBannerPlacement();
     return mountedAny || Boolean(sidebarHost?.isConnected);
   };
 
@@ -1503,6 +1804,7 @@ export function installDesktopSurfacesLifecycle(
     },
     refresh,
     syncLocalHostClient,
+    syncHarnessPlugins,
     dispose(): void {
       if (disposed) return;
       disposed = true;
@@ -1524,9 +1826,13 @@ export function installDesktopSurfacesLifecycle(
       localeListeners.clear();
       schemeListeners.clear();
       showGroupsListeners.clear();
+      activeThreadListeners.clear();
       groupChangeListeners.clear();
       roleChangeListeners.clear();
+      threadTreeChangeListeners.clear();
       harnessCatalogListeners.clear();
+      harnessIconListeners.clear();
+      syncedHarnessIcons = [];
       harnessCatalogClient = null;
       cachedHarnesses = null;
       inFlightHarnesses = null;
@@ -1536,6 +1842,9 @@ export function installDesktopSurfacesLifecycle(
       unsubscribeRolesClient?.();
       unsubscribeRolesClient = null;
       subscribedRolesClient = null;
+      unsubscribeThreadTreeClient?.();
+      unsubscribeThreadTreeClient = null;
+      subscribedThreadTreeClient = null;
     },
   };
 }

@@ -8,7 +8,12 @@ import { createConsoleHarnesses, harnessPluginRoots } from "../src/harnesses.js"
 
 let root: string;
 
-async function plugin(pluginsRoot: string, id: string, launchCommand: boolean): Promise<void> {
+async function plugin(
+  pluginsRoot: string,
+  id: string,
+  launchCommand: boolean,
+  iconStyle?: Record<string, unknown>,
+): Promise<void> {
   await mkdir(path.join(pluginsRoot, id), { recursive: true });
   await writeFile(
     path.join(pluginsRoot, id, "manifest.json"),
@@ -18,6 +23,7 @@ async function plugin(pluginsRoot: string, id: string, launchCommand: boolean): 
       name: id.toUpperCase(),
       version: "1.0.0",
       ...(launchCommand ? { launchCommand: true } : {}),
+      ...(iconStyle ? { iconStyle } : {}),
       adapterApiVersion: 1,
       entry: "plugin.mjs",
     }),
@@ -51,7 +57,14 @@ describe("console Harnesses", () => {
 
   it("lists manifests without importing plugin code and writes shared launch settings", async () => {
     const pluginsRoot = path.join(root, "plugins");
-    await plugin(pluginsRoot, "pi", true);
+    const piIconStyle = {
+      vector: {
+        viewBox: "-0.75 -0.75 25.5 25.5",
+        color: "currentColor",
+        paths: [{ d: "M1 1h10v10H1z" }],
+      },
+    };
+    await plugin(pluginsRoot, "pi", true, piIconStyle);
     await plugin(pluginsRoot, "grok", false);
     await writeFile(
       path.join(pluginsRoot, "enabled.json"),
@@ -61,9 +74,16 @@ describe("console Harnesses", () => {
     const harnesses = createConsoleHarnesses([pluginsRoot], environment);
 
     const listed = await harnesses.list();
-    expect(listed.map((harness) => [harness.id, harness.enabled, harness.launchCommand])).toEqual([
-      ["pi", true, true],
-      ["grok", false, false],
+    expect(
+      listed.map((harness) => [
+        harness.id,
+        harness.enabled,
+        harness.launchCommand,
+        harness.iconStyle,
+      ]),
+    ).toEqual([
+      ["pi", true, true, piIconStyle],
+      ["grok", false, false, null],
     ]);
 
     const installation = path.join(root, "pi-install");

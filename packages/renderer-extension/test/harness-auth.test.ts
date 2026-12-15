@@ -411,9 +411,9 @@ describe("Harness Auth client bridge and unified UI", () => {
     expect(submitAfterError.disabled).toBe(false);
     expect(submitAfterError.textContent).toBe("提交");
     expect(panel.element.textContent).toContain("Temporary network error");
-    expect(panel.element.querySelector("[data-harness-auth-waiting]")?.textContent).toContain(
-      "等待确认…",
-    );
+    expect(
+      panel.element.querySelector('[data-harness-auth-waiting="waiting"]')?.textContent,
+    ).toContain("等待在浏览器中完成授权…");
 
     // Second submit stays in-flight -> input & submit button disabled with submitting/verifying feedback.
     inputAfterError.value = "4/0A-good-code";
@@ -431,7 +431,7 @@ describe("Harness Auth client bridge and unified UI", () => {
     expect(submitInFlight.textContent).toBe("提交中…");
     expect(
       panel.element.querySelector('[data-harness-auth-waiting="verifying"]')?.textContent,
-    ).toContain("已提交，正在验证并完成登录…");
+    ).toContain("正在验证登录，请稍候…");
 
     // Backend accepts submission and returns waiting -> draft cleared, controls stay disabled, cancel stays enabled.
     resolveSecondSubmit(pendingLogin);
@@ -453,7 +453,7 @@ describe("Harness Auth client bridge and unified UI", () => {
     expect(cancelBtn.disabled).toBe(false);
     expect(
       panel.element.querySelector('[data-harness-auth-waiting="verifying"]')?.textContent,
-    ).toContain("已提交，正在验证并完成登录…");
+    ).toContain("正在验证登录，请稍候…");
     expect(onLoginSuccess).not.toHaveBeenCalled();
 
     // Duplicate form submit while verifying must be ignored.
@@ -467,6 +467,129 @@ describe("Harness Auth client bridge and unified UI", () => {
     expect(onAuthChanged).toHaveBeenCalledTimes(1);
     expect(onLoginSuccess).toHaveBeenCalledTimes(1);
     expect(panel.element.querySelector('[data-harness-auth-waiting="verifying"]')).toBeNull();
+    controller.abort();
+  });
+
+  it("tracks browser-oauth open-auth-page state across polls and resets on cancel", async () => {
+    vi.useFakeTimers();
+    const doc = makeDoc("browser-oauth-opened-state");
+    const root = doc.createElement("div");
+    const controller = new AbortController();
+
+    let loginSeq = 0;
+    const makePending = (loginId: string): HarnessAuthStatus => ({
+      harnessId: "codex" as HarnessId,
+      mode: "single-slot",
+      authenticated: false,
+      accounts: [],
+      methods: [
+        {
+          id: "chatgpt-browser",
+          label: "ChatGPT (Browser OAuth)",
+          primitive: "browser-oauth",
+          remoteSupported: true,
+        },
+      ],
+      activeLogin: {
+        loginId,
+        methodId: "chatgpt-browser",
+        primitive: "browser-oauth",
+        state: "waiting",
+        verificationUri: "https://auth.openai.com/oauth/authorize?state=abc",
+        canSubmitCallback: true,
+      },
+    });
+
+    const idleStatus: HarnessAuthStatus = {
+      harnessId: "codex" as HarnessId,
+      mode: "single-slot",
+      authenticated: false,
+      accounts: [],
+      methods: [
+        {
+          id: "chatgpt-browser",
+          label: "ChatGPT (Browser OAuth)",
+          primitive: "browser-oauth",
+          remoteSupported: true,
+        },
+      ],
+    };
+
+    let currentLoginId = "";
+    const harnessAuth = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.action === "loginStart") {
+        loginSeq += 1;
+        currentLoginId = `codex-oauth-${loginSeq}`;
+        return makePending(currentLoginId);
+      }
+      if (params.action === "loginStatus") {
+        return makePending(params.loginId);
+      }
+      if (params.action === "loginCancel") {
+        currentLoginId = "";
+        return idleStatus;
+      }
+      return idleStatus;
+    });
+
+    const panel = mountHarnessAuthPanel(
+      root,
+      controller.signal,
+      () => ({ harnessAuth }),
+      harnessAuthChinese,
+      { harnessId: "codex" as HarnessId },
+    );
+    root.append(panel.element);
+    await panel.refresh();
+
+    panel.element
+      .querySelector<HTMLButtonElement>('[data-harness-auth-action="start-login"]')!
+      .click();
+    await flushMicrotasks();
+
+    // Stage 1: default waiting banner before opening auth page.
+    const authLink = panel.element.querySelector<HTMLAnchorElement>(
+      'a[data-harness-auth-action="open-auth-page"]',
+    )!;
+    expect(authLink.textContent).toContain("打开授权页");
+    expect(
+      panel.element.querySelector('[data-harness-auth-waiting="waiting"]')?.textContent,
+    ).toContain("等待在浏览器中完成授权…");
+
+    // Stage 2: clicking open-auth-page transitions immediately to opened banner + reopen label.
+    authLink.addEventListener("click", (event) => event.preventDefault());
+    authLink.click();
+    expect(authLink.textContent).toContain("重新打开授权页");
+    expect(
+      panel.element.querySelector('[data-harness-auth-waiting="opened"]')?.textContent,
+    ).toContain("已打开授权页，请在浏览器完成登录后返回此页…");
+
+    // Opened state persists across 1.5s loginStatus poll re-render.
+    await vi.advanceTimersByTimeAsync(1_500);
+    await flushMicrotasks();
+    expect(
+      panel.element.querySelector('[data-harness-auth-waiting="opened"]')?.textContent,
+    ).toContain("已打开授权页，请在浏览器完成登录后返回此页…");
+    expect(
+      panel.element.querySelector('a[data-harness-auth-action="open-auth-page"]')?.textContent,
+    ).toContain("重新打开授权页");
+
+    // Cancelling and starting a fresh login resets opened state back to waiting.
+    panel.element
+      .querySelector<HTMLButtonElement>('[data-harness-auth-action="cancel-login"]')!
+      .click();
+    await flushMicrotasks();
+    panel.element
+      .querySelector<HTMLButtonElement>('[data-harness-auth-action="start-login"]')!
+      .click();
+    await flushMicrotasks();
+
+    expect(
+      panel.element.querySelector('[data-harness-auth-waiting="waiting"]')?.textContent,
+    ).toContain("等待在浏览器中完成授权…");
+    expect(
+      panel.element.querySelector('a[data-harness-auth-action="open-auth-page"]')?.textContent,
+    ).toContain("打开授权页");
     controller.abort();
   });
 

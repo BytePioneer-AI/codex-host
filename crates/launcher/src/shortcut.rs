@@ -9,10 +9,18 @@ use std::process::Command;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+#[cfg(target_os = "windows")]
+use codexhost_platform::WindowsTaskbarShortcut;
+
 use crate::installation_layout::is_source_checkout_build;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 use crate::{NPM_LAUNCHER_PATH_ENV, NPM_NODE_PATH_ENV};
 use crate::{NPM_PACKAGE_ROOT_ENV, host_service, startup_record};
+
+pub const USAGE: &str = "codexhost shortcut install|remove|status [--json]\n  \
+    codexhost shortcut install|remove --windows-taskbar\n\
+    Windows automatically syncs the ChatGPT taskbar shortcut on Desktop launch.\n\
+    Use install to repair it or remove to delete it until the next launch.";
 
 const PROMPT_FILE: &str = "shortcut-prompt-v1.json";
 const PROMPT_VERSION: u8 = 1;
@@ -226,7 +234,50 @@ pub fn maybe_prompt_on_first_run() {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn windows_taskbar_shortcut() -> Result<WindowsTaskbarShortcut, Box<dyn Error>> {
+    let launcher = env::current_exe()?;
+    // Do not capture npm paths inherited from another installation.
+    let npm = if let Some(root) = env::var_os(NPM_PACKAGE_ROOT_ENV)
+        && crate::windows_executable_key(&PathBuf::from(root).join("bin/codexhost.exe"))
+            == crate::windows_executable_key(&launcher)
+    {
+        let path = |key| env::var_os(key).map(PathBuf::from).unwrap_or_default();
+        Some((path(NPM_NODE_PATH_ENV), path(NPM_LAUNCHER_PATH_ENV)))
+    } else {
+        None
+    };
+    Ok(WindowsTaskbarShortcut::new(
+        &windows_start_menu_dir()?,
+        &launcher,
+        npm,
+    )?)
+}
+
+#[cfg(target_os = "windows")]
+pub fn sync_windows_taskbar(desktop: &Path) -> Result<(), Box<dyn Error>> {
+    windows_taskbar_shortcut()?.sync(desktop)?;
+    Ok(())
+}
+
 pub fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
+    #[cfg(target_os = "windows")]
+    if let [action, flag] = arguments
+        && flag == "--windows-taskbar"
+        && matches!(action.as_str(), "install" | "remove")
+    {
+        if action == "install" {
+            sync_windows_taskbar(
+                &codexhost_platform::discover_codex_desktop()?.desktop_executable,
+            )?;
+            println!(
+                "Installed ChatGPT (codexhost). Windows may also use this entry for other unpackaged ChatGPT windows."
+            );
+        } else if windows_taskbar_shortcut()?.remove()? {
+            println!("Removed ChatGPT (codexhost) until the next Desktop launch.");
+        }
+        return Ok(());
+    }
     let data_dir = startup_record::data_directory().ok_or("User data directory is unavailable")?;
     match arguments {
         [action] if action == "install" => {
@@ -273,7 +324,7 @@ pub fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
             println!("{}", status.to_json());
             Ok(())
         }
-        _ => Err("usage: codexhost shortcut install|remove|status [--json]".into()),
+        _ => Err(format!("usage: {USAGE}").into()),
     }
 }
 
@@ -568,18 +619,21 @@ fn windows_shortcut_paths() -> Result<Vec<PathBuf>, Box<dyn Error>> {
         let profile = env::var_os("USERPROFILE").ok_or("USERPROFILE is unavailable")?;
         PathBuf::from(profile).join("Desktop")
     };
-    let start_menu = if let Some(override_dir) = env::var_os(WINDOWS_START_MENU_DIR_ENV)
-        && !override_dir.is_empty()
-    {
-        PathBuf::from(override_dir)
-    } else {
-        let appdata = env::var_os("APPDATA").ok_or("APPDATA is unavailable")?;
-        PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs")
-    };
     Ok(vec![
         desktop.join("codexhost.lnk"),
-        start_menu.join("codexhost.lnk"),
+        windows_start_menu_dir()?.join("codexhost.lnk"),
     ])
+}
+
+#[cfg(target_os = "windows")]
+fn windows_start_menu_dir() -> Result<PathBuf, Box<dyn Error>> {
+    if let Some(override_dir) = env::var_os(WINDOWS_START_MENU_DIR_ENV)
+        && !override_dir.is_empty()
+    {
+        return Ok(PathBuf::from(override_dir));
+    }
+    let appdata = env::var_os("APPDATA").ok_or("APPDATA is unavailable")?;
+    Ok(PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs"))
 }
 
 #[cfg(any(target_os = "windows", test))]

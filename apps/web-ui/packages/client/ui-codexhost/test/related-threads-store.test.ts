@@ -256,6 +256,24 @@ describe("Related deep-link parsing & error classification", () => {
       kind: "explicit-related",
       target: { hostId: "local", parentId: "p1", childId: "sc1", kind: "sidechat" },
     });
+    expect(parseRelatedDeepLink(new URL("http://127.0.0.1:4400/?session=p1#sidechat=sc1"))).toEqual(
+      {
+        kind: "explicit-related",
+        target: { hostId: "local", parentId: "p1", childId: "sc1", kind: "sidechat" },
+      },
+    );
+    expect(parseRelatedDeepLink(new URL("http://127.0.0.1:4400/#sidechat=sc1"))).toEqual({
+      kind: "invalid-related",
+    });
+    expect(parseRelatedDeepLink(new URL("http://127.0.0.1:4400/?session=p1#sidechat="))).toEqual({
+      kind: "invalid-related",
+    });
+    expect(parseRelatedDeepLink(new URL("http://127.0.0.1:4400/?session=p1#sidechat=p1"))).toEqual({
+      kind: "invalid-related",
+    });
+    expect(
+      parseRelatedDeepLink(new URL("http://127.0.0.1:4400/?session=web-remote:p1#sidechat=sc1")),
+    ).toEqual({ kind: "invalid-related" });
     expect(
       parseRelatedDeepLink(new URL("http://127.0.0.1:4400/?room=r1&session=p1&relatedKind=bogus")),
     ).toEqual({ kind: "room", roomId: "r1" });

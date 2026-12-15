@@ -987,6 +987,7 @@ export function GroupChatPage({
             content: item.content,
             ...(item.attachments.length > 0 ? { attachments: item.attachments } : {}),
             ...(item.replyToSeq === undefined ? {} : { replyToSeq: item.replyToSeq }),
+            ...(item.private === true ? { private: true } : {}),
           });
         },
         (error) => {
@@ -1101,6 +1102,7 @@ export function GroupChatPage({
             ...(payload.attachments?.length ? { attachments: payload.attachments } : {}),
             ...(payload.annotations?.length ? { annotations: payload.annotations } : {}),
             ...(payload.replyToSeq === undefined ? {} : { replyToSeq: payload.replyToSeq }),
+            ...(payload.private === true ? { private: true } : {}),
           });
           groupStore.messageQueue.resumeRoom(currentRoomId);
           return;
@@ -1111,6 +1113,7 @@ export function GroupChatPage({
         content: payload.content,
         ...(payload.attachments?.length ? { attachments: payload.attachments } : {}),
         ...(payload.replyToSeq === undefined ? {} : { replyToSeq: payload.replyToSeq }),
+        ...(payload.private === true ? { private: true } : {}),
       });
       groupStore.messageQueue.resumeRoom(currentRoomId);
     },

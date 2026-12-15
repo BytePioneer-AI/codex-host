@@ -39,6 +39,7 @@ vi.mock("@codexhost/update-manager", async (importOriginal) => {
     ...original,
     fetchLatestGitHubReleaseWithGitHubCli: discovery.cli,
     fetchLatestGitHubRelease: discovery.http,
+    fetchLatestGitHubManifestRelease: discovery.http,
     fetchLatestCnbRelease: discovery.cnb,
     createNpmReleaseAvailability: () => ({ installable: npmRegistry.installable }),
     fetchLatestNpmRelease: npmRegistry.latest,
@@ -178,31 +179,22 @@ function release(version = "1.2.3"): CodexhostLatestRelease {
 }
 
 describe("Host update coordinator", () => {
-  it.each([true, false])(
-    "prefers gh and only falls back when needed (CLI available: %s)",
-    async (available) => {
-      const fixture = await npmFixture();
-      discovery.cli.mockResolvedValue(available ? release() : null);
-      discovery.http.mockResolvedValue(release());
-      const coordinator = createHostUpdateCoordinator({
-        ...fixture,
-        platform: "darwin",
-        architecture: "arm64",
-      });
-      await expect(coordinator.check()).resolves.toMatchObject({
-        latestVersion: "1.2.3",
-        error: null,
-      });
-      expect(discovery.cli).toHaveBeenCalledWith(
-        expect.objectContaining({ environment: fixture.environment, platform: "darwin" }),
-      );
-      expect(discovery.http).toHaveBeenCalledTimes(available ? 0 : 1);
-      if (!available)
-        expect(discovery.http.mock.calls[0]?.[0].signal).toBe(
-          discovery.cli.mock.calls[0]?.[0].signal,
-        );
-    },
-  );
+  it("discovers official releases via static GitHub manifest without spawning gh CLI", async () => {
+    const fixture = await npmFixture();
+    discovery.http.mockResolvedValue(release());
+    const coordinator = createHostUpdateCoordinator({
+      ...fixture,
+      platform: "darwin",
+      architecture: "arm64",
+    });
+    await expect(coordinator.check()).resolves.toMatchObject({
+      latestVersion: "1.2.3",
+      error: null,
+    });
+    expect(discovery.cli).not.toHaveBeenCalled();
+    expect(discovery.http).toHaveBeenCalledTimes(1);
+    expect(discovery.http.mock.calls[0]?.[0]?.signal).toBeInstanceOf(AbortSignal);
+  });
 
   it.each([
     [
@@ -466,7 +458,7 @@ describe("Host update coordinator", () => {
   it("does not fall back after caller cancellation", async () => {
     const fixture = await npmFixture();
     const controller = new AbortController();
-    discovery.cli.mockImplementation(async ({ signal }: { signal: AbortSignal }) => {
+    discovery.http.mockImplementation(async ({ signal }: { signal: AbortSignal }) => {
       controller.abort();
       signal.throwIfAborted();
     });
@@ -479,16 +471,16 @@ describe("Host update coordinator", () => {
       latestVersion: null,
       error: expect.any(String),
     });
-    expect(discovery.http).not.toHaveBeenCalled();
+    expect(npmRegistry.latest).not.toHaveBeenCalled();
   });
 
   it("coalesces concurrent check() calls into a single in-flight discovery and respects shared abort signals", async () => {
     const fixture = await npmFixture();
-    const firstGate = Promise.withResolvers<CodexhostLatestRelease | null>();
-    let cliSignal: AbortSignal | undefined;
-    discovery.cli
+    const firstGate = Promise.withResolvers<CodexhostLatestRelease>();
+    let discoverySignal: AbortSignal | undefined;
+    discovery.http
       .mockImplementationOnce(async ({ signal }: { signal: AbortSignal }) => {
-        cliSignal = signal;
+        discoverySignal = signal;
         return firstGate.promise;
       })
       .mockResolvedValueOnce(release("1.2.4"));
@@ -505,15 +497,15 @@ describe("Host update coordinator", () => {
       coordinator.check(),
       coordinator.check(),
     ];
-    await vi.waitFor(() => expect(discovery.cli).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(discovery.http).toHaveBeenCalledTimes(1));
 
     // Aborting one caller must not abort the shared flight while other callers are waiting.
     abortedCaller.abort();
-    expect(cliSignal?.aborted).toBe(false);
+    expect(discoverySignal?.aborted).toBe(false);
 
     firstGate.resolve(release("1.2.3"));
     const results = await Promise.all(pending);
-    expect(discovery.cli).toHaveBeenCalledTimes(1);
+    expect(discovery.http).toHaveBeenCalledTimes(1);
     for (const result of results) {
       expect(result).toMatchObject({ latestVersion: "1.2.3", error: null });
     }
@@ -523,7 +515,7 @@ describe("Host update coordinator", () => {
       latestVersion: "1.2.4",
       error: null,
     });
-    expect(discovery.cli).toHaveBeenCalledTimes(2);
+    expect(discovery.http).toHaveBeenCalledTimes(2);
   });
 
   it("hands a macOS update to Launcher without starting the Helper", async () => {

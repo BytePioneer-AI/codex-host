@@ -885,6 +885,162 @@ describe("local Codex read-only identity startup", () => {
     expect(diagnostics.read()?.toString()).toContain("preserving active official Codex work");
   });
 
+  it("replaces an idle backend with updated Desktop arguments after an active Turn", async () => {
+    const first = nativeFixture();
+    const diagnostics = new PassThrough();
+    const local = await startLocal(true, undefined, diagnostics);
+    const scope = local.officialRuntimeScope;
+    const client = new OfficialRuntimeClient({ scope, output: async () => {} });
+    await client.initialize();
+    await client.initializeProtocol({ clientInfo: { name: "fixture", version: "1" } });
+    const turn = {
+      threadId: "active-thread",
+      turn: { id: "active-turn", status: "inProgress" },
+    };
+    first.notify({ method: "turn/started", params: turn });
+    await vi.waitFor(() => expect(scope.owner.hasActiveWork).toBe(true));
+    const configuration = {
+      stockCodexPath: "/synthetic/codex",
+      arguments: ["app-server", "--analytics-default-enabled"],
+      environment: {},
+    };
+    await configureStartup(local, configuration);
+    expect(first.stop).not.toHaveBeenCalled();
+    expect(createOwnedLoopbackBackend).toHaveBeenCalledOnce();
+    expect(scope.owner.generation).toBe(1);
+    expect(diagnostics.read()?.toString()).toContain("preserving active official Codex work");
+
+    first.notify({
+      method: "turn/completed",
+      params: { ...turn, turn: { ...turn.turn, status: "completed" } },
+    });
+    await vi.waitFor(() => expect(scope.owner.hasActiveWork).toBe(false));
+    const replacement = nativeFixture();
+    await expect(client.request("thread/start", {})).resolves.toMatchObject({
+      result: { thread: { id: "voice-thread" } },
+    });
+    expect(first.stop).toHaveBeenCalledOnce();
+    expect(scope.owner.generation).toBe(2);
+    expect(createOwnedLoopbackBackend).toHaveBeenLastCalledWith(
+      expect.objectContaining({ arguments: configuration.arguments }),
+    );
+    await expect(client.request("thread/start", {})).resolves.toMatchObject({
+      result: { thread: { id: "voice-thread" } },
+    });
+    expect(scope.owner.generation).toBe(2);
+    expect(first.stop).toHaveBeenCalledOnce();
+    expect(createOwnedLoopbackBackend).toHaveBeenCalledTimes(2);
+    expect(replacement.requests.filter(({ method }) => method === "thread/start")).toHaveLength(2);
+    await client.close();
+  });
+
+  it("replaces an idle backend with an updated stock Codex path after an active Turn", async () => {
+    const first = nativeFixture();
+    const diagnostics = new PassThrough();
+    const local = await startLocal(true, undefined, diagnostics);
+    const scope = local.officialRuntimeScope;
+    const client = new OfficialRuntimeClient({ scope, output: async () => {} });
+    await client.initialize();
+    await client.initializeProtocol({ clientInfo: { name: "fixture", version: "1" } });
+    const turn = {
+      threadId: "active-thread",
+      turn: { id: "active-turn", status: "inProgress" },
+    };
+    first.notify({ method: "turn/started", params: turn });
+    await vi.waitFor(() => expect(scope.owner.hasActiveWork).toBe(true));
+    const configuration = {
+      stockCodexPath: "/synthetic/replacement-codex",
+      arguments: ["-c", "features.code_mode_host=true", "app-server"],
+      environment: {},
+    };
+    await configureStartup(local, configuration);
+    expect(first.stop).not.toHaveBeenCalled();
+    expect(createOwnedLoopbackBackend).toHaveBeenCalledOnce();
+    expect(scope.owner.generation).toBe(1);
+    expect(diagnostics.read()?.toString()).toContain("preserving active official Codex work");
+
+    first.notify({
+      method: "turn/completed",
+      params: { ...turn, turn: { ...turn.turn, status: "completed" } },
+    });
+    await vi.waitFor(() => expect(scope.owner.hasActiveWork).toBe(false));
+    const replacement = nativeFixture();
+    await expect(client.request("thread/start", {})).resolves.toMatchObject({
+      result: { thread: { id: "voice-thread" } },
+    });
+    expect(first.stop).toHaveBeenCalledOnce();
+    expect(scope.owner.generation).toBe(2);
+    expect(createOwnedLoopbackBackend).toHaveBeenLastCalledWith(
+      expect.objectContaining({ stockCodexPath: configuration.stockCodexPath }),
+    );
+    await expect(client.request("thread/start", {})).resolves.toMatchObject({
+      result: { thread: { id: "voice-thread" } },
+    });
+    expect(scope.owner.generation).toBe(2);
+    expect(first.stop).toHaveBeenCalledOnce();
+    expect(createOwnedLoopbackBackend).toHaveBeenCalledTimes(2);
+    expect(replacement.requests.filter(({ method }) => method === "thread/start")).toHaveLength(2);
+    await client.close();
+  });
+
+  it("keeps the Remote Control invocation when refreshing for attached Desktop context", async () => {
+    const first = nativeFixture();
+    const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-remote-refresh-"));
+    temporaryDirectories.add(directory);
+    const local = await prepareLocalCodex({
+      stockCodexPath: "/synthetic/remote-codex",
+      arguments: ["app-server"],
+      environment: { CODEX_HOME: path.join(directory, "home") },
+      diagnosticOutput: new PassThrough(),
+      deferStart: true,
+      remoteControl: true,
+    });
+    prepared.add(local);
+    const scope = local.officialRuntimeScope;
+    const client = new OfficialRuntimeClient({ scope, output: async () => {} });
+    await client.initialize();
+    await client.initializeProtocol({ clientInfo: { name: "fixture", version: "1" } });
+    const turn = {
+      threadId: "active-thread",
+      turn: { id: "active-turn", status: "inProgress" },
+    };
+    first.notify({ method: "turn/started", params: turn });
+    await vi.waitFor(() => expect(scope.owner.hasActiveWork).toBe(true));
+    await configureStartup(local, {
+      stockCodexPath: "/synthetic/desktop-codex",
+      arguments: ["app-server", "--analytics-default-enabled"],
+      environment: { BROWSER_USE_ACCESS_PIPE_PATH: "pipe-2" },
+    });
+    expect(first.stop).not.toHaveBeenCalled();
+    expect(scope.owner.generation).toBe(1);
+
+    first.notify({
+      method: "turn/completed",
+      params: { ...turn, turn: { ...turn.turn, status: "completed" } },
+    });
+    await vi.waitFor(() => expect(scope.owner.hasActiveWork).toBe(false));
+    nativeFixture();
+    await expect(client.request("thread/start", {})).resolves.toMatchObject({
+      result: { thread: { id: "voice-thread" } },
+    });
+    expect(first.stop).toHaveBeenCalledOnce();
+    expect(scope.owner.generation).toBe(2);
+    expect(createOwnedLoopbackBackend).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        stockCodexPath: "/synthetic/remote-codex",
+        arguments: ["app-server"],
+        environment: expect.objectContaining({ BROWSER_USE_ACCESS_PIPE_PATH: "pipe-2" }),
+      }),
+    );
+    await expect(client.request("thread/start", {})).resolves.toMatchObject({
+      result: { thread: { id: "voice-thread" } },
+    });
+    expect(scope.owner.generation).toBe(2);
+    expect(first.stop).toHaveBeenCalledOnce();
+    expect(createOwnedLoopbackBackend).toHaveBeenCalledTimes(2);
+    await client.close();
+  });
+
   it("recovers the local backend so an existing client can explicitly retry voice startup", async () => {
     const first = nativeFixture();
     const local = await startLocal();

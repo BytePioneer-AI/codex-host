@@ -1,0 +1,241 @@
+/** Bounded full-text content search inside one workspace root. */
+import { lstat, open, readdir } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import type {
+  WorkspaceContentSearchMatch,
+  WorkspaceContentSearchResult,
+} from "@codexhost/shared-contracts";
+import { DEFAULT_FILE_SEARCH_EXCLUDED_DIRECTORIES } from "./workspace-file-search.ts";
+
+export const DEFAULT_CONTENT_SEARCH_MAX_RESULTS = 50;
+export const MAX_CONTENT_SEARCH_RESULTS = 100;
+export const DEFAULT_CONTENT_SEARCH_TIMEOUT_MS = 2_500;
+export const DEFAULT_CONTENT_SEARCH_MAX_FILE_BYTES = 512 * 1024;
+export const DEFAULT_CONTENT_SEARCH_MAX_FILES_SCANNED = 4_000;
+const BINARY_PROBE_BYTES = 8_192;
+const MAX_PREVIEW_CHARS = 200;
+
+export interface WorkspaceContentSearchOptions {
+  readonly maxResults?: number;
+  readonly caseSensitive?: boolean;
+  readonly timeoutMs?: number;
+  readonly maxFileBytes?: number;
+  readonly maxFilesScanned?: number;
+  readonly excludedDirectories?: readonly string[];
+  readonly signal?: AbortSignal;
+}
+
+function compareText(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function isBinaryBuffer(buffer: Buffer): boolean {
+  const limit = Math.min(buffer.length, BINARY_PROBE_BYTES);
+  for (let i = 0; i < limit; i += 1) {
+    if (buffer[i] === 0) return true;
+  }
+  return false;
+}
+
+function formatLinePreview(line: string, matchIndex: number, matchLength: number): string {
+  const clean = line.replace(/\r$/u, "");
+  if (clean.length <= MAX_PREVIEW_CHARS) return clean.trimEnd();
+  const lead = Math.max(0, matchIndex - 48);
+  const tail = Math.min(
+    clean.length,
+    Math.max(lead + MAX_PREVIEW_CHARS, matchIndex + matchLength + 48),
+  );
+  const sliceStart = Math.max(0, tail - MAX_PREVIEW_CHARS);
+  const prefix = sliceStart > 0 ? "…" : "";
+  const suffix = tail < clean.length ? "…" : "";
+  return `${prefix}${clean.slice(sliceStart, tail).trimEnd()}${suffix}`;
+}
+
+/**
+ * Find the first match of `needle` inside `rawLine` and return its UTF-16 code-unit
+ * `[start, length)` in the original `rawLine`, accounting for characters whose
+ * `.toLowerCase()` expansion changes string length (such as `İ` -> `i\u0307`).
+ */
+function findLineMatchSpan(
+  rawLine: string,
+  needle: string,
+  caseSensitive: boolean,
+): { readonly index: number; readonly length: number } | undefined {
+  if (caseSensitive) {
+    const index = rawLine.indexOf(needle);
+    return index < 0 ? undefined : { index, length: needle.length };
+  }
+  const lowered = rawLine.toLowerCase();
+  const loweredIdx = lowered.indexOf(needle);
+  if (loweredIdx < 0) return undefined;
+  const loweredEnd = loweredIdx + needle.length;
+  let rawPos = 0;
+  let lowerPos = 0;
+  let rawStart: number | undefined;
+  let rawEnd: number | undefined;
+  for (const ch of rawLine) {
+    const lowerLen = ch.toLowerCase().length;
+    if (rawStart === undefined && loweredIdx < lowerPos + lowerLen) {
+      rawStart = rawPos;
+    }
+    rawPos += ch.length;
+    lowerPos += lowerLen;
+    if (loweredEnd <= lowerPos) {
+      rawEnd = rawPos;
+      break;
+    }
+  }
+  if (rawStart === undefined) return undefined;
+  return { index: rawStart, length: Math.max(1, (rawEnd ?? rawPos) - rawStart) };
+}
+
+async function readBoundedTextFile(
+  absolutePath: string,
+  maxBytes: number,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  signal?.throwIfAborted();
+  let handle;
+  try {
+    const info = await lstat(absolutePath);
+    if (info.isSymbolicLink() || !info.isFile() || info.size === 0 || info.size > maxBytes) {
+      return undefined;
+    }
+    handle = await open(absolutePath, "r");
+    const opened = await handle.stat();
+    if (!opened.isFile() || opened.size === 0 || opened.size > maxBytes) return undefined;
+    const buffer = Buffer.allocUnsafe(opened.size);
+    let offset = 0;
+    while (offset < opened.size) {
+      signal?.throwIfAborted();
+      const { bytesRead } = await handle.read(buffer, offset, opened.size - offset, offset);
+      if (bytesRead <= 0) break;
+      offset += bytesRead;
+    }
+    const content = offset === opened.size ? buffer : buffer.subarray(0, offset);
+    if (isBinaryBuffer(content)) return undefined;
+    return content.toString("utf8");
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return undefined;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+}
+
+/**
+ * Search plain-text files inside `root` for literal substring `rawQuery`.
+ * Stops cleanly at result, file-count, file-size, or time bounds.
+ */
+export async function searchWorkspaceContent(
+  root: string,
+  rawQuery: string,
+  options: WorkspaceContentSearchOptions = {},
+): Promise<WorkspaceContentSearchResult> {
+  const callerSignal = options.signal;
+  callerSignal?.throwIfAborted();
+  const query = rawQuery.trim();
+  if (query.length === 0) {
+    return { matches: [], truncated: false };
+  }
+  const maxResults = Math.min(
+    MAX_CONTENT_SEARCH_RESULTS,
+    Math.max(1, Math.trunc(options.maxResults ?? DEFAULT_CONTENT_SEARCH_MAX_RESULTS)),
+  );
+  const caseSensitive = options.caseSensitive === true;
+  const timeoutMs = Math.max(
+    50,
+    Math.trunc(options.timeoutMs ?? DEFAULT_CONTENT_SEARCH_TIMEOUT_MS),
+  );
+  const maxFileBytes = Math.max(
+    1024,
+    Math.trunc(options.maxFileBytes ?? DEFAULT_CONTENT_SEARCH_MAX_FILE_BYTES),
+  );
+  const maxFilesScanned = Math.max(
+    1,
+    Math.trunc(options.maxFilesScanned ?? DEFAULT_CONTENT_SEARCH_MAX_FILES_SCANNED),
+  );
+  const excluded = new Set(options.excludedDirectories ?? DEFAULT_FILE_SEARCH_EXCLUDED_DIRECTORIES);
+  const needle = caseSensitive ? query : query.toLowerCase();
+  const deadline = Date.now() + timeoutMs;
+
+  const resolvedRoot = resolve(root);
+  const matches: WorkspaceContentSearchMatch[] = [];
+  const queue: { absolute: string; relative: string }[] = [
+    { absolute: resolvedRoot, relative: "" },
+  ];
+  let scannedFiles = 0;
+  let truncated = false;
+  let timedOut = false;
+
+  for (let cursor = 0; cursor < queue.length; cursor += 1) {
+    callerSignal?.throwIfAborted();
+    if (Date.now() >= deadline) {
+      timedOut = true;
+      truncated = true;
+      break;
+    }
+    const current = queue[cursor];
+    if (current === undefined) break;
+    let entries;
+    try {
+      entries = await readdir(current.absolute, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    entries.sort((left, right) => compareText(left.name, right.name));
+
+    for (const entry of entries) {
+      callerSignal?.throwIfAborted();
+      if (Date.now() >= deadline) {
+        timedOut = true;
+        truncated = true;
+        break;
+      }
+      if (entry.isSymbolicLink()) continue;
+      const relativePath =
+        current.relative === "" ? entry.name : `${current.relative}/${entry.name}`;
+      const absolutePath = join(current.absolute, entry.name);
+      if (entry.isDirectory()) {
+        if (excluded.has(entry.name)) continue;
+        queue.push({ absolute: absolutePath, relative: relativePath });
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      if (scannedFiles >= maxFilesScanned) {
+        truncated = true;
+        break;
+      }
+      scannedFiles += 1;
+      const text = await readBoundedTextFile(absolutePath, maxFileBytes, callerSignal);
+      if (text === undefined) continue;
+      const haystack = caseSensitive ? text : text.toLowerCase();
+      if (!haystack.includes(needle)) continue;
+
+      const lines = text.split("\n");
+      for (let lineIdx = 0; lineIdx < lines.length; lineIdx += 1) {
+        const rawLine = lines[lineIdx] ?? "";
+        const span = findLineMatchSpan(rawLine, needle, caseSensitive);
+        if (span === undefined) continue;
+        if (matches.length >= maxResults) {
+          truncated = true;
+          break;
+        }
+        matches.push({
+          path: relativePath,
+          line: lineIdx + 1,
+          column: span.index + 1,
+          preview: formatLinePreview(rawLine, span.index, span.length),
+        });
+      }
+      if (truncated) break;
+    }
+    if (truncated) break;
+  }
+
+  return {
+    matches,
+    truncated,
+    ...(timedOut ? { timedOut: true } : {}),
+  };
+}

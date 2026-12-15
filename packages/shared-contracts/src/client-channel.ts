@@ -204,6 +204,7 @@ export const CLIENT_CHANNEL_METHODS = [
   "thread/revert",
   "thread/items/list",
   "thread/start",
+  "thread/inject_items",
   "thread/name/set",
   COMPOSER_SUGGESTION_METHOD,
   "codexhost/thread/title/generate",

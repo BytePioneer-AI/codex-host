@@ -24,6 +24,17 @@ export function isTerminalWatchSet(watchSet: Pick<WatchSetProgress, "deliverySta
   return TERMINAL_DELIVERY_STATES.has(watchSet.deliveryState);
 }
 
+function allMembersCompleted(ws: WatchSetProgress): boolean {
+  return (
+    ws.completedCount === ws.members.length &&
+    ws.members.every((member) => member.state === "completed")
+  );
+}
+
+export function canDismissWatchSet(ws: WatchSetProgress): boolean {
+  return isTerminalWatchSet(ws) || allMembersCompleted(ws);
+}
+
 export function isEligibleWatchSetThread(threadId: string): boolean {
   return (
     Boolean(threadId) &&
@@ -173,7 +184,10 @@ function mergeMonotonicWatchSets(
 export class WatchSetsStore {
   private readonly transport: WatchSetsTransport;
   private readonly buckets = new Map<string, BucketEntry>();
-  private readonly dismissedRevisions = new Map<string, number>();
+  private readonly dismissedRevisions = new Map<
+    string,
+    { revision: number; awaitingDelivery: boolean }
+  >();
   private disposed = false;
 
   constructor(transport: WatchSetsTransport = DEFAULT_TRANSPORT) {
@@ -226,20 +240,19 @@ export class WatchSetsStore {
     void this.fetchBucket(threadId);
   }
 
-  /**
-   * Manually dismiss a terminal watch set at its current revision.
-   * Active watch sets cannot be dismissed; a newer revision or new watchSetId reappears automatically.
-   */
-  dismiss(threadId: string, watchSetId: string): boolean {
+  /** Hiding a completed wave is local and never cancels delivery. */
+  dismiss(threadId: string, ids: string | readonly string[]): boolean {
     if (this.disposed || !isEligibleWatchSetThread(threadId)) return false;
     const entry = this.buckets.get(threadId);
     if (!entry) return false;
-    const target = entry.snapshot.watchSets.find((item) => item.watchSetId === watchSetId);
-    if (!target || !isTerminalWatchSet(target)) return false;
-    const key = dismissKey(threadId, watchSetId);
-    const prev = this.dismissedRevisions.get(key);
-    if (prev !== undefined && prev >= target.revision) return false;
-    this.recordDismissedRevision(key, target.revision);
+    const selected = new Set(typeof ids === "string" ? [ids] : ids);
+    const targets = entry.snapshot.visibleWatchSets.filter(
+      (ws) => selected.has(ws.watchSetId) && canDismissWatchSet(ws),
+    );
+    if (!targets.length) return false;
+    for (const target of targets) {
+      this.recordDismissedRevision(dismissKey(threadId, target.watchSetId), target);
+    }
     entry.snapshot = {
       ...entry.snapshot,
       visibleWatchSets: this.filterVisible(threadId, entry.snapshot.watchSets),
@@ -294,9 +307,12 @@ export class WatchSetsStore {
     }
   }
 
-  private recordDismissedRevision(key: string, revision: number): void {
+  private recordDismissedRevision(key: string, target: WatchSetProgress): void {
     this.dismissedRevisions.delete(key);
-    this.dismissedRevisions.set(key, revision);
+    this.dismissedRevisions.set(key, {
+      revision: target.revision,
+      awaitingDelivery: !isTerminalWatchSet(target),
+    });
     while (this.dismissedRevisions.size > MAX_DISMISSED_ENTRIES) {
       const oldest = this.dismissedRevisions.keys().next().value;
       if (oldest === undefined) break;
@@ -309,9 +325,23 @@ export class WatchSetsStore {
     watchSets: readonly WatchSetProgress[],
   ): readonly WatchSetProgress[] {
     return watchSets.filter((ws) => {
-      if (!isTerminalWatchSet(ws)) return true;
-      const dismissedRev = this.dismissedRevisions.get(dismissKey(threadId, ws.watchSetId));
-      return dismissedRev === undefined || ws.revision > dismissedRev;
+      const key = dismissKey(threadId, ws.watchSetId);
+      const dismissed = this.dismissedRevisions.get(key);
+      if (!dismissed) return true;
+      if (!dismissed.awaitingDelivery)
+        return !isTerminalWatchSet(ws) || ws.revision > dismissed.revision;
+      // Keep a pre-delivery dismissal through normal retries and success only.
+      if (
+        allMembersCompleted(ws) &&
+        (ws.deliveryState === "pendingDelivery" ||
+          ws.deliveryState === "inFlight" ||
+          ws.deliveryState === "delivered" ||
+          ws.deliveryState === "settled" ||
+          (ws.deliveryState === "watching" && ws.revision === dismissed.revision))
+      )
+        return false;
+      this.dismissedRevisions.delete(key);
+      return true;
     });
   }
 

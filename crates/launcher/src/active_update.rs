@@ -439,12 +439,9 @@ mod tests {
     use super::atomic_replace_file;
     #[cfg(unix)]
     use super::detach_updater;
-    use super::{
-        ACTIVE_UPDATE_LOCK_FILE, PendingUpdate, UPDATER_LOG_FILE, configure_updater_stdio,
-        waiting_for_launcher_exit_at,
-    };
+    use super::{ACTIVE_UPDATE_LOCK_FILE, PendingUpdate, waiting_for_launcher_exit_at};
     #[cfg(unix)]
-    use super::{STATUS_FILE, wait_for_updater_ready};
+    use super::{STATUS_FILE, UPDATER_LOG_FILE, configure_updater_stdio, wait_for_updater_ready};
     use super::{pending_startable_update_at, pending_update_at, transfer_lock_to_updater};
 
     fn fixture_directory(label: &str) -> PathBuf {

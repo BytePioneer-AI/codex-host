@@ -156,7 +156,7 @@ fn run_checked_status(command: &mut Command, label: &str) -> Result<(), Box<dyn 
     Ok(())
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux", test))]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn run_checked(command: &mut Command, label: &str) -> Result<(), Box<dyn Error>> {
     let output = command.output().map_err(|error| {
         format!(

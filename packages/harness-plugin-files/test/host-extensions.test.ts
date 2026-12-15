@@ -524,12 +524,14 @@ it("races validated catalog mirrors, caches only successful results, and install
   for (const unsafeUrl of [
     "https://api.github.com/repos/owner/./zipball/main",
     "https://api.github.com/repos/owner/../zipball/main",
-    "https://api.github.com/repos/owner/foo..bar/zipball/main",
     "https://api.github.com/repos/owner/repo/zipball/.",
     "https://api.github.com/repos/owner/repo/zipball/..",
   ]) {
     expect(rewriteLegacyGitHubZipballUrl(unsafeUrl)).toBe(unsafeUrl);
   }
+  expect(
+    rewriteLegacyGitHubZipballUrl("https://api.github.com/repos/owner/foo..bar/zipball/main"),
+  ).toBe("https://codeload.github.com/owner/foo..bar/legacy.zip/main");
 });
 
 it("overlays live download counts from the stats worker onto catalog entries", async () => {

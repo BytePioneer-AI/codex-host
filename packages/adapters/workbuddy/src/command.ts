@@ -103,7 +103,7 @@ function hasExplicitProductConfiguration(
   );
 }
 
-function forwardableRootProductConfigPath(
+function forwardableRootFile(
   candidate: string,
   platform: NodeJS.Platform,
   dependencies: WorkBuddyInvocationDependencies,
@@ -112,8 +112,8 @@ function forwardableRootProductConfigPath(
   try {
     const inspect = dependencies.lstat ?? lstatSync;
     const uid = (dependencies.getuid ?? (() => process.getuid?.()))();
-    const cache = paths.dirname(candidate);
-    for (const directory of [paths.dirname(cache), cache]) {
+    const parent = paths.dirname(candidate);
+    for (const directory of [paths.dirname(parent), parent]) {
       const metadata = inspect(directory);
       if (!metadata.isDirectory() || metadata.isSymbolicLink()) return;
       if (platform !== "win32") {
@@ -131,6 +131,26 @@ function forwardableRootProductConfigPath(
   } catch {
     return;
   }
+}
+
+function migratedChinaAuthPath(
+  root: string,
+  platform: NodeJS.Platform,
+  dependencies: WorkBuddyInvocationDependencies,
+): string | undefined {
+  const file = `${WORKBUDDY_DISTRIBUTIONS.cn.authenticationId}.info`;
+  const auth = targetPath(platform).join(root, "auth", file);
+  try {
+    (dependencies.lstat ?? lstatSync)(auth);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return;
+    // After logout the migrated root remains authoritative even without a session file.
+    for (const suffix of [".migrated", ".logged-out"]) {
+      if (forwardableRootFile(auth + suffix, platform, dependencies)) return auth;
+    }
+    return;
+  }
+  return forwardableRootFile(auth, platform, dependencies);
 }
 
 /** Explicit inherited product configuration must belong to the selected release. */
@@ -381,8 +401,21 @@ export function workBuddyInvocation(
   );
   const productConfigPath =
     bundle && rootSnapshot && !hasExplicitProductConfiguration(configuredEnvironment, platform)
-      ? forwardableRootProductConfigPath(rootSnapshot, platform, dependencies)
+      ? forwardableRootFile(rootSnapshot, platform, dependencies)
       : undefined;
+  const authVariable = "CODEBUDDY_AUTH_FILE_PATH";
+  if (
+    bundle &&
+    distribution === "cn" &&
+    !platformEnvironmentValue(configuredEnvironment, authVariable, platform)?.trim()
+  ) {
+    const auth = migratedChinaAuthPath(
+      rootEnvironment.WORKBUDDY_CONFIG_DIR,
+      platform,
+      dependencies,
+    );
+    if (auth) setPlatformEnvironmentValue(configuredEnvironment, authVariable, auth, platform);
+  }
   const childEnvironment = bundle
     ? {
         ...configuredEnvironment,

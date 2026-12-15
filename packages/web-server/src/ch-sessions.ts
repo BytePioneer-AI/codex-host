@@ -1318,8 +1318,15 @@ export class ChSessions {
     for (const row of summaries) {
       if (!next.has(row.sessionId)) continue;
       emittedAddedIds.add(row.sessionId);
+      const previousRow = previousRows.get(row.sessionId);
+      const previousRunning =
+        this.publishedRunning.get(row.sessionId) ??
+        (previousRow ? previousRow.status.type === "active" : undefined);
       this.publishedRunning.set(row.sessionId, row.running);
       this.events.emit("api-session/added", row);
+      if (previousRunning !== undefined && previousRunning !== row.running) {
+        this.events.emit("api-session/status", row.sessionId, row.running);
+      }
     }
     for (const [id, row] of this.rows) {
       if (emittedAddedIds.has(id) || deletedIds.has(id) || archivedIds.has(id)) continue;
@@ -2619,7 +2626,6 @@ export class ChSessions {
             const counts = this.computeDescendantCounts();
             const key = this.catalogKey(thread, counts);
             if (this.publishedCatalog.get(threadId) !== key) {
-              this.publishedCatalog.set(threadId, key);
               const summary = await this.summary(thread, undefined, counts).catch(() => undefined);
               if (
                 summary &&
@@ -2627,6 +2633,8 @@ export class ChSessions {
                 !this.closed &&
                 this.rows.get(threadId) === thread
               ) {
+                this.publishedCatalog.set(threadId, key);
+                if (this.controls.size > 0) this.publishDroppedCatalog(thread, counts);
                 this.events.emit("api-session/added", summary);
               }
             }

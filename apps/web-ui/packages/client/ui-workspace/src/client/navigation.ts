@@ -249,7 +249,7 @@ export interface UiWorkspace {
   setGroupSidebarSource(
     source: HostObservable<readonly SidebarGroupRoomItem[]>,
     statusSource?: HostObservable<SidebarGroupListStatus>,
-    onCreateProjectGroup?: (cwd: string) => void,
+    onCreateProjectGroup?: (target: CreateProjectGroupTarget) => void,
     draftHooks?: GroupDraftHooks,
   ): () => void;
   /**

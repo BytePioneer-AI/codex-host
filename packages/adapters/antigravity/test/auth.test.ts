@@ -6,6 +6,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import type { ChildProcess } from "node:child_process";
 
+import { createAuthSlotStore } from "@codexhost/harness-adapter";
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import { startHarnessBrokerServer } from "@codexhost/harness-broker";
 import { harnessAuthStatusSchema, harnessIdSchema } from "@codexhost/shared-contracts";
@@ -36,6 +37,7 @@ import {
   type AntigravityOAuthTokenPayload,
   type AntigravityProcessRunner,
 } from "../src/index.js";
+import { defaultAntigravityProcessRunner } from "../src/antigravity-auth-storage.js";
 import { createHarnessAdapter } from "../src/plugin.js";
 
 const agyId = harnessIdSchema.parse("antigravity");
@@ -179,6 +181,66 @@ afterEach(async () => {
 });
 
 describe("Antigravity auth storage & Keyring codecs", () => {
+  it.runIf(process.platform === "win32")(
+    "switches Windows credentials without overwriting the standby account",
+    async () => {
+      const home = await makeTempDir("cx-agy-win-");
+      const store = createAuthSlotStore({ harnessId: agyId, authSlotsDir: home });
+      const prefix = `codexhost.test.${randomUUID()}.`;
+      const runCommand: AntigravityProcessRunner = (command, args, options) => {
+        // Isolate every native operation, including live reads and logout, from the user's AGY.
+        const [action, service, account, data] = options!.stdin!.split("\n");
+        return defaultAntigravityProcessRunner(command, args, {
+          stdin: `${action}\n${prefix}${service}\n${account}\n${data}\n`,
+        });
+      };
+      const dependencies = { homeDirectory: home, runCommand };
+      const storage = new AntigravityAuthStorage({}, dependencies);
+      const controller = new AntigravityAuthController({
+        environment: { HOME: home },
+        authSlotsDir: home,
+        hasActiveTurn: () => false,
+        closeIdleSessions: vi.fn(async () => undefined),
+        onAuthChanged: vi.fn(),
+        dependencies: { storage: dependencies },
+      });
+      const a = { id_token_email: "a@example.com", refresh_token: "本地" };
+      const b = { id_token_email: "b@example.com", refresh_token: "standby", unified: true };
+      const slotB = randomUUID();
+      let slotA: string | undefined;
+      try {
+        await storage.writeLiveCredential(a);
+        const status = await controller.handle({ harnessId: agyId, action: "status" });
+        slotA = status.activeAccountId;
+        expect(status.accounts[0]?.email).toBe(a.id_token_email);
+        await expect(storage.loadSlotPayload(store, slotA!)).rejects.toThrow(/missing/);
+        await storage.saveSlotPayload(store, slotB, b);
+        const index = await store.readIndex();
+        index.slots.push({ ...index.slots[0]!, id: slotB, email: b.id_token_email });
+        await store.writeIndex(index);
+        const switched = await controller.handle({
+          harnessId: agyId,
+          action: "switchAccount",
+          accountId: slotB,
+        });
+        expect(switched.activeAccountId).toBe(slotB);
+        expect(await storage.readLiveCredential()).toEqual(b);
+        expect(await storage.loadSlotPayload(store, slotA!)).toEqual(a);
+        await expect(
+          storage.writeLiveCredential({ refresh_token: "界".repeat(900) }),
+        ).rejects.toThrow(/2560/);
+        expect(await storage.readLiveCredential()).toEqual(b);
+      } finally {
+        await controller.dispose();
+        await storage.deleteLiveCredential();
+        await storage.deleteSlotPayload(store, slotB);
+        if (slotA) await storage.deleteSlotPayload(store, slotA);
+      }
+      expect(await storage.readLiveCredential()).toBeNull();
+      await expect(storage.loadSlotPayload(store, slotB)).rejects.toThrow(/missing/);
+    },
+  );
+
   it("encodes go-keyring-base64 via security -i stdin and decodes go-keyring-base64, go-keyring-encoded, and raw JSON", () => {
     const payload: AntigravityOAuthTokenPayload = {
       id_token_email: "alice@example.com",

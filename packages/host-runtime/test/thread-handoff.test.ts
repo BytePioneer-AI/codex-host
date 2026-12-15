@@ -2184,4 +2184,183 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
     expect(JSON.stringify(coldExportJson.turns)).toContain("Parent turn 2");
     expect(JSON.stringify(coldExportJson.turns)).toContain("Side chat own question");
   });
+
+  it("truncates oversized unnamed Codex preview titles safely at UTF-16 surrogate boundaries when handing off to an external Harness", async () => {
+    const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
+    const fixture = createFixture({
+      externalAdapters: new Map([["claude-code", claudeAdapter]]),
+    });
+    cleanups.push(() => stopFixture(fixture));
+
+    const boundarySplitPreview = `${"a".repeat(4_095)}🚀tail`;
+    const boundaryIntactPreview = `   ${"b".repeat(4_094)}🚀tail`;
+    const officialState = {
+      threads: new Map<string, JsonObject>([
+        [
+          "official-long-split",
+          {
+            id: "official-long-split",
+            cwd: "/official-workspace",
+            name: null,
+            preview: boundarySplitPreview,
+            modelProvider: "openai",
+            model: "gpt-5.4",
+            createdAt: 1000,
+            updatedAt: 1001,
+            status: { type: "idle" },
+            turns: [makeTurn(1, "Long prompt", "Reply")],
+          },
+        ],
+        [
+          "official-long-intact",
+          {
+            id: "official-long-intact",
+            cwd: "/official-workspace",
+            name: "   ",
+            preview: boundaryIntactPreview,
+            modelProvider: "openai",
+            model: "gpt-5.4",
+            createdAt: 1000,
+            updatedAt: 1001,
+            status: { type: "idle" },
+            turns: [makeTurn(1, "Long prompt 2", "Reply 2")],
+          },
+        ],
+      ]),
+      injected: [] as Array<{ threadId: string; items: unknown }>,
+      renamed: [] as Array<{ threadId: string; name: string }>,
+      deleted: [] as string[],
+      startedParams: [] as JsonObject[],
+      counter: 0,
+    };
+    attachOfficialResponder(fixture.official, officialState);
+
+    const splitReply = await callDesktop(fixture, 1, THREAD_HANDOFF_METHOD, {
+      sourceThreadId: "official-long-split",
+      targetHarnessId: "claude-code",
+    });
+    const splitResult = threadHandoffResultSchema.parse(splitReply.result);
+    const splitStored = await fixture.mappingStore.getThread(splitResult.threadId);
+    expect(splitStored?.title).toBe("a".repeat(4_095));
+    expect(splitStored?.title.length).toBeLessThanOrEqual(4_096);
+    expect(splitStored?.title.isWellFormed()).toBe(true);
+
+    const intactReply = await callDesktop(fixture, 2, THREAD_HANDOFF_METHOD, {
+      sourceThreadId: "official-long-intact",
+      targetHarnessId: "claude-code",
+    });
+    const intactResult = threadHandoffResultSchema.parse(intactReply.result);
+    const intactStored = await fixture.mappingStore.getThread(intactResult.threadId);
+    expect(intactStored?.title).toBe(`${"b".repeat(4_094)}🚀`);
+    expect(intactStored?.title.length).toBe(4_096);
+    expect(intactStored?.title.isWellFormed()).toBe(true);
+  });
+
+  it("reports bounded sanitized persistence errors, triggers diagnose, and rolls back when external handoff persistence fails", async () => {
+    const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
+    const fixture = createFixture({
+      externalAdapters: new Map([["claude-code", claudeAdapter]]),
+    });
+    cleanups.push(() => stopFixture(fixture));
+
+    let diagnostics = "";
+    fixture.diagnosticOutput.on("data", (chunk: Buffer | string) => {
+      diagnostics += chunk.toString();
+    });
+
+    const officialState = {
+      threads: new Map<string, JsonObject>([
+        [
+          "official-persist-fail",
+          {
+            id: "official-persist-fail",
+            cwd: "/official-workspace",
+            name: "Persist Failure Source",
+            modelProvider: "openai",
+            model: "gpt-5.4",
+            createdAt: 1000,
+            updatedAt: 1001,
+            status: { type: "idle" },
+            turns: [makeTurn(1, "Investigate", "Done")],
+          },
+        ],
+      ]),
+      injected: [] as Array<{ threadId: string; items: unknown }>,
+      renamed: [] as Array<{ threadId: string; name: string }>,
+      deleted: [] as string[],
+      startedParams: [] as JsonObject[],
+      counter: 0,
+    };
+    attachOfficialResponder(fixture.official, officialState);
+
+    // Stage 1: createProvisional throws a multi-line, secret-bearing, oversized error.
+    vi.spyOn(fixture.mappingStore, "createProvisional").mockRejectedValueOnce(
+      new Error(
+        `disk write failed\nAuthorization: Bearer super_secret_token_12345 ${"x".repeat(700)}`,
+      ),
+    );
+    const stage1Reply = await callDesktop(fixture, 1, THREAD_HANDOFF_METHOD, {
+      sourceThreadId: "official-persist-fail",
+      targetHarnessId: "claude-code",
+    });
+    expect(stage1Reply).toMatchObject({ error: { code: -32081 } });
+    const stage1Message = String((stage1Reply.error as JsonObject).message);
+    expect(stage1Message.startsWith("External handoff could not be persisted: ")).toBe(true);
+    expect(stage1Message).toContain("disk write failed");
+    expect(stage1Message).not.toContain("super_secret_token_12345");
+    expect(stage1Message).not.toContain("\n");
+    expect(stage1Message.length).toBeLessThanOrEqual(600);
+    expect(diagnostics).toContain("disk write failed");
+    expect(claudeAdapter.sessions).toHaveLength(0);
+
+    // Stage 2a: saveThreadHandoff fails after session open; must diagnose, expose cause, and roll back.
+    vi.spyOn(fixture.mappingStore, "saveThreadHandoff").mockRejectedValueOnce(
+      new Error("handoff index locked"),
+    );
+    const stage2HandoffReply = await callDesktop(fixture, 2, THREAD_HANDOFF_METHOD, {
+      sourceThreadId: "official-persist-fail",
+      targetHarnessId: "claude-code",
+    });
+    expect(stage2HandoffReply).toEqual({
+      id: 2,
+      error: {
+        code: -32081,
+        message: "External handoff could not be persisted: handoff index locked",
+      },
+    });
+    expect(diagnostics).toContain("handoff index locked");
+    expect(claudeAdapter.sessions).toHaveLength(1);
+    const rolledBackSession1 = claudeAdapter.sessions[0];
+    expect(await rolledBackSession1?.readSnapshot()).toMatchObject({
+      ok: false,
+      error: { code: "invalidState" },
+    });
+    expect(await fixture.mappingStore.listThreads()).toEqual([]);
+    expect(await fixture.mappingStore.listThreadHandoffs()).toEqual([]);
+
+    // Stage 2b: appendPendingInjectedText fails; must diagnose, expose cause, and roll back.
+    vi.spyOn(fixture.mappingStore, "appendPendingInjectedText").mockRejectedValueOnce(
+      new Error("pending text write EACCES"),
+    );
+    const stage2InjectReply = await callDesktop(fixture, 3, THREAD_HANDOFF_METHOD, {
+      sourceThreadId: "official-persist-fail",
+      targetHarnessId: "claude-code",
+    });
+    expect(stage2InjectReply).toEqual({
+      id: 3,
+      error: {
+        code: -32081,
+        message: "External handoff could not be persisted: pending text write EACCES",
+      },
+    });
+    expect(diagnostics).toContain("pending text write EACCES");
+    expect(claudeAdapter.sessions).toHaveLength(2);
+    const rolledBackSession2 = claudeAdapter.sessions[1];
+    expect(await rolledBackSession2?.readSnapshot()).toMatchObject({
+      ok: false,
+      error: { code: "invalidState" },
+    });
+    expect(await fixture.mappingStore.listThreads()).toEqual([]);
+    expect(await fixture.mappingStore.listThreadHandoffs()).toEqual([]);
+  });
 });

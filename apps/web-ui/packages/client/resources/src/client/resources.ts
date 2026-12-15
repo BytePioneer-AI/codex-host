@@ -50,10 +50,8 @@ interface ResourceRecord {
 export const RESOURCE_SCHEME = "dsh-resource";
 
 /**
- * The protocol key of one address: the host of a `dsh-resource://` URL, as the
- * URL parser reads it (lower-cased). Any other string — another scheme, or one
- * the URL parser rejects — names no protocol and is treated like an address
- * whose protocol has no provider.
+ * The protocol key is the lower-cased host of a `dsh-resource://` URL.
+ * The provider validates the rest of the address.
  * @param address - the full address.
  * @returns the protocol key, or `undefined` when the address is not a resource address.
  */
@@ -68,7 +66,12 @@ export function protocolOf(address: string): string | undefined {
   }
   if (parsed.protocol !== `${RESOURCE_SCHEME}:`) return undefined;
   // A non-special scheme's host is opaque to the URL parser and keeps its case.
-  return parsed.hostname === "" ? undefined : parsed.hostname.toLowerCase();
+  if (parsed.hostname !== "") return parsed.hostname.toLowerCase();
+
+  // Older Chromium treats the authority as part of the path for non-special
+  // schemes. Match the original prefix so an empty host followed by //file/
+  // in the path cannot be mistaken for a file resource.
+  return address.startsWith(`${RESOURCE_SCHEME}://file/`) ? "file" : undefined;
 }
 
 function idle(status: "none" | "loading"): ResourceSnapshot<unknown> {

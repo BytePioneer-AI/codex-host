@@ -1319,8 +1319,6 @@ mod tests {
     use super::desktop_launch_command;
     #[cfg(target_os = "linux")]
     use super::desktop_process_tree;
-    #[cfg(target_os = "linux")]
-    use super::wait_for_desktop_prelaunch_exit;
     use super::{
         CODEXHOST_RELEASES_LATEST_URL, DesktopSession, configure_managed_desktop_environment,
         external_url_command, remove_codexhost_environment,

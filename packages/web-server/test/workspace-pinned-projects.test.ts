@@ -1,3 +1,4 @@
+import { nativeProjectCommands } from "../src/ch-project-commands.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -278,4 +279,73 @@ it("rejects invalid or missing workspaceIds and rolls back atomically on disk wr
   const recovered = await setPinned({ workspaceId: boreal, pinned: true });
   assert.deepEqual(recovered, { ok: true, value: { pinnedWorkspaceIds: [boreal, atlas] } });
   assert.deepEqual(frames.at(-1), [boreal, atlas]);
+});
+
+it("sends native pin changes and reuses an existing Web project on explicit folder add", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-present-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const workspaces = new Workspaces(new DataDir(root), root);
+  workspaces.syncNativeProjects(
+    [{ id: "atlas", name: "Atlas", rootPaths: [root] }],
+    new Map(),
+    {},
+    new Map(),
+    true,
+  );
+  const sent: unknown[] = [];
+  const commands = nativeProjectCommands(
+    {
+      request: async <T>(method: string, params: unknown) => {
+        sent.push([method, params]);
+        return { queued: true } as T;
+      },
+    },
+    workspaces,
+    async () => {},
+    async () => {},
+  );
+  const rpc = new RpcRegistry();
+  workspaces.register(rpc, new StreamRegistry(), commands);
+  const pin = (pinned: boolean) =>
+    rpc.dispatch("workspace/setWorkspacePinned", {
+      args: { request: { workspaceId: atlas, pinned } },
+    });
+  assert.ok((await pin(true)).ok);
+  assert.equal((await commands.create(root))?.created, false);
+  assert.ok((await pin(false)).ok);
+  assert.deepEqual(sent, [
+    ["codexhost/workspace/present", { projectId: "atlas", pinned: true }],
+    ["codexhost/workspace/present", { projectId: "atlas", register: true, pinned: true }],
+    ["codexhost/workspace/present", { projectId: "atlas", pinned: false }],
+  ]);
+});
+
+it("preserves offline peer slots while inserting a newly synced Desktop project in order", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-order-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const data = new DataDir(root);
+  const offline = "remote-workspace:offline";
+  data.writeJson("workspaces.json", {
+    items: [],
+    pinnedSessionIds: [],
+    archivedSessionIds: [],
+    displayOrder: [boreal, offline, atlas],
+  });
+  const workspaces = new Workspaces(data, root);
+  workspaces.syncNativeProjects(
+    [projects[2]!, projects[0]!, projects[1]!],
+    new Map(),
+    {},
+    new Map(),
+    true,
+  );
+  assert.deepEqual(
+    workspaces.list().map((w) => w.workspaceId),
+    [compass, atlas, boreal],
+  );
+  assert.equal(
+    data.readJson<{ displayOrder: string[] }>("workspaces.json", { displayOrder: [] })
+      .displayOrder[1],
+    offline,
+  );
 });

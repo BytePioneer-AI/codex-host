@@ -319,6 +319,10 @@ export const CODEX_ACCOUNT_REFRESH_METHOD = "codexhost/account/refresh";
 export const CODEX_ACCOUNT_CHANGED_METHOD = "codexhost/account/changed";
 
 import {
+  DESKTOP_PROJECT_SYNC_METHOD,
+  desktopProjectChangeSchema,
+  type DesktopProjectChange,
+  type DesktopProjectReceipt,
   THREAD_TREE_SNAPSHOT_METHOD,
   THREAD_TREE_UNWATCH_METHOD,
   THREAD_TREE_WATCH_METHOD,
@@ -362,6 +366,7 @@ function notificationTarget(manager: RequestManagerCandidate): RequestManagerCan
 export type NativeInferenceTarget = ThreadInspectionParams | { cwd: string };
 
 export interface RendererModelClient extends Partial<RendererSessionImportClient> {
+  syncDesktopProject?(receipt?: DesktopProjectReceipt): Promise<DesktopProjectChange | null>;
   watchThreadTree?(receive: (snapshot: ThreadTreeSnapshot) => void): () => void;
   hasDesktopThread?(id: string): Promise<boolean>;
   readDesktopThreadRoute?(
@@ -794,6 +799,13 @@ export function createRendererModelClient(
           HARNESS_PREFERENCES_PATCH_METHOD,
           harnessPreferencePatchSchema.parse(input),
         ),
+      );
+    },
+    async syncDesktopProject(receipt?: DesktopProjectReceipt) {
+      return desktopProjectChangeSchema.nullable().parse(
+        await manager.sendRequest(DESKTOP_PROJECT_SYNC_METHOD, receipt ? { receipt } : {}, {
+          priority: "background",
+        }),
       );
     },
     watchThreadTree,

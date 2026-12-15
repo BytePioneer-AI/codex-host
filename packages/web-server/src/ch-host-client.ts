@@ -102,6 +102,7 @@ export interface ChPinChange {
 export interface ChProjectSnapshot {
   projects: ClientWorkspaceSnapshot["projects"];
   nativeProjects?: true | undefined;
+  desktopProjectSync?: true | undefined;
   nativeProjectsEmpty?: true | undefined;
   assignments: Record<string, string>;
   projectless: string[];

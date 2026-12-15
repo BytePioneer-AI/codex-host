@@ -2,6 +2,7 @@ import {
   HARNESS_ENABLEMENT_GET_METHOD,
   HARNESS_ENABLEMENT_SET_METHOD,
 } from "./harness-enablement.js";
+import { PRESENT_PROJECT_METHOD } from "./desktop-project-sync.js";
 import { jsonObjectSchema } from "./json-value.js";
 import { z } from "zod";
 import { RELATED_THREADS_HOST_READ_METHOD, relatedThreadKindSchema } from "./related-threads.js";
@@ -221,6 +222,7 @@ export const CLIENT_CHANNEL_METHODS = [
   "thread/queue/start",
   "codexhost/thread/queue/send-now",
   "codexhost/workspace/read",
+  PRESENT_PROJECT_METHOD,
   "project/create",
   "project/update",
   "project/delete",
@@ -384,6 +386,7 @@ export const clientWorkspaceSnapshotSchema = z.object({
     }),
   ),
   nativeProjects: z.literal(true).optional(),
+  desktopProjectSync: z.literal(true).optional(),
   /** The native catalog was confirmed empty and projects contains Desktop's legacy definitions. */
   nativeProjectsEmpty: z.literal(true).optional(),
   assignments: z.record(z.string(), z.string()),

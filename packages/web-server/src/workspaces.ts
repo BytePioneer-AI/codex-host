@@ -31,6 +31,7 @@ export interface WorkspaceView {
 }
 
 export interface ProjectCommands {
+  present?(projectId: string, pinned: boolean): Promise<void>;
   create(path: string): Promise<{ workspace: WorkspaceView; created: boolean } | undefined>;
   rename(workspaceId: string, title: string): Promise<{ workspace: WorkspaceView } | undefined>;
   delete(workspaceId: string): Promise<{ deleted: true } | undefined>;
@@ -325,6 +326,7 @@ function isLegacyDefaultTitle(
 
 export class Workspaces {
   private state: WorkspaceState;
+  desktopProjectSync = false;
   private nativeWorkspaces: WorkspaceView[] | undefined;
   private nativeRoots = new Map<string, string[]>();
   private nativeRootOwners: ReadonlyMap<string, { path: string; projectId: string }> = new Map();
@@ -580,8 +582,10 @@ export class Workspaces {
     groups: ReadonlyMap<string, string | undefined>,
     legacyAssignments: Readonly<Record<string, string>>,
     roots: ReadonlyMap<string, { path: string; projectId: string }>,
+    desktopProjectSync = false,
   ): void {
     const before = this.list();
+    this.desktopProjectSync = desktopProjectSync;
     const previous = new Map(this.nativeWorkspaces?.map((item) => [item.projectId, item]));
     const members = new Map<string, string[]>();
     for (const [sessionId, projectId] of groups) {
@@ -612,6 +616,20 @@ export class Workspaces {
       };
     });
     const registeredNative = new Set(this.nativeWorkspaces.map((item) => item.workspaceId));
+    // Keep remote and offline slots, but let a refreshed local catalog reorder its own slots.
+    if (desktopProjectSync && this.state.displayOrder) {
+      const local = [...registeredNative];
+      let slot = 0;
+      const order = [...new Set(this.state.displayOrder)].map((id) =>
+        registeredNative.has(id) ? local[slot++]! : id,
+      );
+      order.push(...local.slice(slot));
+      if (order.some((id, i) => this.state.displayOrder?.[i] !== id)) {
+        const state = { ...this.state, displayOrder: order };
+        this.data.writeJson(FILE, state);
+        this.state = state;
+      }
+    }
     const existingPreferences = this.harnessPreferencesRecord();
     if (
       Object.keys(existingPreferences).some(
@@ -1966,7 +1984,18 @@ export class Workspaces {
     });
     rpc.register("workspace/setWorkspacePinned", async (args) => {
       const request = requestOf<{ workspaceId?: unknown; pinned?: unknown } | null>(args);
-      return this.setWorkspacePinned(request?.workspaceId, request?.pinned);
+      const result = this.setWorkspacePinned(request?.workspaceId, request?.pinned);
+      if (
+        this.desktopProjectSync &&
+        typeof request?.workspaceId === "string" &&
+        typeof request.pinned === "boolean"
+      ) {
+        const project = this.nativeWorkspaces?.find(
+          (item) => item.workspaceId === request.workspaceId,
+        );
+        if (project?.projectId) await commands?.present?.(project.projectId, request.pinned);
+      }
+      return result;
     });
     rpc.register("workspace/insertBefore", async (args) => {
       const request = requestOf<{ workspaceId: string; beforeWorkspaceId?: string }>(args);

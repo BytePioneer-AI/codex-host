@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
-import type { ClientWorkspaceSnapshot } from "@codexhost/shared-contracts";
+import { PRESENT_PROJECT_METHOD, type ClientWorkspaceSnapshot } from "@codexhost/shared-contracts";
 import type { ChHostClient } from "./ch-host-client.ts";
 import { RpcError } from "./transport.ts";
 import { nativeProjectWorkspaceId, type ProjectCommands, type Workspaces } from "./workspaces.ts";
@@ -41,7 +41,20 @@ export function nativeProjectCommands(
       );
     }
   };
+  const present = async (projectId: string, pinned: boolean, register = false) => {
+    const result = await host.request<{ queued: boolean }>(PRESENT_PROJECT_METHOD, {
+      projectId,
+      pinned,
+      ...(register ? { register: true } : {}),
+    });
+    if (!result.queued && register)
+      throw new RpcError(
+        "workspace/registration-unavailable",
+        "The project already exists in Web, but its Desktop identity could not be verified. No new project was created.",
+      );
+  };
   return {
+    present,
     create: (path) =>
       mutate(async () => {
         const expanded = path.startsWith("~") ? join(homedir(), path.slice(1)) : path;
@@ -51,7 +64,17 @@ export function nativeProjectCommands(
           });
         const absolute = resolve(expanded);
         const existing = workspaces.byExactPath(absolute);
-        if (existing) return { workspace: existing, created: false };
+        if (existing) {
+          // Explicitly re-adding a folder repairs older Web-only registrations, never duplicates it.
+          if (workspaces.desktopProjectSync && existing.projectId) {
+            await present(
+              existing.projectId,
+              workspaces.pinnedWorkspaceIds().includes(existing.workspaceId),
+              true,
+            );
+          }
+          return { workspace: existing, created: false };
+        }
         const legacy = await host.request<ClientWorkspaceSnapshot>("codexhost/workspace/read", {});
         if (
           legacy.projects.some(({ rootPaths }) =>

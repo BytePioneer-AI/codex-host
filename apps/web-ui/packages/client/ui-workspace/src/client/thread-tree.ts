@@ -257,14 +257,30 @@ export function threadChildrenWindow<T extends ThreadWindowChild>(
   return { rows, hiddenCount: children.length - rows.length };
 }
 
+/**
+ * Row-key projection prefix (e.g. `session:`, `recent:`, `linked:<group>:`,
+ * `group:<roomId>:`, `pinned-group:<roomId>:`, `recent-group:<roomId>:`).
+ */
+export function threadTreeRowKeyPrefix(rowKey: string): string {
+  if (rowKey.startsWith("linked:")) {
+    const secondColon = rowKey.indexOf(":", "linked:".length);
+    if (secondColon !== -1) return rowKey.slice(0, secondColon + 1);
+  }
+  if (
+    rowKey.startsWith("recent-group:") ||
+    rowKey.startsWith("pinned-group:") ||
+    rowKey.startsWith("group:")
+  ) {
+    const firstColon = rowKey.indexOf(":");
+    const secondColon = rowKey.indexOf(":", firstColon + 1);
+    if (secondColon !== -1) return rowKey.slice(0, secondColon + 1);
+  }
+  return rowKey.startsWith("recent:") ? "recent:" : "session:";
+}
+
 /** Row key for an expanded parent's "Show more children" control, matching its tree prefix for keyboard navigation. */
 export function threadChildrenOverflowKey(parentId: string, parentRowKey: string): string {
-  const prefix = parentRowKey.startsWith("linked:")
-    ? parentRowKey.slice(0, parentRowKey.indexOf(":", "linked:".length) + 1)
-    : parentRowKey.startsWith("recent:")
-      ? "recent:"
-      : "session:";
-  return `${prefix}overflow-children:${parentId}`;
+  return `${threadTreeRowKeyPrefix(parentRowKey)}overflow-children:${parentId}`;
 }
 
 /** Preorder rows for one browser's explicit expansion state and optional per-parent child window. */

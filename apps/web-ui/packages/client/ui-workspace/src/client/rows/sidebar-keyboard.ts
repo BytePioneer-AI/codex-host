@@ -1,4 +1,5 @@
 import type { KeyboardEvent } from "react";
+import { threadTreeRowKeyPrefix } from "../thread-tree.ts";
 
 const rowSelector = "[data-row-key]";
 
@@ -87,15 +88,7 @@ export function navigateSidebar(event: KeyboardEvent<HTMLDivElement>): void {
             next = direct;
             break;
           }
-          const prefix = key.startsWith("linked:")
-            ? key.slice(0, key.indexOf(":", "linked:".length) + 1)
-            : key.startsWith("recent-group:") ||
-                key.startsWith("pinned-group:") ||
-                key.startsWith("group:")
-              ? key.slice(0, key.indexOf(":", key.indexOf(":") + 1) + 1)
-              : key.startsWith("recent:")
-                ? "recent:"
-                : "session:";
+          const prefix = threadTreeRowKeyPrefix(key);
           next = rows.find((candidate) => candidate.dataset.rowKey === `${prefix}${parent}`);
           break;
         }

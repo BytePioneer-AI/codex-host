@@ -25,6 +25,7 @@ import {
   type CSSProperties,
   type Dispatch,
   Fragment,
+  memo,
   type ReactNode,
   type RefObject,
   type SetStateAction,
@@ -109,7 +110,12 @@ import { ActivityFilterIcon, ActivityViewList } from "./ActivityViewList.tsx";
 import { ThreadTreeViewProvider, useThreadTreeView } from "./ThreadTreeView.tsx";
 import { ProjectRowItem, type RowDragProps, SearchResultItem, SessionNodeItem } from "./Rows.tsx";
 import { ProjectDefaultHarnessDialog } from "./ProjectDefaultHarnessDialog.tsx";
-import { indexThreadForest, shiftThreadTreeDepth } from "../thread-tree.ts";
+import { indexThreadForest } from "../thread-tree.ts";
+import {
+  collectGroupShownMemberIds,
+  resolveGroupMemberNodes,
+  type GroupMemberTreeContext,
+} from "./group-member-tree.ts";
 import { ThreadTreeRows, GroupThreadTreeBranch } from "./ThreadTreeControls.tsx";
 import { AnimatedRows } from "./AnimatedRows.tsx";
 import { navigateSidebar, syncSidebarTabStop } from "./sidebar-keyboard.ts";
@@ -589,6 +595,8 @@ type SessionTreeProps = Pick<
   ScrollBinding & {
     /** Active Group Chat rooms projected into Pinned, Group Chats, and Recent. */
     groupRooms: readonly SidebarGroupRoomItem[];
+    /** Open a Group Chat member Thread (preserving source-group return context). */
+    onOpenMemberThread: (roomId: string, threadId: SessionId, options?: SessionOpenOptions) => void;
     /** Whether the local Group Chats section belongs in the active host scope. */
     showGroupsSection?: boolean;
     /** Remote host IDs currently visible in scope (`undefined` means all remote hosts). */
@@ -723,6 +731,7 @@ function SessionTree({
   startSession,
   copyWorkingDirectory,
   open,
+  onOpenMemberThread,
   workspaces,
   allWorkspaces = workspaces,
   projectWorkspaces,
@@ -1228,16 +1237,29 @@ function SessionTree({
   const toggleGroupRowExpanded = (groupKey: string): void => {
     setSectionExpanded(groupKey, !isGroupRowExpanded(groupKey));
   };
-  const renderGroupMemberSession = (rowKeyPrefix: string, node: SessionNode): ReactNode => (
-    <SessionNodeItem
+  const memberTreeContext = useMemo<GroupMemberTreeContext>(
+    () => ({
+      list,
+      pinnedSessionIds: rowState.pinnedSessionIds,
+      archivedSessionIds: rowState.archivedSessionIds,
+      statuses,
+    }),
+    [list, rowState.pinnedSessionIds, rowState.archivedSessionIds, statuses],
+  );
+  const renderGroupMemberSession = (
+    roomId: string,
+    rowKeyPrefix: string,
+    node: SessionNode,
+  ): ReactNode => (
+    <GroupMemberSessionItem
       key={node.id}
-      rowKey={`${rowKeyPrefix}:${node.id}`}
-      showHost={!singleRemoteHostScoped}
-      hideTitlePrefix
+      roomId={roomId}
+      rowKeyPrefix={rowKeyPrefix}
       node={node}
       currentId={current}
-      onOpen={open}
-      onRenameRequest={onSessionRenameRequest}
+      showHost={!singleRemoteHostScoped}
+      onOpenMemberThread={onOpenMemberThread}
+      onSessionRenameRequest={onSessionRenameRequest}
       renderSlot={renderSlot}
       useMovingSectionSessions={useMovingSectionSessions}
       t={t}
@@ -1312,7 +1334,7 @@ function SessionTree({
         const groupKey = `pinned-group:${room.roomId}`;
         rowKeys.push(groupKey);
         if (isGroupRowExpanded(groupKey)) {
-          const members = resolveGroupMemberNodes(room, groupKey, forestById);
+          const members = resolveGroupMemberNodes(room, groupKey, forestById, memberTreeContext);
           for (const key of threadView.rowKeys(members, (id) => `${groupKey}:${id}`))
             rowKeys.push(key);
         }
@@ -1327,7 +1349,7 @@ function SessionTree({
         const groupKey = `group:${room.roomId}`;
         rowKeys.push(groupKey);
         if (isGroupRowExpanded(groupKey)) {
-          const members = resolveGroupMemberNodes(room, groupKey, forestById);
+          const members = resolveGroupMemberNodes(room, groupKey, forestById, memberTreeContext);
           for (const key of threadView.rowKeys(members, (id) => `${groupKey}:${id}`))
             rowKeys.push(key);
         }
@@ -1397,11 +1419,16 @@ function SessionTree({
         if (entry.kind === "group") {
           const groupKey = `recent-group:${entry.room.roomId}`;
           rowKeys.push(groupKey);
-          if (isGroupRowExpanded(groupKey)) {
-            const members = resolveGroupMemberNodes(entry.room, groupKey, forestById);
+          const members = resolveGroupMemberNodes(
+            entry.room,
+            groupKey,
+            forestById,
+            memberTreeContext,
+          );
+          if (members.length > 0 && isGroupRowExpanded(groupKey)) {
             for (const key of threadView.rowKeys(members, (id) => `${groupKey}:${id}`))
               rowKeys.push(key);
-            const shownIds = new Set(members.map((m) => m.id));
+            const shownIds = collectGroupShownMemberIds(members);
             const extraMembers = entry.members.filter((m) => !shownIds.has(m.id));
             for (const key of threadView.rowKeys(extraMembers, rowKeyOf)) rowKeys.push(key);
           } else {
@@ -1749,9 +1776,16 @@ function SessionTree({
                   );
                 }
                 const groupKey = `recent-group:${entry.room.roomId}`;
-                const memberNodes = resolveGroupMemberNodes(entry.room, groupKey, forestById);
+                const memberNodes = resolveGroupMemberNodes(
+                  entry.room,
+                  groupKey,
+                  forestById,
+                  memberTreeContext,
+                );
                 const expandedGroup = memberNodes.length > 0 && isGroupRowExpanded(groupKey);
-                const shownIds = expandedGroup ? new Set(memberNodes.map((m) => m.id)) : undefined;
+                const shownIds = expandedGroup
+                  ? collectGroupShownMemberIds(memberNodes)
+                  : undefined;
                 const extraMembers =
                   shownIds === undefined
                     ? entry.members
@@ -1775,7 +1809,9 @@ function SessionTree({
                           onToggle: () => toggleGroupRowExpanded(groupKey),
                         },
                       })}
-                      renderMemberRow={(node) => renderGroupMemberSession(groupKey, node)}
+                      renderMemberRow={(node) =>
+                        renderGroupMemberSession(entry.room.roomId, groupKey, node)
+                      }
                     />
                     {extraMembers.length > 0 && (
                       <ThreadTreeRows roots={extraMembers} rowKeyOf={rowKeyOf}>
@@ -1934,7 +1970,12 @@ function SessionTree({
             pinnedGroupRooms.length > 0
               ? pinnedGroupRooms.map((room) => {
                   const groupKey = `pinned-group:${room.roomId}`;
-                  const memberNodes = resolveGroupMemberNodes(room, groupKey, forestById);
+                  const memberNodes = resolveGroupMemberNodes(
+                    room,
+                    groupKey,
+                    forestById,
+                    memberTreeContext,
+                  );
                   const expandedGroup = memberNodes.length > 0 && isGroupRowExpanded(groupKey);
                   return (
                     <GroupThreadTreeBranch
@@ -1955,7 +1996,9 @@ function SessionTree({
                           onToggle: () => toggleGroupRowExpanded(groupKey),
                         },
                       })}
-                      renderMemberRow={(node) => renderGroupMemberSession(groupKey, node)}
+                      renderMemberRow={(node) =>
+                        renderGroupMemberSession(room.roomId, groupKey, node)
+                      }
                     />
                   );
                 })
@@ -1995,6 +2038,7 @@ function SessionTree({
                 groupRoomById.get(roomId),
                 groupKey,
                 forestById,
+                memberTreeContext,
               );
               const expandedGroup = memberNodes.length > 0 && isGroupRowExpanded(groupKey);
               return (
@@ -2010,7 +2054,7 @@ function SessionTree({
                     roving: true,
                     onToggle: () => toggleGroupRowExpanded(groupKey),
                   })}
-                  renderMemberRow={(node) => renderGroupMemberSession(groupKey, node)}
+                  renderMemberRow={(node) => renderGroupMemberSession(roomId, groupKey, node)}
                 />
               );
             },
@@ -2126,25 +2170,51 @@ function SessionTree({
 /** The flat "In one list" body: every session is one draggable top-level row. */
 const NO_THREAD_SECTIONS: readonly WorkspaceThreadSection[] = [];
 const NO_PINNED_WORKSPACE_IDS: readonly string[] = [];
-function resolveGroupMemberNodes(
-  room: SidebarGroupRoomItem | undefined,
-  parentRowKey: string,
-  forestById: ReadonlyMap<string, SessionNode>,
-): SessionNode[] {
-  const memberIds = room?.memberThreadIds;
-  if (!memberIds || memberIds.length === 0) return [];
-  const included = new Set<string>();
-  const nodes: SessionNode[] = [];
-  for (const id of memberIds) {
-    if (included.has(id)) continue;
-    const node = forestById.get(id);
-    if (node === undefined) continue;
-    included.add(id);
-    for (const descendantId of node.tree?.descendantIds ?? []) included.add(descendantId);
-    nodes.push(shiftThreadTreeDepth(node, 1, parentRowKey));
-  }
-  return nodes;
-}
+
+const GroupMemberSessionItem = memo(function GroupMemberSessionItem({
+  roomId,
+  rowKeyPrefix,
+  node,
+  currentId,
+  showHost,
+  onOpenMemberThread,
+  onSessionRenameRequest,
+  renderSlot,
+  useMovingSectionSessions,
+  t,
+}: {
+  roomId: string;
+  rowKeyPrefix: string;
+  node: SessionNode;
+  currentId: SessionId | undefined;
+  showHost: boolean;
+  onOpenMemberThread: SessionTreeProps["onOpenMemberThread"];
+  onSessionRenameRequest: SessionTreeProps["onSessionRenameRequest"];
+  renderSlot: SessionTreeProps["renderSlot"];
+  useMovingSectionSessions: SessionTreeProps["useMovingSectionSessions"];
+  t: SessionTreeProps["t"];
+}): ReactNode {
+  const handleOpen = useCallback(
+    (id: SessionId, options?: SessionOpenOptions) => {
+      onOpenMemberThread(roomId, id, options);
+    },
+    [onOpenMemberThread, roomId],
+  );
+  return (
+    <SessionNodeItem
+      rowKey={`${rowKeyPrefix}:${node.id}`}
+      showHost={showHost}
+      hideTitlePrefix
+      node={node}
+      currentId={currentId}
+      onOpen={handleOpen}
+      onRenameRequest={onSessionRenameRequest}
+      renderSlot={renderSlot}
+      useMovingSectionSessions={useMovingSectionSessions}
+      t={t}
+    />
+  );
+});
 
 const EMPTY_HIDDEN_MEMBER_IDS: ReadonlySet<string> = new Set();
 
@@ -2260,6 +2330,7 @@ function FlatList({
   onLeaveArchivedOnly,
   useSessionStatus,
   open,
+  onOpenMemberThread,
   onSessionRenameRequest,
   usePanelInfo,
   setSessionOrder,
@@ -2284,6 +2355,7 @@ function FlatList({
   SessionTreeProps,
   | "useSessionStatus"
   | "open"
+  | "onOpenMemberThread"
   | "onSessionRenameRequest"
   | "renderSlot"
   | "usePanelInfo"
@@ -2343,6 +2415,15 @@ function FlatList({
   const flatGroupRoomById = useMemo(
     () => new Map(groupRooms.map((room) => [room.roomId, room])),
     [groupRooms],
+  );
+  const memberTreeContext = useMemo<GroupMemberTreeContext>(
+    () => ({
+      list,
+      pinnedSessionIds: rowState.pinnedSessionIds,
+      archivedSessionIds: rowState.archivedSessionIds,
+      statuses,
+    }),
+    [list, rowState.pinnedSessionIds, rowState.archivedSessionIds, statuses],
   );
   const visibleForestRoots = useMemo(
     () =>
@@ -2478,8 +2559,15 @@ function FlatList({
                 ...pinnedGroupRooms.flatMap((room) => {
                   const groupKey = `pinned-group:${room.roomId}`;
                   if (sectionExpansion?.[groupKey] !== true) return [groupKey];
-                  const members = resolveGroupMemberNodes(room, groupKey, flatForestById);
-                  return [groupKey, ...threadView.rowKeys(members, (id) => `${groupKey}:${id}`)];
+                  const members = resolveGroupMemberNodes(
+                    room,
+                    groupKey,
+                    flatForestById,
+                    memberTreeContext,
+                  );
+                  return members.length > 0
+                    ? [groupKey, ...threadView.rowKeys(members, (id) => `${groupKey}:${id}`)]
+                    : [groupKey];
                 }),
                 ...threadView.rowKeys(pinnedRows, (id) => `session:${id}`),
               ]
@@ -2491,11 +2579,15 @@ function FlatList({
                   ? recentGroupRooms.flatMap((room) => {
                       const groupKey = `group:${room.roomId}`;
                       if (sectionExpansion?.[groupKey] !== true) return [groupKey];
-                      const members = resolveGroupMemberNodes(room, groupKey, flatForestById);
-                      return [
+                      const members = resolveGroupMemberNodes(
+                        room,
                         groupKey,
-                        ...threadView.rowKeys(members, (id) => `${groupKey}:${id}`),
-                      ];
+                        flatForestById,
+                        memberTreeContext,
+                      );
+                      return members.length > 0
+                        ? [groupKey, ...threadView.rowKeys(members, (id) => `${groupKey}:${id}`)]
+                        : [groupKey];
                     })
                   : []),
               ]
@@ -2521,7 +2613,12 @@ function FlatList({
             pinnedGroupRooms.length > 0
               ? pinnedGroupRooms.map((room) => {
                   const groupKey = `pinned-group:${room.roomId}`;
-                  const memberNodes = resolveGroupMemberNodes(room, groupKey, flatForestById);
+                  const memberNodes = resolveGroupMemberNodes(
+                    room,
+                    groupKey,
+                    flatForestById,
+                    memberTreeContext,
+                  );
                   const expandedGroup =
                     memberNodes.length > 0 && sectionExpansion?.[groupKey] === true;
                   return (
@@ -2544,15 +2641,15 @@ function FlatList({
                         },
                       })}
                       renderMemberRow={(node) => (
-                        <SessionNodeItem
+                        <GroupMemberSessionItem
                           key={node.id}
-                          rowKey={`${groupKey}:${node.id}`}
-                          showHost={!singleRemoteHostScoped}
-                          hideTitlePrefix
+                          roomId={room.roomId}
+                          rowKeyPrefix={groupKey}
                           node={node}
                           currentId={currentId}
-                          onOpen={open}
-                          onRenameRequest={onSessionRenameRequest}
+                          showHost={!singleRemoteHostScoped}
+                          onOpenMemberThread={onOpenMemberThread}
+                          onSessionRenameRequest={onSessionRenameRequest}
                           renderSlot={renderSlot}
                           useMovingSectionSessions={useMovingSectionSessions}
                           t={t}
@@ -2595,6 +2692,7 @@ function FlatList({
                 flatGroupRoomById.get(roomId),
                 groupKey,
                 flatForestById,
+                memberTreeContext,
               );
               const expandedGroup = memberNodes.length > 0 && sectionExpansion?.[groupKey] === true;
               return (
@@ -2611,15 +2709,15 @@ function FlatList({
                     onToggle: () => setSectionExpanded(groupKey, !expandedGroup),
                   })}
                   renderMemberRow={(node) => (
-                    <SessionNodeItem
+                    <GroupMemberSessionItem
                       key={node.id}
-                      rowKey={`${groupKey}:${node.id}`}
-                      showHost={!singleRemoteHostScoped}
-                      hideTitlePrefix
+                      roomId={roomId}
+                      rowKeyPrefix={groupKey}
                       node={node}
                       currentId={currentId}
-                      onOpen={open}
-                      onRenameRequest={onSessionRenameRequest}
+                      showHost={!singleRemoteHostScoped}
+                      onOpenMemberThread={onOpenMemberThread}
+                      onSessionRenameRequest={onSessionRenameRequest}
                       renderSlot={renderSlot}
                       useMovingSectionSessions={useMovingSectionSessions}
                       t={t}
@@ -2942,6 +3040,7 @@ function WorkspaceBrowserContent({
   startSession,
   copyWorkingDirectory,
   open,
+  openGroupMemberThread,
   markCompletionsRead,
   requestSessionRename,
   notifyArchivedNotOpenable,
@@ -3123,6 +3222,7 @@ function WorkspaceBrowserContent({
     mainSessionId,
     notifyArchivedNotOpenable,
     open,
+    openGroupMemberThread,
     panelActive,
     threadView,
   });
@@ -3132,6 +3232,7 @@ function WorkspaceBrowserContent({
     mainSessionId,
     notifyArchivedNotOpenable,
     open,
+    openGroupMemberThread,
     panelActive,
     threadView,
   };
@@ -3165,6 +3266,31 @@ function WorkspaceBrowserContent({
       });
     },
     [cancelPendingOpen],
+  );
+  const guardedOpenMemberThread = useCallback(
+    (roomId: string, sessionId: SessionId, options?: SessionOpenOptions): void => {
+      if (options?.split === true) {
+        guardedOpen(sessionId, options);
+        return;
+      }
+      const deps = guardedOpenDepsRef.current;
+      if (deps.archivedSessionIds.includes(sessionId)) {
+        deps.notifyArchivedNotOpenable();
+        return;
+      }
+      deps.threadView.selectSidebarRow(sessionId);
+      deps.acknowledgeCompletionsRead([sessionId]);
+      cancelPendingOpen();
+      lastDispatchedOpenIdRef.current = undefined;
+      setPendingSelected(undefined);
+      phoneSidebar?.close();
+      if (deps.openGroupMemberThread !== undefined) {
+        deps.openGroupMemberThread(roomId, sessionId);
+      } else {
+        deps.open(sessionId, options);
+      }
+    },
+    [cancelPendingOpen, guardedOpen, phoneSidebar],
   );
   const leaveArchivedOnly = (): void => {
     actions.setArchivedFilter("default");
@@ -4418,6 +4544,7 @@ function WorkspaceBrowserContent({
               animationResetKey={animationResetKey}
               useSessionStatus={useSessionStatus}
               open={guardedOpen}
+              onOpenMemberThread={guardedOpenMemberThread}
               pendingSelectedId={pendingSelectedId}
               onSessionRenameRequest={requestSessionRename}
               renderSlot={renderSlot}
@@ -4476,6 +4603,7 @@ function WorkspaceBrowserContent({
               startSession={guardedStartSession}
               copyWorkingDirectory={copyWorkingDirectory}
               open={guardedOpen}
+              onOpenMemberThread={guardedOpenMemberThread}
               pendingSelectedId={pendingSelectedId}
               insertWorkspaceBefore={insertWorkspaceBefore}
               moveWorkspaceToSection={moveWorkspaceToSection}

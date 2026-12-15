@@ -131,7 +131,7 @@ function ThreadChildrenMoreButton({
       type="button"
       className={css.moreChildren}
       data-row-key={threadChildrenOverflowKey(parentId, parentRowKey)}
-      data-thread-parent={parentId}
+      data-thread-parent={parentRowKey}
       data-thread-children-more={parentId}
       disabled={loading}
       aria-busy={loading || undefined}

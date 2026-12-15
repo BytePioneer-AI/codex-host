@@ -266,73 +266,75 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
             />
           </button>
         )}
-        {statusIndicator !== null ? (
-          <span
-            className={clsx(css.metaCluster, css.statusCluster)}
-            data-group-status={statusIndicator.state}
-            title={statusIndicator.label}
-            aria-label={statusIndicator.label}
+        <span className={css.trailingSlot}>
+          {statusIndicator !== null ? (
+            <span
+              className={clsx(css.metaCluster, css.statusCluster)}
+              data-group-status={statusIndicator.state}
+              title={statusIndicator.label}
+              aria-label={statusIndicator.label}
+            >
+              <StateDot
+                state={statusIndicator.state}
+                size={statusIndicator.state === "ongoing" ? 16 : undefined}
+              />
+            </span>
+          ) : (
+            <span className={css.metaCluster}>
+              <span className={css.memberCount}>{timeText ?? String(activity.activeCount)}</span>
+            </span>
+          )}
+          <Menu
+            open={menuOpen}
+            onClose={() => setMenuOpen(false)}
+            align="end"
+            dense
+            portal
+            anchor={
+              <button
+                type="button"
+                className={css.menuTrigger}
+                aria-label={t("row.more", { title: room.title })}
+                aria-expanded={menuOpen}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setMenuOpen((prev) => !prev);
+                }}
+              >
+                <IconEllipsisOutlineRegular size={14} />
+              </button>
+            }
           >
-            <StateDot
-              state={statusIndicator.state}
-              size={statusIndicator.state === "ongoing" ? 16 : undefined}
-            />
-          </span>
-        ) : (
-          <span className={css.metaCluster}>
-            <span className={css.memberCount}>{timeText ?? String(activity.activeCount)}</span>
-          </span>
-        )}
-        <Menu
-          open={menuOpen}
-          onClose={() => setMenuOpen(false)}
-          align="end"
-          dense
-          portal
-          anchor={
-            <button
-              type="button"
-              className={css.menuTrigger}
-              aria-label={t("row.more", { title: room.title })}
-              aria-expanded={menuOpen}
-              onClick={(event) => {
-                event.stopPropagation();
-                setMenuOpen((prev) => !prev);
+            <MenuItemButton
+              icon={
+                room.pinned ? <IconPinFillRegular size={14} /> : <IconPinOutlineRegular size={14} />
+              }
+              onSelect={togglePin}
+            >
+              {room.pinned ? t("row.unpin") : t("row.pin")}
+            </MenuItemButton>
+            <MenuItemButton
+              icon={<IconEditOutlineRegular size={14} />}
+              onSelect={() => {
+                setMenuOpen(false);
+                groupStore.openRenameModal(room.roomId);
               }}
             >
-              <IconEllipsisOutlineRegular size={14} />
-            </button>
-          }
-        >
-          <MenuItemButton
-            icon={
-              room.pinned ? <IconPinFillRegular size={14} /> : <IconPinOutlineRegular size={14} />
-            }
-            onSelect={togglePin}
-          >
-            {room.pinned ? t("row.unpin") : t("row.pin")}
-          </MenuItemButton>
-          <MenuItemButton
-            icon={<IconEditOutlineRegular size={14} />}
-            onSelect={() => {
-              setMenuOpen(false);
-              groupStore.openRenameModal(room.roomId);
-            }}
-          >
-            {t("row.rename")}
-          </MenuItemButton>
-          <MenuItemButton
-            separatorBefore
-            danger
-            icon={<IconTrashOutlineRegular size={14} />}
-            onSelect={() => {
-              setMenuOpen(false);
-              groupStore.openDeleteModal(room.roomId);
-            }}
-          >
-            {t("row.delete")}
-          </MenuItemButton>
-        </Menu>
+              {t("row.rename")}
+            </MenuItemButton>
+            <MenuItemButton
+              separatorBefore
+              danger
+              icon={<IconTrashOutlineRegular size={14} />}
+              onSelect={() => {
+                setMenuOpen(false);
+                groupStore.openDeleteModal(room.roomId);
+              }}
+            >
+              {t("row.delete")}
+            </MenuItemButton>
+          </Menu>
+        </span>
       </span>
     </div>
   );

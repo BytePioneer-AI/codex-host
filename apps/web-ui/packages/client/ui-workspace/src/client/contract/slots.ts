@@ -138,6 +138,24 @@ export interface SessionRowScheduleOwnerProps {
   readonly sessionId: SessionId;
 }
 
+/** Active/muted group-chat member metadata retained for sidebar fallback rows. */
+export interface SidebarGroupMemberItem {
+  readonly memberId: string;
+  readonly threadId: SessionId;
+  readonly displayName: string;
+  /** Only local Threads can be opened natively; remote members stay listed but disabled. */
+  readonly openable: boolean;
+  readonly remote?:
+    | {
+        readonly hostId: string;
+        readonly displayName: string;
+        readonly state?: string | undefined;
+        readonly color?: string | undefined;
+        readonly online?: boolean | undefined;
+      }
+    | undefined;
+}
+
 /** Lightweight group-chat metadata projected into Pinned and Recent sidebar sections. */
 export interface SidebarGroupRoomItem {
   readonly roomId: string;
@@ -146,6 +164,7 @@ export interface SidebarGroupRoomItem {
   readonly updatedAt: number;
   readonly memberThreadIds?: readonly SessionId[] | undefined;
   readonly hiddenMemberThreadIds?: readonly SessionId[] | undefined;
+  readonly members?: readonly SidebarGroupMemberItem[] | undefined;
   readonly remote?:
     | {
         readonly hostId: string;
@@ -402,6 +421,8 @@ export type WorkspaceBrowserInjected = {
   copyWorkingDirectory: (cwd: string) => void;
   /** Open a real Session, optionally in a side-by-side split pane when Alt/Option-clicked. */
   open: (sessionId: SessionId, options?: SessionOpenOptions) => void;
+  /** Open a Group Chat member (or delegated) Thread while preserving source-group return context. */
+  openGroupMemberThread?: ((roomId: string, threadId: SessionId) => void) | undefined;
   /** Read-only single-slot speculative prewarm for pointerdown/hover. */
   prewarmSession?: ((sessionId: SessionId) => void) | undefined;
   /** Cancel any active speculative prewarm lease (e.g. on dragstart). */

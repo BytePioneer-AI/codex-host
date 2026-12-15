@@ -110,8 +110,11 @@ type RowRenderSlots = PropsRenderSlots<
   | "sidebar.session.row.hover"
 >["renderSlot"];
 
-/** Row display title: blank rows show the localized New Session label. */
+/** Row display title: group-member fallbacks use member name when blank/unloaded; blank rows show New Session. */
 function displayTitle(node: SessionNode, t: RowTranslate): string {
+  if (node.groupMemberFallback !== undefined) {
+    return node.title || node.groupMemberFallback.displayName || t("session.untitled");
+  }
   return node.blank ? t("session.new") : node.title || t("session.untitled");
 }
 
@@ -809,7 +812,8 @@ export const SessionNodeItem = memo(
       moving: movingInFlight,
     });
     const title = displayTitle(node, t);
-    const selected = node.id === currentId;
+    const disabled = row.groupMemberFallback?.openable === false;
+    const selected = !disabled && node.id === currentId;
     const statuses = sessionStatuses(node, t);
     const primaryStatus = statuses[0];
     const showStatus = !row.archived && primaryStatus.state !== "idle";
@@ -822,8 +826,13 @@ export const SessionNodeItem = memo(
     // move them. Pinned rows drag within the pinned block: the browser gates
     // their drop targets to fellow pinned rows.
     const reorderable =
-      drag !== undefined && drag.canDrag !== false && !sectionMoving && !row.blank && !row.archived;
-    const reference = !row.blank ? row.reference : undefined;
+      drag !== undefined &&
+      drag.canDrag !== false &&
+      !sectionMoving &&
+      !row.blank &&
+      !disabled &&
+      !row.archived;
+    const reference = !row.blank && !disabled ? row.reference : undefined;
     const draggable = reorderable || reference !== undefined;
     const dragged = useRef(false);
     // See inverted-click.ts: recovers first presses whose events arrive in
@@ -845,7 +854,7 @@ export const SessionNodeItem = memo(
       [],
     );
     const activateRow = (split = false) => {
-      if (dragged.current) return;
+      if (dragged.current || disabled) return;
       if (!split && selected && !row.archived && descendantCount > 0) {
         if (expanded && node.tree) markCompletionsRead(node.tree.descendantIds);
         toggle(node.id, !expanded, childGroupId);
@@ -879,25 +888,27 @@ export const SessionNodeItem = memo(
           selected && css.selected,
           menuOpen && css.menuOpen,
           row.archived && css.archived,
+          disabled && css.disabledMember,
           sectionMoving && css.sectionMoving,
           drag?.marker === "before" && css.dropBefore,
           drag?.marker === "after" && css.dropAfter,
         )}
         role="treeitem"
         aria-selected={selected}
+        aria-disabled={disabled || undefined}
         aria-current={selected ? "page" : undefined}
         aria-busy={sectionMoving || undefined}
         aria-level={depth + 1}
         aria-expanded={descendantCount > 0 ? expanded : undefined}
         tabIndex={-1}
         onContextMenu={(e) => {
-          if (row.blank || (e.target as HTMLElement).closest("button")) return;
+          if (row.blank || disabled || (e.target as HTMLElement).closest("button")) return;
           e.preventDefault();
           setContextPoint(new DOMRect(e.clientX, e.clientY, 0, 0));
           setMenuOpen(true);
         }}
         onKeyDown={(e) => {
-          if (e.target !== e.currentTarget || row.blank) return;
+          if (e.target !== e.currentTarget || row.blank || disabled) return;
           dragged.current = false;
           if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
             e.preventDefault();
@@ -916,6 +927,7 @@ export const SessionNodeItem = memo(
             selected ||
             row.archived ||
             row.blank ||
+            disabled ||
             menuOpen ||
             drag?.active === true
           ) {
@@ -930,7 +942,7 @@ export const SessionNodeItem = memo(
         onPointerDown={(e) => {
           dragged.current = false;
           clearHoverPrewarm();
-          if (!e.isPrimary || e.button !== 0) return;
+          if (!e.isPrimary || e.button !== 0 || disabled) return;
           if (rowInteractiveTarget(e.target, rowRef.current)) return;
           clickGuard.current.down(e.pointerId);
           if (
@@ -1103,7 +1115,7 @@ export const SessionNodeItem = memo(
           happened in it yet, so a "now" timestamp and the row verbs
           (rename/fork/archive) would all act on content that does not
           exist — both trailing cells stay off until the first prompt. */}
-              {!row.blank && (
+              {(!row.blank || showStatus || (disabled && showHost && row.remote !== undefined)) && (
                 <span
                   className={clsx(css.time, (showStatus || sectionMoving) && css.timeStatus)}
                   data-session-status={showStatus ? primaryStatus.state : undefined}
@@ -1118,20 +1130,22 @@ export const SessionNodeItem = memo(
                     </>
                   ) : sectionMoving ? (
                     <StateDot state="ongoing" size={14} className={css.sectionMovingSpinner} />
-                  ) : (
+                  ) : !row.blank ? (
                     <RelativeTimeLabel
                       updatedAt={row.updatedAt}
                       now={now}
                       variant="compact"
                       t={t}
                     />
-                  )}
+                  ) : disabled && showHost && row.remote !== undefined ? (
+                    <HostBadge host={row.remote} variant="session" t={t} />
+                  ) : null}
                 </span>
               )}
               {/* The strip's clicks stay in the strip: the trigger and every
           row.action entry act without also opening the row, so an entry's
           button needs no propagation handling of its own. */}
-              {!row.blank && (
+              {!row.blank && !disabled && (
                 <span
                   className={css.rowActions}
                   data-row-actions=""

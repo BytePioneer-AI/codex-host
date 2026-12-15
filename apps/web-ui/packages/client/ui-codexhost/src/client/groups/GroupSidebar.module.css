@@ -480,6 +480,17 @@
   margin-inline-start: auto;
 }
 
+.trailingSlot {
+  display: grid;
+  align-items: center;
+  justify-items: end;
+  min-width: 22px;
+}
+
+.trailingSlot > * {
+  grid-area: 1 / 1;
+}
+
 .expandTrigger {
   display: none;
   place-items: center;
@@ -538,7 +549,9 @@
 }
 
 .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .metaCluster {
-  display: none;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
 }
 
 .memberCount {
@@ -549,7 +562,7 @@
 }
 
 .menuTrigger {
-  display: none;
+  display: grid;
   place-items: center;
   width: 22px;
   height: 22px;
@@ -559,10 +572,15 @@
   background: transparent;
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
 }
 
 .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .menuTrigger {
-  display: grid;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
 }
 
 .menuTrigger:hover {
@@ -603,20 +621,38 @@
     display: none;
   }
 
+  .trailing {
+    height: auto;
+    min-height: 44px;
+  }
+
+  .trailingSlot {
+    display: contents;
+  }
+
   .expandTrigger,
   .menuTrigger {
     display: grid;
     width: 44px;
     height: 44px;
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
   }
 
   .metaCluster {
     order: -1;
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
   }
 
   .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .metaCluster,
   .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .remoteHostBadge {
     display: inline-flex;
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
   }
 }
 
@@ -645,21 +681,39 @@
   min-height: 44px;
 }
 
+:global([data-phone-drawer]) .trailing {
+  height: auto;
+  min-height: 44px;
+}
+
+:global([data-phone-drawer]) .trailingSlot {
+  display: contents;
+}
+
 :global([data-phone-drawer]) .expandTrigger,
 :global([data-phone-drawer]) .menuTrigger {
   display: grid;
   width: 44px;
   height: 44px;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
 }
 
 :global([data-phone-drawer]) .metaCluster {
   order: -1;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
 }
 
 :global([data-phone-drawer])
   .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen)
   :is(.metaCluster, .remoteHostBadge) {
   display: inline-flex;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
 }
 
 @media (prefers-reduced-motion: reduce) {

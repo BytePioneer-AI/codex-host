@@ -16,6 +16,11 @@
   display: grid;
   gap: 12px;
   min-width: 0;
+  transition: opacity 140ms ease;
+}
+
+.console-usage.is-pending {
+  opacity: 0.58;
 }
 
 .console-usage-header {
@@ -384,8 +389,7 @@
   gap: 12px;
 }
 
-.console-usage-grid .console-panel,
-.console-usage > .console-panel {
+.console-usage .console-panel {
   margin-bottom: 0;
 }
 
@@ -504,6 +508,7 @@ button.console-usage-legend__item:hover {
 .console-usage-tooltip {
   position: absolute;
   top: 0;
+  left: 0;
   z-index: 5;
   display: grid;
   gap: 3px;
@@ -865,6 +870,13 @@ th[aria-sort] .console-usage-sort__mark {
 .console-usage-session .console-usage-row-filter:hover,
 .console-usage-session .console-usage-row-filter[aria-pressed="true"] {
   color: var(--settings-focus);
+}
+
+.console-usage-table-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 
 .console-usage-more {

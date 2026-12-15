@@ -206,6 +206,10 @@ it(
     mkdirSync(join(target, "frames"), { recursive: true });
     symlinkSync(target, project, "junction");
     const path = join(project, "frames", "image.png");
+    // The junction target and the tool's path can both differ from the spelling on disk.
+    const alias = join(cwd, "alias");
+    symlinkSync(join(root, "Media"), alias, "junction");
+    const mixedCase = join(alias, "Frames", "IMAGE.PNG");
     const original = Buffer.from(PNG, "base64");
     const replacement = Buffer.concat([original, Buffer.from([1])]);
     writeFileSync(path, original);
@@ -214,6 +218,7 @@ it(
     row.turns[0]!.items = [
       { id: "u", type: "userMessage", content: [{ type: "text", text: "look" }] },
       { id: "view", type: "imageView", path },
+      { id: "mixed", type: "imageView", path: mixedCase },
     ];
     const images = new WebImages(new DataDir(join(root, "web")));
     const attachments = new ChAttachments(images, undefined, (id) =>
@@ -237,9 +242,12 @@ it(
       },
     );
     await history.refresh();
-    const [ref] = assistantImageRefs(history);
-    assert.ok(ref);
+    const [ref, mixed] = assistantImageRefs(history);
+    assert.ok(ref && mixed);
+    assert.notEqual(mixed.attachmentId, ref.attachmentId);
     assert.equal(ref.bytes, original.length);
+    assert.equal(mixed.bytes, original.length);
+    assert.equal((await attachments.readAsync(history, mixed.attachmentId)).data, PNG);
     assert.equal((await attachments.readAsync(history, ref.attachmentId)).data, PNG);
     assert.equal(attachments.read(history, ref.attachmentId).data, PNG);
 
@@ -253,12 +261,15 @@ it(
     symlinkSync(join(target, "frames"), join(target, "nested"), "junction");
     const nested = join(project, "nested", "image.png");
     assert.equal(attachments.projectImageView(row.id, nested, "nested").bytes, 0);
+    await assert.rejects(readImageFileAsync(nested, { nativeViewCwd: cwd }), /unavailable/u);
 
     // A cold read must still compare the original fingerprint after snapshot eviction.
     const restored = new ChAttachments(images, undefined, () => cwd);
     assert.equal(restored.projectImageView(row.id, path, "fresh").bytes, ref.bytes);
     assert.equal((await restored.readAsync(history, ref.attachmentId)).data, PNG);
     assert.equal(restored.read(history, ref.attachmentId).data, PNG);
+    assert.equal((await restored.readAsync(history, mixed.attachmentId)).data, PNG);
+    assert.equal(restored.read(history, mixed.attachmentId).data, PNG);
     writeFileSync(path, replacement);
     await assert.rejects(restored.readAsync(history, ref.attachmentId), /unavailable/u);
   },

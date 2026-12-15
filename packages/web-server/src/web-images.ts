@@ -8,6 +8,7 @@ import {
   mkdirSync,
   openSync,
   readlinkSync,
+  realpath,
   realpathSync,
   readSync,
   writeFileSync,
@@ -20,6 +21,7 @@ import {
 } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { promisify } from "node:util";
 import { imageSize } from "image-size";
 import type { DataDir } from "./store.ts";
 import { RpcError } from "./transport.ts";
@@ -223,6 +225,10 @@ export function readImageFile(path: string, nativeViewCwd?: string): Buffer {
   }
 }
 
+// Match realpathSync for the exact target + suffix check. On Windows, fs/promises.realpath
+// uses the on-disk case and expands 8.3 names, while callback realpath preserves the spelling.
+const realpathForProjectView = promisify(realpath);
+
 /** Async counterpart to {@link readImageFile} that keeps large local image reads off the event loop. */
 export async function readImageFileAsync(
   path: string,
@@ -232,18 +238,19 @@ export async function readImageFileAsync(
   let handle: Awaited<ReturnType<typeof openAsync>> | undefined;
   try {
     if (!isSafeLocalImagePath(path)) throw new Error("Invalid local image path");
+    const link = viewProjectLink(path, options?.nativeViewCwd);
+    const resolvePath = link ? realpathForProjectView : realpathAsync;
     let expected = resolve(path);
     for (const root of [tmpdir(), homedir(), ...(process.platform === "darwin" ? ["/tmp"] : [])]) {
       const suffix = relative(resolve(root), expected);
       if (suffix && suffix !== ".." && !suffix.startsWith(`..${sep}`) && !isAbsolute(suffix)) {
-        expected = join(await realpathAsync(root), suffix);
+        expected = join(await resolvePath(root), suffix);
         break;
       }
     }
-    const [realPath, linkStat] = await Promise.all([realpathAsync(path), lstatAsync(path)]);
+    const [realPath, linkStat] = await Promise.all([resolvePath(path), lstatAsync(path)]);
     if (linkStat.isSymbolicLink()) throw new Error("Image symlink refused");
     if (realPath !== expected) {
-      const link = viewProjectLink(path, options?.nativeViewCwd);
       if (!link || !link.matches(await readlinkAsync(link.directory), realPath))
         throw new Error("Image symlink refused");
       path = realPath;

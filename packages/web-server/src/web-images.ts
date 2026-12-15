@@ -7,6 +7,7 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  readlinkSync,
   realpathSync,
   readSync,
   writeFileSync,
@@ -14,6 +15,7 @@ import {
 import {
   lstat as lstatAsync,
   open as openAsync,
+  readlink as readlinkAsync,
   realpath as realpathAsync,
 } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -112,6 +114,8 @@ export function inspectImage(bytes: Buffer, mediaType?: string): PreparedImage {
 }
 
 export interface ReadImageFileOptions {
+  /** Only the server may supply this, for an observed local Codex imageView. */
+  readonly nativeViewCwd?: string | undefined;
   /** Optional tighter per-file byte cap applied before allocating a buffer. */
   readonly maxBytes?: number;
   /**
@@ -149,8 +153,23 @@ export function isSafeLocalImagePath(
   return !filePath.split("/").includes("..");
 }
 
+/** Only a project directory immediately below the native Thread cwd may redirect.
+ * Match one absolute link target plus the unchanged suffix, never an arbitrary realpath. */
+function viewProjectLink(path: string, cwd: string | undefined) {
+  if (process.platform !== "win32" || !cwd || !isSafeLocalImagePath(cwd)) return undefined;
+  const child = relative(cwd, path);
+  if (isAbsolute(child)) return undefined;
+  const [project, ...suffix] = child.split(sep);
+  if (!project || project === ".." || !suffix.length) return undefined;
+  return {
+    directory: join(cwd, project),
+    matches: (target: string, actual: string) =>
+      isSafeLocalImagePath(target) && join(target, ...suffix) === actual,
+  };
+}
+
 /** Bounded, read-only local raster access for authenticated media or authorized Thread attachments. */
-export function readImageFile(path: string): Buffer {
+export function readImageFile(path: string, nativeViewCwd?: string): Buffer {
   // Harness-written image links carry the POSIX-style drive prefix (`/D:/…`)
   // the workspace file service canonicalizes; Windows resolution would
   // otherwise read it as a `D:` directory under the current drive. A directory
@@ -160,8 +179,7 @@ export function readImageFile(path: string): Buffer {
   try {
     if (!isSafeLocalImagePath(path)) throw new Error("Invalid local image path");
     let expected = resolve(path);
-    // Permit system temp/home aliases, including macOS /tmp -> /private/tmp,
-    // not symlinks introduced within an attachment/workspace path.
+    // System temp/home aliases, including macOS /tmp -> /private/tmp, apply to all images.
     for (const root of [tmpdir(), homedir(), ...(process.platform === "darwin" ? ["/tmp"] : [])]) {
       const suffix = relative(resolve(root), expected);
       if (suffix && suffix !== ".." && !suffix.startsWith(`..${sep}`) && !isAbsolute(suffix)) {
@@ -169,8 +187,14 @@ export function readImageFile(path: string): Buffer {
         break;
       }
     }
-    if (realpathSync(path) !== expected || lstatSync(path).isSymbolicLink())
-      throw new Error("Image symlink refused");
+    if (lstatSync(path).isSymbolicLink()) throw new Error("Image symlink refused");
+    const actual = realpathSync(path);
+    if (actual !== expected) {
+      const link = viewProjectLink(path, nativeViewCwd);
+      if (!link || !link.matches(readlinkSync(link.directory), actual))
+        throw new Error("Image symlink refused");
+      path = actual;
+    }
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const before = fstatSync(fd);
     if (!before.isFile()) throw new Error("Invalid image file");
@@ -217,8 +241,13 @@ export async function readImageFileAsync(
       }
     }
     const [realPath, linkStat] = await Promise.all([realpathAsync(path), lstatAsync(path)]);
-    if (realPath !== expected || linkStat.isSymbolicLink())
-      throw new Error("Image symlink refused");
+    if (linkStat.isSymbolicLink()) throw new Error("Image symlink refused");
+    if (realPath !== expected) {
+      const link = viewProjectLink(path, options?.nativeViewCwd);
+      if (!link || !link.matches(await readlinkAsync(link.directory), realPath))
+        throw new Error("Image symlink refused");
+      path = realPath;
+    }
     handle = await openAsync(
       path,
       constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,

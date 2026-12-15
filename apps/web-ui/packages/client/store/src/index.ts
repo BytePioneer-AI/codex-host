@@ -10,7 +10,7 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { subscribeWithSelector } from "zustand/middleware";
 import { shallow } from "zustand/shallow";
-import { freeze, produce } from "immer";
+import { freeze, produce, type Draft } from "immer";
 import type {
   ActionsDecl,
   BakedActions,
@@ -55,9 +55,10 @@ export type {
 export interface SnapshotStore<T> extends ObservableSnapshot<T> {
   /**
    * Mutate the state through an immer draft.
-   * @param mutator - draft mutator.
+   * @param mutator - draft mutator. The draft is mutable even when `T` declares readonly
+   * fields, which is exactly what an immer draft is for.
    */
-  update(mutator: (draft: T) => void): void;
+  update(mutator: (draft: Draft<T>) => void): void;
   /**
    * Replace the state wholesale.
    * @param next - next state.
@@ -168,10 +169,11 @@ export function createSnapshotStore<T>(
     update: (mutator) => {
       // Immer's produce (not setState's partial-merge path) so scalar and
       // array roots replace correctly; produce also freezes in dev.
+      // produce returns a plain state object; the cast restores the declared readonly shape.
       api.setState(
         produce(api.getState(), (draft) => {
-          mutator(draft as T);
-        }),
+          mutator(draft);
+        }) as T,
         true,
       );
     },
@@ -302,7 +304,7 @@ export function defineStore<T, A extends ActionsDecl<T>>(
       );
       const actions = {} as Record<string, (...params: unknown[]) => void>;
       for (const key of Object.keys(decl.actions)) {
-        const mutate = decl.actions[key] as (draft: T, ...params: unknown[]) => void;
+        const mutate = decl.actions[key] as (draft: Draft<T>, ...params: unknown[]) => void;
         actions[key] = (...params: unknown[]) => {
           store.update((draft) => {
             mutate(draft, ...params);

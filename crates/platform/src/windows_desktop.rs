@@ -25,12 +25,16 @@ use windows::Win32::UI::Shell::{
 use windows::core::{HSTRING, Owned};
 
 use super::process::desktop_root_process_ids;
-use super::{APPX_RESUME_ARGUMENT, PlatformError};
+use super::{APPX_RESUME_ARGUMENT, PlatformError, WindowsAppxActivationIdentity};
 
 pub mod taskbar_shortcut;
 
 fn windows_error(context: &str, error: windows::core::Error) -> PlatformError {
     PlatformError::Invalid(format!("{context}: {error}"))
+}
+
+fn activation_error(context: &str, error: windows::core::Error) -> PlatformError {
+    PlatformError::AppxActivation(format!("{context}: {error}"))
 }
 
 struct ComApartment {
@@ -83,7 +87,7 @@ impl PackageEnvironment {
         let settings: IPackageDebugSettings =
             unsafe { CoCreateInstance(&PackageDebugSettings, None, CLSCTX_INPROC_SERVER) }
                 .map_err(|error| {
-                    windows_error("cannot initialize AppX package environment", error)
+                    activation_error("cannot initialize AppX package environment", error)
                 })?;
         let package_full_name = HSTRING::from(package_full_name);
         // Debug settings persist if a previous Launcher is force-terminated.
@@ -100,7 +104,9 @@ impl PackageEnvironment {
                 windows::core::PCWSTR(environment.as_ptr()),
             )
         }
-        .map_err(|error| windows_error("cannot install the temporary AppX environment", error))?;
+        .map_err(|error| {
+            activation_error("cannot install the temporary AppX environment", error)
+        })?;
         Ok(Self {
             settings,
             package_full_name,
@@ -111,12 +117,20 @@ impl PackageEnvironment {
     fn disarm(&mut self) {
         self.armed = false;
     }
+
+    fn disable(&mut self) -> Result<(), PlatformError> {
+        unsafe { self.settings.DisableDebugging(&self.package_full_name) }.map_err(|error| {
+            windows_error("cannot remove the temporary AppX environment", error)
+        })?;
+        self.disarm();
+        Ok(())
+    }
 }
 
 impl Drop for PackageEnvironment {
     fn drop(&mut self) {
         if self.armed {
-            let _ = unsafe { self.settings.DisableDebugging(&self.package_full_name) };
+            let _ = self.disable();
         }
     }
 }
@@ -379,14 +393,15 @@ fn wait_for_desktop_root(
 }
 
 pub fn activate_packaged_desktop(
-    package_full_name: &str,
-    app_user_model_id: &str,
+    activation: &WindowsAppxActivationIdentity,
+    owl: bool,
     arguments: &[OsString],
     environment: &[(OsString, OsString)],
 ) -> Result<WindowsDesktopProcess, PlatformError> {
     let _apartment = ComApartment::initialize()?;
     let environment = windows_environment_block(environment)?;
-    let mut package_environment = PackageEnvironment::enable(package_full_name, &environment)?;
+    let mut package_environment =
+        PackageEnvironment::enable(&activation.package_full_name, &environment)?;
     let manager: IApplicationActivationManager = unsafe {
         CoCreateInstance(
             &ApplicationActivationManager,
@@ -394,23 +409,29 @@ pub fn activate_packaged_desktop(
             CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER,
         )
     }
-    .map_err(|error| windows_error("cannot initialize AppX activation manager", error))?;
+    .map_err(|error| activation_error("cannot initialize AppX activation manager", error))?;
     let activation_process_id = unsafe {
         manager.ActivateApplication(
-            &HSTRING::from(app_user_model_id),
+            &HSTRING::from(&activation.app_user_model_id),
             &HSTRING::from(windows_command_line(arguments).to_string_lossy().as_ref()),
             ACTIVATEOPTIONS(0),
         )
     }
-    .map_err(|error| windows_error("cannot activate Codex Desktop AppX package", error))?;
+    .map_err(|error| activation_error("cannot activate Codex Desktop AppX package", error))?;
     let desktop = ActivatedProcessGuard::new(supervise_desktop(activation_process_id)?);
     wait_for_desktop_root(activation_process_id, Duration::from_secs(15))?;
+    if owl {
+        // The root already inherited the managed environment. Keeping package
+        // debugging active while Owl starts its helpers can stall app.whenReady().
+        package_environment.disable()?;
+        return Ok(desktop.disarm());
+    }
     let mut desktop = desktop.disarm();
     // Keep the temporary AppX debugging environment active until the Launcher
     // observes the Host chain (or drops this process) so early Electron/Store
     // relaunches during cold boot do not lose CODEX_CLI_PATH.
     package_environment.disarm();
-    desktop.packaged_environment = Some(package_full_name.to_owned());
+    desktop.packaged_environment = Some(activation.package_full_name.clone());
     Ok(desktop)
 }
 

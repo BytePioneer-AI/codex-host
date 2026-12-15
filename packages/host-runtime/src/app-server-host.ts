@@ -506,18 +506,6 @@ function isOfficialRuntimeUnavailableError(error: unknown): boolean {
   );
 }
 
-function formatDiagnosticError(error: unknown): string {
-  if (error instanceof OfficialAdmissionError) {
-    return error.cause === undefined
-      ? error.message
-      : `${error.message} (${officialStartupReason(error.cause)})`;
-  }
-  if (error instanceof OfficialStartupError) {
-    return error.reason;
-  }
-  return errorMessage(error);
-}
-
 function parseOptionalSectionAppearance(
   value: unknown,
 ): { ok: true; value: StoredThreadSection["appearance"] | undefined } | { ok: false } {
@@ -559,6 +547,7 @@ import { DesktopControlRequests } from "./desktop-control-requests.js";
 import { DesktopThreadRouting } from "./desktop-thread-routing.js";
 import type { HarnessAvailabilityCache } from "./availability-cache.js";
 import { errorMessage, rpcEnvelope, rpcError, type HostRequestOrigin } from "./desktop-rpc.js";
+import { formatHostDiagnostic } from "./host-diagnostic.js";
 import { ThreadListTiming } from "./thread-list-timing.js";
 import { allocateProjectlessWorkspace } from "./projectless-workspace.js";
 import {
@@ -2677,7 +2666,7 @@ export class AppServerHost {
       this.#usagePluginsReady = ready.promise;
       this.#pluginLoading = this.#loadInstalledPlugins(usageReady)
         .catch((error: unknown) => {
-          this.#diagnose(`Harness plugin load failed: ${errorMessage(error)}`);
+          this.#diagnose(error, "Harness plugin load failed");
         })
         .finally(() => {
           usageReady();
@@ -2799,7 +2788,8 @@ export class AppServerHost {
       ),
     ]);
     for (const result of results) {
-      if (result.status === "rejected") this.#diagnose("Harness plugin cleanup failed");
+      if (result.status === "rejected")
+        this.#diagnose(result.reason, "Harness plugin cleanup failed");
     }
   }
 
@@ -3005,7 +2995,7 @@ export class AppServerHost {
           .catch((error) => this.#diagnose(error));
       }
     } catch (error) {
-      this.#diagnose(`Host initialization failed: ${errorMessage(error)}`);
+      this.#diagnose(error, "Host initialization failed");
       this.#releaseExtensionActivity();
       if (!this.#options.hostExtensions) await this.hostExtensions?.close();
       this.#skills?.dispose();
@@ -3029,7 +3019,7 @@ export class AppServerHost {
       if (!this.#options.externalOnly && !this.#options.listenerOwnsOfficialStartup)
         await this.#officialRuntime.initialize();
     } catch (error) {
-      this.#diagnose(`Official app-server connection failed: ${formatDiagnosticError(error)}`);
+      this.#diagnose(error, "Official app-server connection failed");
       // Keep the Desktop client attached for Host initialization and later recovery.
       if (this.#ownsOfficialRuntimeScope) {
         await this.#officialRuntimeScope.owner
@@ -3135,7 +3125,9 @@ export class AppServerHost {
       await this.#nativeIdleRelease?.drain();
       await this.#pluginLoading;
       const threads = this.#externalRuntime.values();
-      await Promise.allSettled(threads.map(({ session }) => session.close()));
+      await Promise.allSettled(
+        threads.map((thread) => this.#externalRuntime.idleRelease.closeForShutdown(thread)),
+      );
       await Promise.allSettled(threads.map(({ outputTask }) => outputTask));
       await Promise.allSettled(
         threads.map((thread) => this.#externalRuntime.persistUsageTelemetry(thread)),
@@ -4379,7 +4371,7 @@ export class AppServerHost {
             }),
           );
         } catch (error) {
-          this.#diagnose(error);
+          this.#diagnose(errorMessage(error));
           await this.#writer.json(
             rpcError(request, -32081, "Native Thread sections are unavailable"),
           );
@@ -10770,16 +10762,24 @@ export class AppServerHost {
     threadId: string,
     options?: { skipInitialSnapshot?: boolean },
   ): Promise<ExternalThreadResolution> {
-    if (this.#externalPrewarms.isSuspended(threadId)) {
-      const restored = await this.#externalPrewarms.restore(threadId, (draft) =>
-        this.#restoreSuspendedPrewarm(draft),
-      );
-      if (restored && !restored.ok) return { kind: "error", error: restored.error };
-    }
+    const initialRestoreError = await this.#restoreSuspendedPrewarmIfNeeded(threadId);
+    if (initialRestoreError) return initialRestoreError;
     const location = await this.#locateExternalThread(threadId);
     if (location.kind !== "external") return location;
+    const lateRestoreError = await this.#restoreSuspendedPrewarmIfNeeded(threadId);
+    if (lateRestoreError) return lateRestoreError;
     await this.#waitForPlugins();
     return this.#externalRuntime.resolve(threadId, options);
+  }
+
+  async #restoreSuspendedPrewarmIfNeeded(
+    threadId: string,
+  ): Promise<Extract<ExternalThreadResolution, { kind: "error" }> | undefined> {
+    if (!this.#externalPrewarms.isSuspended(threadId)) return undefined;
+    const restored = await this.#externalPrewarms.restore(threadId, (draft) =>
+      this.#restoreSuspendedPrewarm(draft),
+    );
+    return restored && !restored.ok ? { kind: "error", error: restored.error } : undefined;
   }
 
   /**
@@ -10885,34 +10885,42 @@ export class AppServerHost {
   async #readColdExternalThread(threadId: string): Promise<ExternalThreadColdRead> {
     const suspended = this.#externalPrewarms.getSuspended(threadId);
     if (suspended && !this.#externalRuntime.get(threadId)) {
-      this.#client.noteExternalThread(threadId);
-      return {
-        kind: "cold",
-        record: suspended.record,
-        sessionId: suspended.threadId,
-        thread: externalThreadValue({
-          record: suspended.record,
-          turns: [],
-          sessionId: suspended.threadId,
-        }),
-        turns: [],
-        historicalPlans: new Map(),
-        persistentPlan: false,
-        configuration: {
-          ...(suspended.requestedModel ? { effectiveModel: suspended.requestedModel } : {}),
-          ...(suspended.requestedThinkingOptionId
-            ? { effectiveThinkingOptionId: suspended.requestedThinkingOptionId }
-            : {}),
-          ...(suspended.requestedPermissionModeId
-            ? { effectivePermissionModeId: suspended.requestedPermissionModeId }
-            : {}),
-        },
-      };
+      return this.#readSuspendedPrewarm(suspended);
     }
     const location = await this.#locateExternalThread(threadId);
     if (location.kind !== "external") return location;
+    const lateSuspended = this.#externalPrewarms.getSuspended(threadId);
+    if (lateSuspended && !this.#externalRuntime.get(threadId)) {
+      return this.#readSuspendedPrewarm(lateSuspended);
+    }
     await this.#waitForPlugins();
     return this.#externalRuntime.readCold(threadId);
+  }
+
+  #readSuspendedPrewarm(suspended: SuspendedPrewarmDraft): ExternalThreadColdRead {
+    this.#client.noteExternalThread(suspended.threadId);
+    return {
+      kind: "cold",
+      record: suspended.record,
+      sessionId: suspended.threadId,
+      thread: externalThreadValue({
+        record: suspended.record,
+        turns: [],
+        sessionId: suspended.threadId,
+      }),
+      turns: [],
+      historicalPlans: new Map(),
+      persistentPlan: false,
+      configuration: {
+        ...(suspended.requestedModel ? { effectiveModel: suspended.requestedModel } : {}),
+        ...(suspended.requestedThinkingOptionId
+          ? { effectiveThinkingOptionId: suspended.requestedThinkingOptionId }
+          : {}),
+        ...(suspended.requestedPermissionModeId
+          ? { effectivePermissionModeId: suspended.requestedPermissionModeId }
+          : {}),
+      },
+    };
   }
 
   async #writeResolutionError(
@@ -12008,7 +12016,7 @@ export class AppServerHost {
       await releaseInjectedText({ thread, turnId, injected, repository: this.#repository });
     } catch (error) {
       // The Turn already has the text. A held copy can repeat it once; it is never lost.
-      this.#diagnose(`Injected items could not be released: ${errorMessage(error)}`);
+      this.#diagnose(error, "Injected items could not be released");
     }
   }
 
@@ -12218,7 +12226,7 @@ export class AppServerHost {
         }
         return;
       }
-      this.#diagnose(`Queued External Turn failed to start: ${errorMessage(error)}`);
+      this.#diagnose(error, "Queued External Turn failed to start");
       if (this.#externalQueue.pause(thread.id, "failed")) {
         await this.#publishExternalQueue(thread.id);
       }
@@ -13114,7 +13122,8 @@ export class AppServerHost {
     } catch (error) {
       this.#externalRuntime.idleRelease.outputFailed(thread);
       this.#diagnose(
-        `External Harness output failed (harnessId=${thread.harnessId}, threadId=${thread.id}): ${errorMessage(error)}`,
+        error,
+        `External Harness output failed (harnessId=${thread.harnessId}, threadId=${thread.id})`,
       );
       this.#externalSteering.fault(thread.id, new Error(errorMessage(error)));
       await settleExternalOutputFailure(
@@ -13223,7 +13232,8 @@ export class AppServerHost {
         // The committed native Turn can be recovered by a history read. It does not own the
         // foreground Turn or the output stream.
         this.#diagnose(
-          `External autonomous Turn could not be recorded (threadId=${thread.id}): ${errorMessage(error)}`,
+          error,
+          `External autonomous Turn could not be recorded (threadId=${thread.id})`,
         );
         return;
       }
@@ -13412,7 +13422,7 @@ export class AppServerHost {
           params: { threadId: thread.id, threadName: record.title },
         });
       } catch (error) {
-        this.#diagnose(`External Session title could not be persisted: ${errorMessage(error)}`);
+        this.#diagnose(error, "External Session title could not be persisted");
       }
       return;
     }
@@ -14486,9 +14496,9 @@ export class AppServerHost {
     }
   }
 
-  #diagnose(error: unknown): void {
+  #diagnose(error: unknown, context?: string): void {
     this.#options.diagnosticOutput.write(
-      `codexhost Host Runtime: ${formatDiagnosticError(error)}\n`,
+      `codexhost Host Runtime: ${formatHostDiagnostic(error, context)}\n`,
     );
   }
 }

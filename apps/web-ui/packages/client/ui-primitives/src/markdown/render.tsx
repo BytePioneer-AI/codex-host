@@ -189,10 +189,13 @@ export interface MarkdownFileMentions {
   /**
    * Resolve one inline-code token.
    * @param value - The authored token, exactly as written.
-   * @returns The opener with its accessible label and full-path title, or
-   * undefined when the token names no known file — it then stays inert code.
+   * @returns The opener with its accessible label, full-path title, and
+   * optional resolved file path (without line suffixes) for icon classification,
+   * or undefined when the token names no known file — it then stays inert code.
    */
-  resolve(value: string): { open: () => void; label: string; title: string } | undefined;
+  resolve(
+    value: string,
+  ): { open: () => void; label: string; title: string; path?: string | undefined } | undefined;
 }
 
 /**
@@ -468,7 +471,10 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
               }}
             >
               {withLeadingGlyph(
-                <LinkIconMedium kind={classifyLinkPath(value)} className={css.linkIcon} />,
+                <LinkIconMedium
+                  kind={classifyLinkPath(mention.path ?? value)}
+                  className={css.linkIcon}
+                />,
                 [value],
               )}
             </button>

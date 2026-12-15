@@ -630,6 +630,7 @@ import { ThreadTree } from "./thread-tree.js";
 import { ThreadTreeWatch } from "./thread-tree-watch.js";
 import {
   externalThreadListEntries,
+  filterExternalThreadListRecords,
   type ExternalThreadListRuntimeState,
 } from "./external-thread-list.js";
 import { ModelPriceCatalog } from "./model-prices.js";
@@ -7340,6 +7341,9 @@ export class AppServerHost {
             )
           : undefined;
       timing.counts.sharedRows = sharedThreads?.length ?? 0;
+      if (!sharedStoreOwner) {
+        await this.#refreshSubagentListStatuses(records, listRequest, placementById);
+      }
       const result = await timing.measure("aggregate", () =>
         aggregateThreadList({
           query: listRequest,
@@ -7504,6 +7508,68 @@ export class AppServerHost {
   #threadStatusActive(thread: ExternalThread): boolean {
     return (
       thread.running || hasOpenDetachedCommands(thread) || this.#hasRunningSubagents(thread.id)
+    );
+  }
+
+  async #refreshSubagentListStatuses(
+    records: readonly StoredThreadSummaryV1[],
+    query: DecodedThreadListRequest,
+    placementById: ReadonlyMap<string, StoredSectionPlacementV1>,
+  ): Promise<void> {
+    if (
+      query.parentThreadId === null &&
+      query.ancestorThreadId === null &&
+      !query.sourceKinds?.some((kind) => kind === "subAgent" || kind === "subAgentThreadSpawn")
+    ) {
+      return;
+    }
+    const candidates = filterExternalThreadListRecords({
+      records,
+      query,
+      runtimeFor: (threadId) => this.#listRuntimeState(threadId),
+      placementOf: (threadId) => placementById.get(threadId),
+    }).filter((record) => {
+      if (!record.subagent) return false;
+      const currentStatus = this.#subagentThreadStatuses.get(record.hostThreadId);
+      const hasLiveObserver = Boolean(
+        this.#runningSubagentsByParent
+          .get(record.subagent.parentHostThreadId)
+          ?.has(record.hostThreadId),
+      );
+      return currentStatus !== "active" || !hasLiveObserver;
+    });
+    if (candidates.length === 0) return;
+    const byId = new Map(records.map((record) => [record.hostThreadId, record]));
+    await Promise.all(
+      candidates.map(async (record) => {
+        const subagent = record.subagent;
+        if (!subagent) return;
+        const readStatus = this.#externalAdapters.get(record.harnessId)?.subagents?.readStatus;
+        if (!readStatus) return;
+        const parentRef =
+          this.#externalRuntime.get(subagent.parentHostThreadId)?.record.nativeSessionRef ??
+          byId.get(subagent.parentHostThreadId)?.nativeSessionRef;
+        if (!parentRef) return;
+        const previousStatus = this.#subagentThreadStatuses.get(record.hostThreadId);
+        try {
+          const status = await readStatus({
+            parent: parentRef,
+            nativeSubagentId: subagent.nativeSubagentId,
+            cwd: record.cwd,
+          });
+          if (this.#subagentThreadStatuses.get(record.hostThreadId) !== previousStatus) return;
+          if (status === "running" || status === "pending") {
+            await this.#setSubagentThreadStatus(record.hostThreadId, "active");
+          } else if (
+            previousStatus === "active" &&
+            (status === "completed" || status === "failed" || status === "interrupted")
+          ) {
+            await this.#setSubagentThreadStatus(record.hostThreadId, "idle");
+          }
+        } catch {
+          // Best-effort status check; fall back to cached or idle state on error.
+        }
+      }),
     );
   }
 
@@ -13818,13 +13884,46 @@ export class AppServerHost {
     return (this.#runningSubagentsByParent.get(parentThreadId)?.size ?? 0) > 0;
   }
 
+  async #isNativeSubagentStillRunning(
+    parent: ExternalThread,
+    childThreadId: string,
+  ): Promise<boolean> {
+    const readStatus = this.#externalAdapters.get(parent.harnessId)?.subagents?.readStatus;
+    const parentRef = parent.record.nativeSessionRef;
+    if (!readStatus || !parentRef) return false;
+    const childRecord =
+      this.#externalRuntime.get(childThreadId)?.record ??
+      (await this.#repository.find(childThreadId).catch(() => null));
+    const nativeSubagentId = childRecord?.subagent?.nativeSubagentId;
+    if (!nativeSubagentId) return false;
+    try {
+      const status = await readStatus({
+        parent: parentRef,
+        nativeSubagentId,
+        cwd: childRecord.cwd,
+      });
+      return status === "running" || status === "pending";
+    } catch {
+      return false;
+    }
+  }
+
   /** Retire every running Subagent of a Thread whose Session died or was replaced. */
   async #retireRunningSubagents(parent: ExternalThread): Promise<void> {
     const running = this.#runningSubagentsByParent.get(parent.id);
     if (!running) return;
+    const canReadStatus = Boolean(
+      this.#externalAdapters.get(parent.harnessId)?.subagents?.readStatus &&
+      parent.record.nativeSessionRef,
+    );
     for (const childThreadId of [...running]) {
       this.#trackRunningSubagent(parent.id, childThreadId, "idle");
-      await this.#setSubagentThreadStatus(childThreadId, "idle");
+      const stillRunning = canReadStatus
+        ? await this.#isNativeSubagentStillRunning(parent, childThreadId)
+        : false;
+      if (!stillRunning) {
+        await this.#setSubagentThreadStatus(childThreadId, "idle");
+      }
     }
   }
 

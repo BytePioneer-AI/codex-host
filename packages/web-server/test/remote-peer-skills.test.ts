@@ -598,6 +598,40 @@ it("discovers commands for submitted Peer Threads and drafts without giving draf
   assert.deepEqual(fx.localCalls, []);
 });
 
+it("discards an in-flight suggestion across a Peer reconnect with the same epoch", async (t) => {
+  const started = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<{ status: string }>();
+  const fx = createFixture({
+    onPeerRpc(method) {
+      if (method !== COMPOSER_SUGGESTION_METHOD) return undefined;
+      started.resolve();
+      return reply.promise;
+    },
+  });
+  t.after(() => fx.close());
+  await fx.remote.refresh();
+  const threadId = "codex-thread";
+  const get = () =>
+    fx.remote.composerSuggestion(remoteSessionId(fx.peerHostId, threadId), {
+      threadId,
+      action: "status",
+    });
+  const pending = get();
+  await started.promise;
+  fx.emitPeerUpdate({ type: "connection", online: false });
+  fx.emitPeerUpdate({ type: "connection", online: true });
+  fx.emitPeerUpdate({
+    type: "hello",
+    version: 1,
+    cursor: { epoch: fx.epoch, sequence: 2 },
+    reset: false,
+  });
+  await fx.remote.refresh();
+  reply.resolve({ status: "empty" });
+  assert.deepEqual(await pending, { status: "stale" });
+  assert.deepEqual(await get(), { status: "empty" });
+});
+
 it("routes suggestions to the owning Peer and drops results on reconnect", async (t) => {
   const input = { threadId: "codex-thread", action: "status" as const };
   let reconnect = false;

@@ -4554,10 +4554,12 @@ export class RemoteSessions {
     const target = this.entries.get(id);
     if (!target || viewHarnessId(target) !== "codex") return { status: "unsupported" };
     const epoch = source.host.manifestEpoch();
+    const resetRevision = this.peerResetRevisions.get(identity.hostId) ?? 0;
     const current = () => {
       const entry = this.entries.get(id);
       return (
         epoch &&
+        (this.peerResetRevisions.get(identity.hostId) ?? 0) === resetRevision &&
         entry?.online &&
         entry.epoch === epoch &&
         isEditableThread(entry) &&

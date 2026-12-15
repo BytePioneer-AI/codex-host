@@ -39,7 +39,8 @@ function suggestionFixture(sample: (params: JsonObject) => Promise<NativeClientR
   const state = {
     turn: "last",
     queued: false,
-    account: "first",
+    account: "first" as string | null,
+    accountReply: undefined as NativeClientReply | undefined,
     workspace: "Team A",
     thread: { ...thread },
   };
@@ -54,6 +55,7 @@ function suggestionFixture(sample: (params: JsonObject) => Promise<NativeClientR
         return { result: { data: [{ id: state.turn, status: "completed" }] } };
       if (method === "thread/queue/list")
         return { result: { data: state.queued ? [{ id: "next" }] : [] } };
+      if (method === "account/read" && state.accountReply) return state.accountReply;
       if (method === "account/read")
         return {
           result: {
@@ -97,6 +99,24 @@ it.each([
   const { state, get } = suggestionFixture(async () => ({ result: null }));
   Object.assign(state.thread, metadata);
   expect(await get()).toEqual({ status: "unsupported" });
+});
+
+it("supports providers without an account and isolates their suggestions by provider", async () => {
+  const { state, get, generate } = suggestionFixture(async () => ({
+    result: { sourceTurnId: "last", text: '{"suggestion":"Show me an example."}' },
+  }));
+  state.account = null;
+  state.thread.modelProvider = "custom";
+  state.accountReply = { result: { account: null, requiresOpenaiAuth: false } };
+  const input = await generate();
+  expect(await get(input)).toMatchObject({ status: "ready", text: "Show me an example." });
+  state.thread.modelProvider = "another";
+  expect(await get(input)).toEqual({ status: "stale" });
+  expect(await get()).toMatchObject({ status: "idle" });
+  state.accountReply = { result: { account: null, requiresOpenaiAuth: true } };
+  expect(await get()).toEqual({ status: "unavailable" });
+  state.accountReply = { result: { account: "invalid" } };
+  expect(await get()).toEqual({ status: "unavailable" });
 });
 
 it("shares an in-flight suggestion and rejects outdated retries and account scopes", async () => {

@@ -147,14 +147,14 @@ export class ComposerSuggestions {
     if (turn.status !== "completed" || typeof turn.id !== "string") return { status: "stopped" };
     const queue = result(await request("thread/queue/list", { threadId, limit: 1 }));
     if (!Array.isArray(queue.data) || queue.data.length) return { status: "busy" };
-    const account = object(result(await request("account/read", { refreshToken: false })).account);
+    const auth = result(await request("account/read", { refreshToken: false }));
+    const account =
+      auth.account === null && auth.requiresOpenaiAuth === false ? null : object(auth.account);
     const scope = createHmac("sha256", this.#key)
       .update(
         JSON.stringify([
           accountId,
-          account.type,
-          account.email,
-          account.workspaceName,
+          account && [account.type, account.email, account.workspaceName],
           threadId,
           thread.modelProvider,
           thread.path,

@@ -12,6 +12,7 @@ import {
   AGENT_ROLES_CAPABILITY,
   COMPOSER_SUGGESTION_METHOD,
   COMPOSER_SUGGESTION_PATH,
+  COMPOSER_SUGGESTION_TIMEOUT_MS,
   EXTENSION_STAR_BACKFILL_GET_METHOD,
   EXTENSION_STAR_BACKFILL_SET_METHOD,
   GITHUB_STAR_ADD_METHOD,
@@ -905,7 +906,7 @@ it("allows enablement reads and guards mutations at the Web gateway", async (t) 
   const host = new FakeChChannel();
   const flags = { authenticated: false, safeMode: false };
   let hostWritable = true;
-  t.mock.method(host, "request", async (method: string) => {
+  const rpc = t.mock.method(host.realtime, "request", async (method: string) => {
     return method.endsWith("/get")
       ? {
           writable: hostWritable,
@@ -940,6 +941,7 @@ it("allows enablement reads and guards mutations at the Web gateway", async (t) 
     Object.assign(flags, { authenticated, safeMode });
     hostWritable = writable;
     const { result } = await (await send("get")).json();
+    assert.deepEqual(rpc.mock.calls.at(-1)?.arguments, ["codexhost/harness/enablement/get", {}]);
     assert.equal(result.writable, authenticated && !safeMode && writable);
     assert.equal(result.harnesses[0].plugin.id, "fake");
     if (!authenticated || safeMode) assert.equal((await send("set")).status, 403);
@@ -951,6 +953,12 @@ it("allows enablement reads and guards mutations at the Web gateway", async (t) 
       }),
     });
     assert.equal(suggestion.status, authenticated && !safeMode ? 200 : 403);
+    if (suggestion.status === 200)
+      assert.deepEqual(rpc.mock.calls.at(-1)?.arguments, [
+        COMPOSER_SUGGESTION_METHOD,
+        { threadId: "shared", action: "status" },
+        COMPOSER_SUGGESTION_TIMEOUT_MS,
+      ]);
   }
   assert.deepEqual(await (await send("set")).json(), { result: { enabled: false } });
 });

@@ -7559,12 +7559,12 @@ export class AppServerHost {
           });
           if (this.#subagentThreadStatuses.get(record.hostThreadId) !== previousStatus) return;
           if (status === "running" || status === "pending") {
-            this.#subagentThreadStatuses.set(record.hostThreadId, "active");
+            await this.#setSubagentThreadStatus(record.hostThreadId, "active");
           } else if (
             previousStatus === "active" &&
             (status === "completed" || status === "failed" || status === "interrupted")
           ) {
-            this.#subagentThreadStatuses.set(record.hostThreadId, "idle");
+            await this.#setSubagentThreadStatus(record.hostThreadId, "idle");
           }
         } catch {
           // Best-effort status check; fall back to cached or idle state on error.

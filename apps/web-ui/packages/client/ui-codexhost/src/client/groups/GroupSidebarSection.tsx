@@ -87,6 +87,7 @@ export function GroupSidebarSection({
         role="treeitem"
         tabIndex={-1}
         data-row-key={rowKey}
+        data-sidebar-order-handle=""
         aria-label={t("section.title")}
         aria-expanded={expanded}
         className={css.heading}

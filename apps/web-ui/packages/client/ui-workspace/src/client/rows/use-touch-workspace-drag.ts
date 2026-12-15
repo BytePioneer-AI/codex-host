@@ -70,13 +70,17 @@ function scrollContainerFor(element: HTMLElement): HTMLElement | null {
 export function useTouchWorkspaceDrag({
   enabled,
   callbacks,
+  canStart,
 }: {
   readonly enabled: boolean;
   readonly callbacks: TouchWorkspaceDragCallbacks;
+  /** Optional guard for surfaces that only expose a drag handle. */
+  readonly canStart?: (event: ReactPointerEvent<HTMLElement>) => boolean;
 }) {
   const [dragging, setDragging] = useState(false);
   const callbacksRef = useRef(callbacks);
   const enabledRef = useRef(enabled);
+  const canStartRef = useRef(canStart);
   const pressRef = useRef<PendingPress | null>(null);
   const activeRef = useRef<PendingPress | null>(null);
   const timerRef = useRef<number | undefined>(undefined);
@@ -87,6 +91,7 @@ export function useTouchWorkspaceDrag({
   const pointerPointRef = useRef<{ x: number; y: number } | null>(null);
   callbacksRef.current = callbacks;
   enabledRef.current = enabled;
+  canStartRef.current = canStart;
 
   const clearPending = (): void => {
     if (timerRef.current !== undefined) {
@@ -280,7 +285,13 @@ export function useTouchWorkspaceDrag({
       suppressClickRef.current = false;
       return;
     }
-    if (!enabled || !event.isPrimary || event.button !== 0 || isInteractiveTarget(event.target)) {
+    if (
+      !enabled ||
+      !event.isPrimary ||
+      event.button !== 0 ||
+      isInteractiveTarget(event.target) ||
+      canStartRef.current?.(event) === false
+    ) {
       return;
     }
     clearPending();

@@ -40,6 +40,8 @@ type WorkspaceViewState = {
   sessionOrderByAccount: Record<string, string[]>;
   /** Archived-row visibility for the current page; page startup resets it to 'default'. */
   archivedFilter?: ArchivedFilter;
+  /** Browser-local top-level sidebar block order; unknown/deleted keys are pruned on read. */
+  sectionOrder?: string[];
 };
 
 /**
@@ -74,6 +76,7 @@ type WorkspaceViewActions = {
     source: SessionOrderSource,
   ) => void;
   setGroupExpanded: (draft: WorkspaceViewState, key: string, expanded: boolean) => void;
+  setSectionOrder: (draft: WorkspaceViewState, order: readonly string[]) => void;
   setThreadsExpanded: (
     draft: WorkspaceViewState,
     ids: readonly string[],
@@ -150,6 +153,7 @@ export function createWorkspaceViewStore(): EngineStoreHandle<
       groupExpansion: {},
       threadExpansion: {},
       sectionExpansion: {},
+      sectionOrder: [],
       sessionOrderByAccount: {},
       archivedFilter: "default",
     }),
@@ -175,6 +179,9 @@ export function createWorkspaceViewStore(): EngineStoreHandle<
       },
       setSectionExpanded: (d, key: string, expanded: boolean) => {
         d.sectionExpansion = { ...d.sectionExpansion, [key]: expanded };
+      },
+      setSectionOrder: (d, order: readonly string[]) => {
+        d.sectionOrder = [...order];
       },
       retainAccountKeys: (d, workspaceKeys: readonly string[]) => {
         const retained = new Set(workspaceKeys);

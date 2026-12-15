@@ -1,6 +1,6 @@
 ---
 name: codexhost-repo-loop
-description: 运行单轮 codexhost 仓库自治巡检 Loop：主对话先跑 0-token 预检（过滤冷静期与无变更项、唤醒 7 天沉睡项并统计发版累计改动），再按 L1/L2/L3 分层派发独立子 Agent（文档/极小 PR 与 Issue 打包进 1 个轻量分诊子 Agent，代码/UI/大 PR 严格 1 PR = 1 个独立子 Agent 并行审查，高风险加 codex 交叉复核），所有不碰红线且实测确认解决的 Bug/性能修复（不限作者）绿灯锁 SHA 自动合入，新功能与改设计的 UI 改动黄灯直接贴图报备用户。用于定时巡检或“跑一轮 repo loop”。批量清仓积压 PR 用 codexhost-pr-overview。
+description: 运行单轮 codexhost 仓库自治巡检 Loop：主对话先跑 0-token 预检（过滤冷静期与无变更项、唤醒 7 天沉睡项并统计发版累计改动），再按 4 档省额度策略分派（第 0 档极小 PR/小增量/纯报备由主对话直读 diff+线上 Bot/CI 收口，第 1 档主力 gemini-4-hydrogen high 扛 Issue 分诊、独立 PR 深审与确定性修复并必核线上 CodeRabbit 评论，第 2 档高配模型仅留未知根因排障/大架构，第 3 档 codex 仅极高风险交叉兜底），所有不碰红线且实测确认解决的 Bug/性能修复（不限作者）绿灯锁 SHA 自动合入，新功能与改设计的 UI 改动黄灯直接贴图报备用户。用于定时巡检或“跑一轮 repo loop”。批量清仓积压 PR 用 codexhost-pr-overview。
 ---
 
 # codexhost 仓库自治巡检 Loop
@@ -11,7 +11,7 @@ description: 运行单轮 codexhost 仓库自治巡检 Loop：主对话先跑 0-
 - 忽略非业务 CI 噪音（格式、lint、测试样板报错），除非它暴露了真实业务缺陷。
 - 绝不触碰主工作区的未提交改动；任何检出、小修提交、实测一律由主对话统一在 `/tmp/...` 创建临时 `git worktree`（用 `cp -cR <主仓>/node_modules <wt>/node_modules && (cd <wt> && npm install --prefer-offline --no-audit --no-fund)` 隔离 workspace 软链），子会话只读/自测，收尾由主对话统一删除 worktree 与临时 ref 并执行 `git worktree prune`。
 - **不为了找 bug 而找 bug（实用主义滤网）**：派发审查子会话时明确告知「审完没发现真实问题直接报无阻断就是最好结果」；主对话收到子会话回传的“阻断项”准备评论打回前，必须先过一道实用过滤——**正常用户按界面/常用流程会遇到吗？不修直接合进去会真出事吗？** 仅靠手工构造畸形参数才复现、现实中几乎遇不到的极低频边界（尤其是本机已登录机主专用工具里的安全剧场）一律直接忽略，绝不因此标 `awaiting-author` 让贡献者空耗。
-- **子 Agent 派发方式铁律**：所有巡检子任务（轻量分诊、独立 PR 审查、可复现 Bug 自动修复、L3 交叉复核）**一律通过 CodexHost CLI 跨/同 Harness 委派启动**（优先用 `$CODEXHOST_CLI_PATH`，若该路径不可执行则回退到 `PATH` 上的 `codexhost`；执行 `delegate start --harness <antigravity|codex> --watch true --task-name "<简短任务名>" --format compact --task-file - <<'EOF' ... EOF`，并用 `thread read <thread> --format compact` 读取结果），**不要使用原生 `invoke_subagent`**；调用时保持继承的 `CODEXHOST_RUNTIME_ENDPOINT`、`CODEXHOST_RUNTIME_TOKEN`、`CODEXHOST_THREAD_ID` 环境变量且绝不打印其值。**多路并发派发不设数量上限**，仅在批量同时拉起时适当错峰，避免同秒初始化超时。
+- **子 Agent 派发与防挂起铁律**：所有巡检子任务（打包分诊、独立 PR 审查、可复现 Bug 自动修复、高风险交叉复核）**一律通过 CodexHost CLI 跨/同 Harness 委派启动**（优先用 `$CODEXHOST_CLI_PATH`，若该路径不可执行则回退到 `PATH` 上的 `codexhost`；执行 `delegate start --harness <antigravity|codex> [--model <model> --thinking <level>] --watch true --task-name "<简短任务名>" --format compact --task-file - <<'EOF' ... EOF`，并用 `thread read <thread> --format compact` 读取结果），**不要使用原生 `invoke_subagent`**；调用时保持继承的 `CODEXHOST_RUNTIME_ENDPOINT`、`CODEXHOST_RUNTIME_TOKEN`、`CODEXHOST_THREAD_ID` 环境变量且绝不打印其值。**多路并发派发不设数量上限**，仅在批量同时拉起时适当错峰，避免同秒初始化超时。检查 CI 状态一律用一次性快照查询（`gh pr view` / `gh pr checks`），**严禁运行 `gh pr checks --watch`、`gh run watch` 或轮询等待等会挂起主会话的阻塞命令**。
 
 ## 1. 0-Token 预检（必做第一步）
 
@@ -26,21 +26,22 @@ node tools/repo-loop-preflight.mjs
 
 > 定时触发（如 `/schedule` 或未来 `codexhost` 原生定时任务）可直接复用 1 个常驻“仓库值班”主对话；若外部调度器支持前置命令，可先执行 `node tools/repo-loop-preflight.mjs --exit-code`（返回码 `2` 直接跳过不唤醒模型，返回码 `0` 再唤醒主对话）。
 
-## 2. 主对话分派与按档位审查（避免串味、杜绝重复读）
+## 2. 主对话分派与 4 档省额度审查（避免串味、杜绝重复读）
 
-预检输出已自动过滤草稿、`暂缓` / `on-hold` / `automation:ignore`、未变更 `headSha`、刚推不足冷静期（默认 10 分钟）的 PR、**前置依赖 PR 尚未合入的叠栈 PR（`stacked-on:#<n>`）**，以及**维护者已是最后回复人且未到沉睡唤醒的 Issue（`maintainer-last-replied`）**，并标注 `tier` 与 `dispatchMode`：
+预检输出已自动过滤草稿、`暂缓` / `on-hold` / `automation:ignore`、未变更 `headSha`、刚推不足冷静期（默认 10 分钟）的 PR、**前置依赖 PR 尚未合入的叠栈 PR（`stacked-on:#<n>`）**，以及**维护者已是最后回复人且未到沉睡唤醒的 Issue（`maintainer-last-replied`）**，并标注 `tier` 与 `dispatchMode`。主对话按 **4 档省额度策略** 分派执行：
 
-| 分派类别 | 条件 | 本轮执行方式 |
+| 档位 | 适用范围 | 执行方式与模型 |
 | --- | --- | --- |
-| **轻量打包（`dispatchMode: "bundle"` + 本轮 Issue）** | L1 维护者文档/文案/≤30 行无需构建的极小 PR，以及当轮待分诊 Issue（最多 5 个） | 通过 `$CODEXHOST_CLI_PATH delegate start --harness antigravity --watch true` 合并派发给 **1 个独立轻量分诊子会话** 顺手审完并完成确定性回复 |
-| **单 PR 独立深审（`dispatchMode: "dedicated"`，L1 代码 / L2）** | 正常代码 PR、UI PR（`apps/web-ui/`、`apps/desktop-shell/`、`packages/renderer-extension/`、`packages/console-server/`），以及**熟面孔外部贡献者（本仓已合并 PR ≥ 5）的非高风险中小改动** | **严格 1 PR = 1 个独立干净 `antigravity` 委派子会话**（经 `$CODEXHOST_CLI_PATH delegate start --watch true`）+ 独立临时 `git worktree`，一遍审透并完成单测或隔离实测截图，**子会话内不套娃再派读 diff 的子会话** |
-| **高风险双重把关（`dispatchMode: "dedicated"`，L3）** | 触及核心/高风险路径（`packages/protocol-core/`、`packages/shared-contracts/`、`crates/`、`scripts/release/`、`.github/`、鉴权/安全）、跨多包大改（生产文件 > 10）、**首次外部贡献者（`merged = 0`）**，或不熟悉外部贡献者（`merged < 5`）的中大改动 | **1 PR = 1 个独立 `antigravity` 委派子会话**（遵循 [codexhost-code-review](../codexhost-code-review/SKILL.md)）+ 通过 `$CODEXHOST_CLI_PATH delegate start --harness codex --watch true` 加派 `codex` 只读交叉复核（若 `codex` 额度不足则跳过并在简报中如实注明） |
+| **第 0 档：0 子会话直审** | 文档/文案/单测/≤80 行极小且逻辑一目了然的修复 PR、前轮阻断已清晰收敛的小增量复核、无需深审方向即先报备的外部 `feat`/改设计 UI PR，以及明确已在 `main` 修复或仅需同步进展的 Issue | **主对话直读精简 diff + 线上 CI / CodeRabbit 评论**直接收口（锁 SHA 合并、关单或记 `escalated`），不拉子会话；严禁主对话读超大 diff 或跑重构建 |
+| **第 1 档：主力常规审查 / 分诊 / 确定性修复（默认）** | ① 常规代码 PR、UI PR、安全/跨平台/多文件 PR（**严格 1 PR = 1 独立子会话**；超大跨端 PR 可按前后端拆 2 路并行）；② 本轮待源码核实的 Issue（最多 5 个打包 1 路）；③ 根因与修法明确的自有 PR 阻断修复或可复现小 Bug 修复 | `--harness antigravity --model gemini-4-hydrogen --thinking high --watch true` + 独立临时 `git worktree` 一遍审透（遵守 [codexhost-code-review](../codexhost-code-review/SKILL.md)）；**审查 PR 时必须交叉核验线上 CodeRabbit（尤其 Major/Critical）与其它 Bot 行内评论**，逐条去伪存真（剔除误报、补齐单模型盲区） |
+| **第 2 档：高配深度攻关（按需升级）** | 未知根因的疑难排障、大型跨包架构评估、或第 1 档无法收敛的复杂并发/状态机重构 | 升级为 `--harness antigravity` 默认高配模型（如 `gemini-4-neon`），仅在确有必要时使用，不作为日常巡检默认档 |
+| **第 3 档：极高风险异构兜底** | 触及鉴权/凭据边界、发布流水线（`scripts/release/`、`.github/`）、核心协议破坏性变更或 Feature Loop 高风险终审等极高风险 PR | 在第 1/2 档基础上，按需加派 `--harness codex --watch true` 只读交叉复核（若 `codex` 额度不足则跳过并在简报中如实注明） |
 
-- **并发派发无上限**：不限制单轮并行派发的 `dedicated` 子会话数量，可按需同时并行推进；若同轮包含多个 `hasRust: true` PR，为各 worktree 分配独立 `CARGO_TARGET_DIR` 以免争抢缓存锁。
+- **并发派发无上限**：不限制单轮并行派发的独立子会话数量，可按需同时并行推进；若同轮包含多个 `hasRust: true` PR，为各 worktree 分配独立 `CARGO_TARGET_DIR` 以免争抢缓存锁；子会话内不套娃再派读 diff 的子会话。
 - **默认原生优先 + 按需可选角色路由**（不凑角色清单，本机未安装对应 Role 时自动回退原生 `--harness`）：
-  - **常规默认（大多数场景）**：直接原生 `--harness antigravity`（轻量分诊、文档小 PR、盯 CI 用 `--model gemini-4-hydrogen`；常规 PR 审查、隔离实测与小修用默认模型）。
+  - **常规默认（大多数场景）**：直接按上表 4 档原生 `--harness antigravity` 路由（第 1 档主力一律显式指定 `--model gemini-4-hydrogen --thinking high`）。
   - **按需选用 3 个高收益角色**：
-    - `--role reviewer`（代码审查员）：L3 高风险交叉复核与 Feature Loop PR 独立终审（高信噪比 P0–P3 严控误报与反过度实现；若角色默认 Harness 不可用，可显式覆盖 `--harness` / `--model` 复用其审查指令）。
+    - `--role reviewer`（代码审查员）：极高风险交叉复核与 Feature Loop PR 独立终审（高信噪比 P0–P3 严控误报与反过度实现；可配合 `--harness` / `--model` 复用其审查指令）。
     - `--role core-engineer`（底层开发工程师）：纯后端引擎/协议/并发/测试重构类 Bug 自动修、自有 PR 后端阻断自修、沉睡后端 PR 接管与跨平台 CI 修复。
     - `--role frontend-designer`（前端设计师）：仅在需要独立界面设计或重度视觉交互打磨时使用（普通 UI 小修直接原生 `antigravity`）。
   - **不纳入自动 Loop**：外部联网深研类角色（如 `orchestra-research`）不在日常巡检中自动调用，留待人工按需点名，避免空耗额度。

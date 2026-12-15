@@ -740,6 +740,7 @@ export const handoffApi = {
     targetHarnessId: string;
     targetModel?: string;
     targetThinkingOptionId?: string;
+    targetRoleSlug?: string;
     rebindGroupMembers?: boolean;
     expectedGroupMember?: ThreadHandoffExpectedGroupMember;
   }) =>

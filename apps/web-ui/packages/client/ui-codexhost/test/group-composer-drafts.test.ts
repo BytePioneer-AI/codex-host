@@ -626,4 +626,76 @@ describe("GroupComposer async send isolation and voice Enter guard", () => {
     voice.dispose();
     draftStore.dispose();
   });
+
+  it("shows @! discovery hint on @ and renders clean member names with Steer/Queue tags on @!", async () => {
+    const room: GroupRoom = {
+      ...makeRoom("room-steer-mention"),
+      members: [
+        ...makeRoom("room-steer-mention").members,
+        {
+          memberId: "m-bob",
+          threadId: "thread-bob",
+          handle: "bob",
+          displayName: "Bob",
+          harnessId: "codex",
+          status: "active",
+          joinedAtSeq: 0,
+          lastDeliveredSeq: 0,
+          lastRosterVersion: 1,
+          createdAt: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+    };
+    const t = createTranslator();
+    const draftStore = new GroupComposerDraftStore({ persist: false });
+
+    await act(async () => {
+      root.render(
+        createElement(GroupComposer, {
+          key: room.roomId,
+          room,
+          draftStore,
+          runningMemberIds: new Set(["m-alice"]),
+          onClearReply: () => {},
+          onSend: async () => {},
+          onChangePolicy: async () => {},
+          t,
+        }),
+      );
+    });
+
+    const textarea = container.querySelector("textarea")!;
+    await act(async () => {
+      setInputValue(textarea, "@");
+      textarea.setSelectionRange(1, 1);
+    });
+
+    const hint = container.querySelector("[data-group-mention-steer-hint]");
+    expect(hint?.textContent).toBe("Type @! to steer a running member");
+    expect(container.querySelector("[data-group-mention-mode]")).toBeNull();
+
+    await act(async () => {
+      setInputValue(textarea, "@!");
+      textarea.setSelectionRange(2, 2);
+    });
+
+    expect(container.querySelector("[data-group-mention-steer-hint]")).toBeNull();
+    const options = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="option"]'));
+    expect(options).toHaveLength(2);
+    expect(options[0]?.textContent).not.toContain("@!");
+    expect(options[0]?.textContent).toContain("Alice");
+    expect(options[0]?.querySelector('[data-group-mention-mode="steer"]')?.textContent).toBe(
+      "Steer",
+    );
+    expect(options[1]?.textContent).toContain("Bob");
+    expect(options[1]?.querySelector('[data-group-mention-mode="queue"]')?.textContent).toBe(
+      "Queue",
+    );
+
+    await act(async () => {
+      options[1]!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+    });
+    expect(textarea.value).toBe("@!Bob ");
+    draftStore.dispose();
+  });
 });

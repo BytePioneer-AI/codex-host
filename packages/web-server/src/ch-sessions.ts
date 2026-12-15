@@ -3508,6 +3508,7 @@ export class ChSessions {
         targetHarnessId: string;
         targetModel?: string;
         targetThinkingOptionId?: string;
+        targetRoleSlug?: string;
         rebindGroupMembers?: boolean;
         rebindWatches?: boolean;
         expectedGroupMember?: { roomId?: unknown; memberId?: unknown };
@@ -3542,6 +3543,8 @@ export class ChSessions {
         (request.targetThinkingOptionId !== undefined &&
           (typeof request.targetThinkingOptionId !== "string" ||
             !request.targetThinkingOptionId.trim())) ||
+        (request.targetRoleSlug !== undefined &&
+          (typeof request.targetRoleSlug !== "string" || !request.targetRoleSlug.trim())) ||
         (request.rebindGroupMembers !== undefined &&
           typeof request.rebindGroupMembers !== "boolean") ||
         (request.rebindWatches !== undefined && typeof request.rebindWatches !== "boolean")
@@ -3563,6 +3566,7 @@ export class ChSessions {
         ...(request.targetThinkingOptionId !== undefined
           ? { targetThinkingOptionId: request.targetThinkingOptionId }
           : {}),
+        ...(request.targetRoleSlug !== undefined ? { targetRoleSlug: request.targetRoleSlug } : {}),
         ...(request.rebindGroupMembers !== undefined
           ? { rebindGroupMembers: request.rebindGroupMembers }
           : {}),

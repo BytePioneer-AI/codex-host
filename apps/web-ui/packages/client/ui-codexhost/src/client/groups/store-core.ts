@@ -20,8 +20,11 @@ import type {
   GroupRoom,
   GroupsAddMemberParams,
   GroupsCancelWakeParams,
+  GroupsSteerWakeParams,
+  GroupsSteerWakeResult,
   GroupsCreateParams,
   GroupsPostMessageParams,
+  GroupsPostMessageResult,
   GroupsReadMemoryResult,
   GroupsRebindMemberParams,
   GroupsRebindMemberResult,
@@ -841,6 +844,12 @@ export class GroupStoreCore {
     }
   }
 
+  async steerWake(params: GroupsSteerWakeParams): Promise<GroupsSteerWakeResult> {
+    const result = await groupsApi.steerWake(params);
+    this.upsertRoom(result.room);
+    return result;
+  }
+
   async cancelWake(params: GroupsCancelWakeParams): Promise<readonly string[]> {
     const { room, clearedPendingMemberIds } = await groupsApi.cancelWake(params);
     this.upsertRoom(room);
@@ -1093,8 +1102,9 @@ export class GroupStoreCore {
     }
   }
 
-  async postMessage(params: GroupsPostMessageParams): Promise<GroupMessage> {
-    const { room, message, awakenedMemberIds } = await groupsApi.postMessage(params);
+  async postMessage(params: GroupsPostMessageParams): Promise<GroupsPostMessageResult> {
+    const result = await groupsApi.postMessage(params);
+    const { room, message, awakenedMemberIds } = result;
     if (awakenedMemberIds.length > 0) {
       const pendingSet = new Set((room.pendingWakes ?? []).map((wake) => wake.memberId));
       const immediateAwakenedIds = awakenedMemberIds.filter(
@@ -1153,7 +1163,7 @@ export class GroupStoreCore {
     if (needsRefresh) {
       void this.loadRoom(room.roomId).catch(() => undefined);
     }
-    return message;
+    return result;
   }
 
   /** Jump from a Group Chat straight to a member's native Thread, remembering return context. */

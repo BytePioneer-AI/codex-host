@@ -35,6 +35,7 @@ import {
 import type { JsonObject, TodoPlan } from "@codexhost/protocol-core";
 import {
   THREAD_STEER_STRICT_TARGET_FIELD,
+  THREAD_STEER_CONFIRM_FIELD,
   hostThreadIdSchema,
   hostTurnIdSchema,
   nativeCheckpointRefSchema,
@@ -1240,6 +1241,7 @@ export function externalThreadValue(input: {
     modelProvider: "codexhost",
     cliVersion: "codexhost",
     [THREAD_STEER_STRICT_TARGET_FIELD]: true,
+    [THREAD_STEER_CONFIRM_FIELD]: true,
     createdAt,
     updatedAt,
     recencyAt: updatedAt,

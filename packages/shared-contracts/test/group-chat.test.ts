@@ -634,9 +634,16 @@ describe("Group Chat contracts", () => {
       roomId,
       memberId,
     });
+    expect(
+      contracts.groupCliResetMemberParamsSchema.parse({ roomId, memberName: "Field Engineer" }),
+    ).toEqual({
+      roomId,
+      memberName: "Field Engineer",
+    });
     for (const bad of [
       { roomId },
       { roomId, memberId, memberHandle: "reviewer" },
+      { roomId, memberHandle: "reviewer", memberName: "Reviewer" },
       { roomId, memberId, threadId: "thread-2" },
     ]) {
       expect(contracts.groupCliResetMemberParamsSchema.safeParse(bad).success).toBe(false);

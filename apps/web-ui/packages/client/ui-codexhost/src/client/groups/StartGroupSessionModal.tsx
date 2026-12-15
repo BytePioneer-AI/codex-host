@@ -78,11 +78,7 @@ function StartGroupSessionModalBody({
     () =>
       workspaces.items.filter((item) => {
         if (remoteHostId !== undefined) {
-          return (
-            item.remote?.hostId === remoteHostId &&
-            item.remote.fallback !== true &&
-            Boolean(item.path)
-          );
+          return item.remote?.hostId === remoteHostId && Boolean(item.path);
         }
         return (
           !item.remote && !String(item.workspaceId).startsWith("web-remote:") && Boolean(item.path)

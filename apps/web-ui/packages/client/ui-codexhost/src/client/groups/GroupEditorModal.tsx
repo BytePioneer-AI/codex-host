@@ -414,8 +414,7 @@ function GroupEditorModalContent({
   const remoteWorkspacesForHost = useCallback(
     (hostId: string) =>
       workspacesSnapshot.items.filter(
-        (item) =>
-          item.remote?.hostId === hostId && item.remote.fallback !== true && Boolean(item.path),
+        (item) => item.remote?.hostId === hostId && Boolean(item.path),
       ),
     [workspacesSnapshot.items],
   );

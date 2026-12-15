@@ -248,7 +248,8 @@ export class ConfigFormController<T> implements ConfigForm<T> {
       draft.writable = this.browser !== undefined || writable;
       if (decoded === undefined) return;
       draft.status = "ready";
-      draft.value = decoded;
+      // The decoded value is a plain settings object; the draft wraps it for mutation only.
+      draft.value = decoded as typeof draft.value;
     });
   }
 

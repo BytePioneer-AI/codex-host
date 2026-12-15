@@ -38,7 +38,6 @@ export function resolveStartGroupConversationTarget(
       const matched = workspaces.items.find(
         (item) =>
           item.remote?.hostId === room.remote!.hostId &&
-          item.remote.fallback !== true &&
           normalizeWorkspacePathKey(item.path) === targetCwd,
       );
       if (matched !== undefined) {

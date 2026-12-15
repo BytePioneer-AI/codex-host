@@ -650,7 +650,8 @@ it("initializes the default workspace or keeps retryable recovery when offline f
         updatedAt: "2026-01-02",
       };
       workspacesStore.update((draft) => {
-        draft.items.push(created);
+        // `created` is a plain fixture object; the draft only needs it structurally.
+        draft.items.push(created as (typeof draft.items)[number]);
       });
       return created;
     },

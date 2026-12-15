@@ -145,7 +145,13 @@ codexhost launcher: Codex Desktop did not start the codexhost Host chain before 
 
 对应 issue：#637、#566、#532、#361。
 
-**显式直接启动。** 已注册的 Store 安装默认使用 AppX 激活，不会自动回退。如果 AppX 启动提前退出（如 #637），或未收到托管环境（如 #361），先完整退出 Codex Desktop（包括托盘实例）和托管 Launcher，再在 Windows 终端运行：
+**Store 启动与检查更新。** 默认通过 AppX 激活已注册的客户端，保留 Windows 包身份。Owl 版在确认桌面根进程后立即解除临时包调试设置，避免阻塞启动。旧版 Electron 保留设置到 Host 就绪，以便冷启动期间重新拉起的进程继承托管环境。
+
+如果 Owl 的 AppX 激活被系统拒绝，或桌面提前退出、未启动托管 Host，Launcher 会尝试一次直启。旧版 Electron 在 Host 启动失败时先重试一次 AppX，再尝试直启。已有实例冲突和进程归属检查失败不会触发直启。
+
+直启的进程可能缺少 Windows 包身份。若“检查更新”提示 `missing packaged Windows update configuration`，同时启动日志中的 `[windows-updater]` 报告“该进程没有程序包标识符”，请查看 Launcher 启动记录，确认是否回退到了 `WindowsDirect`。结束当前任务后，可从系统开始菜单打开官方客户端检查更新，或使用 Microsoft Store 的“下载”页。
+
+**显式直接启动。** 如需单独排查 AppX 提前退出（如 #637）或未收到托管环境（如 #361），先完整退出 Codex Desktop（包括托盘实例）和托管 Launcher，再在 Windows 终端运行：
 
 ```powershell
 codexhost launch --windows-direct

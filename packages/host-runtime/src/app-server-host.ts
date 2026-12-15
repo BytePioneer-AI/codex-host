@@ -253,6 +253,7 @@ import {
   type HarnessPluginDescriptor,
   externalThreadForkParamsSchema,
   clientThreadPinParamsSchema,
+  clientThreadPinReorderSchema,
   clientThreadSectionMoveSchema,
   clientThreadTreeReadParamsSchema,
   CLIENT_THREAD_SECTION_MUTATIONS,
@@ -302,6 +303,7 @@ import {
   threadSteeringContextSchema,
   THREAD_QUEUE_START_IF_EMPTY_PARAM,
   THREAD_STEERING_CONTEXT_PARAM,
+  THREAD_STEER_CONFIRM_PARAM,
   THREAD_STEER_DELIVERY_PARAM,
   THREAD_NAME_AUTO_SOURCE_PARAM,
   THREAD_STEER_STRICT_TARGET_PARAM,
@@ -386,6 +388,8 @@ import {
   ExternalSteerOutcomeUnknownError,
   ExternalTurnSteering,
   type ExternalSteerStarted,
+  type NativeSteerInput,
+  canConfirmGroupSteer,
   externalSteeringDelivery,
   insertNativeSteer,
 } from "./external-turn-steering.js";
@@ -505,18 +509,6 @@ function isOfficialRuntimeUnavailableError(error: unknown): boolean {
   );
 }
 
-function formatDiagnosticError(error: unknown): string {
-  if (error instanceof OfficialAdmissionError) {
-    return error.cause === undefined
-      ? error.message
-      : `${error.message} (${officialStartupReason(error.cause)})`;
-  }
-  if (error instanceof OfficialStartupError) {
-    return error.reason;
-  }
-  return errorMessage(error);
-}
-
 function parseOptionalSectionAppearance(
   value: unknown,
 ): { ok: true; value: StoredThreadSection["appearance"] | undefined } | { ok: false } {
@@ -558,6 +550,7 @@ import { DesktopControlRequests } from "./desktop-control-requests.js";
 import { DesktopThreadRouting } from "./desktop-thread-routing.js";
 import type { HarnessAvailabilityCache } from "./availability-cache.js";
 import { errorMessage, rpcEnvelope, rpcError, type HostRequestOrigin } from "./desktop-rpc.js";
+import { formatHostDiagnostic } from "./host-diagnostic.js";
 import { ThreadListTiming } from "./thread-list-timing.js";
 import { allocateProjectlessWorkspace } from "./projectless-workspace.js";
 import {
@@ -653,8 +646,10 @@ import {
   decodeThreadListRequest,
   encodeJsonFrame,
   mapExternalThreadHarnessError,
+  projectCodexRateLimitSnapshotToCredits,
   projectCodexRateLimitsToCredits,
   observeCodexRateLimitResetCredits,
+  observeCodexRateLimitSnapshot,
   observeCodexRateLimits,
   observeDeletedProject,
   parseJsonFrame,
@@ -700,6 +695,7 @@ export interface AppServerHostOptions {
    */
   sharedExternalStoreOwner?: {
     isClosed(): boolean;
+    runPinnedList(read: () => Promise<void>): Promise<void>;
     listRuntimeState(threadId: string): ExternalThreadListRuntimeState | null;
     projectSectionPlacements(placements: StoredSectionPlacementV1[]): StoredSectionPlacementV1[];
   };
@@ -2094,6 +2090,8 @@ export class AppServerHost {
         maintenanceOperation(() =>
           this.#startGroupTurn(id, context, claimWake, imagePaths, firstWake),
         ),
+      steerTurn: (member, turnId, context, imagePaths) =>
+        maintenanceOperation(() => this.#steerGroupTurn(member, turnId, context, imagePaths)),
       startRemoteTurn: (input) =>
         maintenanceOperation(() => this.#remoteGroupMembers.startTurn(input)),
       inspectRemoteCwd: (hostId, cwd) => this.#remoteGroupMembers.inspectCwd(hostId, cwd),
@@ -2157,11 +2155,13 @@ export class AppServerHost {
               this.#groups.turnCompleted(
                 id,
                 turn.id,
-                () =>
+                (groupSteers) =>
                   readOfficialGroupFinalResult(
                     (method, params) => this.#requestOfficial(method, params),
                     id,
                     turn,
+                    undefined,
+                    groupSteers,
                   ),
                 extractGroupTurnCompletion(turn),
               );
@@ -2367,10 +2367,11 @@ export class AppServerHost {
         this.#groups.turnCompleted(
           thread.id,
           turn.id,
-          () =>
+          (groupSteers) =>
             readExternalGroupFinalResult({
               turn,
               steered,
+              groupSteers,
               nativeTurnRef,
               readSnapshot:
                 !thread.sessionUnavailable && nativeTurnRef
@@ -2549,8 +2550,16 @@ export class AppServerHost {
         this.#listUnloadedExternalQueue(request, threadId),
       handleExternalQueueRequest: (request, thread) =>
         this.#handleExternalQueueRequest(request, thread),
-      listSectionThreads: (request, frame, query) =>
-        this.#listSectionThreads(request, frame, query),
+      listSectionThreads: (request, frame, query) => {
+        const read = () => this.#listSectionThreads(request, frame, query);
+        if (query.sectionId !== PINNED_THREAD_SECTION_ID) return read();
+        // Codex announces a native move before External anchors have been saved.
+        // A Desktop refresh triggered by that event must read both sides together.
+        return (
+          this.#activeSharedExternalStoreOwner()?.runPinnedList(read) ??
+          this.#runSectionOperation(read)
+        );
+      },
       listThreads: (request, listRequest, origin) =>
         this.#listThreads(request, listRequest, origin),
       runSectionOperation: (run) => this.#runSectionOperation(run),
@@ -2665,7 +2674,7 @@ export class AppServerHost {
       this.#usagePluginsReady = ready.promise;
       this.#pluginLoading = this.#loadInstalledPlugins(usageReady)
         .catch((error: unknown) => {
-          this.#diagnose(`Harness plugin load failed: ${errorMessage(error)}`);
+          this.#diagnose(error, "Harness plugin load failed");
         })
         .finally(() => {
           usageReady();
@@ -2787,7 +2796,8 @@ export class AppServerHost {
       ),
     ]);
     for (const result of results) {
-      if (result.status === "rejected") this.#diagnose("Harness plugin cleanup failed");
+      if (result.status === "rejected")
+        this.#diagnose(result.reason, "Harness plugin cleanup failed");
     }
   }
 
@@ -2993,7 +3003,7 @@ export class AppServerHost {
           .catch((error) => this.#diagnose(error));
       }
     } catch (error) {
-      this.#diagnose(`Host initialization failed: ${errorMessage(error)}`);
+      this.#diagnose(error, "Host initialization failed");
       this.#releaseExtensionActivity();
       if (!this.#options.hostExtensions) await this.hostExtensions?.close();
       this.#skills?.dispose();
@@ -3017,7 +3027,7 @@ export class AppServerHost {
       if (!this.#options.externalOnly && !this.#options.listenerOwnsOfficialStartup)
         await this.#officialRuntime.initialize();
     } catch (error) {
-      this.#diagnose(`Official app-server connection failed: ${formatDiagnosticError(error)}`);
+      this.#diagnose(error, "Official app-server connection failed");
       // Keep the Desktop client attached for Host initialization and later recovery.
       if (this.#ownsOfficialRuntimeScope) {
         await this.#officialRuntimeScope.owner
@@ -3123,7 +3133,9 @@ export class AppServerHost {
       await this.#nativeIdleRelease?.drain();
       await this.#pluginLoading;
       const threads = this.#externalRuntime.values();
-      await Promise.allSettled(threads.map(({ session }) => session.close()));
+      await Promise.allSettled(
+        threads.map((thread) => this.#externalRuntime.idleRelease.closeForShutdown(thread)),
+      );
       await Promise.allSettled(threads.map(({ outputTask }) => outputTask));
       await Promise.allSettled(
         threads.map((thread) => this.#externalRuntime.persistUsageTelemetry(thread)),
@@ -3174,6 +3186,7 @@ export class AppServerHost {
     return {
       isClosed: () =>
         this.#closeRequested || this.#desktopInputEnded || Boolean(this.#options.sharedThreads),
+      runPinnedList: (read) => this.#runSectionOperation(read),
       listRuntimeState: (threadId) => this.#listRuntimeState(threadId),
       projectSectionPlacements: (placements) => this.#sectionDefinitions.project(placements),
     };
@@ -4165,7 +4178,8 @@ export class AppServerHost {
           !this.#options.externalOnly &&
           shared.options.delegateCreates &&
           (request.method === "thread/section/move" ||
-            request.method === "codexhost/thread/pins/set");
+            request.method === "codexhost/thread/pins/set" ||
+            request.method === "codexhost/thread/pins/reorder");
         const reply = ownerMove
           ? await shared.routeSectionWrite(request, async (threadId) => {
               return (
@@ -4266,7 +4280,8 @@ export class AppServerHost {
 
     if (
       request.method === "codexhost/thread/pins/list" ||
-      request.method === "codexhost/thread/pins/set"
+      request.method === "codexhost/thread/pins/set" ||
+      request.method === "codexhost/thread/pins/reorder"
     ) {
       this.#dispatchDesktopReply(request, () => this.#handleThreadPins(request));
       return;
@@ -4364,7 +4379,7 @@ export class AppServerHost {
             }),
           );
         } catch (error) {
-          this.#diagnose(error);
+          this.#diagnose(errorMessage(error));
           await this.#writer.json(
             rpcError(request, -32081, "Native Thread sections are unavailable"),
           );
@@ -4770,6 +4785,9 @@ export class AppServerHost {
     if (accountScopedNotification) {
       if (parsed.method === "account/updated") this.#officialRateLimits.reset(input.accountId);
     }
+    const rateLimitSnapshot = observeCodexRateLimitSnapshot(parsed);
+    if (rateLimitSnapshot)
+      this.#officialRateLimits.observeSnapshot(input.accountId, rateLimitSnapshot);
     const rateLimits = observeCodexRateLimits(parsed);
     if (rateLimits) this.#officialRateLimits.observe(input.accountId, rateLimits);
     // Owner already rejects retired generations.
@@ -5325,11 +5343,14 @@ export class AppServerHost {
       } else {
         const response = await readRateLimits().catch(() => null);
         if (response) {
+          const observedSnapshot = observeCodexRateLimitSnapshot(response);
           const observedUsage = observeCodexRateLimits(response);
           const resetCredits = observeCodexRateLimitResetCredits(response);
           usage = observedUsage;
-          accountCredits = projectCodexRateLimitsToCredits(observedUsage, resetCredits);
-          if (observedUsage) {
+          accountCredits =
+            projectCodexRateLimitSnapshotToCredits(observedSnapshot, resetCredits) ??
+            projectCodexRateLimitsToCredits(observedUsage, resetCredits);
+          if (observedSnapshot || observedUsage) {
             freshness = "live";
             observedAt = new Date().toISOString();
           }
@@ -5986,6 +6007,69 @@ export class AppServerHost {
         "CONFLICT",
         "Original Role instructions are unavailable for this Thread. Reset the member to start with a new Role.",
       );
+  }
+
+  async #steerGroupTurn(
+    member: GroupMember,
+    turnId: string,
+    context: string,
+    imagePaths: readonly string[],
+  ): Promise<boolean | "unconfirmed"> {
+    const { threadId, hostId } = member;
+    if (hostId !== undefined)
+      return this.#remoteGroupMembers.steerTurn(member, turnId, context, imagePaths);
+    const thread = this.#externalRuntime.get(threadId);
+    if (!thread) {
+      if (this.#liveActiveOfficialTurnId(threadId) !== turnId) return false;
+      let sent = false;
+      try {
+        const response = await this.#requestOfficial(
+          "turn/steer",
+          {
+            threadId,
+            expectedTurnId: turnId,
+            input: [
+              { type: "text", text: context },
+              ...imagePaths.map((path) => ({ type: "localImage", path })),
+            ],
+          },
+          true,
+          () => {
+            sent = true;
+          },
+        );
+        if (response.error) return false;
+        return isRecord(response.result) && response.result.turnId === turnId
+          ? true
+          : "unconfirmed";
+      } catch (error) {
+        if (!sent) throw error;
+        this.#diagnose(error);
+        return "unconfirmed";
+      }
+    }
+    return this.#desktopRequests.run(threadId, async () => {
+      // A group correction must never take the cancel-and-restart fallback.
+      if (
+        !(await canConfirmGroupSteer(thread, imagePaths.length > 0)) ||
+        !thread.running ||
+        thread.activeTurnId !== turnId ||
+        this.#externalSteering.hasPending(threadId)
+      )
+        return false;
+      try {
+        await this.#insertExternalInput(
+          thread,
+          { turnId: thread.activeTurnId, text: context, group: { imagePaths } },
+          true,
+        );
+        return true;
+      } catch (error) {
+        if (error instanceof ExternalSteerOutcomeUnknownError) return "unconfirmed" as const;
+        if (error instanceof ExternalSteerError && error.notStarted) return false;
+        throw error;
+      }
+    });
   }
 
   async #startGroupTurn(
@@ -7920,17 +8004,32 @@ export class AppServerHost {
       request.method === "codexhost/thread/pins/set"
         ? clientThreadPinParamsSchema.safeParse(request.params)
         : undefined;
-    if (change && !change.success) {
+    const move =
+      request.method === "codexhost/thread/pins/reorder"
+        ? clientThreadPinReorderSchema.safeParse(request.params)
+        : undefined;
+    if ((change && !change.success) || (move && !move.success)) {
       await this.#writer.json(rpcError(request, -32602, "Invalid Thread pin parameters"));
       return;
     }
     try {
       await this.#waitForPlugins();
-      const threadIds = await this.#runSectionOperation(() =>
-        change?.success
-          ? this.#threadPins.set(change.data.threadId, change.data.pinned)
-          : this.#threadPins.list(),
-      );
+      const threadIds = await this.#runSectionOperation(async () => {
+        if (change?.success) return this.#threadPins.set(change.data.threadId, change.data.pinned);
+        if (!move?.success) return this.#threadPins.list();
+        const { threadId } = move.data;
+        return this.#threadPins.reorder(move.data, async (nativeMoved) => {
+          this.clientEvents.changed(threadId, "codexhost/thread/pins/changed");
+          await this.#publishSectionsChanged();
+          // Native Codex only announces moves that change its own subsequence.
+          if (!nativeMoved) {
+            await this.#writer.json({
+              method: "thread/section/changed",
+              params: { threadId, sectionId: PINNED_THREAD_SECTION_ID },
+            });
+          }
+        });
+      });
       await this.#writer.json(rpcEnvelope(request, { result: { threadIds } }));
       if (change?.success)
         this.clientEvents.changed(change.data.threadId, "codexhost/thread/pins/changed");
@@ -9109,9 +9208,12 @@ export class AppServerHost {
 
   #officialAccountCredits(accountId: string | undefined): AccountCreditsSnapshot | null {
     if (!accountId) return null;
-    return projectCodexRateLimitsToCredits(
-      this.#officialRateLimits.get(accountId),
-      this.#officialRateLimits.getResetCredits(accountId),
+    const resetCredits = this.#officialRateLimits.getResetCredits(accountId);
+    return (
+      projectCodexRateLimitSnapshotToCredits(
+        this.#officialRateLimits.getSnapshot(accountId),
+        resetCredits,
+      ) ?? projectCodexRateLimitsToCredits(this.#officialRateLimits.get(accountId), resetCredits)
     );
   }
 
@@ -10731,16 +10833,24 @@ export class AppServerHost {
     threadId: string,
     options?: { skipInitialSnapshot?: boolean },
   ): Promise<ExternalThreadResolution> {
-    if (this.#externalPrewarms.isSuspended(threadId)) {
-      const restored = await this.#externalPrewarms.restore(threadId, (draft) =>
-        this.#restoreSuspendedPrewarm(draft),
-      );
-      if (restored && !restored.ok) return { kind: "error", error: restored.error };
-    }
+    const initialRestoreError = await this.#restoreSuspendedPrewarmIfNeeded(threadId);
+    if (initialRestoreError) return initialRestoreError;
     const location = await this.#locateExternalThread(threadId);
     if (location.kind !== "external") return location;
+    const lateRestoreError = await this.#restoreSuspendedPrewarmIfNeeded(threadId);
+    if (lateRestoreError) return lateRestoreError;
     await this.#waitForPlugins();
     return this.#externalRuntime.resolve(threadId, options);
+  }
+
+  async #restoreSuspendedPrewarmIfNeeded(
+    threadId: string,
+  ): Promise<Extract<ExternalThreadResolution, { kind: "error" }> | undefined> {
+    if (!this.#externalPrewarms.isSuspended(threadId)) return undefined;
+    const restored = await this.#externalPrewarms.restore(threadId, (draft) =>
+      this.#restoreSuspendedPrewarm(draft),
+    );
+    return restored && !restored.ok ? { kind: "error", error: restored.error } : undefined;
   }
 
   /**
@@ -10846,34 +10956,42 @@ export class AppServerHost {
   async #readColdExternalThread(threadId: string): Promise<ExternalThreadColdRead> {
     const suspended = this.#externalPrewarms.getSuspended(threadId);
     if (suspended && !this.#externalRuntime.get(threadId)) {
-      this.#client.noteExternalThread(threadId);
-      return {
-        kind: "cold",
-        record: suspended.record,
-        sessionId: suspended.threadId,
-        thread: externalThreadValue({
-          record: suspended.record,
-          turns: [],
-          sessionId: suspended.threadId,
-        }),
-        turns: [],
-        historicalPlans: new Map(),
-        persistentPlan: false,
-        configuration: {
-          ...(suspended.requestedModel ? { effectiveModel: suspended.requestedModel } : {}),
-          ...(suspended.requestedThinkingOptionId
-            ? { effectiveThinkingOptionId: suspended.requestedThinkingOptionId }
-            : {}),
-          ...(suspended.requestedPermissionModeId
-            ? { effectivePermissionModeId: suspended.requestedPermissionModeId }
-            : {}),
-        },
-      };
+      return this.#readSuspendedPrewarm(suspended);
     }
     const location = await this.#locateExternalThread(threadId);
     if (location.kind !== "external") return location;
+    const lateSuspended = this.#externalPrewarms.getSuspended(threadId);
+    if (lateSuspended && !this.#externalRuntime.get(threadId)) {
+      return this.#readSuspendedPrewarm(lateSuspended);
+    }
     await this.#waitForPlugins();
     return this.#externalRuntime.readCold(threadId);
+  }
+
+  #readSuspendedPrewarm(suspended: SuspendedPrewarmDraft): ExternalThreadColdRead {
+    this.#client.noteExternalThread(suspended.threadId);
+    return {
+      kind: "cold",
+      record: suspended.record,
+      sessionId: suspended.threadId,
+      thread: externalThreadValue({
+        record: suspended.record,
+        turns: [],
+        sessionId: suspended.threadId,
+      }),
+      turns: [],
+      historicalPlans: new Map(),
+      persistentPlan: false,
+      configuration: {
+        ...(suspended.requestedModel ? { effectiveModel: suspended.requestedModel } : {}),
+        ...(suspended.requestedThinkingOptionId
+          ? { effectiveThinkingOptionId: suspended.requestedThinkingOptionId }
+          : {}),
+        ...(suspended.requestedPermissionModeId
+          ? { effectivePermissionModeId: suspended.requestedPermissionModeId }
+          : {}),
+      },
+    };
   }
 
   async #writeResolutionError(
@@ -10984,9 +11102,22 @@ export class AppServerHost {
   }
 
   async #executeHandoff(params: ThreadHandoffParams): ReturnType<typeof executeThreadHandoff> {
+    // A Group seat keeps its own Role identity, so a Role handoff never moves a seat.
+    const targetsRole = params.targetRoleSlug !== undefined;
+    if (
+      targetsRole &&
+      (params.rebindGroupMembers === true || params.expectedGroupMember !== undefined)
+    ) {
+      return {
+        ok: false,
+        error: { code: -32602, message: "A Role handoff cannot update a Group Chat seat" },
+      };
+    }
     await this.#waitForPlugins();
     const shouldRebindGroups =
-      params.rebindGroupMembers !== false && !this.#options.sharedThreads?.options.delegateCreates;
+      !targetsRole &&
+      params.rebindGroupMembers !== false &&
+      !this.#options.sharedThreads?.options.delegateCreates;
     // Older clients (<= v0.35.1) parse `codexhost/thread/handoff` results with `.strict()`,
     // accepting only `{ threadId, handoff }`. Still rebind group seats by default and emit
     // `GROUPS_CHANGED_EVENT`, but only include the new result fields when the caller opted in
@@ -11956,7 +12087,7 @@ export class AppServerHost {
       await releaseInjectedText({ thread, turnId, injected, repository: this.#repository });
     } catch (error) {
       // The Turn already has the text. A held copy can repeat it once; it is never lost.
-      this.#diagnose(`Injected items could not be released: ${errorMessage(error)}`);
+      this.#diagnose(error, "Injected items could not be released");
     }
   }
 
@@ -12166,7 +12297,7 @@ export class AppServerHost {
         }
         return;
       }
-      this.#diagnose(`Queued External Turn failed to start: ${errorMessage(error)}`);
+      this.#diagnose(error, "Queued External Turn failed to start");
       if (this.#externalQueue.pause(thread.id, "failed")) {
         await this.#publishExternalQueue(thread.id);
       }
@@ -12586,6 +12717,19 @@ export class AppServerHost {
   }
 
   #writeExternalSteerError(request: JsonRpcRequest, error: unknown): Promise<void> {
+    // Only the group-aware peer opts in. Legacy clients keep the original JSON-RPC errors.
+    if (
+      requestObject(request)[THREAD_STEER_CONFIRM_PARAM] === true &&
+      error instanceof ExternalSteerError
+    ) {
+      if (error instanceof ExternalSteerOutcomeUnknownError || error.notStarted) {
+        return this.#writer.json(
+          rpcEnvelope(request, {
+            result: { delivery: error.notStarted ? "rejected" : "unconfirmed" },
+          }),
+        );
+      }
+    }
     return this.#writer.json(
       rpcError(
         request,
@@ -12626,6 +12770,14 @@ export class AppServerHost {
     let accepted = false;
     try {
       const params = await this.#prepareExternalSteerParams(request, asStart);
+      if (
+        params[THREAD_STEER_CONFIRM_PARAM] === true &&
+        (params[THREAD_STEER_STRICT_TARGET_PARAM] !== true ||
+          params[THREAD_STEER_DELIVERY_PARAM] !== "activeTurn" ||
+          !(await canConfirmGroupSteer(thread, false)))
+      ) {
+        throw new ExternalSteerError(-32074, "Native group steering is unavailable", true);
+      }
       const startingId = this.#queuedTurnStarts.get(thread.id)?.itemId;
       if (
         startingId &&
@@ -12649,7 +12801,11 @@ export class AppServerHost {
               ? (queued.sourceHostId ?? this.#executionHosts.get(thread))
               : threadReferenceSourceHost(params),
           ),
-        (input) => this.#insertExternalInput(thread, input),
+        (input) =>
+          this.#insertExternalInput(
+            thread,
+            params[THREAD_STEER_CONFIRM_PARAM] === true ? { ...input, group: {} } : input,
+          ),
         () => {
           if (!queued) return;
           this.#externalQueue.restore(thread.id, queued);
@@ -12688,7 +12844,7 @@ export class AppServerHost {
   /** Native same-Turn input; `insertNativeSteer` owns the delivery and its fallback signal. */
   async #insertExternalInput(
     thread: ExternalThread,
-    input: { turnId: HostTurnId; text: string; clientUserMessageId?: string },
+    input: NativeSteerInput,
     preserveGroupSticky = false,
   ): Promise<{ turnId: HostTurnId; gate: TurnProjectionGate }> {
     if (!this.#externalAdapters.has(thread.harnessId)) {
@@ -12696,7 +12852,7 @@ export class AppServerHost {
     }
     await insertNativeSteer(thread, input, {
       rewriteMentions: async (text) => {
-        const rewritten = await this.#rewriteExternalDelegationMentions(text);
+        const rewritten = input.group ? text : await this.#rewriteExternalDelegationMentions(text);
         if (await this.#sharedHarnessDisabled(thread.harnessId)) {
           throw new ExternalSteerError(-32070, "Harness is unavailable");
         }
@@ -12709,6 +12865,9 @@ export class AppServerHost {
         if (!preserveGroupSticky) this.#groups.clearStickyReply(thread.id);
       },
       project: async (turnId, item, clientUserMessageId) => {
+        // A later accepted 1:1 steer makes even a previously group-steered Turn private.
+        if (!preserveGroupSticky)
+          this.#groups.clearStickyReply(thread.id, { steerActiveTurn: true, turnId });
         const projection = projectedTurn(thread, turnId);
         if (clientUserMessageId) {
           projection.projector.bindUserMessageClientId(item.itemId, clientUserMessageId);
@@ -13062,7 +13221,8 @@ export class AppServerHost {
     } catch (error) {
       this.#externalRuntime.idleRelease.outputFailed(thread);
       this.#diagnose(
-        `External Harness output failed (harnessId=${thread.harnessId}, threadId=${thread.id}): ${errorMessage(error)}`,
+        error,
+        `External Harness output failed (harnessId=${thread.harnessId}, threadId=${thread.id})`,
       );
       this.#externalSteering.fault(thread.id, new Error(errorMessage(error)));
       await settleExternalOutputFailure(
@@ -13171,7 +13331,8 @@ export class AppServerHost {
         // The committed native Turn can be recovered by a history read. It does not own the
         // foreground Turn or the output stream.
         this.#diagnose(
-          `External autonomous Turn could not be recorded (threadId=${thread.id}): ${errorMessage(error)}`,
+          error,
+          `External autonomous Turn could not be recorded (threadId=${thread.id})`,
         );
         return;
       }
@@ -13360,7 +13521,7 @@ export class AppServerHost {
           params: { threadId: thread.id, threadName: record.title },
         });
       } catch (error) {
-        this.#diagnose(`External Session title could not be persisted: ${errorMessage(error)}`);
+        this.#diagnose(error, "External Session title could not be persisted");
       }
       return;
     }
@@ -14434,9 +14595,9 @@ export class AppServerHost {
     }
   }
 
-  #diagnose(error: unknown): void {
+  #diagnose(error: unknown, context?: string): void {
     this.#options.diagnosticOutput.write(
-      `codexhost Host Runtime: ${formatDiagnosticError(error)}\n`,
+      `codexhost Host Runtime: ${formatHostDiagnostic(error, context)}\n`,
     );
   }
 }

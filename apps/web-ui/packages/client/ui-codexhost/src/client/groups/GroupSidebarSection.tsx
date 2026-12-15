@@ -8,7 +8,8 @@ import {
   Tooltip,
   usePhoneSidebar,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { WebGroupSidebarRow, type GroupSidebarRowFace } from "./GroupSidebarRow.tsx";
+import type { SidebarGroupMemberExpand } from "@deepseek-ai/dsh-client-ui-workspace/client";
+import { GroupSidebarRowView, type GroupSidebarRowFace } from "./GroupSidebarRow.tsx";
 import css from "./GroupSidebar.module.css";
 
 function EyeOffIcon(): ReactNode {
@@ -30,7 +31,7 @@ export function GroupSidebarSection({
   onToggle,
   rowKey,
   roomIds,
-  memberTree,
+  renderGroupBranch,
   showHost = true,
   allowCreate = true,
   groupStore,
@@ -143,22 +144,27 @@ export function GroupSidebarSection({
               <span>{t("section.createHint")}</span>
             </button>
           )}
-          {visibleRooms.map((room) => (
-            <WebGroupSidebarRow
-              memberTree={memberTree}
-              key={room.roomId}
-              room={room}
-              rowKey={`group:${room.roomId}`}
-              placement="section"
-              showHost={showHost}
-              selected={activePanelId === groupPanelId && state.activeRoomId === room.roomId}
-              groupStore={groupStore}
-              sessionsList={sessionsList}
-              sessionStatus={sessionStatus}
-              groupPanelId={groupPanelId}
-              t={t}
-            />
-          ))}
+          {visibleRooms.map((room) => {
+            const renderRow = (memberExpand?: SidebarGroupMemberExpand) => (
+              <GroupSidebarRowView
+                key={room.roomId}
+                room={room}
+                rowKey={`group:${room.roomId}`}
+                placement="section"
+                showHost={showHost}
+                selected={activePanelId === groupPanelId && state.activeRoomId === room.roomId}
+                memberExpand={memberExpand}
+                groupStore={groupStore}
+                sessionsList={sessionsList}
+                sessionStatus={sessionStatus}
+                groupPanelId={groupPanelId}
+                t={t}
+              />
+            );
+            return renderGroupBranch
+              ? renderGroupBranch(room.roomId, (memberExpand) => renderRow(memberExpand))
+              : renderRow();
+          })}
         </div>
       )}
     </div>

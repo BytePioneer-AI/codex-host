@@ -316,6 +316,7 @@ export interface RendererSettingsMessages {
   readonly accountCreditsRemainingQuota: string;
   readonly accountCreditsUsedQuota: string;
   readonly accountBalanceRemaining: string;
+  readonly accountCreditBalance: string;
   readonly accountCreditsLoading: string;
   readonly accountCreditsEmpty: string;
   readonly accountCreditsFailed: string;
@@ -668,6 +669,7 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   accountCreditsRemainingQuota: "Remaining quota",
   accountCreditsUsedQuota: "Used quota",
   accountBalanceRemaining: "remaining balance",
+  accountCreditBalance: "Credit balance",
   accountCreditsLoading: "Loading limits…",
   accountCreditsEmpty: "No limit data available",
   accountCreditsFailed: "Could not load limits",
@@ -832,7 +834,7 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   connectionGroupSyncFailed:
     "Could not sync Harness order. The last confirmed order is shown; check codexhost and retry your change.",
   connectionGroupUnavailable:
-    "Harness order is read-only because the local connection does not support it. The last confirmed order is kept.",
+    "Harness order is read-only because this connection does not support it. The last confirmed order is kept.",
   connectionLocalHarnessUnsupported:
     "This local connection does not support codexhost Harnesses. You can still use Codex. On Windows, if Agent environment is set to WSL, switch it to Windows in Codex Settings → General, then restart Desktop through codexhost. To use Harnesses installed in WSL, connect to WSL through Remote SSH instead.",
   pickerMoreAgentsLabel: "More agents",
@@ -1064,6 +1066,7 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   accountCreditsRemainingQuota: "剩余额度",
   accountCreditsUsedQuota: "已用额度",
   accountBalanceRemaining: "剩余余额",
+  accountCreditBalance: "剩余额度",
   accountCreditsLoading: "正在读取额度…",
   accountCreditsEmpty: "暂无额度数据",
   accountCreditsFailed: "额度读取失败",
@@ -1217,7 +1220,7 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   connectionGroupSaving: "正在保存共享 Harness 排序…",
   connectionGroupSyncFailed:
     "Harness 排序同步失败，当前显示上次确认的顺序。请确认 codexhost 正常运行后重试修改。",
-  connectionGroupUnavailable: "本地连接不支持修改 Harness 排序，已保留上次确认的顺序。",
+  connectionGroupUnavailable: "此连接不支持修改 Harness 排序，已保留上次确认的顺序。",
   connectionLocalHarnessUnsupported:
     "此本地连接不支持 codexhost Harness，仍可使用原生 Codex。在 Windows 上，如果 Agent environment 设为 WSL，请在 Codex「设置 → 常规」中切换到 Windows，再通过 codexhost 重启 Desktop。若要使用安装在 WSL 内的 Harness，请改用 Remote SSH 连接 WSL。",
   pickerMoreAgentsLabel: "更多 Agent",

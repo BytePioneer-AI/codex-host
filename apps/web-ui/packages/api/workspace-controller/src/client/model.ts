@@ -24,6 +24,7 @@ import type {
   WorkspaceInsertSessionBeforeRequest,
   WorkspaceOrderValue,
   WorkspacePinSessionRequest,
+  WorkspaceReorderPinnedSessionRequest,
   WorkspacePinValue,
   WorkspacePinnedWorkspacesValue,
   WorkspaceSetPinnedRequest,
@@ -55,7 +56,7 @@ export interface WorkspaceSnapshot {
   readonly items: readonly WorkspaceView[];
   /** Host archive set with pending local archives projected immediately. */
   readonly archivedSessionIds: WorkspaceArchiveValue["archivedSessionIds"];
-  /** Complete registry-global pin set, most recently pinned first. */
+  /** Complete Host-ordered pin set. */
   readonly pinnedSessionIds: WorkspacePinValue["pinnedSessionIds"];
   /** Complete registry-global pinned Workspaces, recent Web pins first then Desktop order. */
   readonly pinnedWorkspaceIds?: WorkspacePinnedWorkspacesValue["pinnedWorkspaceIds"];
@@ -319,6 +320,17 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
     if (result.ok && requestSeq === this.pinRequestSeq) {
       this.installPinned(result.value.pinnedSessionIds);
     }
+    return result;
+  }
+
+  /** A newer push or pin command takes precedence over this reply. */
+  async reorderPinnedSession(
+    request: WorkspaceReorderPinnedSessionRequest,
+  ): Promise<RemoteResult<WorkspacePinValue>> {
+    const requestSeq = ++this.pinRequestSeq;
+    const result = await this.remote.reorderPinnedSession(request);
+    if (result.ok && requestSeq === this.pinRequestSeq)
+      this.installPinned(result.value.pinnedSessionIds);
     return result;
   }
 

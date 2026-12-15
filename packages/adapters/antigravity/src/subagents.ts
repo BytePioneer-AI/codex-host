@@ -3,9 +3,48 @@ import type {
   HostItemSnapshot,
   HostSubagentState,
   HostSubagentStatus,
+  HostThreadSnapshot,
 } from "@codexhost/harness-adapter";
 import { nativeConversationSummariesDbPath } from "./fork.js";
 import { nativeSubagentIdSchema, readSubagentTranscript } from "./subagent-transcript.js";
+import { compactToolName, unwrapJsonString } from "./tool-projection.js";
+
+function extractPostMessageText(args: unknown): string | undefined {
+  let record: Record<string, unknown> | null = null;
+  if (typeof args === "string") {
+    try {
+      const parsed = JSON.parse(args) as unknown;
+      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+        record = parsed as Record<string, unknown>;
+      }
+    } catch {
+      return undefined;
+    }
+  } else if (args !== null && typeof args === "object" && !Array.isArray(args)) {
+    record = args as Record<string, unknown>;
+  }
+  const rawText = record?.text ?? record?.Text;
+  if (typeof rawText !== "string") return undefined;
+  const text = unwrapJsonString(rawText).trim();
+  return text.length > 0 ? text : undefined;
+}
+
+function extractSubagentResultSummary(snapshot: HostThreadSnapshot): string | undefined {
+  const items = snapshot.turns.at(-1)?.items;
+  if (!items) return undefined;
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const item = items[i]?.item;
+    if (!item) continue;
+    if (item.type === "agentMessage" && item.text.trim().length > 0) {
+      return item.text.slice(0, 2000);
+    }
+    if (item.type === "toolExecution" && compactToolName(item.toolName) === "postmessage") {
+      const text = extractPostMessageText(item.arguments);
+      if (text) return text.slice(0, 2000);
+    }
+  }
+  return undefined;
+}
 
 type NativeSubagentState =
   | { ownership: "matched"; status: HostSubagentStatus | null }
@@ -180,12 +219,10 @@ export class AntigravitySubagents {
         transcript.value.turns.at(-1)?.outcome.status === "failed"
       )
         status = "failed";
-      const last = transcript.ok
-        ? transcript.value.turns.at(-1)?.items.findLast(({ item }) => item.type === "agentMessage")
-            ?.item
+      const extractedSummary = transcript.ok
+        ? extractSubagentResultSummary(transcript.value)
         : undefined;
-      const resultSummary =
-        last?.type === "agentMessage" ? last.text.slice(0, 2000) : previous.resultSummary;
+      const resultSummary = extractedSummary ?? previous.resultSummary;
       const publishedStatus = this.#publishedStatus.get(id);
       if (
         status !== previous.status ||

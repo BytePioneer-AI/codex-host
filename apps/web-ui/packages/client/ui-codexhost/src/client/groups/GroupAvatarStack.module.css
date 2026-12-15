@@ -29,8 +29,21 @@
     0 3px 10px -4px rgb(0 0 0 / 48%);
 }
 
+.xs .item {
+  padding: 0;
+  background: transparent;
+  box-shadow: 0 0 0 1.5px
+    var(--dsh-group-avatar-ring, var(--dsw-specific-sidebar-fill, var(--dsw-alias-bg-layer-1)));
+}
+
+:global(body[data-ds-dark-theme]) .xs .item {
+  background: transparent;
+  box-shadow: 0 0 0 1.5px
+    var(--dsh-group-avatar-ring, var(--dsw-specific-sidebar-fill, var(--dsw-alias-bg-layer-1)));
+}
+
 .xs .item + .item {
-  margin-left: -9px;
+  margin-left: -6px;
 }
 
 .sm .item + .item {
@@ -146,8 +159,8 @@
 }
 
 .emptyStack.xs {
-  width: 22px;
-  height: 22px;
+  width: 18px;
+  height: 18px;
 }
 
 .emptyStack.sm {

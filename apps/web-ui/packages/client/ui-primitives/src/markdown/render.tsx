@@ -27,7 +27,7 @@ import type { CodeToolbarLabels } from "../CodeToolbar.tsx";
 import type { CodexFileCitationNode } from "./annotation-directives.ts";
 import { CodeBlock } from "./CodeBlock.tsx";
 import { MermaidBlock, type MermaidLabels } from "./MermaidBlock.tsx";
-import { parseFileLink } from "./file-link.ts";
+import { isLocalFilePath, parseFileLink } from "./file-link.ts";
 import { linkContextMenuProps } from "./link-context-menu.ts";
 import { freshImageUrl, nextImageLoad } from "./image-load.ts";
 import { LazyKatexMath } from "./lazy-katex.tsx";
@@ -508,24 +508,8 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
         context.inLink === true || node.path.trim() === ""
           ? undefined
           : context.fileCitations?.resolve(node.path);
-      if (citation !== undefined) {
-        return (
-          <code key={key}>
-            <button
-              type="button"
-              className={css.fileMention}
-              title={citation.title}
-              aria-label={citation.label}
-              onClick={citation.open}
-            >
-              {withLeadingGlyph(
-                <LinkIconMedium kind={classifyLinkPath(node.path)} className={css.linkIcon} />,
-                [node.path],
-              )}
-            </button>
-          </code>
-        );
-      }
+      if (citation !== undefined)
+        return <MarkdownFileCitation key={key} path={node.path} citation={citation} />;
       // Without an opener vocabulary the marker keeps its raw spelling, so no
       // citation information is lost (matching the file-mention fallback).
       return <Fragment key={key}>{fileCitationMarker(node)}</Fragment>;
@@ -944,6 +928,35 @@ function MarkdownFileLink({
         </>
       }
     />
+  );
+}
+
+function MarkdownFileCitation({
+  path,
+  citation,
+}: {
+  readonly path: string;
+  readonly citation: NonNullable<ReturnType<MarkdownFileMentions["resolve"]>>;
+}): ReactNode {
+  const { openFile, onLinkContextMenu } = useMarkdownDelegate();
+  // Keep literal # and % characters in filenames. The owner decides which actions are available.
+  const menu = openFile && isLocalFilePath(path) ? onLinkContextMenu : undefined;
+  return (
+    <code>
+      <button
+        type="button"
+        className={css.fileMention}
+        title={citation.title}
+        aria-label={citation.label}
+        onClick={citation.open}
+        {...linkContextMenuProps(menu, { kind: "file", href: path, path })}
+      >
+        {withLeadingGlyph(
+          <LinkIconMedium kind={classifyLinkPath(path)} className={css.linkIcon} />,
+          [path],
+        )}
+      </button>
+    </code>
   );
 }
 

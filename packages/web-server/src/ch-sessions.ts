@@ -85,7 +85,7 @@ import {
 } from "./native-user-input.ts";
 import { forkChThread, forkUnavailable } from "./ch-thread-fork.ts";
 import { handoffChThread, handoffUnavailable, readHandoffHistory } from "./ch-thread-handoff.ts";
-import { ChPinnedThreads } from "./ch-pinned-threads.ts";
+import { ChPinnedThreads, pinnedMove } from "./ch-pinned-threads.ts";
 import {
   classifyThreadVisibility,
   guardHiddenDirectSessionLookup,
@@ -309,7 +309,11 @@ export class ChSessions {
     this.messageSearch = new SessionMessageSearchIndex(messageSearchPath ?? ":memory:");
     this.nativeGoals = new ChNativeGoals(host);
     this.catalog = new ChHarnessCatalog(host, events, displayEntries, preferences, harnesses);
-    this.attachments = images ? new ChAttachments(images, files) : undefined;
+    this.attachments = images
+      ? new ChAttachments(images, files, (id) =>
+          this.threads.harnessId(id) === "codex" ? this.threads.view(id)?.thread.cwd : undefined,
+        )
+      : undefined;
     this.fileInputs =
       files && images
         ? new ChFileInputs(files, images, async (id) => {
@@ -2995,6 +2999,18 @@ export class ChSessions {
         },
       });
     });
+    rpc.register("workspace/reorderPinnedSession", async (args) => {
+      const local = new Set(this.workspaces.localPinnedSessionIds());
+      const move = pinnedMove(requestOf(args), (id) => (local.has(id) ? id : undefined));
+      try {
+        await this.pins.sync(move);
+      } catch (error) {
+        // A lost reply may follow a successful write. Read back without replaying it.
+        await this.pins.sync().catch(() => undefined);
+        throw error;
+      }
+      return { pinnedSessionIds: this.workspaces.pinnedSessionIds() };
+    });
     for (const [method, pinned] of [
       ["workspace/pinSession", true],
       ["workspace/unpinSession", false],
@@ -3492,6 +3508,7 @@ export class ChSessions {
         targetHarnessId: string;
         targetModel?: string;
         targetThinkingOptionId?: string;
+        targetRoleSlug?: string;
         rebindGroupMembers?: boolean;
         rebindWatches?: boolean;
         expectedGroupMember?: { roomId?: unknown; memberId?: unknown };
@@ -3526,6 +3543,8 @@ export class ChSessions {
         (request.targetThinkingOptionId !== undefined &&
           (typeof request.targetThinkingOptionId !== "string" ||
             !request.targetThinkingOptionId.trim())) ||
+        (request.targetRoleSlug !== undefined &&
+          (typeof request.targetRoleSlug !== "string" || !request.targetRoleSlug.trim())) ||
         (request.rebindGroupMembers !== undefined &&
           typeof request.rebindGroupMembers !== "boolean") ||
         (request.rebindWatches !== undefined && typeof request.rebindWatches !== "boolean")
@@ -3547,6 +3566,7 @@ export class ChSessions {
         ...(request.targetThinkingOptionId !== undefined
           ? { targetThinkingOptionId: request.targetThinkingOptionId }
           : {}),
+        ...(request.targetRoleSlug !== undefined ? { targetRoleSlug: request.targetRoleSlug } : {}),
         ...(request.rebindGroupMembers !== undefined
           ? { rebindGroupMembers: request.rebindGroupMembers }
           : {}),

@@ -617,6 +617,7 @@ export function apply(ctx: ClientContext): void {
       await activeGroupStore.refreshRooms();
       return activeGroupStore.findMembersByThreadId(sessionId);
     },
+    loadRoles: async () => (await ctx.get("modelDirectories")?.roles.load()) ?? [],
     onHandoffCompleted: (sourceSessionId, result) => {
       activeGroupStore?.handleThreadHandoff(
         sourceSessionId,
@@ -1097,7 +1098,13 @@ export function apply(ctx: ClientContext): void {
     groupStore.reconcileSessionList(scope.sessions.list.getSnapshot());
     scope.effect(
       () =>
-        scope.uiWorkspace.setGroupSidebarSource(groupStore.sidebarRooms, groupStore.sidebarStatus),
+        scope.uiWorkspace.setGroupSidebarSource(
+          groupStore.sidebarRooms,
+          groupStore.sidebarStatus,
+          (roomId, threadId) => {
+            groupStore.jumpToMemberThread(roomId, threadId);
+          },
+        ),
       "ui-codexhost: bind group sidebar source",
     );
     scope.effect(

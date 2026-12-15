@@ -201,6 +201,7 @@ export class Session implements SessionFace {
       readonly onObserved?:
         ((attachments: readonly (ImageAttachmentRef | FileAttachmentRef)[]) => void) | undefined;
       readonly onRetire?: ((retirement: PendingSubmissionRetirement) => void) | undefined;
+      accepted: boolean;
       observed: boolean;
       retiring: boolean;
     }
@@ -325,6 +326,7 @@ export class Session implements SessionFace {
       expectedTurnId: input.mode === "steer" ? this.activeTurnForSteering() : null,
       onObserved: input.onObserved,
       onRetire: input.onRetire,
+      accepted: false,
       observed: false,
       retiring: false,
     });
@@ -484,7 +486,12 @@ export class Session implements SessionFace {
         owner.notifier.markDirty();
         return result;
       }
+      if (requestId !== undefined) {
+        const settled = owner.submissionSettlements.get(requestId);
+        if (settled !== undefined) settled.accepted = true;
+      }
       owner.acceptPrompt();
+      if (requestId !== undefined) owner.reconcileAcceptedSteer(requestId);
       return result;
     } finally {
       if (this.inFlightPrompts.get(submittedRequestId) === inFlight)
@@ -980,6 +987,9 @@ export class Session implements SessionFace {
         break;
       case "projection":
         this.projections.applyLive(change.key, change.value, SessionSeq(change.seq));
+        if (change.key === WEB_ACTIVE_TURN_PROJECTION) {
+          this.retireOrphanedSteeringSubmissions({ activeTurnChanged: true });
+        }
         if (change.key === "subagent" && this.address?.mode === "unknown") {
           this.notifier.markDirty();
         }
@@ -1049,6 +1059,11 @@ export class Session implements SessionFace {
         this.observeSubmissionInsertions(target, inbox?.[target] ?? [], 0, projections.asOfSeq);
       }
     }
+    this.retireOrphanedSteeringSubmissions({
+      activeTurnChanged:
+        projections !== undefined && Object.hasOwn(projections.values, WEB_ACTIVE_TURN_PROJECTION),
+      windowClosed: isWindowTailTurnClosed(visible, hasMore),
+    });
     this.notifier.markDirty();
   }
 
@@ -1115,6 +1130,9 @@ export class Session implements SessionFace {
     // registered by the feed subscribers above, so the echo-retirement frame
     // scheduled here always runs after the durable node became renderable.
     this.observeSubmissionEvent(event);
+    if (event.type === "turn/end") {
+      this.retireOrphanedSteeringSubmissions({ liveTurnEnded: true });
+    }
     return awaitingFirstTurn !== this.firstPromptPendingTurn;
   }
 
@@ -1274,6 +1292,56 @@ export class Session implements SessionFace {
     });
   }
 
+  /** Retire an accepted steer if its target turn already ended before prompt() resolved. */
+  private reconcileAcceptedSteer(requestId: SessionRequestId): void {
+    const settlement = this.submissionSettlements.get(requestId);
+    if (
+      settlement === undefined ||
+      settlement.placement !== "steering" ||
+      !settlement.accepted ||
+      settlement.admitted !== undefined ||
+      settlement.retiring ||
+      settlement.receipt !== undefined ||
+      settlement.expectedTurnId === null
+    ) {
+      return;
+    }
+    const activeTurnId = this.activeTurnForSteering();
+    if (activeTurnId !== null && activeTurnId !== settlement.expectedTurnId) {
+      this.retireFailedSubmission(requestId);
+    }
+  }
+
+  /** Retire accepted, unadmitted steering echoes whose targeted turn has ended without inbox receipts. */
+  private retireOrphanedSteeringSubmissions(options: {
+    readonly activeTurnChanged?: boolean;
+    readonly liveTurnEnded?: boolean;
+    readonly windowClosed?: boolean;
+  }): void {
+    if (this.submissionSettlements.size === 0) return;
+    const activeTurnId = this.activeTurnForSteering();
+    for (const [requestId, settlement] of [...this.submissionSettlements]) {
+      if (
+        settlement.placement !== "steering" ||
+        !settlement.accepted ||
+        settlement.admitted !== undefined ||
+        settlement.retiring ||
+        settlement.receipt !== undefined
+      ) {
+        continue;
+      }
+      if (settlement.expectedTurnId !== null) {
+        if (options.activeTurnChanged && activeTurnId !== settlement.expectedTurnId) {
+          this.retireFailedSubmission(requestId);
+        }
+        continue;
+      }
+      if (options.liveTurnEnded || options.windowClosed) {
+        this.retireFailedSubmission(requestId);
+      }
+    }
+  }
+
   /** Remove one unsettled echo immediately (prompt rejection, abort, or disposal). */
   private retireFailedSubmission(requestId: SessionRequestId): void {
     if (this.submissionTarget !== undefined) {
@@ -1371,6 +1439,20 @@ function scheduleFrame(fn: () => void): void {
       fn();
     });
   else setTimeout(fn, 0);
+}
+
+/** True when the window's latest turn boundary is `turn/end`, or the complete log is empty. */
+function isWindowTailTurnClosed(
+  entries: readonly SessionEventLikeEntry[],
+  hasMore: boolean,
+): boolean {
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index];
+    if (entry?.type !== "event") continue;
+    if (entry.event.type === "turn/start") return false;
+    if (entry.event.type === "turn/end") return true;
+  }
+  return !hasMore && entries.length === 0;
 }
 
 /** Attachment references in one structurally-read content block list, in block order. */

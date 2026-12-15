@@ -473,6 +473,31 @@ export function deriveSidebarGroupRooms(
       updatedAt: roomTimestampMs(room.updatedAt),
       memberThreadIds: activeMembers.map((member) => member.threadId as SessionId),
       hiddenMemberThreadIds,
+      members: activeMembers.map((member) => {
+        const remoteHostId = memberRemoteHostIdOf(member, room);
+        if (remoteHostId === undefined) {
+          return {
+            memberId: member.memberId,
+            threadId: member.threadId as SessionId,
+            displayName: member.displayName,
+            openable: true,
+          };
+        }
+        const resolvedHost = resolveMemberHost(member, room);
+        return {
+          memberId: member.memberId,
+          threadId: member.threadId as SessionId,
+          displayName: member.displayName,
+          openable: false,
+          remote: {
+            hostId: remoteHostId,
+            displayName: resolvedHost.displayName,
+            ...(resolvedHost.state !== undefined ? { state: resolvedHost.state } : {}),
+            ...(resolvedHost.color !== undefined ? { color: resolvedHost.color } : {}),
+            online: resolvedHost.online,
+          },
+        };
+      }),
       ...(room.remote !== undefined ? { remote: room.remote } : {}),
     };
   });

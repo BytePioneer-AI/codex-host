@@ -62,8 +62,9 @@ export class ExternalThreadPrewarms {
 
   /** Record a blueprint while removing an idle-reclaimed unsubmitted prewarm. */
   suspend(thread: ExternalThread): void {
-    this.#threads.delete(thread.id);
-    this.#adoptedSuspended.delete(thread.id);
+    // A submission already removed its lease; keep the rebuilt draft out of the prewarm registry.
+    if (this.#threads.delete(thread.id)) this.#adoptedSuspended.delete(thread.id);
+    else this.#adoptedSuspended.add(thread.id);
     const observed = thread.stateObserver.state;
     const requestedModel = observed.effectiveModel ?? thread.requestedModel;
     const requestedThinkingOptionId =

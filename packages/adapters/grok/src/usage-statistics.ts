@@ -7,6 +7,7 @@ import type {
   HarnessUsageStatisticsCapability,
 } from "@codexhost/harness-adapter";
 import {
+  jsonlPrefixStringField,
   jsonlRecords,
   jsonlUsageSources,
   nativeTimeMs,
@@ -73,6 +74,8 @@ function grokSession(file: string): { sessionId: string; cwd: string | undefined
  * left unknown. A fork starts with copies of its source's turns (same prompt ID, rewritten time):
  * those up to its creation are left out, and the Host's dedup catches the rest.
  */
+const GROK_SESSION_UPDATE_PATH = ["params", "update", "sessionUpdate"] as const;
+
 export async function readGrokUsage(
   file: string,
   signal: AbortSignal,
@@ -82,7 +85,17 @@ export async function readGrokUsage(
   let title = summary.title;
   const session = grokSession(file);
   const entries: HarnessUsageEntry[] = [];
-  for await (const line of jsonlRecords(file, '"sessionUpdate"', signal)) {
+  const matchGrokPrefix = (prefix: Buffer): boolean | null => {
+    const updateType = jsonlPrefixStringField(prefix, GROK_SESSION_UPDATE_PATH);
+    if (updateType === "turn_completed") return true;
+    if (updateType === "user_message_chunk") return !title;
+    return updateType === null ? null : false;
+  };
+  const filter = {
+    matchPrefix: matchGrokPrefix,
+    match: (rawLine: Buffer): boolean => matchGrokPrefix(rawLine) !== false,
+  };
+  for await (const line of jsonlRecords(file, filter, signal)) {
     const params = isRecord(line.params) ? line.params : {};
     const update = isRecord(params.update) ? params.update : {};
     if (!title && update.sessionUpdate === "user_message_chunk") {

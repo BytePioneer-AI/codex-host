@@ -84,7 +84,12 @@ async function metadata(
   if (!match) return { warning: `${path}: Missing or oversized YAML frontmatter` };
   const document = parseDocument(match[1] ?? "", { uniqueKeys: true });
   if (document.errors.length) return { warning: `${path}: Invalid YAML frontmatter` };
-  const value: unknown = document.toJS({ maxAliasCount: 100 });
+  let value: unknown;
+  try {
+    value = document.toJS({ maxAliasCount: 100 });
+  } catch {
+    return { warning: `${path}: Invalid YAML frontmatter` };
+  }
   const data = value as { name?: unknown; description?: unknown } | null;
   if (!data || typeof data.name !== "string" || !data.name || /[\s[\]]/u.test(data.name)) {
     return { warning: `${path}: Skill name is missing or contains whitespace or brackets` };

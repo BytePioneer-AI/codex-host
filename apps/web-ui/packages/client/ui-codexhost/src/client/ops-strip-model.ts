@@ -1,6 +1,7 @@
 import { groupAccountCreditsWindows } from "@codexhost/shared-contracts/constants";
 import type {
   AccountBalanceSnapshot,
+  AccountCreditBalance,
   AccountCreditsSnapshot,
   CodexAccountSummary,
   CodexAccountUsageResult,
@@ -41,6 +42,8 @@ export interface OpsAccountQuota {
   readonly tightest?: OpsQuotaWindow;
   /** All windows in display order for the detail popover. */
   readonly windows: readonly OpsQuotaWindow[];
+  /** Coexisting credit/point balance (e.g. Codex Credits) shown alongside or without windows. */
+  readonly creditBalance?: AccountCreditBalance;
   /** Prepaid balance fallback when no percentage windows are reported. */
   readonly balance?: AccountBalanceSnapshot;
 }
@@ -468,7 +471,8 @@ export function summarizeAccountQuotas(input: {
       ? extractCreditsWindows(usage.accountCredits, input.locale, input.labels)
       : extractCodexFallbackWindows(usage.usage, input.locale, input.labels);
     const tightest = pickTightestWindow(windows);
-    if (!tightest) continue;
+    const creditBalance = usage.accountCredits?.creditBalance;
+    if (!tightest && !creditBalance) continue;
     const plan = codexPlanLabel(account.planType);
     const accountLabel = account.email ?? account.label;
     results.push({
@@ -479,8 +483,9 @@ export function summarizeAccountQuotas(input: {
       shortName: "Codex",
       ...(accountLabel ? { accountLabel } : {}),
       ...(plan ? { plan } : {}),
-      tightest,
-      windows,
+      ...(tightest ? { tightest } : {}),
+      windows: tightest ? windows : [],
+      ...(creditBalance ? { creditBalance } : {}),
     });
   }
 
@@ -497,7 +502,8 @@ export function summarizeAccountQuotas(input: {
         ? extractCreditsWindows(account.credits, input.locale, input.labels)
         : [];
       const tightest = pickTightestWindow(windows);
-      if (!tightest && !account.balance) return;
+      const creditBalance = account.credits?.creditBalance;
+      if (!tightest && !account.balance && !creditBalance) return;
       const accountLabel = account.email ?? account.label ?? account.balance?.label;
       const baseId = accountLabel
         ? `${inspection.harnessId}:${String(index)}:${accountLabel}`
@@ -513,8 +519,9 @@ export function summarizeAccountQuotas(input: {
         ...(accountLabel && accountLabel !== inspection.harnessName ? { accountLabel } : {}),
         ...(account.plan ? { plan: account.plan } : {}),
         ...(tightest ? { tightest } : {}),
-        // Omit empty-cap-only placeholder windows when falling back to a prepaid balance.
+        // Omit empty-cap-only placeholder windows when falling back to a balance.
         windows: tightest ? windows : [],
+        ...(creditBalance ? { creditBalance } : {}),
         ...(account.balance ? { balance: account.balance } : {}),
       });
     });
@@ -632,7 +639,8 @@ export function mergeLiveQuotaCredits(
       ? extractCodexFallbackWindows(update.fallbackUsage, locale, labels)
       : [];
   const tightest = pickTightestWindow(windows);
-  if (!tightest) return previous;
+  const creditBalance = update.accountCredits?.creditBalance;
+  if (!tightest && !creditBalance) return previous;
 
   const matchingIndexes: number[] = [];
   previous.forEach((account, index) => {
@@ -644,11 +652,13 @@ export function mergeLiveQuotaCredits(
     const matchIndex = matchingIndexes[0];
     const current = matchIndex === undefined ? undefined : previous[matchIndex];
     if (current === undefined) return previous;
+    const { tightest: _prevTightest, creditBalance: _prevCreditBalance, ...rest } = current;
     const next = [...previous];
     next[matchIndex] = {
-      ...current,
-      tightest,
-      windows,
+      ...rest,
+      ...(tightest ? { tightest } : {}),
+      windows: tightest ? windows : [],
+      ...(creditBalance ? { creditBalance } : {}),
     };
     return sortAccountQuotas(next);
   }
@@ -666,8 +676,9 @@ export function mergeLiveQuotaCredits(
     harnessName,
     shortName:
       update.harnessId === "codex" ? "Codex" : shortHarnessName(update.harnessId, harnessName),
-    tightest,
-    windows,
+    ...(tightest ? { tightest } : {}),
+    windows: tightest ? windows : [],
+    ...(creditBalance ? { creditBalance } : {}),
   };
   return sortAccountQuotas([...previous, created]);
 }

@@ -26,6 +26,7 @@ import {
   GROUPS_REBIND_MEMBER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
   GROUPS_STOP_METHOD,
+  GROUPS_STEER_WAKE_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
@@ -47,6 +48,7 @@ import {
   groupsResetMemberResultSchema,
   groupsResetMembersResultSchema,
   groupsStopResultSchema,
+  groupsSteerWakeResultSchema,
   groupsUpdateMemberResultSchema,
   groupsUpdateMemoryResultSchema,
   groupsUpdateResultSchema,
@@ -2019,6 +2021,166 @@ it("persists non-negative durationMs on completed agent group messages while omi
   expect(fetchedAgent!.durationMs!).toBeGreaterThanOrEqual(0);
 });
 
+it("steers one waiting member, preserves earlier work and publishes the same Turn's reply exactly once", async () => {
+  const { fixture, create, post, read, started, answer, call } = await setup();
+  fixture.adapter.supportsSteer = true;
+  const {
+    roomId,
+    members: [a, b],
+  } = await create([
+    { kind: "harness", harnessId: "pi", handle: "a" },
+    { kind: "harness", harnessId: "pi", handle: "b" },
+  ]);
+  const first = await post(roomId, "parallel", { mentionAll: true });
+  const turnA = await started(a!.threadId);
+  const turnB = await started(b!.threadId);
+  const target = { memberId: b!.memberId, expectedTurnId: turnB };
+  await vi.waitFor(async () => {
+    const { room } = groupsGetResultSchema.parse(await call(GROUPS_GET_METHOD, { roomId }));
+    expect(room?.steerTargets).toContainEqual(target);
+  });
+  const prior = await post(roomId, "keep this queued", { targetMemberIds: [b!.memberId] });
+  const correction = await post(roomId, "skip migrations", { mentionAll: true, steer: target });
+  expect(correction.room.pendingWakes).toEqual([
+    { memberId: a!.memberId, triggerSeq: correction.message.seq, hop: 0 },
+    { memberId: b!.memberId, triggerSeq: prior.message.seq, hop: 0 },
+  ]);
+  const sessionA = fixture.adapter.sessions[0]!;
+  const sessionB = fixture.adapter.sessions[1]!;
+  expect(sessionA.steers).toHaveLength(0);
+  expect(sessionB.steers[0]).toMatchObject({ turnId: turnB });
+  expect(sessionB.steers[0]?.input[0]?.text).toContain("skip migrations");
+  expect(sessionB.steers[0]?.input[0]?.text).not.toContain("keep this queued");
+
+  // Already posted: steer only the latest waiting trigger. Stale clicks cannot take its place.
+  const extra = await post(roomId, "check index", { targetMemberIds: [b!.memberId] });
+  const steer = async (triggerSeq: number, expectedTurnId = turnB) =>
+    groupsSteerWakeResultSchema.parse(
+      await call(GROUPS_STEER_WAKE_METHOD, {
+        roomId,
+        memberId: b!.memberId,
+        expectedTurnId,
+        triggerSeq,
+      }),
+    );
+  expect((await steer(prior.message.seq)).steered).toBe(false);
+  expect((await steer(extra.message.seq, turnA)).steered).toBe(false);
+  expect((await steer(extra.message.seq)).steered).toBe(true);
+  expect((await steer(extra.message.seq)).steered).toBe(false);
+  expect(sessionB.steers.map((s) => s.turnId)).toEqual([turnB, turnB]);
+  await answer(turnB, 1, "migration skipped");
+  const next = await started(b!.threadId, turnB);
+  await answer(next, 1, GROUP_NO_REPLY_MARKER);
+  const snapshot = await sessionB.readSnapshot();
+  if (!snapshot.ok) throw new Error(snapshot.error.message);
+  const followup = snapshot.value.turns[1]?.input[0]?.text;
+  expect(followup).toContain("keep this queued");
+  expect(followup).not.toMatch(/skip migrations|check index/u);
+
+  // Later direct input wins even after this seat accepted an in-room correction.
+  const memberId = a!.memberId;
+  await call(GROUPS_STEER_WAKE_METHOD, {
+    roomId,
+    memberId,
+    triggerSeq: correction.message.seq,
+    expectedTurnId: turnA,
+  });
+  expect(sessionA.steers[0]?.turnId).toBe(turnA);
+  await call("turn/steer", {
+    threadId: a!.threadId,
+    expectedTurnId: turnA,
+    input: [{ type: "text", text: "answer privately" }],
+  });
+  await answer(turnA, 0, "confidential answer");
+  await post(roomId, "resume group work", { targetMemberIds: [memberId] });
+  await started(a!.threadId, turnA);
+  const replies = (await read(roomId)).filter((m) => m.senderType === "agent");
+  expect(replies).toMatchObject([
+    { content: "migration skipped", sourceTurnId: turnB, triggerSeq: first.message.seq },
+  ]);
+});
+
+it("keeps image and submission-only corrections queued for a text-only external member", async () => {
+  const { fixture, create, post, started, answer } = await setup();
+  fixture.adapter.supportsSteer = true;
+  const {
+    roomId,
+    members: [member],
+  } = await create([{ kind: "harness", harnessId: "pi", handle: "b" }]);
+  await post(roomId, "work", { mentionAll: true });
+  const running = await started(member!.threadId);
+  const session = fixture.adapter.sessions[0]!;
+  const photo = await post(roomId, "@!b see image", {
+    attachments: [
+      {
+        kind: "image",
+        name: "demo.png",
+        path: "/tmp/demo.png",
+        bytes: 42,
+        attachmentId: "demo",
+      },
+    ],
+  });
+  expect(photo.room.pendingWakes?.[0]?.triggerSeq).toBe(photo.message.seq);
+  delete session.capabilities.confirmedSteer;
+  const text = await post(roomId, "@!b keep queued");
+  expect(text.room.pendingWakes?.[0]?.triggerSeq).toBe(text.message.seq);
+  expect(session.steers).toHaveLength(0);
+  await answer(running, 0, "done");
+  const next = await started(member!.threadId, running);
+  await answer(next, 0, GROUP_NO_REPLY_MARKER);
+  const snapshot = await session.readSnapshot();
+  if (!snapshot.ok) throw new Error(snapshot.error.message);
+  expect(snapshot.value.turns[1]?.input[0]?.text).toContain("demo.png");
+  expect(snapshot.value.turns[1]?.input[0]?.text).toContain("keep queued");
+});
+
+it("routes urgent teammate mentions through native insertion and queues refusals without interruption", async () => {
+  const { fixture, create, post, read, started, answer } = await setup();
+  fixture.adapter.supportsSteer = true;
+  const {
+    roomId,
+    members: [a, b],
+  } = await create([
+    { kind: "harness", harnessId: "pi", handle: "a" },
+    { kind: "harness", harnessId: "pi", handle: "b" },
+  ]);
+  await post(roomId, "parallel", { mentionAll: true });
+  const turnA = await started(a!.threadId);
+  const turnB = await started(b!.threadId);
+  const roleLink = "[@Analyst](subagent://codexhost-role/analyst)";
+  await answer(turnA, 0, "@!b use the new API " + roleLink);
+  const session = fixture.adapter.sessions[1]!;
+  await vi.waitFor(() => expect(session.steers[0]?.input[0]?.text).toContain("use the new API"));
+  expect(session.steers[0]?.turnId).toBe(turnB);
+  expect(session.steers[0]?.input[0]?.text).toContain(roleLink);
+  session.refuseNextSteer();
+  const queued = await post(roomId, "@!b normal fallback");
+  expect(queued.room.pendingWakes).toMatchObject([
+    { memberId: b!.memberId, triggerSeq: queued.message.seq },
+  ]);
+  const whisper = await post(roomId, "@!b confidential", { private: true });
+  expect(whisper.room.pendingWakes).toMatchObject([
+    { memberId: b!.memberId, triggerSeq: whisper.message.seq },
+  ]);
+  expect(session.steers).toHaveLength(1);
+  await answer(turnB, 1, "accepted new API");
+  const next = await started(b!.threadId, turnB);
+  await answer(next, 1, "private result");
+  const snapshot = await session.readSnapshot();
+  if (!snapshot.ok) throw new Error(snapshot.error.message);
+  const context = snapshot.value.turns[1]?.input[0]?.text;
+  expect(context).toContain("normal fallback");
+  expect(context).toContain("confidential");
+  expect(context).not.toContain("use the new API");
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).at(-1)).toMatchObject({
+      content: "private result",
+      visibleToMemberIds: [b!.memberId],
+    }),
+  );
+});
+
 it("queues explicit agent-to-agent mentions to busy teammates via busy-turn coalescing while injecting <activity>", async () => {
   const { fixture, create, post, read, started, answer } = await setup();
   const {
@@ -3837,7 +3999,7 @@ it("enforces optional leader mode: leader dispatches teammates, non-leaders can 
   await answer(
     engTurn1,
     1,
-    `Done. FYI ${formatGroupMemberMentionLink("QA", qa!.memberId)}, handing back to ${formatGroupMemberMentionLink("Lead", lead!.memberId)}.`,
+    `Done. FYI @!QA, handing back to ${formatGroupMemberMentionLink("Lead", lead!.memberId)}.`,
   );
   const leadTurn2 = await started(lead!.threadId, leadTurn1);
   await answer(leadTurn2, 0, "All set, ready for review.");

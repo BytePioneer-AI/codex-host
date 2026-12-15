@@ -3850,8 +3850,8 @@ function WorkspaceBrowserContent({
   };
   const scrollBinding = { scrollRef, onScroll };
   const activityProjection = useMemo(
-    () => deriveActivityView(scopedList, rowState, statuses),
-    [scopedList, rowState, statuses],
+    () => deriveActivityView(scopedList, rowState, statuses, scopedGroupRooms),
+    [scopedList, rowState, statuses, scopedGroupRooms],
   );
   const activityCurrentId = pendingSelectedId ?? (panelActive ? undefined : mainSessionId);
   const markAllActivityRead = useCallback(
@@ -4505,8 +4505,14 @@ function WorkspaceBrowserContent({
               animationResetKey={`activity/${hostScopeResetKey}`}
               singleRemoteHostScoped={singleRemoteHostScoped}
               onOpen={guardedOpen}
+              onOpenMemberThread={guardedOpenMemberThread}
               onSessionRenameRequest={requestSessionRename}
               onMarkAllRead={markAllActivityRead}
+              sectionExpansion={sectionExpansion}
+              onToggleGroup={(groupKey, expanded) => {
+                actions.setSectionExpanded(groupKey, expanded);
+              }}
+              useMovingSectionSessions={useMovingSectionSessions}
               onExit={() => {
                 setActivityViewOpen(false);
               }}

@@ -6,16 +6,23 @@ import type {
 import type { WorkspaceId, WorkspaceView } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { SessionStatus } from "@deepseek-ai/dsh-client-ui-session/client";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
+import type { SidebarGroupRoomItem } from "../src/client/contract/slots.ts";
 import {
   activityPriorityOf,
   collectUnreadSessionIds,
   deriveActivityView,
 } from "../src/client/activity-view.ts";
+import { resolveGroupMemberNodes } from "../src/client/rows/group-member-tree.ts";
+import { indexThreadForest, visibleThreadRowKeys } from "../src/client/thread-tree.ts";
 import {
   filterSessionsByHostScope,
   type HostScopeFilterState,
 } from "../src/client/rows/host-scope-filter.ts";
-import type { SessionRowState, SessionStatuses } from "../src/client/tree.ts";
+import {
+  deriveThreadForest,
+  type SessionRowState,
+  type SessionStatuses,
+} from "../src/client/tree.ts";
 
 function makeSession(
   key: string,
@@ -107,6 +114,47 @@ function makeStatuses(
     } as SessionStatus);
   }
   return map;
+}
+
+function makeRoom(
+  roomId: string,
+  options: {
+    updatedAt?: number;
+    memberThreadIds?: readonly string[];
+    hiddenMemberThreadIds?: readonly string[];
+    title?: string;
+    pinned?: boolean;
+  } = {},
+): SidebarGroupRoomItem {
+  const memberThreadIds = options.memberThreadIds ?? [];
+  return {
+    roomId,
+    title: options.title ?? roomId,
+    pinned: options.pinned ?? false,
+    updatedAt: options.updatedAt ?? 100,
+    memberThreadIds: memberThreadIds.map((id) => SessionId(id)),
+    hiddenMemberThreadIds: (options.hiddenMemberThreadIds ?? []).map((id) => SessionId(id)),
+    members: memberThreadIds.map((id, index) => ({
+      memberId: `${roomId}-member-${String(index)}`,
+      threadId: SessionId(id),
+      displayName: id,
+      openable: true,
+    })),
+  };
+}
+
+function entryLabel(
+  entry:
+    | {
+        readonly kind: "session";
+        readonly node: { readonly id: SessionId };
+      }
+    | {
+        readonly kind: "group";
+        readonly room: { readonly roomId: string };
+      },
+): string {
+  return entry.kind === "session" ? `session:${entry.node.id}` : `group:${entry.room.roomId}`;
 }
 
 const defaultRowState: SessionRowState = {
@@ -347,5 +395,230 @@ describe("deriveActivityView", () => {
     const projection = deriveActivityView(list, defaultRowState, new Map());
     expect(projection.rows.map((row) => row.id)).toEqual([parent.id]);
     expect(projection.rows[0]?.runningSubagentCount).toBe(0);
+  });
+
+  it("aggregates active group rooms with hidden members and sorts them with sessions by priority and recency", () => {
+    const list = makeList([
+      makeSession("solo-pending", { updatedAt: 50 }),
+      makeSession("solo-running", { running: true, updatedAt: 200 }),
+      makeSession("solo-unread", { updatedAt: 250 }),
+      makeSession("g-pending", { updatedAt: 100 }),
+      makeSession("g-running", { updatedAt: 300 }),
+      makeSession("g-unread", { updatedAt: 400 }),
+      makeSession("g-idle", { updatedAt: 999 }),
+    ]);
+    const statuses = makeStatuses({
+      "solo-pending": { pendingKind: "approval" },
+      "solo-running": { running: true },
+      "solo-unread": { completionUnread: true },
+      "g-pending": { pendingKind: "question" },
+      "g-running": { running: true },
+      "g-unread": { completionUnread: true },
+    });
+    const rooms = [
+      makeRoom("room-pending", {
+        updatedAt: 100,
+        memberThreadIds: ["g-pending"],
+        hiddenMemberThreadIds: ["g-pending"],
+      }),
+      makeRoom("room-running", {
+        updatedAt: 300,
+        memberThreadIds: ["g-running"],
+        hiddenMemberThreadIds: ["g-running"],
+      }),
+      makeRoom("room-unread", {
+        updatedAt: 400,
+        memberThreadIds: ["g-unread"],
+        hiddenMemberThreadIds: ["g-unread"],
+      }),
+      makeRoom("room-idle", {
+        updatedAt: 999,
+        memberThreadIds: ["g-idle"],
+        hiddenMemberThreadIds: ["g-idle"],
+      }),
+    ];
+
+    const projection = deriveActivityView(list, defaultRowState, statuses, rooms);
+
+    expect(projection.entries.map(entryLabel)).toEqual([
+      "group:room-pending",
+      "session:solo-pending",
+      "group:room-running",
+      "session:solo-running",
+      "group:room-unread",
+      "session:solo-unread",
+    ]);
+    expect(projection.rows.map((row) => row.id)).toEqual([
+      SessionId("solo-pending"),
+      SessionId("solo-running"),
+      SessionId("solo-unread"),
+    ]);
+    expect(projection.pendingCount).toBe(2);
+    expect(projection.runningCount).toBe(2);
+    expect(projection.unreadCount).toBe(2);
+    expect(projection.unreadSessionIds).toEqual([SessionId("g-unread"), SessionId("solo-unread")]);
+    expect(projection.hasAttention).toBe(true);
+  });
+
+  it("keeps non-hidden group members as standalone rows while deduplicating counts with the group row", () => {
+    const list = makeList([makeSession("visible-member", { updatedAt: 100 })]);
+    const statuses = makeStatuses({ "visible-member": { pendingKind: "approval" } });
+    const rooms = [
+      makeRoom("room-visible", { updatedAt: 100, memberThreadIds: ["visible-member"] }),
+    ];
+
+    const projection = deriveActivityView(list, defaultRowState, statuses, rooms);
+
+    expect(projection.entries.map(entryLabel)).toEqual([
+      "session:visible-member",
+      "group:room-visible",
+    ]);
+    expect(projection.rows.map((row) => row.id)).toEqual([SessionId("visible-member")]);
+    expect(projection.pendingCount).toBe(1);
+    expect(projection.hasAttention).toBe(true);
+  });
+
+  it("promotes visible descendants of hidden members exactly once and resolves expanded group row keys", () => {
+    const list = makeList([
+      makeSession("hidden-parent", { updatedAt: 100 }),
+      makeSession("visible-child", { parent: "hidden-parent", running: true, updatedAt: 500 }),
+    ]);
+    const statuses = makeStatuses({ "visible-child": { running: true } });
+    const rooms = [
+      makeRoom("room-tree", {
+        updatedAt: 100,
+        memberThreadIds: ["hidden-parent"],
+        hiddenMemberThreadIds: ["hidden-parent"],
+      }),
+    ];
+
+    const projection = deriveActivityView(list, defaultRowState, statuses, rooms);
+
+    expect(projection.entries.map(entryLabel)).toEqual([
+      "session:visible-child",
+      "group:room-tree",
+    ]);
+    expect(projection.rows.map((row) => row.id)).toEqual([SessionId("visible-child")]);
+    expect(projection.runningCount).toBe(1);
+    const groupEntry = projection.entries.find((entry) => entry.kind === "group");
+    expect(groupEntry?.kind).toBe("group");
+    if (groupEntry?.kind !== "group") return;
+    expect(groupEntry.memberNodes.map((node) => node.id)).toEqual([SessionId("hidden-parent")]);
+    expect(groupEntry.memberNodes[0]?.tree?.parentId).toBe("activity-group:room-tree");
+    expect(
+      visibleThreadRowKeys(
+        groupEntry.memberNodes,
+        { "hidden-parent": true },
+        (id) => `activity-group:room-tree:${id}`,
+      ),
+    ).toEqual(["activity-group:room-tree:hidden-parent", "activity-group:room-tree:visible-child"]);
+
+    const rawForest = deriveThreadForest(list, defaultRowState, statuses);
+    const resolved = resolveGroupMemberNodes(
+      rooms[0],
+      "activity-group:room-tree",
+      indexThreadForest(rawForest),
+      { list, statuses },
+    );
+    expect(resolved[0]?.tree?.children[0]?.id).toBe(SessionId("visible-child"));
+  });
+
+  it("collects unread group member ids without duplicates or archived/blank sessions and clears group-only activity on mark all read", () => {
+    const list = makeList([
+      makeSession("shared-unread", { updatedAt: 100 }),
+      makeSession("room2-unread", { updatedAt: 110 }),
+      makeSession("solo-unread", { updatedAt: 120 }),
+      makeSession("archived-unread", { updatedAt: 130 }),
+      makeSession("blank-draft", { blank: true, updatedAt: 140 }),
+    ]);
+    const statuses = makeStatuses({
+      "shared-unread": { completionUnread: true },
+      "room2-unread": { completionUnread: true },
+      "solo-unread": { completionUnread: true },
+      "archived-unread": { completionUnread: true },
+      "blank-draft": { completionUnread: true },
+    });
+    const rowState: SessionRowState = {
+      ...defaultRowState,
+      archivedSessionIds: [SessionId("archived-unread")],
+    };
+    const rooms = [
+      makeRoom("room-a", {
+        updatedAt: 100,
+        memberThreadIds: ["shared-unread", "archived-unread", "blank-draft"],
+        hiddenMemberThreadIds: ["shared-unread", "archived-unread", "blank-draft"],
+      }),
+      makeRoom("room-b", {
+        updatedAt: 110,
+        memberThreadIds: ["shared-unread", "room2-unread"],
+        hiddenMemberThreadIds: ["shared-unread", "room2-unread"],
+      }),
+    ];
+
+    const projection = deriveActivityView(list, rowState, statuses, rooms);
+
+    expect(projection.unreadSessionIds).toEqual([
+      SessionId("solo-unread"),
+      SessionId("shared-unread"),
+      SessionId("room2-unread"),
+    ]);
+    expect(projection.unreadCount).toBe(3);
+    expect(projection.hasAttention).toBe(true);
+
+    const afterMarkRead = new Map(statuses);
+    for (const id of projection.unreadSessionIds) {
+      const current = afterMarkRead.get(id);
+      if (current) afterMarkRead.set(id, { ...current, completionUnread: false });
+    }
+    const nextProjection = deriveActivityView(list, rowState, afterMarkRead, rooms);
+    expect(nextProjection.entries).toEqual([]);
+    expect(nextProjection.rows).toEqual([]);
+    expect(nextProjection.unreadSessionIds).toEqual([]);
+    expect(nextProjection.unreadCount).toBe(0);
+    expect(nextProjection.hasAttention).toBe(false);
+  });
+
+  it("keeps group-only activity out of the empty state and reflects pending/unread groups in hasAttention", () => {
+    const list = makeList([makeSession("idle-session", { updatedAt: 10 })]);
+    const runningStatuses = makeStatuses({ "g-running": { running: true } });
+    const runningRoom = makeRoom("room-running", {
+      updatedAt: 10,
+      memberThreadIds: ["g-running"],
+      hiddenMemberThreadIds: ["g-running"],
+    });
+    // The hidden member itself is in the list but pruned from standalone rows.
+    const withMember = makeList([
+      makeSession("idle-session", { updatedAt: 10 }),
+      makeSession("g-running", { updatedAt: 10 }),
+    ]);
+
+    const runningOnly = deriveActivityView(withMember, defaultRowState, runningStatuses, [
+      runningRoom,
+    ]);
+    expect(runningOnly.rows).toEqual([]);
+    expect(runningOnly.entries.map(entryLabel)).toEqual(["group:room-running"]);
+    expect(runningOnly.runningCount).toBe(1);
+    expect(runningOnly.pendingCount).toBe(0);
+    expect(runningOnly.hasAttention).toBe(false);
+
+    const pendingStatuses = makeStatuses({ "g-running": { pendingKind: "plan-review" } });
+    const pendingOnly = deriveActivityView(withMember, defaultRowState, pendingStatuses, [
+      runningRoom,
+    ]);
+    expect(pendingOnly.entries.map(entryLabel)).toEqual(["group:room-running"]);
+    expect(pendingOnly.pendingCount).toBe(1);
+    expect(pendingOnly.hasAttention).toBe(true);
+
+    const unreadStatuses = makeStatuses({ "g-running": { completionUnread: true } });
+    const unreadOnly = deriveActivityView(withMember, defaultRowState, unreadStatuses, [
+      runningRoom,
+    ]);
+    expect(unreadOnly.entries.map(entryLabel)).toEqual(["group:room-running"]);
+    expect(unreadOnly.unreadSessionIds).toEqual([SessionId("g-running")]);
+    expect(unreadOnly.hasAttention).toBe(true);
+    // Keep the idle-only list referenced to prove it does not contribute entries.
+    expect(
+      deriveActivityView(list, defaultRowState, pendingStatuses, [runningRoom]).entries,
+    ).toEqual([]);
   });
 });

@@ -1779,7 +1779,8 @@ describe("GroupStore leader selection queue", () => {
     const unregisteredLocal = makeRoom("r-unreg", "Unreg", [], { defaultCwd: "/work/missing" });
     const projectlessLocal = makeRoom("r-projless", "Projectless", [], {
       defaultCwd: "/tmp/projless",
-      projectlessWorkspace: true,
+      // The contract carries the resolved workspace, not a boolean flag.
+      projectlessWorkspace: { workspaceRoot: "/tmp/projless", outputDirectory: "/tmp/projless" },
     });
     const remoteRoom = makeRoom("web-remote:remote-peer:mac:r-1", "Mac", [], {
       defaultCwd: "/Users/me/app",

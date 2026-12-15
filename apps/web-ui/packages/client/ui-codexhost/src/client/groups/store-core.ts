@@ -1093,13 +1093,13 @@ export class GroupStoreCore {
       draft.rooms = draft.rooms.map((room) => {
         if (!reboundRoomIds.has(room.roomId)) return room;
         let changed = false;
-        const nextMembers = room.members.map((member) => {
+        const nextMembers = room.members.map((member): (typeof room.members)[number] => {
           if (member.status !== "removed" && member.threadId === sourceThreadId) {
             changed = true;
             return {
               ...member,
               formerThreadIds: formerThreadIdsAfterRebind(member, targetThreadId),
-              threadId: targetThreadId,
+              threadId: targetThreadId as (typeof room.members)[number]["threadId"],
               ...(targetHarnessId !== undefined ? { harnessId: targetHarnessId } : {}),
             };
           }
@@ -1849,7 +1849,9 @@ export class GroupStoreCore {
     const nextLastRead = shouldAdvanceRead
       ? { ...prevLastRead, [merged.roomId]: merged.lastSeq }
       : null;
-    const joinedMemberThreadIds = new Set(
+    // Object.entries yields plain string keys, so compare against strings rather than
+    // widening the branded Thread IDs.
+    const joinedMemberThreadIds = new Set<string>(
       merged.members.filter((m) => m.status !== "removed").map((m) => m.threadId),
     );
     const remainingFailedEntries = Object.entries(snap.failedDraftJoins).filter(

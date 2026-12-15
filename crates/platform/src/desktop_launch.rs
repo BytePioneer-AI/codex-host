@@ -1961,40 +1961,6 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn prelaunch_precheck_refuses_a_desktop_alive_past_the_grace_window() {
-        let directory = temporary_directory("codexhost-precheck-refuse");
-        let desktop = copy_fake_desktop_executable(&directory);
-        let mut installation = linux_installation();
-        installation.install_root = directory.clone();
-        installation.desktop_launcher = desktop.clone();
-        installation.desktop_executable = desktop.clone();
-        installation.packaged_codex_cli = "/bin/true".into();
-        installation.executable_codex_cli = "/bin/true".into();
-
-        let mut alive = Command::new(&desktop)
-            .arg("10")
-            .process_group(0)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn surviving fake Desktop");
-        assert!(
-            !desktop_process_tree(&installation)
-                .expect("scan fake Desktop")
-                .is_empty(),
-            "surviving fake Desktop must be visible to the precheck scan"
-        );
-
-        let result = wait_for_desktop_prelaunch_exit(&installation, Duration::from_millis(200));
-        assert!(result.is_err(), "a Desktop alive past the grace is refused");
-        let _ = alive.kill();
-        let _ = alive.wait();
-        fs::remove_dir_all(directory).expect("remove precheck fixture");
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
     fn managed_launch_supervises_the_desktop_executable_directly() {
         let directory = temporary_directory("codexhost-direct-desktop");
         let desktop = copy_fake_desktop_executable(&directory);

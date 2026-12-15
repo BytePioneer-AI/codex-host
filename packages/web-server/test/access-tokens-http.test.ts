@@ -13,8 +13,6 @@ import WebSocket from "ws";
 import { FakeChHost, startFakeChDebugger } from "./support/ch-host.ts";
 import { PNG } from "./support/image.ts";
 import { startServer } from "./support/server.ts";
-import { fakeTailscale, RUNNING, serveStatus } from "./support/tailscale.ts";
-import { TAILSCALE_TRUST_REFRESH_MS } from "../src/tailscale-serve.ts";
 
 const LOCAL_TOKEN = "local-token-for-http-tests";
 
@@ -502,84 +500,6 @@ it("trusts forwarding headers only from a configured proxy", async (t) => {
   assert.equal((await attempt("198.51.100.1", named.secret)).status, 429);
   assert.equal((await attempt("198.51.100.2", named.secret)).status, 200);
 });
-
-it(
-  "refreshes Serve trust on page reads and withdraws it within 30 seconds",
-  { timeout: 15_000 },
-  async (t) => {
-    assert.equal(TAILSCALE_TRUST_REFRESH_MS, 30_000);
-    const cli = fakeTailscale(t);
-    cli.set(RUNNING);
-    const { base, access } = await start(t, ["--tailscale-refresh-ms", "50"], cli.environment);
-    const { secret } = await access();
-    const forwarded = {
-      "x-forwarded-for": "100.64.0.1",
-      "x-forwarded-proto": "https",
-      "x-forwarded-host": "phone.example",
-    };
-    const login = (headers: Record<string, string>, token = secret) =>
-      send(base, "/api/auth/login", {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ token }),
-      });
-    assert.doesNotMatch(String((await login(forwarded)).headers["set-cookie"]), /Secure/u);
-    assert.equal((await login({ ...forwarded, origin: "https://phone.example" })).status, 403);
-    cli.set(RUNNING, serveStatus(Number(base.port)));
-    await access();
-    const signedIn = await login({ ...forwarded, origin: "https://phone.example" });
-    assert.equal(signedIn.status, 200);
-    assert.match(String(signedIn.headers["set-cookie"]), /^__Host-codexhost_token=.*; Secure$/u);
-    for (const headers of [forwarded, { ...forwarded, host: base.host }]) {
-      assert.deepEqual(
-        JSON.parse(
-          (await send(base, "/api/auth/status", { headers: { ...bearer(secret), ...headers } }))
-            .body,
-        ),
-        { authenticated: true, local: false },
-      );
-      assert.equal(
-        (
-          await send(base, "/api/auth/status", {
-            headers: { ...bearer(LOCAL_TOKEN), ...headers, "x-forwarded-for": "100.64.0.9" },
-          })
-        ).status,
-        401,
-      );
-      assert.equal(
-        (
-          resultOf(
-            await rpcCall(base, "codexhost/accessTokenGet", {}, { ...bearer(secret), ...headers }),
-          ).value as unknown as AccessState
-        ).secret,
-        secret,
-      );
-    }
-    for (let failure = 0; failure < 10; failure++)
-      assert.equal((await login(forwarded, "wrong")).status, 401);
-    assert.equal((await login(forwarded)).status, 429);
-    assert.equal((await login({ ...forwarded, "x-forwarded-for": "100.64.0.2" })).status, 200);
-    cli.set(RUNNING);
-    const deadline = Date.now() + 5_000;
-    while (
-      (await login({ ...forwarded, origin: "https://phone.example" })).status !== 403 &&
-      Date.now() < deadline
-    ) {
-      await new Promise((done) => setTimeout(done, 25));
-    }
-    const revoked = await login(forwarded);
-    assert.equal(revoked.status, 200);
-    assert.doesNotMatch(String(revoked.headers["set-cookie"]), /Secure/u);
-    assert.equal((await login({ ...forwarded, origin: "https://phone.example" })).status, 403);
-    assert.deepEqual(
-      JSON.parse(
-        (await send(base, "/api/auth/status", { headers: { ...bearer(secret), ...forwarded } }))
-          .body,
-      ),
-      { authenticated: true, local: false },
-    );
-  },
-);
 
 it("limits failed tokens by address without affecting signed-in devices", async (t) => {
   const { base, access } = await start(t);

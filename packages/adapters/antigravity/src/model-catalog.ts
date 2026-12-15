@@ -462,7 +462,7 @@ export function readAcpEffectiveModelState(
   };
 }
 
-function safeSplitAntigravityModelAndEffort(rawModelId: string):
+export function safeSplitAntigravityModelAndEffort(rawModelId: string):
   | {
       modelRef: HarnessModelRef;
       effort?: HarnessThinkingOptionId;

@@ -567,4 +567,132 @@ describe("AppServerHost output failure", () => {
       }
     },
   );
+
+  it("keeps a native subagent active when parent outputs end while readStatus still reports running", async () => {
+    let liveStatus: "running" | "completed" = "running";
+    const readStatus = vi.fn(async () => liveStatus);
+    const adapter = Object.assign(new FakeHarnessAdapter(harnessIdSchema.parse("pi")), {
+      subagents: {
+        readSnapshot: async () => ({ ok: true as const, value: { turns: [] } }),
+        readStatus,
+      },
+    });
+    const fixture = createFixture({
+      externalAdapters: new Map([["pi", adapter]]),
+    });
+    try {
+      let outputEnded = false;
+      const wrapOutputs = (session: FakeHarnessSession) => {
+        const inner = session.outputs;
+        Object.defineProperty(session, "outputs", {
+          configurable: true,
+          value: {
+            [Symbol.asyncIterator]() {
+              const iterator = inner[Symbol.asyncIterator]();
+              return {
+                async next() {
+                  const next = await iterator.next();
+                  if (outputEnded) return { value: undefined, done: true as const };
+                  return next;
+                },
+                return() {
+                  return (
+                    iterator.return?.() ??
+                    Promise.resolve({ value: undefined, done: true as const })
+                  );
+                },
+              };
+            },
+          },
+        });
+      };
+      const nativeOpen = adapter.open.bind(adapter);
+      vi.spyOn(adapter, "open").mockImplementation(async (input) => {
+        const result = await nativeOpen(input);
+        if (result.ok) wrapOutputs(result.value);
+        return result;
+      });
+
+      const threadId = await startPiThread(fixture);
+      const turnId = hostTurnIdSchema.parse(await startPiTurn(fixture, threadId));
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/started", turnId));
+      const session = adapter.sessions[0];
+      if (!session) throw new Error("Fake Pi Session was not opened");
+
+      const subagentItemId = session.startSubagentDelegation({
+        subagentId: "call-live-child",
+        nativeSubagentId: "native-live-child",
+        description: "Independent background child",
+        background: true,
+        status: "running",
+      });
+      const childStarted = await fixture.collector.waitFor(
+        (message) =>
+          method(message, "thread/started") &&
+          (messageParams(message).thread as JsonObject | undefined)?.parentThreadId === threadId,
+      );
+      const childId = (messageParams(childStarted).thread as JsonObject).id as string;
+      session.completeItem(subagentItemId, { status: "succeeded" });
+      session.succeedTurn();
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
+
+      // End parent output stream while the native child is still running.
+      outputEnded = true;
+      session.emitEvent({
+        type: "item.started",
+        turnId,
+        item: {
+          type: "reasoning",
+          itemId: hostItemIdSchema.parse("wake-eof"),
+          text: "Closing parent stream",
+        },
+      });
+      await fixture.collector.waitFor((message) => threadStatus(message, threadId, "idle"));
+      expect(readStatus).toHaveBeenCalled();
+      expect(
+        fixture.collector.messages.some((message) => threadStatus(message, childId, "idle")),
+      ).toBe(false);
+
+      writeRequest(fixture.desktopInput, {
+        id: 301,
+        method: "thread/list",
+        params: {
+          limit: 50,
+          parentThreadId: threadId,
+          sourceKinds: ["subAgentThreadSpawn"],
+        },
+      });
+      const official = await readJsonLine(fixture.official.stdin);
+      writeRequest(fixture.official.stdout, {
+        id: requiredMessageId(official),
+        result: { data: [], nextCursor: null },
+      });
+      const listed = await fixture.collector.waitFor((message) => requestId(message, 301));
+      expect(listed).toMatchObject({
+        result: { data: [{ id: childId, status: { type: "active" } }] },
+      });
+
+      liveStatus = "completed";
+      writeRequest(fixture.desktopInput, {
+        id: 302,
+        method: "thread/list",
+        params: {
+          limit: 50,
+          parentThreadId: threadId,
+          sourceKinds: ["subAgentThreadSpawn"],
+        },
+      });
+      const official2 = await readJsonLine(fixture.official.stdin);
+      writeRequest(fixture.official.stdout, {
+        id: requiredMessageId(official2),
+        result: { data: [], nextCursor: null },
+      });
+      const listedAfterDone = await fixture.collector.waitFor((message) => requestId(message, 302));
+      expect(listedAfterDone).toMatchObject({
+        result: { data: [{ id: childId, status: { type: "idle" } }] },
+      });
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
 });

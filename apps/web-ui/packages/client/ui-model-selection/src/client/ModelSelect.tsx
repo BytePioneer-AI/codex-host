@@ -239,7 +239,9 @@ export function ModelSelect({
   );
   const effortLabel =
     reasoning === undefined
-      ? state.retainedEffort
+      ? currentChoice === undefined
+        ? state.retainedEffort
+        : undefined
       : (effortChoices.find((level) => level.effort === effectiveEffort)?.label ?? effectiveEffort);
   const { pending } = state;
   const busy = pending !== null;
@@ -837,6 +839,7 @@ export function ModelSelect({
                           className={css.retry}
                           disabled={refreshingModels}
                           onClick={() => {
+                            lastActionRef.current = "load";
                             setRefreshingModels(true);
                             void refreshModels(failure.id)
                               .catch(() => undefined)
@@ -844,6 +847,21 @@ export function ModelSelect({
                           }}
                         >
                           {t("action.refreshModels")}
+                        </button>
+                      ) : refreshModels ? (
+                        <button
+                          type="button"
+                          className={css.retry}
+                          disabled={refreshingModels}
+                          onClick={() => {
+                            lastActionRef.current = "load";
+                            setRefreshingModels(true);
+                            void refreshModels(failure.id)
+                              .catch(() => undefined)
+                              .finally(() => setRefreshingModels(false));
+                          }}
+                        >
+                          {t("action.reload")}
                         </button>
                       ) : (
                         <button type="button" className={css.retry} onClick={reload}>

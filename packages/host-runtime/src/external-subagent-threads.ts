@@ -16,7 +16,12 @@ import { hostThreadIdSchema, type NativeSessionRef } from "@codexhost/shared-con
 import { withoutInjectedText } from "./external-thread-side-chat.js";
 import { normalizeTurnTiming, type ExternalThreadStore } from "./external-thread-repository.js";
 
-const GENERIC_SUBAGENT_TOOL_TITLES = new Set(["invoke_subagent", "send_message"]);
+const GENERIC_SUBAGENT_TOOL_TITLES = new Set([
+  "invoke_subagent",
+  "send_message",
+  "swarm",
+  "run swarm",
+]);
 
 function isGenericSubagentToolTitle(title: string | null | undefined): boolean {
   if (typeof title !== "string") return true;
@@ -40,6 +45,7 @@ function subagentMaterializer(
   store: ExternalThreadStore,
   parent: StoredThreadRecordV1,
   previousParent?: StoredThreadRecordV1,
+  onChanged?: (record: StoredThreadRecordV1) => void,
 ) {
   if (
     previousParent &&
@@ -148,12 +154,17 @@ function subagentMaterializer(
               })
               .catch(() => existing)
           : existing;
-      if (upgraded.nativeSessionRef?.nativeSessionId === nativeRef.nativeSessionId) return upgraded;
+      if (upgraded.nativeSessionRef?.nativeSessionId === nativeRef.nativeSessionId) {
+        if (upgraded.title !== existing.title) onChanged?.(upgraded);
+        return upgraded;
+      }
       if (!previousRef) throw new Error("Subagent belongs to a different Native Session");
       // Only children retained in a validated rollback Snapshot are rebound. Native
       // Session IDs remain part of ordinary lookup, so later reused IDs cannot
       // accidentally select children removed by a previous rollback.
-      return rebind(upgraded, parent);
+      const rebound = await rebind(upgraded, parent);
+      onChanged?.(rebound);
+      return rebound;
     }
 
     // MappingStore atomically deduplicates overlapping live/history creation.
@@ -174,12 +185,13 @@ function subagentMaterializer(
           ...(child.role ? { role: child.role } : {}),
         },
       }));
-    return provisional.state === "ready"
-      ? provisional
-      : store.commitReady({
-          hostThreadId: provisional.hostThreadId,
-          nativeSessionRef: nativeRef,
-        });
+    if (provisional.state === "ready") return provisional;
+    const committed = await store.commitReady({
+      hostThreadId: provisional.hostThreadId,
+      nativeSessionRef: nativeRef,
+    });
+    onChanged?.(committed);
+    return committed;
   };
 }
 
@@ -188,8 +200,9 @@ export async function materializeExternalSubagent(
   store: ExternalThreadStore,
   parent: StoredThreadRecordV1,
   child: HostSubagentState,
+  onChanged?: (record: StoredThreadRecordV1) => void,
 ): Promise<StoredThreadRecordV1 | null> {
-  return subagentMaterializer(store, parent)(child);
+  return subagentMaterializer(store, parent, undefined, onChanged)(child);
 }
 
 /** null retains the ordinary projector's fallback ID; "unlinked" omits only the card's receiver. */
@@ -244,11 +257,12 @@ export function projectExternalSnapshot(
   record: StoredThreadRecordV1,
   snapshot: HostThreadSnapshot,
   previousParent?: StoredThreadRecordV1,
+  onChanged?: (record: StoredThreadRecordV1) => void,
 ): Promise<{ turns: JsonObject[]; historicalPlans: ReadonlyMap<string, TodoPlan> }> {
   return projectSnapshotTurns(
     record,
     snapshot,
-    subagentMaterializer(store, record, previousParent),
+    subagentMaterializer(store, record, previousParent, onChanged),
   );
 }
 
@@ -336,11 +350,15 @@ async function projectSnapshotTurns(
   for (const [index, turn] of snapshot.turns.entries()) {
     const mapping = record.turnMappings[index];
     if (!mapping) throw new Error("External Snapshot mapping is incomplete");
+    const resolved =
+      turn.outcome.status === "unknown" && mapping.liveOutcome
+        ? { ...turn, outcome: { status: mapping.liveOutcome } }
+        : turn;
     turns.push(
       await projectExternalTurn(
         record,
         mapping.hostTurnId,
-        turn,
+        resolved,
         materialize,
         historicalPlans,
         record.turnTimes?.[mapping.hostTurnId],

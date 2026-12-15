@@ -1,6 +1,7 @@
 import { expectedWebPaths, isWebResource, webBuildCommand } from "./web-resources.mjs";
 import { spawn } from "node:child_process";
 import { chmod, copyFile, lstat, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -23,14 +24,21 @@ import { parseReleaseArguments, releaseUsage } from "./targets.mjs";
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 const runtimeLicenses = [
   {
-    packageName: "@github/copilot-sdk",
+    packageName: "@microsoft/copilot-sdk",
     license: "MIT",
-    source: "scripts/release/licenses/copilot-sdk-1.0.25-MIT.txt",
+    source: "scripts/release/licenses/copilot-sdk-2.0.11-MIT.txt",
     output: "Copilot-SDK-LICENSE.txt",
   },
   { packageName: "koffi", license: "MIT", source: "LICENSE.txt", output: "Koffi-LICENSE.txt" },
   {
+    packageName: "lossless-json",
+    license: "MIT",
+    source: "LICENSE.md",
+    output: "lossless-json-LICENSE.md",
+  },
+  {
     packageName: "vscode-jsonrpc",
+    parentPackageName: "@microsoft/copilot-sdk",
     license: "MIT",
     source: "License.txt",
     output: "VSCode-JSONRPC-LICENSE.txt",
@@ -102,7 +110,14 @@ const runtimeLicenses = [
     output: "Qwen-Code-SDK-LICENSE.txt",
   },
   { packageName: "diff", license: "BSD-3-Clause", source: "LICENSE", output: "diff-LICENSE.txt" },
+  {
+    packageName: "entities",
+    license: "BSD-2-Clause",
+    source: "LICENSE",
+    output: "entities-LICENSE.txt",
+  },
   { packageName: "lucide", license: "ISC", source: "LICENSE", output: "lucide-LICENSE.txt" },
+  { packageName: "parse5", license: "MIT", source: "LICENSE", output: "parse5-LICENSE.txt" },
   {
     packageName: "tailwindcss",
     license: "MIT",
@@ -244,6 +259,22 @@ export function resolveRuntimeLicenseSource(root, dependency) {
   return path.resolve(root, dependency.source);
 }
 
+function resolveRuntimeDependencyRoot(root, dependency) {
+  const hoisted = path.join(root, "node_modules", dependency.packageName);
+  if (existsSync(path.join(hoisted, "package.json"))) return hoisted;
+  if (dependency.parentPackageName) {
+    const nested = path.join(
+      root,
+      "node_modules",
+      dependency.parentPackageName,
+      "node_modules",
+      dependency.packageName,
+    );
+    if (existsSync(path.join(nested, "package.json"))) return nested;
+  }
+  return hoisted;
+}
+
 export async function writeThirdPartyNotices(root, payloadRoot) {
   const licensesDirectory = path.join(payloadRoot, "licenses");
   await mkdir(licensesDirectory, { recursive: true });
@@ -255,7 +286,7 @@ export async function writeThirdPartyNotices(root, payloadRoot) {
     "",
   ];
   for (const dependency of runtimeLicenses) {
-    const dependencyRoot = path.join(root, "node_modules", dependency.packageName);
+    const dependencyRoot = resolveRuntimeDependencyRoot(root, dependency);
     const manifest = packageManifest(
       JSON.parse(await readFile(path.join(dependencyRoot, "package.json"), "utf8")),
       dependency.packageName,
@@ -333,6 +364,7 @@ export function expectedPayloadPaths(target) {
     "licenses/Node.js-LICENSE.txt",
     "licenses/Copilot-SDK-LICENSE.txt",
     "licenses/Koffi-LICENSE.txt",
+    "licenses/lossless-json-LICENSE.md",
     "licenses/VSCode-JSONRPC-LICENSE.txt",
     "licenses/Agent-Client-Protocol-SDK-LICENSE.txt",
     "licenses/Anthropic-SDK-LICENSE.txt",
@@ -347,7 +379,9 @@ export function expectedPayloadPaths(target) {
     "licenses/Cordis-LICENSE.txt",
     "licenses/Cosmokit-LICENSE.txt",
     "licenses/diff-LICENSE.txt",
+    "licenses/entities-LICENSE.txt",
     "licenses/lucide-LICENSE.txt",
+    "licenses/parse5-LICENSE.txt",
     "licenses/tailwindcss-LICENSE.txt",
     "licenses/ws-LICENSE.txt",
     "licenses/zod-LICENSE.txt",
@@ -605,24 +639,8 @@ export function linuxArchiveCommand({ payloadRoot, artifactPath, rootName }) {
   };
 }
 
-export async function existingReleasePayload({ target, root = repositoryRoot }) {
-  if (target.hostPlatform !== process.platform) {
-    throw new Error(
-      `release target '${target.id}' requires host platform '${target.hostPlatform}', current host is '${process.platform}'`,
-    );
-  }
-  const version = await productVersion(root);
-  const installerVersion = numericPackageVersion(version);
-  const outputRoot = path.join(root, "build", "release", version, target.id);
-  const payloadRoot = path.join(outputRoot, "payload");
-  await validatePayload({ payloadRoot, target, root });
-  return { version, installerVersion, outputRoot, payloadRoot };
-}
-
-export async function packageReleaseTarget({ target, root = repositoryRoot, packageOnly = false }) {
-  const prepared = packageOnly
-    ? await existingReleasePayload({ target, root })
-    : await prepareReleasePayload({ target, root });
+export async function packageReleaseTarget({ target, root = repositoryRoot }) {
+  const prepared = await prepareReleasePayload({ target, root });
   const artifactName = `codexhost-${prepared.version}-${target.id}`;
   const artifactBase = path.join(prepared.outputRoot, artifactName);
   const artifactPath = `${artifactBase}${releaseArtifactExtension(target)}`;
@@ -693,17 +711,7 @@ export async function runReleaseCli(arguments_) {
     console.log(releaseUsage());
     return;
   }
-  if (parsed.prepareOnly) {
-    const prepared = await prepareReleasePayload({ target: parsed.target });
-    console.log(`version=${prepared.version}`);
-    console.log(`payload=${prepared.payloadRoot}`);
-    return;
-  }
-  const result = await packageReleaseTarget({
-    target: parsed.target,
-    packageOnly: parsed.packageOnly,
-  });
-  console.log(`version=${result.version}`);
+  const result = await packageReleaseTarget({ target: parsed.target });
   console.log(`payload=${result.payloadRoot}`);
   console.log(`artifact=${result.artifactPath}`);
 }

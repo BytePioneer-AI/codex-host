@@ -1105,7 +1105,7 @@ export class SessionManager {
     }
     const catalog = this.projectionStores.get(sessionId)?.values().subagentCatalog;
     const deletedProjectionStore =
-      !durableSubagent && (catalog === undefined || catalog.length === 0)
+      !durableSubagent && (!Array.isArray(catalog) || catalog.length === 0)
         ? this.projectionStores.delete(sessionId)
         : false;
     this.pruneEngagement(sessionId, this.retainedIds(this.summaries));

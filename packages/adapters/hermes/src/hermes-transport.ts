@@ -100,9 +100,23 @@ export interface HermesPromptResponse {
   stopReason: "end_turn" | "cancelled";
   /** Authoritative successful message.complete text, not a guess from stream order. */
   finalAnswerText?: string;
+  submissionId?: string;
+  /** Committed user row from the gateway; a complete receipt covers an uncompacted Turn. */
+  persistedTurn?: { userRowId: number; complete: boolean };
   usage?: HostUsage;
   compactionOutcome?: HostItemOutcome;
 }
+/** A terminal native error, not a bridge failure: the user row may already exist. */
+export class HermesNativeTurnError extends Error {
+  constructor(
+    message: string,
+    readonly completion: Pick<HermesPromptResponse, "submissionId" | "persistedTurn" | "usage">,
+  ) {
+    super(message);
+    this.name = "HermesNativeTurnError";
+  }
+}
+
 export interface HermesSessionTransport {
   onFault: (error: HermesTransportError) => void;
   readonly availableCommands: readonly HermesNativeCommand[];

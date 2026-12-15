@@ -84,3 +84,11 @@
     padding: 6px 12px;
   }
 }
+
+@media (pointer: coarse) {
+  .pill,
+  .dismiss {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}

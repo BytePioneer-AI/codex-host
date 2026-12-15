@@ -26,6 +26,7 @@ import {
 import {
   HARNESS_ACCOUNTS_CHANGED_METHOD,
   RELATED_THREADS_CHANGED_EVENT,
+  WATCH_SETS_CHANGED_EVENT,
 } from "@codexhost/shared-contracts/constants";
 import type {
   AgentRole,
@@ -38,6 +39,8 @@ import { registerThreadReferenceDiscovery } from "./thread-reference-discovery.t
 import { registerDroppedFolders } from "./dropped-folders.ts";
 import { registerThreadReferenceAction } from "./thread-reference-action.ts";
 import { registerSplitPaneSidebarAction } from "./split-pane-action.tsx";
+import { registerCopyConversationMarkdownAction } from "./copy-conversation-markdown-action.tsx";
+import { registerPreviewFloatingChat } from "./preview-floating-chat/register.ts";
 import { GIT_TAB_KIND, registerGitSidebar } from "./git/register-git-sidebar.ts";
 import { LazyGitWorkbenchStore } from "./git/git-store-loader.ts";
 import {
@@ -51,6 +54,7 @@ import type { RolesPageFace } from "./roles/RolesPage.tsx";
 import { LazyRolesPage } from "./roles/LazyRolesPage.tsx";
 import { registerRoleMentionDiscovery } from "./roles/role-mention-discovery.tsx";
 import { en as rolesEn, zh as rolesZh, type RolesLocaleKey } from "./roles/locales.ts";
+import { groupsApi, hasCustomGroupRpcTransport } from "./groups/api.ts";
 import { GroupStoreCore } from "./groups/store-core.ts";
 import { startGroupListRecovery } from "./groups/recovery.ts";
 import type { GroupChatPageFace } from "./groups/GroupChatPage.tsx";
@@ -95,8 +99,13 @@ import {
   roomIdFromGroupVoiceKey,
   VoiceTray,
 } from "./voice-status-store.ts";
-import type { VoiceActivityFace, VoiceFace, VoiceInputFace } from "./VoiceInput.tsx";
-import { LazyVoiceActivity, LazyVoiceInputButton, LazyVoiceNotice } from "./LazyVoiceControls.tsx";
+import type { VoiceActivityFace, VoiceFace } from "./VoiceInput.tsx";
+import {
+  LazyVoiceActivity,
+  LazyVoiceInputButton,
+  LazyVoiceNotice,
+  type VoiceButtonFace,
+} from "./LazyVoiceControls.tsx";
 import { ImportIcon } from "./ImportIcon.tsx";
 import { registerMediaPreview } from "./MediaPreview.tsx";
 import {
@@ -113,6 +122,17 @@ import {
   zh as relatedThreadsZh,
 } from "./related-threads/related-threads-locales.ts";
 import { RelatedThreadsStore } from "./related-threads/related-threads-store.ts";
+import { parseWatchSetsChangedEvent } from "./watch-sets/watch-sets-api.ts";
+import {
+  en as watchSetsEn,
+  WATCH_SETS_LOCALE_NS,
+  zh as watchSetsZh,
+} from "./watch-sets/watch-sets-locales.ts";
+import { bindWatchSetsReconnect, WatchSetsStore } from "./watch-sets/watch-sets-store.ts";
+import {
+  WatchSetProgressDock,
+  type WatchSetProgressDockInjected,
+} from "./watch-sets/WatchSetProgressDock.tsx";
 import { chatFileMentions } from "./file-mentions.ts";
 import {
   LazyDocumentDownloadAction,
@@ -136,7 +156,7 @@ import {
   parseRelayV2ReadyPayload,
 } from "./relay-migration-events.ts";
 import { SessionOpeningNotice } from "./SessionOpeningNotice.tsx";
-import { LazyHostUsageDock } from "./LazyHostUsageDock.tsx";
+import { HostUsageDock } from "./HostUsageDock.tsx";
 import type {
   ComposerAttachment,
   ConversationController,
@@ -217,13 +237,18 @@ import {
   LazyGroupChatsVisibilityRow,
   LazyNotificationsRow,
   LazyOpsPreferencesRow,
+  LazyProjectlessWorkspaceRow,
   LazyPwaInstallRow,
   LazyShellZoomRow,
   LazyVoiceSettingsRow,
   LazyWallpaperRow,
 } from "./LazyGeneralSettingsRows.tsx";
+import type { ProjectlessWorkspaceRowFace } from "./ProjectlessWorkspaceRow.tsx";
+import { normalizeLocalDirectoryListing } from "./create-workspace-model.ts";
 import type {} from "@deepseek-ai/dsh-client-ui-theme/client";
 import type {} from "@deepseek-ai/dsh-client-shortcuts/client";
+import { registerCommandPalette } from "./command-palette/register-command-palette.ts";
+import type { CommandPaletteLocaleKey } from "./command-palette/locales.ts";
 import { en, zh, type ImportLocaleKey } from "./locales.ts";
 
 declare module "@deepseek-ai/dsh-client-ui-slots" {
@@ -234,6 +259,8 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
     codexhostRoles: RolesLocaleKey;
     /** CodexHost Multi-Harness Group Chat copy. */
     codexhostGroups: GroupsLocaleKey;
+    /** CodexHost Global Command Palette copy. */
+    codexhostCommandPalette: CommandPaletteLocaleKey;
   }
 }
 
@@ -342,6 +369,11 @@ export function apply(ctx: ClientContext): void {
   );
   const t = ctx.locale.bind(NS);
   registerMediaPreview(ctx);
+  registerCommandPalette(ctx, {
+    rolesPanelId: ROLES_PANEL_ID,
+    groupChatPanelId: GROUP_CHAT_PANEL_ID,
+    importPanelId: PANEL_ID,
+  });
   const downloads = new LazyWorkspaceDownloadManager();
   ctx.effect(() => () => downloads.dispose(), "ui-codexhost: workspace downloads");
   ctx.slots.inject("shell.overlay", () =>
@@ -575,6 +607,7 @@ export function apply(ctx: ClientContext): void {
   };
   ctx.provide("chatHandoff", {
     handoff: handoffApi.handoff,
+    history: handoffApi.history,
     groupMemberships: (sessionId) =>
       activeGroupStore
         ? activeGroupStore.getGroupBindingsState(sessionId)
@@ -584,6 +617,7 @@ export function apply(ctx: ClientContext): void {
       await activeGroupStore.refreshRooms();
       return activeGroupStore.findMembersByThreadId(sessionId);
     },
+    loadRoles: async () => (await ctx.get("modelDirectories")?.roles.load()) ?? [],
     onHandoffCompleted: (sourceSessionId, result) => {
       activeGroupStore?.handleThreadHandoff(
         sourceSessionId,
@@ -650,6 +684,42 @@ export function apply(ctx: ClientContext): void {
       }),
     "ui-codexhost: refresh related-threads on host changes",
   );
+  const watchSetsStore = new WatchSetsStore();
+  ctx.effect(
+    () =>
+      ctx.locale.register(WATCH_SETS_LOCALE_NS, {
+        zh: watchSetsZh,
+        en: watchSetsEn,
+      }),
+    "ui-codexhost: watch-sets dictionaries",
+  );
+  ctx.effect(() => () => watchSetsStore.dispose(), "ui-codexhost: watch-sets store");
+  ctx.effect(
+    () =>
+      ctx.remote.$on(WATCH_SETS_CHANGED_EVENT, (raw: unknown) => {
+        const payload = parseWatchSetsChangedEvent(raw);
+        if (payload !== undefined) watchSetsStore.handleServerChanged(payload);
+      }),
+    "ui-codexhost: refresh watch-sets on host changes",
+  );
+  ctx.effect(
+    () =>
+      bindWatchSetsReconnect(watchSetsStore, {
+        connection: ctx.get("connection") as ConnectionHandle | undefined,
+        onConnectionReset: (listener) => ctx.on("connection/reset", listener),
+      }),
+    "ui-codexhost: refresh watch-sets on reconnect",
+  );
+  ctx.effect(() => {
+    if (typeof document === "undefined") return () => {};
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        watchSetsStore.handleVisibilityChange(true);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, "ui-codexhost: refresh watch-sets on visibility change");
   let relatedController: RelatedThreadsController | undefined;
   let pendingRelatedAside: { target: RelatedThreadTarget; navigation: AbortSignal } | undefined;
   const showRelatedUnavailable = (offline = false): void => {
@@ -705,6 +775,8 @@ export function apply(ctx: ClientContext): void {
   ctx.inject(["conversation", "uiSession"], registerThreadReferenceAction);
   ctx.inject(["conversation", "uiSession", "layout"], registerSplitPaneSidebarAction);
   const summaryController = createSessionSummaryIslandController();
+  registerCopyConversationMarkdownAction(ctx);
+  registerPreviewFloatingChat(ctx);
   ctx.inject(["sidebarRight", "sidebarRightTabs"], (scope) => {
     registerGitSidebar(scope, gitStore);
     relatedController = registerRelatedThreads(scope, relatedStore);
@@ -743,6 +815,9 @@ export function apply(ctx: ClientContext): void {
     const openRelatedList = (sessionId: SessionId): void => {
       relatedController?.openList(sessionId);
     };
+    const openSideChat = (sessionId: SessionId): void => {
+      relatedController?.openSideChat(sessionId);
+    };
     const summaryInject: SessionSummaryIslandInjected = {
       gitStore,
       relatedStore,
@@ -750,6 +825,7 @@ export function apply(ctx: ClientContext): void {
       rightSidebarExpanded: scope.sidebarRight.expanded,
       openGitChanges,
       openRelatedList,
+      openSideChat,
       openSession: (targetSessionId) => {
         scope.layout.selectPanel(null);
         scope.uiWorkspace.openSession(targetSessionId);
@@ -791,10 +867,12 @@ export function apply(ctx: ClientContext): void {
         conversation.releaseDraftAttachments(created as readonly ComposerAttachment[]),
     };
     scope.effect(() => () => screenshot.close(), "ui-codexhost: release desktop screenshot");
+    const registerSource: VoiceButtonFace["registerSource"] = (source) =>
+      scope.inputTriggers.registerSource(source);
     const screenshotButton: DesktopScreenshotButtonFace = {
       screenshot,
       drafts,
-      registerSource: (source) => scope.inputTriggers.registerSource(source),
+      registerSource,
     };
     scope.slots.inject("conversation.input.right", () =>
       scope.slots.register(
@@ -824,7 +902,12 @@ export function apply(ctx: ClientContext): void {
           name: "conversation.input.right",
           id: "codexhost.voice",
           locale: NS,
-          inject: (): VoiceInputFace => ({ voice, blocks: scope.conversation.blocks, tray }),
+          inject: (): VoiceButtonFace => ({
+            voice,
+            blocks: scope.conversation.blocks,
+            tray,
+            registerSource,
+          }),
         },
         LazyVoiceInputButton,
       ),
@@ -1015,7 +1098,13 @@ export function apply(ctx: ClientContext): void {
     groupStore.reconcileSessionList(scope.sessions.list.getSnapshot());
     scope.effect(
       () =>
-        scope.uiWorkspace.setGroupSidebarSource(groupStore.sidebarRooms, groupStore.sidebarStatus),
+        scope.uiWorkspace.setGroupSidebarSource(
+          groupStore.sidebarRooms,
+          groupStore.sidebarStatus,
+          (roomId, threadId) => {
+            groupStore.jumpToMemberThread(roomId, threadId);
+          },
+        ),
       "ui-codexhost: bind group sidebar source",
     );
     scope.effect(
@@ -1082,7 +1171,11 @@ export function apply(ctx: ClientContext): void {
     const searchLocalSessions = async (
       query: string,
       signal: AbortSignal,
+      hostId?: string,
     ): Promise<readonly { readonly sessionId: SessionId; readonly snippet: string }[]> => {
+      if (!hasCustomGroupRpcTransport()) {
+        return groupsApi.searchSessions(query, signal, hostId);
+      }
       const result = await scope.sessions.search(query, signal);
       return result.ok ? result.value.items : [];
     };
@@ -1480,6 +1573,10 @@ export function apply(ctx: ClientContext): void {
     return { sessionId, title: reference.title };
   };
   ctx.provide("chatLinks", {
+    saveAs: async (sessionId, filePath) => {
+      const manager = downloads.peek() ?? (await downloads.load());
+      manager?.start({ sessionId, filePath, saveAs: true });
+    },
     describe: (href) => {
       const target = localTarget(href);
       if (target === undefined) return;
@@ -1509,15 +1606,14 @@ export function apply(ctx: ClientContext): void {
     },
     resolve: Object.assign(
       (href: string) => {
-        const target = localTarget(href);
-        if (target === undefined) return;
+        const threadId = localThreadId(href);
+        if (threadId === undefined) return;
+        const sessionId = threadId as SessionId;
         const destination = new URL(window.location.href);
-        destination.searchParams.set("session", target.sessionId);
+        destination.searchParams.set("session", sessionId);
         return {
           href: destination.href,
-          open: () => {
-            if (localTarget(href) !== undefined) ctx.uiWorkspace.openSession(target.sessionId);
-          },
+          open: () => ctx.uiWorkspace.openSession(sessionId),
         };
       },
       {
@@ -1811,6 +1907,22 @@ export function apply(ctx: ClientContext): void {
       LazyVoiceSettingsRow,
     ),
   );
+  ctx.slots.inject("settings.general.item", () =>
+    ctx.slots.register(
+      {
+        name: "settings.general.item",
+        id: "codexhost.projectless-workspace-root",
+        order: 200,
+        locale: NS,
+        inject: (): ProjectlessWorkspaceRowFace => ({
+          listDirs: async (path, signal) =>
+            normalizeLocalDirectoryListing(await ctx.uiWorkspace.listDirectory(path, signal)),
+          createDir: (path, name) => ctx.uiWorkspace.createDirectory(path, name),
+        }),
+      },
+      LazyProjectlessWorkspaceRow,
+    ),
+  );
   const codexDesktopBridge = getCodexDesktopBridge();
   if (codexDesktopBridge !== undefined) {
     ctx.effect(() => {
@@ -1980,6 +2092,32 @@ export function apply(ctx: ClientContext): void {
     ctx.slots.register(
       {
         name: "conversation.input.dock",
+        id: "codexhost.watch-set-progress",
+        order: 5,
+        locale: WATCH_SETS_LOCALE_NS,
+        inject: (): WatchSetProgressDockInjected => ({
+          store: watchSetsStore,
+          sessionsList: ctx.sessions.list,
+          relatedStore,
+          openRelatedAside: (target) => {
+            if (relatedController !== undefined) relatedController.openAside(target);
+            else openRelated(target, ctx.layout.beginNavigation());
+          },
+          navigateRelated: (threadId) => {
+            navigateRelated(threadId);
+          },
+          openSession: (sessionId) => {
+            face.openSession(sessionId);
+          },
+        }),
+      },
+      WatchSetProgressDock,
+    ),
+  );
+  ctx.slots.inject("conversation.input.dock", () =>
+    ctx.slots.register(
+      {
+        name: "conversation.input.dock",
         id: "codexhost.native-goal",
         order: 10,
         locale: NS,
@@ -2005,7 +2143,7 @@ export function apply(ctx: ClientContext): void {
         order: 2,
         locale: NS,
       },
-      LazyHostUsageDock,
+      HostUsageDock,
     ),
   );
 
@@ -2090,6 +2228,14 @@ export function apply(ctx: ClientContext): void {
     url.searchParams.delete("session");
     url.searchParams.delete("relatedKind");
     url.searchParams.delete("relatedChild");
+    if (url.hash.startsWith("#")) {
+      const hashParams = new URLSearchParams(url.hash.slice(1));
+      if (hashParams.has("sidechat")) {
+        hashParams.delete("sidechat");
+        const remainingHash = hashParams.toString();
+        url.hash = remainingHash.length > 0 ? `#${remainingHash}` : "";
+      }
+    }
     window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
     if (parsed.kind === "room") {
       openGroupRoom(parsed.roomId);

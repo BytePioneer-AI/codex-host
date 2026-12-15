@@ -8,6 +8,7 @@ import {
   customProviderEndpoint,
   fetchClaudeCustomProviderAccounts,
   probeClaudeCustomProviderAccounts,
+  projectBigModelQuotaLimits,
   projectCustomProviderKeyQuota,
   projectCustomProviderSeatQuota,
   readClaudeCustomProviderConfig,
@@ -416,6 +417,81 @@ describe("Claude Code custom Provider quota", () => {
         probeClaudeCustomProviderAccounts({ readConfig: async () => null }),
       ).resolves.toEqual({ status: "unconfigured", accounts: [] });
 
+      // Unset or official Anthropic ANTHROPIC_BASE_URL (even with whitespace or trailing slash)
+      // resolves to `unconfigured` so official OAuth inspection can proceed.
+      const configDir = await createTempConfigDir();
+      const unconfiguredFetch = vi.fn<typeof fetch>();
+      for (const baseUrl of [
+        undefined,
+        "",
+        "   ",
+        "https://api.anthropic.com",
+        "  https://api.anthropic.com/  ",
+        "https://api.anthropic.com/v1/",
+        "https://api.anthropic.com.",
+        "https://anthropic.com/",
+      ]) {
+        await expect(
+          probeClaudeCustomProviderAccounts({
+            environment: {
+              CLAUDE_CONFIG_DIR: configDir,
+              ...(baseUrl !== undefined ? { ANTHROPIC_BASE_URL: baseUrl } : {}),
+              ANTHROPIC_AUTH_TOKEN: "sk-test",
+            },
+            fetch: unconfiguredFetch,
+          }),
+        ).resolves.toEqual({ status: "unconfigured", accounts: [] });
+      }
+      expect(unconfiguredFetch).not.toHaveBeenCalled();
+
+      // Non-official ANTHROPIC_BASE_URL without an API key cannot query custom quota endpoints,
+      // yet still resolves to `empty` (not `unconfigured`) so official OAuth inspection is skipped.
+      for (const baseUrl of [
+        "http://127.0.0.1:8317",
+        "  http://127.0.0.1:8317/  ",
+        "https://relay.example.test/v1/",
+        "https://api.anthropic.com.proxy.example/v1",
+      ]) {
+        await expect(
+          probeClaudeCustomProviderAccounts({
+            environment: {
+              CLAUDE_CONFIG_DIR: configDir,
+              ANTHROPIC_BASE_URL: baseUrl,
+            },
+            fetch: unconfiguredFetch,
+          }),
+        ).resolves.toEqual({ status: "empty", accounts: [] });
+      }
+      expect(unconfiguredFetch).not.toHaveBeenCalled();
+
+      // Non-official ANTHROPIC_BASE_URL in settings.json overrides an unset process env,
+      // and an official ANTHROPIC_BASE_URL in settings.json overrides a non-official process env.
+      await writeFile(
+        path.join(configDir, "settings.json"),
+        JSON.stringify({ env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:8317/" } }),
+      );
+      await expect(
+        probeClaudeCustomProviderAccounts({
+          environment: { CLAUDE_CONFIG_DIR: configDir },
+          fetch: unconfiguredFetch,
+        }),
+      ).resolves.toEqual({ status: "empty", accounts: [] });
+      await writeFile(
+        path.join(configDir, "settings.json"),
+        JSON.stringify({ env: { ANTHROPIC_BASE_URL: "  https://api.anthropic.com/  " } }),
+      );
+      await expect(
+        probeClaudeCustomProviderAccounts({
+          environment: {
+            CLAUDE_CONFIG_DIR: configDir,
+            ANTHROPIC_BASE_URL: "http://127.0.0.1:8317",
+            ANTHROPIC_AUTH_TOKEN: "sk-test",
+          },
+          fetch: unconfiguredFetch,
+        }),
+      ).resolves.toEqual({ status: "unconfigured", accounts: [] });
+      expect(unconfiguredFetch).not.toHaveBeenCalled();
+
       // Confirmed empty responses (200 empty seats + 200 unlimited key, or 404/401) yield `empty`.
       const emptyProbe = await probeClaudeCustomProviderAccounts({
         readConfig: async () => config,
@@ -590,5 +666,211 @@ describe("Claude Code custom Provider quota", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+describe("Claude Code Zhipu Provider quota", () => {
+  const bigModelPayload = {
+    code: 200,
+    msg: "",
+    success: true,
+    data: {
+      level: "max",
+      limits: [
+        { type: "TOKENS_LIMIT", unit: 3, number: 5, percentage: 15, nextResetTime: 1766000000000 },
+        { type: "TOKENS_LIMIT", unit: 6, number: 1, percentage: 90, nextResetTime: 1766500000000 },
+        {
+          type: "TIME_LIMIT",
+          unit: 5,
+          number: 1,
+          usage: 4000,
+          currentValue: 252,
+          percentage: 6.3,
+          nextResetTime: 1767190400000,
+          usageDetails: [{ modelCode: "glm-4.7", usage: 252 }],
+        },
+      ],
+    },
+  };
+
+  it("queries the Coding Plan usage endpoint on the Provider origin with the raw key", async () => {
+    const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      expect(String(url)).toBe("https://open.bigmodel.cn/api/monitor/usage/quota/limit");
+      expect(init?.redirect).toBe("error");
+      const headers = new Headers(init?.headers);
+      expect(headers.get("authorization")).toBe("raw-zhipu-key");
+      expect(headers.get("authorization")).not.toBe("Bearer raw-zhipu-key");
+      return new Response(JSON.stringify(bigModelPayload), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    await expect(
+      fetchClaudeCustomProviderAccounts({
+        fetch: fetchImpl,
+        readConfig: async () => ({
+          baseUrl: "https://open.bigmodel.cn/api/anthropic",
+          apiKey: "raw-zhipu-key",
+          hostLabel: "open.bigmodel.cn",
+        }),
+      }),
+    ).resolves.toEqual([
+      {
+        label: "open.bigmodel.cn",
+        plan: "max",
+        credits: {
+          usedPercent: 15,
+          periodType: "five_hour",
+          resetsAt: new Date(1766000000000).toISOString(),
+          productUsage: [
+            {
+              product: "7-day window",
+              periodType: "seven_day",
+              usagePercent: 90,
+              resetsAt: new Date(1766500000000).toISOString(),
+            },
+            {
+              product: "Monthly tool calls",
+              periodType: "monthly",
+              scope: {
+                id: "tool_calls",
+                label: "Tool calls",
+                localizations: { en: { label: "Tool calls" }, "zh-CN": { label: "工具调用" } },
+              },
+              used: 252,
+              limit: 4000,
+              unit: "calls",
+              usagePercent: 6.3,
+              resetsAt: new Date(1767190400000).toISOString(),
+            },
+          ],
+        },
+      },
+    ]);
+    // Never probes the seats/key-quota paths that Zhipu does not serve.
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
+  it("reports empty for a key without a Coding Plan and transient errors without throwing", async () => {
+    const noPlanFetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({ code: 500, msg: "当前用户不存在coding plan", success: false }),
+          {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          },
+        ),
+    );
+    await expect(
+      probeClaudeCustomProviderAccounts({
+        fetch: noPlanFetch,
+        readConfig: async () => ({
+          baseUrl: "https://open.bigmodel.cn/api/anthropic",
+          apiKey: "raw-zhipu-key",
+          hostLabel: "open.bigmodel.cn",
+        }),
+      }),
+    ).resolves.toEqual({
+      status: "empty",
+      accounts: [],
+      providerIdentity: expect.any(String),
+    });
+
+    const serverErrorFetch = vi.fn(async () => new Response("boom", { status: 500 }));
+    await expect(
+      probeClaudeCustomProviderAccounts({
+        fetch: serverErrorFetch,
+        readConfig: async () => ({
+          baseUrl: "https://open.bigmodel.cn/api/anthropic",
+          apiKey: "raw-zhipu-key",
+          hostLabel: "open.bigmodel.cn",
+        }),
+      }),
+    ).resolves.toEqual({
+      status: "transientError",
+      accounts: [],
+      providerIdentity: expect.any(String),
+    });
+  });
+
+  it("projects only valid windows, orders them deterministically, and ignores unknown limit shapes", () => {
+    expect(
+      projectBigModelQuotaLimits(
+        {
+          success: true,
+          data: {
+            planName: "GLM Coding Plan",
+            level: "max",
+            limits: [
+              {
+                type: "TIME_LIMIT",
+                unit: 5,
+                percentage: 6.3,
+                usage: 4000,
+                currentValue: 252,
+                nextResetTime: 1767190400000,
+              },
+              { type: "CREDIT_LIMIT", unit: 99, percentage: 50 },
+              { type: "UNKNOWN_TYPE", unit: 3, percentage: 70 },
+              { type: "CREDIT_LIMIT", unit: 6, percentage: 90 },
+              { type: "TIME_LIMIT", percentage: 200 },
+              {
+                type: "CREDIT_LIMIT",
+                unit: 3,
+                percentage: 15,
+                nextResetTime: 1000000000000000000000,
+              },
+            ],
+          },
+        },
+        "open.bigmodel.cn",
+      ),
+    ).toEqual({
+      label: "open.bigmodel.cn",
+      plan: "GLM Coding Plan",
+      credits: {
+        usedPercent: 15,
+        periodType: "five_hour",
+        productUsage: [
+          { product: "7-day window", periodType: "seven_day", usagePercent: 90 },
+          {
+            product: "Monthly tool calls",
+            periodType: "monthly",
+            scope: {
+              id: "tool_calls",
+              label: "Tool calls",
+              localizations: { en: { label: "Tool calls" }, "zh-CN": { label: "工具调用" } },
+            },
+            used: 252,
+            limit: 4000,
+            unit: "calls",
+            usagePercent: 6.3,
+            resetsAt: new Date(1767190400000).toISOString(),
+          },
+        ],
+      },
+    });
+    expect(projectBigModelQuotaLimits({ success: true, data: { limits: [] } }, "host")).toBeNull();
+    expect(projectBigModelQuotaLimits({ success: false, data: { limits: [] } }, "host")).toBeNull();
+  });
+
+  it("keeps non-Zhipu Providers on the seats and key-quota endpoints", async () => {
+    const urls: string[] = [];
+    const fetchImpl = vi.fn(async (url: string | URL | Request) => {
+      urls.push(String(url));
+      return new Response(JSON.stringify({ object: "key_seats", seats: [] }), { status: 200 });
+    });
+    await expect(
+      fetchClaudeCustomProviderAccounts({
+        fetch: fetchImpl,
+        readConfig: async () => ({
+          baseUrl: "https://gateway.example.test",
+          apiKey: "sk-test",
+          hostLabel: "gateway.example.test",
+        }),
+      }),
+    ).resolves.toEqual([]);
+    expect(urls.every((url) => !url.includes("monitor/usage"))).toBe(true);
   });
 });

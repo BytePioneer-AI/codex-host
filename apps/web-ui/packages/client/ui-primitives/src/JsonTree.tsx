@@ -755,8 +755,8 @@ export function JsonTree({
     : isExpandableValue(data) && rootEntries.length > 0
       ? pathId([])
       : null;
-  const activeRowRef = useRef<HTMLElement>();
-  const resetTimer = useRef<ReturnType<typeof setTimeout>>();
+  const activeRowRef = useRef<HTMLElement | undefined>(undefined);
+  const resetTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const copySequence = useRef(0);
   const [copyStore] = useState(createCopyStore);
   const [tabStopId, setTabStopId] = useState<string | null>(initialTabStopId);

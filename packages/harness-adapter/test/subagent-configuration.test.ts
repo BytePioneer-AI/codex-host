@@ -16,6 +16,16 @@ it("never coerces unknown native configuration, and handles inherit explicitly",
     model: "native",
     reasoningEffort: "off",
   });
+  expect(subagentConfiguration({ Model: "flash", ReasoningEffort: "medium" })).toEqual({
+    model: "flash",
+    reasoningEffort: "medium",
+  });
+  expect(subagentConfiguration({ Model: "inherit", Thinking: "low" })).toEqual({
+    reasoningEffort: "low",
+  });
+  expect(subagentConfiguration({ model: "lowercase", Model: "pascal" })).toEqual({
+    model: "lowercase",
+  });
 });
 it("fills only absent values, without mutating the child", () => {
   const child = {

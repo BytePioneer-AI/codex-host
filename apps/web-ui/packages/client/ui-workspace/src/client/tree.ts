@@ -23,6 +23,7 @@ import { buildThreadTree, pruneThreadTree, type ThreadTreeInfo } from "./thread-
 /** Only the shared external catalog advertises this capability; absence is unsupported. */
 declare module "@deepseek-ai/dsh-session-projection/types" {
   interface SessionProjectionMap {
+    codexhostHandoffTarget?: SessionId | null;
     threadReference: { hostId: string; threadId?: string } | null;
     threadTreeParent: string | null;
     threadTreeDescendantCount?: number | null;
@@ -63,7 +64,9 @@ function mainSessionId(list: SessionListState): SessionId | undefined {
   return Object.values(list.byId).find((session) => (session.retainedBy.mainView ?? 0) > 0)?.id;
 }
 
-/** One Session row, with optional display-tree lineage in sidebar lists. */
+/**
+ * One Session row, with optional display-tree lineage in sidebar lists.
+ */
 export interface SessionNode {
   tree?: ThreadTreeInfo<SessionNode>;
   /** Authoritative unarchived recursive descendant count from server-side full lineage. */
@@ -76,6 +79,11 @@ export interface SessionNode {
   cwd?: string;
   /** Domain blank marker; browser navigation filters these provisional Sessions out. */
   blank: boolean;
+  /** Group-member fallback metadata when a member row is rendered outside the display forest. */
+  groupMemberFallback?: {
+    readonly displayName: string;
+    readonly openable: boolean;
+  };
   /** A Session-scoped UI consumer is awaiting this user. */
   pendingInteraction?: SessionPendingInteractionStatus;
   running: boolean;
@@ -499,7 +507,7 @@ function runningChildCount(
   statuses: SessionStatuses,
 ): number {
   const catalog = list.projectionsBySession[parentId]?.values.subagentCatalog;
-  if (!catalog || catalog.length === 0) return 0;
+  if (!Array.isArray(catalog) || catalog.length === 0) return 0;
   const seen = new Set<SessionId>();
   let count = 0;
   for (const child of catalog) {

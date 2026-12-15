@@ -166,6 +166,7 @@ export class PeerHostManager {
   onPeerRemoved?: (hostId: string) => void;
   onThreadChanged?: (hostId: string, threadId: string) => unknown;
   onThreadInteraction?: (hostId: string, threadId: string) => unknown;
+  onThreadStatusChanged?: (hostId: string, threadId: string) => unknown;
   onThreadConfigurationChanged?: (hostId: string, threadId: string) => void;
   onUsageChanged?: (hostId: string, threadId: string) => void;
   onCatalogInspectionChanged?: (hostId: string) => void;
@@ -435,6 +436,7 @@ export class PeerHostManager {
         onCatalogChanged: () => this.onChange?.(next.hostId),
         onThreadChanged: (threadId) => this.onThreadChanged?.(next.hostId, threadId),
         onThreadInteraction: (threadId) => this.onThreadInteraction?.(next.hostId, threadId),
+        onThreadStatusChanged: (threadId) => this.onThreadStatusChanged?.(next.hostId, threadId),
         onThreadConfigurationChanged: (threadId) =>
           this.onThreadConfigurationChanged?.(next.hostId, threadId),
         onUsageChanged: (threadId) => this.onUsageChanged?.(next.hostId, threadId),
@@ -527,6 +529,31 @@ export class PeerHostManager {
   groupPeer(hostId: string): RemoteGroupPeer | undefined {
     const client = this.client(hostId);
     return client === undefined ? undefined : this.toGroupPeer(client);
+  }
+
+  peerHost(hostId: string): PeerChHostClient | undefined {
+    const peerId = c.peerIdFromRemoteHostId(hostId);
+    return peerId === undefined ? undefined : this.peerHosts.get(peerId);
+  }
+
+  /**
+   * Live display metadata for a configured remote Peer — including offline, connecting,
+   * auth-error, or disabled states — used to annotate remote members inside local mixed rooms.
+   */
+  memberHostMeta(hostId: string): c.GroupMemberRemoteHost | undefined {
+    const client = this.client(hostId);
+    if (!client) return undefined;
+    const online = client.record.enabled && client.state === "connected" && client.isStreamOnline;
+    return {
+      hostId: client.hostId,
+      displayName: client.record.name,
+      state: client.record.enabled ? client.state : "disabled",
+      ...(client.record.color !== undefined ? { color: client.record.color } : {}),
+      online,
+      ...(client.manifest?.capabilities?.groupAttachments === 1 ? { attachments: true } : {}),
+      ...(client.manifest?.capabilities?.attachments === 1 ? { filePreview: true } : {}),
+      ...(client.lastError !== undefined ? { lastError: client.lastError } : {}),
+    };
   }
 
   private toGroupPeer(client: PeerHostClient): RemoteGroupPeer | undefined {

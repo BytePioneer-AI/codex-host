@@ -9,8 +9,10 @@
 import type { Context as ClientContext } from "@deepseek-ai/cordis";
 import type { ConnectionHandle } from "@deepseek-ai/dsh-client-connection/client";
 import {
+  buildThreadGroupsSnapshot,
   type HostExtensionRuntimeEntry,
   type HostExtensionsSnapshotResult,
+  type ThreadGroupsSnapshot,
   type ThreadTreeSnapshot,
   type WebExtensionDispose,
   type WebExtensionModule,
@@ -99,102 +101,143 @@ export function startWebNativeExtensionHost(
 
   const instances = new Map<string, ActiveInstance>();
   const widgets = createWebWidgetHost(ctx, doc, rpc, importModule);
-  const treeListeners = new Set<(tree: ThreadTreeSnapshot) => void>();
-  let lastTreeSnapshot: ThreadTreeSnapshot | undefined;
-  let lastTreeFingerprint: string | undefined;
-  let treeSyncing = false;
-  let treePending = false;
-  let treeCoalesceTimer: ReturnType<typeof setTimeout> | undefined;
-  let treeAbort: AbortController | undefined;
   let stopped = false;
   let syncing = false;
   let pendingSync = false;
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
   let snapshotAbort: AbortController | undefined;
 
-  const clearTreeCoalesce = (): void => {
-    if (treeCoalesceTimer !== undefined) {
-      clearTimeout(treeCoalesceTimer);
-      treeCoalesceTimer = undefined;
-    }
-  };
+  const createCoalescedSnapshotRelay = <T>(relayOptions: {
+    readonly label: string;
+    readonly isAvailable: () => boolean;
+    readonly fetchSnapshot: (signal: AbortSignal) => Promise<T>;
+    readonly fingerprint: (snapshot: T) => string;
+  }) => {
+    const listeners = new Set<(snapshot: T) => void>();
+    let lastSnapshot: T | undefined;
+    let lastFingerprint: string | undefined;
+    let relaySyncing = false;
+    let relayPending = false;
+    let coalesceTimer: ReturnType<typeof setTimeout> | undefined;
+    let requestAbort: AbortController | undefined;
 
-  const runTreeSyncLoop = async (): Promise<void> => {
-    if (stopped || treeSyncing || treeListeners.size === 0 || rpc.threadTree === undefined) return;
-    treeSyncing = true;
-    clearTreeCoalesce();
-    try {
-      do {
-        treePending = false;
-        const requestAbort = new AbortController();
-        treeAbort = requestAbort;
-        try {
-          const snapshot = await rpc.threadTree(requestAbort.signal);
-          if (stopped || requestAbort.signal.aborted || treeListeners.size === 0) break;
-          const fingerprint = JSON.stringify({ ...snapshot, revision: 0 });
-          if (fingerprint !== lastTreeFingerprint) {
-            lastTreeFingerprint = fingerprint;
-            lastTreeSnapshot = snapshot;
-            for (const listener of [...treeListeners]) {
-              listener(snapshot);
-            }
-          }
-        } catch (error) {
-          if (!stopped && !requestAbort.signal.aborted) {
-            console.debug("[web-native-extensions] thread tree sync skipped", error);
-          }
-        } finally {
-          if (treeAbort === requestAbort) {
-            treeAbort = undefined;
-          }
-        }
-      } while (!stopped && treePending && treeListeners.size > 0);
-    } finally {
-      treeSyncing = false;
-    }
-  };
-
-  const triggerTreeSync = (immediate = false): void => {
-    if (stopped || treeListeners.size === 0 || rpc.threadTree === undefined) return;
-    if (treeSyncing) {
-      treePending = true;
-      return;
-    }
-    if (immediate) {
-      clearTreeCoalesce();
-      void runTreeSyncLoop();
-      return;
-    }
-    if (treeCoalesceTimer !== undefined) return;
-    treeCoalesceTimer = setTimeout(() => {
-      treeCoalesceTimer = undefined;
-      void runTreeSyncLoop();
-    }, THREAD_TREE_COALESCE_MS);
-  };
-
-  const watchThreadTree = (listener: (tree: ThreadTreeSnapshot) => void): (() => void) => {
-    const wasEmpty = treeListeners.size === 0;
-    treeListeners.add(listener);
-    if (lastTreeSnapshot !== undefined) {
-      listener(lastTreeSnapshot);
-    }
-    if (wasEmpty) {
-      triggerTreeSync(true);
-    } else if (lastTreeSnapshot === undefined) {
-      triggerTreeSync(true);
-    }
-    return () => {
-      treeListeners.delete(listener);
-      if (treeListeners.size === 0) {
-        clearTreeCoalesce();
-        treePending = false;
-        treeAbort?.abort();
-        treeAbort = undefined;
-        lastTreeSnapshot = undefined;
-        lastTreeFingerprint = undefined;
+    const clearCoalesce = (): void => {
+      if (coalesceTimer !== undefined) {
+        clearTimeout(coalesceTimer);
+        coalesceTimer = undefined;
       }
     };
+
+    const runSyncLoop = async (): Promise<void> => {
+      if (stopped || relaySyncing || listeners.size === 0 || !relayOptions.isAvailable()) return;
+      relaySyncing = true;
+      clearCoalesce();
+      try {
+        do {
+          relayPending = false;
+          const abort = new AbortController();
+          requestAbort = abort;
+          try {
+            const snapshot = await relayOptions.fetchSnapshot(abort.signal);
+            if (stopped || abort.signal.aborted || listeners.size === 0) break;
+            const nextFingerprint = relayOptions.fingerprint(snapshot);
+            if (nextFingerprint !== lastFingerprint) {
+              lastFingerprint = nextFingerprint;
+              lastSnapshot = snapshot;
+              for (const listener of [...listeners]) {
+                try {
+                  listener(snapshot);
+                } catch {
+                  // Individual extension errors are isolated by createWebExtensionApi.
+                }
+              }
+            }
+          } catch (error) {
+            if (!stopped && !abort.signal.aborted) {
+              console.debug(`[web-native-extensions] ${relayOptions.label} sync skipped`, error);
+            }
+          } finally {
+            if (requestAbort === abort) {
+              requestAbort = undefined;
+            }
+          }
+        } while (!stopped && relayPending && listeners.size > 0);
+      } finally {
+        relaySyncing = false;
+      }
+    };
+
+    const trigger = (immediate = false): void => {
+      if (stopped || listeners.size === 0 || !relayOptions.isAvailable()) return;
+      if (relaySyncing) {
+        relayPending = true;
+        return;
+      }
+      if (immediate) {
+        clearCoalesce();
+        void runSyncLoop();
+        return;
+      }
+      if (coalesceTimer !== undefined) return;
+      coalesceTimer = setTimeout(() => {
+        coalesceTimer = undefined;
+        void runSyncLoop();
+      }, THREAD_TREE_COALESCE_MS);
+    };
+
+    const subscribe = (listener: (snapshot: T) => void): (() => void) => {
+      const wasEmpty = listeners.size === 0;
+      listeners.add(listener);
+      if (lastSnapshot !== undefined) {
+        try {
+          listener(lastSnapshot);
+        } catch {
+          // Individual extension errors are isolated by createWebExtensionApi.
+        }
+      }
+      if (wasEmpty || (lastSnapshot === undefined && !relaySyncing)) {
+        trigger(true);
+      }
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0) {
+          clearCoalesce();
+          relayPending = false;
+          requestAbort?.abort();
+          requestAbort = undefined;
+          lastSnapshot = undefined;
+          lastFingerprint = undefined;
+        }
+      };
+    };
+
+    const dispose = (): void => {
+      relayPending = false;
+      clearCoalesce();
+      requestAbort?.abort();
+      requestAbort = undefined;
+      listeners.clear();
+      lastSnapshot = undefined;
+      lastFingerprint = undefined;
+    };
+
+    return { subscribe, trigger, dispose };
   };
+
+  const treeRelay = createCoalescedSnapshotRelay<ThreadTreeSnapshot>({
+    label: "thread tree",
+    isAvailable: () => rpc.threadTree !== undefined,
+    fetchSnapshot: (signal) => rpc.threadTree!(signal),
+    fingerprint: (snapshot) => JSON.stringify({ ...snapshot, revision: 0 }),
+  });
+
+  const groupsRelay = createCoalescedSnapshotRelay<ThreadGroupsSnapshot>({
+    label: "thread groups",
+    isAvailable: () => rpc.groupsList !== undefined,
+    fetchSnapshot: async (signal) =>
+      buildThreadGroupsSnapshot((await rpc.groupsList!(signal)).rooms),
+    fingerprint: (snapshot) => JSON.stringify(snapshot),
+  });
 
   const destroyInstance = (instance: ActiveInstance): void => {
     instance.disposed = true;
@@ -303,7 +346,8 @@ export function startWebNativeExtensionHost(
       document: doc,
       entry,
       rpc,
-      watchThreadTree,
+      watchThreadTree: treeRelay.subscribe,
+      watchThreadGroups: groupsRelay.subscribe,
       onSettingsRevisionObserved: (revision) => {
         if (!instance.disposed && instances.get(entry.id) === instance) {
           instance.settingsRevision = revision;
@@ -436,11 +480,12 @@ export function startWebNativeExtensionHost(
     void runSyncLoop();
   };
 
-  // Event-driven refresh via `/api/ch/v1/events` (`extensions-changed` and Thread tree updates).
+  // Event-driven refresh via `/api/ch/v1/events` (`extensions-changed`, Thread tree, and Group updates).
   const unsubscribeEvents = options.subscribeEvents
     ? options.subscribeEvents(() => {
         triggerSync();
-        triggerTreeSync();
+        treeRelay.trigger();
+        groupsRelay.trigger();
       })
     : subscribeHostExtensionEvents({
         document: doc,
@@ -448,11 +493,15 @@ export function startWebNativeExtensionHost(
           triggerSync();
         },
         onThreadTreeChanged: () => {
-          triggerTreeSync();
+          treeRelay.trigger();
+        },
+        onGroupsChanged: () => {
+          groupsRelay.trigger();
         },
         onReconnect: () => {
           triggerSync();
-          triggerTreeSync(true);
+          treeRelay.trigger(true);
+          groupsRelay.trigger(true);
         },
       });
 
@@ -464,7 +513,8 @@ export function startWebNativeExtensionHost(
       return;
     }
     triggerSync();
-    triggerTreeSync(true);
+    treeRelay.trigger(true);
+    groupsRelay.trigger(true);
   };
   doc.addEventListener("visibilitychange", onVisibilityChange);
 
@@ -480,7 +530,8 @@ export function startWebNativeExtensionHost(
         previousState = nextState;
         if (reconnected) {
           triggerSync();
-          triggerTreeSync(true);
+          treeRelay.trigger(true);
+          groupsRelay.trigger(true);
         }
       }),
     );
@@ -491,7 +542,8 @@ export function startWebNativeExtensionHost(
         if (nextGeneration !== undefined && nextGeneration !== previousGeneration) {
           previousGeneration = nextGeneration;
           triggerSync();
-          triggerTreeSync(true);
+          treeRelay.trigger(true);
+          groupsRelay.trigger(true);
         }
       }),
     );
@@ -506,16 +558,11 @@ export function startWebNativeExtensionHost(
       if (stopped) return;
       stopped = true;
       pendingSync = false;
-      treePending = false;
       clearPollTimer();
-      clearTreeCoalesce();
       snapshotAbort?.abort();
       snapshotAbort = undefined;
-      treeAbort?.abort();
-      treeAbort = undefined;
-      treeListeners.clear();
-      lastTreeSnapshot = undefined;
-      lastTreeFingerprint = undefined;
+      treeRelay.dispose();
+      groupsRelay.dispose();
       unsubscribeEvents();
       doc.removeEventListener("visibilitychange", onVisibilityChange);
       for (const unsubscribe of connectionSubscriptions.splice(0)) {

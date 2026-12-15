@@ -1,4 +1,5 @@
-import type { DatabaseSync } from "node:sqlite";
+import { existsSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import type { AntigravityAcpEvent } from "./acp-types.js";
 import { readProtoFields, type ProtoField } from "./native-protobuf.js";
 import { MAX_METADATA_BYTES, nativeStepCreatedAtMs } from "./native-request-timing.js";
@@ -95,6 +96,64 @@ export async function readNativeHistory(
     return decodeNativeHistory(db, options);
   } finally {
     db.close();
+  }
+}
+
+/**
+ * Read the committed text output of a single `GENERIC_TOOL` step by `toolCallId`.
+ * Used as a live fallback when `agy acp` omits `rawOutput` for built-in generic tools
+ * such as `invoke_subagent`.
+ */
+export function readNativeGenericToolOutputSync(
+  dbPath: string,
+  toolCallId: string,
+  afterStepIndex = -1,
+): string | undefined {
+  if (!toolCallId || !existsSync(dbPath)) return undefined;
+  let db: DatabaseSync | undefined;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    db.exec("BEGIN");
+    try {
+      if (db.prepare("PRAGMA user_version").get()?.user_version !== 1) return undefined;
+      for (const row of db
+        .prepare(
+          `SELECT status, step_payload FROM steps
+           WHERE idx > ? AND step_type = ${GENERIC_TOOL}
+           ORDER BY idx DESC`,
+        )
+        .iterate(afterStepIndex)) {
+        if (IN_FLIGHT.has(Number(row.status))) continue;
+        let step: ProtoField[];
+        try {
+          step = message(row.step_payload);
+        } catch {
+          continue;
+        }
+        const metadata = nested(step, 5);
+        const call = nested(metadata, 4);
+        if (textField(call, 1) !== toolCallId) continue;
+        const body = nested(step, 140);
+        const error = nested(step, 31);
+        const output =
+          textField(nested(body, 2), 1) ||
+          textField(error, 3) ||
+          textField(error, 2) ||
+          textField(error, 1);
+        return output || undefined;
+      }
+      return undefined;
+    } finally {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // Best-effort rollback on read-only connection.
+      }
+    }
+  } catch {
+    return undefined;
+  } finally {
+    db?.close();
   }
 }
 

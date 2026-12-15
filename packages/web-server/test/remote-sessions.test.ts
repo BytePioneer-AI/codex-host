@@ -5277,6 +5277,9 @@ it("serves codexhost/turnDiffs for remote sessions and handles invalid requests 
   rpc.register("codexhost/turnDiffs", () => {
     throw new Error("local turnDiffs should not be called for remote sessions");
   });
+  rpc.register("codexhost/threadMarkdown", () => {
+    throw new Error("local threadMarkdown should not be called for remote sessions");
+  });
   rpc.register("session/create", () => {
     throw new Error("local session/create should not be called for remote workspaces");
   });
@@ -5326,6 +5329,28 @@ it("serves codexhost/turnDiffs for remote sessions and handles invalid requests 
   });
   assert.equal(draftDiff.ok, false);
   if (!draftDiff.ok) assert.equal(draftDiff.error.code, "session/diff-not-found");
+
+  // Remote session Markdown export formats the full remote transcript and returns empty for drafts.
+  const remoteMarkdown = await rpc.dispatch("codexhost/threadMarkdown", {
+    args: { request: { sessionId } },
+  });
+  assert.equal(remoteMarkdown.ok, true);
+  if (remoteMarkdown.ok) {
+    const exported = remoteMarkdown.value as { markdown: string; turnCount: number };
+    assert.equal(exported.turnCount, 1);
+    assert.equal(
+      exported.markdown,
+      "# Remote Diff Session\n\n## User\n\nEdit files\n\n## Assistant\n\nDone",
+    );
+  }
+  const draftMarkdown = await rpc.dispatch("codexhost/threadMarkdown", {
+    args: { request: { sessionId: draftId } },
+  });
+  assert.equal(draftMarkdown.ok, true);
+  assert.deepEqual(draftMarkdown.ok ? draftMarkdown.value : undefined, {
+    markdown: "",
+    turnCount: 0,
+  });
 });
 
 it("merges remote sessions into session/search with case-insensitive matching, balanced truncation, and hasMore", async (t) => {
@@ -6275,6 +6300,8 @@ it("forwards and syncs remote Peer pins bidirectionally, isolates Desktop remote
   let peerPresent = true;
   let peerPinsUnsupported = false;
   let peerPinned = ["t-1"];
+  let delayPinRead: (() => Promise<void>) | undefined;
+  const moves: unknown[] = [];
   const peerArchived = new Set<string>();
   const listeners = new Set<(update: HostClientUpdate) => void>();
 
@@ -6339,9 +6366,24 @@ it("forwards and syncs remote Peer pins bidirectionally, isolates Desktop remote
       }
       if (method === "codexhost/thread/tree/read") return { parents: {} } as T;
       if (method === "codexhost/thread/pins/list") {
+        await delayPinRead?.();
         if (peerPinsUnsupported) {
           throw new RpcError("remote/request-failed", "Method not found", { hostCode: -32601 });
         }
+        return { threadIds: [...peerPinned] } as T;
+      }
+      if (method === "codexhost/thread/pins/reorder") {
+        moves.push(params);
+        assert.deepEqual(params, {
+          threadId: "t-2",
+          targetThreadId: "t-1",
+          position: "before",
+          expectedThreadIds: ["t-1", "t-2"],
+        });
+        if (peerPinned[0] !== "t-1") {
+          throw new RpcError("remote/request-failed", "Pinned Threads changed.");
+        }
+        peerPinned = ["t-2", "t-1"];
         return { threadIds: [...peerPinned] } as T;
       }
       if (method === "codexhost/thread/pins/set") {
@@ -6378,6 +6420,8 @@ it("forwards and syncs remote Peer pins bidirectionally, isolates Desktop remote
   const rpc = new RpcRegistry();
   const streams = new StreamRegistry();
   workspaces.register(rpc, streams);
+  // The gateway checks registration before routing. The local owner must never receive Peer moves.
+  rpc.register("workspace/reorderPinnedSession", () => assert.fail("Unexpected local pin move"));
 
   const peerProvider: RemotePeerProvider = {
     source: () => undefined,
@@ -6477,6 +6521,58 @@ it("forwards and syncs remote Peer pins bidirectionally, isolates Desktop remote
     value: { pinnedSessionIds: ["local-1", peerSid1, peerSid2] },
   });
   assert.deepEqual(peerPinned, ["t-1", "t-2"]);
+
+  const movePin = (targetSessionId: string) =>
+    rpc.dispatch("workspace/reorderPinnedSession", {
+      args: {
+        request: {
+          sessionId: peerSid2,
+          targetSessionId,
+          position: "before",
+          expectedSessionIds: [peerSid1, peerSid2],
+        },
+      },
+    });
+  for (const other of ["local-1", desktopSid, remoteSessionId("remote-peer:other", "t-1")]) {
+    const rejected = await movePin(other);
+    assert.ok(!rejected.ok);
+    assert.equal(rejected.error.code, "workspace/invalid-pin-move");
+  }
+  // A Peer changed order while the Hub was dragging. Its in-flight catalog read
+  // overlaps the rejected move, so only a fresh read can repair the projection.
+  peerPinned = ["t-2", "t-1"];
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  delayPinRead = () => {
+    started.resolve();
+    return release.promise;
+  };
+  const overlapping = remote.refresh(peerHostId);
+  await started.promise;
+  const stale = await movePin(peerSid1);
+  delayPinRead = undefined;
+  release.resolve();
+  await overlapping;
+  assert.ok(!stale.ok);
+  assert.equal(stale.error.message, "Pinned Threads changed.");
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(workspaces.pinnedSessionIds(), ["local-1", peerSid2, peerSid1]);
+  assert.deepEqual(moves, [
+    {
+      threadId: "t-2",
+      targetThreadId: "t-1",
+      position: "before",
+      expectedThreadIds: ["t-1", "t-2"],
+    },
+  ]);
+
+  peerPinned = ["t-1", "t-2"];
+  await remote.refresh(peerHostId);
+  assert.deepEqual(await movePin(peerSid1), {
+    ok: true,
+    value: { pinnedSessionIds: ["local-1", peerSid2, peerSid1] },
+  });
+  assert.deepEqual(peerPinned, ["t-2", "t-1"]);
 
   // 3. Unpinning a Peer thread forwards and updates Hub projection.
   const unpinReply = await rpc.dispatch("workspace/unpinSession", {
@@ -7713,11 +7809,13 @@ it("creates a remote peer Role session without overwriting peer defaults and pro
   } as const;
   const writes: RemoteSessionOperation[] = [];
   let preferencePatches = 0;
+  let titleRequested = false;
 
   const transport: PeerChTransport = {
     async post<T>(_route: "rpc" | "snapshot" | "respond", input: object): Promise<T> {
       const { method, params } = input as { method: string; params?: Record<string, unknown> };
       const args = params ?? {};
+      if (method === "codexhost/thread/title/generate") titleRequested = true;
       if (method === "codexhost/harness/plugins/list") {
         return { plugins: [{ id: "pi", name: "Pi", version: "1" }] } as T;
       }
@@ -7831,6 +7929,7 @@ it("creates a remote peer Role session without overwriting peer defaults and pro
       writes.push(op);
       if (op.kind === "startSelected") {
         return {
+          nativeAutoTitle: true,
           thread: {
             id: "remote-role-thread-1",
             cwd: "/remote/demo",
@@ -7916,6 +8015,7 @@ it("creates a remote peer Role session without overwriting peer defaults and pro
     },
   });
   assert.equal(prompt.ok, true, prompt.ok ? undefined : prompt.error.message);
+  assert.equal(titleRequested, false);
   const startOp = writes.find((op) => op.kind === "startSelected");
   assert.ok(startOp && startOp.kind === "startSelected");
   assert.equal((startOp as { roleSlug?: string }).roleSlug, roleSnapshot.slug);

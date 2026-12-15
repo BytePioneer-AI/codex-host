@@ -39,7 +39,7 @@ export function MobileTerminalComposer({
 }: Props): ReactNode {
   const state = useSyncExternalStore(draft.state.subscribe, draft.state.getSnapshot);
   const editor = useRef<HTMLTextAreaElement>(null);
-  const submitOnEnter = useRef<() => void>();
+  const submitOnEnter = useRef<(() => void) | undefined>(undefined);
   useEffect(() => {
     const textarea = editor.current;
     if (!textarea) return;

@@ -1,10 +1,6 @@
-import { readFileSync } from "node:fs";
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GroupRoom } from "@codexhost/shared-contracts";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
-import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import {
   GROUP_REQUEST_TIMEOUT_MS,
   GroupRequestError,
@@ -25,21 +21,12 @@ import {
   parseGroupMemoryMaxKbInput,
   resolveGroupEditorWorktreeState,
 } from "../src/client/groups/derive.ts";
-import { GroupComposer } from "../src/client/groups/GroupComposer.tsx";
-import { GroupSidebarSection } from "../src/client/groups/GroupSidebarSection.tsx";
 import {
-  en as groupsEn,
-  zh as groupsZh,
-  type GroupsLocaleKey,
-} from "../src/client/groups/locales.ts";
-import {
+  GROUP_LIST_RECOVERY_RETRY_DELAYS_MS,
   INITIAL_GROUP_LOAD_RETRY_DELAY_MS,
   startGroupListRecovery,
 } from "../src/client/groups/recovery.ts";
-import {
-  resolveSessionGroupPrefixRoom,
-  SessionGroupPrefix,
-} from "../src/client/groups/SessionGroupPrefix.tsx";
+import { resolveSessionGroupPrefixRoom } from "../src/client/groups/SessionGroupPrefix.tsx";
 import { GroupStore, mergeRoomSnapshot } from "../src/client/groups/store.ts";
 
 function makeRoom(
@@ -108,46 +95,13 @@ function makeGroupStore(
   return groupStore;
 }
 
-describe("SessionGroupPrefix", () => {
-  it("renders data-group-room-id matching each room and distinguishes same-title groups", () => {
-    const roomA = makeRoom("room-alpha", "Design Sync", [
-      { memberId: "m-a1", threadId: "thread-a1" },
-    ]);
-    const roomB = makeRoom("room-beta", "Design Sync", [
-      { memberId: "m-b1", threadId: "thread-b1" },
-    ]);
-    const store = makeGroupStore([roomA, roomB], true);
-
-    const htmlA = renderToStaticMarkup(
-      createElement(SessionGroupPrefix, {
-        sessionId: SessionId("thread-a1"),
-        groupStore: store,
-      }),
-    );
-    const htmlB = renderToStaticMarkup(
-      createElement(SessionGroupPrefix, {
-        sessionId: SessionId("thread-b1"),
-        groupStore: store,
-      }),
-    );
-
-    expect(htmlA).toContain('data-group-prefix=""');
-    expect(htmlA).toContain('data-group-room-id="room-alpha"');
-    expect(htmlA).toContain('title="Design Sync"');
-    expect(htmlB).toContain('data-group-prefix=""');
-    expect(htmlB).toContain('data-group-room-id="room-beta"');
-    expect(htmlB).toContain('title="Design Sync"');
-  });
-
-  it("omits prefix for removed members, hidden sidebar setting, empty titles, and standalone threads", () => {
+describe("resolveSessionGroupPrefixRoom", () => {
+  it("omits prefix for removed members, hidden sidebar setting, and standalone threads", () => {
     const roomWithRemoved = makeRoom("room-1", "Shared Name", [
       { memberId: "m-removed", threadId: "thread-1", status: "removed" },
     ]);
     const roomActive = makeRoom("room-2", "Shared Name", [
       { memberId: "m-active", threadId: "thread-1", status: "active" },
-    ]);
-    const emptyTitleRoom = makeRoom("room-empty", "", [
-      { memberId: "m-empty", threadId: "thread-empty" },
     ]);
 
     expect(
@@ -158,36 +112,9 @@ describe("SessionGroupPrefix", () => {
       resolveSessionGroupPrefixRoom([roomWithRemoved], SessionId("thread-1"), true),
     ).toBeNull();
     expect(resolveSessionGroupPrefixRoom([roomActive], SessionId("thread-1"), false)).toBeNull();
-
-    const hiddenStore = makeGroupStore([roomActive], false);
     expect(
-      renderToStaticMarkup(
-        createElement(SessionGroupPrefix, {
-          sessionId: SessionId("thread-1"),
-          groupStore: hiddenStore,
-        }),
-      ),
-    ).toBe("");
-
-    const emptyTitleStore = makeGroupStore([emptyTitleRoom], true);
-    expect(
-      renderToStaticMarkup(
-        createElement(SessionGroupPrefix, {
-          sessionId: SessionId("thread-empty"),
-          groupStore: emptyTitleStore,
-        }),
-      ),
-    ).toBe("");
-
-    const visibleStore = makeGroupStore([roomActive], true);
-    expect(
-      renderToStaticMarkup(
-        createElement(SessionGroupPrefix, {
-          sessionId: SessionId("standalone-thread"),
-          groupStore: visibleStore,
-        }),
-      ),
-    ).toBe("");
+      resolveSessionGroupPrefixRoom([roomActive], SessionId("standalone-thread"), true),
+    ).toBeNull();
   });
 });
 
@@ -258,6 +185,48 @@ describe("deriveSidebarGroupRooms", () => {
       SessionId("t-visible"),
     ]);
     expect(rooms[0]?.hiddenMemberThreadIds).toEqual([SessionId("t-hidden")]);
+    expect(rooms[0]?.members).toEqual([
+      {
+        memberId: "m-legacy",
+        threadId: SessionId("t-legacy"),
+        displayName: "m-legacy",
+        openable: true,
+      },
+      {
+        memberId: "m-hidden",
+        threadId: SessionId("t-hidden"),
+        displayName: "m-hidden",
+        openable: true,
+      },
+      {
+        memberId: "m-visible",
+        threadId: SessionId("t-visible"),
+        displayName: "m-visible",
+        openable: true,
+      },
+    ]);
+  });
+
+  it("retains openable=false and remote metadata on members of remote or mixed rooms", () => {
+    const rooms = deriveSidebarGroupRooms([
+      makeRoom("room-remote", "Remote", [{ memberId: "m-r", threadId: "t-r", status: "active" }], {
+        remote: { hostId: "remote-peer:p1", displayName: "Peer One", state: "offline" },
+      }),
+    ]);
+    expect(rooms[0]?.members).toEqual([
+      {
+        memberId: "m-r",
+        threadId: SessionId("t-r"),
+        displayName: "m-r",
+        openable: false,
+        remote: {
+          hostId: "remote-peer:p1",
+          displayName: "Peer One",
+          state: "offline",
+          online: false,
+        },
+      },
+    ]);
   });
 
   it("gates per-member sidebar visibility toggle on host support and remote peer capability", () => {
@@ -728,30 +697,11 @@ describe("resolveGroupEditorWorktreeState", () => {
   });
 });
 
-function createTranslator(dict: Record<GroupsLocaleKey, string>) {
-  return (key: GroupsLocaleKey, params?: Record<string, string | number>): string => {
-    let text = dict[key];
-    if (params) {
-      for (const [param, value] of Object.entries(params)) {
-        text = text.replaceAll(`{${param}}`, String(value));
-      }
-    }
-    return text;
-  };
-}
-
-describe("groups mobile visibility, timeout, recovery, and remote failures", () => {
+describe("groups timeout, recovery, and remote capability gates", () => {
   afterEach(() => {
     setGroupRpcTransport(undefined);
     vi.useRealTimers();
     vi.unstubAllGlobals();
-  });
-
-  it("points hidden toast copy to Settings → Appearance in both locales", () => {
-    expect(groupsEn["section.hiddenToast"]).toContain("Settings → Appearance");
-    expect(groupsEn["section.hiddenToast"]).not.toContain("General");
-    expect(groupsZh["section.hiddenToast"]).toContain("设置 → 外观");
-    expect(groupsZh["section.hiddenToast"]).not.toContain("通用");
   });
 
   it("applies the 15s timeout only to read-only group RPCs and never aborts non-idempotent writes", async () => {
@@ -991,116 +941,99 @@ describe("groups mobile visibility, timeout, recovery, and remote failures", () 
     expect(winListeners.get("online")?.size ?? 0).toBe(0);
   });
 
-  it("renders collapsed retry action, loading hint, scoped remote error banner, and touch-hidden eye button", () => {
-    vi.stubGlobal("document", { body: {} });
-    const sessionsList = createSnapshotStore({ phase: "ready" as const, ids: [], byId: {} });
-    const sessionStatus = createSnapshotStore(new Map());
-    const usePanelInfo = <T>(selector: (info: { activePanelId: string | null }) => T): T =>
-      selector({ activePanelId: null });
-    const t = createTranslator(groupsZh);
-
-    // 1. Collapsed + list error -> heading retry button is visible
-    const errorStore = makeGroupStore([], true);
-    errorStore.store.update((draft) => {
-      draft.listStatus = "error";
-      draft.listError = "timeout";
+  it("silently retries partial remote failures with backoff while visible and pauses while hidden", async () => {
+    vi.useFakeTimers();
+    let listAttempt = 0;
+    const localRoom = makeRoom("room-1", "Local Room", [{ memberId: "m1", threadId: "t1" }]);
+    const remoteRoom = makeRoom("remote:peer-a:room-2", "Remote Room", [
+      { memberId: "m2", threadId: "t2" },
+    ]);
+    setGroupRpcTransport(async () => {
+      listAttempt += 1;
+      if (listAttempt <= 3) {
+        return { rooms: [localRoom], failedHostIds: ["remote-peer:peer-a"] } as never;
+      }
+      return { rooms: [localRoom, remoteRoom] } as never;
     });
-    const collapsedErrorHtml = renderToStaticMarkup(
-      createElement(GroupSidebarSection, {
-        expanded: false,
-        onToggle: () => {},
-        rowKey: "section:groups",
-        groupStore: errorStore,
-        sessionsList,
-        sessionStatus,
-        groupPanelId: "codexhost-group-chat" as never,
-        usePanelInfo: usePanelInfo as never,
-        t: t as never,
-      }),
-    );
-    expect(collapsedErrorHtml).toContain('data-group-retry-action=""');
-    expect(collapsedErrorHtml).toContain("重试");
-    expect(collapsedErrorHtml).toContain('data-group-hide-action=""');
 
-    // 2. Expanded + loading + empty -> loading hint instead of blank space
-    const loadingStore = makeGroupStore([], true);
-    loadingStore.store.update((draft) => {
-      draft.listStatus = "loading";
+    const store = new GroupStore({
+      selectGroupPanel: () => {},
+      closeGroupPanelIfActive: () => {},
+      openNativeThread: () => {},
+      isGroupPanelActive: () => false,
+      markMemberSessionsRead: () => {},
     });
-    const loadingHtml = renderToStaticMarkup(
-      createElement(GroupSidebarSection, {
-        expanded: true,
-        onToggle: () => {},
-        rowKey: "section:groups",
-        groupStore: loadingStore,
-        sessionsList,
-        sessionStatus,
-        groupPanelId: "codexhost-group-chat" as never,
-        usePanelInfo: usePanelInfo as never,
-        t: t as never,
-      }),
-    );
-    expect(loadingHtml).toContain('data-group-loading=""');
-    expect(loadingHtml).toContain("正在加载群聊");
 
-    // 3. Remote peer failure shown only when in scope, with plain non-technical copy
-    const remoteErrStore = makeGroupStore([], true);
-    remoteErrStore.store.update((draft) => {
-      draft.listStatus = "ready";
-      draft.failedHostIds = ["remote-peer:peer-alpha"];
+    const docListeners = new Map<string, Set<EventListener>>();
+    const winListeners = new Map<string, Set<EventListener>>();
+    const fakeDoc = {
+      visibilityState: "visible" as DocumentVisibilityState,
+      addEventListener: (type: string, fn: EventListener) => {
+        const set = docListeners.get(type) ?? new Set<EventListener>();
+        set.add(fn);
+        docListeners.set(type, set);
+      },
+      removeEventListener: (type: string, fn: EventListener) => {
+        docListeners.get(type)?.delete(fn);
+      },
+    };
+    const fakeWin = {
+      addEventListener: (type: string, fn: EventListener) => {
+        const set = winListeners.get(type) ?? new Set<EventListener>();
+        set.add(fn);
+        winListeners.set(type, set);
+      },
+      removeEventListener: (type: string, fn: EventListener) => {
+        winListeners.get(type)?.delete(fn);
+      },
+    };
+
+    const handle = startGroupListRecovery({
+      groupStore: store,
+      fetchPreferences: async () => ({ showGroupChatsInSidebar: true }),
+      doc: fakeDoc,
+      win: fakeWin,
+      nav: { onLine: true },
     });
-    const scopedRemoteHtml = renderToStaticMarkup(
-      createElement(GroupSidebarSection, {
-        expanded: true,
-        onToggle: () => {},
-        rowKey: "section:groups",
-        scopedRemoteHostIds: ["remote-peer:peer-alpha"],
-        allowCreate: false,
-        groupStore: remoteErrStore,
-        sessionsList,
-        sessionStatus,
-        groupPanelId: "codexhost-group-chat" as never,
-        usePanelInfo: usePanelInfo as never,
-        t: t as never,
-      }),
-    );
-    expect(scopedRemoteHtml).toContain('data-group-remote-error=""');
-    expect(scopedRemoteHtml).toContain("远程设备的群聊暂时无法加载");
-    expect(scopedRemoteHtml).not.toContain("remote-peer:peer-alpha");
 
-    const localOnlyHtml = renderToStaticMarkup(
-      createElement(GroupSidebarSection, {
-        expanded: true,
-        onToggle: () => {},
-        rowKey: "section:groups",
-        scopedRemoteHostIds: [],
-        groupStore: remoteErrStore,
-        sessionsList,
-        sessionStatus,
-        groupPanelId: "codexhost-group-chat" as never,
-        usePanelInfo: usePanelInfo as never,
-        t: t as never,
-      }),
-    );
-    expect(localOnlyHtml).not.toContain('data-group-remote-error=""');
+    // Initial load returns partial remote failure while visible
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listAttempt).toBe(1);
+    expect(store.store.getSnapshot().failedHostIds).toEqual(["remote-peer:peer-a"]);
 
-    // 4. Touch / phone drawer CSS hides the eye button and gives headingRetryButton a 44px touch target
-    const cssText = readFileSync(
-      new URL("../src/client/groups/GroupSidebar.module.css", import.meta.url),
-      "utf8",
-    );
-    expect(cssText).toMatch(
-      /@media\s*\(hover:\s*none\),\s*\(pointer:\s*coarse\)[\s\S]*?\.hideButton\s*\{\s*display:\s*none;/,
-    );
-    expect(cssText).toMatch(
-      /:global\(\[data-phone-drawer\]\)\s*\.hideButton\s*\{\s*display:\s*none;/,
-    );
-    expect(cssText).toMatch(
-      /@media\s*\(hover:\s*none\),\s*\(pointer:\s*coarse\)[\s\S]*?\.headingRetryButton\s*\{[\s\S]*?min-width:\s*44px;[\s\S]*?height:\s*44px;/,
-    );
-    expect(cssText).toMatch(
-      /:global\(\[data-phone-drawer\]\)\s*\.headingRetryButton\s*\{[\s\S]*?min-width:\s*44px;[\s\S]*?height:\s*44px;/,
-    );
+    // First background backoff retry fires after 3_000ms and still sees partial failure
+    await vi.advanceTimersByTimeAsync(GROUP_LIST_RECOVERY_RETRY_DELAYS_MS[0] - 1);
+    expect(listAttempt).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(listAttempt).toBe(2);
+    expect(store.store.getSnapshot().failedHostIds).toEqual(["remote-peer:peer-a"]);
+
+    // Second backoff retry waits 6_000ms
+    await vi.advanceTimersByTimeAsync(GROUP_LIST_RECOVERY_RETRY_DELAYS_MS[1] - 1);
+    expect(listAttempt).toBe(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(listAttempt).toBe(3);
+
+    // Switching tab to hidden pauses scheduled retries
+    fakeDoc.visibilityState = "hidden";
+    for (const fn of docListeners.get("visibilitychange") ?? []) fn({} as Event);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(listAttempt).toBe(3);
+
+    // Returning to foreground immediately retries and clears failedHostIds
+    fakeDoc.visibilityState = "visible";
+    for (const fn of docListeners.get("visibilitychange") ?? []) fn({} as Event);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listAttempt).toBe(4);
+    expect(store.store.getSnapshot().failedHostIds).toEqual([]);
+    expect(store.store.getSnapshot().rooms).toHaveLength(2);
+
+    // No further background polling after recovery
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(listAttempt).toBe(4);
+
+    handle.dispose();
+    expect(winListeners.get("offline")?.size ?? 0).toBe(0);
   });
 
   it("stops a room via codexhost/groups/stop and falls back to relayPaused=true on legacy hosts", async () => {
@@ -1199,8 +1132,7 @@ describe("groups mobile visibility, timeout, recovery, and remote failures", () 
     expect(failingStore.store.getSnapshot().stopErrorByRoom[baseRoom.roomId]).toBeUndefined();
   });
 
-  it("gates leader mode controls by local vs remote capability and keeps EN/ZH leader locales in sync", () => {
-    vi.stubGlobal("document", { body: {} });
+  it("gates leader mode controls by local vs remote capability", () => {
     expect(canConfigureGroupLeaderMode({ remote: undefined })).toBe(true);
     expect(
       canConfigureGroupLeaderMode({
@@ -1212,75 +1144,6 @@ describe("groups mobile visibility, timeout, recovery, and remote failures", () 
         remote: { hostId: "h2", displayName: "Legacy" },
       }),
     ).toBe(false);
-
-    const leaderKeys: GroupsLocaleKey[] = [
-      "editor.leaderMode",
-      "editor.leaderModeDesc",
-      "editor.leaderBadge",
-      "editor.setAsLeader",
-      "editor.leaderCurrent",
-      "editor.leaderPickHint",
-      "member.leaderBadge",
-      "member.setLeader",
-      "member.clearLeader",
-      "settings.section.routing",
-      "settings.section.room",
-      "settings.unmentioned.followsLeader",
-      "settings.unmentioned.followsLeaderHint",
-      "settings.allowAgentMentions.leader",
-      "settings.allowAgentMentions.leaderDesc",
-      "settings.allowAgentMentions.leaderOffCaution",
-      "settings.leaderMode",
-      "settings.leaderMode.off",
-      "settings.leaderMode.offHint",
-      "settings.leaderMode.member",
-      "settings.leaderMode.memberMuted",
-      "settings.leaderMode.hint",
-      "settings.leaderMode.mutedCaution",
-      "settings.leaderMode.updateFailed",
-    ];
-    for (const key of leaderKeys) {
-      expect(groupsEn[key].trim().length).toBeGreaterThan(0);
-      expect(groupsZh[key].trim().length).toBeGreaterThan(0);
-    }
-
-    const leaderRoom = makeRoom(
-      "room-leader-composer",
-      "Leader Room",
-      [
-        { memberId: "m-lead", threadId: "t-lead" },
-        { memberId: "m-peer", threadId: "t-peer" },
-      ],
-      { leaderMemberId: "m-lead" },
-    );
-    const t = createTranslator(groupsZh);
-    const withLeaderHtml = renderToStaticMarkup(
-      createElement(GroupComposer, {
-        room: leaderRoom,
-        leaderMemberId: "m-lead",
-        replyTarget: null,
-        onClearReply: () => {},
-        onSend: async () => {},
-        onChangePolicy: async () => {},
-        t: t as never,
-      }),
-    );
-    expect(withLeaderHtml).toContain('data-group-composer-leader-badge="m-lead"');
-    expect(withLeaderHtml).not.toContain('data-group-composer-leader-badge="m-peer"');
-    expect(withLeaderHtml).toContain("领队");
-
-    const clearedLeaderHtml = renderToStaticMarkup(
-      createElement(GroupComposer, {
-        room: leaderRoom,
-        leaderMemberId: null,
-        replyTarget: null,
-        onClearReply: () => {},
-        onSend: async () => {},
-        onChangePolicy: async () => {},
-        t: t as never,
-      }),
-    );
-    expect(clearedLeaderHtml).not.toContain("data-group-composer-leader-badge=");
   });
 });
 

@@ -14,6 +14,16 @@
 
 ## 一、先建立分层模型
 
+### Windows 直启的 ChatGPT 任务栏图标偏小或显示白纸
+
+在 Windows 上，CodexHost 通过 `WindowsDirect` 或 `DirectExecutable` 启动官方客户端前，会自动同步当前用户开始菜单中的 `ChatGPT (codexhost)`。
+安装版优先使用同目录的 `codexhost-start.exe`。没有该文件时，npm 版通过本次启动使用的 Node 和 npm 包装脚本转交 `--start-menu`，便携版使用 `codexhost.exe --start-menu`。各入口均沿用启动偏好。
+图标来自本次启动的客户端目录下的 `resources/chatgpt-app-light.ico`。升级后如果内容变化，CodexHost 会刷新本地缓存图标，未变化时不重复写入。
+同步失败不会中断客户端启动。手动创建的同名快捷方式和用户修改过的文件会保留，独立壳和任务栏固定项不变。
+
+Windows 可能在多个使用 `com.openai.codex` 的快捷方式间选择。普通直启的 ChatGPT 也可能使用此入口，且已有固定项可能仍显示旧图标。
+需要确保经过 CodexHost 时，请从原来的 codexhost 入口启动。排障时可用 `codexhost shortcut install --windows-taskbar` 手动修复，
+或用 `codexhost shortcut remove --windows-taskbar` 暂时移除。下次启动官方客户端时会再次同步。
 ### 打开 External Thread 后侧栏行消失，但详情仍在
 
 先区分存储记录、Desktop 目录条目和行组件订阅。记录未归档、目录仍含 Thread，
@@ -135,7 +145,13 @@ codexhost launcher: Codex Desktop did not start the codexhost Host chain before 
 
 对应 issue：#637、#566、#532、#361。
 
-**显式直接启动。** 已注册的 Store 安装默认使用 AppX 激活，不会自动回退。如果 AppX 启动提前退出（如 #637），或未收到托管环境（如 #361），先完整退出 Codex Desktop（包括托盘实例）和托管 Launcher，再在 Windows 终端运行：
+**Store 启动与检查更新。** 默认通过 AppX 激活已注册的客户端，保留 Windows 包身份。Owl 版在确认桌面根进程后立即解除临时包调试设置，避免阻塞启动。旧版 Electron 保留设置到 Host 就绪，以便冷启动期间重新拉起的进程继承托管环境。
+
+如果 Owl 的 AppX 激活被系统拒绝，或桌面提前退出、未启动托管 Host，Launcher 会尝试一次直启。旧版 Electron 在 Host 启动失败时先重试一次 AppX，再尝试直启。已有实例冲突和进程归属检查失败不会触发直启。
+
+直启的进程可能缺少 Windows 包身份。若“检查更新”提示 `missing packaged Windows update configuration`，同时启动日志中的 `[windows-updater]` 报告“该进程没有程序包标识符”，请查看 Launcher 启动记录，确认是否回退到了 `WindowsDirect`。结束当前任务后，可从系统开始菜单打开官方客户端检查更新，或使用 Microsoft Store 的“下载”页。
+
+**显式直接启动。** 如需单独排查 AppX 提前退出（如 #637）或未收到托管环境（如 #361），先完整退出 Codex Desktop（包括托盘实例）和托管 Launcher，再在 Windows 终端运行：
 
 ```powershell
 codexhost launch --windows-direct

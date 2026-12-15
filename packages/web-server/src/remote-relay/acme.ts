@@ -74,6 +74,8 @@ export function certificateKey(
   return readFileSync(file);
 }
 
+export const ACME_REQUEST_TIMEOUT_MS = 30_000;
+
 let sequence = 0;
 export class AcmeRound {
   readonly id = ++sequence;
@@ -88,6 +90,7 @@ export class AcmeRound {
   constructor(
     private readonly tls: RelayTls,
     relay?: CertificateRelay,
+    readonly requestTimeoutMs?: number,
   ) {
     if (relay) this.transport = new CertificateTransport(relay, this.controller.signal);
   }
@@ -133,7 +136,7 @@ function loadAcme(): Promise<typeof AcmeClient> {
           acmeSettings: { retryMaxAttempts: number };
         }
       ).acmeSettings.retryMaxAttempts = 0;
-      acme.axios.defaults.timeout = 30_000;
+      acme.axios.defaults.timeout = ACME_REQUEST_TIMEOUT_MS;
       // Allow slower IPv4 connections to finish before falling back to a possibly unavailable IPv6 route.
       acme.axios.defaults.httpsAgent = new Agent({
         keepAlive: true,
@@ -145,6 +148,7 @@ function loadAcme(): Promise<typeof AcmeClient> {
           round.assertActive();
           requests.set(config, round);
           config.signal = round.controller.signal;
+          if (round.requestTimeoutMs !== undefined) config.timeout = round.requestTimeoutMs;
           if (round.transport) {
             config.httpsAgent = round.transport;
             config.proxy = false;

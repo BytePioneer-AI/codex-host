@@ -23,7 +23,7 @@
 | A4 | 创建 Session | 必做 | P0 | 支持 | src/claude-code-adapter.ts、pending-session.ts | test/claude-code-adapter.test.ts | 原生延迟建 Session |
 | A5 | 执行 Turn | 必做 | P0 | 支持 | src/claude-code-adapter.ts、sdk-transport.ts、turn-input.ts | 既有 Haiku 实机；test/claude-code-adapter.test.ts、turn-input.test.ts | Desktop 图片附件随文字以原生 image 块发送（开始 Turn 与 steer）；仅 ≤20 MiB 的 PNG/JPEG/GIF/WebP 发 image 块，steer 另限 base64 ≤5 MB 且宽高 ≤2000 px；其他格式、超限或读不到的文件只保留路径文字 |
 | A6 | 取消 | 必做 | P0 | 受限 | src/claude-code-adapter.ts、process-fence.ts | test/claude-code-adapter.test.ts | 有原生确认及超时升级，版本相关路径未全部实测 |
-| A7 | 只读快照 | 必做 | P0 | 受限 | src/claude-history.ts、claude-transcript.ts、claude-queued-command.ts | test/claude-queued-history.test.ts、claude-history.test.ts、claude-transcript.test.ts；默认 Adapter 回放三份 2.1.319 原生样本 | queued_command 恢复见历史文档；带图片的 prompt 取其 text 块；无 Result 时 outcome 为 unknown |
+| A7 | 只读快照 | 必做 | P0 | 受限 | src/claude-history.ts、claude-transcript.ts、claude-queued-command.ts | test/claude-queued-history.test.ts、claude-history.test.ts、claude-transcript.test.ts；默认 Adapter 回放三份 2.1.319 原生样本 | queued_command 恢复见历史文档；带图片的 prompt 取其 text 块；末条根级 assistant 带终态 stop_reason（end_turn / stop_sequence）且其后无未处理插话或工具结果时 outcome 为 succeeded，其余缺终止证据时为 unknown |
 | A8 | 持久身份 + resume | 必做 | P0 | 支持 | src/claude-code-adapter.ts、pending-session.ts | test/claude-code-adapter.test.ts | Turn 使用原生 root UUID，非每次读取重建身份 |
 | A9 | 错误与并发 | 必做 | P0 | 支持 | src/claude-code-adapter.ts | test/claude-code-adapter.test.ts | sessionBusy / invalidState / protocolError |
 | A10 | 关闭 | 必做 | P0 | 支持 | src/sdk-transport.ts、claude-code-adapter.ts | test/sdk-transport.test.ts、claude-code-adapter.test.ts | 本次不改进程生命周期 |
@@ -62,7 +62,7 @@
 - 本清单记录现有实现与本次历史修复范围，不是所有原生版本、平台、Desktop、委派和发行加载的完整认证。
 - A5：图片输入只读取 Desktop 附件清单中的本地路径；未在真实 Desktop 附图流程与真实模型上验收。按 Agent SDK 0.3.273 内置 CLI 代码，原生只缩放作为 Turn 开始的输入中的 image 块，插入运行中 Turn 的 queued_command 图片原样发送，故 steer 在本地限尺寸；其他版本未逐一核对。带图片的 steer 历史按 CLI 2.1.323 源码中 queued_command prompt 可为内容块数组的形态解析，无原生样本。
 - A6、B4：取消、无头权限依赖原生能力和确认；不承诺所有 CLI 版本一致。
-- A7：只恢复有明确人类来源的 prompt queued_command；不推断其他附件。原生结果证据不完整时保持 unknown。公共历史 Item 不携带本地 Web requestId 或每条输入的发送时间。
+- A7：只恢复有明确人类来源的 prompt queued_command；不推断其他附件。末条根级 assistant 带终态 stop_reason（end_turn / stop_sequence）且位于最新插话与根级工具结果之后时判 succeeded，其余缺终止证据时保持 unknown。公共历史 Item 不携带本地 Web requestId 或每条输入的发送时间。
 - B5、B7：只接受原生可精确保留且验证通过的前缀，不把附件 UUID 用作 checkpoint；原生 Fork 未保留内容时拒绝派生结果。
 - B8 任务工具：SDK 启动默认设 `CLAUDE_CODE_ENABLE_TODO_TOOLS=1`（用户已设值时不覆盖；不设 `CLAUDE_CODE_ENABLE_TASKS`，它会让这些工具再次消失），非交互模式因此提供 TaskCreate / TaskGet / TaskList / TaskUpdate。根级调用经 task-tracker 累积为 `Todo` 计划，实时与历史回放用同一套规则：TaskCreate / TaskUpdate 改写，TaskList / TaskGet 只读并以原生结果为准；Subagent 内调用不进入根计划。每次读取历史（含 resume 打开）都用回放结果替换实时 tracker，之后只带状态的 TaskUpdate 直接作用于已有任务。Codex 历史没有待办 Item（`plan` Item 是计划模式正文），Desktop 只从 `turn/plan/updated` 建立计划；Host 在 external thread/resume 与带 Turn 的 thread/read 响应后，对最后一个含计划的历史 Turn 重发一次该通知。Desktop 实际显示未实测。
 - B12、C8：后台续态与额度依原生帧/接口，不将未知状态猜成支持或成功。

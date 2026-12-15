@@ -64,6 +64,65 @@ export const usageMeasurementsSchema = z
   .strict();
 export type UsageMeasurementsSnapshot = z.infer<typeof usageMeasurementsSchema>;
 
+/** Persisted read-only usage summary for cold inspection and reconnect continuity. */
+export const persistedThreadUsageValuesSchema = z
+  .object({
+    inputTokens: nonNegativeSafeIntegerSchema.optional(),
+    cachedInputTokens: nonNegativeSafeIntegerSchema.optional(),
+    cacheWriteInputTokens: nonNegativeSafeIntegerSchema.optional(),
+    outputTokens: nonNegativeSafeIntegerSchema.optional(),
+    reasoningOutputTokens: nonNegativeSafeIntegerSchema.optional(),
+    totalTokens: nonNegativeSafeIntegerSchema.optional(),
+    totalCostUsd: finiteNonNegativeNumberSchema.optional(),
+    totalCredits: finiteNonNegativeNumberSchema.optional(),
+    contextUsagePercent: finiteNonNegativeNumberSchema.optional(),
+    cacheHitRatePercent: cacheHitRatePercentSchema.optional(),
+    contextWindowTokens: nonNegativeSafeIntegerSchema.optional(),
+    contextUsedTokens: nonNegativeSafeIntegerSchema.optional(),
+    sessionCacheHitRatePercent: cacheHitRatePercentSchema.optional(),
+    costSource: z.enum(["publicPrice", "native"]).optional(),
+    unpricedModels: z.array(z.string().min(1)).min(1).optional(),
+  })
+  .superRefine((usage, context) => {
+    if (Object.keys(usage).length === 0) {
+      context.addIssue({
+        code: "custom",
+        message: "Persisted Thread Usage must contain a reliable field",
+      });
+    }
+    const hasContextUsed = usage.contextUsedTokens !== undefined;
+    const hasContextWindow = usage.contextWindowTokens !== undefined;
+    if (hasContextUsed !== hasContextWindow) {
+      context.addIssue({
+        code: "custom",
+        message: "Persisted Thread Usage context fields must be provided together",
+        path: [hasContextUsed ? "contextWindowTokens" : "contextUsedTokens"],
+      });
+    }
+    if (usage.contextWindowTokens === 0) {
+      context.addIssue({
+        code: "custom",
+        message: "Persisted Thread Usage contextWindowTokens must be greater than zero",
+        path: ["contextWindowTokens"],
+      });
+    }
+    if (usage.costSource !== undefined && usage.totalCostUsd === undefined) {
+      context.addIssue({
+        code: "custom",
+        message: "Persisted Thread Usage costSource must be provided with totalCostUsd",
+        path: ["costSource"],
+      });
+    }
+    if (usage.unpricedModels !== undefined && usage.costSource !== "publicPrice") {
+      context.addIssue({
+        code: "custom",
+        message: "Persisted Thread Usage unpricedModels must be provided with a publicPrice cost",
+        path: ["unpricedModels"],
+      });
+    }
+  });
+export type PersistedThreadUsageValues = z.infer<typeof persistedThreadUsageValuesSchema>;
+
 const indicatorTextSchema = (maximum: number) =>
   harnessLocalizedTextSchema.refine((entries) =>
     Object.values(entries).every((text) => text.length <= maximum),
@@ -217,7 +276,27 @@ export const accountResetCreditsSchema = z
   })
   .strict();
 
-export const accountCreditsSnapshotSchema = z
+/** Coexisting point/credit balance (e.g. Codex Credits) that can appear alongside percentage windows. */
+export const accountCreditBalanceObjectSchema = z
+  .object({
+    /** Positive numeric balance; `null` indicates a shared workspace credit pool without a fixed number. */
+    balance: z.number().finite().positive().nullable().optional(),
+    unlimited: z.boolean().optional(),
+  })
+  .strict();
+
+export const accountCreditBalanceSchema = accountCreditBalanceObjectSchema.refine(
+  (value) =>
+    value.unlimited === true ||
+    value.balance === null ||
+    (typeof value.balance === "number" && value.balance > 0),
+  {
+    message:
+      "Account credit balance must specify unlimited, shared pool (null), or a positive balance",
+  },
+);
+
+export const accountCreditsSnapshotObjectSchema = z
   .object({
     used: z.number().finite().nonnegative().optional(),
     // Zero is a real empty cap, not an absent field.
@@ -227,15 +306,24 @@ export const accountCreditsSnapshotSchema = z
     label: z.string().min(1).optional(),
     scope: accountCreditsScopeSchema.optional(),
     localizations: harnessLocalizationsSchema.optional(),
-    usedPercent: usagePercentSchema,
+    usedPercent: usagePercentSchema.optional(),
     resetsAt: z.string().min(1).optional(),
     periodType: accountCreditsPeriodSchema,
     productUsage: z.array(accountCreditsProductUsageSchema).min(1).optional(),
     resetCredits: accountResetCreditsSchema.optional(),
+    creditBalance: accountCreditBalanceSchema.optional(),
   })
   .strict();
 
+export const accountCreditsSnapshotSchema = accountCreditsSnapshotObjectSchema.refine(
+  (value) => value.usedPercent !== undefined || value.creditBalance !== undefined,
+  {
+    message: "Account credits snapshot must include either usedPercent or creditBalance",
+  },
+);
+
 export type AccountResetCredits = z.infer<typeof accountResetCreditsSchema>;
+export type AccountCreditBalance = z.infer<typeof accountCreditBalanceSchema>;
 export type AccountCreditsSnapshot = z.infer<typeof accountCreditsSnapshotSchema>;
 
 /** Remaining prepaid funds, distinct from a percentage-based quota or allowance. */

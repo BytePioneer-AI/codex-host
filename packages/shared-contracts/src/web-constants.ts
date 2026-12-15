@@ -57,7 +57,16 @@ export const RELATED_THREADS_LIST_METHOD = "codexhost/relatedThreads/list" as co
 export const RELATED_THREADS_READ_METHOD = "codexhost/relatedThreads/read" as const;
 export const RELATED_THREADS_FOLLOW_METHOD = "codexhost/relatedThreads/follow" as const;
 export const RELATED_THREADS_HOST_READ_METHOD = "codexhost/relatedThreads/hostRead" as const;
+export const RELATED_THREADS_SIDE_CHAT_CREATE_METHOD =
+  "codexhost/relatedThreads/sideChat/create" as const;
+export const RELATED_THREADS_SIDE_CHAT_SEND_METHOD =
+  "codexhost/relatedThreads/sideChat/send" as const;
+export const RELATED_THREADS_SIDE_CHAT_INTERRUPT_METHOD =
+  "codexhost/relatedThreads/sideChat/interrupt" as const;
 export const RELATED_THREADS_CHANGED_EVENT = "codexhost/related-threads-changed" as const;
+export const WATCH_SETS_LIST_METHOD = "codexhost/watchSets/list" as const;
+export const WATCH_SETS_HOST_LIST_METHOD = "codexhost/watchSets/hostList" as const;
+export const WATCH_SETS_CHANGED_EVENT = "codexhost/watch-sets-changed" as const;
 export const RELATED_THREAD_HIDDEN_ERROR_CODE = "session/related-thread-hidden" as const;
 export const RELATED_THREAD_IMAGE_PATH = "/api/codexhost/related-threads/image" as const;
 export const NATIVE_CODEX_GOAL_MAX_OBJECTIVE_CHARS = 4_000;
@@ -69,6 +78,17 @@ export const LIVE_DELTA_CAPABILITY = "liveDeltaV1";
 
 export const DROPPED_FOLDER_RESOLVE_METHOD = "codexhost/droppedFolders/resolve";
 export const CODEX_INSTALLATION_METHOD = "codexhost/codex/installation";
+export const CODEX_RESET_CREDITS_CONSUME_METHOD = "codexhost/codex/reset-credits/consume";
+export const CODEX_RESET_CREDITS_ERROR_CODES = {
+  AUTH_EXPIRED: -32041,
+  FORBIDDEN: -32042,
+  RATE_LIMITED: -32043,
+  TIMEOUT: -32044,
+  NETWORK: -32045,
+  CONCURRENT: -32046,
+  CREDENTIALS_UNAVAILABLE: -32047,
+  ACCOUNT_MISMATCH: -32048,
+} as const;
 export const HARNESS_INSTALLATION_METHOD = "codexhost/harness/installation";
 export const GITHUB_STAR_ADD_METHOD = "codexhost/githubStar/star";
 export const GITHUB_STAR_PROMPT_GET_METHOD = "codexhost/githubStar/prompt/get";
@@ -77,6 +97,9 @@ export const RELEASE_ANNOUNCEMENT_GET_METHOD = "codexhost/announcement/get";
 export const RELEASE_ANNOUNCEMENT_ACKNOWLEDGE_METHOD = "codexhost/announcement/acknowledge";
 export const VOICE_CONFIG_GET_METHOD = "codexhost/voice/config/get";
 export const VOICE_CONFIG_SET_METHOD = "codexhost/voice/config/set";
+
+export const PROJECTLESS_WORKSPACE_GET_METHOD = "codexhost/projectless-workspace/get";
+export const PROJECTLESS_WORKSPACE_SET_METHOD = "codexhost/projectless-workspace/set";
 
 export const EXTENSION_AUTO_STAR_GET_METHOD = "codexhost/githubStar/extensions/get";
 export const EXTENSION_AUTO_STAR_SET_METHOD = "codexhost/githubStar/extensions/set";

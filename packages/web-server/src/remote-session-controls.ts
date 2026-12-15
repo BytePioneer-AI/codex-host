@@ -281,7 +281,15 @@ export function modelConfiguration(entry: RemoteControlsEntry) {
 export function remoteModelCatalog(entry: RemoteControlsEntry) {
   const configuration = modelConfiguration(entry);
   const inspection = entry.controls?.inspection;
-  if (!inspection || inspection.status !== "ready")
+  const sessionCatalog =
+    configuration.owner === "external" &&
+    configuration.catalog &&
+    configuration.catalog.models.length > 0
+      ? configuration.catalog
+      : undefined;
+  const catalog =
+    sessionCatalog ?? (inspection?.status === "ready" ? inspection.catalog : undefined);
+  if (!catalog)
     throw new RpcError(
       "remote/unsupported",
       "Remote Harness model discovery is unavailable for this Thread.",
@@ -291,9 +299,9 @@ export function remoteModelCatalog(entry: RemoteControlsEntry) {
   const group = groupOf(
     configuration.harnessId,
     remoteHarnessIdentity(entry)?.name ?? configuration.harnessId,
-    inspection as Extract<Inspection, { status: "ready" }>,
+    { catalog },
   );
-  const ref = configuration.effectiveModel ?? inspection.catalog.defaultModel;
+  const ref = configuration.effectiveModel ?? catalog.defaultModel;
   const model = ref ? harnessModelRefKey(ref) : group.models[0]?.id;
   if (!model) throw new RpcError("remote/unsupported", "Remote Harness has no advertised models.");
   return {

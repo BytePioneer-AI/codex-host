@@ -642,6 +642,28 @@
   color: var(--dsw-alias-label-secondary);
 }
 
+.thinkingBadge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 0.5px solid color-mix(in srgb, var(--role-accent, #8e8a84) 24%, rgb(15 23 42 / 10%));
+  background: color-mix(in srgb, var(--role-accent, #8e8a84) 10%, rgb(255 255 255 / 72%));
+  color: var(--dsw-alias-label-secondary);
+  font-size: 10.5px;
+  font-weight: 550;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+:global(body[data-ds-dark-theme]) .thinkingBadge {
+  border-color: color-mix(in srgb, var(--role-accent, #8e8a84) 30%, rgb(255 255 255 / 12%));
+  background: color-mix(in srgb, var(--role-accent, #8e8a84) 16%, rgb(255 255 255 / 6%));
+  color: rgb(206 212 224);
+}
+
 .startAction {
   flex: none;
   display: inline-flex;

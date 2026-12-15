@@ -4,12 +4,12 @@
 
 ## 内容来源
 
-- 公告取自**当前运行版本**对应的 GitHub Release（`v<版本>`），不是最新版。草稿、预发布、不存在的 Release，以及正文里没有主题的 Release，都不弹。开发版本（如 `0.24.0-dev`）没有对应的 Release，同样不弹。
+- 公告取自**当前运行版本**对应的正式 Release（`v<版本>`），不是最新版。Host 通过同步竞速 GitHub 与 CNB 的静态 `release-manifest.json` 获取公告（不调用 `api.github.com`）。草稿、预发布、缺少静态 `release-manifest.json`（含历史无 manifest 版本），以及正文里没有主题的 Release，均返回空且不弹；开发版本（如 `0.24.0-dev`）同样不弹。
 - 正文按 [`codexhost-release`](../../.agents/skills/codexhost-release/references/release-guide.md) 模板写作：以第一条 `---` 为界，前面是中文，后面是英文。每种语言只取第一个 `## ` 标题之前的部分：
   - 第一段是总结；
   - 每个 `### <图标> <标题>` 开始一个主题，标题下面是说明；
   - 以 `— ` 开头的一行是贡献者。
-- 由 Host 读取并解析（`update-manager` 的 `parseReleaseAnnouncementMarkdown`），界面拿到的是 `shared-contracts` 里定义的结构化 `ReleaseAnnouncement`。同一个 Host 进程中，每个版本只成功读取一次。GitHub 请求超时为 15 秒，界面等待 20 秒。
+- 由 Host 读取并解析（`update-manager` 的 `fetchReleaseAnnouncementFromManifests` / `parseReleaseManifestAnnouncement` / `parseReleaseAnnouncementMarkdown`），界面拿到的是 `shared-contracts` 里定义的结构化 `ReleaseAnnouncement`。同一个 Host 进程中，每个版本只成功读取一次。双源清单竞速超时为 15 秒，界面等待 20 秒。
 
 ## 何时弹出
 
@@ -26,7 +26,7 @@
 
 ## 发布后修改公告
 
-在 GitHub 上修改 Release 正文后，还没确认已读的用户在下次启动时会看到新内容，所有人都能通过手动查看读到新内容；已经确认过的用户不会再自动弹出。
+在 Release 对应的静态 `release-manifest.json` 更新后，还没确认已读的用户在下次启动时会看到新内容，所有人都能通过手动查看读到新内容；已经确认过的用户不会再自动弹出。
 
 ## 界面
 

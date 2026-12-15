@@ -118,6 +118,8 @@ Mac、Linux、Windows 一键双向互通，不同机器上的不同 Agent 可直
 
 不同任务交给最擅长的 Agent——把多款 Agent 和自定义角色拉进同一个**多 Agent 群聊**共享记忆并 `@成员` 接力；在任意输入框打 `#` 拆出独立原生子会话并行跑、跑完自动汇总回流；聊到一半还能用 **[跨 Agent 无损交接（Handoff）](../architecture/cross-harness-handoff.md)** 把完整上下文无缝交给另一款 Agent。
 
+群里临时调整任务时，用 `@!成员` 给正在工作的成员插话。消息已经排队时，可以展开等待列表，点选一位成员的「插话」。其他成员照常排队。支持同轮插话的成员会继续原任务，回复仍留在群里。
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="../imgs/readme-feat-groupchat-zh-dark.png" />
@@ -521,14 +523,6 @@ npm run start:app   # 启动独立桌面端
     <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=bytepioneer-ai/codex-host&type=date&legend=top-left" />
   </picture>
 </a>
-
-## 代码签名声明
-
-Windows 代码签名服务由 [SignPath.io](https://signpath.io/) 免费提供，代码签名证书由 [SignPath Foundation](https://signpath.org/) 颁发。
-
-- **角色与审批**：[`BytePioneer-AI/codex-host`](https://github.com/BytePioneer-AI/codex-host) 仓库维护者负责代码提交与审查，SignPath 正式发版签名请求须由项目维护者（`BytePioneer-AI`）人工审批。
-- **签名范围与构建完整性**：仅对公开仓库在 GitHub 托管 Runner 上构建的 Windows 自研可执行文件与 Inno Setup 安装包进行签名，不在开发者本机签名。
-- **隐私政策**：CodexHost 坚持本地优先，不向第三方收集遥测或用户数据，详见 [隐私政策](../PRIVACY.md)。
 
 ## 许可证
 

@@ -33,12 +33,15 @@ import { snapshotSchema, record, type NativeModel, type NativeSnapshot } from ".
 import { nativeError, ZcodeError, failure } from "./errors.js";
 import { sameWorkspaceDirectory } from "./workspace-directory.js";
 import { COMMAND_CATALOG } from "./commands.js";
+import { ZcodeAuthController, type ZcodeAuthDependencies } from "./auth.js";
 
 export interface ZcodeAdapterOptions {
   environment?: NodeJS.ProcessEnv;
   /** ZCode application location; defaults to CODEXHOST_ZCODE_APP or the platform default. */
   app?: string;
   timeoutMs?: number;
+  managedRemoteHost?: boolean;
+  authDependencies?: ZcodeAuthDependencies;
   openLocalPage?: (url: string) => Promise<HarnessLocalPage>;
   createVerifier?: (options: ZcodeVerifierOptions) => ZcodeVerifier;
   createTransport?: (options: TransportOptions) => CliTransport;
@@ -89,8 +92,19 @@ export class ZcodeAdapter implements HarnessAdapter {
   #verifier: ZcodeVerifier | undefined;
   #prewarmed = false;
   readonly usageStatistics: ReturnType<typeof createZcodeUsageStatistics>;
+  readonly auth: ZcodeAuthController;
   constructor(readonly options: ZcodeAdapterOptions = {}) {
-    this.usageStatistics = createZcodeUsageStatistics(options.environment ?? process.env);
+    const environment = options.environment ?? process.env;
+    this.usageStatistics = createZcodeUsageStatistics(environment);
+    this.auth = new ZcodeAuthController({
+      environment,
+      app: options.app,
+      managedRemoteHost: options.managedRemoteHost === true,
+      dependencies: options.authDependencies,
+      onAuthChanged: () => {
+        this.#inspectedModels.clear();
+      },
+    });
   }
   #sharedVerifier = (appVersion: string) =>
     (this.#verifier ??= (this.options.createVerifier ?? createZcodeVerifier)({
@@ -367,6 +381,7 @@ export class ZcodeAdapter implements HarnessAdapter {
   }
   async close() {
     this.#closed = true;
+    this.auth.dispose();
     this.#inspectedModels.clear();
     await Promise.all([...this.#sessions].map((session) => session.close()));
     await Promise.all([...this.#transports].map((transport) => transport.close()));

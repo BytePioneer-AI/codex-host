@@ -8,7 +8,9 @@ import { activeOmpEntries, type OmpSessionHistory } from "./omp-history.js";
 
 const CACHE_MS = 30_000;
 
-type Window = Omit<AccountCreditsSnapshot, "productUsage" | "resetCredits">;
+type Window = Omit<AccountCreditsSnapshot, "productUsage" | "resetCredits" | "usedPercent"> & {
+  usedPercent: number;
+};
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value)

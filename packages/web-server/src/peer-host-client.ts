@@ -36,6 +36,16 @@ export const DEFAULT_MANIFEST_REFRESH_INTERVAL_MS = 300_000;
 export const DEFAULT_MAX_RECONNECT_DELAY_MS = 10_000;
 export const REMOTE_GROUPS_LIST_TIMEOUT_MS = 7_000;
 
+/** Only retry thread creation after a native rejection that confirms the start was never accepted. */
+export function peerRejectedProjectlessStart(error: unknown): boolean {
+  if (!(error instanceof RpcError)) return false;
+  const hostCode = "hostCode" in error.details ? error.details.hostCode : undefined;
+  return (
+    hostCode === -32602 &&
+    /\bcwd\b|projectless|invalid params|working directory/iu.test(error.message)
+  );
+}
+
 export type PeerFetchPath =
   | `/api/${"ch" | "peer"}/v1/${string}`
   | "/api/codexhost/relaySet"
@@ -1422,15 +1432,14 @@ export class PeerHostClient {
             });
           throw error;
         })) as { thread: { id: string } };
-        const owner = (await rpc("codexhost/thread/inspect", { threadId: result.thread.id })) as {
-          owner?: string;
-          harnessId?: string;
-        };
+        const owner = await rpc("codexhost/thread/inspect", { threadId: result.thread.id });
         if ((owner.owner === "codex" ? "codex" : owner.harnessId) !== op.harnessId) {
           await rpc("thread/archive", { threadId: result.thread.id }).catch(() => undefined);
           throw Error("Selected Harness not confirmed");
         }
-        return result;
+        return owner.owner === "external" && owner.nativeAutoTitle === true
+          ? { ...result, nativeAutoTitle: true }
+          : result;
       }
       case "configure":
         return op.modelId

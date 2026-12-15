@@ -103,14 +103,20 @@ export class NativeAccountObserver {
       throw new Error("Invalid native Account response");
     const account = response.result.account;
     let params: JsonObject;
-    if (account === null) params = { authMode: null, planType: null };
-    else {
-      if (!object(account) || account.type !== "chatgpt")
-        throw new Error("Invalid native Account response");
+    if (account === null) {
+      params = { authMode: null, planType: null };
+    } else if (object(account) && account.type === "chatgpt") {
       params = {
         authMode: "chatgpt",
         planType: typeof account.planType === "string" ? account.planType : null,
       };
+    } else if (object(account) && (account.type === "apiKey" || account.type === "apikey")) {
+      params = {
+        authMode: "apikey",
+        planType: null,
+      };
+    } else {
+      throw new Error("Invalid native Account response");
     }
     if (this.#ready() && scope.owner.generation === generation)
       await notify("account/updated", params);

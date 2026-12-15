@@ -61,7 +61,7 @@ describe("macOS Aqua Harness broker", () => {
     await client.close();
   });
 
-  it("forwards availability inspection purpose and rejects unsupported fields", async () => {
+  it("forwards inspection options and rejects unsupported fields", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "cx-broker-inspect-"));
     roots.push(root);
     const descriptorPath = path.join(root, "broker.json");
@@ -77,8 +77,14 @@ describe("macOS Aqua Harness broker", () => {
       const input = { cwd: root, refresh: true, purpose: "availability" as const };
       await expect(client.inspect(input)).resolves.toMatchObject({ status: "ready" });
       expect(inspect).toHaveBeenLastCalledWith(input);
+      for (const credentialAccess of ["allow", "retry"] as const) {
+        const request = { cwd: root, refresh: credentialAccess === "retry", credentialAccess };
+        await expect(client.inspect(request)).resolves.toMatchObject({ status: "ready" });
+        expect(inspect).toHaveBeenLastCalledWith(request);
+      }
       await expect(client.inspect({ cwd: root })).resolves.toMatchObject({ status: "ready" });
       expect(inspect).toHaveBeenLastCalledWith({ cwd: root });
+      inspect.mockClear();
       await expect(
         // @ts-expect-error Invalid wire values must still be rejected at runtime.
         client.inspect({ purpose: "unsupported" }),
@@ -87,7 +93,11 @@ describe("macOS Aqua Harness broker", () => {
         // @ts-expect-error Unknown wire fields must not reach the native Adapter.
         client.inspect({ unknown: true }),
       ).resolves.toMatchObject({ status: "unavailable" });
-      expect(inspect).toHaveBeenCalledTimes(2);
+      await expect(
+        // @ts-expect-error Unsupported credential access must not reach the native Adapter.
+        client.inspect({ credentialAccess: "unsupported" }),
+      ).resolves.toMatchObject({ status: "unavailable" });
+      expect(inspect).not.toHaveBeenCalled();
     } finally {
       await client.close();
       await server.close();
@@ -266,6 +276,78 @@ describe("macOS Aqua Harness broker", () => {
       expect(native.normalizeStoredModelRef).not.toHaveBeenCalled();
       await expect(inspection).resolves.toMatchObject({ status: "unavailable" });
     } finally {
+      release.resolve();
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("does not leak an unhandled rejection when close races an in-flight socket write callback", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "cx-broker-write-close-race-"));
+    roots.push(root);
+    const descriptorPath = path.join(root, "broker.json");
+    const socketPath =
+      process.platform === "win32"
+        ? `\\\\.\\pipe\\cx-broker-${randomUUID()}`
+        : path.join(root, "b.sock");
+    const entered = deferred();
+    const release = deferred();
+    const native = Object.assign(new FakeHarnessAdapter(harnessIdSchema.parse("claude-code")), {
+      normalizeStoredModelRef: vi.fn(async () => undefined),
+    });
+    const inspect = native.inspect.bind(native);
+    vi.spyOn(native, "inspect").mockImplementation(async (input) => {
+      entered.resolve();
+      await release.promise;
+      return inspect(input);
+    });
+    const server = await startHarnessBrokerServer({ descriptorPath, socketPath, adapter: native });
+    const writeCompletion = deferred();
+    // Simulate Windows named-pipe IOCP timing where the server receives the request frame before
+    // the client socket's write completion callback settles.
+    const originalCreateConnection = net.createConnection.bind(net);
+    const createConnectionSpy = vi.spyOn(net, "createConnection").mockImplementation(((
+      ...args: Parameters<typeof net.createConnection>
+    ) => {
+      const socket = originalCreateConnection(...args);
+      const rawWrite = socket.write.bind(socket);
+      let requestWrites = 0;
+      socket.write = ((chunk: unknown, encodingOrCb?: unknown, maybeCb?: unknown) => {
+        const text = typeof chunk === "string" ? chunk : "";
+        const cb =
+          typeof encodingOrCb === "function"
+            ? (encodingOrCb as (err?: Error | null) => void)
+            : typeof maybeCb === "function"
+              ? (maybeCb as (err?: Error | null) => void)
+              : undefined;
+        if (cb && text.includes('"kind":"request"') && requestWrites++ === 0) {
+          return rawWrite(chunk as string, (err) => {
+            void writeCompletion.promise.then(() => cb(err));
+          });
+        }
+        return rawWrite(chunk as string, encodingOrCb as BufferEncoding, maybeCb as () => void);
+      }) as typeof socket.write;
+      return socket;
+    }) as typeof net.createConnection);
+    const client = new BrokeredHarnessAdapter({ descriptorPath, availabilityTimeoutMs: 60_000 });
+    const normalize = () =>
+      client.normalizeStoredModelRef(harnessModelRefSchema.parse({ id: "legacy" }), native.catalog);
+    try {
+      const inspection = client.inspect({ purpose: "availability" });
+      await entered.promise;
+      const queued = Array.from({ length: HARNESS_BROKER_MAX_PENDING_REQUESTS - 1 }, normalize);
+      const results = Promise.allSettled(queued);
+      await expect(normalize()).rejects.toThrow("request limit exceeded");
+      await client.close();
+      // Give Node a turn to report unowned rejections while the write is still pending.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      writeCompletion.resolve();
+      expect((await results).every((result) => result.status === "rejected")).toBe(true);
+      expect(native.normalizeStoredModelRef).not.toHaveBeenCalled();
+      await expect(inspection).resolves.toMatchObject({ status: "unavailable" });
+    } finally {
+      createConnectionSpy.mockRestore();
+      writeCompletion.resolve();
       release.resolve();
       await client.close();
       await server.close();
@@ -1208,7 +1290,11 @@ describe("macOS Aqua Harness broker", () => {
       session.capabilities.steer = false;
       await expect(opened.value.readCapabilities?.()).resolves.toMatchObject({ steer: false });
       session.capabilities.steer = true;
-      await expect(opened.value.readCapabilities?.()).resolves.toMatchObject({ steer: true });
+      session.capabilities.confirmedSteer = "textAndImages";
+      await expect(opened.value.readCapabilities?.()).resolves.toMatchObject({
+        steer: true,
+        confirmedSteer: "textAndImages",
+      });
       const turnId = hostTurnIdSchema.parse("broker-steer-turn");
       await expect(
         opened.value.execute({
@@ -1222,6 +1308,7 @@ describe("macOS Aqua Harness broker", () => {
           type: "turn.steer",
           turnId,
           input: [{ type: "text", text: "now" }],
+          imagePaths: ["/workspace/shot.png"],
         }),
       ).resolves.toEqual({ ok: true, value: { accepted: true } });
       expect(native.sessions[0]?.steers).toEqual([
@@ -1229,6 +1316,7 @@ describe("macOS Aqua Harness broker", () => {
           type: "turn.steer",
           turnId,
           input: [{ type: "text", text: "now" }],
+          imagePaths: ["/workspace/shot.png"],
         },
       ]);
       const execute = session.execute.bind(session);

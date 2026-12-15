@@ -22,6 +22,10 @@ import {
   navigateRelatedLink,
   waitForRelatedParent,
 } from "@deepseek-ai/dsh-client-ui-codexhost/src/client/related-threads/related-threads-deeplink.ts";
+import type {
+  SessionStatus,
+  SessionStatusSnapshot,
+} from "@deepseek-ai/dsh-client-ui-session/client";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { WorkspaceId } from "@deepseek-ai/dsh-workspace/types";
 import { UiWorkspaceService } from "../src/client/navigation.ts";
@@ -100,6 +104,8 @@ function createHarness(options: {
   canStartProjectless?: boolean;
   workspaceItems?: WorkspaceSnapshot["items"];
   initialSessions?: SessionListState["byId"];
+  initialStatuses?: ReadonlyMap<SessionId, SessionStatus>;
+  initialWorkspacesPhase?: WorkspaceSnapshot["phase"];
   initializeDefault?: (
     workspacesStore: ReturnType<typeof createSnapshotStore<WorkspaceSnapshot>>,
   ) => Promise<WorkspaceView>;
@@ -128,7 +134,7 @@ function createHarness(options: {
         updatedAt: "2026-01-01",
       },
     ],
-    phase: "ready",
+    phase: options.initialWorkspacesPhase ?? "ready",
     canStartProjectless: options.canStartProjectless ?? true,
     pinnedSessionIds: [],
     archivedSessionIds: [],
@@ -195,6 +201,10 @@ function createHarness(options: {
 
   const ctx = new Context();
   ctx.provide("remote" as never, { $on: () => () => {} } as never);
+  const statusStore = createSnapshotStore<SessionStatusSnapshot>(
+    new Map(options.initialStatuses ?? []),
+  );
+  ctx.provide("uiSession", { sessionStatus: statusStore } as never);
   const panel = createSnapshotStore<PanelInfo>({ activePanelId: null });
   const actions = { selectPanel: (activePanelId) => panel.set({ activePanelId }) } as PanelActions;
   ctx.provide("layout", new LayoutController(actions, () => true, panel));
@@ -226,6 +236,7 @@ function createHarness(options: {
     storage,
     listStore,
     workspacesStore,
+    statusStore,
     retainedMain,
     createdCalls,
     loadSummaryCalls,
@@ -1054,4 +1065,142 @@ it("does not eagerly retain never-visited running sessions and bounds visited ba
     byteHarness.releaseMain();
     byteHarness.stop();
   }
+});
+
+it("opens a handed-off source session itself and restores it on startup without redirecting", async () => {
+  const source = SessionId("agy-source");
+  const successor = SessionId("codex-successor");
+  const summary = (id: SessionId, handoffTarget?: SessionId) => ({
+    id,
+    displayTitle: id,
+    running: false,
+    blank: false,
+    updatedAt: 1,
+    retainedBy: {},
+    ...(handoffTarget !== undefined
+      ? { projectionValues: { codexhostHandoffTarget: handoffTarget } }
+      : {}),
+  });
+
+  // 1. Direct startup restoration of a saved handed-off source session restores source itself.
+  const h = createHarness({
+    savedSessionId: source,
+    initialSessions: {
+      [source]: summary(source, successor),
+      [successor]: summary(successor),
+    },
+    loadSummary: async () => {},
+  });
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), source);
+
+  // 2. Switching to successor and clicking/opening source opens source itself without redirecting.
+  h.service.openSession(successor);
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), successor);
+
+  h.service.openSession(source);
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), source);
+  assert.deepEqual(
+    h.service.recentVisits.entries.getSnapshot().map((entry) => entry.sessionId),
+    [source, successor],
+  );
+
+  // 3. restoreSelection startup path also restores a handed-off source session itself.
+  const deferredRestore = createHarness({
+    savedSessionId: source,
+    initialWorkspacesPhase: "pending",
+    initialSessions: {
+      [source]: { ...summary(source, successor), blank: true },
+      [successor]: summary(successor),
+    },
+    loadSummary: async () => {},
+  });
+  await flushMicrotasks(2);
+  deferredRestore.listStore.update((draft) => {
+    draft.byId[source] = summary(source, successor);
+  });
+  deferredRestore.workspacesStore.set({
+    ...deferredRestore.workspacesStore.getSnapshot(),
+    phase: "ready",
+  });
+  await flushMicrotasks();
+  assert.equal(deferredRestore.retainedMain.at(-1), source);
+});
+
+it("continues a confirmed handoff in-place in the current tab via continueSession", async () => {
+  const before = SessionId("tab-before");
+  const source = SessionId("handoff-src");
+  const after = SessionId("tab-after");
+  const warmTarget = SessionId("handoff-warm");
+  const coldTarget = SessionId("handoff-cold");
+  const ignoredTarget = SessionId("handoff-ignored");
+  const summary = (id: SessionId) => ({
+    id,
+    displayTitle: id,
+    running: false,
+    blank: false,
+    updatedAt: 1,
+    retainedBy: {},
+  });
+
+  const h = createHarness({
+    savedSessionId: before,
+    initialSessions: {
+      [before]: summary(before),
+      [source]: summary(source),
+      [after]: summary(after),
+      [warmTarget]: summary(warmTarget),
+      [ignoredTarget]: summary(ignoredTarget),
+    },
+    loadSummary: async (id, listStore) => {
+      if (id === coldTarget) {
+        listStore.update((draft) => {
+          draft.byId[coldTarget] = summary(coldTarget);
+          if (!draft.ids.includes(coldTarget)) draft.ids.push(coldTarget);
+        });
+      }
+    },
+  });
+  await flushMicrotasks();
+
+  h.service.openSession(source);
+  h.service.openSession(after);
+  h.service.openSession(source);
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), source);
+  assert.deepEqual(
+    h.service.recentVisits.entries.getSnapshot().map((entry) => entry.sessionId),
+    [before, source, after],
+  );
+
+  // 1. Warm continuation replaces source in-place without disturbing adjacent tabs.
+  await h.service.continueSession(source, warmTarget);
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), warmTarget);
+  assert.deepEqual(
+    h.service.recentVisits.entries.getSnapshot().map((entry) => entry.sessionId),
+    [before, warmTarget, after],
+  );
+
+  // 2. Cold continuation loads target summary and replaces the active tab in-place.
+  await h.service.continueSession(warmTarget, coldTarget);
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), coldTarget);
+  assert.deepEqual(
+    h.service.recentVisits.entries.getSnapshot().map((entry) => entry.sessionId),
+    [before, coldTarget, after],
+  );
+
+  // 3. Continuation is a no-op if the user is no longer viewing sourceId.
+  h.service.openSession(before);
+  await flushMicrotasks();
+  await h.service.continueSession(coldTarget, ignoredTarget);
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), before);
+  assert.deepEqual(
+    h.service.recentVisits.entries.getSnapshot().map((entry) => entry.sessionId),
+    [before, coldTarget, after],
+  );
 });

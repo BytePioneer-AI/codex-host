@@ -99,3 +99,106 @@ it.each(commands)(
     ]);
   },
 );
+
+it("lists external Harness draft commands, disables direct commands until a conversation starts, and refreshes after submit", async () => {
+  const sessionId = "draft:antigravity" as SessionId;
+  const row = {
+    blank: true,
+    running: false,
+    projectionValues: {
+      nativeDiscovery: false,
+      modelSelection: { next: { provider: "antigravity" } },
+      harnessIdentity: { id: "antigravity" },
+      threadReference: { hostId: "local" },
+    },
+  };
+  const draftCatalog = {
+    source: "static" as const,
+    commands: [
+      { id: "antigravity.plan", invocation: "/plan", label: "Plan", argumentMode: "text" },
+      { id: "antigravity.compact", invocation: "/compact", label: "Compact", argumentMode: "text" },
+      { id: "antigravity.status", invocation: "/status", label: "Status", argumentMode: "none" },
+    ],
+  };
+  const requests: Array<{ method: string; args: unknown }> = [];
+  vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+    const { method, payload } = JSON.parse(String(init.body));
+    requests.push({ method, args: payload.args });
+    return Response.json({ result: { ok: true, value: draftCatalog } });
+  });
+  const listListeners = new Set<() => void>();
+  const subscribeList = (listener: () => void) => {
+    listListeners.add(listener);
+    return () => listListeners.delete(listener);
+  };
+  const noopSubscribe = () => () => {};
+  const notify = vi.fn();
+  const composer = { state: { getSnapshot: () => ({ draftRev: 1 }) }, notify };
+  const scope = { get: () => ({ input: { for: () => composer } }) };
+  const sources = new Map<string, InputTriggerSource>();
+  registerHarnessDiscovery({
+    get: () => ({ generation: { getSnapshot: () => ({}), subscribe: noopSubscribe } }),
+    locale: { bind: () => (key: string) => key },
+    sessions: {
+      list: { getSnapshot: () => ({ byId: { [sessionId]: row } }), subscribe: subscribeList },
+      subagentAddress: () => undefined,
+      scope: () => scope,
+    },
+    commandUi: { reservedNames: async () => new Set(["/permission"]) },
+    effect: (start: () => void) => start(),
+    remote: { $on: noopSubscribe },
+    inputTriggers: {
+      registerSource: (source: InputTriggerSource) => sources.set(source.name, source),
+    },
+  } as unknown as Context);
+
+  const source = sources.get(HARNESS_COMMAND_SOURCE)!;
+  const session = { sessionId };
+  const req = {
+    menuEpoch: {},
+    query: "",
+    position: "leading" as const,
+    drilled: false,
+    signal: new AbortController().signal,
+  };
+  const candidates = await source.candidates(session, req);
+  expect(candidates.map((item) => item.name)).toEqual([
+    "/plan",
+    "/compact",
+    "/status",
+    "discovery.static",
+  ]);
+  const plan = candidates.find((item) => item.value === "antigravity.plan")!;
+  const compact = candidates.find((item) => item.value === "antigravity.compact")!;
+  const status = candidates.find((item) => item.value === "antigravity.status")!;
+  expect(plan.disabledReason).toBeUndefined();
+  expect(compact.disabledReason).toBe("discovery.requiresConversation");
+  expect(status.disabledReason).toBe("discovery.requiresConversation");
+
+  const pick = (item: InputTriggerCandidate) =>
+    source.onPick({
+      candidate: item,
+      session,
+      position: "leading",
+      via: "menu",
+      action: "pick",
+      span: { start: 0, end: 0, draftRev: 1 },
+    });
+
+  expect(pick(compact)).toBe("handled");
+  expect(pick(status)).toBe("handled");
+  expect(pick(plan)).toMatchObject({ insert: { label: "/plan" } });
+  expect(requests).toEqual([
+    { method: "codexhost/threadCommands", args: { request: { sessionId } } },
+  ]);
+
+  // Transitioning from draft to submitted Thread invalidates cached draft state.
+  row.blank = false;
+  row.projectionValues.nativeDiscovery = true;
+  for (const listener of listListeners) listener();
+  const submittedCandidates = await source.candidates(session, req);
+  expect(
+    submittedCandidates.find((item) => item.value === "antigravity.compact")?.disabledReason,
+  ).toBeUndefined();
+  expect(requests).toHaveLength(2);
+});

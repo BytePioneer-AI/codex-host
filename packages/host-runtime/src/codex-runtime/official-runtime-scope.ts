@@ -25,6 +25,7 @@ export function wasOfficialStatusProbeHistorySkipped(): boolean {
 }
 
 import type { OfficialAppServerConnection } from "../official-app-server-connection.js";
+import { officialStartupReason } from "../official-process-lifecycle.js";
 import { NativeAsyncQuestions } from "../native-async-questions.js";
 import type { CodexRuntimeOutput } from "./codex-runtime.js";
 import {
@@ -43,12 +44,20 @@ export interface OfficialRuntimeRecoveryOptions {
   stableMs?: number;
 }
 
+/** Scoped stop/start handles usable inside `OfficialRuntimeScope.withMaintenance`. */
+export interface OfficialRuntimeMaintenanceControl {
+  start(): Promise<void>;
+  stop(): Promise<void>;
+}
+
 const DEFAULT_RECOVERY_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 30_000] as const;
 const DEFAULT_RECOVERY_STABLE_MS = 60_000;
 
 /** Process ownership shared by all AppServerHost clients in one Host deployment. */
 export class OfficialRuntimeScope {
   readonly asyncQuestions = new NativeAsyncQuestions();
+  /** Per-account in-flight reset-credit redemptions shared by all Host instances on this Scope. */
+  readonly resetCreditConsumesInFlight = new Set<string>();
   readonly owner: OfficialRuntimeOwner;
   readonly gate: OfficialWorkGate;
   readonly permanentHome: string;
@@ -57,11 +66,14 @@ export class OfficialRuntimeScope {
   readonly #shouldReplaceIdleBackend: (() => boolean) | undefined;
   #starting: Promise<void> | undefined;
   #stopping: Promise<void> | undefined;
+  #maintenance: Promise<void> | undefined;
   #started = false;
   #closed = false;
   #readyAt = 0;
   #recoveryAttempt = 0;
   #recoveryTimer: ReturnType<typeof setTimeout> | undefined;
+  #lastRecoveryLogKey: string | undefined;
+  #sameRecoveryLogCount = 0;
 
   constructor(
     input: Omit<OfficialRuntimeOwnerOptions, "gate"> & {
@@ -100,7 +112,13 @@ export class OfficialRuntimeScope {
 
   start(): Promise<void> {
     if (this.#closed) return Promise.reject(new Error("Official Codex is unavailable"));
-    if (this.#stopping) return this.#stopping.then(() => this.start());
+    if (this.#maintenance) return this.#maintenance.then(() => this.start());
+    return this.#startCore();
+  }
+
+  #startCore(): Promise<void> {
+    if (this.#closed) return Promise.reject(new Error("Official Codex is unavailable"));
+    if (this.#stopping) return this.#stopping.then(() => this.#startCore());
     if (this.#starting) return this.#starting;
     if (this.#started && (!this.#recovery || this.owner.running)) return Promise.resolve();
     if (!this.#started && this.owner.running) {
@@ -116,6 +134,8 @@ export class OfficialRuntimeScope {
       if (this.#closed) throw new OfficialAdmissionError("unavailable");
       this.#started = true;
       this.#readyAt = Date.now();
+      this.#lastRecoveryLogKey = undefined;
+      this.#sameRecoveryLogCount = 0;
       this.gate.initialized();
     })();
     this.#starting = starting;
@@ -125,16 +145,20 @@ export class OfficialRuntimeScope {
         // The generation may already have failed while this start was settling.
         if (this.gate.phase === "unavailable") this.#scheduleRecovery();
       },
-      () => {
+      (error: unknown) => {
         if (this.#starting === starting) this.#starting = undefined;
-        this.#scheduleRecovery();
+        this.#scheduleRecovery(error);
       },
     );
     return starting;
   }
 
   refreshBeforeRequest(): Promise<void> | undefined {
-    if (!this.#shouldReplaceIdleBackend || this.#closed) return;
+    if (this.#closed) return;
+    if (this.#maintenance) {
+      return this.#maintenance.then(() => this.refreshBeforeRequest());
+    }
+    if (!this.#shouldReplaceIdleBackend) return;
     let transition = this.#starting ?? this.#stopping;
     if (
       !transition &&
@@ -151,8 +175,45 @@ export class OfficialRuntimeScope {
     return this.owner.attach(output, onBackendStopped);
   }
 
+  /**
+   * Run an exclusive runtime maintenance sequence (such as swapping live credentials around a
+   * stop/start cycle). Concurrent external `start()`, `stop()`, and `refreshBeforeRequest()`
+   * callers wait for this barrier to release, while `control` drives maintenance's own steps.
+   */
+  async withMaintenance<T>(
+    operation: (control: OfficialRuntimeMaintenanceControl) => Promise<T>,
+  ): Promise<T> {
+    const previous = this.#maintenance;
+    const release = Promise.withResolvers<void>();
+    const current = release.promise;
+    this.#maintenance = current;
+    try {
+      if (previous) await previous;
+      let active = true;
+      const control: OfficialRuntimeMaintenanceControl = {
+        start: () => (active ? this.#startCore() : this.start()),
+        stop: () => (active ? this.#stopCore() : this.stop()),
+      };
+      try {
+        return await operation(control);
+      } finally {
+        active = false;
+      }
+    } finally {
+      if (this.#maintenance === current) {
+        this.#maintenance = undefined;
+      }
+      release.resolve();
+    }
+  }
+
   /** Retire an idle generation without closing its clients or scheduling recovery. */
   stop(): Promise<void> {
+    if (this.#maintenance) return this.#maintenance.then(() => this.stop());
+    return this.#stopCore();
+  }
+
+  #stopCore(): Promise<void> {
     if (this.#stopping) return this.#stopping;
     const stopping = (async () => {
       if (this.#starting) await this.#starting.catch(() => undefined);
@@ -196,14 +257,40 @@ export class OfficialRuntimeScope {
     this.#scheduleRecovery();
   }
 
-  #scheduleRecovery(): void {
+  #scheduleRecovery(error?: unknown): void {
     if (!this.#recovery || this.#closed || this.#recoveryTimer || this.#starting) return;
+    const cause = error instanceof OfficialAdmissionError ? error.cause : error;
+    const startupReason = error === undefined ? undefined : officialStartupReason(cause);
+    if (startupReason === "no compatible Codex executable found") {
+      if (this.#lastRecoveryLogKey !== startupReason) {
+        this.#lastRecoveryLogKey = startupReason;
+        this.#sameRecoveryLogCount = 1;
+        this.#diagnosticOutput.write(
+          `codexhost: official Codex is unavailable (${startupReason}); automatic restart skipped\n`,
+        );
+      }
+      return;
+    }
     const { delaysMs } = this.#recovery;
     const delay = delaysMs[Math.min(this.#recoveryAttempt, delaysMs.length - 1)] ?? 0;
     this.#recoveryAttempt++;
-    this.#diagnosticOutput.write(
-      `codexhost: official Codex is unavailable; restarting in ${String(delay)}ms\n`,
-    );
+    const logKey = `${startupReason ?? ""}@${String(delay)}`;
+    if (this.#lastRecoveryLogKey === logKey) {
+      this.#sameRecoveryLogCount += 1;
+    } else {
+      this.#lastRecoveryLogKey = logKey;
+      this.#sameRecoveryLogCount = 1;
+    }
+    if (this.#sameRecoveryLogCount <= 2) {
+      const reason = startupReason === undefined ? "" : ` (${startupReason})`;
+      const suppressed =
+        this.#sameRecoveryLogCount === 2 && this.#recoveryAttempt >= delaysMs.length
+          ? " (suppressing further identical retries)"
+          : "";
+      this.#diagnosticOutput.write(
+        `codexhost: official Codex is unavailable${reason}; restarting in ${String(delay)}ms${suppressed}\n`,
+      );
+    }
     const timer = setTimeout(() => {
       this.#recoveryTimer = undefined;
       // Failure schedules the next attempt through start().

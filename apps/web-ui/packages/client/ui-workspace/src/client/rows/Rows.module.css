@@ -436,6 +436,12 @@
   -webkit-touch-callout: none;
 }
 
+.sessionRow[data-thread-sortable="true"][data-thread-pinned="true"] {
+  touch-action: pan-y;
+  -webkit-touch-callout: none;
+}
+
+.sessionRow[data-touch-dragging],
 .projectRow[data-touch-dragging] {
   --dsh-row-surface: color-mix(
     in srgb,
@@ -777,11 +783,6 @@
   gap: 6px;
 }
 
-.timeStatus[data-session-status="ongoing"] [data-state="ongoing"],
-.projectActivity[data-project-activity="ongoing"] [data-state="ongoing"] {
-  animation: status-breathe 2.4s ease-in-out infinite;
-}
-
 .timeStatus[data-session-status="warning"] [data-state="warning"],
 .projectActivity[data-project-activity="warning"] [data-state="warning"] {
   animation: status-breathe 2.4s ease-in-out infinite;
@@ -841,10 +842,15 @@
    over the sidebar fill). Archived search rows drop their meta line to the
    same step so both lines read as one unit. */
 .sessionRow.archived .title,
+.sessionRow.disabledMember .title,
 .searchResultRow.archived .searchResultTitle,
 .searchResultRow.archived .searchResultWorkspace,
 .searchResultRow.archived .searchResultSnippet {
   color: var(--dsw-alias-label-caption);
+}
+
+.sessionRow.disabledMember {
+  cursor: default;
 }
 
 /* Honest in-flight section-move feedback: keeps the row at its authoritative
@@ -902,7 +908,8 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .sessionRow:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) :is(.time, .hostBadge) {
+  .sessionRow:not(.disabledMember):is(:hover, :focus-visible, :has(:focus-visible), .menuOpen)
+    :is(.time, .hostBadge) {
     opacity: 0;
     pointer-events: none;
   }
@@ -1300,8 +1307,6 @@
     transition: none;
   }
 
-  .timeStatus[data-session-status="ongoing"] [data-state="ongoing"],
-  .projectActivity[data-project-activity="ongoing"] [data-state="ongoing"],
   .timeStatus[data-session-status="warning"] [data-state="warning"],
   .projectActivity[data-project-activity="warning"] [data-state="warning"],
   .timeStatus [data-state="done"],

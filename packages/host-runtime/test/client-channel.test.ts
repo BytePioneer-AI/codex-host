@@ -18,6 +18,8 @@ import {
   LIVE_DELTA_CAPABILITY,
   REASONING_TRANSCRIPT_COMMAND,
   RELATED_THREADS_CHANGED_CAPABILITY,
+  WATCH_SETS_CHANGED_CAPABILITY,
+  WATCH_SETS_HOST_LIST_METHOD,
   THREAD_STEER_STRICT_TARGET_PARAM,
   clientChannelEventSchema,
   harnessIdSchema,
@@ -62,7 +64,11 @@ const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
 });
-async function setup(options: Parameters<typeof createFixture>[0] = {}, owner?: "service") {
+async function setup(
+  options: Parameters<typeof createFixture>[0] = {},
+  owner?: "service",
+  watchSets?: DelegationControlRegistry,
+) {
   const fixture = createFixture(options);
   cleanup.push(() => stopFixture(fixture));
   await fixture.ready;
@@ -73,6 +79,7 @@ async function setup(options: Parameters<typeof createFixture>[0] = {}, owner?: 
     environment: {},
     directory,
     ...(owner ? { owner } : {}),
+    ...(watchSets ? { watchSets } : {}),
   });
   cleanup.push(() => server.close());
   const a = new HostClientChannel(directory, server.descriptor),
@@ -119,18 +126,24 @@ describe("public authenticated owner channel", () => {
     ).resolves.toEqual({ threads: [{ threadId: "native-test", owner: "codex" }] });
   });
 
-  it("rejects non-Codex draft command inspection before reading the Adapter catalog", async () => {
+  it("reads an external Adapter's draft command catalog without inspecting or starting a Session", async () => {
     const { fixture, a } = await setup();
-    const readCatalog = vi.fn(() => ({ commands: [] }));
-    Object.defineProperty(fixture.adapter, "commandCatalog", { get: readCatalog });
+    const inspect = vi.spyOn(fixture.adapter, "inspect");
+    const catalog = {
+      commands: [
+        { id: "pi.plan", invocation: "/plan", label: "Plan", argumentMode: "text" as const },
+      ],
+    };
+    Object.assign(fixture.adapter, { commandCatalog: catalog, liveCommandCatalog: true });
 
     await expect(
       a.request("codexhost/harness/commands/inspect", { harnessId: "pi", cwd: "/synthetic" }),
-    ).rejects.toMatchObject({
-      code: -32602,
-      message: 'Client draft command inspection requires harnessId "codex"',
-    });
-    expect(readCatalog).not.toHaveBeenCalled();
+    ).resolves.toEqual({ ...catalog, source: "static" });
+    expect(inspect).not.toHaveBeenCalled();
+    expect(fixture.adapter.sessions).toHaveLength(0);
+    await expect(
+      a.request("codexhost/harness/commands/inspect", { harnessId: "pi", extra: true }),
+    ).rejects.toMatchObject({ code: -32602 });
   });
 
   it("broadcasts completed explicit inspection refreshes, including normalized failures", async () => {
@@ -1455,8 +1468,47 @@ describe("public authenticated owner channel", () => {
     expect((await capable.next()).value).toEqual(changed);
   });
 
-  it("delivers related-threads-changed only to clients that advertise relatedThreadsChangedV1", async () => {
-    const { fixture, server } = await setup();
+  it("gates related thread and registry watch set events without breaking legacy cursors", async () => {
+    const registry = new DelegationControlRegistry({
+      watchSetStore: {
+        adopt: async () => [
+          {
+            watchSetId: "batch",
+            notifyThreadId: "parent-1",
+            revision: 3,
+            deadline: Date.now(),
+            members: [
+              { threadId: "child-1", label: "private", state: "failed", lastObservedAt: null },
+            ],
+            deliveryState: "undeliverable",
+            reason: "memberFailed",
+            deliveryDeadline: Date.now(),
+          },
+        ],
+        save: async () => {},
+        remove: async () => {},
+      },
+    });
+    cleanup.push(() => registry.close());
+    const { fixture, server, a, events } = await setup({}, "service", registry);
+    for (const params of [
+      { threadId: "client:owner" },
+      { threadId: "peer:owner" },
+      { threadId: "parent-1", watchSetId: "batch" },
+    ])
+      await expect(a.request(WATCH_SETS_HOST_LIST_METHOD, params)).rejects.toMatchObject({
+        code: -32602,
+      });
+    await expect(
+      a.request(WATCH_SETS_HOST_LIST_METHOD, { threadId: "parent-1" }),
+    ).resolves.toMatchObject({
+      threadId: "parent-1",
+      watchSets: [{ watchSetId: "batch" }],
+    });
+    await expect(a.request(WATCH_SETS_HOST_LIST_METHOD, { threadId: "child-1" })).resolves.toEqual({
+      threadId: "child-1",
+      watchSets: [],
+    });
     const hub = fixture.host.clientEvents;
     const controller = new AbortController();
     cleanup.push(() => controller.abort());
@@ -1483,7 +1535,10 @@ describe("public authenticated owner channel", () => {
     }
 
     const legacy = streamEvents([]);
-    const capable = streamEvents([RELATED_THREADS_CHANGED_CAPABILITY]);
+    const capable = streamEvents([
+      RELATED_THREADS_CHANGED_CAPABILITY,
+      WATCH_SETS_CHANGED_CAPABILITY,
+    ]);
     assert.equal((await legacy.next()).value?.type, "hello");
     assert.equal((await capable.next()).value?.type, "hello");
 
@@ -1496,6 +1551,8 @@ describe("public authenticated owner channel", () => {
       kind: "subagent",
       childId: "child-1",
     };
+    await registry.unwatchAll({ notifyThreadId: "parent-1", watchSetId: "batch" });
+    const watchEvent = { type: "watch-sets-changed", threadId: "parent-1", cursor: hub.cursor };
     hub.changed("a", "thread/name/updated");
     const changed = {
       type: "changed",
@@ -1506,9 +1563,16 @@ describe("public authenticated owner channel", () => {
     const folded = { type: "projects-changed", cursor: relatedCursor };
 
     expect((await legacy.next()).value).toEqual(folded);
+    expect((await legacy.next()).value).toEqual({
+      type: "projects-changed",
+      cursor: watchEvent.cursor,
+    });
     expect((await legacy.next()).value).toEqual(changed);
     expect((await capable.next()).value).toEqual(relatedEvent);
+    expect((await capable.next()).value).toEqual(watchEvent);
     expect((await capable.next()).value).toEqual(changed);
+    await vi.waitFor(() => expect(events.slice(-2)).toEqual([watchEvent, changed]));
+    expect(fixture.adapter.sessions).toHaveLength(0);
   });
 
   it("rediscovers a restarted owner and emits a new epoch/reset without replaying writes", async () => {
@@ -2072,5 +2136,57 @@ describe("bounded invalidation recovery", () => {
       await server.close();
       rmSync(directory, { recursive: true, force: true });
     }
+  });
+
+  it("allows thread/inject_items over real HostClientChannel for external Threads and rejects invalid params", async () => {
+    const { a, fixture } = await setup({}, "service");
+    const threadId = await startPiThread(fixture);
+    const injected = await a.request("thread/inject_items", {
+      threadId,
+      items: [
+        {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: "<side_chat_context>note</side_chat_context>" }],
+        },
+      ],
+    });
+    expect(injected).toEqual({});
+
+    const turnStarted = await a.request<{ turn: { id: string } }>("turn/start", {
+      threadId,
+      clientUserMessageId: "inject-items-turn-1",
+      input: [{ type: "text", text: "Hello", text_elements: [] }],
+    });
+    expect(turnStarted.turn.id).toBeTruthy();
+    const session = current(fixture);
+    session.succeedTurn();
+    const snapshot = await session.readSnapshot();
+    expect(snapshot.ok).toBe(true);
+    if (snapshot.ok) {
+      expect(snapshot.value.turns[0]?.input[0]?.text).toBe(
+        "<side_chat_context>note</side_chat_context>\n\nHello",
+      );
+    }
+
+    await expect(
+      a.request("thread/inject_items", {
+        threadId,
+        items: [{ type: "function_call_output", call_id: "c1", output: "bad" }],
+      }),
+    ).rejects.toMatchObject({ code: -32602 });
+
+    await expect(
+      a.request("thread/inject_items", {
+        threadId: "missing-thread",
+        items: [
+          {
+            type: "message",
+            role: "user",
+            content: [{ type: "input_text", text: "hi" }],
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: -32078 });
   });
 });

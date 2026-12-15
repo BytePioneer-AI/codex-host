@@ -1,6 +1,9 @@
 import { startAgentGroupSync } from "./agent-group-sync.js";
 import { isOrbitComposer, orbitComposerKind } from "./renderer-composer-kind.js";
-import { getSharedAgentGroupPreferenceStore } from "./agent-group-preference.js";
+import {
+  getAgentGroupPreferenceStore,
+  setComposerAgentGroupHost,
+} from "./agent-group-preference.js";
 import {
   committedReactAncestors,
   createScopedDraftModelWriter,
@@ -754,11 +757,22 @@ export function installCurrentRendererAdapter(): {
   const idleReleaseSync = installIdleReleasePreferenceSync(window);
   const preferencesSync = installRendererHarnessPreferenceSync(window);
   const clients = createRendererHostClients(() => window.__codexhostHostRoutingV1, window);
-  const stopGroupSync = startAgentGroupSync(
-    getSharedAgentGroupPreferenceStore(),
-    () => (disposed ? null : clients.forHost("local")),
-    { migrateLegacy: true },
-  );
+  // Each Host owns its Harness order and Main/More layout. Settings → Connections edits the
+  // selected Host tab; the Composer's picker reads the Composer's Host.
+  const groupSyncs = new Map<string, ReturnType<typeof startAgentGroupSync>>();
+  const connectGroupSync = (hostId: string): void => {
+    let sync = groupSyncs.get(hostId);
+    if (!sync) {
+      sync = startAgentGroupSync(
+        getAgentGroupPreferenceStore(hostId),
+        () => (disposed ? null : clients.forHost(hostId)),
+        // Legacy browser order migrates only into the local Host.
+        { migrateLegacy: hostId === "local" },
+      );
+      groupSyncs.set(hostId, sync);
+    }
+    sync.connect();
+  };
   // Host discovery walks React fibers synchronously; a walk that hit its bound
   // explains why no route was found, instead of a generic unavailable policy.
   let fiberWalkLimited = false;
@@ -783,7 +797,18 @@ export function installCurrentRendererAdapter(): {
     // client keeps updating a page that stays open.
     harnessAccountsSubscription.connect(client ?? localClient);
     idleReleaseSync.connect(localClient);
-    stopGroupSync.connect();
+    if (!disposed) {
+      // Existing syncs reconnect too, so a Host that left discovery drops its stale client and
+      // its store stops reporting "ready".
+      const groupHostIds = new Set([
+        "local",
+        ...groupSyncs.keys(),
+        ...(window.__codexhostHostRoutingV1?.knownHostIds?.() ?? []),
+      ]);
+      if (route) groupHostIds.add(route.hostId);
+      for (const hostId of groupHostIds) connectGroupSync(hostId);
+    }
+    setComposerAgentGroupHost(client && route ? route.hostId : "local");
     preferencesSync.connect("local", localClient);
     if (route?.hostId && route.hostId !== "local") preferencesSync.connect(route.hostId, client);
     // Adapter readiness describes native connections, not a unique global
@@ -946,6 +971,15 @@ export function installCurrentRendererAdapter(): {
       if (!client.inspectCodexAccountUsage) throw new Error("Codex Account Usage is unavailable");
       return client.inspectCodexAccountUsage(input);
     },
+    consumeCodexResetCredit: (
+      input: Parameters<NonNullable<RendererModelClient["consumeCodexResetCredit"]>>[0],
+    ) => {
+      const client = settingsModelClient();
+      if (!client.consumeCodexResetCredit) {
+        throw new Error("Codex reset card redemption is unavailable");
+      }
+      return client.consumeCodexResetCredit(input);
+    },
     listHarnessAccountSources: () => {
       const client = settingsModelClient();
       if (!client.listHarnessAccountSources) {
@@ -976,6 +1010,16 @@ export function installCurrentRendererAdapter(): {
       const client = settingsModelClient();
       if (!client.credentialImports) throw new Error("Credential imports are unavailable");
       return client.credentialImports(request, targetHarnessId);
+    },
+    harnessAuth: (params: Parameters<NonNullable<RendererModelClient["harnessAuth"]>>[0]) => {
+      const client = settingsModelClient();
+      if (!client.harnessAuth) throw new Error("Harness authentication is unavailable");
+      return client.harnessAuth(params);
+    },
+    installation: (input: Parameters<NonNullable<RendererModelClient["installation"]>>[0]) => {
+      const client = settingsModelClient();
+      if (!client.installation) throw new Error("Harness installation is unavailable");
+      return client.installation(input);
     },
     listCodexAccounts: () => settingsModelClient().listCodexAccounts(),
     refreshCodexAccounts: () => {
@@ -1136,7 +1180,7 @@ export function installCurrentRendererAdapter(): {
         ...[...selectedPolicies.values()].map((policy) => () => policy.select(null)),
         () => forkControl.dispose(),
         () => handoffControl.dispose(),
-        () => stopGroupSync(),
+        ...[...groupSyncs.values()].map((stop) => () => stop()),
         () => clients.dispose(),
         () => usageSubscription.dispose(),
         () => harnessAccountsSubscription.dispose(),

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { CopilotClient } from "@github/copilot-sdk";
+import type { CopilotClient } from "@microsoft/copilot-sdk";
 import { CopilotAdapter } from "../src/adapter.js";
 import { createCopilotClient } from "../src/client.js";
 import { CopilotLaunchError } from "../src/command.js";
@@ -12,7 +12,7 @@ function client() {
     start: vi.fn(async () => {}),
     stop: vi.fn(async () => []),
     forceStop: vi.fn(async () => {}),
-    getStatus: vi.fn(async () => ({ version: "1.0.102", protocolVersion: 3 })),
+    getStatus: vi.fn(async () => ({ version: "1.0.124", protocolVersion: 4 })),
     getAuthStatus: vi.fn(async () => ({ isAuthenticated: true, authType: "gh-cli" })),
     rpc: { models: { list: vi.fn(async () => ({ models: [] })) } },
     createSession: vi.fn(),

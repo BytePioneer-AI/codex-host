@@ -94,23 +94,28 @@
   transform: rotate(180deg);
 }
 
-/* Phone capacity includes this bounded name, independent of the composer's
-   compact variables, while allowing the label to shrink when narrow rows need
-   room for sibling controls. Effort stays in the existing menu and accessible label. */
-:global([data-phone]) .trigger {
-  max-width: 100%;
+/* Keep the current effort and a bounded model label together while scrolling. */
+:global([data-phone-toolbar]) .root {
+  flex: none;
+}
+
+:global([data-phone-toolbar]) .trigger {
+  max-width: none;
 }
 
 :global([data-phone]) .triggerLabel {
   display: block;
   flex: 0 1 auto;
   min-width: 0;
-  max-width: 100px;
 }
 
-:global([data-phone]) .triggerIcon,
-:global([data-phone]) .triggerEffort {
+:global([data-phone]) .triggerIcon {
   display: none;
+}
+
+:global([data-phone-toolbar]) .triggerLabel {
+  max-width: 100px;
+  max-width: min(100px, 24cqw);
 }
 
 /* Placement measures only the Thinking card, so it stays 8px above the

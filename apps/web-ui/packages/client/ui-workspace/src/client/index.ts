@@ -157,6 +157,8 @@ export type {
   WorkspaceBrowserInjected,
   SessionRowScheduleOwnerProps,
   SidebarGroupListStatus,
+  SidebarGroupMemberExpand,
+  SidebarGroupMemberItem,
   SidebarGroupRoomItem,
   SidebarGroupRowOwnerProps,
   SidebarGroupSectionOwnerProps,
@@ -695,6 +697,9 @@ export function apply(ctx: Context): void {
       uiWorkspace.startSession(workspaceId, options);
     },
     open: openSession,
+    openGroupMemberThread: (roomId, threadId) => {
+      uiWorkspace.openGroupMemberThread(roomId, threadId);
+    },
     prewarmSession: (sessionId) => {
       uiWorkspace.prewarmSession(sessionId);
     },
@@ -721,6 +726,16 @@ export function apply(ctx: Context): void {
       notify({ kind: "archivedNotOpenable" });
     },
     setWorkspacePinned: workspaces.setWorkspacePinned?.bind(workspaces),
+    reorderPinnedSession: workspaces.reorderPinnedSession
+      ? async (request) => {
+          try {
+            await workspaces.reorderPinnedSession?.(request);
+          } catch {
+            notify({ kind: "pinReorderFailed" });
+            void sessions.refresh();
+          }
+        }
+      : undefined,
     moveWorkspaceToSection: workspaces.moveWorkspaceToSection?.bind(workspaces),
     renameWorkspace: async (workspaceId, title) => {
       await workspaces.rename(workspaceId, title);
@@ -749,7 +764,9 @@ export function apply(ctx: Context): void {
       scopedSessionIdsStore.set(ids);
     },
     setHostScopeFilter,
-    requestSearch: shortcutControls.search,
+    requestSearch: () => {
+      if (!uiWorkspace.openGlobalSearch()) shortcutControls.search();
+    },
     requestAddWorkspace: shortcutControls.add,
     closeAddWorkspace: shortcutControls.closeAdd,
     setDirectoryBusy: shortcutControls.directoryBusy,

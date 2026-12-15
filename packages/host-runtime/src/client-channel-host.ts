@@ -2,6 +2,7 @@ import type { HostApprovalInteraction, HostQuestionInteraction } from "@codexhos
 import type { StoredSectionPlacementV1, StoredThreadSummaryV1 } from "@codexhost/mapping-store";
 import {
   decodeExternalTransportSelection,
+  decodeThreadInjectItemsRequest,
   jsonRpcRequestSchema,
   type JsonObject,
   type JsonValue,
@@ -53,6 +54,7 @@ import type {
   ExternalThreadLocation,
 } from "./external-thread-runtime.js";
 import { ownTurns } from "./external-thread-side-chat.js";
+import { activePreviewFields } from "./external-turn-projection.js";
 import { threadSectionFields } from "./external-thread-repository.js";
 import { readExternalWorkspaceSnapshot } from "./native-workspace-snapshot.js";
 import { listNativeProjects } from "./native-project-list.js";
@@ -75,6 +77,7 @@ const OFFICIAL_METHODS: Readonly<Record<string, "native" | "host">> = {
   [NATIVE_CODEX_GOAL_METHOD]: "native",
   "thread/resume": "native",
   "thread/fork": "native",
+  "thread/inject_items": "native",
   "thread/revert": "native",
   "thread/turns/list": "native",
   "thread/items/list": "native",
@@ -99,6 +102,7 @@ const OFFICIAL_METHODS: Readonly<Record<string, "native" | "host">> = {
   "codexhost/thread/commands/inspect": "host",
   "codexhost/thread/command/execute": "host",
   "codexhost/thread/pins/set": "host",
+  "codexhost/thread/pins/reorder": "host",
   "codexhost/thread/usage/inspect": "host",
   "codexhost/thread/inspect": "native",
 };
@@ -162,6 +166,11 @@ export interface ClientChannelHostDependencies {
   loadedThread(threadId: string): ExternalThread | undefined;
   readColdExternalThread?(threadId: string): Promise<ExternalThreadColdRead>;
   refreshExternalThread?(thread: ExternalThread): Promise<unknown>;
+  markExternalHistoryRead?(
+    threadId: string,
+    turns: readonly Readonly<Record<string, unknown>>[],
+    options?: { allowCold?: boolean },
+  ): void;
   /** History served to clients, including the live snapshot of a non-ephemeral active Turn. */
   clientHistoryTurns(thread: ExternalThread): JsonObject[];
   queueSnapshot(threadId: string): ExternalThreadQueueSnapshot;
@@ -294,13 +303,6 @@ export class ClientChannelHost {
     if (!parsed.success || !isRecord(parsed.data.params))
       return { error: { code: -32602, message: "Invalid client parameters" } };
     const params = parsed.data.params as JsonObject;
-    if (method === "codexhost/harness/commands/inspect" && params.harnessId !== "codex")
-      return {
-        error: {
-          code: -32602,
-          message: 'Client draft command inspection requires harnessId "codex"',
-        },
-      };
     if (method === THREAD_ARCHIVE_CONFIRM_METHOD) {
       const confirm = threadArchiveConfirmParamsSchema.safeParse(params);
       if (!confirm.success)
@@ -381,6 +383,20 @@ export class ClientChannelHost {
         }
       );
     let native = method.startsWith("project/");
+    if (method === "thread/inject_items") {
+      try {
+        if (!decodeThreadInjectItemsRequest(parsed.data)) {
+          return { error: { code: -32602, message: "Invalid thread/inject_items params" } };
+        }
+      } catch (error) {
+        return {
+          error: {
+            code: -32602,
+            message: error instanceof Error ? error.message : "Invalid thread/inject_items params",
+          },
+        };
+      }
+    }
     if (method === "thread/start" && params.roleSlug === undefined) {
       const route = classifyCreateRequestRoute(parsed.data);
       native = !route || route.selectedHarness === "codex";
@@ -620,16 +636,30 @@ export class ClientChannelHost {
           ) as Record<string, unknown> | undefined;
           if (clientId && user && typeof user.clientId !== "string") user.clientId = clientId;
         }
+        if (options.acknowledgeHistory) {
+          this.#host.markExternalHistoryRead?.(cold.record.hostThreadId, snapshot.turnsPage.data, {
+            allowCold: true,
+          });
+        }
         return compactClientSnapshot(snapshot, options);
       }
     }
     if (!thread) {
-      const prepared = await this.handleClientRequest("thread/turns/list", {
-        threadId,
-        limit: 5,
-        sortDirection: "desc",
-        itemsView: "full",
-      });
+      const prepared = await this.handleClientRequest(
+        options.acknowledgeHistory ? "thread/turns/list" : "thread/items/list",
+        options.acknowledgeHistory
+          ? {
+              threadId,
+              limit: 5,
+              sortDirection: "desc",
+              itemsView: "full",
+            }
+          : {
+              threadId,
+              limit: 1,
+              sortDirection: "desc",
+            },
+      );
       if ("error" in prepared)
         throw new ClientChannelRequestError(prepared.error.code, prepared.error.message);
       thread = this.#host.loadedThread(threadId);
@@ -693,6 +723,7 @@ export class ClientChannelHost {
           : undefined,
         thread: {
           ...thread.thread,
+          ...activePreviewFields(thread),
           section: sectionFields?.section,
           sectionEnteredAt: sectionFields?.sectionEnteredAt,
           turns: [],
@@ -721,6 +752,9 @@ export class ClientChannelHost {
         (item: unknown) => isRecord(item) && item.type === "userMessage",
       ) as Record<string, unknown> | undefined;
       if (clientId && user && typeof user.clientId !== "string") user.clientId = clientId;
+    }
+    if (options.acknowledgeHistory) {
+      this.#host.markExternalHistoryRead?.(thread.id, snapshot.turnsPage.data);
     }
     return compactClientSnapshot(snapshot, options);
   }

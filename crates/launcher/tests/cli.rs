@@ -25,6 +25,61 @@ fn output_of_copied_binary(command: &mut Command) -> io::Result<Output> {
     }
 }
 
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_taskbar_shortcut_tracks_portable_desktop_updates() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root =
+        std::env::temp_dir().join(format!("codexhost taskbar {} {unique}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let resources = root.join("portable/resources");
+    fs::create_dir_all(&resources).unwrap();
+    let launcher = root.join("codexhost.exe");
+    fs::copy(launcher_path(), &launcher).unwrap();
+    fs::write(root.join("portable/ChatGPT.exe"), b"desktop").unwrap();
+    fs::write(resources.join("codex.exe"), b"cli").unwrap();
+    fs::write(resources.join("app.asar"), b"asar").unwrap();
+    let menu = root.join("menu");
+    let link = menu.join("ChatGPT (codexhost).lnk");
+    let icon = root.join("codexhost/desktop-taskbar/desktop.ico");
+    let run = |action| {
+        let output = Command::new(&launcher)
+            .args(["shortcut", action, "--windows-taskbar"])
+            .env("LOCALAPPDATA", &root)
+            .env("CODEXHOST_DATA_DIR", root.join("data"))
+            .env("CODEXHOST_INSTALL_ROOT", root.join("portable"))
+            .env("CODEXHOST_SHORTCUT_START_MENU_DIR", &menu)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    for version in [1, 2] {
+        let bytes = [0, 0, 1, 0, version];
+        fs::write(resources.join("chatgpt-app-light.ico"), bytes).unwrap();
+        run("install");
+        assert_eq!(fs::read(&icon).unwrap(), bytes);
+    }
+    let modified = |path: &PathBuf| fs::metadata(path).unwrap().modified().unwrap();
+    let unchanged = (modified(&link), modified(&icon));
+    run("install");
+    assert_eq!(unchanged, (modified(&link), modified(&icon)));
+    let helper = root.join("codexhost-start.exe");
+    fs::write(&helper, b"helper").unwrap();
+    run("install");
+    fs::remove_file(&helper).unwrap();
+    run("install");
+    run("remove");
+    assert!(!link.exists() && !icon.exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn production_launcher_uses_the_three_state_running_desktop_flow() {
     let source = fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/main.rs"))
@@ -307,6 +362,10 @@ fn native_subcommand_help_succeeds_without_starting_services() {
         (&["app"], "codexhost app [--onboarding]"),
         (&["launch-prefs"], "codexhost launch-prefs get --json"),
         (&["autostart"], "codexhost autostart on|off|status"),
+        (
+            &["shortcut"],
+            "codexhost shortcut install|remove|status [--json]\n  codexhost shortcut install|remove --windows-taskbar",
+        ),
         (&["console"], "codexhost console"),
         (&["update"], "codexhost update"),
         (&["desktop-screenshot"], "codexhost desktop-screenshot"),

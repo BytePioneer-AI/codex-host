@@ -21,6 +21,7 @@ import {
 import {
   RELATED_THREADS_HOST_READ_METHOD,
   THREAD_ARCHIVE_CONFIRM_METHOD,
+  THREAD_HANDOFF_CAPABILITIES_METHOD,
   THREAD_HANDOFF_METHOD,
   THREAD_QUESTIONS_LIST_METHOD,
   THREAD_QUESTIONS_PENDING_METHOD,
@@ -69,6 +70,7 @@ const EXPLICIT_EXTERNAL_THREAD_METHODS = new Set([
   "thread/resume",
   "thread/revert",
   "thread/rollback",
+  "thread/searchOccurrences",
   "thread/section/move",
   "thread/turns/list",
   "thread/unarchive",
@@ -79,6 +81,7 @@ type ExternalLocation = Extract<ExternalThreadLocation, { kind: "external" }>;
 
 /** The Host state and Thread handlers that Desktop Thread routing dispatches to. */
 export interface DesktopThreadRoutingHost {
+  readonly watchRebindV1: boolean;
   writeJson(value: JsonValue): Promise<void>;
   /** Detaches `run` so it answers `request`, keeping the Host's failure fallback. */
   dispatchReply(request: JsonRpcRequest, run: () => Promise<void>, threadId?: string): void;
@@ -190,6 +193,15 @@ export interface DesktopThreadRoutingHost {
     cold: Extract<ExternalThreadColdRead, { kind: "cold" }>,
     params: JsonObject,
   ): Promise<void>;
+  searchExternalThreadOccurrences(
+    request: JsonRpcRequest,
+    thread: ExternalThread,
+    historyFresh: boolean,
+  ): Promise<void>;
+  searchColdExternalThreadOccurrences(
+    request: JsonRpcRequest,
+    cold: Extract<ExternalThreadColdRead, { kind: "cold" }>,
+  ): Promise<void>;
   startExternalTurn(request: JsonRpcRequest, thread: ExternalThread): Promise<void>;
   steerExternalTurn(request: JsonRpcRequest, thread: ExternalThread): Promise<void>;
   interruptExternalTurn(
@@ -249,6 +261,12 @@ export class DesktopThreadRouting {
     }
     if (request.method === "codexhost/thread/fork") {
       await this.#host.forkExternalThreadFromRenderer(request);
+      return true;
+    }
+    if (request.method === THREAD_HANDOFF_CAPABILITIES_METHOD) {
+      await this.#host.writeJson(
+        rpcEnvelope(request, { result: { watchRebindV1: this.#host.watchRebindV1 } }),
+      );
       return true;
     }
     if (request.method === THREAD_HANDOFF_METHOD) {
@@ -624,6 +642,54 @@ export class DesktopThreadRouting {
           resolution.thread,
           params,
           resolution.historyFresh,
+        );
+        return true;
+      }
+    }
+    if (request.method === "thread/searchOccurrences") {
+      const params = routingParams(request);
+      if (typeof params.threadId === "string") {
+        const cold = await this.#host.readColdExternalThread(params.threadId);
+        if (await this.#host.writeResolutionError(request, cold)) {
+          return true;
+        }
+        if (cold.kind === "cold") {
+          this.#host.dispatchReply(
+            request,
+            () => this.#host.searchColdExternalThreadOccurrences(request, cold),
+            params.threadId,
+          );
+          return true;
+        }
+        if (cold.kind === "loaded") {
+          this.#host.dispatchReply(
+            request,
+            () => this.#host.searchExternalThreadOccurrences(request, cold.thread, false),
+            params.threadId,
+          );
+          return true;
+        }
+        if (cold.kind === "official") {
+          return false;
+        }
+      }
+      const resolution =
+        typeof params.threadId === "string"
+          ? await this.#host.resolveExternalThread(params.threadId)
+          : ({ kind: "official" } as const);
+      if (await this.#host.writeResolutionError(request, resolution)) {
+        return true;
+      }
+      if (resolution.kind === "external") {
+        this.#host.dispatchReply(
+          request,
+          () =>
+            this.#host.searchExternalThreadOccurrences(
+              request,
+              resolution.thread,
+              resolution.historyFresh,
+            ),
+          resolution.thread.id,
         );
         return true;
       }

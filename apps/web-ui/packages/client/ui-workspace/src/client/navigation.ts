@@ -125,6 +125,8 @@ export interface UiWorkspace {
    * @param continuation - existing layout navigation when revealing the verified parent of a related Thread.
    */
   openSession(target: SessionTarget, continuation?: AbortSignal): void;
+  /** Replace the selected conversation tab after a confirmed handoff. */
+  continueSession?(sourceId: SessionId, targetId: SessionId): Promise<void>;
   /** Read-only single-slot speculative prewarm for pointerdown/hover; never alters selection. */
   prewarmSession?(target: SessionTarget): void;
   /** Cancel any active speculative prewarm lease (e.g. on dragstart). */
@@ -228,12 +230,20 @@ export interface UiWorkspace {
   setGroupSidebarSource(
     source: HostObservable<readonly SidebarGroupRoomItem[]>,
     statusSource?: HostObservable<SidebarGroupListStatus>,
+    onOpenMemberThread?: (roomId: string, threadId: SessionId) => void,
   ): () => void;
+  /** Open a Group Chat member Thread via the bound group sidebar opener, falling back to `openSession`. */
+  openGroupMemberThread(roomId: string, threadId: SessionId): void;
   /**
    * Register a redirect handler for hidden related Threads (direct subagents & persistent Side Chats)
    * intercepted before `replaceMain()` on cached, sync, or cold `openSession()` paths.
    */
   setRelatedThreadRedirect?(handler: RelatedThreadRedirect): () => void;
+  /**
+   * Register a global search overlay handler invoked by the sidebar search button
+   * (falls back to inline sidebar search when unregistered). Returns a disposer.
+   */
+  setGlobalSearchHandler?(handler: () => void): () => void;
 }
 
 declare module "@deepseek-ai/cordis" {
@@ -258,6 +268,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   private readonly connecting = new Map<WorkspaceId, Promise<SessionId>>();
   private readonly lifetime = new AbortController();
   private relatedThreadRedirect?: RelatedThreadRedirect;
+  private globalSearchHandler?: () => void;
   private readonly selection = createSnapshotStore<MainSelection>(
     {},
     { persist: { name: scopeRelayV2StorageKey("dsh.sessions.current") } },
@@ -286,6 +297,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     failedHostIds: [],
   });
   private disposeGroupRoomsSource: (() => void) | undefined;
+  private groupMemberOpener: ((roomId: string, threadId: SessionId) => void) | undefined;
   /** Blanks this client pointed at a section; a plain New Session reusing one clears it. */
   private readonly sectionTargetedDrafts = new Set<SessionId>();
 
@@ -342,8 +354,10 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   setGroupSidebarSource(
     source: HostObservable<readonly SidebarGroupRoomItem[]>,
     statusSource?: HostObservable<SidebarGroupListStatus>,
+    onOpenMemberThread?: (roomId: string, threadId: SessionId) => void,
   ): () => void {
     this.disposeGroupRoomsSource?.();
+    this.groupMemberOpener = onOpenMemberThread;
     const syncRooms = (): void => {
       this.groupRooms.set(source.getSnapshot());
     };
@@ -364,12 +378,21 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       unsubStatus?.();
       if (this.disposeGroupRoomsSource === dispose) {
         this.disposeGroupRoomsSource = undefined;
+        this.groupMemberOpener = undefined;
         this.groupRooms.set([]);
         this.groupListStatus.set({ loading: false, listError: false, failedHostIds: [] });
       }
     };
     this.disposeGroupRoomsSource = dispose;
     return dispose;
+  }
+
+  openGroupMemberThread(roomId: string, threadId: SessionId): void {
+    if (this.groupMemberOpener !== undefined) {
+      this.groupMemberOpener(roomId, threadId);
+      return;
+    }
+    this.openSession(threadId);
   }
 
   async connectWorkspace(workspaceId: WorkspaceId): Promise<SessionId> {
@@ -602,6 +625,19 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     };
   }
 
+  setGlobalSearchHandler(handler: () => void): () => void {
+    this.globalSearchHandler = handler;
+    return () => {
+      if (this.globalSearchHandler === handler) this.globalSearchHandler = undefined;
+    };
+  }
+
+  openGlobalSearch(): boolean {
+    if (this.globalSearchHandler === undefined) return false;
+    this.globalSearchHandler();
+    return true;
+  }
+
   openSession(target: SessionTarget, continuation?: AbortSignal): void {
     if (continuation?.aborted) return;
     if (
@@ -619,8 +655,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       this.replaceMain(target, navigation, continuation === undefined ? "reveal" : "preserve");
       if (continuation !== undefined) this.ctx.layout.selectPanel(null, navigation);
     };
-    this.opening.set({ state: "idle" });
-    this.retryOpen = undefined;
+    this.clearOpening();
     if (
       typeof target !== "string" ||
       this.sessions.list.getSnapshot().byId[target] !== undefined ||
@@ -665,6 +700,32 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     );
   }
 
+  async continueSession(sourceId: SessionId, targetId: SessionId): Promise<void> {
+    const isCurrent = () =>
+      this.mainReference?.sessionId === sourceId &&
+      this.ctx.layout.panelInfo.getSnapshot().activePanelId === null;
+    if (!isCurrent() || sourceId === targetId) return;
+    const navigation = AbortSignal.any([this.ctx.layout.beginNavigation(), this.lifetime.signal]);
+    const open = (): void => {
+      if (navigation.aborted || !isCurrent()) return;
+      if (this.workspaces.list.getSnapshot().archivedSessionIds.includes(targetId)) {
+        this.notify({ kind: "archivedNotOpenable" });
+        return;
+      }
+      this.replaceMain(targetId, navigation, "preserve", undefined, false, sourceId);
+    };
+    if (
+      this.sessions.list.getSnapshot().byId[targetId] !== undefined ||
+      this.sessions.syncSummary?.(targetId) === true
+    ) {
+      open();
+      return;
+    }
+    await this.resolveSession(targetId, navigation, open, () => {
+      void this.continueSession(sourceId, targetId);
+    });
+  }
+
   prewarmSession(target: SessionTarget): void {
     if (this.lifetime.signal.aborted) return;
     this.keepalive.speculativeWarm(target);
@@ -690,6 +751,13 @@ class UiWorkspaceService extends Service implements UiWorkspace {
 
   retryCreating(): void {
     this.retryCreate?.();
+  }
+
+  private clearOpening(): void {
+    this.openingLoad?.stop();
+    this.openingLoad = undefined;
+    this.retryOpen = undefined;
+    this.opening.set({ state: "idle" });
   }
 
   private async resolveSession(
@@ -1138,6 +1206,10 @@ class UiWorkspaceService extends Service implements UiWorkspace {
                 // Reusing a draft still needs authoritative Workspace membership/writer checks.
                 initial = "waiting";
                 reconcile();
+              } else if (this.workspaces.list.getSnapshot().archivedSessionIds.includes(id)) {
+                if (this.selection.getSnapshot().sessionId === id) this.selection.set({});
+                initial = "waiting";
+                reconcile();
               } else {
                 this.replaceMain(id, navigation, "preserve");
                 initial = "done";
@@ -1189,7 +1261,11 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       summary === undefined
         ? undefined
         : workspaceItems.find((item) => item.sessionIds.includes(summary.id));
-    if (summary !== undefined && (!summary.blank || workspace === undefined)) {
+    if (
+      summary !== undefined &&
+      !workspaces.archivedSessionIds.includes(summary.id) &&
+      (!summary.blank || workspace === undefined)
+    ) {
       if (summary.blank) this.openProjectlessBlank(summary.id, navigation, "preserve");
       else this.replaceMain(summary.id, navigation, "preserve");
       return true;
@@ -1344,6 +1420,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     panel: "reveal" | "preserve",
     beforeOpen?: (sessionId: SessionId) => void,
     preserveSavedSelection = false,
+    replaceTab?: SessionId,
   ): void {
     signal.throwIfAborted();
     const reference = this.sessions.retain(target, { source: "mainView" });
@@ -1378,7 +1455,11 @@ class UiWorkspaceService extends Service implements UiWorkspace {
           })
         : undefined;
     this.keepalive.visit(reference, target);
-    this.recentVisits.visit(reference.sessionId, target);
+    if (replaceTab !== undefined) {
+      this.recentVisits.replace(replaceTab, reference.sessionId);
+    } else {
+      this.recentVisits.visit(reference.sessionId, target);
+    }
     previous?.release();
     if (panel === "reveal") this.ctx.layout.selectPanel(null);
   }

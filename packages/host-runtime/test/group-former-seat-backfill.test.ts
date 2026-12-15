@@ -280,3 +280,49 @@ it.each(["delete", "shutdown"] as const)("discards a scanned result after %s", a
     host.close();
   }
 });
+
+it("does not backfill former threads from messages sent on a different Host", async () => {
+  const room = await legacyRoom({ history: [], logged: [] });
+  const member = room.members[0]!;
+  await store.appendGroupMessage({
+    messageId: randomUUID(),
+    roomId: room.roomId,
+    seq: 1,
+    senderType: "agent",
+    senderMemberId: member.memberId,
+    senderDisplayName: member.displayName,
+    senderHandle: member.handle,
+    senderHarnessId: member.harnessId,
+    senderThreadId: hostThreadIdSchema.parse("remote-prev-thread"),
+    senderHostId: "remote-peer:studio-a",
+    content: "from remote peer",
+    mentionedMemberIds: [],
+    hopCount: 0,
+    createdAt: timestamp,
+  });
+  await store.appendGroupMessage({
+    messageId: randomUUID(),
+    roomId: room.roomId,
+    seq: 2,
+    senderType: "agent",
+    senderMemberId: member.memberId,
+    senderDisplayName: member.displayName,
+    senderHandle: member.handle,
+    senderHarnessId: member.harnessId,
+    senderThreadId: hostThreadIdSchema.parse("local-prev-thread"),
+    content: "from local host",
+    mentionedMemberIds: [],
+    hopCount: 0,
+    createdAt: timestamp,
+  });
+
+  const host = groupHost();
+  try {
+    await host.backfillFormerSeatThreads();
+    const migrated = await store.getGroupRoom(room.roomId);
+    expect(migrated?.formerSeatHistoryVersion).toBe(1);
+    expect(migrated?.members[0]?.formerThreadIds).toEqual(["local-prev-thread"]);
+  } finally {
+    host.close();
+  }
+});

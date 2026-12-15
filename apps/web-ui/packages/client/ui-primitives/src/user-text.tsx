@@ -19,6 +19,11 @@
  */
 import type { ReactNode } from "react";
 import clsx from "clsx";
+import {
+  delegationMentionMatcher,
+  parseDelegationMentionFooter,
+  restoreDelegationMentionCarriers,
+} from "@codexhost/shared-contracts/mentions";
 import { ReferenceIconRegular } from "./ReferenceIcon.tsx";
 import { planUserTextRanges } from "./user-text-ranges.ts";
 import { MarkdownAnchor } from "./markdown/MarkdownAnchor.tsx";
@@ -43,6 +48,8 @@ export interface UserTextReferences {
  * @param slashKind - the chip kind those tokens render as.
  * @param references - optional file and skill preview actions; session and command tokens stay labels.
  * @param webLinks - enable HTTP(S) anchors in message bubbles; queue previews stay noninteractive.
+ * @param unresolvedLabels - delegation labels from a footer removed before this projection.
+ * @param applicationLinks - consumer-owned bare application URL pattern; targets still require resolution.
  * @returns inline nodes covering the whole text.
  */
 export function projectUserText(
@@ -52,20 +59,36 @@ export function projectUserText(
   slashKind: "skill" | "command" = "skill",
   references?: UserTextReferences,
   webLinks = false,
+  unresolvedLabels: readonly string[] = [],
+  applicationLinks?: RegExp,
 ): ReactNode {
-  const ranges = planUserTextRanges(text, sessionLabels, slashNames, webLinks);
+  const sourceText = restoreDelegationMentionCarriers(text);
+  const ranges = planUserTextRanges(
+    sourceText,
+    sessionLabels,
+    slashNames,
+    webLinks,
+    applicationLinks,
+  );
+  const targets =
+    sourceText === text
+      ? unresolvedLabels.map((label) => ({ label }))
+      : parseDelegationMentionFooter(text)?.mentions;
+  const targetAt = targets?.length ? delegationMentionMatcher(sourceText, targets) : undefined;
   const parts: ReactNode[] = [];
   let cursor = 0;
   const pushPlain = (from: number, to: number): void => {
     parts.push(
       <span key={`t${from}`} className={css.plainRun}>
-        {text.slice(from, to)}
+        {sourceText.slice(from, to)}
       </span>,
     );
   };
   for (const range of ranges) {
     if (range.start < cursor) continue;
     const { start: tokenStart, end, label, kind } = range;
+    // An unresolved delegation label is literal text, not a file to open.
+    if (kind === "plain" && targetAt?.(tokenStart)) continue;
     if (tokenStart > cursor) pushPlain(cursor, tokenStart);
     if (kind === "web" && range.href !== undefined) {
       parts.push(
@@ -155,7 +178,7 @@ export function projectUserText(
     );
     cursor = end;
   }
-  if (parts.length === 0) return <span className={css.plainRun}>{text}</span>;
-  if (cursor < text.length) pushPlain(cursor, text.length);
+  if (parts.length === 0) return <span className={css.plainRun}>{sourceText}</span>;
+  if (cursor < sourceText.length) pushPlain(cursor, sourceText.length);
   return <>{parts}</>;
 }

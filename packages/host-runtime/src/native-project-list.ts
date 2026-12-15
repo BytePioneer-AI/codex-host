@@ -3,6 +3,8 @@ import { z } from "zod";
 import { ClientChannelRequestError } from "./client-channel-error.js";
 import type { NativeClientChannel } from "./native-client-channel.js";
 
+const PROJECT_LIST_METHOD = "project/list";
+
 const pageSchema = z.object({
   data: z.array(
     z.object({
@@ -15,6 +17,15 @@ const pageSchema = z.object({
   nextCursor: z.string().min(1).nullable(),
 });
 
+function isUnsupportedProjectListError(error: { code: number; message: string }): boolean {
+  if (error.code === -32601 || error.code === -32090) return true;
+  if (error.code !== -32600 && error.code !== -32602) return false;
+  return (
+    error.message.includes(`unknown variant \`${PROJECT_LIST_METHOD}\``) ||
+    error.message === `${PROJECT_LIST_METHOD} requires experimentalApi capability`
+  );
+}
+
 /** Follow the official project's display order across all native pages. */
 export async function listNativeProjects(
   native: Pick<NativeClientChannel, "request">,
@@ -23,9 +34,9 @@ export async function listNativeProjects(
   const cursors = new Set<string>();
   let cursor: string | null = null;
   do {
-    const reply = await native.request("project/list", { limit: 100, cursor });
+    const reply = await native.request(PROJECT_LIST_METHOD, { limit: 100, cursor });
     if ("error" in reply) {
-      if (cursor === null && [-32601, -32090].includes(reply.error.code)) return undefined;
+      if (cursor === null && isUnsupportedProjectListError(reply.error)) return undefined;
       throw new ClientChannelRequestError(reply.error.code, reply.error.message);
     }
     const page = pageSchema.parse(reply.result);

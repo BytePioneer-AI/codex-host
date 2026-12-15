@@ -14,14 +14,23 @@ import {
   RELATED_THREADS_HOST_READ_METHOD,
   RELATED_THREADS_LIST_METHOD,
   RELATED_THREADS_READ_METHOD,
+  RELATED_THREADS_SIDE_CHAT_CREATE_METHOD,
+  RELATED_THREADS_SIDE_CHAT_INTERRUPT_METHOD,
+  RELATED_THREADS_SIDE_CHAT_SEND_METHOD,
   RELATED_THREAD_IMAGE_PATH,
   THREAD_CATALOG_READ_METHOD,
+  relatedSideChatCreateRequestSchema,
+  relatedSideChatInterruptRequestSchema,
+  relatedSideChatSendRequestSchema,
   relatedThreadFollowRequestSchema,
   relatedThreadHostReadResultSchema,
   relatedThreadListRequestSchema,
   relatedThreadReadRequestSchema,
   threadCatalogReadResultSchema,
   threadOwnershipListResultSchema,
+  type RelatedSideChatCreateResponse,
+  type RelatedSideChatInterruptResponse,
+  type RelatedSideChatSendResponse,
   type RelatedThreadFollowFrame,
   type RelatedThreadImage,
   type RelatedThreadKind,
@@ -38,6 +47,7 @@ import { threadRecencyMs } from "./ch-thread-time.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
 import type { ChThread } from "./ch-thread-view.ts";
 import { isRecord, nonEmptyString } from "./collab-tool-normalize.ts";
+import { isInteractionChange } from "./ch-realtime.ts";
 import { imagePath, type NativeImageSource } from "./native-user-input.ts";
 import { PEER_IMAGE_SECURITY_HEADERS } from "./peer-image-http.ts";
 import {
@@ -56,6 +66,11 @@ import {
   sourceKindLabel,
 } from "./related-threads-relation.ts";
 import { relatedThreadRequestOf } from "./related-threads-request.ts";
+import {
+  createAttachedSideChat,
+  interruptAttachedSideChat,
+  sendAttachedSideChatMessage,
+} from "./related-threads-side-chat.ts";
 import {
   RpcError,
   type EventHub,
@@ -212,6 +227,7 @@ export interface RelatedThreadsServiceOptions {
   readonly isHostOnline?: () => boolean;
   readonly webImages?: Pick<WebImages, "idForPath">;
   readonly readLocalImage?: (filePath: string, options?: ReadImageFileOptions) => Promise<Buffer>;
+  readonly reconcileInteractions?: (threadId: string) => void;
   readonly maxInflightImageBytes?: number;
   readonly debounceMs?: number;
   readonly followRetryMs?: number;
@@ -253,6 +269,7 @@ export class RelatedThreadsService {
     filePath: string,
     options?: ReadImageFileOptions,
   ) => Promise<Buffer>;
+  private readonly reconcileInteractions?: (threadId: string) => void;
   private readonly maxInflightImageBytes: number;
   private readonly debounceMs: number;
   private readonly followRetryMs: number;
@@ -281,6 +298,7 @@ export class RelatedThreadsService {
     this.isHostOnline = options.isHostOnline ?? (() => this.realtimeOnline);
     if (options.webImages) this.webImages = options.webImages;
     this.readLocalImage = options.readLocalImage ?? readImageFileAsync;
+    if (options.reconcileInteractions) this.reconcileInteractions = options.reconcileInteractions;
     this.maxInflightImageBytes = options.maxInflightImageBytes ?? MAX_INFLIGHT_IMAGE_BYTES;
     this.debounceMs = options.debounceMs ?? DEFAULT_DEBOUNCE_MS;
     this.followRetryMs = options.followRetryMs ?? FOLLOW_RETRY_MS;
@@ -297,6 +315,15 @@ export class RelatedThreadsService {
     );
     rpc.register(RELATED_THREADS_READ_METHOD, (args) =>
       this.handleRead(relatedThreadRequestOf(args)),
+    );
+    rpc.register(RELATED_THREADS_SIDE_CHAT_CREATE_METHOD, (args) =>
+      this.handleCreateSideChat(relatedThreadRequestOf(args)),
+    );
+    rpc.register(RELATED_THREADS_SIDE_CHAT_SEND_METHOD, (args) =>
+      this.handleSendSideChat(relatedThreadRequestOf(args)),
+    );
+    rpc.register(RELATED_THREADS_SIDE_CHAT_INTERRUPT_METHOD, (args) =>
+      this.handleInterruptSideChat(relatedThreadRequestOf(args)),
     );
     streams.register(RELATED_THREADS_FOLLOW_METHOD, (args, sink) =>
       this.handleFollow(relatedThreadRequestOf(args), sink),
@@ -810,13 +837,38 @@ export class RelatedThreadsService {
     return thread;
   }
 
+  async resolveVisibleLocalParent(hostId: string, id: string): Promise<string> {
+    this.assertOnline();
+    this.assertLocalHost(hostId, id);
+    const parentId = this.resolveAlias(id);
+    this.assertLocalHost(hostId, parentId);
+    if (
+      [id, parentId].some(
+        (value) =>
+          !value ||
+          value.trim() !== value ||
+          value.startsWith("client:") ||
+          value.startsWith("peer:"),
+      )
+    ) {
+      throw new RpcError("related-thread/invalid-request", "Expected a local parent Thread.");
+    }
+    const epoch = this.epoch;
+    await this.verifyVisibleParent(parentId);
+    this.assertOnline();
+    this.assertEpochUnchanged(epoch, "verifying parent visibility");
+    return parentId;
+  }
+
   /**
    * Verify that `parentId` actually exists on this Host and qualifies as a visible main-view
    * conversation (not archived, not ephemeral, not a subagent, not an attached Side Chat).
    * Uses metadata-only `thread/read(includeTurns: false)` so visible parents not yet loaded into
    * the left sidebar's pagination window remain supported.
    */
-  private async verifyVisibleParent(parentId: string): Promise<void> {
+  private async verifyVisibleParent(
+    parentId: string,
+  ): Promise<{ owner: ThreadOwnership; thread: ChThread; harnessId: string }> {
     const parentOwner = await this.readOwner(parentId);
     let parentThread: ChThread;
     try {
@@ -839,6 +891,7 @@ export class RelatedThreadsService {
         "Parent conversation is archived or hidden and cannot serve as a visible main view.",
       );
     }
+    return { owner: parentOwner, thread: parentThread, harnessId: harnessIdOf(parentOwner) };
   }
 
   /** Older Hosts omit archive state on external metadata. Their first catalog page contains all
@@ -1390,6 +1443,10 @@ export class RelatedThreadsService {
       ? watched.liveActive
       : Boolean(this.host.realtime?.followThread && this.realtimeOnline);
 
+    if (kind === "sidechat" && summary.status === "running") {
+      this.reconcileInteractions?.(childId);
+    }
+
     return {
       hostId,
       parentId,
@@ -1404,6 +1461,141 @@ export class RelatedThreadsService {
       ...(history.bodyUnavailableReason
         ? { bodyUnavailableReason: history.bodyUnavailableReason }
         : {}),
+    };
+  }
+
+  async handleCreateSideChat(raw: Record<string, unknown>): Promise<RelatedSideChatCreateResponse> {
+    this.assertOnline();
+    const parsed = relatedSideChatCreateRequestSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new RpcError(
+        "related-thread/invalid-request",
+        "Invalid relatedThreads/sideChat/create request.",
+      );
+    }
+    const { hostId } = parsed.data;
+    this.assertLocalHost(hostId, parsed.data.parentId);
+    const parentId = this.resolveAlias(parsed.data.parentId);
+    const requestEpoch = this.epoch;
+    const parent = await this.verifyVisibleParent(parentId);
+    this.assertEpochUnchanged(requestEpoch, "verifying parent visibility");
+
+    const created = await createAttachedSideChat({
+      host: this.host,
+      parentThread: parent.thread,
+      parentOwner: parent.owner,
+      parentHarnessId: parent.harnessId,
+      ...(parsed.data.harnessId !== undefined ? { harnessId: parsed.data.harnessId } : {}),
+      ...(parsed.data.model !== undefined ? { model: parsed.data.model } : {}),
+      ...(parsed.data.reasoningEffort !== undefined
+        ? { reasoningEffort: parsed.data.reasoningEffort }
+        : {}),
+      ...(parsed.data.title !== undefined ? { title: parsed.data.title } : {}),
+    });
+    this.assertEpochUnchanged(requestEpoch, "creating Side Chat");
+
+    const verified = await this.verifyDirectRelation(parentId, created.childId, "sidechat");
+    const summary = await this.buildSummary(
+      parentId,
+      "sidechat",
+      verified.thread,
+      verified.harnessId,
+    );
+    this.assertEpochUnchanged(requestEpoch, "finalizing Side Chat creation");
+
+    this.knownChildren.set(created.childId, { parentId, kind: "sidechat" });
+    this.scheduleCatalogChanged(parentId, "sidechat", created.childId);
+
+    return {
+      hostId,
+      parentId,
+      childId: created.childId,
+      kind: "sidechat",
+      epoch: requestEpoch,
+      summary,
+      contextMode: created.contextMode,
+      ...(created.fallbackNotice ? { fallbackNotice: created.fallbackNotice } : {}),
+    };
+  }
+
+  async handleSendSideChat(raw: Record<string, unknown>): Promise<RelatedSideChatSendResponse> {
+    this.assertOnline();
+    const parsed = relatedSideChatSendRequestSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new RpcError(
+        "related-thread/invalid-request",
+        "Invalid relatedThreads/sideChat/send request.",
+      );
+    }
+    const { hostId } = parsed.data;
+    this.assertLocalHost(hostId, parsed.data.parentId, parsed.data.childId);
+    const parentId = this.resolveAlias(parsed.data.parentId);
+    const childId = this.resolveAlias(parsed.data.childId);
+    const requestEpoch = this.epoch;
+
+    // Strictly verify that target is a persistent Side Chat directly attached to parentId.
+    const verified = await this.verifyDirectRelation(parentId, childId, "sidechat");
+    this.assertEpochUnchanged(requestEpoch, "verifying Side Chat relation");
+
+    const sent = await sendAttachedSideChatMessage({
+      host: this.host,
+      thread: verified.thread,
+      text: parsed.data.text,
+      ...(parsed.data.quotes !== undefined ? { quotes: parsed.data.quotes } : {}),
+      ...(parsed.data.model !== undefined ? { model: parsed.data.model } : {}),
+      ...(parsed.data.reasoningEffort !== undefined
+        ? { reasoningEffort: parsed.data.reasoningEffort }
+        : {}),
+      ...(parsed.data.requestId !== undefined ? { requestId: parsed.data.requestId } : {}),
+    });
+
+    this.knownChildren.set(childId, { parentId, kind: "sidechat" });
+    this.scheduleCatalogChanged(parentId, "sidechat", childId);
+    this.scheduleRefresh(childId, 0);
+
+    return {
+      hostId,
+      parentId,
+      childId,
+      ...(sent.turnId ? { turnId: sent.turnId } : {}),
+      accepted: true,
+    };
+  }
+
+  async handleInterruptSideChat(
+    raw: Record<string, unknown>,
+  ): Promise<RelatedSideChatInterruptResponse> {
+    this.assertOnline();
+    const parsed = relatedSideChatInterruptRequestSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new RpcError(
+        "related-thread/invalid-request",
+        "Invalid relatedThreads/sideChat/interrupt request.",
+      );
+    }
+    const { hostId } = parsed.data;
+    this.assertLocalHost(hostId, parsed.data.parentId, parsed.data.childId);
+    const parentId = this.resolveAlias(parsed.data.parentId);
+    const childId = this.resolveAlias(parsed.data.childId);
+    const requestEpoch = this.epoch;
+
+    const verified = await this.verifyDirectRelation(parentId, childId, "sidechat");
+    this.assertEpochUnchanged(requestEpoch, "verifying Side Chat relation");
+
+    await interruptAttachedSideChat({
+      host: this.host,
+      parentId,
+      thread: verified.thread,
+      owner: verified.owner,
+      harnessId: verified.harnessId,
+    });
+    this.scheduleRefresh(childId, 0);
+
+    return {
+      hostId,
+      parentId,
+      childId,
+      accepted: true,
     };
   }
 
@@ -1701,6 +1893,15 @@ export class RelatedThreadsService {
         watched.followers.clear();
         this.watched.delete(event.threadId);
         return;
+      }
+      if (
+        watched.followers.size > 0 &&
+        [...watched.followers].some((follower) => follower.kind === "sidechat") &&
+        (isInteractionChange(event.method) ||
+          event.method === "turn/completed" ||
+          event.method === "thread/status/changed")
+      ) {
+        this.reconcileInteractions?.(event.threadId);
       }
       this.scheduleRefresh(
         event.threadId,

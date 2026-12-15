@@ -23,7 +23,12 @@ export const codexPlanCommand = {
 
 export function requireDirectCommand(catalog: HarnessCommandCatalog, commandId: string) {
   const command = catalog.commands.find((item) => item.id === commandId);
-  if (!command || (command.argumentMode !== "none" && command.invocation !== "/compact"))
+  if (
+    !command ||
+    (command.argumentMode !== "none" &&
+      command.invocation !== "/compact" &&
+      command.invocation !== "/compress")
+  )
     throw new RpcError("command/unavailable", "Select an available direct command again.");
   return command;
 }

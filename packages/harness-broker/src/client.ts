@@ -9,6 +9,7 @@ import {
   HarnessOutputChannel,
   parseHostUsage,
   type HarnessAdapter,
+  type HarnessAuthCapability,
   type HarnessCommandAccepted,
   type HarnessCommandCapability,
   type HarnessCommandInvocation,
@@ -42,10 +43,14 @@ import {
   type TurnSteerCommand,
 } from "@codexhost/harness-adapter";
 import {
+  HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE,
   harnessPluginIdSchema,
   type HarnessId,
   harnessAccountSnapshotSchema,
   type HarnessAccountSnapshot,
+  harnessAuthStatusSchema,
+  type HarnessAuthParams,
+  type HarnessAuthStatus,
   accountCreditsSnapshotSchema,
   type AccountCreditsSnapshot,
   harnessInspectionSchema,
@@ -64,6 +69,7 @@ import {
   harnessBrokerLaunchAgentPlistPath,
 } from "./paths.js";
 import {
+  HARNESS_BROKER_EXTERNAL_CLIENT_CONFLICT_ERROR_CODE,
   HARNESS_BROKER_MAX_PENDING_REQUESTS,
   HARNESS_BROKER_MAX_RESPONSE_BYTES,
   HARNESS_BROKER_RETIRING_ERROR_CODE,
@@ -224,6 +230,8 @@ class HarnessNotInstalledError extends Error {}
 const BROKER_NOT_RUNNING_CODES = new Set(["ENOENT", "ECONNREFUSED"]);
 const BROKER_START_TIMEOUT_MS = 15_000;
 const BROKER_START_POLL_MS = 250;
+/** Longer timeout for mutating auth RPCs (e.g. macOS Keychain first-time unlock prompts). */
+const BROKER_AUTH_MUTATION_TIMEOUT_MS = 60_000;
 
 function classifyConnectFailure(error: unknown): Error {
   if (error instanceof BrokerNotRunningError) return error;
@@ -364,16 +372,20 @@ class BrokerConnection {
       throw classifyConnectFailure(error);
     }
     const connection = new BrokerConnection(descriptor, socket);
-    const hello = connection.#waitForHello();
-    await writeBrokerFrame(socket, {
-      version: HARNESS_BROKER_PROTOCOL_VERSION,
-      generation: descriptor.generation,
-      sequence: 1,
-      kind: "hello",
-      token: descriptor.token,
-      maxResponseBytes: HARNESS_BROKER_MAX_RESPONSE_BYTES,
-    });
-    await hello;
+    try {
+      const write = writeBrokerFrame(socket, {
+        version: HARNESS_BROKER_PROTOCOL_VERSION,
+        generation: descriptor.generation,
+        sequence: 1,
+        kind: "hello",
+        token: descriptor.token,
+        maxResponseBytes: HARNESS_BROKER_MAX_RESPONSE_BYTES,
+      });
+      await Promise.all([connection.#waitForHello(), write]);
+    } catch (error) {
+      connection.close();
+      throw error;
+    }
     return connection;
   }
 
@@ -417,6 +429,14 @@ class BrokerConnection {
       throw new Error("Aqua Harness broker request limit exceeded");
     }
     this.#requestCount += 1;
+    if (method === "adapter.auth.handle" || method === "adapter.auth.preflightMutation") {
+      // Interactive auth RPCs run off state.queue on the server so they never block sessions or loginCancel.
+      try {
+        return await this.#sendRequest(method, params, timeoutMs);
+      } finally {
+        this.#requestCount -= 1;
+      }
+    }
     const previous = this.#requestQueue;
     const next = Promise.withResolvers<void>();
     this.#requestQueue = next.promise;
@@ -446,6 +466,9 @@ class BrokerConnection {
       }, timeoutMs);
       this.#pending.set(id, { resolve, reject, timeout });
     });
+    // A disconnect can reject the response before the socket write callback runs.
+    // Observe it now, but return the original promise so the caller still sees the error.
+    response.catch(() => undefined);
     try {
       await writeBrokerFrame(this.#socket, {
         version: HARNESS_BROKER_PROTOCOL_VERSION,
@@ -460,7 +483,6 @@ class BrokerConnection {
       const pending = this.#pending.get(id);
       if (pending) clearTimeout(pending.timeout);
       this.#pending.delete(id);
-      response.catch(() => undefined);
       throw new BrokerRequestNotDeliveredError(
         error instanceof Error ? error.message : String(error),
       );
@@ -510,6 +532,12 @@ class BrokerConnection {
     if (frame.ok) pending.resolve(frame.value);
     else if (frame.error?.code === HARNESS_BROKER_RETIRING_ERROR_CODE)
       pending.reject(new BrokerRetiringError(frame.error.message));
+    else if (frame.error?.code === HARNESS_BROKER_EXTERNAL_CLIENT_CONFLICT_ERROR_CODE)
+      pending.reject(
+        Object.assign(new Error(frame.error.message), {
+          code: HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE,
+        }),
+      );
     else pending.reject(new Error(frame.error?.message ?? "Broker request failed"));
   }
 
@@ -803,6 +831,7 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
   readonly commandCatalog?: HarnessCommandCatalog;
   readonly liveCommandCatalog?: boolean;
   readonly harnessId: HarnessId;
+  readonly auth?: HarnessAuthCapability;
   readonly availabilityTimeoutMs?: number;
   readonly #availabilityRequestTimeoutMs?: number;
   readonly sessionImport?: HarnessSessionImportCapability;
@@ -861,6 +890,8 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
       refreshNativeCredits?: boolean;
       /** Enable only when the plugin implements native Session import in its broker. */
       sessionImport?: boolean;
+      /** Enable when the plugin exposes unified in-app auth in its broker. */
+      auth?: boolean;
       forwardDelegationEnvironment?: boolean;
       descriptorPath?: string;
       environment?: NodeJS.ProcessEnv;
@@ -881,6 +912,53 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
     } = {},
   ) {
     this.harnessId = harnessPluginIdSchema.parse(input.harnessId ?? "claude-code");
+    if (input.auth) {
+      this.auth = {
+        preflightMutation: async (
+          params: HarnessAuthParams,
+        ): Promise<{ readonly mutatesLiveCredential?: boolean } | void> => {
+          const value = await this.#request(
+            "adapter.auth.preflightMutation",
+            params,
+            true,
+            BROKER_AUTH_MUTATION_TIMEOUT_MS,
+          );
+          if (
+            value &&
+            typeof value === "object" &&
+            !Array.isArray(value) &&
+            typeof (value as { mutatesLiveCredential?: unknown }).mutatesLiveCredential ===
+              "boolean"
+          ) {
+            return {
+              mutatesLiveCredential: (value as { mutatesLiveCredential: boolean })
+                .mutatesLiveCredential,
+            };
+          }
+        },
+        handle: async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+          const idempotent = params.action === "status" || params.action === "loginStatus";
+          const needsLongTimeout =
+            !idempotent || (params.action === "status" && params.refresh === true);
+          const timeoutMs = needsLongTimeout
+            ? BROKER_AUTH_MUTATION_TIMEOUT_MS
+            : HARNESS_BROKER_REQUEST_TIMEOUT_MS;
+          const value = await this.#request("adapter.auth.handle", params, idempotent, timeoutMs);
+          const status = harnessAuthStatusSchema.parse(value);
+          if (
+            params.action === "switchAccount" ||
+            params.action === "logout" ||
+            status.activeLogin?.state === "succeeded" ||
+            ((params.action === "loginStart" || params.action === "loginSubmit") &&
+              !status.activeLogin &&
+              status.authenticated)
+          ) {
+            this.#credits = null;
+          }
+          return status;
+        },
+      };
+    }
     const availabilityTimeoutMs = input.availabilityTimeoutMs;
     if (
       availabilityTimeoutMs !== undefined &&
@@ -964,6 +1042,20 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
     }
   }
 
+  async inspectAccounts(
+    input: InspectHarnessAccountInput = {},
+  ): Promise<readonly HarnessAccountSnapshot[]> {
+    if (this.#closed) return [];
+    try {
+      const value = await this.#request("adapter.inspectAccounts", { ...input }, true);
+      if (!Array.isArray(value)) return [];
+      return value.map((entry) => harnessAccountSnapshotSchema.parse(entry));
+    } catch {
+      const account = await this.inspectAccount(input);
+      return account ? [account] : [];
+    }
+  }
+
   async inspect(input: InspectHarnessInput = {}): Promise<HarnessInspection> {
     if (this.#closed) return failedInspection("Aqua Harness broker adapter is closed");
     try {
@@ -1020,6 +1112,7 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
           // disconnect may have created a native Session, so it is reported, not repeated.
           if (
             attempt > 0 ||
+            this.#closed ||
             !(
               error instanceof BrokerRetiringError ||
               error instanceof BrokerRequestNotDeliveredError
@@ -1091,7 +1184,7 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
           error instanceof BrokerRetiringError ||
           error instanceof BrokerRequestNotDeliveredError ||
           (idempotent && connection.closed);
-        if (attempt > 0 || !retryable) throw error;
+        if (attempt > 0 || !retryable || this.#closed) throw error;
         this.#connection = null;
       }
     }

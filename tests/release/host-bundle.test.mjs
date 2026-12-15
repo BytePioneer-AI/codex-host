@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
@@ -69,6 +70,7 @@ async function runPackagedHost(host, directory, requests) {
     USERPROFILE: directory,
     CODEX_HOME: path.join(directory, ".codex"),
     CODEXHOST_DATA_DIR: path.join(directory, "data"),
+    CODEXHOST_DISABLE_DEFAULT_EXTENSIONS: "1",
     CODEXHOST_PLUGIN_DIRECTORY: path.join(directory, "user-plugins"),
     CODEXHOST_STOCK_CODEX_PATH: process.execPath,
     CODEXHOST_CLAUDE_COMMAND: path.join(directory, "missing-claude"),
@@ -362,6 +364,100 @@ describe("release Host and independent plugin Bundles", () => {
       const fallbackClientRun = await runClient(path.join(relocated, "host-runtime.mjs"));
       expect(fallbackClientRun.code).toBe(1);
       expect(fallbackClientRun.stderr).toContain("loopback HTTP endpoint");
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 45_000);
+
+  it("starts an enabled Host extension backend from the packaged host-runtime bundle", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-ext-backend-release-"));
+    const repositoryRoot = path.resolve(import.meta.dirname, "../..");
+    const hostPath = path.join(directory, "app", "host-runtime.mjs");
+    try {
+      await buildReleaseHostBundle({
+        repositoryRoot,
+        outputPath: hostPath,
+      });
+
+      const extensionId = "synthetic-backend";
+      const activationId = "11111111-1111-4111-8111-111111111111";
+      const extensionsRoot = path.join(directory, "data", "host-extensions");
+      const extensionRoot = path.join(extensionsRoot, extensionId);
+      const generationDir = path.join(extensionRoot, activationId);
+      const backendDir = path.join(generationDir, "backend");
+      await mkdir(backendDir, { recursive: true, mode: 0o700 });
+
+      const manifestBytes = Buffer.from(
+        JSON.stringify({
+          manifestVersion: 2,
+          id: extensionId,
+          name: { en: "Synthetic Backend", "zh-CN": "Synthetic Backend" },
+          version: "1.0.0",
+          description: {
+            en: "Synthetic Host extension backend for release bundle verification",
+            "zh-CN": "Synthetic Host extension backend for release bundle verification",
+          },
+          backend: { apiVersion: 1, entry: "backend/index.mjs" },
+        }),
+      );
+      const backendBytes = Buffer.from(
+        'export function activate(ctx) {\n  ctx.handle("ping", () => ({ ok: true }));\n}\n',
+      );
+      const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+      const indexBytes = Buffer.from(
+        JSON.stringify([
+          ["backend/index.mjs", sha256(backendBytes)],
+          ["manifest.json", sha256(manifestBytes)],
+        ]),
+      );
+
+      await writeFile(path.join(generationDir, "manifest.json"), manifestBytes, { mode: 0o600 });
+      await writeFile(path.join(backendDir, "index.mjs"), backendBytes, { mode: 0o600 });
+      await writeFile(path.join(generationDir, ".host-extension-generation.json"), indexBytes, {
+        mode: 0o600,
+      });
+      await writeFile(
+        path.join(extensionRoot, "active.json"),
+        JSON.stringify({
+          activationId,
+          generation: activationId,
+          digest: sha256(indexBytes),
+          installedAt: "2026-01-01T00:00:00.000Z",
+        }),
+        { mode: 0o600 },
+      );
+      await writeFile(
+        path.join(extensionsRoot, "enabled.json"),
+        JSON.stringify({ revision: 1, enabled: [extensionId] }),
+        { mode: 0o600 },
+      );
+
+      const { lines, stderr } = await runPackagedHost(hostPath, directory, [
+        { id: 1, method: "codexhost/extensions/list", params: {} },
+        {
+          id: 2,
+          method: "codexhost/extensions/backend/invoke",
+          params: { id: extensionId, method: "ping" },
+        },
+      ]);
+
+      const listed = lines
+        .find(({ id }) => id === 1)
+        ?.result?.extensions?.find(({ id }) => id === extensionId);
+      expect(listed, stderr).toMatchObject({
+        id: extensionId,
+        state: "valid",
+        enabled: true,
+        backendState: "running",
+      });
+      expect(listed?.backendError, stderr).toBeUndefined();
+      expect(
+        lines.find(({ id }) => id === 2),
+        stderr,
+      ).toMatchObject({
+        result: { result: { ok: true } },
+      });
+      expect(stderr).not.toMatch(/Backend exited|ReferenceError/u);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

@@ -28,6 +28,43 @@ export interface OfficeLoadInjected {
   ) => void;
 }
 
+/** Restored tabs can request a preview before the Host remotes register. */
+export function createOfficeReader(unavailable: () => Error) {
+  let current: ReadOfficeDocument | undefined;
+  const waiting = new Set<() => void>();
+
+  const read: ReadOfficeDocument = async (file, signal) => {
+    signal.throwIfAborted();
+    if (!current) {
+      await new Promise<void>((resolve) => {
+        const finish = () => {
+          clearTimeout(timer);
+          signal.removeEventListener("abort", finish);
+          waiting.delete(finish);
+          resolve();
+        };
+        const timer = setTimeout(finish, 6500);
+        signal.addEventListener("abort", finish, { once: true });
+        waiting.add(finish);
+      });
+      signal.throwIfAborted();
+    }
+    if (!current) throw unavailable();
+    return current(file, signal);
+  };
+
+  return {
+    read,
+    bind(reader: ReadOfficeDocument) {
+      current = reader;
+      for (const resume of waiting) resume();
+      return () => {
+        if (current === reader) current = undefined;
+      };
+    },
+  };
+}
+
 /**
  * Bind Office reads to store actions without exposing Remote work to the component.
  * @param read - authorized conversion reader, including Client cache reuse.

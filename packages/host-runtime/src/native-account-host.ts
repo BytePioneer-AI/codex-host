@@ -4,10 +4,17 @@ import { homedir } from "node:os";
 import path from "node:path";
 import type { Writable } from "node:stream";
 import {
+  projectCodexRateLimitSnapshotToCredits,
+  projectCodexRateLimitsToCredits,
+} from "@codexhost/protocol-core";
+import {
   currentCodexAccountFromOfficialRead,
   SingleNativeCodexAccount,
   type CodexAccountControl,
 } from "./account/codex-account-control.js";
+import { CodexAuthController } from "./account/codex-auth.js";
+import { AccountRateLimits } from "./codex-runtime/account-rate-limits.js";
+import { OfficialStartupError } from "./official-process-lifecycle.js";
 import { officialEnvironment } from "./app-server-host.js";
 import { OfficialRuntimeScope } from "./codex-runtime/official-runtime-scope.js";
 import { createOwnedLoopbackBackend } from "./codex-runtime/owned-official-backends.js";
@@ -45,10 +52,19 @@ export interface OfficialCodexRuntimeControl {
   stopIfIdle(): Promise<{ readonly stopped: boolean; readonly reason?: "activeWork" }>;
 }
 
+export interface CodexAuthChangedEvent {
+  readonly liveChanged: boolean;
+  readonly source?: unknown;
+}
+
 export interface PreparedLocalCodex {
   officialRuntimeScope: OfficialRuntimeScope;
   accountControl: CodexAccountControl;
+  accountRateLimits: AccountRateLimits;
   codexRuntimeControl: OfficialCodexRuntimeControl;
+  codexAuth?: CodexAuthController;
+  subscribeCodexAuthChanged(listener: (event: CodexAuthChangedEvent) => void): () => void;
+  broadcastCodexAuthChanged(event: CodexAuthChangedEvent): void;
   /** Record Desktop's invocation and scope runtime context to its live attachment. */
   configureStartup(input: NativeStartup, attachment: AbortSignal): Promise<void>;
   close(): Promise<void>;
@@ -56,6 +72,20 @@ export interface PreparedLocalCodex {
 
 function desktopContextChanged(current: NativeStartup, next: NativeStartup): boolean {
   return DESKTOP_CONTEXT_ENV.some((key) => current.environment[key] !== next.environment[key]);
+}
+
+function argumentsChanged(current: readonly string[], next: readonly string[]): boolean {
+  return (
+    current.length !== next.length || current.some((argument, index) => argument !== next[index])
+  );
+}
+
+function startupChanged(current: NativeStartup, next: NativeStartup): boolean {
+  return (
+    current.stockCodexPath !== next.stockCodexPath ||
+    argumentsChanged(current.arguments, next.arguments) ||
+    desktopContextChanged(current, next)
+  );
 }
 
 function withDesktopContext(startup: NativeStartup, desktop: NodeJS.ProcessEnv): NativeStartup {
@@ -67,7 +97,8 @@ function withDesktopContext(startup: NativeStartup, desktop: NodeJS.ProcessEnv):
   return { ...startup, environment };
 }
 
-async function canonicalCodexHome(home: string): Promise<string> {
+/** Resolve aliases even when the last directories have not been created yet. */
+export async function canonicalCodexHome(home: string): Promise<string> {
   const absolute = path.resolve(home);
   try {
     return await realpath(absolute);
@@ -88,6 +119,8 @@ export async function prepareLocalCodex(input: {
   deferStart?: boolean;
   /** Remote Control retains its supplied arguments and first-invocation-only configuration. */
   remoteControl?: boolean;
+  /** Optional auth slots directory for local Codex multi-account management. */
+  authSlotsDir?: string;
 }): Promise<PreparedLocalCodex> {
   const home = await canonicalCodexHome(
     input.environment.CODEX_HOME ?? path.join(homedir(), ".codex"),
@@ -134,6 +167,13 @@ export async function prepareLocalCodex(input: {
   if (!startup.stockCodexPath) startupFromDesktop = false;
   const desktopStartups = new Map<AbortSignal, NativeStartup>();
   const nextStartup = () => [...desktopStartups.values()].at(-1) ?? startup;
+  const effectiveStartup = (): NativeStartup => {
+    const next = nextStartup();
+    // An older attachment can outlive a failed first launch and its subsequent recovery.
+    return input.remoteControl && next !== startup
+      ? withDesktopContext(startup, next.environment)
+      : next;
+  };
   let startupQueue = Promise.resolve();
   let running: NativeStartup | undefined;
   let startupConfigured = false;
@@ -143,19 +183,18 @@ export async function prepareLocalCodex(input: {
     diagnosticOutput: input.diagnosticOutput,
     // Local Desktop connections outlive a failed official backend generation.
     recovery: {},
-    shouldReplaceIdleBackend: () =>
-      running !== undefined &&
-      ((input.deferStart && desktopContextChanged(running, nextStartup())) ||
-        codexRuntimeFilesChanged(backendFiles)),
+    shouldReplaceIdleBackend: () => {
+      if (!running) return false;
+      if (codexRuntimeFilesChanged(backendFiles)) return true;
+      if (!input.deferStart) return false;
+      const next = effectiveStartup();
+      return next.stockCodexPath !== "" && startupChanged(running, next);
+    },
     createBackend: () => {
       try {
-        const next = nextStartup();
-        // An older attachment can outlive a failed first launch and its subsequent recovery.
-        const configuration =
-          input.remoteControl && next !== startup
-            ? withDesktopContext(startup, next.environment)
-            : next;
-        if (!configuration.stockCodexPath) throw new Error("Official Codex is unavailable");
+        const configuration = effectiveStartup();
+        if (!configuration.stockCodexPath)
+          throw new OfficialStartupError("no compatible Codex executable found");
         backendFiles = captureCodexRuntimeFiles(configuration.stockCodexPath);
         running = configuration;
         const backend = createOwnedLoopbackBackend({
@@ -248,11 +287,9 @@ export async function prepareLocalCodex(input: {
       }
     }
     if (scope.closed || attachment.aborted) return;
-    const current = scope.owner.running && running ? running : nextStartup();
+    const current = scope.owner.running && running ? running : effectiveStartup();
     const changed =
-      current.stockCodexPath !== next.stockCodexPath ||
-      JSON.stringify(current.arguments) !== JSON.stringify(next.arguments) ||
-      desktopContextChanged(current, next) ||
+      startupChanged(current, next) ||
       (scope.owner.running && codexRuntimeFilesChanged(backendFiles));
     startup = { ...next, environment: withoutDesktopContext(next.environment) };
     startupFromDesktop = isCodexDesktopPath(next.stockCodexPath) || !input.remoteControl;
@@ -338,14 +375,74 @@ export async function prepareLocalCodex(input: {
     stopIfIdle: () => enqueue(() => stopIfIdle()),
   };
 
+  const accountRateLimits = new AccountRateLimits();
+  const codexAuthListeners = new Set<(event: CodexAuthChangedEvent) => void>();
+  const subscribeCodexAuthChanged = (listener: (event: CodexAuthChangedEvent) => void) => {
+    codexAuthListeners.add(listener);
+    return () => {
+      codexAuthListeners.delete(listener);
+    };
+  };
+  const broadcastCodexAuthChanged = (event: CodexAuthChangedEvent) => {
+    for (const listener of [...codexAuthListeners]) {
+      try {
+        listener(event);
+      } catch {
+        // Isolate listener failures across Host sessions.
+      }
+    }
+  };
+  const isRemoteSsh = input.environment.CODEXHOST_REMOTE_SSH_MANAGED === "1";
+  const resolvedAuthSlotsDir =
+    input.authSlotsDir ??
+    (input.environment.CODEXHOST_DATA_DIR
+      ? path.join(path.resolve(input.environment.CODEXHOST_DATA_DIR), "auth-slots")
+      : undefined);
+  const codexAuth =
+    !isRemoteSsh && resolvedAuthSlotsDir
+      ? new CodexAuthController({
+          codexHome: home,
+          authSlotsDir: resolvedAuthSlotsDir,
+          scope,
+          environment: () => codexRuntimeControl.currentStartup().environment,
+          resolveCodexExecutable: async () => {
+            const current = codexRuntimeControl.currentStartup();
+            if (current.stockCodexPath) return current.stockCodexPath;
+            return (await resolveOfficialCodexExecutable("", current.environment)) ?? undefined;
+          },
+          readObservedQuota: () => {
+            const accountId = accounts.currentAccountId();
+            if (!accountId) return null;
+            const resetCredits = accountRateLimits.getResetCredits(accountId);
+            const cachedCredits =
+              projectCodexRateLimitSnapshotToCredits(
+                accountRateLimits.getSnapshot(accountId),
+                resetCredits,
+              ) ?? projectCodexRateLimitsToCredits(accountRateLimits.get(accountId), resetCredits);
+            if (!cachedCredits) return null;
+            const cachedQuotaUpdatedAt = accountRateLimits.getObservedAt(accountId) ?? undefined;
+            return {
+              cachedCredits,
+              ...(cachedQuotaUpdatedAt ? { cachedQuotaUpdatedAt } : {}),
+            };
+          },
+        })
+      : undefined;
+
   return {
     officialRuntimeScope: scope,
     accountControl: accounts,
+    accountRateLimits,
     codexRuntimeControl,
+    ...(codexAuth ? { codexAuth } : {}),
+    subscribeCodexAuthChanged,
+    broadcastCodexAuthChanged,
     configureStartup: (configuration, attachment) =>
       enqueue(() => applyStartup(configuration, attachment)),
     close: async () => {
       desktopStartups.clear();
+      codexAuthListeners.clear();
+      await codexAuth?.dispose();
       await scope.close();
       identityReader.close();
     },

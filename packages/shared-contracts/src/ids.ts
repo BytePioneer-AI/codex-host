@@ -26,3 +26,9 @@ export type HarnessThinkingOptionId = z.infer<typeof harnessThinkingOptionIdSche
 
 export const hostInteractionIdSchema = opaqueIdSchema.brand<"HostInteractionId">();
 export type HostInteractionId = z.infer<typeof hostInteractionIdSchema>;
+
+export const REMOTE_PEER_HOST_ID_PREFIX = "remote-peer:";
+export const REMOTE_PEER_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/u;
+export const remotePeerIdSchema = z.string().regex(REMOTE_PEER_ID_PATTERN);
+export const remotePeerHostIdSchema = z.string().regex(/^remote-peer:[a-zA-Z0-9_-]{1,64}$/u);
+export type RemotePeerHostId = z.infer<typeof remotePeerHostIdSchema>;

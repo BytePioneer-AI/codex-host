@@ -82,3 +82,26 @@ func TestLinkSubcommand(t *testing.T) {
 		t.Fatalf("expected persisted tls-key.pem: %v", err)
 	}
 }
+
+func TestServeFlagValidation(t *testing.T) {
+	cases := [][]string{
+		{"--monthly-quota", "-10GB"},
+		{"--daily-quota", "10XB"},
+		{"--rate", "bad"},
+		{"--billing-day", "0"},
+		{"--billing-day", "29"},
+		{"--open", "--data-dir", t.TempDir(), "--status-path", "/v2/status"},
+		{"--open", "--data-dir", t.TempDir(), "--status-path", "/healthz"},
+		{"--open", "--data-dir", t.TempDir(), "--admin-listen", ":8444"},
+		{"--open", "--data-dir", t.TempDir(), "--admin-listen", "0.0.0.0:8444"},
+		{"--open", "--data-dir", t.TempDir(), "--admin-listen", "[::]:8444"},
+		{"--open", "--data-dir", t.TempDir(), "--admin-listen", "10.0.0.5:8444"},
+		{"--open", "--data-dir", t.TempDir(), "--admin-listen", "admin.example.com:8444"},
+	}
+	for _, args := range cases {
+		var stdout, stderr bytes.Buffer
+		if err := run(args, &stdout, &stderr); err == nil {
+			t.Fatalf("expected error for args %v, got nil", args)
+		}
+	}
+}

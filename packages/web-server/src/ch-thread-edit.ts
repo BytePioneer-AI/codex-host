@@ -55,7 +55,7 @@ export class ChThreadEditing {
       // Resolve again after asynchronous checks; a retired or advanced view must fail closed.
       if (view.editableMessage()?.turnId !== target.turnId)
         throw new Error("The edit boundary changed. Reopen the conversation.");
-      const nativeInput = editedNativeInput(target.input, input.text);
+      const nativeInput = editedNativeInput(target.input, input.text, target.turnId);
       if (!nativeInput) throw new Error("This message's input structure cannot be edited safely.");
       dispatched = true;
       const response = await host.request<{ thread: { id: string } }>("thread/revert", {

@@ -15,12 +15,27 @@ import {
 export { SessionRuntimeError as RpcError } from "@codexhost/session-runtime";
 import { SessionRuntimeError as RpcError } from "@codexhost/session-runtime";
 import type { RequestAuth } from "./auth.ts";
+import { BROWSER_WEBSOCKET_OPTIONS } from "./browser-websocket.ts";
 import { SessionListTiming } from "./session-list-timing.ts";
 import {
   type StateVectorTracker,
   stateVectorKeysForEvent,
   stateVectorKeysForRpcMutation,
 } from "./state-vector.ts";
+
+export function isMethodUnavailableError(error: unknown): boolean {
+  if (error instanceof RpcError) {
+    if (error.code === "host/method-unavailable") return true;
+    const hostCode = (error.details as { hostCode?: unknown }).hostCode;
+    if (hostCode === -32601) return true;
+  }
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error.code === -32601 || error.code === "host/method-unavailable")
+  );
+}
 
 export interface RpcContext {
   readonly method: string;
@@ -224,12 +239,21 @@ export type StreamFallback = (
 export interface StreamRegistryOptions {
   /** Native WebSocket ping/pong liveness sweep interval in ms (0 disables). Default: 20000. */
   readonly pingIntervalMs?: number;
-  /** Outbound `bufferedAmount` limit in bytes before terminating a stalled socket. Default: 8 MiB. */
+  /** Outbound wire backpressure limit in bytes before terminating a stalled socket. Default: 8 MiB. */
   readonly maxBufferedAmountBytes?: number;
 }
 
 const DEFAULT_MUX_PING_INTERVAL_MS = 20_000;
 const DEFAULT_MUX_MAX_BUFFERED_BYTES = 8 * 1024 * 1024;
+const BROWSER_MAX_PAYLOAD_BYTES =
+  typeof BROWSER_WEBSOCKET_OPTIONS.maxPayload === "number"
+    ? BROWSER_WEBSOCKET_OPTIONS.maxPayload
+    : 64 * 1024 * 1024;
+
+function socketWireBufferedBytes(socket: WebSocket): number | undefined {
+  const raw = (socket as { _socket?: { writableLength?: unknown } })._socket?.writableLength;
+  return typeof raw === "number" ? raw : undefined;
+}
 
 interface AttachedMuxSocket {
   readonly socket: WebSocket;
@@ -344,10 +368,16 @@ export class StreamRegistry {
     socket.on("pong", () => {
       tracked.alive = true;
     });
+    const maxQueuedBytes = this.maxBufferedAmountBytes + BROWSER_MAX_PAYLOAD_BYTES;
     const send = (message: unknown): void => {
       if (socket.readyState !== socket.OPEN || backpressureTripped) return;
       const buffered = socket.bufferedAmount ?? 0;
-      if (buffered > this.maxBufferedAmountBytes) {
+      const wireBuffered = socketWireBufferedBytes(socket);
+      const backpressureExceeded =
+        wireBuffered !== undefined
+          ? wireBuffered > this.maxBufferedAmountBytes || buffered > maxQueuedBytes
+          : buffered > this.maxBufferedAmountBytes;
+      if (backpressureExceeded) {
         backpressureTripped = true;
         this.detachSocket(tracked);
         closeAllStreams();
@@ -614,7 +644,7 @@ export class EventHub {
   settle(value: {
     clientId?: string;
     eventId?: string;
-    outcome?: { kind?: string; value?: unknown; error?: { message?: string } };
+    outcome?: { kind?: string; value?: unknown; error?: { code?: string; message?: string } };
   }): null {
     const waterfall = this.pending.get(String(value.eventId ?? ""));
     if (waterfall === undefined) return null;
@@ -629,7 +659,9 @@ export class EventHub {
       if (clientId !== value.clientId) sink.push({ type: "cancel", eventId: waterfall.eventId });
     }
     if (outcome?.kind === "rejected")
-      waterfall.reject(new Error(outcome.error?.message ?? "rejected"));
+      waterfall.reject(
+        new RpcError(outcome.error?.code ?? "rejected", outcome.error?.message ?? "rejected"),
+      );
     else waterfall.resolve(outcome?.value);
     return null;
   }

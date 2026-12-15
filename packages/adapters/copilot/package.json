@@ -23,7 +23,7 @@
     "@codexhost/harness-adapter": "0.0.0",
     "@codexhost/harness-discovery": "0.0.0",
     "@codexhost/shared-contracts": "0.0.0",
-    "@github/copilot-sdk": "1.0.25",
+    "@microsoft/copilot-sdk": "2.0.11",
     "zod": "4.6.7"
   }
 }

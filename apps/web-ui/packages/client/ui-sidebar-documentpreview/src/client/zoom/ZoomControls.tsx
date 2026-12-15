@@ -15,19 +15,13 @@ import {
   Tooltip,
   type MenuEntry,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import {
-  MAX_FIXED_ZOOM,
-  MIN_FIXED_ZOOM,
-  ZOOM_OPTIONS,
-  ZOOM_STEP,
-  type ZoomLabels,
-} from "./types.ts";
+import { MAX_FIXED_ZOOM, ZOOM_OPTIONS, ZOOM_STEP, type ZoomLabels } from "./types.ts";
 import css from "./ZoomControls.module.css";
 
-function steppedZoom(zoom: number, direction: -1 | 1): number {
+function steppedZoom(zoom: number, direction: -1 | 1, minimum: number): number {
   const step =
     direction === -1 ? Math.ceil(zoom / ZOOM_STEP) - 1 : Math.floor(zoom / ZOOM_STEP) + 1;
-  return Math.min(MAX_FIXED_ZOOM, Math.max(MIN_FIXED_ZOOM, step * ZOOM_STEP));
+  return Math.min(MAX_FIXED_ZOOM, Math.max(minimum, step * ZOOM_STEP));
 }
 
 /** Live percentage display updated independently from the document tree. */
@@ -45,6 +39,7 @@ export const ZoomControls = forwardRef<
   ZoomControlsHandle,
   {
     readonly zoom: number;
+    readonly minimumZoom: number;
     readonly fitWidth: boolean;
     readonly labels: ZoomLabels;
     readonly visible: boolean;
@@ -53,7 +48,7 @@ export const ZoomControls = forwardRef<
     readonly onActiveChange: (active: boolean) => void;
   }
 >(function ZoomControls(
-  { zoom, fitWidth, labels, visible, onZoom, onFitWidth, onActiveChange },
+  { zoom, minimumZoom, fitWidth, labels, visible, onZoom, onFitWidth, onActiveChange },
   ref,
 ): ReactNode {
   const [displayZoom, setDisplayZoom] = useState(zoom);
@@ -73,7 +68,7 @@ export const ZoomControls = forwardRef<
   ];
   if (menu === "controls") {
     items.unshift(
-      { id: "zoom-out", label: labels.out, disabled: displayZoom <= MIN_FIXED_ZOOM },
+      { id: "zoom-out", label: labels.out, disabled: displayZoom <= minimumZoom },
       { id: "zoom-in", label: labels.into, disabled: displayZoom >= MAX_FIXED_ZOOM },
     );
   }
@@ -108,12 +103,12 @@ export const ZoomControls = forwardRef<
             size="sm"
             className={css.zoomButton}
             aria-label={labels.out}
-            disabled={displayZoom <= MIN_FIXED_ZOOM}
+            disabled={displayZoom <= minimumZoom}
             onMouseDown={(event) => {
               event.preventDefault();
             }}
             onClick={() => {
-              onZoom(steppedZoom(displayZoom, -1));
+              onZoom(steppedZoom(displayZoom, -1, minimumZoom));
             }}
           >
             <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
@@ -157,8 +152,8 @@ export const ZoomControls = forwardRef<
         onSelect={(selected) => {
           setMenu(null);
           if (selected === "fit-width") onFitWidth();
-          else if (selected === "zoom-out") onZoom(steppedZoom(displayZoom, -1));
-          else if (selected === "zoom-in") onZoom(steppedZoom(displayZoom, 1));
+          else if (selected === "zoom-out") onZoom(steppedZoom(displayZoom, -1, minimumZoom));
+          else if (selected === "zoom-in") onZoom(steppedZoom(displayZoom, 1, minimumZoom));
           else onZoom(Number(selected));
         }}
       />
@@ -173,7 +168,7 @@ export const ZoomControls = forwardRef<
               event.preventDefault();
             }}
             onClick={() => {
-              onZoom(steppedZoom(displayZoom, 1));
+              onZoom(steppedZoom(displayZoom, 1, minimumZoom));
             }}
           >
             <IconPlusOutlineRegular size={14} />

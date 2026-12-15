@@ -1,4 +1,6 @@
 .block {
+  --dsh-chat-content-width: initial;
+  --dsh-chat-viewport-width: initial;
   min-width: 0;
   margin: 16px 0;
   border-radius: var(--dsw-radius-lg);

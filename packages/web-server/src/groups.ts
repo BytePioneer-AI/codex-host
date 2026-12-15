@@ -354,6 +354,7 @@ export class WebGroups {
   private readonly unsubscribeRemote: (() => void) | undefined;
   private readonly remoteListTimeoutMs: number;
   private readonly realtimeSeqByRoom = new Map<string, number>();
+  private readonly remoteRoomsCache = new Map<string, readonly GroupRoom[]>();
   private readonly roomVisibilityCache = new Map<
     string,
     { readonly hidden: ReadonlySet<string>; readonly visible: ReadonlySet<string> }
@@ -677,6 +678,11 @@ export class WebGroups {
       this.localVisibilityHydrated = true;
       const onlinePeers = (this.remotePeers?.peers() ?? []).filter((peer) => peer.online);
       const onlineHostIds = new Set(onlinePeers.map((peer) => peer.hostId));
+      for (const hostId of [...this.remoteRoomsCache.keys()]) {
+        if (!onlineHostIds.has(hostId)) {
+          this.remoteRoomsCache.delete(hostId);
+        }
+      }
       for (const roomId of [...this.roomVisibilityCache.keys()]) {
         if (!roomId.startsWith(REMOTE_GROUP_PREFIX)) continue;
         const hostId = remoteGroupRoomIdentity(roomId)?.hostId;
@@ -691,6 +697,7 @@ export class WebGroups {
           try {
             const parsed = groupsListResultSchema.parse(await this.requestRemoteGroupsList(peer));
             const projected = parsed.rooms.map((room) => projectRemoteRoom(peer, room));
+            this.remoteRoomsCache.set(peer.hostId, projected);
             this.replaceScopeRoomVisibility(
               projected,
               (roomId) =>
@@ -698,9 +705,19 @@ export class WebGroups {
                 remoteGroupRoomIdentity(roomId)?.hostId === peer.hostId,
             );
             return projected;
-          } catch {
+          } catch (error) {
+            if (isUnsupportedGroupMethodError(error)) {
+              this.remoteRoomsCache.delete(peer.hostId);
+              this.replaceScopeRoomVisibility(
+                [],
+                (roomId) =>
+                  roomId.startsWith(REMOTE_GROUP_PREFIX) &&
+                  remoteGroupRoomIdentity(roomId)?.hostId === peer.hostId,
+              );
+              return [] as GroupRoom[];
+            }
             failedHostIds.push(peer.hostId);
-            return [] as GroupRoom[];
+            return [...(this.remoteRoomsCache.get(peer.hostId) ?? [])];
           }
         }),
       );
@@ -878,6 +895,15 @@ export class WebGroups {
       });
       const result = groupsDeleteResultSchema.parse(raw);
       this.roomVisibilityCache.delete(parsed.roomId);
+      if (peer !== undefined) {
+        const cached = this.remoteRoomsCache.get(peer.hostId);
+        if (cached !== undefined) {
+          this.remoteRoomsCache.set(
+            peer.hostId,
+            cached.filter((room) => room.roomId !== parsed.roomId),
+          );
+        }
+      }
       this.emitChangedAfterWrite(
         parsed.roomId,
         watermark,
@@ -1721,6 +1747,7 @@ export class WebGroups {
 
   close(): void {
     this.closed = true;
+    this.remoteRoomsCache.clear();
     this.unsubscribe?.();
     this.unsubscribeRemote?.();
   }

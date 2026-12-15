@@ -302,7 +302,7 @@ fetch_metadata() {
   local url="$1"
   local dest="$2"
   rm -f "$dest"
-  curl -fsSL --connect-timeout 6 --max-time 12 "$url" -o "$dest" 2>/dev/null
+  curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 5 --connect-timeout 6 --max-time 12 "$url" -o "$dest" 2>/dev/null
 }
 
 resolve_version() {
@@ -346,6 +346,35 @@ resolve_version() {
         echo "$version"
         return
       fi
+    fi
+
+    if fetch_metadata "https://github.com/${REPO}/releases/latest/download/release-manifest.json" "$tmp_meta"; then
+      tag="$(extract_json_string_field "$tmp_meta" "tagName")"
+      version="${tag#v}"
+      if is_valid_version "$version"; then
+        if [[ -n "$cache_file" ]]; then
+          cp "$tmp_meta" "$cache_file"
+        fi
+        rm -f "$tmp_meta"
+        echo "$version"
+        return
+      fi
+    fi
+
+    rm -f "$tmp_meta"
+    die "could not determine the latest release version"
+  fi
+
+  if fetch_metadata "https://github.com/${REPO}/releases/latest/download/release-manifest.json" "$tmp_meta"; then
+    tag="$(extract_json_string_field "$tmp_meta" "tagName")"
+    version="${tag#v}"
+    if is_valid_version "$version"; then
+      if [[ -n "$cache_file" ]]; then
+        cp "$tmp_meta" "$cache_file"
+      fi
+      rm -f "$tmp_meta"
+      echo "$version"
+      return
     fi
   fi
 
@@ -463,11 +492,15 @@ download_and_verify_dmg() {
     )
   fi
 
+  if is_official_repo && [[ -z "$expected_sha" ]]; then
+    die "could not resolve expected SHA-256 checksum for ${dmg_name}"
+  fi
+
   total="${#urls[@]}"
   for url in "${urls[@]}"; do
     index=$((index + 1))
     rm -f "$dmg_path"
-    if ! curl -fL --connect-timeout 10 --progress-bar "$url" -o "$dmg_path"; then
+    if ! curl -fL --proto '=https' --proto-redir '=https' --max-redirs 5 --connect-timeout 10 --progress-bar "$url" -o "$dmg_path"; then
       rm -f "$dmg_path"
       last_error="download failed from ${url}"
       if (( index < total )); then

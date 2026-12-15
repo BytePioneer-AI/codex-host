@@ -1,4 +1,5 @@
 import {
+  Component,
   useCallback,
   useEffect,
   useMemo,
@@ -35,7 +36,7 @@ import {
   readOrbLiveQuotaCredits,
   subscribeLiveQuota,
 } from "./live-quota-store.ts";
-import type { HostAccountCredits, HostThreadUsage } from "./usage.ts";
+import type { CodexHostUsageProjection, HostAccountCredits, HostThreadUsage } from "./usage.ts";
 import css from "./HostUsageDock.module.css";
 
 type HostUsageDockProps = PropsLocale<"codexhostImport"> & { useProjection: UseProjection };
@@ -82,7 +83,9 @@ function percent(value: number): string {
 function contextPercent(usage: HostThreadUsage): number | undefined {
   return (
     usage.contextUsagePercent ??
-    (usage.contextUsedTokens !== undefined && usage.contextWindowTokens !== undefined
+    (usage.contextUsedTokens !== undefined &&
+    usage.contextWindowTokens !== undefined &&
+    usage.contextWindowTokens > 0
       ? (usage.contextUsedTokens / usage.contextWindowTokens) * 100
       : undefined)
   );
@@ -663,10 +666,76 @@ function ComposerIndicators({
   );
 }
 
+interface UsageDockBoundaryProps {
+  readonly projection: unknown;
+  readonly harnessId: string | undefined;
+  readonly children: ReactNode;
+}
+
+interface UsageDockBoundaryState {
+  readonly failed: boolean;
+  readonly projection: unknown;
+  readonly harnessId: string | undefined;
+}
+
+/**
+ * Local isolation boundary so a single malformed usage/quota payload never escapes
+ * into the slot boundary and permanently abdicates `codexhost.usage` across sessions.
+ */
+class UsageDockBoundary extends Component<UsageDockBoundaryProps, UsageDockBoundaryState> {
+  override state: UsageDockBoundaryState = {
+    failed: false,
+    projection: this.props.projection,
+    harnessId: this.props.harnessId,
+  };
+
+  static getDerivedStateFromError(): Partial<UsageDockBoundaryState> {
+    return { failed: true };
+  }
+
+  static getDerivedStateFromProps(
+    props: UsageDockBoundaryProps,
+    state: UsageDockBoundaryState,
+  ): Partial<UsageDockBoundaryState> | null {
+    if (props.projection !== state.projection || props.harnessId !== state.harnessId) {
+      return {
+        projection: props.projection,
+        harnessId: props.harnessId,
+        ...(state.failed ? { failed: false } : {}),
+      };
+    }
+    return null;
+  }
+
+  override componentDidCatch(error: unknown): void {
+    console.error("HostUsageDock render failed:", error);
+  }
+
+  override render(): ReactNode {
+    return this.state.failed ? null : this.props.children;
+  }
+}
+
 /** Independent metrics and remaining-quota controls, backed by the same projection. */
 export function HostUsageDock({ useProjection, t }: HostUsageDockProps) {
   const projection = useProjection("codexhostUsage");
   const harness = useProjection("harnessIdentity");
+  return (
+    <UsageDockBoundary projection={projection} harnessId={harness?.id}>
+      <HostUsageDockBody projection={projection} harness={harness} t={t} />
+    </UsageDockBoundary>
+  );
+}
+
+function HostUsageDockBody({
+  projection,
+  harness,
+  t,
+}: {
+  projection: CodexHostUsageProjection | null | undefined;
+  harness: { readonly id: string; readonly name: string } | null | undefined;
+  t: Translate;
+}) {
   const usage = projection?.usage ?? null;
   const projectedAccount = projection?.accountCredits;
   const harnessId = harness?.id;

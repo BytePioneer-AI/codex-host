@@ -502,6 +502,95 @@ it("refreshes followed usage after a read fails with a newer invalidation pendin
   await wait(() => sawUsage(7));
 });
 
+it("refreshes followed usage on harness inspection changes and when history advances while unfollowed", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-usage-freshness-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  let outputTokens = 10;
+  let remainingPercent = 90;
+  const host = new (class extends FakeChChannel {
+    override async request<T>(method: string, params: Record<string, unknown>): Promise<T> {
+      if (method !== "codexhost/thread/usage/inspect") return super.request<T>(method, params);
+      return {
+        threadId: params.threadId,
+        usage: { outputTokens, contextUsedTokens: 310, contextWindowTokens: 1_000 },
+        accountCreditsSupported: true,
+        accountCredits: {
+          usedPercent: 100 - remainingPercent,
+          periodType: "five_hour",
+          label: "5-hour window",
+        },
+      } as T;
+    }
+  })();
+  const row = host.add("thread", root);
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+  );
+  t.after(() => sessions.close());
+  const rpc = new RpcRegistry();
+  const streams = new Streams();
+  sessions.register(rpc, streams);
+  await rpc.dispatch("session/list", { args: {} });
+
+  const control = sink();
+  t.after(() => control.sink.end());
+  await defined(streams.endpoints.get("session/control"))({}, control.sink);
+
+  const follow1 = sink();
+  await defined(streams.endpoints.get("session/follow"))(
+    { request: { address: { sessionId: row.id } } },
+    follow1.sink,
+  );
+  const hasControlUsage = (tokens: number, usedPercent: number) =>
+    control.frames.some((frame) => {
+      const candidate = frame as {
+        type?: string;
+        sessionId?: string;
+        key?: string;
+        value?: { usage?: { outputTokens?: number }; accountCredits?: { usedPercent?: number } };
+      };
+      return (
+        candidate.type === "projection" &&
+        candidate.sessionId === row.id &&
+        candidate.key === "codexhostUsage" &&
+        candidate.value?.usage?.outputTokens === tokens &&
+        candidate.value?.accountCredits?.usedPercent === usedPercent
+      );
+    });
+  await wait(() => hasControlUsage(10, 10));
+
+  // Background account/quota refresh updates currently followed session usage immediately.
+  remainingPercent = 75;
+  for (const listener of host.listeners) {
+    listener({
+      type: "harness-inspection-changed",
+      cursor: { epoch: host.epoch, sequence: ++host.sequence },
+    });
+  }
+  await wait(() => hasControlUsage(10, 25));
+
+  // Unfollow, finish a new turn in background (within the 30s non-forced throttle), then reopen.
+  follow1.sink.end();
+  outputTokens = 42;
+  row.turns.push({
+    id: "turn-bg",
+    status: "completed",
+    items: [
+      { id: "u-bg", type: "userMessage", content: [{ type: "text", text: "background prompt" }] },
+      { id: "a-bg", type: "agentMessage", text: "background reply" },
+    ],
+  });
+  const follow2 = sink();
+  t.after(() => follow2.sink.end());
+  await defined(streams.endpoints.get("session/follow"))(
+    { request: { address: { sessionId: row.id } } },
+    follow2.sink,
+  );
+  await wait(() => hasControlUsage(42, 25));
+});
+
 it("withdraws cross-client approvals and restores only current pending interactions after reconnect", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "ch-interactions-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

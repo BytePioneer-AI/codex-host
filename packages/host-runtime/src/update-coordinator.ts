@@ -22,8 +22,7 @@ import {
   discoverActiveUpdateStatus,
   discoverRecentCompletedUpdateStatus,
   fetchLatestCnbRelease,
-  fetchLatestGitHubRelease,
-  fetchLatestGitHubReleaseWithGitHubCli,
+  fetchLatestGitHubManifestRelease,
   fetchLatestNpmRelease,
   fetchLatestRelease,
   isUpdateOperationActive,
@@ -144,9 +143,6 @@ export function createHostUpdateCoordinator(
     return contextPromise;
   };
 
-  let lastEtag: string | null = null;
-  let lastEtagRelease: CodexhostLatestRelease | null = null;
-
   const fetchLatest = async (
     currentVersion?: string,
     signal?: AbortSignal,
@@ -156,25 +152,7 @@ export function createHostUpdateCoordinator(
       timeoutMs: 15_000,
       ...(signal ? { signal } : {}),
       ...(currentVersion ? { currentVersion } : {}),
-      fetchGitHub: async (githubSignal) => {
-        const authenticated = await fetchLatestGitHubReleaseWithGitHubCli({
-          ...(options.environment ? { environment: options.environment } : {}),
-          platform,
-          signal: githubSignal,
-        });
-        if (authenticated) return authenticated;
-        const fetched = await fetchLatestGitHubRelease({
-          signal: githubSignal,
-          ...(lastEtag && lastEtagRelease
-            ? { etag: lastEtag, cachedRelease: lastEtagRelease }
-            : {}),
-          onEtag: (etag) => {
-            lastEtag = etag;
-          },
-        });
-        lastEtagRelease = fetched;
-        return fetched;
-      },
+      fetchGitHub: (githubSignal) => fetchLatestGitHubManifestRelease({ signal: githubSignal }),
       fetchCnb: (cnbSignal) => fetchLatestCnbRelease({ signal: cnbSignal }),
     });
   };

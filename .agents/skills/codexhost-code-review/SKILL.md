@@ -1,11 +1,11 @@
 ---
 name: codexhost-code-review
-description: 审查 codexhost 的 Pull Request 或本地 diff 的正确性与边界。检查包与 Rust 所有权边界、官方 Thread 与外部 Harness Thread 的区分、Renderer 私有绑定、生命周期与测试强度。用于“review 这个 PR / diff”；一批 PR 的总览与推荐分请先用 codexhost-pr-overview，再对其中需深审的 PR 使用本 skill。
+description: 审查 codexhost 的 Pull Request 或本地 diff 的正确性与边界。检查包与 Rust 所有权边界、官方 Thread 与外部 Harness Thread 的区分、Renderer 私有绑定、生命周期与测试强度。用于“review 这个 PR / diff”。
 ---
 
 # codexhost 代码审查
 
-这是指引，不是完整清单。它是两段式流程的第二段：[codexhost-pr-overview](../codexhost-pr-overview/SKILL.md) 先在表中给出一批 PR 的总览和推荐分，推荐分为 3（需深度审查）的 PR 再由本 skill 审细节。单独审查一个 PR 时可以直接使用。
+这是指引，不是完整清单，用于对单个 Pull Request 或本地 diff 做深度正确性与边界审查。
 
 先读真实 diff 和周边代码，再按下面的检查找出**有证据的缺陷**。一个有证据的阻断项，好过一串风格建议。本 skill 只产出审查意见；评论、approve、合入等对外动作需用户另行授权。获准合入 PR 时，使用普通 Merge commit（`gh pr merge --merge`），保留分支原始提交；不要使用 Squash merge 或 Rebase merge。
 
@@ -15,7 +15,7 @@ description: 审查 codexhost 的 Pull Request 或本地 diff 的正确性与边
 2. 按改动路径归属到包或 crate，读其公共导出、契约和测试，再读 diff。归属见 [AGENTS.md](../../../AGENTS.md) 的 Code Layout。
 3. 以 [AGENTS.md](../../../AGENTS.md)、[DESIGN.md](../../../DESIGN.md)、[领域术语表](../../../docs/project/领域术语表.md)、`tools/check-boundaries.mjs`、[docs/index.md](../../../docs/index.md) 中对应功能文档为事实来源。
 4. 审查以静态阅读真实 diff、周边调用链与既有验证记录为主：远端 CI 或受委派子 Thread 已在同一 HEAD 提交上通过的构建、测试、lint 与格式检查，不在本地重复执行；仅在需要复现可疑缺陷或补验未覆盖缺口时，运行最小聚焦检查。
-5. 依赖真实界面、Desktop 私有运行时或外部 Harness 未公开行为的改动，静态阅读给不出结论，按 [codexhost-isolated-testing](../codexhost-isolated-testing/SKILL.md) 实测；涉及可见页面或 UI 改动时，可直接用其 CDP 流程核验桌面/手机视口、亮暗色渲染与控制台报错。何时需要实测见 [codexhost-pr-overview](../codexhost-pr-overview/SKILL.md) 第 4 节。
+5. 依赖真实界面、Desktop 私有运行时或外部 Harness 未公开行为的改动，静态阅读给不出结论，按 [codexhost-isolated-testing](../codexhost-isolated-testing/SKILL.md) 实测；涉及可见页面或 UI 改动时，可直接用其 CDP 流程核验桌面/手机视口、亮暗色渲染与控制台报错。
 
 ## 实用主义门禁（先问值不值得拦）
 

@@ -6625,4 +6625,206 @@ describe("native session titles", () => {
       }
     },
   );
+  it("discovers live batch swarm(action=add) workers from SQLite when ACP omits rawOutput and publishes post_message summaries", async () => {
+    const home = await homeFixture();
+    const parentId = randomUUID();
+    const worker1 = randomUUID();
+    const worker2 = randomUUID();
+    const toolCallId = "call_18078305155195351805";
+    const nativeOutput = JSON.stringify({
+      status: "added",
+      names: ["pn-1", "pn-2"],
+      model: "claude-opus-5-5-high",
+      model_display_name: "Claude Opus 5.5 (High)",
+      conversation_ids: [worker1, worker2],
+      open_board: "Run /swarm board (default shortcut alt+s) to open the live board.",
+    });
+    const genericStepPayload = Buffer.concat([
+      bytes(5, bytes(4, textField(1, toolCallId))),
+      bytes(140, bytes(2, textField(1, nativeOutput))),
+    ]);
+
+    const parentDb = await createNativeHistoryDatabase(home, parentId);
+    try {
+      userStep(parentDb, 0, "/swarm Audit both slices");
+    } finally {
+      parentDb.close();
+    }
+
+    const summariesPath = path.join(
+      home,
+      ".gemini",
+      "antigravity-cli",
+      "conversation_summaries.db",
+    );
+    const summaryDb = new DatabaseSync(summariesPath);
+    try {
+      summaryDb.exec(
+        "CREATE TABLE IF NOT EXISTS conversation_summaries (conversation_id TEXT PRIMARY KEY, parent_conversation_id TEXT, status TEXT)",
+      );
+      const insert = summaryDb.prepare(
+        "INSERT OR REPLACE INTO conversation_summaries VALUES (?, ?, ?)",
+      );
+      insert.run(worker1, parentId, "CASCADE_RUN_STATUS_RUNNING");
+      insert.run(worker2, parentId, "CASCADE_RUN_STATUS_RUNNING");
+    } finally {
+      summaryDb.close();
+    }
+
+    const workerTranscriptPath = (id: string) =>
+      path.join(
+        home,
+        ".gemini",
+        "antigravity-cli",
+        "brain",
+        id,
+        ".system_generated",
+        "logs",
+        "transcript.jsonl",
+      );
+    for (const id of [worker1, worker2]) {
+      const file = workerTranscriptPath(id);
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(
+        file,
+        `${JSON.stringify({ step_index: 0, source: "SYSTEM", type: "SYSTEM_MESSAGE", status: "DONE", content: "[swarm] assigned" })}\n`,
+      );
+    }
+
+    const { adapter, transports } = fixture({
+      environment: { HOME: home, USERPROFILE: home },
+      subagentObservationTimeoutMs: 5_000,
+    });
+    const { session, outputs } = await sessionOf(
+      await adapter.open({ kind: "resume", cwd: home, nativeRef: ref(parentId) }),
+    );
+    try {
+      const transport = await start(session, transports);
+      transport.handler?.onEvent({
+        type: "tool.call",
+        toolCallId,
+        name: "swarm",
+        title: "Run swarm",
+        args: {
+          action: "add",
+          name: "pn",
+          n: 2,
+          model: "claude-opus-5-5-high",
+          brief: "Inspect the assigned slice.",
+        },
+      });
+      const liveDb = new DatabaseSync(nativeBoundaries.nativeConversationDbPath(parentId, home));
+      try {
+        liveDb.prepare("INSERT INTO steps VALUES (?, ?, ?, ?)").run(1, 132, 3, genericStepPayload);
+      } finally {
+        liveDb.close();
+      }
+      transport.handler?.onEvent({
+        type: "tool.update",
+        toolCallId,
+        status: "completed",
+      });
+
+      await vi.waitFor(() => {
+        expect(events(outputs)).toContainEqual(
+          expect.objectContaining({
+            type: "item.completed",
+            snapshot: expect.objectContaining({
+              item: expect.objectContaining({
+                type: "subagentDelegation",
+                operation: "spawn",
+                prompt: "Inspect the assigned slice.",
+                subagents: [
+                  expect.objectContaining({
+                    subagentId: worker1,
+                    nativeSubagentId: worker1,
+                    description: "pn-1",
+                    role: "worker",
+                    model: "claude-opus-5-5",
+                    reasoningEffort: "high",
+                    background: true,
+                    status: "running",
+                  }),
+                  expect.objectContaining({
+                    subagentId: worker2,
+                    nativeSubagentId: worker2,
+                    description: "pn-2",
+                    role: "worker",
+                    model: "claude-opus-5-5",
+                    reasoningEffort: "high",
+                    background: true,
+                    status: "running",
+                  }),
+                ],
+              }),
+            }),
+          }),
+        );
+      });
+
+      const doneDb = new DatabaseSync(summariesPath);
+      try {
+        const update = doneDb.prepare(
+          "UPDATE conversation_summaries SET status = 'CASCADE_RUN_STATUS_IDLE' WHERE conversation_id = ?",
+        );
+        update.run(worker1);
+        update.run(worker2);
+      } finally {
+        doneDb.close();
+      }
+      for (const [id, reply] of [
+        [worker1, "@coordinator [done] slice 1 ok"],
+        [worker2, "@coordinator [done] slice 2 ok"],
+      ] as const) {
+        await writeFile(
+          workerTranscriptPath(id),
+          [
+            {
+              step_index: 0,
+              source: "SYSTEM",
+              type: "SYSTEM_MESSAGE",
+              status: "DONE",
+              content: "[swarm]",
+            },
+            {
+              step_index: 1,
+              source: "MODEL",
+              type: "PLANNER_RESPONSE",
+              status: "DONE",
+              tool_calls: [{ name: "post_message", args: { text: JSON.stringify(reply) } }],
+            },
+            {
+              step_index: 2,
+              source: "MODEL",
+              type: "GENERIC",
+              status: "DONE",
+              content: '{"status":"posted","seq":2}',
+            },
+          ]
+            .map((step) => JSON.stringify(step))
+            .join("\n") + "\n",
+        );
+      }
+
+      await vi.waitFor(() => {
+        expect(events(outputs)).toContainEqual({
+          type: "subagent.state.changed",
+          nativeSubagentId: worker1,
+          status: "completed",
+          resultSummary: "@coordinator [done] slice 1 ok",
+        });
+        expect(events(outputs)).toContainEqual({
+          type: "subagent.state.changed",
+          nativeSubagentId: worker2,
+          status: "completed",
+          resultSummary: "@coordinator [done] slice 2 ok",
+        });
+      });
+
+      transport.result.resolve({ stopReason: "end_turn" });
+      await completed(outputs);
+    } finally {
+      await session.close();
+    }
+  });
 });

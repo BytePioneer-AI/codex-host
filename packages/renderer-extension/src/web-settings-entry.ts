@@ -8,7 +8,7 @@ import { createConsoleConnectionDiagnostics } from "./console/connection-diagnos
 import consoleComponentsCss from "./console/components.css";
 import usageCss from "./console/usage/usage.css";
 import { startAgentGroupSync } from "./agent-group-sync.js";
-import { getSharedAgentGroupPreferenceStore } from "./agent-group-preference.js";
+import { getAgentGroupPreferenceStore } from "./agent-group-preference.js";
 import { installRendererHarnessPreferenceSync } from "./renderer-harness-preferences.js";
 import { installIdleReleasePreferenceSync } from "./renderer-idle-release-preference.js";
 import { createRendererModelClient, type RendererModelClient } from "./renderer-model-client.js";
@@ -134,7 +134,7 @@ function mount(pageId: string, host: HTMLElement, options: WebSettingsMountOptio
   const modelClient = createRendererModelClient([manager]);
   if (!modelClient) throw new Error("Web Host client is unavailable");
   const stopGroupSync = startAgentGroupSync(
-    getSharedAgentGroupPreferenceStore(),
+    getAgentGroupPreferenceStore("local"),
     () => modelClient,
     { migrateLegacy: false },
   );
@@ -165,7 +165,7 @@ function mount(pageId: string, host: HTMLElement, options: WebSettingsMountOptio
       modelClient.getReleaseAnnouncement?.(params) ?? Promise.resolve(null),
   };
   const usageStatistics = createWebUsageStatisticsSource({
-    local: (method, params) => manager.sendRequest(method, params),
+    local: (method, params, _hostId, signal) => manager.sendRequest(method, params, signal),
     call: webServerCall,
   });
   const page = [

@@ -185,6 +185,48 @@ describe("deriveSidebarGroupRooms", () => {
       SessionId("t-visible"),
     ]);
     expect(rooms[0]?.hiddenMemberThreadIds).toEqual([SessionId("t-hidden")]);
+    expect(rooms[0]?.members).toEqual([
+      {
+        memberId: "m-legacy",
+        threadId: SessionId("t-legacy"),
+        displayName: "m-legacy",
+        openable: true,
+      },
+      {
+        memberId: "m-hidden",
+        threadId: SessionId("t-hidden"),
+        displayName: "m-hidden",
+        openable: true,
+      },
+      {
+        memberId: "m-visible",
+        threadId: SessionId("t-visible"),
+        displayName: "m-visible",
+        openable: true,
+      },
+    ]);
+  });
+
+  it("retains openable=false and remote metadata on members of remote or mixed rooms", () => {
+    const rooms = deriveSidebarGroupRooms([
+      makeRoom("room-remote", "Remote", [{ memberId: "m-r", threadId: "t-r", status: "active" }], {
+        remote: { hostId: "remote-peer:p1", displayName: "Peer One", state: "offline" },
+      }),
+    ]);
+    expect(rooms[0]?.members).toEqual([
+      {
+        memberId: "m-r",
+        threadId: SessionId("t-r"),
+        displayName: "m-r",
+        openable: false,
+        remote: {
+          hostId: "remote-peer:p1",
+          displayName: "Peer One",
+          state: "offline",
+          online: false,
+        },
+      },
+    ]);
   });
 
   it("gates per-member sidebar visibility toggle on host support and remote peer capability", () => {

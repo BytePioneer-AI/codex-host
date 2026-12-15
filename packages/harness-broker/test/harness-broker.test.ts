@@ -1290,7 +1290,11 @@ describe("macOS Aqua Harness broker", () => {
       session.capabilities.steer = false;
       await expect(opened.value.readCapabilities?.()).resolves.toMatchObject({ steer: false });
       session.capabilities.steer = true;
-      await expect(opened.value.readCapabilities?.()).resolves.toMatchObject({ steer: true });
+      session.capabilities.confirmedSteer = "textAndImages";
+      await expect(opened.value.readCapabilities?.()).resolves.toMatchObject({
+        steer: true,
+        confirmedSteer: "textAndImages",
+      });
       const turnId = hostTurnIdSchema.parse("broker-steer-turn");
       await expect(
         opened.value.execute({
@@ -1304,6 +1308,7 @@ describe("macOS Aqua Harness broker", () => {
           type: "turn.steer",
           turnId,
           input: [{ type: "text", text: "now" }],
+          imagePaths: ["/workspace/shot.png"],
         }),
       ).resolves.toEqual({ ok: true, value: { accepted: true } });
       expect(native.sessions[0]?.steers).toEqual([
@@ -1311,6 +1316,7 @@ describe("macOS Aqua Harness broker", () => {
           type: "turn.steer",
           turnId,
           input: [{ type: "text", text: "now" }],
+          imagePaths: ["/workspace/shot.png"],
         },
       ]);
       const execute = session.execute.bind(session);

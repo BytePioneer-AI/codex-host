@@ -182,6 +182,8 @@ export interface TurnSteerCommand {
   type: "turn.steer";
   turnId: HostTurnId;
   input: HostTextInput[];
+  /** Only for confirmedSteer=textAndImages. Refuse before submission if any image cannot be included. */
+  imagePaths?: readonly string[] | undefined;
 }
 
 export interface TurnCancelCommand {

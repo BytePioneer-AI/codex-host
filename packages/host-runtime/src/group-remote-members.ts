@@ -208,6 +208,8 @@ interface RemoteActiveFlight {
   readonly turnId: string;
   remoteTurnId?: string | undefined;
   readonly clientUserMessageId: string;
+  groupSteerDigests?: string[];
+  steering?: Promise<boolean>;
   pollAttempt: number;
   missingTurnRetries: number;
   disconnectedSinceMs?: number | undefined;
@@ -862,7 +864,59 @@ export class RemoteGroupMemberCoordinator {
     };
   }
 
+  async steerTurn(
+    member: GroupMember,
+    turnId: string,
+    context: string,
+    imagePaths: readonly string[],
+  ) {
+    const flight = this.#flights.get(groupMemberThreadKey(member.hostId, member.threadId));
+    if (
+      !flight ||
+      !this.#flightStillValid(flight) ||
+      flight.turnId !== turnId ||
+      !flight.remoteTurnId ||
+      flight.steering ||
+      imagePaths.length > 0
+    )
+      return false;
+    const expectedTurnId = flight.remoteTurnId;
+    flight.steering = this.options.bridge
+      .call({
+        hostId: flight.hostId,
+        operation: "steerTurn",
+        input: {
+          threadId: member.threadId,
+          harnessId: member.harnessId,
+          expectedTurnId,
+          context,
+          clientUserMessageId: "group-steer:" + randomUUID(),
+        },
+      })
+      .then((raw) => {
+        if (!isPlainRecord(raw) || raw.turnId !== expectedTurnId || typeof raw.digest !== "string")
+          return false;
+        (flight.groupSteerDigests ??= []).push(raw.digest);
+        return true;
+      });
+    try {
+      return await flight.steering;
+    } catch (error) {
+      if (
+        error instanceof DelegationControlError &&
+        error.code === "RUNTIME_UNREACHABLE" &&
+        error.details?.notStarted !== true &&
+        error.details?.peerOffline !== true
+      )
+        return "unconfirmed" as const;
+      throw error;
+    } finally {
+      delete flight.steering;
+    }
+  }
+
   async #fetchTurnState(input: {
+    groupSteerDigests?: string[] | undefined;
     hostId: RemotePeerHostId;
     threadId: HostThreadId;
     turnId?: string | undefined;
@@ -872,6 +926,7 @@ export class RemoteGroupMemberCoordinator {
       hostId: input.hostId,
       operation: "readTurnState",
       input: {
+        ...(input.groupSteerDigests ? { groupSteerDigests: input.groupSteerDigests } : {}),
         threadId: input.threadId,
         ...(input.turnId !== undefined ? { turnId: input.turnId } : {}),
         ...(input.clientUserMessageId !== undefined
@@ -1208,12 +1263,20 @@ export class RemoteGroupMemberCoordinator {
         if (!this.#flightStillValid(flight)) return;
         let state: RemoteGroupTurnState;
         try {
+          const before = flight.groupSteerDigests?.length ?? 0;
           state = await this.#fetchTurnState({
+            groupSteerDigests: flight.groupSteerDigests,
             hostId: flight.hostId,
             threadId: flight.threadId,
             ...(flight.remoteTurnId !== undefined ? { turnId: flight.remoteTurnId } : {}),
             clientUserMessageId: flight.clientUserMessageId,
           });
+          if (flight.steering) await flight.steering.catch(() => false);
+          // A racing terminal snapshot may have classified the new user input as private.
+          if ((flight.groupSteerDigests?.length ?? 0) !== before) {
+            flight.pollAgain = true;
+            continue;
+          }
         } catch (error) {
           if (!this.#flightStillValid(flight)) return;
           if (isPeerOfflineError(error)) {

@@ -427,4 +427,73 @@ describe("native ACP Subagent observation", () => {
       ),
     ).toThrow("Duplicate");
   });
+  it("extracts the latest unwrapped post_message text as resultSummary for swarm workers without agentMessage", async () => {
+    const f = await fixture();
+    const swarmLog = [
+      {
+        step_index: 0,
+        source: "SYSTEM",
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content: "<SYSTEM_MESSAGE>[swarm] new board message #1</SYSTEM_MESSAGE>",
+      },
+      {
+        step_index: 1,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [
+          { name: "post_message", args: { text: JSON.stringify("@coordinator [done] first") } },
+          { name: "swarm_wait", args: { since: 1 } },
+        ],
+      },
+      {
+        step_index: 2,
+        source: "MODEL",
+        type: "GENERIC",
+        status: "DONE",
+        content: '{"status":"posted","seq":2}',
+      },
+      {
+        step_index: 3,
+        source: "MODEL",
+        type: "GENERIC",
+        status: "DONE",
+        content: "Waiting for a message",
+      },
+      {
+        step_index: 4,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [
+          { name: "post_message", args: { text: JSON.stringify("@coordinator [done] final") } },
+        ],
+      },
+      {
+        step_index: 5,
+        source: "MODEL",
+        type: "GENERIC",
+        status: "DONE",
+        content: '{"status":"posted","seq":4}',
+      },
+    ]
+      .map((step) => JSON.stringify(step))
+      .join("\n");
+    await writeFile(f.log, `${swarmLog}\n`);
+    const db = new DatabaseSync(nativeConversationSummariesDbPath(f.home));
+    try {
+      db.prepare("UPDATE conversation_summaries SET status = 'CASCADE_RUN_STATUS_IDLE'").run();
+    } finally {
+      db.close();
+    }
+    f.observer.track(f.childId, f.item);
+    await f.observer.refresh();
+    expect(f.events).toContainEqual({
+      type: "subagent.state.changed",
+      nativeSubagentId: f.childId,
+      status: "completed",
+      resultSummary: "@coordinator [done] final",
+    });
+  });
 });

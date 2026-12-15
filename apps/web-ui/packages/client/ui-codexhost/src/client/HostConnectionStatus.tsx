@@ -14,6 +14,88 @@ declare module "@deepseek-ai/dsh-session-projection/types" {
   }
 }
 
+export type HostConnectionNotice =
+  | {
+      readonly kind: "connection";
+      readonly state: "offline" | "computer" | "checking" | "reconnecting" | "host";
+      readonly nativeReconnecting: boolean;
+    }
+  | {
+      readonly kind: "history";
+      readonly code: string;
+      readonly message: string;
+      readonly unsupported: boolean;
+    }
+  | {
+      readonly kind: "error";
+      readonly code?: string | undefined;
+      readonly detail?: string | undefined;
+      readonly unsupported: boolean;
+    };
+
+export interface ResolveHostConnectionNoticeInput {
+  readonly carrier: "connected" | "connecting" | "disconnected" | undefined;
+  readonly computer: boolean;
+  readonly noticeRecovery: boolean;
+  readonly host?: "connected" | "reconnecting" | undefined;
+  readonly openState?: string | undefined;
+  readonly openError?: { readonly code?: string; readonly message?: string } | null | undefined;
+  readonly historyError?: { readonly code: string; readonly message: string } | null | undefined;
+  readonly retryError?: string | undefined;
+}
+
+/**
+ * Resolve at most one header notice by root-cause priority:
+ * transport/host reconnection supersedes downstream history/open errors so the header
+ * never stacks two redundant banners for the same disconnect.
+ */
+export function resolveHostConnectionNotice({
+  carrier,
+  computer,
+  noticeRecovery,
+  host,
+  openState,
+  openError,
+  historyError,
+  retryError,
+}: ResolveHostConnectionNoticeInput): HostConnectionNotice | undefined {
+  const nativeReconnecting = host === "reconnecting";
+  if (carrier === "disconnected") {
+    return { kind: "connection", state: "offline", nativeReconnecting };
+  }
+  if (carrier === undefined || carrier === "connecting") {
+    if (computer) return { kind: "connection", state: "computer", nativeReconnecting };
+    if (noticeRecovery) {
+      return {
+        kind: "connection",
+        state: carrier === undefined ? "checking" : "reconnecting",
+        nativeReconnecting,
+      };
+    }
+    return undefined;
+  }
+  if (nativeReconnecting) {
+    return { kind: "connection", state: "host", nativeReconnecting: true };
+  }
+  if (historyError) {
+    return {
+      kind: "history",
+      code: historyError.code,
+      message: retryError ?? historyError.message,
+      unsupported: historyError.code === "remote/unsupported",
+    };
+  }
+  if (openState === "error") {
+    return {
+      kind: "error",
+      code: openError?.code,
+      detail: retryError ?? openError?.message,
+      unsupported: openError?.code === "remote/unsupported",
+    };
+  }
+  return undefined;
+}
+
 export function HostConnectionStatus({
   sessionId,
   useSession,
@@ -77,40 +159,30 @@ export function HostConnectionStatus({
   const key = `${sessionId}:${error ?? ""}`;
   const recovering = carrier === undefined || carrier === "connecting";
   const noticeRecovery = useSustainedRecovery(recovering);
-  const state =
-    carrier === "disconnected"
-      ? "offline"
-      : recovering
-        ? computer
-          ? "computer"
-          : noticeRecovery
-            ? carrier === undefined
-              ? "checking"
-              : "reconnecting"
-            : undefined
-        : host === "reconnecting"
-          ? "host"
-          : openState === "error" && !historyError
-            ? "error"
-            : undefined;
+  const notice = resolveHostConnectionNotice({
+    carrier,
+    computer,
+    noticeRecovery,
+    host,
+    openState,
+    openError,
+    historyError,
+    retryError,
+  });
   const lastSyncedAt = useSession((session) =>
-    state === undefined ? undefined : session.lastSyncedAt,
+    notice === undefined || notice.kind === "history" ? undefined : session.lastSyncedAt,
   );
-  const openUnsupported = state === "error" && openError?.code === "remote/unsupported";
-  const historyUnsupported = historyError?.code === "remote/unsupported";
   return (
     <>
-      {state ? (
+      {notice?.kind === "connection" ? (
         <div
           className={css.status}
           role="status"
-          data-web-connection={state}
-          data-native-connection={host === "reconnecting" ? host : undefined}
+          data-web-connection={notice.state}
+          data-native-connection={notice.nativeReconnecting ? "reconnecting" : undefined}
         >
           <div className={css.copy}>
-            <span>
-              {t(openUnsupported ? "connection.unsupportedHistory" : `connection.${state}`)}
-            </span>
+            <span>{t(`connection.${notice.state}`)}</span>
             {lastSyncedAt !== undefined ? (
               <span className={css.detail}>
                 {t("connection.lastSynced", {
@@ -122,41 +194,48 @@ export function HostConnectionStatus({
               </span>
             ) : null}
           </div>
-          <button
-            type="button"
-            className={css.retry}
-            disabled={state === "error" && retrying}
-            onClick={state === "error" ? retryRead : () => connection.reconnect()}
-          >
-            {t(state === "error" && retrying ? "connection.retryingHistory" : "connection.retry")}
+          <button type="button" className={css.retry} onClick={() => connection.reconnect()}>
+            {t("connection.retry")}
           </button>
         </div>
-      ) : null}
-      {historyError || (state === "error" && (retryError || openError)) ? (
+      ) : notice?.kind === "history" ? (
+        <div className={css.status} role="alert" data-remote-history-error={notice.code}>
+          <div className={css.copy}>
+            <span>
+              {t(notice.unsupported ? "connection.unsupportedHistory" : "connection.historyStale")}
+            </span>
+            <span className={css.detail}>{notice.message}</span>
+          </div>
+          <button type="button" className={css.retry} disabled={retrying} onClick={retryRead}>
+            {t(retrying ? "connection.retryingHistory" : "connection.retryHistory")}
+          </button>
+        </div>
+      ) : notice?.kind === "error" ? (
         <div
           className={css.status}
           role="alert"
-          data-remote-history-error={
-            historyError?.code ?? (state === "error" ? openError?.code : undefined)
-          }
+          data-web-connection="error"
+          data-remote-history-error={notice.code}
         >
           <div className={css.copy}>
-            {historyError ? (
-              <span>
-                {t(
-                  historyUnsupported ? "connection.unsupportedHistory" : "connection.historyStale",
-                )}
+            <span>
+              {t(notice.unsupported ? "connection.unsupportedHistory" : "connection.error")}
+            </span>
+            {notice.detail ? <span className={css.detail}>{notice.detail}</span> : null}
+            {lastSyncedAt !== undefined ? (
+              <span className={css.detail}>
+                {t("connection.lastSynced", {
+                  time: new Date(lastSyncedAt).toLocaleTimeString([], {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  }),
+                })}
               </span>
             ) : null}
-            <span className={css.detail}>
-              {retryError ?? historyError?.message ?? openError?.message}
-            </span>
           </div>
-          {historyError ? (
-            <button type="button" className={css.retry} disabled={retrying} onClick={retryRead}>
-              {t(retrying ? "connection.retryingHistory" : "connection.retryHistory")}
-            </button>
-          ) : null}
+          <button type="button" className={css.retry} disabled={retrying} onClick={retryRead}>
+            {t(retrying ? "connection.retryingHistory" : "connection.retry")}
+          </button>
         </div>
       ) : null}
       {error && dismissed !== key ? (

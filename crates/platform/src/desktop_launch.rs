@@ -646,9 +646,14 @@ pub fn launch_desktop_with_removed_environment(
         Some(appx_activation) => {
             let environment =
                 managed_desktop_environment(installation, shim_path, additional_environment)?;
+            let owl = installation.is_windows_store_owl();
+            if owl {
+                // Preserve the cross-version single-instance check from direct launch.
+                super::process::require_no_running_store_desktop(installation)?;
+            }
             super::windows_desktop::activate_packaged_desktop(
-                &appx_activation.package_full_name,
-                &appx_activation.app_user_model_id,
+                appx_activation,
+                owl,
                 additional_arguments,
                 &environment,
             )

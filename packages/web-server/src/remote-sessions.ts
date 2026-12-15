@@ -89,6 +89,7 @@ import {
 } from "./remote-session-delivery.ts";
 import { relatedThreadRequestOf } from "./related-threads-request.ts";
 import { WORKSPACE_FILE_WRITE_METHOD } from "./workspace-file-write.ts";
+import { pinnedMove } from "./ch-pinned-threads.ts";
 import { requestOf } from "./store.ts";
 import {
   RpcError,
@@ -4858,7 +4859,11 @@ export class RemoteSessions {
       });
       return { accepted: true };
     }
-    if (method === "workspace/pinSession" || method === "workspace/unpinSession") {
+    if (
+      method === "workspace/pinSession" ||
+      method === "workspace/unpinSession" ||
+      method === "workspace/reorderPinnedSession"
+    ) {
       const identity = remoteSessionIdentity(id);
       if (!identity) throw new RpcError("remote/identity-invalid", "Remote identity required");
       if (!identity.hostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX)) {
@@ -4868,6 +4873,13 @@ export class RemoteSessions {
         );
       }
       const pinned = method === "workspace/pinSession";
+      const move =
+        method === "workspace/reorderPinnedSession"
+          ? pinnedMove(request, (sessionId) => {
+              const target = remoteSessionIdentity(sessionId);
+              return target?.hostId === identity.hostId ? target.threadId : undefined;
+            })
+          : undefined;
       let source = this.requireOnlinePeerSource(identity.hostId);
       let entry = this.entries.get(id);
       if (!entry) {
@@ -4884,12 +4896,18 @@ export class RemoteSessions {
       this.pinRevision++;
       let updatedPins: string[];
       try {
-        updatedPins = await source.pinSession(identity.threadId, pinned);
+        updatedPins = move
+          ? await source.reorderPinnedSession(move)
+          : await source.pinSession(identity.threadId, pinned);
       } catch (error) {
+        // pinRevision discarded any concurrent catalog read. Reconcile this Peer without replaying.
+        if (move && !this.closed) this.queueHostRefresh(identity.hostId);
         if (isMethodUnavailableError(error)) {
           throw new RpcError(
             "remote/unsupported",
-            "This remote peer does not support pinning Threads.",
+            move
+              ? "This remote peer does not support pin reordering."
+              : "This remote peer does not support pinning Threads.",
           );
         }
         throw error;

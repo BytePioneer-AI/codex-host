@@ -235,6 +235,14 @@ describe("Group Chat contracts", () => {
       { room: { ...room, relayPaused: true }, clearedPendingMemberIds: [memberId] },
     ],
     [
+      "wake/steer",
+      contracts.GROUPS_STEER_WAKE_METHOD,
+      contracts.groupsSteerWakeParamsSchema,
+      { roomId, memberId, expectedTurnId: "turn-1", triggerSeq: 2 },
+      contracts.groupsSteerWakeResultSchema,
+      { room, steered: true },
+    ],
+    [
       "wake/cancel",
       contracts.GROUPS_CANCEL_WAKE_METHOD,
       contracts.groupsCancelWakeParamsSchema,

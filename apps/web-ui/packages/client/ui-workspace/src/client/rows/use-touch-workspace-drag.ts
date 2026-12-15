@@ -303,7 +303,6 @@ export function useTouchWorkspaceDrag({
       return;
     }
     clearPending();
-    suppressClickRef.current = false;
     const press: PendingPress = {
       pointerId: event.pointerId,
       startX: event.clientX,

@@ -200,7 +200,7 @@ export interface GroupAvatarStackProps {
 }
 
 const ITEM_PIXEL_SIZE = {
-  xs: 20,
+  xs: 18,
   sm: 22,
   md: 24,
 } as const;

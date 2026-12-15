@@ -230,7 +230,10 @@ export interface UiWorkspace {
   setGroupSidebarSource(
     source: HostObservable<readonly SidebarGroupRoomItem[]>,
     statusSource?: HostObservable<SidebarGroupListStatus>,
+    onOpenMemberThread?: (roomId: string, threadId: SessionId) => void,
   ): () => void;
+  /** Open a Group Chat member Thread via the bound group sidebar opener, falling back to `openSession`. */
+  openGroupMemberThread(roomId: string, threadId: SessionId): void;
   /**
    * Register a redirect handler for hidden related Threads (direct subagents & persistent Side Chats)
    * intercepted before `replaceMain()` on cached, sync, or cold `openSession()` paths.
@@ -294,6 +297,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     failedHostIds: [],
   });
   private disposeGroupRoomsSource: (() => void) | undefined;
+  private groupMemberOpener: ((roomId: string, threadId: SessionId) => void) | undefined;
   /** Blanks this client pointed at a section; a plain New Session reusing one clears it. */
   private readonly sectionTargetedDrafts = new Set<SessionId>();
 
@@ -350,8 +354,10 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   setGroupSidebarSource(
     source: HostObservable<readonly SidebarGroupRoomItem[]>,
     statusSource?: HostObservable<SidebarGroupListStatus>,
+    onOpenMemberThread?: (roomId: string, threadId: SessionId) => void,
   ): () => void {
     this.disposeGroupRoomsSource?.();
+    this.groupMemberOpener = onOpenMemberThread;
     const syncRooms = (): void => {
       this.groupRooms.set(source.getSnapshot());
     };
@@ -372,12 +378,21 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       unsubStatus?.();
       if (this.disposeGroupRoomsSource === dispose) {
         this.disposeGroupRoomsSource = undefined;
+        this.groupMemberOpener = undefined;
         this.groupRooms.set([]);
         this.groupListStatus.set({ loading: false, listError: false, failedHostIds: [] });
       }
     };
     this.disposeGroupRoomsSource = dispose;
     return dispose;
+  }
+
+  openGroupMemberThread(roomId: string, threadId: SessionId): void {
+    if (this.groupMemberOpener !== undefined) {
+      this.groupMemberOpener(roomId, threadId);
+      return;
+    }
+    this.openSession(threadId);
   }
 
   async connectWorkspace(workspaceId: WorkspaceId): Promise<SessionId> {

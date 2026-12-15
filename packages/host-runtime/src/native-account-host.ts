@@ -3,7 +3,10 @@ import { access, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import type { Writable } from "node:stream";
-import { projectCodexRateLimitsToCredits } from "@codexhost/protocol-core";
+import {
+  projectCodexRateLimitSnapshotToCredits,
+  projectCodexRateLimitsToCredits,
+} from "@codexhost/protocol-core";
 import {
   currentCodexAccountFromOfficialRead,
   SingleNativeCodexAccount,
@@ -410,10 +413,12 @@ export async function prepareLocalCodex(input: {
           readObservedQuota: () => {
             const accountId = accounts.currentAccountId();
             if (!accountId) return null;
-            const cachedCredits = projectCodexRateLimitsToCredits(
-              accountRateLimits.get(accountId),
-              accountRateLimits.getResetCredits(accountId),
-            );
+            const resetCredits = accountRateLimits.getResetCredits(accountId);
+            const cachedCredits =
+              projectCodexRateLimitSnapshotToCredits(
+                accountRateLimits.getSnapshot(accountId),
+                resetCredits,
+              ) ?? projectCodexRateLimitsToCredits(accountRateLimits.get(accountId), resetCredits);
             if (!cachedCredits) return null;
             const cachedQuotaUpdatedAt = accountRateLimits.getObservedAt(accountId) ?? undefined;
             return {

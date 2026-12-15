@@ -74,3 +74,57 @@ it("reads session and subagent files; a fork repeats its parent's request IDs", 
   expect(copy).toMatchObject({ sessionId: "s2" });
   expect(copy).not.toHaveProperty("cwd");
 });
+
+it("pre-filters toolResult lines while preserving first user title, late session_info renames, and whitespace variants", async () => {
+  const project = path.join(home, "sessions", "--work--");
+  await mkdir(project, { recursive: true });
+  const spacedAssistant = ` { "type" : "message" , "id" : "m-spaced" , "timestamp" : "2026-10-05T01:00:00.000Z" , "message" : { "role" : "assistant" , "model" : "deepseek-flash" , "responseId" : "resp-spaced" , "timestamp" : 5000 , "usage" : { "input" : 10 , "output" : 5 , "cacheRead" : 0 , "cacheWrite" : 0 } } } `;
+  const escapedUsageAssistant =
+    '{"type":"message","id":"m-escaped-usage","timestamp":"2026-10-05T01:01:00.000Z","message":{"role":"assistant","model":"deepseek-flash","responseId":"resp-escaped-usage","timestamp":6000,"\\u0075sage":{"input":3,"output":1,"cacheRead":0,"cacheWrite":0}}}';
+  const escapedRename = '{"\\u0074ype":"session_info","name":"Final Renamed Session"}';
+  await writeFile(
+    path.join(project, "prefilter.jsonl"),
+    [
+      JSON.stringify({ type: "session", version: 3, id: "s-pre", cwd: "/work" }),
+      // Huge toolResult containing literal "assistant" and "usage" must be skipped cleanly.
+      JSON.stringify({
+        type: "message",
+        id: "tool-1",
+        message: {
+          role: "toolResult",
+          content: `${"y".repeat(300_000)} "assistant" "usage"`,
+        },
+      }),
+      // First user prompt sets fallback title before any session_info.
+      ' { "type" : "message" , "message" : { "role" : "user" , "content" : "Initial prompt" } } ',
+      // Later user message must not override it.
+      JSON.stringify({ type: "message", message: { role: "user", content: "Later user prompt" } }),
+      spacedAssistant,
+      escapedUsageAssistant,
+      // Blank session_info keeps existing name; later non-empty rename updates all entries.
+      JSON.stringify({ type: "session_info", name: "   " }),
+      escapedRename,
+    ].join("\n"),
+  );
+
+  const capability = createPiUsageStatistics({ PI_CODING_AGENT_DIR: home });
+  const entries = await capability.readSource(path.join(project, "prefilter.jsonl"), signal);
+  expect(entries).toEqual([
+    expect.objectContaining({
+      id: "resp-spaced",
+      occurredAtMs: 5000,
+      sessionId: "s-pre",
+      cwd: "/work",
+      sessionTitle: "Final Renamed Session",
+    }),
+    expect.objectContaining({
+      id: "resp-escaped-usage",
+      occurredAtMs: 6000,
+      inputTokens: 3,
+      outputTokens: 1,
+      sessionId: "s-pre",
+      cwd: "/work",
+      sessionTitle: "Final Renamed Session",
+    }),
+  ]);
+});

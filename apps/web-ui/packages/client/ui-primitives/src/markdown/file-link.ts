@@ -1,5 +1,15 @@
 /** Local Markdown destinations accepted by the file-preview callback. */
 
+/** Check an already decoded path. File citations carry literal paths, not URL destinations. */
+export function isLocalFilePath(path: string): boolean {
+  return (
+    path.length > 0 &&
+    !/[\u0000-\u001f\u007f]/.test(path) &&
+    !/^[\\/]{2}/.test(path) &&
+    (!/^[a-z][a-z\d+.-]*:/i.test(path) || /^[a-z]:[\\/]/i.test(path))
+  );
+}
+
 /**
  * Decode a local file destination with a line fragment, range, or line/column suffix.
  * Fragments take precedence over colon suffixes; invalid locations open the file
@@ -40,13 +50,7 @@ export function parseFileLink(
     // Malformed percent escapes cannot identify a file unambiguously.
     return undefined;
   }
-  if (
-    path.length === 0 ||
-    /[\u0000-\u001f\u007f]/.test(path) ||
-    /^[\\/]{2}/.test(path) ||
-    (/^[a-z][a-z\d+.-]*:/i.test(path) && !/^[a-z]:[\\/]/i.test(path))
-  )
-    return undefined;
+  if (!isLocalFilePath(path)) return undefined;
   // Identify locations in the authored destination, not decoded filename characters.
   // Validate URL schemes first so a URL's numeric tail is never treated as a line.
   const suffix = hash < 0 ? /:(\d+)(?::\d+|-(\d+))?$/.exec(destination) : null;

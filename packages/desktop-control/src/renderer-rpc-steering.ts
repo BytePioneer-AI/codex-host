@@ -1,4 +1,4 @@
-import { nativeRpcObjectShape } from "./renderer-native-rpc-discovery.js";
+import { findNativeRpcControllerOwners } from "./renderer-native-rpc-discovery.js";
 import { findRendererAppScopeStore } from "./renderer-host-rpc-discovery.js";
 
 interface Client {
@@ -10,14 +10,6 @@ interface Remote {
   type?: string;
   description?: string;
   value?: unknown;
-}
-interface Property {
-  name: string;
-  value?: Remote;
-}
-interface Properties {
-  result: Property[];
-  internalProperties?: Property[];
 }
 interface Evaluation {
   result: Remote;
@@ -71,8 +63,6 @@ async function discoverAndInstall(client: Client): Promise<void> {
   const group = `codexhost-rpc-steering-${crypto.randomUUID()}`;
   const command = <T>(method: string, params: Record<string, unknown>): Promise<T> =>
     client.command(method, params) as Promise<T>;
-  const properties = (objectId: string) =>
-    command<Properties>("Runtime.getProperties", { objectId, ownProperties: true });
   const call = (
     objectId: string,
     functionDeclaration: string,
@@ -86,65 +76,16 @@ async function discoverAndInstall(client: Client): Promise<void> {
       returnByValue: true,
     });
   try {
-    const proto = await command<Evaluation>("Runtime.evaluate", {
-      expression: "Object.getPrototypeOf(async function(){})",
-      objectGroup: group,
-    });
-    if (!proto.result.objectId) throw new Error("Native RPC steering discovery is unavailable");
-    const objects = await command<{ objects: Remote }>("Runtime.queryObjects", {
-      prototypeObjectId: proto.result.objectId,
-      objectGroup: group,
-    });
-    if (!objects.objects.objectId) throw new Error("Native RPC steering discovery is unavailable");
-    const filtered = await command<Evaluation>("Runtime.callFunctionOn", {
-      objectId: objects.objects.objectId,
-      functionDeclaration:
-        'function(){return this.filter(fn=>fn.name==="collectAppStateSnapshot"&&String(fn).includes("collectSnapshot")).slice(0,9)}',
-      objectGroup: group,
-    });
-    if (!filtered.result.objectId) throw new Error("Native RPC Controller is unavailable");
-    const snapshots = (await properties(filtered.result.objectId)).result.flatMap((entry) =>
-      entry.value?.type === "function" && entry.value.objectId ? [entry.value.objectId] : [],
-    );
-    if (snapshots.length > 8) throw new Error("Native RPC Controller is ambiguous");
+    const owners = await findNativeRpcControllerOwners(client, group);
+    if (!owners) throw new Error("Native RPC Controller is unavailable");
     const controllers: string[] = [];
-    for (const snapshot of snapshots) {
-      const scopes = (await properties(snapshot)).internalProperties?.find(
-        (entry) => entry.name === "[[Scopes]]",
-      )?.value?.objectId;
-      if (!scopes) continue;
-      for (const scope of (await properties(scopes)).result) {
-        if (!scope.value?.objectId || !scope.value.description?.startsWith("Closure")) continue;
-        const bindings = (await properties(scope.value.objectId)).result;
-        const owners: string[] = [];
-        let rootScope: string | undefined;
-        for (const binding of bindings) {
-          if (binding.value?.type !== "object" || !binding.value.objectId) continue;
-          const id = binding.value.objectId;
-          const result = await call(
-            id,
-            `function(){return (${nativeRpcObjectShape.toString()})(this)}`,
-          );
-          const shape = result.result.value as ReturnType<typeof nativeRpcObjectShape> | undefined;
-          if (shape?.scope) rootScope = id;
-          if (
-            shape?.controller &&
-            (
-              await call(id, "function(fn){return this.collectAppStateSnapshot===fn}", [
-                { objectId: snapshot },
-              ])
-            ).result.value === true
-          )
-            owners.push(id);
-        }
-        if (owners.length !== 1 || !rootScope) continue;
-        // The Controller and scope must be native objects in this exact Realm.
-        const root = await call(
-          rootScope,
-          `function(){let node=this.node;const seen=new Set();while(node?.parent&&!seen.has(node.parent)&&seen.size<100){seen.add(node);node=node.parent}return (${findRendererAppScopeStore.toString()})(document)===node}`,
-        );
-        if (root.result.value === true) controllers.push(owners[0] as string);
-      }
+    for (const owner of owners) {
+      // The Controller and scope must be native objects in this exact Realm.
+      const root = await call(
+        owner.scope,
+        `function(){let node=this.node;const seen=new Set();while(node?.parent&&!seen.has(node.parent)&&seen.size<100){seen.add(node);node=node.parent}return (${findRendererAppScopeStore.toString()})(document)===node}`,
+      );
+      if (root.result.value === true) controllers.push(owner.controller);
     }
     if (controllers.length !== 1) throw new Error("Native RPC Controller is missing or ambiguous");
     const result = await call(

@@ -2259,7 +2259,8 @@ export class AppServerHost {
                 postFromCli: (input, handles, threadId) =>
                   this.#groups.postFromCli(input, handles, threadId),
                 rebindMemberFromCli: (input) => this.#groups.rebindMemberFromCli(input),
-                resetMember: (input) => this.#groups.resetMember(input),
+                resetMemberFromCli: (input, callerThreadId) =>
+                  this.#groups.resetMemberFromCli(input, callerThreadId),
                 resetMembers: (input) => this.#groups.resetMembers(input),
                 activeNativeThreadIds: () =>
                   [...this.#activeOfficialTurns.keys()].filter((id) =>

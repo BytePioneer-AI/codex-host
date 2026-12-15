@@ -2,29 +2,31 @@ import vm from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import { installRendererRpcSteeringDirect } from "../src/renderer-rpc-steering.js";
 
-function fixture(options: { foreign?: boolean; ambiguous?: boolean } = {}) {
+function fixture(
+  options: {
+    foreign?: boolean;
+    ambiguous?: boolean;
+    splitBlockScope?: boolean;
+    aliasedBindings?: boolean;
+    duplicateScope?: boolean;
+    moduleOnly?: boolean;
+  } = {},
+) {
   const objects = new Map<string, object>();
-  const ids = new WeakMap<object, string>();
-  const closures = new WeakSet<object>();
+  const scopeDescriptions = new WeakMap<object, string>();
   const scopes = new WeakMap<object, object>();
   let sequence = 0;
   const remote = (value: unknown): Record<string, unknown> => {
     if ((typeof value !== "object" && typeof value !== "function") || value === null)
       return { type: typeof value, value };
-    let objectId = ids.get(value);
-    if (!objectId) {
-      objectId = String(++sequence);
-      ids.set(value, objectId);
-      objects.set(objectId, value);
-    }
+    // Match real V8 CDP behavior: each wrap allocates a fresh remote objectId even for the same object.
+    const objectId = String(++sequence);
+    objects.set(objectId, value);
     return {
       objectId,
       type: typeof value,
-      description: closures.has(value)
-        ? "Closure (native fixture)"
-        : typeof value === "function"
-          ? String(value)
-          : "Object",
+      description:
+        scopeDescriptions.get(value) ?? (typeof value === "function" ? String(value) : "Object"),
     };
   };
   const store = { familyBindings: new Map() };
@@ -42,11 +44,39 @@ function fixture(options: { foreign?: boolean; ambiguous?: boolean } = {}) {
       getReviewPaneSnapshotMetrics() {},
       dispose() {},
     };
-    const bindings = {
-      controller,
-      scope: foreign ? { ...scope, node: { familyBindings: new Map() } } : scope,
-    };
-    closures.add(bindings);
+    const boundScope = foreign ? { ...scope, node: { familyBindings: new Map() } } : scope;
+    if (options.moduleOnly) {
+      const moduleBindings = { controller, scope: boundScope };
+      scopeDescriptions.set(moduleBindings, "Module");
+      scopes.set(controller.collectAppStateSnapshot, [moduleBindings]);
+      return controller;
+    }
+    if (options.splitBlockScope) {
+      // Desktop 26.1212+ Rspack splits destructured parameters (Closure) and body `let` bindings (Block).
+      const blockBindings = options.aliasedBindings
+        ? { $: controller, scopeAlias: boundScope }
+        : { $: controller };
+      const closureBindings = options.aliasedBindings
+        ? { e: boundScope, controllerAlias: controller }
+        : { e: boundScope };
+      const outerClosureBindings = options.duplicateScope
+        ? { extraScope: { ...scope, node: { familyBindings: new Map() } } }
+        : { moduleHelper: {} };
+      const moduleBindings = { controller, scope: boundScope };
+      scopeDescriptions.set(blockBindings, "Block (K.serviceUsesPort)");
+      scopeDescriptions.set(closureBindings, "Closure (K.serviceUsesPort)");
+      scopeDescriptions.set(outerClosureBindings, "Closure (MB3j)");
+      scopeDescriptions.set(moduleBindings, "Module");
+      scopes.set(controller.collectAppStateSnapshot, [
+        blockBindings,
+        closureBindings,
+        outerClosureBindings,
+        moduleBindings,
+      ]);
+      return controller;
+    }
+    const bindings = { controller, scope: boundScope };
+    scopeDescriptions.set(bindings, "Closure (native fixture)");
     scopes.set(controller.collectAppStateSnapshot, [bindings]);
     return controller;
   };
@@ -105,28 +135,41 @@ function fixture(options: { foreign?: boolean; ambiguous?: boolean } = {}) {
 }
 
 describe("native RPC steering owner discovery", () => {
-  it("installs only on the Controller paired with this committed app scope and releases handles", async () => {
-    const f = fixture();
-    await expect(installRendererRpcSteeringDirect(f.client)).resolves.toBe(true);
-    expect(f.install).toHaveBeenCalledExactlyOnceWith(f.controller);
-    expect(f.command).toHaveBeenLastCalledWith("Runtime.releaseObjectGroup", {
-      objectGroup: expect.any(String),
-    });
-  });
-  it.each([{ foreign: true }, { ambiguous: true }])(
-    "fails closed for an unverified owner: %j",
-    async (options) => {
+  it.each([
+    { label: "single Closure scope", options: {} },
+    { label: "split Block and Closure scopes", options: { splitBlockScope: true } },
+    {
+      label: "aliased controller and scope bindings across Block and Closure",
+      options: { splitBlockScope: true, aliasedBindings: true },
+    },
+  ])(
+    "installs only on the Controller paired with this committed app scope ($label) and releases handles",
+    async ({ options }) => {
       const f = fixture(options);
-      const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
-      await expect(installRendererRpcSteeringDirect(f.client)).resolves.toBe(false);
-      expect(logged).toHaveBeenCalledOnce();
-      expect(f.install).not.toHaveBeenCalled();
+      await expect(installRendererRpcSteeringDirect(f.client)).resolves.toBe(true);
+      expect(f.install).toHaveBeenCalledExactlyOnceWith(f.controller);
       expect(f.command).toHaveBeenLastCalledWith("Runtime.releaseObjectGroup", {
         objectGroup: expect.any(String),
       });
-      logged.mockRestore();
     },
   );
+  it.each([
+    { foreign: true },
+    { ambiguous: true },
+    { splitBlockScope: true, foreign: true },
+    { splitBlockScope: true, duplicateScope: true },
+    { moduleOnly: true },
+  ])("fails closed for an unverified owner: %j", async (options) => {
+    const f = fixture(options);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await expect(installRendererRpcSteeringDirect(f.client)).resolves.toBe(false);
+    expect(logged).toHaveBeenCalledOnce();
+    expect(f.install).not.toHaveBeenCalled();
+    expect(f.command).toHaveBeenLastCalledWith("Runtime.releaseObjectGroup", {
+      objectGroup: expect.any(String),
+    });
+    logged.mockRestore();
+  });
   it("backs off heap discovery after a failure instead of repeating it every monitor tick", async () => {
     const f = fixture({ ambiguous: true });
     const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);

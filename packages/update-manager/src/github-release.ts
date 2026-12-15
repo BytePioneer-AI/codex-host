@@ -1,11 +1,7 @@
-import {
-  releaseAnnouncementSchema,
-  updateSemanticVersionSchema,
-  type ReleaseAnnouncement,
-} from "@codexhost/shared-contracts";
+import type { ReleaseAnnouncement } from "@codexhost/shared-contracts";
 
 import type { ArtifactSource } from "./artifact.js";
-import { parseReleaseAnnouncementMarkdown } from "./release-announcement.js";
+import { fetchReleaseAnnouncementFromManifests } from "./release-manifest.js";
 import { requireSemanticVersion } from "./status.js";
 
 export const OFFICIAL_GITHUB_REPO = "BytePioneer-AI/codex-host";
@@ -17,8 +13,6 @@ export const CODEXHOST_CNB_LATEST_MANIFEST_URL =
 
 const REPO_SLUG_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u;
 const SHA256_DIGEST_PATTERN = /^sha256:([0-9a-f]{64})$/u;
-const RELEASE_NOTES_URL_PATTERN =
-  /^https:\/\/github\.com\/BytePioneer-AI\/codex-host\/releases\/tag\/(v[0-9A-Za-z.+-]+)$/u;
 
 export function validateRepoSlug(repo: string, label = "repository"): string {
   if (!REPO_SLUG_PATTERN.test(repo) || repo.includes("..")) {
@@ -219,41 +213,16 @@ function requestGitHubRelease(url: string, options: GitHubReleaseFetchOptions): 
   });
 }
 
-/** Read the formal Release for this exact version; missing or unusable notes are not an error. */
+/** Read the formal Release announcement for this exact version from static GitHub/CNB manifests. */
 export async function fetchGitHubReleaseAnnouncement(
   version: string,
   options: GitHubReleaseFetchOptions = {},
 ): Promise<ReleaseAnnouncement | null> {
-  if (!updateSemanticVersionSchema.safeParse(version).success) return null;
-  const tag = `v${version}`;
-  const timeout = AbortSignal.timeout(15_000);
-  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
-  try {
-    const response = await requestGitHubRelease(
-      `https://api.github.com/repos/BytePioneer-AI/codex-host/releases/tags/${encodeURIComponent(tag)}`,
-      { ...options, signal },
-    );
-    if (!response.ok) return null;
-    const release = record(await response.json(), "GitHub Release by tag");
-    if (
-      release.draft !== false ||
-      release.prerelease !== false ||
-      release.tag_name !== tag ||
-      typeof release.html_url !== "string" ||
-      RELEASE_NOTES_URL_PATTERN.exec(release.html_url)?.[1] !== tag ||
-      typeof release.body !== "string"
-    )
-      return null;
-    const parsed = releaseAnnouncementSchema.safeParse({
-      version,
-      url: release.html_url,
-      publishedAt: release.published_at,
-      ...parseReleaseAnnouncementMarkdown(release.body),
-    });
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
-  }
+  return fetchReleaseAnnouncementFromManifests(version, {
+    ...(options.fetch ? { fetch: options.fetch } : {}),
+    ...(options.signal ? { signal: options.signal } : {}),
+    ...(options.githubRepo ? { githubRepo: options.githubRepo } : {}),
+  });
 }
 
 function numericIdentifiers(value: string): [number, number, number] {

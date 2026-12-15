@@ -433,9 +433,25 @@ export const groupsRebindMemberResultSchema = z.object({
   awakened: z.boolean(),
 });
 export const groupsResetMemberParamsSchema = z.strictObject(memberIdentity);
+// `group member reset --member @Name` may target a seat by the display name shown in <roster>,
+// because the handle is not part of the roster the Leader sees.
+const groupCliResetMemberTarget = {
+  ...memberTarget,
+  memberName: nonblankString.optional(),
+};
+const exactlyOneGroupCliResetMemberTarget = (value: {
+  memberId?: string | undefined;
+  memberHandle?: string | undefined;
+  memberName?: string | undefined;
+}) =>
+  [value.memberId, value.memberHandle, value.memberName].filter((target) => target !== undefined)
+    .length === 1;
 export const groupCliResetMemberParamsSchema = z
-  .strictObject({ ...roomIdentity, ...memberTarget })
-  .refine(exactlyOneMemberTarget, "Provide exactly one of memberId or memberHandle");
+  .strictObject({ ...roomIdentity, ...groupCliResetMemberTarget })
+  .refine(
+    exactlyOneGroupCliResetMemberTarget,
+    "Provide exactly one of memberId, memberHandle or memberName",
+  );
 export const groupsResetMemberResultSchema = z.object({
   room: groupRoomSchema,
   member: groupMemberSchema,

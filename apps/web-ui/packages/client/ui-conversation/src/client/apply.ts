@@ -293,12 +293,39 @@ export function apply(ctx: Context, config: Config = Config({})): void {
     };
   }, "ui-conversation: View selection");
 
+  const pendingDraft = new PendingDraftBuffer();
+  ctx.effect(() => {
+    const source = workspaceNavigation.creating;
+    if (source !== undefined) pendingDraft.syncCreation(source.getSnapshot());
+    const off = source?.subscribe(() => {
+      pendingDraft.syncCreation(source.getSnapshot());
+    });
+    return () => {
+      off?.();
+      pendingDraft.dispose();
+    };
+  }, "ui-conversation: pending new-session draft");
+  const inputHub = new InputHub(ctx, t, pendingDraft);
+  ctx.effect(
+    () => () => {
+      inputHub.dispose();
+    },
+    "ui-conversation: input hub",
+  );
+
   const stop = (sessionId: SessionId): void => {
+    const watch = inputHub.watchCancel(sessionId);
     scopedConversation(sessions, sessionId)
       .cancel()
-      .catch((_error: unknown) => {
-        // Stop failure is published through Session promptError.
-      });
+      .then(
+        () => {
+          watch.confirmAccepted();
+        },
+        (_error: unknown) => {
+          watch.abort();
+          // Stop failure is published through Session promptError.
+        },
+      );
   };
   const stopShortcut = createSnapshotStore<readonly string[]>([]);
   const pendingResumes = createSnapshotStore<readonly { sessionId: string; turnId: string }[]>([]);
@@ -374,19 +401,6 @@ export function apply(ctx: Context, config: Config = Config({})): void {
     }, "ui-conversation: fixed stop reference");
   });
 
-  const pendingDraft = new PendingDraftBuffer();
-  ctx.effect(() => {
-    const source = workspaceNavigation.creating;
-    if (source !== undefined) pendingDraft.syncCreation(source.getSnapshot());
-    const off = source?.subscribe(() => {
-      pendingDraft.syncCreation(source.getSnapshot());
-    });
-    return () => {
-      off?.();
-      pendingDraft.dispose();
-    };
-  }, "ui-conversation: pending new-session draft");
-  const inputHub = new InputHub(ctx, t, pendingDraft);
   const composerBlocks = new ComposerBlockRegistry();
   const workspacesService = ctx.get("workspaces") as
     | { readonly list: ObservableSnapshot<{ readonly archivedSessionIds: readonly SessionId[] }> }

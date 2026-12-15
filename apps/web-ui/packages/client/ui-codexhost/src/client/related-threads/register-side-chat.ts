@@ -5,7 +5,7 @@ import type {} from "@deepseek-ai/dsh-client-locale/client";
 import type {} from "@deepseek-ai/dsh-client-ui-chat/client";
 import type {} from "@deepseek-ai/dsh-client-ui-renderer/client";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar-right/client";
-import { SideChatBranchIcon } from "./SideChatIcon.tsx";
+import { GuideArtworkSideChat } from "./SideChatIcon.tsx";
 import {
   SideChatTabTitle,
   SideChatViewer,
@@ -82,7 +82,7 @@ export function registerSideChat(
             order: 36,
             title: () => t("sidechat.tab.title"),
             description: () => t("sidechat.guide.description"),
-            icon: SideChatBranchIcon,
+            icon: GuideArtworkSideChat,
           },
         ],
       }),

@@ -3535,21 +3535,9 @@ function WorkspaceBrowserContent({
     }
     return [...visibleRemoteHosts];
   }, [hasRemote, hostScopeFiltered, effectiveHostScopeFilter, orderedWorkspaces, scopedWorkspaces]);
-  const scopedFailedRemoteHostIds = useMemo(() => {
-    if (groupListStatus.failedHostIds.length === 0) return [];
-    if (scopedRemoteHostIds === undefined) return groupListStatus.failedHostIds;
-    return groupListStatus.failedHostIds.filter((hostId) => scopedRemoteHostIds.includes(hostId));
-  }, [groupListStatus.failedHostIds, scopedRemoteHostIds]);
   const showGroupsSection = singleRemoteHostScoped
-    ? scopedGroupRooms.length > 0 ||
-      groupListStatus.loading ||
-      groupListStatus.listError ||
-      scopedFailedRemoteHostIds.length > 0
-    : localPaginationInScope ||
-      scopedGroupRooms.length > 0 ||
-      groupListStatus.loading ||
-      groupListStatus.listError ||
-      scopedFailedRemoteHostIds.length > 0;
+    ? scopedGroupRooms.length > 0 || groupListStatus.loading
+    : localPaginationInScope || scopedGroupRooms.length > 0 || groupListStatus.loading;
   const scopedSessionIds = useMemo<ReadonlySet<SessionId> | null>(() => {
     if (!hostScopeFiltered) return null;
     return new Set(

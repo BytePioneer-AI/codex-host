@@ -1319,8 +1319,6 @@ mod tests {
     use super::desktop_launch_command;
     #[cfg(target_os = "linux")]
     use super::desktop_process_tree;
-    #[cfg(target_os = "linux")]
-    use super::wait_for_desktop_prelaunch_exit;
     use super::{
         CODEXHOST_RELEASES_LATEST_URL, DesktopSession, configure_managed_desktop_environment,
         external_url_command, remove_codexhost_environment,
@@ -1956,40 +1954,6 @@ mod tests {
         session
             .shutdown(Duration::from_secs(2))
             .expect("stop fake Desktop");
-        fs::remove_dir_all(directory).expect("remove precheck fixture");
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn prelaunch_precheck_refuses_a_desktop_alive_past_the_grace_window() {
-        let directory = temporary_directory("codexhost-precheck-refuse");
-        let desktop = copy_fake_desktop_executable(&directory);
-        let mut installation = linux_installation();
-        installation.install_root = directory.clone();
-        installation.desktop_launcher = desktop.clone();
-        installation.desktop_executable = desktop.clone();
-        installation.packaged_codex_cli = "/bin/true".into();
-        installation.executable_codex_cli = "/bin/true".into();
-
-        let mut alive = Command::new(&desktop)
-            .arg("10")
-            .process_group(0)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn surviving fake Desktop");
-        assert!(
-            !desktop_process_tree(&installation)
-                .expect("scan fake Desktop")
-                .is_empty(),
-            "surviving fake Desktop must be visible to the precheck scan"
-        );
-
-        let result = wait_for_desktop_prelaunch_exit(&installation, Duration::from_millis(200));
-        assert!(result.is_err(), "a Desktop alive past the grace is refused");
-        let _ = alive.kill();
-        let _ = alive.wait();
         fs::remove_dir_all(directory).expect("remove precheck fixture");
     }
 

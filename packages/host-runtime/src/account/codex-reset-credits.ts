@@ -5,6 +5,7 @@ import {
   type CodexResetCreditsOutcome,
 } from "@codexhost/shared-contracts";
 import { readCodexCredentialFile } from "./codex-credential-export.js";
+import { buildCodexWhamHeaders } from "./codex-wham-client.js";
 
 export const CODEX_RESET_CREDITS_RPC_METHOD = "account/rateLimitResetCredit/consume";
 export const CODEX_RESET_CREDITS_FALLBACK_URL =
@@ -176,7 +177,7 @@ async function consumeViaHttpFallback(
   } catch {
     credential = undefined;
   }
-  if (!credential) {
+  if (!credential?.oauth.accountId) {
     throw new CodexResetCreditsError(
       CODEX_RESET_CREDITS_ERROR_CODES.CREDENTIALS_UNAVAILABLE,
       "ChatGPT file sign-in credentials are unavailable",
@@ -197,12 +198,11 @@ async function consumeViaHttpFallback(
     try {
       response = await fetchImpl(CODEX_RESET_CREDITS_FALLBACK_URL, {
         method: "POST",
-        headers: {
-          Authorization: `Bearer ${credential.oauth.access}`,
-          "ChatGPT-Account-Id": credential.oauth.accountId,
-          "Content-Type": "application/json",
-          "User-Agent": "codexhost",
-        },
+        headers: buildCodexWhamHeaders({
+          accessToken: credential.oauth.access,
+          accountId: credential.oauth.accountId,
+          contentType: "application/json",
+        }),
         body: JSON.stringify({ redeem_request_id: idempotencyKey }),
         redirect: "manual",
         signal: controller.signal,

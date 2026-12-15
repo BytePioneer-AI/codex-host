@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  CODEX_STANDBY_AUTH_EXPIRED_SUMMARY,
   HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE,
   type CodexAccountListResult,
   type CodexAccountUsageResult,
@@ -13,11 +14,13 @@ import {
   clearAccountsPageSnapshot,
   clearPausedAccountProbes,
 } from "../../src/settings/accounts-cache.js";
+import { openAccountSwitcherPopover } from "../../src/settings/accounts-auth-overlays.js";
 import {
   createAccountsSettingsPage,
   type AccountsSettingsPageOptions,
   type RendererCodexAccountClient,
 } from "../../src/settings/accounts-page.js";
+import { mountHarnessAuthPanel } from "../../src/settings/harness-auth.js";
 import { rendererSettingsMessages } from "../../src/settings/localization.js";
 
 const CODEX_ID = "codex" as HarnessId;
@@ -270,10 +273,19 @@ describe("Codex multi-account settings page UI", () => {
         ),
       ).toBeTruthy();
       expect(standbyRow!.querySelector('[data-accounts-remove-slot="chatgpt-bob"]')).toBeTruthy();
-      // Standby Codex slot never renders a per-slot refresh button or probes live quota.
-      expect(standbyRow!.querySelector("[data-accounts-refresh-slot]")).toBeNull();
+      // File-backed ChatGPT standby Codex slot exposes a per-slot on-demand refresh button,
+      // while never probing standby automatically on initial mount.
+      expect(
+        standbyRow!.querySelector(
+          '[data-accounts-refresh-harness="codex"][data-accounts-refresh-slot="chatgpt-bob"]',
+        ),
+      ).toBeTruthy();
       expect(inspectCodexAccountUsage).toHaveBeenCalledTimes(1);
       expect(inspectCodexAccountUsage).toHaveBeenCalledWith({ accountId: "acct-alice" });
+      expect(harnessAuth).toHaveBeenCalledWith({ harnessId: CODEX_ID, action: "status" });
+      expect(harnessAuth).not.toHaveBeenCalledWith(
+        expect.objectContaining({ harnessId: CODEX_ID, action: "status", refresh: true }),
+      );
 
       // Collapse / expand toggle hides standby slot while keeping active row visible.
       const collapseToggle = mounted.content.querySelector<HTMLButtonElement>(
@@ -877,6 +889,246 @@ describe("Codex multi-account settings page UI", () => {
         expect(onCodexLiveAccountMutated).toHaveBeenCalledTimes(1);
       });
       expect(listCodexAccounts).toHaveBeenCalledTimes(listCallsBeforeSwitch);
+    } finally {
+      mounted.dispose();
+    }
+  });
+
+  it("renders monthly window, coexisting Credits balance, single-slot/global refresh, and 401 hint preserving cached quota", async () => {
+    const authStatus: HarnessAuthStatus = createCodexMultiSlotStatus({
+      accounts: [
+        {
+          id: "chatgpt-alice",
+          label: "alice@example.com",
+          email: "alice@example.com",
+          plan: "team",
+          provider: "openai",
+          authKind: "chatgpt",
+          active: true,
+          removable: true,
+          switchable: false,
+        },
+        {
+          id: "chatgpt-free",
+          label: "free@example.com",
+          email: "free@example.com",
+          plan: "free",
+          provider: "openai",
+          authKind: "chatgpt",
+          active: false,
+          removable: true,
+          switchable: true,
+          cachedCredits: {
+            usedPercent: 0,
+            periodType: "monthly",
+            resetsAt: "2026-12-23T12:00:00.000Z",
+            creditBalance: { balance: 62103.09905 },
+          },
+          cachedQuotaUpdatedAt: "2026-12-15T09:00:00.000Z",
+          cachedQuotaSummary: CODEX_STANDBY_AUTH_EXPIRED_SUMMARY,
+        },
+        {
+          id: "apikey-standby",
+          label: "API Key (…9999)",
+          provider: "openai",
+          authKind: "api-key",
+          active: false,
+          removable: true,
+          switchable: true,
+        },
+      ],
+    });
+    const harnessAuth = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.harnessId === CODEX_ID) return authStatus;
+      throw Object.assign(new Error("unsupported"), { code: -32078 });
+    });
+
+    const mounted = mountPage({
+      listCodexAccounts: async () => createLiveCodexList(),
+      inspectCodexAccountUsage: async () => ({
+        accountId: "acct-alice",
+        usage: null,
+        accountCredits: {
+          usedPercent: 10,
+          periodType: "five_hour",
+          resetsAt: "2026-12-15T15:00:00.000Z",
+          creditBalance: { unlimited: true },
+        },
+        freshness: "live",
+        observedAt: "2026-12-15T10:00:00.000Z",
+      }),
+      harnessAuth,
+    });
+
+    try {
+      await vi.waitFor(() => {
+        expect(mounted.content.querySelector('[data-account-slot-id="chatgpt-free"]')).toBeTruthy();
+      });
+
+      const activeRow = mounted.content.querySelector<HTMLElement>(
+        '.settings-account-slot[data-active="true"]',
+      );
+      expect(
+        activeRow!.querySelector('[data-account-credit-balance="true"]')?.textContent,
+      ).toContain("无限额度");
+
+      const freeRow = mounted.content.querySelector<HTMLElement>(
+        '[data-account-slot-id="chatgpt-free"]',
+      );
+      expect(freeRow!.textContent).toContain("月额度");
+      expect(freeRow!.querySelector('[data-account-credit-balance="true"]')?.textContent).toContain(
+        "62,104",
+      );
+      expect(freeRow!.querySelector('[data-codex-standby-expired="true"]')?.textContent).toContain(
+        "凭证已过期，切换后刷新",
+      );
+
+      // API Key standby slot does not show per-slot refresh button.
+      const apiKeyRow = mounted.content.querySelector<HTMLElement>(
+        '[data-account-slot-id="apikey-standby"]',
+      );
+      expect(apiKeyRow!.querySelector("[data-accounts-refresh-slot]")).toBeNull();
+
+      // Clicking single-slot refresh triggers on-demand status refresh for that slot.
+      freeRow!
+        .querySelector<HTMLButtonElement>('[data-accounts-refresh-slot="chatgpt-free"]')!
+        .click();
+      await vi.waitFor(() => {
+        expect(harnessAuth).toHaveBeenCalledWith({
+          harnessId: CODEX_ID,
+          action: "status",
+          refresh: true,
+          accountId: "chatgpt-free",
+        });
+      });
+
+      // Clicking global toolbar refresh triggers Codex standby refresh with refresh: true.
+      const globalRefreshBtn = mounted.content.querySelector<HTMLButtonElement>(
+        'button[aria-label="刷新额度"]',
+      );
+      expect(globalRefreshBtn).toBeTruthy();
+      globalRefreshBtn!.click();
+      await vi.waitFor(() => {
+        expect(harnessAuth).toHaveBeenCalledWith({
+          harnessId: CODEX_ID,
+          action: "status",
+          refresh: true,
+        });
+      });
+    } finally {
+      mounted.dispose();
+    }
+  });
+
+  it("exposes quota probe toggle in single-row overflow menu for a search-filtered standby Codex slot and maps expired sentinel in switcher and panel", async () => {
+    const authStatus = createCodexMultiSlotStatus({
+      accounts: [
+        createCodexMultiSlotStatus().accounts[0]!,
+        {
+          ...createCodexMultiSlotStatus().accounts[1]!,
+          cachedQuotaSummary: CODEX_STANDBY_AUTH_EXPIRED_SUMMARY,
+        },
+      ],
+    });
+    const harnessAuth = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.harnessId === CODEX_ID) return authStatus;
+      throw Object.assign(new Error("unsupported"), { code: -32078 });
+    });
+
+    const mounted = mountPage({
+      listCodexAccounts: async () => createLiveCodexList(),
+      inspectCodexAccountUsage: async () => createLiveCodexUsage(),
+      harnessAuth,
+    });
+
+    try {
+      await vi.waitFor(() => {
+        expect(mounted.content.querySelector('[data-account-slot-id="chatgpt-bob"]')).toBeTruthy();
+      });
+
+      const search = mounted.content.querySelector<HTMLInputElement>('input[type="search"]')!;
+      search.value = "bob";
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+
+      await vi.waitFor(() => {
+        expect(mounted.content.querySelector('[data-harness-group="codex"]')).toBeNull();
+        expect(mounted.content.querySelector('[data-account-slot-id="chatgpt-bob"]')).toBeTruthy();
+      });
+
+      const messages = rendererSettingsMessages("zh-CN").harnessAuth;
+
+      mounted.content
+        .querySelector<HTMLButtonElement>('[data-accounts-overflow-trigger="codex"]')!
+        .click();
+      const toggleBtn = document.querySelector<HTMLButtonElement>(
+        '[data-accounts-overflow-action="toggle-quota-probe"]',
+      );
+      expect(toggleBtn?.textContent).toContain(messages.pauseQuotaProbe);
+      toggleBtn!.click();
+
+      expect(
+        mounted.content
+          .querySelector<HTMLElement>('[data-account-slot-id="chatgpt-bob"]')
+          ?.getAttribute("data-quota-paused"),
+      ).toBe("true");
+
+      mounted.content
+        .querySelector<HTMLButtonElement>('[data-accounts-overflow-trigger="codex"]')!
+        .click();
+      const resumeBtn = document.querySelector<HTMLButtonElement>(
+        '[data-accounts-overflow-action="toggle-quota-probe"]',
+      );
+      expect(resumeBtn?.textContent).toContain(messages.resumeQuotaProbe);
+      resumeBtn!.click();
+
+      await vi.waitFor(() => {
+        expect(harnessAuth).toHaveBeenCalledWith({
+          harnessId: CODEX_ID,
+          action: "status",
+          refresh: true,
+          accountId: "chatgpt-bob",
+        });
+      });
+
+      // Switcher popover and HarnessAuthPanel both map CODEX_STANDBY_AUTH_EXPIRED_SUMMARY to localized text.
+      const anchor = document.createElement("button");
+      mounted.content.append(anchor);
+      const switcherCtrl = new AbortController();
+      const switcher = openAccountSwitcherPopover({
+        root: mounted.content,
+        anchor,
+        signal: switcherCtrl.signal,
+        harnessId: CODEX_ID,
+        harnessName: "Codex",
+        status: authStatus,
+        hideEmails: false,
+        busy: false,
+        messages,
+        onSwitchAccount: () => undefined,
+        onRemoveAccount: () => undefined,
+        onAddAccount: () => undefined,
+      });
+      expect(switcher.element.textContent).toContain(messages.codexStandbyAuthExpired);
+      expect(switcher.element.textContent).not.toContain(CODEX_STANDBY_AUTH_EXPIRED_SUMMARY);
+      switcher.close();
+      switcherCtrl.abort();
+
+      const panelRoot = document.createElement("div");
+      mounted.content.append(panelRoot);
+      const panelCtrl = new AbortController();
+      const panel = mountHarnessAuthPanel(
+        panelRoot,
+        panelCtrl.signal,
+        () => ({ harnessAuth: async () => authStatus }),
+        messages,
+        { harnessId: CODEX_ID, harnessName: "Codex" },
+      );
+      await vi.waitFor(() => {
+        expect(panel.element.textContent).toContain(messages.codexStandbyAuthExpired);
+      });
+      expect(panel.element.textContent).not.toContain(CODEX_STANDBY_AUTH_EXPIRED_SUMMARY);
+      panel.dispose();
+      panelCtrl.abort();
     } finally {
       mounted.dispose();
     }

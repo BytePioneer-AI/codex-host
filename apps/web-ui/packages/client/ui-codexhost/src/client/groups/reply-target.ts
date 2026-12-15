@@ -433,7 +433,7 @@ export function serializeMentionDraft(
   }
   tokens.sort((a, b) => b.length - a.length);
   const pattern = new RegExp(
-    `(?<![A-Za-z0-9_+./@-])@(${tokens.map(escapeRegex).join("|")})`,
+    `(?<![A-Za-z0-9_+./@-])@(!?)(${tokens.map(escapeRegex).join("|")})`,
     "giu",
   );
 
@@ -446,7 +446,9 @@ export function serializeMentionDraft(
       continue;
     }
     for (const match of segment.text.matchAll(pattern)) {
-      const label = match[1]!;
+      const steer = match[1] === "!";
+      if (steer && segment.text[match.index - 1] === "\\") continue;
+      const label = match[2]!;
       const end = match.index + match[0].length;
       const nextChar = segment.text[end];
       if (
@@ -457,14 +459,24 @@ export function serializeMentionDraft(
         continue;
       }
       const target = targets.get(label.toLowerCase());
-      if (target === undefined) continue;
+      if (target === undefined || (steer && target === GROUP_MEMBER_MENTION_ALL_TARGET)) continue;
       output += message.slice(cursor, offset + match.index);
-      output += formatGroupMemberMentionLink(label, target);
+      output += formatGroupMemberMentionLink((steer ? "!" : "") + label, target);
       cursor = offset + end;
     }
     offset += segment.text.length;
   }
   return output + message.slice(cursor);
+}
+
+/** Explicit same-turn corrections bypass the unsent queue, even if all targets are busy. */
+export function hasGroupSteerMention(content: string): boolean {
+  return splitGroupMentionSegments(maskGroupMentionCode(content)).some(
+    (segment) =>
+      segment.kind === "mention" &&
+      segment.label.startsWith("!") &&
+      segment.target !== GROUP_MEMBER_MENTION_ALL_TARGET,
+  );
 }
 
 /** Resolve the live indicator from the same serialized content that will be posted to the Host. */

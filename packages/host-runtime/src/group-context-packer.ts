@@ -119,20 +119,20 @@ function rulesBlock(
     return (
       `Public cross-host group chat: reply directly in your response to post back to the group. Write plain @Name (no backticks) ONLY when they must act next; drop @ when quoting, thanking, or reporting. ` +
       `Eligible teammates you @mention in one message can run in parallel (subject to busy queueing, blocked state, and the relay budget). For ordered steps, only @mention who acts now. ` +
-      `<activity> is a wake-time snapshot: avoid @mentioning blocked teammates, but still @mention working/queued ones for concrete handoffs (Host queues it). ` +
+      `<activity> is a wake-time snapshot: avoid @mentioning blocked teammates, but still @mention working/queued ones for concrete handoffs (Host queues it). Use @!Name to steer ongoing work if supported, else queue. ` +
       `${leaderRule ? `${leaderRule} ` : ""}` +
-      `If no new action or substantive reply is needed from you, output only ${GROUP_NO_REPLY_MARKER} to stay silent. ` +
+      `If no action or reply is needed, output only ${GROUP_NO_REPLY_MARKER} to stay silent. ` +
       `Keep group replies concise: put long reports or large diffs in files on your host and post only a short summary.\n`
     );
   }
   return (
     `Public group chat: reply directly to the group. Write plain @Name (no backticks) ONLY when they must act next; drop @ when quoting, thanking, or reporting. ` +
     `Eligible teammates you @mention in one message can run in parallel (subject to busy queueing, blocked state, and the relay budget). For ordered steps, only @mention who acts now. ` +
-    `<activity> is a wake-time snapshot: avoid @mentioning blocked teammates, but still @mention working/queued ones for concrete handoffs (Host queues it). ` +
+    `<activity> is a wake-time snapshot: avoid @mentioning blocked teammates, but still @mention working/queued ones for concrete handoffs (Host queues it). Use @!Name to steer ongoing work if supported, else queue. ` +
     `${leaderRule ? `${leaderRule} ` : ""}` +
-    `If no new action or substantive reply is needed from you, output only ${GROUP_NO_REPLY_MARKER} to stay silent. ` +
-    `Keep group replies concise: put long reports or large diffs in workspace files or shared room memory and post only a short summary with paths. ` +
-    `Shared room memory: run "$CODEXHOST_CLI_PATH" group memory read|update ${room.roomId} to sync durable decisions, goals, or handoff state across all harnesses (keep concise). ` +
+    `If no action or reply is needed, output only ${GROUP_NO_REPLY_MARKER} to stay silent. ` +
+    `Keep long reports or diffs in workspace files or shared room memory. Post a short summary with paths. ` +
+    `Shared room memory: run "$CODEXHOST_CLI_PATH" group memory read|update ${room.roomId} to sync decisions, goals, or handoffs across harnesses. ` +
     `For recurring checks or background monitoring, use a non-blocking/daemon schedule and finish this turn so new group messages stay unblocked; background wake replies automatically post back to this group (output only ${GROUP_NO_REPLY_MARKER} to stay silent, or use "$CODEXHOST_CLI_PATH" group post ${room.roomId} --message "..." for mid-turn updates or targeting a specific room).\n`
   );
 }

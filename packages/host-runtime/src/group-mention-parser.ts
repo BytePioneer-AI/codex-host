@@ -155,6 +155,7 @@ export function canonicalizeAgentGroupMentions(
   content: string,
   members: readonly GroupMember[],
   senderMemberId?: string,
+  steerOnly = false,
 ): string {
   const nonRemoved = members.filter((member) => member.status !== "removed");
   const tokenToMember = new Map<string, GroupMember>();
@@ -186,7 +187,7 @@ export function canonicalizeAgentGroupMentions(
 
   tokenList.sort((a, b) => b.length - a.length);
   const pattern = new RegExp(
-    `(?<![A-Za-z0-9_+./@＠-])[@＠](${tokenList.map((token) => escapeRegex(token)).join("|")})`,
+    `(?<![A-Za-z0-9_+./@＠-])[@＠](!?)(${tokenList.map((token) => escapeRegex(token)).join("|")})`,
     "giu",
   );
 
@@ -204,7 +205,9 @@ export function canonicalizeAgentGroupMentions(
       if (markdownLinks.some((range) => matchStart >= range.start && matchStart < range.end)) {
         continue;
       }
-      const matched = match[1]!;
+      const steer = match[1] === "!";
+      if ((steerOnly && !steer) || (steer && isEscapedAt(segment.text, matchStart))) continue;
+      const matched = match[2]!;
       const endIndex = matchStart + match[0].length;
       const lastChar = matched.at(-1);
       const nextChar = segment.text[endIndex];
@@ -218,7 +221,10 @@ export function canonicalizeAgentGroupMentions(
       const target = tokenToMember.get(matched.toLowerCase());
       if (!target || target.memberId === senderMemberId) continue;
       output += content.slice(cursor, offset + matchStart);
-      output += formatGroupMemberMentionLink(target.displayName, target.memberId);
+      output += formatGroupMemberMentionLink(
+        (steer ? "!" : "") + target.displayName,
+        target.memberId,
+      );
       cursor = offset + endIndex;
     }
     offset += segment.text.length;
@@ -231,13 +237,14 @@ export function parseGroupMentions(input: {
   senderType: "user" | "agent";
   members: readonly GroupMember[];
   senderMemberId?: string | undefined;
-}): { memberIds: string[]; mentionAll: boolean; addressed: boolean } {
+}): { memberIds: string[]; mentionAll: boolean; addressed: boolean; steerMemberIds?: string[] } {
   const prose = maskGroupMentionCode(stripResponseAnnotationsPrefix(input.content));
   let mentionAll = false;
   let explicitAddressed = false;
 
   const nonRemoved = input.members.filter((member) => member.status !== "removed");
   const addressedIds = new Set<string>();
+  const steerIds = new Set<string>();
   const byMemberId = new Map<string, string>();
   const byHandle = new Map<string, string>();
 
@@ -266,12 +273,13 @@ export function parseGroupMentions(input: {
     const target = segment.target.trim();
     const lower = target.toLowerCase();
     if (lower === GROUP_MEMBER_MENTION_ALL_TARGET) {
-      if (input.senderType === "user") mentionAll = true;
+      if (input.senderType === "user" && !segment.label.startsWith("!")) mentionAll = true;
       continue;
     }
     const id = byMemberId.get(target) ?? byHandle.get(lower);
     if (id !== undefined) {
       addressedIds.add(id);
+      if (segment.label.startsWith("!")) steerIds.add(id);
       explicitAddressed = true;
     } else if (input.senderType === "user") {
       explicitAddressed = true;
@@ -281,6 +289,7 @@ export function parseGroupMentions(input: {
   return {
     mentionAll,
     addressed: mentionAll || explicitAddressed,
+    ...(steerIds.size > 0 ? { steerMemberIds: [...steerIds] } : {}),
     memberIds: nonRemoved
       .filter(
         (member) =>

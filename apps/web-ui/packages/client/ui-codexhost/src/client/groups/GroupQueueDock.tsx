@@ -22,7 +22,7 @@ import {
   splitGroupMentionSegments,
   stripGroupMentionLinks,
 } from "@codexhost/shared-contracts/group-chat";
-import type { GroupRoom } from "@codexhost/shared-contracts";
+import type { GroupRoom, GroupSteerTarget } from "@codexhost/shared-contracts";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
@@ -34,6 +34,7 @@ import {
   IconEditOutlineRegular,
   IconQueueOutlineRegular,
   IconRefreshOutlineRegular,
+  IconSendOutlineRegular,
   IconTrashOutlineRegular,
   IconWarningOutlineRegular,
   Tooltip,
@@ -51,7 +52,10 @@ import {
 import { isValidPrivateReplyTarget, type GroupReplyTargetResolution } from "./reply-target.ts";
 import css from "./GroupQueueDock.module.css";
 
+export type GroupQueueSteerSource = { itemId: string } | { triggerSeq: number };
+
 export interface GroupQueueDockProps {
+  readonly onSteer: (source: GroupQueueSteerSource, target: GroupSteerTarget) => Promise<void>;
   readonly room: GroupRoom;
   readonly pendingDeliveries: readonly GroupPendingDeliveryItem[];
   readonly items: readonly GroupQueuedMessage[];
@@ -231,9 +235,11 @@ export const GroupQueueDock = memo(function GroupQueueDock({
   onMove,
   onReorder,
   onRetry,
+  onSteer,
   onJumpThread,
   t,
 }: GroupQueueDockProps): ReactNode {
+  const [steering, setSteering] = useState(false);
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [editText, setEditText] = useState("");
   const [draggingId, setDraggingId] = useState<string | null>(null);
@@ -309,6 +315,45 @@ export const GroupQueueDock = memo(function GroupQueueDock({
   if (totalCount === 0) return null;
 
   const canReorder = items.length > 1 && !dispatching;
+
+  const steerButton = (
+    entry: GroupWaitingMember,
+    source: GroupQueueSteerSource,
+    privateMessage: boolean,
+  ) => {
+    const { member } = entry;
+    const target = room.steerTargets?.find((candidate) => candidate.memberId === member.memberId);
+    if (!target || Boolean(target.private) !== privateMessage || entry.reason === "needs-you")
+      return null;
+    const label = t("queue.steerMember", { name: member.displayName });
+    return (
+      <Tooltip portal label={label} side="top" delayMs={300}>
+        <button
+          type="button"
+          className={clsx(css.action, css.actionRetry, css.steer)}
+          aria-label={label}
+          data-group-queue-steer={member.memberId}
+          disabled={
+            dispatching ||
+            steering ||
+            cancellingMemberIds?.has(member.memberId) ||
+            remotePeerOffline ||
+            isMemberHostOffline(member, room, workspacesSnapshot, peersByHostId)
+          }
+          onClick={() => {
+            setSteering(true);
+            void onSteer(source, {
+              memberId: member.memberId,
+              expectedTurnId: target.expectedTurnId,
+            }).finally(() => setSteering(false));
+          }}
+        >
+          <IconSendOutlineRegular size={13} />
+          {t("queue.steer")}
+        </button>
+      </Tooltip>
+    );
+  };
 
   const toggleExpand = (rowId: string): void => {
     setExpandedIds((prev) => {
@@ -520,7 +565,7 @@ export const GroupQueueDock = memo(function GroupQueueDock({
                           aria-hidden="true"
                         />
                         <span className={css.waitBadgeText}>{waitSummary}</span>
-                        {(waitingMembers.length >= 3 || isExpanded) &&
+                        {(waitingMembers.length > 1 || isExpanded) &&
                           (isExpanded ? (
                             <IconChevronUpOutlineRegular size={11} className={css.waitChevron} />
                           ) : (
@@ -530,6 +575,14 @@ export const GroupQueueDock = memo(function GroupQueueDock({
                     </Tooltip>
 
                     <div className={css.actions}>
+                      {!isExpanded &&
+                        waitingMembers.length === 1 &&
+                        msg &&
+                        steerButton(
+                          waitingMembers[0]!,
+                          { triggerSeq: msg.seq },
+                          msg.visibleToMemberIds !== undefined,
+                        )}
                       <Tooltip portal label={t("queue.cancelRemaining")} side="top" delayMs={350}>
                         <button
                           type="button"
@@ -579,6 +632,12 @@ export const GroupQueueDock = memo(function GroupQueueDock({
                               {t("live.handle")}
                             </button>
                           )}
+                          {msg &&
+                            steerButton(
+                              entry,
+                              { triggerSeq: msg.seq },
+                              msg.visibleToMemberIds !== undefined,
+                            )}
                           <Tooltip
                             portal
                             label={t("queue.cancelMember", { name: entry.member.displayName })}
@@ -800,7 +859,7 @@ export const GroupQueueDock = memo(function GroupQueueDock({
                               />
                               <span className={css.waitBadgeText}>{badgeState.label}</span>
                               {badgeState.tone === "waiting" &&
-                                (waitingMembers.length >= 3 || isExpanded) &&
+                                (waitingMembers.length > 1 || isExpanded) &&
                                 (isExpanded ? (
                                   <IconChevronUpOutlineRegular
                                     size={11}
@@ -817,6 +876,13 @@ export const GroupQueueDock = memo(function GroupQueueDock({
                         )}
 
                         <div className={css.actions}>
+                          {!isExpanded &&
+                            waitingMembers.length === 1 &&
+                            steerButton(
+                              waitingMembers[0]!,
+                              { itemId: item.id },
+                              item.private === true,
+                            )}
                           <Tooltip portal label={t("queue.edit")} side="top" delayMs={350}>
                             <button
                               type="button"
@@ -915,6 +981,7 @@ export const GroupQueueDock = memo(function GroupQueueDock({
                             >
                               {waitingReasonLabel(entry, t)}
                             </span>
+                            {steerButton(entry, { itemId: item.id }, item.private === true)}
                             {entry.reason === "needs-you" && onJumpThread !== undefined && (
                               <button
                                 type="button"

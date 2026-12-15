@@ -39,6 +39,7 @@ export const GROUPS_GET_METHOD = "codexhost/groups/get";
 export const GROUPS_CREATE_METHOD = "codexhost/groups/create";
 export const GROUPS_UPDATE_METHOD = "codexhost/groups/update";
 export const GROUPS_STOP_METHOD = "codexhost/groups/stop";
+export const GROUPS_STEER_WAKE_METHOD = "codexhost/groups/wake/steer";
 export const GROUPS_CANCEL_WAKE_METHOD = "codexhost/groups/wake/cancel";
 export const GROUPS_DELETE_METHOD = "codexhost/groups/delete";
 export const GROUPS_ADD_MEMBER_METHOD = "codexhost/groups/member/add";
@@ -65,6 +66,38 @@ export const GROUPS_CHANGED_EVENT = "codexhost/groups/changed";
  */
 export function groupMemberThreadKey(hostId: string | undefined, threadId: string): string {
   return hostId !== undefined && hostId.length > 0 ? `${hostId}\0${threadId}` : threadId;
+}
+
+/**
+ * Extra user inputs make a reply private unless the room delivered those exact inputs to
+ * this Turn. A group-looking prefix alone is not evidence of their origin.
+ */
+export function hasPrivateGroupInput(
+  items: readonly unknown[],
+  groupSteers: readonly string[] = [],
+  hasInitialInput = false,
+  identify: (text: string) => string = (text) => text,
+): boolean {
+  let index = 0;
+  for (const item of items) {
+    if (!item || typeof item !== "object" || !("type" in item) || item.type !== "userMessage")
+      continue;
+    if (!hasInitialInput) {
+      hasInitialInput = true;
+      continue;
+    }
+    const content = "content" in item ? item.content : "input" in item ? item.input : undefined;
+    if (
+      !Array.isArray(content) ||
+      index >= groupSteers.length ||
+      content[0]?.type !== "text" ||
+      typeof content[0].text !== "string" ||
+      identify(content[0].text) !== groupSteers[index++] ||
+      content.slice(1).some((part) => part?.type !== "localImage" && part?.type !== "image")
+    )
+      return true;
+  }
+  return false;
 }
 
 /** True when a group member's native Thread is hosted on a remote Peer rather than the room's Host. */

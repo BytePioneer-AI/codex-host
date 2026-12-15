@@ -1,6 +1,7 @@
 import {
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_CANCEL_WAKE_METHOD,
+  GROUPS_STEER_WAKE_METHOD,
   GROUPS_CHANGED_EVENT,
   GROUPS_CREATE_METHOD,
   GROUPS_DELETE_METHOD,
@@ -26,6 +27,8 @@ import {
   groupsAddMemberResultSchema,
   groupsCancelWakeParamsSchema,
   groupsCancelWakeResultSchema,
+  groupsSteerWakeParamsSchema,
+  groupsSteerWakeResultSchema,
   groupsCreateParamsSchema,
   groupsCreateResultSchema,
   groupsDeleteParamsSchema,
@@ -844,6 +847,26 @@ export class WebGroups {
         peer === undefined ? this.unsubscribe !== undefined : this.unsubscribeRemote !== undefined,
       );
       return projected;
+    });
+
+    rpc.register(GROUPS_STEER_WAKE_METHOD, async (args) => {
+      const parsed = parseOrThrow(groupsSteerWakeParamsSchema, args);
+      const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      const watermark = this.captureRealtimeWatermark(parsed.roomId);
+      const raw = await (peer?.host ?? this.host).request(GROUPS_STEER_WAKE_METHOD, {
+        ...parsed,
+        roomId: nativeRoomId,
+      });
+      const { room, steered } = groupsSteerWakeResultSchema.parse(raw);
+      this.emitChangedAfterWrite(
+        parsed.roomId,
+        watermark,
+        peer === undefined ? this.unsubscribe !== undefined : this.unsubscribeRemote !== undefined,
+      );
+      return {
+        room: peer ? projectRemoteRoom(peer, room) : this.projectLocalMixedRoom(room),
+        steered,
+      };
     });
 
     rpc.register(GROUPS_CANCEL_WAKE_METHOD, async (args) => {

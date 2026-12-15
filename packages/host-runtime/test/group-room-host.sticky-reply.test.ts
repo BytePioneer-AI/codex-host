@@ -1453,6 +1453,7 @@ it("syncs Desktop delegateCreates direct inputs and turn/interrupt across Shared
   };
 
   let createdThreadSeq = 0;
+  const steerInputs: JsonObject[] = [];
   let turnSeq = 0;
   const connections: Array<{ stdin: PassThrough; stdout: PassThrough; close(): void }> = [];
   let autoCompleteTurns: Record<string, string> | null = null;
@@ -1561,6 +1562,7 @@ it("syncs Desktop delegateCreates direct inputs and turn/interrupt across Shared
               });
             }
           } else if (req.method === "turn/steer") {
+            steerInputs.push(params);
             const threadId = String(params.threadId ?? "");
             orderLog.push(`official:turn/steer:${threadId}`);
             writeRequest(stdout, {
@@ -2032,6 +2034,40 @@ it("syncs Desktop delegateCreates direct inputs and turn/interrupt across Shared
     expect(bridgeDiagnosed.length).toBeGreaterThanOrEqual(1);
     bridgeFault = "none";
     expect(await readMessages(room.roomId)).toHaveLength(11);
+
+    // A group-origin steer crosses the same proxy without adopting the 1:1 reply policy.
+    const before = startedTurns.length;
+    await desktopRpc(GROUPS_POST_MESSAGE_METHOD, {
+      roomId: room.roomId,
+      content: formatGroupMemberMentionLink("Codex", codexMember.memberId) + " group work",
+    });
+    await vi.waitFor(() => expect(startedTurns).toHaveLength(before + 1));
+    const groupWork = startedTurns.at(-1)!;
+    const correction = await desktopRpc(GROUPS_POST_MESSAGE_METHOD, {
+      roomId: room.roomId,
+      content: "@!Codex update the target",
+    });
+    expect(correction.error).toBeUndefined();
+    const request = steerInputs.at(-1)!;
+    expect(request).toMatchObject({
+      threadId: officialThreadId,
+      expectedTurnId: groupWork.turnId,
+      input: [{ type: "text", text: expect.stringContaining("update the target") }],
+    });
+    emitTurnCompleted(groupWork.stdout, officialThreadId, {
+      id: groupWork.turnId,
+      status: "completed",
+      items: [
+        { type: "userMessage", content: [{ type: "text", text: "initial group prompt" }] },
+        { type: "userMessage", content: request.input! },
+        { type: "agentMessage", text: "corrected group answer" },
+      ],
+    });
+    expect(await waitGroupTurnNotification(groupWork.turnId)).toMatchObject({ silent: false });
+    expect((await readMessages(room.roomId)).at(-1)).toMatchObject({
+      content: "corrected group answer",
+      sourceTurnId: groupWork.turnId,
+    });
   } finally {
     unsubscribeOwnerTurns();
     await stopDesktopProxy();

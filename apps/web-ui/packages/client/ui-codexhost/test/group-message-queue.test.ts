@@ -191,6 +191,14 @@ describe("evaluateGroupMessageWaitState (unified dynamic-decrement model)", () =
       recentlyAwakenedMemberIds: new Set(["a"]),
     });
     expect(allBusy.shouldQueue).toBe(true);
+    expect(
+      evaluateGroupMessageWaitState({
+        room,
+        content: formatGroupMemberMentionLink("!架构师", "b"),
+        sessionList: emptySessionList,
+        sessionStatuses: statuses,
+      }).shouldQueue,
+    ).toBe(false);
     expect(allBusy.readyMembers).toHaveLength(0);
     expect(allBusy.waitingMembers).toHaveLength(4);
     expect(formatWaitingMembersSummary(allBusy.waitingMembers, zhT)).toBe(

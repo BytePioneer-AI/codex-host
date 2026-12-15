@@ -569,7 +569,8 @@ export const GroupComposer = memo(function GroupComposer({
 
   const mentionCandidates = useMemo(() => {
     if (!mentionMatch) return [];
-    const q = mentionMatch.query;
+    const steer = mentionMatch.query.startsWith("!");
+    const q = steer ? mentionMatch.query.slice(1) : mentionMatch.query;
     const items: Array<
       | { readonly kind: "all"; readonly label: string; readonly target: string }
       | {
@@ -580,6 +581,7 @@ export const GroupComposer = memo(function GroupComposer({
         }
     > = [];
     if (
+      !steer &&
       activeMembers.length > 0 &&
       (q === "" ||
         "all".startsWith(q) ||
@@ -598,7 +600,7 @@ export const GroupComposer = memo(function GroupComposer({
         items.push({
           kind: "member",
           member,
-          label: member.displayName,
+          label: (steer ? "!" : "") + member.displayName,
           target: member.memberId,
         });
       }
@@ -1187,7 +1189,9 @@ export const GroupComposer = memo(function GroupComposer({
                     {item.kind === "member" ? (
                       <>
                         <MemberAvatar member={item.member} size={18} />
-                        <span className={css.mentionName}>{item.member.displayName}</span>
+                        <span className={css.mentionName}>
+                          {item.label.startsWith("!") ? "@" + item.label : item.label}
+                        </span>
                         {(() => {
                           if (room.remote !== undefined) return null;
                           const host = resolveMemberHost(

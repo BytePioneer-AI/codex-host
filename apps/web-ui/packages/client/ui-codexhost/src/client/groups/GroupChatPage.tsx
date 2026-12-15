@@ -19,6 +19,7 @@ import type {
   GroupCreateMemberInput,
   GroupMessage,
   GroupRoom,
+  GroupSteerTarget,
   GroupsUpdateParams,
 } from "@codexhost/shared-contracts";
 import type { ModelCatalog } from "@deepseek-ai/dsh-api-remotes/client";
@@ -74,7 +75,7 @@ import {
 } from "./GroupComposer.tsx";
 import { GroupEditorModal } from "./GroupEditorModal.tsx";
 import { MemberAvatar } from "./GroupAvatarStack.tsx";
-import { GroupQueueDock } from "./GroupQueueDock.tsx";
+import { GroupQueueDock, type GroupQueueSteerSource } from "./GroupQueueDock.tsx";
 import {
   GroupTimeline,
   type GroupOpenFileHandler,
@@ -977,18 +978,30 @@ export function GroupChatPage({
   }, [room, cancellingWakeKeys]);
 
   const dispatchQueuedItem = useCallback(
-    (targetRoomId: string, itemId: string): Promise<boolean> =>
+    (targetRoomId: string, itemId: string, steer?: GroupSteerTarget): Promise<boolean> =>
       groupStore.messageQueue.dispatchItem(
         targetRoomId,
         itemId,
         async (item) => {
-          await groupStore.postMessage({
+          const posted = await groupStore.postMessage({
             roomId: targetRoomId,
+            ...(steer ? { steer } : {}),
             content: item.content,
-            ...(item.attachments.length > 0 ? { attachments: item.attachments } : {}),
+            ...(item.attachments.length > 0 ? { attachments: [...item.attachments] } : {}),
             ...(item.replyToSeq === undefined ? {} : { replyToSeq: item.replyToSeq }),
             ...(item.private === true ? { private: true } : {}),
           });
+          if (steer) {
+            const updated = groupStore.store
+              .getSnapshot()
+              .rooms.find((r) => r.roomId === targetRoomId);
+            if (
+              updated?.pendingWakes?.some(
+                (wake) => wake.memberId === steer.memberId && wake.triggerSeq === posted.seq,
+              )
+            )
+              groupStore.showNotice(translateRef.current("queue.steerWaiting"));
+          }
         },
         (error) => {
           const msg = error instanceof Error ? error.message : String(error);
@@ -1099,7 +1112,7 @@ export function GroupChatPage({
             draft: payload.draft ?? { text: fallbackText, spans: [] },
             content: payload.content,
             bodyContent,
-            ...(payload.attachments?.length ? { attachments: payload.attachments } : {}),
+            ...(payload.attachments?.length ? { attachments: [...payload.attachments] } : {}),
             ...(payload.annotations?.length ? { annotations: payload.annotations } : {}),
             ...(payload.replyToSeq === undefined ? {} : { replyToSeq: payload.replyToSeq }),
             ...(payload.private === true ? { private: true } : {}),
@@ -1237,6 +1250,37 @@ export function GroupChatPage({
       }
     },
     [groupStore],
+  );
+
+  const handleSteer = useCallback(
+    async (source: GroupQueueSteerSource, target: GroupSteerTarget) => {
+      const roomId = roomRef.current?.roomId;
+      if (!roomId) return;
+      if ("itemId" in source) {
+        await dispatchQueuedItem(roomId, source.itemId, target);
+        return;
+      }
+      try {
+        const accepted = await groupStore.steerWake({
+          roomId,
+          ...target,
+          triggerSeq: source.triggerSeq,
+        });
+        if (!accepted) {
+          const updated = groupStore.store.getSnapshot().rooms.find((r) => r.roomId === roomId);
+          const waiting = updated?.pendingWakes?.some(
+            (wake) => wake.memberId === target.memberId && wake.triggerSeq === source.triggerSeq,
+          );
+          groupStore.showNotice(
+            translateRef.current(waiting ? "queue.steerWaiting" : "queue.steerChanged"),
+          );
+        }
+      } catch {
+        groupStore.showNotice(translateRef.current("queue.steerChanged"));
+        void groupStore.loadRoom(roomId).catch(() => undefined);
+      }
+    },
+    [dispatchQueuedItem, groupStore],
   );
 
   const handleRetryQueuedItem = useCallback(
@@ -1790,6 +1834,7 @@ export function GroupChatPage({
                   onMove={handleMoveQueueItem}
                   onReorder={handleReorderQueue}
                   onRetry={handleRetryQueuedItem}
+                  onSteer={handleSteer}
                   onJumpThread={handleJumpThread}
                   t={t}
                 />

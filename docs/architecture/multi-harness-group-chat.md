@@ -30,6 +30,15 @@ Multi-Harness Group Chat lets users bring multiple independent native Threads—
 
 ## Routing and Hard Host Guardrails
 
+### Steering an active group Turn
+
+- Use `@!Name` for an urgent correction. The composer completes individual names after `@!`. People and Agents can mix ordinary and urgent mentions in one message. Only explicitly marked members are candidates for same-Turn insertion. Normal mention routing, private visibility, Leader Mode, muted seats, blocked interactions and the relay budget still apply. Code examples do not dispatch work.
+- The queue offers **Steer** for a single matching Turn. For multiple waiting members, expand the waiting list and choose one member. An unsent row posts once via `codexhost/groups/message/post` with a `steer` target. An already posted row uses `codexhost/groups/wake/steer` with the original `triggerSeq`. Both bind to the selected `memberId` and `expectedTurnId` from the room's runtime-only `steerTargets`. The Host checks room, seat, visibility and Turn ownership again before delivery. Other targets retain ordinary delivery.
+- Idle members start normally. Busy members receive only the selected message, using native Codex `turn/steer` or an external Harness's native same-Turn input. Peer members require a confirmed remote Turn. Remote images, unsupported insertion, explicit refusal, or a visibility mismatch retain normal queued delivery. Steering never cancels a Turn or targets a direct chat. If a receipt is lost after submission, the Host posts a scoped notice and avoids automatic replay.
+- The Host remembers out-of-order sequence numbers until the next normal wake so earlier queued work remains pending and accepted inputs are not delivered twice. Only confirmed group inputs are allowed as extra user messages when extracting replies. A direct 1:1 steer still keeps the reply out of the group.
+
+### Mention routing
+
 - **Mention parsing (`group-mention-parser.ts`)**: Strips valid leading `<response-annotations>` blocks (so quoted citations and notes never trigger unintended wakes) and shares `maskGroupMentionCode` from `@codexhost/shared-contracts` to mask CommonMark fenced code blocks (including quote-nested fences), indented code blocks, and inline code spans before matching `@<displayName>` / fullwidth `＠<displayName>` (longest-first, including CJK prose without leading spaces and spaced names), internal `@<handle>` fallback, and `@all` / `@所有人`, preventing accidental wakeups from emails, package scopes, or decorators. Structured `group-member://` mentions targeting muted or removed members remain explicitly addressed (waking no one rather than falling back to the room default).
 - **Configurable unmentioned policy (`unmentionedPolicy` + optional `unmentionedMemberId`)**:
   - `none` (default): Records the human message as shared room context without waking any member (0 tokens), unless `unmentionedMemberId` is also set.

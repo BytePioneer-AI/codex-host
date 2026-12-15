@@ -2094,6 +2094,8 @@ export class AppServerHost {
         maintenanceOperation(() =>
           this.#startGroupTurn(id, context, claimWake, imagePaths, firstWake),
         ),
+      steerTurn: (member, turnId, context, imagePaths) =>
+        maintenanceOperation(() => this.#steerGroupTurn(member, turnId, context, imagePaths)),
       startRemoteTurn: (input) =>
         maintenanceOperation(() => this.#remoteGroupMembers.startTurn(input)),
       inspectRemoteCwd: (hostId, cwd) => this.#remoteGroupMembers.inspectCwd(hostId, cwd),
@@ -2157,11 +2159,13 @@ export class AppServerHost {
               this.#groups.turnCompleted(
                 id,
                 turn.id,
-                () =>
+                (groupSteers) =>
                   readOfficialGroupFinalResult(
                     (method, params) => this.#requestOfficial(method, params),
                     id,
                     turn,
+                    undefined,
+                    groupSteers,
                   ),
                 extractGroupTurnCompletion(turn),
               );
@@ -2367,10 +2371,11 @@ export class AppServerHost {
         this.#groups.turnCompleted(
           thread.id,
           turn.id,
-          () =>
+          (groupSteers) =>
             readExternalGroupFinalResult({
               turn,
               steered,
+              groupSteers,
               nativeTurnRef,
               readSnapshot:
                 !thread.sessionUnavailable && nativeTurnRef
@@ -5986,6 +5991,69 @@ export class AppServerHost {
         "CONFLICT",
         "Original Role instructions are unavailable for this Thread. Reset the member to start with a new Role.",
       );
+  }
+
+  async #steerGroupTurn(
+    member: GroupMember,
+    turnId: string,
+    context: string,
+    imagePaths: readonly string[],
+  ): Promise<boolean | "unconfirmed"> {
+    const { threadId, hostId } = member;
+    if (hostId !== undefined)
+      return this.#remoteGroupMembers.steerTurn(member, turnId, context, imagePaths);
+    const thread = this.#externalRuntime.get(threadId);
+    if (!thread) {
+      if (this.#liveActiveOfficialTurnId(threadId) !== turnId) return false;
+      let sent = false;
+      try {
+        const response = await this.#requestOfficial(
+          "turn/steer",
+          {
+            threadId,
+            expectedTurnId: turnId,
+            input: [
+              { type: "text", text: context },
+              ...imagePaths.map((path) => ({ type: "localImage", path })),
+            ],
+          },
+          true,
+          () => {
+            sent = true;
+          },
+        );
+        if (response.error) return false;
+        return isRecord(response.result) && response.result.turnId === turnId
+          ? true
+          : "unconfirmed";
+      } catch (error) {
+        if (!sent) throw error;
+        this.#diagnose(error);
+        return "unconfirmed";
+      }
+    }
+    return this.#desktopRequests.run(threadId, async () => {
+      // A group correction must never take the cancel-and-restart fallback.
+      if (
+        (await externalSteeringDelivery(thread, context)) !== "activeTurn" ||
+        !thread.running ||
+        thread.activeTurnId !== turnId ||
+        this.#externalSteering.hasPending(threadId)
+      )
+        return false;
+      try {
+        await this.#insertExternalInput(
+          thread,
+          { turnId: thread.activeTurnId, text: context },
+          true,
+        );
+        return true;
+      } catch (error) {
+        if (error instanceof ExternalSteerOutcomeUnknownError) return "unconfirmed" as const;
+        if (error instanceof ExternalSteerError && error.notStarted) return false;
+        throw error;
+      }
+    });
   }
 
   async #startGroupTurn(
@@ -12709,6 +12777,9 @@ export class AppServerHost {
         if (!preserveGroupSticky) this.#groups.clearStickyReply(thread.id);
       },
       project: async (turnId, item, clientUserMessageId) => {
+        // A later accepted 1:1 steer makes even a previously group-steered Turn private.
+        if (!preserveGroupSticky)
+          this.#groups.clearStickyReply(thread.id, { steerActiveTurn: true, turnId });
         const projection = projectedTurn(thread, turnId);
         if (clientUserMessageId) {
           projection.projector.bindUserMessageClientId(item.itemId, clientUserMessageId);

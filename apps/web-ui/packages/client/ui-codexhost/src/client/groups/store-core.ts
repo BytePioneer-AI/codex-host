@@ -20,6 +20,7 @@ import type {
   GroupRoom,
   GroupsAddMemberParams,
   GroupsCancelWakeParams,
+  GroupsSteerWakeParams,
   GroupsCreateParams,
   GroupsPostMessageParams,
   GroupsReadMemoryResult,
@@ -839,6 +840,12 @@ export class GroupStoreCore {
       this.setStopError(roomId, message);
       throw error;
     }
+  }
+
+  async steerWake(params: GroupsSteerWakeParams): Promise<boolean> {
+    const { room, steered } = await groupsApi.steerWake(params);
+    this.upsertRoom(room);
+    return steered;
   }
 
   async cancelWake(params: GroupsCancelWakeParams): Promise<readonly string[]> {

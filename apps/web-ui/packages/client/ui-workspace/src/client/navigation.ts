@@ -190,7 +190,7 @@ export interface UiWorkspace {
    * @param workspaceId - explicit target; shared mode defaults to no project, standalone inherits a Workspace.
    * @param options - initial content; existing text or attachments are preserved unless clearPreviousDraft is true.
    */
-  startSession(workspaceId?: WorkspaceId, options?: StartSessionOptions): void;
+  startSession(workspaceId?: WorkspaceId | null, options?: StartSessionOptions): void;
   /**
    * Archive a Session and clear it when it is the current selection.
    * @param sessionId - Session to archive.

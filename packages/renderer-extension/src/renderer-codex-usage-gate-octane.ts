@@ -8,6 +8,8 @@
  * Composer's memoized reader and `useSyncExternalStore` instance, leaving the
  * shared signal graph untouched.
  */
+import { octaneObserversOf } from "./renderer-octane-observers.js";
+
 type RecordValue = Record<PropertyKey, unknown>;
 type GateKind = "account" | "reserve";
 
@@ -66,11 +68,6 @@ export interface OctaneProjection<TFiber> {
   restore(): void;
 }
 
-interface OctaneObserver {
-  node?: unknown;
-  notify(): void;
-}
-
 function isRecord(value: unknown): value is RecordValue {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -107,21 +104,6 @@ function octaneDepsOf(signal: OctaneDerivedSignal): OctaneSignal[] {
     link = link.nextDep;
   }
   return link == null ? deps : [];
-}
-
-function octaneObserversOf(handle: OctaneDerivedSignal): OctaneObserver[] {
-  const observers: OctaneObserver[] = [];
-  const seen = new Set<unknown>();
-  let link: unknown = handle.subs;
-  while (isRecord(link) && !seen.has(link) && observers.length < MAX_DEPS) {
-    seen.add(link);
-    const sub = link.sub;
-    if (isRecord(sub) && sub.node === handle && typeof sub.notify === "function") {
-      observers.push(sub as unknown as OctaneObserver);
-    }
-    link = link.nextSub;
-  }
-  return link == null ? observers : [];
 }
 
 function withShadowedGets<T>(overrides: ReadonlyMap<OctaneSignal, () => unknown>, run: () => T): T {

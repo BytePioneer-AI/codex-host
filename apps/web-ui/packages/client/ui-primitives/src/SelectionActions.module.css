@@ -38,6 +38,10 @@
   margin-left: 1px;
 }
 
+.popover[data-selection-touch] .action {
+  height: 44px;
+}
+
 .action + .action::before {
   content: "";
   position: absolute;

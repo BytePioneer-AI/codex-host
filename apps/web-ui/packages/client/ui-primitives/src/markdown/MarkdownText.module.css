@@ -195,6 +195,20 @@
   font-variant-ligatures: none;
 }
 
+/* Cut outer chat width-axis inheritance at content subtrees that never read it
+   (KaTeX math, prose blocks, compact reasoning, and inner table trees). Outer
+   `.tableScroll.md-table-wide` and list containers (`ul`/`ol`/`li`) stay open
+   so wide tables — including those indented inside lists — keep reading
+   `--dsh-chat-content-width`. */
+.markdown :global(.katex-display),
+.markdown :global(.katex),
+.markdown :where(p, h1, h2, h3, h4, h5, h6, blockquote),
+.markdown.compact,
+.tableScroll > table {
+  --dsh-chat-content-width: initial;
+  --dsh-chat-viewport-width: initial;
+}
+
 .markdown :global(.katex-display) {
   max-width: 100%;
   overflow-x: auto;

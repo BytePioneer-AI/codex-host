@@ -26,7 +26,7 @@ const MARGIN = 12;
  * @returns the max-height to apply inline, in px.
  */
 export function useAnchoredMaxHeight(
-  ref: RefObject<HTMLElement>,
+  ref: RefObject<HTMLElement | null>,
   cap: number,
   signal: unknown,
   margin: number = MARGIN,

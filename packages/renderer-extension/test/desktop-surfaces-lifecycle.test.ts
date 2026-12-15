@@ -10,6 +10,7 @@ import {
 import {
   findSidebarActionInsertionPoint,
   findSidebarNavListInsertionPoint,
+  findTitlebarEndInsertionPoint,
 } from "../src/settings/sidebar-slot.js";
 
 function rect(l: number, t: number, w: number, h: number): DOMRect {
@@ -91,10 +92,17 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       },
     } as const;
     const inspection = Promise.withResolvers<typeof ready>();
+    const claudeIconStyle = {
+      vector: {
+        viewBox: "-0.6 -0.6 25.2 25.2",
+        color: "#d97757",
+        paths: [{ d: "M1 1h10v10H1z" }],
+      },
+    };
     const listHarnessPlugins = vi.fn(async () => ({
       plugins: [
         { id: "antigravity", name: "Antigravity CLI" },
-        { id: "claude-code", name: "Claude Code" },
+        { id: "claude-code", name: "Claude Code", iconStyle: claudeIconStyle },
       ],
     }));
     const inspectHarness = vi.fn(
@@ -173,6 +181,7 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
         { id: "codex" },
         {
           id: "claude-code",
+          iconStyle: claudeIconStyle,
           models: [
             {
               id: "example-model",
@@ -418,6 +427,11 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
     const sidebarGroups = sidebarScroll.firstElementChild;
     expect(sidebarGroups?.getAttribute(SIDEBAR_GROUPS_HOST_ATTRIBUTE)).toBe("groups");
     expect(mountGroupsSidebarSpy).toHaveBeenCalledTimes(1);
+    // Two-column layout: a steady first position is not moved again on later refreshes.
+    const move = vi.spyOn(sidebarScroll, "insertBefore");
+    lifecycle.refresh();
+    expect(move).not.toHaveBeenCalled();
+    move.mockRestore();
 
     // Clicking Roles opens strictly over Main pane (left=334, top=46, width=1122, height=903).
     rolesTrigger?.querySelector("button")?.click();
@@ -531,6 +545,99 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
     expect(sidebarUnmountSpy).toHaveBeenCalledTimes(1);
     expect(column.querySelector(`[${ROLES_TRIGGER_ATTRIBUTE}]`)).toBeNull();
     expect(sidebarScroll.querySelector(`[${SIDEBAR_GROUPS_HOST_ATTRIBUTE}]`)).toBeNull();
+  });
+
+  it("keeps the member return banner through navigation transitions and drops it once the user leaves the target", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { main } = setupCodexDesktopDom();
+    const setRoute = (path: string | null) => {
+      delete (main as unknown as Record<string, unknown>).__reactFiber$route;
+      if (path === null) return;
+      const fiber = {
+        memoizedProps: { value: { navigationType: "PUSH", location: { pathname: path } } },
+        return: null,
+        stateNode: { current: null as unknown },
+      };
+      fiber.stateNode.current = fiber;
+      Object.assign(main, { __reactFiber$route: fiber });
+    };
+    let adapter:
+      Parameters<NonNullable<Window["__codexhostDesktopSurfacesV1"]>["mount"]>[2] | null = null;
+    window.__codexhostDesktopSurfacesV1 = {
+      mount: (_kind, _shadow, captured) => {
+        adapter = captured;
+        return { unmount() {} };
+      },
+      mountGroupsSidebar: (_shadow, captured) => {
+        adapter = captured;
+        return { unmount() {} };
+      },
+    };
+    const openThread = vi.fn(async () => undefined);
+    const lifecycle = installDesktopSurfacesLifecycle(window, {
+      getClient: () => null,
+      getLocale: () => "zh-CN",
+      getWorkspaceRoots: () => [],
+      openThread,
+      openRoleDraft: async () => undefined,
+    });
+    const active: (string | null)[] = [];
+    adapter!.subscribeActiveThread(() => active.push(adapter!.getActiveThreadId()));
+    const banner = () => document.querySelector(`[${RETURN_TO_GROUP_BANNER_ATTRIBUTE}]`);
+    const target = (threadId: string) => ({ roomId: "room-9", title: "Architecture", threadId });
+    try {
+      // A non-Thread transitional route is not "the user navigated away".
+      setRoute("/local/thread-a");
+      lifecycle.refresh();
+      await adapter!.openNativeThread("thread-b", target("thread-b"));
+      expect(banner()).not.toBeNull();
+      setRoute(null);
+      lifecycle.refresh();
+      expect(banner()).not.toBeNull();
+      setRoute("/local/thread-b");
+      lifecycle.refresh();
+      expect(banner()).not.toBeNull();
+      vi.advanceTimersByTime(1600);
+      expect(banner()).not.toBeNull();
+      // Leaving the arrived target removes the banner immediately.
+      setRoute("/local/thread-c");
+      lifecycle.refresh();
+      expect(banner()).toBeNull();
+      expect(active).toEqual(["thread-a", null, "thread-b", "thread-c"]);
+
+      // Landing on a third Thread while still pending is also a departure.
+      await adapter!.openNativeThread("thread-d", target("thread-d"));
+      setRoute("/local/thread-e");
+      lifecycle.refresh();
+      expect(banner()).toBeNull();
+
+      // Native navigation that silently stays on the departing Thread times out.
+      setRoute("/local/thread-a");
+      lifecycle.refresh();
+      await adapter!.openNativeThread("thread-f", target("thread-f"));
+      lifecycle.refresh();
+      expect(banner()).not.toBeNull();
+      vi.advanceTimersByTime(1499);
+      expect(banner()).not.toBeNull();
+      vi.advanceTimersByTime(1);
+      expect(banner()).toBeNull();
+
+      // Already on the target: no arrival window, so the next change clears it.
+      setRoute("/local/thread-g");
+      lifecycle.refresh();
+      await adapter!.openNativeThread("thread-g", target("thread-g"));
+      expect(banner()).not.toBeNull();
+      vi.advanceTimersByTime(1600);
+      expect(banner()).not.toBeNull();
+      setRoute("/local/thread-a");
+      lifecycle.refresh();
+      expect(banner()).toBeNull();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      lifecycle.dispose();
+      delete window.__codexhostDesktopSurfacesV1;
+      vi.useRealTimers();
+    }
   });
 
   it("invalidates the group list on the first Host connection and after replacement", async () => {
@@ -1326,6 +1433,266 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       expect(rolesTrigger.previousElementSibling).toBe(spaceItem.row);
       expect(rolesTrigger.nextElementSibling).toBe(moreBtn);
       expect([...spaceItem.row.children]).toEqual([spaceItem.button, spaceItem.quickAction]);
+    } finally {
+      lifecycle.dispose();
+    }
+  });
+
+  it("places Group Chats below the single-column navigation options and directly above the first Thread section", () => {
+    document.body.innerHTML = "";
+    const { sidebarScroll } = setupCodexDesktopDom();
+    sidebarScroll.replaceChildren();
+    const sections = document.createElement("div");
+    const navContainer = document.createElement("div");
+    const navDestination = document.createElement("button");
+    navDestination.setAttribute("data-sidebar-destination", "builtin:skills");
+    navContainer.append(navDestination);
+    const projectsSection = document.createElement("div");
+    projectsSection.setAttribute("data-app-action-sidebar-section", "projects");
+    sections.append(navContainer, projectsSection);
+    sidebarScroll.append(sections);
+
+    const mountGroupsSidebar = vi.fn(() => ({ unmount: vi.fn() }));
+    window.__codexhostDesktopSurfacesV1 = { mount: vi.fn(), mountGroupsSidebar };
+    const lifecycle = installDesktopSurfacesLifecycle(window, {
+      getClient: () => null,
+      getLocale: () => "zh-CN",
+      getWorkspaceRoots: () => [],
+      openThread: async () => undefined,
+      openRoleDraft: async () => undefined,
+    });
+    const host = () => sidebarScroll.querySelector(`[${SIDEBAR_GROUPS_HOST_ATTRIBUTE}]`);
+    try {
+      // No `置顶` yet: the host waits right under the navigation options block.
+      lifecycle.refresh();
+      expect(host()?.parentElement).toBe(sections);
+      expect(host()?.previousElementSibling).toBe(navContainer);
+      // A steady layout is not moved again on later refreshes.
+      const move = vi.spyOn(sections, "insertBefore");
+      lifecycle.refresh();
+      expect(move).not.toHaveBeenCalled();
+
+      // `置顶` renders later between the navigation block and the projects section: the host
+      // is already adjacent to it, so nothing moves and the React tree is not rebuilt.
+      const pinnedSection = document.createElement("div");
+      pinnedSection.setAttribute("data-app-action-sidebar-section", "pinned");
+      sections.insertBefore(pinnedSection, projectsSection);
+      move.mockClear();
+      expect(lifecycle.refresh()).toBe(true);
+      expect(move).not.toHaveBeenCalled();
+      expect(mountGroupsSidebar).toHaveBeenCalledTimes(1);
+      expect(host()?.parentElement).toBe(sections);
+      expect(host()?.previousElementSibling).toBe(navContainer);
+      expect(host()?.nextElementSibling).toBe(pinnedSection);
+      expect(pinnedSection.nextElementSibling).toBe(projectsSection);
+      lifecycle.refresh();
+      expect(move).not.toHaveBeenCalled();
+    } finally {
+      lifecycle.dispose();
+    }
+  });
+
+  it("forwards Host thread-tree changes to the sidebar adapter until it unsubscribes or disposes", () => {
+    setupCodexDesktopDom();
+    let capturedAdapter:
+      | Parameters<NonNullable<Window["__codexhostDesktopSurfacesV1"]>["mountGroupsSidebar"]>[1]
+      | null = null;
+    window.__codexhostDesktopSurfacesV1 = {
+      mount: () => ({ unmount: vi.fn() }),
+      mountGroupsSidebar: (_shadow, adapter) => {
+        capturedAdapter = adapter;
+        return { unmount: vi.fn() };
+      },
+    };
+    const unsubscribeTree = vi.fn();
+    let emitTree: (() => void) | undefined;
+    const lifecycle = installDesktopSurfacesLifecycle(window, {
+      getClient: () =>
+        ({
+          sendDesktopSurfaceRequest: vi.fn(),
+          subscribeThreadTreeChanged: (listener: () => void) => {
+            emitTree = listener;
+            return unsubscribeTree;
+          },
+        }) as unknown as ReturnType<
+          Parameters<typeof installDesktopSurfacesLifecycle>[1]["getClient"]
+        >,
+      getLocale: () => "zh-CN",
+      getWorkspaceRoots: () => [],
+      openThread: async () => undefined,
+      openRoleDraft: async () => undefined,
+    });
+    const listener = vi.fn();
+    const unsubscribe = capturedAdapter!.subscribeThreadTreeChanged!(listener);
+    emitTree!();
+    expect(listener).toHaveBeenCalledTimes(1);
+    unsubscribe();
+    expect(unsubscribeTree).toHaveBeenCalledTimes(1);
+
+    capturedAdapter!.subscribeThreadTreeChanged!(listener);
+    lifecycle.dispose();
+    expect(unsubscribeTree).toHaveBeenCalledTimes(2);
+  });
+
+  it("syncs external Harness plugin icons to the sidebar adapter without triggering Harness inspection", () => {
+    setupCodexDesktopDom();
+    let capturedAdapter:
+      | Parameters<NonNullable<Window["__codexhostDesktopSurfacesV1"]>["mountGroupsSidebar"]>[1]
+      | null = null;
+    window.__codexhostDesktopSurfacesV1 = {
+      mount: () => ({ unmount: vi.fn() }),
+      mountGroupsSidebar: (_shadow, adapter) => {
+        capturedAdapter = adapter;
+        return { unmount: vi.fn() };
+      },
+    };
+    const listHarnessPlugins = vi.fn();
+    const inspectHarness = vi.fn();
+    const lifecycle = installDesktopSurfacesLifecycle(window, {
+      getClient: () =>
+        ({ listHarnessPlugins, inspectHarness }) as unknown as ReturnType<
+          Parameters<typeof installDesktopSurfacesLifecycle>[1]["getClient"]
+        >,
+      getLocale: () => "zh-CN",
+      getWorkspaceRoots: () => [],
+      openThread: async () => undefined,
+      openRoleDraft: async () => undefined,
+    });
+    try {
+      const iconListener = vi.fn();
+      const unsubscribe = capturedAdapter!.subscribeHarnessIcons!(iconListener);
+      expect(capturedAdapter!.getHarnessIcons!()).toEqual([]);
+
+      const claudeStyle = {
+        vector: { viewBox: "0 0 24 24", color: "#d97757", paths: [{ d: "M0 0h24v24H0z" }] },
+      } as const;
+      lifecycle.syncHarnessPlugins([
+        {
+          id: "codex-usage",
+          name: "Usage",
+          version: "0.0.0",
+          kind: "usage",
+          icon: "data:image/svg+xml;base64,USAGE",
+        },
+        {
+          id: "claude-code",
+          name: "Claude Code",
+          version: "0.0.0",
+          icon: "data:image/svg+xml;base64,CLAUDE",
+          iconStyle: claudeStyle,
+        },
+        {
+          id: "zcode",
+          name: "ZCode",
+          version: "0.0.0",
+          icon: "data:image/svg+xml;base64,ZCODE",
+        },
+        {
+          id: "no-icon",
+          name: "No Icon",
+          version: "0.0.0",
+          icon: "/relative/not-data-url.svg",
+        },
+      ]);
+
+      expect(iconListener).toHaveBeenCalledTimes(1);
+      expect(capturedAdapter!.getHarnessIcons!()).toEqual([
+        {
+          id: "claude-code",
+          iconDataUrl: "data:image/svg+xml;base64,CLAUDE",
+          iconStyle: claudeStyle,
+        },
+        {
+          id: "zcode",
+          iconDataUrl: "data:image/svg+xml;base64,ZCODE",
+        },
+      ]);
+      expect(listHarnessPlugins).not.toHaveBeenCalled();
+      expect(inspectHarness).not.toHaveBeenCalled();
+
+      unsubscribe();
+      lifecycle.syncHarnessPlugins([]);
+      expect(iconListener).toHaveBeenCalledTimes(1);
+      expect(capturedAdapter!.getHarnessIcons!()).toEqual([]);
+    } finally {
+      lifecycle.dispose();
+    }
+  });
+
+  it("mounts the return-to-group pill inline before the CH header pill without fighting settings placement", async () => {
+    setupCodexDesktopDom();
+    let capturedAdapter:
+      | Parameters<NonNullable<Window["__codexhostDesktopSurfacesV1"]>["mountGroupsSidebar"]>[1]
+      | null = null;
+    window.__codexhostDesktopSurfacesV1 = {
+      mount: () => ({ unmount: vi.fn() }),
+      mountGroupsSidebar: (_shadow, adapter) => {
+        capturedAdapter = adapter;
+        return { unmount: vi.fn() };
+      },
+    };
+    const lifecycle = installDesktopSurfacesLifecycle(window, {
+      getClient: () => null,
+      getLocale: () => "zh-CN",
+      getWorkspaceRoots: () => [],
+      openThread: async () => undefined,
+      openRoleDraft: async () => undefined,
+    });
+    try {
+      // Before the header toolbar renders, the banner falls back safely below the 46px titlebar.
+      await capturedAdapter!.openNativeThread("thread-42", {
+        roomId: "room-9",
+        title: "测试多员工",
+        threadId: "thread-42",
+      });
+      const banner = () =>
+        document.querySelector<HTMLElement>(`[${RETURN_TO_GROUP_BANNER_ATTRIBUTE}="room-9"]`);
+      expect(banner()?.parentElement).toBe(document.body);
+      expect(banner()?.style.top).toBe("56px");
+
+      // Once the native Thread header toolbar mounts with the CH settings pill, refresh moves
+      // the return pill inline immediately to the left of CH.
+      const titlebar = document.createElement("header");
+      titlebar.setAttribute("data-app-shell-titlebar", "");
+      titlebar.getBoundingClientRect = () => rect(334, 46, 1122, 44);
+      const mainTitlebar = document.createElement("div");
+      mainTitlebar.setAttribute("data-app-shell-main-titlebar", "");
+      const toolbar = document.createElement("div");
+      toolbar.setAttribute("data-app-shell-header-toolbar", "");
+      const actions = document.createElement("div");
+      actions.getBoundingClientRect = () => rect(1100, 54, 340, 28);
+      const chTrigger = document.createElement("div");
+      chTrigger.setAttribute("data-codexhost-settings-trigger", "navigation-rail");
+      const nativeGroup = document.createElement("div");
+      nativeGroup.setAttribute("data-control-group", "");
+      const shareButton = document.createElement("button");
+      shareButton.type = "button";
+      nativeGroup.append(shareButton);
+      actions.append(chTrigger, nativeGroup);
+      toolbar.append(actions);
+      mainTitlebar.append(toolbar);
+      titlebar.append(mainTitlebar);
+      document.body.prepend(titlebar);
+
+      lifecycle.refresh();
+      expect(banner()?.parentElement).toBe(actions);
+      expect(banner()?.nextElementSibling).toBe(chTrigger);
+      expect(chTrigger.nextElementSibling).toBe(nativeGroup);
+      expect(banner()?.style.position).toBe("");
+
+      // Settings titlebar lookup skips both the return pill and CH, keeping the order stable.
+      expect(findTitlebarEndInsertionPoint(document)).toEqual({
+        parent: actions,
+        before: nativeGroup,
+        mode: "titlebar-end",
+      });
+      const move = vi.spyOn(actions, "insertBefore");
+      lifecycle.refresh();
+      expect(move).not.toHaveBeenCalled();
+
+      banner()?.querySelector("button")?.click();
+      expect(lifecycle.activeKind).toBe("groups");
+      expect(banner()).toBeNull();
     } finally {
       lifecycle.dispose();
     }

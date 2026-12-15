@@ -21,6 +21,7 @@ import {
 import { imageViewProjectionKey, type ChThreadView, type ChTurn } from "./ch-thread-view.ts";
 import type { WebFiles } from "./web-files.ts";
 import type { WireEvent } from "./session-log.ts";
+import { GENERATED_IMAGE_PREFIX, readGeneratedImage } from "./generated-images.ts";
 import { RpcError } from "./transport.ts";
 
 interface ImageRef extends WebImageRef {
@@ -351,6 +352,8 @@ export class ChAttachments {
     attachmentId: string,
     queuedInputs?: readonly (readonly unknown[])[],
   ): { attachment: ImageRef; data: string } {
+    if (attachmentId.startsWith(GENERATED_IMAGE_PREFIX))
+      return readGeneratedImage(view, this.assistantAttachment(view.log.events, attachmentId));
     const imageView = this.imageView(view, attachmentId);
     if (imageView !== undefined) {
       const expected = this.assistantAttachment(view.log.events, attachmentId);
@@ -396,6 +399,8 @@ export class ChAttachments {
     attachmentId: string,
     queuedInputs?: readonly (readonly unknown[])[],
   ): Promise<{ attachment: ImageRef; data: string }> {
+    if (attachmentId.startsWith(GENERATED_IMAGE_PREFIX))
+      return readGeneratedImage(view, this.assistantAttachment(view.log.events, attachmentId));
     const imageView = this.imageView(view, attachmentId);
     if (imageView !== undefined) {
       const expected = this.assistantAttachment(view.log.events, attachmentId);

@@ -260,6 +260,7 @@ export function apply(ctx: Context): void {
             String(sessionId).startsWith("web-remote:") ||
             ctx.sessions.list.getSnapshot().byId[sessionId]?.projectionValues?.remoteHost != null;
           const canFork = !isRemoteSession;
+          const saveAs = ctx.get("chatLinks")?.saveAs;
           const canHandoff =
             chatHandoff !== undefined &&
             !isRemoteSession &&
@@ -281,6 +282,8 @@ export function apply(ctx: Context): void {
             },
             fileMentions: (owner: TurnTailOwnerProps) =>
               ctx.get("chatFileMentions")?.forClosing(owner, sessionId),
+            readFilePreview: (path, range, signal) =>
+              ctx.remote.workspaceFiles.read(sessionId, path, range, signal),
             openFile: async (path, options) => {
               const cwd = ctx.sessions.list.getSnapshot().byId[sessionId]?.cwd;
               if (options?.external || options?.reveal) {
@@ -317,6 +320,7 @@ export function apply(ctx: Context): void {
                 .openReference("skill", { ref: `/${name}` });
             },
             resolveLink: ctx.get("chatLinks")?.resolve,
+            saveFileAs: saveAs ? (path: string) => saveAs(sessionId, path) : undefined,
             openLinkInSidebar,
             openExternalLink: (url) => {
               if (linkOpening.getSnapshot() === "sidebar" && openLinkInSidebar(url)) return;
@@ -435,22 +439,35 @@ export function apply(ctx: Context): void {
     return disposeView;
   });
 
+  const injectReadOnlyChat = (): ReadOnlyChatInjected => ({
+    uiConversation: ctx.uiConversation,
+    ScopeBindingProvider: ctx.uiRenderer.ScopeBindingProvider,
+    renderDeclaredSlot: ctx.uiRenderer.renderDeclaredSlot,
+    presentation,
+    openExternalLink: (url) => {
+      if (linkOpening.getSnapshot() === "sidebar" && openLinkInSidebar(url)) return;
+      window.open(url, "_blank", "noopener,noreferrer");
+    },
+    openLinkInSidebar: browserAvailable.getSnapshot() ? openLinkInSidebar : undefined,
+  });
+
   ctx.slots.inject("conversation.chat.readonly", () =>
     ctx.slots.register(
       {
         name: "conversation.chat.readonly",
         locale: NS,
-        inject: (): ReadOnlyChatInjected => ({
-          uiConversation: ctx.uiConversation,
-          ScopeBindingProvider: ctx.uiRenderer.ScopeBindingProvider,
-          renderDeclaredSlot: ctx.uiRenderer.renderDeclaredSlot,
-          presentation,
-          openExternalLink: (url) => {
-            if (linkOpening.getSnapshot() === "sidebar" && openLinkInSidebar(url)) return;
-            window.open(url, "_blank", "noopener,noreferrer");
-          },
-          openLinkInSidebar: browserAvailable.getSnapshot() ? openLinkInSidebar : undefined,
-        }),
+        inject: injectReadOnlyChat,
+      },
+      ReadOnlyChatView,
+    ),
+  );
+
+  ctx.slots.inject("conversation.chat.readonly.sidechat", () =>
+    ctx.slots.register(
+      {
+        name: "conversation.chat.readonly.sidechat",
+        locale: NS,
+        inject: injectReadOnlyChat,
       },
       ReadOnlyChatView,
     ),

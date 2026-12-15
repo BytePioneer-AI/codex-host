@@ -2,10 +2,13 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Context as ClientContext } from "@deepseek-ai/cordis";
 import type {
+  GroupRoom,
   HostExtensionRuntimeEntry,
+  ThreadGroupsSnapshot,
   WebExtensionActiveSession,
 } from "@codexhost/shared-contracts";
 import { createWebExtensionApi } from "../src/client/native-extensions/api.ts";
+import { startWebNativeExtensionHost } from "../src/client/native-extensions/host.ts";
 import type { WebNativeExtensionRpcClient } from "../src/client/native-extensions/rpc.ts";
 
 interface Store<T> {
@@ -603,5 +606,264 @@ describe("WebExtensionApi session context and composer-dock region", () => {
         writable: true,
       });
     }
+  });
+});
+
+function createWebGroupRoom(
+  roomId: string,
+  title: string,
+  members: Array<{
+    memberId: string;
+    threadId: string;
+    displayName: string;
+    status?: "active" | "muted" | "removed";
+    showInSidebar?: boolean;
+    hostId?: string;
+    formerThreadIds?: string[];
+  }>,
+  leaderMemberId?: string,
+): GroupRoom {
+  const ts = "2026-02-01T00:00:00.000Z";
+  return {
+    roomId,
+    title,
+    defaultCwd: "/repo",
+    unmentionedPolicy: "none",
+    ...(leaderMemberId !== undefined ? { leaderMemberId } : {}),
+    allowAgentMentions: true,
+    maxAgentHops: 10,
+    lastSeq: 0,
+    rosterVersion: 1,
+    memoryVersion: 0,
+    humanEpoch: 1,
+    relayPaused: false,
+    pinned: false,
+    createdAt: ts,
+    updatedAt: ts,
+    members: members.map((m, idx) => ({
+      memberId: m.memberId,
+      threadId: m.threadId,
+      ...(m.hostId !== undefined ? { hostId: m.hostId } : {}),
+      ...(m.formerThreadIds !== undefined ? { formerThreadIds: m.formerThreadIds } : {}),
+      harnessId: "codex",
+      handle: `member-${idx}`,
+      displayName: m.displayName,
+      status: m.status ?? "active",
+      ...(m.showInSidebar !== undefined ? { showInSidebar: m.showInSidebar } : {}),
+      joinedAtSeq: 0,
+      lastDeliveredSeq: 0,
+      lastRosterVersion: 1,
+      lastMemoryVersion: 0,
+      createdAt: ts,
+    })),
+  };
+}
+
+describe("WebExtensionApi threads.watchGroups", () => {
+  it("clones snapshots, isolates sync/async errors, and cleans up on unsubscribe and reclaim", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const relayListeners = new Set<(snapshot: ThreadGroupsSnapshot) => void>();
+    const stopRelay = vi.fn();
+    const watchThreadGroups = vi.fn((listener: (snapshot: ThreadGroupsSnapshot) => void) => {
+      relayListeners.add(listener);
+      return () => {
+        relayListeners.delete(listener);
+        stopRelay();
+      };
+    });
+    const emitGroups = (snapshot: ThreadGroupsSnapshot): void => {
+      for (const listener of [...relayListeners]) listener(snapshot);
+    };
+    const managed = createWebExtensionApi({
+      ctx: createMockCtx({}),
+      document,
+      entry: createEntry(),
+      rpc: createMockRpc(),
+      watchThreadGroups,
+      onSettingsRevisionObserved: () => undefined,
+    });
+
+    const received: ThreadGroupsSnapshot[] = [];
+    expect(() =>
+      managed.api.threads!.watchGroups!("not-a-fn" as unknown as (s: ThreadGroupsSnapshot) => void),
+    ).toThrow(/requires a function/iu);
+
+    const stopBadSync = managed.api.threads!.watchGroups!(() => {
+      throw new Error("sync boom");
+    });
+    const stopBadAsync = managed.api.threads!.watchGroups!(async () => {
+      throw new Error("async boom");
+    });
+    const stopGood = managed.api.threads!.watchGroups!((snapshot) => {
+      received.push(snapshot);
+      const mutable = snapshot.groups["r1"] as { title: string };
+      mutable.title = "Mutated";
+    });
+
+    const sourceSnapshot: ThreadGroupsSnapshot = {
+      groups: { r1: { roomId: "r1", title: "Alpha", updatedAtMs: 1_000 } },
+      memberships: {
+        t1: [
+          {
+            roomId: "r1",
+            memberId: "m1",
+            displayName: "Agent 1",
+            status: "active",
+            showInSidebar: false,
+            isLeader: true,
+          },
+        ],
+      },
+    };
+    emitGroups(sourceSnapshot);
+    await Promise.resolve();
+
+    expect(received).toHaveLength(1);
+    expect(sourceSnapshot.groups["r1"]?.title).toBe("Alpha");
+    expect(errorSpy).toHaveBeenCalledTimes(2);
+
+    stopBadSync();
+    stopBadAsync();
+    stopGood();
+    expect(stopRelay).toHaveBeenCalledTimes(3);
+
+    // Unsubscribe stops further deliveries; reclaim aborts API calls and releases tracked watchers.
+    emitGroups(sourceSnapshot);
+    expect(received).toHaveLength(1);
+
+    const stopAfterReclaim = managed.api.threads!.watchGroups!(() => undefined);
+    expect(stopAfterReclaim).toBeTypeOf("function");
+    managed.reclaim();
+    expect(stopRelay).toHaveBeenCalledTimes(4);
+    expect(() => managed.api.threads!.watchGroups!(() => undefined)).toThrow(/unloading|aborted/iu);
+    errorSpy.mockRestore();
+  });
+
+  it("shares one on-demand groupsList subscription in Web host, pushes updates, and aborts on dispose", async () => {
+    let rooms: GroupRoom[] = [
+      createWebGroupRoom(
+        "11111111-1111-4111-8111-111111111111",
+        "Design",
+        [
+          {
+            memberId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            threadId: "t-multi",
+            displayName: "Planner",
+            showInSidebar: false,
+          },
+        ],
+        "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      ),
+      createWebGroupRoom("22222222-2222-4222-8222-222222222222", "Review", [
+        {
+          memberId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          threadId: "t-multi",
+          displayName: "Reviewer",
+          status: "muted",
+        },
+      ]),
+    ];
+    let triggerEvent: (() => void) | undefined;
+    const groupsList = vi.fn(async () => ({ rooms }));
+    const entryA = createEntry();
+    const entryB = { ...createEntry(), id: "second-ext" };
+    let enabledEntries: HostExtensionRuntimeEntry[] = [entryA, entryB];
+    const rpc: WebNativeExtensionRpcClient = {
+      snapshot: vi.fn(async () => ({ revision: 1, extensions: enabledEntries })),
+      settingsGet: vi.fn(),
+      settingsSet: vi.fn(),
+      backendInvoke: vi.fn(),
+      groupsList,
+    };
+
+    const snapsA: ThreadGroupsSnapshot[] = [];
+    const snapsB: ThreadGroupsSnapshot[] = [];
+    let stopA: (() => void) | undefined;
+    let stopB: (() => void) | undefined;
+
+    const host = startWebNativeExtensionHost({
+      ctx: createMockCtx({}),
+      document,
+      rpc,
+      importModule: async (url) => {
+        if (url.includes("second-ext")) {
+          return {
+            activate(
+              api: Parameters<typeof createWebExtensionApi>[0] extends never
+                ? never
+                : {
+                    threads?: {
+                      watchGroups?: (cb: (s: ThreadGroupsSnapshot) => void) => () => void;
+                    };
+                  },
+            ) {
+              stopB = api.threads?.watchGroups?.((s) => snapsB.push(s));
+            },
+          };
+        }
+        return {
+          activate(api: {
+            threads?: { watchGroups?: (cb: (s: ThreadGroupsSnapshot) => void) => () => void };
+          }) {
+            stopA = api.threads?.watchGroups?.((s) => {
+              snapsA.push(s);
+              (s.groups["11111111-1111-4111-8111-111111111111"] as { title: string }).title =
+                "Dirty A";
+            });
+          },
+        };
+      },
+      subscribeEvents: (onChanged) => {
+        triggerEvent = onChanged;
+        return () => undefined;
+      },
+      pollIntervalMs: 60_000,
+    });
+
+    await vi.waitFor(() => {
+      expect(snapsA).toHaveLength(1);
+      expect(snapsB).toHaveLength(1);
+    });
+    expect(groupsList).toHaveBeenCalledTimes(1);
+    expect(snapsB[0]?.groups["11111111-1111-4111-8111-111111111111"]?.title).toBe("Design");
+    expect(snapsB[0]?.memberships["t-multi"]).toHaveLength(2);
+
+    // Live group update coalesces and broadcasts to active subscribers.
+    rooms = [
+      ...rooms,
+      createWebGroupRoom("33333333-3333-4333-8333-333333333333", "Ship", [
+        {
+          memberId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+          threadId: "t-new",
+          displayName: "Shipper",
+        },
+      ]),
+    ];
+    triggerEvent?.();
+    await vi.waitFor(() => {
+      expect(snapsA).toHaveLength(2);
+      expect(snapsB).toHaveLength(2);
+    });
+    expect(snapsB[1]?.memberships["t-new"]).toHaveLength(1);
+
+    // Unsubscribing all extension listeners resets relay; events no longer fetch groupsList.
+    stopA?.();
+    stopB?.();
+    groupsList.mockClear();
+    triggerEvent?.();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(groupsList).not.toHaveBeenCalled();
+
+    // Disabling all extensions reclaims active subscriptions cleanly.
+    const callsBeforeDisable = (rpc.snapshot as ReturnType<typeof vi.fn>).mock.calls.length;
+    enabledEntries = [];
+    triggerEvent?.();
+    await vi.waitFor(() =>
+      expect((rpc.snapshot as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(
+        callsBeforeDisable,
+      ),
+    );
+
+    host.dispose();
   });
 });

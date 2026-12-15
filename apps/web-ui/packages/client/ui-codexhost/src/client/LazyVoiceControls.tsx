@@ -7,6 +7,7 @@ import {
   lazy,
   Suspense,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -16,10 +17,12 @@ import {
 } from "react";
 import {
   IconMicrophoneOutlineMedium,
+  rankByName,
   shouldAutoFocusTextInput,
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
+import type { InputTriggerServiceContract } from "@deepseek-ai/dsh-client-ui-input-trigger/client";
 import type { VoiceActivityFace, VoiceFace, VoiceInputFace } from "./VoiceInput.tsx";
 import {
   getCachedVoiceStatusSnapshot,
@@ -46,8 +49,14 @@ function keepDesktopFocus(event: MouseEvent<HTMLButtonElement>): void {
   if (shouldAutoFocusTextInput()) event.preventDefault();
 }
 
+export interface VoiceButtonFace extends VoiceInputFace {
+  registerSource: InputTriggerServiceContract["registerSource"];
+}
+
 export function LazyVoiceInputButton({
   voice,
+  overflowActions = false,
+  registerSource,
   blocks,
   tray,
   sessionId,
@@ -55,7 +64,7 @@ export function LazyVoiceInputButton({
   useInput,
   useSession,
   t,
-}: PropsRuntime<"conversation.input.right"> & Locale & VoiceInputFace): ReactNode {
+}: PropsRuntime<"conversation.input.right"> & Locale & VoiceButtonFace): ReactNode {
   const state = useVoiceState(voice, sessionId);
   const voiceStatus = useSyncExternalStore(
     subscribeCachedVoiceStatus,
@@ -75,6 +84,46 @@ export function LazyVoiceInputButton({
       (s.subagent?.address.mode === "continuable" && s.subagent.parentAvailable !== true),
   );
   const locked = blocked || busy || sessionLocked;
+  const sourceId = useId();
+  const canStart = overflowActions && visible && !live && !locked;
+  const entry = useRef({ canStart, sessionId, t });
+  entry.current = { canStart, sessionId, t };
+  useLayoutEffect(() => {
+    if (!canStart) return;
+    return registerSource({
+      trigger: "/",
+      name: `voice-input:${sourceId}`,
+      launcher: "command",
+      launcherOrder: -9,
+      showGroupTitle: false,
+      candidates: async (session, request) => {
+        const current = entry.current;
+        if (
+          request.launcher !== "command" ||
+          !current.canStart ||
+          session.sessionId !== current.sessionId
+        )
+          return [];
+        return rankByName(
+          [
+            {
+              name: "voice-input",
+              label: current.t("voice.label"),
+              showAlias: false,
+              icon: IconMicrophoneOutlineMedium,
+            },
+          ],
+          request.query,
+        );
+      },
+      onPick: (pick) => {
+        const current = entry.current;
+        if (current.canStart && pick.session.sessionId === current.sessionId)
+          void voice.start(current.sessionId);
+        return "handled";
+      },
+    });
+  }, [canStart, registerSource, sourceId, voice]);
   useLayoutEffect(() => {
     voice.setAudioFormat(voiceStatus.audioFormat);
   }, [voice, voiceStatus.audioFormat]);
@@ -113,7 +162,8 @@ export function LazyVoiceInputButton({
         anchor.width;
       tray.set(
         sessionId,
-        row.closest("[data-phone]") !== null ||
+        row.hasAttribute("data-phone-toolbar") ||
+          row.closest("[data-phone]") !== null ||
           window.matchMedia("(max-width: 600px), (pointer: coarse)").matches ||
           needed > availableWidth,
       );
@@ -134,6 +184,7 @@ export function LazyVoiceInputButton({
     <span
       ref={entryRef}
       className={css.entry}
+      data-composer-overflow-action={!live || undefined}
       data-composer-tray={stacked ? "stacked" : "inline"}
       data-live={live && !stacked ? "" : undefined}
     >

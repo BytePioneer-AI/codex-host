@@ -251,6 +251,9 @@ export class SessionInputShell implements SessionInput {
       if (span.draftRev !== this.rev) return false;
       return this.draftEditor.insertAsyncText(span, text);
     },
+    focus: (placement) => {
+      if (this.canInsertReferences()) this.focus(placement);
+    },
     setDraft: (text) => {
       this.setDraft(text);
     },

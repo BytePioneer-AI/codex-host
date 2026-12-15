@@ -116,6 +116,7 @@ export function apply(ctx: ClientContext): void {
     };
   }, "ui-sidebar: navigation visibility storage sync");
 
+  const fallbackPeekEnabled = createSnapshotStore<boolean>(true);
   const injectProps = (): SidebarRootInjected => ({
     // The shell's New Session button rides the Workspace UI's shared action
     // (current Session Workspace, then recent Workspace).
@@ -133,10 +134,18 @@ export function apply(ctx: ClientContext): void {
       ctx.layout.selectPanel(id);
     },
     toggleHiddenEntry: visibility.toggle,
+    toggleSidebarPeek: () => {
+      if (ctx.layout.toggleSidebarPeekEnabled !== undefined) {
+        ctx.layout.toggleSidebarPeekEnabled();
+      } else {
+        fallbackPeekEnabled.set(!fallbackPeekEnabled.getSnapshot());
+      }
+    },
     hooks: {
       panels: panels.store,
       primaryActions: primaryActions.store,
       hiddenEntries: visibility.store,
+      sidebarPeekEnabled: ctx.layout.sidebarPeekEnabled ?? fallbackPeekEnabled,
       shortcuts: ctx.shortcuts.catalog,
     },
   });

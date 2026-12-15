@@ -355,3 +355,23 @@ describe("planUserTextRanges", () => {
     ]);
   });
 });
+
+describe("application links in sent user text", () => {
+  const pattern = /codex:\/\/threads\/[^\s`]+|thread:\/\/[^\s`]+/gu;
+  it("projects bare and Markdown targets while excluding code and images", () => {
+    const bare = "codex://threads/older-session";
+    const explicit = "[older](thread://older-session?hostId=local)";
+    const text = `${bare} ${explicit} \`${bare}\` ![image](${bare})`;
+    expect(planUserTextRanges(text, [], [], true, pattern)).toEqual([
+      { start: 0, end: bare.length, label: bare, kind: "web", href: bare },
+      {
+        start: bare.length + 1,
+        end: bare.length + 1 + explicit.length,
+        label: explicit,
+        kind: "web",
+        href: "thread://older-session?hostId=local",
+      },
+    ]);
+    expect(planUserTextRanges(text, [], [], false, pattern)).toEqual([]);
+  });
+});

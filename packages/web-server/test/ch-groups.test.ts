@@ -2269,3 +2269,53 @@ it("forwards member/session reset and room reset to remote peers with projected 
   legacyLocalGroups.close();
   busyLocalGroups.close();
 });
+
+it("rejects private whispers targeting remote peer group rooms with groups/unsupported", async () => {
+  const HOST_ID = "peer-whisper";
+  const remoteRoom = remoteGroupRoomId(HOST_ID, ROOM_ID);
+  const forwarded: string[] = [];
+  const peer: RemoteGroupPeer = {
+    hostId: HOST_ID,
+    displayName: "remote-whisper",
+    state: "connected",
+    online: true,
+    host: {
+      request: async <T>(method: string): Promise<T> => {
+        forwarded.push(method);
+        return {} as T;
+      },
+    },
+  };
+  const rpc = new RpcRegistry();
+  const groups = new WebGroups(
+    {
+      request: async () => {
+        throw new Error("unexpected local request");
+      },
+    },
+    { emit: () => undefined },
+    {
+      peers: () => [peer],
+      peer: (id) => (id === HOST_ID ? peer : undefined),
+    },
+  );
+  groups.register(rpc);
+  try {
+    const blocked = await rpc.dispatch(GROUPS_POST_MESSAGE_METHOD, {
+      args: {
+        roomId: remoteRoom,
+        content: "@member secret",
+        targetMemberIds: [MEMBER_ID],
+        private: true,
+      },
+    });
+    assert.equal(blocked.ok, false);
+    if (!blocked.ok) {
+      assert.equal(blocked.error.code, "groups/unsupported");
+      assert.match(blocked.error.message, /Private messages are not supported/u);
+    }
+    assert.deepEqual(forwarded, []);
+  } finally {
+    groups.close();
+  }
+});

@@ -1,6 +1,7 @@
 import { createContext, useCallback, useState, type ReactNode } from "react";
 import {
   IconBrowseOutlineMedium,
+  IconDownloadOutlineRegular,
   IconFolderOpenOutlineMedium,
   IconLinkOutlineMedium,
   IconRightUpOutlineMedium,
@@ -29,6 +30,7 @@ type ChatMarkdownProps = Omit<MarkdownDelegateProviderProps, "onLinkContextMenu"
   readonly openLinkInSidebar?: ChatViewSlotProps["openLinkInSidebar"] | undefined;
   readonly hideLocalFileActions?: boolean | undefined;
   readonly renderSlot?: ChatViewSlotProps["renderSlot"];
+  readonly saveFileAs?: ChatViewSlotProps["saveFileAs"];
   readonly t: ChatViewSlotProps["t"];
 };
 
@@ -38,11 +40,13 @@ export function ChatMarkdown({
   openLinkInSidebar,
   hideLocalFileActions = false,
   renderSlot,
+  saveFileAs,
   t,
   ...delegate
 }: ChatMarkdownProps) {
   const [target, setTarget] = useState<MarkdownLinkMenuTarget | null>(null);
   const [copyFailed, setCopyFailed] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
   const closeMenu = useCallback(() => setTarget(null), []);
   const getAnchorRect = useCallback(() => target?.position ?? null, [target]);
   const expandCodeLabel = useCallback((count: number) => t("codeBlock.expand", { count }), [t]);
@@ -111,6 +115,17 @@ export function ChatMarkdown({
                 {t("linkMenu.openInCodexhost")}
               </MenuItemButton>
             )}
+            {target.kind === "file" && saveFileAs && (
+              <MenuItemButton
+                icon={<IconDownloadOutlineRegular />}
+                onSelect={() => {
+                  closeMenu();
+                  void saveFileAs(target.path).catch(() => setSaveFailed(true));
+                }}
+              >
+                {t("linkMenu.saveAs")}
+              </MenuItemButton>
+            )}
             <MenuItemButton
               icon={<IconLinkOutlineMedium />}
               onSelect={() => {
@@ -153,6 +168,7 @@ export function ChatMarkdown({
         )}
       </Menu>
       {copyFailed && <Toast text={t("linkMenu.copyFailed")} onDone={() => setCopyFailed(false)} />}
+      {saveFailed && <Toast text={t("linkMenu.saveFailed")} onDone={() => setSaveFailed(false)} />}
     </>
   );
 }

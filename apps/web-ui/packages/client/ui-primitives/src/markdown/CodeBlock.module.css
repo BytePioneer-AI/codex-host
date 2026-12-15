@@ -9,6 +9,8 @@
   --dsl-code-block-banner-font: 11px/18px var(--dsw-font-family);
   --dsl-code-block-content-font: var(--dsw-font-markdown-code-block);
   --dsl-code-block-background: var(--dsw-alias-markdown-code-block);
+  --dsh-chat-content-width: initial;
+  --dsh-chat-viewport-width: initial;
 
   position: relative;
   margin: 16px 0;
@@ -110,9 +112,12 @@
 .block :where(pre) {
   font: var(--dsl-code-block-content-font);
   font-variant-ligatures: none;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
   padding: 16px;
   margin: 0 !important;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   white-space: pre-wrap;
   word-break: break-all;
   background: var(--dsl-code-block-background);
@@ -135,6 +140,22 @@
 
 .plain {
   color: var(--dsw-alias-label-primary);
+}
+
+/* Keep East Asian fullwidth glyphs at 2 monospace columns inside unwrapped
+   text diagrams without using inline-block (which introduces WebKit copy
+   artifacts) or scaling CJK glyph height. */
+.diagramWide {
+  letter-spacing: max(0px, calc(2ch - 1em));
+}
+
+/* When no custom code font is active, let iOS/Android spatial diagrams resolve
+   to system monospace (with 1ch box-drawing glyphs) before Courier + CJK
+   fallback, while leaving desktop and ordinary code blocks untouched. */
+:global(html:not([data-dsh-code-font])) .diagram[data-code-wrap="false"] :where(pre) {
+  font-family:
+    "SF Mono", "JetBrains Mono", "Fira Code", Consolas, "Liberation Mono", Menlo, ui-monospace,
+    "Roboto Mono", Courier, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC";
 }
 
 .card :where(pre) {

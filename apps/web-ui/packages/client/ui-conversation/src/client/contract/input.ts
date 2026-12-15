@@ -318,6 +318,8 @@ export interface InputActions {
    * @returns false when the draft changed or submission locked the editor.
    */
   insertText(text: string, span: TokenSpan): boolean;
+  /** Focus the live composer editor and optionally place the caret at the end. */
+  focus?(placement?: "end"): void;
   /** Replace the whole draft with plain text, removing inline reference chips. */
   setDraft(text: string): void;
   /** Write the current semantic document through the mounted persistence callback. */

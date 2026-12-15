@@ -56,7 +56,11 @@ import {
   type GroupOpenFileHandler,
   type GroupOpenFileOptions,
 } from "./GroupMessageMarkdown.tsx";
-import { GroupTimelineRow, type GroupTimelineMemberVisual } from "./GroupTimelineRow.tsx";
+import {
+  formatGroupPrivateVisibilityLabel,
+  GroupTimelineRow,
+  type GroupTimelineMemberVisual,
+} from "./GroupTimelineRow.tsx";
 import { formatGroupSystemNotice } from "./group-system-notice.ts";
 import type { GroupLiveMemberEntry, GroupLiveObserver } from "./live-observer.ts";
 import { groupAnnotationLabels, groupMarkdownLabels, groupSelectionLabels } from "./locales.ts";
@@ -1952,11 +1956,20 @@ export const GroupTimeline = memo(function GroupTimeline({
                 msg.senderType === "system"
                   ? formatGroupSystemNotice(msg.content, room, t, workspacesSnapshot, peersByHostId)
                   : undefined;
+              const privateVisibilityLabel =
+                formatGroupPrivateVisibilityLabel(
+                  msg.visibleToMemberIds,
+                  (memberId) =>
+                    memberVisualById.get(memberId)?.displayName ??
+                    memberById.get(memberId)?.displayName,
+                  t,
+                ) ?? undefined;
 
               return (
                 <GroupTimelineRow
                   key={msg.messageId}
                   msg={msg}
+                  privateVisibilityLabel={privateVisibilityLabel}
                   systemNotice={systemNotice}
                   memberVisual={memberVisual}
                   fallbackAccent={PLAIN_HARNESS_ACCENT}

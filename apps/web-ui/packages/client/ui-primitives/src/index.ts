@@ -195,7 +195,13 @@ export { FishLogo, FISH_LOGO_PATH, FISH_LOGO_VIEWBOX } from "./FishLogo.tsx";
 export { BrandWordmark } from "./BrandWordmark.tsx";
 export type { BrandWordmarkProps } from "./BrandWordmark.tsx";
 export { RemotePluginIcon } from "./RemotePluginIcon.tsx";
-export { harnessIconSources, setHarnessIconSourceResolver } from "./harness-icon-sources.ts";
+export {
+  harnessIconSources,
+  harnessIconSourcesVersion,
+  notifyHarnessIconSourcesChanged,
+  setHarnessIconSourceResolver,
+  subscribeHarnessIconSources,
+} from "./harness-icon-sources.ts";
 export type { HarnessIconSources } from "./harness-icon-sources.ts";
 export { RoleAvatar } from "./RoleAvatar.tsx";
 export type { RoleAvatarProps } from "./RoleAvatar.tsx";

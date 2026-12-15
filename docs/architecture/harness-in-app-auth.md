@@ -21,7 +21,7 @@
 | 原语 | 适用场景 | 远程 Web 兼容方式 |
 | --- | --- | --- |
 | `device-code` | 设备码登录（Kimi、Grok、Copilot、Kiro、Hermes 等） | 展示等宽短码、一键复制与验证链接，1.5s 轮询 `loginStatus` |
-| `browser-oauth` | 浏览器 OAuth 登录（Claude Code、Antigravity、OpenCode、Cursor 等） | 展示授权链接，并提供可折叠的回调链接 / 授权码提交框 |
+| `browser-oauth` | 浏览器 OAuth 登录（Codex、Claude Code、Antigravity、OpenCode、Cursor 等） | 展示授权链接，并提供可折叠的回调链接 / 授权码提交框 |
 | `qr-image` | 二维码扫码登录（Doubao） | 内存读取经路径与魔数校验的 PNG，居中白底静区展示并轮询状态 |
 | `secret-form` | API Key / PAT / 网关 Token 录入 | 表单提交瞬间同步清空 DOM 与内存草稿，密钥仅走环境变量 / stdin / `0o600` 文件 |
 | `external-app-handoff` | 强绑定官方桌面端加密态（WorkBuddy、ZCode） | 本机拉起官方应用并在完成后重新检测，不绕过原生加密 |
@@ -45,7 +45,7 @@
 6. **官方 Codex 文件型槽位与隔离登录约束**：
    - 仅在 `$CODEX_HOME/config.toml` 的 `cli_auth_credentials_store` 为 `"file"`（缺省值）且无 `OPENAI_API_KEY` / `CODEX_API_KEY` / `CODEX_AUTH_TOKEN` / `CODEX_ACCESS_TOKEN` 覆盖时允许修改活跃凭据；绝不读写系统 Keychain，也不读取或迁移历史 `.codexhost-native-accounts`。
    - 槽位原样保存 `$CODEX_HOME/auth.json` 原始字节，不修改 `state_5.sqlite`、`config.toml`、MCP 或 Skills；按 ChatGPT `(issuer, sub, accountId)` 或 API Key SHA-256 派生稳定 `slotId`，元数据仅保留脱敏展示字段。
-   - 隔离新增登录支持 `chatgpt-device-code`（`device-code`）、`chatgpt-browser`（`browser-oauth`）与 `api-key`（`secret-form`）；ChatGPT 登录在临时隔离 `CODEX_HOME` 下启动短命 `codex app-server`，`addAsNewSlot: true` 且已有活跃号时落槽即销毁临时目录，不中断当前账号。
+   - 隔离新增登录默认首选 `chatgpt-browser`（`browser-oauth`，`remoteSupported: true`，支持本机自动回环回调与远程 Web 经 `validateLoopbackCallbackUrl` 校验后手动提交回调 URL），同时保留 `chatgpt-device-code`（`device-code`）与 `api-key`（`secret-form`）；ChatGPT 登录在临时隔离 `CODEX_HOME` 下启动短命 `codex app-server`，`addAsNewSlot: true` 且已有活跃号时落槽即销毁临时目录，不中断当前账号。
    - 切号先检测外部冲突（`-32089`，支持 `force: true`；不对自身托管的 `codex app-server` 误报），再中断活跃原生 Turn（宽限 1.5s 并上报 `interruptedTurnCount`）、保存旧槽缓存额度快照（`cachedCredits` / `cachedQuotaUpdatedAt`）与停机后最新 `auth.json`、原子写入目标槽并重启校验身份，任一步失败即停机回滚。
    - 休眠 Codex 槽位不发起后台 OAuth 刷新或实时额度探测，仅展示上次切出时的缓存额度快照。
 

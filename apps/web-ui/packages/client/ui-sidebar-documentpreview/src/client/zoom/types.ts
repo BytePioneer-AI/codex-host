@@ -5,7 +5,7 @@ export type ZoomPreference =
 /** Default preference for a newly opened zoomable preview. */
 export const FIT_WIDTH: ZoomPreference = { kind: "fit-width" };
 
-/** Minimum scale retained by a fixed zoom preference. */
+/** Lower zoom bound unless fitting a wide surface requires a smaller scale. */
 export const MIN_FIXED_ZOOM = 0.25;
 
 /** Maximum scale retained by a fixed zoom preference. */

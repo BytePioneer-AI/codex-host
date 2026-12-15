@@ -350,6 +350,10 @@ import {
   listExternalItems,
   listExternalTurns,
 } from "./external-thread-history.js";
+import {
+  ExternalThreadSearchRequestError,
+  searchExternalThreadOccurrences,
+} from "./external-thread-search.js";
 import { executeExternalThreadRollback } from "./external-thread-rollback.js";
 import {
   createExternalThreadRecordInput,
@@ -2247,7 +2251,7 @@ export class AppServerHost {
               groups: {
                 listForThread: (threadId, callerThreadId) =>
                   this.#groups.listForThread(threadId, callerThreadId),
-                read: (input) => this.#groups.read(input),
+                read: (input, callerThreadId) => this.#groups.read(input, callerThreadId),
                 readMemoryFromCli: (input, callerThreadId) =>
                   this.#groups.readMemoryFromCli(input, callerThreadId),
                 updateMemoryFromCli: (input, callerThreadId) =>
@@ -2255,7 +2259,8 @@ export class AppServerHost {
                 postFromCli: (input, handles, threadId) =>
                   this.#groups.postFromCli(input, handles, threadId),
                 rebindMemberFromCli: (input) => this.#groups.rebindMemberFromCli(input),
-                resetMember: (input) => this.#groups.resetMember(input),
+                resetMemberFromCli: (input, callerThreadId) =>
+                  this.#groups.resetMemberFromCli(input, callerThreadId),
                 resetMembers: (input) => this.#groups.resetMembers(input),
                 activeNativeThreadIds: () =>
                   [...this.#activeOfficialTurns.keys()].filter((id) =>
@@ -2564,6 +2569,10 @@ export class AppServerHost {
         this.#listExternalHistory(request, thread, params, historyFresh),
       listColdExternalHistory: (request, cold, params) =>
         this.#listColdExternalHistory(request, cold, params),
+      searchExternalThreadOccurrences: (request, thread, historyFresh) =>
+        this.#searchExternalThreadOccurrences(request, thread, historyFresh),
+      searchColdExternalThreadOccurrences: (request, cold) =>
+        this.#searchColdExternalThreadOccurrences(request, cold),
       startExternalTurn: (request, thread) => this.#startExternalTurn(request, thread),
       steerExternalTurn: (request, thread) => this.#steerExternalTurn(request, thread),
       interruptExternalTurn: (request, thread, requestedTurnId) =>
@@ -10485,6 +10494,14 @@ export class AppServerHost {
     let cwd = params.cwd;
     let projectlessWorkspace: StoredThreadRecordV1["projectlessWorkspace"] =
       group?.projectlessWorkspace;
+    if (
+      params.attachedToThreadId !== undefined &&
+      (params.projectlessWorkspace !== undefined || projectlessWorkspace !== undefined)
+    ) {
+      this.#routeObservationTracker.rejectCreate(request.id);
+      await write(rpcError(request, -32602, "Invalid attachedToThreadId option"));
+      return;
+    }
     if (params.projectlessWorkspace !== undefined) {
       const choice = clientProjectlessWorkspaceSchema.safeParse(params.projectlessWorkspace);
       if (!choice.success || cwd !== undefined || params.ephemeral === true) {
@@ -10526,6 +10543,35 @@ export class AppServerHost {
       await write(rpcError(request, -32602, "Project is unavailable"));
       return;
     }
+    let attachedToThreadId: HostThreadId | undefined;
+    if (params.attachedToThreadId !== undefined) {
+      const parsedParent = hostThreadIdSchema.safeParse(params.attachedToThreadId);
+      if (
+        !parsedParent.success ||
+        prewarm ||
+        params.ephemeral === true ||
+        params.historyMode !== "paginated" ||
+        projectId !== undefined ||
+        projectlessWorkspace !== undefined
+      ) {
+        this.#routeObservationTracker.rejectCreate(request.id);
+        await write(rpcError(request, -32602, "Invalid attachedToThreadId option"));
+        return;
+      }
+      const externalParent = await this.#repository.find(parsedParent.data);
+      if (
+        externalParent &&
+        (externalParent.archived ||
+          externalParent.ephemeral ||
+          externalParent.subagent ||
+          externalParent.attachedToThreadId)
+      ) {
+        this.#routeObservationTracker.rejectCreate(request.id);
+        await write(rpcError(request, -32602, "attachedToThreadId requires a visible parent"));
+        return;
+      }
+      attachedToThreadId = parsedParent.data;
+    }
 
     const recordInput = createExternalThreadRecordInput({
       harnessId: adapter.harnessId,
@@ -10533,6 +10579,7 @@ export class AppServerHost {
       transportModelId,
       ...(projectId === undefined ? {} : { projectId }),
       ...(projectlessWorkspace ? { projectlessWorkspace } : {}),
+      ...(attachedToThreadId ? { attachedToThreadId, inheritedTurnCount: 0 } : {}),
       ephemeral: params.ephemeral === true,
       historyMode: params.historyMode === "paginated" ? "paginated" : "legacy",
       ...(group ? { title: group.title } : {}),
@@ -10631,6 +10678,14 @@ export class AppServerHost {
           (record.state === "ready" || (record.pendingInjectedText?.length ?? 0) > 0)
         ) {
           await this.#notifyExternalThreadStarted(thread);
+        }
+        if (attachedToThreadId && record.ephemeral !== true) {
+          this.#client.noteExternalThread(externalThread.id);
+          this.#client.clientEvents.relatedThreadsChanged(
+            attachedToThreadId,
+            "sidechat",
+            externalThread.id,
+          );
         }
       } catch {
         this.#externalRuntime.remove(record.hostThreadId);
@@ -11449,6 +11504,70 @@ export class AppServerHost {
           error instanceof ExternalHistoryRequestError
             ? error.message
             : "External Thread history projection failed",
+        ),
+      );
+    }
+  }
+
+  async #searchColdExternalThreadOccurrences(
+    request: JsonRpcRequest,
+    cold: Extract<ExternalThreadColdRead, { kind: "cold" }>,
+  ): Promise<void> {
+    await this.#writeExternalThreadSearchResult(
+      request,
+      cold.record.hostThreadId,
+      ownTurns(cold.record, cold.turns),
+    );
+  }
+
+  async #searchExternalThreadOccurrences(
+    request: JsonRpcRequest,
+    thread: ExternalThread,
+    historyFresh: boolean,
+  ): Promise<void> {
+    if (!thread.hasLoadedHistory && (thread.running || thread.admittingTurnId)) {
+      await this.#writer.json(
+        rpcError(request, -32076, "External Thread history is not loaded; retry search"),
+      );
+      return;
+    }
+    const params = requestObject(request);
+    const hasCursor = typeof params.cursor === "string" && params.cursor.length > 0;
+    if (
+      !thread.running &&
+      !thread.admittingTurnId &&
+      !historyFresh &&
+      !(hasCursor && thread.hasLoadedHistory)
+    ) {
+      const refreshed = await this.#refreshExternalThread(thread, { preserveUpdatedAt: true });
+      if (refreshed) {
+        await this.#writer.json(rpcError(request, refreshed.code, refreshed.message));
+        return;
+      }
+    }
+    await this.#writeExternalThreadSearchResult(
+      request,
+      thread.id,
+      this.#externalHistoryTurns(thread, true),
+    );
+  }
+
+  async #writeExternalThreadSearchResult(
+    request: JsonRpcRequest,
+    threadId: string,
+    turns: readonly JsonObject[],
+  ): Promise<void> {
+    try {
+      const result = searchExternalThreadOccurrences(threadId, turns, requestObject(request));
+      await this.#writer.json(rpcEnvelope(request, { result }));
+    } catch (error: unknown) {
+      await this.#writer.json(
+        rpcError(
+          request,
+          error instanceof ExternalThreadSearchRequestError ? -32602 : -32076,
+          error instanceof ExternalThreadSearchRequestError
+            ? error.message
+            : "External Thread search failed",
         ),
       );
     }

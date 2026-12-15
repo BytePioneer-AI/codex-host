@@ -71,6 +71,20 @@ function desktopContextChanged(current: NativeStartup, next: NativeStartup): boo
   return DESKTOP_CONTEXT_ENV.some((key) => current.environment[key] !== next.environment[key]);
 }
 
+function argumentsChanged(current: readonly string[], next: readonly string[]): boolean {
+  return (
+    current.length !== next.length || current.some((argument, index) => argument !== next[index])
+  );
+}
+
+function startupChanged(current: NativeStartup, next: NativeStartup): boolean {
+  return (
+    current.stockCodexPath !== next.stockCodexPath ||
+    argumentsChanged(current.arguments, next.arguments) ||
+    desktopContextChanged(current, next)
+  );
+}
+
 function withDesktopContext(startup: NativeStartup, desktop: NodeJS.ProcessEnv): NativeStartup {
   const environment = withoutDesktopContext(startup.environment);
   for (const key of DESKTOP_CONTEXT_ENV) {
@@ -150,6 +164,13 @@ export async function prepareLocalCodex(input: {
   if (!startup.stockCodexPath) startupFromDesktop = false;
   const desktopStartups = new Map<AbortSignal, NativeStartup>();
   const nextStartup = () => [...desktopStartups.values()].at(-1) ?? startup;
+  const effectiveStartup = (): NativeStartup => {
+    const next = nextStartup();
+    // An older attachment can outlive a failed first launch and its subsequent recovery.
+    return input.remoteControl && next !== startup
+      ? withDesktopContext(startup, next.environment)
+      : next;
+  };
   let startupQueue = Promise.resolve();
   let running: NativeStartup | undefined;
   let startupConfigured = false;
@@ -159,18 +180,16 @@ export async function prepareLocalCodex(input: {
     diagnosticOutput: input.diagnosticOutput,
     // Local Desktop connections outlive a failed official backend generation.
     recovery: {},
-    shouldReplaceIdleBackend: () =>
-      running !== undefined &&
-      ((input.deferStart && desktopContextChanged(running, nextStartup())) ||
-        codexRuntimeFilesChanged(backendFiles)),
+    shouldReplaceIdleBackend: () => {
+      if (!running) return false;
+      if (codexRuntimeFilesChanged(backendFiles)) return true;
+      if (!input.deferStart) return false;
+      const next = effectiveStartup();
+      return next.stockCodexPath !== "" && startupChanged(running, next);
+    },
     createBackend: () => {
       try {
-        const next = nextStartup();
-        // An older attachment can outlive a failed first launch and its subsequent recovery.
-        const configuration =
-          input.remoteControl && next !== startup
-            ? withDesktopContext(startup, next.environment)
-            : next;
+        const configuration = effectiveStartup();
         if (!configuration.stockCodexPath)
           throw new OfficialStartupError("no compatible Codex executable found");
         backendFiles = captureCodexRuntimeFiles(configuration.stockCodexPath);
@@ -265,11 +284,9 @@ export async function prepareLocalCodex(input: {
       }
     }
     if (scope.closed || attachment.aborted) return;
-    const current = scope.owner.running && running ? running : nextStartup();
+    const current = scope.owner.running && running ? running : effectiveStartup();
     const changed =
-      current.stockCodexPath !== next.stockCodexPath ||
-      JSON.stringify(current.arguments) !== JSON.stringify(next.arguments) ||
-      desktopContextChanged(current, next) ||
+      startupChanged(current, next) ||
       (scope.owner.running && codexRuntimeFilesChanged(backendFiles));
     startup = { ...next, environment: withoutDesktopContext(next.environment) };
     startupFromDesktop = isCodexDesktopPath(next.stockCodexPath) || !input.remoteControl;

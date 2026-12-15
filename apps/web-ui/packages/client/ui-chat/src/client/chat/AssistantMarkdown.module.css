@@ -83,15 +83,37 @@
   flex: none;
 }
 
+/* Keep wide-table breakout measurements non-inherited so resizing the viewport
+   or content column updates only `.md-table-wide` itself, not its inner cells. */
+@property --dsh-chat-viewport-width {
+  syntax: "*";
+  inherits: false;
+}
+
+@property --dsh-table-viewport {
+  syntax: "*";
+  inherits: false;
+}
+
+@property --dsh-table-spare {
+  syntax: "*";
+  inherits: false;
+}
+
+@property --dsh-table-lead {
+  syntax: "*";
+  inherits: false;
+}
+
 /* Wide markdown tables (the renderer's ≥4-column md-table-wide hook) span
    the whole transcript width instead of clipping at the 748px message
    column, while the table content keeps starting at its normal x (the lead
    padding compensates the negative margin) — deepsuite chat TableWrapper
-   parity, with `--dsh-chat-viewport-width` (published on `.scroll` by
-   `ChatViewport`) minus `.scroll`'s inline padding standing in for its
-   JS-measured --dsl-virtual-list-width. `--dsh-table-spare` clamps to zero
-   when the transcript is narrower than the message column, so narrow
-   viewports keep the plain in-column scroll with no sideways shift.
+   parity, with `--dsh-chat-viewport-width` (published directly on
+   `.md-table-wide` by `ChatViewport`) minus `.scroll`'s inline padding
+   standing in for its JS-measured --dsl-virtual-list-width. `--dsh-table-spare`
+   clamps to zero when the transcript is narrower than the message column, so
+   narrow viewports keep the plain in-column scroll with no sideways shift.
    Percentages resolve against the wrapper's containing block, so a table
    indented inside a list still reaches the same transcript edges. */
 .body :global(.md-table-wide) {

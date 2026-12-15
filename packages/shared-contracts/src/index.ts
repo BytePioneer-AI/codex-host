@@ -5,6 +5,7 @@ export * from "./thread-catalog.js";
 export * from "./related-threads.js";
 export * from "./watch-sets.js";
 export * from "./thread-tree-watch.js";
+export * from "./thread-groups-watch.js";
 export * from "./desktop-extensions.js";
 export * from "./web-native-extensions.js";
 export * from "./host-extensions.js";
@@ -126,6 +127,7 @@ export {
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
   groupMemberThreadKey,
+  isGroupMessageVisibleToMember,
   isRemoteGroupMember,
   LEGACY_MAX_GROUP_AGENT_HOPS,
   MAX_FORMER_THREAD_IDS_PER_SEAT,
@@ -149,6 +151,7 @@ export {
 export * from "./group-chat.js";
 export * from "./web.js";
 export * from "./web-git.js";
+export * from "./workspace-content-search.js";
 export * from "./web-tool-output.js";
 export * from "./desktop-shell.js";
 export * from "./telemetry.js";

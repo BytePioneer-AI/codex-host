@@ -9,6 +9,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -17,6 +18,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-locale/client";
 import {
@@ -27,14 +29,29 @@ import {
 import { GitAddRepoModal } from "./GitAddRepoModal.tsx";
 import { GitBranchMenu } from "./GitBranchMenu.tsx";
 import { GitSourceControl } from "./GitSourceControl.tsx";
+import { GitSyncBanner } from "./GitSyncBanner.tsx";
+import {
+  flattenAllChangeTargets,
+  lookupFileStagingState,
+  type UnifiedChangeFile,
+} from "./git-tree-model.ts";
 import { GitCommitGraphSlot, GitDiffViewSlot } from "./git-view-slots.tsx";
-import { CloseIcon, RepoIcon } from "./git-workbench-icons.tsx";
+import { ArrowLeftIcon, CloseIcon, RepoIcon } from "./git-workbench-icons.tsx";
+import {
+  computeOverlayStateAfterCommentSent,
+  computeOverlayStateAfterFileClick,
+  computeOverlayStateAfterTabClose,
+  resolveDiffPresentationMode,
+  shouldCloseOverlayOnEscape,
+  shouldShowCenterOverlay,
+  WIDE_LAYOUT_BREAKPOINT,
+} from "./git-workbench-layout.ts";
+import { buildGitCommitGraphLabels, buildGitDiffViewLabels } from "./git-locales.ts";
 import type { AddRepoOutcome, GitWorkbenchStore } from "./git-store.ts";
 import type {
-  GitCommitGraphLabels,
+  GitApplyPatchMode,
   GitDiffLineComment,
   GitDiffTarget,
-  GitDiffViewLabels,
   GitDirectoryListing,
   GitFileEntry,
   GitFileStatus,
@@ -42,9 +59,12 @@ import type {
   WebGitCommitFilesResult,
   WebGitStatusResult,
 } from "./git-workbench-types.ts";
+import {
+  PREVIEW_QUOTE_ASK_EVENT,
+  type PreviewQuoteAskDetail,
+} from "../preview-floating-chat/model.ts";
 import css from "./GitWorkbench.module.css";
 
-const WIDE_LAYOUT_BREAKPOINT = 680;
 const DEFAULT_SIDEBAR_WIDTH = 300;
 const MIN_SIDEBAR_WIDTH = 220;
 const MAX_SIDEBAR_WIDTH = 480;
@@ -73,19 +93,21 @@ function totalChangesAcrossRepos(
   statusByRepo: Readonly<Record<string, WebGitStatusResult | undefined>>,
   fallbackStatus: WebGitStatusResult | undefined,
 ): number {
+  const countUnique = (st: WebGitStatusResult | undefined): number => {
+    if (!st || !st.isGitRepo) return 0;
+    const set = new Set<string>();
+    for (const f of st.staged) set.add(f.path);
+    for (const f of st.unstaged) set.add(f.path);
+    for (const f of st.conflicted) set.add(f.path);
+    return set.size;
+  };
   const entries = Object.values(statusByRepo);
   if (entries.length > 0) {
     let total = 0;
-    for (const st of entries) {
-      if (!st || !st.isGitRepo) continue;
-      total += st.staged.length + st.unstaged.length + st.conflicted.length;
-    }
+    for (const st of entries) total += countUnique(st);
     return total;
   }
-  if (!fallbackStatus || !fallbackStatus.isGitRepo) return 0;
-  return (
-    fallbackStatus.staged.length + fallbackStatus.unstaged.length + fallbackStatus.conflicted.length
-  );
+  return countUnique(fallbackStatus);
 }
 
 function findFirstWorkingTargetAcrossRepos(
@@ -93,33 +115,8 @@ function findFirstWorkingTargetAcrossRepos(
   statusByRepo: Readonly<Record<string, WebGitStatusResult | undefined>>,
   fallbackStatus: WebGitStatusResult | undefined,
 ): GitDiffTarget | undefined {
-  for (const repo of repos) {
-    const st = statusByRepo[repo.repoRoot];
-    if (!st || !st.isGitRepo) continue;
-    const firstUnstaged = st.unstaged[0];
-    if (firstUnstaged)
-      return { scope: "unstaged", path: firstUnstaged.path, repoRoot: repo.repoRoot };
-    const firstStaged = st.staged[0];
-    if (firstStaged) return { scope: "staged", path: firstStaged.path, repoRoot: repo.repoRoot };
-  }
-  if (!fallbackStatus || !fallbackStatus.isGitRepo) return undefined;
-  const firstUnstaged = fallbackStatus.unstaged[0];
-  if (firstUnstaged) {
-    return {
-      scope: "unstaged",
-      path: firstUnstaged.path,
-      ...(fallbackStatus.repoRoot ? { repoRoot: fallbackStatus.repoRoot } : {}),
-    };
-  }
-  const firstStaged = fallbackStatus.staged[0];
-  if (firstStaged) {
-    return {
-      scope: "staged",
-      path: firstStaged.path,
-      ...(fallbackStatus.repoRoot ? { repoRoot: fallbackStatus.repoRoot } : {}),
-    };
-  }
-  return undefined;
+  const all = flattenAllChangeTargets(repos, statusByRepo, fallbackStatus);
+  return all[0];
 }
 
 function lookupTargetStatus(
@@ -127,10 +124,13 @@ function lookupTargetStatus(
   statusByRepo: Readonly<Record<string, WebGitStatusResult | undefined>>,
   fallbackStatus: WebGitStatusResult | undefined,
   commitFilesBySha: Readonly<Record<string, WebGitCommitFilesResult | undefined>>,
+  stashFilesBySha: Readonly<Record<string, WebGitCommitFilesResult | undefined>>,
   fallbackEntryStatus?: GitFileStatus,
 ): GitFileStatus | undefined {
   if (target.scope === "commit") {
-    const file = commitFilesBySha[target.sha]?.files.find((item) => item.path === target.path);
+    const file =
+      commitFilesBySha[target.sha]?.files.find((item) => item.path === target.path) ??
+      stashFilesBySha[target.sha]?.files.find((item) => item.path === target.path);
     return file?.status ?? fallbackEntryStatus;
   }
   const status = target.repoRoot ? statusByRepo[target.repoRoot] : fallbackStatus;
@@ -140,6 +140,7 @@ function lookupTargetStatus(
   }
   return (
     status.unstaged.find((item) => item.path === target.path)?.status ??
+    status.staged.find((item) => item.path === target.path)?.status ??
     status.conflicted.find((item) => item.path === target.path)?.status ??
     fallbackEntryStatus
   );
@@ -153,6 +154,13 @@ function workingTabExists(
   if (target.scope === "commit") return true;
   const status = target.repoRoot ? statusByRepo[target.repoRoot] : fallbackStatus;
   if (!status || !status.isGitRepo) return false;
+  if (target.scope === "head") {
+    return (
+      status.staged.some((item) => item.path === target.path) ||
+      status.unstaged.some((item) => item.path === target.path) ||
+      status.conflicted.some((item) => item.path === target.path)
+    );
+  }
   if (target.scope === "staged") {
     return status.staged.some((item) => item.path === target.path);
   }
@@ -160,52 +168,6 @@ function workingTabExists(
     status.unstaged.some((item) => item.path === target.path) ||
     status.conflicted.some((item) => item.path === target.path)
   );
-}
-
-function buildGitDiffViewLabels(t: TranslateNS<"codexhostGit">): GitDiffViewLabels {
-  return {
-    back: t("diff.back"),
-    unified: t("diff.unified"),
-    split: t("diff.split"),
-    loading: t("diff.loading"),
-    empty: t("diff.empty"),
-    binaryFile: t("diff.binaryFile"),
-    tooLargeTitle: t("diff.tooLargeTitle", { lines: "{lines}" }),
-    tooLargeDescription: t("diff.tooLargeDescription"),
-    forceLoad: t("diff.forceLoad"),
-    expandContext: t("diff.expandContext"),
-    addComment: t("diff.addComment"),
-    commentRangeHint: t("diff.commentRangeHint"),
-    commentPlaceholder: t("diff.commentPlaceholder"),
-    sendToChat: t("diff.sendToChat"),
-    cancel: t("diff.cancel"),
-    stagedBadge: t("diff.stagedBadge"),
-    unstagedBadge: t("diff.unstagedBadge"),
-    commitBadge: t("diff.commitBadge"),
-    prevChange: t("diff.prevChange"),
-    nextChange: t("diff.nextChange"),
-  };
-}
-
-function buildGitCommitGraphLabels(t: TranslateNS<"codexhostGit">): GitCommitGraphLabels {
-  return {
-    loading: t("commits.loading"),
-    empty: t("commits.empty"),
-    loadMore: t("commits.loadMore"),
-    loadingMore: t("commits.loadingMore"),
-    loadingFiles: t("commits.loadingFiles"),
-    noFiles: t("commits.noFiles"),
-    filesChanged: (count: number) => t("commits.filesChanged", { count: String(count) }),
-    mergeCommit: t("commits.mergeCommit"),
-    copySha: t("commits.copySha"),
-    copiedSha: t("commits.copiedSha"),
-    relativeNow: t("commits.relativeNow"),
-    relativeMinutes: (n: number) => t("commits.relativeMinutes", { n: String(n) }),
-    relativeHours: (n: number) => t("commits.relativeHours", { n: String(n) }),
-    relativeDays: (n: number) => t("commits.relativeDays", { n: String(n) }),
-    relativeMonths: (n: number) => t("commits.relativeMonths", { n: String(n) }),
-    relativeYears: (n: number) => t("commits.relativeYears", { n: String(n) }),
-  };
 }
 
 export interface GitWorkbenchInjected {
@@ -319,13 +281,29 @@ export function GitWorkbench({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const suppressAutoSelectRef = useRef<boolean>(false);
   const [containerWidth, setContainerWidth] = useState<number>(0);
+  const [centerColEl, setCenterColEl] = useState<HTMLElement | null>(null);
+  const [centerColWidth, setCenterColWidth] = useState<number>(0);
+  const [isPhoneFrame, setIsPhoneFrame] = useState<boolean>(false);
+  const [centerOverlayOpen, setCenterOverlayOpen] = useState<boolean>(false);
   const [sidebarWidth, setSidebarWidth] = useState<number>(DEFAULT_SIDEBAR_WIDTH);
   const [resizing, setResizing] = useState(false);
   const [mobileShowingDiff, setMobileShowingDiff] = useState(false);
   const [openTabs, setOpenTabs] = useState<readonly OpenDiffTab[]>([]);
   const [addRepoOpen, setAddRepoOpen] = useState(false);
 
-  const isWide = containerWidth >= WIDE_LAYOUT_BREAKPOINT;
+  const presentation = resolveDiffPresentationMode({
+    containerWidth,
+    isVisible,
+    isPhone: isPhoneFrame,
+    hasCenterAnchor: centerColEl !== null,
+    centerWidth: centerColWidth,
+  });
+  const isWide = presentation === "inline-wide";
+  const showingCenterOverlay = shouldShowCenterOverlay({
+    presentation,
+    overlayOpen: centerOverlayOpen,
+    hasSelectedTarget: state.selectedTarget !== undefined,
+  });
   const isMultiRepo = state.repos.length >= 2;
   const hasAnyRepo = state.repos.length > 0 || state.status?.isGitRepo === true;
   const isRemote =
@@ -341,12 +319,98 @@ export function GitWorkbench({
     return map;
   }, [state.repos]);
 
-  // Reset open diff tabs & modal when switching sessions.
+  // Reset open diff tabs, overlay & modal when switching sessions.
   useEffect(() => {
     setOpenTabs([]);
     setAddRepoOpen(false);
+    setCenterOverlayOpen(false);
     suppressAutoSelectRef.current = false;
   }, [sessionId]);
+
+  // Close center review overlay when the Git tab hides or widens to inline split mode.
+  useEffect(() => {
+    if (!isVisible || isWide) {
+      setCenterOverlayOpen(false);
+    }
+  }, [isVisible, isWide]);
+
+  // Locate and observe the main conversation center column for desktop Center-Stage Diff overlay.
+  useLayoutEffect(() => {
+    const doc = rootRef.current?.ownerDocument ?? document;
+    const target = doc.querySelector<HTMLElement>("[data-layout-center-col]");
+    setCenterColEl(target);
+
+    const readPhoneState = (): void => {
+      setIsPhoneFrame(doc.querySelector("[data-phone]") !== null);
+    };
+    const readCenterWidth = (): void => {
+      if (!target) {
+        setCenterColWidth(0);
+        return;
+      }
+      const next = Math.round(target.getBoundingClientRect().width);
+      setCenterColWidth(next);
+    };
+
+    readPhoneState();
+    readCenterWidth();
+
+    if (!target) return;
+
+    let resizeObserver: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== "undefined") {
+      resizeObserver = new ResizeObserver((entries) => {
+        const width = Math.round(entries[0]?.contentRect.width ?? 0);
+        setCenterColWidth(width);
+        readPhoneState();
+      });
+      resizeObserver.observe(target);
+    }
+
+    const frameEl = target.closest<HTMLElement>("[data-cx-region='app']") ?? target.parentElement;
+    let mutationObserver: MutationObserver | undefined;
+    if (frameEl && typeof MutationObserver !== "undefined") {
+      mutationObserver = new MutationObserver(() => {
+        readPhoneState();
+      });
+      mutationObserver.observe(frameEl, { attributes: true, attributeFilter: ["data-phone"] });
+    }
+
+    return () => {
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+    };
+  }, [isVisible]);
+
+  // Close center overlay on Escape unless an input, inline comment, menu, or modal handles it first.
+  useEffect(() => {
+    if (!showingCenterOverlay) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape") return;
+      const doc = rootRef.current?.ownerDocument ?? document;
+      const activeEl = doc.activeElement instanceof HTMLElement ? doc.activeElement : null;
+      const hasBlockingPopup =
+        doc.querySelector(
+          '[role="dialog"]:not([data-git-center-overlay]), [role="menu"], [role="listbox"]',
+        ) !== null;
+      const insideInlineComment = activeEl?.closest("[data-inline-comment-composer]") !== null;
+
+      if (
+        shouldCloseOverlayOnEscape({
+          defaultPrevented: event.defaultPrevented,
+          activeTagName: activeEl?.tagName,
+          isContentEditable: activeEl?.isContentEditable,
+          hasBlockingPopup,
+          insideInlineComment,
+        })
+      ) {
+        event.preventDefault();
+        setCenterOverlayOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showingCenterOverlay]);
 
   // Measure container width for responsive master-detail vs mobile single-pane switching.
   useEffect(() => {
@@ -366,10 +430,11 @@ export function GitWorkbench({
     return () => observer.disconnect();
   }, []);
 
-  // Reset mobile diff view if selection is cleared.
+  // Reset mobile diff view & center overlay if selection is cleared.
   useEffect(() => {
     if (!state.selectedTarget) {
       setMobileShowingDiff(false);
+      setCenterOverlayOpen(false);
     }
   }, [state.selectedTarget]);
 
@@ -384,6 +449,7 @@ export function GitWorkbench({
       state.statusByRepo,
       state.status,
       state.commitFilesBySha,
+      state.stashFilesBySha,
       state.diff?.path === target.path ? state.diff.status : undefined,
     );
 
@@ -400,7 +466,14 @@ export function GitWorkbench({
       if (next.length <= MAX_OPEN_TABS) return next;
       return next.slice(next.length - MAX_OPEN_TABS);
     });
-  }, [state.selectedTarget, state.statusByRepo, state.status, state.commitFilesBySha, state.diff]);
+  }, [
+    state.selectedTarget,
+    state.statusByRepo,
+    state.status,
+    state.commitFilesBySha,
+    state.stashFilesBySha,
+    state.diff,
+  ]);
 
   // Prune stale working-tree tabs after stage/unstage/commit/discard/removeRepo.
   useEffect(() => {
@@ -427,6 +500,7 @@ export function GitWorkbench({
           state.statusByRepo,
           state.status,
           state.commitFilesBySha,
+          state.stashFilesBySha,
           item.status,
         );
         if (refreshedStatus !== item.status) {
@@ -438,16 +512,29 @@ export function GitWorkbench({
       }
       return changed ? next : prev;
     });
-  }, [state.status, state.statusByRepo, state.repos, state.commitFilesBySha, repoByRoot]);
+  }, [
+    state.status,
+    state.statusByRepo,
+    state.repos,
+    state.commitFilesBySha,
+    state.stashFilesBySha,
+    repoByRoot,
+  ]);
 
   // Initial fetch & fetch when the Git tab becomes visible.
   useEffect(() => {
     if (!isVisible) return;
     const current = store.getSnapshot(sessionId);
-    void store.refreshStatus(sessionId, {
-      silent: current.status !== undefined,
-      refreshDiff: current.selectedTarget !== undefined,
-    });
+    void store
+      .refreshStatus(sessionId, {
+        silent: current.status !== undefined,
+        refreshDiff: current.selectedTarget !== undefined,
+      })
+      .then((st) => {
+        if (st?.isGitRepo && !store.getSnapshot(sessionId).stashesLoaded) {
+          void store.loadStashes(sessionId, { silent: true });
+        }
+      });
     if (current.activeSection === "commits" && !current.commitsLoaded && !current.commitsLoading) {
       void store.loadCommits(sessionId);
     }
@@ -549,26 +636,134 @@ export function GitWorkbench({
   );
 
   const handleSelectWorkingFile = useCallback(
-    (scope: "staged" | "unstaged", entry: GitFileEntry, repoRoot?: string) => {
+    (file: UnifiedChangeFile, repoRoot?: string) => {
       suppressAutoSelectRef.current = false;
       if (repoRoot) store.setActiveRepo(sessionId, repoRoot);
       void store.selectTarget(sessionId, {
-        scope,
-        path: entry.path,
+        scope: "head",
+        path: file.path,
         ...(repoRoot ? { repoRoot } : {}),
       });
-      if (!isWide) setMobileShowingDiff(true);
+      if (presentation === "center-overlay") {
+        setCenterOverlayOpen((prev) => computeOverlayStateAfterFileClick(prev, presentation));
+      } else if (presentation === "mobile-swap") {
+        setMobileShowingDiff(true);
+      }
     },
-    [store, sessionId, isWide],
+    [store, sessionId, presentation],
   );
 
   const handleSelectCommitFile = useCallback(
     (sha: string, file: GitFileEntry) => {
       suppressAutoSelectRef.current = false;
       void store.selectCommitFile(sessionId, sha, file, state.activeRepoRoot);
-      if (!isWide) setMobileShowingDiff(true);
+      if (presentation === "center-overlay") {
+        setCenterOverlayOpen((prev) => computeOverlayStateAfterFileClick(prev, presentation));
+      } else if (presentation === "mobile-swap") {
+        setMobileShowingDiff(true);
+      }
     },
-    [store, sessionId, isWide, state.activeRepoRoot],
+    [store, sessionId, presentation, state.activeRepoRoot],
+  );
+
+  const handleSelectStashFile = useCallback(
+    (sha: string, file: GitFileEntry, stashRef: string) => {
+      suppressAutoSelectRef.current = false;
+      void store.selectStashFile(sessionId, sha, file, {
+        stashRef,
+        ...(state.activeRepoRoot ? { repoRoot: state.activeRepoRoot } : {}),
+      });
+      if (presentation === "center-overlay") {
+        setCenterOverlayOpen((prev) => computeOverlayStateAfterFileClick(prev, presentation));
+      } else if (presentation === "mobile-swap") {
+        setMobileShowingDiff(true);
+      }
+    },
+    [store, sessionId, presentation, state.activeRepoRoot],
+  );
+
+  const handleStashFiles = useCallback(
+    (paths: readonly string[], includeUntracked: boolean, repoRoot?: string) => {
+      void store
+        .stashPush(sessionId, {
+          ...(paths.length > 0 ? { paths } : {}),
+          ...(includeUntracked ? { includeUntracked: true } : {}),
+          ...(repoRoot ? { repoRoot } : {}),
+        })
+        .then((ok) => {
+          if (ok) store.showNotice(sessionId, "success", t("stash.created"));
+        });
+    },
+    [store, sessionId, t],
+  );
+
+  const handleCreateStash = useCallback(
+    async (options: {
+      readonly message?: string;
+      readonly paths?: readonly string[];
+      readonly includeUntracked?: boolean;
+    }): Promise<boolean> => {
+      const ok = await store.stashPush(sessionId, {
+        ...options,
+        ...(state.activeRepoRoot ? { repoRoot: state.activeRepoRoot } : {}),
+      });
+      if (ok) store.showNotice(sessionId, "success", t("stash.created"));
+      return ok;
+    },
+    [store, sessionId, state.activeRepoRoot, t],
+  );
+
+  const handleApplyStash = useCallback(
+    (ref: string) => {
+      void store.stashApply(sessionId, ref, state.activeRepoRoot).then((ok) => {
+        if (ok) store.showNotice(sessionId, "success", t("stash.applied"));
+      });
+    },
+    [store, sessionId, state.activeRepoRoot, t],
+  );
+
+  const handlePopStash = useCallback(
+    (ref: string) => {
+      void store.stashPop(sessionId, ref, state.activeRepoRoot).then((ok) => {
+        if (ok) store.showNotice(sessionId, "success", t("stash.popped"));
+      });
+    },
+    [store, sessionId, state.activeRepoRoot, t],
+  );
+
+  const handleDropStash = useCallback(
+    (ref: string) => {
+      void store.stashDrop(sessionId, ref, state.activeRepoRoot).then((ok) => {
+        if (ok) store.showNotice(sessionId, "info", t("stash.dropped"));
+      });
+    },
+    [store, sessionId, state.activeRepoRoot, t],
+  );
+
+  const handleApplyPatch = useCallback(
+    (patch: string, mode: GitApplyPatchMode) => {
+      const targetRoot = state.selectedTarget?.repoRoot ?? state.activeRepoRoot;
+      void store.applyPatch(sessionId, patch, mode, targetRoot).then((ok) => {
+        if (ok && mode === "revert") {
+          store.showNotice(sessionId, "info", t("notice.hunkReverted"));
+        }
+      });
+    },
+    [store, sessionId, state.selectedTarget?.repoRoot, state.activeRepoRoot, t],
+  );
+
+  const handleToggleCurrentFileStage = useCallback(
+    (nextStage: boolean) => {
+      const target = state.selectedTarget;
+      if (!target || target.scope === "commit") return;
+      const targetRoot = target.repoRoot ?? state.activeRepoRoot;
+      if (nextStage) {
+        void store.stage(sessionId, [target.path], targetRoot);
+      } else {
+        void store.unstage(sessionId, [target.path], targetRoot);
+      }
+    },
+    [store, sessionId, state.selectedTarget, state.activeRepoRoot],
   );
 
   const handleActivateOpenTab = useCallback(
@@ -595,7 +790,10 @@ export function GitWorkbench({
         } else {
           suppressAutoSelectRef.current = true;
           store.clearSelectedTarget(sessionId);
+          setCenterOverlayOpen(computeOverlayStateAfterTabClose(remaining.length));
         }
+      } else if (!computeOverlayStateAfterTabClose(remaining.length)) {
+        setCenterOverlayOpen(false);
       }
     },
     [openTabs, sessionId, state.selectedTarget, store],
@@ -701,8 +899,161 @@ export function GitWorkbench({
     [insertTextToChat, isMultiRepo, sessionId, store, t],
   );
 
+  const handleHandOffConflict = useCallback(() => {
+    const activeStatus = state.status;
+    if (!activeStatus) return;
+    const activeRepo = state.activeRepoRoot ? repoByRoot.get(state.activeRepoRoot) : undefined;
+    let prompt: string;
+    if (activeStatus.conflicted.length > 0) {
+      const files = activeStatus.conflicted.map((f) => `- \`${f.path}\``).join("\n");
+      prompt =
+        isMultiRepo && activeRepo
+          ? t("sync.conflictPromptRepo", {
+              repo: activeRepo.name,
+              path: activeRepo.displayPath,
+              count: String(activeStatus.conflicted.length),
+              files,
+            })
+          : t("sync.conflictPrompt", {
+              count: String(activeStatus.conflicted.length),
+              files,
+            });
+    } else if (activeStatus.inProgressOperation) {
+      const op = activeStatus.inProgressOperation;
+      prompt =
+        isMultiRepo && activeRepo
+          ? t("sync.operationPromptRepo", {
+              repo: activeRepo.name,
+              path: activeRepo.displayPath,
+              op,
+            })
+          : t("sync.operationPrompt", { op });
+    } else {
+      return;
+    }
+    const ok = insertTextToChat(sessionId, prompt);
+    store.showNotice(
+      sessionId,
+      ok ? "info" : "error",
+      t(ok ? "notice.addedToChat" : "notice.chatUnavailable"),
+    );
+  }, [
+    insertTextToChat,
+    isMultiRepo,
+    repoByRoot,
+    sessionId,
+    state.activeRepoRoot,
+    state.status,
+    store,
+    t,
+  ]);
+
+  const handleAbortOperation = useCallback(() => {
+    const op = state.status?.inProgressOperation;
+    void store.abortOperation(sessionId).then((ok) => {
+      if (!ok) return;
+      const noticeKey =
+        op === "merge"
+          ? "notice.abortedMerge"
+          : op === "rebase"
+            ? "notice.abortedRebase"
+            : op === "cherry-pick"
+              ? "notice.abortedCherryPick"
+              : op === "revert"
+                ? "notice.abortedRevert"
+                : "notice.abortedOperation";
+      store.showNotice(sessionId, "success", t(noticeKey));
+    });
+  }, [sessionId, state.status?.inProgressOperation, store, t]);
+
+  const handleHandOffDiverged = useCallback(() => {
+    const activeStatus = state.status;
+    if (!activeStatus) return;
+    const branch = activeStatus.branch || activeStatus.headSha?.slice(0, 7) || "HEAD";
+    const activeRepo = state.activeRepoRoot ? repoByRoot.get(state.activeRepoRoot) : undefined;
+    const prompt =
+      isMultiRepo && activeRepo
+        ? t("sync.divergedPromptRepo", {
+            repo: activeRepo.name,
+            path: activeRepo.displayPath,
+            branch,
+            ahead: String(activeStatus.ahead),
+            behind: String(activeStatus.behind),
+          })
+        : t("sync.divergedPrompt", {
+            branch,
+            ahead: String(activeStatus.ahead),
+            behind: String(activeStatus.behind),
+          });
+    const ok = insertTextToChat(sessionId, prompt);
+    store.showNotice(
+      sessionId,
+      ok ? "info" : "error",
+      t(ok ? "notice.addedToChat" : "notice.chatUnavailable"),
+    );
+  }, [
+    insertTextToChat,
+    isMultiRepo,
+    repoByRoot,
+    sessionId,
+    state.activeRepoRoot,
+    state.status,
+    store,
+    t,
+  ]);
+
+  const handleSelectWorktree = useCallback(
+    (repo: GitRepoDescriptor) => {
+      store.setActiveRepo(sessionId, repo.repoRoot);
+      store.showNotice(sessionId, "info", t("notice.switchedWorktree", { name: repo.name }));
+    },
+    [sessionId, store, t],
+  );
+
+  const handleRequestLatestCommit = useCallback(
+    (repoRoot?: string) => store.ensureLatestCommit(sessionId, repoRoot),
+    [sessionId, store],
+  );
+
+  const handleCopyNotice = useCallback(
+    (kind: "path" | "name") => {
+      store.showNotice(
+        sessionId,
+        "info",
+        t(kind === "path" ? "notice.copiedPath" : "notice.copiedName"),
+      );
+    },
+    [sessionId, store, t],
+  );
+
+  const activeLatestCommit = useMemo(() => {
+    const list = state.commits;
+    if (list.length === 0) return undefined;
+    const headSha = state.status?.headSha;
+    if (headSha) {
+      const exact = list.find((c) => c.sha === headSha);
+      if (exact) return exact;
+    }
+    return list.find((c) => c.refs.some((ref) => ref.kind === "head")) ?? list[0];
+  }, [state.commits, state.status?.headSha]);
+
   const handleSendCommentToChat = useCallback(
     (comment: GitDiffLineComment) => {
+      const quoteEvent = new CustomEvent<PreviewQuoteAskDetail>(PREVIEW_QUOTE_ASK_EVENT, {
+        cancelable: true,
+        detail: {
+          sessionId,
+          text: comment.codeSnippet,
+          filePath: comment.path,
+          startLine: comment.lineStart,
+          endLine: comment.lineEnd,
+          annotation: comment.note,
+          action: "ask",
+        },
+      });
+      if (typeof window !== "undefined" && !window.dispatchEvent(quoteEvent)) {
+        return;
+      }
       const targetRoot = state.selectedTarget?.repoRoot;
       const repoName = isMultiRepo && targetRoot ? repoByRoot.get(targetRoot)?.name : undefined;
       const formatted = formatDiffCommentForChat(comment, getLocale(), repoName);
@@ -712,11 +1063,13 @@ export function GitWorkbench({
         ok ? "info" : "error",
         t(ok ? "notice.addedToChat" : "notice.chatUnavailable"),
       );
+      setCenterOverlayOpen((prev) => computeOverlayStateAfterCommentSent(ok, presentation, prev));
     },
     [
       getLocale,
       insertTextToChat,
       isMultiRepo,
+      presentation,
       repoByRoot,
       sessionId,
       state.selectedTarget,
@@ -728,7 +1081,77 @@ export function GitWorkbench({
   const diffLabels = useMemo(() => buildGitDiffViewLabels(t), [t]);
   const commitLabels = useMemo(() => buildGitCommitGraphLabels(t), [t]);
   const changeCount = totalChangesAcrossRepos(state.statusByRepo, state.status);
+
+  const navigableTargets = useMemo(() => {
+    const target = state.selectedTarget;
+    if (target?.scope === "commit") {
+      const files =
+        state.commitFilesBySha[target.sha]?.files ?? state.stashFilesBySha[target.sha]?.files ?? [];
+      return files.map((file): GitDiffTarget => ({
+        scope: "commit",
+        sha: target.sha,
+        path: file.path,
+        ...(target.repoRoot ? { repoRoot: target.repoRoot } : {}),
+        ...(target.stashRef ? { stashRef: target.stashRef } : {}),
+      }));
+    }
+    return flattenAllChangeTargets(state.repos, state.statusByRepo, state.status);
+  }, [
+    state.selectedTarget,
+    state.commitFilesBySha,
+    state.stashFilesBySha,
+    state.repos,
+    state.statusByRepo,
+    state.status,
+  ]);
+
+  const currentFileIndex = useMemo(() => {
+    const target = state.selectedTarget;
+    if (!target) return -1;
+    const idx = navigableTargets.findIndex(
+      (item) => item.path === target.path && (item.repoRoot ?? "") === (target.repoRoot ?? ""),
+    );
+    return idx;
+  }, [navigableTargets, state.selectedTarget]);
+
+  const handlePrevFile = useCallback(() => {
+    if (currentFileIndex <= 0) return;
+    const prevTarget = navigableTargets[currentFileIndex - 1];
+    if (prevTarget) {
+      if (prevTarget.repoRoot) store.setActiveRepo(sessionId, prevTarget.repoRoot);
+      void store.selectTarget(sessionId, prevTarget);
+    }
+  }, [currentFileIndex, navigableTargets, sessionId, store]);
+
+  const handleNextFile = useCallback(() => {
+    if (currentFileIndex < 0 || currentFileIndex >= navigableTargets.length - 1) return;
+    const nextTarget = navigableTargets[currentFileIndex + 1];
+    if (nextTarget) {
+      if (nextTarget.repoRoot) store.setActiveRepo(sessionId, nextTarget.repoRoot);
+      void store.selectTarget(sessionId, nextTarget);
+    }
+  }, [currentFileIndex, navigableTargets, sessionId, store]);
+
+  const selectedTargetStatusObj = state.selectedTarget?.repoRoot
+    ? state.statusByRepo[state.selectedTarget.repoRoot]
+    : state.status;
+  const currentFileStagedState =
+    state.selectedTarget && state.selectedTarget.scope !== "commit"
+      ? lookupFileStagingState(selectedTargetStatusObj, state.selectedTarget.path)
+      : undefined;
+  const currentDiffCanWrite =
+    state.selectedTarget?.scope !== "commit" && selectedTargetStatusObj?.canWrite === true;
+  const currentDiffHeadSha = selectedTargetStatusObj?.headSha;
+
   const selectedCommitFile =
+    state.selectedTarget?.scope === "commit" &&
+    !state.selectedTarget.stashRef &&
+    (state.selectedTarget.repoRoot === undefined ||
+      state.selectedTarget.repoRoot === state.activeRepoRoot)
+      ? { sha: state.selectedTarget.sha, path: state.selectedTarget.path }
+      : undefined;
+
+  const selectedStashFile =
     state.selectedTarget?.scope === "commit" &&
     (state.selectedTarget.repoRoot === undefined ||
       state.selectedTarget.repoRoot === state.activeRepoRoot)
@@ -820,6 +1243,8 @@ export function GitWorkbench({
     >
       <GitBranchMenu
         status={state.status}
+        repos={state.repos}
+        activeRepoRoot={state.activeRepoRoot}
         activeRepoName={activeRepoName}
         branches={state.branches}
         branchesLoading={state.branchesLoading}
@@ -830,6 +1255,7 @@ export function GitWorkbench({
         t={t}
         onOpenBranches={handleOpenBranches}
         onOpenAddRepo={() => setAddRepoOpen(true)}
+        onSelectWorktree={handleSelectWorktree}
         onCheckout={handleCheckout}
         onPull={() => handlePull()}
         onPush={() => handlePush()}
@@ -841,9 +1267,9 @@ export function GitWorkbench({
           <button
             type="button"
             role="tab"
-            aria-selected={state.activeSection === "changes"}
+            aria-selected={state.activeSection !== "commits"}
             className={
-              state.activeSection === "changes"
+              state.activeSection !== "commits"
                 ? `${css.sectionTab} ${css.sectionTabActive}`
                 : css.sectionTab
             }
@@ -868,9 +1294,23 @@ export function GitWorkbench({
         </div>
       )}
 
+      {hasAnyRepo && (
+        <GitSyncBanner
+          status={state.status}
+          busyAction={state.busyAction}
+          sessionKey={state.activeRepoRoot ? `${sessionId}:${state.activeRepoRoot}` : sessionId}
+          t={t}
+          onPull={() => handlePull()}
+          onPush={() => handlePush()}
+          onAbortOperation={handleAbortOperation}
+          onHandOffConflict={handleHandOffConflict}
+          onHandOffDiverged={handleHandOffDiverged}
+        />
+      )}
+
       {renderNoticeBar()}
 
-      {!hasAnyRepo || state.activeSection === "changes" ? (
+      {!hasAnyRepo || state.activeSection !== "commits" ? (
         <GitSourceControl
           repos={state.repos}
           activeRepoRoot={state.activeRepoRoot}
@@ -885,21 +1325,37 @@ export function GitWorkbench({
           busyAction={state.busyAction}
           busyRepoRoot={state.busyRepoRoot}
           canAddRepo={canAddRepo}
-          keyboardNavDisabled={!isVisible || addRepoOpen}
+          latestCommit={activeLatestCommit}
+          stashes={state.stashes}
+          stashesLoading={state.stashesLoading}
+          stashesError={state.stashesError}
+          expandedStashSha={state.expandedStashSha}
+          loadingStashSha={state.loadingStashSha}
+          stashFilesBySha={state.stashFilesBySha}
+          selectedStashFile={selectedStashFile}
           t={t}
           onFileViewModeChange={(mode) => store.setFileViewMode(mode)}
           onToggleRepoExpanded={(repoRoot) => store.toggleRepoExpanded(sessionId, repoRoot)}
           onActivateRepo={(repoRoot) => store.setActiveRepo(sessionId, repoRoot)}
           onOpenAddRepo={() => setAddRepoOpen(true)}
           onRemoveRepo={handleRemoveRepo}
-          onPullRepo={(repoRoot) => handlePull(repoRoot)}
-          onPushRepo={(repoRoot) => handlePush(repoRoot)}
+          onRefresh={handleRefresh}
           onSelectFile={handleSelectWorkingFile}
           onStageFiles={(paths, repoRoot) => void store.stage(sessionId, paths, repoRoot)}
           onUnstageFiles={(paths, repoRoot) => void store.unstage(sessionId, paths, repoRoot)}
           onDiscardFiles={handleDiscard}
+          onStashFiles={handleStashFiles}
+          onRefreshStashes={() => void store.loadStashes(sessionId)}
+          onToggleStash={(sha) => void store.toggleStash(sessionId, sha)}
+          onSelectStashFile={handleSelectStashFile}
+          onCreateStash={handleCreateStash}
+          onApplyStash={handleApplyStash}
+          onPopStash={handlePopStash}
+          onDropStash={handleDropStash}
           onCommit={handleCommit}
+          onRequestLatestCommit={handleRequestLatestCommit}
           onDraftCommitMessageWithAi={handleDraftCommitMessageWithAi}
+          onCopyNotice={handleCopyNotice}
           onRetry={() => void store.refreshStatus(sessionId)}
         />
       ) : (
@@ -940,101 +1396,168 @@ export function GitWorkbench({
     </div>
   );
 
-  const diffPane = (
-    <div className={css.diffPane}>
-      {isWide && openTabs.length > 0 && (
-        <div className={css.openTabsBar} role="tablist" aria-label={t("tabs.changes")}>
-          {openTabs.map((item) => {
-            const active = item.key === activeTargetKey;
-            const baseName = splitBaseName(item.target.path);
-            const needsDisambiguation = (duplicateNames.get(baseName) ?? 0) > 1;
-            const repoName =
-              isMultiRepo && item.target.repoRoot
-                ? repoByRoot.get(item.target.repoRoot)?.name
-                : undefined;
+  const renderOpenTabsStrip = (): ReactNode => (
+    <div className={css.openTabsBar} role="tablist" aria-label={t("tabs.changes")}>
+      {openTabs.map((item) => {
+        const active = item.key === activeTargetKey;
+        const baseName = splitBaseName(item.target.path);
+        const needsDisambiguation = (duplicateNames.get(baseName) ?? 0) > 1;
+        const repoName =
+          isMultiRepo && item.target.repoRoot
+            ? repoByRoot.get(item.target.repoRoot)?.name
+            : undefined;
 
-            const scopeHint =
-              item.target.scope === "commit"
-                ? repoName
-                  ? `${repoName} · ${item.target.sha.slice(0, 7)}`
-                  : item.target.sha.slice(0, 7)
-                : repoName
-                  ? needsDisambiguation
-                    ? `${repoName} · ${
-                        item.target.scope === "staged"
-                          ? t("diff.stagedBadge")
-                          : t("diff.unstagedBadge")
-                      }`
-                    : repoName
-                  : needsDisambiguation
-                    ? item.target.scope === "staged"
-                      ? t("diff.stagedBadge")
-                      : t("diff.unstagedBadge")
-                    : undefined;
+        const scopeHint =
+          item.target.scope === "commit"
+            ? item.target.stashRef
+              ? item.target.stashRef
+              : repoName
+                ? `${repoName} · ${item.target.sha.slice(0, 7)}`
+                : item.target.sha.slice(0, 7)
+            : item.target.scope === "head"
+              ? repoName
+                ? `${repoName} · ${t("diff.headBadge")}`
+                : `(${t("diff.headBadge")})`
+              : repoName
+                ? needsDisambiguation
+                  ? `${repoName} · ${
+                      item.target.scope === "staged"
+                        ? t("diff.stagedBadge")
+                        : t("diff.unstagedBadge")
+                    }`
+                  : repoName
+                : needsDisambiguation
+                  ? item.target.scope === "staged"
+                    ? t("diff.stagedBadge")
+                    : t("diff.unstagedBadge")
+                  : undefined;
 
-            const onAuxClick = (event: ReactMouseEvent<HTMLDivElement>): void => {
-              if (event.button === 1) {
+        const onAuxClick = (event: ReactMouseEvent<HTMLDivElement>): void => {
+          if (event.button === 1) {
+            event.preventDefault();
+            handleCloseOpenTab(item.key);
+          }
+        };
+
+        const fullTitle = repoName ? `${repoName} — ${item.target.path}` : item.target.path;
+
+        return (
+          <div
+            key={item.key}
+            role="tab"
+            tabIndex={active ? 0 : -1}
+            aria-selected={active}
+            title={fullTitle}
+            className={active ? `${css.openTab} ${css.openTabActive}` : css.openTab}
+            onClick={() => handleActivateOpenTab(item.target)}
+            onAuxClick={onAuxClick}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") {
                 event.preventDefault();
-                handleCloseOpenTab(item.key);
+                handleActivateOpenTab(item.target);
               }
-            };
-
-            const fullTitle = repoName ? `${repoName} — ${item.target.path}` : item.target.path;
-
-            return (
-              <div
-                key={item.key}
-                role="tab"
-                tabIndex={active ? 0 : -1}
-                aria-selected={active}
-                title={fullTitle}
-                className={active ? `${css.openTab} ${css.openTabActive}` : css.openTab}
-                onClick={() => handleActivateOpenTab(item.target)}
-                onAuxClick={onAuxClick}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" || event.key === " ") {
-                    event.preventDefault();
-                    handleActivateOpenTab(item.target);
-                  }
-                }}
-              >
-                <FileTypeIcon path={item.target.path} size={14} className={css.openTabIcon} />
-                <span className={css.openTabName}>{baseName}</span>
-                {scopeHint && <span className={css.openTabScope}>{scopeHint}</span>}
-                {item.status && (
-                  <span className={css.openTabDot} data-status={item.status} aria-hidden="true" />
-                )}
-                <button
-                  type="button"
-                  className={css.openTabClose}
-                  aria-label={t("diff.closeTab")}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    handleCloseOpenTab(item.key);
-                  }}
-                >
-                  <CloseIcon size={11} />
-                </button>
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      <GitDiffViewSlot
-        diff={state.diff}
-        loading={state.diffLoading}
-        error={state.diffError}
-        mode={prefs.diffMode}
-        onModeChange={(mode) => store.setDiffMode(mode)}
-        onForceLoad={() => void store.forceLoadCurrentDiff(sessionId)}
-        onSendCommentToChat={handleSendCommentToChat}
-        onBack={isWide ? undefined : () => setMobileShowingDiff(false)}
-        compactHeader={isWide && openTabs.length > 0}
-        labels={diffLabels}
-      />
+            }}
+          >
+            <FileTypeIcon path={item.target.path} size={14} className={css.openTabIcon} />
+            <span className={css.openTabName}>{baseName}</span>
+            {scopeHint && <span className={css.openTabScope}>{scopeHint}</span>}
+            {item.status && (
+              <span className={css.openTabDot} data-status={item.status} aria-hidden="true" />
+            )}
+            <button
+              type="button"
+              className={css.openTabClose}
+              aria-label={t("diff.closeTab")}
+              onClick={(event) => {
+                event.stopPropagation();
+                handleCloseOpenTab(item.key);
+              }}
+            >
+              <CloseIcon size={11} />
+            </button>
+          </div>
+        );
+      })}
     </div>
   );
+
+  const renderDiffViewSlot = (options: {
+    readonly allowSplit: boolean;
+    readonly showMobileBack: boolean;
+    readonly compactHeader: boolean;
+  }): ReactNode => (
+    <GitDiffViewSlot
+      diff={state.diff}
+      loading={state.diffLoading}
+      error={state.diffError}
+      mode={options.allowSplit ? prefs.diffMode : "unified"}
+      onModeChange={(mode) => store.setDiffMode(mode)}
+      onForceLoad={() => void store.forceLoadCurrentDiff(sessionId)}
+      onSendCommentToChat={handleSendCommentToChat}
+      onBack={options.showMobileBack ? () => setMobileShowingDiff(false) : undefined}
+      compactHeader={options.compactHeader}
+      headSha={currentDiffHeadSha}
+      canWrite={currentDiffCanWrite}
+      busy={state.busyAction !== undefined}
+      fileStagedState={currentFileStagedState}
+      fileIndex={currentFileIndex >= 0 ? currentFileIndex : undefined}
+      fileCount={navigableTargets.length > 0 ? navigableTargets.length : undefined}
+      onPrevFile={currentFileIndex > 0 ? handlePrevFile : undefined}
+      onNextFile={
+        currentFileIndex >= 0 && currentFileIndex < navigableTargets.length - 1
+          ? handleNextFile
+          : undefined
+      }
+      onToggleFileStage={currentDiffCanWrite ? handleToggleCurrentFileStage : undefined}
+      onApplyPatch={currentDiffCanWrite ? handleApplyPatch : undefined}
+      onRefresh={handleRefresh}
+      labels={diffLabels}
+    />
+  );
+
+  const diffPane = (
+    <div className={css.diffPane}>
+      {isWide && openTabs.length > 0 && renderOpenTabsStrip()}
+      {renderDiffViewSlot({
+        allowSplit: isWide,
+        showMobileBack: !isWide,
+        compactHeader: isWide && openTabs.length > 0,
+      })}
+    </div>
+  );
+
+  const centerOverlay =
+    showingCenterOverlay && centerColEl
+      ? createPortal(
+          <div
+            className={css.centerOverlay}
+            data-git-center-overlay
+            role="region"
+            aria-label={t("tabs.changes")}
+          >
+            <div className={css.centerOverlayHeader}>
+              <div className={css.centerOverlayTabs}>{renderOpenTabsStrip()}</div>
+              <button
+                type="button"
+                className={css.backToChatBtn}
+                onClick={() => setCenterOverlayOpen(false)}
+              >
+                <ArrowLeftIcon size={13} />
+                <span>{t("diff.backToChat")}</span>
+                <kbd className={css.escKeycap}>Esc</kbd>
+              </button>
+            </div>
+            <div className={css.diffPane}>
+              {renderDiffViewSlot({
+                allowSplit: true,
+                showMobileBack: false,
+                compactHeader: true,
+              })}
+            </div>
+          </div>,
+          centerColEl,
+        )
+      : null;
 
   return (
     <div
@@ -1057,7 +1580,7 @@ export function GitWorkbench({
         ) : (
           <div className={css.singleLayout}>{listPane}</div>
         )
-      ) : mobileShowingDiff && state.selectedTarget ? (
+      ) : presentation === "mobile-swap" && mobileShowingDiff && state.selectedTarget ? (
         <div className={css.singleLayout}>
           {renderNoticeBar()}
           {diffPane}
@@ -1065,6 +1588,8 @@ export function GitWorkbench({
       ) : (
         <div className={css.singleLayout}>{listPane}</div>
       )}
+
+      {centerOverlay}
 
       <GitAddRepoModal
         open={addRepoOpen}

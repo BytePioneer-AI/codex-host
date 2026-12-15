@@ -20,6 +20,7 @@ import {
   type WebTurnFileSummary,
 } from "@codexhost/shared-contracts";
 import { externalImportHistoryItems } from "./ch-external-import-history.ts";
+import { projectGeneratedImage } from "./generated-images.ts";
 import { nativeBrowserCommentary } from "./native-browser-commentary.ts";
 import { nativeHeartbeatText } from "./native-heartbeat.ts";
 import {
@@ -221,6 +222,7 @@ function isReasoningTranscriptTwin(
 function finalAssistantItemIds(
   items: readonly ChItem[],
   reasoningPreviewIds: ReadonlySet<string>,
+  projected: ReadonlyMap<string, HostItem>,
 ): string[] {
   const selected = new Set<number>();
   let candidate: number | null = null;
@@ -234,6 +236,10 @@ function finalAssistantItemIds(
   };
   for (const [index, item] of items.entries()) {
     if (isReasoningTranscriptTwin(item, reasoningPreviewIds)) continue;
+    if (item.type === "imageGeneration" && projected.get(item.id)?.type === "imageGeneration") {
+      selected.add(index);
+      continue;
+    }
     if (item.type === "userMessage") {
       flush();
       continue;
@@ -583,6 +589,8 @@ function compactTurnToolOutputs(turn: ChTurn): ChTurn {
 }
 
 export interface ChThreadViewOptions {
+  /** Only session history with an attachment reader may publish generated results. */
+  generatedImages?: boolean;
   /** Compact settled tool output text across memory layers once a Turn finishes. */
   compactToolOutputs?: boolean;
   /** Re-read one native Turn on demand when `session/toolOutput` hits a compacted entry. */
@@ -599,6 +607,7 @@ export class ChThreadView {
   private turns = new Map<string, TurnView>();
   private readonly liveOutput = new Map<string, string>();
   private readonly compactToolOutputs: boolean;
+  private readonly generatedImages: boolean;
   private readonly loadTurn: ((turnId: string) => Promise<ChTurn | undefined>) | undefined;
   private readonly projectText: (text: string) => string;
   private readonly hasProjectText: boolean;
@@ -648,6 +657,7 @@ export class ChThreadView {
     options?: ChThreadViewOptions,
   ) {
     this.compactToolOutputs = options?.compactToolOutputs === true;
+    this.generatedImages = options?.generatedImages === true;
     this.loadTurn = options?.loadTurn;
     this.hasProjectText = options?.projectText !== undefined;
     this.projectText = options?.projectText ?? ((text) => text);
@@ -807,7 +817,7 @@ export class ChThreadView {
       () => false,
       this.projectInput,
       this.projectImage,
-      { projectText: this.projectText },
+      { projectText: this.projectText, generatedImages: this.generatedImages },
     );
     page.update({ ...this.thread, turns });
     this.log.prepend(page.log.events);
@@ -989,7 +999,8 @@ export class ChThreadView {
     for (const turn of thread.turns) {
       const view = this.turns.get(turn.id);
       if (!view) continue;
-      if (view.done && turn === existingTurns.get(turn.id)) continue;
+      const previousTurn = existingTurns.get(turn.id);
+      if (view.done && turn === previousTurn) continue;
       const items = this.displayItems(turn);
       const ids = new Set(items.map((item) => item.id));
       const users = items.filter((item) => item.type === "userMessage");
@@ -1007,6 +1018,19 @@ export class ChThreadView {
       const projections = new Map(
         items.map((item) => [item.id, this.projectItem(turn.id, item, view, reasoningPreviewIds)]),
       );
+      // A settled Turn drops its live items. Rebuild its journal if a displayed
+      // generation disappears or no longer supplies a readable result.
+      if (
+        view.done &&
+        this.generatedImages &&
+        previousTurn?.items.some(
+          (item) =>
+            item.type === "imageGeneration" &&
+            view.completed.has(item.id) &&
+            projections.get(item.id)?.type !== "imageGeneration",
+        )
+      )
+        throw new RpcError("host/items-replaced", "CH replaced already projected Items.");
       projectionsByTurn.set(turn.id, projections);
       const retained = items.filter((item) => {
         const projected = projections.get(item.id);
@@ -1168,6 +1192,18 @@ export class ChThreadView {
     view: TurnView,
     reasoningPreviewIds: ReadonlySet<string>,
   ): HostItem | undefined {
+    if (item.type === "imageGeneration" && this.generatedImages) {
+      const attachment = projectGeneratedImage(this.thread.id, turnId, item);
+      const result = attachment && {
+        type: "imageGeneration" as const,
+        itemId: item.id,
+        attachment,
+      };
+      const previous = view.items.get(item.id);
+      if (previous && (!result || itemFingerprint(previous) !== itemFingerprint(result)))
+        throw new RpcError("host/items-replaced", "CH replaced already projected Items.");
+      return result;
+    }
     return itemOf(
       item,
       reasoningPreviewIds,
@@ -1513,7 +1549,7 @@ export class ChThreadView {
         const answer = items.findLast(
           (item) => item.type === "agentMessage" && item.phase === "final_answer",
         );
-        const finalItemIds = finalAssistantItemIds(items, reasoningPreviewIds);
+        const finalItemIds = finalAssistantItemIds(items, reasoningPreviewIds, view.items);
         if (finalItemIds.length > 0)
           projector.finish(outcome(turn), finalItemIds.at(-1)!, finalItemIds);
         else projector.finish(outcome(turn), answer?.id ?? null);

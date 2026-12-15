@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import {
+  buildThreadGroupsSnapshot,
   desktopExtensionSettingFieldSchema,
   parseDesktopExtensionManifest,
   resolveDesktopExtensionSlots,
@@ -7,6 +8,7 @@ import {
   threadTreeSnapshotSchema,
   threadTreeWatchResultSchema,
   type DesktopExtensionManifest,
+  type GroupRoom,
 } from "../src/index.js";
 
 const manifest = {
@@ -280,4 +282,156 @@ test("validates delegation metadata and ignores unknown snapshot fields for forw
       },
     }).snapshot,
   ).toEqual(base);
+});
+
+test("buildThreadGroupsSnapshot indexes 0/1/multi-group local memberships and excludes remote threads", () => {
+  const ts = "2026-02-01T00:00:00.000Z";
+  const makeMember = (
+    overrides: Partial<GroupRoom["members"][number]> & {
+      memberId: string;
+      threadId: string;
+      handle: string;
+      displayName: string;
+    },
+  ): GroupRoom["members"][number] => ({
+    harnessId: "codex",
+    status: "active",
+    joinedAtSeq: 0,
+    lastDeliveredSeq: 0,
+    lastRosterVersion: 1,
+    lastMemoryVersion: 0,
+    createdAt: ts,
+    ...overrides,
+  });
+  const makeRoom = (
+    overrides: Partial<GroupRoom> & {
+      roomId: string;
+      title: string;
+      members: GroupRoom["members"];
+    },
+  ): GroupRoom => ({
+    defaultCwd: "/repo",
+    unmentionedPolicy: "none",
+    allowAgentMentions: true,
+    maxAgentHops: 10,
+    lastSeq: 0,
+    rosterVersion: 1,
+    memoryVersion: 0,
+    humanEpoch: 1,
+    relayPaused: false,
+    pinned: false,
+    createdAt: ts,
+    updatedAt: ts,
+    ...overrides,
+  });
+
+  const snapshot = buildThreadGroupsSnapshot([
+    makeRoom({
+      roomId: "11111111-1111-4111-8111-111111111111",
+      title: "Alpha",
+      leaderMemberId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      updatedAt: "2026-02-02T12:00:00.000Z",
+      members: [
+        makeMember({
+          memberId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          threadId: "t-shared",
+          handle: "lead",
+          displayName: "Lead",
+          showInSidebar: false,
+          formerThreadIds: ["t-former"],
+        }),
+        makeMember({
+          memberId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          threadId: "t-shared",
+          hostId: "peer-1",
+          handle: "remote-collide",
+          displayName: "Remote Twin",
+        }),
+      ],
+    }),
+    makeRoom({
+      roomId: "22222222-2222-4222-8222-222222222222",
+      title: "Beta",
+      members: [
+        makeMember({
+          memberId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+          threadId: "t-shared",
+          handle: "reviewer",
+          displayName: "Reviewer",
+          status: "muted",
+          showInSidebar: true,
+        }),
+        makeMember({
+          memberId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+          threadId: "t-removed",
+          handle: "old",
+          displayName: "Old Seat",
+          status: "removed",
+        }),
+      ],
+    }),
+    makeRoom({
+      roomId: "remote:peer-1:room-9",
+      title: "Remote Room",
+      remote: { hostId: "peer-1", displayName: "Peer 1" },
+      members: [
+        makeMember({
+          memberId: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+          threadId: "t-shared",
+          handle: "peer-member",
+          displayName: "Peer Member",
+        }),
+      ],
+    }),
+  ]);
+
+  expect(snapshot.groups).toEqual({
+    "11111111-1111-4111-8111-111111111111": {
+      roomId: "11111111-1111-4111-8111-111111111111",
+      title: "Alpha",
+      updatedAtMs: Date.parse("2026-02-02T12:00:00.000Z"),
+    },
+    "22222222-2222-4222-8222-222222222222": {
+      roomId: "22222222-2222-4222-8222-222222222222",
+      title: "Beta",
+      updatedAtMs: Date.parse(ts),
+    },
+  });
+  expect(snapshot.memberships["t-unlisted"]).toBeUndefined();
+  expect(snapshot.memberships["t-shared"]).toEqual([
+    {
+      roomId: "11111111-1111-4111-8111-111111111111",
+      memberId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      displayName: "Lead",
+      status: "active",
+      showInSidebar: false,
+      isLeader: true,
+    },
+    {
+      roomId: "22222222-2222-4222-8222-222222222222",
+      memberId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+      displayName: "Reviewer",
+      status: "muted",
+      showInSidebar: true,
+      isLeader: false,
+    },
+  ]);
+  expect(snapshot.memberships["t-removed"]).toEqual([
+    {
+      roomId: "22222222-2222-4222-8222-222222222222",
+      memberId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      displayName: "Old Seat",
+      status: "removed",
+      isLeader: false,
+    },
+  ]);
+  expect(snapshot.formerMemberships).toEqual({
+    "t-former": [
+      {
+        roomId: "11111111-1111-4111-8111-111111111111",
+        memberId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        displayName: "Lead",
+      },
+    ],
+  });
 });

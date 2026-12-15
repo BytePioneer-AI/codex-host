@@ -336,6 +336,7 @@ const USAGE: &str = "usage:
   codexhost status
   codexhost autostart on|off|status
   codexhost shortcut install|remove|status [--json]
+  codexhost shortcut install|remove --windows-taskbar
   codexhost macos-signing status|setup|remove [--app <path>] [--json]
   codexhost console
   codexhost update
@@ -1234,6 +1235,11 @@ fn supervise_desktop(
         &environment.variables,
         proxy_arguments,
     );
+    // Both WindowsDirect and DirectExecutable share this pre-spawn path.
+    // A missing icon or a user-owned shortcut must never change launch recovery.
+    if let Err(error) = shortcut::sync_windows_taskbar(&installation.desktop_executable) {
+        startup_trace(&format!("skipped Windows taskbar shortcut sync: {error}"));
+    }
     let mut desktop = launch_desktop_with_removed_environment(
         installation,
         &options.shim,

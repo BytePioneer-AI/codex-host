@@ -49,10 +49,11 @@
   --ch-sidebar-text-muted: rgba(255, 255, 255, 0.498);
 }
 
-/* macOS desktop: the AppFrame column owns the translucent sidebar tint; an
-   opaque fill here would sit on top of it and block the window vibrancy. */
+/* macOS desktop and wallpaper mode: the AppFrame column owns the translucent
+   sidebar tint, and Hover Peek owns its own frosted floating surface. */
 :global([data-platform="darwin"]) .root,
-:global(body[data-codexhost-wallpaper]) .root {
+:global(body[data-codexhost-wallpaper]) .root,
+.root[data-sidebar-peeking="true"] {
   background: transparent;
 }
 

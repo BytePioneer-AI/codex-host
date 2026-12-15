@@ -21,7 +21,7 @@ export interface UserTextRange {
   /** Matched source text (hover title). */
   readonly label: string;
   readonly kind: "session" | "harness" | "command" | "plain" | "skill" | "web";
-  /** Safe HTTP(S) destination for a web link, independent of its source spelling. */
+  /** HTTP(S) or consumer-resolved application destination for a link, independent of its source spelling. */
   readonly href?: string;
   /** Pre-resolved display text (wire folds); derived from label when absent. */
   readonly display?: string;
@@ -32,11 +32,15 @@ interface RankedRange extends UserTextRange {
 }
 
 /** Reuse GFM URL boundaries while leaving code, images, and source formatting literal. */
-function webLinkRanges(text: string): RankedRange[] {
+function webLinkRanges(text: string, applicationLinks?: RegExp): RankedRange[] {
   // Ordinary messages rarely contain links; skip the full Markdown parse.
   // `[` keeps explicit/reference links whose scheme is written as a character
   // reference (for example `[x](http&#58;//example.com)`).
-  if (!/https?:\/\/|www\.|\[/iu.test(text)) return [];
+  if (
+    !/https?:\/\/|www\.|\[/iu.test(text) &&
+    (applicationLinks === undefined || text.matchAll(applicationLinks).next().done)
+  )
+    return [];
   const ranges: RankedRange[] = [];
   const definitions = new Map<string, string>();
   const collectDefinitions = (node: Root | RootContent): void => {
@@ -56,7 +60,9 @@ function webLinkRanges(text: string): RankedRange[] {
         start !== undefined &&
         end !== undefined &&
         target !== undefined &&
-        /^https?:\/\//iu.test(target)
+        (/^https?:\/\//iu.test(target) ||
+          (applicationLinks !== undefined &&
+            [...target.matchAll(applicationLinks)].some((match) => match[0] === target)))
       ) {
         ranges.push({
           start,
@@ -66,6 +72,23 @@ function webLinkRanges(text: string): RankedRange[] {
           href: target,
           priority: 2,
         });
+      }
+      return;
+    }
+    if (node.type === "text" && applicationLinks !== undefined) {
+      const start = node.position?.start.offset;
+      const end = node.position?.end.offset;
+      if (start !== undefined && end !== undefined) {
+        for (const match of text.slice(start, end).matchAll(applicationLinks)) {
+          ranges.push({
+            start: start + match.index,
+            end: start + match.index + match[0].length,
+            label: match[0],
+            kind: "web",
+            href: match[0],
+            priority: 2,
+          });
+        }
       }
       return;
     }
@@ -423,6 +446,7 @@ export function planUserTextRanges(
   sessionLabels: readonly string[],
   slashNames: readonly string[] = [],
   webLinks = false,
+  applicationLinks?: RegExp,
 ): UserTextRange[] {
   const explicit: RankedRange[] = skillReferences(text).map((ref) => ({
     start: ref.start,
@@ -448,7 +472,7 @@ export function planUserTextRanges(
     ...scanRoleMentions(text),
     ...scanThreadMentions(text),
     ...scanDshSessionMentions(text),
-    ...(webLinks ? webLinkRanges(text) : []),
+    ...(webLinks ? webLinkRanges(text, applicationLinks) : []),
   );
   for (const rawLabel of [...new Set(sessionLabels)].sort((a, b) => b.length - a.length)) {
     const label = `@${rawLabel}`;

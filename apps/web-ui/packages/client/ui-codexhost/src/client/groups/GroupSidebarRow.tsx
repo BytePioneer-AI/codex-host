@@ -144,14 +144,6 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
     getMemberExpansion,
     getMemberExpansion,
   );
-  const setMembersExpanded = useCallback(
-    (next: boolean) => {
-      setPersistedMemberExpansion(expandKey, next);
-      // Desktop owns the expansion state when it passes memberExpand, so the toggle must be
-      // reported back or the Web-only persisted flag changes while the row never moves.
-    },
-    [expandKey, memberExpand],
-  );
   const requestedSummaries = useRef(new Set<string>());
 
   const subscribeSessionsList = useCallback(
@@ -202,6 +194,16 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
     ? memberExpand.expanded && memberExpand.hasMembers
     : members.length > 0 && (membersExpanded ?? defaultExpanded);
   const rendersOwnMemberRows = memberExpand === undefined;
+  const setMembersExpanded = useCallback(
+    (next: boolean) => {
+      setPersistedMemberExpansion(expandKey, next);
+      // Desktop owns the expansion state when it passes memberExpand, so the change must be
+      // reported back or the Web-only persisted flag moves while the row never does. Only a
+      // real change is reported: a set that matches the current state must not toggle it.
+      if (memberExpand?.hasMembers === true && next !== expanded) memberExpand.onToggle();
+    },
+    [expandKey, expanded, memberExpand],
+  );
   useEffect(() => {
     if (!expanded || typeof loadSessionSummary !== "function") return;
     for (const member of visibleRoomMembers(room)) {

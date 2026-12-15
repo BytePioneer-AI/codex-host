@@ -155,7 +155,7 @@ import {
   parseRelayV2ReadyPayload,
 } from "./relay-migration-events.ts";
 import { SessionOpeningNotice } from "./SessionOpeningNotice.tsx";
-import { LazyHostUsageDock } from "./LazyHostUsageDock.tsx";
+import { HostUsageDock } from "./HostUsageDock.tsx";
 import type {
   ComposerAttachment,
   ConversationController,
@@ -246,6 +246,8 @@ import type { ProjectlessWorkspaceRowFace } from "./ProjectlessWorkspaceRow.tsx"
 import { normalizeLocalDirectoryListing } from "./create-workspace-model.ts";
 import type {} from "@deepseek-ai/dsh-client-ui-theme/client";
 import type {} from "@deepseek-ai/dsh-client-shortcuts/client";
+import { registerCommandPalette } from "./command-palette/register-command-palette.ts";
+import type { CommandPaletteLocaleKey } from "./command-palette/locales.ts";
 import { en, zh, type ImportLocaleKey } from "./locales.ts";
 
 declare module "@deepseek-ai/dsh-client-ui-slots" {
@@ -256,6 +258,8 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
     codexhostRoles: RolesLocaleKey;
     /** CodexHost Multi-Harness Group Chat copy. */
     codexhostGroups: GroupsLocaleKey;
+    /** CodexHost Global Command Palette copy. */
+    codexhostCommandPalette: CommandPaletteLocaleKey;
   }
 }
 
@@ -364,6 +368,11 @@ export function apply(ctx: ClientContext): void {
   );
   const t = ctx.locale.bind(NS);
   registerMediaPreview(ctx);
+  registerCommandPalette(ctx, {
+    rolesPanelId: ROLES_PANEL_ID,
+    groupChatPanelId: GROUP_CHAT_PANEL_ID,
+    importPanelId: PANEL_ID,
+  });
   const downloads = new LazyWorkspaceDownloadManager();
   ctx.effect(() => () => downloads.dispose(), "ui-codexhost: workspace downloads");
   ctx.slots.inject("shell.overlay", () =>
@@ -607,6 +616,7 @@ export function apply(ctx: ClientContext): void {
       await activeGroupStore.refreshRooms();
       return activeGroupStore.findMembersByThreadId(sessionId);
     },
+    loadRoles: async () => (await ctx.get("modelDirectories")?.roles.load()) ?? [],
     onHandoffCompleted: (sourceSessionId, result) => {
       activeGroupStore?.handleThreadHandoff(
         sourceSessionId,
@@ -1087,7 +1097,13 @@ export function apply(ctx: ClientContext): void {
     groupStore.reconcileSessionList(scope.sessions.list.getSnapshot());
     scope.effect(
       () =>
-        scope.uiWorkspace.setGroupSidebarSource(groupStore.sidebarRooms, groupStore.sidebarStatus),
+        scope.uiWorkspace.setGroupSidebarSource(
+          groupStore.sidebarRooms,
+          groupStore.sidebarStatus,
+          (roomId, threadId) => {
+            groupStore.jumpToMemberThread(roomId, threadId);
+          },
+        ),
       "ui-codexhost: bind group sidebar source",
     );
     scope.effect(
@@ -2119,7 +2135,7 @@ export function apply(ctx: ClientContext): void {
         order: 2,
         locale: NS,
       },
-      LazyHostUsageDock,
+      HostUsageDock,
     ),
   );
 

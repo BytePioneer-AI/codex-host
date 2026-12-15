@@ -88,6 +88,8 @@ import {
   type RemoteSessionCall,
 } from "./remote-session-delivery.ts";
 import { relatedThreadRequestOf } from "./related-threads-request.ts";
+import { WORKSPACE_FILE_WRITE_METHOD } from "./workspace-file-write.ts";
+import { pinnedMove } from "./ch-pinned-threads.ts";
 import { requestOf } from "./store.ts";
 import {
   RpcError,
@@ -4295,6 +4297,7 @@ export class RemoteSessions {
       if (
         method === "fileReferences/list" ||
         method === DROPPED_FOLDER_RESOLVE_METHOD ||
+        method === WORKSPACE_FILE_WRITE_METHOD ||
         method.startsWith("codexhost/git/")
       )
         return next();
@@ -4558,16 +4561,36 @@ export class RemoteSessions {
   private async search(
     args: Record<string, unknown>,
     next: () => Promise<unknown>,
-  ): Promise<{ items: Array<{ sessionId: string; snippet: string }>; hasMore: boolean }> {
-    const req = requestOf<{ query?: unknown; hostId?: unknown }>(args);
+  ): Promise<{
+    items: Array<{ sessionId: string; snippet: string; [key: string]: unknown }>;
+    hasMore: boolean;
+  }> {
+    type SearchItem = { sessionId: string; snippet: string; [key: string]: unknown };
+    const req = requestOf<{ query?: unknown; hostId?: unknown; scope?: unknown }>(args);
     const rawQuery = req.query;
     const rawHostId = typeof req.hostId === "string" ? req.hostId.trim() : "";
+    const rawScope = typeof req.scope === "string" ? req.scope.trim() : "";
     const needle = typeof rawQuery === "string" ? rawQuery.toLowerCase() : "";
     const limit = 20;
 
+    if (rawScope === "messages") {
+      if (rawHostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX)) {
+        return { items: [], hasMore: false };
+      }
+      const local = (await next()) as {
+        items?: SearchItem[];
+        hasMore?: boolean;
+      };
+      const localItems = Array.isArray(local?.items) ? local.items : [];
+      return {
+        items: localItems.slice(0, limit),
+        hasMore: local?.hasMore === true || localItems.length > limit,
+      };
+    }
+
     if (rawHostId === "local") {
       const local = (await next()) as {
-        items?: Array<{ sessionId: string; snippet: string }>;
+        items?: SearchItem[];
         hasMore?: boolean;
       };
       const localItems = Array.isArray(local?.items) ? local.items : [];
@@ -4583,7 +4606,7 @@ export class RemoteSessions {
     const local =
       remoteHostFilter === undefined
         ? ((await next()) as {
-            items?: Array<{ sessionId: string; snippet: string }>;
+            items?: SearchItem[];
             hasMore?: boolean;
           })
         : undefined;
@@ -4626,9 +4649,17 @@ export class RemoteSessions {
         hasMore: localHasMore,
       };
     }
+    const minRemoteQuota = Math.min(remoteMatches.length, Math.floor(limit / 2));
+    const maxLocalQuota = limit - minRemoteQuota;
+    const localMessageCount = localItems.filter((item) => item.matchKind === "message").length;
     const localQuota = Math.min(
       localItems.length,
-      Math.max(Math.floor(limit / 2), limit - remoteMatches.length),
+      maxLocalQuota,
+      Math.max(
+        Math.min(localMessageCount, maxLocalQuota),
+        Math.floor(limit / 2),
+        limit - remoteMatches.length,
+      ),
     );
     const remoteQuota = Math.min(remoteMatches.length, limit - localQuota);
     return {
@@ -4828,7 +4859,11 @@ export class RemoteSessions {
       });
       return { accepted: true };
     }
-    if (method === "workspace/pinSession" || method === "workspace/unpinSession") {
+    if (
+      method === "workspace/pinSession" ||
+      method === "workspace/unpinSession" ||
+      method === "workspace/reorderPinnedSession"
+    ) {
       const identity = remoteSessionIdentity(id);
       if (!identity) throw new RpcError("remote/identity-invalid", "Remote identity required");
       if (!identity.hostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX)) {
@@ -4838,6 +4873,13 @@ export class RemoteSessions {
         );
       }
       const pinned = method === "workspace/pinSession";
+      const move =
+        method === "workspace/reorderPinnedSession"
+          ? pinnedMove(request, (sessionId) => {
+              const target = remoteSessionIdentity(sessionId);
+              return target?.hostId === identity.hostId ? target.threadId : undefined;
+            })
+          : undefined;
       let source = this.requireOnlinePeerSource(identity.hostId);
       let entry = this.entries.get(id);
       if (!entry) {
@@ -4854,12 +4896,18 @@ export class RemoteSessions {
       this.pinRevision++;
       let updatedPins: string[];
       try {
-        updatedPins = await source.pinSession(identity.threadId, pinned);
+        updatedPins = move
+          ? await source.reorderPinnedSession(move)
+          : await source.pinSession(identity.threadId, pinned);
       } catch (error) {
+        // pinRevision discarded any concurrent catalog read. Reconcile this Peer without replaying.
+        if (move && !this.closed) this.queueHostRefresh(identity.hostId);
         if (isMethodUnavailableError(error)) {
           throw new RpcError(
             "remote/unsupported",
-            "This remote peer does not support pinning Threads.",
+            move
+              ? "This remote peer does not support pin reordering."
+              : "This remote peer does not support pinning Threads.",
           );
         }
         throw error;

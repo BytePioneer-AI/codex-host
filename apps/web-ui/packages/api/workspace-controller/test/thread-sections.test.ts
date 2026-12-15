@@ -4,6 +4,7 @@ import { RemoteMock, openStream } from "@deepseek-ai/dsh-remote-mock";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { RemoteError, type RemoteResult, type TypertCodec } from "@deepseek-ai/dsh-typert-protocol";
 import TYPERT_REMOTE from "../generated/remote.js";
+import { EAGER_CLIENT_REMOTE_CONTRIBUTIONS } from "../../remotes/src/client/descriptors.ts";
 import { apply as applyGateway } from "../../gateway/src/client/index.ts";
 import { installConnection } from "../../../client/connection/src/client/index.ts";
 import { apply as applyTypert } from "../../../typert/registry/src/client/index.ts";
@@ -35,6 +36,35 @@ function strictSchema(codec: TypertCodec) {
 }
 
 describe("workspace-controller thread section contracts", () => {
+  it("registers pin reordering in the browser and ignores a reply older than a pushed pin order", async () => {
+    const method = "reorderPinnedSession";
+    const wire = descriptor(method);
+    const browser = EAGER_CLIENT_REMOTE_CONTRIBUTIONS.flatMap((entry) => entry.descriptors).find(
+      (entry) => entry.id === wire.id,
+    );
+    expect(browser?.parameters.map((param) => param.name)).toEqual(["request"]);
+    const a = "a" as SessionId,
+      b = "b" as SessionId,
+      c = "c" as SessionId;
+    const request = {
+      sessionId: b,
+      targetSessionId: a,
+      position: "before" as const,
+      expectedSessionIds: [a, b],
+    };
+    expect(strictSchema(wire.parameters[0]!.codec).parse(request)).toEqual(request);
+    const reply = Promise.withResolvers<RemoteResult<{ pinnedSessionIds: readonly SessionId[] }>>();
+    const model = new ClientWorkspaceModel({
+      reorderPinnedSession: () => reply.promise,
+    } as unknown as WorkspaceRemote);
+    model.replacePinned([a, b]);
+    const pending = model.reorderPinnedSession(request);
+    model.replacePinned([c, b, a]);
+    reply.resolve({ ok: true, value: { pinnedSessionIds: [b, a] } });
+    await pending;
+    expect(model.getSnapshot().pinnedSessionIds).toEqual([c, b, a]);
+  });
+
   it("preserves explicit project ordering anchors and accepts legacy section moves", () => {
     const schema = strictSchema(descriptor("moveWorkspaceToSection").parameters[0]!.codec);
     const move = { workspaceId: "project-a", sectionId: "release" };

@@ -18,7 +18,12 @@ export function createRendererUsageStatisticsSource(options: {
   disposed(): boolean;
 }): { request: RendererUsageStatisticsRequest; hosts: RendererUsageStatisticsHostsProvider } {
   return {
-    async request(method, params, hostId) {
+    async request(method, params, hostId, signal) {
+      if (signal?.aborted) {
+        const aborted = new Error("Request aborted");
+        aborted.name = "AbortError";
+        throw aborted;
+      }
       const route = options.routing()?.forHost(hostId);
       if (options.disposed() || !route) {
         throw new Error(`Host connection is unavailable (${hostId})`);

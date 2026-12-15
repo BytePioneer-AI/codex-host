@@ -6,7 +6,7 @@ CodexHost is an independent, unofficial open-source project. It is not affiliate
 
 ## Local data and Harness integrations
 
-CodexHost stores its own application data locally on the machine running the Host. It does not provide a CodexHost-hosted cloud conversation storage service. Native session history is generally maintained in each Harness's own storage; some CodexHost Adapters also keep local history for integration compatibility.
+CodexHost stores its own application data locally on the machine running the Host. It does not provide a CodexHost-hosted cloud conversation storage service. Native session history is generally maintained in each Harness's own storage; some CodexHost Adapters also keep local history for integration compatibility. For standalone Web Global Search, `web-server` maintains a derived incremental SQLite FTS5 index (`cache/search-index-v1.sqlite` inside the Web data directory, `0600` permissions on POSIX) storing only normalized plain text from opened non-ephemeral, non-hidden main conversations; reasoning, tool outputs, images, and hidden group member threads are excluded, and records are deleted when sessions are removed or reset.
 
 CodexHost connects the Desktop interface to your selected Harness, forwarding prompts, generated output, tool status, approvals, and diffs as needed to run and display tasks. Model requests and tool access follow that Harness's configuration and permissions, using your selected services, such as OpenAI, Anthropic, xAI, or other Providers. These services manage their own data under their respective policies; CodexHost does not operate their storage or set their retention rules.
 

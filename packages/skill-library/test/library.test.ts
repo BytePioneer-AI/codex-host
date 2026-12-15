@@ -86,6 +86,17 @@ describe("Skill Library", () => {
 
   it("warns for missing/invalid names, malformed YAML and oversized frontmatter", async () => {
     const root = join(home, ".agents/skills");
+    const aliasBomb = [
+      "a: &a [1, 1]",
+      "b: &b [*a, *a]",
+      "c: &c [*b, *b]",
+      "d: &d [*c, *c]",
+      "e: &e [*d, *d]",
+      "f: &f [*e, *e]",
+      "g: &g [*f, *f]",
+      "h: &h [*g, *g]",
+      "name: bomb",
+    ].join("\n");
     for (const [directory, frontmatter] of Object.entries({
       missing: "description: missing",
       space: "name: bad name",
@@ -96,10 +107,16 @@ describe("Skill Library", () => {
       await fs.mkdir(join(root, directory), { recursive: true });
       await fs.writeFile(join(root, directory, "SKILL.md"), `---\n${frontmatter}\n---\n`);
     }
-    await skill(join(root, "valid"));
-    const result = await library().list();
+    const validPath = await skill(join(root, "valid"));
+    const value = library();
+    const result = await value.list();
     expect(result.skills).toHaveLength(1);
     expect(result.warnings).toHaveLength(5);
+
+    await fs.writeFile(validPath, `---\n${aliasBomb}\n---\n`);
+    const updated = await refresh(value);
+    expect(updated.skills).toHaveLength(0);
+    expect(updated.warnings).toContain(`${validPath}: Invalid YAML frontmatter`);
   });
 
   it("re-lists existing empty subdirectories and probes their newly created SKILL.md", async () => {

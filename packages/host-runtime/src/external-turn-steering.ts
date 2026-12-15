@@ -36,7 +36,7 @@ interface SteeringThread {
   admittingTurnId?: HostTurnId | null;
   persistenceError: Error | null;
   session: {
-    readonly capabilities: Pick<HarnessSessionCapabilities, "steer">;
+    readonly capabilities: Pick<HarnessSessionCapabilities, "steer" | "confirmedSteer">;
     readonly commands?: HarnessSession["commands"];
     readCapabilities?: HarnessSession["readCapabilities"];
     execute(command: TurnCancelCommand): Promise<HarnessResult<TurnCancelAccepted>>;
@@ -75,6 +75,21 @@ export function externalSteeringDelivery(
       .then((capabilities) => (capabilities.steer === true ? "activeTurn" : "newTurn"));
   }
   return thread.session.capabilities.steer === true ? "activeTurn" : "newTurn";
+}
+
+/** Group delivery must not consume a wake on a submission-only receipt. */
+export async function canConfirmGroupSteer(
+  thread: SteeringThread,
+  hasImages: boolean,
+): Promise<boolean> {
+  const capabilities = thread.session.readCapabilities
+    ? await thread.session.readCapabilities()
+    : thread.session.capabilities;
+  return (
+    capabilities.steer === true &&
+    (capabilities.confirmedSteer === "textAndImages" ||
+      (!hasImages && capabilities.confirmedSteer === "text"))
+  );
 }
 
 export class ExternalSteerError extends Error {
@@ -146,6 +161,14 @@ function parseInput(params: JsonObject): SteeringInput {
   };
 }
 
+export interface NativeSteerInput {
+  turnId: HostTurnId;
+  text: string;
+  clientUserMessageId?: string;
+  /** Room context is already packed. Do not rewrite it as a direct delegation request. */
+  group?: { imagePaths?: readonly string[] };
+}
+
 /**
  * Hands steered input to the Harness's native insertion primitive. Once the Harness takes it,
  * the Host shows it in that Turn: the Harness receives rewritten Delegation mentions, Desktop
@@ -154,7 +177,7 @@ function parseInput(params: JsonObject): SteeringInput {
  */
 export async function insertNativeSteer(
   thread: NativeSteeringThread,
-  input: { turnId: HostTurnId; text: string; clientUserMessageId?: string },
+  input: NativeSteerInput,
   host: {
     rewriteMentions?: (text: string) => Promise<string>;
     beforeExecute?(): void;
@@ -166,7 +189,7 @@ export async function insertNativeSteer(
     diagnose(error: unknown): void;
   },
 ): Promise<void> {
-  const restored = restoreHarnessCommandMentions(input.text);
+  const restored = input.group ? input.text : restoreHarnessCommandMentions(input.text);
   const steered: HostTextInput[] = [
     {
       type: "text",
@@ -186,6 +209,7 @@ export async function insertNativeSteer(
         type: "turn.steer",
         turnId: input.turnId,
         input: steered,
+        ...(input.group?.imagePaths?.length ? { imagePaths: input.group.imagePaths } : {}),
       });
     } catch (error) {
       throw new ExternalSteerOutcomeUnknownError(error);

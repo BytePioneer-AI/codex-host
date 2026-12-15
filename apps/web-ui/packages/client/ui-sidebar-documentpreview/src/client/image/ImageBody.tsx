@@ -164,6 +164,7 @@ function LoadedImage({
   const [width, setWidth] = useState<number>();
   return (
     <ZoomViewport
+      touchZoom
       preference={preference}
       intrinsicWidth={width}
       horizontalInset={24}

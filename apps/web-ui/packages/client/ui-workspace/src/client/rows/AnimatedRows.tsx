@@ -185,13 +185,14 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     }
 
     this.cancelMovements();
-    const list = this.list.current as HTMLDivElement;
-    const overlay = this.overlay.current as HTMLDivElement;
+    const list = this.list.current;
+    const overlay = this.overlay.current;
+    if (list === null) return;
     this.restoreScroll(snapshot, list);
     // Without motion (first interaction pending or reduced motion) the scroll
     // compensation above is the whole job: the rows settle where the commit
     // and the restored offset put them.
-    if (!snapshot.animate) return;
+    if (!snapshot.animate || overlay === null) return;
     const viewport = list.getBoundingClientRect();
     const origin = overlay.getBoundingClientRect();
     const positions = this.readPositions();
@@ -249,21 +250,25 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
         height: `${String(row.rect.height)}px`,
       });
       overlay.append(element);
-      const animation = element.animate(
-        [
-          { opacity: row.opacity, transform: "translate3d(0, 0, 0)" },
-          { opacity: 0, transform: "translate3d(0, -4px, 0)" },
-        ],
-        {
-          duration: ROW_EXIT_MS,
-          easing: EXIT_EASING,
-          fill: "forwards",
-        },
-      );
-      this.exits.set(key, { element, animation });
-      animation.onfinish = () => {
-        this.removeExit(key);
-      };
+      try {
+        const animation = element.animate(
+          [
+            { opacity: row.opacity, transform: "translate3d(0, 0, 0)" },
+            { opacity: 0, transform: "translate3d(0, -4px, 0)" },
+          ],
+          {
+            duration: ROW_EXIT_MS,
+            easing: EXIT_EASING,
+            fill: "forwards",
+          },
+        );
+        this.exits.set(key, { element, animation });
+        animation.onfinish = () => {
+          this.removeExit(key);
+        };
+      } catch {
+        element.remove();
+      }
     }
   }
 
@@ -315,27 +320,38 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
   }
 
   private readPositions(): Map<string, RowPosition> {
-    const list = this.list.current as HTMLDivElement;
+    const list = this.list.current;
+    if (list === null) return new Map();
     const rows = list.querySelectorAll<HTMLElement>("[data-row-key]");
     return new Map(
-      Array.from(rows, (element) => [
-        element.dataset.rowKey as string,
-        {
-          element,
-          rect: element.getBoundingClientRect(),
-          opacity: this.movements.has(element) ? Number(getComputedStyle(element).opacity) : 1,
-        },
-      ]),
+      Array.from(rows, (element) => {
+        const parsedOpacity = this.movements.has(element)
+          ? Number(getComputedStyle(element).opacity)
+          : 1;
+        return [
+          element.dataset.rowKey as string,
+          {
+            element,
+            rect: element.getBoundingClientRect(),
+            opacity: Number.isFinite(parsedOpacity) ? parsedOpacity : 1,
+          },
+        ];
+      }),
     );
   }
 
   private move(element: HTMLElement, keyframes: Keyframe[], duration: number, delay = 0): void {
-    const animation = element.animate(keyframes, {
-      duration,
-      delay,
-      easing: SPRING_EASING,
-      fill: delay > 0 ? "backwards" : "none",
-    });
+    let animation: Animation;
+    try {
+      animation = element.animate(keyframes, {
+        duration,
+        delay,
+        easing: SPRING_EASING,
+        fill: delay > 0 ? "backwards" : "none",
+      });
+    } catch {
+      return;
+    }
     this.movements.set(element, animation);
     animation.onfinish = () => {
       this.movements.delete(element);

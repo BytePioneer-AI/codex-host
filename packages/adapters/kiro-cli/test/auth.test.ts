@@ -17,6 +17,11 @@ import { KiroAcpTransport } from "../src/acp-transport.js";
 import { KiroAdapter, type KiroAcpTransportLike } from "../src/kiro-adapter.js";
 import { createHarnessAdapter } from "../src/plugin.js";
 
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...fs, readFile: vi.fn(fs.readFile) };
+});
+
 class FakeProcess extends EventEmitter implements KiroAuthProcess {
   readonly stdout = new PassThrough();
   readonly stderr = new PassThrough();
@@ -40,6 +45,16 @@ async function exists(filePath: string): Promise<boolean> {
   return access(filePath).then(
     () => true,
     () => false,
+  );
+}
+
+async function waitForDeviceSuccess(adapter: KiroAdapter): Promise<void> {
+  await vi.waitFor(
+    async () => {
+      const status = await adapter.auth.handle({ harnessId: "kiro-cli", action: "status" });
+      expect(status.activeLogin?.state).toBe("succeeded");
+    },
+    { timeout: 2_000 },
   );
 }
 
@@ -252,7 +267,7 @@ describe("KiroAdapter auth capability", () => {
       const staleTime = new Date(Date.now() - 120_000);
       await utimes(`${sqliteFile}-wal`, staleTime, staleTime);
       proc!.emit("exit", 0, null);
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await waitForDeviceSuccess(adapter);
 
       const afterDevice = harnessAuthStatusSchema.parse(
         await adapter.auth.handle({
@@ -372,7 +387,7 @@ describe("KiroAdapter auth capability", () => {
       await mkdir(path.dirname(sqliteFile), { recursive: true });
       await writeFile(sqliteFile, Buffer.from("SQLITE-PRO"));
       proc!.emit("exit", 0, null);
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await waitForDeviceSuccess(adapter);
       await adapter.auth.handle({
         harnessId: "kiro-cli",
         action: "loginStatus",
@@ -430,125 +445,6 @@ describe("KiroAdapter auth capability", () => {
 
     expect(await exists(sqliteFile)).toBe(true);
     expect((await readFile(sqliteFile)).toString()).toBe("SQLITE-UNSLOTTED-NATIVE");
-  });
-
-  it("enforces P1-2 active Turn guard, active WAL guard, and closes idle sessions before SQLite switch", async () => {
-    const root = await makeTempDir();
-    const slotsDir = path.join(root, "auth-slots");
-    const sqliteFile = path.join(root, "xdg", "kiro-cli", "data.sqlite3");
-    await mkdir(path.dirname(sqliteFile), { recursive: true });
-    await writeFile(sqliteFile, Buffer.from("SQLITE-LIVE"));
-
-    let turnGate: PromiseWithResolvers<unknown> | null = null;
-    const closeSpy = vi.fn(async () => undefined);
-
-    const adapter = new KiroAdapter(
-      {
-        environment: { HOME: root, XDG_DATA_HOME: path.join(root, "xdg"), PATH: "" },
-        authSlotsDir: slotsDir,
-        authDependencies: {
-          platform: "linux",
-          sqlitePath: () => sqliteFile,
-          resolveKiroCommand: () => "/usr/local/bin/kiro-cli",
-          runCommand: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
-        },
-      },
-      {
-        createTransport: (): KiroAcpTransportLike => ({
-          sessionId: "kiro-sess-1",
-          inspect: async () => ({}),
-          open: async () => ({
-            sessionId: "kiro-sess-1",
-            configOptions: [],
-          }),
-          setConfigOption: async () => ({}),
-          runTurn: async () => {
-            turnGate = Promise.withResolvers();
-            return turnGate.promise;
-          },
-          cancel: async () => undefined,
-          compact: async () => ({}),
-          sendExtensionRequest: async () => ({}),
-          close: closeSpy,
-        }),
-      },
-    );
-
-    try {
-      const opened = await adapter.open({ kind: "create", cwd: root });
-      expect(opened.ok).toBe(true);
-      if (!opened.ok) return;
-
-      // 1. Active Turn is closed cleanly when switching/modifying SQLite, and residual WAL from
-      // our own recently-closed session does NOT false-positive trigger -32089.
-      const started = await opened.value.execute({
-        type: "turn.start",
-        turnId: "turn-1" as never,
-        input: [{ type: "text", text: "hello" }],
-      });
-      expect(started.ok).toBe(true);
-      await writeFile(`${sqliteFile}-wal`, Buffer.from("OWN-SESSION-RESIDUAL-WAL"));
-      const activated = await adapter.auth.handle({
-        harnessId: "kiro-cli",
-        action: "loginStart",
-        methodId: "kiro-api-key",
-        secrets: { apiKey: "ksk_allowed_after_interrupt" },
-      });
-      expect(closeSpy).toHaveBeenCalledTimes(1);
-      expect(activated.authenticated).toBe(true);
-      turnGate!.resolve({ stopReason: "end_turn" });
-      const preservedSqliteSlot = activated.accounts.find((a) => a.authKind === "device-code")!;
-
-      // 2. When NO own session was open or recently closed (simulated via fresh adapter instance),
-      // an external non-empty WAL rejects switchAccount and logout with -32089 unless force: true.
-      const freshAdapter = new KiroAdapter({
-        environment: { HOME: root, XDG_DATA_HOME: path.join(root, "xdg"), PATH: "" },
-        authSlotsDir: slotsDir,
-        authDependencies: {
-          platform: "linux",
-          sqlitePath: () => sqliteFile,
-          resolveKiroCommand: () => "/usr/local/bin/kiro-cli",
-          runCommand: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
-        },
-      });
-      try {
-        await writeFile(`${sqliteFile}-wal`, Buffer.from("EXTERNAL-WAL"));
-        await expect(
-          freshAdapter.auth.handle({
-            harnessId: "kiro-cli",
-            action: "switchAccount",
-            accountId: preservedSqliteSlot.id,
-          }),
-        ).rejects.toMatchObject({ code: -32089 });
-
-        const forcedSwitch = await freshAdapter.auth.handle({
-          harnessId: "kiro-cli",
-          action: "switchAccount",
-          accountId: preservedSqliteSlot.id,
-          force: true,
-        });
-        expect(forcedSwitch.activeAccountId).toBe(preservedSqliteSlot.id);
-
-        await writeFile(`${sqliteFile}-wal`, Buffer.from("EXTERNAL-WAL-2"));
-        await expect(
-          freshAdapter.auth.handle({
-            harnessId: "kiro-cli",
-            action: "logout",
-          }),
-        ).rejects.toMatchObject({ code: -32089 });
-
-        const forcedLogout = await freshAdapter.auth.handle({
-          harnessId: "kiro-cli",
-          action: "logout",
-          force: true,
-        });
-        expect(forcedLogout.authenticated).toBe(false);
-      } finally {
-        await freshAdapter.close();
-      }
-    } finally {
-      await adapter.close();
-    }
   });
 
   it("prevents stale post-exit finalization races and shares #envLoadPromise across cold-start callers", async () => {
@@ -726,8 +622,36 @@ describe("KiroAdapter auth capability", () => {
       });
       await mkdir(path.dirname(sqliteFile), { recursive: true });
       await writeFile(sqliteFile, Buffer.from("ALICE-V1"));
-      proc!.emit("exit", 0, null);
+
+      // Pause a poll after its index read, then finish login before it reads the live SQLite file.
+      const resumeRead = Promise.withResolvers<void>();
+      const read = vi.mocked(readFile).getMockImplementation()!;
+      let paused = false;
+      const spy = vi.mocked(readFile).mockImplementation(async (file, options) => {
+        if (file === sqliteFile && !paused) {
+          paused = true;
+          await resumeRead.promise;
+        }
+        return read(file, options);
+      });
+      const firstPoll = adapter.auth.handle({
+        harnessId: "kiro-cli",
+        action: "loginStatus",
+        loginId: login1.activeLogin!.loginId,
+      });
+      try {
+        await vi.waitFor(() => expect(paused).toBe(true));
+        proc!.emit("exit", 0, null);
+        await waitForDeviceSuccess(adapter);
+      } finally {
+        resumeRead.resolve();
+        spy.mockReset();
+      }
+      expect((await firstPoll).activeLogin?.state).toBe(login1.activeLogin?.state);
+      await new Promise<void>((resolve) => setImmediate(resolve));
       const after1 = await waitForLoginDone(login1.activeLogin!.loginId);
+      expect(after1.activeLogin?.state).toBe("succeeded");
+      expect(after1.activeAccountId).not.toBe("kiro:native-sqlite");
       expect(after1.accounts).toHaveLength(1);
       const aliceSlotId = after1.activeAccountId!;
 

@@ -188,7 +188,7 @@ describe("platform packagers", () => {
     expect(installer).not.toMatch(/taskkill|powershell|\[Run\]/i);
   });
 
-  it("runs service shutdown and autostart removal only during uninstall, before deleting files", async () => {
+  it("stops services and removes autostart and the optional taskbar shortcut only on uninstall", async () => {
     const installer = await readFile(
       path.join(root, "scripts/release/windows/Installer.iss"),
       "utf8",
@@ -197,6 +197,7 @@ describe("platform packagers", () => {
     expect(uninstall.trim().split(/\r?\n/u)).toEqual([
       'Filename: "{app}\\bin\\codexhost.exe"; Parameters: "stop"; Flags: runhidden; RunOnceId: "StopCodexhostServices"',
       'Filename: "{app}\\bin\\codexhost.exe"; Parameters: "autostart off"; Flags: runhidden; RunOnceId: "DisableCodexhostAutostart"',
+      'Filename: "{app}\\bin\\codexhost.exe"; Parameters: "shortcut remove --windows-taskbar"; Flags: runhidden; RunOnceId: "RemoveCodexhostTaskbarShortcut"',
     ]);
     expect(installer.split("[Code]")[1]).not.toMatch(/autostart|unins|Serve/u);
     expect(installer).not.toMatch(/\[Registry\]|RegDelete|taskkill|powershell/iu);

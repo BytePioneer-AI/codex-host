@@ -1,5 +1,6 @@
 import type { MouseEventHandler } from "react";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
+import { formatAccountCreditBalance } from "@codexhost/shared-contracts/constants";
 import {
   formatCompactBalance,
   formatCompactPercent,
@@ -69,12 +70,13 @@ export function QuotaOrbButton({
   onClick,
 }: QuotaOrbButtonProps) {
   const pair = selectOrbWindowPair(account);
-  const { tightest, balance } = account;
+  const { tightest, balance, creditBalance } = account;
+  const locale = t("usage.dateLocale");
   const value = tightest
     ? formatCompactPercent(tightest.remainingPercent)
     : balance
-      ? formatCompactBalance(balance, t("usage.dateLocale"))
-      : "";
+      ? formatCompactBalance(balance, locale)
+      : (formatAccountCreditBalance(creditBalance, locale) ?? "");
   const pairLabels = pair ? formatOrbPairLabels(account, pair) : undefined;
   const readings =
     pair && pairLabels

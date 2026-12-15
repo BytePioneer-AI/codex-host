@@ -1,4 +1,4 @@
-/** Direct-member rows nested under each Group Chat in Codex Desktop's native sidebar. */
+/** Direct-member rows nested under each Group Chat in the sidebar. */
 import type { GroupRoom } from "@codexhost/shared-contracts";
 import type {
   SessionListState,
@@ -9,12 +9,12 @@ import {
   delegatedParentIdOf,
   type GroupDelegatedThreadItem,
   type GroupDelegatedThreadStatus,
-} from "../groups/subsessions.ts";
+} from "./subsessions.ts";
 import {
   isGroupMemberVisibleInSidebar,
   memberRemoteHostIdOf,
   visibleRoomMembers,
-} from "../groups/derive.ts";
+} from "./derive.ts";
 
 function isRemoteSession(summary: SessionSummary): boolean {
   const values = summary.projectionValues;

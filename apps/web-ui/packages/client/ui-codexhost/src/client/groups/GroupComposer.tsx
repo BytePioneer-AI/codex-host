@@ -106,6 +106,7 @@ export interface GroupComposerProps {
   readonly replyTarget?: GroupMessage | null | undefined;
   readonly replyFocusRequest?: GroupComposerReplyFocusRequest | null | undefined;
   readonly runningCount?: number | undefined;
+  readonly runningMemberIds?: ReadonlySet<string> | undefined;
   readonly stoppingAll?: boolean | undefined;
   readonly queueDock?: ReactNode | undefined;
   readonly willQueueForContent?: ((content: string) => boolean) | undefined;
@@ -306,6 +307,7 @@ export const GroupComposer = memo(function GroupComposer({
   replyTarget = null,
   replyFocusRequest = null,
   runningCount = 0,
+  runningMemberIds,
   stoppingAll = false,
   queueDock,
   willQueueForContent,
@@ -567,9 +569,12 @@ export const GroupComposer = memo(function GroupComposer({
     syncTextareaHeight(el, text, !imeGuard.isActiveComposition());
   }, [text, imeGuard]);
 
+  const isSteerMention = mentionMatch !== null && mentionMatch.query.startsWith("!");
+
   const mentionCandidates = useMemo(() => {
     if (!mentionMatch) return [];
-    const q = mentionMatch.query;
+    const steer = mentionMatch.query.startsWith("!");
+    const q = steer ? mentionMatch.query.slice(1) : mentionMatch.query;
     const items: Array<
       | { readonly kind: "all"; readonly label: string; readonly target: string }
       | {
@@ -580,6 +585,7 @@ export const GroupComposer = memo(function GroupComposer({
         }
     > = [];
     if (
+      !steer &&
       activeMembers.length > 0 &&
       (q === "" ||
         "all".startsWith(q) ||
@@ -598,7 +604,7 @@ export const GroupComposer = memo(function GroupComposer({
         items.push({
           kind: "member",
           member,
-          label: member.displayName,
+          label: (steer ? "!" : "") + member.displayName,
           target: member.memberId,
         });
       }
@@ -1142,93 +1148,115 @@ export const GroupComposer = memo(function GroupComposer({
       <div className={css.composerInner}>
         {/* @ Name Autocomplete Floating Glass Popover */}
         {mentionMatch !== null && (
-          <div ref={mentionPopoverRef} className={css.mentionPopover} role="listbox">
-            {mentionCandidates.length === 0 ? (
-              <div
-                style={{
-                  padding: "8px 10px",
-                  fontSize: 12,
-                  color: "var(--dsw-alias-label-tertiary)",
-                }}
-              >
-                {t("composer.mentionEmpty")}
-              </div>
-            ) : (
-              mentionCandidates.map((item, idx) => (
-                <div
-                  key={item.kind === "all" ? "__all__" : item.member.memberId}
-                  className={
-                    item.kind === "all" && mentionCandidates.length > 1
-                      ? css.mentionAllGroup
-                      : undefined
-                  }
-                >
-                  <button
-                    type="button"
-                    role="option"
-                    aria-selected={idx === activeMentionIndex}
-                    style={
-                      item.kind === "member"
-                        ? ({
-                            ["--member-accent" as string]: resolveMemberAccent(item.member),
-                          } as CSSProperties)
-                        : undefined
-                    }
-                    className={clsx(
-                      css.mentionOption,
-                      item.kind === "all" && css.mentionOptionAll,
-                      idx === activeMentionIndex && css.mentionOptionActive,
-                    )}
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      applyMentionChoice(item.label, item.target);
-                    }}
-                  >
-                    {item.kind === "member" ? (
-                      <>
-                        <MemberAvatar member={item.member} size={18} />
-                        <span className={css.mentionName}>{item.member.displayName}</span>
-                        {(() => {
-                          if (room.remote !== undefined) return null;
-                          const host = resolveMemberHost(
-                            item.member,
-                            room,
-                            workspacesSnapshot,
-                            peersByHostId,
-                          );
-                          if (!host.isRemote || host.hostId === undefined) return null;
-                          return (
-                            <span
-                              className={clsx(
-                                css.remoteHostPill,
-                                css.memberHostTag,
-                                !host.online && css.remoteHostPillOffline,
-                              )}
-                              data-color={resolveRemotePeerColor(host.hostId, host.color)}
-                            >
-                              <span className={css.remoteHostPillDot} aria-hidden="true" />
-                              <span className={css.remoteHostPillName}>{host.displayName}</span>
-                            </span>
-                          );
-                        })()}
-                        {effectiveLeaderMemberId === item.member.memberId && (
-                          <span className={css.leaderBadge}>{t("member.leaderBadge")}</span>
+          <div ref={mentionPopoverRef} className={css.mentionPopover}>
+            <div className={css.mentionList} role="listbox">
+              {mentionCandidates.length === 0 ? (
+                <div className={css.mentionEmpty}>{t("composer.mentionEmpty")}</div>
+              ) : (
+                mentionCandidates.map((item, idx) => {
+                  const isMemberRunning =
+                    item.kind === "member" &&
+                    (runningMemberIds?.has(item.member.memberId) === true ||
+                      room.steerTargets?.some(
+                        (target) => target.memberId === item.member.memberId,
+                      ) === true);
+                  return (
+                    <div
+                      key={item.kind === "all" ? "__all__" : item.member.memberId}
+                      className={
+                        item.kind === "all" && mentionCandidates.length > 1
+                          ? css.mentionAllGroup
+                          : undefined
+                      }
+                    >
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={idx === activeMentionIndex}
+                        style={
+                          item.kind === "member"
+                            ? ({
+                                ["--member-accent" as string]: resolveMemberAccent(item.member),
+                              } as CSSProperties)
+                            : undefined
+                        }
+                        className={clsx(
+                          css.mentionOption,
+                          item.kind === "all" && css.mentionOptionAll,
+                          idx === activeMentionIndex && css.mentionOptionActive,
                         )}
-                      </>
-                    ) : (
-                      <>
-                        <span className={css.mentionAllBadge} aria-hidden="true">
-                          <AtSignIcon size={11} />
-                        </span>
-                        <span className={css.mentionName}>{allLabel}</span>
-                        <span className={css.mentionAllCount}>
-                          {t("row.members", { count: String(activeMembers.length) })}
-                        </span>
-                      </>
-                    )}
-                  </button>
-                </div>
-              ))
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          applyMentionChoice(item.label, item.target);
+                        }}
+                      >
+                        {item.kind === "member" ? (
+                          <>
+                            <MemberAvatar member={item.member} size={18} />
+                            <span className={css.mentionName}>{item.member.displayName}</span>
+                            {(() => {
+                              if (room.remote !== undefined) return null;
+                              const host = resolveMemberHost(
+                                item.member,
+                                room,
+                                workspacesSnapshot,
+                                peersByHostId,
+                              );
+                              if (!host.isRemote || host.hostId === undefined) return null;
+                              return (
+                                <span
+                                  className={clsx(
+                                    css.remoteHostPill,
+                                    css.memberHostTag,
+                                    !host.online && css.remoteHostPillOffline,
+                                  )}
+                                  data-color={resolveRemotePeerColor(host.hostId, host.color)}
+                                >
+                                  <span className={css.remoteHostPillDot} aria-hidden="true" />
+                                  <span className={css.remoteHostPillName}>{host.displayName}</span>
+                                </span>
+                              );
+                            })()}
+                            {effectiveLeaderMemberId === item.member.memberId && (
+                              <span className={css.leaderBadge}>{t("member.leaderBadge")}</span>
+                            )}
+                            {isSteerMention && (
+                              <span
+                                className={clsx(
+                                  css.mentionModeTag,
+                                  isMemberRunning ? css.mentionModeSteer : css.mentionModeQueue,
+                                )}
+                                data-group-mention-mode={isMemberRunning ? "steer" : "queue"}
+                              >
+                                {t(
+                                  isMemberRunning
+                                    ? "composer.mentionModeSteer"
+                                    : "composer.mentionModeQueue",
+                                )}
+                              </span>
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            <span className={css.mentionAllBadge} aria-hidden="true">
+                              <AtSignIcon size={11} />
+                            </span>
+                            <span className={css.mentionName}>{allLabel}</span>
+                            <span className={css.mentionAllCount}>
+                              {t("row.members", { count: String(activeMembers.length) })}
+                            </span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+            {!isSteerMention && mentionCandidates.length > 0 && (
+              <div className={css.mentionFooterHint} data-group-mention-steer-hint="">
+                {t("composer.mentionSteerHint")}
+              </div>
             )}
           </div>
         )}

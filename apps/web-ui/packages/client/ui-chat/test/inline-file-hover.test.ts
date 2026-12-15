@@ -56,6 +56,22 @@ describe("inline file hover target parsing and preview window math", () => {
     });
   });
 
+  it("extracts relative file path and line range from inline-code mention buttons", () => {
+    const dom = new JSDOM(
+      `<!doctype html><code><button type="button" title="src/client/app.ts:42-50"><span>src/client/app.ts:42-50</span></button></code>`,
+    );
+    const button = dom.window.document.querySelector("code button")!;
+    const inner = button.firstElementChild!;
+    expect(extractHoverTargetFromElement(inner)).toEqual({
+      anchor: button,
+      target: {
+        path: "src/client/app.ts",
+        startLine: 42,
+        endLine: 50,
+      },
+    });
+  });
+
   it("maps error codes to localized keys without leaking raw server strings", () => {
     expect(hoverPreviewErrorKey("workspace-file/not-found")).toBe("fileHover.notFound");
     expect(hoverPreviewErrorKey("workspace-file/outside-workspace")).toBe(

@@ -13,7 +13,7 @@ import {
 } from "@codexhost/shared-contracts";
 
 import {
-  getSharedAgentGroupPreferenceStore,
+  getAgentGroupPreferenceStore,
   type AgentGroupEntry,
   type AgentGroupPreferenceStore,
   type AgentGroupSection,
@@ -785,7 +785,7 @@ function createGroupResetButton(
 export function createConnectionsSettingsPage(
   messages: RendererSettingsMessages,
   getDiagnostics: () => RendererConnectionDiagnostics | null,
-  groupPreference: AgentGroupPreferenceStore = getSharedAgentGroupPreferenceStore(),
+  groupPreferenceFor: (hostId: string) => AgentGroupPreferenceStore = getAgentGroupPreferenceStore,
   getRemoteConnections: () => RemoteConnectionsControl | null = () => null,
 ): RendererSettingsPageDefinition {
   return Object.freeze({
@@ -977,12 +977,14 @@ export function createConnectionsSettingsPage(
       moreZone.className = "settings-connection-group-more";
       moreZone.id = morePanelId;
       moreZone.setAttribute("role", "presentation");
-      // The shared order is written to the local connection even when viewing a remote Host.
+      // Each Host tab reads and writes the order of its own Host, not the Composer's Host.
+      const groupPreference = (): AgentGroupPreferenceStore =>
+        groupPreferenceFor(selectedHostId ?? "local");
+      let groupHostId: string | null = null;
+      let unsubscribeGroup = (): void => {};
       let groupDisabled = false;
-      const resetButton = createGroupResetButton(
-        document,
-        messages,
-        groupPreference.resetToDefault,
+      const resetButton = createGroupResetButton(document, messages, () =>
+        groupPreference().resetToDefault(),
       );
 
       let draggingAgent: RendererAgent | null = null;
@@ -1032,7 +1034,7 @@ export function createConnectionsSettingsPage(
           const movedRow = currentHostRows.get(movedAgent)?.element;
           if (movedRow) movedRow.dataset.connectionDragging = "false";
           clearDropIndicators();
-          groupPreference.moveAgent(movedAgent, "more", null, currentCatalog);
+          groupPreference().moveAgent(movedAgent, "more", null, currentCatalog);
         });
       };
 
@@ -1220,17 +1222,22 @@ export function createConnectionsSettingsPage(
           snapshot.hosts[0];
         if (!selectedHost) return;
         selectedHostId = selectedHost.hostId;
-        const syncStatus = groupPreference.syncStatus();
-        const localUnsupported = snapshot.hosts.some(
-          ({ hostId, directoryUnsupported }) => hostId === "local" && directoryUnsupported,
-        );
-        groupDisabled = localUnsupported || syncStatus === "loading" || syncStatus === "saving";
+        // Follow the selected Host's order, also when another picker or Settings page changes it.
+        if (groupHostId !== selectedHostId) {
+          groupHostId = selectedHostId;
+          unsubscribeGroup();
+          unsubscribeGroup = groupPreference().subscribe(scheduleRender);
+          draggingAgent = null;
+        }
+        const syncStatus = groupPreference().syncStatus();
+        const groupUnsupported = selectedHost.directoryUnsupported === true;
+        groupDisabled = groupUnsupported || syncStatus === "loading" || syncStatus === "saving";
         if (groupDisabled && draggingAgent) {
           draggingAgent = null;
           clearDropIndicators();
         }
-        syncMessage.hidden = !localUnsupported && syncStatus === "ready";
-        syncMessage.textContent = localUnsupported
+        syncMessage.hidden = !groupUnsupported && syncStatus === "ready";
+        syncMessage.textContent = groupUnsupported
           ? selectedHost.hostId === "local"
             ? messages.connectionLocalHarnessUnsupported
             : messages.connectionGroupUnavailable
@@ -1400,7 +1407,7 @@ export function createConnectionsSettingsPage(
           if (isNotInstalled) notInstalledAgents.add(agent);
         }
 
-        const preferenceOrder = groupPreference
+        const preferenceOrder = groupPreference()
           .list(notInstalledAgents, currentCatalog)
           .filter((entry) => agentByKey.has(entry.agent));
         currentMainEntries = preferenceOrder.filter((entry) => entry.section === "main");
@@ -1553,7 +1560,7 @@ export function createConnectionsSettingsPage(
               : messages.connectionGroupMoveToMain,
           dragHandleTitle: messages.connectionGroupDragHandle,
           toggleSection() {
-            groupPreference.moveAgent(
+            groupPreference().moveAgent(
               agent,
               section === "main" ? "more" : "main",
               null,
@@ -1599,7 +1606,7 @@ export function createConnectionsSettingsPage(
             const movedRow = currentHostRows.get(movedAgent)?.element;
             if (movedRow) movedRow.dataset.connectionDragging = "false";
             clearDropIndicators();
-            groupPreference.moveAgent(movedAgent, section, beforeAgent, currentCatalog);
+            groupPreference().moveAgent(movedAgent, section, beforeAgent, currentCatalog);
           },
           onDragEnd() {
             draggingAgent = null;
@@ -1716,9 +1723,6 @@ export function createConnectionsSettingsPage(
           },
         );
       pendingFocusListeners.add(scheduleRender);
-      // Keep the Main / More grouping in sync with any other open picker or
-      // settings instance (e.g. the Agent picker's "Manage" shortcut).
-      const unsubscribeGroup = groupPreference.subscribe(scheduleRender);
       if (!diagnostics) {
         refresh.disabled = true;
         return () => {

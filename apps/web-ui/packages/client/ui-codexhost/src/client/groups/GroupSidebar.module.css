@@ -26,8 +26,8 @@
 
 .heading:focus-visible,
 .addButton:focus-visible,
-.headingRetryButton:focus-visible,
 .row:focus-visible,
+.expandTrigger:focus-visible,
 .menuTrigger:focus-visible {
   outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: -2px;
@@ -104,31 +104,6 @@
   color: var(--dsw-alias-label-primary);
 }
 
-.headingRetryButton {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  min-width: 24px;
-  height: 24px;
-  padding: 0 6px;
-  border: none;
-  border-radius: var(--dsw-radius-sm);
-  color: var(--dsw-alias-state-error-primary);
-  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);
-  font-size: 11.5px;
-  font-weight: 500;
-  line-height: 1;
-  cursor: pointer;
-  transition:
-    background 120ms ease,
-    color 120ms ease;
-}
-
-.headingRetryButton:hover {
-  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 16%, transparent);
-}
-
 .loadingHint {
   display: flex;
   align-items: center;
@@ -137,43 +112,6 @@
   padding: 0 8px;
   color: var(--dsw-alias-label-tertiary);
   font-size: 12.5px;
-}
-
-.remoteErrorBanner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin: 2px 4px 4px;
-  padding: 6px 8px;
-  border: 1px dashed color-mix(in srgb, var(--dsw-alias-state-error-primary) 35%, transparent);
-  border-radius: var(--dsw-radius-md);
-  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 6%, transparent);
-  color: var(--dsw-alias-label-secondary);
-  font-size: 12px;
-  line-height: 1.4;
-}
-
-.remoteErrorText {
-  min-width: 0;
-  flex: 1 1 auto;
-}
-
-.remoteErrorRetry {
-  flex: none;
-  padding: 2px 8px;
-  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 40%, transparent);
-  border-radius: var(--dsw-radius-sm);
-  background: transparent;
-  color: var(--dsw-alias-state-error-primary);
-  font-size: 11.5px;
-  font-weight: 500;
-  line-height: 1.4;
-  cursor: pointer;
-}
-
-.remoteErrorRetry:hover {
-  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, transparent);
 }
 
 .rows {
@@ -217,7 +155,7 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  min-height: 34px;
+  min-height: 32px;
   padding: 0 8px;
   border-radius: var(--dsw-radius-md);
   cursor: pointer;
@@ -292,48 +230,10 @@
   }
 }
 
-.expandButton {
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-  width: 16px;
-  height: 16px;
-  padding: 0;
-  border: none;
-  border-radius: var(--dsw-radius-sm);
-  color: inherit;
-  background: transparent;
-  cursor: pointer;
-  opacity: 0;
-  transition: opacity 120ms ease;
-}
-
-.row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .expandButton,
-.expandButton[aria-expanded="true"] {
-  opacity: 0.78;
-}
-
-.expandButton:hover {
-  opacity: 1;
-  background: var(--dsw-alias-interactive-bg-hover);
-}
-
-.expandButton:focus-visible {
-  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  outline-offset: -2px;
-}
-
-.expandPlaceholder {
-  flex-shrink: 0;
-  width: 16px;
-  height: 16px;
-}
-
 .avatarSlot {
   display: inline-flex;
   align-items: center;
   flex-shrink: 0;
-  margin-inline-start: -4px;
 }
 
 .title {
@@ -359,6 +259,22 @@
   font-size: 10.5px;
   font-weight: 500;
   line-height: 1;
+}
+
+/* Leave room for both the group title and the timestamp in a narrow Recent row. */
+.row[data-row-key^="recent-group:"] {
+  container: recent-group / inline-size;
+}
+
+@container recent-group (width < 280px) {
+  .remoteHostBadge {
+    padding: 0 3px;
+    background: transparent;
+  }
+
+  .remoteHostName {
+    display: none;
+  }
 }
 
 .remoteHostBadge[data-color="blue"] {
@@ -495,21 +411,73 @@
 .trailing {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 2px;
   flex-shrink: 0;
   height: 24px;
   margin-inline-start: auto;
 }
 
+.trailingSlot {
+  display: grid;
+  align-items: center;
+  justify-items: end;
+  min-width: 22px;
+}
+
+.trailingSlot > * {
+  grid-area: 1 / 1;
+}
+
+.expandTrigger {
+  display: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  transition:
+    background 120ms ease,
+    color 120ms ease;
+}
+
+.row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen, .expanded) .expandTrigger {
+  display: grid;
+}
+
+/* A sidebar extension can mount its own disclosure over the avatars. */
+.row:has(.avatarSlot > :global([data-cx-web-ext-mount]) button[aria-expanded]) .expandTrigger {
+  display: none;
+}
+
+.expandTrigger:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.expandChevron {
+  flex-shrink: 0;
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.expandChevronCollapsed {
+  transform: rotate(-90deg);
+}
+
 .metaCluster {
   display: inline-flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 5px;
+  min-width: 22px;
 }
 
 .statusCluster {
   justify-content: center;
-  min-width: 16px;
+  min-width: 22px;
   height: 20px;
 }
 
@@ -518,7 +486,9 @@
 }
 
 .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .metaCluster {
-  display: none;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
 }
 
 .memberCount {
@@ -529,20 +499,25 @@
 }
 
 .menuTrigger {
-  display: none;
+  display: grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   padding: 0;
   border: none;
   border-radius: var(--dsw-radius-sm);
   background: transparent;
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
 }
 
 .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .menuTrigger {
-  display: grid;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
 }
 
 .menuTrigger:hover {
@@ -564,29 +539,51 @@
     height: 44px;
   }
 
-  .headingRetryButton {
-    min-width: 44px;
-    height: 44px;
-    padding: 0 10px;
-  }
-
   .row {
-    min-height: 42px;
+    min-height: 44px;
   }
 
-  .expandButton {
-    opacity: 0.78;
+  .remoteHostBadge {
+    padding: 0 3px;
+    background: transparent;
   }
 
+  .remoteHostName {
+    display: none;
+  }
+
+  .trailing {
+    height: auto;
+    min-height: 44px;
+  }
+
+  .trailingSlot {
+    display: contents;
+  }
+
+  .expandTrigger,
   .menuTrigger {
     display: grid;
-    width: 34px;
-    height: 34px;
+    width: 44px;
+    height: 44px;
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+  }
+
+  .metaCluster {
+    order: -1;
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
   }
 
   .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .metaCluster,
   .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .remoteHostBadge {
     display: inline-flex;
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
   }
 }
 
@@ -605,31 +602,48 @@
   display: none;
 }
 
-:global([data-phone-drawer]) .headingRetryButton {
-  min-width: 44px;
-  height: 44px;
-  padding: 0 10px;
-}
-
 :global([data-phone-drawer]) .row {
-  min-height: 42px;
+  min-height: 44px;
 }
 
+:global([data-phone-drawer]) .trailing {
+  height: auto;
+  min-height: 44px;
+}
+
+:global([data-phone-drawer]) .trailingSlot {
+  display: contents;
+}
+
+:global([data-phone-drawer]) .expandTrigger,
 :global([data-phone-drawer]) .menuTrigger {
   display: grid;
-  width: 34px;
-  height: 34px;
+  width: 44px;
+  height: 44px;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+
+:global([data-phone-drawer]) .metaCluster {
+  order: -1;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
 }
 
 :global([data-phone-drawer])
   .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen)
   :is(.metaCluster, .remoteHostBadge) {
   display: inline-flex;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .chevron,
-  .expandButton {
+  .expandChevron {
     animation: none;
     transition: none;
   }

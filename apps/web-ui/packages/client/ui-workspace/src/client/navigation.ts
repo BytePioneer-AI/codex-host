@@ -230,12 +230,20 @@ export interface UiWorkspace {
   setGroupSidebarSource(
     source: HostObservable<readonly SidebarGroupRoomItem[]>,
     statusSource?: HostObservable<SidebarGroupListStatus>,
+    onOpenMemberThread?: (roomId: string, threadId: SessionId) => void,
   ): () => void;
+  /** Open a Group Chat member Thread via the bound group sidebar opener, falling back to `openSession`. */
+  openGroupMemberThread(roomId: string, threadId: SessionId): void;
   /**
    * Register a redirect handler for hidden related Threads (direct subagents & persistent Side Chats)
    * intercepted before `replaceMain()` on cached, sync, or cold `openSession()` paths.
    */
   setRelatedThreadRedirect?(handler: RelatedThreadRedirect): () => void;
+  /**
+   * Register a global search overlay handler invoked by the sidebar search button
+   * (falls back to inline sidebar search when unregistered). Returns a disposer.
+   */
+  setGlobalSearchHandler?(handler: () => void): () => void;
 }
 
 declare module "@deepseek-ai/cordis" {
@@ -260,6 +268,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   private readonly connecting = new Map<WorkspaceId, Promise<SessionId>>();
   private readonly lifetime = new AbortController();
   private relatedThreadRedirect?: RelatedThreadRedirect;
+  private globalSearchHandler?: () => void;
   private readonly selection = createSnapshotStore<MainSelection>(
     {},
     { persist: { name: scopeRelayV2StorageKey("dsh.sessions.current") } },
@@ -288,6 +297,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     failedHostIds: [],
   });
   private disposeGroupRoomsSource: (() => void) | undefined;
+  private groupMemberOpener: ((roomId: string, threadId: SessionId) => void) | undefined;
   /** Blanks this client pointed at a section; a plain New Session reusing one clears it. */
   private readonly sectionTargetedDrafts = new Set<SessionId>();
 
@@ -344,8 +354,10 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   setGroupSidebarSource(
     source: HostObservable<readonly SidebarGroupRoomItem[]>,
     statusSource?: HostObservable<SidebarGroupListStatus>,
+    onOpenMemberThread?: (roomId: string, threadId: SessionId) => void,
   ): () => void {
     this.disposeGroupRoomsSource?.();
+    this.groupMemberOpener = onOpenMemberThread;
     const syncRooms = (): void => {
       this.groupRooms.set(source.getSnapshot());
     };
@@ -366,12 +378,21 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       unsubStatus?.();
       if (this.disposeGroupRoomsSource === dispose) {
         this.disposeGroupRoomsSource = undefined;
+        this.groupMemberOpener = undefined;
         this.groupRooms.set([]);
         this.groupListStatus.set({ loading: false, listError: false, failedHostIds: [] });
       }
     };
     this.disposeGroupRoomsSource = dispose;
     return dispose;
+  }
+
+  openGroupMemberThread(roomId: string, threadId: SessionId): void {
+    if (this.groupMemberOpener !== undefined) {
+      this.groupMemberOpener(roomId, threadId);
+      return;
+    }
+    this.openSession(threadId);
   }
 
   async connectWorkspace(workspaceId: WorkspaceId): Promise<SessionId> {
@@ -602,6 +623,19 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     return () => {
       if (this.relatedThreadRedirect === handler) this.relatedThreadRedirect = undefined;
     };
+  }
+
+  setGlobalSearchHandler(handler: () => void): () => void {
+    this.globalSearchHandler = handler;
+    return () => {
+      if (this.globalSearchHandler === handler) this.globalSearchHandler = undefined;
+    };
+  }
+
+  openGlobalSearch(): boolean {
+    if (this.globalSearchHandler === undefined) return false;
+    this.globalSearchHandler();
+    return true;
   }
 
   openSession(target: SessionTarget, continuation?: AbortSignal): void {

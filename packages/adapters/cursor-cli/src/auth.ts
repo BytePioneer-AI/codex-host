@@ -25,6 +25,7 @@ import {
 
 import { fetchCursorAccount } from "./account-usage.js";
 import { cursorInvocation } from "./command.js";
+import { cursorNativeLogin } from "./login-status.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -285,6 +286,7 @@ export class CursorAuthController implements HarnessAuthCapability {
   readonly #killGraceMs: number;
   #activeEnvOverride: NodeJS.ProcessEnv = {};
   #envLoadPromise: Promise<void> | undefined;
+  #browserStoreCheck: Promise<void> | undefined;
   #activeLogin: ActiveCursorLogin | undefined;
   #disposed = false;
 
@@ -336,19 +338,48 @@ export class CursorAuthController implements HarnessAuthCapability {
     return mergeEnv(this.#baseEnvironment, this.#activeEnvOverride);
   }
 
+  #loadActiveSlot(): Promise<void> {
+    return (this.#envLoadPromise ??= this.#syncActiveSlotEnv());
+  }
+
   async ensureEnvironmentLoaded(): Promise<NodeJS.ProcessEnv> {
-    if (!this.#envLoadPromise) {
-      this.#envLoadPromise = this.#syncActiveSlotEnv();
+    await this.#loadActiveSlot();
+    const override = this.#activeEnvOverride;
+    if (this.#platform === "win32" && Object.hasOwn(override, "AGENT_CLI_CREDENTIAL_STORE")) {
+      // Another Cursor process can migrate auth.json after sign-in. Recheck before
+      // starting a session, sharing the probe across concurrent startup requests.
+      await (this.#browserStoreCheck ??= this.#resolveBrowserStore(override).finally(() => {
+        this.#browserStoreCheck = undefined;
+      }));
     }
-    await this.#envLoadPromise;
     return this.effectiveEnvironment();
+  }
+
+  async #resolveBrowserStore(override: NodeJS.ProcessEnv): Promise<void> {
+    override.AGENT_CLI_CREDENTIAL_STORE = "file";
+    if (!this.#store || this.#baseEnvironment.AGENT_CLI_CREDENTIAL_STORE?.trim()) return;
+    try {
+      const file = await readOptionalFile(this.#authFilePath(this.effectiveEnvironment()));
+      if (!file || hasValidCursorAuthJson(file)) return;
+      if (JSON.parse(file.toString("utf8"))?.storedIn !== "os-secret-store") return;
+      const index = await this.#store.readIndex();
+      const slot = index.slots.find((entry) => entry.id === index.activeSlotId);
+      const email = slot?.email?.trim().toLowerCase();
+      if (slot?.authKind !== "browser-oauth" || !email) return;
+      const login = await cursorNativeLogin(this.#baseEnvironment, this.#command);
+      if (login?.email === email) override.AGENT_CLI_CREDENTIAL_STORE = undefined;
+    } catch {
+      // Never select an unverified OS account or overwrite the native marker.
+    }
   }
 
   async handle(params: HarnessAuthParams): Promise<HarnessAuthStatus> {
     if (this.#disposed) {
       throw new Error("Cursor auth capability is disposed");
     }
-    await this.ensureEnvironmentLoaded();
+    // Polling account metadata must not spawn a status process each time.
+    if (params.action === "logout") await this.ensureEnvironmentLoaded();
+    else await this.#loadActiveSlot();
     switch (params.action) {
       case "status":
         return this.#buildStatus();
@@ -951,7 +982,7 @@ export class CursorAuthController implements HarnessAuthCapability {
           : undefined;
         if (!previousSlot || previousSlot.authKind !== "browser-oauth") return null;
         const currentBytes = await readOptionalFile(authFile);
-        if (!currentBytes) return null;
+        if (!currentBytes || !hasValidCursorAuthJson(currentBytes)) return null;
         return { kind: "oauth", authJson: currentBytes };
       },
       saveSlotPayload: async (slotId, payload) => {

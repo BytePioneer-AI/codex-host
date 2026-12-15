@@ -9,6 +9,8 @@
   --dsl-code-block-banner-font: 11px/18px var(--dsw-font-family);
   --dsl-code-block-content-font: var(--dsw-font-markdown-code-block);
   --dsl-code-block-background: var(--dsw-alias-markdown-code-block);
+  --dsh-chat-content-width: initial;
+  --dsh-chat-viewport-width: initial;
 
   position: relative;
   margin: 16px 0;

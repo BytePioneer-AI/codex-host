@@ -25,6 +25,7 @@ import type { GroupDraftAnnotation } from "./composer-drafts.ts";
 import { deriveMemberRuntimeStatus, type GroupPendingInteractionKind } from "./derive.ts";
 import {
   deriveGroupComposerReplyTarget,
+  hasGroupSteerMention,
   reconcileMentionSpans,
   serializeMentionDraft,
   type GroupReplyTargetResolution,
@@ -104,7 +105,12 @@ export const EMPTY_GROUP_ROOM_QUEUE: GroupRoomQueueSnapshot = Object.freeze({
 
 type WaitRoom = Pick<
   GroupRoom,
-  "members" | "unmentionedPolicy" | "unmentionedMemberId" | "lastSpeakerMemberId" | "pendingWakes"
+  | "members"
+  | "unmentionedPolicy"
+  | "unmentionedMemberId"
+  | "lastSpeakerMemberId"
+  | "pendingWakes"
+  | "steerTargets"
 >;
 
 /**
@@ -140,7 +146,10 @@ export function evaluateGroupMessageWaitState(input: {
       });
       continue;
     }
-    if (runtime.status === "running") {
+    if (
+      runtime.status === "running" ||
+      room.steerTargets?.some((t) => t.memberId === member.memberId)
+    ) {
       waitingMembers.push({ member, reason: "running" });
       continue;
     }
@@ -163,7 +172,8 @@ export function evaluateGroupMessageWaitState(input: {
     target,
     waitingMembers,
     readyMembers,
-    shouldQueue: waitingMembers.length > 0 && readyMembers.length === 0,
+    shouldQueue:
+      waitingMembers.length > 0 && readyMembers.length === 0 && !hasGroupSteerMention(content),
   };
 }
 

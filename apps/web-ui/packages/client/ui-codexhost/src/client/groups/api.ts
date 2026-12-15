@@ -8,6 +8,7 @@ import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import {
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_CANCEL_WAKE_METHOD,
+  GROUPS_STEER_WAKE_METHOD,
   GROUPS_CREATE_METHOD,
   GROUPS_DELETE_METHOD,
   GROUPS_GET_METHOD,
@@ -39,6 +40,8 @@ import type {
   GroupsAddMemberResult,
   GroupsCancelWakeParams,
   GroupsCancelWakeResult,
+  GroupsSteerWakeParams,
+  GroupsSteerWakeResult,
   GroupsCompactMemberParams,
   GroupsCompactMemberResult,
   GroupsCreateParams,
@@ -350,6 +353,9 @@ export const groupsApi = {
   },
   stop(params: GroupsStopParams): Promise<GroupsStopResult> {
     return groupCall<GroupsStopResult>(GROUPS_STOP_METHOD, params, READ_CALL_OPTIONS);
+  },
+  steerWake(params: GroupsSteerWakeParams): Promise<GroupsSteerWakeResult> {
+    return groupCall<GroupsSteerWakeResult>(GROUPS_STEER_WAKE_METHOD, params);
   },
   cancelWake(params: GroupsCancelWakeParams): Promise<GroupsCancelWakeResult> {
     return groupCall<GroupsCancelWakeResult>(GROUPS_CANCEL_WAKE_METHOD, params, READ_CALL_OPTIONS);

@@ -152,6 +152,7 @@ const turnSteerSchema = z
     type: z.literal("turn.steer"),
     turnId: hostTurnIdSchema,
     input: z.array(textInputSchema),
+    imagePaths: z.array(z.string().min(1)).optional(),
   })
   .strict();
 const turnCancelSchema = z

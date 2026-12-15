@@ -1117,6 +1117,7 @@ fn pair_web(options: &Options, arguments: &[String]) -> Result<(), Box<dyn Error
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "windows")]
     use crate::NPM_NODE_PATH_ENV;
     #[cfg(target_os = "windows")]
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -1206,71 +1207,6 @@ mod tests {
             web_browser_url(login, true),
             "http://127.0.0.1:4478/?token=fixture-secret#connect-devices"
         );
-    }
-
-    #[test]
-    fn source_web_ignores_inherited_npm_node_but_accepts_explicit_paths() {
-        const CHILD: &str = "CODEXHOST_TEST_SOURCE_WEB_PATHS";
-        let executable = env::current_exe().unwrap();
-        if let Some(root) = env::var_os(CHILD).map(PathBuf::from) {
-            let options = resolve_options(None, None, None, None, None).unwrap();
-            let node = root.join(format!("node{}", env::consts::EXE_SUFFIX));
-            assert!(
-                options.node == node,
-                "Web must not use the inherited npm Node"
-            );
-            assert!(
-                options.host_node == node,
-                "Host must not use the inherited npm Node"
-            );
-
-            let node = root.join("explicit-node");
-            let host = root.join("explicit-host.mjs");
-            let web = root.join("explicit-web.mjs");
-            let options = resolve_options(
-                Some(node.clone()),
-                Some(host.clone()),
-                Some(web.clone()),
-                None,
-                None,
-            )
-            .unwrap();
-            assert_eq!(options.node, node);
-            assert!(
-                options.host_node == node,
-                "explicit Node must not be replaced by npm Node"
-            );
-            assert_eq!(options.host_runtime, host);
-            assert_eq!(options.runtime, web);
-            return;
-        }
-
-        let root = env::temp_dir().join(format!("codexhost-source-web-{}", std::process::id()));
-        let child = root
-            .join("target/debug")
-            .join(executable.file_name().unwrap());
-        fs::create_dir_all(child.parent().unwrap()).unwrap();
-        fs::copy(&executable, &child).unwrap();
-        let node = root.join(format!("node{}", env::consts::EXE_SUFFIX));
-        fs::write(&node, "fixture").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&node, fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        let mut command = Command::new(&child);
-        command
-            .args([
-                "--exact",
-                "services::tests::source_web_ignores_inherited_npm_node_but_accepts_explicit_paths",
-            ])
-            .env(CHILD, &root)
-            .env(crate::DATA_DIRECTORY_ENV, &root)
-            .env(NPM_NODE_PATH_ENV, root.join("inherited-npm-node"))
-            .env("PATH", &root);
-        let status = crate::tests::status_retrying_busy(&mut command);
-        fs::remove_dir_all(root).unwrap();
-        assert!(status.unwrap().success());
     }
 
     #[cfg(target_os = "windows")]

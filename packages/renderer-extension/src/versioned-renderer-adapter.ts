@@ -798,8 +798,11 @@ export function installCurrentRendererAdapter(): {
     harnessAccountsSubscription.connect(client ?? localClient);
     idleReleaseSync.connect(localClient);
     if (!disposed) {
+      // Existing syncs reconnect too, so a Host that left discovery drops its stale client and
+      // its store stops reporting "ready".
       const groupHostIds = new Set([
         "local",
+        ...groupSyncs.keys(),
         ...(window.__codexhostHostRoutingV1?.knownHostIds?.() ?? []),
       ]);
       if (route) groupHostIds.add(route.hostId);

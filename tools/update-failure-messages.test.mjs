@@ -49,6 +49,16 @@ it.each([
     "Error: npm update failed with exit status: 1; service recovery failed: codexhost restart exited with exit status: 2",
     "npm 安装失败，请检查网络和全局 npm 目录的写入权限。更新前的版本也未能重新启动，请按下方说明手动更新。",
   ],
+  [
+    "zh-CN",
+    "pre-update service shutdown timed out after 60s; service recovery succeeded; updater log: /tmp/updater.log",
+    "更新前停止 codexhost 服务超时，未进行安装。已恢复为更新前的版本，可继续使用。",
+  ],
+  [
+    "zh-CN",
+    "macOS application is running from App Translocation (/private/var/folders/x/AppTranslocation/1/d/codexhost.app)",
+    "当前应用正从系统临时隔离目录运行，无法自动更新。请将 codexhost.app 移至「应用程序」目录后重新打开再试。",
+  ],
   ["zh-CN", "unexpected Updater output", "更新失败。"],
   [
     "en",

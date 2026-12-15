@@ -1,6 +1,6 @@
 /**
- * Zero-QR phone/browser jump banner shown when CodexHost is opened over a legacy Relay v1 URL
- * (NOT inside `window.__CODEXHOST_RELAY_V2__` or direct LAN/Tailscale/loopback origins) and Relay v2 is ready.
+ * Zero-QR phone/browser jump banner shown when CodexHost is opened over an official legacy Relay v1 URL
+ * (`*.r.chost.dev`, NOT inside `window.__CODEXHOST_RELAY_V2__`) and Relay v2 is ready.
  */
 import { useEffect, useState, type ReactNode } from "react";
 import {
@@ -16,7 +16,6 @@ import {
   isLegacyRelayV1Hostname,
   isLoopbackHostname,
   resolveRelayV2JumpTarget,
-  shouldSkipRelayMigrationProbe,
   subscribeRelayV2Ready,
   type RelayV2ReadyNotification,
 } from "./relay-migration-events.ts";
@@ -113,11 +112,7 @@ export function RelayMigrationBanner({
   const nativeShell =
     isNativeShell() ||
     (typeof window !== "undefined" && window.__codexhostAndroidHostSwitcher !== undefined);
-  const skipNetworkProbe = shouldSkipRelayMigrationProbe({
-    hostname,
-    isRelayV2Shell: isV2Shell,
-    isNativeShell: nativeShell,
-  });
+  const skipNetworkProbe = isV2Shell || nativeShell || !isLegacyRelayV1Hostname(hostname);
 
   const [probe, setProbe] = useState<SharedRemoteAccessProbe | null>(cachedProbe);
   const [pushedReady, setPushedReady] = useState<RelayV2ReadyNotification | null>(

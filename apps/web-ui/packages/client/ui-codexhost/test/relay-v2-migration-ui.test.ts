@@ -1,10 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { WebAccessState } from "@codexhost/shared-contracts";
 import { extractShareableSelfOrigins } from "../src/client/RemotePeerPairing.tsx";
-import {
-  resolveRelayV2JumpTarget,
-  shouldSkipRelayMigrationProbe,
-} from "../src/client/relay-migration-events.ts";
+import { resolveRelayV2JumpTarget } from "../src/client/relay-migration-events.ts";
 import { buildRelayV2AccessLink } from "../src/client/relay-v2-link.ts";
 
 const HOST_ID = "a".repeat(26);
@@ -185,74 +182,26 @@ describe("Relay v1 -> v2 migration URLs and secret stripping", () => {
     expect(target).toEqual({ v2Link: compactOfficial, hostId: HOST_ID });
   });
 
-  it.each([
-    ["192.168.1.20", true],
-    ["10.0.0.8", true],
-    ["172.16.0.5", true],
-    ["my-mac.local", true],
-    ["100.88.1.2", true],
-    ["my-box.tailnet.ts.net", true],
-    ["[fd00::1]", true],
-    ["[fe80::1]", true],
-    ["proxy.example.com", false],
-  ])("hides jump banner on non-v1 host %s (skipProbe=%s)", (hostname, skipProbe) => {
-    const v2Access = makeConnectedV2Access();
-    const pushedV2Ready = {
-      entryUrl: "https://app.chost.dev",
-      relayUrl: "https://ws.chost.dev",
-      hostId: HOST_ID,
-    };
-    expect(
-      resolveRelayV2JumpTarget({
-        hostname,
-        isRelayV2Shell: false,
-        isNativeShell: false,
-        authAuthenticated: true,
-        authLocal: false,
-        relay: v2Access.relay,
-        secret: v2Access.secret,
-        pushedV2Ready,
-      }),
-    ).toBeNull();
-    expect(
-      shouldSkipRelayMigrationProbe({ hostname, isRelayV2Shell: false, isNativeShell: false }),
-    ).toBe(skipProbe);
-  });
-
-  it("allows jump banner for configured self-hosted Relay v1 hostname", () => {
-    const selfHostedV2: WebAccessState["relay"] = {
-      state: {
-        status: "connected",
-        protocol: "v2",
-        url: `https://v2.example.com/#v=2&relay=https%3A%2F%2Fv2.example.com&host=${HOST_ID}`,
-        hostId: HOST_ID,
-        relayUrl: "https://v2.example.com",
-      },
-      enabled: true,
-      kind: "self-hosted",
-      protocol: "v2",
-      officialHost: "relay.chost.dev",
-      customHost: "relay.example.com",
-      customHostname: "mybox.relay.example.com",
-      v2CustomUrl: "https://v2.example.com",
-    };
-    const target = resolveRelayV2JumpTarget({
-      hostname: "mybox.relay.example.com",
-      isRelayV2Shell: false,
-      isNativeShell: false,
-      authAuthenticated: true,
-      authLocal: false,
-      relay: selfHostedV2,
-      secret: "demo-secret-token",
-    });
-    expect(target?.hostId).toBe(HOST_ID);
-    expect(target?.v2Link).toContain("https://v2.example.com/#v=2&");
-    expect(
-      shouldSkipRelayMigrationProbe({
-        hostname: "mybox.relay.example.com",
-        isRelayV2Shell: false,
-        isNativeShell: false,
-      }),
-    ).toBe(false);
-  });
+  it.each(["192.168.1.20", "my-box.tailnet.ts.net", "relay.example.com", "r.chost.dev"])(
+    "hides jump banner outside *.r.chost.dev (%s)",
+    (hostname) => {
+      const v2Access = makeConnectedV2Access();
+      expect(
+        resolveRelayV2JumpTarget({
+          hostname,
+          isRelayV2Shell: false,
+          isNativeShell: false,
+          authAuthenticated: true,
+          authLocal: false,
+          relay: v2Access.relay,
+          secret: v2Access.secret,
+          pushedV2Ready: {
+            entryUrl: "https://app.chost.dev",
+            relayUrl: "https://ws.chost.dev",
+            hostId: HOST_ID,
+          },
+        }),
+      ).toBeNull();
+    },
+  );
 });

@@ -1,4 +1,9 @@
 import { committedReactAncestors } from "@codexhost/desktop-control/renderer-bindings";
+import {
+  collectGroupProjectReaders,
+  createGroupProjectFilter,
+  type GroupProjectReaders,
+} from "./renderer-group-projects.js";
 
 type RecordValue = Record<string, unknown>;
 type Atom = { read(get: (atom: Atom) => unknown): unknown };
@@ -205,15 +210,19 @@ export function repairSidebarThreadState(owner: unknown): SidebarThreadStateRepa
 }
 
 /** Includes rows that render null and therefore have no row DOM element. */
-function sidebarOwners(root: ParentNode): Set<RecordValue> {
+function sidebarOwners(root: ParentNode, readers?: GroupProjectReaders): Set<RecordValue> {
   const owners = new Set<RecordValue>();
   for (const element of root.querySelectorAll(SIDEBAR)) {
     const key = Object.getOwnPropertyNames(element).find((name) =>
       name.startsWith("__reactFiber$"),
     );
-    const first =
-      key && committedReactAncestors(Object.getOwnPropertyDescriptor(element, key)?.value)[0];
+    if (!key) continue;
+    const ancestors = committedReactAncestors(Object.getOwnPropertyDescriptor(element, key)?.value);
+    const first = ancestors[0];
     if (!first) continue;
+    if (readers) {
+      for (const owner of ancestors) collectGroupProjectReaders(owner, readers);
+    }
     const stack: RecordValue[] = [first];
     const seen = new Set<RecordValue>();
     while (stack.length && seen.size < 200_000) {
@@ -236,6 +245,8 @@ function sidebarOwners(root: ParentNode): Set<RecordValue> {
         }
       } else if (identity(fiber)) {
         owners.add(fiber);
+      } else if (readers && fiber.memoizedState) {
+        collectGroupProjectReaders(fiber, readers);
       }
       const sibling = fiber !== first ? fiber.sibling : null;
       if (typeof sibling === "object" && sibling !== null) stack.push(sibling as RecordValue);
@@ -251,27 +262,46 @@ function sidebarOwners(root: ParentNode): Set<RecordValue> {
 
 export function createRendererSidebarThreadState(root: ParentNode) {
   const repairs = new Map<RecordValue, SidebarThreadStateRepair>();
+  const filter = createGroupProjectFilter();
+  const sidebarMounted = () => root.querySelectorAll(SIDEBAR).length > 0;
+  function refresh() {
+    const readers: GroupProjectReaders | undefined = filter.enabled ? new Map() : undefined;
+    const owners = sidebarOwners(root, readers);
+    if (readers) filter.reconcile(readers, sidebarMounted());
+    for (const [owner, repair] of repairs) {
+      const current = owners.has(owner)
+        ? owner
+        : record(owner.alternate) && owners.has(owner.alternate)
+          ? owner.alternate
+          : null;
+      if (current && repair.isBound(current)) owners.delete(current);
+      else {
+        repair.dispose();
+        repairs.delete(owner);
+      }
+    }
+    for (const owner of owners) {
+      const repair = repairSidebarThreadState(owner);
+      if (repair) repairs.set(owner, repair);
+    }
+  }
   return {
-    refresh() {
-      const owners = sidebarOwners(root);
-      for (const [owner, repair] of repairs) {
-        const current = owners.has(owner)
-          ? owner
-          : record(owner.alternate) && owners.has(owner.alternate)
-            ? owner.alternate
-            : null;
-        if (current && repair.isBound(current)) owners.delete(current);
-        else {
-          repair.dispose();
-          repairs.delete(owner);
-        }
-      }
-      for (const owner of owners) {
-        const repair = repairSidebarThreadState(owner);
-        if (repair) repairs.set(owner, repair);
-      }
+    refresh,
+    get groupProjectFilterEnabled() {
+      return filter.enabled;
+    },
+    /** Binds readers replaced by a re-render without a DOM change; skips the Thread state repair. */
+    refreshGroupProjectFilter() {
+      if (!filter.enabled) return;
+      const readers: GroupProjectReaders = new Map();
+      sidebarOwners(root, readers);
+      filter.reconcile(readers, sidebarMounted());
+    },
+    setGroupMemberProjectExclusions(ids: readonly string[]) {
+      if (filter.setIds(ids)) refresh();
     },
     dispose() {
+      filter.clear();
       for (const repair of repairs.values()) repair.dispose();
       repairs.clear();
     },
@@ -289,6 +319,19 @@ export function installRendererSidebarThreadState(root: Document = document) {
   const control = createRendererSidebarThreadState(root);
   let timer: ReturnType<typeof setTimeout> | undefined;
   let sidebarContainers: Element[] = [];
+  let filterQueued = false;
+  let disposed = false;
+  // Desktop swaps its summary readers on re-render; bind the replacements before paint so a
+  // hidden member never flashes back while the coalesced repair pass is still pending.
+  const scheduleGroupProjectFilter = () => {
+    if (filterQueued || !control.groupProjectFilterEnabled) return;
+    filterQueued = true;
+    queueMicrotask(() => {
+      filterQueued = false;
+      if (disposed) return;
+      control.refreshGroupProjectFilter();
+    });
+  };
   const readConnectedSidebars = (): Element[] => [...root.querySelectorAll(SIDEBAR)];
   const sameElements = (left: readonly Element[], right: readonly Element[]): boolean =>
     left.length === right.length && left.every((el, index) => el === right[index]);
@@ -312,6 +355,7 @@ export function installRendererSidebarThreadState(root: Document = document) {
       if (!sameElements(sidebarContainers, next)) {
         sidebarContainers = next;
         schedule();
+        scheduleGroupProjectFilter();
         return;
       }
     }
@@ -329,6 +373,7 @@ export function installRendererSidebarThreadState(root: Document = document) {
             continue;
           }
           schedule();
+          scheduleGroupProjectFilter();
           return;
         }
         // Transcript streaming never mounts a sidebar; skip subtree scanning there.
@@ -336,6 +381,7 @@ export function installRendererSidebarThreadState(root: Document = document) {
         if ([...mutation.addedNodes, ...mutation.removedNodes].some(nodeContainsSidebar)) {
           sidebarContainers = readConnectedSidebars();
           schedule();
+          scheduleGroupProjectFilter();
           return;
         }
         continue;
@@ -343,6 +389,7 @@ export function installRendererSidebarThreadState(root: Document = document) {
       if (target.closest(SIDEBAR)) {
         sidebarContainers = readConnectedSidebars();
         schedule();
+        scheduleGroupProjectFilter();
         return;
       }
       if (
@@ -351,6 +398,7 @@ export function installRendererSidebarThreadState(root: Document = document) {
       ) {
         sidebarContainers = readConnectedSidebars();
         schedule();
+        scheduleGroupProjectFilter();
         return;
       }
     }
@@ -359,7 +407,10 @@ export function installRendererSidebarThreadState(root: Document = document) {
   observer.observe(root.documentElement, { childList: true, subtree: true });
   control.refresh();
   return {
+    setGroupMemberProjectExclusions: control.setGroupMemberProjectExclusions,
+    refreshGroupProjectFilter: scheduleGroupProjectFilter,
     dispose() {
+      disposed = true;
       observer.disconnect();
       clearTimeout(timer);
       sidebarContainers = [];

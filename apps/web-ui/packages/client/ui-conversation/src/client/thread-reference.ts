@@ -5,7 +5,7 @@ const REMOTE_HOST_ID_PATTERN = /^remote-(?:peer:|ssh(?:-|:)|control:).+/u;
 
 /** Bare message links, excluding surrounding prose punctuation and embedded URL schemes. */
 export const THREAD_LINK_PATTERN =
-  /(?<![\w:/])(?:codex:\/\/threads\/|thread:\/\/)[^\s<>()\[\]`"'，。！？；：、]+(?<![.,;])/gu;
+  /(?<![\w:/])(?:codex:\/\/threads\/|thread:\/\/)[^\s<>()\[\]`"'，。！？；：、]+(?<![.,;!])/gu;
 
 export interface ThreadReference {
   threadId: string;

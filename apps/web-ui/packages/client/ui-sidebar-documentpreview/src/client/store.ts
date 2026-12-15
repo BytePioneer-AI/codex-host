@@ -13,9 +13,15 @@
  * ends, and a tab that never read has no bucket to forget.
  */
 import type { RemoteFailure } from "@deepseek-ai/dsh-api-remotes/client";
-import { defineStore, type EngineStoreHandle } from "@deepseek-ai/dsh-client-store";
+import {
+  defineStore,
+  getRelayV2HostId,
+  scopeRelayV2StorageKey,
+  type EngineStoreHandle,
+} from "@deepseek-ai/dsh-client-store";
 import type { TabId } from "@deepseek-ai/dsh-client-ui-dockkit";
 import type { WorkspaceFileText } from "@deepseek-ai/dsh-api-workspace-files/types";
+import { sanitizePersistedEditSession, type EditSessionState } from "./edit-state.ts";
 import type { DocumentFileBytes } from "./rpc.ts";
 import type { DocumentLoadMode } from "./document/registry.ts";
 
@@ -63,9 +69,79 @@ export interface TextTabState {
   revision: number | undefined;
 }
 
-/** Every tab's state, keyed by tab id. */
+const EDIT_PERSIST_STORAGE_KEY = "dsh.documentpreview.edits.v1";
+const MAX_PERSISTED_EDIT_SESSIONS = 20;
+
+/**
+ * Stable identity for one editable document's persisted draft state, scoped by
+ * host (Relay V2 or local), session id, and workspace file path.
+ */
+export function editDocumentKey(sessionId: string, path: string, hostId?: string): string {
+  const effectiveHost = hostId ?? getRelayV2HostId() ?? "local";
+  return JSON.stringify([effectiveHost, sessionId, path]);
+}
+
+function editStorageKeyForScope(scopeKey?: string): string {
+  const base = scopeRelayV2StorageKey(EDIT_PERSIST_STORAGE_KEY);
+  return scopeKey === undefined ? base : `${base}.${scopeKey}`;
+}
+
+function readPersistedEdits(storageKey: string): Record<string, EditSessionState> {
+  if (typeof localStorage === "undefined") return {};
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
+    const restored: Record<string, EditSessionState> = {};
+    for (const [docKey, value] of Object.entries(parsed)) {
+      const sanitized = sanitizePersistedEditSession(value);
+      if (sanitized !== undefined) restored[docKey] = sanitized;
+    }
+    return restored;
+  } catch {
+    return {};
+  }
+}
+
+function writePersistedEdits(storageKey: string, edits: Record<string, EditSessionState>): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    const keys = Object.keys(edits);
+    if (keys.length === 0) {
+      localStorage.removeItem(storageKey);
+      return;
+    }
+    // Trim oldest entries first if storage quota is tight so active drafts survive.
+    let start = 0;
+    while (start < keys.length) {
+      const subset =
+        start === 0 ? edits : Object.fromEntries(keys.slice(start).map((k) => [k, edits[k]!]));
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(subset));
+        return;
+      } catch {
+        start += 1;
+      }
+    }
+  } catch {
+    // Ignore non-fatal storage failures (private browsing / disabled storage).
+  }
+}
+
+function removePersistedEdits(storageKey: string): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.removeItem(storageKey);
+  } catch {
+    // Ignore storage cleanup errors.
+  }
+}
+
+/** Every tab's state, keyed by tab id, plus persisted edit sessions keyed by document identity. */
 export interface TextState {
   byTab: Record<TabId, TextTabState>;
+  edits: Record<string, EditSessionState>;
 }
 
 /**
@@ -110,11 +186,14 @@ type TextActions = {
   rendererFailed: (draft: TextState, tabId: TabId, revision: number) => void;
   complete: (draft: TextState, tabId: TabId, file: DocumentFileBytes) => void;
   page: (draft: TextState, tabId: TabId, page: WorkspaceFileText) => void;
+  saved: (draft: TextState, tabId: TabId, text: string, version: string) => void;
   failed: (draft: TextState, tabId: TabId, failure: RemoteFailure) => void;
   reset: (draft: TextState, tabId: TabId) => void;
   scrolled: (draft: TextState, tabId: TabId, scrollTop: number) => void;
   toggledWrap: (draft: TextState, tabId: TabId) => void;
   navigated: (draft: TextState, tabId: TabId, revision: number) => void;
+  setEditSession: (draft: TextState, docKey: string, session: EditSessionState) => void;
+  clearEditSession: (draft: TextState, docKey: string) => void;
   forget: (draft: TextState, tabId: TabId) => void;
 };
 
@@ -126,8 +205,8 @@ type TextActions = {
  * @returns the store handle to declare on both registrations.
  */
 export function createTextStore(): EngineStoreHandle<TextState, TextActions> {
-  return defineStore({
-    init: (): TextState => ({ byTab: {} }),
+  const handle = defineStore({
+    init: (): TextState => ({ byTab: {}, edits: {} }),
     actions: {
       toggledAutoRefresh: (d, tabId: TabId) => {
         const state = bucket(d, tabId);
@@ -206,6 +285,34 @@ export function createTextStore(): EngineStoreHandle<TextState, TextActions> {
         state.failure = undefined;
       },
       /**
+       * Commit inline-edited text into the tab bucket so preview renders the
+       * newly saved content immediately without flagging a stale-version banner.
+       */
+      saved: (d, tabId: TabId, text: string, version: string) => {
+        const state = bucket(d, tabId);
+        state.version = version;
+        state.observedVersion = version;
+        state.resourcesDirty = false;
+        state.loading = false;
+        state.failure = undefined;
+        if (state.mode === "bytes-complete" && state.complete !== undefined) {
+          const encoded = new TextEncoder().encode(text);
+          state.complete = {
+            ...state.complete,
+            version,
+            bytes: encoded.byteLength,
+            data: encoded,
+            eof: true,
+          };
+          state.eof = true;
+          return;
+        }
+        const previewText = text.replace(/\r\n/g, "\n").replace(/\n$/, "");
+        const lines = previewText.length === 0 ? 0 : previewText.split("\n").length;
+        state.pages = { 1: { text: previewText, lines } };
+        state.eof = true;
+      },
+      /**
        * Record why a page read failed; the pages already held stay.
        * @param d - draft state.
        * @param tabId - the tab being drawn.
@@ -261,6 +368,24 @@ export function createTextStore(): EngineStoreHandle<TextState, TextActions> {
       navigated: (d, tabId: TabId, revision: number) => {
         bucket(d, tabId).revision = revision;
       },
+      setEditSession: (d, docKey: string, session: EditSessionState) => {
+        if (session.mode !== "edit") {
+          delete d.edits[docKey];
+          return;
+        }
+        // Re-insert so object key order reflects recency for bounded LRU eviction.
+        if (docKey in d.edits) delete d.edits[docKey];
+        d.edits[docKey] = session;
+        const keys = Object.keys(d.edits);
+        if (keys.length > MAX_PERSISTED_EDIT_SESSIONS) {
+          for (const staleKey of keys.slice(0, keys.length - MAX_PERSISTED_EDIT_SESSIONS)) {
+            delete d.edits[staleKey];
+          }
+        }
+      },
+      clearEditSession: (d, docKey: string) => {
+        if (docKey in d.edits) delete d.edits[docKey];
+      },
       /**
        * Drop one tab's state, for a tab record that is gone.
        * @param d - draft state.
@@ -276,6 +401,33 @@ export function createTextStore(): EngineStoreHandle<TextState, TextActions> {
       },
     },
   });
+  return {
+    ...handle,
+    create(scopeKey?: string) {
+      const instance = handle.create(scopeKey);
+      const storageKey = editStorageKeyForScope(scopeKey);
+      const restored = readPersistedEdits(storageKey);
+      if (Object.keys(restored).length > 0) {
+        instance.store.update((draft) => {
+          draft.edits = restored;
+        });
+      }
+      let prevEdits = instance.getSnapshot().edits;
+      instance.subscribe(() => {
+        const nextEdits = instance.getSnapshot().edits;
+        if (nextEdits === prevEdits) return;
+        prevEdits = nextEdits;
+        writePersistedEdits(storageKey, nextEdits);
+      });
+      return {
+        ...instance,
+        clearPersisted: () => {
+          instance.clearPersisted();
+          removePersistedEdits(storageKey);
+        },
+      };
+    },
+  };
 }
 
 /** The store handle type both registrations declare. */

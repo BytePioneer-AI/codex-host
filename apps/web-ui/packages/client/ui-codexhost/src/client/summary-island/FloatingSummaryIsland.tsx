@@ -5,11 +5,9 @@
 import { memo, useEffect, useRef, type CSSProperties, type ReactNode } from "react";
 import clsx from "clsx";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
-import {
-  IconNewChatOutlineRegular,
-  IconSparkleRegular,
-} from "@deepseek-ai/dsh-client-ui-primitives";
+import { IconSparkleRegular } from "@deepseek-ai/dsh-client-ui-primitives";
 import { GitBranchIcon } from "../git/GitIcon.tsx";
+import { SideChatBranchIcon } from "../related-threads/SideChatIcon.tsx";
 import { SubagentAvatar } from "../related-threads/SubagentAvatar.tsx";
 import type {
   SummaryIslandChangesSectionData,
@@ -53,6 +51,7 @@ export interface FloatingSummaryIslandProps {
   readonly layout?: Pick<SummaryIslandLayout, "width" | "right" | "compact"> | undefined;
   readonly onOpenMemory?: (() => void) | undefined;
   readonly onOpenSubagents?: (() => void) | undefined;
+  readonly onOpenSideChat?: (() => void) | undefined;
   readonly onOpenSubsession?: ((threadId: SessionId) => void) | undefined;
   readonly onOpenChanges?: (() => void) | undefined;
   readonly onRequestClose?: (() => void) | undefined;
@@ -133,11 +132,13 @@ function SubagentsSection({
   section,
   labels,
   onOpenSubagents,
+  onOpenSideChat,
   interactive,
 }: {
   readonly section: SummaryIslandSubagentsSectionData;
   readonly labels: FloatingSummaryIslandLabels;
   readonly onOpenSubagents?: (() => void) | undefined;
+  readonly onOpenSideChat?: (() => void) | undefined;
   readonly interactive: boolean;
 }): ReactNode {
   const workingText =
@@ -153,6 +154,9 @@ function SubagentsSection({
       ? (labels.formatSubagentsSidechats?.(section.sidechatCount) ??
         `${section.sidechatCount} side chats`)
       : null;
+  const hasSubagents =
+    section.activeCount > 0 || section.doneCount > 0 || section.avatars.length > 0;
+  const sideChatHandler = onOpenSideChat ?? onOpenSubagents;
 
   return (
     <section className={css.section} data-summary-island-section="subagents">
@@ -160,42 +164,51 @@ function SubagentsSection({
         <span className={css.sectionTitle}>{labels.subagentsTitle ?? "Subagents"}</span>
       </div>
       <div className={css.itemList}>
-        <button
-          type="button"
-          className={clsx(css.itemBtn, css.subagentBtn)}
-          disabled={onOpenSubagents === undefined}
-          tabIndex={interactive ? undefined : -1}
-          data-summary-island-action="subagents"
-          onClick={onOpenSubagents}
-        >
-          <span className={css.subagentAvatars} aria-hidden="true">
-            {section.avatars.length > 0 ? (
-              section.avatars.map((avatar) => (
+        {hasSubagents || !sidechatText ? (
+          <button
+            type="button"
+            className={clsx(css.itemBtn, css.subagentBtn)}
+            disabled={onOpenSubagents === undefined}
+            tabIndex={interactive ? undefined : -1}
+            data-summary-island-action="subagents"
+            onClick={onOpenSubagents}
+          >
+            <span className={css.subagentAvatars} aria-hidden="true">
+              {section.avatars.map((avatar) => (
                 <SubagentAvatar key={avatar.id} seed={avatar.id} size={16} />
-              ))
-            ) : (
-              <span className={clsx(css.itemIcon, css.itemIconCrisp)}>
-                <IconNewChatOutlineRegular size={15} />
-              </span>
-            )}
-          </span>
-          <span className={css.subagentSummary}>
-            {workingText ? (
-              <span className={css.subagentWorkingShimmer} data-text={workingText}>
-                {workingText}
-              </span>
-            ) : null}
-            {workingText && doneText ? <span className={css.subagentDot}>·</span> : null}
-            {doneText ? <span>{doneText}</span> : null}
-            {(workingText || doneText) && sidechatText ? (
-              <span className={css.subagentDot}>·</span>
-            ) : null}
-            {sidechatText ? <span>{sidechatText}</span> : null}
-            {!workingText && !doneText && !sidechatText ? (
-              <span>{labels.subagentsTitle ?? "Subagents"}</span>
-            ) : null}
-          </span>
-        </button>
+              ))}
+            </span>
+            <span className={css.subagentSummary}>
+              {workingText ? (
+                <span className={css.subagentWorkingShimmer} data-text={workingText}>
+                  {workingText}
+                </span>
+              ) : null}
+              {workingText && doneText ? <span className={css.subagentDot}>·</span> : null}
+              {doneText ? <span>{doneText}</span> : null}
+              {!workingText && !doneText ? (
+                <span>{labels.subagentsTitle ?? "Subagents"}</span>
+              ) : null}
+            </span>
+          </button>
+        ) : null}
+        {sidechatText ? (
+          <button
+            type="button"
+            className={clsx(css.itemBtn, css.subagentBtn)}
+            disabled={sideChatHandler === undefined}
+            tabIndex={interactive ? undefined : -1}
+            data-summary-island-action="sidechat"
+            onClick={sideChatHandler}
+          >
+            <span className={clsx(css.itemIcon, css.itemIconCrisp)} aria-hidden="true">
+              <SideChatBranchIcon size={15} />
+            </span>
+            <span className={css.subagentSummary}>
+              <span>{sidechatText}</span>
+            </span>
+          </button>
+        ) : null}
       </div>
     </section>
   );
@@ -326,6 +339,7 @@ export const FloatingSummaryIsland = memo(function FloatingSummaryIsland({
   layout,
   onOpenMemory,
   onOpenSubagents,
+  onOpenSideChat,
   onOpenSubsession,
   onOpenChanges,
   onRequestClose,
@@ -372,6 +386,13 @@ export const FloatingSummaryIsland = memo(function FloatingSummaryIsland({
       : () => {
           if (mode === "overlay") onRequestClose?.();
           onOpenSubagents();
+        };
+  const handleSideChatClick =
+    onOpenSideChat === undefined
+      ? undefined
+      : () => {
+          if (mode === "overlay") onRequestClose?.();
+          onOpenSideChat();
         };
   const handleSubsessionClick =
     onOpenSubsession === undefined
@@ -428,6 +449,7 @@ export const FloatingSummaryIsland = memo(function FloatingSummaryIsland({
                   section={section}
                   labels={labels}
                   onOpenSubagents={handleSubagentsClick}
+                  onOpenSideChat={handleSideChatClick}
                   interactive={open}
                 />
               );

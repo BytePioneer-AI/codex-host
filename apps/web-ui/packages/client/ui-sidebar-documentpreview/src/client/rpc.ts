@@ -100,3 +100,111 @@ export type ReadDocumentBytes = (
   file: SessionFile,
   signal: AbortSignal,
 ) => Promise<RemoteResult<DocumentFileBytes>>;
+
+export interface WorkspaceFileWriteRequest {
+  readonly sessionId: SessionId;
+  readonly path: string;
+  readonly content: string;
+  readonly expectedVersion?: string | undefined;
+  readonly expectedSha256?: string | undefined;
+  readonly force?: boolean | undefined;
+}
+
+export interface WorkspaceFileWriteSuccess {
+  readonly ok: true;
+  readonly version: string;
+  readonly sha256: string;
+  readonly bytes: number;
+  readonly mtimeMs: number;
+}
+
+export interface WorkspaceFileWriteConflict {
+  readonly ok: false;
+  readonly conflict: true;
+  readonly currentVersion: string;
+  readonly currentSha256: string;
+  readonly currentContent?: string;
+  readonly bytes: number;
+  readonly mtimeMs: number;
+}
+
+export type WorkspaceFileWriteResult = WorkspaceFileWriteSuccess | WorkspaceFileWriteConflict;
+
+export class WorkspaceFileWriteRpcError extends Error {
+  constructor(
+    message: string,
+    readonly code: string,
+    readonly details?: unknown,
+  ) {
+    super(message);
+    this.name = "WorkspaceFileWriteRpcError";
+  }
+}
+
+export type WriteWorkspaceFile = (
+  request: WorkspaceFileWriteRequest,
+  signal?: AbortSignal,
+) => Promise<WorkspaceFileWriteResult>;
+
+const WORKSPACE_FILE_WRITE_METHOD = "codexhost/workspaceFiles/write";
+
+function nextRpcId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `wf-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/** Create the browser RPC caller for `codexhost/workspaceFiles/write`. */
+export function createWriteWorkspaceFile(): WriteWorkspaceFile {
+  return async (request, signal) => {
+    const response = await fetch(`api/${WORKSPACE_FILE_WRITE_METHOD}`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      ...(signal ? { signal } : {}),
+      body: JSON.stringify({
+        type: "client-request",
+        rpcId: nextRpcId(),
+        method: WORKSPACE_FILE_WRITE_METHOD,
+        payload: {
+          args: {
+            sessionId: request.sessionId,
+            path: request.path,
+            content: request.content,
+            ...(request.expectedVersion !== undefined
+              ? { expectedVersion: request.expectedVersion }
+              : {}),
+            ...(request.expectedSha256 !== undefined
+              ? { expectedSha256: request.expectedSha256 }
+              : {}),
+            ...(request.force === true ? { force: true } : {}),
+          },
+        },
+      }),
+    });
+    if (!response.ok) {
+      throw new WorkspaceFileWriteRpcError(
+        `HTTP ${String(response.status)}`,
+        `http/${String(response.status)}`,
+      );
+    }
+    const envelope = (await response.json()) as {
+      result?:
+        | { ok: true; value: WorkspaceFileWriteResult }
+        | { ok: false; error: { code?: string; message?: string; details?: unknown } };
+    };
+    const result = envelope.result;
+    if (!result) {
+      throw new WorkspaceFileWriteRpcError("Invalid server response", "gateway/invalid");
+    }
+    if (!result.ok) {
+      throw new WorkspaceFileWriteRpcError(
+        result.error.message ?? "Write failed",
+        result.error.code ?? "gateway/internal",
+        result.error.details,
+      );
+    }
+    return result.value;
+  };
+}

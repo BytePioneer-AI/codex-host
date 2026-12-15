@@ -9,7 +9,7 @@ import {
   Tooltip,
   usePhoneSidebar,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { GroupSidebarRowView, type GroupSidebarRowFace } from "./GroupSidebarRow.tsx";
+import { WebGroupSidebarRow, type GroupSidebarRowFace } from "./GroupSidebarRow.tsx";
 import css from "./GroupSidebar.module.css";
 
 function EyeOffIcon(): ReactNode {
@@ -31,6 +31,7 @@ export function GroupSidebarSection({
   onToggle,
   rowKey,
   roomIds,
+  memberTree,
   showHost = true,
   allowCreate = true,
   scopedRemoteHostIds,
@@ -208,7 +209,8 @@ export function GroupSidebarSection({
               </button>
             )}
           {visibleRooms.map((room) => (
-            <GroupSidebarRowView
+            <WebGroupSidebarRow
+              memberTree={memberTree}
               key={room.roomId}
               room={room}
               rowKey={`group:${room.roomId}`}

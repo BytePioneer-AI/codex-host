@@ -294,6 +294,7 @@ export const THREAD_PERMISSION_MODE_SELECT_METHOD = "codexhost/thread/permission
 export const THREAD_OWNERSHIP_LIST_METHOD = "codexhost/thread/ownership/list";
 export const THREAD_USAGE_INSPECT_METHOD = "codexhost/thread/usage/inspect";
 export const THREAD_USAGE_UPDATED_METHOD = "codexhost/thread/usage/updated";
+export const THREAD_TREE_CHANGED_METHOD = "codexhost/thread/tree/changed";
 export const THREAD_TOKEN_USAGE_UPDATED_METHOD = "thread/tokenUsage/updated";
 /**
  * Desktop filters custom usage notifications before native manager callbacks;
@@ -522,6 +523,7 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   ): Promise<T>;
   subscribeGroupsChanged?(listener: (params: { roomId?: string }) => void): () => void;
   subscribeRolesChanged?(listener: () => void): () => void;
+  subscribeThreadTreeChanged?(listener: () => void): () => void;
 }
 
 /**
@@ -1510,6 +1512,14 @@ export function createRendererModelClient(
       if (!notifications?.addNotificationCallback) return () => {};
       return notifications.addNotificationCallback(ROLES_CHANGED_EVENT, (notification) => {
         if (!isRecord(notification) || notification.method !== ROLES_CHANGED_EVENT) return;
+        listener();
+      });
+    },
+    subscribeThreadTreeChanged(listener: () => void): () => void {
+      const notifications = notificationTarget(source);
+      if (!notifications?.addNotificationCallback) return () => {};
+      return notifications.addNotificationCallback(THREAD_TREE_CHANGED_METHOD, (notification) => {
+        if (!isRecord(notification) || notification.method !== THREAD_TREE_CHANGED_METHOD) return;
         listener();
       });
     },

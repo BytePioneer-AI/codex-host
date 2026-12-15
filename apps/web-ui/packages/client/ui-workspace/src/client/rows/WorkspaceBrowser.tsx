@@ -1239,6 +1239,11 @@ function SessionTree({
     keptWorkspaceRoots,
   );
   const shownWorkspaceRoots = allWorkspacesShown ? workspaceRoots : collapsedWorkspaces.rows;
+  const memberTree = {
+    expanded: sectionExpansion,
+    setExpanded: setSectionExpanded,
+    currentId: current,
+  };
   const pinnedSectionExpanded = sectionExpanded(sectionExpansion, PINNED_SECTION_KEY);
   const groupsSectionExpanded = sectionExpanded(sectionExpansion, GROUPS_SECTION_KEY);
   const pinnedGroupRooms = useMemo(
@@ -1380,7 +1385,9 @@ function SessionTree({
       for (const entry of recentWindow.entries) {
         if (entry.kind === "group") {
           keys.push(`recent-group:${entry.room.roomId}`);
-          for (const key of threadView.rowKeys(entry.members, rowKeyOf)) keys.push(key);
+          if (!sectionExpansion?.[`recent-group:${entry.room.roomId}`]) {
+            for (const key of threadView.rowKeys(entry.members, rowKeyOf)) keys.push(key);
+          }
         } else {
           for (const key of threadView.rowKeys([entry.node], rowKeyOf)) keys.push(key);
         }
@@ -1720,17 +1727,19 @@ function SessionTree({
                   <Fragment key={`recent-group:${entry.room.roomId}`}>
                     <div>
                       {renderSlot("sidebar.workspaces.groups.row", {
+                        memberTree,
                         roomId: entry.room.roomId,
                         rowKey: `recent-group:${entry.room.roomId}`,
                         placement: "recent",
                         showHost: !singleRemoteHostScoped,
                       })}
                     </div>
-                    {entry.members.length > 0 && (
-                      <ThreadTreeRows roots={entry.members} rowKeyOf={rowKeyOf}>
-                        {renderSessionNode}
-                      </ThreadTreeRows>
-                    )}
+                    {entry.members.length > 0 &&
+                      !sectionExpansion?.[`recent-group:${entry.room.roomId}`] && (
+                        <ThreadTreeRows roots={entry.members} rowKeyOf={rowKeyOf}>
+                          {renderSessionNode}
+                        </ThreadTreeRows>
+                      )}
                   </Fragment>
                 ) : (
                   <ThreadTreeRows key={entry.node.id} roots={[entry.node]} rowKeyOf={rowKeyOf}>
@@ -1852,6 +1861,7 @@ function SessionTree({
         mouseEnabled={finePointer}
       >
         {renderSlot("sidebar.workspaces.groups.section", {
+          memberTree,
           expanded: groupsSectionExpanded,
           onToggle: () => {
             setSectionExpanded(GROUPS_SECTION_KEY, !groupsSectionExpanded);
@@ -2006,6 +2016,7 @@ function SessionTree({
               ? pinnedGroupRooms.map((room) => (
                   <div key={`pinned-group:${room.roomId}`}>
                     {renderSlot("sidebar.workspaces.groups.row", {
+                      memberTree,
                       roomId: room.roomId,
                       rowKey: `pinned-group:${room.roomId}`,
                       placement: "pinned",
@@ -2388,6 +2399,7 @@ function FlatList({
     (panelActive
       ? undefined
       : Object.values(list.byId).find((session) => (session.retainedBy.mainView ?? 0) > 0)?.id);
+  const memberTree = { expanded: sectionExpansion, setExpanded: setSectionExpanded, currentId };
   const visible = sidebarWindow(rows, limit, currentId, revealSessionId, { keepPinned: false });
   const hasOverflow =
     sidebarWindow(rows, SIDEBAR_PAGE_ROWS, currentId, revealSessionId, { keepPinned: false })
@@ -2450,6 +2462,7 @@ function FlatList({
         mouseEnabled={finePointer}
       >
         {renderSlot("sidebar.workspaces.groups.section", {
+          memberTree,
           expanded: groupsSectionExpanded,
           onToggle: () => {
             setSectionExpanded(GROUPS_SECTION_KEY, !groupsSectionExpanded);
@@ -2538,6 +2551,7 @@ function FlatList({
               ? pinnedGroupRooms.map((room) => (
                   <div key={`pinned-group:${room.roomId}`}>
                     {renderSlot("sidebar.workspaces.groups.row", {
+                      memberTree,
                       roomId: room.roomId,
                       rowKey: `pinned-group:${room.roomId}`,
                       placement: "pinned",
@@ -2897,7 +2911,10 @@ function WorkspaceBrowserContent({
   const home = useHostInfo((info) => info.home);
   const phoneSidebar = usePhoneSidebar();
   const shortcuts = useShortcuts((rows) => rows);
-  const searchShortcut = shortcuts.find((row) => row.id === "session.search");
+  const globalSearchShortcut = shortcuts.find((row) => row.id === "commandPalette.open");
+  const hasGlobalSearch = globalSearchShortcut !== undefined;
+  const searchShortcut =
+    globalSearchShortcut ?? shortcuts.find((row) => row.id === "session.search");
   const activityShortcut = shortcuts.find((row) => row.id === "session.activityView");
   const addShortcut = shortcuts.find((row) => row.id === "workspace.add");
   const shortcutState = useWorkspaceShortcuts((state) => state);
@@ -4064,8 +4081,19 @@ function WorkspaceBrowserContent({
             <div
               ref={searchRoot}
               className={clsx(css.search, searchExpanded && css.searchExpanded)}
-              onClick={() => {
+              onClick={(e) => {
+                if (
+                  searchExpanded ||
+                  (e.target instanceof Node && searchInput.current?.contains(e.target))
+                ) {
+                  return;
+                }
                 closeAddWorkspace();
+                if (hasGlobalSearch) {
+                  if (phoneSidebar?.open) phoneSidebar.close();
+                  requestSearch();
+                  return;
+                }
                 setSearchExpanded(true);
                 searchInput.current?.focus();
               }}
@@ -4083,7 +4111,10 @@ function WorkspaceBrowserContent({
                   aria-label={t("search.sessions.aria")}
                   aria-keyshortcuts={searchShortcut?.aria}
                   aria-expanded={searchExpanded}
-                  onClick={() => {
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    closeAddWorkspace();
+                    if (hasGlobalSearch && phoneSidebar?.open) phoneSidebar.close();
                     requestSearch();
                   }}
                 >
@@ -4239,6 +4270,8 @@ function WorkspaceBrowserContent({
               aria-label={t("search.sessions.aria")}
               aria-keyshortcuts={searchShortcut?.aria}
               onClick={() => {
+                closeAddWorkspace();
+                if (hasGlobalSearch && phoneSidebar?.open) phoneSidebar.close();
                 requestSearch();
               }}
             >

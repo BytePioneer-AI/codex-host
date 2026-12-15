@@ -4,6 +4,8 @@ import {
   harnessIdSchema,
   hostThreadIdSchema,
   type DesktopExtensionApiV1,
+  type GroupRoom,
+  type ThreadGroupsSnapshot,
   type ThreadTreeSnapshot,
 } from "@codexhost/shared-contracts";
 import {
@@ -11,6 +13,7 @@ import {
   type DesktopExtensionEntry,
 } from "../src/desktop-extension-host.js";
 import {
+  createDesktopGroupsRelay,
   createDesktopTreeRelay,
   openLocalExtensionThread,
   createDesktopExtensionApi,
@@ -411,4 +414,283 @@ it("exposes assets, storage (with onChange fan-out & cleanup), backend invoke, a
   await expect(runtimeApi.storage.get()).rejects.toThrow();
 
   stopListeningPages();
+});
+
+function createGroupRoomFixture(
+  roomId: string,
+  title: string,
+  members: Array<{
+    memberId: string;
+    threadId: string;
+    displayName: string;
+    status?: "active" | "muted" | "removed";
+    showInSidebar?: boolean;
+    hostId?: string;
+    formerThreadIds?: string[];
+  }>,
+  leaderMemberId?: string,
+): GroupRoom {
+  const ts = "2026-02-01T00:00:00.000Z";
+  return {
+    roomId,
+    title,
+    defaultCwd: "/repo",
+    unmentionedPolicy: "none",
+    ...(leaderMemberId !== undefined ? { leaderMemberId } : {}),
+    allowAgentMentions: true,
+    maxAgentHops: 10,
+    lastSeq: 0,
+    rosterVersion: 1,
+    memoryVersion: 0,
+    humanEpoch: 1,
+    relayPaused: false,
+    pinned: false,
+    createdAt: ts,
+    updatedAt: ts,
+    members: members.map((m, idx) => ({
+      memberId: m.memberId,
+      threadId: m.threadId,
+      ...(m.hostId !== undefined ? { hostId: m.hostId } : {}),
+      ...(m.formerThreadIds !== undefined ? { formerThreadIds: m.formerThreadIds } : {}),
+      harnessId: "codex",
+      handle: `member-${idx}`,
+      displayName: m.displayName,
+      status: m.status ?? "active",
+      ...(m.showInSidebar !== undefined ? { showInSidebar: m.showInSidebar } : {}),
+      joinedAtSeq: 0,
+      lastDeliveredSeq: 0,
+      lastRosterVersion: 1,
+      lastMemoryVersion: 0,
+      createdAt: ts,
+    })),
+  };
+}
+
+it("watches groups on demand, clones snapshots, delivers live updates, isolates errors, and tears down cleanly", async () => {
+  const host = createDesktopExtensionHost(document);
+  fixtures.push(host);
+  let rooms: GroupRoom[] = [
+    createGroupRoomFixture(
+      "11111111-1111-4111-8111-111111111111",
+      "Room A",
+      [
+        {
+          memberId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          threadId: "t-1",
+          displayName: "Alpha",
+          showInSidebar: false,
+        },
+        {
+          memberId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          threadId: "t-1",
+          hostId: "peer-remote",
+          displayName: "Remote Shadow",
+        },
+      ],
+      "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    ),
+    createGroupRoomFixture("22222222-2222-4222-8222-222222222222", "Room B", [
+      {
+        memberId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+        threadId: "t-1",
+        displayName: "Beta",
+        status: "muted",
+      },
+    ]),
+  ];
+  const changeListeners = new Set<() => void>();
+  const stopChanged = vi.fn();
+  const listGroups = vi.fn(async () => ({ rooms }));
+  const subscribeGroupsChanged = vi.fn((listener: () => void) => {
+    changeListeners.add(listener);
+    return () => {
+      changeListeners.delete(listener);
+      stopChanged();
+    };
+  });
+  const relay = createDesktopGroupsRelay(() => ({
+    listGroups,
+    subscribeGroupsChanged,
+  }));
+
+  host.bind({
+    ready: () => true,
+    sidebar: { rows: () => [], observe: () => () => {} },
+    watchTree: () => () => {},
+    watchGroups: relay.subscribe,
+    describe: () => undefined,
+    openThread: vi.fn(),
+  });
+
+  // No subscriptions yet -> zero RPC calls or change listeners.
+  expect(listGroups).not.toHaveBeenCalled();
+  expect(subscribeGroupsChanged).not.toHaveBeenCalled();
+
+  const receivedA: ThreadGroupsSnapshot[] = [];
+  const receivedB: ThreadGroupsSnapshot[] = [];
+  let stopExtA: (() => void) | undefined;
+
+  await host.reconcile([
+    entry("ext-a", "h1", (api) => {
+      stopExtA = api.threads.watchGroups?.((snapshot) => {
+        receivedA.push(snapshot);
+        // Mutate the extension's snapshot copy to verify host/sibling isolation.
+        const mutable = snapshot.groups["11111111-1111-4111-8111-111111111111"] as {
+          title: string;
+        };
+        mutable.title = "Mutated By A";
+      });
+    }),
+    entry("ext-b", "h1", (api) => {
+      api.threads.watchGroups?.((snapshot) => {
+        receivedB.push(snapshot);
+      });
+    }),
+    entry("ext-bad", "h1", (api) => {
+      api.threads.watchGroups?.(() => {
+        throw new Error("bad group callback");
+      });
+    }),
+  ]);
+
+  await vi.waitFor(() => {
+    expect(receivedA).toHaveLength(1);
+    expect(receivedB).toHaveLength(1);
+  });
+  // Shared single RPC + single Host notification listener across all 3 extensions.
+  expect(listGroups).toHaveBeenCalledTimes(1);
+  expect(subscribeGroupsChanged).toHaveBeenCalledTimes(1);
+  expect(receivedB[0]?.groups["11111111-1111-4111-8111-111111111111"]?.title).toBe("Room A");
+  expect(receivedB[0]?.memberships["t-1"]).toEqual([
+    {
+      roomId: "11111111-1111-4111-8111-111111111111",
+      memberId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      displayName: "Alpha",
+      status: "active",
+      showInSidebar: false,
+      isLeader: true,
+    },
+    {
+      roomId: "22222222-2222-4222-8222-222222222222",
+      memberId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+      displayName: "Beta",
+      status: "muted",
+      isLeader: false,
+    },
+  ]);
+
+  // Explicit unsubscribe stops ext-a deliveries without dropping ext-b's host subscription.
+  stopExtA?.();
+  expect(stopChanged).not.toHaveBeenCalled();
+
+  rooms = [
+    ...rooms,
+    createGroupRoomFixture("33333333-3333-4333-8333-333333333333", "Room C", [
+      {
+        memberId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+        threadId: "t-2",
+        displayName: "Gamma",
+      },
+    ]),
+  ];
+  for (const listener of [...changeListeners]) listener();
+
+  await vi.waitFor(() => expect(receivedB).toHaveLength(2));
+  expect(receivedA).toHaveLength(1);
+  expect(receivedB[1]?.memberships["t-2"]).toEqual([
+    {
+      roomId: "33333333-3333-4333-8333-333333333333",
+      memberId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      displayName: "Gamma",
+      status: "active",
+      isLeader: false,
+    },
+  ]);
+
+  // Unloading all extensions unsubscribes from Host groups/changed and suppresses further updates.
+  await host.reconcile([]);
+  expect(stopChanged).toHaveBeenCalledOnce();
+  expect(changeListeners.size).toBe(0);
+
+  // Reconnecting with no subscribers remains dormant.
+  relay.reconnect();
+  expect(listGroups).toHaveBeenCalledTimes(2);
+});
+
+it("groups relay syncClient rebinds when local Host client identity changes and stays dormant without subscribers", async () => {
+  const createClient = (roomId: string, title: string, threadId: string) => {
+    const token = {};
+    const listeners = new Set<() => void>();
+    const stop = vi.fn();
+    const listGroups = vi.fn(async () => ({
+      rooms: [
+        createGroupRoomFixture(roomId, title, [
+          {
+            memberId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            threadId,
+            displayName: title,
+          },
+        ]),
+      ],
+    }));
+    const subscribeGroupsChanged = vi.fn((listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+        stop();
+      };
+    });
+    return {
+      token,
+      listeners,
+      stop,
+      listGroups,
+      subscribeGroupsChanged,
+      asGroupsClient: () => ({
+        identity: token,
+        listGroups,
+        subscribeGroupsChanged,
+      }),
+    };
+  };
+
+  let activeClient: ReturnType<typeof createClient> | null = null;
+  const getClient = vi.fn(() => activeClient?.asGroupsClient() ?? null);
+  const relay = createDesktopGroupsRelay(getClient);
+
+  // Dormant when no subscribers exist.
+  relay.syncClient();
+  expect(getClient).not.toHaveBeenCalled();
+
+  const received: ThreadGroupsSnapshot[] = [];
+  const unsubscribe = relay.subscribe((snapshot) => {
+    received.push(snapshot);
+  });
+
+  // Transitions from null -> clientA when local client becomes available.
+  const clientA = createClient("11111111-1111-4111-8111-111111111111", "Room A", "t-a");
+  activeClient = clientA;
+  relay.syncClient();
+  await vi.waitFor(() => expect(received).toHaveLength(1));
+  expect(received[0]?.groups["11111111-1111-4111-8111-111111111111"]?.title).toBe("Room A");
+
+  // Same client identity is a no-op (no unsubscribe or duplicate RPC).
+  relay.syncClient();
+  expect(clientA.stop).not.toHaveBeenCalled();
+  expect(clientA.listGroups).toHaveBeenCalledTimes(1);
+
+  // Route replacement switches identity -> releases clientA, binds clientB, refreshes snapshot.
+  const clientB = createClient("22222222-2222-4222-8222-222222222222", "Room B", "t-b");
+  activeClient = clientB;
+  relay.syncClient();
+  expect(clientA.stop).toHaveBeenCalledOnce();
+  expect(clientA.listeners.size).toBe(0);
+  await vi.waitFor(() => expect(received).toHaveLength(2));
+  expect(received[1]?.groups["22222222-2222-4222-8222-222222222222"]?.title).toBe("Room B");
+  expect(clientB.listGroups).toHaveBeenCalledTimes(1);
+
+  unsubscribe();
+  expect(clientB.stop).toHaveBeenCalledOnce();
+  relay.syncClient();
+  expect(clientB.listGroups).toHaveBeenCalledTimes(1);
 });

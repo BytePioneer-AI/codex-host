@@ -14,6 +14,7 @@ import {
 } from "@codexhost/shared-contracts";
 import {
   createRendererModelClient,
+  THREAD_TREE_CHANGED_METHOD,
   THREAD_USAGE_UPDATED_METHOD,
   type RendererModelClient,
 } from "./renderer-model-client.js";
@@ -91,6 +92,7 @@ export function createRendererHostClients(
                       GROUPS_CHANGED_EVENT,
                       ROLES_CHANGED_EVENT,
                       THREAD_QUESTIONS_UPDATED_METHOD,
+                      THREAD_TREE_CHANGED_METHOD,
                     ].includes(method),
                   )
                 )
@@ -121,6 +123,7 @@ export function createRendererHostClients(
                       GROUPS_CHANGED_EVENT,
                       ROLES_CHANGED_EVENT,
                       THREAD_QUESTIONS_UPDATED_METHOD,
+                      THREAD_TREE_CHANGED_METHOD,
                     ].includes(String(message.method)) ||
                     !(typeof methods === "string" ? [methods] : methods).includes(
                       String(message.method),

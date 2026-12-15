@@ -1,0 +1,127 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { WORKSPACE_CONTENT_SEARCH_METHOD } from "@codexhost/shared-contracts";
+import { WebFileReferences } from "../src/file-references.ts";
+import { RpcRegistry } from "../src/transport.ts";
+import { searchWorkspaceContent } from "../src/workspace-content-search.ts";
+
+test("searchWorkspaceContent finds matches, excludes .git/node_modules/binary/symlinks, and enforces maxResults", async () => {
+  const root = await mkdtemp(join(tmpdir(), "ch-content-search-"));
+  const outside = await mkdtemp(join(tmpdir(), "ch-content-outside-"));
+  try {
+    await mkdir(join(root, "src"), { recursive: true });
+    await mkdir(join(root, ".git"), { recursive: true });
+    await mkdir(join(root, "node_modules", "pkg"), { recursive: true });
+
+    await writeFile(
+      join(root, "src", "alpha.ts"),
+      "export function greet() {\n  return 'CodexWorkbench';\n}\n",
+      "utf8",
+    );
+    await writeFile(
+      join(root, "src", "beta.ts"),
+      "const first = 'codexworkbench';\nconst second = 'CODEXWORKBENCH';\n",
+      "utf8",
+    );
+    await writeFile(join(root, ".git", "HEAD"), "CodexWorkbench\n", "utf8");
+    await writeFile(join(root, "node_modules", "pkg", "index.js"), "CodexWorkbench\n", "utf8");
+    await writeFile(
+      join(root, "src", "binary.bin"),
+      Buffer.from([0x43, 0x00, 0x6f, 0x64, 0x65, 0x78]),
+    );
+    await writeFile(join(outside, "secret.txt"), "CodexWorkbench outside\n", "utf8");
+    await symlink(join(outside, "secret.txt"), join(root, "src", "linked.txt")).catch(() => {});
+
+    const all = await searchWorkspaceContent(root, "CodexWorkbench");
+    assert.equal(all.truncated, false);
+    assert.deepEqual(
+      all.matches.map((m) => ({ path: m.path, line: m.line, column: m.column })),
+      [
+        { path: "src/alpha.ts", line: 2, column: 11 },
+        { path: "src/beta.ts", line: 1, column: 16 },
+        { path: "src/beta.ts", line: 2, column: 17 },
+      ],
+    );
+
+    const sensitive = await searchWorkspaceContent(root, "CodexWorkbench", { caseSensitive: true });
+    assert.equal(sensitive.matches.length, 1);
+    assert.equal(sensitive.matches[0]?.path, "src/alpha.ts");
+
+    const capped = await searchWorkspaceContent(root, "CodexWorkbench", { maxResults: 2 });
+    assert.equal(capped.matches.length, 2);
+    assert.equal(capped.truncated, true);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
+  }
+});
+
+test("WebFileReferences registers codexhost/workspaceFiles/searchContent RPC with validation and scope guards", async () => {
+  const root = await mkdtemp(join(tmpdir(), "ch-content-rpc-"));
+  try {
+    await writeFile(join(root, "notes.md"), "hello workbench search\n", "utf8");
+    const refs = new WebFileReferences((id) => (id === "s1" ? root : undefined));
+    const rpc = new RpcRegistry();
+    refs.register(rpc);
+
+    const ok = await rpc.dispatch(WORKSPACE_CONTENT_SEARCH_METHOD, {
+      args: { sessionId: "s1", query: "workbench" },
+    });
+    assert.equal(ok.ok, true);
+    if (ok.ok) {
+      const value = ok.value as { matches: Array<{ path: string; line: number }> };
+      assert.equal(value.matches.length, 1);
+      assert.equal(value.matches[0]?.path, "notes.md");
+      assert.equal(value.matches[0]?.line, 1);
+    }
+
+    const missing = await rpc.dispatch(WORKSPACE_CONTENT_SEARCH_METHOD, {
+      args: { sessionId: "unknown", query: "workbench" },
+    });
+    assert.equal(missing.ok, false);
+    if (!missing.ok) assert.equal(missing.error.code, "gateway/lookup-not-found");
+
+    const remote = await rpc.dispatch(WORKSPACE_CONTENT_SEARCH_METHOD, {
+      args: { sessionId: "web-remote:abc", query: "workbench" },
+    });
+    assert.equal(remote.ok, false);
+    if (!remote.ok) assert.equal(remote.error.code, "remote/workspace-files-unsupported");
+
+    const invalid = await rpc.dispatch(WORKSPACE_CONTENT_SEARCH_METHOD, {
+      args: { sessionId: "s1", query: "" },
+    });
+    assert.equal(invalid.ok, false);
+    if (!invalid.ok) assert.equal(invalid.error.code, "gateway/bad-request");
+
+    refs.close();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("searchWorkspaceContent maps case-insensitive column and preview offsets back to rawLine when lowercase expands length", async () => {
+  const root = await mkdtemp(join(tmpdir(), "ch-content-unicode-"));
+  try {
+    const longPrefix = "İ".repeat(20) + " ".repeat(175);
+    const line1 = "İprefix needleValue suffix";
+    const line2 = `${longPrefix}TargetHit_EndMarker`;
+    await writeFile(join(root, "unicode.txt"), `${line1}\n${line2}\n`, "utf8");
+
+    const res1 = await searchWorkspaceContent(root, "needlevalue");
+    assert.equal(res1.matches.length, 1);
+    assert.equal(res1.matches[0]?.line, 1);
+    // In rawLine, 'İ' is 1 code unit so "needleValue" starts at index 8 (1-based column 9).
+    assert.equal(res1.matches[0]?.column, line1.indexOf("needleValue") + 1);
+
+    const res2 = await searchWorkspaceContent(root, "targethit_endmarker");
+    assert.equal(res2.matches.length, 1);
+    assert.equal(res2.matches[0]?.line, 2);
+    assert.equal(res2.matches[0]?.column, line2.indexOf("TargetHit_EndMarker") + 1);
+    assert.equal(res2.matches[0]?.preview.includes("TargetHit_EndMarker"), true);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

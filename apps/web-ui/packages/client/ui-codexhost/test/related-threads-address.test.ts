@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   parseRelatedThreadAddress,
+  RELATED_THREAD_TAB_KIND,
   relatedThreadAddress,
+  relatedThreadTabKindFor,
+  SIDE_CHAT_TAB_KIND,
 } from "../src/client/related-threads/related-threads-address.ts";
 
 describe("related-threads right-sidebar resource addressing", () => {
@@ -46,5 +49,11 @@ describe("related-threads right-sidebar resource addressing", () => {
         "dsh-resource://related-thread/sidechat/same?parent=same&host=local",
       ),
     ).toBeUndefined();
+  });
+
+  it("maps subagent and sidechat kinds to separate top-level right-sidebar tabs", () => {
+    expect(relatedThreadTabKindFor("subagent")).toBe(RELATED_THREAD_TAB_KIND);
+    expect(relatedThreadTabKindFor("sidechat")).toBe(SIDE_CHAT_TAB_KIND);
+    expect(SIDE_CHAT_TAB_KIND).not.toBe(RELATED_THREAD_TAB_KIND);
   });
 });

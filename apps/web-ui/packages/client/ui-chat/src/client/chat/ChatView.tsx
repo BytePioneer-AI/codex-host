@@ -51,6 +51,7 @@ import type { ThreadHandoffMetadata } from "@codexhost/shared-contracts";
 import { fileMediaUrl, resolveWorkspacePath } from "@deepseek-ai/dsh-util-workspace-path";
 import { useSentMessageEditing } from "./SentMessageEditor.tsx";
 import { SelectionActions } from "./SelectionActions.tsx";
+import { InlineFileHoverPreview } from "./InlineFileHoverPreview.tsx";
 import { ChatMarkdown } from "./ChatMarkdown.tsx";
 import { HandoffDivider } from "./HandoffDivider.tsx";
 import { HandoffHistory } from "./HandoffHistory.tsx";
@@ -230,6 +231,7 @@ export function ChatView({
   renderSlot,
   sessionId,
   openFile,
+  readFilePreview,
   saveFileAs,
   openSkill,
   openExternalLink,
@@ -656,6 +658,7 @@ export function ChatView({
               resolveLink={resolveLink}
               openFile={requestOpenFile}
               fileImages={fileImages}
+              registerWideTable={scroll.registerWideTable}
               t={t}
             >
               {showHandoffDivider && (
@@ -750,6 +753,12 @@ export function ChatView({
           container={scroll.columnRef}
         />
       )}
+      <InlineFileHoverPreview
+        containerRef={scroll.columnRef}
+        readFilePreview={readFilePreview}
+        openFile={requestOpenFile}
+        t={t}
+      />
       {!scroll.followingTail && (
         <div className={css.toBottomSlot}>
           <button

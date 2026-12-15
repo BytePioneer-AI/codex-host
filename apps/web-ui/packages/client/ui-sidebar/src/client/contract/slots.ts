@@ -162,11 +162,14 @@ export type SidebarRootInjected = {
   selectPanel: (id: MainPanelId) => void;
   /** Toggle whether one global navigation entry stays visible in the sidebar. */
   toggleHiddenEntry: (id: string) => void;
+  /** Toggle whether hovering the collapsed desktop rail opens a floating peek overlay. */
+  toggleSidebarPeek: () => void;
   /** Private reactive sources bound to framework selector hooks. */
   hooks: {
     panels: ObservableSnapshot<readonly SidebarPanelMetadata[]>;
     primaryActions: ObservableSnapshot<readonly SidebarNavigationEntry[]>;
     hiddenEntries: ObservableSnapshot<ReadonlySet<string>>;
+    sidebarPeekEnabled: ObservableSnapshot<boolean>;
     shortcuts: ObservableSnapshot<readonly ShortcutCatalogEntry[]>;
   };
 };

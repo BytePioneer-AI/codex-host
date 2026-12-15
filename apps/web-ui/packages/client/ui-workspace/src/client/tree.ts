@@ -507,7 +507,7 @@ function runningChildCount(
   statuses: SessionStatuses,
 ): number {
   const catalog = list.projectionsBySession[parentId]?.values.subagentCatalog;
-  if (!catalog || catalog.length === 0) return 0;
+  if (!Array.isArray(catalog) || catalog.length === 0) return 0;
   const seen = new Set<SessionId>();
   let count = 0;
   for (const child of catalog) {

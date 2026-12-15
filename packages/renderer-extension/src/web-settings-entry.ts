@@ -165,7 +165,7 @@ function mount(pageId: string, host: HTMLElement, options: WebSettingsMountOptio
       modelClient.getReleaseAnnouncement?.(params) ?? Promise.resolve(null),
   };
   const usageStatistics = createWebUsageStatisticsSource({
-    local: (method, params) => manager.sendRequest(method, params),
+    local: (method, params, _hostId, signal) => manager.sendRequest(method, params, signal),
     call: webServerCall,
   });
   const page = [

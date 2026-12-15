@@ -182,12 +182,14 @@ export async function listAllOfficialRows(
   throw new Error("Official thread/list pagination exceeded its request bound");
 }
 
-async function officialSectionOrder(input: {
+interface OfficialSectionQuery {
   sectionId: string;
   requestOfficial: OfficialRequest;
   requireComplete?: boolean;
-}): Promise<string[]> {
-  const rows = await listAllOfficialRows(
+}
+
+export function officialSectionRows(input: OfficialSectionQuery): Promise<JsonObject[]> {
+  return listAllOfficialRows(
     input.requestOfficial,
     {
       sectionId: input.sectionId,
@@ -198,6 +200,10 @@ async function officialSectionOrder(input: {
     },
     input.requireComplete,
   );
+}
+
+async function officialSectionOrder(input: OfficialSectionQuery): Promise<string[]> {
+  const rows = await officialSectionRows(input);
   const officialIds = rows.map((row) => String(row.id));
   if (
     input.requireComplete &&

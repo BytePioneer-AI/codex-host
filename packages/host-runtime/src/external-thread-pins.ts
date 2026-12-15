@@ -9,7 +9,7 @@ import {
   getSectionMutationEpoch,
   mergeSectionOrder,
   moveThreadSection,
-  sectionOrder,
+  officialSectionRows,
   type SectionMoveOutcome,
   ThreadSectionError,
 } from "./external-thread-sections.js";
@@ -47,6 +47,12 @@ export function externalPinIds(
   ).filter((id) => visible.has(id));
 }
 
+interface OfficialPins {
+  readonly ids: readonly string[];
+  readonly children: ReadonlySet<string>;
+  readonly epoch: number;
+}
+
 /** Official pins belong to app-server; External placements share Desktop's merged section order. */
 export class ThreadPins {
   private observedIds = new Set<string>();
@@ -55,7 +61,7 @@ export class ThreadPins {
   private cacheEpoch = 0;
   private officialCache:
     | {
-        readonly ids: readonly string[];
+        readonly pins: OfficialPins;
         readonly expiresAt: number;
         readonly sectionEpoch: number;
         readonly cacheEpoch: number;
@@ -63,7 +69,7 @@ export class ThreadPins {
     | undefined;
   private officialInFlight:
     | {
-        readonly promise: Promise<{ readonly ids: readonly string[]; readonly epoch: number }>;
+        readonly promise: Promise<OfficialPins>;
         readonly sectionEpoch: number;
         readonly cacheEpoch: number;
       }
@@ -88,9 +94,7 @@ export class ThreadPins {
     this.officialInFlight = undefined;
   }
 
-  private async readOfficialPins(
-    forceRefresh = false,
-  ): Promise<{ readonly ids: readonly string[]; readonly epoch: number }> {
+  private async readOfficialPins(forceRefresh = false): Promise<OfficialPins> {
     const sectionEpoch = getSectionMutationEpoch();
     if (!forceRefresh) {
       if (
@@ -99,7 +103,7 @@ export class ThreadPins {
         this.officialCache.cacheEpoch === this.cacheEpoch &&
         Date.now() < this.officialCache.expiresAt
       ) {
-        return { ids: this.officialCache.ids, epoch: this.officialCache.cacheEpoch };
+        return this.officialCache.pins;
       }
       if (
         this.officialInFlight !== undefined &&
@@ -112,24 +116,31 @@ export class ThreadPins {
     const readEpoch = ++this.cacheEpoch;
     const task = (async () => {
       await findOfficialSection(this.requestOfficial, PINNED_THREAD_SECTION_ID);
-      const ids = await sectionOrder({
+      const rows = await officialSectionRows({
         sectionId: PINNED_THREAD_SECTION_ID,
-        placements: [],
         requestOfficial: this.requestOfficial,
       });
+      const children = new Set<string>();
+      const ids = rows.map((row) => {
+        const id = String(row.id);
+        if (typeof row.parentThreadId === "string" || typeof row.attachedToThreadId === "string")
+          children.add(id);
+        return id;
+      });
+      const pins = { ids, children, epoch: readEpoch };
       if (
         this.cacheTtlMs > 0 &&
         getSectionMutationEpoch() === sectionEpoch &&
         this.cacheEpoch === readEpoch
       ) {
         this.officialCache = {
-          ids,
+          pins,
           expiresAt: Date.now() + this.cacheTtlMs,
           sectionEpoch,
           cacheEpoch: readEpoch,
         };
       }
-      return { ids, epoch: readEpoch };
+      return pins;
     })().catch((error) => {
       if (this.cacheEpoch === readEpoch) {
         this.officialCache = undefined;
@@ -188,19 +199,32 @@ export class ThreadPins {
         this.onPinsChanged?.();
       }
     }
-    return { ids, fullOrder, records, placements, nativeIds: official.ids };
+    return { ids, fullOrder, records, placements, official };
   }
 
   /** Runs inside the same section queue as native Desktop moves and pin membership writes. */
-  async reorder(input: ClientThreadPinReorder) {
+  async reorder(
+    input: ClientThreadPinReorder,
+    onCommitted: (nativeMoved: boolean) => Promise<void>,
+  ) {
     const { threadId, targetThreadId, expectedThreadIds, position } = input;
     const {
       ids: order,
       fullOrder,
       records,
       placements,
-      nativeIds,
+      official,
     } = await this.snapshot({ forceRefresh: true });
+    const endpoints = [threadId, targetThreadId];
+    if (
+      endpoints.some((id) => official.children.has(id)) ||
+      records.some(
+        (record) =>
+          endpoints.includes(record.hostThreadId) &&
+          (record.subagent !== undefined || record.attachedToThreadId !== undefined),
+      )
+    )
+      throw new ThreadSectionError("Only top-level pinned Threads can be reordered");
     const visible = new Set(expectedThreadIds);
     const current = order.filter((id) => visible.has(id));
     if (
@@ -214,12 +238,11 @@ export class ThreadPins {
     const index = next.indexOf(targetThreadId) + (position === "after" ? 1 : 0);
     const beforeThreadId = next[index] ?? null;
     next.splice(index, 0, threadId);
-    if (order.indexOf(threadId) === index)
-      return { threadIds: order, changed: false, nativeMoved: false };
+    if (order.indexOf(threadId) === index) return order;
 
     const external = new Set<string>(records.map((entry) => entry.hostThreadId));
     const nextNative = next.filter((id) => !external.has(id));
-    const nativeMoved = nativeIds.some((id, i) => id !== nextNative[i]);
+    const nativeMoved = official.ids.some((id, i) => id !== nextNative[i]);
     const sectionId = PINNED_THREAD_SECTION_ID;
     const outcome = await moveThreadSection({
       move: { threadId, sectionId, beforeThreadId },
@@ -236,10 +259,12 @@ export class ThreadPins {
     if (outcome.kind === "needs-readback") await this.confirmMove(outcome);
     bumpSectionMutationEpoch();
     this.invalidate();
+    // The move is durable even if the confirmation read below fails.
+    await onCommitted(nativeMoved);
     const threadIds = await this.list({ forceRefresh: true });
     if (threadIds.length !== next.length || threadIds.some((id, i) => id !== next[i]))
       throw new ThreadSectionError("Pinned order was not confirmed. Refresh before moving again.");
-    return { threadIds, changed: true, nativeMoved };
+    return threadIds;
   }
 
   private async confirmMove(outcome: Extract<SectionMoveOutcome, { kind: "needs-readback" }>) {

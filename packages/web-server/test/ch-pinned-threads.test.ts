@@ -376,6 +376,38 @@ it("serializes polling with pin changes so a slow old snapshot cannot undo a con
   assert.deepEqual(observed.at(-1), []);
 });
 
+it("rejects pin, unpin and reorder writes queued behind a read when sessions close", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-pins-close-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = new FakeChHost();
+  const workspaces = new Workspaces(new DataDir(root), root, true);
+  const pins = new ChPinnedThreads(host, workspaces);
+  const started = Promise.withResolvers<void>();
+  const read = Promise.withResolvers<string[]>();
+  host.pins = () => {
+    started.resolve();
+    return read.promise;
+  };
+  const polling = pins.refresh();
+  await started.promise;
+  const writes = [
+    pins.sync({ threadId: "c", pinned: true }),
+    pins.sync({ threadId: "a", pinned: false }),
+    pins.sync({
+      threadId: "b",
+      targetThreadId: "a",
+      position: "before",
+      expectedThreadIds: ["a", "b"],
+    }),
+  ];
+  pins.close();
+  read.resolve(["a", "b"]);
+  await polling;
+  await Promise.all(writes.map((write) => assert.rejects(write, { code: "session/closed" })));
+  assert.deepEqual(await pins.refresh(), []);
+  assert.deepEqual(workspaces.pinnedSessionIds(), []);
+});
+
 it("pins and unpins through the realtime Host with no Desktop connection", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "ch-channel-pins-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

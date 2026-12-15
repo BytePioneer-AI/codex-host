@@ -64,7 +64,10 @@ export class ChPinnedThreads {
 
   sync(change?: ChPinChange | ClientThreadPinReorder): Promise<string[]> {
     const next = this.pending.then(async () => {
-      if (this.closed) return [];
+      if (this.closed) {
+        if (change) throw new RpcError("session/closed", "Web sessions are closing.");
+        return [];
+      }
       const ids =
         change && "targetThreadId" in change
           ? await reorderPins(this.host, change)

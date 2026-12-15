@@ -7945,20 +7945,18 @@ export class AppServerHost {
       const threadIds = await this.#runSectionOperation(async () => {
         if (change?.success) return this.#threadPins.set(change.data.threadId, change.data.pinned);
         if (!move?.success) return this.#threadPins.list();
-        const result = await this.#threadPins.reorder(move.data);
-        if (result.changed) {
-          const { threadId } = move.data;
+        const { threadId } = move.data;
+        return this.#threadPins.reorder(move.data, async (nativeMoved) => {
           this.clientEvents.changed(threadId, "codexhost/thread/pins/changed");
           await this.#publishSectionsChanged();
           // Native Codex only announces moves that change its own subsequence.
-          if (!result.nativeMoved) {
+          if (!nativeMoved) {
             await this.#writer.json({
               method: "thread/section/changed",
               params: { threadId, sectionId: PINNED_THREAD_SECTION_ID },
             });
           }
-        }
-        return result.threadIds;
+        });
       });
       await this.#writer.json(rpcEnvelope(request, { result: { threadIds } }));
       if (change?.success)

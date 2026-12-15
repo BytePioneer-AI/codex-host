@@ -4900,6 +4900,8 @@ export class RemoteSessions {
           ? await source.reorderPinnedSession(move)
           : await source.pinSession(identity.threadId, pinned);
       } catch (error) {
+        // pinRevision discarded any concurrent catalog read. Reconcile this Peer without replaying.
+        if (move && !this.closed) this.queueHostRefresh(identity.hostId);
         if (isMethodUnavailableError(error)) {
           throw new RpcError(
             "remote/unsupported",

@@ -20,6 +20,7 @@ import type {
   GroupMessage,
   GroupRoom,
   GroupSteerTarget,
+  GroupsPostMessageParams,
   GroupsUpdateParams,
 } from "@codexhost/shared-contracts";
 import type { ModelCatalog } from "@deepseek-ai/dsh-api-remotes/client";
@@ -977,13 +978,25 @@ export function GroupChatPage({
     return active.size > 0 ? active : undefined;
   }, [room, cancellingWakeKeys]);
 
+  const postGroupMessage = useCallback(
+    async (params: GroupsPostMessageParams) => {
+      const { steerResults } = await groupStore.postMessage(params);
+      if (steerResults?.some((r) => r.status === "unconfirmed")) {
+        groupStore.showNotice(translateRef.current("queue.steerUnconfirmed"));
+      } else if (params.steer && steerResults?.some((r) => r.status === "queued")) {
+        groupStore.showNotice(translateRef.current("queue.steerWaiting"));
+      }
+    },
+    [groupStore],
+  );
+
   const dispatchQueuedItem = useCallback(
     (targetRoomId: string, itemId: string, steer?: GroupSteerTarget): Promise<boolean> =>
       groupStore.messageQueue.dispatchItem(
         targetRoomId,
         itemId,
         async (item) => {
-          const posted = await groupStore.postMessage({
+          await postGroupMessage({
             roomId: targetRoomId,
             ...(steer ? { steer } : {}),
             content: item.content,
@@ -991,24 +1004,13 @@ export function GroupChatPage({
             ...(item.replyToSeq === undefined ? {} : { replyToSeq: item.replyToSeq }),
             ...(item.private === true ? { private: true } : {}),
           });
-          if (steer) {
-            const updated = groupStore.store
-              .getSnapshot()
-              .rooms.find((r) => r.roomId === targetRoomId);
-            if (
-              updated?.pendingWakes?.some(
-                (wake) => wake.memberId === steer.memberId && wake.triggerSeq === posted.seq,
-              )
-            )
-              groupStore.showNotice(translateRef.current("queue.steerWaiting"));
-          }
         },
         (error) => {
           const msg = error instanceof Error ? error.message : String(error);
           return translateRef.current("composer.postFailed", { message: msg });
         },
       ),
-    [groupStore],
+    [groupStore, postGroupMessage],
   );
 
   useEffect(() => {
@@ -1121,16 +1123,16 @@ export function GroupChatPage({
           return;
         }
       }
-      await groupStore.postMessage({
+      await postGroupMessage({
         roomId: currentRoomId,
         content: payload.content,
-        ...(payload.attachments?.length ? { attachments: payload.attachments } : {}),
+        ...(payload.attachments?.length ? { attachments: [...payload.attachments] } : {}),
         ...(payload.replyToSeq === undefined ? {} : { replyToSeq: payload.replyToSeq }),
         ...(payload.private === true ? { private: true } : {}),
       });
       groupStore.messageQueue.resumeRoom(currentRoomId);
     },
-    [groupStore],
+    [groupStore, postGroupMessage],
   );
 
   const willQueueForContent = useCallback(
@@ -1261,19 +1263,19 @@ export function GroupChatPage({
         return;
       }
       try {
-        const accepted = await groupStore.steerWake({
+        const { steered, status } = await groupStore.steerWake({
           roomId,
           ...target,
           triggerSeq: source.triggerSeq,
         });
-        if (!accepted) {
-          const updated = groupStore.store.getSnapshot().rooms.find((r) => r.roomId === roomId);
-          const waiting = updated?.pendingWakes?.some(
-            (wake) => wake.memberId === target.memberId && wake.triggerSeq === source.triggerSeq,
-          );
-          groupStore.showNotice(
-            translateRef.current(waiting ? "queue.steerWaiting" : "queue.steerChanged"),
-          );
+        if (!steered) {
+          const key =
+            status === "unconfirmed"
+              ? "queue.steerUnconfirmed"
+              : status === "queued"
+                ? "queue.steerWaiting"
+                : "queue.steerChanged";
+          groupStore.showNotice(translateRef.current(key));
         }
       } catch {
         groupStore.showNotice(translateRef.current("queue.steerChanged"));

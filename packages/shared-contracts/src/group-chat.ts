@@ -150,7 +150,7 @@ export const groupMemberSchema = z.object({
   threadCreatedByRoom: z.boolean().optional(),
   joinedAtSeq: nonnegativeInteger,
   lastDeliveredSeq: nonnegativeInteger,
-  /** Out-of-order group messages already inserted in an active Turn, until the next normal wake. */
+  /** Out-of-order group inputs reserved against replay until a known refusal or the next normal wake. */
   steeredSeqs: z.array(positiveInteger).optional(),
   lastDeliveredPrivate: z.boolean().optional(),
   lastRosterVersion: nonnegativeInteger,
@@ -389,9 +389,11 @@ export const groupsSteerWakeParamsSchema = groupSteerTargetSchema.extend({
   ...roomIdentity,
   triggerSeq: positiveInteger,
 });
+const groupSteerStatusSchema = z.enum(["inserted", "queued", "unconfirmed"]);
 export const groupsSteerWakeResultSchema = z.object({
   room: groupRoomSchema,
   steered: z.boolean(),
+  status: groupSteerStatusSchema.optional(),
 });
 export const groupsCancelWakeParamsSchema = z.strictObject({
   ...roomIdentity,
@@ -574,6 +576,9 @@ export const groupsPostMessageResultSchema = z.object({
   room: groupRoomSchema,
   message: groupMessageSchema,
   awakenedMemberIds: z.array(groupMemberIdSchema),
+  steerResults: z
+    .array(z.object({ memberId: groupMemberIdSchema, status: groupSteerStatusSchema }))
+    .optional(),
 });
 export const groupsReadMessagesParamsSchema = z.strictObject({
   ...roomIdentity,
@@ -777,6 +782,7 @@ export type GroupsUpdateParams = z.infer<typeof groupsUpdateParamsSchema>;
 export type GroupsUpdateResult = z.infer<typeof groupsUpdateResultSchema>;
 export type GroupsStopParams = z.infer<typeof groupsStopParamsSchema>;
 export type GroupsStopResult = z.infer<typeof groupsStopResultSchema>;
+export type GroupSteerStatus = z.infer<typeof groupSteerStatusSchema>;
 export type GroupSteerTarget = z.infer<typeof groupSteerTargetSchema>;
 export type GroupsSteerWakeParams = z.infer<typeof groupsSteerWakeParamsSchema>;
 export type GroupsSteerWakeResult = z.infer<typeof groupsSteerWakeResultSchema>;

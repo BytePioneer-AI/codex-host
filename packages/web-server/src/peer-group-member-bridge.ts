@@ -1281,7 +1281,9 @@ export async function handlePeerGroupMemberBridgeRequest(
             snapshot.activeTurnId !== expectedTurnId ||
             snapshot.interactions.length ||
             thread.canAcceptDirectInput === false ||
-            (external && !thread.codexhostSupportsStrictSteer)
+            (external &&
+              (!thread.codexhostSupportsStrictSteer ||
+                thread[c.THREAD_STEER_CONFIRM_FIELD] !== true))
           ) {
             return { ok: true, value: { accepted: false } };
           }
@@ -1295,11 +1297,28 @@ export async function handlePeerGroupMemberBridgeRequest(
               ...(external
                 ? {
                     [c.THREAD_STEER_STRICT_TARGET_PARAM]: true,
+                    [c.THREAD_STEER_CONFIRM_PARAM]: true,
                     [c.THREAD_STEER_DELIVERY_PARAM]: "activeTurn",
                   }
                 : {}),
             })
-            .catch(preserveUnknownTurnOutcome);
+            .catch((error: unknown) => {
+              // Older transports collapse a native input-hook error and a refusal into -32074.
+              if (
+                external &&
+                error instanceof RpcError &&
+                "hostCode" in error.details &&
+                error.details.hostCode === -32074
+              ) {
+                throw new BridgeError(
+                  "RUNTIME_UNREACHABLE",
+                  "Peer could not confirm native steering",
+                );
+              }
+              return preserveUnknownTurnOutcome(error);
+            });
+          if (isPlainRecord(result) && result.delivery === "rejected")
+            return { ok: true, value: { accepted: false } };
           if (!isPlainRecord(result) || result.turnId !== expectedTurnId)
             throw new BridgeError(
               "RUNTIME_UNREACHABLE",

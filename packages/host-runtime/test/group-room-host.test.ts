@@ -2100,6 +2100,41 @@ it("steers one waiting member, preserves earlier work and publishes the same Tur
   ]);
 });
 
+it("keeps image and submission-only corrections queued for a text-only external member", async () => {
+  const { fixture, create, post, started, answer } = await setup();
+  fixture.adapter.supportsSteer = true;
+  const {
+    roomId,
+    members: [member],
+  } = await create([{ kind: "harness", harnessId: "pi", handle: "b" }]);
+  await post(roomId, "work", { mentionAll: true });
+  const running = await started(member!.threadId);
+  const session = fixture.adapter.sessions[0]!;
+  const photo = await post(roomId, "@!b see image", {
+    attachments: [
+      {
+        kind: "image",
+        name: "demo.png",
+        path: "/tmp/demo.png",
+        bytes: 42,
+        attachmentId: "demo",
+      },
+    ],
+  });
+  expect(photo.room.pendingWakes?.[0]?.triggerSeq).toBe(photo.message.seq);
+  delete session.capabilities.confirmedSteer;
+  const text = await post(roomId, "@!b keep queued");
+  expect(text.room.pendingWakes?.[0]?.triggerSeq).toBe(text.message.seq);
+  expect(session.steers).toHaveLength(0);
+  await answer(running, 0, "done");
+  const next = await started(member!.threadId, running);
+  await answer(next, 0, GROUP_NO_REPLY_MARKER);
+  const snapshot = await session.readSnapshot();
+  if (!snapshot.ok) throw new Error(snapshot.error.message);
+  expect(snapshot.value.turns[1]?.input[0]?.text).toContain("demo.png");
+  expect(snapshot.value.turns[1]?.input[0]?.text).toContain("keep queued");
+});
+
 it("routes urgent teammate mentions through native insertion and queues refusals without interruption", async () => {
   const { fixture, create, post, read, started, answer } = await setup();
   fixture.adapter.supportsSteer = true;
@@ -2113,10 +2148,12 @@ it("routes urgent teammate mentions through native insertion and queues refusals
   await post(roomId, "parallel", { mentionAll: true });
   const turnA = await started(a!.threadId);
   const turnB = await started(b!.threadId);
-  await answer(turnA, 0, "@!b use the new API");
+  const roleLink = "[@Analyst](subagent://codexhost-role/analyst)";
+  await answer(turnA, 0, "@!b use the new API " + roleLink);
   const session = fixture.adapter.sessions[1]!;
   await vi.waitFor(() => expect(session.steers[0]?.input[0]?.text).toContain("use the new API"));
   expect(session.steers[0]?.turnId).toBe(turnB);
+  expect(session.steers[0]?.input[0]?.text).toContain(roleLink);
   session.refuseNextSteer();
   const queued = await post(roomId, "@!b normal fallback");
   expect(queued.room.pendingWakes).toMatchObject([

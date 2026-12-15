@@ -24,6 +24,10 @@ codexhost 对外部 Harness Thread 保留一个「调整方向」操作，按当
 
 原生同轮插入成功后，Host 在当前 Turn 发布 `userMessage` Item。Desktop 提交带 `clientUserMessageId` 时，投影把它写入 Item 的 `clientId`，用于结算 Desktop 的乐观 steer 消息；Adapter 不发布这条 Host Item。Host 会让并发的 Turn 终态投影等待这条已接受输入完成实时投影，避免 Harness 接受输入后立刻结束时遗漏乐观消息结算。刷新后的历史仍完全按 Adapter 的原生历史解析，不把不同的原生 Turn 强行合并。
 
+### 群聊插话
+
+群聊仅在当前 Session 的 `steer` 为真且 Adapter 声明 `confirmedSteer` 时请求原生同轮插入。`text` 表示能确认文字已进入本轮，`textAndImages` 还要求把 `turn.steer.imagePaths` 中的所有图片作为原生图片发送。只拿到请求已提交的回执时，Adapter 应省略该能力。无法完整送入的消息继续排队。跨机调用要求对端支持明确区分接收、拒绝和回执不明，回执不明时禁止自动重发。详见[群聊插话](multi-harness-group-chat.md#steering-an-active-group-turn)。
+
 ### 后续 Adapter 接入
 
 已有原生同轮插入能力的 Harness，只需在自己的 Adapter 中声明能力、处理 `turn.steer`、保证写入前校验与失败语义，并适配本 Harness 的原生历史读取。Host、Broker 和 Renderer 不按 Harness ID 增加分支。公共输入目前仅支持文本；只有原生控制流能证明输入会进入尚未结束的当前 Turn 时，才可声明此能力；单纯 queued／入队回执不足。真实原生执行、取消和历史行为仍需由各 Adapter 验证。

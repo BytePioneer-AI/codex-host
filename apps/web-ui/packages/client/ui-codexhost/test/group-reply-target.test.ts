@@ -64,6 +64,18 @@ function withPinnedMember(unmentionedMemberId?: string): ReplyTargetRoom {
 }
 
 describe("deriveGroupComposerReplyTarget", () => {
+  it("leaves ordinary Markdown links intact, including picked names and image labels", () => {
+    const link = "[@!Alice](https://example.org/x(y))";
+    const text = link + " ![@Alice](https://example.org/image) @!Alice";
+    const expected = text.slice(0, -7) + formatGroupMemberMentionLink("!Alice", alice.memberId);
+    for (const spans of [
+      [],
+      [{ start: 1, end: 8, token: "@!Alice", label: "!Alice", target: alice.memberId }],
+    ]) {
+      expect(serializeMentionDraft({ text, spans }, room.members)).toBe(expected);
+    }
+  });
+
   it("keeps the steer marker on typed mentions and autocomplete spans without creating a broadcast", () => {
     const text = "@!架构师 Bob";
     for (const spans of [

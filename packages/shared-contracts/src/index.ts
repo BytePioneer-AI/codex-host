@@ -399,6 +399,8 @@ export {
   threadOwnershipListResultSchema,
   threadSteeringInspectParamsSchema,
   threadSteeringInspectResultSchema,
+  THREAD_STEER_CONFIRM_FIELD,
+  THREAD_STEER_CONFIRM_PARAM,
   THREAD_STEER_DELIVERY_PARAM,
   THREAD_STEER_STRICT_TARGET_PARAM,
   THREAD_STEER_STRICT_TARGET_FIELD,

@@ -707,6 +707,7 @@ class ClaudeHarnessSession implements HarnessSession {
     // Turn's continuation waits on background work, on a CLI that confirms steers
     // (`msg_lifecycle_v1`). A Turn whose cancellation is in flight must not take more input;
     // every other case stops and restarts.
+    confirmedSteer: "textAndImages" as const,
     get steer(): boolean {
       return (
         session.#transport?.canSteerActiveTurn?.() === true &&
@@ -1222,7 +1223,16 @@ class ClaudeHarnessSession implements HarnessSession {
       };
     }
     // Attachments are read before the target checks, so the Turn cannot end in between.
-    const content = await claudeUserContent(text, { steer: true });
+    const content = await claudeUserContent(text, { steer: true, imagePaths: command.imagePaths });
+    if (
+      command.imagePaths?.length &&
+      (!Array.isArray(content) || content.length !== command.imagePaths.length + 1)
+    ) {
+      return {
+        ok: false,
+        error: invalidState("Claude Code cannot include every image in this steer"),
+      };
+    }
     const active = this.#active;
     if (!active || active.command.turnId !== command.turnId) {
       return { ok: false, error: invalidState("Claude Code steer target is not the active Turn") };

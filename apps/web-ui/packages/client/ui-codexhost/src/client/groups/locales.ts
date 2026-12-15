@@ -389,6 +389,8 @@ export const en = {
   "timeline.attachmentImage": "[Image]",
   "timeline.attachmentFile": "[File]",
   "timeline.nameSeparator": ", ",
+  "timeline.steerUnconfirmed":
+    "Delivery of #{seq} to {name} is unconfirmed. Check the member’s turn before resending.",
   "timeline.hopLimitReached":
     "Automatic relay reached the {hops}-hop limit. Waiting for human input.",
   "composer.all": "@all",
@@ -446,6 +448,7 @@ export const en = {
   "queue.dragReorder": "Drag to reorder",
   "queue.steer": "Steer",
   "queue.steerMember": "Steer @{name} in the current turn",
+  "queue.steerUnconfirmed": "Delivery unconfirmed. Check the member’s turn before resending.",
   "queue.steerWaiting": "Could not steer this turn. The message is still queued.",
   "queue.steerChanged": "The turn or queue changed. Check the waiting members.",
   "queue.retry": "Retry",
@@ -1036,6 +1039,7 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "timeline.attachmentImage": "[图片]",
   "timeline.attachmentFile": "[文件]",
   "timeline.nameSeparator": "、",
+  "timeline.steerUnconfirmed": "无法确认第 {seq} 条消息是否已送达 {name}，重发前请先查看成员会话。",
   "timeline.hopLimitReached": "自动接力已达 {hops} 跳上限，等待你发言后继续。",
   "composer.all": "@所有人",
   "composer.replyPrefix": "回复:",
@@ -1090,6 +1094,7 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "queue.dragReorder": "拖拽调整顺序",
   "queue.steer": "插话",
   "queue.steerMember": "给 @{name} 的当前轮插话",
+  "queue.steerUnconfirmed": "未能确认插话是否送达，重发前请检查成员会话。",
   "queue.steerWaiting": "当前轮未接收插话，消息仍在排队。",
   "queue.steerChanged": "当前轮或队列已变化，请查看等待中的成员。",
   "queue.retry": "重试",

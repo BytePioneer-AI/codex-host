@@ -1,7 +1,9 @@
 import {
   GROUP_MEMBER_MENTION_ALL_TARGET,
   formatGroupMemberMentionLink,
+  isEscapedGroupMention,
   maskGroupMentionCode,
+  maskGroupMentionLinks,
   splitGroupMentionSegments,
 } from "@codexhost/shared-contracts/group-chat";
 import type {
@@ -392,7 +394,8 @@ function isIndentedCodeLine(line: string): boolean {
 
 function serializeSpans(draft: MentionDraft): string {
   const sorted = [...draft.spans].sort((a, b) => a.start - b.start);
-  const prose = sorted.length > 0 ? maskGroupMentionCode(draft.text) : draft.text;
+  const prose =
+    sorted.length > 0 ? maskGroupMentionLinks(maskGroupMentionCode(draft.text)) : draft.text;
   let output = "";
   let cursor = 0;
   for (const span of sorted) {
@@ -445,9 +448,9 @@ export function serializeMentionDraft(
       offset += segment.raw.length;
       continue;
     }
-    for (const match of segment.text.matchAll(pattern)) {
+    for (const match of maskGroupMentionLinks(segment.text).matchAll(pattern)) {
       const steer = match[1] === "!";
-      if (steer && segment.text[match.index - 1] === "\\") continue;
+      if (steer && isEscapedGroupMention(segment.text, match.index)) continue;
       const label = match[2]!;
       const end = match.index + match[0].length;
       const nextChar = segment.text[end];

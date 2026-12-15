@@ -302,6 +302,7 @@ import {
   threadSteeringContextSchema,
   THREAD_QUEUE_START_IF_EMPTY_PARAM,
   THREAD_STEERING_CONTEXT_PARAM,
+  THREAD_STEER_CONFIRM_PARAM,
   THREAD_STEER_DELIVERY_PARAM,
   THREAD_NAME_AUTO_SOURCE_PARAM,
   THREAD_STEER_STRICT_TARGET_PARAM,
@@ -386,6 +387,8 @@ import {
   ExternalSteerOutcomeUnknownError,
   ExternalTurnSteering,
   type ExternalSteerStarted,
+  type NativeSteerInput,
+  canConfirmGroupSteer,
   externalSteeringDelivery,
   insertNativeSteer,
 } from "./external-turn-steering.js";
@@ -6035,7 +6038,7 @@ export class AppServerHost {
     return this.#desktopRequests.run(threadId, async () => {
       // A group correction must never take the cancel-and-restart fallback.
       if (
-        (await externalSteeringDelivery(thread, context)) !== "activeTurn" ||
+        !(await canConfirmGroupSteer(thread, imagePaths.length > 0)) ||
         !thread.running ||
         thread.activeTurnId !== turnId ||
         this.#externalSteering.hasPending(threadId)
@@ -6044,7 +6047,7 @@ export class AppServerHost {
       try {
         await this.#insertExternalInput(
           thread,
-          { turnId: thread.activeTurnId, text: context },
+          { turnId: thread.activeTurnId, text: context, group: { imagePaths } },
           true,
         );
         return true;
@@ -12654,6 +12657,19 @@ export class AppServerHost {
   }
 
   #writeExternalSteerError(request: JsonRpcRequest, error: unknown): Promise<void> {
+    // Only the group-aware peer opts in. Legacy clients keep the original JSON-RPC errors.
+    if (
+      requestObject(request)[THREAD_STEER_CONFIRM_PARAM] === true &&
+      error instanceof ExternalSteerError
+    ) {
+      if (error instanceof ExternalSteerOutcomeUnknownError || error.notStarted) {
+        return this.#writer.json(
+          rpcEnvelope(request, {
+            result: { delivery: error.notStarted ? "rejected" : "unconfirmed" },
+          }),
+        );
+      }
+    }
     return this.#writer.json(
       rpcError(
         request,
@@ -12694,6 +12710,14 @@ export class AppServerHost {
     let accepted = false;
     try {
       const params = await this.#prepareExternalSteerParams(request, asStart);
+      if (
+        params[THREAD_STEER_CONFIRM_PARAM] === true &&
+        (params[THREAD_STEER_STRICT_TARGET_PARAM] !== true ||
+          params[THREAD_STEER_DELIVERY_PARAM] !== "activeTurn" ||
+          !(await canConfirmGroupSteer(thread, false)))
+      ) {
+        throw new ExternalSteerError(-32074, "Native group steering is unavailable", true);
+      }
       const startingId = this.#queuedTurnStarts.get(thread.id)?.itemId;
       if (
         startingId &&
@@ -12717,7 +12741,11 @@ export class AppServerHost {
               ? (queued.sourceHostId ?? this.#executionHosts.get(thread))
               : threadReferenceSourceHost(params),
           ),
-        (input) => this.#insertExternalInput(thread, input),
+        (input) =>
+          this.#insertExternalInput(
+            thread,
+            params[THREAD_STEER_CONFIRM_PARAM] === true ? { ...input, group: {} } : input,
+          ),
         () => {
           if (!queued) return;
           this.#externalQueue.restore(thread.id, queued);
@@ -12756,7 +12784,7 @@ export class AppServerHost {
   /** Native same-Turn input; `insertNativeSteer` owns the delivery and its fallback signal. */
   async #insertExternalInput(
     thread: ExternalThread,
-    input: { turnId: HostTurnId; text: string; clientUserMessageId?: string },
+    input: NativeSteerInput,
     preserveGroupSticky = false,
   ): Promise<{ turnId: HostTurnId; gate: TurnProjectionGate }> {
     if (!this.#externalAdapters.has(thread.harnessId)) {
@@ -12764,7 +12792,7 @@ export class AppServerHost {
     }
     await insertNativeSteer(thread, input, {
       rewriteMentions: async (text) => {
-        const rewritten = await this.#rewriteExternalDelegationMentions(text);
+        const rewritten = input.group ? text : await this.#rewriteExternalDelegationMentions(text);
         if (await this.#sharedHarnessDisabled(thread.harnessId)) {
           throw new ExternalSteerError(-32070, "Harness is unavailable");
         }

@@ -676,7 +676,7 @@ describe("private whisper queue and postMessage passthrough", () => {
         content: privateReply.content,
         private: true,
       });
-      expect(posted.visibleToMemberIds).toEqual(["a"]);
+      expect(posted.message.visibleToMemberIds).toEqual(["a"]);
       expect(
         store.store.getSnapshot().messagesByRoom[room.roomId]?.[0]?.visibleToMemberIds,
       ).toEqual(["a"]);

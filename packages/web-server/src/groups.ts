@@ -857,7 +857,7 @@ export class WebGroups {
         ...parsed,
         roomId: nativeRoomId,
       });
-      const { room, steered } = groupsSteerWakeResultSchema.parse(raw);
+      const { room, steered, status } = groupsSteerWakeResultSchema.parse(raw);
       this.emitChangedAfterWrite(
         parsed.roomId,
         watermark,
@@ -866,6 +866,7 @@ export class WebGroups {
       return {
         room: peer ? projectRemoteRoom(peer, room) : this.projectLocalMixedRoom(room),
         steered,
+        ...(status ? { status } : {}),
       };
     });
 
@@ -1213,11 +1214,13 @@ export class WebGroups {
               room: this.projectLocalMixedRoom(result.room),
               message: this.projectLocalMixedMessage(result.message),
               awakenedMemberIds: result.awakenedMemberIds,
+              ...(result.steerResults ? { steerResults: result.steerResults } : {}),
             }
           : {
               room: projectRemoteRoom(peer, result.room),
               message: projectRemoteMessage(peer.hostId, result.message),
               awakenedMemberIds: result.awakenedMemberIds,
+              ...(result.steerResults ? { steerResults: result.steerResults } : {}),
             };
       this.emitChangedAfterWrite(
         projected.room.roomId,

@@ -27,6 +27,7 @@ import {
   type GroupPendingWake,
   type GroupResetEntry,
   type GroupRoom,
+  type GroupSteerStatus,
   type GroupsAddMemberParams,
   type GroupsCancelWakeParams,
   type GroupsCancelWakeResult,
@@ -94,6 +95,14 @@ import {
   type GroupMemberUsageAccess,
 } from "./group-member-usage.js";
 import { canonicalizeAgentGroupMentions, parseGroupMentions } from "./group-mention-parser.js";
+import {
+  deliveryWake,
+  mergeWakes,
+  preferWake,
+  retainWakes,
+  wakeTriggers,
+  type Wake,
+} from "./group-wakes.js";
 import { GroupWakeSuperseded } from "./group-native-turns.js";
 import type { GroupTurnFinalResult } from "./group-turn-text.js";
 import {
@@ -173,18 +182,6 @@ interface GroupRoomHostOptions extends GroupMemberThreads {
   }): void;
   diagnose(error: unknown): void;
   now?: () => number;
-}
-interface Wake {
-  roomId: string;
-  memberId: string;
-  senderMemberId?: string | undefined;
-  epoch: number;
-  hop: number;
-  relayGeneration: number;
-  triggerSeq?: number | undefined;
-  /** Coalesced work that must remain queued if only the newest trigger is steered. */
-  previous?: Wake;
-  private?: boolean | undefined;
 }
 type FinalTextValue = string | GroupTurnFinalResult | undefined;
 type FinalText = (groupSteers?: readonly string[]) => FinalTextValue | Promise<FinalTextValue>;
@@ -897,25 +894,28 @@ export class GroupRoomHost {
     const next = this.#relayGeneration(roomId) + 1;
     this.#relayGenerations.set(roomId, next);
     this.#purgeRoomRelayBudgets(roomId);
-    let removedAny = false;
+    this.#restrictPending(roomId, (wake) => wake.hop === 0, next);
+    return next;
+  }
+
+  #restrictPending(roomId: string, keep: (wake: Wake) => boolean, generation?: number) {
     for (const [threadId, wakes] of this.#pending) {
       for (const [key, wake] of wakes) {
         if (wake.roomId !== roomId) continue;
-        if (wake.hop > 0) {
+        const retained = retainWakes(wake, keep, generation);
+        if (retained === wake) continue;
+        if (retained) wakes.set(key, retained);
+        else {
           wakes.delete(key);
           this.#clearTransientRetryForWake(threadId, key);
-          removedAny = true;
-        } else {
-          wakes.set(key, { ...wake, relayGeneration: next });
         }
+        this.#schedulePendingChanged(roomId);
       }
       if (!wakes.size) {
         this.#pending.delete(threadId);
         this.#clearRetry(threadId);
       }
     }
-    if (removedAny) this.#schedulePendingChanged(roomId);
-    return next;
   }
 
   #relayValid(roomId: string, relayGeneration: number): boolean {
@@ -1730,14 +1730,14 @@ export class GroupRoomHost {
         this.#interruptRelays(roomId);
         this.#pausingRelayRooms.delete(roomId);
       } else {
-        this.#clearPending(
+        this.#restrictPending(
           roomId,
           (wake) =>
-            wake.hop > 0 &&
-            (saved.relayPaused ||
-              !saved.allowAgentMentions ||
-              (maxAgentHops > 0 && wake.hop > maxAgentHops) ||
-              !this.#relayPermittedByLeader(saved, wake)),
+            wake.hop === 0 ||
+            (!saved.relayPaused &&
+              saved.allowAgentMentions &&
+              (maxAgentHops === 0 || wake.hop <= maxAgentHops) &&
+              this.#relayPermittedByLeader(saved, wake)),
         );
       }
       return { room: this.#withRuntimeState(saved) };
@@ -1779,13 +1779,25 @@ export class GroupRoomHost {
     });
   }
 
+  // An appended message already has a durable sequence. A subsequent metadata or notice
+  // failure must not turn it back into an unsent draft on the client.
+  async #savePostedRoom(room: GroupRoom) {
+    try {
+      return await this.#save(room);
+    } catch (error) {
+      this.options.diagnose(error);
+      this.#schedulePendingChanged(room.roomId);
+      return room;
+    }
+  }
+
   /** Called under the room lock. Only the selected message may skip the unread cursor. */
   async #trySteer(
     room: GroupRoom,
     member: GroupMember,
     message: GroupMessage,
     expectedTurnId?: string,
-  ) {
+  ): Promise<GroupSteerStatus> {
     const flight = this.#steerableFlight(room.roomId, member);
     if (
       !flight?.turnId ||
@@ -1794,44 +1806,65 @@ export class GroupRoomHost {
       Boolean(flight.isPrivate) !== (message.visibleToMemberIds !== undefined) ||
       member.steeredSeqs?.includes(message.seq)
     )
-      return false;
+      return "queued";
     const { context, imagePaths, packedMessageCount } = packGroupContextWithImages(room, member, [
       message,
     ]);
-    if (packedMessageCount !== 1) return false;
-    // Completion can race the acknowledgement. Wait for it before classifying follow-up inputs.
-    flight.steering = this.options
-      .steerTurn(member, flight.turnId, context, imagePaths)
-      .then((accepted) => {
-        if (accepted === true) (flight.groupSteers ??= []).push(context);
-        if (accepted) (member.steeredSeqs ??= []).push(message.seq);
-        return accepted;
-      })
-      .catch((error: unknown) => {
-        this.options.diagnose(error);
-        return false;
-      });
+    if (packedMessageCount !== 1) return "queued";
+
+    // Reserve the sequence durably before handing input to a process that may execute it.
+    // A crash or a failed notice write after that point cannot replay it on the next wake.
+    const previous = member.steeredSeqs;
+    member.steeredSeqs = [...(previous ?? []), message.seq];
     try {
-      const outcome = await flight.steering;
-      if (outcome === "unconfirmed") {
-        // Replaying this as a normal wake could execute the same instruction twice.
-        await this.#append(room, {
-          senderType: "system",
-          content:
-            "Could not confirm delivery of #" +
-            message.seq +
-            " to " +
-            member.displayName +
-            ". Check the member's Turn before resending.",
-          mentionedMemberIds: [],
-          visibleToMemberIds: [member.memberId],
-          hopCount: 0,
-        });
-      }
-      return outcome;
-    } finally {
-      delete flight.steering;
+      await this.#save(room);
+    } catch (error) {
+      if (previous) member.steeredSeqs = previous;
+      else delete member.steeredSeqs;
+      this.options.diagnose(error);
+      return "queued";
     }
+    if (this.#steerableFlight(room.roomId, member) === flight) {
+      // Completion can race the acknowledgement. Classify follow-ups only after it settles.
+      flight.steering = this.options
+        .steerTurn(member, flight.turnId, context, imagePaths)
+        .then((result) => {
+          if (result === true) (flight.groupSteers ??= []).push(context);
+          return result;
+        })
+        .catch((error: unknown) => {
+          this.options.diagnose(error);
+          return false;
+        });
+      const result = await flight.steering;
+      delete flight.steering;
+      if (result === true) return "inserted";
+      if (result === "unconfirmed") {
+        try {
+          await this.#append(room, {
+            senderType: "system",
+            content:
+              "Could not confirm delivery of #" +
+              message.seq +
+              " to " +
+              member.displayName +
+              ". Check the member's Turn before resending.",
+            mentionedMemberIds: [],
+            visibleToMemberIds: [member.memberId],
+            hopCount: 0,
+          });
+          await this.#save(room);
+        } catch (error) {
+          this.options.diagnose(error);
+        }
+        return "unconfirmed";
+      }
+    }
+    // Only a proven non-delivery releases the reservation.
+    if (previous) member.steeredSeqs = previous;
+    else delete member.steeredSeqs;
+    await this.#savePostedRoom(room);
+    return "queued";
   }
 
   steerWake({
@@ -1855,13 +1888,13 @@ export class GroupRoomHost {
         toSeq: triggerSeq,
       });
       const message = messages.find((m) => m.seq === triggerSeq);
-      const outcome = message && (await this.#trySteer(room, member, message, expectedTurnId));
-      if (!outcome) {
-        return { room: this.#withRuntimeState(room), steered: false };
+      if (!message) return { room: this.#withRuntimeState(room), steered: false };
+      const status = await this.#trySteer(room, member, message, expectedTurnId);
+      if (status !== "queued") {
+        this.#clearPending(roomId, (current) => current === wake);
+        if (wake.previous) this.#keepWake(threadId, wake.previous);
       }
-      this.#clearPending(roomId, (current) => current === wake);
-      if (wake.previous) this.#keepWake(threadId, wake.previous);
-      return { room: this.#withRuntimeState(await this.#save(room)), steered: outcome === true };
+      return { room: this.#withRuntimeState(room), steered: status === "inserted", status };
     });
   }
 
@@ -3163,13 +3196,9 @@ export class GroupRoomHost {
     const maxAgentHops = resolveGroupMaxAgentHops(room);
     const budgetKey = relayBudgetKey(room.roomId, relayGeneration, epoch);
     const usedRelays = sender ? (this.#relayBudgets.get(budgetKey) ?? 0) : 0;
-    const newRelayTargets = sender
-      ? targets.filter(
-          (m) =>
-            steerIds.has(m.memberId) ||
-            !this.#pending.get(memberThreadKey(m))?.has(roomMemberKey(room.roomId, m.memberId)),
-        )
-      : targets;
+    const needsWake = (member: GroupMember) =>
+      !this.#pending.get(memberThreadKey(member))?.has(roomMemberKey(room.roomId, member.memberId));
+    const newRelayTargets = sender ? targets.filter(needsWake) : targets;
     const hopLimitHit = Boolean(
       sender && relayAllowed && targets.length && maxAgentHops > 0 && hop >= maxAgentHops,
     );
@@ -3245,7 +3274,7 @@ export class GroupRoomHost {
         hopCount: hop,
       });
     }
-    let saved = await this.#save(room);
+    let saved = steerIds.size ? await this.#savePostedRoom(room) : await this.#save(room);
     if (breaker) {
       this.#interruptRelays(room.roomId);
     }
@@ -3258,13 +3287,7 @@ export class GroupRoomHost {
     if (sender && targets.length > 0 && maxAgentHops > 0) {
       const currentUsed = this.#relayBudgets.get(budgetKey) ?? 0;
       const remainingBudget = Math.max(0, maxAgentHops - currentUsed);
-      const actualNewTargets = targets.filter(
-        (member) =>
-          steerIds.has(member.memberId) ||
-          !this.#pending
-            .get(memberThreadKey(member))
-            ?.has(roomMemberKey(room.roomId, member.memberId)),
-      );
+      const actualNewTargets = targets.filter(needsWake);
       if (actualNewTargets.length > remainingBudget) {
         targets = [];
         this.#pausingRelayRooms.add(room.roomId);
@@ -3296,14 +3319,22 @@ export class GroupRoomHost {
         matchingFlight.cliAwakenedMemberIds.add(member.memberId);
       }
     }
-    let inserted = false;
+    const steerResults: Array<{ memberId: string; status: GroupSteerStatus }> = [];
     for (const member of targets) {
-      if (
-        steerIds.has(member.memberId) &&
-        (await this.#trySteer(room, member, message, input.steer?.expectedTurnId))
-      ) {
-        inserted = true;
-        continue;
+      if (steerIds.has(member.memberId)) {
+        // If a wake already exists, a failed steer merely merges with it. Only an
+        // additional delivery costs another slot. With no spare slot, keep the wake.
+        const extra = sender && maxAgentHops > 0 && !needsWake(member);
+        const used = this.#relayBudgets.get(budgetKey) ?? 0;
+        const status =
+          extra && used >= maxAgentHops
+            ? "queued"
+            : await this.#trySteer(room, member, message, input.steer?.expectedTurnId);
+        steerResults.push({ memberId: member.memberId, status });
+        if (status !== "queued") {
+          if (extra) this.#recordRelayBudget(budgetKey, used + 1);
+          continue;
+        }
       }
       this.#enqueue(memberThreadKey(member), {
         roomId: room.roomId,
@@ -3316,10 +3347,10 @@ export class GroupRoomHost {
         ...(isPrivateUserMessage ? { private: true } : {}),
       });
     }
-    if (inserted) saved = await this.#save(room);
     return {
-      room: this.#withRuntimeState(saved),
+      room: this.#withRuntimeState(steerResults.length ? room : saved),
       message,
+      ...(steerResults.length ? { steerResults } : {}),
       awakenedMemberIds: targets.map((m) => m.memberId),
     };
   }
@@ -3428,52 +3459,15 @@ export class GroupRoomHost {
     const wakes = this.#pending.get(threadId) ?? new Map<string, Wake>();
     const key = wakeKey(wake);
     const old = wakes.get(key);
-    let changed = false;
-    if (!old) {
-      wakes.set(key, wake);
-      changed = true;
-    } else {
-      const winner = this.#preferWake(wake, old) ? wake : old;
-      const mergedTriggerSeq =
-        winner.triggerSeq === undefined
-          ? undefined
-          : old.triggerSeq === undefined
-            ? wake.triggerSeq
-            : wake.triggerSeq === undefined
-              ? old.triggerSeq
-              : Math.max(old.triggerSeq, wake.triggerSeq);
-      const mergedPrivate = Boolean(old.private || wake.private);
-      const nextWake: Wake = {
-        ...winner,
-        ...(wake.triggerSeq !== undefined &&
-        old.triggerSeq !== undefined &&
-        wake.triggerSeq > old.triggerSeq
-          ? { previous: old }
-          : {}),
-        ...(mergedTriggerSeq !== undefined ? { triggerSeq: mergedTriggerSeq } : {}),
-        ...(mergedPrivate ? { private: true } : {}),
-      };
-      wakes.set(key, nextWake);
-      changed =
-        old.hop !== nextWake.hop ||
-        old.triggerSeq !== nextWake.triggerSeq ||
-        old.memberId !== nextWake.memberId ||
-        Boolean(old.private) !== Boolean(nextWake.private);
-    }
+    const next = old ? mergeWakes(old, wake) : wake;
+    wakes.set(key, next);
+    const changed =
+      !old ||
+      old.hop !== next.hop ||
+      old.triggerSeq !== next.triggerSeq ||
+      Boolean(old.private) !== Boolean(next.private);
     this.#pending.set(threadId, wakes);
     if (changed && this.#isThreadDeferred(threadId)) this.#schedulePendingChanged(wake.roomId);
-  }
-
-  #preferWake(candidate: Wake, existing: Wake): boolean {
-    if (existing.hop === 0 && candidate.hop > 0) return false;
-    if (existing.hop > 0 && candidate.hop === 0) return true;
-    if (candidate.relayGeneration !== existing.relayGeneration) {
-      return candidate.relayGeneration > existing.relayGeneration;
-    }
-    if (candidate.epoch !== existing.epoch) {
-      return candidate.epoch > existing.epoch;
-    }
-    return candidate.hop <= existing.hop;
   }
 
   /**
@@ -3493,7 +3487,7 @@ export class GroupRoomHost {
         if (wake.roomId !== roomId) continue;
         if (wakeThreadId !== previousThreadId && wake.memberId !== memberId) continue;
         if (wake.private) anyPrivate = true;
-        if (!carried || this.#preferWake(wake, carried)) carried = { ...wake, memberId };
+        if (!carried || preferWake(wake, carried)) carried = { ...wake, memberId };
       }
     }
     return carried ? { ...carried, ...(anyPrivate ? { private: true } : {}) } : undefined;
@@ -3546,6 +3540,25 @@ export class GroupRoomHost {
     return member ? { room, member } : null;
   }
 
+  async #restoreClaimed(threadId: string, pending: Wake) {
+    const room = await this.options.store.getGroupRoom(pending.roomId);
+    if (!room) return;
+    const max = resolveGroupMaxAgentHops(room);
+    const retained = retainWakes(
+      pending,
+      (w) =>
+        w.hop === 0 ||
+        (this.#relayValid(w.roomId, w.relayGeneration) &&
+          !room.relayPaused &&
+          room.allowAgentMentions &&
+          (!max || w.hop <= max) &&
+          this.#relayPermittedByLeader(room, w)),
+      this.#relayGeneration(room.roomId),
+    );
+    if (retained && (await this.#eligible(threadId, deliveryWake(retained))))
+      this.#keepWake(threadId, retained);
+  }
+
   async #drain(threadId: string) {
     while (!this.#closed && !this.#flights.has(threadId)) {
       if (this.#handoffPausedThreads.has(threadId)) return;
@@ -3553,9 +3566,10 @@ export class GroupRoomHost {
       const wakes = this.#pending.get(threadId);
       const next = wakes?.entries().next().value;
       if (!wakes || !next) return;
-      const [key, wake] = next;
+      const [key, pending] = next;
+      const wake = deliveryWake(pending);
       const prepared = await this.#lock(wake.roomId, async () => {
-        if (wakes.get(key) !== wake || this.#closed) return null;
+        if (wakes.get(key) !== pending || this.#closed) return null;
         const target = await this.#eligible(threadId, wake);
         if (!target) {
           wakes.delete(key);
@@ -3591,6 +3605,10 @@ export class GroupRoomHost {
           fromSeq: member.lastDeliveredSeq + 1,
         });
         const delivered = new Set(member.steeredSeqs);
+        // A refusal whose reservation rollback could not be saved is still explicitly pending.
+        for (const trigger of wakeTriggers(pending)) {
+          if (trigger.triggerSeq !== undefined) delivered.delete(trigger.triggerSeq);
+        }
         const messages = delivered.size ? unread.filter((m) => !delivered.has(m.seq)) : unread;
         let latestSelfSeq = 0;
         let latestUnreadOtherSeq = 0;
@@ -3677,7 +3695,7 @@ export class GroupRoomHost {
         if (!wakes.size && this.#pending.get(threadId) === wakes) this.#pending.delete(threadId);
         continue;
       }
-      if (wakes.get(key) !== wake || this.#closed) continue;
+      if (wakes.get(key) !== pending || this.#closed) continue;
       if (this.#handoffPausedThreads.has(threadId)) return;
       // Claim only at the native send boundary. New posts can cancel or coalesce until then.
       let claimed = false;
@@ -3702,7 +3720,7 @@ export class GroupRoomHost {
           this.#handoffPausedThreads.has(threadId) ||
           this.#stoppingRooms.has(wake.roomId) ||
           (wake.hop > 0 && this.#pausingRelayRooms.has(wake.roomId)) ||
-          wakes.get(key) !== wake
+          wakes.get(key) !== pending
         ) {
           return false;
         }
@@ -3821,12 +3839,7 @@ export class GroupRoomHost {
           if (claimed)
             await this.#lock(wake.roomId, async () => {
               if (this.#stopGeneration(wake.roomId) !== claimedStopGeneration) return;
-              const requeued =
-                wake.hop === 0
-                  ? { ...wake, relayGeneration: this.#relayGeneration(wake.roomId) }
-                  : wake;
-              const target = await this.#eligible(threadId, requeued);
-              if (target) this.#keepWake(threadId, requeued);
+              await this.#restoreClaimed(threadId, pending);
             });
           if (
             !this.#closed &&
@@ -3845,7 +3858,7 @@ export class GroupRoomHost {
           return;
         }
         if (error instanceof GroupWakeSuperseded) {
-          if (!flight.turnId && wakes.get(key) === wake) {
+          if (!flight.turnId && wakes.get(key) === pending) {
             wakes.delete(key);
             this.#clearTransientRetryForWake(threadId, key);
             this.#schedulePendingChanged(wake.roomId);
@@ -3864,12 +3877,7 @@ export class GroupRoomHost {
           if (claimed) {
             await this.#lock(wake.roomId, async () => {
               if (this.#stopGeneration(wake.roomId) !== claimedStopGeneration) return;
-              const requeued =
-                wake.hop === 0
-                  ? { ...wake, relayGeneration: this.#relayGeneration(wake.roomId) }
-                  : wake;
-              const target = await this.#eligible(threadId, requeued);
-              if (target) this.#keepWake(threadId, requeued);
+              await this.#restoreClaimed(threadId, pending);
             });
           }
           if (
@@ -3882,7 +3890,7 @@ export class GroupRoomHost {
             return;
           }
         }
-        if (!flight.turnId && wakes.get(key) === wake) {
+        if (!flight.turnId && wakes.get(key) === pending) {
           wakes.delete(key);
           this.#clearTransientRetryForWake(threadId, key);
           this.#schedulePendingChanged(wake.roomId);
@@ -4136,6 +4144,8 @@ export class GroupRoomHost {
       })
       .finally(() => {
         this.#flights.delete(threadId);
+        // A silent completion does not publish a message to invalidate cached steerTargets.
+        if (!published) this.#schedulePendingChanged(flight.wake.roomId);
         this.threadIdle(threadId);
       });
   }

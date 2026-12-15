@@ -1,3 +1,8 @@
+export {
+  isEscapedAt as isEscapedGroupMention,
+  maskGroupMentionLinks,
+} from "./group-mention-links.js";
+
 export const GROUP_CONTEXT_MAX_BYTES = 16_384;
 export const GROUP_SINGLE_MESSAGE_MAX_BYTES = 4_096;
 export const GROUP_MEMORY_BYTES_PER_KB = 1_024;

@@ -42,12 +42,12 @@ import {
   writeStoredContentLocalePreference,
 } from "../extensions-host-adapter.ts";
 import { toExtensionLocale } from "../web-extensions-helpers.ts";
-import { DesktopGroupMemberRows, useSnapshot } from "./DesktopGroupMemberRows.tsx";
+import { GroupSidebarMemberRows, useSnapshot } from "../groups/GroupSidebarMemberRows.tsx";
 import {
   deriveActiveMemberRoomId,
   deriveHideableMemberThreadIds,
   deriveSidebarGroupMembers,
-} from "./group-members.ts";
+} from "../groups/group-members.ts";
 import { createDesktopStores, resolveBuiltinRoleAvatarUrl, type DesktopStores } from "./stores.ts";
 import type {
   DesktopExtensionsSurfaceAdapter,
@@ -153,7 +153,7 @@ const DesktopGroupRow = memo(function DesktopGroupRow({
         t={t}
       />
       {membersExpanded && hasMembers && (
-        <DesktopGroupMemberRows
+        <GroupSidebarMemberRows
           room={room}
           members={members}
           groupStore={stores.groupStore}

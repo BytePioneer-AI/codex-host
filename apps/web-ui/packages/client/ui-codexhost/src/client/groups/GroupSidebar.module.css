@@ -313,6 +313,11 @@
   opacity: 0.78;
 }
 
+/* A sidebar extension can mount its own disclosure over the avatars. */
+.row:has(.avatarSlot > :global([data-cx-web-ext-mount]) button[aria-expanded]) .expandButton {
+  display: none;
+}
+
 .expandButton:hover {
   opacity: 1;
   background: var(--dsw-alias-interactive-bg-hover);
@@ -359,6 +364,22 @@
   font-size: 10.5px;
   font-weight: 500;
   line-height: 1;
+}
+
+/* Leave room for both the group title and the timestamp in a narrow Recent row. */
+.row[data-row-key^="recent-group:"] {
+  container: recent-group / inline-size;
+}
+
+@container recent-group (width < 280px) {
+  .remoteHostBadge {
+    padding: 0 3px;
+    background: transparent;
+  }
+
+  .remoteHostName {
+    display: none;
+  }
 }
 
 .remoteHostBadge[data-color="blue"] {
@@ -571,17 +592,30 @@
   }
 
   .row {
-    min-height: 42px;
+    min-height: 44px;
   }
 
-  .expandButton {
+  .remoteHostBadge {
+    padding: 0 3px;
+    background: transparent;
+  }
+
+  .remoteHostName {
+    display: none;
+  }
+
+  .expandButton,
+  .expandPlaceholder {
+    width: 44px;
+    height: 44px;
+    margin-inline: -8px -4px;
     opacity: 0.78;
   }
 
   .menuTrigger {
     display: grid;
-    width: 34px;
-    height: 34px;
+    width: 44px;
+    height: 44px;
   }
 
   .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .metaCluster,
@@ -612,13 +646,13 @@
 }
 
 :global([data-phone-drawer]) .row {
-  min-height: 42px;
+  min-height: 44px;
 }
 
 :global([data-phone-drawer]) .menuTrigger {
   display: grid;
-  width: 34px;
-  height: 34px;
+  width: 44px;
+  height: 44px;
 }
 
 :global([data-phone-drawer])

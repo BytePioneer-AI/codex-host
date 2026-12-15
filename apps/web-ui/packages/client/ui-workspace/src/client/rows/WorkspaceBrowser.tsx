@@ -1218,6 +1218,11 @@ function SessionTree({
     keptWorkspaceRoots,
   );
   const shownWorkspaceRoots = allWorkspacesShown ? workspaceRoots : collapsedWorkspaces.rows;
+  const memberTree = {
+    expanded: sectionExpansion,
+    setExpanded: setSectionExpanded,
+    currentId: current,
+  };
   const pinnedSectionExpanded = sectionExpanded(sectionExpansion, PINNED_SECTION_KEY);
   const groupsSectionExpanded = sectionExpanded(sectionExpansion, GROUPS_SECTION_KEY);
   const pinnedGroupRooms = useMemo(
@@ -1355,7 +1360,9 @@ function SessionTree({
       for (const entry of recentWindow.entries) {
         if (entry.kind === "group") {
           rowKeys.push(`recent-group:${entry.room.roomId}`);
-          for (const key of threadView.rowKeys(entry.members, rowKeyOf)) rowKeys.push(key);
+          if (!sectionExpansion?.[`recent-group:${entry.room.roomId}`]) {
+            for (const key of threadView.rowKeys(entry.members, rowKeyOf)) rowKeys.push(key);
+          }
         } else {
           for (const key of threadView.rowKeys([entry.node], rowKeyOf)) rowKeys.push(key);
         }
@@ -1694,17 +1701,19 @@ function SessionTree({
                   <Fragment key={`recent-group:${entry.room.roomId}`}>
                     <div>
                       {renderSlot("sidebar.workspaces.groups.row", {
+                        memberTree,
                         roomId: entry.room.roomId,
                         rowKey: `recent-group:${entry.room.roomId}`,
                         placement: "recent",
                         showHost: !singleRemoteHostScoped,
                       })}
                     </div>
-                    {entry.members.length > 0 && (
-                      <ThreadTreeRows roots={entry.members} rowKeyOf={rowKeyOf}>
-                        {renderSessionNode}
-                      </ThreadTreeRows>
-                    )}
+                    {entry.members.length > 0 &&
+                      !sectionExpansion?.[`recent-group:${entry.room.roomId}`] && (
+                        <ThreadTreeRows roots={entry.members} rowKeyOf={rowKeyOf}>
+                          {renderSessionNode}
+                        </ThreadTreeRows>
+                      )}
                   </Fragment>
                 ) : (
                   <ThreadTreeRows key={entry.node.id} roots={[entry.node]} rowKeyOf={rowKeyOf}>
@@ -1862,6 +1871,7 @@ function SessionTree({
               ? pinnedGroupRooms.map((room) => (
                   <div key={`pinned-group:${room.roomId}`}>
                     {renderSlot("sidebar.workspaces.groups.row", {
+                      memberTree,
                       roomId: room.roomId,
                       rowKey: `pinned-group:${room.roomId}`,
                       placement: "pinned",
@@ -1890,6 +1900,7 @@ function SessionTree({
         </PinnedSection>
         {showGroupsSection &&
           renderSlot("sidebar.workspaces.groups.section", {
+            memberTree,
             expanded: groupsSectionExpanded,
             onToggle: () => {
               setSectionExpanded(GROUPS_SECTION_KEY, !groupsSectionExpanded);
@@ -2286,6 +2297,7 @@ function FlatList({
     (panelActive
       ? undefined
       : Object.values(list.byId).find((session) => (session.retainedBy.mainView ?? 0) > 0)?.id);
+  const memberTree = { expanded: sectionExpansion, setExpanded: setSectionExpanded, currentId };
   const visible = sidebarWindow(rows, limit, currentId, revealSessionId, { keepPinned: false });
   const hasOverflow =
     sidebarWindow(rows, SIDEBAR_PAGE_ROWS, currentId, revealSessionId, { keepPinned: false })
@@ -2368,6 +2380,7 @@ function FlatList({
               ? pinnedGroupRooms.map((room) => (
                   <div key={`pinned-group:${room.roomId}`}>
                     {renderSlot("sidebar.workspaces.groups.row", {
+                      memberTree,
                       roomId: room.roomId,
                       rowKey: `pinned-group:${room.roomId}`,
                       placement: "pinned",
@@ -2394,6 +2407,7 @@ function FlatList({
         />
         {showGroupsSection &&
           renderSlot("sidebar.workspaces.groups.section", {
+            memberTree,
             expanded: groupsSectionExpanded,
             onToggle: () => {
               setSectionExpanded(GROUPS_SECTION_KEY, !groupsSectionExpanded);

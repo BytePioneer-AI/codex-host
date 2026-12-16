@@ -9,8 +9,8 @@ interface ReadingPosition {
 const positions = new WeakMap<UiConversation, Map<string, ReadingPosition>>();
 const MAX_POSITIONS = 64;
 
-function firstRow(flow: HTMLElement, turn: number) {
-  return flow.querySelector<HTMLElement>(`:scope > [data-chat-turn="${turn}"]:not([hidden])`);
+function turnRows(flow: HTMLElement, turn: number) {
+  return flow.querySelectorAll<HTMLElement>(`:scope > [data-chat-turn="${turn}"]:not([hidden])`);
 }
 
 export function useReadOnlyScroll(
@@ -31,10 +31,16 @@ export function useReadOnlyScroll(
     const saved = positions.get(scope)?.get(key);
     if (saved) {
       const index = turnIds.current?.indexOf(saved.turnId) ?? -1;
-      const row = index >= 0 ? firstRow(flow, index + 1) : null;
-      if (row) {
-        scroll.scrollTop +=
-          row.getBoundingClientRect().top - scroll.getBoundingClientRect().top - saved.offset;
+      const rows = index >= 0 ? turnRows(flow, index + 1) : [];
+      const first = rows[0];
+      const last = rows[rows.length - 1];
+      if (first && last) {
+        const top = first.getBoundingClientRect().top;
+        // Reopening can fold a long process. Fall back to the turn start if the old
+        // reading point would land beyond its now shorter content.
+        const readingPoint = top - saved.offset;
+        const target = readingPoint < last.getBoundingClientRect().bottom ? readingPoint : top;
+        scroll.scrollTop += target - scroll.getBoundingClientRect().top;
       }
     }
 
@@ -51,7 +57,7 @@ export function useReadOnlyScroll(
         const turn = Number(row.dataset.chatTurn);
         const turnId = turnIds.current?.[turn - 1];
         if (!turnId) continue;
-        const first = firstRow(flow, turn) ?? row;
+        const first = turnRows(flow, turn)[0] ?? row;
         const cache = positions.get(scope) ?? new Map<string, ReadingPosition>();
         cache.set(key, { turnId, offset: first.getBoundingClientRect().top - top });
         if (cache.size > MAX_POSITIONS) cache.delete(cache.keys().next().value!);

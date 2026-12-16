@@ -836,11 +836,13 @@ export class ExternalThreadRuntime {
     try {
       await this.#withLifecycle(thread.id, async () => {
         // A queued discard must not close a Session revived in place by an earlier operation.
+        // A Turn identity known only to this loaded Thread must survive until history names it.
         if (
           this.#threads.get(thread.id) !== thread ||
           thread.session !== session ||
           !thread.sessionUnavailable ||
-          !this.#idleForRestore(thread)
+          !this.#idleForRestore(thread) ||
+          thread.pendingIdentityTurns.length > 0
         )
           return;
         await this.#dropIdleSession(thread);
@@ -1164,8 +1166,10 @@ export class ExternalThreadRuntime {
         // Read after admission, never act on a location captured before another recovery.
         const location = await this.#locate(threadId);
         if (location.kind !== "external") return location;
+        let pendingIdentityTurns: readonly PendingIdentityTurn[] | undefined;
         if (location.thread) {
           if (location.thread.sessionUnavailable && this.#idleForRestore(location.thread)) {
+            pendingIdentityTurns = this.#pendingIdentities(location.thread);
             await this.#dropIdleSession(location.thread);
             // register/remove can be used by other Host lifecycle owners. A late close must
             // neither remove their replacement nor open a second owner over it.
@@ -1180,6 +1184,7 @@ export class ExternalThreadRuntime {
         const thread = await this.#restore(location.record, undefined, {
           ...(options?.preserveUpdatedAt ? { preserveUpdatedAt: true } : {}),
           ...(skipInitialSnapshot ? { skipInitialSnapshot: true } : {}),
+          ...(pendingIdentityTurns ? { pendingIdentityTurns } : {}),
         });
         return {
           kind: "external",
@@ -1202,6 +1207,8 @@ export class ExternalThreadRuntime {
     options?: ReadColdExternalThreadOptions,
   ): Promise<ExternalThreadColdRead> {
     try {
+      // A loaded Thread may be dropped below; its live Turn identities outlive that Session.
+      let pendingIdentityTurns: readonly PendingTurnIdentityHint[] | undefined;
       const project = (
         record: StoredThreadRecordV1,
         snapshot: HostThreadSnapshot,
@@ -1209,7 +1216,10 @@ export class ExternalThreadRuntime {
       ) =>
         options?.readOnlyProjection
           ? this.#repository.projectStoredSnapshot(record, snapshot)
-          : this.#repository.alignSnapshot(record, snapshot, failures, { preserveUpdatedAt: true });
+          : this.#repository.alignSnapshot(record, snapshot, failures, {
+              preserveUpdatedAt: true,
+              ...(pendingIdentityTurns ? { pendingIdentityTurns } : {}),
+            });
       // Read-only projection must never trigger a release retry on a pending close.
       if (options?.readOnlyProjection && this.#lifecycle.isReleasing(threadId)) {
         return { kind: "unsupported" };
@@ -1239,6 +1249,7 @@ export class ExternalThreadRuntime {
           if (location.kind !== "external") return location;
           if (location.thread) {
             if (location.thread.sessionUnavailable && this.#idleForRestore(location.thread)) {
+              pendingIdentityTurns = this.#pendingIdentities(location.thread);
               await this.#dropIdleSession(location.thread);
               const current = this.#threads.get(threadId);
               if (current) return { kind: "loaded", thread: current };
@@ -1362,7 +1373,7 @@ export class ExternalThreadRuntime {
       // Acquire the restore slot outside the per-Thread lifecycle lane so gate saturation or
       // unconfirmed closes on other Threads never deadlock unrelated Threads' resolve()/turn/start.
       const lease = await this.#ephemeralRestoreGate.acquire();
-      return await this.#readColdWithEphemeralLease(threadId, lease);
+      return await this.#readColdWithEphemeralLease(threadId, lease, pendingIdentityTurns);
     } catch (error) {
       return { kind: "error", error: recoveryError(error) };
     }
@@ -1433,6 +1444,7 @@ export class ExternalThreadRuntime {
   async #readColdWithEphemeralLease(
     threadId: string,
     lease: ConcurrencyLease,
+    pendingIdentityTurns?: readonly PendingTurnIdentityHint[],
   ): Promise<ExternalThreadColdRead> {
     const callerResult = Promise.withResolvers<ExternalThreadColdRead>();
     let settledForCaller = false;
@@ -1447,6 +1459,7 @@ export class ExternalThreadRuntime {
       threadId,
       async (): Promise<ExternalThreadColdRead> => {
         let session: HarnessSession | null = null;
+        let pending = pendingIdentityTurns;
         try {
           if (this.#ephemeralRestoreGate.closed) {
             throw this.#ephemeralRestoreGate.closedError();
@@ -1455,6 +1468,7 @@ export class ExternalThreadRuntime {
           if (location.kind !== "external") return location;
           if (location.thread) {
             if (location.thread.sessionUnavailable && this.#idleForRestore(location.thread)) {
+              pending ??= this.#pendingIdentities(location.thread);
               await this.#dropIdleSession(location.thread);
               const current = this.#threads.get(threadId);
               if (current) return { kind: "loaded", thread: current };
@@ -1556,7 +1570,7 @@ export class ExternalThreadRuntime {
             record,
             snapshot.value,
             this.#failedTurns(record),
-            { preserveUpdatedAt: true },
+            { preserveUpdatedAt: true, ...(pending ? { pendingIdentityTurns: pending } : {}) },
           );
           const restoredState = snapshot.value.state;
           const effectiveState = this.#effectiveRestoredState(restoredState, session.initialState);
@@ -1781,6 +1795,28 @@ export class ExternalThreadRuntime {
     }
     thread.pendingIdentityTurns = remaining;
     return overlaid;
+  }
+
+  /** Live Turn identities that only this loaded Thread still remembers. */
+  #pendingIdentities(thread: ExternalThread): PendingIdentityTurn[] | undefined {
+    return thread.pendingIdentityTurns.length ? [...thread.pendingIdentityTurns] : undefined;
+  }
+
+  /** Keep still-unmapped live Turn identities on a restored Thread until history names them. */
+  #adoptPendingIdentityTurns(
+    thread: ExternalThread,
+    pending?: readonly PendingIdentityTurn[],
+  ): void {
+    if (!pending?.length) return;
+    thread.pendingIdentityTurns = [...pending];
+    thread.turns = this.#overlayPendingIdentityTurns(thread, thread.record, thread.turns);
+    thread.historyHydrated = thread.historyHydrated && thread.pendingIdentityTurns.length === 0;
+    thread.thread = externalThreadValue({
+      record: thread.record,
+      turns: thread.turns,
+      sessionId: thread.sessionId,
+      running: thread.running,
+    });
   }
 
   #reconcileHistoryTurns(thread: ExternalThread, turns: JsonObject[]): JsonObject[] {
@@ -2635,7 +2671,12 @@ export class ExternalThreadRuntime {
           thread.record,
           snapshot.value,
           this.#failedTurns(thread.record),
-          { preserveUpdatedAt: true },
+          {
+            preserveUpdatedAt: true,
+            ...(thread.pendingIdentityTurns.length
+              ? { pendingIdentityTurns: thread.pendingIdentityTurns }
+              : {}),
+          },
         );
         const historical = this.#mergeFailedTurns(aligned.record, aligned.turns);
         const existingIds = new Set(
@@ -2645,6 +2686,11 @@ export class ExternalThreadRuntime {
           ...historical.filter((turn) => typeof turn.id !== "string" || !existingIds.has(turn.id)),
           ...thread.turns,
         ];
+        // The live Turns above keep their ids; only the identities this read mapped are settled.
+        const mappedIds = new Set(aligned.record.turnMappings.map(({ hostTurnId }) => hostTurnId));
+        thread.pendingIdentityTurns = thread.pendingIdentityTurns.filter(
+          ({ hostTurnId }) => !mappedIds.has(hostTurnId),
+        );
         thread.record = aligned.record;
         thread.turns = mergedTurns;
         thread.historicalPlans = aligned.historicalPlans;
@@ -2667,7 +2713,11 @@ export class ExternalThreadRuntime {
   async #restore(
     record: StoredThreadRecordV1,
     preparedSession?: HarnessSession,
-    options?: { preserveUpdatedAt?: boolean; skipInitialSnapshot?: boolean },
+    options?: {
+      preserveUpdatedAt?: boolean;
+      skipInitialSnapshot?: boolean;
+      pendingIdentityTurns?: readonly PendingIdentityTurn[];
+    },
   ): Promise<ExternalThread> {
     const harnessId = record.harnessId as ExternalHarnessId;
     const adapter = this.#adapters.get(harnessId);
@@ -2826,7 +2876,8 @@ export class ExternalThreadRuntime {
           transportModelId,
           preserveStoredModelOnFallback,
         });
-        if (!historyHydrated && adapter.readSnapshot && finalRecord.nativeSessionRef) {
+        this.#adoptPendingIdentityTurns(thread, options?.pendingIdentityTurns);
+        if (!thread.historyHydrated && adapter.readSnapshot && finalRecord.nativeSessionRef) {
           void this.#hydrateColdHistoryInBackground(thread, adapter, finalRecord.nativeSessionRef);
         }
         return thread;
@@ -2867,7 +2918,7 @@ export class ExternalThreadRuntime {
       const { transportModelId, preserveStoredModelOnFallback } = projected;
       const sessionId = await this.#repository.sessionTreeId(aligned.record);
       const turns = this.#mergeFailedTurns(aligned.record, aligned.turns);
-      return this.register({
+      const thread = this.register({
         record: aligned.record,
         session,
         sessionId,
@@ -2885,6 +2936,8 @@ export class ExternalThreadRuntime {
         transportModelId,
         preserveStoredModelOnFallback,
       });
+      this.#adoptPendingIdentityTurns(thread, options?.pendingIdentityTurns);
+      return thread;
     } catch (error) {
       if (error instanceof ExternalSessionReleaseError) throw error;
       await this.#lifecycle.release(record.hostThreadId, session, Promise.resolve());

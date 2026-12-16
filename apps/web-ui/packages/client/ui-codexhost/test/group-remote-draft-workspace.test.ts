@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   applyRemoteWorkspace,
+  draftWorktreeBlockReason,
   needsRemoteWorkspaceUpdate,
   remoteDraftDirectory,
   remoteDraftTarget,
   resolveRemoteWorkspaceCwd,
+  type DraftWorktreeInspection,
 } from "../src/client/groups/remote-draft-workspace.ts";
 
 const hostA = "remote-peer:studio";
@@ -57,4 +59,43 @@ describe("remote member draft workspaces", () => {
     expect(remoteDraftTarget(drafts[3])).toBeUndefined();
     expect(remoteDraftDirectory(drafts[3], autoLabel)).toBeUndefined();
   });
+
+  it("clears worktree intent when drafts switch to automatic allocation", () => {
+    const worktreeDrafts = [
+      { key: "explicit", kind: "role", hostId: hostA, cwd: chosenPath, worktree: true },
+      { key: "auto", kind: "harness", hostId: hostA, worktree: true },
+      { key: "disabled", kind: "role", hostId: hostA, cwd: firstPath, worktree: false },
+      { key: "other-host", kind: "harness", hostId: hostB, cwd: firstPath, worktree: true },
+      { key: "existing", kind: "existing", hostId: hostA, cwd: chosenPath, worktree: true },
+    ] as const;
+    const updated = applyRemoteWorkspace(worktreeDrafts, hostA, "");
+    expect(updated[0]).toEqual({ ...worktreeDrafts[0], cwd: undefined, worktree: false });
+    expect(updated[1]).toEqual({ ...worktreeDrafts[1], cwd: undefined, worktree: false });
+    expect(updated[2]).toEqual({ ...worktreeDrafts[2], cwd: undefined, worktree: false });
+    expect(updated[3]).toBe(worktreeDrafts[3]);
+    expect(updated[4]).toBe(worktreeDrafts[4]);
+  });
+
+  it("preserves worktree intent when applying an explicit workspace", () => {
+    const draft = { key: "role", kind: "role", hostId: hostA, cwd: firstPath, worktree: true };
+    expect(applyRemoteWorkspace([draft], hostA, chosenPath)).toEqual([
+      { ...draft, cwd: chosenPath },
+    ]);
+  });
+
+  it.each([
+    [{ status: "loading", isGitRepo: false, autoInitGitSupported: false }, chosenPath, "checking"],
+    [{ status: "idle", isGitRepo: false, autoInitGitSupported: false }, chosenPath, "checking"],
+    [{ status: "idle", isGitRepo: false, autoInitGitSupported: false }, "", "unsupported"],
+    [{ status: "ready", isGitRepo: false, autoInitGitSupported: false }, chosenPath, "unsupported"],
+    [{ status: "error", isGitRepo: false, autoInitGitSupported: false }, chosenPath, "unsupported"],
+    [{ status: "ready", isGitRepo: true, autoInitGitSupported: false }, chosenPath, null],
+    [{ status: "loading", isGitRepo: false, autoInitGitSupported: true }, chosenPath, null],
+    [{ status: "idle", isGitRepo: false, autoInitGitSupported: true }, "", null],
+  ] as const)(
+    "blocks enabled worktree for %o in %s with %s",
+    (inspection: DraftWorktreeInspection, cwd, expected) => {
+      expect(draftWorktreeBlockReason(inspection, cwd)).toBe(expected);
+    },
+  );
 });

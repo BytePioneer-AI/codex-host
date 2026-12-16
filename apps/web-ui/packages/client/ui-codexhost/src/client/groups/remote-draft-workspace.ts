@@ -2,7 +2,16 @@ type WorkspaceDraft = {
   readonly kind: "role" | "harness" | "existing";
   readonly hostId?: string | undefined;
   readonly cwd?: string | undefined;
+  readonly worktree?: boolean | undefined;
 };
+
+export interface DraftWorktreeInspection {
+  readonly status: "idle" | "loading" | "ready" | "error";
+  readonly isGitRepo: boolean;
+  readonly autoInitGitSupported: boolean;
+}
+
+export type DraftWorktreeBlockReason = "checking" | "unsupported";
 
 export function resolveRemoteWorkspaceCwd(
   selectedCwd: string | undefined,
@@ -25,6 +34,18 @@ export function remoteDraftDirectory(draft: WorkspaceDraft, autoLabel: string): 
   return target ? (target.cwd ?? autoLabel) : undefined;
 }
 
+/** Block enabling worktree when the target directory cannot use it or its Git check is unfinished. */
+export function draftWorktreeBlockReason(
+  inspection: DraftWorktreeInspection,
+  cwd: string,
+): DraftWorktreeBlockReason | null {
+  if (inspection.autoInitGitSupported || inspection.isGitRepo) return null;
+  if (cwd.trim() === "" || inspection.status === "ready" || inspection.status === "error") {
+    return "unsupported";
+  }
+  return "checking";
+}
+
 export function needsRemoteWorkspaceUpdate(
   draft: WorkspaceDraft,
   hostId: string,
@@ -39,9 +60,17 @@ export function applyRemoteWorkspace<T extends WorkspaceDraft>(
   hostId: string,
   cwd: string,
 ): T[] {
-  return drafts.map((draft) =>
-    needsRemoteWorkspaceUpdate(draft, hostId, cwd)
-      ? { ...draft, cwd: cwd.trim() || undefined }
-      : draft,
-  );
+  const nextCwd = cwd.trim() || undefined;
+  return drafts.map((draft) => {
+    const target = remoteDraftTarget(draft);
+    if (target?.hostId !== hostId) return draft;
+    const cwdChanged = (target.cwd ?? "") !== (nextCwd ?? "");
+    const clearWorktree = nextCwd === undefined && draft.worktree === true;
+    if (!cwdChanged && !clearWorktree) return draft;
+    return {
+      ...draft,
+      cwd: nextCwd,
+      ...(nextCwd === undefined ? { worktree: false } : {}),
+    };
+  });
 }

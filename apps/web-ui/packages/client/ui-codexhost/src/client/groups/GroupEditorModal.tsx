@@ -65,6 +65,7 @@ import { PLAIN_HARNESS_ACCENT, resolveAccentHex, RoleBezelAvatar } from "./Group
 import { useImeGuard } from "./ime-guard.ts";
 import {
   applyRemoteWorkspace,
+  draftWorktreeBlockReason,
   needsRemoteWorkspaceUpdate,
   remoteDraftDirectory,
   remoteDraftTarget,
@@ -788,24 +789,6 @@ function GroupEditorModalContent({
     inspectionFor,
   ]);
 
-  // Clear previously toggled worktree flags only after inspection settles and confirms worktree is unsupported.
-  useEffect(() => {
-    setSelected((prev) => {
-      let changed = false;
-      const next = prev.map((item) => {
-        if (!item.worktree || item.kind === "existing") return item;
-        const itemHostId = draftHostIdFor(item);
-        const itemCwd = draftCwdFor(item);
-        const inspection = inspectionFor(itemHostId, itemCwd);
-        if (inspection.status !== "ready") return item;
-        if (canUseWorktreeFor(itemHostId, itemCwd)) return item;
-        changed = true;
-        return { ...item, worktree: false };
-      });
-      return changed ? next : prev;
-    });
-  }, [inspectionFor, canUseWorktreeFor, draftHostIdFor, draftCwdFor]);
-
   const existingThreadIds = useMemo(() => {
     const set = new Set<string>();
     if (existingRoom) {
@@ -1390,8 +1373,7 @@ function GroupEditorModalContent({
   const remoteTargets = selected.flatMap((item) => {
     const target = remoteDraftTarget(item);
     if (!target) return [];
-    const worktree = item.worktree && canUseWorktreeFor(target.hostId, target.cwd ?? "");
-    return [[item.key, target, worktree]];
+    return [[item.key, target, item.worktree]];
   });
   const remoteTargetReview = remoteTargets.length > 0 ? JSON.stringify(remoteTargets) : null;
   const confirmingRemoteTargets =
@@ -1410,6 +1392,25 @@ function GroupEditorModalContent({
           name: offlineDraft.displayName.trim() || offlineDraft.defaultName,
           host: peer?.displayName ?? offlineDraft.hostDisplayName ?? offlineDraft.hostId ?? "",
         }),
+      );
+      return;
+    }
+
+    for (const item of selected) {
+      if (item.kind === "existing" || !item.worktree) continue;
+      const itemCwd = draftCwdFor(item);
+      const blockReason = draftWorktreeBlockReason(
+        inspectionFor(draftHostIdFor(item), itemCwd),
+        itemCwd,
+      );
+      if (blockReason === null) continue;
+      setError(
+        t(
+          blockReason === "checking"
+            ? "editor.worktreeSubmitChecking"
+            : "editor.worktreeSubmitUnsupported",
+          { name: item.displayName.trim() || item.defaultName },
+        ),
       );
       return;
     }
@@ -2270,7 +2271,8 @@ function GroupEditorModalContent({
                   chosenPermission !== "" && selectedPermissionMode === undefined;
                 const showPermission = Boolean(memberModes?.length) || permissionUnavailable;
                 const showWorktree =
-                  item.kind !== "existing" && canUseWorktreeFor(itemHostId, itemCwd);
+                  item.kind !== "existing" &&
+                  (canUseWorktreeFor(itemHostId, itemCwd) || item.worktree);
 
                 const permissionControlNode = showPermission ? (
                   <SelectField<"" | HarnessPermissionModeId>

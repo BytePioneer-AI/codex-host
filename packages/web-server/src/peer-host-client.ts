@@ -36,7 +36,7 @@ export const DEFAULT_MANIFEST_REFRESH_INTERVAL_MS = 300_000;
 export const DEFAULT_MAX_RECONNECT_DELAY_MS = 10_000;
 export const REMOTE_GROUPS_LIST_TIMEOUT_MS = 7_000;
 
-/** Only retry thread creation after a native rejection that confirms the start was never accepted. */
+/** Detects a legacy Peer rejecting a projectless thread start, confirming no Thread was created. */
 export function peerRejectedProjectlessStart(error: unknown): boolean {
   if (!(error instanceof RpcError)) return false;
   const hostCode = "hostCode" in error.details ? error.details.hostCode : undefined;

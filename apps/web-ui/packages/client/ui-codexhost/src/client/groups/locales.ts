@@ -525,6 +525,10 @@ export const en = {
     "This Git repository has no commits yet: an empty initial commit will be created automatically without touching existing files.",
   "editor.worktreeHeadUnresolved":
     "Current HEAD cannot be resolved (for example, on an unborn orphan branch in a repository with existing commits). An initial commit is only created automatically when the repository has no commits at all—switch to a committed branch or create a commit first.",
+  "editor.worktreeSubmitChecking":
+    "Git status is still being checked for {name}’s directory. Wait for the check to finish, choose a directory that supports worktrees, or turn off Isolated Worktree for this member.",
+  "editor.worktreeSubmitUnsupported":
+    "The directory for {name} does not support Isolated Worktree. Choose a directory that supports worktrees, or turn off Isolated Worktree for this member.",
   "editor.removeSelected": "Remove {name}",
   "editor.footerAutoName": "Auto-named from members if left blank",
   "editor.footerSelectedCount": "{count} selected",
@@ -1179,6 +1183,10 @@ export const zh: Record<GroupsLocaleKey, string> = {
     "当前 Git 仓库尚无提交：将自动创建空初始提交（不修改或提交已有文件）以创建 Worktree。",
   "editor.worktreeHeadUnresolved":
     "当前 HEAD 无法解析（例如已有提交历史的仓库正处于无提交的 orphan 分支）。仅当整个仓库没有任何提交时才会自动创建初始提交，请先切换分支或提交后再使用独立 Worktree。",
+  "editor.worktreeSubmitChecking":
+    "正在检查「{name}」目标目录的 Git 状态。请等待检查完成、改用支持 Worktree 的目录，或明确关闭该成员的独立 Worktree。",
+  "editor.worktreeSubmitUnsupported":
+    "「{name}」的目标目录不支持独立 Worktree。请改用支持 Worktree 的目录，或明确关闭该成员的独立 Worktree。",
   "editor.removeSelected": "移除 {name}",
   "editor.footerAutoName": "未填群名时将自动按成员生成",
   "editor.footerSelectedCount": "已选 {count} 位成员",

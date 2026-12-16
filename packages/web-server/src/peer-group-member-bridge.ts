@@ -511,10 +511,11 @@ async function legacyCreateRemoteThread(
       projectless = true;
     } catch (error) {
       if (!peerRejectedProjectlessStart(error)) throw error;
-      const fallbackCwd = client.manifest?.projects[0]?.path ?? client.manifest?.homeDir;
-      if (!fallbackCwd) throw error;
-      throwIfBridgeAborted(signal);
-      startedRaw = await peerHost.request("thread/start", buildStartParams(fallbackCwd, false));
+      throw new BridgeError(
+        "UNSUPPORTED",
+        `Remote peer "${client.record.name}" does not support automatically allocated isolated directories for new members; update the remote peer or select an explicit workspace for this member.`,
+        { notStarted: true },
+      );
     }
   }
 

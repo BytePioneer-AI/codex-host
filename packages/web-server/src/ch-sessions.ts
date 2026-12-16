@@ -2431,6 +2431,14 @@ export class ChSessions {
     return session === undefined ? undefined : session.cwd || homedir();
   }
 
+  /** A browser-supplied Session ID alone must not grant a project-link exception. */
+  markdownImageCwd(sessionId: string, path: string): string | undefined {
+    const id = this.id(sessionId);
+    if (this.threads.harnessId(id) !== "codex") return undefined;
+    const view = this.threads.view(id);
+    return view?.isLoaded ? view.markdownImageCwd(path) : undefined;
+  }
+
   /** Workspace files are also available before a draft creates its native Thread. */
   fileWorkspaceRoot(sessionId: string): string | undefined {
     const id = this.id(sessionId);

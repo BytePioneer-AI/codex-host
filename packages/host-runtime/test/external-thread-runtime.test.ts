@@ -2440,6 +2440,11 @@ describe("ExternalThreadRuntime cold ephemeral read", () => {
 describe("ExternalThreadRuntime pending Turn identity", () => {
   const priorTurnId = hostTurnIdSchema.parse("turn-prior");
   const liveTurnId = hostTurnIdSchema.parse("turn-live");
+  const nativeSessionId = "native-pending";
+  const sessionFailure = {
+    ok: false,
+    error: { code: "processExited", message: "gone", retryable: false },
+  } as const;
 
   function nativeTurn(nativeSessionId: string, index: number): HostThreadSnapshot["turns"][number] {
     return {
@@ -2456,7 +2461,7 @@ describe("ExternalThreadRuntime pending Turn identity", () => {
   }
 
   /** Mirror the projection after a live Turn succeeds before its native identity exists. */
-  function completeAsIdentityPending(thread: ExternalThread): void {
+  function completeAsIdentityPending(thread: ExternalThread) {
     const turn = { id: liveTurnId, status: "completed", items: [] };
     thread.pendingIdentityTurns.push({
       hostTurnId: liveTurnId,
@@ -2465,6 +2470,7 @@ describe("ExternalThreadRuntime pending Turn identity", () => {
     });
     thread.turns.push(turn);
     thread.historyHydrated = false;
+    return turn;
   }
 
   function loaded(
@@ -2487,7 +2493,6 @@ describe("ExternalThreadRuntime pending Turn identity", () => {
       consumeOutputs: async () => undefined,
       diagnose: () => undefined,
     });
-    const nativeSessionId = "native-pending";
     const nativeRef = nativeSessionRefSchema.parse({
       harnessId,
       nativeSessionId,
@@ -2497,8 +2502,8 @@ describe("ExternalThreadRuntime pending Turn identity", () => {
     const lagging: HostThreadSnapshot = { turns: [prior] };
     const caughtUp: HostThreadSnapshot = { turns: [prior, nativeTurn(nativeSessionId, 2)] };
     const live = new FakeHarnessSession(harnessId, adapter.catalog, undefined, nativeRef, lagging);
-    const resumed = () =>
-      new FakeHarnessSession(harnessId, adapter.catalog, undefined, nativeRef, caughtUp);
+    const resumed = (snapshot = caughtUp) =>
+      new FakeHarnessSession(harnessId, adapter.catalog, undefined, nativeRef, snapshot);
     const storedTurnIds = async () =>
       (await repository.find(hostThreadId))?.turnMappings.map(({ hostTurnId }) => hostTurnId);
     const close = async () => {
@@ -2526,56 +2531,133 @@ describe("ExternalThreadRuntime pending Turn identity", () => {
     return { repository, adapter, runtime, live, lagging, caughtUp, resumed, storedTurnIds, close };
   }
 
-  it("keeps the live Turn id when background hydration aligns a skipInitialSnapshot Thread", async () => {
-    const f = await pendingFixture();
-    const background = Promise.withResolvers<{ ok: true; value: HostThreadSnapshot }>();
-    f.adapter.readSnapshot = vi.fn(() => background.promise);
-    vi.spyOn(f.adapter, "open").mockResolvedValue({ ok: true, value: f.live });
-    try {
-      const resolved = await f.runtime.resolve(hostThreadId, { skipInitialSnapshot: true });
-      const thread = loaded(resolved);
-      expect(thread.historyHydrated).toBe(false);
-      completeAsIdentityPending(thread);
-
-      background.resolve({ ok: true, value: f.caughtUp });
-      await vi.waitFor(() => expect(thread.hasLoadedHistory).toBe(true));
-      expect(thread.turns.map(({ id }) => id)).toEqual([priorTurnId, liveTurnId]);
-      expect(thread.pendingIdentityTurns).toEqual([]);
-      expect(thread.historyHydrated).toBe(true);
-      expect(await f.storedTurnIds()).toEqual([priorTurnId, liveTurnId]);
-    } finally {
-      await f.close();
-    }
-  });
-
-  it.each(["stateless", "ephemeral"] as const)(
-    "keeps the live Turn id when a faulted Thread is read cold through a %s snapshot",
+  it.each(["resident", "restored"] as const)(
+    "preserves native history order and the %s live Turn during background hydration",
     async (mode) => {
       const f = await pendingFixture();
-      f.adapter.readSnapshot = vi.fn(async () =>
-        mode === "stateless"
-          ? { ok: true as const, value: f.caughtUp }
-          : {
-              ok: false as const,
-              error: {
-                code: "unsupported" as const,
-                message: "stateless read unsupported",
-                retryable: false,
-              },
-            },
-      );
+      const background = Promise.withResolvers<{ ok: true; value: HostThreadSnapshot }>();
+      f.adapter.readSnapshot = vi.fn(() => background.promise);
       vi.spyOn(f.adapter, "open")
         .mockResolvedValueOnce({ ok: true, value: f.live })
-        .mockResolvedValue({ ok: true, value: f.resumed() });
+        .mockImplementation(async () => ({ ok: true, value: f.resumed() }));
+      try {
+        const first = loaded(
+          await f.runtime.resolve(hostThreadId, { skipInitialSnapshot: mode === "resident" }),
+        );
+        const liveTurn = completeAsIdentityPending(first);
+        let thread = first;
+        if (mode === "restored") {
+          f.live.fault(sessionFailure.error);
+          f.runtime.markSessionUnavailable(first);
+          thread = loaded(await f.runtime.resolve(hostThreadId, { skipInitialSnapshot: true }));
+          expect(thread).not.toBe(first);
+        }
+        expect(thread.historyHydrated).toBe(false);
+        expect(thread.turns.at(-1)).toBe(liveTurn);
+
+        const autonomous = { ...nativeTurn(nativeSessionId, 3), input: [] };
+        background.resolve({ ok: true, value: { turns: [...f.caughtUp.turns, autonomous] } });
+        await vi.waitFor(() => expect(thread.historyHydrated).toBe(true));
+        const mappings = (await f.repository.find(hostThreadId))?.turnMappings;
+        const autonomousId = mappings?.find(
+          ({ nativeTurnRef }) =>
+            nativeTurnRef.nativeTurnKey === autonomous.nativeTurnRef.nativeTurnKey,
+        )?.hostTurnId;
+        expect(autonomousId).toBeDefined();
+        expect(thread.turns.map(({ id }) => id)).toEqual([priorTurnId, liveTurnId, autonomousId]);
+        expect(thread.turns[1]).toBe(liveTurn);
+        expect(thread.pendingIdentityTurns).toEqual([]);
+        expect(thread.hasLoadedHistory).toBe(true);
+        expect(mappings?.map(({ hostTurnId }) => hostTurnId)).toEqual([
+          priorTurnId,
+          liveTurnId,
+          autonomousId,
+        ]);
+      } finally {
+        await f.close();
+      }
+    },
+  );
+
+  it.each([
+    ["stateless", "lagging"],
+    ["stateless", "unsupported"],
+    ["stateless", "read error"],
+    ["ephemeral", "lagging"],
+    ["ephemeral", "open error"],
+    ["ephemeral", "read error"],
+  ] as const)(
+    "retains the live Turn id across a %s cold read with a %s first result",
+    async (mode, firstRead) => {
+      const f = await pendingFixture();
+      const unsupported = {
+        ok: false,
+        error: { code: "unsupported", message: "stateless read unsupported", retryable: false },
+      } as const;
+      const stateless = vi
+        .fn<NonNullable<HarnessAdapter["readSnapshot"]>>()
+        .mockResolvedValue(mode === "stateless" ? { ok: true, value: f.caughtUp } : unsupported);
+      f.adapter.readSnapshot = stateless;
+      const open = vi
+        .spyOn(f.adapter, "open")
+        .mockResolvedValueOnce({ ok: true, value: f.live })
+        .mockImplementation(async () => ({ ok: true, value: f.resumed() }));
+      if (mode === "stateless") {
+        stateless.mockResolvedValueOnce(
+          firstRead === "lagging"
+            ? { ok: true, value: f.lagging }
+            : firstRead === "unsupported"
+              ? unsupported
+              : sessionFailure,
+        );
+      } else if (firstRead === "open error") {
+        open.mockResolvedValueOnce(sessionFailure);
+      } else {
+        const ephemeral = f.resumed(f.lagging);
+        if (firstRead === "read error") {
+          vi.spyOn(ephemeral, "readSnapshot").mockResolvedValueOnce(sessionFailure);
+        }
+        open.mockResolvedValueOnce({ ok: true, value: ephemeral });
+      }
       try {
         const thread = loaded(await f.runtime.resolve(hostThreadId));
         completeAsIdentityPending(thread);
-        f.live.fault({ code: "processExited", message: "gone", retryable: false });
+        f.live.fault(sessionFailure.error);
         f.runtime.markSessionUnavailable(thread);
         await f.runtime.discardUnavailableIdle(thread);
         expect(f.runtime.get(hostThreadId)).toBe(thread);
 
-        const cold = await f.runtime.readCold(hostThreadId, { allowEphemeralRestore: true });
+        const readOnly = { readOnlyProjection: true, allowEphemeralRestore: true };
+        if (mode === "stateless") {
+          expect(await f.runtime.readCold(hostThreadId, readOnly)).toEqual({ kind: "unsupported" });
+          expect(f.runtime.get(hostThreadId)).toBe(thread);
+        }
+        const options = { allowEphemeralRestore: mode === "ephemeral" };
+        const initial = await f.runtime.readCold(hostThreadId, options);
+        if (firstRead === "lagging") {
+          expect(initial).toMatchObject({
+            kind: "cold",
+            turns: [{ id: priorTurnId }, { id: liveTurnId }],
+          });
+        } else {
+          expect(initial.kind).toBe(firstRead === "unsupported" ? "unsupported" : "error");
+        }
+        expect(await f.storedTurnIds()).toEqual([priorTurnId]);
+        expect(f.runtime.get(hostThreadId)).toBeUndefined();
+
+        if (mode === "stateless") {
+          const revision = (await f.repository.find(hostThreadId))?.revision;
+          expect(await f.runtime.readCold(hostThreadId, readOnly)).toEqual({ kind: "unsupported" });
+          stateless.mockResolvedValueOnce({ ok: true, value: f.lagging });
+          expect(await f.runtime.readCold(hostThreadId, readOnly)).toMatchObject({
+            kind: "cold",
+            turns: [{ id: priorTurnId }],
+          });
+          expect((await f.repository.find(hostThreadId))?.revision).toBe(revision);
+          expect(open).toHaveBeenCalledTimes(1);
+        }
+
+        const cold = await f.runtime.readCold(hostThreadId, options);
         expect(cold).toMatchObject({
           kind: "cold",
           turns: [{ id: priorTurnId }, { id: liveTurnId }],
@@ -2583,17 +2665,9 @@ describe("ExternalThreadRuntime pending Turn identity", () => {
         expect(await f.storedTurnIds()).toEqual([priorTurnId, liveTurnId]);
         expect(f.runtime.get(hostThreadId)).toBeUndefined();
 
-        if (mode === "stateless") {
-          const revision = (await f.repository.find(hostThreadId))?.revision;
-          const readOnly = await f.runtime.readCold(hostThreadId, {
-            readOnlyProjection: true,
-          });
-          expect(readOnly).toMatchObject({
-            kind: "cold",
-            turns: [{ id: priorTurnId }, { id: liveTurnId }],
-          });
-          expect((await f.repository.find(hostThreadId))?.revision).toBe(revision);
-        }
+        const restored = loaded(await f.runtime.resolve(hostThreadId));
+        expect(restored.pendingIdentityTurns).toEqual([]);
+        expect(restored.historyHydrated).toBe(true);
       } finally {
         await f.close();
       }
@@ -2632,39 +2706,53 @@ describe("ExternalThreadRuntime pending Turn identity", () => {
     },
   );
 
-  it("carries a pending Turn identity through resolve until the resumed Session reports its native Turn", async () => {
-    const f = await pendingFixture();
-    const resumed = f.resumed();
-    const readResumed = vi
-      .spyOn(resumed, "readSnapshot")
-      .mockResolvedValue({ ok: true, value: f.lagging });
-    vi.spyOn(f.adapter, "open")
-      .mockResolvedValueOnce({ ok: true, value: f.live })
-      .mockResolvedValue({ ok: true, value: resumed });
-    try {
-      const first = loaded(await f.runtime.resolve(hostThreadId));
-      completeAsIdentityPending(first);
-      f.live.fault({ code: "processExited", message: "gone", retryable: false });
-      f.runtime.markSessionUnavailable(first);
-      await f.runtime.discardUnavailableIdle(first);
-      expect(f.runtime.get(hostThreadId)).toBe(first);
+  it.each(["lagging", "open error", "read error"] as const)(
+    "carries a pending Turn identity through resolve after a %s first restore",
+    async (firstRestore) => {
+      const f = await pendingFixture();
+      const resumed = f.resumed(f.lagging);
+      const open = vi
+        .spyOn(f.adapter, "open")
+        .mockResolvedValueOnce({ ok: true, value: f.live })
+        .mockResolvedValue({ ok: true, value: resumed });
+      if (firstRestore === "open error") {
+        open.mockResolvedValueOnce(sessionFailure);
+      } else if (firstRestore === "read error") {
+        const failed = f.resumed();
+        vi.spyOn(failed, "readSnapshot").mockResolvedValueOnce(sessionFailure);
+        open.mockResolvedValueOnce({ ok: true, value: failed });
+      }
+      try {
+        const first = loaded(await f.runtime.resolve(hostThreadId));
+        completeAsIdentityPending(first);
+        f.live.fault(sessionFailure.error);
+        f.runtime.markSessionUnavailable(first);
 
-      const second = loaded(await f.runtime.resolve(hostThreadId));
-      expect(second).not.toBe(first);
-      expect(second.sessionUnavailable).toBe(false);
-      expect(second.turns.map(({ id }) => id)).toEqual([priorTurnId, liveTurnId]);
-      expect(second.pendingIdentityTurns.map(({ hostTurnId }) => hostTurnId)).toEqual([liveTurnId]);
-      expect(second.historyHydrated).toBe(false);
-      expect(await f.storedTurnIds()).toEqual([priorTurnId]);
+        if (firstRestore !== "lagging") {
+          expect(await f.runtime.resolve(hostThreadId)).toMatchObject({ kind: "error" });
+          expect(f.runtime.get(hostThreadId)).toBeUndefined();
+          expect(await f.storedTurnIds()).toEqual([priorTurnId]);
+        }
 
-      readResumed.mockResolvedValue({ ok: true, value: f.caughtUp });
-      await expect(f.runtime.refresh(second)).resolves.toBeNull();
-      expect(second.turns.map(({ id }) => id)).toEqual([priorTurnId, liveTurnId]);
-      expect(second.pendingIdentityTurns).toEqual([]);
-      expect(second.historyHydrated).toBe(true);
-      expect(await f.storedTurnIds()).toEqual([priorTurnId, liveTurnId]);
-    } finally {
-      await f.close();
-    }
-  });
+        const second = loaded(await f.runtime.resolve(hostThreadId));
+        expect(second).not.toBe(first);
+        expect(second.sessionUnavailable).toBe(false);
+        expect(second.turns.map(({ id }) => id)).toEqual([priorTurnId, liveTurnId]);
+        expect(second.pendingIdentityTurns.map(({ hostTurnId }) => hostTurnId)).toEqual([
+          liveTurnId,
+        ]);
+        expect(second.historyHydrated).toBe(false);
+        expect(await f.storedTurnIds()).toEqual([priorTurnId]);
+
+        vi.spyOn(resumed, "readSnapshot").mockResolvedValue({ ok: true, value: f.caughtUp });
+        await expect(f.runtime.refresh(second)).resolves.toBeNull();
+        expect(second.turns.map(({ id }) => id)).toEqual([priorTurnId, liveTurnId]);
+        expect(second.pendingIdentityTurns).toEqual([]);
+        expect(second.historyHydrated).toBe(true);
+        expect(await f.storedTurnIds()).toEqual([priorTurnId, liveTurnId]);
+      } finally {
+        await f.close();
+      }
+    },
+  );
 });

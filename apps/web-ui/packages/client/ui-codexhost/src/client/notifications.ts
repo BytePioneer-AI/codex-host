@@ -3,6 +3,7 @@ import { isRelayV2Active, isRelayV2NoSw } from "@deepseek-ai/dsh-client-store";
 import { pushApi } from "./api.ts";
 import {
   getShellNotificationBridge,
+  type ShellNotificationMode,
   type ShellNotificationPermission,
   type ShellNotificationState,
 } from "./shell-notifications.ts";
@@ -71,6 +72,29 @@ export function mapShellNotificationState(state: ShellNotificationState): Notifi
 
 export function isShellNotificationMode(targetWindow?: Window): boolean {
   return getShellNotificationBridge(resolveWindow(targetWindow)) !== undefined;
+}
+
+function normalizeShellNotificationMode(mode: string | undefined): ShellNotificationMode {
+  return mode === "badge" || mode === "both" ? mode : "banner";
+}
+
+/** Reminder style of a native shell that can badge its icon; `undefined` when unsupported. */
+export async function notificationBadgeMode(
+  targetWindow?: Window,
+): Promise<ShellNotificationMode | undefined> {
+  const bridge = getShellNotificationBridge(resolveWindow(targetWindow));
+  if (bridge?.setMode === undefined || bridge.setBadgeCount === undefined) return undefined;
+  const state = await bridge.getState();
+  return state.badgeSupported === true ? normalizeShellNotificationMode(state.mode) : undefined;
+}
+
+export async function setNotificationMode(
+  mode: ShellNotificationMode,
+  targetWindow?: Window,
+): Promise<ShellNotificationMode> {
+  const bridge = getShellNotificationBridge(resolveWindow(targetWindow));
+  if (bridge?.setMode === undefined) return "banner";
+  return normalizeShellNotificationMode(await bridge.setMode(mode));
 }
 
 export function shouldDeliverShellNotification(options: {

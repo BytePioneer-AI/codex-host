@@ -210,6 +210,12 @@ import {
 } from "./notifications.ts";
 import type {} from "@deepseek-ai/dsh-client-web";
 import type { PwaInstallFace } from "./PwaInstallRow.tsx";
+import {
+  recordShellBadgeNotification,
+  startShellBadge,
+  stopShellBadge,
+  type ShellBadgeSource,
+} from "./shell-badge.ts";
 import { getShellNotificationBridge, isNativeShell } from "./shell-notifications.ts";
 import { LazyWallpaperController, type WallpaperHandle } from "./wallpaper-loader.ts";
 import {
@@ -2135,6 +2141,47 @@ export function apply(ctx: ClientContext): void {
   resubmitNotifications();
   const shellNotifications = getShellNotificationBridge();
   if (shellNotifications !== undefined) {
+    ctx.inject(["uiSession"], (scope) => {
+      const badgeSource: ShellBadgeSource = {
+        statuses: () => scope.uiSession.sessionStatus.getSnapshot(),
+        isExcluded: (sessionId) => {
+          const session = ctx.sessions.list.getSnapshot().byId[sessionId as SessionId];
+          return (
+            !session ||
+            session.blank === true ||
+            ctx.workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId as SessionId)
+          );
+        },
+        isMainView: (sessionId) =>
+          (ctx.sessions.list.getSnapshot().byId[sessionId as SessionId]?.retainedBy.mainView ?? 0) >
+          0,
+        isFocused: () => document.visibilityState === "visible" && document.hasFocus(),
+      };
+      const sync = startShellBadge(shellNotifications, badgeSource);
+      scope.effect(
+        () => scope.uiSession.sessionStatus.subscribe(sync),
+        "ui-codexhost: application badge session status",
+      );
+      scope.effect(
+        () => ctx.sessions.list.subscribe(sync),
+        "ui-codexhost: application badge session list",
+      );
+      scope.effect(
+        () => ctx.workspaces.list.subscribe(sync),
+        "ui-codexhost: application badge archive state",
+      );
+      scope.effect(() => {
+        window.addEventListener("focus", sync);
+        window.addEventListener("blur", sync);
+        document.addEventListener("visibilitychange", sync);
+        return () => {
+          window.removeEventListener("focus", sync);
+          window.removeEventListener("blur", sync);
+          document.removeEventListener("visibilitychange", sync);
+          stopShellBadge();
+        };
+      }, "ui-codexhost: application badge window focus");
+    });
     ctx.effect(
       () =>
         ctx.remote.$on("codexhost/notification", (message) => {
@@ -2154,6 +2201,7 @@ export function apply(ctx: ClientContext): void {
               isRoomInMainView: (roomId) => activeGroupStore?.isViewingRoom(roomId) === true,
             });
             if (!deliver) return;
+            recordShellBadgeNotification(message.sessionId);
             await shellNotifications
               .send({
                 kind: message.kind,

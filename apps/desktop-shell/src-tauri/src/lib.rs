@@ -42,8 +42,8 @@ use navigation::{
     is_live_web_document, open_browser,
 };
 use notifications::{
-    NotificationController, NotificationPermission, NotificationSendPayload,
-    NotificationStatePayload,
+    NotificationController, NotificationMode, NotificationPermission, NotificationRecord,
+    NotificationSendPayload, NotificationStatePayload,
 };
 use readiness::{ShellReady, WebEvent, WebReady};
 use visibility::{WindowVisibility, WindowVisibilityState, compute_window_hidden_with_occlusion};
@@ -129,7 +129,7 @@ struct Shell {
     zoom_op: tauri::async_runtime::Mutex<()>,
     zoom_persist: Arc<Mutex<Option<u16>>>,
     notifications: Arc<Mutex<NotificationController>>,
-    notifications_persist: Arc<Mutex<Option<bool>>>,
+    notifications_persist: Arc<Mutex<Option<NotificationRecord>>>,
     downloads: Arc<download::DownloadManager>,
     sidebar_browser: Arc<sidebar_webview::SidebarBrowserManager>,
 }
@@ -1186,20 +1186,30 @@ fn require_live_web_login_url(webview: &tauri::Webview, shell: &Shell) -> Result
 
 fn persist_latest_notifications(
     notifications: &Arc<Mutex<NotificationController>>,
-    persisted: &Arc<Mutex<Option<bool>>>,
+    persisted: &Arc<Mutex<Option<NotificationRecord>>>,
     data_dir: &std::path::Path,
 ) {
     let mut last_persisted = persisted.lock().unwrap();
-    let enabled = notifications.lock().unwrap().enabled();
-    if *last_persisted == Some(enabled) {
+    let record = notifications.lock().unwrap().record();
+    if *last_persisted == Some(record) {
         return;
     }
-    match notifications::persist(data_dir, enabled) {
-        Ok(_) => *last_persisted = Some(enabled),
+    match notifications::persist(data_dir, record) {
+        Ok(_) => *last_persisted = Some(record),
         Err(error) => {
             eprintln!("CodexHost: could not save desktop shell notification state: {error}")
         }
     }
+}
+
+/// Persists the current notification record off the main thread when it changed.
+fn schedule_notification_persist(shell: &Shell) {
+    let notifications = shell.notifications.clone();
+    let persisted = shell.notifications_persist.clone();
+    let data_dir = shell.launcher.data_dir.clone();
+    drop(tauri::async_runtime::spawn_blocking(move || {
+        persist_latest_notifications(&notifications, &persisted, &data_dir);
+    }));
 }
 
 async fn query_notification_permission(app: &AppHandle) -> NotificationPermission {
@@ -1222,6 +1232,8 @@ async fn notification_get_state(
     Ok(NotificationStatePayload {
         enabled: controller.enabled(),
         permission,
+        mode: controller.mode(),
+        badge_supported: notifications::BADGE_SUPPORTED,
     })
 }
 
@@ -1265,14 +1277,45 @@ async fn notification_set_enabled(
         .unwrap()
         .set_enabled(enabled, permission);
     if changed {
-        let notifications = shell.notifications.clone();
-        let persisted = shell.notifications_persist.clone();
-        let data_dir = shell.launcher.data_dir.clone();
-        drop(tauri::async_runtime::spawn_blocking(move || {
-            persist_latest_notifications(&notifications, &persisted, &data_dir);
-        }));
+        schedule_notification_persist(&shell);
+        if !enabled {
+            notifications::set_badge_count(&app, 0);
+        }
     }
     Ok(enabled)
+}
+
+#[tauri::command]
+async fn notification_set_mode(
+    app: AppHandle,
+    webview: tauri::Webview,
+    shell: State<'_, Shell>,
+    mode: NotificationMode,
+) -> Result<NotificationMode, String> {
+    require_live_web_window(&webview, &shell)?;
+    let changed = shell.notifications.lock().unwrap().set_mode(mode);
+    if changed {
+        schedule_notification_persist(&shell);
+        if mode == NotificationMode::Banner {
+            notifications::set_badge_count(&app, 0);
+        }
+    }
+    Ok(mode)
+}
+
+/// Shows the unread session count on the application icon while the badge mode
+/// is active; any other mode clears it.
+#[tauri::command]
+async fn notification_set_badge_count(
+    app: AppHandle,
+    webview: tauri::Webview,
+    shell: State<'_, Shell>,
+    count: u64,
+) -> Result<bool, String> {
+    require_live_web_window(&webview, &shell)?;
+    let active = shell.notifications.lock().unwrap().badge_enabled();
+    notifications::set_badge_count(&app, if active { count } else { 0 });
+    Ok(active)
 }
 
 #[tauri::command]
@@ -1286,7 +1329,13 @@ async fn notification_send(
     let Some(sanitized) = notifications::sanitize_payload(&payload) else {
         return Ok(false);
     };
-    if !shell.notifications.lock().unwrap().enabled() {
+    let is_test = payload.kind.as_deref() == Some("test");
+    let (banner, badge) = {
+        let controller = shell.notifications.lock().unwrap();
+        (controller.banner_enabled(), controller.badge_enabled())
+    };
+    let preview_badge = badge && is_test;
+    if !banner && !preview_badge {
         return Ok(false);
     }
     if query_notification_permission(&app).await != NotificationPermission::Granted {
@@ -1297,13 +1346,20 @@ async fn notification_send(
         .lock()
         .unwrap()
         .try_acquire_send_slot(Instant::now());
-    if !allowed {
+    if !allowed && !preview_badge {
         return Ok(false);
     }
-    let send_app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || notifications::show_native(&send_app, &sanitized))
+    if preview_badge {
+        notifications::set_badge_count(&app, 1);
+    }
+    if allowed {
+        let send_app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            notifications::show_native(&send_app, &sanitized)
+        })
         .await
         .map_err(|error| format!("Notification delivery task failed: {error}"))??;
+    }
     Ok(true)
 }
 
@@ -1496,7 +1552,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let zoom_controller = ZoomController::load(&launcher.data_dir);
     let initial_zoom_percent = zoom_controller.percent();
     let notifications_controller = NotificationController::load(&launcher.data_dir);
-    let initial_notifications_enabled = notifications_controller.enabled();
+    let initial_notifications_record = notifications_controller.record();
     let boot_nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -1505,7 +1561,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let zoom = Arc::new(Mutex::new(zoom_controller));
     let zoom_persist = Arc::new(Mutex::new(Some(initial_zoom_percent)));
     let notifications = Arc::new(Mutex::new(notifications_controller));
-    let notifications_persist = Arc::new(Mutex::new(Some(initial_notifications_enabled)));
+    let notifications_persist = Arc::new(Mutex::new(Some(initial_notifications_record)));
     #[cfg(target_os = "macos")]
     let mut drop_staging = {
         use std::os::unix::fs::PermissionsExt;
@@ -1585,6 +1641,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             notification_get_state,
             notification_request_permission,
             notification_set_enabled,
+            notification_set_mode,
+            notification_set_badge_count,
             notification_send,
             notification_open_settings,
             download_start,
@@ -1755,6 +1813,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     &shell.notifications_persist,
                     &shell.launcher.data_dir,
                 );
+                notifications::set_badge_count(app, 0);
                 shell
                     .notifications
                     .lock()

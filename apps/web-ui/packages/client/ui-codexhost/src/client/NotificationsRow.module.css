@@ -32,6 +32,12 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
+.styleControl {
+  align-self: flex-start;
+  max-width: 100%;
+  margin-top: 4px;
+}
+
 .button {
   flex: none;
   min-height: 44px;

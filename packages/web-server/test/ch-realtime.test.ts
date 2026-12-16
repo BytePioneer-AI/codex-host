@@ -1074,3 +1074,59 @@ it("ends an unreadable first-turn history once, without automatic retries, and r
   await wait(() => host.snapshotOptions.length === 2);
   assert.equal("nativeFirstHistory" in (host.snapshotOptions.at(-1) ?? {}), false);
 });
+
+it("ends every follower and refuses the cached empty page when a background re-read finds the first history unreadable", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-first-history-swr-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = nativeCodex(new FakeChChannel());
+  const gate = Promise.withResolvers<void>();
+  const request = host.request.bind(host);
+  host.request = async <R>(method: string, params: Record<string, unknown>): Promise<R> => {
+    if (method === "turn/start") await gate.promise;
+    return request<R>(method, params);
+  };
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+  );
+  const rpc = new RpcRegistry(),
+    streams = new Streams();
+  t.after(async () => {
+    gate.resolve();
+    await sessions.close();
+  });
+  sessions.register(rpc, streams);
+  await rpc.dispatch("session/list", { args: {} });
+  const draft = await rpc.dispatch("session/create", { args: { request: { cwd: root } } });
+  assert.ok(draft.ok);
+  const sessionId = (draft.value as { sessionId: string }).sessionId;
+  void rpc.dispatch("session/prompt", {
+    args: { request: { sessionId, requestId: "first", content: [{ type: "text", text: "hi" }] } },
+  });
+  await wait(() => [...host.threads.keys()].some((id) => id.startsWith("native-created-")));
+  const threadId = defined([...host.threads.keys()].find((id) => id.startsWith("native-created-")));
+
+  const follow = defined(streams.endpoints.get("session/follow"));
+  const args = { request: { address: { sessionId: threadId } } };
+  const failures: string[] = [];
+  const quietSink = () => {
+    const base = sink().sink;
+    return { ...base, fail: (code: string) => failures.push(code) } as StreamSink;
+  };
+  await follow(args, quietSink());
+  await follow(args, quietSink());
+
+  const snapshot = host.snapshot.bind(host);
+  host.snapshot = async (id, options) => {
+    if (options?.nativeFirstHistory === "turnSeen")
+      throw new RpcError("host/rejected", "unreadable", { hostCode: -32603 });
+    return snapshot(id, options);
+  };
+  Object.assign(host.realtime, { snapshot: host.snapshot });
+  sessions["noteTurnSeen"](threadId);
+  await follow(args, quietSink());
+  await wait(() => failures.length >= 3);
+  assert.ok(failures.every((code) => code === "host/initial-history-unavailable"));
+  await assert.rejects(follow(args, quietSink()), { code: "host/initial-history-unavailable" });
+});

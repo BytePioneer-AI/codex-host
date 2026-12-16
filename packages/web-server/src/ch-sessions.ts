@@ -356,11 +356,7 @@ export class ChSessions {
       : undefined;
     this.realtime = host.realtime
       ? new ChRealtime(host.realtime, {
-          thread: (id, trigger) =>
-            this.view(id, false, { trigger }).catch((error: unknown) => {
-              if (isInitialHistoryUnavailable(error)) this.endInitialHistoryFollow(id, error);
-              throw error;
-            }),
+          thread: (id, trigger) => this.view(id, false, { trigger }),
           turnSeen: (id) => this.noteTurnSeen(id),
           delta: (event) => this.applyRealtimeDelta(event),
           interaction: (id) => this.reconcileBackgroundInteractions(id),
@@ -1475,6 +1471,7 @@ export class ChSessions {
           if (swr && expectedView && !expectedView.log.hasFollowers) return expectedView;
           return this.view(id, reuseIdle, options);
         }
+        if (isInitialHistoryUnavailable(error)) this.endInitialHistoryFollow(id, error);
         throw error;
       })
       .finally(() => this.finishReading(id, reading));

@@ -114,6 +114,7 @@ import {
 import {
   navigateRelatedLink,
   parseRelatedDeepLink,
+  NEW_SESSION_QUERY,
 } from "./related-threads/related-threads-deeplink.ts";
 import {
   en as relatedThreadsEn,
@@ -2217,12 +2218,28 @@ export function apply(ctx: ClientContext): void {
     const parsed = parseRelatedDeepLink(url, isNativeShell());
     if (parsed.kind === "none") return;
     if (parsed.kind === "new-session" || parsed.kind === "invalid-new-session") {
-      url.searchParams.delete("newSessionPath");
+      for (const key of Object.values(NEW_SESSION_QUERY)) url.searchParams.delete(key);
       window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
       if (parsed.kind === "new-session") {
         void ctx.workspaces
           .create({ path: parsed.path })
-          .then((workspace) => ctx.uiWorkspace.startSession(workspace.workspaceId))
+          .then((workspace) => {
+            const { harnessId, model, prompt } = parsed;
+            const configured =
+              harnessId !== undefined || model !== undefined || prompt !== undefined;
+            ctx.uiWorkspace.startSession(
+              workspace.workspaceId,
+              configured
+                ? {
+                    ...(prompt === undefined ? {} : { prompt }),
+                    initialModel: {
+                      ...(harnessId === undefined ? {} : { harnessId }),
+                      ...(model === undefined ? {} : { model }),
+                    },
+                  }
+                : undefined,
+            );
+          })
           .catch((cause: unknown) => {
             console.error("ui-codexhost: could not start a session for an opened folder", cause);
           });

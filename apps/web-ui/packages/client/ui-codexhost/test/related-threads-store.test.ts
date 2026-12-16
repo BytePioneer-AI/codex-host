@@ -302,6 +302,20 @@ describe("Related deep-link parsing & error classification", () => {
     ]) {
       expect(shellLink(query)).toEqual({ kind: "invalid-new-session" });
     }
+    expect(
+      shellLink(
+        "newSessionPath=%2Ftmp&newSessionHarness=claude-code&newSessionModel=sonnet&newSessionPrompt=Line+1%0ALine+2%2B",
+      ),
+    ).toEqual({
+      kind: "new-session",
+      path: "/tmp",
+      harnessId: "claude-code",
+      model: "sonnet",
+      prompt: "Line 1\nLine 2+",
+    });
+    expect(shellLink("newSessionPath=%2Ftmp&newSessionModel=a&newSessionModel=b")).toEqual({
+      kind: "invalid-new-session",
+    });
     const query = "newSessionPath=%2Ftmp&session=p1";
     expect(shellLink(query)).toEqual({ kind: "new-session", path: "/tmp" });
     expect(parseRelatedDeepLink(new URL(`http://127.0.0.1:4400/?${query}`))).toEqual({

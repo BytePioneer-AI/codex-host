@@ -111,6 +111,12 @@ codexhost stop
 
 macOS 可用 `open 'codexhost://new?path=/absolute/project'` 在 CodexHost 原生桌面窗口中为指定目录打开新的会话草稿。应用已运行时复用现有窗口。手动从 DMG 拖入安装后，先打开一次 CodexHost 原生桌面窗口，让 macOS 登记链接处理程序。`path` 必须是一个已存在的绝对目录。目录名含空格、`+`、`&` 或 `#` 时，请对路径参数值做 URL 百分号编码。
 
+链接也可带 `harness`（`agent` 是同义参数，两者选一）、`model` 和 `prompt`。省略 Harness 时沿用项目或全局默认，省略模型时沿用所选 Harness 的新建会话默认值。用 `codexhost harness inspect <harness>` 查看可用模型 ID。提示词预填到输入框，按 Enter 发送。路径、模型和提示词的参数值需要 URL 编码，内部编码后路由上限为 2048 字节。
+
+```sh
+open 'codexhost://new?path=/absolute/project&harness=codex&model=gpt-6.2-sol&prompt=Review%20the%20README'
+```
+
 首次后台启动默认监听 `127.0.0.1:4400`。`codexhost web` 的 `--host`、`--port`、`--public-url`、`--trusted-proxy`、`--relay` 经 Web 处理后保存在 `<web-data>/service.json`，后续启动沿用；传空字符串清除对应选项，无效值不覆盖保存内容。选项变化只重启 Web，Host 任务不受影响，Web 终端会断开。`--relay` 仅作为自建中转地址的开发覆盖，不改变官方中转卡片。本机连接设备页提供中转配置（无需重启）、首次启用设备访问和启动设置，见[远程访问](web-remote-access.md)。
 
 版本、安装位置及选项一致时复用服务。`codexhost` 或 `codexhost web` 发现 Host 或 Web 的版本、运行入口不一致时切换为当前安装；Host 被替换会中断任务并输出任务数，会话记录保留，任务不自动续跑。后台 Web 就绪后崩溃会退避重启，启动阶段失败不重试。`codexhost status` 只读显示 Host/Web 状态与版本、不含 token 的 Web 地址、最近失败原因和自启状态，不启动服务。

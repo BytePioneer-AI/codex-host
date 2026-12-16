@@ -21,21 +21,47 @@ fn parse_route(url: &Url) -> Result<String, &'static str> {
     ) {
         return Err("unsupported link action");
     }
-    let mut paths = url.query_pairs().filter(|(name, _)| name == "path");
-    let (_, value) = paths.next().ok_or("missing path parameter")?;
-    if paths.next().is_some() {
-        return Err("multiple path parameters");
-    }
-    let path = Path::new(value.as_ref());
+    let pairs = url.query_pairs().collect::<Vec<_>>();
+    let one = |names: &[&str]| {
+        let mut values = pairs
+            .iter()
+            .filter(|(key, _)| names.contains(&key.as_ref()))
+            .map(|(_, value)| value.as_ref());
+        let value = values.next();
+        if values.next().is_some() {
+            return Err("duplicate session parameter");
+        }
+        Ok(value)
+    };
+    let value = one(&["path"])?.ok_or("missing path parameter")?;
+    let path = Path::new(value);
     if !path.is_absolute() || value.chars().any(char::is_control) || !path.is_dir() {
         return Err(
             "path must name an existing absolute directory and contain no control characters",
         );
     }
-    let query = url::form_urlencoded::Serializer::new(String::new())
-        .append_pair(NEW_SESSION_PARAM, &value)
-        .finish();
-    let route = format!("/?{query}");
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query.append_pair(NEW_SESSION_PARAM, value);
+    for (names, parameter) in [
+        (&["harness", "agent"][..], "newSessionHarness"),
+        (&["model"][..], "newSessionModel"),
+        (&["prompt"][..], "newSessionPrompt"),
+    ] {
+        if let Some(value) = one(names)? {
+            let invalid = if parameter == "newSessionPrompt" {
+                value
+                    .chars()
+                    .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
+            } else {
+                value.trim().is_empty() || value.chars().any(char::is_control)
+            };
+            if invalid {
+                return Err("invalid session parameter");
+            }
+            query.append_pair(parameter, value);
+        }
+    }
+    let route = format!("/?{}", query.finish());
     if !crate::navigation::valid_host_route(&route) {
         return Err("folder route exceeds the supported length");
     }
@@ -101,14 +127,25 @@ mod tests {
         let mut url = Url::parse("codexhost://new").unwrap();
         url.query_pairs_mut()
             .append_pair("path", folder.to_str().unwrap());
+        url.query_pairs_mut()
+            .append_pair("agent", "claude-code")
+            .append_pair("model", "a/model")
+            .append_pair("prompt", "Review this.\nThen summarize + #.");
         let route = parse_route(&url).unwrap();
         let target = Url::parse("http://127.0.0.1/")
             .unwrap()
             .join(&route)
             .unwrap();
-        let (name, value) = target.query_pairs().next().unwrap();
-        assert_eq!(name, NEW_SESSION_PARAM);
-        assert_eq!(value, folder.to_str().unwrap());
+        let pairs = target
+            .query_pairs()
+            .collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(pairs[NEW_SESSION_PARAM], folder.to_str().unwrap());
+        assert_eq!(pairs["newSessionHarness"], "claude-code");
+        assert_eq!(pairs["newSessionModel"], "a/model");
+        assert_eq!(
+            pairs["newSessionPrompt"],
+            "Review this.\nThen summarize + #."
+        );
     }
 
     #[test]
@@ -119,6 +156,10 @@ mod tests {
             "codexhost://new?path=/definitely/not/a/folder",
             "codexhost://new?path=/tmp&path=/",
             "codexhost://new?path=/tmp%00",
+            "codexhost://new?path=/tmp&model=a&model=b",
+            "codexhost://new?path=/tmp&agent=codex&harness=claude-code",
+            "codexhost://new?path=/tmp&prompt=a%00",
+            "codexhost://new?path=/tmp&harness=",
             "codexhost://other?path=/tmp",
             "codexhost://new/other?path=/tmp",
             "codexhost://user:secret@new?path=/tmp",

@@ -87,7 +87,12 @@ function readDraftModelSelection(value: unknown): ModelSelection | undefined {
  * starts the conversation from a custom Thread section: the blank remembers it
  * and the Host appends the Thread to that section once the first prompt starts it.
  */
-export type StartSessionOptions = DraftInitializationOptions & { readonly sectionId?: string };
+type InitialModel = NonNullable<Parameters<ISessions["create"]>[0]>["initialModel"];
+
+export type StartSessionOptions = DraftInitializationOptions & {
+  readonly sectionId?: string;
+  readonly initialModel?: InitialModel;
+};
 
 /** Local target resolution; it is independent of sidebar and configuration loading. */
 export type SessionOpeningState =
@@ -884,7 +889,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   }
 
   startSession(workspaceId?: WorkspaceId, options?: StartSessionOptions): void {
-    const { sectionId, ...contentOptions } = options ?? {};
+    const { sectionId, initialModel, ...contentOptions } = options ?? {};
     const draftOptions = options === undefined ? undefined : contentOptions;
     const initializeDraft =
       draftOptions !== undefined &&
@@ -926,6 +931,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       ...(draftOptions?.prompt === undefined ? {} : { initialPrompt: draftOptions.prompt }),
       ...(initializeDraft ? { draftOptions } : {}),
       ...(sectionId === undefined ? {} : { sectionId }),
+      ...(initialModel === undefined ? {} : { initialModel }),
     }).catch((reason: unknown) => {
       console.warn("new session failed:", reason);
     });
@@ -937,6 +943,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     readonly initialPrompt?: string;
     readonly draftOptions?: DraftInitializationOptions;
     readonly sectionId?: string;
+    readonly initialModel?: InitialModel;
     readonly beforeOpen?: (sessionId: SessionId) => void;
   }): Promise<void> {
     // Disarm any prior creation abort listener before beginNavigation so a retry
@@ -973,9 +980,14 @@ class UiWorkspaceService extends Service implements UiWorkspace {
         throw new WorkspaceRequiredError();
       }
       const sessionId =
-        request.workspaceId === null
-          ? await this.reuseOrCreateProjectlessBlank()
-          : await this.connectWorkspace(request.workspaceId);
+        request.initialModel !== undefined
+          ? await this.sessions.create({
+              ...(request.workspaceId === null ? {} : { workspaceId: request.workspaceId }),
+              initialModel: request.initialModel,
+            })
+          : request.workspaceId === null
+            ? await this.reuseOrCreateProjectlessBlank()
+            : await this.connectWorkspace(request.workspaceId);
       if (navigation.aborted || this.creatingLoad !== load) return;
       await this.targetDraftSection(sessionId, request.sectionId);
       if (navigation.aborted || this.creatingLoad !== load) return;

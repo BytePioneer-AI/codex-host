@@ -135,6 +135,42 @@ it("routes /goal only for supported local Codex Threads and keeps other Harness 
   assert.ok(!host.requests.some(({ method }) => method === "turn/start"));
 });
 
+it("creates drafts with a requested Harness and Model without changing the defaults", async (t) => {
+  const host = nativeCodex(new FakeChHost());
+  host.inspection.catalog.models.push({ ref: { id: "alternate" }, label: "Alternate" });
+  const { root, rpc } = setupSectionRpc(t, host);
+  const selection = async (initialModel?: { harnessId?: string; model?: string }) => {
+    const created = await rpc.dispatch("session/create", {
+      args: { request: { cwd: root, initialModel } },
+    });
+    assert.ok(created.ok, JSON.stringify(created));
+    const { sessionId } = created.value as { sessionId: string };
+    const projections = await rpc.dispatch("session/projections", {
+      args: { request: { sessionId } },
+    });
+    assert.ok(projections.ok);
+    return (projections.value as { values: { modelSelection: { next: unknown } } }).values
+      .modelSelection.next;
+  };
+  const defaults = await selection();
+  assert.deepEqual(await selection({ harnessId: "fake" }), {
+    provider: "fake",
+    model: "native",
+  });
+  assert.deepEqual(await selection({ harnessId: "fake", model: "alternate" }), {
+    provider: "fake",
+    model: "alternate",
+  });
+  assert.deepEqual(await selection(), defaults);
+  for (const initialModel of [{ harnessId: "missing" }, { harnessId: "fake", model: "missing" }]) {
+    const result = await rpc.dispatch("session/create", {
+      args: { request: { cwd: root, initialModel } },
+    });
+    assert.ok(!result.ok);
+  }
+  assert.ok(!host.requests.some(({ method }) => method === "turn/start"));
+});
+
 it("refreshes cached Harness inspection results on explicit Web RPC refresh", async (t) => {
   const host = new FakeChHost();
   const { root, rpc } = setupSectionRpc(t, host);

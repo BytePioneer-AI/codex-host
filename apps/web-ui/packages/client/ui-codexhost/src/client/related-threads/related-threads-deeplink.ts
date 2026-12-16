@@ -5,13 +5,26 @@ import {
   RelatedThreadsApiError,
 } from "./related-threads-api.ts";
 
+export const NEW_SESSION_QUERY = {
+  path: "newSessionPath",
+  harness: "newSessionHarness",
+  model: "newSessionModel",
+  prompt: "newSessionPrompt",
+} as const;
+
 export type ParsedDeepLink =
   | { readonly kind: "none" }
   | { readonly kind: "room"; readonly roomId: string }
   | { readonly kind: "explicit-related"; readonly target: RelatedThreadTarget }
   | { readonly kind: "invalid-related" }
   | { readonly kind: "session"; readonly sessionId: string }
-  | { readonly kind: "new-session"; readonly path: string }
+  | {
+      readonly kind: "new-session";
+      readonly path: string;
+      readonly harnessId?: string;
+      readonly model?: string;
+      readonly prompt?: string;
+    }
   | { readonly kind: "invalid-new-session" };
 
 function isValidLocalDeepLinkId(value: string | null): value is string {
@@ -41,11 +54,30 @@ function isValidNewSessionPath(value: string): boolean {
  */
 export function parseRelatedDeepLink(url: URL, allowNewSession = false): ParsedDeepLink {
   if (allowNewSession) {
-    const [path, ...duplicates] = url.searchParams.getAll("newSessionPath");
-    if (path !== undefined) {
-      return duplicates.length === 0 && isValidNewSessionPath(path)
-        ? { kind: "new-session", path }
-        : { kind: "invalid-new-session" };
+    const paths = url.searchParams.getAll(NEW_SESSION_QUERY.path);
+    if (paths.length > 0) {
+      const [path] = paths;
+      const [harnessId, ...otherHarnesses] = url.searchParams.getAll(NEW_SESSION_QUERY.harness);
+      const [model, ...otherModels] = url.searchParams.getAll(NEW_SESSION_QUERY.model);
+      const [prompt, ...otherPrompts] = url.searchParams.getAll(NEW_SESSION_QUERY.prompt);
+      if (
+        path === undefined ||
+        !isValidNewSessionPath(path) ||
+        paths.length !== 1 ||
+        otherHarnesses.length > 0 ||
+        otherModels.length > 0 ||
+        otherPrompts.length > 0 ||
+        harnessId?.trim() === "" ||
+        model?.trim() === ""
+      )
+        return { kind: "invalid-new-session" };
+      return {
+        kind: "new-session",
+        path,
+        ...(harnessId === undefined ? {} : { harnessId }),
+        ...(model === undefined ? {} : { model }),
+        ...(prompt === undefined ? {} : { prompt }),
+      };
     }
   }
   const roomId = url.searchParams.get("room");

@@ -2214,8 +2214,21 @@ export function apply(ctx: ClientContext): void {
   );
   const openFromUrl = (): void => {
     const url = new URL(window.location.href);
-    const parsed = parseRelatedDeepLink(url);
+    const parsed = parseRelatedDeepLink(url, isNativeShell());
     if (parsed.kind === "none") return;
+    if (parsed.kind === "new-session" || parsed.kind === "invalid-new-session") {
+      url.searchParams.delete("newSessionPath");
+      window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+      if (parsed.kind === "new-session") {
+        void ctx.workspaces
+          .create({ path: parsed.path })
+          .then((workspace) => ctx.uiWorkspace.startSession(workspace.workspaceId))
+          .catch((cause: unknown) => {
+            console.error("ui-codexhost: could not start a session for an opened folder", cause);
+          });
+      }
+      return;
+    }
     url.searchParams.delete("room");
     url.searchParams.delete("session");
     url.searchParams.delete("relatedKind");

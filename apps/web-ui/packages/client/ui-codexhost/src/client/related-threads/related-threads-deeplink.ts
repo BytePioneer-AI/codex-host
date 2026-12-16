@@ -10,7 +10,9 @@ export type ParsedDeepLink =
   | { readonly kind: "room"; readonly roomId: string }
   | { readonly kind: "explicit-related"; readonly target: RelatedThreadTarget }
   | { readonly kind: "invalid-related" }
-  | { readonly kind: "session"; readonly sessionId: string };
+  | { readonly kind: "session"; readonly sessionId: string }
+  | { readonly kind: "new-session"; readonly path: string }
+  | { readonly kind: "invalid-new-session" };
 
 function isValidLocalDeepLinkId(value: string | null): value is string {
   return (
@@ -21,13 +23,31 @@ function isValidLocalDeepLinkId(value: string | null): value is string {
   );
 }
 
+/** Absolute POSIX or Windows folder path carried by `?newSessionPath=`. */
+function isValidNewSessionPath(value: string): boolean {
+  return (
+    value.length > 0 &&
+    value.length <= 4096 &&
+    !/[\u0000-\u001f\u007f]/u.test(value) &&
+    (value.startsWith("/") || /^[A-Za-z]:[\\/]/u.test(value))
+  );
+}
+
 /**
- * Parse URL query parameters and `#sidechat=<id>` hash links for Group rooms, explicit
- * related-thread links, and ordinary/legacy session links. Any presence of `relatedKind`,
+ * Parse shell folder links, Group rooms, explicit related-thread links,
+ * and ordinary/legacy session links, including `#sidechat=<id>`. Any presence of `relatedKind`,
  * `relatedChild`, or `#sidechat=` enforces full explicit validation so partial or malformed
  * related links never silently open the parent conversation.
  */
-export function parseRelatedDeepLink(url: URL): ParsedDeepLink {
+export function parseRelatedDeepLink(url: URL, allowNewSession = false): ParsedDeepLink {
+  if (allowNewSession) {
+    const [path, ...duplicates] = url.searchParams.getAll("newSessionPath");
+    if (path !== undefined) {
+      return duplicates.length === 0 && isValidNewSessionPath(path)
+        ? { kind: "new-session", path }
+        : { kind: "invalid-new-session" };
+    }
+  }
   const roomId = url.searchParams.get("room");
   const sessionId = url.searchParams.get("session");
   const relatedKind = url.searchParams.get("relatedKind");

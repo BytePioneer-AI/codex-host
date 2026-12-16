@@ -2,6 +2,7 @@
 import type { ReactNode } from "react";
 import type { MessageId } from "@deepseek-ai/dsh-llm/brand";
 import type {
+  AgentRole,
   ResponseAnnotation,
   ThreadHandoffExpectedGroupMember,
   ThreadHandoffGroupRebindFailure,
@@ -9,7 +10,11 @@ import type {
   ThreadHandoffMetadata,
   ThreadHandoffReboundGroup,
 } from "@codexhost/shared-contracts";
-import type { ModelCatalog } from "@deepseek-ai/dsh-api-remotes/client";
+import type { ModelCatalog, RemoteResult } from "@deepseek-ai/dsh-api-remotes/client";
+import type {
+  WorkspaceFileRange,
+  WorkspaceFileText,
+} from "@deepseek-ai/dsh-api-workspace-files/types";
 import type { SessionId, SessionSeq } from "@deepseek-ai/dsh-session/types";
 import type {
   CommandNode,
@@ -242,6 +247,8 @@ export interface ChatHandoffInput {
   readonly targetHarnessId: string;
   readonly targetModel?: string;
   readonly targetThinkingOptionId?: string;
+  /** Configured Role to hand off to; the Host applies its Harness, Model, and instructions. */
+  readonly targetRoleSlug?: string;
   readonly rebindGroupMembers?: boolean;
   readonly expectedGroupMember?: ThreadHandoffExpectedGroupMember;
 }
@@ -296,6 +303,8 @@ declare module "@deepseek-ai/cordis" {
       history?(sessionId: string, beforeTurn?: number): Promise<ThreadHandoffHistoryPage>;
       groupMemberships?(sessionId: string): ChatHandoffGroupBindingsState;
       loadGroupMemberships?(sessionId: string): Promise<readonly ChatHandoffGroupBinding[]>;
+      /** Configured Roles that can be handoff targets. */
+      loadRoles?(): Promise<readonly AgentRole[]>;
       onHandoffCompleted?(sourceSessionId: string, result: ChatHandoffResult): void;
     };
     chatHandoffLauncher: ChatHandoffLauncher;
@@ -440,6 +449,14 @@ export interface ChatViewInjected {
   /** Resolve product-specific message links without exposing their protocols to Chat. */
   resolveLink?: MarkdownLinkResolver | undefined;
   openFile: (path: string, options?: OpenFileOptions) => Promise<void>;
+  /** Bounded workspace file line-window read for inline hover previews. */
+  readFilePreview?:
+    | ((
+        path: string,
+        range: WorkspaceFileRange,
+        signal?: AbortSignal,
+      ) => Promise<RemoteResult<WorkspaceFileText>>)
+    | undefined;
   saveFileAs?: ((path: string) => Promise<void>) | undefined;
   retryOpen?: (() => void) | undefined;
   loadOlder: () => void;
@@ -459,6 +476,7 @@ export interface ChatViewInjected {
   loadHandoffGroupBindings?: (() => Promise<readonly ChatHandoffGroupBinding[]>) | undefined;
   clearHandoffRequest: (seq: number) => void;
   loadModelCatalog?: (() => Promise<ModelCatalog>) | undefined;
+  loadHandoffRoles?: (() => Promise<readonly AgentRole[]>) | undefined;
   editMessage?: ((seq: number, text: string) => Promise<SentMessageEditReceipt>) | undefined;
   loadTurnDiffs?: ((turn: number, path?: string) => Promise<readonly DiffHunk[]>) | undefined;
   fileMentions: (owner: TurnTailOwnerProps) => MarkdownFileMentions | undefined;
@@ -565,6 +583,12 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
      * without registering a real Session or rendering any write controls.
      */
     "conversation.chat.readonly": {
+      kind: "single";
+      scope: "session";
+      owner: ReadOnlyChatOwnerProps;
+    };
+    /** Dedicated read-only transcript slot for the standalone Side Chat right-sidebar tab. */
+    "conversation.chat.readonly.sidechat": {
       kind: "single";
       scope: "session";
       owner: ReadOnlyChatOwnerProps;

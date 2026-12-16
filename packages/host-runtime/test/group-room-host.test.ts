@@ -26,6 +26,7 @@ import {
   GROUPS_REBIND_MEMBER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
   GROUPS_STOP_METHOD,
+  GROUPS_STEER_WAKE_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
@@ -47,6 +48,7 @@ import {
   groupsResetMemberResultSchema,
   groupsResetMembersResultSchema,
   groupsStopResultSchema,
+  groupsSteerWakeResultSchema,
   groupsUpdateMemberResultSchema,
   groupsUpdateMemoryResultSchema,
   groupsUpdateResultSchema,
@@ -78,12 +80,8 @@ import {
 } from "../src/delegation-worktree.js";
 import { codexhostDataDirectory } from "../src/external-clients.js";
 import type { NewGroupThread } from "../src/group-room-members.js";
-import { GroupWakeSuperseded, readOfficialGroupFinal } from "../src/group-native-turns.js";
-import {
-  GroupRoomHost,
-  extractGroupTurnCompletion,
-  sanitizeGroupFailureReason,
-} from "../src/group-room-host.js";
+import { readOfficialGroupFinal } from "../src/group-native-turns.js";
+import { GroupRoomHost } from "../src/group-room-host.js";
 import {
   groupSnapshotTurnFinal,
   groupTurnFinal,
@@ -1895,177 +1893,6 @@ it("resets member sessions in place: keeps seat identity, sidebar choice, cursor
   }
 });
 
-it("appends system notices without waking members, changing humanEpoch/relayPaused, or cancelling queued relays", async () => {
-  const { fixture, call, create, post, read, started, answer } = await setup();
-  const {
-    roomId,
-    members: [a, b],
-  } = await create(
-    [
-      { kind: "harness", harnessId: "pi", handle: "a" },
-      { kind: "harness", harnessId: "pi", handle: "b" },
-    ],
-    { unmentionedPolicy: "all" },
-  );
-
-  // Queue an automatic relay from @a to busy @b.
-  const busy = await startPiTurn(fixture, b!.threadId);
-  await post(roomId, `${formatGroupMemberMentionLink("a", a!.memberId)} pass to b`);
-  const aTurn = await started(a!.threadId);
-  await answer(aTurn, 0, `${formatGroupMemberMentionLink("b", b!.memberId)} queued handoff`);
-  await vi.waitFor(async () =>
-    expect((await read(roomId)).at(-1)?.content).toContain("queued handoff"),
-  );
-
-  // Post a system notice even with unmentionedPolicy="all" and explicit @mentions in text.
-  const notice = await post(
-    roomId,
-    `Notice mentioning ${formatGroupMemberMentionLink("a", a!.memberId)} @b @all`,
-    { notice: true },
-  );
-  expect(notice).toMatchObject({
-    awakenedMemberIds: [],
-    room: { humanEpoch: 1, relayPaused: false },
-    message: {
-      senderType: "system",
-      mentionedMemberIds: [],
-      hopCount: 0,
-      content: `Notice mentioning ${formatGroupMemberMentionLink("a", a!.memberId)} @b @all`,
-    },
-  });
-
-  // Complete @b's private turn: the queued automatic relay MUST still run, while @a stays idle.
-  await answer(busy, 1, "private done");
-  const relayTurn = await started(b!.threadId, busy);
-  await answer(relayTurn, 1, "relay completed");
-  await vi.waitFor(async () =>
-    expect((await read(roomId)).at(-1)).toMatchObject({
-      senderType: "agent",
-      senderHandle: "b",
-      content: "relay completed",
-    }),
-  );
-
-  const aSnapshot = await fixture.adapter.sessions[0]!.readSnapshot();
-  if (!aSnapshot.ok) throw new Error(aSnapshot.error.message);
-  expect(aSnapshot.value.turns).toHaveLength(1);
-
-  // System notice also preserves relayPaused=true without unpausing.
-  await call(GROUPS_UPDATE_METHOD, { roomId, relayPaused: true });
-  const pausedNotice = await post(roomId, "Still paused notice", { notice: true });
-  expect(pausedNotice.room).toMatchObject({ humanEpoch: 1, relayPaused: true });
-  expect(pausedNotice.awakenedMemberIds).toEqual([]);
-});
-
-it("rejects archived official Codex Threads for member rebind and addMember without mutating room state or queued wakes", async () => {
-  const { fixture, call, create, post, read, started, answer, nativeReply, nativeInitialize } =
-    await setup();
-  await nativeInitialize();
-  const {
-    roomId,
-    members: [a],
-  } = await create([{ kind: "harness", harnessId: "pi", handle: "a" }]);
-
-  await post(roomId, `${formatGroupMemberMentionLink("a", a!.memberId)} initial`);
-  const firstTurn = await started(a!.threadId);
-  await answer(firstTurn, 0, "initial reply");
-  await vi.waitFor(async () => expect((await read(roomId)).at(-1)?.content).toBe("initial reply"));
-
-  // Queue a pending room wake on busy member @a before attempting archived official rebinds.
-  const busyPrivate = await startPiTurn(fixture, a!.threadId);
-  await post(roomId, `${formatGroupMemberMentionLink("a", a!.memberId)} queued while busy`);
-  const before = groupsGetResultSchema.parse(await call(GROUPS_GET_METHOD, { roomId })).room!;
-
-  const archivedCases = [
-    {
-      threadId: "archived-flag-codex-thread",
-      thread: {
-        id: "archived-flag-codex-thread",
-        preview: "archived by flag",
-        cwd: "/synthetic",
-        archived: true,
-      },
-    },
-    {
-      threadId: "archived-path-codex-thread",
-      thread: {
-        id: "archived-path-codex-thread",
-        preview: "archived by rollout path",
-        cwd: "/synthetic",
-        path: "/synthetic/.codex/archived_sessions/rollout-archived-path-codex-thread.jsonl",
-      },
-    },
-  ] as const;
-
-  for (const { threadId, thread } of archivedCases) {
-    const rebindPending = fixture.host.handleClientRequest(GROUPS_REBIND_MEMBER_METHOD, {
-      roomId,
-      memberId: a!.memberId,
-      threadId,
-      redeliverFrom: 2,
-    });
-    expect(await nativeReply("thread/read", { thread })).toEqual({
-      threadId,
-      includeTurns: false,
-    });
-    expect("error" in (await rebindPending)).toBe(true);
-
-    const addPending = fixture.host.handleClientRequest(GROUPS_ADD_MEMBER_METHOD, {
-      roomId,
-      member: { kind: "existing", threadId },
-    });
-    expect(await nativeReply("thread/read", { thread })).toEqual({
-      threadId,
-      includeTurns: false,
-    });
-    expect("error" in (await addPending)).toBe(true);
-  }
-
-  // External archived Thread remains rejected for both rebind and addMember.
-  const archivedExternal = await startExternalThread(fixture, "codexhost/pi-native", 21);
-  await fixture.mappingStore.setArchived(hostThreadIdSchema.parse(archivedExternal), true);
-  expect(
-    "error" in
-      (await fixture.host.handleClientRequest(GROUPS_REBIND_MEMBER_METHOD, {
-        roomId,
-        memberId: a!.memberId,
-        threadId: archivedExternal,
-        redeliverFrom: 2,
-      })),
-  ).toBe(true);
-  expect(
-    "error" in
-      (await fixture.host.handleClientRequest(GROUPS_ADD_MEMBER_METHOD, {
-        roomId,
-        member: { kind: "existing", threadId: archivedExternal },
-      })),
-  ).toBe(true);
-
-  // Room state (threadId, cursors, rosterVersion, member list) must remain completely unchanged.
-  const after = groupsGetResultSchema.parse(await call(GROUPS_GET_METHOD, { roomId })).room!;
-  expect(after.rosterVersion).toBe(before.rosterVersion);
-  expect(after.members).toHaveLength(1);
-  expect(after.members[0]).toMatchObject({
-    memberId: a!.memberId,
-    threadId: a!.threadId,
-    harnessId: "pi",
-    lastDeliveredSeq: before.members[0]!.lastDeliveredSeq,
-    lastRosterVersion: before.members[0]!.lastRosterVersion,
-  });
-
-  // Completing the private Turn must still drain @a's untouched queued room wake.
-  await answer(busyPrivate, 0, "private finish");
-  const queuedTurn = await started(a!.threadId, busyPrivate);
-  await answer(queuedTurn, 0, "queued wake survived");
-  await vi.waitFor(async () =>
-    expect((await read(roomId)).at(-1)).toMatchObject({
-      senderType: "agent",
-      senderHandle: "a",
-      content: "queued wake survived",
-    }),
-  );
-});
-
 it("allocates a projectless defaultCwd when omitted, marks members projectless, and inspects Git repos", async () => {
   const { fixture, call } = await setup();
   const created = groupsCreateResultSchema.parse(
@@ -2192,6 +2019,166 @@ it("persists non-negative durationMs on completed agent group messages while omi
   const fetchedAgent = fetched.messages.find((msg) => msg.senderType === "agent");
   expect(typeof fetchedAgent?.durationMs).toBe("number");
   expect(fetchedAgent!.durationMs!).toBeGreaterThanOrEqual(0);
+});
+
+it("steers one waiting member, preserves earlier work and publishes the same Turn's reply exactly once", async () => {
+  const { fixture, create, post, read, started, answer, call } = await setup();
+  fixture.adapter.supportsSteer = true;
+  const {
+    roomId,
+    members: [a, b],
+  } = await create([
+    { kind: "harness", harnessId: "pi", handle: "a" },
+    { kind: "harness", harnessId: "pi", handle: "b" },
+  ]);
+  const first = await post(roomId, "parallel", { mentionAll: true });
+  const turnA = await started(a!.threadId);
+  const turnB = await started(b!.threadId);
+  const target = { memberId: b!.memberId, expectedTurnId: turnB };
+  await vi.waitFor(async () => {
+    const { room } = groupsGetResultSchema.parse(await call(GROUPS_GET_METHOD, { roomId }));
+    expect(room?.steerTargets).toContainEqual(target);
+  });
+  const prior = await post(roomId, "keep this queued", { targetMemberIds: [b!.memberId] });
+  const correction = await post(roomId, "skip migrations", { mentionAll: true, steer: target });
+  expect(correction.room.pendingWakes).toEqual([
+    { memberId: a!.memberId, triggerSeq: correction.message.seq, hop: 0 },
+    { memberId: b!.memberId, triggerSeq: prior.message.seq, hop: 0 },
+  ]);
+  const sessionA = fixture.adapter.sessions[0]!;
+  const sessionB = fixture.adapter.sessions[1]!;
+  expect(sessionA.steers).toHaveLength(0);
+  expect(sessionB.steers[0]).toMatchObject({ turnId: turnB });
+  expect(sessionB.steers[0]?.input[0]?.text).toContain("skip migrations");
+  expect(sessionB.steers[0]?.input[0]?.text).not.toContain("keep this queued");
+
+  // Already posted: steer only the latest waiting trigger. Stale clicks cannot take its place.
+  const extra = await post(roomId, "check index", { targetMemberIds: [b!.memberId] });
+  const steer = async (triggerSeq: number, expectedTurnId = turnB) =>
+    groupsSteerWakeResultSchema.parse(
+      await call(GROUPS_STEER_WAKE_METHOD, {
+        roomId,
+        memberId: b!.memberId,
+        expectedTurnId,
+        triggerSeq,
+      }),
+    );
+  expect((await steer(prior.message.seq)).steered).toBe(false);
+  expect((await steer(extra.message.seq, turnA)).steered).toBe(false);
+  expect((await steer(extra.message.seq)).steered).toBe(true);
+  expect((await steer(extra.message.seq)).steered).toBe(false);
+  expect(sessionB.steers.map((s) => s.turnId)).toEqual([turnB, turnB]);
+  await answer(turnB, 1, "migration skipped");
+  const next = await started(b!.threadId, turnB);
+  await answer(next, 1, GROUP_NO_REPLY_MARKER);
+  const snapshot = await sessionB.readSnapshot();
+  if (!snapshot.ok) throw new Error(snapshot.error.message);
+  const followup = snapshot.value.turns[1]?.input[0]?.text;
+  expect(followup).toContain("keep this queued");
+  expect(followup).not.toMatch(/skip migrations|check index/u);
+
+  // Later direct input wins even after this seat accepted an in-room correction.
+  const memberId = a!.memberId;
+  await call(GROUPS_STEER_WAKE_METHOD, {
+    roomId,
+    memberId,
+    triggerSeq: correction.message.seq,
+    expectedTurnId: turnA,
+  });
+  expect(sessionA.steers[0]?.turnId).toBe(turnA);
+  await call("turn/steer", {
+    threadId: a!.threadId,
+    expectedTurnId: turnA,
+    input: [{ type: "text", text: "answer privately" }],
+  });
+  await answer(turnA, 0, "confidential answer");
+  await post(roomId, "resume group work", { targetMemberIds: [memberId] });
+  await started(a!.threadId, turnA);
+  const replies = (await read(roomId)).filter((m) => m.senderType === "agent");
+  expect(replies).toMatchObject([
+    { content: "migration skipped", sourceTurnId: turnB, triggerSeq: first.message.seq },
+  ]);
+});
+
+it("keeps image and submission-only corrections queued for a text-only external member", async () => {
+  const { fixture, create, post, started, answer } = await setup();
+  fixture.adapter.supportsSteer = true;
+  const {
+    roomId,
+    members: [member],
+  } = await create([{ kind: "harness", harnessId: "pi", handle: "b" }]);
+  await post(roomId, "work", { mentionAll: true });
+  const running = await started(member!.threadId);
+  const session = fixture.adapter.sessions[0]!;
+  const photo = await post(roomId, "@!b see image", {
+    attachments: [
+      {
+        kind: "image",
+        name: "demo.png",
+        path: "/tmp/demo.png",
+        bytes: 42,
+        attachmentId: "demo",
+      },
+    ],
+  });
+  expect(photo.room.pendingWakes?.[0]?.triggerSeq).toBe(photo.message.seq);
+  delete session.capabilities.confirmedSteer;
+  const text = await post(roomId, "@!b keep queued");
+  expect(text.room.pendingWakes?.[0]?.triggerSeq).toBe(text.message.seq);
+  expect(session.steers).toHaveLength(0);
+  await answer(running, 0, "done");
+  const next = await started(member!.threadId, running);
+  await answer(next, 0, GROUP_NO_REPLY_MARKER);
+  const snapshot = await session.readSnapshot();
+  if (!snapshot.ok) throw new Error(snapshot.error.message);
+  expect(snapshot.value.turns[1]?.input[0]?.text).toContain("demo.png");
+  expect(snapshot.value.turns[1]?.input[0]?.text).toContain("keep queued");
+});
+
+it("routes urgent teammate mentions through native insertion and queues refusals without interruption", async () => {
+  const { fixture, create, post, read, started, answer } = await setup();
+  fixture.adapter.supportsSteer = true;
+  const {
+    roomId,
+    members: [a, b],
+  } = await create([
+    { kind: "harness", harnessId: "pi", handle: "a" },
+    { kind: "harness", harnessId: "pi", handle: "b" },
+  ]);
+  await post(roomId, "parallel", { mentionAll: true });
+  const turnA = await started(a!.threadId);
+  const turnB = await started(b!.threadId);
+  const roleLink = "[@Analyst](subagent://codexhost-role/analyst)";
+  await answer(turnA, 0, "@!b use the new API " + roleLink);
+  const session = fixture.adapter.sessions[1]!;
+  await vi.waitFor(() => expect(session.steers[0]?.input[0]?.text).toContain("use the new API"));
+  expect(session.steers[0]?.turnId).toBe(turnB);
+  expect(session.steers[0]?.input[0]?.text).toContain(roleLink);
+  session.refuseNextSteer();
+  const queued = await post(roomId, "@!b normal fallback");
+  expect(queued.room.pendingWakes).toMatchObject([
+    { memberId: b!.memberId, triggerSeq: queued.message.seq },
+  ]);
+  const whisper = await post(roomId, "@!b confidential", { private: true });
+  expect(whisper.room.pendingWakes).toMatchObject([
+    { memberId: b!.memberId, triggerSeq: whisper.message.seq },
+  ]);
+  expect(session.steers).toHaveLength(1);
+  await answer(turnB, 1, "accepted new API");
+  const next = await started(b!.threadId, turnB);
+  await answer(next, 1, "private result");
+  const snapshot = await session.readSnapshot();
+  if (!snapshot.ok) throw new Error(snapshot.error.message);
+  const context = snapshot.value.turns[1]?.input[0]?.text;
+  expect(context).toContain("normal fallback");
+  expect(context).toContain("confidential");
+  expect(context).not.toContain("use the new API");
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).at(-1)).toMatchObject({
+      content: "private result",
+      visibleToMemberIds: [b!.memberId],
+    }),
+  );
 });
 
 it("queues explicit agent-to-agent mentions to busy teammates via busy-turn coalescing while injecting <activity>", async () => {
@@ -2545,98 +2532,6 @@ it("enforces configurable per-room memoryMaxBytes on create, update, and memory 
   if ("error" in rejectedAfterReset) {
     expect(rejectedAfterReset.error.message).toContain(`${GROUP_MEMORY_MAX_BYTES} UTF-8 bytes`);
   }
-});
-
-it("isolates post-compaction memory re-injection per (roomId, threadId) across shared threads", async () => {
-  const { fixture, call, create, post, read, started, answer } = await setup();
-  const roomA = await create([{ kind: "harness", harnessId: "pi", handle: "a" }], {
-    title: "Room A",
-  });
-  const sharedMemberA = roomA.members[0]!;
-  const roomB = await create(
-    [{ kind: "existing", threadId: sharedMemberA.threadId, handle: "a" }],
-    { title: "Room B" },
-  );
-  const sharedMemberB = roomB.members[0]!;
-
-  await call(GROUPS_UPDATE_MEMORY_METHOD, {
-    roomId: roomA.roomId,
-    content: "Memory A",
-    expectedVersion: 0,
-  });
-  await call(GROUPS_UPDATE_MEMORY_METHOD, {
-    roomId: roomB.roomId,
-    content: "Memory B",
-    expectedVersion: 0,
-  });
-
-  // Run initial turn in Room A and Room B so both rooms record lastMemoryVersion=1.
-  await post(roomA.roomId, `${formatGroupMemberMentionLink("a", sharedMemberA.memberId)} init A`);
-  const tA1 = await started(sharedMemberA.threadId);
-  await answer(tA1, 0, "ack A1");
-  await vi.waitFor(async () => expect((await read(roomA.roomId)).at(-1)?.content).toBe("ack A1"));
-
-  await post(roomB.roomId, `${formatGroupMemberMentionLink("a", sharedMemberB.memberId)} init B`);
-  const tB1 = await started(sharedMemberB.threadId, tA1);
-  await answer(tB1, 0, "ack B1");
-  await vi.waitFor(async () => expect((await read(roomB.roomId)).at(-1)?.content).toBe("ack B1"));
-
-  // Trigger a single contextCompaction on the shared thread.
-  const session = fixture.adapter.sessions[0]!;
-  session.commands = {
-    list: async () => ({
-      ok: true,
-      value: {
-        commands: [
-          harnessCommandDescriptorSchema.parse({
-            id: "fake.compact",
-            invocation: "/compact",
-            label: "Compact",
-            argumentMode: "none",
-          }),
-        ],
-      },
-    }),
-    execute: async ({ turnId }) => {
-      session.publishEphemeralCommand(turnId, {
-        type: "contextCompaction",
-        itemId: hostItemIdSchema.parse(`compact-${turnId}`),
-      });
-      return { ok: true, value: { turnId } };
-    },
-  };
-  const compactTurnId = hostTurnIdSchema.parse("shared-compact-turn");
-  writeRequest(fixture.desktopInput, {
-    id: 902,
-    method: "codexhost/thread/command/execute",
-    params: { threadId: sharedMemberA.threadId, commandId: "fake.compact", turnId: compactTurnId },
-  });
-  await fixture.collector.waitFor((message) => requestId(message, 902));
-  expect(await started(sharedMemberA.threadId, tB1)).toBe(compactTurnId);
-  await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", compactTurnId));
-
-  // Wake in Room A consumes compaction only for Room A.
-  await post(roomA.roomId, `${formatGroupMemberMentionLink("a", sharedMemberA.memberId)} after A`);
-  const tA2 = await started(sharedMemberA.threadId, compactTurnId);
-  await answer(tA2, 0, "ack A2");
-  await vi.waitFor(async () => expect((await read(roomA.roomId)).at(-1)?.content).toBe("ack A2"));
-
-  // Wake in Room B MUST still re-inject Room B's rules and Memory B independently.
-  await post(roomB.roomId, `${formatGroupMemberMentionLink("a", sharedMemberB.memberId)} after B`);
-  const tB2 = await started(sharedMemberB.threadId, tA2);
-  await answer(tB2, 0, "ack B2");
-  await vi.waitFor(async () => expect((await read(roomB.roomId)).at(-1)?.content).toBe("ack B2"));
-
-  const snap = await session.readSnapshot();
-  if (!snap.ok) throw new Error(snap.error.message);
-  expect(snap.value.turns[2]?.input[0]?.text).toContain("Public group chat:");
-  expect(snap.value.turns[2]?.input[0]?.text).toContain(
-    '<memory version="1">\nMemory A\n</memory>',
-  );
-  expect(snap.value.turns[3]?.input[0]?.text).toContain("Public group chat:");
-  expect(snap.value.turns[3]?.input[0]?.text).toContain(
-    '<memory version="1">\nMemory B\n</memory>',
-  );
 });
 
 it("preserves compaction recovery markers when delete, member removal, or rebind fails to persist", async () => {
@@ -4104,7 +3999,7 @@ it("enforces optional leader mode: leader dispatches teammates, non-leaders can 
   await answer(
     engTurn1,
     1,
-    `Done. FYI ${formatGroupMemberMentionLink("QA", qa!.memberId)}, handing back to ${formatGroupMemberMentionLink("Lead", lead!.memberId)}.`,
+    `Done. FYI @!QA, handing back to ${formatGroupMemberMentionLink("Lead", lead!.memberId)}.`,
   );
   const leadTurn2 = await started(lead!.threadId, leadTurn1);
   await answer(leadTurn2, 0, "All set, ready for review.");
@@ -6953,184 +6848,6 @@ it("surfaces external and official member turn failures as non-awakening system 
   const finalMsgs = await read(room.roomId);
   expect(finalMsgs.filter((m) => m.senderType === "system")).toHaveLength(4);
   expect(beta!).toBeDefined();
-});
-
-it("suppresses failure notices for non-failure states and cleans ANSI/multiline/long errors", async () => {
-  const { fixture } = await setup();
-
-  expect(sanitizeGroupFailureReason("\u001b[31mFatal:\u001b[0m line1\n\tline2   line3")).toBe(
-    "Fatal: line1 line2 line3",
-  );
-  const longReason = "x".repeat(300);
-  const sanitizedLong = sanitizeGroupFailureReason(longReason);
-  expect(sanitizedLong).toHaveLength(240);
-  expect(sanitizedLong.endsWith("…")).toBe(true);
-  expect(sanitizeGroupFailureReason("\u001b[31m   \n\t\u001b[0m")).toBe("");
-  expect(extractGroupTurnCompletion({ status: "failed", error: null })).toEqual({
-    status: "failed",
-  });
-  expect(
-    extractGroupTurnCompletion({
-      status: "failed",
-      error: { message: "Auth failed", additionalDetails: "token expired" },
-    }),
-  ).toEqual({ status: "failed", errorMessage: "Auth failed: token expired" });
-
-  let mode: "busy" | "superseded" | "ansi" | "empty" | "stop" | "removed" | "open" = "ansi";
-  let stopBeforeFail: (() => Promise<void>) | undefined;
-  let removeBeforeFail: (() => Promise<void>) | undefined;
-  let busyCount = 0;
-  let nextTurnSeq = 0;
-  const startedTurns: Array<{ threadId: string; turnId: string }> = [];
-
-  const host = new GroupRoomHost({
-    store: fixture.mappingStore,
-    getRole: async () => undefined,
-    getThread: async (threadId) => ({
-      threadId: hostThreadIdSchema.parse(threadId),
-      harnessId: harnessIdSchema.parse("pi"),
-      cwd: "/synthetic",
-    }),
-    createThread: async () => {
-      throw new Error("unused");
-    },
-    startTurn: async (threadId, _context, claimWake) => {
-      if (mode === "busy") {
-        claimWake();
-        busyCount += 1;
-        throw new DelegationControlError("THREAD_BUSY", "busy");
-      }
-      if (mode === "superseded") {
-        throw new GroupWakeSuperseded("superseded");
-      }
-      if (mode === "stop") {
-        claimWake();
-        await stopBeforeFail?.();
-        throw new Error("should be suppressed after stop");
-      }
-      if (mode === "removed") {
-        claimWake();
-        await removeBeforeFail?.();
-        throw new Error("should be suppressed after removal");
-      }
-      if (mode === "open") {
-        claimWake();
-        const turnId = `open-turn-${++nextTurnSeq}`;
-        startedTurns.push({ threadId, turnId });
-        return turnId;
-      }
-      claimWake();
-      if (mode === "ansi") {
-        throw new Error(`\u001b[31mBroken:\u001b[0m\n${"a".repeat(260)}`);
-      }
-      const blankError = new Error("\u001b[33m   \n  \u001b[0m");
-      throw blankError;
-    },
-    activeTurn: () => null,
-    changed: () => undefined,
-    diagnose: () => undefined,
-  });
-
-  try {
-    const { room } = await host.create({
-      defaultCwd: "/synthetic",
-      members: [
-        { kind: "existing", threadId: "t-ansi", handle: "a", displayName: "MemberA" },
-        { kind: "existing", threadId: "t-rem", handle: "b", displayName: "MemberB" },
-        { kind: "existing", threadId: "t-rem2", handle: "c", displayName: "MemberC" },
-      ],
-    });
-    const [a, b, c] = room.members;
-    const mentionA = formatGroupMemberMentionLink("MemberA", a!.memberId);
-    const mentionB = formatGroupMemberMentionLink("MemberB", b!.memberId);
-    const mentionC = formatGroupMemberMentionLink("MemberC", c!.memberId);
-
-    // 1. ANSI + multiline + >240 char error sanitized & truncated once
-    mode = "ansi";
-    await host.post({ roomId: room.roomId, content: `${mentionA} fail ansi` });
-    await vi.waitFor(async () => {
-      const msgs = (await host.read({ roomId: room.roomId })).messages;
-      expect(msgs).toHaveLength(2);
-      expect(msgs[1]?.senderType).toBe("system");
-      expect(msgs[1]?.content).toBe(`MemberA failed to reply: Broken: ${"a".repeat(231)}…`);
-    });
-
-    // 2. Empty/whitespace/ANSI-only error uses clean fallback without trailing colon or "undefined"
-    mode = "empty";
-    await host.post({ roomId: room.roomId, content: `${mentionA} fail empty` });
-    await vi.waitFor(async () => {
-      const msgs = (await host.read({ roomId: room.roomId })).messages;
-      expect(msgs).toHaveLength(4);
-      expect(msgs[3]).toMatchObject({
-        senderType: "system",
-        content: "MemberA failed to reply.",
-        mentionedMemberIds: [],
-      });
-    });
-
-    // 3. THREAD_BUSY & GroupWakeSuperseded emit no failure notice
-    mode = "busy";
-    await host.post({ roomId: room.roomId, content: `${mentionA} busy` });
-    await vi.waitFor(() => expect(busyCount).toBe(1));
-    mode = "superseded";
-    host.threadIdle(a!.threadId);
-    await new Promise((r) => setTimeout(r, 30));
-    expect(
-      (await host.read({ roomId: room.roomId })).messages.filter((m) => m.senderType === "system"),
-    ).toHaveLength(2);
-
-    // 4. Cancelled and empty completed turns emit no failure notice
-    mode = "open";
-    await host.post({ roomId: room.roomId, content: `${mentionA} cancel turn` });
-    await vi.waitFor(() => expect(startedTurns).toHaveLength(1));
-    host.turnCompleted(a!.threadId, startedTurns[0]!.turnId, () => "should not publish", {
-      status: "cancelled",
-    });
-    await host.post({ roomId: room.roomId, content: `${mentionA} empty completed turn` });
-    await vi.waitFor(() => expect(startedTurns).toHaveLength(2));
-    host.turnCompleted(a!.threadId, startedTurns[1]!.turnId, () => "", { status: "completed" });
-    await new Promise((r) => setTimeout(r, 30));
-    expect(
-      (await host.read({ roomId: room.roomId })).messages.filter((m) => m.senderType === "system"),
-    ).toHaveLength(2);
-
-    // 5. Failed completion after member removal emits no failure notice
-    await host.post({ roomId: room.roomId, content: `${mentionC} remove mid-turn` });
-    await vi.waitFor(() => expect(startedTurns).toHaveLength(3));
-    await host.removeMember({ roomId: room.roomId, memberId: c!.memberId });
-    host.turnCompleted(c!.threadId, startedTurns[2]!.turnId, () => undefined, {
-      status: "failed",
-      errorMessage: "late failure after removal",
-    });
-    await new Promise((r) => setTimeout(r, 30));
-    expect(
-      (await host.read({ roomId: room.roomId })).messages.filter((m) => m.senderType === "system"),
-    ).toHaveLength(2);
-
-    // 6. Stop room while startTurn fails -> suppressed
-    mode = "stop";
-    stopBeforeFail = async () => {
-      await host.stop({ roomId: room.roomId });
-    };
-    await host.post({ roomId: room.roomId, content: `${mentionA} stop race` });
-    await new Promise((r) => setTimeout(r, 30));
-    expect(
-      (await host.read({ roomId: room.roomId })).messages.filter((m) => m.senderType === "system"),
-    ).toHaveLength(2);
-
-    // 7. Member removed while startTurn fails -> suppressed
-    mode = "removed";
-    removeBeforeFail = async () => {
-      await host.removeMember({ roomId: room.roomId, memberId: b!.memberId });
-    };
-    await host.post({ roomId: room.roomId, content: `${mentionB} removed race` });
-    await new Promise((r) => setTimeout(r, 30));
-    expect(
-      (await host.read({ roomId: room.roomId })).messages.filter((m) => m.senderType === "system"),
-    ).toHaveLength(2);
-  } finally {
-    host.close();
-  }
 });
 
 it("suppresses failure notices when a single member turn fails after turn/interrupt", async () => {

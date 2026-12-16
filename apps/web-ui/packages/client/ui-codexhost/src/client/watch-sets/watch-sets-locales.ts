@@ -8,6 +8,11 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
 
 export const en = {
   "region.label": "Delegated wave progress",
+  "summary.groups": "{done}/{total} groups done",
+  "summary.attention": "Check status",
+  "action.dismissAll": "Dismiss all groups",
+  "action.expandGroups": "Expand groups",
+  "action.collapseGroups": "Collapse groups",
   "summary.completed": "{completed}/{total} completed",
   "summary.running": "{count} running",
   "summary.pending": "{count} pending",
@@ -19,7 +24,7 @@ export const en = {
   "action.collapse": "Collapse wave details",
   "action.dismiss": "Dismiss completed wave",
   "action.openMember": "Open {title}",
-  "delivery.pendingDelivery": "Delivering",
+  "delivery.pendingDelivery": "Queued",
   "delivery.inFlight": "Delivering",
   "delivery.delivered": "Delivered",
   "delivery.settled": "Finished",
@@ -46,6 +51,11 @@ export type WatchSetsLocaleKey = keyof typeof en;
 
 export const zh: Record<WatchSetsLocaleKey, string> = {
   "region.label": "委派波次进度",
+  "summary.groups": "子任务 · {done}/{total} 组已完成",
+  "summary.attention": "需关注",
+  "action.dismissAll": "关闭全部任务组",
+  "action.expandGroups": "展开任务组",
+  "action.collapseGroups": "收起任务组",
   "summary.completed": "{completed}/{total} 已完成",
   "summary.running": "{count} 进行中",
   "summary.pending": "{count} 等待中",
@@ -57,7 +67,7 @@ export const zh: Record<WatchSetsLocaleKey, string> = {
   "action.collapse": "收起波次详情",
   "action.dismiss": "关闭已完成波次",
   "action.openMember": "打开 {title}",
-  "delivery.pendingDelivery": "汇总中",
+  "delivery.pendingDelivery": "待汇总",
   "delivery.inFlight": "汇总中",
   "delivery.delivered": "已汇总",
   "delivery.settled": "已结束",

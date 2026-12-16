@@ -5,6 +5,7 @@ export * from "./thread-catalog.js";
 export * from "./related-threads.js";
 export * from "./watch-sets.js";
 export * from "./thread-tree-watch.js";
+export * from "./thread-groups-watch.js";
 export * from "./desktop-extensions.js";
 export * from "./web-native-extensions.js";
 export * from "./host-extensions.js";
@@ -103,6 +104,7 @@ export {
   GROUP_SINGLE_MESSAGE_MAX_BYTES,
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_CANCEL_WAKE_METHOD,
+  GROUPS_STEER_WAKE_METHOD,
   GROUPS_CHANGED_EVENT,
   GROUPS_CREATE_MEMBER_THREAD_METHOD,
   GROUPS_CREATE_METHOD,
@@ -126,6 +128,7 @@ export {
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
   groupMemberThreadKey,
+  hasPrivateGroupInput,
   isGroupMessageVisibleToMember,
   isRemoteGroupMember,
   LEGACY_MAX_GROUP_AGENT_HOPS,
@@ -150,6 +153,7 @@ export {
 export * from "./group-chat.js";
 export * from "./web.js";
 export * from "./web-git.js";
+export * from "./workspace-content-search.js";
 export * from "./web-tool-output.js";
 export * from "./desktop-shell.js";
 export * from "./telemetry.js";
@@ -395,6 +399,8 @@ export {
   threadOwnershipListResultSchema,
   threadSteeringInspectParamsSchema,
   threadSteeringInspectResultSchema,
+  THREAD_STEER_CONFIRM_FIELD,
+  THREAD_STEER_CONFIRM_PARAM,
   THREAD_STEER_DELIVERY_PARAM,
   THREAD_STEER_STRICT_TARGET_PARAM,
   THREAD_STEER_STRICT_TARGET_FIELD,
@@ -447,6 +453,7 @@ export type {
   ThreadCommandsInspectParams,
 } from "./harness-commands.js";
 export {
+  accountCreditBalanceSchema,
   accountCreditsProductUsageSchema,
   accountResetCreditsSchema,
   accountCreditsSnapshotSchema,
@@ -456,6 +463,7 @@ export {
   threadUsageSnapshotSchema,
 } from "./thread-usage.js";
 export type {
+  AccountCreditBalance,
   AccountCreditsSnapshot,
   AccountResetCredits,
   ThreadUsageInspection,

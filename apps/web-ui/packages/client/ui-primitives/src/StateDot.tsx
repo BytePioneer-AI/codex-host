@@ -32,7 +32,12 @@ function pinSpinner(element: SVGSVGElement): void {
   // jsdom (the unit lane) implements no Web Animations despite lib.dom's
   // non-optional typing; the optional call leaves that lane unsynced.
   const spinner = element as { getAnimations?: SVGSVGElement["getAnimations"] };
-  for (const animation of spinner.getAnimations?.({ subtree: true }) ?? []) animation.startTime = 0;
+  try {
+    for (const animation of spinner.getAnimations?.({ subtree: true }) ?? [])
+      animation.startTime = 0;
+  } catch {
+    // Ignore Web Animations timeline errors so a suspended view never aborts commit.
+  }
 }
 
 /**

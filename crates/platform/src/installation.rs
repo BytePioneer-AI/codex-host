@@ -1768,7 +1768,7 @@ mod windows_cli_selection_tests {
 }
 
 #[cfg(test)]
-mod windows_direct_preference_tests {
+mod windows_store_owl_tests {
     use std::fs;
     use std::path::Path;
 
@@ -1798,21 +1798,21 @@ mod windows_direct_preference_tests {
     }
 
     #[test]
-    fn prefers_windows_direct_only_for_store_owl_installations() {
+    fn detects_both_owl_layouts_only_for_registered_store_installations() {
         let root = temporary_directory("codexhost-owl-detection");
         let app_dir = root.join("app");
         let resources_dir = app_dir.join("resources");
         fs::create_dir_all(&resources_dir).expect("create app resources");
 
         let store_installation = windows_installation(&root, true);
-        assert!(!store_installation.prefers_windows_direct());
+        assert!(!store_installation.is_windows_store_owl());
 
         let owl_electron_app = resources_dir.join("owl-electron-app.json");
         fs::write(&owl_electron_app, b"{}").expect("write owl-electron-app.json");
-        assert!(store_installation.prefers_windows_direct());
+        assert!(store_installation.is_windows_store_owl());
 
         let portable_installation = windows_installation(&root, false);
-        assert!(!portable_installation.prefers_windows_direct());
+        assert!(!portable_installation.is_windows_store_owl());
 
         let macos_installation = DesktopInstallation {
             identity: DesktopIdentity::MacOsBundle {
@@ -1820,14 +1820,14 @@ mod windows_direct_preference_tests {
             },
             ..windows_installation(&root, true)
         };
-        assert!(!macos_installation.prefers_windows_direct());
+        assert!(!macos_installation.is_windows_store_owl());
 
         fs::remove_file(&owl_electron_app).expect("remove owl-electron-app.json");
-        assert!(!store_installation.prefers_windows_direct());
+        assert!(!store_installation.is_windows_store_owl());
 
         let owl_shell_runtime = app_dir.join("owl-shell-runtime.json");
         fs::write(&owl_shell_runtime, b"{}").expect("write owl-shell-runtime.json");
-        assert!(store_installation.prefers_windows_direct());
+        assert!(store_installation.is_windows_store_owl());
 
         fs::remove_dir_all(root).expect("remove owl fixture");
     }

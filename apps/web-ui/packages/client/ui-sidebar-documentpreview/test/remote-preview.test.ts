@@ -8,6 +8,7 @@ import {
   officeScopeForSession,
   type OfficeFileBytes,
 } from "../src/client/office/cache.ts";
+import { createOfficeReader } from "../src/client/office/face.ts";
 import {
   emptyFailureRecourse,
   failureLine,
@@ -37,6 +38,55 @@ function makeTranslator(dict: Record<SidebarDocumentPreviewKey, string>) {
     return text;
   };
 }
+
+describe("Office preview reader registration", () => {
+  const file = { sessionId: "local" as SessionId, path: "/report.docx" };
+
+  it("resumes restored reads when the reader registers and cancels closed tabs", async () => {
+    const reader = createOfficeReader(() => new Error("unavailable"));
+    const closed = new AbortController();
+    const cancelled = reader.read(file, closed.signal);
+    const pending = reader.read(file, new AbortController().signal);
+    closed.abort();
+
+    reader.bind(async ({ path }) => ({
+      ok: true,
+      value: {
+        absolutePath: path,
+        version: "v1",
+        data: new Uint8Array([1]),
+        bytes: 1,
+        offset: 0,
+        eof: true,
+        missingFonts: [],
+        generation: "v1" as OfficeToPdfGeneration,
+      },
+    }));
+    await Promise.all([
+      expect(cancelled).rejects.toBe(closed.signal.reason),
+      expect(pending).resolves.toMatchObject({ ok: true, value: { absolutePath: file.path } }),
+    ]);
+  });
+
+  it("reports an unavailable reader after a bounded wait and allows a later retry", async () => {
+    vi.useFakeTimers();
+    try {
+      const reader = createOfficeReader(() => new Error("unavailable"));
+      const signal = new AbortController().signal;
+      const first = expect(reader.read(file, signal)).rejects.toThrow("unavailable");
+      await vi.runAllTimersAsync();
+      await first;
+
+      const failure = new Error("conversion failed");
+      reader.bind(async () => {
+        throw failure;
+      });
+      await expect(reader.read(file, signal)).rejects.toBe(failure);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe("OfficePreviewCache host-scope isolation & stale generation protection", () => {
   it("checks the renderer generation and source metadata concurrently", async () => {

@@ -10,10 +10,13 @@ import {
   githubReleaseNotesUrl,
   validateRepoSlug,
   type CodexhostLatestRelease,
-  type CodexhostReleaseAsset,
 } from "./github-release.js";
-import { fetchWithAllowedRedirects, validateAllowedHttpsUrl } from "./safe-fetch.js";
-import { requireSemanticVersion, SEMVER_PATTERN } from "./status.js";
+import {
+  fetchLatestGitHubManifestRelease,
+  fetchManifestJson,
+  parseReleaseManifest,
+} from "./release-manifest.js";
+import { SEMVER_PATTERN } from "./status.js";
 
 export {
   CODEXHOST_CNB_LATEST_MANIFEST_URL,
@@ -26,8 +29,6 @@ export {
   validateRepoSlug,
 };
 
-const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/u;
-const MAX_ARTIFACT_BYTES = 2 * 1024 * 1024 * 1024;
 const DEFAULT_FRESHNESS_WAIT_MS = 1_500;
 
 export interface CnbMirrorOptions {
@@ -90,94 +91,14 @@ export interface LatestReleaseFetchOptions {
   freshnessWaitMs?: number;
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isSafeAssetName(name: string): boolean {
-  return (
-    name.length > 0 &&
-    name.length <= 160 &&
-    name !== "." &&
-    name !== ".." &&
-    !name.includes("/") &&
-    !name.includes("\\") &&
-    !name.includes("\0") &&
-    !/[\s?#%]/u.test(name)
-  );
-}
-
 export function parseCnbReleaseManifest(
   value: unknown,
   options: CnbReleaseParseOptions = {},
 ): CodexhostLatestRelease {
-  if (!isPlainRecord(value)) {
-    throw new Error("CNB release manifest must be an object");
-  }
-  if (
-    value.schemaVersion !== 1 ||
-    value.prerelease !== false ||
-    typeof value.tagName !== "string" ||
-    !value.tagName.startsWith("v") ||
-    typeof value.version !== "string" ||
-    (value.body != null && typeof value.body !== "string") ||
-    (value.publishedAt != null && typeof value.publishedAt !== "string") ||
-    !Array.isArray(value.assets)
-  ) {
-    throw new Error("CNB release manifest is invalid");
-  }
-  const tagVersion = requireSemanticVersion(value.tagName.slice(1));
-  const version = requireSemanticVersion(value.version);
-  if (tagVersion !== version) {
-    throw new Error("CNB release manifest tagName and version do not match");
-  }
-
-  const cnbRepo = validateRepoSlug(options.cnbRepo ?? OFFICIAL_CNB_REPO, "CNB repository");
-  const githubRepo = validateRepoSlug(
-    options.githubRepo ?? OFFICIAL_GITHUB_REPO,
-    "GitHub repository",
-  );
-  const tagName = value.tagName;
-
-  const assets: CodexhostReleaseAsset[] = value.assets.map((entry) => {
-    if (!isPlainRecord(entry)) {
-      throw new Error("CNB release manifest asset must be an object");
-    }
-    if (
-      typeof entry.name !== "string" ||
-      !isSafeAssetName(entry.name) ||
-      typeof entry.size !== "number" ||
-      !Number.isSafeInteger(entry.size) ||
-      entry.size <= 0 ||
-      entry.size > MAX_ARTIFACT_BYTES ||
-      typeof entry.sha256 !== "string" ||
-      !SHA256_HEX_PATTERN.test(entry.sha256)
-    ) {
-      throw new Error("CNB release manifest asset is invalid");
-    }
-    const cnbUrl = cnbAssetDownloadUrl(cnbRepo, tagName, entry.name);
-    const ghUrl = githubAssetDownloadUrl(githubRepo, tagName, entry.name);
-    return Object.freeze({
-      name: entry.name,
-      size: entry.size,
-      digest: `sha256:${entry.sha256}`,
-      downloadUrl: cnbUrl,
-      alternateDownloadUrls: Object.freeze([ghUrl]),
-    });
-  });
-
-  const releaseNotes =
-    typeof value.body === "string" && value.body.trim().length > 0
-      ? value.body.slice(0, 20_000)
-      : null;
-
-  return Object.freeze({
-    version,
-    tagName,
-    publishedAt: typeof value.publishedAt === "string" ? value.publishedAt : null,
-    releaseNotes,
-    releaseNotesUrl: githubReleaseNotesUrl(githubRepo, tagName),
-    assets: Object.freeze(assets),
+  return parseReleaseManifest(value, {
+    primarySource: "cnb",
+    ...(options.cnbRepo ? { cnbRepo: options.cnbRepo } : {}),
+    ...(options.githubRepo ? { githubRepo: options.githubRepo } : {}),
   });
 }
 
@@ -186,21 +107,15 @@ export async function fetchLatestCnbRelease(
 ): Promise<CodexhostLatestRelease> {
   const cnbRepo = validateRepoSlug(options.cnbRepo ?? OFFICIAL_CNB_REPO, "CNB repository");
   const manifestUrl = options.manifestUrl ?? cnbLatestManifestUrl(cnbRepo);
-  validateAllowedHttpsUrl(manifestUrl, "cnb");
-  const { response } = await fetchWithAllowedRedirects(manifestUrl, {
+  const { status, payload } = await fetchManifestJson(manifestUrl, {
     ...(options.fetch ? { fetch: options.fetch } : {}),
-    policy: "cnb",
-    headers: {
-      accept: "application/json",
-      "user-agent": "codexhost-updater",
-    },
     ...(options.signal ? { signal: options.signal } : {}),
+    policy: "cnb",
+    label: "CNB latest release manifest",
   });
-  if (!response.ok) {
-    await response.body?.cancel().catch(() => undefined);
-    throw new Error(`CNB latest release manifest request failed with HTTP ${response.status}`);
+  if (status < 200 || status >= 300) {
+    throw new Error(`CNB latest release manifest request failed with HTTP ${status}`);
   }
-  const payload: unknown = await response.json();
   return parseCnbReleaseManifest(payload, {
     cnbRepo,
     ...(options.githubRepo ? { githubRepo: options.githubRepo } : {}),
@@ -209,10 +124,19 @@ export async function fetchLatestCnbRelease(
 
 export function attachMirrorDownloadCandidates(
   release: CodexhostLatestRelease,
-  options: { githubRepo: string; cnbRepo: string },
+  options: {
+    githubRepo: string;
+    cnbRepo: string;
+    excludeAssetNames?: ReadonlySet<string>;
+  },
 ): CodexhostLatestRelease {
   const tagName = release.tagName ?? `v${release.version}`;
   const assets = release.assets.map((asset) => {
+    if (options.excludeAssetNames?.has(asset.name)) {
+      if (!asset.alternateDownloadUrls?.length) return asset;
+      const { alternateDownloadUrls: _removed, ...withoutAlternates } = asset;
+      return Object.freeze(withoutAlternates);
+    }
     const expectedGitHub = githubAssetDownloadUrl(options.githubRepo, tagName, asset.name);
     const expectedCnb = cnbAssetDownloadUrl(options.cnbRepo, tagName, asset.name);
     const alternates = new Set<string>(asset.alternateDownloadUrls ?? []);
@@ -512,16 +436,31 @@ export async function fetchLatestRelease(
       )
     : null;
 
-  const fetchGitHub = (githubSignal: AbortSignal): Promise<CodexhostLatestRelease> => {
-    if (options.fetchGitHub) return options.fetchGitHub(githubSignal);
-    return fetchLatestGitHubRelease({
-      ...(options.fetch ? { fetch: options.fetch } : {}),
-      signal: githubSignal,
-      githubRepo,
-      ...(options.etag !== undefined ? { etag: options.etag } : {}),
-      ...(options.cachedRelease !== undefined ? { cachedRelease: options.cachedRelease } : {}),
-      ...(options.onEtag ? { onEtag: options.onEtag } : {}),
-    });
+  let githubCandidate: CodexhostLatestRelease | null = null;
+  let cnbCandidate: CodexhostLatestRelease | null = null;
+
+  const fetchGitHub = async (githubSignal: AbortSignal): Promise<CodexhostLatestRelease> => {
+    const release = options.fetchGitHub
+      ? await options.fetchGitHub(githubSignal)
+      : githubRepo === OFFICIAL_GITHUB_REPO
+        ? await fetchLatestGitHubManifestRelease({
+            ...(options.fetch ? { fetch: options.fetch } : {}),
+            signal: githubSignal,
+            githubRepo,
+            cnbRepo,
+          })
+        : await fetchLatestGitHubRelease({
+            ...(options.fetch ? { fetch: options.fetch } : {}),
+            signal: githubSignal,
+            githubRepo,
+            ...(options.etag !== undefined ? { etag: options.etag } : {}),
+            ...(options.cachedRelease !== undefined
+              ? { cachedRelease: options.cachedRelease }
+              : {}),
+            ...(options.onEtag ? { onEtag: options.onEtag } : {}),
+          });
+    githubCandidate = release;
+    return release;
   };
 
   if (!cnbEnabled || cnbRepo === null) {
@@ -542,15 +481,18 @@ export async function fetchLatestRelease(
       ? options.cnbMirror.manifestUrl
       : cnbLatestManifestUrl(cnbRepo);
 
-  const fetchCnb = (cnbSignal: AbortSignal): Promise<CodexhostLatestRelease> => {
-    if (options.fetchCnb) return options.fetchCnb(cnbSignal);
-    return fetchLatestCnbRelease({
-      ...(options.fetch ? { fetch: options.fetch } : {}),
-      signal: cnbSignal,
-      cnbRepo,
-      githubRepo,
-      manifestUrl: cnbManifestUrl,
-    });
+  const fetchCnb = async (cnbSignal: AbortSignal): Promise<CodexhostLatestRelease> => {
+    const release = options.fetchCnb
+      ? await options.fetchCnb(cnbSignal)
+      : await fetchLatestCnbRelease({
+          ...(options.fetch ? { fetch: options.fetch } : {}),
+          signal: cnbSignal,
+          cnbRepo,
+          githubRepo,
+          manifestUrl: cnbManifestUrl,
+        });
+    cnbCandidate = release;
+    return release;
   };
 
   const result = await raceReleaseDiscoveryDetailed({
@@ -563,7 +505,27 @@ export async function fetchLatestRelease(
     ...(options.freshnessWaitMs !== undefined ? { freshnessWaitMs: options.freshnessWaitMs } : {}),
   });
 
-  const enriched = attachMirrorDownloadCandidates(result.value, { githubRepo, cnbRepo });
+  const conflictingAssetNames = new Set<string>();
+  const ghResolved = githubCandidate as CodexhostLatestRelease | null;
+  const cnbResolved = cnbCandidate as CodexhostLatestRelease | null;
+  if (ghResolved && cnbResolved && ghResolved.version === cnbResolved.version) {
+    const cnbDigests = new Map<string, string>();
+    for (const asset of cnbResolved.assets) {
+      if (asset.digest) cnbDigests.set(asset.name, asset.digest);
+    }
+    for (const asset of ghResolved.assets) {
+      const otherDigest = cnbDigests.get(asset.name);
+      if (asset.digest && otherDigest && asset.digest !== otherDigest) {
+        conflictingAssetNames.add(asset.name);
+      }
+    }
+  }
+
+  const enriched = attachMirrorDownloadCandidates(result.value, {
+    githubRepo,
+    cnbRepo,
+    ...(conflictingAssetNames.size > 0 ? { excludeAssetNames: conflictingAssetNames } : {}),
+  });
   return Object.freeze({
     ...enriched,
     discoverySource: result.source,

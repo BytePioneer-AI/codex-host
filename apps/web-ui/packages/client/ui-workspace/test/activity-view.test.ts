@@ -329,4 +329,23 @@ describe("deriveActivityView", () => {
     expect(projection.rows.map((row) => row.id)).toEqual([SessionId("remote-unread")]);
     expect(projection.unreadSessionIds).toEqual([SessionId("remote-unread")]);
   });
+
+  it("ignores malformed non-array subagentCatalog projections without throwing", () => {
+    const parent = makeSession("parent-bad-catalog", { updatedAt: 400, running: true });
+    const list: SessionListState = {
+      ids: [parent.id],
+      byId: { [parent.id]: parent },
+      phase: "ready",
+      projectionsBySession: {
+        [parent.id]: {
+          values: {
+            subagentCatalog: { broken: true } as unknown as [],
+          },
+        },
+      } as SessionListState["projectionsBySession"],
+    };
+    const projection = deriveActivityView(list, defaultRowState, new Map());
+    expect(projection.rows.map((row) => row.id)).toEqual([parent.id]);
+    expect(projection.rows[0]?.runningSubagentCount).toBe(0);
+  });
 });

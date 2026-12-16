@@ -54,7 +54,6 @@
     clamp(680px, calc(var(--dsh-conversation-column-width) * 0.64), 920px)
   );
   --dsh-chat-content-width: var(--dsh-chat-content-width-resolved);
-  --dsh-composer-card-max-width: calc(var(--dsh-chat-content-width) + 32px);
   --dsh-composer-side-clearance: 16px;
 }
 
@@ -1425,6 +1424,7 @@
   display: flex;
   flex-direction: column;
   gap: 20px;
+  --dsh-summary-island-reserve: initial;
 }
 
 /* Keep Apple WebKit's scrolled-contents layer non-drawing so room switches and
@@ -2278,6 +2278,7 @@
 /* ==================== Bottom Composer (Mirrors Native InputBar) ==================== */
 
 .composerDock {
+  --dsh-composer-card-max-width: calc(var(--dsh-chat-content-width) + 32px);
   flex: none;
   display: flex;
   flex-direction: column;
@@ -2316,10 +2317,8 @@
   position: absolute;
   left: 0;
   bottom: calc(100% + 6px);
-  min-width: 210px;
-  max-width: 300px;
-  max-height: 220px;
-  overflow-y: auto;
+  min-width: 224px;
+  max-width: 310px;
   padding: 4px;
   border-radius: var(--dsw-radius-lg, 12px);
   border: 0.5px solid var(--dsw-alias-border-l2);
@@ -2328,7 +2327,30 @@
   z-index: 20;
   display: flex;
   flex-direction: column;
+}
+
+.mentionList {
+  max-height: 196px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
   gap: 2px;
+}
+
+.mentionEmpty {
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.mentionFooterHint {
+  margin-top: 4px;
+  padding: 5px 8px 3px;
+  border-top: 0.5px solid var(--dsw-alias-border-l1);
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  line-height: 15px;
+  white-space: nowrap;
 }
 
 .mentionAllGroup {
@@ -2367,6 +2389,29 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.mentionModeTag {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  margin-left: auto;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  line-height: 16px;
+}
+
+.mentionModeSteer {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+  font-weight: 550;
+}
+
+.mentionModeQueue {
+  color: var(--dsw-alias-label-tertiary);
+  font-weight: 450;
 }
 
 .mentionAllBadge {
@@ -3241,6 +3286,9 @@
 @media (max-width: 720px) {
   .pageMain {
     --dsh-chat-content-width: 100%;
+  }
+
+  .composerDock {
     --dsh-composer-card-max-width: 100%;
   }
 

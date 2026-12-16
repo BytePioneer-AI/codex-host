@@ -44,6 +44,7 @@ Name: "{app}"
 [UninstallRun]
 Filename: "{app}\bin\codexhost.exe"; Parameters: "stop"; Flags: runhidden; RunOnceId: "StopCodexhostServices"
 Filename: "{app}\bin\codexhost.exe"; Parameters: "autostart off"; Flags: runhidden; RunOnceId: "DisableCodexhostAutostart"
+Filename: "{app}\bin\codexhost.exe"; Parameters: "shortcut remove --windows-taskbar"; Flags: runhidden; RunOnceId: "RemoveCodexhostTaskbarShortcut"
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"

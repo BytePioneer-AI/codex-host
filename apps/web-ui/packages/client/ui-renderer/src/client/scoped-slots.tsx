@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ErrorInfo,
   type FC,
   type ReactNode,
 } from "react";
@@ -52,14 +53,83 @@ import { SlotAssemblyError } from "./errors.ts";
 import { SlotErrorFallbackCard } from "./SlotErrorFallback.tsx";
 
 /**
- * Primary conversation view slots that render a visible recovery card on crash
+ * Primary view and sidebar slots that render a visible recovery card on crash
  * and remain locally recoverable across retries and session switches instead of
  * abdicating permanently out of the slot ledger.
  */
 const RECOVERABLE_MAIN_SLOTS: ReadonlySet<string> = new Set([
   "conversation.view",
   "conversation.session",
+  "sidebar.workspaces",
 ]);
+
+const SLOT_ERROR_STORAGE_KEY = "codexhost.slotErrors.v1";
+const MAX_PERSISTED_SLOT_ERRORS = 10;
+
+export interface SlotErrorDiagnosticRecord {
+  readonly timestamp: string;
+  readonly slotKey: string;
+  readonly name: string;
+  readonly message: string;
+  readonly stack?: string | undefined;
+  readonly componentStack?: string | undefined;
+}
+
+function buildSlotErrorRecord(
+  slotKey: string,
+  error: unknown,
+  componentStack?: string | null,
+): SlotErrorDiagnosticRecord {
+  const err = error instanceof Error ? error : null;
+  const trimmedComponentStack = componentStack?.trim() || undefined;
+  return {
+    timestamp: new Date().toISOString(),
+    slotKey,
+    name: err?.name ?? typeof error,
+    message: err?.message ?? String(error),
+    ...(err?.stack ? { stack: err.stack } : {}),
+    ...(trimmedComponentStack ? { componentStack: trimmedComponentStack } : {}),
+  };
+}
+
+function formatSlotErrorRecord(record: SlotErrorDiagnosticRecord): string {
+  const lines = [
+    `[${record.timestamp}] slot=${record.slotKey}`,
+    `${record.name}: ${record.message}`,
+  ];
+  if (record.stack) lines.push(record.stack);
+  if (record.componentStack) lines.push(`Component stack:\n${record.componentStack}`);
+  return lines.join("\n");
+}
+
+function recordSlotErrorDiagnostic(
+  slotKey: string,
+  error: unknown,
+  componentStack?: string | null,
+): string {
+  const record = buildSlotErrorRecord(slotKey, error, componentStack);
+  try {
+    const g = globalThis as { __CODEXHOST_SLOT_ERRORS__?: SlotErrorDiagnosticRecord[] };
+    const list = Array.isArray(g.__CODEXHOST_SLOT_ERRORS__) ? g.__CODEXHOST_SLOT_ERRORS__ : [];
+    g.__CODEXHOST_SLOT_ERRORS__ = [...list, record].slice(-MAX_PERSISTED_SLOT_ERRORS);
+  } catch {
+    // Ignore global object assignment errors in locked-down environments.
+  }
+  try {
+    if (typeof localStorage !== "undefined") {
+      const raw = localStorage.getItem(SLOT_ERROR_STORAGE_KEY);
+      const existing = raw ? (JSON.parse(raw) as unknown) : [];
+      const history = Array.isArray(existing) ? existing : [];
+      localStorage.setItem(
+        SLOT_ERROR_STORAGE_KEY,
+        JSON.stringify([...history, record].slice(-MAX_PERSISTED_SLOT_ERRORS)),
+      );
+    }
+  } catch {
+    // Storage failures (quota, private mode) must never interfere with error recovery.
+  }
+  return formatSlotErrorRecord(record);
+}
 
 type InjectedProps = Record<string, unknown>;
 
@@ -479,6 +549,7 @@ export interface SlotErrorBoundaryProps {
 interface SlotErrorBoundaryState {
   readonly failed: boolean;
   readonly resetKey: string | number | undefined;
+  readonly errorDetails: string | undefined;
 }
 
 /**
@@ -494,6 +565,7 @@ export class SlotErrorBoundary extends Component<SlotErrorBoundaryProps, SlotErr
   override state: SlotErrorBoundaryState = {
     failed: false,
     resetKey: this.props.resetKey,
+    errorDetails: undefined,
   };
   static getDerivedStateFromError(error: unknown): Partial<SlotErrorBoundaryState> {
     if (error instanceof SlotAssemblyError) throw error;
@@ -506,20 +578,39 @@ export class SlotErrorBoundary extends Component<SlotErrorBoundaryProps, SlotErr
     if (props.resetKey !== state.resetKey) {
       return {
         resetKey: props.resetKey,
-        ...(state.failed ? { failed: false } : {}),
+        ...(state.failed ? { failed: false, errorDetails: undefined } : {}),
       };
     }
     return null;
   }
-  override componentDidCatch(error: unknown): void {
-    console.error(`slot entry crashed in '${this.props.slotKey}':`, error);
+  private readonly handleRetry = (): void => {
+    this.setState({ failed: false, errorDetails: undefined });
+  };
+  override componentDidCatch(error: unknown, errorInfo?: ErrorInfo): void {
+    const details = recordSlotErrorDiagnostic(this.props.slotKey, error, errorInfo?.componentStack);
+    console.error(
+      `slot entry crashed in '${this.props.slotKey}':`,
+      error,
+      errorInfo?.componentStack ?? "",
+    );
+    if (this.props.showDefaultFallback) {
+      this.setState({ errorDetails: details });
+    }
     this.props.onEntryError(error);
   }
   override render(): ReactNode {
     if (this.state.failed) {
       const { showDefaultFallback, slotKey, locale, onReload } = this.props;
       if (showDefaultFallback) {
-        return <SlotErrorFallbackCard slotKey={slotKey} locale={locale} onReload={onReload} />;
+        return (
+          <SlotErrorFallbackCard
+            slotKey={slotKey}
+            locale={locale}
+            onReload={onReload}
+            onRetry={this.handleRetry}
+            errorDetails={this.state.errorDetails}
+          />
+        );
       }
       return <div data-slot-error={slotKey} />;
     }
@@ -538,8 +629,13 @@ class FactoryErrorBoundary extends Component<
     if (error instanceof SlotAssemblyError) throw error;
     return { failed: true };
   }
-  override componentDidCatch(error: unknown): void {
-    console.error(`slot factory occurrence crashed in '${this.props.name}':`, error);
+  override componentDidCatch(error: unknown, errorInfo?: ErrorInfo): void {
+    recordSlotErrorDiagnostic(`factory:${this.props.name}`, error, errorInfo?.componentStack);
+    console.error(
+      `slot factory occurrence crashed in '${this.props.name}':`,
+      error,
+      errorInfo?.componentStack ?? "",
+    );
     this.props.onEntryError(error);
   }
   override render(): ReactNode {

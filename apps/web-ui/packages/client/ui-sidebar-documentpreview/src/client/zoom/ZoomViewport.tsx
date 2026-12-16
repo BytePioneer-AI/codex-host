@@ -78,6 +78,7 @@ export function ZoomViewport(props: ZoomViewportProps): ReactNode {
   const [viewportWidth, setViewportWidth] = useState(0);
   const [controlsVisible, setControlsVisible] = useState(false);
   const fitZoom = fitWidthZoom(viewportWidth, props.intrinsicWidth, props.horizontalInset);
+  const minimumZoom = Math.min(MIN_FIXED_ZOOM, fitZoom);
   const zoom = props.preference.kind === "fit-width" ? fitZoom : props.preference.scale;
   const zoomRef = useRef(zoom);
   const modeRef = useRef(props.preference.kind);
@@ -141,33 +142,43 @@ export function ZoomViewport(props: ZoomViewportProps): ReactNode {
     },
     [props.scrollportRef],
   );
-  const showZoom = useCallback((next: number, clientX?: number, clientY?: number): number => {
-    const node = scrollport.current as HTMLDivElement;
-    const previous = zoomRef.current;
-    next = Math.min(MAX_FIXED_ZOOM, Math.max(MIN_FIXED_ZOOM, next));
-    if (next === previous) return previous;
-    const bounds = node.getBoundingClientRect();
-    const x = clientX === undefined ? node.clientWidth / 2 : clientX - bounds.left;
-    const y = clientY === undefined ? node.clientHeight / 2 : clientY - bounds.top;
-    const anchor = pointerAnchor(bounds.left + x, bounds.top + y);
-    const previousScrollLeft = node.scrollLeft;
-    const previousScrollTop = node.scrollTop;
-    const ratio = next / previous;
-    zoomRef.current = next;
-    modeRef.current = "fixed";
-    frame.current?.setAttribute("data-document-zoom-mode", "fixed");
-    frame.current?.style.setProperty("--document-zoom", String(next));
-    controls.current?.showZoom(next);
-    if (anchor === undefined) {
-      node.scrollLeft = (previousScrollLeft + x) * ratio - x;
-      node.scrollTop = (previousScrollTop + y) * ratio - y;
-    } else {
-      const nextBounds = anchor.surface.getBoundingClientRect();
-      node.scrollLeft += nextBounds.left + anchor.x * ratio - anchor.clientX;
-      node.scrollTop += nextBounds.top + anchor.y * ratio - anchor.clientY;
-    }
-    return next;
-  }, []);
+  const showZoom = useCallback(
+    (next: number, clientX?: number, clientY?: number, panX = 0, panY = 0): number => {
+      const node = scrollport.current as HTMLDivElement;
+      const previous = zoomRef.current;
+      // A wide page can fit below the first preset. Never zoom in on a pinch inward.
+      const fit = fitWidthZoom(node.clientWidth, props.intrinsicWidth, props.horizontalInset);
+      next = Math.min(MAX_FIXED_ZOOM, Math.max(Math.min(MIN_FIXED_ZOOM, fit, previous), next));
+      if (next === previous) {
+        if (panX) node.scrollLeft += panX;
+        if (panY) node.scrollTop += panY;
+        return previous;
+      }
+      const bounds = node.getBoundingClientRect();
+      const x = clientX === undefined ? node.clientWidth / 2 : clientX - bounds.left;
+      const y = clientY === undefined ? node.clientHeight / 2 : clientY - bounds.top;
+      const anchor = pointerAnchor(bounds.left + x, bounds.top + y);
+      const previousScrollLeft = node.scrollLeft;
+      const previousScrollTop = node.scrollTop;
+      const ratio = next / previous;
+      zoomRef.current = next;
+      modeRef.current = "fixed";
+      frame.current?.setAttribute("data-document-zoom-mode", "fixed");
+      frame.current?.style.setProperty("--document-zoom", String(next));
+      controls.current?.showZoom(next);
+      // Combine zoom and pan before the browser clamps each axis at the scroll boundary.
+      if (anchor === undefined) {
+        node.scrollLeft = (previousScrollLeft + x) * ratio - x + panX;
+        node.scrollTop = (previousScrollTop + y) * ratio - y + panY;
+      } else {
+        const nextBounds = anchor.surface.getBoundingClientRect();
+        node.scrollLeft += nextBounds.left + anchor.x * ratio - anchor.clientX + panX;
+        node.scrollTop += nextBounds.top + anchor.y * ratio - anchor.clientY + panY;
+      }
+      return next;
+    },
+    [props.intrinsicWidth, props.horizontalInset],
+  );
   const setZoom = useCallback(
     (next: number): void => {
       clearTimeout(pinchTimer.current);
@@ -215,7 +226,7 @@ export function ZoomViewport(props: ZoomViewportProps): ReactNode {
   useEffect(() => {
     const node = scrollport.current;
     if (!node || !props.touchZoom || props.signal.aborted) return;
-    let pinch: { distance: number; initial: number } | undefined;
+    let pinch: { distance: number; initial: number; x: number; y: number } | undefined;
     const finish = (): void => {
       if (!pinch) return;
       const moved = touchZooming.current;
@@ -237,19 +248,25 @@ export function ZoomViewport(props: ZoomViewportProps): ReactNode {
         finish();
         return;
       }
+      if (event.cancelable) event.preventDefault();
       const distance = Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY);
       if (distance === 0) return;
-      if (event.cancelable) event.preventDefault();
+      const x = (a.clientX + b.clientX) / 2;
+      const y = (a.clientY + b.clientY) / 2;
       if (!pinch) {
-        pinch = { distance, initial: zoomRef.current };
+        pinch = { distance, initial: zoomRef.current, x, y };
         showControls();
         return;
       }
       showZoom(
-        (pinch.initial * distance) / pinch.distance,
-        (a.clientX + b.clientX) / 2,
-        (a.clientY + b.clientY) / 2,
+        pinch.initial * (distance / pinch.distance),
+        pinch.x,
+        pinch.y,
+        pinch.x - x,
+        pinch.y - y,
       );
+      pinch.x = x;
+      pinch.y = y;
       if (zoomRef.current !== pinch.initial) touchZooming.current = true;
     };
     node.addEventListener("touchstart", handleTouch, { passive: false });
@@ -330,6 +347,7 @@ export function ZoomViewport(props: ZoomViewportProps): ReactNode {
         <ZoomControls
           ref={controls}
           zoom={zoomRef.current}
+          minimumZoom={minimumZoom}
           fitWidth={modeRef.current === "fit-width"}
           labels={props.labels}
           visible={controlsVisible}

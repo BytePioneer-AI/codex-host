@@ -25,11 +25,27 @@ export {
   inferRedirectPolicy,
   isAllowedCnbHost,
   isAllowedGitHubHost,
+  isAllowedGitHubStaticHost,
   validateAllowedHttpsUrl,
   type RedirectHostPolicy,
   type SafeRedirectFetchOptions,
   type SafeRedirectFetchResult,
 } from "./safe-fetch.js";
+export {
+  CODEXHOST_GITHUB_LATEST_MANIFEST_URL,
+  cnbTagManifestUrl,
+  fetchLatestGitHubManifestRelease,
+  fetchReleaseAnnouncementFromManifests,
+  githubLatestManifestUrl,
+  githubTagManifestUrl,
+  parseReleaseManifest,
+  parseReleaseManifestAnnouncement,
+  readBoundedResponseText,
+  resolveLatestGitHubTagViaHead,
+  type GitHubStaticManifestFetchOptions,
+  type ReleaseAnnouncementFetchOptions,
+  type ReleaseManifestParseOptions,
+} from "./release-manifest.js";
 export {
   attachMirrorDownloadCandidates,
   fetchLatestCnbRelease,

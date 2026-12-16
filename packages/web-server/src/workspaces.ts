@@ -418,6 +418,11 @@ export class Workspaces {
     this.data.writeJson(FILE, this.state);
   }
 
+  /** Resolve a derived data file path under the Web server data directory. */
+  dataPath(...parts: string[]): string {
+    return this.data.path(...parts);
+  }
+
   rememberRemoteProject(sessionId: string, projectId: string): void {
     (this.state.remoteProjectIds ??= {})[sessionId] = projectId;
     this.save();

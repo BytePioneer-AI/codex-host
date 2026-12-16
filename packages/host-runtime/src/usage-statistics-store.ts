@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { statSync } from "node:fs";
 import { mkdir, open, rename, rm, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -6,7 +7,7 @@ import type * as NodeSqlite from "node:sqlite";
 import type { DatabaseSync } from "node:sqlite";
 
 import type { HarnessUsageEntry } from "@codexhost/harness-adapter";
-import { parseHarnessUsageEntry } from "@codexhost/harness-adapter/usage-statistics";
+import { usageSessionTitle } from "@codexhost/harness-adapter/usage-statistics";
 
 /** Bump when a reader's output or on-disk cache schema changes meaning. */
 export const USAGE_CACHE_VERSION = 9;
@@ -14,6 +15,7 @@ const USAGE_CACHE_SCHEMA_REVISION = "2";
 
 const SQLITE_HEADER = "SQLite format 3\0";
 const SQLITE_BUSY_TIMEOUT_MS = 5_000;
+const MAX_DATE_MS = 8_640_000_000_000_000;
 const requireNodeBuiltin = createRequire(import.meta.url);
 let databaseSyncConstructor: typeof DatabaseSync | undefined;
 
@@ -285,7 +287,11 @@ export interface StagedSource {
   readonly entries: readonly HarnessUsageEntry[];
 }
 
+let nextHarnessCacheId = 0;
+
 export interface HarnessUsageCache {
+  readonly cacheId: number;
+  dataRevision: number;
   readonly fingerprints: Map<string, string>;
   readonly sourceOrds: Map<string, number>;
   nextSourceOrd: number;
@@ -295,8 +301,11 @@ export interface HarnessUsageCache {
   persistQueue: Promise<void>;
   persistInFlight: boolean;
   persistedOnDisk: boolean;
+  diskFileIno: number | null;
+  diskFileSignature: string;
   persistedAtMs: number;
   persistAttemptedAtMs: number;
+  lastPersistFailed: boolean;
   dirty: boolean;
 }
 
@@ -326,7 +335,10 @@ interface PersistedEntryRow {
 }
 
 export function createHarnessUsageCache(): HarnessUsageCache {
+  nextHarnessCacheId += 1;
   return {
+    cacheId: nextHarnessCacheId,
+    dataRevision: 0,
     fingerprints: new Map(),
     sourceOrds: new Map(),
     nextSourceOrd: 0,
@@ -336,8 +348,11 @@ export function createHarnessUsageCache(): HarnessUsageCache {
     persistQueue: Promise.resolve(),
     persistInFlight: false,
     persistedOnDisk: false,
+    diskFileIno: null,
+    diskFileSignature: "",
     persistedAtMs: 0,
     persistAttemptedAtMs: 0,
+    lastPersistFailed: false,
     dirty: false,
   };
 }
@@ -346,43 +361,246 @@ export function usageCacheFilePath(versionDirectory: string, harness: string): s
   return path.join(versionDirectory, `${encodeURIComponent(harness)}.sqlite`);
 }
 
-function createStringInterner(): (value: string) => string {
-  const seen = new Map<string, string>();
-  return (value) => {
-    const known = seen.get(value);
-    if (known !== undefined) return known;
-    seen.set(value, value);
-    return value;
+interface RowReader {
+  readonly models: Map<string, string>;
+  readonly sessionIds: Map<string, string>;
+  readonly cwds: Map<string, string | null>;
+  readonly titles: Map<string, string | null>;
+}
+
+function createRowReader(): RowReader {
+  return {
+    models: new Map(),
+    sessionIds: new Map(),
+    cwds: new Map(),
+    titles: new Map(),
   };
 }
 
-function rowToEntry(
+function internString(map: Map<string, string>, value: string): string {
+  const known = map.get(value);
+  if (known !== undefined) return known;
+  map.set(value, value);
+  return value;
+}
+
+function isNonNegativeSafeInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isCwdValid(value: string): boolean {
+  if (value.length === 0 || value.length > 4096 || value.includes("\u0000")) return false;
+  const c0 = value.charCodeAt(0);
+  if (c0 === 0x2f) return true;
+  if (c0 === 0x5c && value.charCodeAt(1) === 0x5c) return true;
+  return (
+    value.length >= 3 &&
+    ((c0 >= 0x41 && c0 <= 0x5a) || (c0 >= 0x61 && c0 <= 0x7a)) &&
+    value.charCodeAt(1) === 0x3a &&
+    (value.charCodeAt(2) === 0x5c || value.charCodeAt(2) === 0x2f)
+  );
+}
+
+function validateAndInternCwd(reader: RowReader, value: string): string | null {
+  const known = reader.cwds.get(value);
+  if (known !== undefined) return known;
+  const validated = isCwdValid(value) ? value : null;
+  reader.cwds.set(value, validated);
+  return validated;
+}
+
+function normalizeAndInternTitle(reader: RowReader, value: string): string | null {
+  const known = reader.titles.get(value);
+  if (known !== undefined) return known;
+  const normalized = usageSessionTitle(value) ?? null;
+  reader.titles.set(value, normalized);
+  return normalized;
+}
+
+export interface UsageEntryView {
+  readonly id: string;
+  readonly occurredAtMs: number;
+  readonly model?: string | undefined;
+  readonly inputTokens: number;
+  readonly cachedInputTokens?: number | undefined;
+  readonly cacheWriteInputTokens?: number | undefined;
+  readonly cacheWrite1hInputTokens?: number | undefined;
+  readonly outputTokens: number;
+  readonly reasoningOutputTokens?: number | undefined;
+  readonly sessionId?: string | undefined;
+  readonly sessionTitle?: string | undefined;
+  readonly cwd?: string | undefined;
+  readonly costUsd?: number | undefined;
+  readonly tokensUnknown?: true | undefined;
+  readonly credits?: number | undefined;
+}
+
+interface MutableUsageEntryView {
+  id: string;
+  occurredAtMs: number;
+  model: string | undefined;
+  inputTokens: number;
+  cachedInputTokens: number | undefined;
+  cacheWriteInputTokens: number | undefined;
+  cacheWrite1hInputTokens: number | undefined;
+  outputTokens: number;
+  reasoningOutputTokens: number | undefined;
+  sessionId: string | undefined;
+  sessionTitle: string | undefined;
+  cwd: string | undefined;
+  costUsd: number | undefined;
+  tokensUnknown: true | undefined;
+  credits: number | undefined;
+}
+
+function createScratchEntry(): MutableUsageEntryView {
+  return {
+    id: "",
+    occurredAtMs: 0,
+    model: undefined,
+    inputTokens: 0,
+    cachedInputTokens: undefined,
+    cacheWriteInputTokens: undefined,
+    cacheWrite1hInputTokens: undefined,
+    outputTokens: 0,
+    reasoningOutputTokens: undefined,
+    sessionId: undefined,
+    sessionTitle: undefined,
+    cwd: undefined,
+    costUsd: undefined,
+    tokensUnknown: undefined,
+    credits: undefined,
+  };
+}
+
+/**
+ * Validates a persisted SQLite row directly into `target` with zero intermediate object spreads
+ * and memoized string validation/normalization, preserving all numeric, type, and invariant checks.
+ */
+function readPersistedRowInto(
   row: PersistedEntryRow,
-  intern: (value: string) => string,
-): HarnessUsageEntry | null {
-  return parseHarnessUsageEntry({
-    id: row.id,
-    occurredAtMs: row.occurred_at_ms,
-    ...(row.model !== null ? { model: intern(row.model) } : {}),
-    inputTokens: row.input_tokens,
-    ...(row.cached_input_tokens !== null ? { cachedInputTokens: row.cached_input_tokens } : {}),
-    ...(row.cache_write_input_tokens !== null
-      ? { cacheWriteInputTokens: row.cache_write_input_tokens }
-      : {}),
-    ...(row.cache_write_1h_input_tokens !== null
-      ? { cacheWrite1hInputTokens: row.cache_write_1h_input_tokens }
-      : {}),
-    outputTokens: row.output_tokens,
-    ...(row.reasoning_output_tokens !== null
-      ? { reasoningOutputTokens: row.reasoning_output_tokens }
-      : {}),
-    ...(row.session_id !== null ? { sessionId: intern(row.session_id) } : {}),
-    ...(row.cwd !== null ? { cwd: intern(row.cwd) } : {}),
-    ...(row.cost_usd !== null ? { costUsd: row.cost_usd } : {}),
-    ...(row.credits !== null ? { credits: row.credits } : {}),
-    ...(row.tokens_unknown === 1 ? { tokensUnknown: true as const } : {}),
-    ...(row.session_title !== null ? { sessionTitle: intern(row.session_title) } : {}),
-  });
+  reader: RowReader,
+  target: MutableUsageEntryView,
+): boolean {
+  const id = row.id;
+  if (typeof id !== "string" || id.length === 0 || id.length > 512) return false;
+  const occurredAtMs = row.occurred_at_ms;
+  if (!isNonNegativeSafeInt(occurredAtMs) || occurredAtMs === 0 || occurredAtMs > MAX_DATE_MS) {
+    return false;
+  }
+
+  const rawModel = row.model;
+  let model: string | undefined;
+  if (rawModel !== null) {
+    if (typeof rawModel !== "string" || rawModel.length === 0 || rawModel.length > 512) {
+      return false;
+    }
+    model = internString(reader.models, rawModel);
+  }
+
+  const inputTokens = row.input_tokens;
+  const outputTokens = row.output_tokens;
+  if (!isNonNegativeSafeInt(inputTokens) || !isNonNegativeSafeInt(outputTokens)) return false;
+
+  const rawCached = row.cached_input_tokens;
+  let cachedInputTokens: number | undefined;
+  let cached = 0;
+  if (rawCached !== null) {
+    if (!isNonNegativeSafeInt(rawCached)) return false;
+    cachedInputTokens = rawCached;
+    cached = rawCached;
+  }
+
+  const rawWritten = row.cache_write_input_tokens;
+  let cacheWriteInputTokens: number | undefined;
+  let written = 0;
+  if (rawWritten !== null) {
+    if (!isNonNegativeSafeInt(rawWritten)) return false;
+    cacheWriteInputTokens = rawWritten;
+    written = rawWritten;
+  }
+  if (cached + written > inputTokens) return false;
+
+  const rawWritten1h = row.cache_write_1h_input_tokens;
+  let cacheWrite1hInputTokens: number | undefined;
+  if (rawWritten1h !== null) {
+    if (!isNonNegativeSafeInt(rawWritten1h) || rawWritten1h > written) return false;
+    cacheWrite1hInputTokens = rawWritten1h;
+  }
+
+  const rawReasoning = row.reasoning_output_tokens;
+  let reasoningOutputTokens: number | undefined;
+  if (rawReasoning !== null) {
+    if (!isNonNegativeSafeInt(rawReasoning) || rawReasoning > outputTokens) return false;
+    reasoningOutputTokens = rawReasoning;
+  }
+
+  const rawSessionId = row.session_id;
+  let sessionId: string | undefined;
+  if (rawSessionId !== null) {
+    if (
+      typeof rawSessionId !== "string" ||
+      rawSessionId.length === 0 ||
+      rawSessionId.length > 512
+    ) {
+      return false;
+    }
+    sessionId = internString(reader.sessionIds, rawSessionId);
+  }
+
+  const rawCwd = row.cwd;
+  let cwd: string | undefined;
+  if (rawCwd !== null) {
+    if (typeof rawCwd !== "string") return false;
+    const validCwd = validateAndInternCwd(reader, rawCwd);
+    if (validCwd === null) return false;
+    cwd = validCwd;
+  }
+
+  const rawTitle = row.session_title;
+  let sessionTitle: string | undefined;
+  if (rawTitle !== null) {
+    if (typeof rawTitle !== "string") return false;
+    const validTitle = normalizeAndInternTitle(reader, rawTitle);
+    if (validTitle === null) return false;
+    sessionTitle = validTitle;
+  }
+
+  const rawCost = row.cost_usd;
+  let costUsd: number | undefined;
+  if (rawCost !== null) {
+    if (typeof rawCost !== "number" || !Number.isFinite(rawCost) || rawCost < 0) return false;
+    costUsd = rawCost;
+  }
+
+  const rawCredits = row.credits;
+  let credits: number | undefined;
+  if (rawCredits !== null) {
+    if (typeof rawCredits !== "number" || !Number.isFinite(rawCredits) || rawCredits < 0) {
+      return false;
+    }
+    credits = rawCredits;
+  }
+
+  const rawTokensUnknown = row.tokens_unknown;
+  if (rawTokensUnknown !== 0 && rawTokensUnknown !== 1) return false;
+
+  target.id = id;
+  target.occurredAtMs = occurredAtMs;
+  target.model = model;
+  target.inputTokens = inputTokens;
+  target.cachedInputTokens = cachedInputTokens;
+  target.cacheWriteInputTokens = cacheWriteInputTokens;
+  target.cacheWrite1hInputTokens = cacheWrite1hInputTokens;
+  target.outputTokens = outputTokens;
+  target.reasoningOutputTokens = reasoningOutputTokens;
+  target.sessionId = sessionId;
+  target.sessionTitle = sessionTitle;
+  target.cwd = cwd;
+  target.costUsd = costUsd;
+  target.tokensUnknown = rawTokensUnknown === 1 ? true : undefined;
+  target.credits = credits;
+  return true;
 }
 
 export function stageHarnessSource(
@@ -398,6 +616,7 @@ export function stageHarnessSource(
   cache.fingerprints.set(id, fingerprint);
   cache.stagedUpserts.set(id, { fingerprint, entries });
   cache.stagedDeletes.delete(id);
+  cache.dataRevision += 1;
   cache.dirty = true;
 }
 
@@ -406,6 +625,7 @@ export function removeHarnessSource(cache: HarnessUsageCache, id: string): boole
   const hadOrd = cache.sourceOrds.delete(id);
   const hadStaged = cache.stagedUpserts.delete(id);
   if (!hadFingerprint && !hadOrd && !hadStaged) return false;
+  cache.dataRevision += 1;
   if (cache.persistedOnDisk || cache.persistInFlight) {
     cache.mutationSeq += 1;
     cache.stagedDeletes.set(id, cache.mutationSeq);
@@ -416,14 +636,13 @@ export function removeHarnessSource(cache: HarnessUsageCache, id: string): boole
   return true;
 }
 
-/**
- * Load only source fingerprints and ordering from a persisted SQLite cache file.
- * Historical entries stay on disk until queried via streaming cursors.
- */
-export function readPersistedHarnessCache(
-  filePath: string,
-  nowMs: number,
-): HarnessUsageCache | null {
+interface PersistedSourceRow {
+  readonly id: string;
+  readonly ord: number;
+  readonly fingerprint: string;
+}
+
+function readPersistedSourceRows(filePath: string): PersistedSourceRow[] | null {
   let db: DatabaseSync | null = null;
   try {
     db = openUsageDatabase(filePath, true);
@@ -447,8 +666,7 @@ export function readPersistedHarnessCache(
       .prepare("SELECT source_id, source_ord, fingerprint FROM sources ORDER BY source_ord ASC")
       .all() as Array<{ source_id?: unknown; source_ord?: unknown; fingerprint?: unknown }>;
 
-    const cache = createHarnessUsageCache();
-    let maxOrd = 0;
+    const result: PersistedSourceRow[] = [];
     for (const row of rows) {
       if (
         typeof row.source_id !== "string" ||
@@ -459,14 +677,9 @@ export function readPersistedHarnessCache(
       ) {
         continue;
       }
-      cache.fingerprints.set(row.source_id, row.fingerprint);
-      cache.sourceOrds.set(row.source_id, row.source_ord);
-      if (row.source_ord > maxOrd) maxOrd = row.source_ord;
+      result.push({ id: row.source_id, ord: row.source_ord, fingerprint: row.fingerprint });
     }
-    cache.nextSourceOrd = maxOrd;
-    cache.persistedOnDisk = true;
-    cache.persistedAtMs = nowMs;
-    return cache;
+    return result;
   } catch {
     return null;
   } finally {
@@ -478,17 +691,69 @@ export function readPersistedHarnessCache(
   }
 }
 
-async function hasSqliteFileHeader(filePath: string): Promise<boolean> {
+function formatDiskFileSignature(info: {
+  ino: number;
+  size: number;
+  mtimeMs: number;
+  ctimeMs: number;
+}): string {
+  return `${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
+}
+
+/**
+ * Load only source fingerprints and ordering from a persisted SQLite cache file.
+ * Historical entries stay on disk until queried via streaming cursors.
+ */
+export function readPersistedHarnessCache(
+  filePath: string,
+  nowMs: number,
+): HarnessUsageCache | null {
+  const rows = readPersistedSourceRows(filePath);
+  if (rows === null) return null;
+  const cache = createHarnessUsageCache();
+  let maxOrd = 0;
+  for (const row of rows) {
+    cache.fingerprints.set(row.id, row.fingerprint);
+    cache.sourceOrds.set(row.id, row.ord);
+    if (row.ord > maxOrd) maxOrd = row.ord;
+  }
+  cache.nextSourceOrd = maxOrd;
+  cache.persistedOnDisk = true;
+  cache.persistedAtMs = nowMs;
+  try {
+    const info = statSync(filePath);
+    if (info.isFile()) {
+      cache.diskFileIno = info.ino;
+      cache.diskFileSignature = formatDiskFileSignature(info);
+    }
+  } catch {
+    // Signature will be populated on the first verification pass.
+  }
+  return cache;
+}
+
+interface SqliteFileIdentity {
+  readonly ino: number;
+  readonly signature: string;
+}
+
+async function readSqliteFileIdentity(filePath: string): Promise<SqliteFileIdentity | null> {
   let handle: Awaited<ReturnType<typeof open>> | null = null;
   try {
     handle = await open(filePath, "r");
     const info = await handle.stat();
-    if (!info.isFile() || info.size < SQLITE_HEADER.length) return false;
+    if (!info.isFile() || info.size < SQLITE_HEADER.length) return null;
     const buffer = Buffer.alloc(SQLITE_HEADER.length);
     const { bytesRead } = await handle.read(buffer, 0, SQLITE_HEADER.length, 0);
-    return bytesRead === SQLITE_HEADER.length && buffer.toString("latin1") === SQLITE_HEADER;
+    if (bytesRead !== SQLITE_HEADER.length || buffer.toString("latin1") !== SQLITE_HEADER) {
+      return null;
+    }
+    return {
+      ino: info.ino,
+      signature: formatDiskFileSignature(info),
+    };
   } catch {
-    return false;
+    return null;
   } finally {
     await handle?.close().catch(() => undefined);
   }
@@ -505,24 +770,60 @@ function dropUnstagedFingerprints(cache: HarnessUsageCache): void {
     }
   }
   cache.persistedOnDisk = false;
+  cache.diskFileIno = null;
+  cache.diskFileSignature = "";
   cache.stagedDeletes.clear();
+  cache.dataRevision += 1;
   cache.dirty = cache.stagedUpserts.size > 0;
 }
 
 /**
  * Ensure the persisted SQLite file still exists before skipping unchanged sources.
- * If the file was removed or replaced externally, drop non-staged fingerprints so
- * native storage is reparsed and rewritten cleanly.
+ * If the file was removed or corrupted, drop non-staged fingerprints so native storage is
+ * reparsed and rewritten cleanly. If the file was replaced externally (different inode),
+ * reload persisted source metadata while preserving unpersisted staged changes.
  */
 export async function verifyPersistedHarnessCache(
   filePath: string,
   cache: HarnessUsageCache,
 ): Promise<boolean> {
   if (!cache.persistedOnDisk) return true;
-  if (await hasSqliteFileHeader(filePath)) return true;
-
-  dropUnstagedFingerprints(cache);
-  return false;
+  const identity = await readSqliteFileIdentity(filePath);
+  if (identity === null) {
+    dropUnstagedFingerprints(cache);
+    return false;
+  }
+  if (cache.diskFileIno !== null && identity.ino !== cache.diskFileIno) {
+    const rows = readPersistedSourceRows(filePath);
+    if (rows === null) {
+      dropUnstagedFingerprints(cache);
+      return false;
+    }
+    cache.fingerprints.clear();
+    cache.sourceOrds.clear();
+    let maxOrd = 0;
+    for (const row of rows) {
+      if (cache.stagedDeletes.has(row.id)) continue;
+      cache.fingerprints.set(row.id, row.fingerprint);
+      cache.sourceOrds.set(row.id, row.ord);
+      if (row.ord > maxOrd) maxOrd = row.ord;
+    }
+    for (const [id, staged] of cache.stagedUpserts) {
+      cache.fingerprints.set(id, staged.fingerprint);
+      if (!cache.sourceOrds.has(id)) {
+        maxOrd += 1;
+        cache.sourceOrds.set(id, maxOrd);
+      }
+    }
+    cache.nextSourceOrd = maxOrd;
+    cache.diskFileIno = identity.ino;
+    cache.diskFileSignature = identity.signature;
+    cache.dataRevision += 1;
+    return true;
+  }
+  cache.diskFileIno = identity.ino;
+  cache.diskFileSignature = identity.signature;
+  return true;
 }
 
 function writeBatchToDatabase(
@@ -759,6 +1060,16 @@ async function persistHarnessCacheSerial(
 
     cache.persistedAtMs = nowMs;
     cache.persistAttemptedAtMs = nowMs;
+    cache.lastPersistFailed = false;
+    try {
+      const info = await stat(filePath);
+      if (info.isFile()) {
+        cache.diskFileIno = info.ino;
+        cache.diskFileSignature = formatDiskFileSignature(info);
+      }
+    } catch {
+      // Ignore stat failure; the next verification pass will observe disk state.
+    }
   } finally {
     cache.persistInFlight = false;
   }
@@ -778,50 +1089,60 @@ export function persistHarnessCache(
   return next;
 }
 
+export type HarnessScanStatus = "complete" | "busy" | "corrupt";
+
 /**
- * Stream globally deduplicated entries in deterministic `(source_ord, entry_ord)` order.
+ * Visit globally deduplicated entries in deterministic `(source_ord, entry_ord)` order with
+ * minimal allocations. Callers must consume `entry` synchronously and never retain a reference to
+ * it across callback invocations because persisted rows reuse a scratch object.
  *
- * - When all known sources are persisted on disk (`stagedUpserts` and `stagedDeletes` empty),
- *   reads pre-deduplicated `canonical_entries` directly via its `(source_ord, entry_ord)` primary
- *   key (or `idx_canonical_occurred` for bounded ranges), requiring no temp B-tree sort on `all`
- *   and no in-memory `Set<string>`, while preserving global cross-source deduplication even when
- *   forked copies rewrite timestamps.
- * - When unpersisted staged changes exist in memory, merges `entries` and `stagedUpserts` in
- *   full `(source_ord, entry_ord)` order, deduplicating by `entry.id` before applying `utcBounds`.
+ * Returns `"complete"` when all entries were scanned, `"busy"` when SQLite returned a transient
+ * lock error (leaving disk fingerprints intact), or `"corrupt"` when SQLite failed otherwise
+ * (dropping unstaged fingerprints for rebuild). Exceptions thrown by `visit` propagate directly.
  */
-export function* iterateDeduplicatedHarnessEntries(
+export function forEachDeduplicatedHarnessEntry(
   filePath: string,
   cache: HarnessUsageCache,
   utcBounds: UtcRangeBounds | null,
-  onCorrupt?: () => void,
-): Generator<HarnessUsageEntry> {
-  const withinUtcBounds = (entry: HarnessUsageEntry): boolean =>
-    utcBounds === null ||
-    (entry.occurredAtMs >= utcBounds.minMs && entry.occurredAtMs <= utcBounds.maxMs);
+  visit: (entry: UsageEntryView) => void,
+): HarnessScanStatus {
+  const minMs = utcBounds?.minMs ?? -Infinity;
+  const maxMs = utcBounds?.maxMs ?? Infinity;
 
   if (cache.persistedOnDisk && cache.stagedUpserts.size === 0 && cache.stagedDeletes.size === 0) {
     let db: DatabaseSync | null = null;
     try {
-      db = openUsageDatabase(filePath, true);
-      const intern = createStringInterner();
-      const stmt =
-        utcBounds === null
-          ? db.prepare(SELECT_ALL_CANONICAL_SQL)
-          : db.prepare(SELECT_RANGE_CANONICAL_SQL);
-      const iterator = (
-        utcBounds === null ? stmt.iterate() : stmt.iterate(utcBounds.minMs, utcBounds.maxMs)
-      ) as IterableIterator<PersistedEntryRow>;
-      for (const row of iterator) {
-        const parsed = rowToEntry(row, intern);
-        if (parsed !== null) yield parsed;
-      }
-      return;
-    } catch (error) {
-      if (!isSqliteBusyError(error)) {
+      let iterator: IterableIterator<PersistedEntryRow>;
+      try {
+        db = openUsageDatabase(filePath, true);
+        const stmt =
+          utcBounds === null
+            ? db.prepare(SELECT_ALL_CANONICAL_SQL)
+            : db.prepare(SELECT_RANGE_CANONICAL_SQL);
+        iterator = (
+          utcBounds === null ? stmt.iterate() : stmt.iterate(utcBounds.minMs, utcBounds.maxMs)
+        ) as IterableIterator<PersistedEntryRow>;
+      } catch (error) {
+        if (isSqliteBusyError(error)) return "busy";
         dropUnstagedFingerprints(cache);
-        onCorrupt?.();
+        return "corrupt";
       }
-      return;
+      const reader = createRowReader();
+      const scratch = createScratchEntry();
+      while (true) {
+        let step: IteratorResult<PersistedEntryRow>;
+        try {
+          step = iterator.next();
+        } catch (error) {
+          if (isSqliteBusyError(error)) return "busy";
+          dropUnstagedFingerprints(cache);
+          return "corrupt";
+        }
+        if (step.done) return "complete";
+        if (readPersistedRowInto(step.value, reader, scratch)) {
+          visit(scratch);
+        }
+      }
     } finally {
       try {
         db?.close();
@@ -843,41 +1164,69 @@ export function* iterateDeduplicatedHarnessEntries(
   }
   stagedItems.sort((left, right) => left.ord - right.ord);
 
-  const emitSourceEntries = function* (
-    entries: readonly HarnessUsageEntry[],
-  ): Generator<HarnessUsageEntry> {
-    for (const entry of entries) {
+  const emitSourceEntries = (entries: readonly HarnessUsageEntry[]): void => {
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i]!;
       if (seen.has(entry.id)) continue;
       seen.add(entry.id);
-      if (withinUtcBounds(entry)) yield entry;
+      if (entry.occurredAtMs >= minMs && entry.occurredAtMs <= maxMs) {
+        visit(entry);
+      }
     }
   };
 
   let stagedIdx = 0;
+  let status: HarnessScanStatus = "complete";
   if (cache.persistedOnDisk) {
     let db: DatabaseSync | null = null;
     try {
-      db = openUsageDatabase(filePath, true);
-      const intern = createStringInterner();
-      const stmt = db.prepare(SELECT_ALL_ENTRIES_SQL);
-      const iterator = stmt.iterate() as IterableIterator<PersistedEntryRow>;
-
-      for (const row of iterator) {
-        const rowOrd = row.source_ord ?? 0;
-        while (stagedIdx < stagedItems.length && stagedItems[stagedIdx]!.ord < rowOrd) {
-          yield* emitSourceEntries(stagedItems[stagedIdx]!.entries);
-          stagedIdx += 1;
+      let iterator: IterableIterator<PersistedEntryRow> | null = null;
+      try {
+        db = openUsageDatabase(filePath, true);
+        const stmt = db.prepare(SELECT_ALL_ENTRIES_SQL);
+        iterator = stmt.iterate() as IterableIterator<PersistedEntryRow>;
+      } catch (error) {
+        if (isSqliteBusyError(error)) {
+          status = "busy";
+        } else {
+          dropUnstagedFingerprints(cache);
+          status = "corrupt";
         }
-        if (row.source_id !== undefined && overriddenIds.has(row.source_id)) continue;
-        if (seen.has(row.id)) continue;
-        seen.add(row.id);
-        const parsed = rowToEntry(row, intern);
-        if (parsed !== null && withinUtcBounds(parsed)) yield parsed;
       }
-    } catch (error) {
-      if (!isSqliteBusyError(error)) {
-        dropUnstagedFingerprints(cache);
-        onCorrupt?.();
+      if (iterator !== null) {
+        const reader = createRowReader();
+        const scratch = createScratchEntry();
+        while (true) {
+          let step: IteratorResult<PersistedEntryRow>;
+          try {
+            step = iterator.next();
+          } catch (error) {
+            if (isSqliteBusyError(error)) {
+              status = "busy";
+            } else {
+              dropUnstagedFingerprints(cache);
+              status = "corrupt";
+            }
+            break;
+          }
+          if (step.done) break;
+          const row = step.value;
+          const rowOrd = row.source_ord ?? 0;
+          while (stagedIdx < stagedItems.length && stagedItems[stagedIdx]!.ord < rowOrd) {
+            emitSourceEntries(stagedItems[stagedIdx]!.entries);
+            stagedIdx += 1;
+          }
+          if (row.source_id !== undefined && overriddenIds.has(row.source_id)) continue;
+          if (seen.has(row.id)) continue;
+          seen.add(row.id);
+          if (
+            readPersistedRowInto(row, reader, scratch) &&
+            scratch.occurredAtMs >= minMs &&
+            scratch.occurredAtMs <= maxMs
+          ) {
+            visit(scratch);
+          }
+        }
       }
     } finally {
       try {
@@ -889,7 +1238,8 @@ export function* iterateDeduplicatedHarnessEntries(
   }
 
   while (stagedIdx < stagedItems.length) {
-    yield* emitSourceEntries(stagedItems[stagedIdx]!.entries);
+    emitSourceEntries(stagedItems[stagedIdx]!.entries);
     stagedIdx += 1;
   }
+  return status;
 }

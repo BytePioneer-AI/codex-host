@@ -1023,7 +1023,7 @@ describe("isInsideSectionDropExclusion", () => {
     ) {}
     closest(selector: string) {
       for (let element: FakeElement | undefined = this; element; element = element.parent) {
-        if (selector.split(/,s*/).includes(`[${element.attribute}]`)) return element;
+        if (selector.split(/,\s*/).includes(`[${element.attribute}]`)) return element;
       }
       return null;
     }

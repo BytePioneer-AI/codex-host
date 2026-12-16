@@ -576,8 +576,8 @@ it("retries a shared sections change after a catalog read and preserves the proj
     return request<T>(method, params);
   };
   let updates = 0;
-  await subscribe(sectionFollowArgs, (sections) => {
-    if (++updates === 2) published.resolve(sections);
+  const browser = await subscribe(sectionFollowArgs, (sections) => {
+    if (++updates === 3) published.resolve(sections);
   });
   const stale = list();
   await entered.promise;
@@ -592,12 +592,29 @@ it("retries a shared sections change after a catalog read and preserves the proj
   assert.ok((await stale).ok);
   await immediate();
   assert.equal(reads, 2);
+  assert.deepEqual(browser.updates(), [
+    {
+      type: "threadSections",
+      threadSections: [{ id: "shared", name: "Initial", threadIds: [] }],
+      ...completeSectionFollow,
+    },
+    {
+      type: "threadSections",
+      threadSections: [{ id: "shared", name: "Initial", threadIds: [] }],
+      ...sectionFollowArgs,
+    },
+  ]);
   const baseline = (await subscribe(sectionFollowArgs)).baseline;
   assert.equal(baseline[THREAD_SECTION_CAPABILITY], true);
   assert.deepEqual(baseline.threadSections, [{ id: "shared", name: "Initial", threadIds: [] }]);
   t.mock.timers.tick(1000);
   assert.deepEqual(await published.promise, [{ id: "shared", name, threadIds: [] }]);
   assert.equal(reads, 3);
+  assert.deepEqual(browser.updates().at(-1), {
+    type: "threadSections",
+    threadSections: [{ id: "shared", name, threadIds: [] }],
+    ...completeSectionFollow,
+  });
   host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> =>
     method === "codexhost/thread/sections/list"
       ? ({

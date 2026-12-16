@@ -10,9 +10,10 @@ import {
 } from "@codexhost/shared-contracts";
 
 export function usesSharedQuestionCard(interaction: HostQuestionInteraction): boolean {
-  return (
-    interaction.sharedCard === true ||
-    interaction.questions.some((question) => question.type === "choice" && question.multiple)
+  return interaction.questions.some(
+    (question) =>
+      (question.type === "choice" && question.multiple) ||
+      (interaction.sharedCard === true && question.type === "text" && !question.secret),
   );
 }
 

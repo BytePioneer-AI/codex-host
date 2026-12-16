@@ -66,14 +66,24 @@ describe("shared Question contract", () => {
     input.questions = [text];
     expect(usesSharedQuestionCard(input)).toBe(false);
   });
-  it("leaves a single-choice-only group on the native path", () => {
+  it("leaves a single-choice-only group on the native path even when flagged", () => {
     const input = interaction();
     const choice = input.questions[0];
     if (choice?.type !== "choice") throw Error("expected choice");
     choice.multiple = false;
     input.questions = [choice];
+    input.sharedCard = true;
     expect(usesSharedQuestionCard(input)).toBe(false);
     expect(() => sharedQuestion(input)).toThrow();
+  });
+  it("leaves a flagged secret text question on the native path", () => {
+    const input = interaction();
+    const text = input.questions[1];
+    if (text?.type !== "text") throw Error("expected text");
+    text.secret = true;
+    input.questions = [text];
+    input.sharedCard = true;
+    expect(usesSharedQuestionCard(input)).toBe(false);
   });
   it("refuses a secret field even when another field is multi-select", () => {
     const input = interaction();

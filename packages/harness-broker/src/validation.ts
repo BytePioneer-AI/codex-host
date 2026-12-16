@@ -324,7 +324,16 @@ const eventKeys = new Map<string, ReadonlySet<string>>([
 const interactionKeys = new Map<string, ReadonlySet<string>>([
   [
     "question",
-    new Set(["type", "interactionId", "turnId", "itemId", "title", "questions", "expiresAt"]),
+    new Set([
+      "type",
+      "interactionId",
+      "turnId",
+      "itemId",
+      "title",
+      "questions",
+      "sharedCard",
+      "expiresAt",
+    ]),
   ],
   [
     "approval",
@@ -534,7 +543,10 @@ export const harnessOutputSchema = z.custom<HarnessOutput>((value) => {
   if (output.kind === "interaction") {
     if (Object.keys(output).some((key) => key !== "kind" && key !== "interaction")) return false;
     const interaction = output.interaction as Record<string, unknown> | undefined;
-    return strictKeys(interaction, interactionKeys.get(String(interaction?.type)));
+    if (!strictKeys(interaction, interactionKeys.get(String(interaction?.type)))) return false;
+    if (interaction.type === "question")
+      return interaction.sharedCard === undefined || typeof interaction.sharedCard === "boolean";
+    return true;
   }
   return false;
 });

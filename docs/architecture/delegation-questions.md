@@ -4,7 +4,7 @@
 
 ## 现有路径与职责
 
-- 含多选字段的外部 Question 使用上游共享卡片及 Host 值答复接口；它们不登记为原生 `requestUserInput`，本委派接口暂不列出这些卡片。
+- 使用上游共享卡片的外部 Question（含多选字段，或 Adapter 显式标记 `sharedCard: true` 的非 secret 文本题，例如 Pi 的 `input` / `editor`）不登记为原生 `requestUserInput`，本委派接口暂不列出也不应答这些卡片，委派方目前看不到这类提问；它们仍只在 Desktop 共享卡片上由用户回答。
 - 外部 Harness 的其他结构化 Question 仍由现有 projector 生成 Desktop 请求；委派方看到的 `request` 就是该请求的 params，答复仍由原有 `parseResponse` 映射选项文本，再交给 Adapter 的 `interaction.respond`。
 - 原生 Codex 的 `item/tool/requestUserInput` 沿已有服务端请求 ID 映射返回；共享服务中的 Web 与委派复用客户端通道的挂起请求和回复路径，不先转成 HostQuestion 再转换回去。
 - 原生 Codex 的异步选择题来自 `delivery: "async"` 的 `agentMessage.questions`。`NativeAsyncQuestions` 由 `OfficialRuntimeScope` 持有，统一解析、保存待答事实和领取状态；同一原生运行范围内的 Desktop 连接、共享 Web 服务与委派共用同一实例。答复复用原生客户端通道协议：读取最近五轮检查已答消息，活动轮使用 `turn/steer`，空闲时使用 `turn/start`；它不是服务端 RPC 请求，不发送 `serverRequest/resolved`。

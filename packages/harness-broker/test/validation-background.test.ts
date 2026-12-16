@@ -10,6 +10,23 @@ it("accepts native Session title and quota updates without accepting unknown fie
   expect(valid({ type: "session.accountCredits.changed", credits: {} })).toBe(false);
 });
 
+it("accepts an optional boolean sharedCard on question interactions only", () => {
+  const output = (fields: Record<string, unknown>) => ({
+    kind: "interaction",
+    interaction: {
+      type: "question",
+      interactionId: "ask-1",
+      turnId: "turn-1",
+      questions: [],
+      ...fields,
+    },
+  });
+  expect(harnessOutputSchema.safeParse(output({})).success).toBe(true);
+  expect(harnessOutputSchema.safeParse(output({ sharedCard: true })).success).toBe(true);
+  expect(harnessOutputSchema.safeParse(output({ sharedCard: false })).success).toBe(true);
+  expect(harnessOutputSchema.safeParse(output({ sharedCard: "yes" })).success).toBe(false);
+});
+
 describe("background output validation", () => {
   const item = { type: "agentMessage", itemId: "item-1", text: "hello" };
   const output = (turnId: unknown, value: unknown) => ({

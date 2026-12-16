@@ -416,6 +416,12 @@ test("opens unattended Sessions in native full-access mode", async () => {
     ok: true,
     value: { turns: [] },
   });
+  await expect(
+    adapter.readSnapshot({
+      nativeRef: { ...nativeRef, nativeSessionId: `mvs_${"2".repeat(32)}` },
+      cwd,
+    }),
+  ).resolves.toMatchObject({ ok: false, error: { code: "sessionNotFound" } });
   const outputs = session.outputs[Symbol.asyncIterator]();
   value(await session.execute(start("usage snapshot")));
   expect((await completed(outputs)).outcome.status).toBe("succeeded");

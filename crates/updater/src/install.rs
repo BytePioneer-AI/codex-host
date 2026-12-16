@@ -8,6 +8,8 @@ use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
 use std::process::Command;
+#[cfg(any(target_os = "macos", test))]
+use std::time::Duration;
 
 #[cfg(target_os = "windows")]
 use codexhost_platform::configure_background_command;
@@ -26,6 +28,16 @@ use crate::request::{
 use crate::status::unix_seconds;
 
 const DISTRIBUTION_FILE: &str = "codexhost-distribution.json";
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+const MAX_COMMAND_DETAIL_CHARS: usize = 400;
+#[cfg(any(target_os = "macos", test))]
+const DMG_DETACH_ATTEMPTS: usize = 3;
+#[cfg(any(target_os = "macos", test))]
+const DMG_FORCE_DETACH_ATTEMPTS: usize = 2;
+#[cfg(any(target_os = "macos", test))]
+const DMG_DETACH_RETRY_DELAY: Duration = Duration::from_millis(400);
+#[cfg(target_os = "macos")]
+const LSREGISTER_PATH: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -109,7 +121,29 @@ pub(crate) fn verify_installation(
     )
 }
 
-fn run_checked(command: &mut Command, label: &str) -> Result<(), Box<dyn Error>> {
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+fn command_failure_detail(stderr: &[u8], stdout: &[u8]) -> String {
+    let raw_stderr = String::from_utf8_lossy(stderr);
+    let raw = if !raw_stderr.trim().is_empty() {
+        raw_stderr
+    } else {
+        String::from_utf8_lossy(stdout)
+    };
+    let compact = raw
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    if compact.chars().count() <= MAX_COMMAND_DETAIL_CHARS {
+        compact
+    } else {
+        let truncated: String = compact.chars().take(MAX_COMMAND_DETAIL_CHARS).collect();
+        format!("{truncated}...")
+    }
+}
+
+fn run_checked_status(command: &mut Command, label: &str) -> Result<(), Box<dyn Error>> {
     let status = command.status().map_err(|error| {
         format!(
             "Could not run {label} executable {}: {error}",
@@ -122,34 +156,162 @@ fn run_checked(command: &mut Command, label: &str) -> Result<(), Box<dyn Error>>
     Ok(())
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn run_checked(command: &mut Command, label: &str) -> Result<(), Box<dyn Error>> {
+    let output = command.output().map_err(|error| {
+        format!(
+            "Could not run {label} executable {}: {error}",
+            Path::new(command.get_program()).display()
+        )
+    })?;
+    if !output.status.success() {
+        let detail = command_failure_detail(&output.stderr, &output.stdout);
+        if detail.is_empty() {
+            return Err(format!("{label} failed with {}", output.status).into());
+        }
+        eprintln!(
+            "codexhost updater: {label} failed with {}: {detail}",
+            output.status
+        );
+        return Err(format!("{label} failed with {}: {detail}", output.status).into());
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn run_best_effort(command: &mut Command, label: &str) {
+    match command.output() {
+        Ok(output) if output.status.success() => {}
+        Ok(output) => {
+            let detail = command_failure_detail(&output.stderr, &output.stdout);
+            if detail.is_empty() {
+                eprintln!(
+                    "codexhost updater: warning: {label} failed with {}",
+                    output.status
+                );
+            } else {
+                eprintln!(
+                    "codexhost updater: warning: {label} failed with {}: {detail}",
+                    output.status
+                );
+            }
+        }
+        Err(error) => {
+            eprintln!(
+                "codexhost updater: warning: could not run {label} executable {}: {error}",
+                Path::new(command.get_program()).display()
+            );
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn is_app_translocation_path(path: &Path) -> bool {
+    path.components().any(|component| {
+        matches!(
+            component,
+            std::path::Component::Normal(segment) if segment == "AppTranslocation"
+        )
+    })
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn probe_directory_writable(directory: &Path) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_PROBE: AtomicU64 = AtomicU64::new(0);
+    let probe = directory.join(format!(
+        ".codexhost-update-probe-{}-{}.tmp",
+        std::process::id(),
+        NEXT_PROBE.fetch_add(1, Ordering::Relaxed),
+    ));
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)?;
+    drop(file);
+    fs::remove_file(&probe)?;
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn preflight_macos(macos: &MacOsInstallation) -> Result<(), Box<dyn Error>> {
+    let canonical_app = macos.app_path.canonicalize().ok();
+    if is_app_translocation_path(&macos.app_path)
+        || canonical_app
+            .as_deref()
+            .is_some_and(is_app_translocation_path)
+    {
+        let display_path = canonical_app.as_deref().unwrap_or(&macos.app_path);
+        return Err(format!(
+            "macOS application is running from App Translocation ({}); move codexhost.app to /Applications and reopen it before updating",
+            display_path.display()
+        )
+        .into());
+    }
+    let parent = macos
+        .app_path
+        .parent()
+        .ok_or("macOS application path has no parent")?;
+    probe_directory_writable(parent).map_err(|error| {
+        format!(
+            "macOS application directory is not writable ({}): {error}",
+            parent.display()
+        )
+    })?;
+    if let Ok(metadata) = fs::symlink_metadata(&macos.app_path) {
+        if !metadata.is_dir() || metadata.file_type().is_symlink() {
+            return Err(format!(
+                "macOS application bundle is not writable ({}): target is not a regular app directory",
+                macos.app_path.display()
+            )
+            .into());
+        }
+        probe_directory_writable(&macos.app_path).map_err(|error| {
+            format!(
+                "macOS application bundle is not writable ({}): {error}",
+                macos.app_path.display()
+            )
+        })?;
+    }
+    Ok(())
+}
+
 /// Checks, before anything stops, that this update can replace the installation that
 /// restart runs, and returns its npm layout for an npm installation.
 pub(crate) fn preflight(
     request: &UpdateRequest,
 ) -> Result<Option<GlobalInstallation>, Box<dyn Error>> {
-    let Installation::Npm(npm) = &request.installation else {
-        return Ok(None);
-    };
-    let mut layout = global_installation(
-        &npm.node_path,
-        &npm.npm_cli_path,
-        &npm.npm_launcher_path,
-        &npm.npm_package_root,
-    )?
-    .ok_or_else(|| {
-        format!(
-            "npm uses a different global installation than {}; update manually with the npm that installed codexhost",
-            npm.npm_package_root.display()
-        )
-    })?;
-    if let Some(expected) = &npm.npm_config_sha256 {
-        layout.configuration = Some(NpmConfiguration::verify(
-            &npm.node_path,
-            &npm.npm_cli_path,
-            expected,
-        )?);
+    match &request.installation {
+        Installation::Npm(npm) => {
+            let mut layout = global_installation(
+                &npm.node_path,
+                &npm.npm_cli_path,
+                &npm.npm_launcher_path,
+                &npm.npm_package_root,
+            )?
+            .ok_or_else(|| {
+                format!(
+                    "npm uses a different global installation than {}; update manually with the npm that installed codexhost",
+                    npm.npm_package_root.display()
+                )
+            })?;
+            if let Some(expected) = &npm.npm_config_sha256 {
+                layout.configuration = Some(NpmConfiguration::verify(
+                    &npm.node_path,
+                    &npm.npm_cli_path,
+                    expected,
+                )?);
+            }
+            Ok(Some(layout))
+        }
+        #[cfg(target_os = "macos")]
+        Installation::MacosDmg(macos) => {
+            preflight_macos(macos)?;
+            Ok(None)
+        }
+        _ => Ok(None),
     }
-    Ok(Some(layout))
 }
 
 fn install_npm(
@@ -182,7 +344,7 @@ fn install_npm(
         // payload explicitly so npm fails and restores the old packages if it cannot install it.
         .args(layout.required_specs(version));
     let log = crate::diagnostics::capture(&mut command, status_path, "npm-install.log", false)?;
-    run_checked(&mut command, "npm update")
+    run_checked_status(&mut command, "npm update")
         .map_err(|error| format!("{error}{}", crate::diagnostics::log_details(&log, true)))?;
     // A nested payload can move to a global sibling when npm installs it explicitly.
     npm.npm_package_root = layout.resolved_platform_root();
@@ -220,7 +382,7 @@ fn install_windows(
         command.arg(log);
     }
     configure_background_command(&mut command);
-    run_checked(&mut command, "Windows installer")?;
+    run_checked_status(&mut command, "Windows installer")?;
     verify_distribution(
         &windows.install_root.join("app").join(DISTRIBUTION_FILE),
         &request.version,
@@ -234,6 +396,76 @@ fn install_windows(
     _windows: &WindowsInstallation,
 ) -> Result<(), Box<dyn Error>> {
     Err("Windows installer updates require Windows".into())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn detach_dmg_with(
+    mut run_detach: impl FnMut(bool) -> Result<(), String>,
+    mut sleep: impl FnMut(Duration),
+) -> Result<(), String> {
+    let mut last_error = String::new();
+    for attempt in 0..DMG_DETACH_ATTEMPTS {
+        match run_detach(false) {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                last_error = error;
+                if attempt + 1 < DMG_DETACH_ATTEMPTS {
+                    sleep(DMG_DETACH_RETRY_DELAY);
+                }
+            }
+        }
+    }
+    for _ in 0..DMG_FORCE_DETACH_ATTEMPTS {
+        sleep(DMG_DETACH_RETRY_DELAY);
+        match run_detach(true) {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                last_error = error;
+            }
+        }
+    }
+    Err(last_error)
+}
+
+#[cfg(target_os = "macos")]
+fn detach_macos_dmg_best_effort(mount: &Path) {
+    let result = detach_dmg_with(
+        |force| {
+            let mut command = Command::new("/usr/bin/hdiutil");
+            command.arg("detach");
+            if force {
+                command.arg("-force");
+            }
+            command.arg(mount);
+            run_checked(&mut command, "macOS DMG detach").map_err(|error| error.to_string())
+        },
+        std::thread::sleep,
+    );
+    match result {
+        Ok(()) => {
+            let _ = fs::remove_dir_all(mount);
+        }
+        Err(error) => {
+            eprintln!(
+                "codexhost updater: warning: could not detach macOS DMG at '{}': {error}",
+                mount.display()
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn finalize_macos_app_best_effort(app_path: &Path) {
+    run_best_effort(
+        Command::new("/usr/bin/xattr")
+            .args(["-dr", "com.apple.quarantine"])
+            .arg(app_path),
+        "macOS quarantine cleanup",
+    );
+    run_best_effort(
+        Command::new(LSREGISTER_PATH).arg("-f").arg(app_path),
+        "macOS LaunchServices registration",
+    );
 }
 
 #[cfg(target_os = "macos")]
@@ -300,20 +532,21 @@ fn install_macos(request: &UpdateRequest, macos: &MacOsInstallation) -> Result<(
         }
         Ok(())
     })();
-    let detach_result = run_checked(
-        Command::new("/usr/bin/hdiutil").arg("detach").arg(&mount),
-        "macOS DMG detach",
-    );
-    let _ = fs::remove_dir_all(&mount);
     if let Err(error) = prepare_result {
         let _ = fs::remove_dir_all(&staged);
+        detach_macos_dmg_best_effort(&mount);
         return Err(error);
     }
-    detach_result?;
 
-    fs::rename(&macos.app_path, &backup)?;
+    if let Err(error) = fs::rename(&macos.app_path, &backup) {
+        let _ = fs::remove_dir_all(&staged);
+        detach_macos_dmg_best_effort(&mount);
+        return Err(error.into());
+    }
     if let Err(error) = fs::rename(&staged, &macos.app_path) {
         let _ = fs::rename(&backup, &macos.app_path);
+        let _ = fs::remove_dir_all(&staged);
+        detach_macos_dmg_best_effort(&mount);
         return Err(format!("could not activate updated macOS application: {error}").into());
     }
     if let Err(error) = verify_distribution(
@@ -328,9 +561,17 @@ fn install_macos(request: &UpdateRequest, macos: &MacOsInstallation) -> Result<(
     ) {
         let _ = fs::remove_dir_all(&macos.app_path);
         let _ = fs::rename(&backup, &macos.app_path);
+        detach_macos_dmg_best_effort(&mount);
         return Err(error);
     }
-    fs::remove_dir_all(backup)?;
+    if let Err(error) = fs::remove_dir_all(&backup) {
+        eprintln!(
+            "codexhost updater: warning: updated macOS application is active, but could not remove backup '{}': {error}",
+            backup.display()
+        );
+    }
+    detach_macos_dmg_best_effort(&mount);
+    finalize_macos_app_best_effort(&macos.app_path);
     Ok(())
 }
 
@@ -853,5 +1094,177 @@ printf '{{"schemaVersion":1,"version":"%s","distribution":"npm","target":"fixtur
             assert_eq!(siblings(&directory), ["codexhost"]);
             fs::remove_dir_all(directory).unwrap();
         }
+    }
+
+    #[test]
+    fn macos_preflight_rejects_app_translocation_paths() {
+        use std::path::PathBuf;
+
+        let translocated = crate::request::MacOsInstallation {
+            dmg_path: PathBuf::from("/tmp/codexhost.dmg"),
+            artifact_sha256: "a".repeat(64),
+            app_path: PathBuf::from(
+                "/private/var/folders/ab/cd/T/AppTranslocation/12345678-ABCD/d/codexhost.app",
+            ),
+        };
+        let error = super::preflight_macos(&translocated)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.starts_with("macOS application is running from App Translocation"),
+            "unexpected App Translocation error: {error}"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_preflight_rejects_read_only_parent_and_bundle_without_modifying_files() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = std::env::temp_dir().join(format!(
+            "codexhost-macos-preflight-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = fs::remove_dir_all(&directory);
+        let applications = directory.join("Applications");
+        let app_path = applications.join("codexhost.app");
+        fs::create_dir_all(app_path.join("Contents")).unwrap();
+        fs::write(app_path.join("Contents/marker"), "original").unwrap();
+
+        let macos = crate::request::MacOsInstallation {
+            dmg_path: directory.join("update.dmg"),
+            artifact_sha256: "a".repeat(64),
+            app_path: app_path.clone(),
+        };
+
+        // Writable parent + writable bundle passes and leaves no probe files behind.
+        super::preflight_macos(&macos).unwrap();
+        let parent_entries = fs::read_dir(&applications)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(parent_entries, ["codexhost.app"]);
+
+        // Read-only bundle inside writable parent is rejected without touching files.
+        fs::set_permissions(&app_path, fs::Permissions::from_mode(0o555)).unwrap();
+        let bundle_error = super::preflight_macos(&macos).unwrap_err().to_string();
+        assert!(
+            bundle_error.starts_with("macOS application bundle is not writable"),
+            "unexpected read-only bundle error: {bundle_error}"
+        );
+        fs::set_permissions(&app_path, fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Read-only parent directory is rejected without touching files.
+        fs::set_permissions(&applications, fs::Permissions::from_mode(0o555)).unwrap();
+        let parent_error = super::preflight_macos(&macos).unwrap_err().to_string();
+        assert!(
+            parent_error.starts_with("macOS application directory is not writable"),
+            "unexpected read-only parent error: {parent_error}"
+        );
+        fs::set_permissions(&applications, fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(app_path.join("Contents/marker")).unwrap(),
+            "original"
+        );
+        fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_checked_includes_stderr_and_falls_back_to_stdout() {
+        use std::process::Command;
+
+        let mut stderr_cmd = Command::new("/bin/sh");
+        stderr_cmd.args([
+            "-c",
+            "echo 'stdout hint'; echo 'real stderr failure' >&2; exit 3",
+        ]);
+        let stderr_error = super::run_checked(&mut stderr_cmd, "macOS DMG mount")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            stderr_error.starts_with("macOS DMG mount failed with"),
+            "{stderr_error}"
+        );
+        assert!(
+            stderr_error.contains("real stderr failure"),
+            "{stderr_error}"
+        );
+        assert!(!stderr_error.contains("stdout hint"), "{stderr_error}");
+
+        let mut stdout_cmd = Command::new("/bin/sh");
+        stdout_cmd.args(["-c", "echo 'stdout fallback detail'; exit 4"]);
+        let stdout_error = super::run_checked(&mut stdout_cmd, "macOS DMG mount")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            stdout_error.contains("stdout fallback detail"),
+            "{stdout_error}"
+        );
+    }
+
+    #[test]
+    fn dmg_detach_retries_escalates_to_force_and_tolerates_best_effort_failures() {
+        use std::process::Command;
+
+        // Succeeds on a retry without needing -force.
+        let mut normal_calls = Vec::new();
+        let mut sleeps = 0;
+        super::detach_dmg_with(
+            |force| {
+                normal_calls.push(force);
+                if normal_calls.len() < 2 {
+                    Err("Resource busy".into())
+                } else {
+                    Ok(())
+                }
+            },
+            |_| sleeps += 1,
+        )
+        .unwrap();
+        assert_eq!(normal_calls, vec![false, false]);
+        assert_eq!(sleeps, 1);
+
+        // Escalates to -force after normal attempts fail.
+        let mut escalated_calls = Vec::new();
+        super::detach_dmg_with(
+            |force| {
+                escalated_calls.push(force);
+                if force {
+                    Ok(())
+                } else {
+                    Err("Resource busy".into())
+                }
+            },
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(escalated_calls, vec![false, false, false, true]);
+
+        // Exhausting normal + force returns the last error so caller logs warning instead of failing install.
+        let mut exhausted_calls = Vec::new();
+        let err = super::detach_dmg_with(
+            |force| {
+                exhausted_calls.push(force);
+                Err(format!("still busy (force={force})"))
+            },
+            |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(exhausted_calls, vec![false, false, false, true, true]);
+        assert_eq!(err, "still busy (force=true)");
+
+        // Best-effort post-install commands must never panic or fail on missing binary or nonzero exit.
+        super::run_best_effort(
+            &mut Command::new("/nonexistent/codexhost-missing-tool"),
+            "missing helper",
+        );
+        #[cfg(unix)]
+        super::run_best_effort(
+            Command::new("/bin/sh").args(["-c", "exit 1"]),
+            "failing helper",
+        );
     }
 }

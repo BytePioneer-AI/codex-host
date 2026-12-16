@@ -104,6 +104,7 @@ export class ChatViewport {
   private prependGuard: PrependGuard | null = null;
   private touchY: number | null = null;
   private viewportWidth: number | null = null;
+  private wideTables = new Set<HTMLElement>();
   private lastLayoutWidth: {
     readonly column: number;
     readonly scroller: number;
@@ -177,7 +178,9 @@ export class ChatViewport {
     this.liveAnchor = null;
     this.readerIntentActive = false;
     this.readerIntentDeadline = 0;
-    this.elements?.list.style.removeProperty("--dsh-chat-viewport-width");
+    for (const table of this.wideTables) {
+      table.style.removeProperty("--dsh-chat-viewport-width");
+    }
     this.elements?.scroller.removeEventListener("scroll", this.onScroll);
     this.elements?.scroller.removeEventListener("scrollend", this.onScrollEnd, true);
     for (const type of READING_INTENTS)
@@ -233,6 +236,24 @@ export class ChatViewport {
     return ancestors;
   }
 
+  /**
+   * Subscribe one `.md-table-wide` element to direct `--dsh-chat-viewport-width`
+   * updates so scrollport resizes do not invalidate unrelated transcript subtrees.
+   */
+  readonly registerWideTable = (element: HTMLElement): (() => void) => {
+    this.wideTables.add(element);
+    if (this.viewportWidth !== null) {
+      const next = `${this.viewportWidth}px`;
+      if (element.style.getPropertyValue("--dsh-chat-viewport-width") !== next) {
+        element.style.setProperty("--dsh-chat-viewport-width", next);
+      }
+    }
+    return () => {
+      this.wideTables.delete(element);
+      element.style.removeProperty("--dsh-chat-viewport-width");
+    };
+  };
+
   private applyViewportWidth(width: number): void {
     const elements = this.elements;
     if (elements === null || width <= 0) return;
@@ -240,8 +261,10 @@ export class ChatViewport {
     if (width !== this.viewportWidth) {
       this.viewportWidth = width;
       const next = `${width}px`;
-      if (elements.list.style.getPropertyValue("--dsh-chat-viewport-width") !== next) {
-        elements.list.style.setProperty("--dsh-chat-viewport-width", next);
+      for (const table of this.wideTables) {
+        if (table.style.getPropertyValue("--dsh-chat-viewport-width") !== next) {
+          table.style.setProperty("--dsh-chat-viewport-width", next);
+        }
       }
     }
   }
@@ -1250,8 +1273,8 @@ export class ChatViewport {
  */
 export function useChatViewport(): {
   viewport: ChatViewport;
-  listRef: RefObject<HTMLDivElement>;
-  columnRef: RefObject<HTMLDivElement>;
+  listRef: RefObject<HTMLDivElement | null>;
+  columnRef: RefObject<HTMLDivElement | null>;
 } {
   const listRef = useRef<HTMLDivElement | null>(null);
   const columnRef = useRef<HTMLDivElement | null>(null);

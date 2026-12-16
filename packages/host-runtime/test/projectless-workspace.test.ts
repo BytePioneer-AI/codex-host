@@ -474,6 +474,61 @@ describe("owner-allocated projectless execution directories", () => {
     });
   });
 
+  it("uses Desktop pin order and display names without replacing the native catalog", async () => {
+    const home = await homeDirectory();
+    const atlas = { id: "atlas", name: "atlas", rootPaths: ["/atlas", "/extra"] };
+    const boreal = { id: "boreal", name: "Native rename", rootPaths: ["/boreal"] };
+    const other = { id: "other", name: "other", rootPaths: ["/other"] };
+    writeDesktopGlobalStateDatabase(home, [
+      ["global", "electron-renderer-content-owner", "current"],
+      ["global", "pinned-project-ids", ["boreal", "old", "atlas"]],
+      [
+        "global",
+        "app-server-project-id-by-legacy-project-id-by-host",
+        {
+          [`local:${path.resolve(home)}`]: { old: atlas.id },
+        },
+      ],
+      [
+        "global",
+        "local-projects",
+        {
+          old: { id: "old", name: "My Atlas", rootPaths: ["/atlas"] },
+          boreal: { ...boreal, name: "Old name" },
+          other: { ...other, name: "Wrong root", rootPaths: ["/different"] },
+        },
+      ],
+      [
+        "electron-owner-atoms:previous",
+        "unified-sidebar-pinned-order-v1",
+        ["codex:project:boreal"],
+      ],
+      [
+        "electron-owner-atoms:current",
+        "unified-sidebar-pinned-order-v1",
+        [
+          "codex:thread:local:boreal",
+          "chatgpt:project:boreal",
+          null,
+          "codex:project:other",
+          "codex:project:old",
+          "codex:project:atlas",
+        ],
+      ],
+    ]);
+    const snapshot = await readExternalWorkspaceSnapshot(
+      { CODEX_HOME: home },
+      [],
+      [],
+      [],
+      [boreal, atlas, other],
+    );
+    expect(snapshot).toMatchObject({
+      pinnedProjects: [atlas.id, boreal.id],
+      projects: [boreal, { ...atlas, name: "My Atlas" }, other],
+    });
+  });
+
   it("reads legacy JSON until Desktop migrates a version 0 database", async () => {
     const home = await homeDirectory();
     await writeFile(path.join(home, ".codex-global-state.sqlite"), "");

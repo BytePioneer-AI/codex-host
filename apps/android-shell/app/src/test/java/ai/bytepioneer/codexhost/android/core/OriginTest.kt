@@ -7,6 +7,13 @@ import org.junit.Test
 class OriginTest {
     private val selected = Origin.parse("https://desktop.example:4400")!!
 
+    @Test fun `only subframes can navigate to a local blob preview`() {
+        val preview = "blob:${selected.address}/550e8400-e29b-41d4-a716-446655440000"
+        assertTrue(selected.allowsWebNavigation(preview, isMainFrame = false))
+        assertFalse(selected.allowsWebNavigation(preview, isMainFrame = true))
+        assertFalse(selected.allowsWebNavigation("data:text/html,preview", isMainFrame = false))
+    }
+
     @Test fun `allows local preview resources but not local documents`() {
         listOf(
             "data:image/png;base64,AA==",
@@ -26,11 +33,16 @@ class OriginTest {
             "blob:http://desktop.example:4400/id", "blob:https://desktop.example/id",
             "blob:https://other.example:4400/id", "blob:https://desktop.example:4400@other.example/id",
             "file:///preview.png", "content://provider/preview.png",
-        ).forEach { url -> assertFalse(url, selected.allowsWebRequest(url, isMainFrame = false)) }
+        ).forEach { url ->
+            assertFalse(url, selected.allowsWebRequest(url, isMainFrame = false))
+            assertFalse(url, selected.allowsWebNavigation(url, isMainFrame = false))
+        }
     }
 
     @Test fun `regular requests still require exact origin for documents and resources`() {
         for (isMainFrame in listOf(false, true)) {
+            assertTrue(selected.allowsWebNavigation("https://desktop.example:4400/chat", isMainFrame))
+            assertFalse(selected.allowsWebNavigation("https://desktop.example/chat", isMainFrame))
             assertTrue(selected.allowsWebRequest("https://desktop.example:4400/chat", isMainFrame))
             assertFalse(selected.allowsWebRequest("https://desktop.example/chat", isMainFrame))
         }
@@ -43,6 +55,7 @@ class OriginTest {
 
         assertTrue(entry.allowsWebRequest("https://app.chost.dev/", isMainFrame = true, extra))
         assertTrue(entry.allowsWebRequest("https://ws.chost.dev/v2/info", isMainFrame = false, extra))
+        assertFalse(entry.allowsWebNavigation("blob:https://ws.chost.dev/id", isMainFrame = false))
         assertFalse(entry.allowsWebRequest("https://ws.chost.dev/", isMainFrame = true, extra))
         assertFalse(entry.allowsWebRequest("https://evil.example/v2/info", isMainFrame = false, extra))
     }

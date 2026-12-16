@@ -1680,14 +1680,20 @@ export class MappingStore {
   /** Section placements of stored External Threads, in insertion order. */
   async listSectionPlacements(): Promise<StoredSectionPlacementV1[]> {
     this.#requireInitialized();
+    return this.#retainedSectionPlacements(this.#sectionPlacements);
+  }
+
+  #retainedSectionPlacements(
+    placements: readonly StoredSectionPlacementV1[],
+  ): StoredSectionPlacementV1[] {
     // A removed Thread's placement still names its successor; Threads anchored to it
     // follow that chain so they keep their position instead of falling to the end.
     const removedSuccessors = new Map<string, string | null>(
-      this.#sectionPlacements
+      placements
         .filter((placement) => !this.#records.has(placement.hostThreadId))
         .map((placement) => [placement.hostThreadId, placement.beforeThreadId]),
     );
-    return this.#sectionPlacements
+    return placements
       .filter((placement) => this.#records.has(placement.hostThreadId))
       .map((placement) => {
         const next = cloneRecord(placement);
@@ -1711,9 +1717,8 @@ export class MappingStore {
     this.#requireInitialized();
     let result: StoredSectionPlacementV1[] = [];
     await this.#enqueue(async () => {
-      const retained = placements.filter((placement) =>
-        this.#records.has(placement.hostThreadId as HostThreadId),
-      );
+      // Threads may have been removed while a reorder was awaiting the native move.
+      const retained = this.#retainedSectionPlacements(placements);
       try {
         this.#sectionPlacements = await writeSectionPlacementsFile(
           this.#sectionPlacementsPath,

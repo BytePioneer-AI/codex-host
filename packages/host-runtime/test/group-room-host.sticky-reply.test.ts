@@ -56,7 +56,12 @@ afterEach(async () => {
   for (const fixture of fixtures.splice(0)) await stopFixture(fixture);
 });
 
-function createGroupUnitHost(store: ReturnType<typeof createFixture>["mappingStore"]) {
+function createGroupUnitHost(
+  store: ReturnType<typeof createFixture>["mappingStore"],
+  hooks: Partial<
+    Pick<ConstructorParameters<typeof GroupRoomHost>[0], "steerTurn" | "changed">
+  > = {},
+) {
   const activeTurns = new Map<string, string>();
   const knownThreads = new Map<
     string,
@@ -87,10 +92,177 @@ function createGroupUnitHost(store: ReturnType<typeof createFixture>["mappingSto
     activeTurn: (threadId) => activeTurns.get(threadId),
     changed: () => {},
     diagnose: () => {},
+    ...hooks,
   });
 
   return { host, activeTurns, knownThreads, delivered };
 }
+
+async function workingGroup(onSteer: () => Promise<boolean | "unconfirmed">, maxAgentHops = 10) {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+  const changed: string[] = [];
+  const { host, activeTurns, delivered } = createGroupUnitHost(fixture.mappingStore, {
+    steerTurn: onSteer,
+    changed: (roomId) => changed.push(roomId),
+  });
+  const { room } = await host.create({
+    defaultCwd: "/synthetic",
+    maxAgentHops,
+    members: ["sender", "target"].map((handle) => ({
+      kind: "harness" as const,
+      harnessId: harnessIdSchema.parse("pi"),
+      handle,
+    })),
+  });
+  const [sender, target] = room.members;
+  const { roomId } = room;
+  const { threadId, memberId } = target!;
+  activeTurns.set(sender!.threadId, "sender-active");
+  const fromAgent = (content: string) =>
+    host.postFromCli({ roomId, content }, [], sender!.threadId);
+  const fromUser = (content: string) => host.post({ roomId, content, targetMemberIds: [memberId] });
+  await fromUser("start");
+  await vi.waitFor(async () => {
+    const snapshot = (await host.get({ roomId })).room;
+    expect(snapshot?.steerTargets).toHaveLength(1);
+    expect(snapshot?.members[1]?.lastDeliveredSeq).toBe(1);
+  });
+  const turnId = activeTurns.get(threadId)!;
+  const steer = (triggerSeq: number) =>
+    host.steerWake({ roomId, memberId, triggerSeq, expectedTurnId: turnId });
+  const finish = () => {
+    activeTurns.delete(threadId);
+    host.turnCompleted(threadId, turnId, () => GROUP_NO_REPLY_MARKER, { status: "completed" });
+  };
+  return {
+    host,
+    store: fixture.mappingStore,
+    roomId,
+    memberId,
+    delivered,
+    changed,
+    fromAgent,
+    fromUser,
+    steer,
+    finish,
+  };
+}
+
+it("invalidates live steer targets when a turn completes silently without pending wakes", async () => {
+  const { host, roomId, changed, finish } = await workingGroup(async () => true);
+  try {
+    changed.length = 0;
+    finish();
+    await vi.waitFor(() => expect(changed).toContain(roomId));
+    expect((await host.get({ roomId })).room?.steerTargets).toBeUndefined();
+  } finally {
+    host.close();
+  }
+});
+
+it("interrupting coalesced relays preserves the user trigger without granting it to a later agent message", async () => {
+  const { host, roomId, memberId, fromAgent, fromUser, steer } = await workingGroup(
+    async () => true,
+  );
+  try {
+    const user = await fromUser("earlier");
+    const agent = await fromAgent("@target handoff");
+    const disabled = await host.update({ roomId, allowAgentMentions: false });
+    expect(disabled.room.pendingWakes).toEqual([
+      { memberId, hop: 0, triggerSeq: user.message.seq },
+    ]);
+    expect((await steer(agent.message.seq)).steered).toBe(false);
+    expect((await steer(user.message.seq)).steered).toBe(true);
+  } finally {
+    host.close();
+  }
+});
+
+it("charges only a new delivery when a busy teammate declines a steer", async () => {
+  const { host, fromAgent, finish, delivered } = await workingGroup(async () => false, 2);
+  try {
+    await fromAgent("@target first");
+    await fromAgent("@!target second");
+    const followup = await fromAgent("@!target third");
+    expect(followup.room.relayPaused).toBe(false);
+    expect(followup.room.pendingWakes).toHaveLength(1);
+    finish();
+    await vi.waitFor(() => expect(delivered[1]?.context).toContain("third"));
+    expect(delivered[1]?.context).toContain("first");
+  } finally {
+    host.close();
+  }
+});
+
+it("preserves the original wake when an urgent mention has no extra relay slot", async () => {
+  const corrections: string[] = [];
+  const { host, fromAgent, finish, delivered } = await workingGroup(async () => {
+    corrections.push("steer");
+    return true;
+  }, 1);
+  try {
+    await fromAgent("@target first");
+    const urgent = await fromAgent("@!target second");
+    expect(urgent.room.relayPaused).toBe(false);
+    expect(urgent.room.pendingWakes?.[0]?.triggerSeq).toBe(urgent.message.seq);
+    expect(corrections).toEqual([]);
+    finish();
+    await vi.waitFor(() => expect(delivered[1]?.context).toContain("second"));
+    expect(delivered[1]?.context).toContain("first");
+  } finally {
+    host.close();
+  }
+});
+
+it.each(["post", "pending", "lost receipt"] as const)(
+  "does not replay a steer when storage fails after dispatch (%s)",
+  async (mode) => {
+    let submitted = false;
+    const { host, store, roomId, memberId, fromUser, steer, finish, delivered } =
+      await workingGroup(async () => {
+        submitted = true;
+        return mode === "lost receipt" ? "unconfirmed" : true;
+      });
+    const save = store.saveGroupRoom.bind(store);
+    const append = store.appendGroupMessage.bind(store);
+    let failWrite = true;
+    store.saveGroupRoom = async (room) => {
+      if (submitted && failWrite && mode !== "lost receipt") {
+        failWrite = false;
+        throw new Error("unavailable after insertion");
+      }
+      return save(room);
+    };
+    store.appendGroupMessage = async (message) => {
+      if (submitted && mode === "lost receipt" && message.senderType === "system")
+        throw new Error("notice write failed");
+      return append(message);
+    };
+    try {
+      await fromUser("earlier");
+      if (mode === "pending") {
+        const post = await fromUser("correction");
+        expect((await steer(post.message.seq)).steered).toBe(true);
+      } else {
+        const post = await fromUser("@!target correction");
+        expect(post.message.seq).toBe(3);
+        expect(post.steerResults).toEqual([
+          { memberId, status: mode === "lost receipt" ? "unconfirmed" : "inserted" },
+        ]);
+      }
+      expect(submitted).toBe(true);
+      expect((await store.getGroupRoom(roomId))?.members[1]?.steeredSeqs).toContain(3);
+      failWrite = false;
+      finish();
+      await vi.waitFor(() => expect(delivered[1]?.context).toContain("earlier"));
+      expect(delivered[1]?.context).not.toContain("correction");
+    } finally {
+      host.close();
+    }
+  },
+);
 
 it("auto-posts non-flight background turns to the most recent sticky room and honors silence, failures, multi-room switching, clearStickyReply, stop, and member invalidation", async () => {
   const fixture = createFixture();
@@ -1453,6 +1625,7 @@ it("syncs Desktop delegateCreates direct inputs and turn/interrupt across Shared
   };
 
   let createdThreadSeq = 0;
+  const steerInputs: JsonObject[] = [];
   let turnSeq = 0;
   const connections: Array<{ stdin: PassThrough; stdout: PassThrough; close(): void }> = [];
   let autoCompleteTurns: Record<string, string> | null = null;
@@ -1561,6 +1734,7 @@ it("syncs Desktop delegateCreates direct inputs and turn/interrupt across Shared
               });
             }
           } else if (req.method === "turn/steer") {
+            steerInputs.push(params);
             const threadId = String(params.threadId ?? "");
             orderLog.push(`official:turn/steer:${threadId}`);
             writeRequest(stdout, {
@@ -2032,6 +2206,40 @@ it("syncs Desktop delegateCreates direct inputs and turn/interrupt across Shared
     expect(bridgeDiagnosed.length).toBeGreaterThanOrEqual(1);
     bridgeFault = "none";
     expect(await readMessages(room.roomId)).toHaveLength(11);
+
+    // A group-origin steer crosses the same proxy without adopting the 1:1 reply policy.
+    const before = startedTurns.length;
+    await desktopRpc(GROUPS_POST_MESSAGE_METHOD, {
+      roomId: room.roomId,
+      content: formatGroupMemberMentionLink("Codex", codexMember.memberId) + " group work",
+    });
+    await vi.waitFor(() => expect(startedTurns).toHaveLength(before + 1));
+    const groupWork = startedTurns.at(-1)!;
+    const correction = await desktopRpc(GROUPS_POST_MESSAGE_METHOD, {
+      roomId: room.roomId,
+      content: "@!Codex update the target",
+    });
+    expect(correction.error).toBeUndefined();
+    const request = steerInputs.at(-1)!;
+    expect(request).toMatchObject({
+      threadId: officialThreadId,
+      expectedTurnId: groupWork.turnId,
+      input: [{ type: "text", text: expect.stringContaining("update the target") }],
+    });
+    emitTurnCompleted(groupWork.stdout, officialThreadId, {
+      id: groupWork.turnId,
+      status: "completed",
+      items: [
+        { type: "userMessage", content: [{ type: "text", text: "initial group prompt" }] },
+        { type: "userMessage", content: request.input! },
+        { type: "agentMessage", text: "corrected group answer" },
+      ],
+    });
+    expect(await waitGroupTurnNotification(groupWork.turnId)).toMatchObject({ silent: false });
+    expect((await readMessages(room.roomId)).at(-1)).toMatchObject({
+      content: "corrected group answer",
+      sourceTurnId: groupWork.turnId,
+    });
   } finally {
     unsubscribeOwnerTurns();
     await stopDesktopProxy();

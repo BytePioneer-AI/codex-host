@@ -120,10 +120,12 @@
   gap: 1px;
 }
 
-/* Match Codex Desktop's 30px native thread row geometry (13px, 10px radius, 80% dark text). */
+/* Match Codex Desktop's 30px native thread row geometry (13px, 10px radius, 80% dark text).
+   The height is fixed because hover swaps a 22px avatar cluster for a 24px menu button. */
 .sidebarRows :global([role="treeitem"]) {
+  height: 30px;
   min-height: 30px;
-  padding: 4px 8px;
+  padding: 0 8px;
   border-radius: 10px;
   font-size: 13px;
   font-weight: 430;

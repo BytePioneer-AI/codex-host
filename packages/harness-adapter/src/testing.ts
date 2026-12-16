@@ -230,7 +230,7 @@ export class FakeHarnessSession implements HarnessSession {
         rollbackLastTurn: supportsRollbackLastTurn,
       },
       subagents: { observe: false, readTranscript: false },
-      ...(supportsSteer ? { steer: true } : {}),
+      ...(supportsSteer ? { steer: true, confirmedSteer: "text" as const } : {}),
     };
     this.cwd = cwd;
     this.#catalog = catalog;

@@ -234,7 +234,9 @@ export class MiniMaxSubagents {
   }
 
   childCreatedAtMs(id: string): number | undefined {
-    return this.#children.get(id)?.observation?.createdAtMs;
+    return (
+      this.#children.get(id)?.observation?.createdAtMs ?? this.#observations.get(id)?.createdAtMs
+    );
   }
 
   close(): void {

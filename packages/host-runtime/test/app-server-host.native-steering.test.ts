@@ -24,6 +24,33 @@ function steeredUserMessage(message: JsonObject, turnId: string): JsonObject | n
 }
 
 describe("Native steering", () => {
+  it("refuses submission-only peer group steers without interrupting the active Turn", async () => {
+    const fixture = createFixture();
+    fixture.adapter.supportsSteer = true;
+    try {
+      const threadId = await startPiThread(fixture);
+      const turnId = await startPiTurn(fixture, threadId);
+      const session = fixture.adapter.sessions[0]!;
+      delete session.capabilities.confirmedSteer;
+      const submit = () =>
+        fixture.host.handleClientRequest("turn/steer", {
+          threadId,
+          expectedTurnId: turnId,
+          input: [{ type: "text", text: "correction" }],
+          codexhostSteerStrictTarget: true,
+          codexhostSteerDelivery: "activeTurn",
+          codexhostRequireConfirmedSteer: true,
+        });
+      await expect(submit()).resolves.toMatchObject({ result: { delivery: "rejected" } });
+      expect(session.steers).toHaveLength(0);
+      session.capabilities.confirmedSteer = "text";
+      await expect(submit()).resolves.toMatchObject({ result: { turnId, delivery: "activeTurn" } });
+      expect(session.steers.map((s) => s.turnId)).toEqual([turnId]);
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
   it("sends rewritten Delegation mentions to the Harness and shows the typed text", async () => {
     const fixture = createFixture();
     fixture.adapter.supportsSteer = true;

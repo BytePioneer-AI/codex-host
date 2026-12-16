@@ -25,8 +25,13 @@
 }
 
 .waves {
-  display: flex;
-  flex-direction: column;
+  max-height: max(48px, min(280px, 30dvh));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.headerRow + .waves {
+  border-top: 1px solid var(--dsw-alias-border-l1);
 }
 
 .wave {
@@ -185,8 +190,6 @@
   margin: 0;
   padding: 0;
   list-style: none;
-  max-height: 180px;
-  overflow-y: auto;
 }
 
 .listItem {
@@ -285,6 +288,10 @@
 }
 
 @media (max-width: 480px) {
+  .headerRow {
+    padding-block: 0;
+  }
+
   .progressTrack {
     display: none;
   }

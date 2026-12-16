@@ -1,6 +1,8 @@
+import type { HarnessPluginDescriptor } from "@codexhost/shared-contracts";
 import { consoleGet, consolePost } from "../api.js";
 import { button, h } from "../dom.js";
 import type { ConsoleMessages } from "../messages.js";
+import { createRendererAgentIcon } from "../../renderer-agent-icon.js";
 import { createRendererSettingsIcon } from "../../settings/icons.js";
 import type {
   RendererSettingsPageDefinition,
@@ -15,6 +17,7 @@ interface ConsoleHarness {
   launchCommand: boolean;
   links: { documentation?: string; installation?: string } | null;
   icon: string | null;
+  iconStyle?: HarnessPluginDescriptor["iconStyle"] | null;
   launchPath: string | null;
   launchPathError: string | null;
 }
@@ -47,17 +50,26 @@ export function createOfflineHarnessesPage(
         list.replaceChildren(
           ...harnesses.map((harness) => {
             const guide = harness.links?.installation ?? harness.links?.documentation;
+            const icon =
+              harness.icon || harness.iconStyle?.vector
+                ? h(
+                    document,
+                    "span",
+                    { className: "console-harness__icon", "aria-hidden": "true" },
+                    createRendererAgentIcon(harness.id, 28, document, {
+                      id: harness.id as HarnessPluginDescriptor["id"],
+                      name: harness.name,
+                      version: harness.version,
+                      ...(harness.icon ? { icon: harness.icon } : {}),
+                      ...(harness.iconStyle ? { iconStyle: harness.iconStyle } : {}),
+                    }),
+                  )
+                : h(document, "span", { className: "console-harness__icon is-placeholder" });
             const identity = h(
               document,
               "div",
               { className: "console-harness__identity" },
-              harness.icon
-                ? h(document, "img", {
-                    className: "console-harness__icon",
-                    src: harness.icon,
-                    alt: "",
-                  })
-                : h(document, "span", { className: "console-harness__icon is-placeholder" }),
+              icon,
               h(
                 document,
                 "div",

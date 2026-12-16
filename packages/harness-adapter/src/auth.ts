@@ -16,7 +16,7 @@ import path from "node:path";
 import {
   accountBalanceSnapshotSchema,
   accountCreditsSnapshotSchema,
-  harnessPluginIdSchema,
+  installedHarnessPluginIdSchema,
   type AccountBalanceSnapshot,
   type AccountCreditsSnapshot,
   type HarnessAuthParams,
@@ -286,7 +286,7 @@ function normalizeSlotIndex(raw: unknown): AuthSlotIndex {
 
 /** Creates a host-local, owner-only Account slot store serialized per Harness ID. */
 export function createAuthSlotStore(options: CreateAuthSlotStoreOptions): AuthSlotStore {
-  const harnessId = harnessPluginIdSchema.parse(options.harnessId);
+  const harnessId = installedHarnessPluginIdSchema.parse(options.harnessId);
   if (!options.authSlotsDir || !path.isAbsolute(options.authSlotsDir)) {
     throw new Error("authSlotsDir must be an absolute directory path");
   }

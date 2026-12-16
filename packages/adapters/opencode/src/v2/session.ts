@@ -65,6 +65,7 @@ interface ActiveTurn {
   compact: boolean;
   baseline: Set<string>;
   live: Map<string, HostItem>;
+  completedItems: Set<string>;
   assistants: Set<string>;
   outputTiming: Map<string, V2OutputTiming>;
   transient: Map<string, Extract<HostItem, { type: "agentMessage" | "reasoning" }>>;
@@ -85,6 +86,14 @@ export function v2Capabilities(catalog: HarnessModelCatalog): HarnessSessionCapa
     },
     history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: true },
   };
+}
+
+/** Running v2 compactions project as cancelled in snapshots; only succeeded/failed are terminal live. */
+function isTerminalCompaction(snapshot: HostItemSnapshot): boolean {
+  return (
+    snapshot.item.type === "contextCompaction" &&
+    (snapshot.outcome.status === "succeeded" || snapshot.outcome.status === "failed")
+  );
 }
 
 /** Stream events that carry a step's first output token, matching Pi's first-block timing. */
@@ -323,6 +332,7 @@ export class V2Session implements HarnessSession {
       admitted: false,
       baseline: new Set(),
       live: new Map(),
+      completedItems: new Set(),
       assistants: new Set(),
       outputTiming: new Map(),
       transient: new Map(),
@@ -561,10 +571,16 @@ export class V2Session implements HarnessSession {
     interrupted = false,
   ) {
     const item = snapshot.item;
+    if (active.completedItems.has(item.itemId)) return;
     const old = active.live.get(item.itemId);
     if (!old) {
       active.live.set(item.itemId, item);
       this.#emit({ type: "item.started", turnId: active.turnId, item });
+      if (isTerminalCompaction(snapshot)) this.#completeItem(active, snapshot);
+      return;
+    }
+    if (isTerminalCompaction(snapshot)) {
+      this.#completeItem(active, snapshot);
       return;
     }
     if ((item.type === "agentMessage" || item.type === "reasoning") && "text" in old) {
@@ -598,6 +614,13 @@ export class V2Session implements HarnessSession {
       });
     }
     active.live.set(item.itemId, item);
+  }
+
+  #completeItem(active: ActiveTurn, snapshot: HostItemSnapshot) {
+    if (active.completedItems.has(snapshot.item.itemId)) return;
+    active.completedItems.add(snapshot.item.itemId);
+    active.live.delete(snapshot.item.itemId);
+    this.#emit({ type: "item.completed", turnId: active.turnId, snapshot });
   }
 
   #finish(active: ActiveTurn, turn: HostTurnSnapshot) {

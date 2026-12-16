@@ -98,13 +98,24 @@ pub(crate) fn set_accelerators_suppressed(app: &AppHandle, suppressed: bool) -> 
     receiver.recv().map_err(|err| err.to_string())?
 }
 
-/// Run JavaScript in the live main window. A no-op when the window is still on
-/// an embedded onboarding/loading page (where the Web UI bridges don't exist).
+/// Run JavaScript in the main webview. A no-op when the target bridge is
+/// absent (for example on `about:blank` or embedded pages without Web UI
+/// menu command handlers).
 fn eval_main(app: &AppHandle, script: &str) {
-    if let Some(window) = app.get_webview_window(MAIN)
-        && window.eval(script).is_err()
+    if let Some(webview) = app.get_webview(MAIN)
+        && webview.eval(script).is_err()
     {
         eprintln!("CodexHost: could not run a menu action in the main window");
+    }
+}
+
+/// Resolve the JavaScript snippet executed in the main webview for a menu item.
+fn main_webview_script(id: &str) -> Option<&'static str> {
+    match id {
+        "zoom-in" => Some("void window.__codexhostZoom?.step(1)?.catch?.(() => {})"),
+        "zoom-out" => Some("void window.__codexhostZoom?.step(-1)?.catch?.(() => {})"),
+        "zoom-reset" => Some("void window.__codexhostZoom?.setPercent(100)?.catch?.(() => {})"),
+        _ => None,
     }
 }
 
@@ -244,31 +255,35 @@ pub(crate) fn install(app: &AppHandle, locale: &str) -> tauri::Result<()> {
         ],
     )?;
 
-    app.on_menu_event(|app, event| match event.id().as_ref() {
-        "settings" => menu_command(app, "settings.open"),
-        "new-chat" => menu_command(app, "session.new"),
-        "open-folder" => menu_command(app, "workspace.add"),
-        "close-window" => {
-            if let Some(window) = app
-                .webview_windows()
-                .into_values()
-                .find(|window| window.is_focused().unwrap_or(false))
-            {
-                let _ = window.close();
-            } else {
-                set_visible(app, false);
-            }
+    app.on_menu_event(|app, event| {
+        let id = event.id().as_ref();
+        if let Some(script) = main_webview_script(id) {
+            eval_main(app, script);
+            return;
         }
-        "zoom-in" => eval_main(app, "window.__codexhostZoom?.step(1)"),
-        "zoom-out" => eval_main(app, "window.__codexhostZoom?.step(-1)"),
-        "zoom-reset" => eval_main(app, "window.__codexhostZoom?.setPercent(100)"),
-        "reload" => {
-            if let Some(window) = app.get_webview_window(MAIN) {
-                let _ = window.reload();
+        match id {
+            "settings" => menu_command(app, "settings.open"),
+            "new-chat" => menu_command(app, "session.new"),
+            "open-folder" => menu_command(app, "workspace.add"),
+            "close-window" => {
+                if let Some(window) = app
+                    .windows()
+                    .into_values()
+                    .find(|window| window.is_focused().unwrap_or(false))
+                {
+                    let _ = window.close();
+                } else {
+                    set_visible(app, false);
+                }
             }
+            "reload" => {
+                if let Some(webview) = app.get_webview(MAIN) {
+                    let _ = webview.reload();
+                }
+            }
+            "quit" => quit(app),
+            _ => (),
         }
-        "quit" => quit(app),
-        _ => (),
     });
 
     app.set_menu(menu)?;
@@ -323,5 +338,40 @@ mod tests {
             assert_eq!(item.keyEquivalent().to_string(), key);
             assert_eq!(item.keyEquivalentModifierMask(), modifiers);
         }
+    }
+
+    #[test]
+    fn resolves_zoom_menu_scripts_without_returning_unhandled_promises() {
+        assert_eq!(
+            main_webview_script("zoom-in"),
+            Some("void window.__codexhostZoom?.step(1)?.catch?.(() => {})")
+        );
+        assert_eq!(
+            main_webview_script("zoom-out"),
+            Some("void window.__codexhostZoom?.step(-1)?.catch?.(() => {})")
+        );
+        assert_eq!(
+            main_webview_script("zoom-reset"),
+            Some("void window.__codexhostZoom?.setPercent(100)?.catch?.(() => {})")
+        );
+        assert_eq!(main_webview_script("reload"), None);
+    }
+
+    #[test]
+    fn avoids_single_webview_window_lookups_that_break_when_child_webviews_exist() {
+        let source = include_str!("menu.rs");
+        let prod_source = source
+            .split("#[cfg(all(test, target_os = \"macos\"))]")
+            .next()
+            .expect("production section of menu.rs");
+        assert!(
+            !prod_source.contains("get_webview_window(")
+                && !prod_source.contains("webview_windows("),
+            "menu actions must use get_webview(MAIN) / windows() so child sidebar webviews do not disable main-window actions"
+        );
+        assert!(
+            prod_source.contains("app.get_webview(MAIN)") && prod_source.contains(".windows()"),
+            "menu actions must target the main webview and windows directly"
+        );
     }
 }

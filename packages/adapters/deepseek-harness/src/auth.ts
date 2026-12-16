@@ -17,7 +17,12 @@ import {
   type HarnessAuthMethod,
 } from "@codexhost/shared-contracts";
 
-import { dshHome, parseInlineYamlMapping, readCredentialRef } from "./account-balance.js";
+import {
+  dshHome,
+  parseInlineYamlMapping,
+  readCredentialRef,
+  readDshDotEnvApiKey,
+} from "./account-balance.js";
 
 const DEEPSEEK_HARNESS_ID = harnessIdSchema.parse("deepseek-harness");
 export const DSH_API_KEY_METHOD_ID = "dsh-api-key";
@@ -385,16 +390,40 @@ export function createDeepSeekAuth(options: DeepSeekAuthOptions): HarnessAuthCap
     }
     const live = await captureLiveDeepSeekKey(options.environment).catch(() => null);
     const fromEnv = Boolean(options.environment[DEEPSEEK_API_KEY_REF]?.trim());
-    if (live || fromEnv) {
-      const externalAccount: HarnessAuthAccount = {
-        id: live ? "native" : "env",
-        label: live ? "DeepSeek API Key (DSH Credentials)" : "DeepSeek API Key (Environment)",
-        provider: "DeepSeek",
-        authKind: live ? "native-file" : "env",
-        active: true,
-        removable: false,
-        switchable: false,
-      };
+    const fromDotEnv =
+      !live && !fromEnv
+        ? Boolean(await readDshDotEnvApiKey(options.environment).catch(() => undefined))
+        : false;
+    if (live || fromEnv || fromDotEnv) {
+      const externalAccount: HarnessAuthAccount = live
+        ? {
+            id: "native",
+            label: "DeepSeek API Key (DSH Credentials)",
+            provider: "DeepSeek",
+            authKind: "native-file",
+            active: true,
+            removable: false,
+            switchable: false,
+          }
+        : fromEnv
+          ? {
+              id: "env",
+              label: "DeepSeek API Key (Environment)",
+              provider: "DeepSeek",
+              authKind: "env",
+              active: true,
+              removable: false,
+              switchable: false,
+            }
+          : {
+              id: "native-env",
+              label: "DeepSeek API Key (DSH .env)",
+              provider: "DeepSeek",
+              authKind: "env",
+              active: true,
+              removable: false,
+              switchable: false,
+            };
       return harnessAuthStatusSchema.parse({
         harnessId: DEEPSEEK_HARNESS_ID,
         mode: "single-slot",

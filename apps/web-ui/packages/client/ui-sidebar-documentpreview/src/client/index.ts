@@ -29,7 +29,7 @@ import {
 } from "./OpenOriginalFileMenuItem.tsx";
 import { TEXTPREVIEW_ID, textDefinition } from "./definition.ts";
 import { textFace } from "./face.ts";
-import { createReadPage } from "./rpc.ts";
+import { createReadPage, createWriteWorkspaceFile } from "./rpc.ts";
 import { createTextStore } from "./store.ts";
 import { en, zh } from "./locales.ts";
 import { DocumentPreviewRegistry } from "./document/registry.ts";
@@ -56,6 +56,11 @@ export type {
   ReadWorkspaceFilePage,
   SessionFile,
   WorkspaceFilesReadRemote,
+  WorkspaceFileWriteConflict,
+  WorkspaceFileWriteRequest,
+  WorkspaceFileWriteResult,
+  WorkspaceFileWriteSuccess,
+  WriteWorkspaceFile,
 } from "./rpc.ts";
 export type { TextPage, TextState, TextStore, TextTabState } from "./store.ts";
 export type {
@@ -147,11 +152,10 @@ export function apply(ctx: ClientContext): void {
   );
 
   const store = createTextStore();
-  const face = textFace(
-    createReadPage(ctx.remote),
-    (file, signal) => ctx.remote.workspaceFiles.readBytes(file.sessionId, file.path, {}, signal),
-    ctx.resources,
-  );
+  const readAllBytes = (file: import("./rpc.ts").SessionFile, signal: AbortSignal) =>
+    ctx.remote.workspaceFiles.readBytes(file.sessionId, file.path, {}, signal);
+  const writeFile = createWriteWorkspaceFile();
+  const face = textFace(createReadPage(ctx.remote), readAllBytes, ctx.resources);
   const source = { getSnapshot: previews.getSnapshot, subscribe: previews.subscribe };
   ctx.effect(
     () =>
@@ -179,6 +183,8 @@ export function apply(ctx: ClientContext): void {
             inject: (sessionId, actions): TextPreviewInjected => ({
               ...face(sessionId, actions),
               openExternal,
+              writeFile,
+              readAllBytes,
               hooks: { documentPreviews: source },
             }),
           },

@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { JsonObject } from "@codexhost/protocol-core";
 import {
+  hasPrivateGroupInput,
   hostThreadIdSchema,
   parseRoleModelRef,
   type ThreadRoleSnapshot,
@@ -13,11 +14,7 @@ import {
 import { DelegationControlError } from "./delegation-types.js";
 import { errorMessage } from "./desktop-rpc.js";
 import type { NewGroupThread } from "./group-room-members.js";
-import {
-  groupTurnFinal,
-  isSteeredGroupTurn,
-  type GroupTurnFinalResult,
-} from "./group-turn-text.js";
+import { groupTurnFinal, type GroupTurnFinalResult } from "./group-turn-text.js";
 import { officialCodexModelSelection } from "./official-codex-model-ref.js";
 import { isOfficialThreadMissing } from "./official-thread-read.js";
 import { roleInstructions, roleSnapshot } from "./role-threads.js";
@@ -94,12 +91,19 @@ export async function createOfficialGroupThread(
       // Naming materializes the rollout. An explicit setting then records the entire native
       // configuration, so subsequent user changes (including downgrades) always win.
       if (typeof created.model !== "string") throw new Error("Missing native group member Model");
-      result(await request("thread/settings/update", { threadId, model: created.model }));
+      result(
+        await request("thread/settings/update", {
+          threadId,
+          model: created.model,
+          ...(input.thinkingOptionId ? { effort: input.thinkingOptionId } : {}),
+        }),
+      );
       // The empty update reply only acknowledges submission. A serialized resume reads it back.
       const confirmed = result(await request("thread/resume", { threadId, excludeTurns: true }));
       if (
         !object(confirmed.thread) ||
         confirmed.thread.id !== threadId ||
+        (input.thinkingOptionId && confirmed.reasoningEffort !== input.thinkingOptionId) ||
         ![
           "model",
           "modelProvider",
@@ -111,7 +115,14 @@ export async function createOfficialGroupThread(
           "sandbox",
           "approvalPolicy",
           "approvalsReviewer",
-        ].every((key) => isDeepStrictEqual(created[key] ?? null, confirmed[key] ?? null))
+        ].every((key) =>
+          isDeepStrictEqual(
+            key === "reasoningEffort" && input.thinkingOptionId
+              ? input.thinkingOptionId
+              : (created[key] ?? null),
+            confirmed[key] ?? null,
+          ),
+        )
       )
         throw new Error("Codex did not confirm the new group member Thread settings");
     }
@@ -206,6 +217,7 @@ export async function readOfficialGroupFinalResult(
   threadId: string,
   turn: JsonObject,
   retryDelaysMs: readonly number[] = OFFICIAL_FINAL_READ_RETRY_DELAYS_MS,
+  groupSteers?: readonly string[],
 ): Promise<GroupTurnFinalResult> {
   if (turn.status !== "completed" || typeof turn.id !== "string") return {};
   let inlineFallback: string | undefined;
@@ -214,8 +226,8 @@ export async function readOfficialGroupFinalResult(
     Array.isArray(turn.items) &&
     turn.items.length
   ) {
-    if (isSteeredGroupTurn(turn.items)) return {};
-    const inline = groupTurnFinal(turn.items);
+    if (hasPrivateGroupInput(turn.items, groupSteers)) return {};
+    const inline = groupTurnFinal(turn.items, groupSteers);
     if (inline.text !== undefined) return inline;
     if (turn.itemsView === "full") return inline;
     inlineFallback = inline.commentaryFallback;
@@ -251,8 +263,8 @@ export async function readOfficialGroupFinalResult(
       if (!object(exact) || !Array.isArray(exact.items)) {
         return inlineFallback !== undefined ? { commentaryFallback: inlineFallback } : {};
       }
-      if (isSteeredGroupTurn(exact.items)) return {};
-      const readResult = groupTurnFinal(exact.items);
+      if (hasPrivateGroupInput(exact.items, groupSteers)) return {};
+      const readResult = groupTurnFinal(exact.items, groupSteers);
       if (readResult.text !== undefined) return readResult;
       const commentaryFallback = readResult.commentaryFallback ?? inlineFallback;
       return commentaryFallback !== undefined ? { commentaryFallback } : {};
@@ -267,8 +279,8 @@ export async function readOfficialGroupFinalResult(
     if (cursor && cursors.has(cursor)) throw new Error("Native Codex repeated a Turn Item cursor");
     if (cursor) cursors.add(cursor);
   } while (cursor);
-  if (isSteeredGroupTurn(items)) return {};
-  const listed = groupTurnFinal(items);
+  if (hasPrivateGroupInput(items, groupSteers)) return {};
+  const listed = groupTurnFinal(items, groupSteers);
   if (listed.text !== undefined) return listed;
   const commentaryFallback = listed.commentaryFallback ?? inlineFallback;
   return commentaryFallback !== undefined ? { commentaryFallback } : {};

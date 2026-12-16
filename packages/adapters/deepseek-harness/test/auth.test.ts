@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { harnessIdSchema } from "@codexhost/shared-contracts";
 
-import { readCredentialRef } from "../src/account-balance.js";
+import { readCredentialRef, readDeepSeekApiKey } from "../src/account-balance.js";
 import { DSH_API_KEY_METHOD_ID, updateDshCredentialsYaml } from "../src/auth.js";
 import { DeepSeekHarnessAdapter } from "../src/deepseek-harness-adapter.js";
 import { createHarnessAdapter } from "../src/plugin.js";
@@ -313,6 +313,83 @@ describe("DeepSeekHarnessAdapter auth & .credentials.yaml atomic switching", () 
       );
     } finally {
       await adapter.close();
+    }
+  });
+
+  it("recognizes DEEPSEEK_API_KEY in ~/.dsh/.env consistently with account-balance precedence and logout", async () => {
+    const root = await makeTempDir("cx-dsh-dotenv-");
+    const dshHome = path.join(root, ".dsh");
+    const slotsDir = path.join(root, "auth-slots");
+    const envPath = path.join(dshHome, ".env");
+    const credentialsPath = path.join(dshHome, ".credentials.yaml");
+    await mkdir(dshHome, { recursive: true });
+    await writeFile(envPath, "DEEPSEEK_API_KEY=sk-from-dotenv\n", "utf8");
+
+    const envOnlyAdapter = new DeepSeekHarnessAdapter({
+      authSlotsDir: slotsDir,
+      environment: { DSH_HOME: dshHome },
+    });
+    const processEnvAdapter = new DeepSeekHarnessAdapter({
+      authSlotsDir: slotsDir,
+      environment: { DSH_HOME: dshHome, DEEPSEEK_API_KEY: "sk-from-process-env" },
+    });
+
+    try {
+      // 1. Only ~/.dsh/.env configured -> authenticated with read-only native-env account, matching readDeepSeekApiKey.
+      expect(await readDeepSeekApiKey({ DSH_HOME: dshHome })).toBe("sk-from-dotenv");
+      const dotEnvStatus = await envOnlyAdapter.auth.handle({ harnessId, action: "status" });
+      expect(dotEnvStatus.authenticated).toBe(true);
+      expect(dotEnvStatus.activeAccountId).toBe("native-env");
+      expect(dotEnvStatus.accounts).toEqual([
+        {
+          id: "native-env",
+          label: "DeepSeek API Key (DSH .env)",
+          provider: "DeepSeek",
+          authKind: "env",
+          active: true,
+          removable: false,
+          switchable: false,
+        },
+      ]);
+
+      // 2. Process env takes precedence over ~/.dsh/.env.
+      expect(
+        await readDeepSeekApiKey({ DSH_HOME: dshHome, DEEPSEEK_API_KEY: "sk-from-process-env" }),
+      ).toBe("sk-from-process-env");
+      const processEnvStatus = await processEnvAdapter.auth.handle({ harnessId, action: "status" });
+      expect(processEnvStatus.activeAccountId).toBe("env");
+      expect(processEnvStatus.accounts[0]).toMatchObject({
+        id: "env",
+        authKind: "env",
+        active: true,
+        removable: false,
+        switchable: false,
+      });
+
+      // 3. Managed slot login writes .credentials.yaml and supersedes ~/.dsh/.env; logout removes slot & .credentials.yaml
+      //    while leaving ~/.dsh/.env intact so both auth status and readDeepSeekApiKey fall back to .env consistently.
+      const loggedIn = await envOnlyAdapter.auth.handle({
+        harnessId,
+        action: "loginStart",
+        methodId: DSH_API_KEY_METHOD_ID,
+        options: { label: "Managed Slot" },
+        secrets: { apiKey: "sk-managed-slot" },
+      });
+      expect(loggedIn.authenticated).toBe(true);
+      expect(loggedIn.activeAccountId).not.toBe("native-env");
+      expect(loggedIn.accounts.some((account) => account.id === "native-env")).toBe(false);
+      expect(await readDeepSeekApiKey({ DSH_HOME: dshHome })).toBe("sk-managed-slot");
+
+      const afterLogout = await envOnlyAdapter.auth.handle({ harnessId, action: "logout" });
+      expect(
+        readCredentialRef(await readFile(credentialsPath, "utf8"), "DEEPSEEK_API_KEY"),
+      ).toBeUndefined();
+      expect(afterLogout.authenticated).toBe(true);
+      expect(afterLogout.activeAccountId).toBe("native-env");
+      expect(await readDeepSeekApiKey({ DSH_HOME: dshHome })).toBe("sk-from-dotenv");
+    } finally {
+      await envOnlyAdapter.close();
+      await processEnvAdapter.close();
     }
   });
 });

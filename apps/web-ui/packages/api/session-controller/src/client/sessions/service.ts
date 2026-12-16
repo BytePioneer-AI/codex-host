@@ -1002,7 +1002,7 @@ export class ClientSessions implements ISessions {
     for (const parentId in projectionsBySession) {
       const projection = projectionsBySession[parentId as SessionId];
       const subagentCatalog = projection?.values.subagentCatalog;
-      if (subagentCatalog === undefined || subagentCatalog.length === 0) continue;
+      if (!Array.isArray(subagentCatalog) || subagentCatalog.length === 0) continue;
       for (const child of subagentCatalog) {
         const childId = child.id;
         const summary = byId[childId];

@@ -5,10 +5,11 @@
 ## 契约与持久化
 
 - **共享契约**（`packages/shared-contracts/src/thread-handoff.ts`）：
-  - Host RPC：`codexhost/thread/handoff`（`THREAD_HANDOFF_METHOD`），参数为 `sourceThreadId`、可选 `lastTurnId`、`targetHarnessId`、可选 `targetModel`（原始模型 ID 或 `harnessModelRefKey`）、可选 `targetThinkingOptionId`、可选 `rebindWatches`（默认关闭）、可选 `rebindGroupMembers`（默认 `true`）与可选 `expectedGroupMember`（`{ roomId, memberId }`，用于群内发起交接时前置校验目标座位尚未切换至其他 Thread）。
+  - Host RPC：`codexhost/thread/handoff`（`THREAD_HANDOFF_METHOD`），参数为 `sourceThreadId`、可选 `lastTurnId`、`targetHarnessId`、可选 `targetModel`（原始模型 ID 或 `harnessModelRefKey`）、可选 `targetThinkingOptionId`、可选 `targetRoleSlug`、可选 `rebindWatches`（默认关闭）、可选 `rebindGroupMembers`（默认 `true`）与可选 `expectedGroupMember`（`{ roomId, memberId }`，用于群内发起交接时前置校验目标座位尚未切换至其他 Thread）。
   - 返回必填的 `{ threadId, handoff }` 及按请求提供的重绑清单，其中 `handoff`（`ThreadHandoffMetadata`）记录来源与目标 Harness/Model、总轮数、交接点轮次号、携带轮次列表、省略轮次数、`<handoff_context>` 预览文本与创建时间；当源 Thread 属于群聊的非移出成员且未关闭 `rebindGroupMembers` 时，Host 先在构建交接包前拒绝仍有进行中 Turn 或座位已变更的请求，创建目标 Thread 后再自动将对应群成员座位重绑至目标 Thread（保留身份、角色、`showInSidebar` 与未读游标，迁移旧 Thread 上待处理唤醒至目标 Thread，并在 `reboundGroups` / `groupRebindFailures` 中显式返回成功与失败房间）。为兼容 `v0.35.1` 等以 `.strict()` 解析 `{ threadId, handoff }` 的旧版客户端，当请求同时省略 `rebindGroupMembers`、`expectedGroupMember` 与 `rebindWatches` 时，Host 仍默认执行群席位重绑并广播 `GROUPS_CHANGED_EVENT`，但响应仅返回 `{ threadId, handoff }`；新版 Web 前端始终显式传递 `rebindGroupMembers` 以获取完整重绑结果。
   - `codexhost/thread/inspect` 与 `ClientThreadSnapshot` 均携带可选 `handoff` 字段；Web 端投影键为 `codexhostHandoff`（`WEB_HANDOFF_PROJECTION`）。
   - Web 的 `session/handoff/history` 通过 `codexhost/thread/handoff/history` 读取上一段原生会话。Host 根据目标 Thread 的已保存交接记录确定来源和轮次边界，每次最多读取 5 轮用户消息及最终回复。请求接受目标 Thread 和分页位置。历史随源 Thread 当前可读记录读取，工具过程和附件可在源 Thread 中查看。
+  - **交接给角色**：传入 `targetRoleSlug` 时，Host 读取该 Role，目标 Thread 使用其 Harness、模型（`id~fast` / `id~ultrafast` 解析为 `serviceTier`）、思考档位、提示词与身份快照（名称、头像、强调色），替代源 Thread 的角色；显式传入的 `targetModel` / `targetThinkingOptionId` 仍优先。`targetHarnessId` 必须等于 Role 当前的 Harness，否则以 `-32602` 拒绝（Role 已改绑 Harness，需重新选择）；Role 不存在同样返回 `-32602`；Role 的 Harness 插件未加载或已停用时返回 `-32070`，均不创建目标 Thread。群聊席位保留各自的角色身份，因此角色交接不重绑群成员座位：显式 `rebindGroupMembers: true` 或携带 `expectedGroupMember` 时以 `-32602` 拒绝。
 - **元数据持久化**（`packages/mapping-store/src/thread-handoffs.ts`）：
   - 以目标 `targetThreadId` 为键写入 `<store>/handoffs/handoffs.json`，官方 Codex 与外部 Harness 目标统一保存。
   - 删除目标 Thread 时自动清理对应交接记录；读取该元数据不唤醒冷态会话。
@@ -52,7 +53,7 @@ Web 的 Harness 选择器接受 `completed` 和 `unknown` 两种 `turn/end` 作�
 
 - **Web 网关与前端**（`packages/web-server/src/ch-thread-handoff.ts`、`apps/web-ui`）：
   - `session/handoff` 解析消息边界 `atSeq`（缺省时取最新已完成轮次）并透传 `rebindGroupMembers` 与可选 `expectedGroupMember`，调用 `codexhost/thread/handoff`，刷新会话后通过 `codexhostHandoff` 投影持续展示；若源会话为群成员（或群列表状态尚未确认），交接弹窗默认展示「同步切换群成员会话」开关，本地群聊页成员操作菜单亦提供「交接至其他 Agent」直接入口；席位重绑成功后无需移出重加即可继续在群聊中正常对话，若目标会话已创建但席位重绑部分或全部失败，前端保留目标会话并提示用户打开新会话或进入单独重试重绑恢复流程。
-  - 已绑定本地会话的 Composer Harness 选择器（`HarnessSelect`）列出可接手的 Harness，打开弹窗后自动预选其默认模型。消息尾操作栏也可从已完成轮次交接。交接确认后，Web 在原标签页位置接续，按时间显示交接前的消息、交接分割线和接手后的消息。交接前后的两个 Thread 仍保持为独立会话：会话侧栏分别独立展示源 Thread 与目标 Thread，点击或页面恢复各自打开对应会话本身。多次交接沿各段的交接点向前分页。输入框和交互直接使用当前 Harness 的原生 Thread。分割线提供交接上下文预览和源 Thread 的入口。
+  - 已绑定本地会话的 Composer Harness 选择器（`HarnessSelect`）列出可接手的 Harness，打开弹窗后自动预选其默认模型。消息尾操作栏也可从已完成轮次交接。交接确认后，Web 在原标签页位置接续，按时间显示交接前的消息、交接分割线和接手后的消息。交接前后的两个 Thread 仍保持为独立会话：会话侧栏分别独立展示源 Thread 与目标 Thread，点击或页面恢复各自打开对应会话本身。多次交接沿各段的交接点向前分页。输入框和交互直接使用当前 Harness 的原生 Thread。分割线提供交接上下文预览和源 Thread 的入口。交接弹窗在存在已配置 Role 时顶部显示「Agent / 角色」分段切换：角色页列出 Role 头像、名称与 Harness，Harness 未安装、已停用或探测失败的 Role 置灰并提示原因；选中后仅提交 `targetRoleSlug` 与其 Harness，模型与思考档位由 Host 按 Role 补齐，若源会话属于群聊则提示席位保留在当前会话。
 - **Codex Desktop 扩展**（`packages/renderer-extension/src/renderer-agent-picker.ts`、`renderer-handoff-control.ts`、`renderer-handoff-view.ts`）：
   - 与 Web 端保持一致：已绑定会话的 Composer Agent 选择器不再锁死，展开后顶部显示当前 Agent（`✓`），下方列出可交接目标（含折叠的「更多 Agent」与未安装引导），点击目标后按当前 Host 路由（`clientForHost`）打开目标选择弹窗并自动预选该 Harness（模型选项保留 `harnessModelRefKey`），确认后通过 `openRendererThread` 切入新会话。
   - 打开带 `handoff` 元数据的会话时，在首轮消息前（空会话回退至 Composer 上方）渲染居中可折叠的交接分割条，支持跳回源会话与只读预览，切换会话或卸载时完整清理。

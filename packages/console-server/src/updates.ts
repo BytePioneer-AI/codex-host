@@ -19,8 +19,7 @@ import {
   discoverRecentCompletedUpdateStatus,
   createNpmReleaseAvailability,
   fetchLatestCnbRelease,
-  fetchLatestGitHubRelease,
-  fetchLatestGitHubReleaseWithGitHubCli,
+  fetchLatestGitHubManifestRelease,
   fetchLatestNpmRelease,
   fetchLatestRelease,
   readStagedUpdate,
@@ -128,14 +127,7 @@ export function createConsoleUpdates(options: CreateConsoleUpdatesOptions): Cons
       timeoutMs: 15_000,
       ...(signal ? { signal } : {}),
       ...(currentVersion ? { currentVersion } : {}),
-      fetchGitHub: async (githubSignal) => {
-        const authenticated = await fetchLatestGitHubReleaseWithGitHubCli({
-          environment,
-          platform,
-          signal: githubSignal,
-        });
-        return authenticated ?? fetchLatestGitHubRelease({ signal: githubSignal });
-      },
+      fetchGitHub: (githubSignal) => fetchLatestGitHubManifestRelease({ signal: githubSignal }),
       fetchCnb: (cnbSignal) => fetchLatestCnbRelease({ signal: cnbSignal }),
     });
   };

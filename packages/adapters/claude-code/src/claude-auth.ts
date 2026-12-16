@@ -413,6 +413,45 @@ function toAuthAccount(
   };
 }
 
+function buildBaseEnvAccount(environment: NodeJS.ProcessEnv): HarnessAuthAccount | undefined {
+  const hasOAuthToken = Boolean(trimmedString(environment.CLAUDE_CODE_OAUTH_TOKEN));
+  const hasAuthToken = Boolean(trimmedString(environment.ANTHROPIC_AUTH_TOKEN));
+  const hasApiKey = Boolean(trimmedString(environment.ANTHROPIC_API_KEY));
+  if (!hasOAuthToken && !hasAuthToken && !hasApiKey) {
+    return undefined;
+  }
+  let hostLabel: string | undefined;
+  const rawBaseUrl = trimmedString(environment.ANTHROPIC_BASE_URL);
+  if (rawBaseUrl) {
+    try {
+      const parsed = new URL(rawBaseUrl);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        hostLabel = parsed.hostname;
+      }
+    } catch {
+      // Ignore malformed ANTHROPIC_BASE_URL during status inspection.
+    }
+  }
+  const label = hasOAuthToken
+    ? "Claude OAuth Token (Environment)"
+    : hasAuthToken
+      ? hostLabel
+        ? `Gateway (${hostLabel}) (Environment)`
+        : "Anthropic Auth Token (Environment)"
+      : hostLabel
+        ? `Anthropic API Key (${hostLabel}, Environment)`
+        : "Anthropic API Key (Environment)";
+  return {
+    id: "env",
+    label,
+    provider: hostLabel ?? "anthropic",
+    authKind: "env",
+    active: true,
+    removable: false,
+    switchable: false,
+  };
+}
+
 function oauthConflictWarningMessage(): string {
   return (
     "CLAUDE_CODE_OAUTH_TOKEN is set in the host environment and overrides native Claude CLI Keychain OAuth; " +
@@ -695,17 +734,12 @@ export class ClaudeAuthController implements HarnessAuthCapability {
       ? index.slots.find((slot) => slot.id === index.activeSlotId)
       : undefined;
 
-    const hasBaseEnvSecret = Boolean(
-      trimmedString(this.#baseEnvironment.ANTHROPIC_API_KEY) ||
-      trimmedString(this.#baseEnvironment.ANTHROPIC_AUTH_TOKEN) ||
-      trimmedString(this.#baseEnvironment.CLAUDE_CODE_OAUTH_TOKEN),
-    );
+    const envAccount = buildBaseEnvAccount(this.#baseEnvironment);
     const activeIsOAuth = activeSlot?.authKind === "oauth";
-    const authenticated = Boolean(
-      (activeSlot && (!activeIsOAuth || live?.claudeAiOauth)) ||
-      live?.claudeAiOauth ||
-      hasBaseEnvSecret,
-    );
+    const hasEffectiveActiveSlot = Boolean(activeSlot && (!activeIsOAuth || live?.claudeAiOauth));
+    const usingBaseEnv =
+      !hasEffectiveActiveSlot && !live?.claudeAiOauth && envAccount !== undefined;
+    const authenticated = Boolean(hasEffectiveActiveSlot || live?.claudeAiOauth || envAccount);
 
     let effectiveError = extraError ?? readError;
     if (
@@ -716,12 +750,20 @@ export class ClaudeAuthController implements HarnessAuthCapability {
       effectiveError = oauthConflictWarningMessage();
     }
 
-    const accounts = index.slots.map((slot) => toAuthAccount(slot, index.activeSlotId));
+    const activeAccountId = usingBaseEnv
+      ? envAccount.id
+      : hasEffectiveActiveSlot
+        ? activeSlot!.id
+        : index.activeSlotId;
+    const slotAccounts = index.slots.map((slot) =>
+      toAuthAccount(slot, usingBaseEnv ? undefined : index.activeSlotId),
+    );
+    const accounts = usingBaseEnv ? [envAccount, ...slotAccounts] : slotAccounts;
     return {
       harnessId: claudeCodeHarnessId,
       mode: "single-slot",
       authenticated,
-      ...(index.activeSlotId ? { activeAccountId: index.activeSlotId } : {}),
+      ...(activeAccountId ? { activeAccountId } : {}),
       accounts,
       methods: [...CLAUDE_AUTH_METHODS],
       ...(this.#activeLogin

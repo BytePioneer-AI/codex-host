@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   harnessAuthParamsSchema,
   harnessConfigurationStateSchema,
+  harnessInspectParamsSchema,
   harnessSessionImportCandidateSchema,
   harnessSessionImportIdSchema,
   harnessModelRefSchema,
@@ -90,6 +91,7 @@ export const brokerInspectInputSchema = z
     cwd: cwdSchema.optional(),
     refresh: z.boolean().optional(),
     purpose: z.literal("availability").optional(),
+    credentialAccess: harnessInspectParamsSchema.shape.credentialAccess,
   })
   .strict();
 
@@ -150,6 +152,7 @@ const turnSteerSchema = z
     type: z.literal("turn.steer"),
     turnId: hostTurnIdSchema,
     input: z.array(textInputSchema),
+    imagePaths: z.array(z.string().min(1)).optional(),
   })
   .strict();
 const turnCancelSchema = z

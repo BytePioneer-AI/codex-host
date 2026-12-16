@@ -146,6 +146,36 @@ describe("Cursor native configuration", () => {
       await adapter.close();
     }
   });
+  it.each([
+    {
+      label: "ready inspection when probe close fails",
+      openResult: async () => info,
+      expected: { status: "ready" },
+    },
+    {
+      label: "unavailable inspection when both open and close fail",
+      openResult: async () => {
+        throw new Error("Authentication required");
+      },
+      expected: { status: "unavailable", error: { code: "authenticationRequired" } },
+    },
+  ])("preserves $label without emitting unhandledRejection", async ({ openResult, expected }) => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    vi.spyOn(CursorTransport.prototype, "open").mockImplementation(openResult);
+    vi.spyOn(CursorTransport.prototype, "close").mockRejectedValue(
+      new Error("taskkill failed (code=128, killed=false)"),
+    );
+    const adapter = new CursorAdapter();
+    try {
+      await expect(adapter.inspect({ refresh: true })).resolves.toMatchObject(expected);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+      await adapter.close();
+    }
+  });
   it.each([false, true])(
     "does not mutate a previously returned snapshot after mode changes (history=%s)",
     async (history) => {

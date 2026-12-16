@@ -52,8 +52,7 @@ export const TextShimmer = memo(function TextShimmer({
         <span className={clsx(css.content, contentClassName)}>{content}</span>
       </DecorativeCopy.Provider>
       {active && (
-        // React 18 forwards inert as an empty string; a boolean is dropped.
-        <span className={css.decoration} aria-hidden="true" {...{ inert: "" }}>
+        <span className={css.decoration} aria-hidden="true" inert>
           <span className={css.sweep}>
             <DecorativeCopy.Provider value>
               <span className={clsx(css.content, css.highlight, contentClassName)}>{content}</span>

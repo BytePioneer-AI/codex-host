@@ -464,7 +464,7 @@ const CHANGED_METHODS = new Set([
   "turn/interrupt",
 ]);
 const EMPTY_ROLLOUT_ERROR =
-  /^failed to read thread: thread-store internal error: failed to read session metadata ([\s\S]+): rollout at \1 is empty$/u;
+  /^failed to (?:read thread|load thread history for thread ([^\s:]+)): thread-store internal error: failed to read session metadata ([\s\S]+): rollout at \2 is empty$/u;
 const LIST_TURNS_UNSUPPORTED_ERROR = "list_turns is not supported yet";
 const HISTORY_MATERIALIZATION_UNSUPPORTED_ERRORS = new Set([
   LIST_TURNS_UNSUPPORTED_ERROR,
@@ -1086,10 +1086,11 @@ export class NativeClientChannel {
       if (!("error" in current)) return false;
       if (
         (method === "thread/read" || method === "thread/turns/list") &&
-        current.error.code === -32603 &&
-        EMPTY_ROLLOUT_ERROR.test(current.error.message)
-      )
-        return true;
+        current.error.code === -32603
+      ) {
+        const match = EMPTY_ROLLOUT_ERROR.exec(current.error.message);
+        return match !== null && (match[1] === undefined || match[1] === threadId);
+      }
       return (
         initialTurnsPage &&
         threadId !== undefined &&

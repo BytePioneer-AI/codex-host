@@ -613,7 +613,12 @@ main() {
     "${target_app}/Contents/MacOS/codexhost" macos-signing setup --app "$target_app" >/dev/null 2>&1 || true
   fi
 
-  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$target_app" >/dev/null 2>&1 || true
+  local lsregister="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+  local shell_app="$target_app/Contents/Helpers/CodexHost.app"
+  "$lsregister" -f "$target_app" >/dev/null 2>&1 || true
+  if [[ -d "$shell_app" ]]; then
+    "$lsregister" -f "$shell_app" >/dev/null 2>&1 || true
+  fi
 
   echo ""
   echo "CodexHost ${tag} installed to ${target_app}"

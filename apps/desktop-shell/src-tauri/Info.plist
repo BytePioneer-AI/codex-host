@@ -49,6 +49,17 @@
   </array>
   <key>CFBundleIdentifier</key>
   <string>com.codexhost.shell</string>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>com.codexhost.shell.link</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>codexhost</string>
+      </array>
+    </dict>
+  </array>
   <key>NSMicrophoneUsageDescription</key>
   <string>CodexHost uses the microphone for voice input.</string>
 </dict>

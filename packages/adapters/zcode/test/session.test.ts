@@ -120,20 +120,26 @@ describe("ZCode Session lifecycle", () => {
         },
       });
     try {
-      emit("turn.started", { messageId: "notification", input: "Subagent completed" });
-      emit("model.streaming", { kind: "reasoning_start" });
-      emit("model.streaming", { kind: "reasoning_delta", delta: "Reviewing the result" });
-      emit("turn.completed", { resultType: "success" });
+      emit("turn.started", {
+        messageId: "notification",
+        input: "Subagent completed",
+        inputVisibility: "model-only",
+      });
       state.emit({
         type: "state.updated",
         notification: { sessionId: SESSION_ID, reason: "prompt_completed" },
       });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(events.some(({ type }) => type === "session.faulted")).toBe(false);
+      emit("model.streaming", { kind: "reasoning_start" });
+      emit("model.streaming", { kind: "reasoning_delta", delta: "Reviewing the result" });
+      emit("turn.completed", { resultType: "success" });
       await vi.waitFor(() =>
         expect(events.some(({ type }) => type === "turn.completed")).toBe(true),
       );
       const start = events.find((event) => event.type === "turn.autonomous.started");
       if (start?.type !== "turn.autonomous.started") throw new Error("Missing autonomous Turn");
-      expect(start.input).toEqual([{ type: "text", text: "Subagent completed" }]);
+      expect(start.input).toEqual([]);
       const projector = new CodexTurnProjector({
         threadId: "thread",
         turnId: start.turnId,

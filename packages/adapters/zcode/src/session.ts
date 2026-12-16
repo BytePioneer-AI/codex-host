@@ -70,6 +70,7 @@ interface NativeMessage {
 interface ActiveTurn {
   id: HostTurnId;
   accepted: boolean;
+  autonomous?: boolean;
   nativeId?: string | undefined;
   messageId?: string | undefined;
   pending: NativeMessage[];
@@ -503,7 +504,8 @@ export class ZcodeSession implements HarnessSession {
           "goal_continuation_completed",
           "goal_continuation_failed",
         ].includes(text(p.reason)) &&
-        this.#active
+        this.#active &&
+        !(this.#active.autonomous && text(p.reason).startsWith("prompt_"))
       )
         this.#settle(this.#active, text(p.reason));
       return;
@@ -523,6 +525,7 @@ export class ZcodeSession implements HarnessSession {
         this.#active = {
           id,
           accepted: true,
+          autonomous: true,
           pending: [],
           finishing: false,
           projection: new TurnProjection(id, this.transport.options.cwd, (event) =>
@@ -532,9 +535,10 @@ export class ZcodeSession implements HarnessSession {
         this.#emit({
           type: "turn.autonomous.started",
           turnId: id,
-          input: text(event.payload?.input)
-            ? [{ type: "text", text: text(event.payload?.input) }]
-            : [],
+          input:
+            event.payload?.inputVisibility !== "model-only" && text(event.payload?.input)
+              ? [{ type: "text", text: text(event.payload?.input) }]
+              : [],
         });
         this.#emit({ type: "turn.started", turnId: id });
       }
@@ -570,6 +574,10 @@ export class ZcodeSession implements HarnessSession {
     }
     if (event.type === "turn.completed" || event.type === "turn.failed") {
       active.terminal = event;
+      if (active.autonomous && !this.#goalActive) {
+        this.#settle(active, "autonomous_completed");
+        return;
+      }
       if (!this.#goalActive)
         active.timer = setTimeout(
           () =>

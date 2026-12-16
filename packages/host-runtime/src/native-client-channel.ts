@@ -515,6 +515,23 @@ export class NativeClientChannel {
     this.#asyncQuestions = host.asyncQuestions ?? new NativeAsyncQuestions();
   }
 
+  hasPendingWork(threadId: string): boolean {
+    for (const [childId, relation] of this.#relatedChildren) {
+      if (
+        relation.parentId === threadId &&
+        relation.kind === "subagent" &&
+        this.#knownRuntimeStatus.get(childId) !== "idle"
+      )
+        return true;
+    }
+    return (
+      this.#items.hasRunning(threadId) ||
+      this.#sending.has(threadId) ||
+      this.#goalWrites.has(threadId) ||
+      this.#reverts.has(threadId)
+    );
+  }
+
   noteThread(threadId: string): void {
     this.#knownThreads.add(threadId);
   }

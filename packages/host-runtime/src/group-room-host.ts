@@ -80,6 +80,12 @@ import {
 } from "./delegation-worktree.js";
 import { packGroupContextWithImages, type GroupMemberActivity } from "./group-context-packer.js";
 import {
+  GroupIdleCompaction,
+  matchesIdleSeat,
+  type NativeIdleCompaction,
+} from "./group-idle-compaction.js";
+import { projectGroupMemory } from "./group-temporary-memory.js";
+import {
   backfillFormerSeatThreads,
   FORMER_SEAT_HISTORY_VERSION,
 } from "./group-former-seat-backfill.js";
@@ -169,6 +175,7 @@ interface GroupRoomHostOptions extends GroupMemberThreads {
   transientRetryDelaysMs?: readonly number[];
   memberConfig?: GroupMemberConfigAccess | undefined;
   memberUsage?: GroupMemberUsageAccess | undefined;
+  idleCompaction?: NativeIdleCompaction;
   /** Releases a local member's never-started draft Thread (no Native Session identity, no
    * Turns) when it leaves the roster; resolves false when the Thread must be kept. */
   discardUnstartedThread?(threadId: HostThreadId): Promise<boolean>;
@@ -195,6 +202,9 @@ interface EarlyTurnCompletion {
 }
 interface Flight {
   wake: Wake;
+  idleSettings?: GroupRoom["idleCompaction"];
+  throughSeq: number;
+  compacted?: boolean;
   bindingGeneration: number;
   stopGeneration: number;
   previousDeliveredSeq: number;
@@ -349,6 +359,9 @@ function replaceSeatThread(
   }
   member.lastRosterVersion = 0;
   member.lastMemoryVersion = 0;
+  delete member.nextMemoryExpiryMs;
+  delete member.lastIdleCompaction;
+  delete member.dedicatedGroupThread;
 }
 
 function formatMemberFailureNotice(displayName: string, rawReason: string | undefined): string {
@@ -404,6 +417,7 @@ function normalizeComparableGroupText(
 }
 
 export class GroupRoomHost {
+  readonly #idle: GroupIdleCompaction;
   readonly #locks: Map<string, Promise<unknown>>;
   readonly #backfillAbort = new AbortController();
   readonly #pending = new Map<string, Map<string, Wake>>();
@@ -451,6 +465,48 @@ export class GroupRoomHost {
 
   constructor(private readonly options: GroupRoomHostOptions) {
     this.#locks = options.roomLocks ?? new Map();
+    this.#idle = new GroupIdleCompaction({
+      native: options.idleCompaction,
+      eligible: ({ threadId, roomId, memberId, generation }) =>
+        !this.#closed &&
+        !this.#stoppingRooms.has(roomId) &&
+        !this.#pausingRelayRooms.has(roomId) &&
+        this.#memberBindingGeneration(roomId, memberId) === generation &&
+        this.#memberRoomsByThread.get(threadId)?.size === 1 &&
+        this.#memberRoomsByThread.get(threadId)?.has(roomId) === true &&
+        !this.#directInputDetachedThreads.has(threadId) &&
+        !this.#pending.has(threadId) &&
+        !this.#isThreadDeferred(threadId),
+      exclusive: async (seat) => {
+        const rooms = (await options.store.listGroupRooms()).filter((room) =>
+          room.members.some(
+            (member) =>
+              member.hostId === undefined &&
+              (member.threadId === seat.threadId ||
+                member.formerThreadIds?.some((id) => id === seat.threadId)),
+          ),
+        );
+        return rooms.length === 1 && matchesIdleSeat(rooms[0]!, seat);
+      },
+      confirmed: (seat) =>
+        this.#lock(seat.roomId, async () => {
+          const room = await options.store.getGroupRoom(seat.roomId);
+          if (
+            !room ||
+            this.#closed ||
+            !matchesIdleSeat(room, seat) ||
+            this.#directInputDetachedThreads.has(seat.threadId) ||
+            this.#memberBindingGeneration(seat.roomId, seat.memberId) !== seat.generation ||
+            this.#memberRoomsByThread.get(seat.threadId)?.size !== 1
+          )
+            return;
+          const member = room.members.find((entry) => entry.memberId === seat.memberId)!;
+          member.lastIdleCompaction = { id: randomUUID(), throughSeq: seat.throughSeq };
+          await this.#save(room);
+        }),
+      release: (threadId) => this.threadIdle(threadId),
+      diagnose: options.diagnose,
+    });
   }
 
   backfillFormerSeatThreads(): Promise<void> {
@@ -465,6 +521,7 @@ export class GroupRoomHost {
 
   close(): void {
     this.#closed = true;
+    this.#idle.close();
     this.#backfillAbort.abort();
     this.#clearAllRetries();
     this.#pending.clear();
@@ -596,6 +653,12 @@ export class GroupRoomHost {
         return;
       }
     }
+    if (this.options.idleCompaction && !threadId.includes("\0")) {
+      this.#idle.invalidate(threadId);
+      void this.#ensureCompactionIndex()
+        .then(() => this.#markThreadShared(threadId))
+        .catch(this.options.diagnose);
+    }
     this.#detachStickyState(threadId);
     if (options?.steerActiveTurn && flight) {
       if (flight.turnId !== undefined) {
@@ -613,6 +676,7 @@ export class GroupRoomHost {
   /** Clean up in-memory sticky tracking when an underlying Thread is deleted. */
   forgetThread(threadId: string): void {
     if (this.#closed) return;
+    this.#idle.invalidate(threadId);
     this.#stickyReplies.delete(threadId);
     this.#lastGroupWakeAtMs.delete(threadId);
     this.#clearCliPostedWithoutTurnForThread(threadId);
@@ -675,8 +739,25 @@ export class GroupRoomHost {
     }
   }
 
+  async #markThreadShared(threadId: string): Promise<void> {
+    for (const roomId of this.#memberRoomsByThread.get(threadId) ?? []) {
+      await this.#lock(roomId, async () => {
+        if (this.#closed) return;
+        const room = await this.options.store.getGroupRoom(roomId);
+        const member = room?.members.find(
+          (entry) => entry.dedicatedGroupThread && memberThreadKey(entry) === threadId,
+        );
+        if (!room || !member) return;
+        delete member.dedicatedGroupThread;
+        delete member.lastIdleCompaction;
+        await this.#save(room);
+      });
+    }
+  }
+
   #syncRoomMembershipIndex(room: GroupRoom): void {
     if (this.#closed) return;
+    this.#idle.reconcile(room);
     const prevEpoch = this.#roomCurrentEpochs.get(room.roomId) ?? -1;
     if (room.humanEpoch > prevEpoch) {
       this.#roomCurrentEpochs.set(room.roomId, room.humanEpoch);
@@ -715,7 +796,11 @@ export class GroupRoomHost {
           rooms = new Set<string>();
           this.#memberRoomsByThread.set(threadId, rooms);
         }
+        const newlyShared = rooms.size === 1 && !rooms.has(room.roomId);
         rooms.add(room.roomId);
+        if (newlyShared && this.options.idleCompaction && !threadId.includes("\0")) {
+          void this.#markThreadShared(threadId).catch(this.options.diagnose);
+        }
       }
     } else {
       this.#roomMemberThreads.delete(room.roomId);
@@ -812,8 +897,35 @@ export class GroupRoomHost {
     }
   }
 
-  threadCompacted(threadId: string): void {
+  nativeTurnStarted(threadId: string, turnId: string) {
+    if (this.#idle.started(threadId, turnId)) {
+      this.#recordBoundedSet(
+        this.#handledStickyTurns,
+        threadTurnKey(threadId, turnId),
+        MAX_STICKY_DEDUPE_ENTRIES,
+      );
+    }
+  }
+
+  manualCompaction(threadId: string) {
+    this.#idle.cancelTimer(threadId);
+    const flight = this.#flights.get(threadId);
+    if (flight?.completing) flight.compacted = true;
+    return !this.#idle.busy(threadId);
+  }
+
+  threadCompacted(threadId: string, turnId?: string): void {
     if (this.#closed) return;
+    const flight = this.#flights.get(threadId);
+    if (flight) flight.compacted = true;
+    if (turnId && this.#idle.busy(threadId)) {
+      this.#recordBoundedSet(
+        this.#handledStickyTurns,
+        threadTurnKey(threadId, turnId),
+        MAX_STICKY_DEDUPE_ENTRIES,
+      );
+    }
+    this.#idle.compacted(threadId, turnId);
     const knownRooms = this.#memberRoomsByThread.get(threadId);
     if (this.#compactionIndexLoaded) {
       if (!knownRooms || knownRooms.size === 0) return;
@@ -960,6 +1072,7 @@ export class GroupRoomHost {
 
   #isThreadDeferred(threadId: string): boolean {
     return (
+      this.#idle.busy(threadId) ||
       this.#flights.has(threadId) ||
       Boolean(this.options.activeTurn(threadId)) ||
       this.#handoffPausedThreads.has(threadId) ||
@@ -1125,7 +1238,11 @@ export class GroupRoomHost {
     });
   }
 
-  read({ roomId, fromSeq, toSeq, limit }: GroupsReadMessagesParams, callerThreadId?: string) {
+  read(
+    { roomId, fromSeq, toSeq, limit }: GroupsReadMessagesParams,
+    callerThreadId?: string,
+    requireMembership = false,
+  ) {
     return this.#lock(roomId, async () => {
       const room = await this.#room(roomId);
       if (fromSeq !== undefined && toSeq !== undefined && fromSeq > toSeq)
@@ -1142,6 +1259,12 @@ export class GroupRoomHost {
         (m) => m.hostId === undefined && m.threadId === callerThreadId && m.status !== "removed",
       );
       const callerMemberId = callerMember?.memberId;
+      if (requireMembership && !callerMember) {
+        throw new DelegationControlError(
+          "FORBIDDEN",
+          "The calling Thread is not a member of this room",
+        );
+      }
       const callerFlight = callerMember
         ? this.#flights.get(memberThreadKey(callerMember))
         : undefined;
@@ -1494,7 +1617,10 @@ export class GroupRoomHost {
           usageAccess.isBusy(threadId, hostId)
         );
       },
-      compact: (member) => usageAccess.compact(member),
+      compact: (member) => {
+        if (!this.manualCompaction(memberThreadKey(member))) throw this.#seatBusyError();
+        return usageAccess.compact(member);
+      },
     });
   }
 
@@ -1711,6 +1837,16 @@ export class GroupRoomHost {
         else room.memoryMaxBytes = patch.memoryMaxBytes;
       }
       if (patch.pinned !== undefined) room.pinned = patch.pinned;
+      if (patch.idleCompaction !== undefined) {
+        for (const flight of this.#flights.values()) {
+          if (flight.wake.roomId === room.roomId) delete flight.idleSettings;
+        }
+        if (patch.idleCompaction) room.idleCompaction = patch.idleCompaction;
+        else {
+          delete room.idleCompaction;
+          for (const member of room.members) delete member.lastIdleCompaction;
+        }
+      }
       if (patch.relayPaused !== undefined) room.relayPaused = patch.relayPaused;
       validateGroupRoster(room);
       const interruptsRelays = patch.relayPaused === true || patch.allowAgentMentions === false;
@@ -1931,6 +2067,7 @@ export class GroupRoomHost {
   delete({ roomId }: { roomId: string }) {
     return this.#lock(roomId, async () => {
       const deleted = await this.options.store.deleteGroupRoom(roomId);
+      for (const key of this.#roomMemberThreads.get(roomId) ?? []) this.#idle.invalidate(key);
       this.#roomIndexRevisions.set(roomId, ++this.#nextRoomIndexRevision);
       this.#clearPending(roomId, () => true);
       this.#relayGenerations.delete(roomId);
@@ -2569,6 +2706,9 @@ export class GroupRoomHost {
     const previousKey = memberThreadKey(member);
     const previousHostId = member.hostId;
     replaceSeatThread(member, target, { createdByRoom: options.createdByRoom });
+    if (options.createdByRoom && target.hostId === undefined && target.harnessId === "codex") {
+      member.dedicatedGroupThread = true;
+    }
     if (previousHostId !== target.hostId) {
       delete member.formerThreadIds;
       if (target.roleSnapshot !== undefined) {
@@ -2837,6 +2977,7 @@ export class GroupRoomHost {
   #seatBusy(member: GroupMember): boolean {
     const key = memberThreadKey(member);
     return (
+      this.#idle.busy(key) ||
       this.#handoffPausedThreads.has(key) ||
       this.#flights.has(key) ||
       Boolean(this.options.activeTurn(key)) ||
@@ -3211,6 +3352,9 @@ export class GroupRoomHost {
       usedRelays + newRelayTargets.length > maxAgentHops,
     );
     const breaker = hopLimitHit || budgetLimitHit;
+    if (relayAllowed && !breaker) {
+      for (const target of targets) this.#idle.cancelTimer(memberThreadKey(target));
+    }
     const resolvedSourceTurnId = sourceTurnId ?? activeTurn ?? undefined;
     const triggerSeq =
       sender && sameFlightRoomAndMember && wake?.triggerSeq !== undefined
@@ -3238,6 +3382,8 @@ export class GroupRoomHost {
           }
         : {}),
     });
+    if (sameFlightRoomAndMember && visibleToMemberIds === undefined)
+      matchingFlight.throughSeq = message.seq;
     publishOptions?.onAppended?.();
     if (publishOptions?.viaCli && sender && senderKey !== undefined) {
       if (sameFlightRoomAndMember) {
@@ -3456,6 +3602,7 @@ export class GroupRoomHost {
 
   #keepWake(threadId: string, wake: Wake) {
     if (this.#closed) return;
+    this.#idle.cancelTimer(threadId);
     const wakes = this.#pending.get(threadId) ?? new Map<string, Wake>();
     const key = wakeKey(wake);
     const old = wakes.get(key);
@@ -3561,6 +3708,7 @@ export class GroupRoomHost {
 
   async #drain(threadId: string) {
     while (!this.#closed && !this.#flights.has(threadId)) {
+      if (this.#idle.busy(threadId)) return;
       if (this.#handoffPausedThreads.has(threadId)) return;
       if (this.options.activeTurn(threadId)) return;
       const wakes = this.#pending.get(threadId);
@@ -3658,14 +3806,19 @@ export class GroupRoomHost {
         const compactedToken = this.#compactedRoomThreads.get(compactionKey) ?? 0;
         const compacted = compactedToken > 0;
         const memoryUnavailable = memoryContent === undefined;
+        const nowMs = this.#nowMs();
+        const projected =
+          memoryContent === undefined ? undefined : projectGroupMemory(memoryContent, nowMs);
         const includeMemory =
           !memoryUnavailable &&
           (compacted ||
+            (activeMember.nextMemoryExpiryMs !== undefined &&
+              activeMember.nextMemoryExpiryMs <= nowMs) ||
             activeMember.lastRosterVersion === 0 ||
             activeMember.lastMemoryVersion !== activeRoom.memoryVersion);
         const packed = packGroupContextWithImages(activeRoom, activeMember, messages, {
-          ...(memoryContent !== undefined
-            ? { memory: { version: activeRoom.memoryVersion, content: memoryContent } }
+          ...(projected !== undefined
+            ? { memory: { version: activeRoom.memoryVersion, content: projected.content } }
             : {}),
           includeMemory,
           forceRules: compacted,
@@ -3688,6 +3841,7 @@ export class GroupRoomHost {
           bindingGeneration,
           compactedToken,
           memoryDelivered,
+          nextExpiryMs: projected?.nextExpiryMs,
           isPrivate: Boolean(wake.private || packed.hasPrivateMessages),
         };
       });
@@ -3703,6 +3857,14 @@ export class GroupRoomHost {
       const startedWallMs = this.#nowMs();
       const flight: Flight = {
         wake: { ...wake },
+        throughSeq: prepared.room.lastSeq,
+        idleSettings:
+          prepared.member.threadCreatedByRoom &&
+          prepared.member.dedicatedGroupThread &&
+          prepared.member.hostId === undefined &&
+          prepared.member.harnessId === "codex"
+            ? prepared.room.idleCompaction
+            : undefined,
         bindingGeneration: prepared.bindingGeneration,
         stopGeneration: claimedStopGeneration,
         previousDeliveredSeq: prepared.member.lastDeliveredSeq,
@@ -3819,6 +3981,8 @@ export class GroupRoomHost {
           member.lastRosterVersion = prepared.room.rosterVersion;
           if (prepared.memoryDelivered) {
             member.lastMemoryVersion = prepared.room.memoryVersion;
+            if (prepared.nextExpiryMs === undefined) delete member.nextMemoryExpiryMs;
+            else member.nextMemoryExpiryMs = prepared.nextExpiryMs;
           }
           await this.#save(room);
           const compactionKey = roomThreadKey(wake.roomId, threadId);
@@ -4095,6 +4259,18 @@ export class GroupRoomHost {
     finalText: FinalText,
     details?: GroupTurnCompletionDetails,
   ): void {
+    if (this.#idle.completed(threadId, turnId, details?.status === "completed")) {
+      const key = threadTurnKey(threadId, turnId);
+      this.#pendingStickyNotifications.delete(key);
+      this.#recordBoundedSet(this.#handledStickyTurns, key, MAX_STICKY_DEDUPE_ENTRIES);
+      this.#recordTurnNotification(
+        threadId,
+        turnId,
+        this.#stickyReplies.get(threadId)?.roomId,
+        true,
+      );
+      return;
+    }
     const flight = this.#flights.get(threadId);
     if (!flight) {
       if (!this.#maybeCompleteStickyReply(threadId, turnId, finalText, details)) {
@@ -4144,6 +4320,26 @@ export class GroupRoomHost {
       })
       .finally(() => {
         this.#flights.delete(threadId);
+        if (
+          notified &&
+          flight.idleSettings &&
+          !flight.isPrivate &&
+          !flight.steered &&
+          !flight.interrupted &&
+          !flight.compacted &&
+          details?.status === "completed" &&
+          flight.stopGeneration === this.#stopGeneration(flight.wake.roomId)
+        ) {
+          this.#idle.schedule({
+            roomId: flight.wake.roomId,
+            memberId: flight.wake.memberId,
+            threadId,
+            turnId,
+            throughSeq: flight.throughSeq,
+            settings: flight.idleSettings,
+            generation: flight.bindingGeneration,
+          });
+        }
         // A silent completion does not publish a message to invalidate cached steerTargets.
         if (!published) this.#schedulePendingChanged(flight.wake.roomId);
         this.threadIdle(threadId);

@@ -644,6 +644,60 @@ it("coalesces while a private Turn is busy and never republishes that Turn", asy
   expect(text).not.toContain("private answer");
 });
 
+it("uses the Codex usage plugin and waits for a correlated native idle compaction before signaling", async () => {
+  const { fixture, create, post, read, call, nativeReply, nativeInitialize } = await setup({
+    codexUsage: true,
+  });
+  await nativeInitialize();
+  const threadId = "dedicated-seat";
+  const creating = create([{ kind: "harness", harnessId: "codex" }]);
+  await nativeReply("thread/start", { thread: { id: threadId } });
+  await nativeReply("thread/name/set", {});
+  const { roomId, members } = await creating;
+  await call(GROUPS_UPDATE_METHOD, { roomId, idleCompaction: { minutes: 1 } });
+  const emit = (method: string, params: JsonObject) =>
+    writeRequest(fixture.official.stdout, { method, params: { threadId, ...params } });
+  const work = {
+    id: "group-work",
+    status: "completed",
+    items: [{ type: "agentMessage", phase: "final_answer", text: "public answer" }],
+  };
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  try {
+    await post(roomId, "review", { targetMemberIds: [members[0]!.memberId] });
+    await nativeReply("turn/start", { turn: { id: work.id } });
+    emit("turn/started", { turn: { id: work.id } });
+    emit("thread/tokenUsage/updated", {
+      turnId: work.id,
+      tokenUsage: { last: { totalTokens: 600 }, modelContextWindow: 1000 },
+    });
+    emit("turn/completed", { turn: work });
+    await vi.waitFor(async () =>
+      expect((await read(roomId)).at(-1)?.content).toBe("public answer"),
+    );
+    await vi.advanceTimersByTimeAsync(60_000);
+    await nativeReply("thread/resume", { thread: { id: threadId, status: { type: "idle" } } });
+    await nativeReply("thread/turns/list", { data: [work] });
+    await nativeReply("thread/queue/list", { data: [] });
+    expect(await nativeReply("thread/compact/start", {})).toEqual({ threadId });
+    const seat = async () => (await fixture.mappingStore.getGroupRoom(roomId))?.members[0];
+    expect((await seat())?.lastIdleCompaction).toBeUndefined();
+    emit("turn/started", { turn: { id: "compact" } });
+    emit("item/completed", { turnId: "compact", item: { type: "contextCompaction", id: "item" } });
+    emit("turn/completed", {
+      turn: {
+        id: "compact",
+        status: "completed",
+        items: [{ type: "agentMessage", text: "not for the room" }],
+      },
+    });
+    await vi.waitFor(async () => expect((await seat())?.lastIdleCompaction?.throughSeq).toBe(2));
+    expect(await read(roomId)).toHaveLength(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("starts official Codex Turns natively and reads only the matching completed Turn's final assistant text", async () => {
   const { fixture, create, post, read, nativeReply, nativeInitialize } = await setup();
   await nativeInitialize();

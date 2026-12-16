@@ -28,6 +28,32 @@ Multi-Harness Group Chat lets users bring multiple independent native Threads—
 - **Perspective flipping**: External room messages always arrive as `user` input with explicit `sender_type="user|agent"` tags; cross-vendor `tool_call_id` and `reasoning_signature` blocks are never forwarded.
 - **Busy-turn coalescing & transient wake recovery**: If a target native Thread is busy when mentioned (by a human or another agent), Host records a pending wake without interrupting the running Turn and delivers one coalesced delta once the Thread becomes idle (also triggering idle recovery when an external autonomous Turn completes, when an external follow-up queue pauses/empties, or when an official Codex Thread emits `thread/closed`). When a wake hits `THREAD_BUSY` with no tracked active Turn or fails with a retryable pre-send / confirmed `notStarted` error before a `turnId` is assigned, Host schedules bounded backoff retries (cancelled immediately on `stop()`, removal, deletion, or an incoming idle event) while never re-sending outcome-unknown or already-started Turns and dropping non-retryable errors immediately. Completed final-reply extraction falls back cleanly across both Harness paths—official Codex falls back from non-final inline `turn.items` to `thread/items/list` / `thread/read` with short retries, external Harnesses fall back from empty/non-final live `turn.items` to `session.readSnapshot()` matched by `nativeTurnRef` with retryable-error backoff—and commentary-only completed Turns without a prior same-turn CLI post are rescued only when the last commentary explicitly `@mentions` an eligible unblocked teammate to continue a relay.
 
+## Opt-in idle compaction and temporary notes
+
+Configure one local room as an operator (`dispatch`), not from a managed member session:
+
+```sh
+codexhost group idle <roomId> on --minutes 30 --percent 60
+codexhost group idle <roomId> off
+```
+
+The default is **off**. `on` defaults to 30 minutes (1–1440) and 60 percent (1–100). The corresponding `codexhost/groups/update` field is `idleCompaction: { minutes, percent }`, or `null` to disable. It applies to subsequent group work. Native compaction may consume model quota. It does not reset the seat, generate a group summary, or start a separate summarization Turn.
+
+Only successful, non-private group Turns on an active, dedicated local Codex Thread can arm a one-shot timer. The room must create the Thread on a Host that tracks exclusive use. Imported and legacy Threads without that evidence are skipped. Direct 1:1 use or sharing a Thread across rooms revokes eligibility; creating a new member session starts fresh. Other members' unrelated chat does not reset the timer. A new wake, manual compaction, pause or changed binding invalidates the pending attempt.
+
+The Host requires live context counters from that Turn, a single current room binding, no queued work, tools, blocking requests or other active operations, and an idle native Thread with the same latest completed Turn. Unknown or unsupported state skips the attempt. The existing idle-release setting is independent: unsubscribe can still happen at five minutes. At the deadline the Host waits for unsubscribe, resumes the Thread and rechecks its identity, history and queue before `thread/compact/start`.
+
+Wakes arriving after submission wait in the normal queue. A start acknowledgement alone is not success: the Host correlates the compaction event and successful terminal by Thread and Turn. No automatic retries on timeout (two minutes), failure or restart; new group work is needed. The latest confirmed completion is available in [the extension group snapshot](desktop-ui-extensions.md#群聊空闲压缩信号). There is no automatic shared-memory write.
+
+To append a single temporary line, use the existing memory write permissions:
+
+```sh
+codexhost group memory temporary <roomId> --content 'Use staging for integration'
+codexhost group memory temporary <roomId> --content 'Use staging for integration' --until '2099-01-01T12:00:00+08:00' --expected-version 4
+```
+
+The CLI reads the current version, appends with optimistic concurrency, and defaults to 48 hours. A stale version or full document fails without evicting notes. In the memory editor, start a standalone line with an absolute, zoned ISO timestamp: `[[临时 2026-12-18T18:00:00+08:00]] 联调先用测试环境`. Remove the prefix to keep the note permanently. Fenced or indented code, invalid declarations and ordinary Markdown are preserved. Expiry filters **future injections**, including the next wake even when the document version did not change. It does not delete the source, reclaim its storage budget, wake agents, or retract previously delivered text. Memory reads still return the editable original.
+
 ## Routing and Hard Host Guardrails
 
 ### Steering an active group Turn

@@ -593,6 +593,9 @@ it("watches groups on demand, clones snapshots, delivers live updates, isolates 
       },
     ]),
   ];
+  const lastIdleCompaction = { id: "bbbbbbbb-aaaa-4aaa-8aaa-aaaaaaaaaaaa", throughSeq: 4 };
+  rooms[2]!.idleCompaction = { minutes: 30, percent: 60 };
+  rooms[2]!.members[0]!.lastIdleCompaction = lastIdleCompaction;
   for (const listener of [...changeListeners]) listener();
 
   await vi.waitFor(() => expect(receivedB).toHaveLength(2));
@@ -604,6 +607,7 @@ it("watches groups on demand, clones snapshots, delivers live updates, isolates 
       displayName: "Gamma",
       status: "active",
       isLeader: false,
+      lastIdleCompaction,
     },
   ]);
 

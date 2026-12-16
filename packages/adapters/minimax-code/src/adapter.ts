@@ -73,7 +73,7 @@ export interface MiniMaxCodeAdapterOptions {
 export class MiniMaxCodeAdapter implements HarnessAdapter {
   readonly harnessId = HARNESS_ID;
   readonly liveCommandCatalog = true;
-readonly sessionImport: MiniMaxCodeSessionImport;
+  readonly sessionImport: MiniMaxCodeSessionImport;
   readonly auth: HarnessAuthCapability;
   readonly #auth: MiniMaxAuthController;
   readonly #sessions = new Set<MiniMaxSession>();
@@ -84,7 +84,7 @@ readonly sessionImport: MiniMaxCodeSessionImport;
   constructor(
     readonly environment: NodeJS.ProcessEnv,
     readonly launchCommand?: string,
-options: MiniMaxCodeAdapterOptions = {},
+    options: MiniMaxCodeAdapterOptions = {},
   ) {
     this.sessionImport = new MiniMaxCodeSessionImport(environment);
     this.#auth = createMiniMaxAuth({
@@ -283,7 +283,7 @@ options: MiniMaxCodeAdapterOptions = {},
 
   async close(): Promise<void> {
     this.#closed = true;
-await Promise.all([
+    await Promise.all([
       Promise.resolve(this.#auth.dispose?.()),
       ...[...this.#sessions].map((session) => session.close()),
       ...[...this.#inspections].map((transport) => transport.close()),

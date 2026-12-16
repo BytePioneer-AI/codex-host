@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -223,6 +223,146 @@ describe("MiniMax Code native Session import discovery", () => {
       ok: false,
       error: { code: "sessionNotFound" },
     });
+  });
+
+  it("canonicalizes a symlinked workspace before reading history and building candidates", async () => {
+    const { root, cwd, db } = await makeRoot();
+    const alias = path.join(root, "linked-project");
+    await symlink(cwd, alias, process.platform === "win32" ? "junction" : "dir");
+    const a = `mvs_${"a".repeat(32)}`;
+    await seedSession(db, root, a, cwd, { prompt: "Linked prompt", workspace: alias });
+    db.close();
+
+    const importer = importerFor(root);
+    const listed = await importer.listCandidates();
+    expect(listed).toMatchObject({
+      ok: true,
+      value: [{ nativeSessionId: a, cwd, title: "Linked prompt" }],
+    });
+    const resolved = await importer.resolveCandidate(a);
+    expect(resolved.ok).toBe(true);
+    if (!resolved.ok) throw new Error(resolved.error.message);
+    expect(resolved.value.candidate.cwd).toBe(cwd);
+    const snapshot = readHistory(root, resolved.value.candidate.cwd, a);
+    expect(snapshot.turns[0]?.input).toContainEqual({ type: "text", text: "Linked prompt" });
+  });
+
+  it("skips rows with unusable workspaces without failing the whole listing", async () => {
+    const { root, cwd, db } = await makeRoot();
+    const ok = `mvs_${"b".repeat(32)}`;
+    const throughFile = `mvs_${"c".repeat(32)}`;
+    const fileWorkspace = `mvs_${"d".repeat(32)}`;
+    const relativeWorkspace = `mvs_${"e".repeat(32)}`;
+    const looping = `mvs_${"f".repeat(32)}`;
+    const blocker = path.join(root, "blocker");
+    const workspaceFile = path.join(root, "workspace-file");
+    await writeFile(blocker, "not a directory");
+    await writeFile(workspaceFile, "not a directory");
+    await seedSession(db, root, ok, cwd, { prompt: "Usable" });
+    await seedSession(db, root, throughFile, cwd, {
+      prompt: "Parent is a file",
+      workspace: path.join(blocker, "project"),
+    });
+    await seedSession(db, root, fileWorkspace, cwd, {
+      prompt: "Workspace is a file",
+      workspace: workspaceFile,
+    });
+    await seedSession(db, root, relativeWorkspace, cwd, {
+      prompt: "Relative workspace",
+      workspace: "relative/project",
+    });
+    const bad = [throughFile, fileWorkspace, relativeWorkspace];
+    if (process.platform !== "win32") {
+      // Creating symlinks fails without privileges on many Windows hosts; the loop is POSIX-only.
+      const loopA = path.join(root, "loop-a");
+      const loopB = path.join(root, "loop-b");
+      await symlink(loopB, loopA);
+      await symlink(loopA, loopB);
+      await seedSession(db, root, looping, cwd, { prompt: "Looping link", workspace: loopA });
+      bad.push(looping);
+    }
+    db.close();
+
+    const importer = importerFor(root);
+    expect(await importer.listCandidates()).toMatchObject({
+      ok: true,
+      value: [{ nativeSessionId: ok }],
+    });
+    for (const id of bad) {
+      expect(await importer.resolveCandidate(id)).toMatchObject({
+        ok: false,
+        error: { code: "sessionNotFound" },
+      });
+    }
+  });
+
+  it("resolves the data root on read and recovers after the environment is fixed", async () => {
+    const { root, cwd, db } = await makeRoot();
+    const a = `mvs_${"1a".repeat(16)}`;
+    await seedSession(db, root, a, cwd, { prompt: "Recovered prompt" });
+    db.close();
+
+    const environment: NodeJS.ProcessEnv = { MINIMAX_DATA_DIR: "unusable\0root" };
+    // Construction must not touch the data root; the error surfaces as a retryable read result.
+    const importer = new MiniMaxCodeSessionImport(environment);
+    expect(await importer.listCandidates()).toMatchObject({
+      ok: false,
+      error: { code: "unavailable", retryable: true },
+    });
+
+    environment.MINIMAX_DATA_DIR = root;
+    expect(await importer.listCandidates()).toMatchObject({
+      ok: true,
+      value: [{ nativeSessionId: a, title: "Recovered prompt" }],
+    });
+  });
+
+  it("hides rows whose resume data root would resolve elsewhere", async () => {
+    const { root, cwd, db } = await makeRoot();
+    const a = `mvs_${"1b".repeat(16)}`;
+    await seedSession(db, root, a, cwd, { prompt: "Relative data root" });
+    db.close();
+
+    const relative = path.relative(process.cwd(), root);
+    if (!relative || path.isAbsolute(relative)) return;
+    const importer = new MiniMaxCodeSessionImport({ MINIMAX_DATA_DIR: relative });
+    expect(await importer.listCandidates()).toEqual({ ok: true, value: [] });
+    expect(await importer.resolveCandidate(a)).toMatchObject({
+      ok: false,
+      error: { code: "sessionNotFound" },
+    });
+  });
+
+  it("filters native Subagent rows when the catalog exposes them", async () => {
+    const { root, cwd, db } = await makeRoot();
+    db.exec(
+      "DROP TABLE local_runtime_sessions; CREATE TABLE local_runtime_sessions (session_id TEXT PRIMARY KEY, workspace_dir TEXT, history_relative_dir TEXT, parent_session_id TEXT, session_kind TEXT);",
+    );
+    const top = `mvs_${"1c".repeat(16)}`;
+    const task = `mvs_${"1d".repeat(16)}`;
+    const subagent = `mvs_${"1e".repeat(16)}`;
+    await seedSession(db, root, top, cwd, { prompt: "Top-level prompt" });
+    await seedSession(db, root, task, cwd, { prompt: "Task child prompt" });
+    await seedSession(db, root, subagent, cwd, { prompt: "Named Subagent prompt" });
+    db.prepare(
+      "UPDATE local_runtime_sessions SET parent_session_id = ?, session_kind = 'task' WHERE session_id = ?",
+    ).run(top, task);
+    db.prepare(
+      "UPDATE local_runtime_sessions SET session_kind = 'subagent' WHERE session_id = ?",
+    ).run(subagent);
+    db.close();
+
+    const importer = importerFor(root);
+    expect(await importer.listCandidates()).toMatchObject({
+      ok: true,
+      value: [{ nativeSessionId: top }],
+    });
+    for (const id of [task, subagent]) {
+      expect(await importer.resolveCandidate(id)).toMatchObject({
+        ok: false,
+        error: { code: "sessionNotFound" },
+      });
+    }
   });
 
   it("refuses discovery after the import scope closes", async () => {

@@ -1,4 +1,4 @@
-import { stat } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import path from "node:path";
 
 import type {
@@ -8,7 +8,6 @@ import type {
 } from "@codexhost/harness-adapter";
 import {
   SessionImportScope,
-  isMissingFileError,
   isStorageAccessError,
   optionalLstat,
   sessionImportCandidate,
@@ -21,6 +20,9 @@ import { historyLedger, validateColumns, withHistoryDatabase } from "./history-s
 import { dataRoot } from "./installation.js";
 import { isSessionId, MiniMaxError } from "./native.js";
 
+// Subagent rows belong to their parent Session and are read through it, never imported alone.
+const SUBAGENT_SESSION_KINDS = new Set(["task", "subagent", "subagent_resume"]);
+
 interface SessionRow {
   workspace: string;
   relative: unknown;
@@ -32,7 +34,7 @@ interface SessionRow {
  * `session/load` using the recorded working directory and native Session ID.
  */
 export class MiniMaxCodeSessionImport implements HarnessSessionImportCapability {
-  readonly #root: string;
+  readonly #environment: NodeJS.ProcessEnv;
   readonly #scope = new SessionImportScope({
     closedMessage: "MiniMax Code Adapter is closed",
     unavailableMessage:
@@ -41,18 +43,20 @@ export class MiniMaxCodeSessionImport implements HarnessSessionImportCapability 
   });
 
   constructor(environment: NodeJS.ProcessEnv) {
-    this.#root = dataRoot(environment, process.cwd());
+    // Resolution is delayed until a read so an unreadable data root cannot fail Adapter loading.
+    this.#environment = environment;
   }
 
   listCandidates(): Promise<HarnessResult<readonly HarnessSessionImportCandidate[]>> {
     return this.#scope.read(async (signal) => {
+      const root = dataRoot(this.#environment, process.cwd());
       const candidates: HarnessSessionImportCandidate[] = [];
-      for (const [nativeSessionId, matches] of await this.#rows()) {
+      for (const [nativeSessionId, matches] of await this.#rows(root)) {
         signal.throwIfAborted();
         // The same identity in two places cannot be resumed unambiguously; none of the copies
         // becomes a candidate until the conflict disappears.
         if (matches.length !== 1 || !matches[0]) continue;
-        const source = await this.#source(nativeSessionId, matches[0], signal);
+        const source = await this.#source(root, nativeSessionId, matches[0], signal);
         if (source) candidates.push(source.candidate);
       }
       return candidates;
@@ -61,9 +65,10 @@ export class MiniMaxCodeSessionImport implements HarnessSessionImportCapability 
 
   resolveCandidate(nativeSessionId: string): Promise<HarnessResult<HarnessSessionImportSource>> {
     return this.#scope.resolve(async (signal) => {
-      const matches = (await this.#rows()).get(nativeSessionId);
+      const root = dataRoot(this.#environment, process.cwd());
+      const matches = (await this.#rows(root)).get(nativeSessionId);
       if (matches?.length !== 1 || !matches[0]) return null;
-      return this.#source(nativeSessionId, matches[0], signal);
+      return this.#source(root, nativeSessionId, matches[0], signal);
     });
   }
 
@@ -72,9 +77,9 @@ export class MiniMaxCodeSessionImport implements HarnessSessionImportCapability 
   }
 
   /** Session IDs grouped by every catalog row claiming them. A missing store is an empty list. */
-  async #rows(): Promise<Map<string, SessionRow[]>> {
+  async #rows(root: string): Promise<Map<string, SessionRow[]>> {
     const grouped = new Map<string, SessionRow[]>();
-    const dbPath = path.join(this.#root, "v2", "sqlite", "runtime-state.sqlite");
+    const dbPath = path.join(root, "v2", "sqlite", "runtime-state.sqlite");
     let info;
     try {
       info = await optionalLstat(dbPath);
@@ -84,17 +89,37 @@ export class MiniMaxCodeSessionImport implements HarnessSessionImportCapability 
     }
     if (!info || !info.isFile()) return grouped;
 
-    return withHistoryDatabase(this.#root, (db) => {
+    return withHistoryDatabase(root, (db) => {
       validateColumns(db, "local_runtime_sessions", {
         session_id: "TEXT",
         workspace_dir: "TEXT",
         history_relative_dir: "TEXT",
       });
-      for (const row of db
-        .prepare(
-          "SELECT session_id, workspace_dir, history_relative_dir FROM local_runtime_sessions",
+      const columns = new Set(
+        db
+          .prepare("PRAGMA table_info(local_runtime_sessions)")
+          .all()
+          .map((column) => String(column.name)),
+      );
+      const hasParent = columns.has("parent_session_id");
+      const hasKind = columns.has("session_kind");
+      const selected = [
+        "session_id",
+        "workspace_dir",
+        "history_relative_dir",
+        ...(hasParent ? ["parent_session_id"] : []),
+        ...(hasKind ? ["session_kind"] : []),
+      ].join(", ");
+      for (const row of db.prepare(`SELECT ${selected} FROM local_runtime_sessions`).all()) {
+        if (
+          (hasParent &&
+            typeof row.parent_session_id === "string" &&
+            row.parent_session_id.length > 0) ||
+          (hasKind &&
+            typeof row.session_kind === "string" &&
+            SUBAGENT_SESSION_KINDS.has(row.session_kind))
         )
-        .all()) {
+          continue;
         const id = row.session_id;
         if (!isSessionId(id)) continue;
         const matches = grouped.get(id) ?? [];
@@ -106,25 +131,32 @@ export class MiniMaxCodeSessionImport implements HarnessSessionImportCapability 
   }
 
   async #source(
+    root: string,
     nativeSessionId: string,
     row: SessionRow,
     signal: AbortSignal,
   ): Promise<HarnessSessionImportSource | null> {
     signal.throwIfAborted();
     const workspace = row.workspace;
-    if (typeof workspace !== "string" || !path.isAbsolute(workspace)) return null;
-    let info;
+    if (typeof workspace !== "string" || !path.isAbsolute(workspace) || workspace.includes("\0"))
+      return null;
+    let cwd: string;
     try {
-      info = await stat(workspace);
+      cwd = await realpath(workspace);
+      if (!(await stat(cwd)).isDirectory()) return null;
+      // Resume resolves a relative data root against the Session workspace, so discovery keeps
+      // only rows whose recoverable data root matches the one it read.
+      if (dataRoot(this.#environment, cwd) !== root) return null;
     } catch (error) {
-      if (isMissingFileError(error)) return null;
-      throw error;
+      signal.throwIfAborted();
+      if (isStorageAccessError(error)) throw error;
+      // A missing, non-directory, looping or malformed workspace invalidates only this row.
+      return null;
     }
-    if (!info.isDirectory()) return null;
 
     let ledger: string;
     try {
-      ledger = historyLedger(this.#root, nativeSessionId, row.relative);
+      ledger = historyLedger(root, nativeSessionId, row.relative);
     } catch (error) {
       if (isStorageAccessError(error)) throw error;
       return null;
@@ -132,14 +164,10 @@ export class MiniMaxCodeSessionImport implements HarnessSessionImportCapability 
 
     let snapshot;
     try {
-      snapshot = readHistory(this.#root, workspace, nativeSessionId);
+      snapshot = readHistory(root, cwd, nativeSessionId, false);
     } catch (error) {
       signal.throwIfAborted();
-      if (error instanceof MiniMaxError) {
-        if (error.code === "sessionNotFound") return null;
-        if (isStorageAccessError(error)) throw error;
-        return null;
-      }
+      if (error instanceof MiniMaxError) return null;
       throw error;
     }
 
@@ -160,8 +188,8 @@ export class MiniMaxCodeSessionImport implements HarnessSessionImportCapability 
       try {
         updatedAt = (await stat(ledger)).mtimeMs;
       } catch (error) {
-        if (isMissingFileError(error)) return null;
-        throw error;
+        if (isStorageAccessError(error)) throw error;
+        return null;
       }
     }
 
@@ -169,12 +197,12 @@ export class MiniMaxCodeSessionImport implements HarnessSessionImportCapability 
     // state stays unknown rather than being reported as idle.
     const candidate = sessionImportCandidate({
       nativeSessionId,
-      cwd: workspace,
+      cwd,
       title: sessionImportTitle(firstUser.text),
       updatedAt,
       running: null,
     });
     if (!candidate) return null;
-    return { candidate, nativeRef: sessionRef(nativeSessionId, this.#root) };
+    return { candidate, nativeRef: sessionRef(nativeSessionId, root) };
   }
 }

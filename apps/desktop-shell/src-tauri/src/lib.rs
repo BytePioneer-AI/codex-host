@@ -1349,9 +1349,6 @@ async fn notification_send(
     if !allowed && !preview_badge {
         return Ok(false);
     }
-    if preview_badge {
-        notifications::set_badge_count(&app, 1);
-    }
     if allowed {
         let send_app = app.clone();
         tauri::async_runtime::spawn_blocking(move || {
@@ -1359,6 +1356,9 @@ async fn notification_send(
         })
         .await
         .map_err(|error| format!("Notification delivery task failed: {error}"))??;
+    }
+    if preview_badge {
+        notifications::set_badge_count(&app, 1);
     }
     Ok(true)
 }

@@ -1915,6 +1915,67 @@ mod tests {
     }
 
     #[test]
+    fn declares_host_navigation_for_loopback_origins_including_ipv6() {
+        use std::str::FromStr;
+        use tauri::utils::acl::RemoteUrlPattern;
+
+        let capabilities: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/host-navigation.json")).unwrap();
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+
+        assert_eq!(capabilities["webviews"], serde_json::json!([crate::MAIN]));
+        assert_eq!(
+            capabilities["permissions"],
+            serde_json::json!(["allow-resolve-host-route-dispatch"])
+        );
+        assert_eq!(capabilities["local"], serde_json::json!(false));
+        let patterns: Vec<RemoteUrlPattern> = capabilities["remote"]["urls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|url| RemoteUrlPattern::from_str(url.as_str().unwrap()).unwrap())
+            .collect();
+        for allowed in [
+            "http://127.0.0.1:4400/",
+            "http://localhost:4400/",
+            "http://[::1]:4400/",
+            "http://[::1]:4400/index.html?session=fixture",
+            "http://[0:0:0:0:0:0:0:1]:4400/",
+        ] {
+            let url = Url::parse(allowed).unwrap();
+            assert!(
+                patterns.iter().any(|pattern| pattern.test(&url)),
+                "host-navigation must authorize {allowed}"
+            );
+        }
+        for denied in [
+            "https://[::1]:4400/",
+            "http://[::2]:4400/",
+            "http://127.0.0.2:4400/",
+            "http://evil.example:4400/",
+        ] {
+            let url = Url::parse(denied).unwrap();
+            assert!(
+                !patterns.iter().any(|pattern| pattern.test(&url)),
+                "host-navigation must not authorize {denied}"
+            );
+        }
+        assert!(
+            config["app"]["security"]["capabilities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item == "host-navigation"),
+            "tauri.conf.json must enable the host-navigation capability"
+        );
+        assert!(
+            include_str!("../build.rs").contains("\"resolve_host_route_dispatch\""),
+            "resolve_host_route_dispatch must be listed for the generated permission"
+        );
+    }
+
+    #[test]
     fn desktop_shell_user_agent_keeps_platform_and_shell_token() {
         let ua = desktop_shell_user_agent();
         assert!(ua.contains(&format!("CodexHostShell/{}", env!("CARGO_PKG_VERSION"))));

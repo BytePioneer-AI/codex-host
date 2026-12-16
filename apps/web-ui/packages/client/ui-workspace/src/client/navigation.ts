@@ -22,6 +22,7 @@ import {
 import type { SubagentAddress } from "@deepseek-ai/dsh-subagent/client";
 import type {
   IWorkspaces,
+  WorkspaceCreateError,
   WorkspaceId,
   WorkspaceSnapshot,
   WorkspaceView,
@@ -177,6 +178,8 @@ export interface UiWorkspace {
    * @param options - initial content; existing text or attachments are preserved unless clearPreviousDraft is true.
    */
   startSession(workspaceId?: WorkspaceId, options?: StartSessionOptions): void;
+  /** Open a local folder from a link and show a notice if its Workspace cannot be resolved. */
+  startSessionInFolder(path: string, options?: StartSessionOptions): Promise<void>;
   /**
    * Archive a Session and clear it when it is the current selection.
    * @param sessionId - Session to archive.
@@ -886,6 +889,33 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       increaseTitle: true,
       ...(onCreated === undefined ? {} : { onCreated }),
     });
+  }
+
+  async startSessionInFolder(path: string, options?: StartSessionOptions): Promise<void> {
+    let workspace: WorkspaceView;
+    try {
+      workspace = await this.workspaces.create({ path });
+    } catch (error) {
+      if (this.lifetime.signal.aborted) return;
+      const failure =
+        error instanceof Error && error.name === "WorkspaceCreateError"
+          ? (error as WorkspaceCreateError).rpcError.code
+          : remoteFailureCode(error);
+      const t = this.ctx.locale.bind("workspace");
+      const guidance =
+        failure === "workspace/invalid-path"
+          ? t("folderLink.invalidPath")
+          : failure === "workspace/legacy-project-conflict"
+            ? t("folderLink.projectNotSynced")
+            : failure === "workspace/refresh-failed"
+              ? t("folderLink.refreshFailed")
+              : t("folderLink.unavailable");
+      const folder = path.split(/[\\/]/u).filter(Boolean).at(-1) ?? path;
+      this.notify({ kind: "folderOpenFailed", folder, message: guidance });
+      console.error("Opening a folder from a link failed:", error);
+      return;
+    }
+    if (!this.lifetime.signal.aborted) this.startSession(workspace.workspaceId, options);
   }
 
   startSession(workspaceId?: WorkspaceId, options?: StartSessionOptions): void {

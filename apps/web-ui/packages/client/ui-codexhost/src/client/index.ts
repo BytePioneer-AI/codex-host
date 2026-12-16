@@ -2221,28 +2221,20 @@ export function apply(ctx: ClientContext): void {
       for (const key of Object.values(NEW_SESSION_QUERY)) url.searchParams.delete(key);
       window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
       if (parsed.kind === "new-session") {
-        void ctx.workspaces
-          .create({ path: parsed.path })
-          .then((workspace) => {
-            const { harnessId, model, prompt } = parsed;
-            const configured =
-              harnessId !== undefined || model !== undefined || prompt !== undefined;
-            ctx.uiWorkspace.startSession(
-              workspace.workspaceId,
-              configured
-                ? {
-                    ...(prompt === undefined ? {} : { prompt }),
-                    initialModel: {
-                      ...(harnessId === undefined ? {} : { harnessId }),
-                      ...(model === undefined ? {} : { model }),
-                    },
-                  }
-                : undefined,
-            );
-          })
-          .catch((cause: unknown) => {
-            console.error("ui-codexhost: could not start a session for an opened folder", cause);
-          });
+        const { harnessId, model, prompt } = parsed;
+        const configured = harnessId !== undefined || model !== undefined || prompt !== undefined;
+        void ctx.uiWorkspace.startSessionInFolder(
+          parsed.path,
+          configured
+            ? {
+                ...(prompt === undefined ? {} : { prompt }),
+                initialModel: {
+                  ...(harnessId === undefined ? {} : { harnessId }),
+                  ...(model === undefined ? {} : { model }),
+                },
+              }
+            : undefined,
+        );
       }
       return;
     }

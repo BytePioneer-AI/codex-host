@@ -529,6 +529,7 @@ export type RowToast =
    * a report can be searched by it — and any other failure's own message.
    */
   | { kind: "createFailed"; message: string }
+  | { kind: "folderOpenFailed"; folder: string; message: string }
   | { kind: "forkFailed"; message: string }
   | { kind: "recentVisitsStorageFailed" }
   | { kind: "sectionMoveUnknown" }

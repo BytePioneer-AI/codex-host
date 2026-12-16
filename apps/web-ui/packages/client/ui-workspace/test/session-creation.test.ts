@@ -27,6 +27,7 @@ function deferred<T>() {
 }
 
 function createHarness(options?: {
+  createWorkspace?: IWorkspaces["create"];
   onReuse?: (opts: {
     workspaceId?: WorkspaceId;
     sessionId: SessionId;
@@ -189,6 +190,7 @@ function createHarness(options?: {
 
   const workspaces: Partial<IWorkspaces> = {
     list: workspacesStore,
+    ...(options?.createWorkspace === undefined ? {} : { create: options.createWorkspace }),
   };
 
   const conversation = {
@@ -285,6 +287,32 @@ function createHarness(options?: {
     },
   };
 }
+
+it("shows folder-specific guidance without starting a Session when Workspace creation fails", async () => {
+  for (const [code, message] of [
+    ["workspace/invalid-path", "folderLink.invalidPath"],
+    ["workspace/legacy-project-conflict", "folderLink.projectNotSynced"],
+    ["workspace/refresh-failed", "folderLink.refreshFailed"],
+    ["remote/offline", "folderLink.unavailable"],
+  ]) {
+    const h = createHarness({
+      createWorkspace: async () => {
+        throw Object.assign(new Error("Workspace creation failed"), {
+          name: "WorkspaceCreateError",
+          rpcError: { code },
+        });
+      },
+    });
+    h.service.openSession(h.sessionA);
+    const initialCreates = h.createdOpts.length;
+    const initialPanels = h.panelSelections.length;
+    await h.service.startSessionInFolder("/tmp/my-project", { prompt: "Review the README" });
+    assert.deepEqual(h.toasts, [{ kind: "folderOpenFailed", folder: "my-project", message }]);
+    assert.equal(h.createdOpts.length, initialCreates);
+    assert.equal(h.panelSelections.length, initialPanels);
+    assert.equal(h.retainedMain.at(-1), h.sessionA);
+  }
+});
 
 it("switches immediately to creating state, hands off pending draft on success, and supports retry on failure", async () => {
   const h = createHarness();

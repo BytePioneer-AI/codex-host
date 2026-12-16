@@ -472,7 +472,7 @@ export function apply(ctx: Context): void {
       {
         name: "conversation.chat.readonly.sidechat",
         locale: NS,
-        inject: injectReadOnlyChat,
+        inject: () => ({ ...injectReadOnlyChat(), showTurnNavigation: true }),
       },
       ReadOnlyChatView,
     ),

@@ -988,6 +988,25 @@ export class ChThreadView {
     }
   }
 
+  /** Match explicit local Markdown destinations in the loaded native assistant history. */
+  markdownImageCwd(path: string): string | undefined {
+    const forward = path.replaceAll("\\", "/");
+    const spellings = new Set([
+      forward,
+      forward.replaceAll("/", "\\"),
+      markdownImageDestination(forward),
+    ]);
+    const destinations = Array.from(spellings).flatMap((file) => [`](<${file}>)`, `](${file})`]);
+    const referenced = this.thread.turns.findLast((turn) =>
+      turn.items.some((item) => {
+        if (item.type !== "agentMessage") return false;
+        const text = agentItemText(item);
+        return destinations.some((destination) => text.includes(destination));
+      }),
+    );
+    return referenced ? this.thread.cwd : undefined;
+  }
+
   update(thread: ChThread, activeTurnId?: string | null): void {
     this.ensureCurrent();
     this.flushPendingDeltas();

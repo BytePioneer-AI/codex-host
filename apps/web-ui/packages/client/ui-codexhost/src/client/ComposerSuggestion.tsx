@@ -86,6 +86,7 @@ function Suggestion({
 
   const sourceId = useId();
   const picked = useRef(false);
+  const menuShown = useRef(menuOpen);
   const [notice, setNotice] = useState<"waiting" | "missing">();
 
   useLayoutEffect(() => {
@@ -120,17 +121,28 @@ function Suggestion({
     });
   }, [blocked, composing, registerSource, running, sourceId, t, threadId]);
 
+  // The source owns the suggestion and its adoption signal. The menu only hides it.
   useLayoutEffect(() => {
+    setVisible(undefined);
+    setChecking(false);
+    setNotice(undefined);
+    return () => {
+      task.current?.abort();
+      task.current = undefined;
+    };
+  }, [running, blocked, threadId, composing]);
+
+  useLayoutEffect(() => {
+    menuShown.current = menuOpen;
     const finished = wasRunning.current && !running;
     wasRunning.current = running;
     const manual = picked.current;
     picked.current = false;
-    setVisible(undefined);
-    setChecking(false);
-    setNotice(undefined);
     if ((!finished && !manual) || running || blocked || menuOpen || document.hidden || composing())
       return;
+    if (visible) return;
 
+    task.current?.abort();
     const request = new AbortController();
     task.current = request;
     const { signal } = request;
@@ -161,8 +173,7 @@ function Suggestion({
         setNotice(undefined);
       }
     };
-    document.addEventListener("visibilitychange", hide);
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    document.addEventListener("visibilitychange", hide, { signal });
     if (manual) setNotice("waiting");
     void load().then((value) => {
       if (signal.aborted) return;
@@ -171,16 +182,11 @@ function Suggestion({
       if (value) setVisible(value);
       else if (manual) {
         setNotice("missing");
-        timer = setTimeout(() => setNotice(undefined), 3000);
+        const timer = setTimeout(() => setNotice(undefined), 3000);
+        signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
       }
     });
-    return () => {
-      clearTimeout(timer);
-      document.removeEventListener("visibilitychange", hide);
-      request.abort();
-      task.current = undefined;
-    };
-  }, [running, blocked, menuOpen, threadId, composing]);
+  }, [running, blocked, menuOpen, threadId, composing, visible]);
 
   function dismiss() {
     task.current?.abort();
@@ -204,6 +210,7 @@ function Suggestion({
     const confirmed = await requestSuggestion({ threadId, action: "status" }, signal);
     if (signal.aborted) return;
     setChecking(false);
+    if (menuShown.current) return;
     if (
       !composing() &&
       !document.hidden &&

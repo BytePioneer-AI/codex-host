@@ -20,7 +20,11 @@ import {
   jsonObjectSchema,
   hostTurnIdSchema,
 } from "@codexhost/shared-contracts";
-import type { DelegationControlApi, DelegationThreadSnapshot } from "../src/delegation-types.js";
+import {
+  AUTOMATIC_THREAD_DELIVERY,
+  type DelegationControlApi,
+  type DelegationThreadSnapshot,
+} from "../src/delegation-types.js";
 import { boundDelegationToken } from "../src/bearer-token.js";
 import { DelegationControlRegistry } from "../src/delegation-control-registry.js";
 import { DelegationWatchService } from "../src/delegation-watch.js";
@@ -1185,6 +1189,7 @@ describe("AppServerHost HarnessAdapter projection", () => {
     "projectSpendLimitExceeded",
     "organizationSpendLimitExceeded",
     "rateLimitExceeded",
+    "serverOverloaded",
   ])("starts a new Turn for a failed Thread with %s", async (codexErrorInfo) => {
     const { fixture, api } = await nativeSendFixture();
     const send = api.send({ threadId: "native-thread", message: "continue" });
@@ -1219,17 +1224,36 @@ describe("AppServerHost HarnessAdapter projection", () => {
   it.each([
     { label: "a different error", error: { codexErrorInfo: "unauthorized" } },
     { label: "an unclassified error", error: { message: "request failed" } },
-  ])("does not retry a SystemError with $label", async ({ error }) => {
+    {
+      label: "HTTP 529 alone",
+      error: { codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 529 } } },
+    },
+    { label: "an unknown code", error: { codexErrorInfo: "unknown" } },
+    { label: "automatic delivery", error: { codexErrorInfo: "serverOverloaded" }, automatic: true },
+    { label: "steering", error: { codexErrorInfo: "serverOverloaded" }, steer: true },
+    {
+      label: "a completed Turn",
+      error: { codexErrorInfo: "serverOverloaded" },
+      status: "completed",
+    },
+    { label: "a mismatched read", error: { codexErrorInfo: "serverOverloaded" }, id: "other" },
+  ])("does not retry a SystemError with $label", async (scenario) => {
+    const { error, automatic, steer, status, id } = scenario;
     const { fixture, api } = await nativeSendFixture();
-    const send = api.send({ threadId: "native-thread", message: "continue" });
+    const send = api.send({
+      threadId: "native-thread",
+      message: "continue",
+      ...(automatic ? { [AUTOMATIC_THREAD_DELIVERY]: true as const } : {}),
+      ...(steer ? { steer: true } : {}),
+    });
     const read = await readJsonLine(fixture.official.stdin);
     fixture.official.stdout.write(
       officialLine(read.id, {
         result: {
           thread: {
-            id: "native-thread",
+            id: id ?? "native-thread",
             status: { type: "systemError" },
-            turns: [{ id: "failed-turn", status: "failed", error }],
+            turns: [{ id: "failed-turn", status: status ?? "failed", error }],
           },
         },
       }),
@@ -1245,6 +1269,35 @@ describe("AppServerHost HarnessAdapter projection", () => {
       details: { notStarted: true },
     });
     await expectNoFurtherOfficialRequest(fixture.official.stdin);
+    await stopFixture(fixture);
+  });
+
+  it("blocks a second overload send while turn/start is pending", async () => {
+    const { fixture, api } = await nativeSendFixture();
+    const thread = { id: "native-thread", status: { type: "systemError" } };
+    const failed = {
+      id: "failed",
+      status: "failed",
+      error: { codexErrorInfo: "serverOverloaded" },
+    };
+    const reply = async () => {
+      for (const turns of [[failed], []]) {
+        const request = await readJsonLine(fixture.official.stdin);
+        fixture.official.stdout.write(
+          officialLine(request.id, { result: { thread: { ...thread, turns } } }),
+        );
+      }
+    };
+    const first = api.send({ threadId: thread.id, message: "continue" });
+    await reply();
+    const start = await readJsonLine(fixture.official.stdin);
+    expect(start.method).toBe("turn/start");
+    const second = api.send({ threadId: thread.id, message: "again" });
+    await reply();
+    await expect(second).rejects.toMatchObject({ code: "THREAD_BUSY" });
+    await expectNoFurtherOfficialRequest(fixture.official.stdin);
+    fixture.official.stdout.write(officialLine(start.id, { result: { turn: { id: "new" } } }));
+    await expect(first).resolves.toMatchObject({ turnId: "new" });
     await stopFixture(fixture);
   });
 

@@ -949,6 +949,88 @@ it("resumes again after archive/unarchive and after thread/closed", async () => 
   expect(request.mock.calls.filter(([method]) => method === "thread/resume")).toHaveLength(3);
 });
 
+function startSubagent(channel: NativeClientChannel, id: string) {
+  const source = { subAgent: { thread_spawn: { parent_thread_id: "parent" } } };
+  channel.observeMessage({
+    method: "thread/started",
+    params: { thread: { id, source } },
+  });
+}
+
+function childStatus(channel: NativeClientChannel, threadId: string, type: string) {
+  channel.observeMessage({
+    method: "thread/status/changed",
+    params: { threadId, status: { type } },
+  });
+}
+
+it.each(["unsubscribe", "response", "closed", "notLoaded", "reset"])(
+  "does not keep the parent busy after an idle subagent release via %s",
+  async (release) => {
+    const { channel, request } = snapshotChannel();
+    startSubagent(channel, "child");
+    expect(channel.hasPendingWork("parent")).toBe(true);
+    childStatus(channel, "child", "idle");
+    expect(channel.hasPendingWork("parent")).toBe(false);
+
+    if (release === "reset") channel.resetGeneration();
+    else if (release === "closed")
+      channel.observeMessage({ method: "thread/closed", params: { threadId: "child" } });
+    else if (release === "notLoaded") childStatus(channel, "child", "notLoaded");
+    else if (release === "response") {
+      request.mockResolvedValueOnce({ result: { status: "unsubscribed" } });
+      await channel.request("thread/unsubscribe", { threadId: "child" });
+    } else channel.observeThreadUnsubscribed("child");
+    expect(channel.hasPendingWork("parent")).toBe(false);
+
+    if (release !== "reset") channel.observeThreadUnsubscribed("child");
+    expect(channel.hasPendingWork("parent")).toBe(false);
+    channel.observeMessage({
+      method: "turn/started",
+      params: { threadId: "child", turn: { id: "next" } },
+    });
+    expect(channel.hasPendingWork("parent")).toBe(true);
+    channel.observeThreadUnsubscribed("child");
+    expect(channel.hasPendingWork("parent")).toBe(true);
+    channel.observeMessage({
+      method: "turn/completed",
+      params: { threadId: "child", turn: { id: "next", status: "completed" } },
+    });
+    expect(channel.hasPendingWork("parent")).toBe(true);
+    childStatus(channel, "child", "idle");
+    expect(channel.hasPendingWork("parent")).toBe(false);
+  },
+);
+
+it("still checks unknown siblings, commands and approvals after releasing an idle subagent", () => {
+  const { channel } = snapshotChannel();
+  startSubagent(channel, "child");
+  startSubagent(channel, "sibling");
+  childStatus(channel, "child", "idle");
+  channel.observeThreadUnsubscribed("child");
+  channel.observeThreadUnsubscribed("sibling");
+  expect(channel.hasPendingWork("parent")).toBe(true);
+  childStatus(channel, "sibling", "idle");
+  expect(channel.hasPendingWork("parent")).toBe(false);
+
+  const params = { threadId: "sibling", turnId: "work" };
+  const item = { id: "tool", type: "commandExecution" };
+  channel.observeMessage({
+    method: "item/started",
+    params: { ...params, item: { ...item, status: "inProgress" } },
+  });
+  channel.observeThreadUnsubscribed("sibling");
+  expect(channel.hasPendingWork("parent")).toBe(true);
+  channel.observeMessage({ id: "approval", method: "item/fileChange/requestApproval", params });
+  channel.observeMessage({
+    method: "item/completed",
+    params: { ...params, item: { ...item, status: "completed" } },
+  });
+  expect(channel.hasPendingWork("parent")).toBe(true);
+  channel.observeMessage({ method: "serverRequest/resolved", params: { requestId: "approval" } });
+  expect(channel.hasPendingWork("parent")).toBe(false);
+});
+
 it("invalidates the parent catalog when a listed child unloads before first opening", async () => {
   const events = new ClientChannelEvents();
   const observed: unknown[] = [];

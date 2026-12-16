@@ -8,9 +8,11 @@ import {
   type JsonObject,
 } from "@codexhost/shared-contracts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ClientChannelEvents } from "../src/client-channel-events.js";
 import { compactIdleGroupThread, GroupWakeSuperseded } from "../src/group-native-turns.js";
 import { GroupRoomHost } from "../src/group-room-host.js";
 import { DesktopRequestQueue } from "../src/desktop-request-queue.js";
+import { NativeClientChannel } from "../src/native-client-channel.js";
 import { NativeThreadIdleRelease } from "../src/native-thread-idle-release.js";
 import { projectGroupMemory, temporaryMemoryLine } from "../src/group-temporary-memory.js";
 import { groupMember, groupRoom } from "./group-chat-fixture.js";
@@ -237,16 +239,27 @@ it("preserves fenced, indented and malformed Markdown and compares zoned instant
 });
 
 it("resumes cold Codex and rechecks queue, latest Turn, tools and activity at send", async () => {
+  const channel = new NativeClientChannel({
+    events: new ClientChannelEvents(),
+    request: async () => ({ result: {} }),
+    respond: async () => {},
+  });
+  const source = { subAgent: { thread_spawn: { parent_thread_id: threadId } } };
+  channel.observeMessage({ method: "thread/started", params: { thread: { id: "child", source } } });
+  const childStatus = (type: string) =>
+    channel.observeMessage({
+      method: "thread/status/changed",
+      params: { threadId: "child", status: { type } },
+    });
   let latest = "work";
   let running = false;
   let queued = false;
-  let busy = false;
   const calls: string[] = [];
   const run = () =>
     compactIdleGroupThread({
       threadId,
       turnId: "work",
-      busy: () => busy,
+      busy: () => channel.hasPendingWork(threadId),
       claim: () => true,
       request: async (method, _params, beforeSend): Promise<JsonObject> => {
         if (method === "thread/compact/start") beforeSend?.();
@@ -266,12 +279,16 @@ it("resumes cold Codex and rechecks queue, latest Turn, tools and activity at se
             },
           };
         if (method === "thread/queue/list") {
-          busy = calls.includes("thread/compact/start");
+          if (calls.includes("thread/compact/start")) childStatus("active");
           return { result: { data: queued ? [{ id: "waiting" }] : [] } };
         }
         return { result: {} };
       },
     });
+  expect(await run()).toBeNull();
+  expect(calls).toEqual([]);
+  childStatus("idle");
+  channel.observeThreadUnsubscribed("child");
   latest = "private";
   expect(await run()).toBeNull();
   latest = "work";
